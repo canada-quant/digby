@@ -40,6 +40,9 @@ import { findLiveRunKey, pushRunEvent } from '../coding/live-runs';
 import { upsertTaskPart, isTaskPart } from '../coding/transcript-parts';
 import { taskIdForSession } from './task-ids';
 import { noteTaskCardLifecycle } from '../platform/delegation-tasks'; // build 2026-10-08 D-1 (SHADOW ledger)
+import { TASK_UPDATES_MAX, TASK_UPDATE_SUMMARY_MAX_CHARS, type TaskProgressUpdate } from './background-digest';
+
+export type { TaskProgressUpdate };
 
 export type TaskKind = 'continuation' | 'session' | 'schedule';
 export type TaskStatus = 'running' | 'done' | 'failed' | 'waiting_user';
@@ -72,10 +75,15 @@ export interface TaskEvent {
   artifacts: TaskArtifact[];
   /** One plain line: what the card should say beside the status — for 'waiting_user' the question. */
   note?: string;
+  /** Periodic concise progress digests recorded while the background task runs (newest last, capped). */
+  updates?: TaskProgressUpdate[];
 }
 
 /** Alias kept for the hand-off / task-card callers (branches C + D name the payload this way). */
 export type TaskEventPayload = TaskEvent;
+
+/** Task-id prefix of a research run living in a child chat (research-child.ts RESEARCH_CHILD_TASK_PREFIX — duplicated: that module imports this one). */
+export const RESEARCH_CHILD_TASK_ID_PREFIX = 'rc-';
 
 /** The SSE event type every task lifecycle update rides. */
 export const TASK_EVENT_TYPE = 'task';
@@ -244,6 +252,18 @@ export function parseTaskEvent(raw: unknown): TaskEvent | null {
   if (str(r.etaText)) out.etaText = r.etaText as string;
   if (str(r.resultMessageId)) out.resultMessageId = r.resultMessageId as string;
   if (str(r.note)) out.note = r.note as string;
+  if (Array.isArray(r.updates)) {
+    const updates: TaskProgressUpdate[] = r.updates
+      .filter((u): u is Record<string, unknown> => !!u && typeof u === 'object')
+      .map((u) => {
+        const summary = str(u.summary)?.replace(/\s+/g, ' ').trim().slice(0, TASK_UPDATE_SUMMARY_MAX_CHARS) ?? '';
+        const at = str(u.at) ?? now;
+        return { at, summary };
+      })
+      .filter((u) => !!u.summary)
+      .slice(-TASK_UPDATES_MAX);
+    if (updates.length) out.updates = updates;
+  }
   return out;
 }
 
@@ -301,11 +321,18 @@ function metadataTask(payload: TaskEvent): Record<string, unknown> {
  * first persist lands after the turn that started it finalizes, so "the
  * newest assistant row" is the wrong row whenever the user has sent another
  * message since. The caller passes the anchor row id on the first persist.
+ * opts.quietNoCarrier (the background digest caller only) logs the miss at
+ * debug instead of warn — for a machine-spawned sub-session no carrier exists
+ * by policy and the digest caller latches after two misses; the write
+ * contract (null, nothing written) is identical. opts.missInfo (an out-param
+ * the digest passes) is stamped { noCarrier: true } on a GENUINE no-carrier
+ * miss only — never for a malformed payload or a DB failure — so the digest
+ * latch counts true misses, not transient persist errors.
  * A row with no parts is seeded with its content as the one text part so the
  * transcript keeps rendering the answer beside the card. Returns the row id
  * it wrote, or null (malformed, no row, DB failure). Never throws.
  */
-export async function persistTaskCard(chatId: string, payload: TaskEvent, opts: { messageId?: string; preferCarrier?: boolean } = {}): Promise<string | null> {
+export async function persistTaskCard(chatId: string, payload: TaskEvent, opts: { messageId?: string; preferCarrier?: boolean; skipMirror?: boolean; quietNoCarrier?: boolean; missInfo?: { noCarrier?: boolean } } = {}): Promise<string | null> {
   // build 2026-10-08 D-1: every card state passes here — the delegation ledger mirrors it (SHADOW; fire-and-forget,
   // before the card write: the lifecycle happened whether or not a card renders).
   noteTaskCardLifecycle(chatId, payload);
@@ -324,7 +351,21 @@ export async function persistTaskCard(chatId: string, payload: TaskEvent, opts: 
       // metadata mirror: the hand-off's result row stamps metadata.task with
       // the same taskId (the sub-session view's Result seat), and the done
       // card must flip the answer row's rendered card, not land beside it.
-      return rows.find(r => rowCarriesTaskPart(r, parsed.taskId)) ?? rows.find(r => rowCarriesTask(r, parsed.taskId)) ?? null;
+      const found = rows.find(r => rowCarriesTaskPart(r, parsed.taskId)) ?? rows.find(r => rowCarriesTask(r, parsed.taskId)) ?? null;
+      if (found) return found;
+      // fb855e1b (2026-11-26): the 20-row scan was the background digest's
+      // blind spot — a busy parent chat pushes the card row past
+      // TASK_ROW_SCAN mid-run (every sub-session hand-off appends a result
+      // row, plus the parent's own turns), so each ~15 s digest beat missed
+      // the carrier and warned. Every card write stamps the metadata.task
+      // mirror, so an unbounded JSON-path lookup resolves the TRUE carrier
+      // wherever it sits. Still never invents a row — this only finds one
+      // that already carries the task.
+      return prisma.crossModelMessage.findFirst({
+        where: { chatId, role: 'assistant', metadata: { path: ['task', 'taskId'], equals: parsed.taskId } },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true, content: true, parts: true, metadata: true },
+      });
     };
     // preferCarrier (the hand-off's done card): the row that ALREADY carries the
     // running card wins over the named row, so ONE card moves running → done
@@ -335,18 +376,41 @@ export async function persistTaskCard(chatId: string, payload: TaskEvent, opts: 
     }
     if (!row && !opts.preferCarrier) row = await carrier();
     if (!row) {
-      logger.warn(`task-events: no assistant row carries task ${parsed.taskId.slice(0, 24)} in chat ${chatId.slice(0, 8)}${opts.messageId ? ` (messageId ${opts.messageId} is not an assistant row of this chat)` : ' and no messageId was given'} — card not persisted (never invents a row)`, { source: 'task-events' });
+      const noCarrier = `task-events: no assistant row carries task ${parsed.taskId.slice(0, 24)} in chat ${chatId.slice(0, 8)}${opts.messageId ? ` (messageId ${opts.messageId} is not an assistant row of this chat)` : ' and no messageId was given'} — card not persisted (never invents a row)`;
+      // fb855e1b: the background digest calls with quietNoCarrier — a missing
+      // carrier there is the machine-spawn outcome (no spawn card exists, by
+      // the human-turns-only policy) and its caller latches after two
+      // misses; the guard's contract (null, nothing written) is unchanged and
+      // every other caller still warns.
+      if (opts.quietNoCarrier) logger.debug(noCarrier, { source: 'task-events' });
+      else logger.warn(noCarrier, { source: 'task-events' });
+      if (opts.missInfo) opts.missInfo.noCarrier = true; // a genuine miss — not a persist failure
       return null;
     }
     const parts: any[] = Array.isArray(row.parts) && (row.parts as any[]).length
       ? (row.parts as any[]).slice()
       : (row.content && row.content.trim() ? [{ type: 'text', text: row.content }] : []);
-    upsertTaskPart(parts, parsed);
+    // Preserve prior progress digest updates when a later status transition (e.g. done/failed) omits them.
+    let toPersist = parsed;
+    if (!toPersist.updates?.length) {
+      const existing = parts.find(p => isTaskPart(p) && (p.task as any).taskId === toPersist.taskId);
+      const prevUpdates = existing ? parseTaskEvent((existing as any).task)?.updates : undefined;
+      if (prevUpdates?.length) toPersist = { ...toPersist, updates: prevUpdates };
+    }
+    upsertTaskPart(parts, toPersist);
     const meta = row.metadata && typeof row.metadata === 'object' ? (row.metadata as Record<string, unknown>) : {};
+    // ticket f62012e3: task notes carry model-derived failure text and parts are
+    // model text — a poisoned card write would drop the whole task-card update.
     await prisma.crossModelMessage.update({
       where: { id: row.id },
-      data: { parts: sanitizePgJson(parts) as unknown as object[], metadata: sanitizePgJson({ ...meta, task: metadataTask(parsed) } as object) },
+      data: { parts: sanitizePgJson(parts) as unknown as object[], metadata: sanitizePgJson({ ...meta, task: metadataTask(toPersist) } as object) },
     });
+    // 2026-11-24 (research-child.ts): a research run that lives in its own chat reports every card state to the chat
+    // that asked. This is the one place every settle path passes (finalize, a thrown round, the recovery paths).
+    // The id prefix keeps it free for every other card; awaited so "done" and the parent's result land together.
+    if (!opts.skipMirror && toPersist.kind === 'continuation' && toPersist.taskId.startsWith(RESEARCH_CHILD_TASK_ID_PREFIX)) {
+      try { await (await import('./research-child')).mirrorResearchChildCard(chatId, toPersist); } catch { /* the mirror never breaks a card write */ }
+    }
     return row.id;
   } catch (err: any) {
     logger.warn(`task-events: persist failed for ${chatId.slice(0, 8)} / ${String(payload?.taskId ?? '').slice(0, 24)} (non-fatal): ${err?.message ?? err}`, { source: 'task-events' });

@@ -197,6 +197,15 @@ export async function searchTasks(userId: string, text: string): Promise<string>
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
+/** Read a single Asana task by gid (read-only — used for post-write read-back verification). */
+export async function getTask(userId: string, taskId: string): Promise<string> {
+  try {
+    const result = await callAsanaMcpTool(userId, 'asana_get_task', { taskId }, strictRead());
+    if (!result) return '';
+    return `[Asana — Task]\n${result}`;
+  } catch (err) { return surfacedOrEmpty(err); }
+}
+
 export async function listWorkspaces(userId: string): Promise<string> {
   try {
     const result = await callAsanaMcpTool(userId, 'asana_list_workspaces', {}, strictRead());

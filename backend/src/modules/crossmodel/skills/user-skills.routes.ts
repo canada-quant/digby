@@ -2,21 +2,41 @@
  * ENG-6 — user-scope skills: router (Account → Skills). A personal library of
  * SKILL.md skills the agent sees as a bounded index and loads on demand.
  *
- * AUTH IS APP-LEVEL (the CHAT-9 prompts idiom): this router has NO internal
+ * AUTH IS APP-LEVEL (the single-guard contract, route-posture.test.ts): this router has NO internal
  * `authenticate` — app.ts's single guard covers it — and it is mounted at the
  * bare API prefix so it inherits that guard. Every handler is scoped to the
  * caller (another user's skill id is a 404, see the service).
  *
  * CHILD ACCOUNTS are refused on every route (rejectChild, per route). Digby Kids
  * has no skill library and its runs carry no skills (skills/run-skills.ts).
+ *
+ * Ported from the public repo (canada-quant/digby b9dda22, PR #90 — ENG-6).
  */
 import { Router } from 'express';
 import { z } from 'zod';
 import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import { uuidString } from '../../../utils/zod-uuid';
-import { createSkill, deleteSkill, getSkill, importSkill, listSkills, updateSkill } from './user-skills.controller';
+import {
+  createSkill,
+  deleteSkill,
+  getSkill,
+  getSkillCurator,
+  getSkillRoi,
+  importSkill,
+  learnSkillFromChat,
+  listSkills,
+  postSkillCuratorAction,
+  recordSkillRoiOutcome,
+  updateSkill,
+} from './user-skills.controller';
 import { SKILL_NAME_RE, USER_SKILL_LIMITS } from './user-skills.service';
+import {
+  SKILL_CURATOR_ACTIONS,
+  SKILL_ROI_LIMITS,
+  SKILL_ROI_OUTCOMES,
+  normalizeSkillRoiKey,
+} from './skill-roi.service';
 
 // A NUL character cannot be stored in a Postgres TEXT column (it would surface
 // as a 500); refuse it as a validation error instead.
@@ -76,6 +96,60 @@ export const updateSkillSchema = z.object({
 
 export const skillIdSchema = z.object({ params: idParams });
 
+const skillKeyField = z
+  .string()
+  .trim()
+  .min(1, 'skillKey is required')
+  .max(SKILL_ROI_LIMITS.keyMaxChars, `skillKey must be at most ${SKILL_ROI_LIMITS.keyMaxChars} characters`)
+  .refine(NO_NUL, 'skillKey contains an invalid character')
+  .refine((s) => normalizeSkillRoiKey(s).length > 0, 'skillKey must contain letters or digits');
+
+export const recordSkillOutcomeSchema = z.object({
+  body: z.object({
+    skillKey: skillKeyField,
+    outcome: z.enum(SKILL_ROI_OUTCOMES),
+    latencyMs: z.number().finite().min(0).max(SKILL_ROI_LIMITS.maxLatencyMs).optional(),
+    note: z
+      .string()
+      .max(SKILL_ROI_LIMITS.noteMaxChars, `Note must be at most ${SKILL_ROI_LIMITS.noteMaxChars} characters`)
+      .refine(NO_NUL, 'Note contains an invalid character')
+      .optional(),
+  }),
+});
+
+export const learnFromChatSchema = z.object({
+  body: z.object({
+    title: z
+      .string()
+      .trim()
+      .min(1, 'Title is required')
+      .max(SKILL_ROI_LIMITS.titleMaxChars, `Title must be at most ${SKILL_ROI_LIMITS.titleMaxChars} characters`)
+      .refine((s) => !/[\r\n]/.test(s), 'Title must be a single line')
+      .refine(NO_NUL, 'Title contains an invalid character'),
+    instruction: z
+      .string()
+      .trim()
+      .min(8, 'Instruction must be at least 8 characters')
+      .max(SKILL_ROI_LIMITS.instructionMaxChars, `Instruction must be at most ${SKILL_ROI_LIMITS.instructionMaxChars.toLocaleString('en-US')} characters`)
+      .refine(NO_NUL, 'Instruction contains an invalid character'),
+    triggerHint: z
+      .string()
+      .trim()
+      .max(SKILL_ROI_LIMITS.triggerHintMaxChars, `Trigger hint must be at most ${SKILL_ROI_LIMITS.triggerHintMaxChars} characters`)
+      .refine((s) => !/[\r\n]/.test(s), 'Trigger hint must be a single line')
+      .refine(NO_NUL, 'Trigger hint contains an invalid character')
+      .optional(),
+    sourceChatId: uuidString('Invalid chat ID').nullable().optional(),
+  }),
+});
+
+export const curatorActionSchema = z.object({
+  body: z.object({
+    skillKey: skillKeyField,
+    action: z.enum(SKILL_CURATOR_ACTIONS),
+  }),
+});
+
 const router = Router();
 
 // GET /skills — List the caller's skills (name, description), alphabetical by name
@@ -86,6 +160,21 @@ router.post('/skills', rejectChild, validate(createSkillSchema), createSkill);
 
 // POST /skills/import — Add a skill from the text of a SKILL.md file (front-matter name + description, Markdown body)
 router.post('/skills/import', rejectChild, validate(importSkillSchema), importSkill);
+
+// GET /skills/roi — Per-skill ROI metrics and non-destructive 90-day curator report (keep, proposeEdit, proposeRetire)
+router.get('/skills/roi', rejectChild, getSkillRoi);
+
+// POST /skills/roi/outcome — Record an explicit skill execution outcome (verified_completion, owner_edit, rejection, or error)
+router.post('/skills/roi/outcome', rejectChild, validate(recordSkillOutcomeSchema), recordSkillRoiOutcome);
+
+// GET /skills/curator — Non-destructive 90-day skill curator report (keep, proposeEdit, proposeRetire)
+router.get('/skills/curator', rejectChild, getSkillCurator);
+
+// POST /skills/curator/action — 1-click Keep or Archive decision for a curated skill
+router.post('/skills/curator/action', rejectChild, validate(curatorActionSchema), postSkillCuratorAction);
+
+// POST /skills/learn — Quick-capture a reusable workflow learning from chat (/learn) with secret scrubbing and initialized ROI baseline
+router.post('/skills/learn', rejectChild, validate(learnFromChatSchema), learnSkillFromChat);
 
 // GET /skills/:id — Get one of the caller's skills, with its instructions
 router.get('/skills/:id', rejectChild, validate(skillIdSchema), getSkill);

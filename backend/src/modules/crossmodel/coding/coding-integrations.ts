@@ -28,8 +28,16 @@ import * as plaid from '../plaid/plaid-mcp';
 import { selectAgent, agentDisplayName } from '../imessage/imessage.service';
 import { agentBroker, IMESSAGE_READ_DISPATCH_TIMEOUT_MS } from '../imessage/agent-link';
 import { agentPlatform, hasCapability } from '../imessage/agent-capabilities';
+// The owner's daily iMessage send budget — a leaf shared with the inbound reply path (B1 port).
+import { imessageSendSlot } from '../imessage/imessage-send-cap';
 import { readAppleCalendar, appleCalendarStateLine, appleCalendarDeviceTag } from '../calendar/apple-calendar';
 import logger from '../../../utils/logger';
+// The single saveTo:'file' predicate — shared with the replay-safety /
+// write-ack guards so the executor's dispatch and tool-call-leak's
+// classification can never drift apart (review round 2, 9fa35328: a strict
+// dispatch next to the guards' lenient trim+lowercase made an off-case
+// 'FILE' render inline as a read while the guard flagged it a write).
+import { isGmailAttachmentSaveCall } from '../chat-agent/tool-call-leak';
 
 const S = (o: any) => (typeof o === 'string' ? o : String(o ?? ''));
 const labelArg = (args: any): string | undefined => (args?.label ? S(args.label) : undefined);
@@ -62,7 +70,7 @@ async function googleReadPrecheck(userId: string, args: any): Promise<string | n
 // Schemas/names live in ./integration-tool-schema (dependency-free) so roles.ts and
 // tests can import them without the env-dependent wrapper chain. Re-exported here
 // for existing consumers (agent.ts, tests).
-import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES, googleWriteToolsDisabled, CONNECTOR_WRITE_TOOL_NAMES, HUMAN_TURN_CONNECTOR_WRITES, connectorWriteToolsDisabled, githubFileReadToolDisabled, githubFileNotFoundNote } from './integration-tool-schema';
+import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES, HUMAN_TURN_GOOGLE_WRITES, googleWriteToolsDisabled, CONNECTOR_WRITE_TOOL_NAMES, HUMAN_TURN_CONNECTOR_WRITES, connectorWriteToolsDisabled, githubFileReadToolDisabled, githubFileNotFoundNote } from './integration-tool-schema';
 import { MICROSOFT_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, HUMAN_TURN_MICROSOFT_WRITES, microsoftGraphToolsEnabled } from './integration-tool-schema';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 export { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES };
@@ -77,17 +85,46 @@ export interface IntegrationToolContext {
   projectId?: string | null;
   /** The run's session/chat id — the auto-ingest hook's rate-slot subject. */
   sessionId?: string | null;
+  /**
+   * The executor-classified machine trigger (agent.ts ToolContext.machineTriggered).
+   * Read by the Microsoft 365 writes (AGT-3, port wave B): a machine run gets the
+   * read-only Microsoft tools, even when a userTurnAt rides along.
+   */
+  machineTriggered?: boolean;
 }
 
 /** The JSON envelope every Google WRITE answers with — the verifier / receipt parsers read `ids`. */
 function googleWriteEnvelope(tool: string, r: { ok: boolean; text: string; account?: string; reason?: string }): string {
   const ids: Record<string, string> = {};
-  const m = /\b(documentId|spreadsheetId|presentationId|fileId|folderId|messageId|draftId|eventId) ([A-Za-z0-9_-]{6,})/g;
+  const m = /\b(documentId|spreadsheetId|presentationId|fileId|folderId|messageId|draftId|eventId|labelId|filterId) ([A-Za-z0-9_-]{3,})/g;
   let x: RegExpExecArray | null;
   while ((x = m.exec(r.text)) !== null) ids[x[1]] = x[2];
+  // google-mcp's gmail_create_draft and gmail_send_email return the bare ID
+  // token (e.g. "r-823491234" / "18f0abc") without a "draftId "/"messageId "
+  // prefix — capture it into `ids` so receipts, calibration, and follow-up
+  // draft updates always receive the exact ID.
+  const trimmed = String(r.text ?? '').trim();
+  const isBareId = r.ok && /^[A-Za-z0-9_-]{3,}$/.test(trimmed);
+  if (isBareId && tool === 'gmail_create_draft' && !ids.draftId) ids.draftId = trimmed;
+  if (isBareId && tool === 'gmail_send_email' && !ids.messageId) ids.messageId = trimmed;
+  // (ticket 8d799b82, review F2) messageId is a SEND-ONLY token on
+  // gmail_manage_draft: the update branch echoes the caller-controlled
+  // subject, so a subject containing "messageId <hex>" would plant a forged
+  // send signature on an entry that never sent (and the send fallback writes
+  // 'sent' when the API returns no id). Only the tool-composed
+  // "Sent Gmail draft —" line prefix may carry it — that prefix is fixed by
+  // gmailManageDraft and unreachable from caller input. The action-verifier's
+  // draft-send tiers additionally vouch from a send-line WITNESS, not from
+  // these ids, so the two layers are independent.
+  if (tool === 'gmail_manage_draft' && ids.messageId && !/^Sent Gmail draft\b/.test(r.text)) {
+    delete ids.messageId;
+  }
   const link = /(https:\/\/\S+)/.exec(r.text)?.[1];
   if (link) ids.link = link;
-  return JSON.stringify({ ok: r.ok, tool, ...(r.account ? { account: r.account } : {}), ...(r.reason ? { reason: r.reason } : {}), ids, message: r.text }, null, 1);
+  const message = r.ok && tool === 'gmail_create_draft' && ids.draftId && trimmed === ids.draftId
+    ? `Draft created — draftId ${ids.draftId}. To revise this draft later, call gmail_manage_draft with action="update" and draftId="${ids.draftId}".`
+    : r.text;
+  return JSON.stringify({ ok: r.ok, tool, ...(r.account ? { account: r.account } : {}), ...(r.reason ? { reason: r.reason } : {}), ids, message }, null, 1);
 }
 
 /** Envelope for the #26 connector writes — ids harvested from the MCP text. */
@@ -100,7 +137,6 @@ function connectorWriteEnvelope(tool: string, ok: boolean, text: string, extra: 
   if (link) ids.link = link;
   return JSON.stringify({ ok, tool, ...extra, ids, message: text }, null, 1);
 }
-const IMESSAGE_SEND_DAILY_CAP = () => Math.max(1, Number(process.env.IMESSAGE_SEND_DAILY_CAP) || 40);
 /**
  * Kill switch (ticket 99145890, switch #541): GmailAttachment auto-ingest —
  * the gmail_get_attachment hook that files an attachment into the project KB
@@ -112,18 +148,72 @@ function gmailAutoIngestDisabled(): boolean {
   const v = String(process.env.GMAIL_AUTO_INGEST_DISABLED ?? '').trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'on';
 }
-async function imessageSendSlot(userId: string): Promise<{ ok: true } | { ok: false; cap: number }> {
+
+/** One loop_metrics row per stale-id-fallback resolution (telemetry never breaks the tool). */
+function recordStaleAttachmentMetric(messageId: string): void {
+  try { recordLoopMetric({ kind: LOOP_METRIC_KINDS.GMAIL_STALE_ATTACHMENT_ID, meta: { messageId } }); } catch { /* telemetry never breaks the tool */ }
+}
+
+/**
+ * saveTo:'file' rendering (ticket 9fa35328): persist the ORIGINAL bytes behind
+ * a raw fetch and answer with the fileId manifest — never the base64. A
+ * non-envelope answer (text-like / oversize / surfaced failure) refuses
+ * honestly instead of storing a restatement as if it were the document.
+ */
+function safeAnswerPreview(result: string): string {
+  const firstLine = String(result).split('\n', 1)[0] ?? '';
+  // Never echo a payload: a transport-truncated envelope JSON could carry a
+  // long base64 run into the transcript (bounded but pointless). JSON-ish or
+  // base64-heavy first lines become an explicit marker (review nit, 9fa35328).
+  if (/^\s*[{[]/.test(firstLine) || /[A-Za-z0-9+/]{60,}/.test(firstLine)) return '(payload omitted — unparseable answer)';
+  return firstLine.slice(0, 160);
+}
+async function gmailAttachmentSaveToText(
+  userId: string,
+  raw: google.GmailAttachmentRaw,
+  messageId: string,
+  ctx: IntegrationToolContext,
+): Promise<string> {
+  if (!raw.ok) {
+    return raw.result || 'No matching Gmail attachment — verify the messageId/attachmentId from gmail_search or gmail_get_message.';
+  }
+  // Preserve the server's resolution markers (tickets 9a818013/a7f6c4e4) so the
+  // stale-id metric — which keys on 'stale-id-fallback' surviving the rebuild —
+  // still fires in this mode.
+  const markers: string[] = [];
   try {
-    const redis = (await import('../../../config/redis')).default as any;
-    const key = `imessage_send:user:${userId}:${new Date().toISOString().slice(0, 10)}`;
-    const n = await redis.incr(key);
-    await redis.expire(key, 2 * 86_400);
-    if (n > IMESSAGE_SEND_DAILY_CAP()) { await redis.decr(key).catch(() => {}); return { ok: false, cap: IMESSAGE_SEND_DAILY_CAP() }; }
-    return { ok: true };
-  } catch { return { ok: true }; } // counter unavailable — allow (user-scoped, human-attended)
+    const env = JSON.parse(raw.result);
+    if (env?.resolvedVia) markers.push(`Resolved: ${env.resolvedVia}`);
+    if (env?.sizeAmbiguous && env?.ambiguityNote) markers.push(`Note: ${env.ambiguityNote}`);
+  } catch { /* not JSON — the non-envelope branch speaks for itself */ }
+  if (!raw.envelope) {
+    const preview = safeAnswerPreview(raw.result);
+    return `NOT SAVED: this gmail_get_attachment answer carries no original bytes — it is a text-like attachment (returned inline), an oversize notice, or a surfaced download failure. Re-call WITHOUT saveTo to read it inline; create_document can turn inline text into a file when a file is what is needed.${markers.length ? `\n${markers.join('\n')}` : ''}${preview ? `\nAnswer: ${preview}` : ''}`;
+  }
+  const saved = await google.saveGmailAttachmentAsGeneratedFile(userId, raw.result, { chatId: ctx.sessionId ?? null });
+  if (!saved.ok) return `NOT SAVED — ${saved.message}`;
+  const f = saved.file;
+  return [
+    `Filename: ${f.filename}`,
+    `MimeType: ${f.mimeType}`,
+    `Size: ${f.bytes} bytes`,
+    `messageId: ${messageId}`,
+    ...markers,
+    ``,
+    `── Saved as generated file ──`,
+    `fileId: ${f.id}`,
+    ``,
+    `The ORIGINAL attachment bytes are stored server-side as a Digby file on the user's Files page (owner-scoped) — nothing was inlined into this conversation. Use this fileId with the Gmail write tools' attachments {fileId} form, add_knowledge_file (full extraction), fill_pdf_form (PDFs), update_document and list_files. To READ the attachment's content, fetch it WITHOUT saveTo — the saved row holds the original bytes, not extracted text (read_document on it returns metadata only). Reuse the fileId — do not re-download the attachment.`,
+  ].join('\n');
 }
 
 export async function executeIntegrationTool(userId: string, name: string, args: any, ctx: IntegrationToolContext = {}): Promise<string> {
+  // P2 Gmail draft consistency: accept `gmail_update_draft` as a clean alias
+  // for `gmail_manage_draft({ action: 'update', ... })`.
+  if (name === 'gmail_update_draft') {
+    name = 'gmail_manage_draft';
+    args = { ...(args && typeof args === 'object' ? args : {}), action: 'update' };
+  }
   // Only for a wrapper's '' (not connected / genuinely nothing matched): since 2026-10-04 a FAILED
   // read returns its own one-line reason (integrations/integration-error.ts; Xero: XeroApiError),
   // which passes through the `||` below untouched.
@@ -183,12 +273,14 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       return note(false, `${name} failed: ${String(e?.message ?? e).slice(0, 200)}`, { reason: 'error' });
     }
   }
-  // ── Microsoft 365 tools (AGT-3) ──
+  // ── Microsoft 365 tools (AGT-3 — public 4196ccb / #107, port wave B) ──
   // Loaded lazily: the Graph client + token store are only paid for by a run
-  // that calls one. Sends/posts refuse on a machine run BEFORE any lookup (the
-  // gmail_send_email rule); the SUP-1 approval rules ran upstream in agent.ts.
+  // that calls one. EVERY Microsoft write refuses on a machine run BEFORE any
+  // lookup (production: machine runs get the read-only Microsoft tools — the
+  // write schemas are not even offered there, agent.ts); the user's approval
+  // rules ran upstream (agent.ts gateIntegrationWrite).
   if (MICROSOFT_TOOL_NAMES.includes(name)) {
-    if (!microsoftGraphToolsEnabled()) return JSON.stringify({ ok: false, tool: name, reason: 'not_configured', message: 'Microsoft 365 is not set up on this Digby instance (an admin sets MS_GRAPH_CLIENT_ID).' });
+    if (!microsoftGraphToolsEnabled()) return JSON.stringify({ ok: false, tool: name, reason: 'not_configured', message: 'Microsoft 365 is not set up on this Digby instance (an admin registers an Entra ID app and sets MS_GRAPH_CLIENT_ID) — reconnecting will not help.' });
     const isWrite = MICROSOFT_WRITE_TOOL_NAMES.includes(name);
     if (isWrite && HUMAN_TURN_MICROSOFT_WRITES.has(name) && !ctx.userTurnAt) {
       const what = name.startsWith('teams_') ? 'post or send a Teams message' : 'send email';
@@ -229,11 +321,14 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         : `${name} failed: ${String(e?.message ?? e).slice(0, 200)}`;
     }
   }
-  // ── Google WRITE tools (2026-09-23) ──
+  // ── Google WRITE tools (2026-09-23 + 2026-11-25 enhanced Gmail) ──
   if (GOOGLE_WRITE_TOOL_NAMES.includes(name)) {
     if (googleWriteToolsDisabled()) return JSON.stringify({ ok: false, tool: name, reason: 'disabled', message: 'Google editing tools are switched off on this instance.' });
-    if (name === 'gmail_send_email' && !ctx.userTurnAt) {
+    if ((name === 'gmail_send_email' || (name === 'gmail_manage_draft' && args?.action === 'send')) && !ctx.userTurnAt) {
       return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: 'NOT SENT: a machine-triggered run may not send email on the user\'s behalf. Sending needs a human-attended turn where the user asked for it — draft it with gmail_create_draft instead and say so.' }, null, 1);
+    }
+    if (HUMAN_TURN_GOOGLE_WRITES.has(name) && !ctx.userTurnAt) {
+      return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: `NOT DONE: a machine-triggered run may not execute ${name} (destructive or account-settings change). It requires a human-attended turn where the user explicitly asked for it.` }, null, 1);
     }
     const { label, ...rest } = (args && typeof args === 'object') ? args : {};
     const params: Record<string, unknown> = {};
@@ -252,6 +347,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         });
       } catch { /* telemetry must never break the tool */ }
       const envelope = googleWriteEnvelope(name, r);
+      // Wave 1B (B6): passive writing-style calibration on staged draft creation, update, or send.
       if (r.ok) {
         if (name === 'gmail_create_draft') {
           const trimmed = String(r.text ?? '').trim();
@@ -339,9 +435,9 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           ? `${out.slice(0, GITHUB_FILE_READ_MAX_CHARS)}\n…[truncated ${out.length - GITHUB_FILE_READ_MAX_CHARS} chars — read a narrower path]`
           : out;
       }
-      case 'github_list_issues': return (await github.listIssues(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined)) || notFound('GitHub');
+      case 'github_list_issues': return (await github.listIssues(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
       case 'github_get_issue':   return (await github.getIssue(userId, S(args.owner), S(args.repo), Number(args.number))) || notFound('GitHub');
-      case 'github_list_prs':    return (await github.listPullRequests(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined)) || notFound('GitHub');
+      case 'github_list_prs':    return (await github.listPullRequests(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
       case 'gmail_search': {
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
@@ -349,11 +445,16 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // larger result set with no way to reach the rest — the live defect behind an
         // "inbox quiet" verdict while 191 matching messages were unreachable.
         // Unknown args keep the wrapper defaults (25 per page, offset 0).
+        // Label scoping (ticket 5185f61f): an explicit label runs the search on
+        // ONE connected account instead of fanning out across all of them — the
+        // combined fan-out sections are what pushed multi-account sweeps past the
+        // tool-result clipping budget, and offsets only make sense per-account.
         return (await google.getGmailMessages(
           userId,
           S(args.query),
           optionalCountArg(args.limit),
           optionalCountArg(args.offset),
+          args.label ? S(args.label) : undefined,
         )) || 'No Gmail messages matched that query in any connected account.';
       }
       case 'drive_search': {
@@ -370,6 +471,15 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return (await google.getGmailMessage(userId, S(args.messageId), labelArg(args)))
           || 'No Gmail message with that ID was found — message IDs are account-specific and come from gmail_search results.';
       }
+      case 'gmail_get_message_html': {
+        const pre = await googleReadPrecheck(userId, args);
+        if (pre) return pre;
+        // 3cb07f6e: NO [header] wrapper — the answer is the raw HTML document
+        // for pass-through (capture_page_pdf `html` → PDF fileId); a header
+        // line would render into the PDF built from it.
+        return (await google.getGmailMessageHtml(userId, S(args.messageId), labelArg(args)))
+          || 'No Gmail message with that ID was found — message IDs are account-specific and come from gmail_search results.';
+      }
       case 'gmail_get_attachment': {
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
@@ -378,15 +488,6 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // answer feeds the project auto-ingest hook (below) without a second
         // download.
         const raw = await google.fetchGmailAttachmentRaw(userId, S(args.messageId), S(args.attachmentId), S(args.filename), labelArg(args));
-        const out = await google.gmailAttachmentTextFromRaw(raw);
-        // Gmail rotates attachmentIds per format=full fetch (tickets 9a818013/a7f6c4e4,
-        // 2026-10-01): the server resolves stale-but-valid IDs by downloading directly
-        // and stamps 'stale-id-fallback' on the answer. One loop_metrics row per such
-        // resolution measures the rotation-hit rate live (kill switch:
-        // GMAIL_STALE_ATTACHMENT_ID_FALLBACK_DISABLED=1 disables the fallback itself).
-        if (out && out.includes('stale-id-fallback')) {
-          try { recordLoopMetric({ kind: LOOP_METRIC_KINDS.GMAIL_STALE_ATTACHMENT_ID, meta: { messageId: S(args.messageId) } }); } catch { /* telemetry never breaks the tool */ }
-        }
         // AUTO-INGEST RULE (ticket 99145890): when the run's project has
         // autoIngestGmailAttachments enabled, the attachment just fetched is
         // filed into that project's KB — fire-and-forget (never blocks or
@@ -397,7 +498,8 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // (the dedup key's second half) and an ENVELOPE answer (review F5: a
         // text-like attachment, ok:true envelope:false, has no binary body to
         // file — burning rate slots to learn that is waste). The 'chat'
-        // sentinel (ungrouped chats) is guarded inside the callee.
+        // sentinel (ungrouped chats) is guarded inside the callee. Fires in
+        // BOTH render modes — saveTo reuses this same raw fetch.
         if (raw.ok && raw.envelope && ctx.projectId && ctx.projectId !== 'chat' && S(args.filename).trim() && !gmailAutoIngestDisabled()) {
           import('../gmail-knowledge.service')
             .then((m) => m.autoIngestGmailAttachmentIfEnabled({
@@ -409,7 +511,56 @@ export async function executeIntegrationTool(userId: string, name: string, args:
             }))
             .catch(() => { /* auto-ingest is best-effort — the tool answer already succeeded */ });
         }
+        // saveTo:'file' (ticket 9fa35328): materialize the ORIGINAL bytes as an
+        // owner-scoped generated file and return its fileId — the inbound half
+        // of the mailbox → fileId → bundle/attach → send loop the send-side
+        // attachments resolver (0b5808cf, earlier change) consumes. No base64
+        // transits the model context.
+        if (isGmailAttachmentSaveCall('gmail_get_attachment', args)) {
+          const savedText = await gmailAttachmentSaveToText(userId, raw, S(args.messageId), ctx);
+          if (savedText.includes('stale-id-fallback')) {
+            recordStaleAttachmentMetric(S(args.messageId));
+          }
+          return savedText;
+        }
+        const out = await google.gmailAttachmentTextFromRaw(raw);
+        // Gmail rotates attachmentIds per format=full fetch (tickets 9a818013/a7f6c4e4,
+        // 2026-10-01): the server resolves stale-but-valid IDs by downloading directly
+        // and stamps 'stale-id-fallback' on the answer. One loop_metrics row per such
+        // resolution measures the rotation-hit rate live (kill switch:
+        // GMAIL_STALE_ATTACHMENT_ID_FALLBACK_DISABLED=1 disables the fallback itself).
+        if (out && out.includes('stale-id-fallback')) {
+          recordStaleAttachmentMetric(S(args.messageId));
+        }
         return out || 'No matching Gmail attachment — verify the messageId/attachmentId from gmail_search or gmail_get_message.';
+      }
+      case 'gmail_list_drafts': {
+        const pre = await googleReadPrecheck(userId, args);
+        if (pre) return pre;
+        return (await google.listGmailDrafts(
+          userId,
+          optionalCountArg(args.maxResults) ?? 20,
+          args.draftId ? S(args.draftId) : undefined,
+          labelArg(args),
+        )) || 'No Gmail drafts found.';
+      }
+      case 'gmail_list_labels': {
+        const pre = await googleReadPrecheck(userId, args);
+        if (pre) return pre;
+        return (await google.listGmailLabels(userId, labelArg(args))) || 'No Gmail labels found.';
+      }
+      case 'gmail_list_filters': {
+        const pre = await googleReadPrecheck(userId, args);
+        if (pre) return pre;
+        return (await google.listGmailFilters(userId, labelArg(args))) || 'No Gmail filters found.';
+      }
+      case 'gmail_get_settings': {
+        const pre = await googleReadPrecheck(userId, args);
+        if (pre) return pre;
+        const sec = (['all', 'vacation', 'send_as', 'forwarding', 'auto_forwarding', 'delegates'] as const).includes(args.section)
+          ? args.section
+          : 'all';
+        return (await google.getGmailSettings(userId, sec, labelArg(args))) || 'No Gmail settings available.';
       }
       case 'calendar_list_events': {
         const pre = await googleReadPrecheck(userId, args);
@@ -418,6 +569,24 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           args.daysAhead ? new Date(Date.now() + Number(args.daysAhead) * 86400000).toISOString() : undefined,
           args.maxResults ? Number(args.maxResults) : undefined))
           || 'No calendar events found in that window.';
+      }
+      case 'calendar_free_busy': {
+        const pre = await googleReadPrecheck(userId, args);
+        if (pre) return pre;
+        const timeMin = S(args.timeMin).trim();
+        const timeMax = S(args.timeMax).trim();
+        if (!timeMin || !timeMax) return 'calendar_free_busy needs timeMin and timeMax (ISO 8601 datetimes).';
+        const calendarIds = Array.isArray(args.calendarIds)
+          ? args.calendarIds.map(S).map((s: string) => s.trim()).filter(Boolean)
+          : undefined;
+        return (await google.getCalendarFreeBusy(
+          userId,
+          timeMin,
+          timeMax,
+          calendarIds && calendarIds.length > 0 ? calendarIds : undefined,
+          args.timeZone ? S(args.timeZone).trim() : undefined,
+          labelArg(args),
+        )) || 'No calendar free/busy data found for that window.';
       }
       case 'drive_get_doc': {
         const pre = await googleReadPrecheck(userId, args);
@@ -431,7 +600,13 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return (await google.getSheetData(userId, S(args.spreadsheetId), args.range ? S(args.range) : undefined, labelArg(args)))
           || 'Could not read that Google Sheet from any connected account — check the spreadsheetId (and A1 range, if given).';
       }
-      case 'slack_list_channels':  return (await slack.listChannels(userId)) || notFound('Slack');
+      case 'slack_list_channels': {
+        // Ticket c2601875: thread the agent's `types` argument through — the
+        // schema documents it but the executor dropped it, so a call with
+        // types="public_channel,private_channel" was byte-identical to the
+        // default (which includes im,mpim): the parameter looked like a no-op.
+        return (await slack.listChannels(userId, undefined, args.types ? S(args.types) : undefined)) || notFound('Slack');
+      }
       case 'slack_get_channel_history': return (await slack.getChannelHistory(userId, S(args.channel), args.limit ? Number(args.limit) : undefined)) || notFound('Slack');
       case 'discord_list_guilds':  return (await discord.listGuilds(args.limit ? Number(args.limit) : undefined)) || notFound('Discord');
       case 'discord_list_channels': return (await discord.listChannels(S(args.guildId))) || notFound('Discord');

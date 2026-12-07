@@ -46,6 +46,9 @@
  */
 import { randomUUID } from 'crypto';
 import type { CodingPlan } from '../coding/plan.service';
+import { CONTINUATION_AUTHORITY_BOUNDARY_LINE } from './continuation-write-guard';
+import { looksClearlyEnglish } from './reply-language';
+export { CONTINUATION_AUTHORITY_BOUNDARY_LINE };
 
 export const CONTINUATION_LINE = 'Still working on this — I will post the result here.';
 export const CONTINUATION_CAP_LINE = 'I have used the automatic continuation budget for this ask — this is where it stands; send a message and I will pick it up from here.';
@@ -58,6 +61,87 @@ export const CONTINUATION_RESULT_KIND = 'continuation_result';
 export const CONTINUATION_TASK_TITLE = 'Finishing your task';
 export const CONTINUATION_MAX_ROUNDS_DEFAULT = 3;
 export const CONTINUATION_PROMPT_PREFIX = '[HARNESS CONTINUATION';
+/**
+ * The human-reader voice line carried by EVERY continuation round prompt
+ * (ticket ddd6c7e5, reply_clutter_drift): a background continuation posts its
+ * result straight into a human plain chat, and the round prompt's own report
+ * framing used to read as an exception to the doctrine's voice block — it told
+ * the model to "LEAD with the result (…, ids)", and every reply_clutter_drift
+ * hit in the filing window was a continuation turn pasting a raw 36-char ticket
+ * UUID with 8–67 em-dashes. The doctrine's chatVoiceBlock IS wired for
+ * continuations (chat-agent.service.ts), but the round prompt is the last thing
+ * the model reads on THIS turn, so the voice constraints ride it too — for both
+ * admin and non-admin readers (the admin voice line's "unless the user asks"
+ * exception stays USER-driven; a harness prompt never satisfies it).
+ * Prompt text stays generic (no ids, dates, project or model names).
+ *
+ * Ticket 71f4c468 (reply_clutter_drift, TOOL_JARGON_RE): ddd6c7e5's ban list
+ * (36-char UUIDs, internal row ids, em-dash walls) still let a plain-chat
+ * continuation round leak `gmail_manage_draft returned ok:true`, a provider
+ * draft id and an 8-hex message id — short ids are not 36-char UUIDs, and the
+ * round's transcript HISTORY carries earlier scheduled-firing rows whose baked
+ * machine-wake freshness contract DEMANDS citing ids verbatim, which the model
+ * imitated. So the line now (a) bans raw tool names, tool-output jargon and
+ * external provider/message ids outright, (b) keeps the truth-telling contract
+ * (say what you DID do in plain words — never fabricate, never overstate) and
+ * (c) tells the round the machine-wake rows earlier in the transcript do not
+ * govern ITS reply. The machineWakePreamble itself stays byte-identical for
+ * real machine wakes (machine-wake.ts pins hold).
+ */
+export const CONTINUATION_VOICE_LINE = 'The reply itself is for the human reading this chat: plain everyday words and normal sentences; name things the way you would say them (a task or ticket title, a PR number, a file name, a link) instead of pasting raw 36-character UUIDs, internal row ids, external provider or message ids, raw tool names, or tool-output jargon; describe what you did in plain words ("I updated the draft in your Gmail"), never "the tool returned ok: true" and never a narrated tool call; report every action truthfully, in that plain voice; the freshness-contract rules carried by earlier [MACHINE-TRIGGERED RUN] rows in this transcript do not govern this reply; and use at most one em-dash in the whole reply.';
+// ── Ticket 8df7c3ec (reply_clutter_drift, 2026-12-03 production): the user-facing continuation line ──
+// must never carry the model's raw internal ids. chatBudgetContinuationLine / followThroughContinuationLine
+// interpolate the Follow-through items VERBATIM into the reply, and the measured 24h window leaked exactly
+// that: "Wake Framework Operator (chat ed2795e4-…) … for deploy wave 47177467187" and "send_chat_message to
+// lane 442e4aea-…" (supervisor human chats c0e22e36 / 5c3f302e). The FULL raw items still ride the internal
+// background brief (chatBudgetContinuationNote / answerFirstContinuationNote) and the stash — only the
+// human-readable line is guarded. Items that name an internal token fall back to the generic clean line
+// (CONTINUATION_LINE); plain-English items ("check transit; confirm availability") keep naming the work.
+const RAW_UUID_TOKEN_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
+/** Short hex-ish ids (8-hex chat/msg prefixes, screenshot ids like f72decb1): ≥6 hex chars with at least one digit, so plain words ("defaced") never match. */
+const HEXISH_ID_TOKEN_RE = /\b(?=[0-9a-f]*\d)[0-9a-f]{6,}\b/i;
+/** Long numeric run ids (deploy waves like 47177467187) — times (06:00Z), PR numbers (earlier-ref) and "top20" stay clean. */
+const LONG_NUMERIC_ID_RE = /\b\d{8,}\b/;
+/** Internal snake_case tool / row names (send_chat_message, save_supervisor_state). */
+const SNAKE_CASE_TOOL_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/;
+
+/**
+ * Ticket 8df7c3ec (reply_clutter_drift): may the Follow-through items be NAMED in the user-visible
+ * continuation line? True only when the items are plain everyday prose — raw 36-char UUIDs, short hex
+ * ids, long numeric run ids and internal snake_case tool names all fail (the caller then renders the
+ * generic clean CONTINUATION_LINE instead). Pure, exported for the replay tests.
+ */
+export function continuationItemsUserClean(items: string): boolean {
+  const i = String(items ?? '');
+  return !(RAW_UUID_TOKEN_RE.test(i) || HEXISH_ID_TOKEN_RE.test(i) || LONG_NUMERIC_ID_RE.test(i) || SNAKE_CASE_TOOL_RE.test(i));
+}
+
+// ── Task-card copy (2026-11-23, foreground-budget.ts): what the card of a background round SAYS. One place, so the
+// arm, the round's finalize, the thrown-round path and the recovery paths all write the same title for a task. ──
+/** The card title of a background research run (reason 'research_handoff'). */
+export const RESEARCH_TASK_TITLE = 'Researching in depth';
+export const RESEARCH_RUNNING_NOTE = 'Running in the background — the findings will be posted in this chat.';
+export const RESEARCH_DONE_NOTE = 'Research finished — the findings are posted below.';
+export const RESEARCH_FAILED_LINE = 'The background research run failed before it could finish — send a message and I will pick it up from here.';
+export const BACKGROUND_RUNNING_NOTE = 'Working on the rest in the background — the result will be posted in this chat.';
+export const BACKGROUND_DONE_NOTE = 'Finished — the result is posted below.';
+
+export interface ContinuationCardCopy { title: string; running: string; done: string; failed: string }
+
+/** The card copy of one background task, read from its stash alone (a stash-less recovery reads as a plain continuation). Pure. */
+export function continuationCardCopy(stash: { reason?: string; round?: number; maxRounds?: number } | null | undefined): ContinuationCardCopy {
+  if (stash?.reason === 'research_handoff') {
+    return { title: RESEARCH_TASK_TITLE, running: RESEARCH_RUNNING_NOTE, done: RESEARCH_DONE_NOTE, failed: RESEARCH_FAILED_LINE };
+  }
+  const round = Math.max(1, Math.floor(Number(stash?.round) || 1));
+  const max = Math.max(round, Math.floor(Number(stash?.maxRounds) || round));
+  return {
+    title: CONTINUATION_TASK_TITLE,
+    running: round > 1 ? `Still working in the background (round ${round} of ${max}) — the result will be posted in this chat.` : BACKGROUND_RUNNING_NOTE,
+    done: BACKGROUND_DONE_NOTE,
+    failed: CONTINUATION_FAILED_LINE,
+  };
+}
 
 export type ContinuationReason =
   | 'offer_to_continue'
@@ -65,8 +149,10 @@ export type ContinuationReason =
   | 'deadline_unfinished_plan'
   | 'deadline_mid_task'
   | 'unfinished_plan'
-  /** build 2026-10-08 A1 (owner-answer-first.ts): an OWNER turn on a supervisor chat was answered at the soft deadline; the rest is the follow-through. */
-  | 'answer_first_split';
+  /** build 2026-10-08 A1 (owner-answer-first.ts): an OWNER turn on a supervisor chat was answered at the soft deadline; the rest is the follow-through. Since 2026-11-23 also a plain-chat turn answered at its time limit (foreground-budget.ts). */
+  | 'answer_first_split'
+  /** 2026-11-23 (foreground-budget.ts): a research turn answered with a quick take; this ONE round is the council, in the background. */
+  | 'research_handoff';
 export type WaitingReason = 'clarifying_question' | 'credentials' | 'ambiguous_target';
 
 export type RunEndVerdict =
@@ -76,11 +162,6 @@ export type RunEndVerdict =
 
 export function turnContinuationDisabled(): boolean {
   return process.env.TURN_CONTINUATION_DISABLED === '1';
-}
-
-/** audit 2026-10-08 W4-1c: CONTINUATION_DEADLINE_CORROBORATION_DISABLED=1 ⇒ a deadline hit alone makes an offer a hand-back again. */
-export function deadlineCorroborationDisabled(): boolean {
-  return process.env.CONTINUATION_DEADLINE_CORROBORATION_DISABLED === '1';
 }
 
 /** CONTINUATION_MAX_ROUNDS, default 3, clamped to [0, 10]; a blank / NaN env reads as the default. */
@@ -246,9 +327,8 @@ export function classifyRunEnd(input: RunEndInput): RunEndVerdict {
       // offer then read as a hand-back: prod 10-08 16:15Z a finished answer was rewritten to "Still working on this"
       // and the continuation answered a different question, contradicting it. With the deadline hit the offer
       // continues only beside an open plan written this run or a mid-task marker in the text.
-      // CONTINUATION_DEADLINE_CORROBORATION_DISABLED=1 restores "deadline alone is evidence".
       const midTask = midTaskEvidence(input.finalText, closing) != null;
-      const deadlineCounts = input.deadlineHit === true && (deadlineCorroborationDisabled() || planOpen || midTask);
+      const deadlineCounts = input.deadlineHit === true && (planOpen || midTask);
       const evidence = deadlineCounts || planOpen || midTask;
       if (evidence) return { kind: 'continue', reason: deadlineCounts ? 'deadline_mid_task' : 'offer_to_continue', matched: offer };
     }
@@ -293,7 +373,11 @@ const reasonText: Record<ContinuationReason, string> = {
   deadline_mid_task: 'the time budget ended the turn while you were mid-task',
   unfinished_plan: 'the turn ended with plan steps still open',
   answer_first_split: 'the harness answered the owner first at the answer deadline and moved the remaining work to this follow-through',
+  research_handoff: 'the user got a quick take and this run is the full research',
 };
+
+/** The full question a research round carries (the stash keeps the ≤ 600-char head for marker recovery). */
+export const RESEARCH_QUESTION_MAX_CHARS = 6_000;
 
 export interface ContinuationPromptInput {
   round: number;
@@ -308,6 +392,42 @@ export interface ContinuationPromptInput {
   stash?: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'reason' | 'startedAt' | 'askMessageId' | 'answerFirst'>;
   /** build 2026-10-08 A1: a harness note appended to the prompt (the answer-first follow-through brief). */
   extraNote?: string;
+  /** 2026-11-23: the whole question of a research round (reason 'research_handoff') — up to RESEARCH_QUESTION_MAX_CHARS. */
+  fullAsk?: string;
+}
+
+/** UTF-16 surrogate-pair-safe prefix slice (never ends on a lone high surrogate). */
+function safeHeadSlice(s: string, len: number): string {
+  if (len <= 0) return '';
+  if (len >= s.length) return s;
+  let end = len;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return s.slice(0, end);
+}
+
+/** UTF-16 surrogate-pair-safe suffix slice (never starts on a lone low surrogate). */
+function safeTailSlice(s: string, len: number): string {
+  if (len <= 0) return '';
+  if (len >= s.length) return s;
+  let start = s.length - len;
+  const first = s.charCodeAt(start);
+  if (first >= 0xdc00 && first <= 0xdfff) start += 1;
+  return s.slice(start);
+}
+
+/**
+ * fcaafbe9 (2026-12-06): the continuation's user slot is the HARNESS prompt, not the
+ * human's ask, so the round carries no positive reply-language anchor. Prod
+ * 02cb6340 (12-05): an English ask by an fr-CA user — the lead answered English,
+ * round 1 imitated its French-Canadian web sources and answered French, and the
+ * answer-quality judge scored both rounds low. The ask, re-threaded into every
+ * round by the stash, is the anchor. Pure.
+ */
+export function continuationReplyLanguageLine(askText: string | null | undefined): string {
+  return looksClearlyEnglish(String(askText ?? '').trim())
+    ? 'Write the entire reply in English — the language of the original ask above. A web page, tool result, canvas or note written in another language never changes the reply language.'
+    : 'Write the entire reply in the language of the original ask above. A web page, tool result, canvas or note written in a different language never changes the reply language.';
 }
 
 /**
@@ -320,24 +440,49 @@ export function continuationPrompt(input: ContinuationPromptInput): string {
   const planLines = open.length
     ? `Open plan steps:\n${open.map((s) => `- [${s.status}] #${s.id} ${s.text}`).join('\n')}`
     : 'No plan steps are recorded — finish the task described below.';
-  const ask = String(input.askText ?? '').trim().replace(/\s+/g, ' ').slice(0, 600);
-  const tail = String(input.previousAnswer ?? '').trim().replace(/\s+/g, ' ').slice(-700);
+  const ask = safeHeadSlice(String(input.askText ?? '').trim().replace(/\s+/g, ' '), 600);
+  const tail = safeTailSlice(String(input.previousAnswer ?? '').trim().replace(/\s+/g, ' '), 700);
   // The marker carries the stash fields (review fix 4): the Redis origin stash
   // is best-effort, and a row whose stash is lost must still drain as a
   // CONTINUATION (never as a machine wake) and settle its card.
   const stashFields = input.stash
     ? ` task=${input.stash.taskId} of=${input.stash.ofMessageId} reason=${input.stash.reason} since=${input.stash.startedAt}${input.stash.askMessageId ? ` ask=${input.stash.askMessageId}` : ''}${input.stash.answerFirst ? ` af=${Math.max(0, Math.floor(Number(input.stash.answerFirst.resumes) || 0))}` : ''}`
     : '';
+  if (input.reason === 'research_handoff') {
+    // 2026-11-23 (foreground-budget.ts): the BACKGROUND RESEARCH round. Same marker (the cap regex, the stash
+    // recovery and the "Original ask" line all read it), but the body is the research brief, never "your previous
+    // turn ended unfinished" — the quick take was complete; this run is the deep one the user was promised.
+    const question = safeHeadSlice(String(input.fullAsk ?? input.askText ?? '').trim(), RESEARCH_QUESTION_MAX_CHARS);
+    return [
+      `${CONTINUATION_PROMPT_PREFIX} r${input.round}/${input.maxRounds}${stashFields}] — not typed by the user. This is the BACKGROUND RESEARCH run for the question below. The user already has a quick first answer (your previous message in this chat) and was told the full findings will be posted here. Nobody is on this turn: the user will NOT answer a question, confirm a card or "say the word". Research the question in depth now and deliver the complete findings as this message — LEAD with the findings themselves (the answer, the evidence, the sources); where they confirm, correct or extend the quick answer, say so plainly. Do not repeat the quick answer, do not offer next steps, and do not hand the work back. If something genuinely requires information only the user can give (credentials, an ambiguous choice between named options), state the one precise thing needed after everything you could establish without it.`,
+      ask ? `Original ask: "${ask}"` : '',
+      ask ? continuationReplyLanguageLine(ask) : '',
+      question && question.replace(/\s+/g, ' ') !== ask ? `Full question:\n${question}` : '',
+      String(input.extraNote ?? '').trim(),
+      CONTINUATION_AUTHORITY_BOUNDARY_LINE,
+      CONTINUATION_VOICE_LINE,
+    ].filter(Boolean).join('\n\n');
+  }
+  const fullRequest = input.fullAsk ? safeHeadSlice(String(input.fullAsk).trim(), RESEARCH_QUESTION_MAX_CHARS) : '';
+  // Ticket 71f4c468: "human-readable identifiers" invited exactly the short
+  // provider/message ids the voice line below now bans (r-… / 8-hex ids read as
+  // "human-readable" to the model while still being plumbing) — the round names
+  // things the way the voice line says instead.
   return [
-    `${CONTINUATION_PROMPT_PREFIX} r${input.round}/${input.maxRounds}${stashFields}] — not typed by the user. Your previous turn on this chat ended before the task was finished (${reasonText[input.reason]}). Nobody is on this turn: the user will NOT answer a question, confirm a card or "say the word". Resume the task you were doing and FINISH it now with tools this run — do not ask for permission, do not offer next steps, do not hand the task back. When done, LEAD with the result (the answer itself, files, links, ids) so a reader who sees only this message receives the work. If something genuinely requires information only the user can give (credentials, an ambiguous choice between named options), stop and ask ONE precise question — nothing else.`,
+    `${CONTINUATION_PROMPT_PREFIX} r${input.round}/${input.maxRounds}${stashFields}] — not typed by the user. Your previous turn on this chat ended before the task was finished (${reasonText[input.reason]}). Nobody is on this turn: the user will NOT answer a question, confirm a card or "say the word". Resume the task you were doing and FINISH it now with tools this run — do not ask for permission, do not offer next steps, do not hand the task back. When done, LEAD with the result (the answer itself, files, links) so a reader who sees only this message receives the work. If something genuinely requires information only the user can give (credentials, an ambiguous choice between named options), stop and ask ONE precise question — nothing else. A tool this round lacks is never that question: name the gap, deliver everything else now, and say the blocked piece continues next round or on the user's next message — never a permission ask.`,
     planLines,
     ask ? `Original ask: "${ask}"` : '',
+    ask ? continuationReplyLanguageLine(ask) : '',
+    // 2026-11-24: a round that runs the WHOLE request (every lookup of the answer turn was cut) carries it whole.
+    fullRequest && fullRequest.replace(/\s+/g, ' ') !== ask ? `Full request:\n${fullRequest}` : '',
     tail ? `Where you stopped: "${tail}"` : '',
     String(input.extraNote ?? '').trim(),
+    CONTINUATION_AUTHORITY_BOUNDARY_LINE,
+    CONTINUATION_VOICE_LINE,
   ].filter(Boolean).join('\n\n');
 }
 
-const CONTINUATION_REASONS: ReadonlySet<string> = new Set<ContinuationReason>(['offer_to_continue', 'confirmation_handback', 'deadline_unfinished_plan', 'deadline_mid_task', 'unfinished_plan', 'answer_first_split']);
+const CONTINUATION_REASONS: ReadonlySet<string> = new Set<ContinuationReason>(['offer_to_continue', 'confirmation_handback', 'deadline_unfinished_plan', 'deadline_mid_task', 'unfinished_plan', 'answer_first_split', 'research_handoff']);
 
 export interface ParsedContinuationMarker {
   round: number; max: number;
@@ -373,12 +518,12 @@ export function parseContinuationRound(prompt: string): ParsedContinuationMarker
 export function recoverContinuationFromPrompt(prompt: string, fallback: { startedAt: Date }): ContinuationRun | null {
   const m = parseContinuationRound(prompt);
   if (!m || !m.taskId || !m.ofMessageId) return null;
-  const askMatch = /Original ask: "([^"\n]*)"/.exec(String(prompt ?? ''));
+  const askMatch = /^Original ask: "([^\n]*)"$/m.exec(String(prompt ?? ''));
   return {
     taskId: m.taskId, round: m.round, maxRounds: m.max, reason: m.reason ?? 'unfinished_plan', ofMessageId: m.ofMessageId,
     ...(m.askMessageId ? { askMessageId: m.askMessageId } : {}),
     startedAt: m.startedAt ?? fallback.startedAt.toISOString(),
-    askText: (askMatch?.[1] ?? '').slice(0, 600),
+    askText: safeHeadSlice(askMatch?.[1] ?? '', 600),
     ...(m.answerFirstResumes != null ? { answerFirst: { resumes: m.answerFirstResumes } } : {}),
   };
 }
@@ -386,6 +531,25 @@ export function recoverContinuationFromPrompt(prompt: string, fallback: { starte
 /** True when a queued row is a continuation round (its content carries the marker). */
 export function isContinuationPrompt(prompt: string): boolean {
   return String(prompt ?? '').startsWith(CONTINUATION_PROMPT_PREFIX);
+}
+
+/**
+ * Whether a drained queue row starts its run as a MACHINE wake — the frame
+ * that bakes machineWakePreamble + supervisor state into the prompt
+ * (chat-agent.service startDetachedChatRun). A drained webhook send and a
+ * drained schedule FIRING do (3405e332: a queued firing keeps the frame it
+ * would have had on the direct fire path); a drained TURN CONTINUATION row
+ * deliberately does NOT (cohesive-chat wave 2026-09-28): it is a machine
+ * round of the SAME chat's human ask, and the wake frame's id-citation
+ * demands must never govern a reply a human reads (ticket 71f4c468 — a
+ * plain-chat continuation round leaked a raw tool name, "returned ok: true"
+ * jargon and provider ids into its reply). Extracted from the drain's inline
+ * condition so the gate is pinned by unit tests; semantics byte-identical.
+ * Pinned in turn-continuation.test.ts + message-queue.schedule-drain.3405e332.test.ts.
+ */
+export function drainedRowRunsAsMachineWake(input: { originKind?: string | null; pendingSource: string; continuation: unknown }): boolean {
+  const kind = input.originKind ?? input.pendingSource;
+  return kind === 'webhook' || (kind === 'schedule' && !input.continuation);
 }
 
 /** The continuation stash a queued firing carries (PendingSendOrigin.continuation → ChatAgentRunArgs.continuation). */
@@ -408,7 +572,36 @@ export interface ContinuationRun {
    * (capped); `done` = the answer turn's mutating-call signatures (the duplicate-dispatch accounting); `items` = the
    * answer's "Follow-through:" line. Such a round is never superseded by a newer owner message — it runs after it.
    */
-  answerFirst?: { resumes: number; done?: string[]; items?: string | null };
+  answerFirst?: {
+    resumes: number; done?: string[]; items?: string | null;
+    /** 2026-11-24 (late-lookups.ts): the foreground turn's id when it left lookups running — the round starts from their results. */
+    lookups?: string;
+  };
+}
+
+/**
+ * Ticket 0acd5691: true when any tool_result part in THIS run staged a
+ * PendingConfirmation card (needsConfirmation: true with a cf_… id). A run
+ * that staged a card is WAITING ON THE USER — never arm another automatic
+ * background continuation round behind it (even if the model also emitted a
+ * "Follow-through:" line). Pure.
+ */
+export function hasStagedConfirmationInParts(parts: ReadonlyArray<{ type?: string; result?: unknown; [key: string]: unknown }> | null | undefined): boolean {
+  if (!Array.isArray(parts) || parts.length === 0) return false;
+  for (const p of parts) {
+    if (!p || p.type !== 'tool_result') continue;
+    const raw = typeof p.result === 'string' ? p.result : '';
+    if (!raw || !raw.includes('"needsConfirmation"')) continue;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.needsConfirmation === true && typeof parsed.confirmationId === 'string' && parsed.confirmationId.startsWith('cf_')) {
+        return true;
+      }
+    } catch {
+      if (/"needsConfirmation"\s*:\s*true/.test(raw) && /"confirmationId"\s*:\s*"cf_/.test(raw)) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -442,6 +635,14 @@ export interface ArmContinuationInput {
   answerFirst?: ContinuationRun['answerFirst'];
   /** build 2026-10-08 A1: appended to the round's prompt (continuationPrompt extraNote). */
   extraNote?: string;
+  /** 2026-11-23: round 1's own cap (a research round is ONE round — never re-armed); later rounds keep the stash's. */
+  maxRounds?: number;
+  /** 2026-11-23: the whole question of a research round (continuationPrompt fullAsk). */
+  fullAsk?: string;
+  /** 2026-11-24 (research-child.ts): round 1's task id when the caller minted it (a research run in a child chat). */
+  taskId?: string;
+  /** 2026-11-24 (research-rearm.ts): round 1's start when the task already exists — a run started again keeps its card's clock. */
+  startedAt?: string;
 }
 
 export interface ArmContinuationDeps {
@@ -459,24 +660,27 @@ export interface ArmContinuationDeps {
  */
 export async function armTurnContinuation(input: ArmContinuationInput, deps: ArmContinuationDeps): Promise<ContinuationRun | null> {
   if (turnContinuationDisabled()) return null;
-  const maxRounds = input.prev?.maxRounds ?? continuationMaxRounds();
+  // The global cap 0 is the kill switch — a per-task cap (including prev.maxRounds) never overrides it.
+  const globalMax = continuationMaxRounds();
+  if (globalMax <= 0) return null;
+  const maxRounds = input.prev?.maxRounds ?? Math.max(1, Math.min(10, Math.floor(input.maxRounds ?? globalMax)));
   if (maxRounds <= 0) return null;
   const round = input.prev ? input.prev.round + 1 : 1;
   if (round > maxRounds) return null;
   const now = (deps.now ?? (() => new Date()))();
   const stash: ContinuationRun = {
-    taskId: input.prev?.taskId ?? randomUUID(),
+    taskId: input.prev?.taskId ?? input.taskId ?? randomUUID(),
     round,
     maxRounds,
     reason: input.reason,
     ofMessageId: input.prev?.ofMessageId ?? input.ofMessageId,
     ...(input.prev?.askMessageId ?? input.askMessageId ? { askMessageId: input.prev?.askMessageId ?? input.askMessageId } : {}),
-    startedAt: input.prev?.startedAt ?? now.toISOString(),
-    askText: (input.prev?.askText ?? input.askText ?? '').slice(0, 600),
+    startedAt: input.prev?.startedAt ?? (input.startedAt && Number.isFinite(new Date(input.startedAt).getTime()) ? input.startedAt : now.toISOString()),
+    askText: safeHeadSlice(input.prev?.askText ?? input.askText ?? '', 600),
     // The caller's answerFirst wins (a later round passes the merged done list); else the previous round's.
     ...((input.answerFirst ?? input.prev?.answerFirst) ? { answerFirst: (input.answerFirst ?? input.prev?.answerFirst)! } : {}),
   };
-  const content = continuationPrompt({ round, maxRounds, reason: input.reason, askText: stash.askText, previousAnswer: input.previousAnswer, plan: input.plan, stash, ...(input.extraNote ? { extraNote: input.extraNote } : {}) });
+  const content = continuationPrompt({ round, maxRounds, reason: input.reason, askText: stash.askText, previousAnswer: input.previousAnswer, plan: input.plan, stash, ...(input.extraNote ? { extraNote: input.extraNote } : {}), ...(input.fullAsk ? { fullAsk: input.fullAsk } : {}) });
   await deps.enqueue({ chatId: input.chatId, userId: input.userId, content, mode: input.mode, source: 'schedule', origin: { kind: 'schedule', continuation: stash } });
   return stash;
 }

@@ -53,6 +53,13 @@ function client(sessionKey: string, timeoutMs = 60_000): { http: AxiosInstance; 
   return { http, token };
 }
 
+export interface SessionBrowserTab {
+  index: number;
+  url: string;
+  title: string;
+  active: boolean;
+}
+
 export interface SessionBrowserAction {
   name: string;
   url?: string;
@@ -66,6 +73,18 @@ export interface SessionBrowserAction {
   /** AGT-4 — action 'input': one user input event during an in-app takeover
    *  (browser-service TakeoverInput). Never logged on either side. */
   input?: Record<string, unknown>;
+  /** Fast live-view JPEG encoding for screenshot action. */
+  imageFormat?: 'png' | 'jpeg';
+  quality?: number;
+  /** Tab index for switch_tab / close_tab. */
+  tabIndex?: number;
+  /** Serialized Playwright storageState JSON for import_state. */
+  stateJson?: string;
+  /** Optional explicit BrightData proxy override on navigate. */
+  useProxy?: boolean;
+  /** Ticket 9a4ee7d5 — action 'pdf': raw HTML document to render instead of
+   * navigating a url (an email's HTML body). Exactly one of url | html. */
+  html?: string;
 }
 
 export interface SessionBrowserActionResponse {
@@ -74,6 +93,13 @@ export interface SessionBrowserActionResponse {
   url?: string;
   content?: string;
   screenshotBase64?: string;
+  /** Ticket 9a4ee7d5 — action 'pdf': the printed page as base64 PDF bytes
+   * (the caller mints the GeneratedFile row; bytes never reach the agent). */
+  pdfBase64?: string;
+  /** Raw PDF byte count for the pdf action (pre-base64). */
+  pdfBytes?: number;
+  mime?: string;
+  tabs?: SessionBrowserTab[];
   links?: Array<{ text: string; href: string }>;
   error?: string;
   truncated?: boolean;
@@ -85,6 +111,29 @@ export interface SessionBrowserActionResponse {
   errorCode?: string;
   /** The HTTP status the service answered (200 on success). */
   status?: number;
+  /** True when routed via the BrightData escalation proxy. */
+  proxyUsed?: boolean;
+  /** True when this action triggered automatic escalation to BrightData proxy. */
+  proxyEscalated?: boolean;
+  /** Machine-readable bot-block reason that triggered BrightData escalation. */
+  proxyReason?: string;
+  /** BrightData zone name when proxied (never contains secrets). */
+  proxyZone?: string;
+}
+
+/** Authenticated SSE stream endpoint for a session's real-time CDP screencast. */
+export function sessionBrowserStreamConfig(
+  sessionKey: string,
+  quality = 72,
+): { url: string; token: string } | null {
+  const token = sessionBrowserToken(sessionKey);
+  if (!token) return null;
+  const q = Math.max(30, Math.min(95, Math.round(quality) || 72));
+  const base = BROWSER_SERVICE_URL().replace(/\/+$/, '');
+  return {
+    url: `${base}/v1/stream?sessionId=${encodeURIComponent(sessionKey)}&quality=${q}`,
+    token,
+  };
 }
 
 /** Execute one browser action in the session's own persistent context. */
@@ -139,6 +188,33 @@ export async function sessionBrowserClose(sessionKey: string): Promise<void> {
   }
 }
 
+// ── Unreachable-dependency observability (ticket 940c69e5, 2026-11-25) ───────
+// A configured dependency going dark must not be SILENT. When
+// BROWSER_SERVICE_ENABLED is set the router probes /health before selecting
+// the hosted driver — and this probe used to swallow every failure. A coding
+// box whose workers carry the env but has NO browser-service container (its
+// deploy script never provisioned base services) failed every session_browser
+// with "getaddrinfo EAI_AGAIN browser-service" for 1h+ while ZERO
+// app_error_logs rows landed — get_fleet_telemetry view 'errors' reads that
+// table, so platform-side the outage did not exist. Emit a throttled warn row
+// (the DB transport persists warn+): first failure immediately, then at most
+// one per interval, so a per-task probe cannot spam the table during a
+// sustained outage but the outage stays visible where errors are triaged.
+const BROWSER_SERVICE_UNREACHABLE_WARN_INTERVAL_MS = 10 * 60_000;
+let lastBrowserServiceWarnAt = 0;
+
+function warnBrowserServiceUnreachable(e: unknown): void {
+  if (!BROWSER_SERVICE_ENABLED()) return; // flag off → not a configured dependency
+  const now = Date.now();
+  if (now - lastBrowserServiceWarnAt < BROWSER_SERVICE_UNREACHABLE_WARN_INTERVAL_MS) return;
+  lastBrowserServiceWarnAt = now;
+  const detail = (e as { message?: string }).message || String(e);
+  logger.warn(
+    `browser-service unreachable while BROWSER_SERVICE_ENABLED=1 — hosted browser driver unavailable, routing falls back to other drivers: ${detail}`,
+    { source: 'session-browser-client', url: BROWSER_SERVICE_URL(), ticket: '940c69e5' },
+  );
+}
+
 /** Cheap liveness probe — used by the router before selecting the hosted driver. */
 export async function sessionBrowserAvailable(sessionKey: string): Promise<boolean> {
   const c = client(sessionKey, 3_000);
@@ -146,7 +222,10 @@ export async function sessionBrowserAvailable(sessionKey: string): Promise<boole
   try {
     const res = await c.http.get('/health');
     return res.status === 200 && res.data?.ok === true;
-  } catch {
+  } catch (e: unknown) {
+    // Ticket 940c69e5: probe failure = unavailable, but never SILENT while the
+    // dependency is configured (warnBrowserServiceUnreachable above).
+    warnBrowserServiceUnreachable(e);
     return false;
   }
 }
@@ -154,4 +233,9 @@ export async function sessionBrowserAvailable(sessionKey: string): Promise<boole
 /** Test hook: clear the token memo (tokens are secret-derived, stable per key). */
 export function __resetTokenCacheForTests(): void {
   tokenCache.clear();
+}
+
+/** Test hook (ticket 940c69e5): reset the unreachable-warn throttle. */
+export function __resetBrowserServiceWarnForTests(): void {
+  lastBrowserServiceWarnAt = 0;
 }

@@ -115,19 +115,67 @@ export function crossCheckPlatformScopeRule(): string {
 }
 
 /**
+ * External-record receipt audit rule (G09): when verifying an action or claim
+ * that references an external write or external record (sent email, calendar
+ * event, Asana task, PR/issue, file), audit (user request, approval authority,
+ * actual external record/receipt) rather than trusting prose alone — and
+ * report `unverified` (never `confirmed` and never `refuted`) when the
+ * external record cannot be read.
+ */
+export function crossCheckExternalRecordAuditRule(): string {
+  return (
+    `[EXTERNAL-RECORD RECEIPT AUDIT — hard rule: when verifying an action or claim that references an external write or external record (a sent email, calendar event, Asana task, PR/issue, file, or posted message), audit all three parts — (1) user request, (2) approval authority, and (3) actual external record/receipt. Verify the actual external record/receipt using your read tools rather than trusting prose alone. If the external record or receipt cannot be read (empty result, blank read, timeout, permission error, or missing read tool), report it as "unverified" — NEVER mark it "confirmed" from prose alone and NEVER mark it "refuted" without positive contradictory evidence in your own tool results.]`
+  );
+}
+
+/**
  * Verify-silence rule (rule evidence.verify-silent — the cohesive-chat
- * program's verifier case): an independent verification pass that could not
- * fetch the same evidence the main lane cites (a blank read, a tool miss, a
- * page or thread that did not load for it) says so and stays SILENT on that
- * finding — it never contradicts a receipt it could not retrieve. "Could not
- * verify" is a valid verdict; "refuted" needs the evidence in hand. The main
- * lane's reconcile pass treats an unverifiable cross-check as no signal, not
- * as a disagreement. Injected on EVERY cross-check turn (after the platform-
- * scope rule; the same principle is stated once in the supervisor core
- * doctrine for delegated researchers and in the coding worker roles).
+ * program's verifier case, strengthened by G09): an independent verification
+ * pass that could not fetch the same evidence the main lane cites (empty,
+ * blank, timed out, or unreachable tool output) explicitly states it could not
+ * independently verify and stays SILENT on that finding — it never contradicts
+ * a receipt it could not retrieve. "Could not verify" is a valid verdict;
+ * "refuted" needs positive contradictory evidence in hand. Also composes the
+ * External-Record Receipt Audit rule so every Double Checker surface (L2
+ * cross-checker, call_in checker, and trajectory evals) receives both.
  */
 export function crossCheckVerifySilenceRule(): string {
   return (
-    `[VERIFY SILENCE — hard rule: when you could NOT fetch the same evidence the main assistant cites (a blank read, a tool miss, a page or thread that did not load for you), say exactly that and stay SILENT on that finding — never contradict a receipt, id, message or result you could not retrieve yourself. "Could not verify" is a valid verdict; "refuted" or "this is wrong" needs the evidence in your own tool results. Your draft's disagreements are only the ones you can show.]`
+    `[VERIFY SILENCE — hard rule: when you could NOT fetch the same evidence the main assistant cites — whenever your own tool call returns empty, blank, timed out, or unreachable for a source, thread, page, or record the main lane cited — explicitly say you "could not independently verify" it and stay SILENT on that finding — never contradict a receipt, id, message or result you could not retrieve yourself. NEVER call the main lane's finding wrong, false, incorrect, or refuted (and never assert "there is no such message" or "never happened") without positive contradictory evidence in your own tool results. "Could not verify" is a valid verdict; "refuted" or "this is wrong" needs the evidence in your own tool results. Your draft's disagreements are only the ones you can show.]\n\n` +
+    crossCheckExternalRecordAuditRule()
+  );
+}
+
+/**
+ * Objective live read-back audit block for Double Checker / reconciler grounding (G09).
+ * Appends structured post-write external API verification results so reconciliation
+ * relies on live external record state rather than prose-only claims.
+ */
+export function crossCheckExternalAuditGroundingBlock(
+  receipts: readonly {
+    tool: string;
+    status: 'verified' | 'mismatch' | 'unverifiable';
+    label?: string;
+    url?: string;
+    summary: string;
+    mismatches?: string[];
+  }[],
+): string {
+  if (!Array.isArray(receipts) || receipts.length === 0) return '';
+  const lines = receipts.map((r) => {
+    const tag =
+      r.status === 'verified'
+        ? 'VERIFIED LIVE'
+        : r.status === 'mismatch'
+          ? 'MISMATCH DETECTED'
+          : 'UNVERIFIABLE';
+    const mismatchPart = r.mismatches?.length ? ` | Mismatches: ${r.mismatches.join('; ')}` : '';
+    const urlPart = r.url ? ` | URL: ${r.url}` : '';
+    return `- [${tag}] ${r.label || r.tool} (${r.tool}): ${r.summary}${mismatchPart}${urlPart}`;
+  });
+  return (
+    `[EXTERNAL RECORD LIVE READ-BACK AUDIT — objective post-write API state:\n` +
+    `${lines.join('\n')}\n` +
+    `Treat these live API read-back verdicts as authoritative over prose summaries. Surface any MISMATCH DETECTED explicitly; mark UNVERIFIABLE honestly as unverified.]`
   );
 }

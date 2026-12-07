@@ -91,6 +91,7 @@ export function createFakePrisma() {
     user: table(),
     pendingChatMessage: table(),
     iMessageAgent: table(),
+    contextStoreEntry: table([['namespacePath', 'key']], { expiresAt: null }),
     async $transaction(ops: Array<Promise<unknown>>) { return Promise.all(ops); },
   };
   return db;

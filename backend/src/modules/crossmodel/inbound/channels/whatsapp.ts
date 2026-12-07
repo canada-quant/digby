@@ -24,6 +24,7 @@
 import axios from 'axios';
 import logger from '../../../../utils/logger';
 import type { InboundAttachment, InboundMessage } from '../inbound.types';
+import { normalizeGroupId } from '../group-privacy';
 import { splitForChannel } from './slack';
 
 export const GRAPH_API = 'https://graph.facebook.com/v21.0';
@@ -96,19 +97,30 @@ export function parseWhatsAppWebhook(body: any, ourPhoneNumberId: string, now = 
         if (!content) continue;
         const ts = Number(m.timestamp);
         const name = names.get(from) || '';
+        const rawGroupId =
+          typeof m?.group_id === 'string' && m.group_id.trim()
+            ? normalizeGroupId(m.group_id)
+            : typeof m?.context?.group_id === 'string' && m.context.group_id.trim()
+              ? normalizeGroupId(m.context.group_id)
+              : '';
+        const hasGroupField = Boolean(m?.group_id || m?.context?.group_id);
+        const isGroup = hasGroupField;
         out.push({
           channel: 'whatsapp',
           providerMessageId: id,
-          externalThreadId: from,
+          externalThreadId: isGroup ? `group:${rawGroupId || 'unknown'}` : from,
           externalUserId: from,
           ...(name ? { senderLabel: name } : {}),
           text: content.text,
           ...(content.attachments.length ? { attachments: content.attachments } : {}),
           receivedAt: Number.isFinite(ts) && ts > 0 ? new Date(ts * 1000) : now,
-          replyTarget: { channel: 'whatsapp', to: from, phoneNumberId, contextMessageId: id },
-          threadLabel: name || `+${from}`,
-          isPublic: false,
-          unknownSenderPolicy: 'hint',
+          replyTarget: isGroup
+            ? { channel: 'whatsapp', to: rawGroupId, phoneNumberId, contextMessageId: id, isGroup: true, ...(rawGroupId ? { groupId: rawGroupId } : {}) }
+            : { channel: 'whatsapp', to: from, phoneNumberId, contextMessageId: id },
+          threadLabel: isGroup ? (rawGroupId ? `Group ${rawGroupId}` : 'WhatsApp group') : (name || `+${from}`),
+          isPublic: isGroup,
+          ...(isGroup ? { isGroup: true, ...(rawGroupId ? { groupId: rawGroupId } : {}) } : {}),
+          unknownSenderPolicy: isGroup ? 'ignore' : 'hint',
         });
       }
     }
@@ -117,9 +129,12 @@ export function parseWhatsAppWebhook(body: any, ourPhoneNumberId: string, now = 
 }
 
 /** Send a text reply (quoting the message answered). True only when Meta accepted every chunk. */
-export async function whatsappSend(target: { to: string; phoneNumberId: string; contextMessageId?: string }, text: string): Promise<boolean> {
+export async function whatsappSend(
+  target: { to: string; phoneNumberId: string; contextMessageId?: string; isGroup?: boolean },
+  text: string,
+): Promise<boolean> {
   const { token } = whatsappInboundConfig();
-  if (!token) return false;
+  if (!token || !target.to) return false;
   const chunks = splitForChannel(String(text ?? ''), WHATSAPP_CHUNK);
   for (let i = 0; i < chunks.length; i++) {
     try {
@@ -127,7 +142,7 @@ export async function whatsappSend(target: { to: string; phoneNumberId: string; 
         `${GRAPH_API}/${encodeURIComponent(target.phoneNumberId)}/messages`,
         {
           messaging_product: 'whatsapp',
-          recipient_type: 'individual',
+          recipient_type: target.isGroup ? 'group' : 'individual',
           to: target.to,
           type: 'text',
           text: { preview_url: false, body: chunks[i] },

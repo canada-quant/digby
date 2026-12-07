@@ -117,26 +117,26 @@ export async function enqueueChatMessage(args: {
       `Message queue is full for this chat (${MAX_QUEUE_DEPTH} pending) — wait for the active run to finish and drain it, then resend.`,
     );
   }
-  const row = await prisma.pendingChatMessage.create({
-    data: {
-      chatId: args.chatId,
-      userId: args.userId,
-      content: sanitizePgText(args.content),
-      mode: args.mode ?? null,
-      source: args.source,
-      ...(args.uploadIds?.length ? { uploadIds: sanitizePgJson(args.uploadIds) } : {}),
-    },
-  });
   if (args.uploadIds?.length) {
-    // Queued attachments (ac65d51e): blobs normally live 15 min — a 20-deep
-    // FIFO of minutes-long runs can dwell far longer, so stretch each staged
-    // blob to the origin-stash horizon. Best-effort: a Redis hiccup leaves the
-    // default TTL and the drain annotates any expiry honestly.
+    // Queued attachments (ac65d51e): extend staged blob Redis TTLs BEFORE the
+    // row lands in Postgres so a concurrent drainer never sees expiring blobs
+    // and never races ahead of the origin-stash write below. Best-effort: a
+    // Redis hiccup leaves the default TTL and the drain annotates expiry.
     const { attachmentKey } = await import('../upload.controller');
     await Promise.all(
       args.uploadIds.map((id) => redisClient.expire(attachmentKey(id), ORIGIN_STASH_TTL_SEC).catch(() => 0)),
     );
   }
+  const row = await prisma.pendingChatMessage.create({
+    data: {
+      chatId: args.chatId,
+      userId: args.userId,
+      content: sanitizePgText(args.content), // ticket f62012e3: text column rejects NUL; queued agent/user text must never bounce the enqueue
+      mode: args.mode ?? null,
+      source: args.source,
+      ...(args.uploadIds?.length ? { uploadIds: sanitizePgJson(args.uploadIds) } : {}),
+    },
+  });
   if (args.origin) {
     await redisClient
       .set(originStashKey(row.id), JSON.stringify(args.origin), { EX: ORIGIN_STASH_TTL_SEC })
@@ -173,9 +173,21 @@ async function coalesceIntoSameSender(
     let o: PendingSendOrigin | null = null;
     try { o = JSON.parse(raw) as PendingSendOrigin; } catch { continue; }
     if (o?.kind !== 'agent' || o.sourceChatId !== sender) continue;
-    const merged = `${r.content}\n\n${COALESCED_FOLLOW_UP_PREFIX} ${sender.slice(0, 8)}, queued ${new Date().toISOString()} while this chat's queue was full (${MAX_QUEUE_DEPTH} pending) — read both parts as one report]\n${sanitizePgText(args.content)}`;
-    if (merged.length > QUEUE_COALESCE_MAX_CHARS) return null;
-    await prisma.pendingChatMessage.update({ where: { id: r.id }, data: { content: merged } });
+    const suffix = `\n\n${COALESCED_FOLLOW_UP_PREFIX} ${sender.slice(0, 8)}, queued ${new Date().toISOString()} while this chat's queue was full (${MAX_QUEUE_DEPTH} pending) — read both parts as one report]\n${sanitizePgText(args.content)}`; // ticket f62012e3 (cross-family review): a poisoned follow-up must never throw the coalesce back into the 409 message-loss path
+    if (r.content.length + suffix.length > QUEUE_COALESCE_MAX_CHARS) return null;
+    if (typeof (prisma as any).$executeRaw === 'function') {
+      // Atomic SQL append: prevents lost updates under concurrent coalesces
+      // and skips cleanly (0 rows updated) if a drainer just consumed the row
+      // or another coalesce pushed it past QUEUE_COALESCE_MAX_CHARS.
+      const updated = await prisma.$executeRaw`
+        UPDATE "pending_chat_messages"
+        SET "content" = "content" || ${suffix}
+        WHERE "id" = ${r.id}
+          AND char_length("content") + char_length(${suffix}) <= ${QUEUE_COALESCE_MAX_CHARS}`;
+      if (Number(updated) <= 0) continue;
+    } else {
+      await prisma.pendingChatMessage.update({ where: { id: r.id }, data: { content: `${r.content}${suffix}` } });
+    }
     const ahead = await prisma.pendingChatMessage.count({ where: { chatId: args.chatId, createdAt: { lt: r.createdAt } } }).catch(() => 0);
     return { id: r.id, position: Math.min(pendingCount, ahead + 1), coalesced: true };
   }
@@ -307,18 +319,24 @@ export async function deletePending(id: string): Promise<void> {
  * with no ids keeps the plain create (no transaction is opened needlessly).
  */
 export async function createMessagesConsumingPending(args: {
-  messages: Array<{ chatId: string; role: string; content: string; metadata?: object; parts?: unknown }>;
+  messages: Array<{ chatId: string; role: string; content: string; metadata?: object }>;
   pendingIds: string[];
 }): Promise<Array<{ id: string; createdAt: Date }>> {
   const { messages, pendingIds } = args;
-  const safeData = (data: { chatId: string; role: string; content: string; metadata?: object; parts?: unknown }) => {
-    const { parts: incomingParts, ...rest } = data;
-    const rawParts = Array.isArray(incomingParts) && incomingParts.length ? incomingParts : null;
+  // ticket f62012e3: the DRAIN path's caller passes raw user text + userMetadata
+  // (attachment filenames!) straight through — sanitize at the create boundary so
+  // every caller is covered; a 22P05 inside the tx would roll back the consume and
+  // re-drain the same poisoned row forever.
+  const safeData = (data: { chatId: string; role: string; content: string; metadata?: object; parts?: unknown[] }) => {
+    // parts destructured OUT of the base spread so the sanitized override fully
+    // owns its type — `unknown[]` fails Prisma's InputJsonValue (CI Backend
+    // type-check at 656884df4); object[] is the module idiom for parts.
+    const { parts: rawParts, ...rest } = data;
     return {
       ...rest,
       content: sanitizePgText(data.content),
-      ...(data.metadata ? { metadata: sanitizePgJson(data.metadata) as object } : {}),
-      ...(rawParts ? { parts: sanitizePgJson(rawParts) as unknown as object[] } : {}),
+      ...(data.metadata ? { metadata: sanitizePgJson(data.metadata) } : {}),
+      ...(rawParts ? { parts: sanitizePgJson(rawParts) as unknown as object[] } : {}), // ticket f62012e3 (cross-family review): future callers may pass parts — the boundary covers them
     };
   };
   if (!pendingIds.length) {
@@ -358,6 +376,46 @@ export async function consumeDrainedPendingRows(pendingIds: string[] | undefined
   await Promise.all(ids.map((id) => redisClient.del(originStashKey(id)).catch(() => 0)));
   await clearDrainAttempts(ids);
 }
+
+/**
+ * Ticket 0acd5691: cancel any queued turn-continuation rounds for `chatId`
+ * (source 'schedule' whose Redis origin carries `continuation`, or whose body
+ * starts with the continuation marker). Called when the owner confirms a
+ * staged confirmation card in the UI so a stale queued continuation round
+ * never races with or contradicts the confirmed action. Never touches user
+ * queued messages, agent sends, webhooks, or regular scheduled wakes.
+ * Best-effort: returns the number of dropped continuation rows.
+ */
+export async function cancelPendingContinuationsForChat(chatId: string): Promise<number> {
+  if (!chatId) return 0;
+  try {
+    const rows = await prisma.pendingChatMessage.findMany({
+      where: { chatId, source: 'schedule' },
+      select: { id: true, content: true },
+      take: MAX_QUEUE_DEPTH,
+    });
+    if (!rows.length) return 0;
+    const toDrop: string[] = [];
+    for (const r of rows) {
+      let isCont = /\[(?:HARNESS|TURN) CONTINUATION\b/.test(r.content || '');
+      if (!isCont) {
+        try {
+          const raw = await redisClient.get(originStashKey(r.id));
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.continuation) isCont = true;
+          }
+        } catch { /* best-effort */ }
+      }
+      if (isCont) toDrop.push(r.id);
+    }
+    if (!toDrop.length) return 0;
+    await consumeDrainedPendingRows(toDrop);
+    return toDrop.length;
+  } catch {
+    return 0;
+  }
+}
 /**
  * DRAIN ATTEMPT BOUND — companion to consume-at-persist (MERGE-1 kill-window
  * fix, 2026-11-05). Consuming at persist is what makes a killed delivery LOSE
@@ -391,6 +449,34 @@ export async function consumeDrainedPendingRows(pendingIds: string[] | undefined
  * and a permanent one cannot spin.
  */
 const drainAttemptKey = (id: string) => `chat:pendingattempt:${id}`;
+/**
+ * Fleet-wide consecutive-trip counter (ticket 6912a43a, 2026-11-13).
+ *
+ * The local `drainTrips` map is per-PROCESS. A row whose persist fails
+ * deterministically is retried by whichever worker's sweep/nudge/finally
+ * reaches it first, and production runs SEVERAL backend processes (web +
+ * worker across boxes) that all restart every few hours on the deploy wave —
+ * so every process kept tripping its own "first" trip and announcing at warn:
+ * measured 2026-11-12, ONE queue row (cmwaif5vs000101kbayigujhe) produced 57
+ * warn rows in 36 h, every single one reading "consecutive trip 1", in
+ * 6–7-minute pairs (two processes) recurring every ~1.5–2.5 h (restarts).
+ * The a9f1f326 "announce ONCE" promise was true only per process.
+ *
+ * This key carries the CONSECUTIVE-TRIP count in Redis so it survives restarts
+ * and is shared by every process; the announce decision reads it through a
+ * SET NX latch (below) so exactly ONE process fleet-wide ever warns per
+ * undelivered-row episode. Both are backstops for the LOCAL state, never
+ * authorities: a Redis error fails OPEN to the local count (the cooldown
+ * itself is enforced by the in-process ledger, which cannot fail).
+ */
+const drainTripKey = (id: string) => `chat:pendingtripcount:${id}`;
+/**
+ * The one-warn latch: SET NX wins for exactly one process per episode. Cleared
+ * by CONSUME together with every other piece of the row's failure history, so
+ * a row that recovers and later fails again announces itself afresh (the
+ * honest reset a9f1f326 gave the single-process case).
+ */
+const drainAnnounceKey = (id: string) => `chat:pendingannounce:${id}`;
 /** Cross-instance backstop window (the local ledger is the authority). */
 const DRAIN_ATTEMPT_TTL_SEC = 60 * 5;
 /** Immediate-chain attempts before the drain stops starting runs for one row. */
@@ -425,6 +511,13 @@ const DRAIN_COOLDOWN_MAX_MS = 30 * 60_000;
  * leak rows.
  */
 const DRAIN_TRIP_RETENTION_MS = 24 * 60 * 60_000;
+/**
+ * Redis TTL for the fleet-wide trip count and announce latch (6912a43a) — the
+ * same 24 h retention as the local `drainTrips` history, in seconds. Redis
+ * expires what consume would have cleared anyway, so an unconsumed row's
+ * backstop state can never outlive the episode it describes.
+ */
+const DRAIN_TRIP_TTL_SEC = 24 * 60 * 60;
 /**
  * Local ledger entry lifetime. Must EXCEED a failing delivery cycle: if it were
  * shorter than a typical failing run, the count would reset to 1 every cycle and
@@ -520,13 +613,73 @@ export async function tripDrainCooldown(
   const now = Date.now();
   pruneLocalLedger(now);
   const prior = drainTrips.get(id);
-  const trips = (prior && now - prior.at <= DRAIN_TRIP_RETENTION_MS ? prior.trips : 0) + 1;
+  const localTrips = (prior && now - prior.at <= DRAIN_TRIP_RETENTION_MS ? prior.trips : 0) + 1;
+  drainTrips.set(id, { trips: localTrips, at: now });
+  // ARM the in-process cooldown BEFORE the first await (review round 2, D4):
+  // the ledger is the authority that "cannot fail", yet it was only written
+  // after the awaited Redis legs below — a concurrent same-process caller
+  // inside that gap saw `not cooling down`. Arm on the LOCAL estimate now (a
+  // floor: the fleet merge can only raise trips, and the final write re-arms
+  // with the merged window), so the gap sees the local cooldown at minimum.
+  localDrainLedger.set(id, {
+    until: now + Math.min(DRAIN_COOLDOWN_MS * 2 ** (localTrips - 1), DRAIN_COOLDOWN_MAX_MS),
+  });
+  // FLEET-WIDE legs (ticket 6912a43a). Both are backstops, never authorities:
+  // the cooldown itself is enforced by the in-process ledger above, which
+  // cannot fail, so every Redis lapse degrades to the single-process
+  // a9f1f326 behaviour instead of blocking the drain.
+  let trips = localTrips;
+  try {
+    // The consecutive-trip count shared across processes and restarts: max()
+    // never UN-escalates because a fresh process or a Redis flush saw fewer
+    // trips, and never loses a trip another process paid.
+    const remote = await redisClient.incr(drainTripKey(id));
+    // Refresh the TTL on EVERY trip, not just the first (adversarial review
+    // F1 on this family's lane): anchoring it to the first INCR let the key
+    // expire 24 h into a still-failing episode — a process restarted after
+    // that saw INCR→1 and cooled for 60 s again — and a process death
+    // between INCR and EXPIRE could leave a TTL-less key no later trip
+    // ever repaired. Refresh unconditionally; the catch keeps it a
+    // backstop, never a blocker.
+    await redisClient.expire(drainTripKey(id), DRAIN_TRIP_TTL_SEC).catch(() => 0);
+    trips = Math.max(localTrips, Number(remote) || 0);
+  } catch { /* backstop only */ }
+  // Merge against the CURRENT map value before writing back (review F3): a
+  // sibling call in this same process may have recorded a higher count while
+  // we awaited Redis — a plain set would clobber it. Redis INCR stays the
+  // monotone authority; this keeps the local view monotone inside the race.
+  const concurrent = drainTrips.get(id);
+  if (concurrent && concurrent.trips > trips) trips = concurrent.trips;
   drainTrips.set(id, { trips, at: now });
+  let announce = localTrips === 1;
+  try {
+    // ONE warn per stuck-row episode FLEET-WIDE — this latch is the
+    // AUTHORITY for the announce decision, not a backstop (review F2): a
+    // healthy Redis answering `null` (another process holds it) means this
+    // process logs the steady state at info even on its own local trip 1,
+    // which is the whole point (the 57-rows-in-36h recurrence). Only a
+    // Redis ERROR fails open to the local answer.
+    const claimed = await redisClient.set(drainAnnounceKey(id), String(now), { NX: true, EX: DRAIN_TRIP_TTL_SEC });
+    if (claimed === 'OK') announce = true;
+    else if (claimed === null) {
+      announce = false;
+      // REFRESH the latch TTL on the LOSING branch (review round 2, D3): the
+      // trip-count key refreshes on every trip but this key did not, so an
+      // episode outliving 24 h let the latch lapse MID-EPISODE and every
+      // process re-announced (~1 warn/day instead of one per episode).
+      // Refreshing here ties the latch's lifetime to the episode's continued
+      // activity — exactly the trip-count key's rule — while CONSUME still
+      // clears it on recovery and the .catch keeps it a backstop.
+      await redisClient.expire(drainAnnounceKey(id), DRAIN_TRIP_TTL_SEC).catch(() => 0);
+    }
+    // anything else (undefined: an unimplemented test double, a degraded
+    // client) leaves the local answer in force — fail OPEN.
+  } catch { /* backstop only */ }
   // 60s, 2m, 4m, 8m, 16m, then pinned at the 30m ceiling.
   const cooldownMs = Math.min(DRAIN_COOLDOWN_MS * 2 ** (trips - 1), DRAIN_COOLDOWN_MAX_MS);
   localDrainLedger.set(id, { until: now + cooldownMs });
   await redisClient.del(drainAttemptKey(id)).catch(() => 0);
-  return { trips, cooldownMs, announce: trips === 1 };
+  return { trips, cooldownMs, announce };
 }
 
 /** Clear the attempt budget for rows that were CONSUMED (a successful delivery). */
@@ -539,7 +692,15 @@ async function clearDrainAttempts(ids: string[]): Promise<void> {
     // isDrainCoolingDown also deletes on expiry.
     drainTrips.delete(id);
   }
-  await Promise.all(ids.map((id) => redisClient.del(drainAttemptKey(id)).catch(() => 0)));
+  await Promise.all(ids.map((id) => Promise.all([
+    redisClient.del(drainAttemptKey(id)).catch(() => 0),
+    // 6912a43a: the fleet-wide trip count and the one-warn latch are part of
+    // the row's failure history — a CONSUMED row must reset them too, or a row
+    // that recovers would never announce a LATER failure episode (its latch
+    // from the first episode would still hold).
+    redisClient.del(drainTripKey(id)).catch(() => 0),
+    redisClient.del(drainAnnounceKey(id)).catch(() => 0),
+  ])));
 }
 
 /**
@@ -558,6 +719,17 @@ export function __resetDrainAttemptLedgerForTests(): void {
   // helper exists to prevent.
   drainTrips.clear();
   lastLocalPrune = 0;
+}
+
+/**
+ * TEST-ONLY: run the CONSUME reset (clearDrainAttempts) for rows without
+ * driving the prisma-consuming paths. 6912a43a's pin needs to prove the
+ * fleet-wide legs (trip count + announce latch) are cleared on consume; the
+ * real callers are createMessagesConsumingPending / consumeDrainedPendingRows,
+ * which require a prisma mock far heavier than the contract needs.
+ */
+export async function __clearDrainAttemptsForTests(ids: string[]): Promise<void> {
+  await clearDrainAttempts(ids);
 }
 
 /**

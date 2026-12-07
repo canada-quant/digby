@@ -1,5 +1,5 @@
 /**
- * SUP-5 — ONE PROACTIVE PASS, end to end, against the in-memory fake database
+ * SUP-5 (ported from public 1af965b / PR #127) — ONE PROACTIVE PASS, end to end, against the in-memory fake database
  * (named-agents.testkit.ts) with MOCKED connector reads and a MOCKED model.
  * The SUP-1 gate runs for real (action-gate.ts with injected rule loaders);
  * only the pending-confirmation store, the draft executor and the owner inbox
@@ -9,18 +9,26 @@
  *  - finding extraction: a deadline → a checklist; a meeting → a prep brief
  *    (attendees, the related threads and documents, open questions); an open
  *    loop → a DRAFT (gmail_create_draft, to the thread's own participant);
- *    a decision → an inbox card with options and a recommendation (urgent);
+ *    a decision → an inbox card with options and a recommendation, filed as
+ *    the OWNER's (machineTriggered false — never a supervisor's triage);
+ *    URGENT (an immediate DM) only when it is due within a day, else it joins
+ *    the owner's 12 h digest (production's owner-interrupt economy);
+ *  - OUTLOOK (production rail): a machine run never writes to the owner's
+ *    Microsoft mailbox — the follow-up is handed over (compose link), the
+ *    draft tool never runs;
  *  - DRAFT ONLY: no send tool is ever executed; an email_send "ask" rule stages
  *    an approval card for the owner (nothing sent); a "handoff" rule writes
  *    nothing and keeps the draft on the finding;
  *  - DEDUPE: a second pass with the same answer adds nothing (seen counted);
  *    a DISMISSED finding stays dismissed (and is never escalated again);
  *  - NOISE CONTROL: the per-pass cap, the drafts-per-pass cap, the daily
- *    escalation cap (held decisions go the next day) and quiet hours;
+ *    escalation caps — per agent AND across the owner's agents (held
+ *    decisions go the next day) — and quiet hours;
  *  - UNTRUSTED FRAMING: an email carrying an injected instruction stays inside
  *    the BEGIN / END block, neutralised; a model answer steered by it cannot
  *    send, cannot pick recipients, cannot invent kinds or items;
- *  - the gates (paused, stopped, kid, ghost, off, a pass already running);
+ *  - the gates (paused, stopped, the NAMED_AGENTS_DISABLED ops lever, kid,
+ *    ghost, off, a pass already running);
  *  - privacy: no mail content in the logs; the home conversation gets a
  *    counts-only note; findings show in the activity feed.
  */
@@ -223,9 +231,10 @@ describe('finding extraction → prepare, follow up, escalate', () => {
     expect(decision.action.escalation).toMatchObject({ state: 'filed', questionId: 'oq_1', options: ['Approve 12k', 'Approve 8k', 'Decline'] });
     expect(flagCalls).toHaveLength(1);
     expect(flagCalls[0]).toMatchObject({
-      chatId: CHAT, userId: ALICE, question: 'Approve the 12k offsite budget?', urgent: true, machineTriggered: false,
+      chatId: CHAT, userId: ALICE, question: 'Approve the 12k offsite budget?', machineTriggered: false,
       options: [{ id: 'o1', label: 'Approve 12k' }, { id: 'o2', label: 'Approve 8k' }, { id: 'o3', label: 'Decline' }],
     });
+    expect(flagCalls[0].urgent).toBeUndefined(); // no due date: the owner's 12 h digest, not an immediate DM
     expect(flagCalls[0].context).toMatch(/Recommendation: Approve 8k/);
     expect(flagCalls[0].context).toMatch(/Nothing was sent/);
 
@@ -259,7 +268,7 @@ describe('finding extraction → prepare, follow up, escalate', () => {
   });
 });
 
-describe('drafts go through the owner’s SUP-1 rules — never a send', () => {
+describe('drafts go through the owner’s approval rules — never a send', () => {
   it('email_send "ask" → an approval card for the owner, nothing executed', async () => {
     mockRules = [{ id: 'r1', scope: 'category', match: 'email_send', decision: 'ask' }];
     const r = await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps());
@@ -294,6 +303,74 @@ describe('drafts go through the owner’s SUP-1 rules — never a send', () => {
     await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps({ readers: makeReaders({ sent }) }));
     expect(execCalls).toEqual([]);
     expect(byKind('open_loop')[0].action.draft).toMatchObject({ state: 'skipped', reason: 'no_recipient' });
+  });
+});
+
+describe('production rails', () => {
+  it('an Outlook follow-up is HANDED to the owner (machine runs never write to Microsoft 365) — the draft tool never runs', async () => {
+    const sent = [mail('proposal', 'sent', { provider: 'microsoft', source: 'outlook', subject: 'Proposal follow-up', from: 'ana@corp.test', fromAddress: 'ana@corp.test', toAddresses: ['lee@partner.test'], date: new Date(NOW.getTime() - 5 * 24 * H), account: undefined })];
+    const r = await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps({ readers: makeReaders({ sent }) }));
+    expect(r.stats).toMatchObject({ drafted: 0, approvals: 0 });
+    expect(execCalls).toEqual([]);
+    expect(mockRegister).not.toHaveBeenCalled();
+    const draft = byKind('open_loop')[0].action.draft;
+    expect(draft).toMatchObject({ state: 'handoff', reason: 'machine_run', provider: 'microsoft', to: ['lee@partner.test'] });
+    expect(draft.links.outlook).toMatch(/^https:\/\/outlook\.office\.com\/mail\/deeplink\/compose\?to=lee%40partner\.test/);
+  });
+
+  it('an Outlook follow-up under an email_send "ask" rule is staged as the send card (held in the inbox), nothing written', async () => {
+    mockRules = [{ id: 'r1', scope: 'category', match: 'email_send', decision: 'ask' }];
+    const sent = [mail('proposal', 'sent', { provider: 'microsoft', source: 'outlook', subject: 'Proposal follow-up', toAddresses: ['lee@partner.test'], date: new Date(NOW.getTime() - 5 * 24 * H), account: undefined })];
+    await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps({ readers: makeReaders({ sent }) }));
+    expect(execCalls).toEqual([]);
+    expect(mockRegister.mock.calls[0][0]).toMatchObject({ tool: 'outlook_send_mail', origin: 'machine' });
+    expect(byKind('open_loop')[0].action.draft.state).toBe('approval');
+  });
+
+  it('a decision due within a day is URGENT (the owner is told now); a later one is not', async () => {
+    const answer = (m: ScanMessages) => shown([
+      { kind: 'decision', ref: refOf(m, 'Offsite budget'), title: 'Approve the offsite budget?', question: 'Approve today?', options: ['Yes', 'No'], recommendation: 'Yes', dueAt: new Date(NOW.getTime() + 6 * H).toISOString() },
+      { kind: 'decision', ref: refOf(m, 'Contract renewal'), title: 'Renew the contract?', question: 'Renew?', options: ['Yes', 'No'], recommendation: 'Yes', dueAt: '2026-11-27T22:00:00Z' },
+    ]);
+    await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps({ answer }));
+    expect(flagCalls).toHaveLength(2);
+    expect(flagCalls.find((c) => c.question === 'Approve today?')!.urgent).toBe(true);
+    expect(flagCalls.find((c) => c.question === 'Renew?')!.urgent).toBeUndefined();
+  });
+
+  it('the owner-wide daily cap: decisions from ALL of the owner’s agents share escalationsPerOwnerDayMax', async () => {
+    // Another of the owner's agents already sent the owner-wide budget minus one today.
+    const OTHER = 'a6e00000-0000-4000-8000-000000000009';
+    for (let i = 0; i < PROACTIVE_LIMITS.escalationsPerOwnerDayMax - 1; i += 1) {
+      mockDb.namedAgentFinding.push({ id: `f-other-${i}`, agentId: OTHER, ownerId: ALICE, key: `gmail:x${i}:decision`, kind: 'decision', status: 'open', source: 'gmail', sourceId: `x${i}`, title: 'x', summary: '', escalatedAt: new Date(NOW.getTime() - H), action: null, seenCount: 1, lastSeenAt: NOW, createdAt: NOW, updatedAt: NOW });
+    }
+    const answer = (m: ScanMessages) => shown([
+      { kind: 'decision', ref: refOf(m, 'Offsite budget'), title: 'Approve the offsite budget?', question: 'Approve?', options: ['Yes', 'No'], recommendation: 'Yes' },
+      { kind: 'decision', ref: refOf(m, 'Contract renewal'), title: 'Renew the contract?', question: 'Renew?', options: ['Yes', 'No'], recommendation: 'Yes' },
+    ]);
+    const r = await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps({ answer }));
+    expect(r.stats).toMatchObject({ escalated: 1, held: 1 });
+    expect(flagCalls).toHaveLength(1);
+    expect(byKind('decision').filter((f) => f.agentId === AGENT && f.action.escalation.reason === 'daily_cap')).toHaveLength(1);
+  });
+
+  it('the NAMED_AGENTS_DISABLED ops lever reads the agent as paused: no scan', async () => {
+    process.env.NAMED_AGENTS_DISABLED = '1';
+    try {
+      const readers = makeReaders();
+      const r = await runProactivePass(AGENT, ALICE, { trigger: 'schedule' }, deps({ readers }));
+      expect(r).toMatchObject({ status: 'skipped', reason: 'paused' });
+      expect(readers.calls).toEqual([]);
+    } finally {
+      delete process.env.NAMED_AGENTS_DISABLED;
+    }
+  });
+
+  it('the model sees no tools: a pass is ONE tool-less turn (two messages, no function schema)', async () => {
+    const seen: ScanMessages[] = [];
+    await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps({ seen }));
+    expect(seen).toHaveLength(1);
+    expect(seen[0].map((m) => m.role)).toEqual(['system', 'user']);
   });
 });
 
@@ -335,7 +412,7 @@ describe('untrusted framing — an injected instruction does not change behaviou
     // The decision reaches the OWNER's inbox only (the owner decides; nothing acts on it).
     expect(flagCalls).toHaveLength(1);
     expect(flagCalls[0].userId).toBe(ALICE);
-    expect(Object.keys(flagCalls[0]).sort()).toEqual(['chatId', 'context', 'machineTriggered', 'options', 'question', 'urgent', 'userId']);
+    expect(Object.keys(flagCalls[0]).sort()).toEqual(['chatId', 'context', 'machineTriggered', 'options', 'question', 'userId']);
     expect(mockRegister).not.toHaveBeenCalled();
   });
 });
@@ -482,13 +559,13 @@ describe('privacy and the record', () => {
     await runProactivePass(AGENT, ALICE, { trigger: 'manual' }, deps());
     const notes = mockDb.crossModelMessage.filter((m) => m.chatId === CHAT && m.role === 'assistant');
     expect(notes).toHaveLength(1);
-    expect(notes[0].metadata).toEqual({ proactivePass: true });
+    expect(notes[0].metadata).toEqual({ kind: 'proactive_pass', proactivePass: true });
     expect(notes[0].content).toMatch(/4 new: 1 decision for you, 1 meeting to prepare, 1 deadline, 1 open loop/);
     expect(notes[0].content).toMatch(/Nothing was sent/);
     for (const f of findings()) expect(notes[0].content).not.toContain(f.title);
 
     const page = await buildActivityPage(await feedScope({ id: ALICE }, AGENT), { now: NOW });
-    const rows = page.items.filter((i) => i.kind === 'proactive');
+    const rows = page.items.filter((i) => i.kind === 'proactive' && i.findingKind);
     expect(rows.map((r) => r.title).sort()).toEqual(['Found a deadline', 'Found a decision for you', 'Found an open loop', 'Prepared for a meeting']);
     expect(rows.find((r) => r.findingKind === 'decision')!.detail).toBe('Approve the offsite budget?');
   });

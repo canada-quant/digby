@@ -11,6 +11,9 @@ const common = {
   backToPreviousPage: 'Back to previous page',
   showPassword: 'Show password',
   hidePassword: 'Hide password',
+  loading: 'Loading…',
+  failed: 'Failed.',
+  serverUnreachable: 'Could not reach the server — try again.',
 } as const;
 
 export default common;

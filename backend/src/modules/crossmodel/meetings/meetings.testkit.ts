@@ -23,17 +23,19 @@ export interface MeetingsDb {
   meeting: Row[];
   meetingTranscriptLine: Row[];
   namedAgentMeetingSettings: Row[];
+  namedAgentFinding: Row[];
   systemSetting: Row[];
 }
 
 export function emptyMeetingsDb(): MeetingsDb {
-  return { user: [], namedAgent: [], crossModelChat: [], crossModelMessage: [], activity: [], meeting: [], meetingTranscriptLine: [], namedAgentMeetingSettings: [], systemSetting: [] };
+  return { user: [], namedAgent: [], crossModelChat: [], crossModelMessage: [], activity: [], meeting: [], meetingTranscriptLine: [], namedAgentMeetingSettings: [], namedAgentFinding: [], systemSetting: [] };
 }
 
 const UNIQUE: Partial<Record<keyof MeetingsDb, string[][]>> = {
   meeting: [['agentId', 'calendarEventKey']],
   meetingTranscriptLine: [['meetingId', 'seq']],
   namedAgentMeetingSettings: [['agentId']],
+  namedAgentFinding: [['agentId', 'key']],
   systemSetting: [['key']],
 };
 
@@ -48,6 +50,7 @@ const DEFAULTS: Partial<Record<keyof MeetingsDb, () => Row>> = {
   }),
   meetingTranscriptLine: () => ({ source: 'captions' }),
   namedAgent: () => ({ status: 'active', archivedAt: null, homeChatId: null, emoji: null, readsUserMemory: false, toolGroups: null }),
+  namedAgentFinding: () => ({ status: 'open', snoozedUntil: null, summary: '', dueAt: null, action: null, escalatedAt: null, seenCount: 1, lastSeenAt: new Date(), resolvedAt: null }),
   crossModelChat: () => ({ namedAgentId: null, archivedAt: null, ghostMode: false, titlePinned: false }),
 };
 

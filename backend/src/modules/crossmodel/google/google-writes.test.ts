@@ -21,7 +21,19 @@ const gm = require('./google-mcp') as typeof import('./google-mcp');
 const scopes = require('./google-scopes') as typeof import('./google-scopes');
 const G = 'https://www.googleapis.com/auth/';
 const READ = [`${G}gmail.readonly`, `${G}gmail.send`, `${G}calendar.events`, `${G}drive.readonly`, `${G}documents.readonly`, `${G}spreadsheets.readonly`];
-const ALL = [...READ, `${G}documents`, `${G}spreadsheets`, `${G}presentations`, `${G}drive.file`, `${G}gmail.compose`];
+const ALL = [
+  ...READ,
+  `${G}documents`,
+  `${G}spreadsheets`,
+  `${G}presentations`,
+  `${G}drive.file`,
+  `${G}gmail.compose`,
+  `${G}gmail.modify`,
+  `${G}gmail.insert`,
+  `${G}gmail.messages.delete`,
+  `${G}gmail.settings.basic`,
+  `${G}gmail.settings.sharing`,
+];
 
 function sse(text: string) {
   return async (_url: string, body: any) => {
@@ -35,14 +47,28 @@ function sse(text: string) {
 beforeEach(() => { jest.clearAllMocks(); mockHasGoogleConnected.mockResolvedValue(true); mockFindFirst.mockResolvedValue({ scopes: ALL }); });
 
 describe('google-scopes leaf', () => {
-  it('names the five write scopes and what each tool needs', () => {
-    expect(scopes.GOOGLE_WRITE_SCOPES).toHaveLength(5);
-    expect(scopes.missingGoogleWriteScopes(READ)).toHaveLength(5);
+  it('names the ten write scopes and what each tool needs', () => {
+    expect(scopes.GOOGLE_WRITE_SCOPES).toHaveLength(10);
+    expect(scopes.missingGoogleWriteScopes(READ)).toHaveLength(10);
     expect(scopes.missingGoogleWriteScopes(ALL)).toEqual([]);
     expect(scopes.missingScopesForTool('docs_create_document', READ)).toEqual([`${G}documents`]);
+    expect(scopes.missingScopesForTool('gmail_modify_labels', READ)).toEqual([`${G}gmail.modify`]);
+    expect(scopes.missingScopesForTool('gmail_delete_message', READ)).toEqual([`${G}gmail.messages.delete`]);
+    expect(scopes.missingScopesForTool('gmail_delete_message', ['https://mail.google.com/'])).toEqual([]);
+    expect(scopes.missingScopesForTool('gmail_manage_filter', READ)).toEqual([`${G}gmail.settings.basic`]);
+    expect(scopes.missingScopesForTool('gmail_manage_sharing_settings', READ)).toEqual([`${G}gmail.settings.sharing`]);
     expect(scopes.missingScopesForTool('calendar_create_event', READ)).toEqual([]); // already granted by the read set
+    expect(scopes.missingScopesForTool('calendar_update_event', READ)).toEqual([]);
+    expect(scopes.missingScopesForTool('calendar_delete_event', READ)).toEqual([]);
+    expect(scopes.missingScopesForTool('calendar_rsvp_event', READ)).toEqual([]);
+    expect(scopes.missingScopesForTool('calendar_update_event', [`${G}calendar.readonly`])).toEqual([`${G}calendar.events`]);
+    expect(scopes.missingScopesForTool('calendar_update_event', [`${G}calendar`])).toEqual([]);
+    expect(scopes.missingScopesForTool('calendar_free_busy', [`${G}calendar.readonly`])).toEqual([]);
+    expect(scopes.missingScopesForTool('calendar_free_busy', [`${G}calendar.events`])).toEqual([]);
+    expect(scopes.missingScopesForTool('calendar_free_busy', [`${G}gmail.readonly`])).toEqual([`${G}calendar.readonly`]);
+    expect(scopes.GOOGLE_WRITE_TOOL_NAMES).not.toContain('calendar_free_busy');
     expect(scopes.missingScopesForTool('drive_upload_file', [`${G}drive`])).toEqual([]); // broad drive implies drive.file
-    expect(scopes.GOOGLE_WRITE_TOOL_NAMES).toHaveLength(11);
+    expect(scopes.GOOGLE_WRITE_TOOL_NAMES).toHaveLength(22);
   });
 });
 
@@ -101,5 +127,25 @@ describe('runGoogleWriteTool', () => {
     const r = await gm.runGoogleWriteTool('u', 'docs_create_document', { title: 'x' });
     expect(r.ok).toBe(false);
     expect(mockPost).not.toHaveBeenCalled();
+  });
+  it('dispatches calendar_update_event, calendar_delete_event, and calendar_rsvp_event (forwarding resolved accountEmail on RSVP)', async () => {
+    mockGetAllValidTokens.mockResolvedValue([{ token: 'tok-work', label: 'Work', email: 'w@x.com' }]);
+    mockPost.mockImplementation(sse('✅ Event updated: **Sync** — eventId evt_1\n   Link:  https://calendar.google.com/event?eid=evt_1'));
+    const upd = await gm.runGoogleWriteTool('u', 'calendar_update_event', { eventId: 'evt_1', summary: 'Sync' });
+    expect(upd.ok).toBe(true);
+    expect(mockPost.mock.calls[0][1].params).toEqual({ name: 'calendar_update_event', arguments: { eventId: 'evt_1', summary: 'Sync' } });
+
+    mockPost.mockImplementation(sse('Deleted calendar event — eventId evt_1 (deleted: true, calendarId: primary)'));
+    const del = await gm.runGoogleWriteTool('u', 'calendar_delete_event', { eventId: 'evt_1', sendUpdates: 'all' });
+    expect(del.ok).toBe(true);
+    expect(mockPost.mock.calls[1][1].params).toEqual({ name: 'calendar_delete_event', arguments: { eventId: 'evt_1', sendUpdates: 'all' } });
+
+    mockPost.mockImplementation(sse('✅ RSVP updated (accepted): **Sync** — eventId evt_1\n   Link:     https://calendar.google.com/event?eid=evt_1'));
+    const rsvp = await gm.runGoogleWriteTool('u', 'calendar_rsvp_event', { eventId: 'evt_1', responseStatus: 'accepted' });
+    expect(rsvp.ok).toBe(true);
+    expect(mockPost.mock.calls[2][1].params).toEqual({
+      name: 'calendar_rsvp_event',
+      arguments: { eventId: 'evt_1', responseStatus: 'accepted', accountEmail: 'w@x.com' },
+    });
   });
 });

@@ -56,12 +56,15 @@ const CHAT_ORCH_BASE_TOOLS = [
   'search_engine', 'scrape_as_markdown', 'fetch_image', 'browser_task', 'computer_task', 'web_pipe', 'youtube_pipe',
   'search_memory', 'search_code_semantic', 'ask_user',
   'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form',
+  // Ticket 9a4ee7d5: URL/HTML → PDF capture (ToolCache dispatch, GeneratedFile
+  // row) — the same document-family roster.
+  'capture_page_pdf',
   'generate_image', 'generate_video',
-  // CHAT-10: the chat code interpreter.
-  'run_python',
-  // CHAT-15: the note tools.
+  // CHAT-15 (public 567ee30): the note tools.
   'list_notes', 'read_note', 'create_note', 'edit_note',
-  // AGT-8: the synced work-files search.
+  // CHAT-10 (public #106): the chat code interpreter.
+  'run_python',
+  // AGT-8 (public 9c3ee34): the synced work-files search.
   'search_work_files',
 ];
 // + the lead's call_in (roster 2026-10-06 D-2, chat-agent/call-in.ts) — a leaked call_in line ran nothing.
@@ -74,14 +77,18 @@ export const CHAT_LEAK_TOOL_NAMES: ReadonlySet<string> = new Set(
 // Document writes and connector WRITES — each a side effect a replay repeats
 // AND a result that only acknowledges the write (shared by both sets below).
 // CHAT-15: create_note / edit_note too — a replay would make a second note, or apply an append twice.
-const DOCUMENT_WRITE_TOOLS = ['create_document', 'update_document', 'fill_pdf_form', 'create_note', 'edit_note'] as const;
+// Ticket 9a4ee7d5: capture_page_pdf — a replay would insert a SECOND GeneratedFile row
+// (uncapped by the retry) and re-render the page in the hosted browser (the
+// gmail_get_attachment saveTo:'file' duplicate-row class earlier-ref's review fixed).
+const DOCUMENT_WRITE_TOOLS = ['create_document', 'update_document', 'fill_pdf_form', 'create_note', 'edit_note', 'capture_page_pdf'] as const;
 const CONNECTOR_WRITE_TOOLS = [
-  // connector WRITES (Google 2026-09-23; #26 set 2026-09-24) — a replayed send/post fires twice.
-  'gmail_send_email', 'gmail_create_draft', 'calendar_create_event', 'docs_create_document', 'docs_append_text', 'sheets_create_spreadsheet', 'sheets_write_values', 'sheets_append_rows', 'drive_upload_file', 'drive_create_folder', 'slides_create_presentation',
+  // connector WRITES (Google 2026-09-23 + 2026-11-25 enhanced Gmail; #26 set 2026-09-24) — a replayed send/post fires twice.
+  'gmail_send_email', 'gmail_create_draft', 'gmail_manage_draft', 'gmail_modify_labels', 'gmail_trash_message', 'gmail_delete_message', 'gmail_insert_message', 'gmail_manage_filter', 'gmail_update_vacation', 'gmail_manage_sharing_settings',
+  'calendar_create_event', 'calendar_update_event', 'calendar_delete_event', 'calendar_rsvp_event', 'docs_create_document', 'docs_append_text', 'sheets_create_spreadsheet', 'sheets_write_values', 'sheets_append_rows', 'drive_upload_file', 'drive_create_folder', 'slides_create_presentation',
   'imessage_send', 'slack_post_message', 'asana_create_task', 'asana_update_task', 'x_post',
   // discord sends (2026-10-05) — same replay-twice class as the #26 connector writes.
   'discord_send_message', 'discord_send_dm',
-  // Microsoft 365 writes (AGT-3) — sends, posts, drafts, events, uploads all repeat on a replay.
+  // Microsoft 365 writes (AGT-3, port wave B) — sends, posts, drafts, events, uploads all repeat on a replay.
   'outlook_send_mail', 'outlook_reply', 'outlook_create_draft', 'outlook_create_event', 'outlook_update_event',
   'teams_post_channel_message', 'teams_send_chat_message', 'onedrive_upload_file',
 ] as const;
@@ -92,7 +99,10 @@ const CONNECTOR_WRITE_TOOLS = [
  * WHOLE orchestration — any mutating side effect (a sent chat message, a
  * schedule write, a document write, a browser action, a dispatched council)
  * would fire twice. Read-only tool calls (searches, list_chats, gmail_search…)
- * replay harmlessly. All INTEGRATION_TOOL_NAMES are read-only by design.
+ * replay harmlessly. All INTEGRATION_TOOL_NAMES are read-only by design — EXCEPT
+ * gmail_get_attachment with saveTo:'file' (ticket 9fa35328), a generated-file
+ * write wearing a read tool's name, which the args-aware check in
+ * firedReplayUnsafeTool below catches.
  */
 const REPLAY_UNSAFE_TOOLS = new Set<string>([
   ...PLATFORM_MUTATING_TOOLS,
@@ -100,7 +110,7 @@ const REPLAY_UNSAFE_TOOLS = new Set<string>([
   // generate_image (2026-09-24): a paid provider call + a GeneratedFile row —
   // a whole-orchestration replay would draw (and bill) twice.
   'generate_image',
-  // generate_video (2026-11-16): same class, and a clip costs more.
+  // generate_video (public c8f80ec / #57): same class, and a clip costs more.
   'generate_video',
   // run_python (CHAT-10): a replay re-runs the program against a /work it already
   // changed and saves its outputs again as new GeneratedFile rows.
@@ -129,9 +139,26 @@ const WRITE_ACK_TOOLS = new Set<string>([
 
 /** True when a call of `name` (with its `args`) only acknowledges a write — never a read of live state (see WRITE_ACK_TOOLS). */
 export function isWriteAckToolName(name: string | null | undefined, args?: unknown): boolean {
-  if (!name || !WRITE_ACK_TOOLS.has(name)) return false;
+  if (!name) return false;
+  // saveTo:'file' answers with a fileId manifest that only acknowledges the
+  // generated-file write — never a grounding read of live state (9fa35328).
+  if (isGmailAttachmentSaveCall(name, args)) return true;
+  if (!WRITE_ACK_TOOLS.has(name)) return false;
   if (name === 'infra_action' && args && typeof args === 'object' && (args as { kind?: unknown }).kind === 'env_probe') return false;
   return true;
+}
+
+/**
+ * gmail_get_attachment with saveTo:'file' (ticket 9fa35328) is a WRITE wearing
+ * a read tool's name: it inserts a generated_files row. The replay-safety and
+ * write-ack checks are therefore ARGS-AWARE for it — the mirror of the
+ * infra_action env_probe carve-out (that one subtracts a write, this one
+ * adds one).
+ */
+export function isGmailAttachmentSaveCall(name: string | null | undefined, args?: unknown): boolean {
+  if (name !== 'gmail_get_attachment') return false;
+  if (!args || typeof args !== 'object') return false;
+  return String((args as { saveTo?: unknown }).saveTo ?? '').trim().toLowerCase() === 'file';
 }
 
 /** First executed tool that makes a full re-run unsafe, or null when replay is safe.
@@ -142,12 +169,18 @@ export function isWriteAckToolName(name: string | null | undefined, args?: unkno
  *  same kind + id inside DISPATCH_DEDUPE_WINDOW_MS is skipped as 'already
  *  recorded' rather than appended twice; every other mutating tool stays unsafe. */
 export function firedReplayUnsafeTool(
-  parts: Array<{ type?: string; name?: string }> | undefined | null,
+  parts: Array<{ type?: string; name?: string; args?: unknown }> | undefined | null,
   opts: { allow?: ReadonlyArray<string> } = {},
 ): string | null {
   const allow = opts.allow?.length ? new Set(opts.allow) : null;
   for (const p of parts || []) {
-    if (p?.type === 'tool_call' && p.name && REPLAY_UNSAFE_TOOLS.has(p.name) && !allow?.has(p.name)) return p.name;
+    if (p?.type !== 'tool_call' || !p.name || allow?.has(p.name)) continue;
+    if (REPLAY_UNSAFE_TOOLS.has(p.name)) return p.name;
+    // Args-aware addition (9fa35328): the saveTo:'file' write inside the
+    // read-named tool — a re-run would insert a DUPLICATE uncapped row.
+    // result.parts carry args, and chat-agent.service.ts widens its
+    // turnToolCallParts to carry them too.
+    if (isGmailAttachmentSaveCall(p.name, p.args)) return p.name;
   }
   return null;
 }

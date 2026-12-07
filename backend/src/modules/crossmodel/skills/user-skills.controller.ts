@@ -1,17 +1,24 @@
 /**
  * ENG-6 — user-scope skills: HTTP handlers (Account → Skills).
  *
- *   GET    /api/crossmodel/skills         — the caller's skills (summaries) + the cap
- *   POST   /api/crossmodel/skills         — add a skill (name, description, body)
- *   POST   /api/crossmodel/skills/import  — add a skill from a SKILL.md file's text
- *   GET    /api/crossmodel/skills/:id     — one skill, with its body
- *   PATCH  /api/crossmodel/skills/:id     — edit / rename (name, description, body)
- *   DELETE /api/crossmodel/skills/:id     — delete
+ *   (mounted under /api/digby and the /api/crossmodel alias — api-prefixes.ts)
+ *   GET    /api/digby/skills              — the caller's skills (summaries) + the cap
+ *   POST   /api/digby/skills              — add a skill (name, description, body)
+ *   POST   /api/digby/skills/import       — add a skill from a SKILL.md file's text
+ *   GET    /api/digby/skills/roi          — per-skill ROI metrics + 90-day curator report
+ *   POST   /api/digby/skills/roi/outcome  — record an explicit skill outcome
+ *   POST   /api/digby/skills/learn        — /learn quick-capture candidate with ROI baseline
+ *   GET    /api/digby/skills/:id          — one skill, with its body
+ *   PATCH  /api/digby/skills/:id          — edit / rename (name, description, body)
+ *   DELETE /api/digby/skills/:id          — delete
  *
  * Bodies are already validated and normalized by the route schemas. Errors ride
  * next(error): the global errorHandler maps AppError (404 / 409 / 400) and
  * ZodError (400). ENG-20: a save the skill scan blocks answers 422 with the
  * findings (sendScanError); a saved skill carries its scan.
+ *
+ * Ported from the public repo (canada-quant/digby b9dda22, PR #90 — ENG-6;
+ * 3a57e9c, PR #132 — ENG-20).
  */
 
 import { NextFunction, Response } from 'express';
@@ -26,6 +33,12 @@ import {
   updateUserSkill,
 } from './user-skills.service';
 import { sendScanError } from './skill-scan-records';
+import {
+  applySkillCuratorAction,
+  captureLearningFromChat,
+  curateSkillsReport,
+  recordSkillOutcome,
+} from './skill-roi.service';
 
 /** GET /skills — every skill of the caller (no bodies), alphabetical, plus the cap. */
 export async function listSkills(req: AuthRequest, res: Response, next: NextFunction) {
@@ -90,6 +103,76 @@ export async function deleteSkill(req: AuthRequest, res: Response, next: NextFun
   try {
     await deleteUserSkill(req.user!.id, String(req.params.id));
     res.json({ success: true, data: { deleted: true } });
+  } catch (error) {
+    if (sendScanError(res, error)) return;
+    next(error);
+  }
+}
+
+/** GET /skills/roi — per-skill ROI metrics and non-destructive 90-day curator report. */
+export async function getSkillRoi(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const report = await curateSkillsReport(req.user!.id);
+    res.json({ success: true, data: report });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/roi/outcome — record an explicit skill outcome (verified_completion | owner_edit | rejection | error). */
+export async function recordSkillRoiOutcome(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { skillKey, outcome, latencyMs, note } = req.body;
+    const result = await recordSkillOutcome({
+      userId: req.user!.id,
+      skillKey,
+      outcome,
+      latencyMs,
+      note,
+    });
+    res.json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /skills/curator — non-destructive 90-day skill curator report. */
+export async function getSkillCurator(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const report = await curateSkillsReport(req.user!.id);
+    res.json({ success: true, data: report });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/curator/action — 1-click Keep or Archive action for a curated skill. */
+export async function postSkillCuratorAction(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { skillKey, action } = req.body;
+    const result = await applySkillCuratorAction({
+      userId: req.user!.id,
+      skillKey,
+      action,
+    });
+    res.json({ success: true, data: result });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/learn — /learn quick-capture creating a tracked proposed learning with ROI baseline. */
+export async function learnSkillFromChat(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { title, instruction, triggerHint, sourceChatId } = req.body;
+    const result = await captureLearningFromChat({
+      userId: req.user!.id,
+      title,
+      instruction,
+      triggerHint,
+      sourceChatId: sourceChatId ?? null,
+    });
+    res.status(201).json({ success: true, data: result });
   } catch (error) {
     if (sendScanError(res, error)) return;
     next(error);

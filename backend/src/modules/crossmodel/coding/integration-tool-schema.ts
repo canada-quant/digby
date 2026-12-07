@@ -64,8 +64,8 @@ export const INTEGRATION_TOOL_SCHEMA = [
   {
     type: 'function' as const,
     function: {
-      name: 'github_list_issues', description: 'List issues in a GitHub repo (owner/repo).',
-      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, state: { type: 'string', enum: ['open', 'closed', 'all'] } }, required: ['owner', 'repo'] },
+      name: 'github_list_issues', description: 'List issues in a GitHub repo (owner/repo). Total is the TRUE match count; when more entries match than shown, the output marks "(showing first N of M — TRUNCATED)" — GitHub\'s issue list interleaves pull-request entries (skipped from the rows), so an issue absent from a truncated listing is NOT evidence it closed or vanished (check github_get_issue). perPage widens the window (default 10, max 30).',
+      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, state: { type: 'string', enum: ['open', 'closed', 'all'] }, perPage: { type: 'number', description: 'Rows to show (window size; default 10, max 30 — Total always reports the true match count)' } }, required: ['owner', 'repo'] },
     },
   },
   {
@@ -78,20 +78,21 @@ export const INTEGRATION_TOOL_SCHEMA = [
   {
     type: 'function' as const,
     function: {
-      name: 'github_list_prs', description: 'List pull requests in a GitHub repo (owner/repo).',
-      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, state: { type: 'string', enum: ['open', 'closed', 'all'] } }, required: ['owner', 'repo'] },
+      name: 'github_list_prs', description: 'List pull requests in a GitHub repo (owner/repo). Total is the TRUE match count; when more PRs match than shown, the output marks "(showing first N of M — TRUNCATED)" — a PR absent from a truncated listing is NOT evidence it closed, merged or vanished (check github_get_pull_request / github_get_issue). perPage widens the window (default 10, max 30).',
+      parameters: { type: 'object', properties: { owner: { type: 'string' }, repo: { type: 'string' }, state: { type: 'string', enum: ['open', 'closed', 'all'] }, perPage: { type: 'number', description: 'Rows to show (window size; default 10, max 30 — Total always reports the true match count)' } }, required: ['owner', 'repo'] },
     },
   },
   {
     type: 'function' as const,
     function: {
-      name: 'gmail_search', description: 'Search the user\'s Gmail (e.g. a thread describing the task). PAGINATED: every answer is marked [COMPLETE …] or [INCOMPLETE — N match(es) NOT shown]; resend the SAME query with offset=<the one the marker names> to retrieve the rest. An [INCOMPLETE] answer is a PARTIAL sample — never report "no email" / "inbox quiet" / "nothing new" from it; an absence claim needs either a [COMPLETE] answer or a real "No messages found".',
+      name: 'gmail_search', description: 'Search the user\'s Gmail (e.g. a thread describing the task). PAGINATED: every answer is marked [COMPLETE …] or [INCOMPLETE — N match(es) NOT shown]; resend the SAME query with offset=<the one the marker names> to retrieve the rest. An [INCOMPLETE] answer is a PARTIAL sample — never report "no email" / "inbox quiet" / "nothing new" from it; an absence claim needs either a [COMPLETE] answer or a real "No messages found". With several connected Google accounts an unlabeled search fans out across ALL of them (one section per account; offsets are per-account) — pass `label` to scope the search to the matching account(s).',
       parameters: {
         type: 'object',
         properties: {
           query:  { type: 'string' },
           limit:  { type: 'number', description: 'Max messages to return in this page (default 25, max 300). The total match count is always reported.' },
           offset: { type: 'number', description: 'Skip this many matches and return the next `limit` (default 0) — the pagination handle an [INCOMPLETE] answer names.' },
+          label:  { type: 'string', description: 'Connected Google account to search — the bare label, the email, or the "Label (email)" shown in gmail_search section headers (case-insensitive). Omit to search every connected account.' },
         },
         required: ['query'],
       },
@@ -121,15 +122,54 @@ export const INTEGRATION_TOOL_SCHEMA = [
   {
     type: 'function' as const,
     function: {
-      name: 'gmail_get_message', description: 'Read one Gmail message by ID (IDs come from gmail_search).',
+      name: 'gmail_get_message', description: 'Read one Gmail message by ID (IDs come from gmail_search). The read also reports thread direction — who sent the LAST message on the thread — and warns explicitly when the user\'s own reply is the latest (awaiting the counterparty): do not draft another outbound message on that thread unless the user explicitly asks for one.',
+      parameters: { type: 'object', properties: { messageId: { type: 'string' }, label: { type: 'string', description: 'Connected Google account to read from — the bare label, the email, or the "Label (email)" shown in gmail_search section headers (case-insensitive). Omit to try every connected account (message IDs are account-specific).' } }, required: ['messageId'] },
+    },
+  },
+  {
+    // Ticket 3cb07f6e: the raw-HTML half of the messageId→PDF route. The result
+    // is the HTML document verbatim — the agent passes it to capture_page_pdf's
+    // `html` input. A READ tool (quota-retry + wait-bound membership are both
+    // derived from this registry's read set).
+    type: 'function' as const,
+    function: {
+      name: 'gmail_get_message_html', description: 'Retrieve the RAW HTML body of one Gmail message (the text/html part the sender\'s mail client renders — tables, styling, layout; IDs come from gmail_search). On success the ENTIRE tool result IS the raw HTML document, verbatim — feed it straight to capture_page_pdf\'s `html` input to get a PDF fileId, or to any other renderer. gmail_get_message returns extracted TEXT instead: use that for reading, use THIS when the rendered layout matters (email receipts, invoices, confirmations). Plain-text-only messages and bodies over the ~2MB cap return a plain-text error line instead, never a truncated document.',
       parameters: { type: 'object', properties: { messageId: { type: 'string' }, label: { type: 'string', description: 'Connected Google account to read from — the bare label, the email, or the "Label (email)" shown in gmail_search section headers (case-insensitive). Omit to try every connected account (message IDs are account-specific).' } }, required: ['messageId'] },
     },
   },
   {
     type: 'function' as const,
     function: {
-      name: 'gmail_get_attachment', description: 'Download a Gmail attachment. Prefer filename (the stable handle — attachmentIds rotate on every fetch and expire within ~2 minutes, so an attachmentId listed earlier usually fails). Text files return inline text; PDF/DOCX return extracted text; image attachments (HEIC/JPG/PNG…) return a vision-model description of what they show; other binaries return base64 JSON.',
-      parameters: { type: 'object', properties: { messageId: { type: 'string' }, filename: { type: 'string', description: 'Attachment filename exactly as listed by gmail_search / gmail_get_message — the preferred, stable handle.' }, attachmentId: { type: 'string', description: 'Only works immediately (within ~2 minutes) after the fetch that listed it.' }, label: { type: 'string', description: 'Connected Google account to read from — the bare label, the email, or the "Label (email)" from section headers (case-insensitive). Omit to try every connected account.' } }, required: ['messageId'] },
+      name: 'gmail_get_attachment', description: 'Download a Gmail attachment. Prefer filename (the stable handle — attachmentIds rotate on every fetch and expire within ~2 minutes, so an attachmentId listed earlier usually fails). Text files return inline text; PDF/DOCX return extracted text; image attachments (HEIC/JPG/PNG…) return a vision-model description of what they show; other binaries return base64 JSON. With saveTo:"file" the ORIGINAL bytes are instead saved server-side as a Digby generated file (owner-scoped, on the Files page) and only the fileId is returned — use that fileId with the Gmail write tools\' attachments {fileId} form, add_knowledge_file, fill_pdf_form and update_document (the saved row holds the original bytes, not extracted text); no base64 enters the conversation.',
+      parameters: { type: 'object', properties: { messageId: { type: 'string' }, filename: { type: 'string', description: 'Attachment filename exactly as listed by gmail_search / gmail_get_message — the preferred, stable handle.' }, attachmentId: { type: 'string', description: 'Only works immediately (within ~2 minutes) after the fetch that listed it.' }, saveTo: { type: 'string', enum: ['file'], description: 'Save the ORIGINAL attachment bytes as a Digby generated file and return its fileId (instead of inlining text/base64). Binary attachments only — a text-like answer refuses with guidance. Use this when the document itself must be attached, merged into a bundle, or shown on the Files page.' }, label: { type: 'string', description: 'Connected Google account to read from — the bare label, the email, or the "Label (email)" from section headers (case-insensitive). Omit to try every connected account.' } }, required: ['messageId'] },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'gmail_list_drafts', description: 'List Gmail drafts across connected accounts, or read one full draft when draftId is given.',
+      parameters: { type: 'object', properties: { maxResults: { type: 'number', description: 'Max drafts to return (default 20, max 50).' }, draftId: { type: 'string', description: 'Optional draftId to read one draft in full.' }, label: { type: 'string', description: 'Connected Google account (bare label or email). Omit for all connected accounts.' } } },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'gmail_list_labels', description: 'List all Gmail system and user labels (with labelIds for gmail_modify_labels / gmail_manage_filter).',
+      parameters: { type: 'object', properties: { label: { type: 'string', description: 'Connected Google account (bare label or email). Omit for all connected accounts.' } } },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'gmail_list_filters', description: 'List all Gmail inbox filters (matching criteria, actions, and filterIds).',
+      parameters: { type: 'object', properties: { label: { type: 'string', description: 'Connected Google account (bare label or email). Omit for all connected accounts.' } } },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'gmail_get_settings', description: 'Read Gmail account settings: vacation auto-responder, Send-As aliases, forwarding addresses, auto-forwarding config, and email delegates.',
+      parameters: { type: 'object', properties: { section: { type: 'string', enum: ['all', 'vacation', 'send_as', 'forwarding', 'auto_forwarding', 'delegates'], description: 'Which settings section to read (default all).' }, label: { type: 'string', description: 'Connected Google account (bare label or email). Omit for all connected accounts.' } } },
     },
   },
   {
@@ -137,6 +177,23 @@ export const INTEGRATION_TOOL_SCHEMA = [
     function: {
       name: 'calendar_list_events', description: 'List upcoming Google Calendar events (default: next 7 days).',
       parameters: { type: 'object', properties: { daysAhead: { type: 'number' }, maxResults: { type: 'number' } } },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'calendar_free_busy', description: 'Check Google Calendar free/busy availability for a time window (busy intervals and free slots across connected accounts, or a single labeled account).',
+      parameters: {
+        type: 'object',
+        properties: {
+          timeMin:     { type: 'string', description: 'Window start (ISO 8601 datetime).' },
+          timeMax:     { type: 'string', description: 'Window end (ISO 8601 datetime).' },
+          calendarIds: { type: 'array', items: { type: 'string' }, description: 'Calendar IDs to check (defaults to ["primary"]).' },
+          timeZone:    { type: 'string', description: 'Optional IANA timezone (e.g. "America/New_York") for interval formatting.' },
+          label:       { type: 'string', description: 'Connected Google account to check (bare label or email). Omit to check all connected accounts.' },
+        },
+        required: ['timeMin', 'timeMax'],
+      },
     },
   },
   {
@@ -167,7 +224,7 @@ export const INTEGRATION_TOOL_SCHEMA = [
   {
     type: 'function' as const,
     function: {
-      name: 'slack_list_channels', description: 'List the user\'s Slack channels AND DMs/group-DMs (IDs come from here).',
+      name: 'slack_list_channels', description: 'List the user\'s Slack channels AND DMs/group-DMs (IDs come from here). Follows Slack pagination to the end of the workspace; the output ends with per-type counts and a [COMPLETE]/[INCOMPLETE] marker.',
       parameters: { type: 'object', properties: { types: { type: 'string', description: 'Comma-separated Slack conversation types to list. Default: public_channel,private_channel,im,mpim (everything). Use e.g. "im,mpim" for DMs only.' } } },
     },
   },
@@ -315,11 +372,30 @@ export const INTEGRATION_TOOL_SCHEMA = [
 // GOOGLE_WRITE_TOOLS_DISABLED=1 removes them from every schema.
 const LABEL = { label: { type: 'string', description: 'Which connected Google account (bare label or email). Required when more than one is connected.' } };
 const ROWS = { type: 'array', items: { type: 'array', items: { type: ['string', 'number', 'boolean', 'null'] } }, description: 'Rows of cells (first row may be a header).' };
+// Gmail attachments (ticket 0b5808cf): each item uses EXACTLY ONE source form —
+// { messageId, filename } fetches an existing Gmail attachment from the user's
+// mailbox server-side (the usual case — the docs are already in Gmail), { fileId }
+// / { chatFileId } attach a Digby generated file or chat upload, { filename, base64 }
+// carries inline bytes. The backend resolves every form before the write; one
+// unresolvable item refuses the whole call (an email never promises attachments
+// it does not carry). Max 10 attachments, 25MB per item / 24MB total.
+const GMAIL_ATTACHMENTS = { type: 'array', description: 'Files to attach (multipart/mixed). Each item is ONE of: { messageId, filename } (a Gmail attachment fetched server-side — messageId from gmail_search / gmail_get_message), { fileId } (Digby generated-file id), { chatFileId } (chat upload id), or { filename, base64, mimeType? } (raw bytes). All items must resolve or the whole write is refused.', items: { type: 'object', properties: { messageId: { type: 'string', description: 'Gmail message id that holds the attachment' }, filename: { type: 'string', description: 'Attachment filename (mailbox form: the filename as listed by gmail_get_message; inline form: the name to give the file)' }, attachmentId: { type: 'string', description: 'Optional Gmail attachment id (more precise than filename)' }, fileId: { type: 'string', description: 'Digby generated-file id' }, chatFileId: { type: 'string', description: 'Digby chat-upload id' }, base64: { type: 'string', description: 'Raw base64 content (inline form only)' }, mimeType: { type: 'string', description: 'Optional MIME type' } } } };
 export function googleWriteToolsDisabled(): boolean { return process.env.GOOGLE_WRITE_TOOLS_DISABLED === '1'; }
 export const GOOGLE_WRITE_TOOL_SCHEMA = [
-  { type: 'function' as const, function: { name: 'gmail_send_email', description: 'Send an email from the user\'s connected Gmail account. Only on a human-attended turn — the user asked for this send in THIS conversation. Confirm recipient + intent in your reply.', parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string', description: 'Plain-text body' }, cc: { type: 'string' }, bcc: { type: 'string' }, ...LABEL }, required: ['to', 'subject', 'body'] } } },
-  { type: 'function' as const, function: { name: 'gmail_create_draft', description: 'Create a Gmail DRAFT (not sent) the user can review in Gmail.', parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, ...LABEL }, required: ['to', 'subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'gmail_send_email', description: 'Send an email from the user\'s connected Gmail account. Only on a human-attended turn — the user asked for this send in THIS conversation. Confirm recipient + intent in your reply.', parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string', description: 'Plain-text body' }, cc: { type: 'string' }, bcc: { type: 'string' }, attachments: GMAIL_ATTACHMENTS, ...LABEL }, required: ['to', 'subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'gmail_create_draft', description: 'Create a Gmail DRAFT (not sent) and return its exact draftId. Prefer this over [SEND_EMAIL] cards whenever Gmail is connected and the user asks to draft an email. For sensitive personal, medical, financial, or legal absences, use neutral wording ("a prior commitment" / "an unavoidable conflict") — never name the sensitive category unless the user explicitly asks to disclose it.', parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, attachments: GMAIL_ATTACHMENTS, ...LABEL }, required: ['to', 'subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'gmail_manage_draft', description: 'Update, send, or delete an existing Gmail draft by draftId (from gmail_list_drafts / gmail_create_draft). On action="update", omitted to/subject/body preserve existing draft values. Sending requires a human-attended turn.', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['update', 'send', 'delete'] }, draftId: { type: 'string' }, to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, cc: { type: 'string' }, bcc: { type: 'string' }, attachments: GMAIL_ATTACHMENTS, ...LABEL }, required: ['action', 'draftId'] } } },
+  { type: 'function' as const, function: { name: 'gmail_modify_labels', description: 'Add or remove labels on a Gmail message (e.g. remove INBOX to archive, remove UNREAD to mark read, add STARRED), or create/delete a user label.', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['modify_message', 'create_label', 'delete_label'] }, messageId: { type: 'string' }, addLabelIds: { type: 'array', items: { type: 'string' } }, removeLabelIds: { type: 'array', items: { type: 'string' } }, name: { type: 'string', description: 'New label name (for create_label).' }, labelId: { type: 'string', description: 'Label ID to delete (for delete_label).' }, ...LABEL }, required: ['action'] } } },
+  { type: 'function' as const, function: { name: 'gmail_trash_message', description: 'Move a Gmail message to Trash, or restore it from Trash when untrash is true.', parameters: { type: 'object', properties: { messageId: { type: 'string' }, untrash: { type: 'boolean' }, ...LABEL }, required: ['messageId'] } } },
+  { type: 'function' as const, function: { name: 'gmail_delete_message', description: 'Permanently delete a Gmail message by ID (immediately bypasses Trash; irreversible). Only on a human-attended turn where the user explicitly requested permanent deletion.', parameters: { type: 'object', properties: { messageId: { type: 'string' }, ...LABEL }, required: ['messageId'] } } },
+  { type: 'function' as const, function: { name: 'gmail_insert_message', description: 'Insert/import an email directly into the user\'s Gmail mailbox without sending over SMTP (e.g. filing a digest or archiving a record).', parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, from: { type: 'string' }, cc: { type: 'string' }, bcc: { type: 'string' }, labelIds: { type: 'array', items: { type: 'string' } }, internalDateSource: { type: 'string', enum: ['receivedTime', 'dateHeader'] }, attachments: GMAIL_ATTACHMENTS, ...LABEL }, required: ['to', 'subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'gmail_manage_filter', description: 'Create or delete a Gmail inbox filter (criteria + actions). Only on a human-attended turn.', parameters: { type: 'object', properties: { action: { type: 'string', enum: ['create', 'delete'] }, filterId: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, subject: { type: 'string' }, query: { type: 'string' }, negatedQuery: { type: 'string' }, hasAttachment: { type: 'boolean' }, addLabelIds: { type: 'array', items: { type: 'string' } }, removeLabelIds: { type: 'array', items: { type: 'string' } }, forward: { type: 'string' }, ...LABEL }, required: ['action'] } } },
+  { type: 'function' as const, function: { name: 'gmail_update_vacation', description: 'Enable, update, or disable the Gmail out-of-office vacation auto-responder. Only on a human-attended turn.', parameters: { type: 'object', properties: { enableAutoReply: { type: 'boolean' }, responseSubject: { type: 'string' }, responseBodyPlainText: { type: 'string' }, restrictToContacts: { type: 'boolean' }, restrictToDomain: { type: 'boolean' }, startTime: { type: 'string' }, endTime: { type: 'string' }, ...LABEL }, required: ['enableAutoReply'] } } },
+  { type: 'function' as const, function: { name: 'gmail_manage_sharing_settings', description: 'Manage sensitive Gmail sharing/routing settings: Send-As aliases, forwarding addresses, auto-forwarding, and email delegates. Only on a human-attended turn where the user explicitly asked for the change.', parameters: { type: 'object', properties: { resource: { type: 'string', enum: ['send_as', 'forwarding_address', 'auto_forwarding', 'delegate'] }, action: { type: 'string', enum: ['create', 'update', 'delete'] }, sendAsEmail: { type: 'string' }, displayName: { type: 'string' }, replyToAddress: { type: 'string' }, signature: { type: 'string' }, isDefault: { type: 'boolean' }, treatAsAlias: { type: 'boolean' }, forwardingEmail: { type: 'string' }, enabled: { type: 'boolean' }, disposition: { type: 'string', enum: ['leaveInInbox', 'archive', 'trash', 'markRead'] }, delegateEmail: { type: 'string' }, ...LABEL }, required: ['resource', 'action'] } } },
   { type: 'function' as const, function: { name: 'calendar_create_event', description: 'Create a Google Calendar event (ISO 8601 datetimes, or YYYY-MM-DD for all-day).', parameters: { type: 'object', properties: { summary: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, description: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } }, ...LABEL }, required: ['summary', 'start', 'end'] } } },
+  { type: 'function' as const, function: { name: 'calendar_update_event', description: 'Update an existing Google Calendar event by eventId (from calendar_list_events). Pass only fields to change; ISO 8601 datetimes or YYYY-MM-DD for all-day.', parameters: { type: 'object', properties: { eventId: { type: 'string' }, calendarId: { type: 'string', description: 'Calendar ID (default "primary").' }, summary: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, description: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } }, sendUpdates: { type: 'string', enum: ['all', 'externalOnly', 'none'], description: 'Who receives update notifications.' }, ...LABEL }, required: ['eventId'] } } },
+  { type: 'function' as const, function: { name: 'calendar_delete_event', description: 'Delete or cancel a Google Calendar event by eventId (from calendar_list_events). Only on a human-attended turn where the user asked to delete or cancel it.', parameters: { type: 'object', properties: { eventId: { type: 'string' }, calendarId: { type: 'string', description: 'Calendar ID (default "primary").' }, sendUpdates: { type: 'string', enum: ['all', 'externalOnly', 'none'], description: 'Who receives cancellation notices.' }, ...LABEL }, required: ['eventId'] } } },
+  { type: 'function' as const, function: { name: 'calendar_rsvp_event', description: 'Respond (RSVP) to a Google Calendar invitation as accepted, declined, or tentative, preserving all other attendees.', parameters: { type: 'object', properties: { eventId: { type: 'string' }, responseStatus: { type: 'string', enum: ['accepted', 'declined', 'tentative'] }, calendarId: { type: 'string', description: 'Calendar ID (default "primary").' }, comment: { type: 'string', description: 'Optional response note.' }, sendUpdates: { type: 'string', enum: ['all', 'externalOnly', 'none'], description: 'Who receives RSVP notifications.' }, ...LABEL }, required: ['eventId', 'responseStatus'] } } },
   { type: 'function' as const, function: { name: 'docs_create_document', description: 'Create a new Google Doc with a title and optional plain-text body; returns documentId + link.', parameters: { type: 'object', properties: { title: { type: 'string' }, bodyText: { type: 'string' }, ...LABEL }, required: ['title'] } } },
   { type: 'function' as const, function: { name: 'docs_append_text', description: 'Append plain text to the end of an existing Google Doc (documentId from drive_search / docs_create_document).', parameters: { type: 'object', properties: { documentId: { type: 'string' }, text: { type: 'string' }, ...LABEL }, required: ['documentId', 'text'] } } },
   { type: 'function' as const, function: { name: 'sheets_create_spreadsheet', description: 'Create a new Google Sheet with optional initial rows written from A1; returns spreadsheetId + link.', parameters: { type: 'object', properties: { title: { type: 'string' }, rows: ROWS, sheetTitle: { type: 'string' }, ...LABEL }, required: ['title'] } } },
@@ -330,6 +406,15 @@ export const GOOGLE_WRITE_TOOL_SCHEMA = [
   { type: 'function' as const, function: { name: 'slides_create_presentation', description: 'Create a Google Slides deck from a title and slides (each: title, body and/or bullets).', parameters: { type: 'object', properties: { title: { type: 'string' }, slides: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } } } } }, ...LABEL }, required: ['title'] } } },
 ];
 export const GOOGLE_WRITE_TOOL_NAMES = GOOGLE_WRITE_TOOL_SCHEMA.map(t => t.function.name);
+/** Google writes that require a human-attended turn (never run unattended on a machine trigger). */
+export const HUMAN_TURN_GOOGLE_WRITES: ReadonlySet<string> = new Set([
+  'gmail_send_email',
+  'gmail_delete_message',
+  'gmail_manage_filter',
+  'gmail_update_vacation',
+  'gmail_manage_sharing_settings',
+  'calendar_delete_event',
+]);
 if (!googleWriteToolsDisabled()) INTEGRATION_TOOL_SCHEMA.push(...(GOOGLE_WRITE_TOOL_SCHEMA as any));
 
 // ── Connector WRITE tools (capability gap audit #26, 2026-09-24) ─────────────
@@ -353,17 +438,23 @@ export const CONNECTOR_WRITE_TOOL_NAMES = CONNECTOR_WRITE_TOOL_SCHEMA.map(t => t
 /** The connector writes that need a human-attended turn (the gmail_send_email rule). */
 export const HUMAN_TURN_CONNECTOR_WRITES: ReadonlySet<string> = new Set(['imessage_send', 'slack_post_message', 'x_post', 'discord_send_message', 'discord_send_dm']);
 if (!connectorWriteToolsDisabled()) INTEGRATION_TOOL_SCHEMA.push(...(CONNECTOR_WRITE_TOOL_SCHEMA as any));
-// ── Microsoft 365 tools (AGT-3, 2026-11-20) ──────────────────────────────────
+
+// ── Microsoft 365 tools (AGT-3 — public 4196ccb / #107, port wave B) ─────────
 // Outlook mail + calendar, Teams, OneDrive and SharePoint over Microsoft Graph
-// (microsoft/microsoft-graph.ts). OFF unless MS_GRAPH_CLIENT_ID is set: the
+// (microsoft/microsoft-graph.ts). OFF unless MS_GRAPH_CLIENT_ID is set — the
+// Entra ID app registration is an owner step (docs/MICROSOFT_365.md): the
 // schemas are pushed only then, and only for the feature groups the admin
 // allows (MS_GRAPH_FEATURES). One connection per user, so no `label` arg.
-// Sends and posts (HUMAN_TURN_MICROSOFT_WRITES) keep the gmail_send_email rule:
-// a human-attended turn only, never a scheduled/automatic run. Drafts,
-// calendar changes and OneDrive uploads are reversible edits in the user's own
-// account and run unattended (the Google draft/calendar/Drive posture).
+// WRITES (production adaptation): EVERY Microsoft write needs a human-attended
+// turn — machine runs (schedules, hooks, supervisor wakes, continuation
+// rounds) get the READ-ONLY Microsoft tools: agent.ts leaves the write schemas
+// off a machine run, the action-rules builtin answers 'deny' there, and the
+// executor refuses a by-name call (coding-integrations.ts). Sends and posts
+// (HUMAN_TURN_MICROSOFT_WRITES) are also the gmail_send_email class for claim
+// detection. On a human turn every write passes the user's approval rules
+// (action-rules/action-gate.ts gateIntegrationWrite) first.
 // The names are ALWAYS in INTEGRATION_WRITE_TOOL_NAMES (worker denial, claim
-// detection, SUP-1 categories) whether or not the instance offers them.
+// detection, approval-rule categories) whether or not the instance offers them.
 import {
   MICROSOFT_TOOL_SPECS, MICROSOFT_WRITE_TOOL_NAMES as MS_WRITE_NAMES, HUMAN_TURN_MICROSOFT_WRITES as MS_HUMAN_WRITES, adminMicrosoftFeatures,
 } from '../microsoft/microsoft-scopes';
@@ -372,6 +463,7 @@ export function microsoftGraphToolsEnabled(env: NodeJS.ProcessEnv = process.env)
   return !!String(env.MS_GRAPH_CLIENT_ID ?? '').trim();
 }
 const MS_LIMIT = (def: number, max: number) => ({ type: 'number', description: `Max results (default ${def}, max ${max}).` });
+const MS_HUMAN_ONLY = 'Only on a human-attended turn (scheduled / automatic runs get read-only Microsoft tools).';
 export const MICROSOFT_TOOL_SCHEMA = [
   // Outlook mail
   { type: 'function' as const, function: { name: 'outlook_search_mail', description: "Search the user's Outlook / Microsoft 365 mail (KQL keywords such as from:ann subject:invoice, or plain words). No query = the newest messages. A capped page says so — never claim 'no email' from a page marked MORE exist.", parameters: { type: 'object', properties: { query: { type: 'string' }, folder: { type: 'string', enum: ['inbox', 'sentitems', 'drafts', 'archive', 'deleteditems', 'junkemail'] }, unreadOnly: { type: 'boolean' }, limit: MS_LIMIT(15, 50) } } } },
@@ -390,19 +482,22 @@ export const MICROSOFT_TOOL_SCHEMA = [
   { type: 'function' as const, function: { name: 'onedrive_read_file', description: 'Read a OneDrive file as text (docx, xlsx, pptx, pdf, plain text) or list a folder: itemId (+ driveId when the search gave one), or a path inside the user\'s OneDrive.', parameters: { type: 'object', properties: { itemId: { type: 'string' }, driveId: { type: 'string' }, path: { type: 'string', description: 'e.g. "Documents/Plan.docx"' } } } } },
   { type: 'function' as const, function: { name: 'sharepoint_search_files', description: 'Search files across the SharePoint sites (and OneDrive) the user can access — Microsoft Search. Results carry driveId + itemId for sharepoint_read_file.', parameters: { type: 'object', properties: { query: { type: 'string' }, limit: MS_LIMIT(15, 50) }, required: ['query'] } } },
   { type: 'function' as const, function: { name: 'sharepoint_read_file', description: 'Read a SharePoint document library file as text (docx, xlsx, pptx, pdf, plain text) or list a folder — driveId and itemId from sharepoint_search_files.', parameters: { type: 'object', properties: { driveId: { type: 'string' }, itemId: { type: 'string' } }, required: ['driveId', 'itemId'] } } },
-  // writes
-  { type: 'function' as const, function: { name: 'outlook_send_mail', description: "Send an email from the user's connected Outlook / Microsoft 365 account. Only on a human-attended turn where the user asked for THIS send in THIS conversation; scheduled/automatic runs draft with outlook_create_draft instead. Confirm recipients and intent in your reply.", parameters: { type: 'object', properties: { to: { type: 'string', description: 'Comma-separated addresses.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Plain-text body.' }, cc: { type: 'string' }, bcc: { type: 'string' } }, required: ['to', 'subject', 'body'] } } },
+  // writes — human-attended turns only (see the header)
+  { type: 'function' as const, function: { name: 'outlook_send_mail', description: "Send an email from the user's connected Outlook / Microsoft 365 account. Only on a human-attended turn where the user asked for THIS send in THIS conversation; never from a scheduled/automatic run. Confirm recipients and intent in your reply.", parameters: { type: 'object', properties: { to: { type: 'string', description: 'Comma-separated addresses.' }, subject: { type: 'string' }, body: { type: 'string', description: 'Plain-text body.' }, cc: { type: 'string' }, bcc: { type: 'string' } }, required: ['to', 'subject', 'body'] } } },
   { type: 'function' as const, function: { name: 'outlook_reply', description: 'Reply (or reply all) to an Outlook message (messageId from outlook_search_mail) with a plain-text body. Same human-attended-turn rule as outlook_send_mail.', parameters: { type: 'object', properties: { messageId: { type: 'string' }, body: { type: 'string' }, replyAll: { type: 'boolean' } }, required: ['messageId', 'body'] } } },
-  { type: 'function' as const, function: { name: 'outlook_create_draft', description: "Save an email as a DRAFT (not sent) in the user's Outlook Drafts for them to review and send.", parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, cc: { type: 'string' }, bcc: { type: 'string' } }, required: ['subject', 'body'] } } },
-  { type: 'function' as const, function: { name: 'outlook_create_event', description: "Create an Outlook calendar event (ISO 8601 datetimes, or YYYY-MM-DD for all-day; a datetime without an offset is read in timeZone, default UTC). Attendees receive an invitation. onlineMeeting adds a Teams link.", parameters: { type: 'object', properties: { subject: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, timeZone: { type: 'string', description: 'IANA or Windows time zone name for offset-less datetimes.' }, body: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } }, onlineMeeting: { type: 'boolean' } }, required: ['subject', 'start', 'end'] } } },
-  { type: 'function' as const, function: { name: 'outlook_update_event', description: 'Change an Outlook calendar event (eventId from outlook_list_events): pass only the fields to change; send start AND end together to move it. Attendees are notified of changes.', parameters: { type: 'object', properties: { eventId: { type: 'string' }, subject: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, timeZone: { type: 'string' }, body: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } } }, required: ['eventId'] } } },
+  { type: 'function' as const, function: { name: 'outlook_create_draft', description: `Save an email as a DRAFT (not sent) in the user's Outlook Drafts for them to review and send. ${MS_HUMAN_ONLY}`, parameters: { type: 'object', properties: { to: { type: 'string' }, subject: { type: 'string' }, body: { type: 'string' }, cc: { type: 'string' }, bcc: { type: 'string' } }, required: ['subject', 'body'] } } },
+  { type: 'function' as const, function: { name: 'outlook_create_event', description: `Create an Outlook calendar event (ISO 8601 datetimes, or YYYY-MM-DD for all-day; a datetime without an offset is read in timeZone, default UTC). Attendees receive an invitation. onlineMeeting adds a Teams link. ${MS_HUMAN_ONLY}`, parameters: { type: 'object', properties: { subject: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, timeZone: { type: 'string', description: 'IANA or Windows time zone name for offset-less datetimes.' }, body: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } }, onlineMeeting: { type: 'boolean' } }, required: ['subject', 'start', 'end'] } } },
+  { type: 'function' as const, function: { name: 'outlook_update_event', description: `Change an Outlook calendar event (eventId from outlook_list_events): pass only the fields to change; send start AND end together to move it. Attendees are notified of changes. ${MS_HUMAN_ONLY}`, parameters: { type: 'object', properties: { eventId: { type: 'string' }, subject: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, timeZone: { type: 'string' }, body: { type: 'string' }, location: { type: 'string' }, attendees: { type: 'array', items: { type: 'string' } } }, required: ['eventId'] } } },
   { type: 'function' as const, function: { name: 'teams_post_channel_message', description: 'Post a plain-text message to a Teams channel AS THE USER (optionally as a reply in a thread with replyToMessageId). Only on a human-attended turn where the user asked for this post; never from a scheduled/automatic run.', parameters: { type: 'object', properties: { teamId: { type: 'string' }, channelId: { type: 'string' }, text: { type: 'string' }, replyToMessageId: { type: 'string' } }, required: ['teamId', 'channelId', 'text'] } } },
   { type: 'function' as const, function: { name: 'teams_send_chat_message', description: 'Send a plain-text message in a Teams chat AS THE USER (chatId from teams_list_chats). Only on a human-attended turn where the user asked for this send; never from a scheduled/automatic run.', parameters: { type: 'object', properties: { chatId: { type: 'string' }, text: { type: 'string' } }, required: ['chatId', 'text'] } } },
-  { type: 'function' as const, function: { name: 'onedrive_upload_file', description: "Upload text content as a file to the user's OneDrive (optionally into folderPath; an existing name is renamed unless conflictBehavior says otherwise). Up to 4 MB.", parameters: { type: 'object', properties: { name: { type: 'string' }, content: { type: 'string' }, folderPath: { type: 'string' }, mimeType: { type: 'string', description: 'text/plain (default), text/markdown, text/csv, text/html…' }, conflictBehavior: { type: 'string', enum: ['rename', 'replace', 'fail'] } }, required: ['name', 'content'] } } },
+  { type: 'function' as const, function: { name: 'onedrive_upload_file', description: `Upload text content as a file to the user's OneDrive (optionally into folderPath; an existing name is renamed unless conflictBehavior says otherwise). Up to 4 MB. ${MS_HUMAN_ONLY}`, parameters: { type: 'object', properties: { name: { type: 'string' }, content: { type: 'string' }, folderPath: { type: 'string' }, mimeType: { type: 'string', description: 'text/plain (default), text/markdown, text/csv, text/html…' }, conflictBehavior: { type: 'string', enum: ['rename', 'replace', 'fail'] } }, required: ['name', 'content'] } } },
 ];
 export const MICROSOFT_TOOL_NAMES = MICROSOFT_TOOL_SCHEMA.map(t => t.function.name);
 export const MICROSOFT_WRITE_TOOL_NAMES: readonly string[] = MS_WRITE_NAMES;
-/** The Microsoft writes that need a human-attended turn (the gmail_send_email rule). */
+const MICROSOFT_WRITE_SET: ReadonlySet<string> = new Set(MS_WRITE_NAMES);
+/** True for any Microsoft 365 WRITE (send / post / draft / event / upload). */
+export function isMicrosoftWriteTool(name: string): boolean { return MICROSOFT_WRITE_SET.has(name); }
+/** The Microsoft sends / posts (the gmail_send_email class; every Microsoft write is human-turn-only here). */
 export const HUMAN_TURN_MICROSOFT_WRITES: ReadonlySet<string> = MS_HUMAN_WRITES;
 if (microsoftGraphToolsEnabled()) {
   const allowed = new Set(adminMicrosoftFeatures());

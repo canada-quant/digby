@@ -29,6 +29,7 @@ import logger from '../../utils/logger';
 import { readConfirmPendingForChats } from './confirm-pending';
 import { extractReceipt, ToolReceipt, WEB_PROBE_RECEIPT_TOOLS_SET } from './coding/run-receipts';
 import { recordRunReceiptAsync } from './coding/run-receipts.service';
+import { buildApprovalPreview, extractExternalReceipt, type ApprovalPreview, type ExternalReceipt } from './action-rules/approval-preview';
 import {
   getPendingConfirmation,
   listPendingConfirmationsForUser,
@@ -43,6 +44,7 @@ import {
   listOpenOwnerQuestionsForUser,
   resolveOwnerQuestionsForChatAnswer,
 } from './platform/owner-questions';
+import { persistQuestionAnswerRow } from './question-answer-transcript';
 
 /** One sidebar-poll entry — the Redis presence shape (question|approval), the
  *  DB-persisted staged-action shape (confirmation), and the "Needs owner"
@@ -71,10 +73,13 @@ type PendingEntry = {
    *  question at `triageUntil` (ms epoch) if still open. */
   triaged?: boolean;
   triageUntil?: number;
-  /** Confirmations only (SUP-1): the rule that made this card ask — a user
-   *  rule, a custom rule, the admin's policy or the content check. Absent =
-   *  the built-in confirmation. */
+  /** Confirmations only (SUP-1, public 05e880a): the rule that made this card
+   *  ask — a user rule, a custom rule, the admin's policy or the content
+   *  check. Absent = the built-in confirmation. */
   triggeredBy?: string;
+  /** Confirmations only (G09): structured, sanitized approval preview (who,
+   *  where, whatChanges, amount, reversible) built from the staged tool + args. */
+  approvalPreview?: ApprovalPreview;
 };
 
 /**
@@ -127,6 +132,260 @@ function recordConfirmedCardReceipt(row: { id: string; chatId: string; tool: str
   }
 }
 
+export type ConfirmPendingOwnerResult =
+  | { status: 'not_found' }
+  | { status: 'already_resolved' }
+  | { status: 'expired' }
+  | { status: 'moot'; reason: string }
+  | { status: 'ok'; result: any; receipt?: ExternalReceipt; summary: string; tool: string; chatId: string }
+  | { status: 'failed'; error: string; summary: string; tool: string; chatId: string };
+
+export type CancelPendingOwnerResult =
+  | { status: 'not_found' }
+  | { status: 'already_resolved' }
+  | { status: 'ok'; summary: string; tool: string; chatId: string };
+
+/**
+ * Shared single execution path for owner-confirmed staged actions — used by
+ * BOTH POST /confirmations/:id/confirm (Inbox click, ownerBrowser: true) and
+ * verified-owner private-channel steering (owner-steering.ts, ownerBrowser:
+ * false). Ownership, expiry, mootness, one-shot consume, receipts, and tool
+ * policy checks run identically on every surface.
+ */
+export async function confirmPendingConfirmationForOwner(
+  userId: string,
+  confirmationId: string,
+  opts: { ownerBrowser?: boolean } = {},
+): Promise<ConfirmPendingOwnerResult> {
+  const id = String(confirmationId || '');
+  const row = await getPendingConfirmation(id);
+  if (!row || row.userId !== userId) return { status: 'not_found' };
+  if (row.status !== 'pending') return { status: 'already_resolved' };
+  if (row.expiresAt.getTime() <= Date.now()) {
+    // Stale-action safety (ticket 7705fec2): the card persisted until the
+    // owner acted, but the staged args are past the execution-freshness
+    // horizon — refuse to fire them, flip the row so it leaves WITH an
+    // outcome, and let the client say "re-stage it in the chat".
+    await resolvePendingConfirmation(id, 'expired');
+    return { status: 'expired' };
+  }
+  // AGT-4: a saved-login reuse card is answered, not executed — a live
+  // browser run is waiting on the row. The rail's Confirm = "Allow once"
+  // (the in-chat card also offers "Always for this site"); Cancel below
+  // = "Don't use". Category id: browser.saved_login_reuse.
+  if (row.tool === 'browser.saved_login_reuse') {
+    const { resolveSavedLoginConfirmation } = await import('./browser-agent/saved-login-consent');
+    const r = await resolveSavedLoginConfirmation({ id, userId, decision: 'once' });
+    return r.ok
+      ? { status: 'ok', result: 'Allowed once — Digby is signing in.', summary: row.summary, tool: row.tool, chatId: row.chatId }
+      : { status: 'already_resolved' };
+  }
+  // SUP-3: an agent's Slack / Teams reply that the approval rules held.
+  // Confirm posts the STAGED text in the staged thread through the bot
+  // (never the owner's personal Slack / Teams connection).
+  if (row.tool === 'channel_agent.post_reply') {
+    if (!(await resolvePendingConfirmation(id, 'consumed'))) return { status: 'already_resolved' };
+    try {
+      const { postHeldChannelReply } = await import('./channel-agents/channel-reply');
+      const out = await postHeldChannelReply(userId, row.args);
+      const receipt = extractExternalReceipt(row.tool, typeof out === 'string' ? out : JSON.stringify(out ?? ''));
+      await recordConfirmationResult(id, { output: out, ...(receipt ? { receipt } : {}) });
+      return { status: 'ok', result: out, ...(receipt ? { receipt } : {}), summary: row.summary, tool: row.tool, chatId: row.chatId };
+    } catch (postErr: any) {
+      const errMsg = String(postErr?.message ?? postErr);
+      await recordConfirmationResult(id, { error: errMsg }, true);
+      return { status: 'failed', error: errMsg, summary: row.summary, tool: row.tool, chatId: row.chatId };
+    }
+  }
+  // SUP-6: a team agent's Slack post through the Digby bot that the
+  // requester's approval rules held. Confirm posts the STAGED text through
+  // the bot (never the requester's or the owner's personal Slack), after
+  // re-checking the requester's access and the agent's channel.
+  if (row.tool === 'team_agent.bot_post') {
+    if (!(await resolvePendingConfirmation(id, 'consumed'))) return { status: 'already_resolved' };
+    try {
+      const { postTeamBotMessage } = await import('./named-agents/team/team-identity');
+      const out = await postTeamBotMessage(userId, row.args);
+      const receipt = extractExternalReceipt(row.tool, typeof out === 'string' ? out : JSON.stringify(out ?? ''));
+      await recordConfirmationResult(id, { output: out, ...(receipt ? { receipt } : {}) });
+      return { status: 'ok', result: out, ...(receipt ? { receipt } : {}), summary: row.summary, tool: row.tool, chatId: row.chatId };
+    } catch (postErr: any) {
+      const errMsg = String(postErr?.message ?? postErr);
+      await recordConfirmationResult(id, { error: errMsg }, true);
+      return { status: 'failed', error: errMsg, summary: row.summary, tool: row.tool, chatId: row.chatId };
+    }
+  }
+  // SUP-7 (public ce4527f / PR #134): a call or text a run staged (send_sms /
+  // place_phone_call), or a held reply to someone who texted the line
+  // (sms_reply). Confirm executes the STAGED args through the telephony
+  // gate, which re-runs every hard check (blocked numbers, opt-out, quiet
+  // hours, caps) before dialling.
+  if (row.tool === 'send_sms' || row.tool === 'place_phone_call' || row.tool === 'sms_reply') {
+    if (!(await resolvePendingConfirmation(id, 'consumed'))) return { status: 'already_resolved' };
+    try {
+      const { executeConfirmedTelephonyTool } = await import('./telephony/outbound');
+      const out = await executeConfirmedTelephonyTool(userId, row.tool, row.args, row.chatId, id);
+      let refused: string | null = null;
+      try { const env = JSON.parse(out); if (env?.ok === false) refused = String(env.message ?? 'Not sent.'); } catch { /* plain text = done */ }
+      if (refused) {
+        await recordConfirmationResult(id, { error: refused.slice(0, 400) }, true);
+        return { status: 'failed', error: refused.slice(0, 400), summary: row.summary, tool: row.tool, chatId: row.chatId };
+      }
+      const receipt = extractExternalReceipt(row.tool, out);
+      await recordConfirmationResult(id, { output: out.slice(0, 4000), ...(receipt ? { receipt } : {}) });
+      return { status: 'ok', result: out.slice(0, 2000), ...(receipt ? { receipt } : {}), summary: row.summary, tool: row.tool, chatId: row.chatId };
+    } catch (telErr: any) {
+      const errMsg = String(telErr?.message ?? telErr);
+      await recordConfirmationResult(id, { error: errMsg }, true);
+      return { status: 'failed', error: errMsg, summary: row.summary, tool: row.tool, chatId: row.chatId };
+    }
+  }
+  // Moot auto-resolve (ticket 3ce5f6d0 case A): the requested end state
+  // already holds (e.g. the schedule disabled itself) — resolve WITH a
+  // receipt; an owner click on a moot card never executes a no-op.
+  const mootReason = await resolveConfirmationIfMoot(row as any).catch(() => null);
+  if (mootReason) return { status: 'moot', reason: mootReason };
+  if (!(await resolvePendingConfirmation(id, 'consumed'))) {
+    return { status: 'already_resolved' }; // lost a race with another surface
+  }
+  try {
+    // SUP-1 (public 05e880a): a card a user's approval RULE staged for a
+    // connector write (gmail_send_email, slack_post_message,
+    // calendar_create_event …), a mutating user-MCP tool or an ENG-9 plugin
+    // tool (an unattended run's held action) executes through ITS own
+    // executor — the owner's click is the human turn a send anchor keys on.
+    // Everything else is a platform tool, exactly as before.
+    const out = opts.ownerBrowser === true
+      ? await executeConfirmedCard(userId, row)
+      : await executeConfirmedCard(userId, row, { ownerBrowser: false });
+    let receipt = extractExternalReceipt(row.tool, out);
+    // G09: bounded live read-back audit for supported external writes (Calendar, Gmail draft, Asana task).
+    // Strictly read-only, 4s timeout, fail-soft — never blocks or breaks confirmation.
+    try {
+      const { isAuditableExternalWriteTool, auditExternalWriteRecord } = await import('./chat-agent/external-record-audit');
+      if (isAuditableExternalWriteTool(row.tool)) {
+        const audit = await auditExternalWriteRecord({
+          userId,
+          tool: row.tool,
+          args: (row.args && typeof row.args === 'object' && !Array.isArray(row.args) ? row.args : {}) as Record<string, unknown>,
+          output: out,
+        });
+        if (audit.status === 'verified' || audit.status === 'mismatch') {
+          if (receipt) {
+            receipt = {
+              ...receipt,
+              ...(!receipt.url && audit.url ? { url: audit.url } : {}),
+              verification: {
+                status: audit.status,
+                summary: audit.summary,
+                ...(audit.mismatches?.length ? { mismatches: audit.mismatches } : {}),
+                checkedAt: audit.checkedAt,
+              },
+            };
+          } else {
+            receipt = {
+              label: row.tool === 'gmail_create_draft'
+                ? 'Gmail draft'
+                : row.tool === 'asana_create_task'
+                  ? 'Asana task'
+                  : 'Google Calendar event',
+              ...(audit.url ? { url: audit.url } : {}),
+              verification: {
+                status: audit.status,
+                summary: audit.summary,
+                ...(audit.mismatches?.length ? { mismatches: audit.mismatches } : {}),
+                checkedAt: audit.checkedAt,
+              },
+            };
+          }
+        }
+      }
+    } catch { /* fail-soft: confirmation already executed */ }
+    await recordConfirmationResult(id, { output: out.slice(0, 4000), ...(receipt ? { receipt } : {}) });
+    // The execution's receipt (review 2026-09-25): the card path is the
+    // dominant confirm path and used to leave no row — see
+    // recordConfirmedCardReceipt.
+    recordConfirmedCardReceipt(row, out);
+    // Ticket 0acd5691: confirming a card supersedes any stale queued
+    // continuation round on this chat so it cannot race with or contradict
+    // the action the owner just approved. Best-effort, never blocks confirm.
+    if (row.chatId) {
+      await import('./chat-agent/message-queue.service')
+        .then((m) => m.cancelPendingContinuationsForChat(row.chatId))
+        .catch(() => {});
+    }
+    return { status: 'ok', result: out.slice(0, 2000), ...(receipt ? { receipt } : {}), summary: row.summary, tool: row.tool, chatId: row.chatId };
+  } catch (execErr: any) {
+    const errMsg = String(execErr?.message ?? execErr);
+    await recordConfirmationResult(id, { error: errMsg }, true);
+    // A thrown execution is an ok:false receipt (the tools.ts catch-all
+    // prose shape parseResult already treats as not-executed).
+    recordConfirmedCardReceipt(row, `Tool ${row.tool} failed: ${errMsg}`);
+    return { status: 'failed', error: errMsg, summary: row.summary, tool: row.tool, chatId: row.chatId };
+  }
+}
+
+/** Shared single cancellation path for owner-dismissed staged actions. */
+export async function cancelPendingConfirmationForOwner(
+  userId: string,
+  confirmationId: string,
+): Promise<CancelPendingOwnerResult> {
+  const id = String(confirmationId || '');
+  const row = await getPendingConfirmation(id);
+  if (!row || row.userId !== userId) return { status: 'not_found' };
+  if (!(await resolvePendingConfirmation(id, 'cancelled'))) {
+    return { status: 'already_resolved' };
+  }
+  return { status: 'ok', summary: row.summary, tool: row.tool, chatId: row.chatId };
+}
+
+/**
+ * Execute ONE confirmed card's STAGED args as its owner (the owner's click is
+ * the human turn). Routing by tool family (SUP-1):
+ *   - staged note write → executeConfirmedNoteTool;
+ *   - connector write → executeIntegrationTool with a fresh userTurnAt;
+ *   - mutating user-MCP tool → user's MCP run executor;
+ *   - plugin tool → instance plugin executor;
+ *   - everything else → executeConfirmedPlatformTool.
+ * Lazy imports throughout (each graph is heavy + cycle-prone).
+ */
+async function executeConfirmedCard(
+  userId: string,
+  row: { chatId: string; tool: string; args: unknown },
+  opts: { ownerBrowser?: boolean } = {},
+): Promise<string> {
+  const { isNoteToolName } = await import('./notes/note-tool-schemas');
+  if (isNoteToolName(row.tool)) {
+    const { executeConfirmedNoteTool } = await import('./notes/note-tools');
+    return executeConfirmedNoteTool(userId, row.chatId, row.tool, row.args);
+  }
+  const { isIntegrationTool } = await import('./coding/integration-tool-schema');
+  if (isIntegrationTool(row.tool)) {
+    const { executeIntegrationTool } = await import('./coding/coding-integrations');
+    return executeIntegrationTool(userId, row.tool, row.args, { userTurnAt: new Date(), sessionId: row.chatId });
+  }
+  const { isUserMcpToolName } = await import('./user-mcp/user-mcp-tools');
+  if (isUserMcpToolName(row.tool)) {
+    const { loadUserMcpRunTools } = await import('./user-mcp/user-mcp.service');
+    const mcp = await loadUserMcpRunTools(userId, { machine: false });
+    if (!mcp || !mcp.names.has(row.tool)) throw new Error(`${row.tool} is no longer offered by any of your MCP servers (Account → Integrations → MCP servers)`);
+    return mcp.execute(row.tool, row.args, { userTurnAt: new Date(), machineTriggered: false, sessionId: row.chatId, runId: null });
+  }
+  const { isPluginToolName } = await import('./plugins/plugin-tool-names');
+  if (isPluginToolName(row.tool)) {
+    const { loadRunPlugins } = await import('./plugins/run-plugins');
+    const plugins = await loadRunPlugins({ withTools: true, machine: false, userId });
+    if (!plugins?.tools || !plugins.tools.names.has(row.tool)) throw new Error(`${row.tool} is no longer offered by an enabled instance plugin`);
+    return plugins.tools.execute(row.tool, row.args);
+  }
+  const { executeConfirmedPlatformTool } = await import('./platform/platform-tools');
+  return executeConfirmedPlatformTool(
+    { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: opts.ownerBrowser !== false } as any,
+    row.tool,
+    row.args,
+  );
+}
+
 class ConfirmationsController {
   /** POST /chats/:chatId/questions/:questionId { answer } — resolve a chat ask_user. */
   async postChatQuestion(req: Request, res: Response) {
@@ -161,6 +420,12 @@ class ConfirmationsController {
           return res.json({ success: false, error: 'unknown_or_expired' });
         }
         await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
+        // e2a8b4b2 (user_repair_friction — "then why did you ask"): the answer
+        // must ALSO land in the transcript. The next model turn builds history
+        // from crossModelMessage rows, not the in-memory tool result — without
+        // this row it sees neither the question nor the answer and re-asks.
+        // Idempotent per questionId; best-effort (never fails the resolve).
+        await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, origin: 'chat-card' });
         return res.json({ success: true });
       }
       // Cross-instance path (2026-08-16): detached chat runs execute on
@@ -172,12 +437,61 @@ class ConfirmationsController {
       // resolution mailbox that the run's heartbeat drains. Ownership was
       // already proven by the chat lookup above; the pending key must agree.
       const { getQuestionPendingSession, publishQuestionResolution } = await import('./coding/session-run-lock');
+      const { markDurableResolved, loadDurablePending, currentIdForFingerprint } = await import('./coding/pending-durable');
       const pendingSession = await getQuestionPendingSession(questionId);
       if (pendingSession !== chatId) {
-        return res.json({ success: false, error: 'unknown_or_expired' });
+        // Phase 4 durable fallback (ticket 56c994b3, user_repair_friction —
+        // "then why did you ask"): the pending key is gone (worker restart,
+        // deploy, or an expired wait) — the coding twin
+        // (coding-stream.controller.postQuestion) consults the durable record
+        // before declaring the id unknown, so a late answer is RECORDED and
+        // replays on the next re-ask; the chat card endpoint answered
+        // 'unknown_or_expired' outright, dropping the answer and guaranteeing
+        // the re-ask. Ownership was already proven by the chat lookup above;
+        // the durable record must agree it belongs to THIS chat.
+        const rec = await loadDurablePending('question', questionId).catch(() => null);
+        if (!rec || rec.sessionId !== chatId) {
+          return res.json({ success: false, error: 'unknown_or_expired' });
+        }
+        if (rec.status === 'answered') {
+          // Idempotent — an earlier click, possibly pre-restart. The row write
+          // self-heals a pre-e2a8b4b2 answer whose transcript row never landed
+          // (persistQuestionAnswerRow is idempotent per questionId). Review F4:
+          // prefer the durable record's ORIGINAL consumed answer over this
+          // POST's text — a re-click with edited wording must not write an
+          // answer no run ever received.
+          const priorAnswer = typeof (rec as { resolution?: unknown }).resolution === 'string' && (rec as { resolution?: string }).resolution!.trim()
+            ? (rec as { resolution?: string }).resolution!
+            : answer;
+          await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer: priorAnswer, origin: 'chat-card' });
+          return res.json({ success: true });
+        }
+        if (rec.status !== 'pending') {
+          return res.json({ success: false, error: 'unknown_or_expired' }); // expired — same as unknown
+        }
+        await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
+        // If a restarted run re-asked this exact question, the fingerprint
+        // points at the NEW live wait — deliver there; else the mailbox entry
+        // no-ops (and the recorded answer replays on the next re-ask).
+        const currentId = rec.fingerprint
+          ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint).catch(() => null)
+          : null;
+        await publishQuestionResolution(rec.sessionId, currentId ?? questionId, answer.slice(0, 8000));
+        await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
+        await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, origin: 'chat-card' });
+        return res.json({ success: true });
       }
       await publishQuestionResolution(chatId, questionId, answer.slice(0, 8000));
+      // Ticket 56c994b3 (user_repair_friction): the mailbox is drained ONLY by
+      // a live run (its heartbeat → applyQuestionResolution → markDurableResolved).
+      // When the parked run died — process crash, deploy wave, host reset — the
+      // entry expires unread and the durable record stayed 'pending', so the
+      // answer the card said "success" for was silently lost and the restarted
+      // run re-asked. Record it durably here too (first-writer-wins: a live
+      // run's resolveAnswer no-ops over it, an in-memory resolve still fires).
+      await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000)).catch(() => {});
       await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
+      await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, origin: 'chat-card' });
       return res.json({ success: true });
     } catch (err: any) {
       logger.error(`confirmations: postChatQuestion failed: ${err.message}`);
@@ -215,6 +529,10 @@ class ConfirmationsController {
       const titleById = new Map(chats.map(c => [c.id, c.title] as const));
       for (const row of staged) {
         const stale = row.expiresAt.getTime() <= Date.now();
+        const approvalPreview = buildApprovalPreview(
+          row.tool,
+          (row.args && typeof row.args === 'object' ? row.args : {}) as Record<string, unknown>,
+        );
         pending.push({
           chatId: row.chatId,
           title: titleById.get(row.chatId) ?? 'Chat',
@@ -225,6 +543,7 @@ class ConfirmationsController {
           tool: row.tool,
           ts: row.createdAt.getTime(),
           expiresAt: row.expiresAt.getTime(),
+          approvalPreview,
           ...(stale ? { stale: true } : {}),
           // Cohesive chat (2026-09-28): who staged it (pending_confirmations
           // .origin) — informational for the client; every staged card renders
@@ -270,7 +589,7 @@ class ConfirmationsController {
       // Tolerant seam: suites partially mock owner-questions, so a missing
       // parseStoredOptions degrades to "no options", never a 500.
       const oqMod = await import('./platform/owner-questions').catch(() => null as any);
-      const parseOptions: (raw: unknown) => Array<{ id: string; label: string; consequence?: string }> =
+      const parseOptions: (raw: unknown) => Array<{ id: string; label: string; consequence?: string; resolves?: boolean; requiresText?: boolean }> =
         typeof oqMod?.parseStoredOptions === 'function' ? oqMod.parseStoredOptions : () => [];
       // Cost-of-delay + default-answer lines (P7 S2b) — same tolerant seam.
       const costOfDelay: (q: any) => string =
@@ -309,6 +628,14 @@ class ConfirmationsController {
           options: typedOptions.map((o) => o.label),
           ts: row.createdAt.getTime(),
           ...(needsCredential ? { needsCredential: true } : {}),
+          // Ticket 60370488: which options are only a PREFIX to the answer —
+          // the owner must add their own words or the card will not resolve.
+          // Sent as labels (the same key the quick-pick buttons post) so the
+          // card can prompt for the text instead of offering a silent one-tap.
+          ...(() => {
+            const needText = typedOptions.filter((o) => o.requiresText === true).map((o) => o.label);
+            return needText.length ? { optionsRequiringText: needText } : {};
+          })(),
           ...(isConsoleAction ? { consoleAction: true } : {}),
           // 2026-10-20: the flagger's context (what it tried, the policy /
           // steps the owner needs) was never owner-visible — the card and the
@@ -366,129 +693,13 @@ class ConfirmationsController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ error: 'Authentication required' });
       const id = String(req.params.confirmationId || '');
-      const row = await getPendingConfirmation(id);
-      if (!row || row.userId !== userId) return res.status(404).json({ error: 'Confirmation not found' });
-      if (row.status !== 'pending') return res.json({ success: false, error: 'already_resolved' });
-      if (row.expiresAt.getTime() <= Date.now()) {
-        // Stale-action safety (ticket 7705fec2): the card persisted until the
-        // owner acted, but the staged args are past the execution-freshness
-        // horizon — refuse to fire them, flip the row so it leaves WITH an
-        // outcome, and let the client say "re-stage it in the chat".
-        await resolvePendingConfirmation(id, 'expired');
-        return res.json({ success: false, error: 'expired' });
-      }
-      // AGT-4: a saved-login reuse card is answered, not executed — a live
-      // browser run is waiting on the row. The rail's Confirm = "Allow once"
-      // (the in-chat card also offers "Always for this site"); Cancel below
-      // = "Don't use". Category id: browser.saved_login_reuse.
-      if (row.tool === 'browser.saved_login_reuse') {
-        const { resolveSavedLoginConfirmation } = await import('./browser-agent/saved-login-consent');
-        const r = await resolveSavedLoginConfirmation({ id, userId, decision: 'once' });
-        return res.json(r.ok ? { success: true, result: 'Allowed once — Digby is signing in.' } : { success: false, error: 'already_resolved' });
-      }
-      // SUP-3: an agent's Slack / Teams reply that the approval rules held.
-      // Confirm posts the STAGED text in the staged thread through the bot
-      // (never the owner's personal Slack / Teams connection).
-      if (row.tool === 'channel_agent.post_reply') {
-        if (!(await resolvePendingConfirmation(id, 'consumed'))) return res.json({ success: false, error: 'already_resolved' });
-        try {
-          const { postHeldChannelReply } = await import('./channel-agents/channel-reply');
-          const out = await postHeldChannelReply(userId, row.args);
-          await recordConfirmationResult(id, { output: out });
-          return res.json({ success: true, result: out });
-        } catch (postErr: any) {
-          await recordConfirmationResult(id, { error: String(postErr?.message ?? postErr) }, true);
-          return res.json({ success: false, error: String(postErr?.message ?? postErr) });
-        }
-      }
-      // SUP-6: a team agent's Slack post through the Digby bot that the
-      // requester's approval rules held. Confirm posts the STAGED text through
-      // the bot (never the requester's or the owner's personal Slack), after
-      // re-checking the requester's access and the agent's channel.
-      if (row.tool === 'team_agent.bot_post') {
-        if (!(await resolvePendingConfirmation(id, 'consumed'))) return res.json({ success: false, error: 'already_resolved' });
-        try {
-          const { postTeamBotMessage } = await import('./named-agents/team/team-identity');
-          const out = await postTeamBotMessage(userId, row.args);
-          await recordConfirmationResult(id, { output: out });
-          return res.json({ success: true, result: out });
-        } catch (postErr: any) {
-          await recordConfirmationResult(id, { error: String(postErr?.message ?? postErr) }, true);
-          return res.json({ success: false, error: String(postErr?.message ?? postErr) });
-        }
-      }
-      // SUP-7: a call or text a run staged (send_sms / place_phone_call), or a
-      // held reply to someone who texted the line (sms_reply). Confirm executes
-      // the STAGED args through the telephony gate, which re-runs every hard
-      // check (blocked numbers, opt-out, quiet hours, caps) before dialling.
-      if (row.tool === 'send_sms' || row.tool === 'place_phone_call' || row.tool === 'sms_reply') {
-        if (!(await resolvePendingConfirmation(id, 'consumed'))) return res.json({ success: false, error: 'already_resolved' });
-        try {
-          const { executeConfirmedTelephonyTool } = await import('./telephony/outbound');
-          const out = await executeConfirmedTelephonyTool(userId, row.tool, row.args, row.chatId, id);
-          let refused: string | null = null;
-          try { const env = JSON.parse(out); if (env?.ok === false) refused = String(env.message ?? 'Not sent.'); } catch { /* plain text = done */ }
-          if (refused) {
-            await recordConfirmationResult(id, { error: refused.slice(0, 400) }, true);
-            return res.json({ success: false, error: refused.slice(0, 400) });
-          }
-          await recordConfirmationResult(id, { output: out.slice(0, 4000) });
-          return res.json({ success: true, result: out.slice(0, 2000) });
-        } catch (telErr: any) {
-          await recordConfirmationResult(id, { error: String(telErr?.message ?? telErr) }, true);
-          return res.json({ success: false, error: String(telErr?.message ?? telErr) });
-        }
-      }
-      // Moot auto-resolve (ticket 3ce5f6d0 case A): the requested end state
-      // already holds (e.g. the schedule disabled itself) — resolve WITH a
-      // receipt; an owner click on a moot card never executes a no-op.
-      const mootReason = await resolveConfirmationIfMoot(row as any).catch(() => null);
-      if (mootReason) return res.json({ success: false, error: 'moot', reason: mootReason });
-      if (!(await resolvePendingConfirmation(id, 'consumed'))) {
-        return res.json({ success: false, error: 'already_resolved' }); // lost a race with another surface
-      }
-      try {
-        // SUP-1: a card a user's approval RULE staged for a connector write
-        // (gmail_send_email, slack_post_message, calendar_create_event …)
-        // executes through the integration executor — the owner's click is the
-        // human turn its send anchor keys on. Everything else is a platform
-        // tool, exactly as before.
-        const { isIntegrationTool } = await import('./coding/integration-tool-schema');
-        const { isNoteToolName } = await import('./notes/note-tool-schemas');
-        let out: string;
-        if (isNoteToolName(row.tool)) {
-          // CHAT-15: a staged note write (a ghost chat's explicit save, or an
-          // approval rule on edit_note) — the owner's click is the save.
-          const { executeConfirmedNoteTool } = await import('./notes/note-tools');
-          out = await executeConfirmedNoteTool(userId, row.chatId, row.tool, row.args);
-        } else if (isIntegrationTool(row.tool)) {
-          const { executeIntegrationTool } = await import('./coding/coding-integrations');
-          out = await executeIntegrationTool(userId, row.tool, row.args, { userTurnAt: new Date(), sessionId: row.chatId });
-        } else {
-          // Lazy import — the platform-tools graph is heavy + cycle-prone (the
-          // same dynamic-import pattern this controller uses for question-registry).
-          const { executeConfirmedPlatformTool } = await import('./platform/platform-tools');
-          out = await executeConfirmedPlatformTool(
-            // ownerBrowser: this execution answers the OWNER's click — the one
-            // surface a minted secret (create_chat_webhook) may be shown on.
-            { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: true } as any,
-            row.tool,
-            row.args,
-          );
-        }
-        await recordConfirmationResult(id, { output: out.slice(0, 4000) });
-        // The execution's receipt (review 2026-09-25): the card path is the
-        // dominant confirm path and used to leave no row — see
-        // recordConfirmedCardReceipt.
-        recordConfirmedCardReceipt(row, out);
-        return res.json({ success: true, result: out.slice(0, 2000) });
-      } catch (execErr: any) {
-        await recordConfirmationResult(id, { error: execErr.message }, true);
-        // A thrown execution is an ok:false receipt (the tools.ts catch-all
-        // prose shape parseResult already treats as not-executed).
-        recordConfirmedCardReceipt(row, `Tool ${row.tool} failed: ${String(execErr?.message ?? execErr)}`);
-        return res.json({ success: false, error: execErr.message });
-      }
+      const r = await confirmPendingConfirmationForOwner(userId, id, { ownerBrowser: true });
+      if (r.status === 'not_found') return res.status(404).json({ error: 'Confirmation not found' });
+      if (r.status === 'already_resolved') return res.json({ success: false, error: 'already_resolved' });
+      if (r.status === 'expired') return res.json({ success: false, error: 'expired' });
+      if (r.status === 'moot') return res.json({ success: false, error: 'moot', reason: r.reason });
+      if (r.status === 'failed') return res.json({ success: false, error: r.error });
+      return res.json({ success: true, result: r.result, ...(r.receipt ? { receipt: r.receipt } : {}) });
     } catch (err: any) {
       logger.error(`confirmations: postConfirmationConfirm failed: ${err.message}`);
       return res.status(500).json({ error: err.message });
@@ -501,11 +712,9 @@ class ConfirmationsController {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ error: 'Authentication required' });
       const id = String(req.params.confirmationId || '');
-      const row = await getPendingConfirmation(id);
-      if (!row || row.userId !== userId) return res.status(404).json({ error: 'Confirmation not found' });
-      if (!(await resolvePendingConfirmation(id, 'cancelled'))) {
-        return res.json({ success: false, error: 'already_resolved' });
-      }
+      const r = await cancelPendingConfirmationForOwner(userId, id);
+      if (r.status === 'not_found') return res.status(404).json({ error: 'Confirmation not found' });
+      if (r.status === 'already_resolved') return res.json({ success: false, error: 'already_resolved' });
       return res.json({ success: true });
     } catch (err: any) {
       logger.error(`confirmations: postConfirmationCancel failed: ${err.message}`);
@@ -532,7 +741,13 @@ class ConfirmationsController {
       // it (this route IS the owner surface), and the service only honors it on
       // a credential-gated row.
       const credentialPaste = req.body?.credentialPaste === true;
-      const r = await answerOwnerQuestion(id, userId, answer, { credentialPaste });
+      // Ticket 60370488: the owner's typed draft, submitted ALONGSIDE a clicked
+      // option. Before this the option click posted the label alone, so any
+      // text the owner had typed was silently dropped — and an ask that needed
+      // pasted evidence resolved with none. Redacted downstream like any owner
+      // text; ignored when the answer already carries it.
+      const note = typeof req.body?.note === 'string' ? req.body.note : '';
+      const r = await answerOwnerQuestion(id, userId, answer, { credentialPaste, ...(note ? { note } : {}) });
       if (r === 'not_found') return res.status(404).json({ error: 'Question not found' });
       // Todo 77c88942 item 2: a credential gate refused the text answer — the
       // row stays OPEN and the reply is recorded as a counter-question. Tell
@@ -556,6 +771,11 @@ class ConfirmationsController {
       // success:true clears the card; pasteRefused:true makes the toast honest
       // so the owner knows the vault kept the old value.
       if (r === 'ok_paste_refused') return res.json({ success: true, pasteRefused: true, message: 'The question was resolved, but the pasted value was NOT stored — the vault refused it (the key may be managed by an Account preset, over the size limit, or vaulting is disabled). A previously stored key still governs; to replace it use Account → Coding → Credentials.' });
+      // Ticket 60370488: the picked option is only a PREFIX and the answer
+      // carried none of the owner's own text, so the card did NOT resolve.
+      // Without this branch it fell through to the blanket not_open and the
+      // card told the owner the opposite of the truth.
+      if ((r as string) === 'payload_required') return res.json({ success: false, error: 'payload_required', message: 'Recorded, but that option is only a prefix — it needs your own text as well, so the question stays open. Type your answer in the box, then pick the option again (or pick a different option).' });
       if (r !== 'ok') return res.json({ success: false, error: 'not_open' });
       return res.json({ success: true });
     } catch (err: any) {

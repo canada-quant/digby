@@ -19,6 +19,17 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
+import {
+  createDefaultProxyResolver,
+  detectBotBlock,
+  extractHostname,
+  isRetriableBlockedNavError,
+  parseProxyUrl,
+  type ProxyResolver,
+  type ResolvedProxyConfig,
+} from './brightdata-proxy';
+
+export { detectBotBlock, isRetriableBlockedNavError, extractHostname } from './brightdata-proxy';
 
 export interface ServiceConfig {
   port: number;
@@ -28,11 +39,17 @@ export interface ServiceConfig {
   idleMs: number;
   /** Playwright module — injected so tests can pass a fake. */
   playwright: PlaywrightModule;
+  /** Optional smart escalation proxy resolver (defaults to BrightData via BRIGHTDATA_API_TOKEN). */
+  proxyResolver?: ProxyResolver;
 }
 
 export interface PlaywrightModule {
   chromium: {
-    launch(opts: { headless: boolean; args?: string[] }): Promise<PlaywrightBrowser>;
+    launch(opts: {
+      headless: boolean;
+      args?: string[];
+      proxy?: { server: string; username?: string; password?: string; bypass?: string };
+    }): Promise<PlaywrightBrowser>;
   };
 }
 
@@ -41,10 +58,21 @@ export interface PlaywrightBrowser {
   close(): Promise<void>;
 }
 
+export interface PlaywrightCDPSession {
+  send(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  on(event: string, listener: (payload: any) => void): void;
+  off?(event: string, listener: (payload: any) => void): void;
+  detach(): Promise<void>;
+}
+
 export interface PlaywrightContext {
   newPage(): Promise<PlaywrightPage>;
   storageState(opts?: { path?: string }): Promise<unknown>;
   close(): Promise<void>;
+  on?(event: any, listener: (...args: any[]) => void): any;
+  addInitScript?(script: any): Promise<void>;
+  route?(url: any, handler: (route: any) => Promise<void> | void): Promise<void>;
+  newCDPSession?(page: any): Promise<PlaywrightCDPSession>;
 }
 
 export interface PlaywrightPage {
@@ -58,7 +86,19 @@ export interface PlaywrightPage {
   press(selector: string, key: string, opts?: { timeout?: number }): Promise<void>;
   evaluate<T>(fn: string): Promise<T>;
   screenshot(opts?: Record<string, unknown>): Promise<Buffer>;
+  /** Ticket 9a4ee7d5 — print the page to PDF bytes (Chromium print pipeline;
+   * headless only). Optional so a test fake need not implement it. */
+  pdf?(opts?: Record<string, unknown>): Promise<Buffer>;
+  /** Ticket 9a4ee7d5 — inject a raw HTML document for rendering (email bodies
+   * have no URL). Optional for the same fake-page reason. */
+  setContent?(html: string, opts?: { waitUntil?: string; timeout?: number }): Promise<void>;
   setViewportSize(size: { width: number; height: number }): Promise<void>;
+  goBack?(opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
+  goForward?(opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
+  reload?(opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
+  bringToFront?(): Promise<void>;
+  isClosed?(): boolean;
+  on?(event: string, listener: (...args: any[]) => void): void;
   /** Optional so a test fake need not implement it. Real Playwright always
    *  does — `settleAfterNavigate` uses it for the network-idle leg and falls
    *  back to the DOM-stability poll when it is absent or times out. */
@@ -78,19 +118,120 @@ export interface PlaywrightPage {
   };
 }
 
+export interface BrowserTabInfo {
+  index: number;
+  url: string;
+  title: string;
+  active: boolean;
+}
+
+// ── SSRF / internal-network egress guard ─────────────────────────────────────
+const INTERNAL_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'ip6-localhost',
+  'ip6-loopback',
+  'metadata.google.internal',
+  'metadata',
+  'browser-service',
+  'digby-browser-service',
+  'redis',
+  'postgres',
+  'mcp-connectors',
+  'digby-mcp',
+  'brightdata-mcp',
+  'docker-socket-proxy',
+  'stt',
+]);
+
+function isPrivateIpv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // AWS/cloud IMDS + link-local
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
+  return false;
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!clean.includes(':')) return false;
+  if (clean === '::1' || clean === '::' || clean === '0:0:0:0:0:0:0:1') return true;
+  if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
+  if (clean.startsWith('::ffff:')) return isPrivateIpv4(clean.slice('::ffff:'.length));
+  return false;
+}
+
+/** Returns a refusal reason if a URL targets a non-http(s) or private/internal
+ *  destination (SSRF guard), or null if allowed. */
+export function isBlockedBrowserUrl(rawUrl: string): string | null {
+  if (process.env.BS_SSRF_GUARD_DISABLED === '1') return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return 'invalid URL';
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return 'only http(s) URLs are allowed';
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return 'missing hostname';
+  if (INTERNAL_HOSTNAMES.has(host) || host.endsWith('.internal') || host.endsWith('.local') || host.endsWith('.localhost')) {
+    return `blocked internal host: ${host}`;
+  }
+  if (isPrivateIpv4(host) || isPrivateIpv6(host)) {
+    return `blocked private or metadata IP: ${host}`;
+  }
+  return null;
+}
+
+const STEALTH_INIT_SCRIPT = `(() => {
+  try { Object.defineProperty(navigator, 'webdriver', { get: () => undefined }); } catch {}
+  try { if (!window.chrome) window.chrome = { runtime: {} }; } catch {}
+  try { Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] }); } catch {}
+})();`;
+
 // ── Context manager ──────────────────────────────────────────────────────────
+
+const CHROMIUM_LAUNCH_ARGS = [
+  '--no-first-run',
+  '--no-default-browser-check',
+  '--disable-background-timer-throttling',
+  '--disable-backgrounding-occluded-windows',
+  '--disable-dev-shm-usage',
+  '--disable-blink-features=AutomationControlled',
+];
+
+const BLOCKED_HOST_TTL_MS = 6 * 60 * 60_000;
+const BLOCKED_HOST_MAX = 256;
 
 interface LiveContext {
   key: string;
   context: PlaywrightContext;
   page: PlaywrightPage | null;
+  pages: PlaywrightPage[];
+  activeIndex: number;
   lastUsed: number;
+  proxied: boolean;
+  proxyZone?: string;
 }
 
 export class BrowserContextManager {
   private browser: PlaywrightBrowser | null = null;
   private launching: Promise<PlaywrightBrowser> | null = null;
+  private proxyBrowser: PlaywrightBrowser | null = null;
+  private proxyLaunching: Promise<PlaywrightBrowser | null> | null = null;
+  private resolvedProxy: ResolvedProxyConfig | null = null;
+  private readonly proxyResolver: ProxyResolver;
+  private readonly blockedHosts = new Map<string, number>();
   private readonly live = new Map<string, LiveContext>();
+  /** Per-key active page/context change listeners (kept across proxy migration so /v1/stream stays attached). */
+  private readonly pageListeners = new Map<string, Set<() => void>>();
   /** Per-key in-flight context creation (review M2): two simultaneous first
    *  requests for one key must share ONE context, not race two into existence
    *  (the loser would leak an invisible Chromium context outside the map). */
@@ -109,11 +250,55 @@ export class BrowserContextManager {
   /** SUP-4: keys whose storage state is never written to disk (a meeting guest has no login to keep). */
   private readonly ephemeral = new Set<string>();
 
-  constructor(private readonly cfg: ServiceConfig) {}
+  constructor(private readonly cfg: ServiceConfig) {
+    this.proxyResolver = cfg.proxyResolver ?? createDefaultProxyResolver();
+  }
 
   pin(key: string): void { this.pinned.add(key); }
   unpin(key: string): void { this.pinned.delete(key); }
   setEphemeral(key: string): void { this.ephemeral.add(key); }
+
+  /** True when an escalation proxy (BrightData or explicit escalation proxy) is configured. */
+  hasProxyAvailable(): boolean {
+    if ((process.env.BROWSER_PROXY_URL || '').trim()) return false;
+    return this.proxyResolver.isConfigured();
+  }
+
+  /** Whether this session's current live context is routed through the escalation proxy. */
+  isContextProxied(key: string): { proxied: boolean; zone?: string } {
+    const live = this.live.get(key);
+    return live ? { proxied: live.proxied, zone: live.proxyZone } : { proxied: false };
+  }
+
+  /** Remember that a hostname triggered datacenter bot protection so repeat visits
+   *  skip the wasted direct Cloudflare wall and route straight through BrightData. */
+  markHostBlocked(host: string | null | undefined): void {
+    const h = (host || '').trim().toLowerCase();
+    if (!h) return;
+    if (this.blockedHosts.size >= BLOCKED_HOST_MAX && !this.blockedHosts.has(h)) {
+      const oldest = this.blockedHosts.keys().next().value;
+      if (oldest) this.blockedHosts.delete(oldest);
+    }
+    this.blockedHosts.set(h, Date.now());
+  }
+
+  isHostBlocked(host: string | null | undefined): boolean {
+    const h = (host || '').trim().toLowerCase();
+    if (!h) return false;
+    const check = (candidate: string): boolean => {
+      const ts = this.blockedHosts.get(candidate);
+      if (ts == null) return false;
+      if (Date.now() - ts > BLOCKED_HOST_TTL_MS) {
+        this.blockedHosts.delete(candidate);
+        return false;
+      }
+      return true;
+    };
+    if (check(h)) return true;
+    // Also match apex/parent host (e.g., www.oplaytcg.com ↔ oplaytcg.com)
+    const bare = h.startsWith('www.') ? h.slice(4) : `www.${h}`;
+    return check(bare);
+  }
 
   /** Context key → on-disk storage-state path (hash so ids never become paths). */
   statePath(key: string): string {
@@ -144,18 +329,23 @@ export class BrowserContextManager {
   private async ensureBrowser(): Promise<PlaywrightBrowser> {
     if (this.browser) return this.browser;
     if (this.launching) return this.launching;
+    const parsedEnvProxy = parseProxyUrl(process.env.BROWSER_PROXY_URL);
     this.launching = this.cfg.playwright.chromium
       .launch({
         headless: true,
         // Hardened defaults: no first-run noise, no background throttling of
-        // agent-driven pages, sandbox on (the container runs as non-root).
-        args: [
-          '--no-first-run',
-          '--no-default-browser-check',
-          '--disable-background-timer-throttling',
-          '--disable-backgrounding-occluded-windows',
-          '--disable-dev-shm-usage',
-        ],
+        // agent-driven pages, sandbox on (the container runs as non-root),
+        // AutomationControlled blink feature off for stealth compatibility.
+        args: CHROMIUM_LAUNCH_ARGS,
+        ...(parsedEnvProxy
+          ? {
+            proxy: {
+              server: parsedEnvProxy.server,
+              ...(parsedEnvProxy.username ? { username: parsedEnvProxy.username } : {}),
+              ...(parsedEnvProxy.password ? { password: parsedEnvProxy.password } : {}),
+            },
+          }
+          : {}),
       })
       .then((b) => {
         this.browser = b;
@@ -163,6 +353,55 @@ export class BrowserContextManager {
       })
       .finally(() => { this.launching = null; });
     return this.launching;
+  }
+
+  /** Lazily launch the BrightData-proxied Chromium instance ONLY when a session
+   *  escalates past a bot block (zero RAM overhead when unused). */
+  private async ensureProxyBrowser(): Promise<{ browser: PlaywrightBrowser; cfg: ResolvedProxyConfig } | null> {
+    if (this.proxyBrowser && this.resolvedProxy) {
+      return { browser: this.proxyBrowser, cfg: this.resolvedProxy };
+    }
+    if (this.proxyLaunching) {
+      const b = await this.proxyLaunching;
+      return b && this.resolvedProxy ? { browser: b, cfg: this.resolvedProxy } : null;
+    }
+    const cfg = await this.proxyResolver.resolve();
+    if (!cfg) return null;
+    this.proxyLaunching = this.cfg.playwright.chromium
+      .launch({
+        headless: true,
+        args: CHROMIUM_LAUNCH_ARGS,
+        proxy: {
+          server: cfg.server,
+          ...(cfg.username ? { username: cfg.username } : {}),
+          ...(cfg.password ? { password: cfg.password } : {}),
+        },
+      })
+      .then((b) => {
+        this.proxyBrowser = b;
+        this.resolvedProxy = cfg;
+        return b;
+      })
+      .catch((err) => {
+        console.warn('browser-service: failed to launch BrightData proxy browser:', err instanceof Error ? err.message : String(err));
+        return null;
+      })
+      .finally(() => { this.proxyLaunching = null; });
+    const b = await this.proxyLaunching;
+    return b && this.resolvedProxy ? { browser: b, cfg: this.resolvedProxy } : null;
+  }
+
+  /** Reap the lazy proxy Chromium process once zero proxied contexts remain,
+   *  keeping container memory well inside the 2g limit. */
+  private async maybeReapProxyBrowser(): Promise<void> {
+    if (!this.proxyBrowser || this.proxyLaunching) return;
+    for (const c of this.live.values()) {
+      if (c.proxied) return;
+    }
+    const b = this.proxyBrowser;
+    this.proxyBrowser = null;
+    this.resolvedProxy = null;
+    await b.close().catch(() => {});
   }
 
   /** Total-contexts cap: evict the least-recently-used context when full.
@@ -180,7 +419,9 @@ export class BrowserContextManager {
       if (!oldestKey) return;
       const victim = this.live.get(oldestKey)!;
       this.live.delete(oldestKey);
-      void victim.context.close().catch(() => {});
+      void victim.context.close().catch(() => {}).finally(() => {
+        if (victim.proxied) void this.maybeReapProxyBrowser();
+      });
     }
   }
 
@@ -188,7 +429,7 @@ export class BrowserContextManager {
    *  first-requests for the same key share one creation (review M2). A corrupt
    *  persisted state file is detected at newContext, DELETED, and retried
    *  fresh (review M1) — one bad JSON never bricks a session. */
-  async ensureContext(key: string): Promise<LiveContext> {
+  async ensureContext(key: string, createOpts?: { proxied?: boolean }): Promise<LiveContext> {
     const existing = this.live.get(key);
     if (existing) {
       existing.lastUsed = Date.now();
@@ -217,20 +458,73 @@ export class BrowserContextManager {
             `browser service at capacity (${this.cfg.contextsMax} contexts) — retry shortly`,
           );
         }
-        const browser = await this.ensureBrowser();
+        let browser: PlaywrightBrowser;
+        let usingProxy = false;
+        let proxyZone: string | undefined;
+        let ignoreHTTPSErrors = Boolean(parseProxyUrl(process.env.BROWSER_PROXY_URL)?.ignoreHTTPSErrors);
+
+        if (createOpts?.proxied) {
+          const proxiedHandle = await this.ensureProxyBrowser();
+          if (proxiedHandle) {
+            browser = proxiedHandle.browser;
+            usingProxy = true;
+            proxyZone = proxiedHandle.cfg.zone;
+            ignoreHTTPSErrors = proxiedHandle.cfg.ignoreHTTPSErrors;
+          } else {
+            browser = await this.ensureBrowser();
+          }
+        } else {
+          browser = await this.ensureBrowser();
+        }
+
         const stateFile = this.statePath(key);
         const opts: Record<string, unknown> = {
           viewport: { width: 1280, height: 900 },
+          locale: 'en-US',
           userAgent:
-            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+          ...(ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
         };
         const hadState = fs.existsSync(stateFile);
         if (hadState) opts.storageState = stateFile;
+        const wireContext = async (context: PlaywrightContext): Promise<LiveContext> => {
+          const live: LiveContext = {
+            key,
+            context,
+            page: null,
+            pages: [],
+            activeIndex: -1,
+            lastUsed: Date.now(),
+            proxied: usingProxy,
+            proxyZone,
+          };
+          if (typeof context.addInitScript === 'function') {
+            await context.addInitScript(STEALTH_INIT_SCRIPT).catch(() => {});
+          }
+          // Network-level SSRF guard on real Playwright contexts: stops
+          // redirects/subresources from reaching AWS IMDS or internal hosts
+          // (meetings run against loopback fixtures in tests, so skip meeting:*).
+          if (typeof context.route === 'function' && !key.startsWith('meeting:')) {
+            await context.route('**/*', async (route) => {
+              const reqUrl = route.request().url();
+              if (/^https?:\/\//i.test(reqUrl) && isBlockedBrowserUrl(reqUrl)) {
+                await route.abort('blockedbyclient').catch(() => {});
+                return;
+              }
+              await route.continue().catch(() => {});
+            }).catch(() => {});
+          }
+          if (typeof context.on === 'function') {
+            context.on('page', (popup: PlaywrightPage) => {
+              this.registerPage(live, popup, true);
+            });
+          }
+          this.live.set(key, live);
+          return live;
+        };
         try {
           const context = await browser.newContext(opts);
-          const live: LiveContext = { key, context, page: null, lastUsed: Date.now() };
-          this.live.set(key, live);
-          settle(live);
+          settle(await wireContext(context));
           return;
         } catch (e) {
           // Only a STATE-LOAD failure justifies destroying the persisted file
@@ -242,9 +536,7 @@ export class BrowserContextManager {
             try { fs.unlinkSync(stateFile); } catch { /* best-effort */ }
             const { storageState: _bad, ...freshOpts } = opts as { storageState?: string };
             const context = await browser.newContext(freshOpts);
-            const live: LiveContext = { key, context, page: null, lastUsed: Date.now() };
-            this.live.set(key, live);
-            settle(live);
+            settle(await wireContext(context));
             return;
           }
           throw e;
@@ -259,10 +551,171 @@ export class BrowserContextManager {
     return created;
   }
 
+  /** Migrate an existing session context between direct egress and BrightData
+   *  proxy while preserving persisted cookies/storageState and live /v1/stream
+   *  CDP listeners. Returns null if proxy escalation could not activate. */
+  async switchContextProxy(
+    key: string,
+    wantProxied: boolean,
+  ): Promise<{ page: PlaywrightPage; proxied: boolean; zone?: string } | null> {
+    if (wantProxied) {
+      const handle = await this.ensureProxyBrowser();
+      if (!handle) return null;
+    }
+    const existing = this.live.get(key);
+    if (existing && existing.proxied === wantProxied) {
+      const page = await this.pageFor(key);
+      return { page, proxied: existing.proxied, zone: existing.proxyZone };
+    }
+    if (existing) {
+      await this.persist(key);
+      this.live.delete(key);
+      for (const p of existing.pages) {
+        try { await p.close(); } catch { /* best-effort */ }
+      }
+      try { await existing.context.close(); } catch { /* best-effort */ }
+      if (existing.proxied && !wantProxied) {
+        await this.maybeReapProxyBrowser();
+      }
+    }
+    const next = await this.ensureContext(key, { proxied: wantProxied });
+    const page = await this.pageFor(key);
+    this.notifyPageChange(next);
+    return { page, proxied: next.proxied, zone: next.proxyZone };
+  }
+
+  private notifyPageChange(live: LiveContext): void {
+    const listeners = this.pageListeners.get(live.key);
+    if (!listeners) return;
+    for (const fn of listeners) {
+      try { fn(); } catch { /* listener error must not disrupt page lifecycle */ }
+    }
+  }
+
+  private pruneClosedPages(live: LiveContext): void {
+    const before = live.pages.length;
+    if (!before) return;
+    const active = live.pages[live.activeIndex] ?? null;
+    live.pages = live.pages.filter((p) => !(typeof p.isClosed === 'function' && p.isClosed()));
+    if (!live.pages.length) {
+      live.activeIndex = -1;
+      live.page = null;
+      return;
+    }
+    const idx = active ? live.pages.indexOf(active) : -1;
+    live.activeIndex = idx >= 0 ? idx : live.pages.length - 1;
+    live.page = live.pages[live.activeIndex] ?? null;
+  }
+
+  private registerPage(live: LiveContext, page: PlaywrightPage, activate: boolean): void {
+    this.pruneClosedPages(live);
+    let idx = live.pages.indexOf(page);
+    if (idx < 0) {
+      live.pages.push(page);
+      idx = live.pages.length - 1;
+      if (typeof page.on === 'function') {
+        page.on('close', () => {
+          const i = live.pages.indexOf(page);
+          if (i >= 0) live.pages.splice(i, 1);
+          live.activeIndex = live.pages.length ? Math.min(Math.max(0, live.activeIndex), live.pages.length - 1) : -1;
+          live.page = live.activeIndex >= 0 ? live.pages[live.activeIndex] : null;
+          void this.persist(live.key).catch(() => {});
+          this.notifyPageChange(live);
+        });
+      }
+    }
+    if (activate || live.activeIndex < 0) {
+      live.activeIndex = idx;
+      live.page = page;
+      this.notifyPageChange(live);
+    }
+  }
+
   async pageFor(key: string): Promise<PlaywrightPage> {
     const live = await this.ensureContext(key);
-    if (!live.page) live.page = await live.context.newPage();
+    this.pruneClosedPages(live);
+    if (live.page) return live.page;
+    const page = await live.context.newPage();
+    this.registerPage(live, page, true);
+    return page;
+  }
+
+  /** Subscribe to active-page changes (OAuth popups opening/closing, tab switches, proxy escalation). */
+  onActivePageChange(key: string, fn: () => void): () => void {
+    let set = this.pageListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.pageListeners.set(key, set);
+    }
+    set.add(fn);
+    return () => {
+      const s = this.pageListeners.get(key);
+      if (!s) return;
+      s.delete(fn);
+      if (s.size === 0) this.pageListeners.delete(key);
+    };
+  }
+
+  /** List all open tabs in this session's context (including OAuth popups). */
+  async tabsFor(key: string): Promise<BrowserTabInfo[]> {
+    const live = this.live.get(key);
+    if (!live) return [];
+    this.pruneClosedPages(live);
+    const out: BrowserTabInfo[] = [];
+    for (let i = 0; i < live.pages.length; i++) {
+      const p = live.pages[i];
+      let title = '';
+      try { title = (await p.title()) || ''; } catch { title = ''; }
+      out.push({
+        index: i,
+        url: safeUrl(p),
+        title: title.slice(0, 120),
+        active: i === live.activeIndex,
+      });
+    }
+    return out;
+  }
+
+  async switchTab(key: string, tabIndex: number): Promise<PlaywrightPage | null> {
+    const live = this.live.get(key);
+    if (!live) return null;
+    this.pruneClosedPages(live);
+    if (!Number.isInteger(tabIndex) || tabIndex < 0 || tabIndex >= live.pages.length) return null;
+    live.activeIndex = tabIndex;
+    live.page = live.pages[tabIndex];
+    live.lastUsed = Date.now();
+    await live.page.bringToFront?.().catch(() => {});
+    this.notifyPageChange(live);
     return live.page;
+  }
+
+  async closeTab(key: string, tabIndex: number): Promise<boolean> {
+    const live = this.live.get(key);
+    if (!live) return false;
+    this.pruneClosedPages(live);
+    if (!Number.isInteger(tabIndex) || tabIndex < 0 || tabIndex >= live.pages.length) return false;
+    const target = live.pages[tabIndex];
+    live.pages.splice(tabIndex, 1);
+    live.activeIndex = live.pages.length ? Math.min(live.activeIndex, live.pages.length - 1) : -1;
+    live.page = live.activeIndex >= 0 ? live.pages[live.activeIndex] : null;
+    try { await target.close(); } catch { /* best-effort */ }
+    await this.persist(key);
+    this.notifyPageChange(live);
+    return true;
+  }
+
+  /** Wipe a session's live context AND its persisted cookies/storageState file. */
+  async resetProfile(key: string): Promise<void> {
+    const live = this.live.get(key);
+    if (live) {
+      this.live.delete(key);
+      for (const p of live.pages) {
+        try { await p.close(); } catch { /* best-effort */ }
+      }
+      try { await live.context.close(); } catch { /* best-effort */ }
+      if (live.proxied) await this.maybeReapProxyBrowser();
+    }
+    try { fs.unlinkSync(this.statePath(key)); } catch { /* absent is fine */ }
   }
 
   /** Persist cookies + localStorage so the NEXT context resumes this session. */
@@ -284,8 +737,11 @@ export class BrowserContextManager {
     // teardown (best-effort: state persists from the last successful save).
     try { await this.persist(key); } catch { /* best-effort */ }
     this.live.delete(key);
-    try { await live.page?.close(); } catch { /* best-effort */ }
+    for (const p of live.pages) {
+      try { await p.close(); } catch { /* best-effort */ }
+    }
     try { await live.context.close(); } catch { /* best-effort */ }
+    if (live.proxied) await this.maybeReapProxyBrowser();
     if (this.ephemeral.delete(key)) {
       try { fs.unlinkSync(this.statePath(key)); } catch { /* never written */ }
     }
@@ -311,17 +767,26 @@ export class BrowserContextManager {
     for (const key of [...this.live.keys()]) {
       await this.closeContext(key).catch(() => {});
     }
+    if (this.proxyBrowser) {
+      await this.proxyBrowser.close().catch(() => {});
+      this.proxyBrowser = null;
+      this.resolvedProxy = null;
+    }
     if (this.browser) {
       await this.browser.close().catch(() => {});
       this.browser = null;
     }
   }
 
-  stats(): { contexts: number } {
+  stats(): { contexts: number; proxyConfigured: boolean; proxyBrowserActive: boolean } {
     // Review M3: /health is UNAUTHENTICATED (it is the liveness probe) — it
     // reports the COUNT only. Session keys are ids; enumerating them to
     // anything on the network is a leak.
-    return { contexts: this.live.size };
+    return {
+      contexts: this.live.size,
+      proxyConfigured: this.hasProxyAvailable(),
+      proxyBrowserActive: this.proxyBrowser !== null,
+    };
   }
 
   /** Is a secret configured? (BS-1 D3, 2026-11-02.) With no secret every token
@@ -350,6 +815,20 @@ export interface ActionRequest {
     /** AGT-4 — action 'input': one user input event forwarded during an
      *  in-app takeover (coordinates are viewport CSS pixels). */
     input?: TakeoverInput;
+    /** Screenshot encoding ('png' default for backward compatibility; 'jpeg' for fast live frames). */
+    imageFormat?: 'png' | 'jpeg';
+    /** JPEG quality 30..95 (default 72) when imageFormat === 'jpeg'. */
+    quality?: number;
+    /** Tab index for switch_tab / close_tab. */
+    tabIndex?: number;
+    /** Serialized Playwright storageState JSON for cross-box profile sync (import_state). */
+    stateJson?: string;
+    /** Optional explicit proxy override for navigate (true = force BrightData proxy, false = force direct). */
+    useProxy?: boolean;
+    /** Ticket 9a4ee7d5 — action 'pdf': raw HTML document to render instead of
+     * navigating a url (an email's HTML body has no URL). Exactly one of
+     * url | html. */
+    html?: string;
   };
 }
 
@@ -438,6 +917,13 @@ export interface ActionResponse {
   url?: string;
   content?: string;
   screenshotBase64?: string;
+  /** Ticket 9a4ee7d5 — action 'pdf': the printed page as base64 PDF bytes
+   * (the caller mints the file row; the bytes never appear in a log). */
+  pdfBase64?: string;
+  /** Raw PDF byte count for the pdf action (pre-base64). */
+  pdfBytes?: number;
+  mime?: string;
+  tabs?: BrowserTabInfo[];
   links?: Array<{ text: string; href: string }>;
   error?: string;
   truncated?: boolean;
@@ -447,6 +933,14 @@ export interface ActionResponse {
   errorCode?: ActionErrorCode;
   /** How navigate settled the page (BS-1 D2) — absent on non-navigate actions. */
   settle?: SettleResult;
+  /** True when the session is currently routed through the BrightData escalation proxy. */
+  proxyUsed?: boolean;
+  /** True when this action triggered automatic escalation to the BrightData proxy. */
+  proxyEscalated?: boolean;
+  /** Machine-readable reason when proxy auto-escalation engaged (e.g. cloudflare-security-verification). */
+  proxyReason?: string;
+  /** BrightData zone name when routed via BrightData proxy (never contains secrets). */
+  proxyZone?: string;
 }
 
 /**
@@ -465,6 +959,7 @@ export type ActionErrorCode =
   | 'navigation_failed'      // 502 — the URL could not be loaded at all
   | 'timeout'                // 504 — the page/action exceeded its budget
   | 'screenshot_too_large'   // 413 — the payload would blow the API budget
+  | 'pdf_too_large'          // 413 — the printed PDF would blow the API budget
   | 'capacity'               // 503 — context cap reached, retry shortly
   | 'browser_error';         // 500 — anything else from the driver
 
@@ -476,6 +971,7 @@ export const STATUS_FOR_ERROR_CODE: Record<ActionErrorCode, number> = {
   navigation_failed: 502,
   timeout: 504,
   screenshot_too_large: 413,
+  pdf_too_large: 413,
   capacity: 503,
   browser_error: 500,
 };
@@ -734,6 +1230,69 @@ export function extractLinks(html: string): Array<{ text: string; href: string }
   return out;
 }
 
+function extractResponseStatus(resp: unknown): number | null {
+  if (!resp || typeof resp !== 'object') return null;
+  const st = (resp as { status?: unknown }).status;
+  if (typeof st === 'function') {
+    try {
+      const code = (st as () => unknown)();
+      return typeof code === 'number' ? code : null;
+    } catch { return null; }
+  }
+  return typeof st === 'number' ? st : null;
+}
+
+async function inspectAndMaybeEscalate(
+  mgr: BrowserContextManager,
+  key: string,
+  page: PlaywrightPage,
+  targetUrl: string,
+  navStatus: number | null,
+): Promise<{
+  escalated: boolean;
+  page: PlaywrightPage;
+  settle?: SettleResult;
+  reason?: string;
+  zone?: string;
+}> {
+  if (key.startsWith('meeting:') || !mgr.hasProxyAvailable()) {
+    return { escalated: false, page };
+  }
+  if (mgr.isContextProxied(key).proxied) {
+    return { escalated: false, page };
+  }
+  let title = '';
+  let html = '';
+  try { title = (await page.title()) || ''; } catch { title = ''; }
+  try { html = (await page.content()) || ''; } catch { html = ''; }
+  const currentUrl = safeUrl(page) || targetUrl;
+  const check = detectBotBlock({ status: navStatus, url: currentUrl, title, html });
+  if (!check.blocked) {
+    return { escalated: false, page };
+  }
+
+  mgr.markHostBlocked(extractHostname(targetUrl));
+  mgr.markHostBlocked(extractHostname(currentUrl));
+  const switched = await mgr.switchContextProxy(key, true);
+  if (!switched || !switched.proxied) {
+    return { escalated: false, page };
+  }
+  const retryUrl = targetUrl || currentUrl;
+  console.log(
+    `browser-service: auto-escalated ${extractHostname(retryUrl) || 'site'} to BrightData proxy (${check.reason || 'bot-block'}${switched.zone ? `, zone=${switched.zone}` : ''})`,
+  );
+  await switched.page.goto(retryUrl, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+  const settle = await settleAfterNavigate(switched.page);
+  await mgr.persist(key);
+  return {
+    escalated: true,
+    page: switched.page,
+    settle,
+    reason: check.reason,
+    zone: switched.zone,
+  };
+}
+
 /** Execute one browser action against a session's page. Pure-ish: all Playwright
  *  access goes through the manager so a fake module tests the full HTTP path. */
 export async function executeAction(
@@ -743,30 +1302,283 @@ export async function executeAction(
   const key = req.sessionId;
   const a = req.action;
   const base: ActionResponse = { ok: false, action: a.name };
+  const proxyMeta = (): Partial<ActionResponse> => {
+    const st = mgr.isContextProxied(key);
+    return st.proxied ? { proxyUsed: true, ...(st.zone ? { proxyZone: st.zone } : {}) } : { proxyUsed: false };
+  };
   try {
+    if (a.name === 'reset_profile') {
+      await mgr.resetProfile(key);
+      return { ...base, ok: true, tabs: [], proxyUsed: false };
+    }
+    if (a.name === 'export_state') {
+      await mgr.persist(key);
+      const stateFile = mgr.statePath(key);
+      const raw = fs.existsSync(stateFile) ? fs.readFileSync(stateFile, 'utf8') : '';
+      return { ...base, ok: true, content: raw };
+    }
+    if (a.name === 'import_state') {
+      if (typeof a.stateJson !== 'string' || !a.stateJson || a.stateJson.length > 2_000_000) {
+        return { ...base, error: 'import_state requires valid stateJson', errorCode: 'invalid_request' };
+      }
+      try {
+        const parsed = JSON.parse(a.stateJson);
+        if (!parsed || typeof parsed !== 'object') throw new Error('not object');
+      } catch {
+        return { ...base, error: 'import_state stateJson must be valid JSON object', errorCode: 'invalid_request' };
+      }
+      // Close any existing in-memory context first so the next ensureContext loads the imported state cleanly.
+      await mgr.closeContext(key);
+      fs.mkdirSync(path.dirname(mgr.statePath(key)), { recursive: true });
+      fs.writeFileSync(mgr.statePath(key), a.stateJson, 'utf8');
+      return { ...base, ok: true };
+    }
+    if (a.name === 'close') {
+      await mgr.closeContext(key);
+      return { ...base, ok: true };
+    }
+    if (a.name === 'tabs') {
+      const tabs = await mgr.tabsFor(key);
+      const active = tabs.find((t) => t.active);
+      return { ...base, ok: true, url: active?.url, tabs, ...proxyMeta() };
+    }
+    if (a.name === 'switch_tab') {
+      const idx = Number(a.tabIndex);
+      const switched = await mgr.switchTab(key, idx);
+      if (!switched) return { ...base, error: 'tab not found', errorCode: 'invalid_request' };
+      const tabs = await mgr.tabsFor(key);
+      return { ...base, ok: true, url: safeUrl(switched), tabs, ...proxyMeta() };
+    }
+    if (a.name === 'close_tab') {
+      const idx = Number(a.tabIndex);
+      const closed = await mgr.closeTab(key, idx);
+      if (!closed) return { ...base, error: 'tab not found', errorCode: 'invalid_request' };
+      const tabs = await mgr.tabsFor(key);
+      const active = tabs.find((t) => t.active);
+      return { ...base, ok: true, url: active?.url, tabs, ...proxyMeta() };
+    }
+
+    if (a.name === 'navigate') {
+      if (!a.url || !/^https?:\/\//i.test(a.url)) {
+        return { ...base, error: 'navigate requires an http(s) url', errorCode: 'invalid_request' };
+      }
+      const blocked = isBlockedBrowserUrl(a.url);
+      if (blocked) {
+        return { ...base, error: `blocked url: ${blocked}`, errorCode: 'invalid_request' };
+      }
+
+      const host = extractHostname(a.url);
+      let proxyEscalated = false;
+      let proxyReason: string | undefined;
+
+      // Explicit proxy switch or cached blocked host → route via BrightData upfront
+      if (a.useProxy === false && mgr.isContextProxied(key).proxied) {
+        await mgr.switchContextProxy(key, false);
+      } else if (
+        a.useProxy !== false
+        && !mgr.isContextProxied(key).proxied
+        && mgr.hasProxyAvailable()
+        && (a.useProxy === true || mgr.isHostBlocked(host))
+      ) {
+        const pre = await mgr.switchContextProxy(key, true);
+        if (pre?.proxied) {
+          proxyEscalated = true;
+          proxyReason = a.useProxy === true ? 'explicit' : 'cached-blocked-host';
+        }
+      }
+
+      let activePage = await mgr.pageFor(key);
+      let navResp: unknown = null;
+      try {
+        navResp = await activePage.goto(a.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+      } catch (navErr: unknown) {
+        const errMsg = navErr instanceof Error ? navErr.message : String(navErr);
+        // If direct egress hit a WAF transport drop (HTTP/2 reset / connection reset), escalate once.
+        if (
+          a.useProxy !== false
+          && !mgr.isContextProxied(key).proxied
+          && mgr.hasProxyAvailable()
+          && isRetriableBlockedNavError(errMsg)
+        ) {
+          mgr.markHostBlocked(host);
+          const switched = await mgr.switchContextProxy(key, true);
+          if (switched?.proxied) {
+            activePage = switched.page;
+            proxyEscalated = true;
+            proxyReason = 'network-reset';
+            console.log(`browser-service: auto-escalated ${host || 'site'} to BrightData proxy after direct network reset`);
+            navResp = await activePage.goto(a.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+          } else {
+            throw navErr;
+          }
+        } else {
+          throw navErr;
+        }
+      }
+
+      // BS-1 D2: domcontentloaded fires BEFORE a client-side app renders, so
+      // reading the page right after it returns the empty shell. Settle first
+      // (network-idle + DOM-stability, both bounded), then check for bot blocks.
+      let settle = await settleAfterNavigate(activePage);
+      await mgr.persist(key);
+
+      if (a.useProxy !== false && !mgr.isContextProxied(key).proxied) {
+        const esc = await inspectAndMaybeEscalate(mgr, key, activePage, a.url, extractResponseStatus(navResp));
+        if (esc.escalated) {
+          activePage = esc.page;
+          if (esc.settle) settle = esc.settle;
+          proxyEscalated = true;
+          proxyReason = esc.reason;
+        }
+      }
+
+      const tabs = await mgr.tabsFor(key);
+      return {
+        ...base,
+        ok: true,
+        url: activePage.url(),
+        settle,
+        tabs,
+        ...proxyMeta(),
+        ...(proxyEscalated ? { proxyEscalated: true, ...(proxyReason ? { proxyReason } : {}) } : {}),
+      };
+    }
+
+    if (a.name === 'pdf') {
+      // Ticket 9a4ee7d5 — print the page to PDF. Exactly one source: a url
+      // (routed through the full navigate semantics — SSRF guard, BrightData
+      // auto-escalation, settle — by dispatching a navigate first) or a raw
+      // HTML document (an email body). Rendered in the SESSION'S OWN context,
+      // so pages the session is signed into capture signed-in; the context
+      // persists after, like navigate.
+      if (a.url && a.html) {
+        return { ...base, error: 'pdf takes either url or html, not both', errorCode: 'invalid_request' };
+      }
+      if (!a.url && !a.html) {
+        return { ...base, error: 'pdf requires a url (http(s)) or an html string', errorCode: 'invalid_request' };
+      }
+      if (a.url && !/^https?:\/\//i.test(a.url)) {
+        return { ...base, error: 'pdf requires an http(s) url', errorCode: 'invalid_request' };
+      }
+      if (a.html !== undefined && (typeof a.html !== 'string' || !a.html.trim())) {
+        return { ...base, error: 'pdf html must be a non-empty string', errorCode: 'invalid_request' };
+      }
+      if (typeof a.html === 'string' && a.html.length > 5_000_000) {
+        return { ...base, error: 'pdf html too large (max 5,000,000 characters)', errorCode: 'invalid_request' };
+      }
+      if (a.url) {
+        // Reuse navigate wholesale (its guard + escalation + settle + persist)
+        // — a capture IS a navigation followed by a print.
+        const nav = await executeAction(mgr, {
+          sessionId: key,
+          action: { name: 'navigate', url: a.url, ...(a.useProxy !== undefined ? { useProxy: a.useProxy } : {}) },
+        });
+        if (!nav.ok) {
+          return { ...base, error: nav.error, errorCode: nav.errorCode };
+        }
+      }
+      const page = await mgr.pageFor(key);
+      if (a.html) {
+        if (typeof page.setContent !== 'function') {
+          return { ...base, error: 'pdf html is not supported by this page driver', errorCode: 'browser_error' };
+        }
+        // Review hardening (council + adversarial review class): setContent
+        // alone keeps the page on whatever origin the user's tab last sat on
+        // — a hostile email body's scripts would run WITH that origin's
+        // cookies. Route through about:blank first so the injected document
+        // lands on an opaque origin with no cookie/localStorage access.
+        await page.goto('about:blank', { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+        await page.setContent(a.html, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
+        await settleAfterNavigate(page);
+      }
+      if (typeof page.pdf !== 'function') {
+        return { ...base, error: 'pdf printing is not supported by this page driver', errorCode: 'browser_error' };
+      }
+      const buf = await page.pdf({ printBackground: true });
+      if (!buf || !buf.length) {
+        return { ...base, error: 'pdf printing returned no bytes', errorCode: 'browser_error' };
+      }
+      // Same class of cap as screenshot_too_large: a page printing to a huge
+      // PDF would otherwise answer with a multi-MB JSON body while text clips.
+      const b64 = buf.toString('base64');
+      if (buf.length > 10 * 1024 * 1024) {
+        return { ...base, ok: false, error: 'pdf too large (>10MB) — the page prints to more than the capture budget; capture a narrower page', errorCode: 'pdf_too_large' };
+      }
+      // Clipped page text so the caller can file it as the row's textContent.
+      const c = clip(htmlToText(await page.content()));
+      const tabs = await mgr.tabsFor(key);
+      return {
+        ...base,
+        ok: true,
+        url: page.url(),
+        pdfBase64: b64,
+        pdfBytes: buf.length,
+        mime: 'application/pdf',
+        content: c.content,
+        truncated: c.truncated,
+        tabs,
+        ...proxyMeta(),
+      };
+    }
+
     const page = await mgr.pageFor(key);
     switch (a.name) {
-      case 'navigate': {
-        if (!a.url || !/^https?:\/\//i.test(a.url)) {
-          return { ...base, error: 'navigate requires an http(s) url', errorCode: 'invalid_request' };
+      case 'back': {
+        if (typeof page.goBack === 'function') {
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }).catch(() => {});
+          await settleAfterNavigate(page);
+          await mgr.persist(key);
         }
-        await page.goto(a.url, { waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS });
-        // BS-1 D2: domcontentloaded fires BEFORE a client-side app renders, so
-        // reading the page right after it returns the empty shell. Settle first
-        // (network-idle + DOM-stability, both bounded), then persist + report.
-        const settle = await settleAfterNavigate(page);
-        await mgr.persist(key);
-        return { ...base, ok: true, url: page.url(), settle };
+        const tabs = await mgr.tabsFor(key);
+        return { ...base, ok: true, url: page.url(), tabs, ...proxyMeta() };
+      }
+      case 'forward': {
+        if (typeof page.goForward === 'function') {
+          await page.goForward({ waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }).catch(() => {});
+          await settleAfterNavigate(page);
+          await mgr.persist(key);
+        }
+        const tabs = await mgr.tabsFor(key);
+        return { ...base, ok: true, url: page.url(), tabs, ...proxyMeta() };
+      }
+      case 'reload': {
+        let activePage = page;
+        let proxyEscalated = false;
+        let proxyReason: string | undefined;
+        let navResp: unknown = null;
+        if (typeof page.reload === 'function') {
+          navResp = await page.reload({ waitUntil: 'domcontentloaded', timeout: NAV_TIMEOUT_MS }).catch(() => null);
+          await settleAfterNavigate(page);
+          await mgr.persist(key);
+          const curUrl = safeUrl(page);
+          if (curUrl && /^https?:\/\//i.test(curUrl)) {
+            const esc = await inspectAndMaybeEscalate(mgr, key, page, curUrl, extractResponseStatus(navResp));
+            if (esc.escalated) {
+              activePage = esc.page;
+              proxyEscalated = true;
+              proxyReason = esc.reason;
+            }
+          }
+        }
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: activePage.url(),
+          tabs,
+          ...proxyMeta(),
+          ...(proxyEscalated ? { proxyEscalated: true, ...(proxyReason ? { proxyReason } : {}) } : {}),
+        };
       }
       case 'get_content': {
         const html = await page.content();
         if (a.format === 'html') {
           const c = clip(html);
-          return { ...base, ok: true, url: page.url(), ...c };
+          return { ...base, ok: true, url: page.url(), ...c, ...proxyMeta() };
         }
         const text = htmlToText(html);
         const c = clip(text);
-        return { ...base, ok: true, url: page.url(), ...c, links: extractLinks(html) };
+        return { ...base, ok: true, url: page.url(), ...c, links: extractLinks(html), ...proxyMeta() };
       }
       case 'click': {
         if (!a.selector) return { ...base, error: 'click requires a selector', errorCode: 'invalid_request' };
@@ -776,7 +1588,33 @@ export async function executeAction(
           act: () => page.click(a.selector as string, { timeout: ACT_TIMEOUT_MS }),
         });
         await mgr.persist(key);
-        return { ...base, ok: true, url: page.url(), ...(inter.settle ? { settle: inter.settle } : {}) };
+        // A click may have opened an OAuth popup — read the active page now.
+        let activeNow = await mgr.pageFor(key);
+        let settle = inter.settle;
+        let proxyEscalated = false;
+        let proxyReason: string | undefined;
+        if (inter.navigated) {
+          const curUrl = safeUrl(activeNow);
+          if (curUrl && /^https?:\/\//i.test(curUrl)) {
+            const esc = await inspectAndMaybeEscalate(mgr, key, activeNow, curUrl, null);
+            if (esc.escalated) {
+              activeNow = esc.page;
+              if (esc.settle) settle = esc.settle;
+              proxyEscalated = true;
+              proxyReason = esc.reason;
+            }
+          }
+        }
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: activeNow.url(),
+          tabs,
+          ...(settle ? { settle } : {}),
+          ...proxyMeta(),
+          ...(proxyEscalated ? { proxyEscalated: true, ...(proxyReason ? { proxyReason } : {}) } : {}),
+        };
       }
       case 'type': {
         if (!a.selector || a.text == null) return { ...base, error: 'type requires selector + text', errorCode: 'invalid_request' };
@@ -805,14 +1643,27 @@ export async function executeAction(
         return { ...base, ok: true, url: page.url() };
       }
       case 'screenshot': {
-        const buf = await page.screenshot({ type: 'png', fullPage: false });
+        const isJpeg = a.imageFormat === 'jpeg';
+        const quality = Math.max(30, Math.min(95, Math.round(Number(a.quality) || 72)));
+        const buf = await page.screenshot(
+          isJpeg ? { type: 'jpeg', quality, fullPage: false } : { type: 'png', fullPage: false },
+        );
         // Cap the base64 payload fed back through the API (review LOW): a huge
         // page screenshot otherwise returns megabytes while text clips at 8k.
         const b64 = buf.toString('base64');
         if (b64.length > 4_000_000) {
           return { ...base, ok: false, error: 'screenshot too large (>3MB raw) — reduce the viewport or scroll before capturing', errorCode: 'screenshot_too_large' };
         }
-        return { ...base, ok: true, url: page.url(), screenshotBase64: b64 };
+        const tabs = await mgr.tabsFor(key);
+        return {
+          ...base,
+          ok: true,
+          url: page.url(),
+          screenshotBase64: b64,
+          mime: isJpeg ? 'image/jpeg' : 'image/png',
+          tabs,
+          ...proxyMeta(),
+        };
       }
       case 'input': {
         // AGT-4 takeover: the user's own mouse/keyboard event. Persist after,
@@ -826,11 +1677,9 @@ export async function executeAction(
           throw e;
         }
         await mgr.persist(key);
-        return { ...base, ok: true, url: page.url() };
-      }
-      case 'close': {
-        await mgr.closeContext(key);
-        return { ...base, ok: true };
+        const activeNow = await mgr.pageFor(key);
+        const tabs = await mgr.tabsFor(key);
+        return { ...base, ok: true, url: activeNow.url(), tabs, ...proxyMeta() };
       }
       default:
         return { ...base, error: `unsupported action: ${a.name}`, errorCode: 'unsupported_action' };
@@ -936,6 +1785,136 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
         // hit nothing and an over-cap screenshot all reported HTTP 200 with the
         // error buried in the body. The status now comes from the outcome.
         return send(res, statusForResponse(out), out);
+      }
+
+      if (url.pathname === '/v1/stream' && req.method === 'GET') {
+        const key = url.searchParams.get('sessionId') || '';
+        if (!key) return send(res, 400, { error: 'sessionId required' });
+        const presented = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+        if (!mgr.verifyToken(key, presented)) return send(res, 401, { error: 'invalid session token' });
+        if (key.startsWith('meeting:')) {
+          return send(res, 409, { ok: false, error: 'meeting sessions cannot be streamed via /v1/stream' });
+        }
+        const quality = Math.max(30, Math.min(95, Math.round(Number(url.searchParams.get('quality')) || 72)));
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        let closed = false;
+        let cdp: PlaywrightCDPSession | null = null;
+        let lastFrameAt = 0;
+        let pollTimer: NodeJS.Timeout | null = null;
+        let keepaliveTimer: NodeJS.Timeout | null = null;
+        let unsubPage: (() => void) | null = null;
+
+        const writeFrame = (payload: { screenshotBase64: string; mime: string; url: string; tabs: BrowserTabInfo[]; proxyUsed?: boolean }) => {
+          if (closed || res.writableEnded) return;
+          try {
+            res.write(`event: frame\ndata: ${JSON.stringify(payload)}\n\n`);
+          } catch { /* socket closed */ }
+        };
+
+        const captureAndSend = async () => {
+          if (closed) return;
+          try {
+            const p = await mgr.pageFor(key);
+            const buf = await p.screenshot({ type: 'jpeg', quality, fullPage: false });
+            const b64 = buf.toString('base64');
+            if (b64.length <= 4_000_000) {
+              const tabs = await mgr.tabsFor(key);
+              lastFrameAt = Date.now();
+              writeFrame({
+                screenshotBase64: b64,
+                mime: 'image/jpeg',
+                url: safeUrl(p),
+                tabs,
+                proxyUsed: mgr.isContextProxied(key).proxied,
+              });
+            }
+          } catch { /* transient capture error while navigating */ }
+        };
+
+        const stopCdp = async () => {
+          const s = cdp;
+          cdp = null;
+          if (!s) return;
+          try { await s.send('Page.stopScreencast'); } catch { /* best-effort */ }
+          try { await s.detach(); } catch { /* best-effort */ }
+        };
+
+        const attachCdp = async () => {
+          await stopCdp();
+          if (closed) return;
+          try {
+            const live = await mgr.ensureContext(key);
+            const p = await mgr.pageFor(key);
+            if (typeof live.context.newCDPSession !== 'function') return;
+            const session = await live.context.newCDPSession(p);
+            if (closed) { await session.detach().catch(() => {}); return; }
+            cdp = session;
+            session.on('Page.screencastFrame', (ev: { data?: string; sessionId?: number }) => {
+              if (ev?.sessionId != null) {
+                void session.send('Page.screencastFrameAck', { sessionId: ev.sessionId }).catch(() => {});
+              }
+              if (closed || !ev?.data) return;
+              const now = Date.now();
+              if (now - lastFrameAt < 65) return; // cap ~15 FPS
+              lastFrameAt = now;
+              void mgr.tabsFor(key).then((tabs) => {
+                writeFrame({
+                  screenshotBase64: ev.data!,
+                  mime: 'image/jpeg',
+                  url: safeUrl(p),
+                  tabs,
+                  proxyUsed: mgr.isContextProxied(key).proxied,
+                });
+              }).catch(() => {});
+            });
+            await session.send('Page.startScreencast', {
+              format: 'jpeg',
+              quality,
+              maxWidth: VIEWPORT.width,
+              maxHeight: VIEWPORT.height,
+              everyNthFrame: 1,
+            });
+          } catch { /* fallback poll loop still delivers frames */ }
+        };
+
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          if (keepaliveTimer) { clearInterval(keepaliveTimer); keepaliveTimer = null; }
+          if (unsubPage) { unsubPage(); unsubPage = null; }
+          void stopCdp();
+          if (!res.writableEnded) res.end();
+        };
+
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+
+        await mgr.ensureContext(key);
+        await captureAndSend();
+        await attachCdp();
+        unsubPage = mgr.onActivePageChange(key, () => {
+          void attachCdp().then(() => captureAndSend());
+        });
+        // Fallback / static-page refresh: when CDP hasn't emitted recently (or on fakes without CDP)
+        pollTimer = setInterval(() => {
+          if (closed) return;
+          const staleMs = cdp ? 1500 : 350;
+          if (Date.now() - lastFrameAt >= staleMs) {
+            void captureAndSend();
+          }
+        }, 350);
+        keepaliveTimer = setInterval(() => {
+          if (!closed && !res.writableEnded) {
+            try { res.write(': keepalive\n\n'); } catch { cleanup(); }
+          }
+        }, 15_000);
+        return;
       }
 
       if (url.pathname === '/v1/close' && req.method === 'POST') {
