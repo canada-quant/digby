@@ -61,7 +61,6 @@ const nav = {
   supervisorOnTitle: 'Project supervisor on — open folder settings to pause',
   folderSettingsTitle: 'Open folder settings (delete, members, knowledge)',
   folderSessionsTitle: "Sessions in this folder — open the folder's Sessions tab",
-  emojiPlaceholder: 'Type any emoji…',
   hasWorkspace: 'Has a workspace',
   moreOptions: 'More options',
   rename: 'Rename',

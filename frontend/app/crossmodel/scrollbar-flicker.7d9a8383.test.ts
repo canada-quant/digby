@@ -60,7 +60,7 @@ describe('7d9a8383 — the chat scrollbar is layout-neutral (no flicker)', () =>
   it('the main transcript scroller reserves the gutter', () => {
     // Pin the whole class string (the c1-convergence-smoke idiom) rather than
     // slicing JSX up to the next '>', which a `=>` handler would truncate.
-    expect(VIEW).toContain('overflow-y-auto overflow-x-hidden scrollbar-stable px-4 sm:px-6 pb-10');
+    expect(VIEW).toContain('overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-10');
   });
 
   it('the supervisor thread scroller reserves the gutter', () => {

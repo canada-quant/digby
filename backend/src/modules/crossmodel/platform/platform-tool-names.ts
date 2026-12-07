@@ -205,7 +205,7 @@ export const PLATFORM_MUTATING_TOOLS = [
   // per-chat instructions, and notify_user (a rate-capped push to the user's
   // OWN linked Telegram — deliberately executable in machine-triggered runs
   // without confirmation: "set up Telegram and I can message you later").
-  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas',
+  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas',
   'revoke_share_link', 'notify_user', 'set_chat_instructions',
   // email AS Digby (ticket 54f237bf): sends from the instance's OWN identity
   // (digby@digby.ai) via SMTP — machine-capable (a scheduled digest must be

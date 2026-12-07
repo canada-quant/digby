@@ -107,7 +107,7 @@ export function tookPlatformAction(toolNames: readonly string[]): boolean {
 export const WAKE_HOUSEKEEPING_TOOLS: ReadonlySet<string> = new Set([
   'update_supervisor_state', 'archive_chat', 'rename_chat',
   'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'add_knowledge_file',
-  'create_canvas', 'update_canvas', 'observe_resource', 'ack_digest_item', 'unack_digest_item',
+  'create_canvas', 'update_canvas', 'patch_canvas', 'observe_resource', 'ack_digest_item', 'unack_digest_item',
   'consolidate_memory', 'rebuild_memory', 'stage_upload', 'set_preferences',
 ]);
 

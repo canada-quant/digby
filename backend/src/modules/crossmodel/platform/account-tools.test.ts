@@ -200,7 +200,7 @@ import { pendingConfirmationCount } from './pending-confirmations';
 import { PRELOGIN_STANDING_REASON } from '../imessage/prelogin-capability';
 
 const READ = ['get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'telegram_connect_link'];
-const MUTATING = ['remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'revoke_share_link', 'notify_user', 'set_chat_instructions', 'send_email_as_digby'];
+const MUTATING = ['remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user', 'set_chat_instructions', 'send_email_as_digby'];
 const CONSEQUENTIAL = ['create_share_link'];
 const ALL = [...READ, ...MUTATING, ...CONSEQUENTIAL];
 
@@ -951,18 +951,18 @@ describe('canvas tools', () => {
     expect(out.content).toHaveLength(60_000);
   });
 
-  it('update_canvas increments version, needs content or title, owner-only, no dead SSE emit', async () => {
+  it('update_canvas increments version, needs content or title, owner-only, pushes live SSE on this chat', async () => {
     const { ctx, emitted } = makeCtx();
     expect(parse(await executePlatformTool(ctx, 'update_canvas', { canvasId: 'cv1' }))).toMatchObject({ ok: false, reason: 'invalid_args' });
     expect(parse(await executePlatformTool(ctx, 'update_canvas', { canvasId: 'cv1', content: 'new' }))).toMatchObject({ ok: false, reason: 'not_found' });
-    prismaMock.canvasDocument.findFirst.mockImplementation(async () => ({ id: 'cv1' }));
+    prismaMock.canvasDocument.findFirst.mockImplementation(async () => ({ id: 'cv1', chatId: 'chat-1' }));
     const out = parse(await executePlatformTool(ctx, 'update_canvas', { canvasId: 'cv1', content: 'new body', title: 'Plan v2' }));
     expect(out).toMatchObject({ ok: true, canvasId: 'cv1', version: 3 });
-    expect(out.note).toMatch(/reopens/);
+    expect(out.note).toMatch(/pushed live/);
     expect(prismaMock.canvasDocument.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'cv1' }, data: { content: 'new body', title: 'Plan v2', version: { increment: 1 } },
     }));
-    expect(emitted).toEqual([]); // sse-adapter drops tool-emitted 'canvas' events — nothing to emit
+    expect(emitted).toEqual([expect.objectContaining({ event: 'canvas', data: expect.objectContaining({ id: 'cv1', version: 3 }) })]);
     expect(parse(await executePlatformTool(ctx, 'update_canvas', { canvasId: 'cv1', content: 'x'.repeat(400_001) }))).toMatchObject({ ok: false, reason: 'too_large' });
   });
 });

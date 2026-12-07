@@ -180,6 +180,7 @@ const TOOL_PHRASES: Record<string, string> = {
   start_coding_session: 'Started a coding session',
   create_document: 'Created a document',
   update_canvas: 'Updated a canvas',
+  patch_canvas: 'Patched a canvas',
 };
 
 /** A plain-English phrase for an action. Pure. */

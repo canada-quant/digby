@@ -34,3 +34,65 @@ export function attachCanvasesToMessages<C extends AttachableCanvas>(
   }
   return out;
 }
+
+export interface UpsertableCanvas {
+  id: string;
+  title: string;
+  type: 'document' | 'code' | 'html' | 'mermaid';
+  language?: string | null;
+  content: string;
+  version: number;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+/**
+ * Merge an incoming live SSE `canvas` event into the page's canvas list.
+ * When `update_canvas` or `patch_canvas` pushes an updated version of an
+ * already-open canvas (same `id`), replace it in place (preserving its
+ * original `createdAt` so inline message cards stay pinned) instead of
+ * appending a duplicate row.
+ */
+export function upsertCanvasItem<T extends UpsertableCanvas>(
+  prev: readonly T[],
+  incoming: {
+    id?: string;
+    title?: string;
+    type?: string;
+    language?: string | null;
+    content?: string;
+    version?: number;
+    createdAt?: string;
+    updatedAt?: string;
+  },
+  fallbackId: string,
+  nowIso: string = new Date().toISOString(),
+): { canvases: T[]; id: string } {
+  const id = (typeof incoming.id === 'string' && incoming.id.trim()) || fallbackId;
+  const idx = prev.findIndex((c) => c.id === id);
+  if (idx !== -1) {
+    const cur = prev[idx];
+    const next = prev.slice();
+    next[idx] = {
+      ...cur,
+      title: typeof incoming.title === 'string' && incoming.title.trim() ? incoming.title : cur.title,
+      type: (incoming.type || cur.type) as T['type'],
+      language: incoming.language !== undefined ? incoming.language : cur.language,
+      content: typeof incoming.content === 'string' ? incoming.content : cur.content,
+      version: typeof incoming.version === 'number' && Number.isFinite(incoming.version) ? incoming.version : cur.version + 1,
+      updatedAt: incoming.updatedAt || nowIso,
+    };
+    return { canvases: next, id };
+  }
+  const created = {
+    id,
+    title: incoming.title || 'Untitled',
+    type: (incoming.type || 'document') as T['type'],
+    language: incoming.language ?? null,
+    content: incoming.content || '',
+    version: typeof incoming.version === 'number' && Number.isFinite(incoming.version) ? incoming.version : 1,
+    createdAt: incoming.createdAt || nowIso,
+    ...(incoming.updatedAt ? { updatedAt: incoming.updatedAt } : {}),
+  } as T;
+  return { canvases: [...prev, created], id };
+}

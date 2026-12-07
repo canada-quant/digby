@@ -17,6 +17,7 @@
 
 import { validateImages, MAX_IMAGES, type ChatImage } from '../coding/chat-images';
 import type { Attachment } from '../upload.controller';
+import { sanitizePgText } from './pg-sanitize';
 
 export type ChatGateDecision =
   | { action: 'agent'; councilMode: boolean }
@@ -150,14 +151,16 @@ export function mapAttachmentForAgent(attachment: Attachment | undefined): Agent
 
   // ── Document text (mirror of legacy query-pipeline synthesizeNode) ──
   let documentText: string | undefined;
-  if (attachment.extractedText && attachment.extractedText.length > 50) {
+  const primaryText = typeof attachment.extractedText === 'string' ? sanitizePgText(attachment.extractedText) : '';
+  if (primaryText.length > 50) {
     // Surface the uploadId (the stream controller sets it for single-upload
     // requests) so tool-calling models can pass it to fill_pdf_form.
     const upRef = attachment.uploadId ? ` (uploadId: ${attachment.uploadId})` : '';
-    const docParts: string[] = [`[${attachment.filename}${upRef}]\n${attachment.extractedText}`];
+    const docParts: string[] = [`[${sanitizePgText(attachment.filename)}${upRef}]\n${primaryText}`];
     for (const extra of attachment.additionalFiles ?? []) {
-      if (extra.extractedText && extra.extractedText.length > 10) {
-        docParts.push(`[${extra.filename}]\n${extra.extractedText}`);
+      const extraText = typeof extra.extractedText === 'string' ? sanitizePgText(extra.extractedText) : '';
+      if (extraText.length > 10) {
+        docParts.push(`[${sanitizePgText(extra.filename)}]\n${extraText}`);
       }
     }
     const combinedDocText = docParts.join('\n\n');

@@ -35,6 +35,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 
 export type ChatRerunKind = 'regenerate' | 'edit';
 
@@ -169,10 +170,10 @@ export async function applyChatRerunTruncation(args: { chatId: string; userId: s
       if (rerun.kind === 'edit' && typeof rerun.content === 'string') {
         await tx.crossModelMessage.update({
           where: { id: kept.id },
-          data: { content: rerun.content, metadata: { ...keptMeta, editedAt: new Date().toISOString() } },
+          data: { content: sanitizePgText(rerun.content), metadata: sanitizePgJson({ ...keptMeta, editedAt: new Date().toISOString() }) },
         });
       } else if (_branchedFrom !== undefined || _recovery !== undefined) {
-        await tx.crossModelMessage.update({ where: { id: kept.id }, data: { metadata: keptMeta } });
+        await tx.crossModelMessage.update({ where: { id: kept.id }, data: { metadata: sanitizePgJson(keptMeta) } });
       }
       const removedIds = doomed.map((d) => d.id);
       const del = removedIds.length

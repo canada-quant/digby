@@ -356,7 +356,7 @@ export function extractTaskExecutions(parts: RunPartLike[] | null | undefined): 
  */
 export const RECORD_WRITE_TOOLS = [
   'add_knowledge_note', 'add_knowledge_file', 'add_knowledge_gmail',
-  'create_canvas', 'update_canvas',
+  'create_canvas', 'update_canvas', 'patch_canvas',
 ] as const;
 
 const RECORD_WRITE_SET = new Set<string>(RECORD_WRITE_TOOLS);

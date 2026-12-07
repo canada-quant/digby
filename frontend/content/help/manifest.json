@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-25T04:24:57.569Z",
+  "generatedAt": "2026-12-07T14:58:06.608Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1673,6 +1673,31 @@
           "depth": 2,
           "text": "Related",
           "id": "related"
+        }
+      ]
+    },
+    {
+      "slug": "stat-cards-in-chat",
+      "title": "Stat cards in chat",
+      "description": "Run RPG combat and character sheets inline in the chat — colour HP/resource bars, stat tiles, and action buttons that send their label as your next message.",
+      "category": "Using Digby",
+      "source": "docs/INLINE_STATCARDS.md",
+      "filename": "stat-cards-in-chat.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "What it looks like",
+          "id": "what-it-looks-like"
+        },
+        {
+          "depth": 2,
+          "text": "The schema",
+          "id": "the-schema"
+        },
+        {
+          "depth": 2,
+          "text": "When a stat card can't be drawn",
+          "id": "when-a-stat-card-cant-be-drawn"
         }
       ]
     },

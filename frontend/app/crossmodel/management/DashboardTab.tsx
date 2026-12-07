@@ -1305,7 +1305,7 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                     onClick={() => router.push(`/projects/${p.id}`)}
                   >
                     <TableCell className="text-xs">
-                      <span className="mr-1.5">{p.emoji || '📁'}</span>
+                      <Folder className="inline-block size-3.5 mr-1.5 text-muted-foreground align-text-bottom" />
                       <span className="font-medium">{p.name}</span>
                       {p.supervised === false && (
                         <Badge variant="secondary" className="ml-2 text-[10px]">Not supervised</Badge>

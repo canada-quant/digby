@@ -72,6 +72,9 @@ export function instanceErrorMessage(err: unknown, fallback: string): string {
 const proxyPrefix = (instanceId: string) =>
   `/crossmodel/instances/${instanceId}/proxy`;
 
+/** Default transcript page requested from remote edge instances (matches backend CHAT_TRANSCRIPT_PAGE_DEFAULT). */
+const EDGE_CHAT_TRANSCRIPT_PAGE_DEFAULT = 200;
+
 export const instancesApi = {
   // ── Cloud side: pairing management ──────────────────────────────────────────
 
@@ -110,9 +113,11 @@ export const instancesApi = {
     return response.data.data.chats;
   },
 
-  /** One edge chat plus its transcript (same shape as crossModelApi.getChat). */
+  /** One edge chat plus its transcript (bounded default page, matching crossModelApi.getChat). */
   getEdgeChat: async (instanceId: string, chatId: string): Promise<CrossModelChatDetail> => {
-    const response = await apiClient.get(`${proxyPrefix(instanceId)}/crossmodel/chats/${chatId}`);
+    const response = await apiClient.get(`${proxyPrefix(instanceId)}/crossmodel/chats/${chatId}`, {
+      params: { messageLimit: EDGE_CHAT_TRANSCRIPT_PAGE_DEFAULT },
+    });
     return response.data.data;
   },
 

@@ -326,7 +326,7 @@ describe('MUTATING_TOOLS', () => {
         'send_to_instance',
         // account tools (2026-09-08, "Digby operates Digby" — platform/account-tools.ts):
         // owner-scoped, reversible, NOT consequential (notify_user runs unattended on purpose)
-        'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas',
+        'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas',
         'revoke_share_link', 'notify_user', 'set_chat_instructions',
         // account tools, CONSEQUENTIAL: create_share_link is NEVER autonomous
         // (security posture). telegram_connect_link is READ-ONLY (returns the

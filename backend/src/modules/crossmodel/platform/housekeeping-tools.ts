@@ -47,7 +47,7 @@ export const HOUSEKEEPING_TOOL_SCHEMA = [
   { type: 'function' as const, function: { name: 'set_preferences', description: "Change the user's account defaults: codingModel (a built-in coding model or a <label>:<modelId> custom endpoint model), codingPermissionMode (auto|plan|ask), devContainerEnabled (boolean). Applies to NEW sessions (an existing session keeps its own — set_session_model / set_session_permission_mode change those). ONLY from a live user request (\"make GLM my default\", \"default new sessions to plan mode\") — a scheduled/automatic run may never change account-wide defaults (refused with no_user_turn). Audited.", parameters: { type: 'object', properties: { codingModel: { type: 'string' }, codingPermissionMode: { type: 'string', enum: ['auto', 'plan', 'ask'] }, devContainerEnabled: { type: 'boolean' } } } } },
 ];
 
-type Ctx = { sessionId: string; userId: string; userTurnAt?: Date | null; projectId?: string | null; anonymous?: boolean };
+type Ctx = { sessionId: string; userId: string; userTurnAt?: Date | null; projectId?: string | null; anonymous?: boolean; emit?: (event: string, data: any) => void };
 type Deps = { platform: any };
 const out = (o: Record<string, unknown>): string => JSON.stringify(o, null, 1);
 const short = (s: string) => String(s || '').slice(0, 8);
@@ -164,9 +164,28 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       const chatId = raw === ctx.sessionId ? raw : (typeof platform?.resolveOwnedChatIdPrefix === 'function' ? await platform.resolveOwnedChatIdPrefix(userId, raw).catch(() => raw) : raw);
       const prisma = await db();
       const chat = await prisma.crossModelChat.findFirst({ where: { id: chatId, userId }, select: { id: true } }).catch(() => null);
-      if (!chat) return out({ ok: false, tool: name, ids: { chatId }, reason: 'not_found', message: 'No chat you own matches that id.' });
-      const canvas = await prisma.canvasDocument.create({ data: { chatId, userId, title, type, language: type === 'code' && typeof args?.language === 'string' ? args.language.trim().slice(0, 40) || null : null, content, version: 1 }, select: { id: true, title: true, type: true, version: true } });
-      return out({ ok: true, tool: name, ids: { canvasId: canvas.id, chatId }, canvas, message: `Created canvas "${canvas.title}" (${canvas.type}) ${short(canvas.id)} on chat ${short(chatId)} — the user opens it from the canvas panel.` });
+      let canWriteChat = !!chat;
+      if (!canWriteChat) {
+        const crossModelService = (await import('../crossmodel.service')).default;
+        const { access } = await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const }));
+        if (access === 'write' || access === 'owner') canWriteChat = true;
+      }
+      if (!canWriteChat) return out({ ok: false, tool: name, ids: { chatId }, reason: 'not_found', message: 'No chat you own matches that id.' });
+      const language = type === 'code' && typeof args?.language === 'string' ? args.language.trim().slice(0, 40) || null : null;
+      const canvas = await prisma.canvasDocument.create({ data: { chatId, userId, title, type, language, content, version: 1 }, select: { id: true, title: true, type: true, language: true, version: true, createdAt: true, updatedAt: true } });
+      if (chatId === ctx.sessionId) {
+        ctx.emit?.('canvas', {
+          id: canvas.id,
+          title: canvas.title,
+          type: canvas.type,
+          language: canvas.language ?? language,
+          content,
+          version: canvas.version,
+          ...(canvas.createdAt ? { createdAt: canvas.createdAt } : {}),
+          ...(canvas.updatedAt ? { updatedAt: canvas.updatedAt } : {}),
+        });
+      }
+      return out({ ok: true, tool: name, ids: { canvasId: canvas.id, chatId }, canvas, message: `Created canvas "${canvas.title}" (${canvas.type}) ${short(canvas.id)} on chat ${short(chatId)} — opened live in the canvas panel.` });
     }
     case 'delete_canvas': {
       const canvasId = String(args?.canvasId || '').trim();

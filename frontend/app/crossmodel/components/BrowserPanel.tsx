@@ -33,6 +33,7 @@ import {
   type BrowserActivityEntry, type BrowserActivityState,
 } from '@/lib/browser-activity';
 import { BrowserTakeover } from './BrowserTakeover';
+import { openExternalUrl } from '@/lib/external-links';
 
 /** URL-bar chrome — InAppBrowser's pill, panel-sized. Computer-use frames
  *  (driver 'computer' — the user's own Mac screen, 2026-09-09) swap the URL
@@ -57,7 +58,7 @@ function BrowserUrlBar({ activity }: { activity: BrowserActivityState }) {
       </div>
       {url && (
         <button
-          onClick={() => window.open(url, '_blank', 'noopener')}
+          onClick={() => openExternalUrl(url)}
           className="p-1.5 rounded-lg hover:bg-muted text-muted-foreground"
           title="Open in browser"
           aria-label="Open in browser"
@@ -189,7 +190,7 @@ export function BrowserBottomSheet({ activity, live, open, onClose }: {
           <span className="flex-1 min-w-0 truncate text-sm font-medium text-foreground">{browserPageLabel(activity)}</span>
           {url && (
             <button
-              onClick={() => window.open(url, '_blank', 'noopener')}
+              onClick={() => openExternalUrl(url)}
               className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-ink-2 hover:bg-muted transition-colors shrink-0"
             >
               <ExternalLink className="size-3.5" /> Open in browser

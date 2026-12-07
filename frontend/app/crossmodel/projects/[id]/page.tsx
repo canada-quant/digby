@@ -142,7 +142,6 @@ export default function ProjectPage() {
   const [editName, setEditName] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [editSystemPrompt, setEditSystemPrompt] = useState('');
-  const [editEmoji, setEditEmoji] = useState('📁');
   const [editCrossProjectMemory, setEditCrossProjectMemory] = useState(true); // default-on (owner 2026-09-08); load overwrites
   const [editSupervised, setEditSupervised] = useState(true); // default-on (ticket 3217e287); load overwrites
   // Project supervisor (2026-09-14): immediate toggle, NOT part of the Save
@@ -185,7 +184,6 @@ export default function ProjectPage() {
       setEditName(data.name);
       setEditDescription(data.description ?? '');
       setEditSystemPrompt(data.systemPrompt ?? '');
-      setEditEmoji(data.emoji ?? '📁');
       // Default-on (owner 2026-09-08): unset reads as enabled; only an explicit false isolates.
       setEditCrossProjectMemory(data.crossProjectMemory !== false);
       // Default-on (ticket 3217e287): unset reads as supervised; only an explicit false opts out.
@@ -369,7 +367,6 @@ export default function ProjectPage() {
         name: editName.trim() || project!.name,
         description: editDescription.trim() || undefined,
         systemPrompt: editSystemPrompt.trim() || undefined,
-        emoji: editEmoji,
         crossProjectMemory: editCrossProjectMemory,
         supervised: editSupervised,
         autoIngestGmailAttachments: autoIngestGmail,
@@ -381,7 +378,7 @@ export default function ProjectPage() {
     } finally {
       setSaving(false);
     }
-  }, [projectId, editName, editDescription, editSystemPrompt, editEmoji, editCrossProjectMemory, editSupervised, autoIngestGmail, project, loadProject]);
+  }, [projectId, editName, editDescription, editSystemPrompt, editCrossProjectMemory, editSupervised, autoIngestGmail, project, loadProject]);
 
   /**
    * Project supervisor toggle (2026-09-14) — immediate (applies on flip, not via

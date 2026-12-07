@@ -77,7 +77,7 @@ describe('RECEIPT_TOOLS', () => {
     // was convicted phantom with "executed consequential actions this run: NONE" (chat
     // 4827934f msg 04f80085; doc 1d55adaf created 49s earlier, in the PRIOR run — which
     // is why the receipt, not only the parts lane, is what closes it).
-    expect(RECEIPT_TOOLS.size).toBe(66);
+    expect(RECEIPT_TOOLS.size).toBe(67);
     expect(RECEIPT_TOOLS.has('merge_pull_request')).toBe(true);
     expect(RECEIPT_TOOLS.has('stage_upload')).toBe(true);
     expect(RECEIPT_TOOLS.has('store_secret')).toBe(true);

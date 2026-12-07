@@ -19,8 +19,8 @@ import moonshotIntegration from './integrations/moonshot.integration';
 import logger from '../../utils/logger';
 import redisClient from '../../config/redis';
 import {
-  CreateChatInput, ListChatsQuery, ListChatChangesQuery, GetChatParams, GetChatQuery, UpdateChatInput,
-  UpdateChatParams, DeleteChatParams,
+  CreateChatInput, ListChatsQuery, ListChatChangesQuery, GetChatParams, GetChatQuery,
+  CHAT_TRANSCRIPT_PAGE_DEFAULT, UpdateChatInput, UpdateChatParams, DeleteChatParams,
 } from './crossmodel.validation';
 import prisma from '../../config/database';
 import { isSupportedUiLocale, SUPPORTED_UI_LOCALES } from './ui-locale';
@@ -398,7 +398,10 @@ export class CrossModelChatHandlers {
       // validate middleware writes parsed values back onto req.query).
       const { messageLimit, messagesBefore } = req.query as unknown as GetChatQuery;
 
-      const chat = await crossModelService.getChatById(id, userId, 'read', { messageLimit, messagesBefore });
+      const chat = await crossModelService.getChatById(id, userId, 'read', {
+        messageLimit: messageLimit ?? CHAT_TRANSCRIPT_PAGE_DEFAULT,
+        messagesBefore,
+      });
       // P5-B: the FE branches on the coding CAPABILITY (CodeSessionView vs
       // chat view) — expose it on the DTO (single chat → direct lookup).
       const { getChatCapability } = await import('./coding/coding-data.service');

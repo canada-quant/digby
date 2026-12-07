@@ -193,7 +193,7 @@ export const NOTIFY_RECEIPT_TOOLS: readonly string[] = ['notify_user'];
  */
 export const RECORD_WRITE_RECEIPT_TOOLS: readonly string[] = [
   'add_knowledge_note', 'add_knowledge_file', 'add_knowledge_gmail',
-  'create_canvas', 'update_canvas',
+  'create_canvas', 'update_canvas', 'patch_canvas',
 ];
 
 export const RECORD_WRITE_RECEIPT_TOOLS_SET: ReadonlySet<string> = new Set(RECORD_WRITE_RECEIPT_TOOLS);

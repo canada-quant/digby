@@ -35,6 +35,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { recordLoopMetric, LOOP_METRIC_KINDS, MetricStamp } from '../platform/loop-metrics.service';
 import { CouncilTimer } from './council-dispatch';
 
@@ -136,12 +137,12 @@ export function armLateCouncilAddendum(deps: {
       data: {
         chatId: targetChatId,
         role: 'assistant',
-        content,
-        metadata: {
+        content: sanitizePgText(content),
+        metadata: sanitizePgJson({
           kind: COUNCIL_ADDENDUM_KIND, addendumFor: rowId, engine: 'agent', mode: boundMeta?.mode,
           models: boundMeta?.models, modelLabels: boundMeta?.modelLabels,
           council: { reports: n, at: now().toISOString(), ...(part > 1 ? { part } : {}) },
-        } as object,
+        }) as object,
       },
     }).then(async () => {
       // Bump the chat's updatedAt (catch-swallowed) so the follow-up surfaces.

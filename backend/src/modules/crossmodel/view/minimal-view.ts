@@ -379,6 +379,9 @@ export function minimalEvent(type: string, data: any): { type: string; data: any
     case 'model-response':
       // The per-model drafts (Double Checker, council) never reach a minimal viewer.
       return null;
+    case 'canvas':
+      // A created/updated canvas artifact is the user's deliverable — pass through intact.
+      return { type, data };
     case 'browser_observation':
     case 'browser-observation':
     case 'computer-observation': {

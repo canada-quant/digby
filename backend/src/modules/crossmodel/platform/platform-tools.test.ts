@@ -324,7 +324,7 @@ const EXPECTED_TOOLS = [
   // behavior coverage lives in account-tools.test.ts
   // (list_feeds / create_feed retired with the feeds subsystem, 43c24152)
   'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
-  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas',
+  'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas',
   'revoke_share_link', 'notify_user', 'set_chat_instructions',
   'create_share_link', 'telegram_connect_link',
   // email AS Digby (ticket 54f237bf) — email/digby-email.service.ts

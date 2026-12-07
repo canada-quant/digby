@@ -21,6 +21,7 @@ import prisma from '../../../config/database';
 import { Prisma } from '@prisma/client';
 import logger from '../../../utils/logger';
 import { pgSafeDeep } from '../memory/text-utils';
+import { sanitizePgJson } from '../chat-agent/pg-sanitize';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import type { DecisionStash } from '../platform/decision-gate';
 
@@ -465,7 +466,7 @@ export async function appendAgentEvent(runId: string, seq: number, type: string,
   // holes (ticket 3581c8c2 class; run e8975be5 lost 12+ appends in one wave).
   // Strip at the boundary; telemetry only when something was actually dropped.
   const report = { stripped: false, dropped: 0 };
-  const safePayload = pgSafeDeep(payload ?? {}, report);
+  const safePayload = sanitizePgJson(pgSafeDeep(payload ?? {}, report));
   if (report.stripped) {
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.PG_UNSAFE_STRIPPED, value: report.dropped, unit: 'chars',
       sessionId: runId, meta: { seam: 'agent_event' } });

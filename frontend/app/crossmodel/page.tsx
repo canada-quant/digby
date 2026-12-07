@@ -125,6 +125,7 @@ import { groupRowsByRecency } from '@/lib/chat-recency';
 import { RailBrandRow, RailActionRow, RailSectionLabel, RailLabelButton, RailFooter, WarnDot, railRowClass } from './components/rail-parts';
 import { ConfirmRuleNote } from './components/ConfirmRuleNote';
 import type { CanvasItem } from './components/CanvasPanel';
+import { upsertCanvasItem } from '@/lib/canvas-attach';
 import { openWorkspaceSection, type WorkspaceSection } from './components/WorkspacePanel';
 import { workspaceSectionIds, WORKSPACE_SECTION_LABELS } from '@/lib/workspace-sections';
 import RotatingTagline from './components/RotatingTagline';
@@ -774,7 +775,6 @@ export default function CrossModelPage() {
   // Per-chat autonomy editor (ticket ba733210) — opened from the ⋯ menu.
   const [autonomyChatId, setAutonomyChatId] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState('');
-  const [newProjectEmoji, setNewProjectEmoji] = useState('📁');
   const [newProjectParentId, setNewProjectParentId] = useState<string | ''>('');
   const [creatingProject, setCreatingProject] = useState(false);
 
@@ -2928,7 +2928,6 @@ export default function CrossModelPage() {
       const parentId = newProjectParentId || null;
       const project = await projectsApi.create({
         name: newProjectName.trim(),
-        emoji: newProjectEmoji,
         color: 'violet',
         parentId,
       });
@@ -2943,7 +2942,6 @@ export default function CrossModelPage() {
       }
       setShowNewProjectDialog(false);
       setNewProjectName('');
-      setNewProjectEmoji('📁');
       setNewProjectParentId('');
       toast.success(tNav('folderCreated', { name: project.name }));
     } catch (err: any) {
@@ -2951,7 +2949,7 @@ export default function CrossModelPage() {
     } finally {
       setCreatingProject(false);
     }
-  }, [newProjectName, newProjectEmoji, newProjectParentId, getFolderPath, tNav]);
+  }, [newProjectName, newProjectParentId, getFolderPath, tNav]);
 
   const toggleProject = useCallback((projectId: string) => {
     setExpandedProjects(prev => {
@@ -3632,6 +3630,7 @@ export default function CrossModelPage() {
           return { id: sid, label: WORKSPACE_SECTION_LABELS[sid], icon: <Paperclip className="size-3.5" />, node: (
             <FilesPane
               docOpen={!!activeCanvasId}
+              docKey={activeCanvasId}
               filesNode={filesChatId ? (
                 <ChatFilesSection
                   chatId={filesChatId}
@@ -4632,19 +4631,11 @@ export default function CrossModelPage() {
               onCanvas: (data: any) => {
                 const c = data?.data ?? data?.canvas ?? data;
                 if (!c) return;
-                const newId = c.id || crypto.randomUUID();
-                setCanvases(prev => [...prev, {
-                  id: newId,
-                  title: c.title || 'Untitled',
-                  type: (c.type || 'document') as CanvasItem['type'],
-                  language: c.language || null,
-                  content: c.content || '',
-                  version: 1,
-                  createdAt: new Date().toISOString(),
-                }]);
-                // File browser (59a4454e): a freshly streamed file opens INTO the
-                // detail view — same as the legacy send-stream path.
-                setActiveCanvasId(newId);
+                const fallbackId = crypto.randomUUID();
+                const resolvedId = (typeof c.id === 'string' && c.id.trim()) || fallbackId;
+                setCanvases(prev => upsertCanvasItem(prev, c, fallbackId).canvases);
+                // File browser: a freshly streamed or live-updated file opens into the detail view.
+                setActiveCanvasId(resolvedId);
                 setPanelOpen(true);
               },
               // iMessage confirm card (E5, 2026-09-25): the bridge forwards the
@@ -5685,39 +5676,6 @@ export default function CrossModelPage() {
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            {/* Emoji picker */}
-            <div className="space-y-2">
-              {/* Current selection + free-type input */}
-              <div className="flex items-center gap-2">
-                <span className="text-3xl size-10 flex items-center justify-center rounded-lg border bg-muted/40 flex-shrink-0">{newProjectEmoji}</span>
-                <input
-                  type="text"
-                  value={newProjectEmoji}
-                  onChange={e => {
-                    // Take only the first character cluster (first emoji/char)
-                    const val = [...e.target.value].slice(-1).join('');
-                    if (val) setNewProjectEmoji(val);
-                  }}
-                  placeholder={tNav('emojiPlaceholder')}
-                  className="flex-1 h-9 rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-line-2"
-                />
-              </div>
-              {/* Preset grid */}
-              <div className="flex gap-1.5 flex-wrap">
-                {['📁', '🚀', '💡', '🔬', '📝', '🎯', '💼', '🌐', '⚡', '🏠', '🎨', '🎓', '🏗️', '🧪', '📊', '🛠️', '🎵', '📱', '🌍', '🤖', '💰', '🏥', '📚', '✈️', '🍽️'].map((e) => (
-                  <button
-                    key={e}
-                    onClick={() => setNewProjectEmoji(e)}
-                    className={cn(
-                      'text-lg rounded-md p-1 transition-colors hover:bg-muted',
-                      newProjectEmoji === e && 'bg-active ring-1 ring-line-2'
-                    )}
-                  >
-                    {e}
-                  </button>
-                ))}
-              </div>
-            </div>
             <div className="space-y-1.5">
               <Label className="text-xs">{tNav('folderName')}</Label>
               <Input
@@ -5744,7 +5702,7 @@ export default function CrossModelPage() {
                   <option value="">{tNav('topLevelNoParent')}</option>
                   {flatFolders.map((n) => (
                     <option key={n.id} value={n.id} disabled={n.treeDepth >= MAX_FOLDER_DEPTH}>
-                      {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.emoji ? `${n.emoji} ` : ''}{n.name}{n.treeDepth >= MAX_FOLDER_DEPTH ? tNav('maxDepthSuffix') : ''}
+                      {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.name}{n.treeDepth >= MAX_FOLDER_DEPTH ? tNav('maxDepthSuffix') : ''}
                     </option>
                   ))}
                 </select>
@@ -5852,7 +5810,7 @@ export default function CrossModelPage() {
               <option value="">{tNav('noFolderUngrouped')}</option>
               {flatFolders.map((n) => (
                 <option key={n.id} value={n.id}>
-                  {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.emoji ? `${n.emoji} ` : ''}{n.name}
+                  {'\u00A0\u00A0'.repeat(n.treeDepth)}{n.name}
                 </option>
               ))}
             </select>

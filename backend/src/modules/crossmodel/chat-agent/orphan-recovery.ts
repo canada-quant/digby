@@ -106,6 +106,7 @@
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
+import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { isChatBusyStrict } from './chat-busy';
 import { peekOldest } from './message-queue.service';
 import { storedModeToPreset } from '../types';
@@ -497,7 +498,7 @@ async function markRecoveryFired(row: OrphanedUserRow): Promise<void> {
   await prisma.crossModelMessage.update({
     where: { id: row.id },
     data: {
-      metadata: {
+      metadata: sanitizePgJson({
         ...meta,
         recovery: {
           ...recovery,
@@ -505,7 +506,7 @@ async function markRecoveryFired(row: OrphanedUserRow): Promise<void> {
           attempts: (typeof recovery.attempts === 'number' ? recovery.attempts : (recovery.firedAt ? 1 : 0)) + 1,
           by: 'orphan-sweeper',
         },
-      },
+      }),
     },
   }).catch((err: any) => logger.warn(`chat-orphan-recovery: recovery marker write failed for message ${row.id}: ${err?.message ?? err}`));
 }
@@ -544,7 +545,7 @@ async function escalateOrphanedTurn(row: OrphanedUserRow, recovery: Record<strin
   const meta = asRecord(row.metadata);
   await prisma.crossModelMessage.update({
     where: { id: row.id },
-    data: { metadata: { ...meta, recovery: { ...recovery, escalatedAt: new Date().toISOString() } } },
+    data: { metadata: sanitizePgJson({ ...meta, recovery: { ...recovery, escalatedAt: new Date().toISOString() } }) },
   }).catch((err: any) => logger.warn(`chat-orphan-recovery: escalatedAt marker write failed for message ${row.id}: ${err?.message ?? err}`));
   logger.info(`chat-orphan-recovery: rule B escalated orphaned turn ${row.id} in chat ${row.chatId} (age ~${ageMin} min)`);
 }
@@ -577,11 +578,12 @@ async function postOrphanNoticeOnce(row: OrphanedUserRow, ageMin: number): Promi
       data: {
         chatId: row.chatId,
         role: 'assistant',
-        content:
+        content: sanitizePgText(
           `⚠️ **This turn was interrupted** — your message above was accepted ~${ageMin} minute${ageMin === 1 ? '' : 's'} ago, ` +
           `but the run answering it was lost to a server restart${attempts > 0 ? `, and the automatic recovery attempt${attempts === 1 ? '' : 's'} (${attempts}) also died` : ''}. ` +
           `It will NOT resume on its own — please resend the message (or just say "try again") and I'll pick it up fresh. Sorry about that.`,
-        metadata: { origin: 'orphan-recovery' },
+        ),
+        metadata: sanitizePgJson({ origin: 'orphan-recovery' }),
       },
     });
   } catch (err: any) {

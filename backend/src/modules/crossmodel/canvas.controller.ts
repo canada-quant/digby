@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { randomBytes } from 'crypto';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
+import crossModelService from './crossmodel.service';
 
 /** Minimal HTML escape for wrapping non-HTML artifacts in a public page. */
 function esc(s: string): string {
@@ -50,19 +51,16 @@ export class CanvasController {
       const userId = req.user!.id;
       const { id: chatId } = req.params;
 
-      // Verify user owns or can access this chat
-      const chat = await prisma.crossModelChat.findFirst({
-        where: { id: chatId, userId },
-        select: { id: true },
-      });
+      // Verify user owns or can access this chat (including shared project/chat collaborators)
+      const { access } = await crossModelService.getChatAccess(chatId, userId);
 
-      if (!chat) {
+      if (access === 'none') {
         return res.status(404).json({ error: 'Chat not found' });
       }
 
       // Return full canvas including content — needed to restore canvas panel when reopening a chat
       const canvases = await prisma.canvasDocument.findMany({
-        where: { chatId, userId },
+        where: { chatId },
         orderBy: { createdAt: 'asc' },
       });
 
@@ -81,12 +79,20 @@ export class CanvasController {
       const userId = req.user!.id;
       const { id } = req.params;
 
-      const canvas = await prisma.canvasDocument.findFirst({
-        where: { id, userId },
+      const canvas = await prisma.canvasDocument.findUnique({
+        where: { id },
       });
 
       if (!canvas) {
         return res.status(404).json({ error: 'Canvas not found' });
+      }
+      if (canvas.userId !== userId) {
+        const { access } = canvas.chatId
+          ? await crossModelService.getChatAccess(canvas.chatId, userId)
+          : { access: 'none' as const };
+        if (access === 'none') {
+          return res.status(404).json({ error: 'Canvas not found' });
+        }
       }
 
       res.json({ success: true, data: canvas });
@@ -150,12 +156,20 @@ export class CanvasController {
       const { id } = req.params;
       const { title, content, language } = req.body;
 
-      const existing = await prisma.canvasDocument.findFirst({
-        where: { id, userId },
+      const existing = await prisma.canvasDocument.findUnique({
+        where: { id },
       });
 
       if (!existing) {
         return res.status(404).json({ error: 'Canvas not found' });
+      }
+      if (existing.userId !== userId) {
+        const { access } = existing.chatId
+          ? await crossModelService.getChatAccess(existing.chatId, userId)
+          : { access: 'none' as const };
+        if (access !== 'write' && access !== 'owner') {
+          return res.status(404).json({ error: 'Canvas not found' });
+        }
       }
 
       const updated = await prisma.canvasDocument.update({

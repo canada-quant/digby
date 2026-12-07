@@ -13,6 +13,7 @@ import { annotateCredentialPaste } from './platform/credential-paste';
 import { frameworkChatHiddenForUser, frameworkProjectIdSoft, isFrameworkAdminUser } from './platform/framework-admin';
 // CHAT-14: live shared conversations — the member leg of getChatAccess and the chat GET's `shared` field.
 import { memberChatAccess, sharedChatSummary } from './shared-chats/chat-members.service';
+import { CHAT_TRANSCRIPT_PAGE_DEFAULT } from './crossmodel.validation';
 
 /** The ticket-f95e1e30 map step: attach the one-tap vault flag to a transcript
  *  DTO row. Value-free and additive — a row with nothing to say is returned
@@ -1139,7 +1140,7 @@ export class CrossModelService {
     // instructions (a persistence primitive on every future turn) — are
     // ownership-only operations.
     const required: 'write' | 'owner' = data.projectId !== undefined || data.systemPrompt !== undefined ? 'owner' : 'write';
-    const existingChat = await this.getChatById(chatId, userId, required);
+    const existingChat = await this.getChatById(chatId, userId, required, { messageLimit: CHAT_TRANSCRIPT_PAGE_DEFAULT });
     if ((existingChat.isSupervisor || existingChat.isProjectSupervisor) && data.systemPrompt !== undefined) {
       throw new AppError(400, 'A supervisor chat\'s prompt is platform-managed and cannot be edited');
     }
@@ -1342,8 +1343,8 @@ export class CrossModelService {
       });
     }
 
-    // Return updated chat with messages from normalized table
-    return this.getChatById(chatId, userId, 'read');
+    // Return updated chat with the default bounded transcript page
+    return this.getChatById(chatId, userId, 'read', { messageLimit: CHAT_TRANSCRIPT_PAGE_DEFAULT });
   }
 }
 

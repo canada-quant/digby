@@ -56,6 +56,8 @@ export const ARCHIVED_LABEL = '[archived]';
 /** Kill switch: the cap sweep deletes (today's behaviour) instead of archiving. */
 export function memoryArchiveDisabled(): boolean { return process.env.MEMORY_ARCHIVE_DISABLED === '1'; }
 
+import { guardCreateIndexSql, guardCreateTableSql } from './ddl-guard';
+
 /** The columns an eviction moves hot → cold: digby_memory minus the embedding. */
 export const ARCHIVE_MOVED_COLUMNS: readonly string[] = [
   'id', 'scope_type', 'scope_id', 'user_id', 'source', 'ref', 'title', 'content', 'created_at', 'last_hit_at',
@@ -69,7 +71,9 @@ export const ARCHIVE_MOVED_COLUMNS: readonly string[] = [
  * the cold leg's @@ predicate can use it.
  */
 export const ARCHIVE_DDL: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS digby_memory_archive (
+  guardCreateTableSql(
+    'digby_memory_archive',
+    `CREATE TABLE IF NOT EXISTS digby_memory_archive (
           id text PRIMARY KEY,
           scope_type text NOT NULL,
           scope_id text NOT NULL,
@@ -83,9 +87,22 @@ export const ARCHIVE_DDL: readonly string[] = [
           archived_at timestamptz NOT NULL DEFAULT now(),
           archive_reason text
         )`,
-  `CREATE INDEX IF NOT EXISTS digby_mem_archive_scope_idx ON digby_memory_archive (scope_type, scope_id)`,
-  `CREATE INDEX IF NOT EXISTS digby_mem_archive_archived_at_idx ON digby_memory_archive (archived_at)`,
-  `CREATE INDEX IF NOT EXISTS digby_mem_archive_fts_idx ON digby_memory_archive USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`,
+  ),
+  guardCreateIndexSql(
+    'digby_memory_archive',
+    'digby_mem_archive_scope_idx',
+    `CREATE INDEX IF NOT EXISTS digby_mem_archive_scope_idx ON digby_memory_archive (scope_type, scope_id)`,
+  ),
+  guardCreateIndexSql(
+    'digby_memory_archive',
+    'digby_mem_archive_archived_at_idx',
+    `CREATE INDEX IF NOT EXISTS digby_mem_archive_archived_at_idx ON digby_memory_archive (archived_at)`,
+  ),
+  guardCreateIndexSql(
+    'digby_memory_archive',
+    'digby_mem_archive_fts_idx',
+    `CREATE INDEX IF NOT EXISTS digby_mem_archive_fts_idx ON digby_memory_archive USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`,
+  ),
 ];
 
 /** Existence probe — the concurrent-boot fallback (two processes racing the
