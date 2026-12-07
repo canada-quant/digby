@@ -145,4 +145,22 @@ export const authApi = {
     const response = await apiClient.post('/auth/resend-verification');
     return response.data.data as { mailed: boolean; error?: string };
   },
+
+  async forgotPassword(email: string) {
+    const response = await apiClient.post('/auth/forgot-password', { email });
+    return response.data as { success: boolean; message?: string };
+  },
+
+  async resetPassword(tokenOrData: string | { token: string; newPassword: string }, maybeNewPassword?: string) {
+    const data = typeof tokenOrData === 'string'
+      ? { token: tokenOrData, newPassword: maybeNewPassword ?? '' }
+      : tokenOrData;
+    const response = await apiClient.post('/auth/reset-password', data);
+    return response.data as { success: boolean; message?: string; data?: { refreshTokensRevoked: number; accessTokensCutOff: boolean } };
+  },
+
+  async googleStatus(): Promise<{ enabled: boolean }> {
+    const response = await apiClient.get('/auth/google/status');
+    return { enabled: Boolean(response.data?.enabled ?? response.data?.data?.enabled) };
+  },
 };

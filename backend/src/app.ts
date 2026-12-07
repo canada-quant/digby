@@ -44,6 +44,10 @@ import workSyncRoutes from './modules/crossmodel/work-sync/work-sync.routes';
 import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
 import canvasRoutes from './modules/crossmodel/canvas.routes';
 import cappedCheckoutRoutes from './modules/crossmodel/commerce/capped-checkout.routes';
+import taskBoardRoutes from './modules/crossmodel/task-board/task-board.routes';
+import homePanelsRoutes from './modules/crossmodel/home-panels/home-panels.routes';
+import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/crossmodel/push-triggers/event-watch.routes';
+import { userMcpOAuthAuthedRoutes, userMcpOAuthOpenRoutes } from './modules/crossmodel/user-mcp/user-mcp.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
 import codingRolesRoutes from './modules/crossmodel/coding/roles/coding-roles.routes';
 import pluginRoutes from './modules/crossmodel/plugins/plugins.routes';
@@ -407,6 +411,9 @@ app.use('/api/auth/register', authRateLimit);
 // Change-password re-auths with the current password: a stolen access token
 // must not buy unlimited guesses at it (2026-10-12; same bucket per IP).
 app.use('/api/auth/change-password', authRateLimit);
+app.use('/api/auth/forgot-password', authRateLimit);
+app.use('/api/auth/reset-password', authRateLimit);
+app.use('/api/auth/google/start', authRateLimit);
 
 // Per-chat webhook fire rate limiting (2026-08-23): POST /webhooks/:chatId/fire
 // is public (per-chat `dgw_` bearer token, not a session JWT) and every fire can
@@ -599,6 +606,8 @@ mountApi(app, '', generatedFilesPublicRoutes); // generated-file download (query
 // it did cover. `security-denylist.mount-order.test.ts` pins this shape.
 mountApi(app, '', crossmodelOpenRoutes); // stream/upload/feedback/OAuth/webhooks — open posture
 mountApi(app, '', sharedChatsOpenRoutes); // CHAT-14 — a shared chat's live room (SSE, ?token=); the handler self-checks 401 / 403 kid / 404 no access
+mountApi(app, '', eventWatchWebhookRoutes); // real-time push event watch webhooks; verified by channel token/state
+mountApi(app, '', userMcpOAuthOpenRoutes); // MCP OAuth 2.1 callback; HMAC-signed single-use state + PKCE S256
 mountApi(app, '', telephonyWebhookRoutes); // SUP-7 — telephony provider webhooks (Twilio / Telnyx): open by session, signature-verified + replay-guarded in the handler, 404 for a number that is not ours
 // Phase 3 Enterprise SSO/SAML (todo 3ad2b010) — the OPEN half. A federated user
 // is by definition not signed in yet, so these MUST precede the guard; every
@@ -676,6 +685,10 @@ mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins,
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild
+mountApi(app, '', taskBoardRoutes); // state-only user task board & home action feed; owner-only, per-route rejectChild
+mountApi(app, '', homePanelsRoutes); // live home panels; owner-only, per-route rejectChild
+mountApi(app, '', eventWatchAuthedRoutes); // real-time push event watch management; owner-only, per-route rejectChild
+mountApi(app, '', userMcpOAuthAuthedRoutes); // MCP OAuth 2.1 flow start; owner-only, per-route rejectChild
 mountApi(app, '', codingRoutes); // Digby Code — agentic coding tab
 mountApi(app, '', codingRolesRoutes); // ENG-8 — admin worker-role definitions (built-ins + instance overrides / custom roles); admin-gated per handler, rejectChild
 mountApi(app, '', pluginRoutes); // ENG-9 — admin instance plugins (list / enable / disable what is in DIGBY_PLUGINS_DIR); admin-gated per handler, rejectChild

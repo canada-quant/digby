@@ -159,3 +159,16 @@ export function localizeIdentityHost(block: string, env: IdentityEnv = process.e
   if (!host || /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host) || host === 'digby.ai') return block;
   return block.replace(/\b(an|the) AI assistant at digby\.ai\b/g, `$1 AI assistant at ${host}`);
 }
+
+/** Domains reserved against self-service registration (default host + this instance's public hostname). */
+export function reservedSignupDomains(env: IdentityEnv = process.env): string[] {
+  const hosts = new Set<string>(['digby.ai']);
+  if (isSelfHosted(env) || env.SELFHOST_PUBLIC_URL) {
+    const raw = publicHost(env);
+    const host = raw ? raw.replace(/:\d+$/, '').toLowerCase() : '';
+    if (host && !/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(host)) {
+      hosts.add(host);
+    }
+  }
+  return [...hosts];
+}

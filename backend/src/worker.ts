@@ -48,6 +48,9 @@ import { runSessionHistorySyncOnce } from './modules/crossmodel/coding/session-h
 import { runBranchJanitorOnce } from './modules/crossmodel/fleet/branch-janitor.service';
 import { startWorktreeReadResponder } from './modules/crossmodel/coding/worktree-remote-read';
 import { startBoxHealthReporter, workerDrainFile } from './modules/crossmodel/fleet/infra-watch.service';
+import { startClaimDrainGuard } from './modules/crossmodel/coding/worker-drain-guard';
+import { processTagMeta } from './modules/crossmodel/platform/process-tag';
+import { EVENT_WATCH_RENEW_JOB_ID, EVENT_WATCH_RENEW_INTERVAL_SEC } from './modules/crossmodel/push-triggers/event-watch.service';
 import { startWorkerSlotPublisher } from './modules/crossmodel/coding/worker-slots';
 import { READINESS_JOB_ID as DECISION_GATE_READINESS_JOB_ID, readinessIntervalSec as decisionGateReadinessIntervalSec } from './modules/crossmodel/platform/decision-gate-readiness';
 import { LIVE_CHAT_AUDIT_JOB_ID, LIVE_CHAT_AUDIT_INTERVAL_SEC } from './modules/crossmodel/platform/live-chat-audit';
@@ -418,6 +421,8 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // (resumable cursor, Retry-After backoff), queued ACL re-reads and the periodic ACL sweep. DB + outbound HTTPS
   // only — NOT volume-bound. Off in air-gap mode (DIGBY_AIRGAP=1, read inside).
   { id: 'work-sync', intervalSec: 300 },
+  { id: 'inbound-email-imap', intervalSec: 60 },
+  { id: EVENT_WATCH_RENEW_JOB_ID, intervalSec: EVENT_WATCH_RENEW_INTERVAL_SEC },
 ];
 
 /**
@@ -700,6 +705,14 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       const { runWorkSyncCronOnce } = await import('./modules/crossmodel/work-sync/work-sync.service');
       return runWorkSyncCronOnce();
     },
+    'inbound-email-imap': async () => {
+      const { runInboundEmailImapCronOnce } = await import('./modules/crossmodel/inbound/channels/email-imap.cron');
+      return runInboundEmailImapCronOnce();
+    },
+    [EVENT_WATCH_RENEW_JOB_ID]: async () => {
+      const { runEventWatchRenewalOnce } = await import('./modules/crossmodel/push-triggers/event-watch.service');
+      return runEventWatchRenewalOnce();
+    },
     'training-capture': async () => {
       const { runTrainingCaptureOnce } = await import('./modules/crossmodel/training/trajectory-export');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus ('off' unless the admin turned it on).
@@ -732,6 +745,29 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
   const active = new Map<string, string>(); // runId → sessionId
   let stopped = false;
   let ticking = false;
+
+  // Claim-side drain guard: when WORKER_ACTIVE_COLOR_FILE flips to another color,
+  // latch one-way so zero new runs or crons are claimed, park via drain(), keep
+  // the drain marker, and stay alive until container removal.
+  // Kill switch: WORKER_CLAIM_DRAIN_GUARD_DISABLED=1.
+  const parkAsRetired = async (info: { color: string; activeColor: string; flippedAtMs: number }): Promise<void> => {
+    try {
+      logger.warn(`coding worker ${workerId}: PARKING as a retired drainer (color ${info.color} was flipped out by ${info.activeColor}) — no new claims, in-flight runs finish in place, staying alive until the container is removed`);
+      const res = await drain();
+      try { fs.writeFileSync(DRAIN_FILE, `parked-retired ${new Date().toISOString()}`); } catch { /* best-effort marker */ }
+      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('./modules/crossmodel/platform/loop-metrics.service');
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.WORKER_DRAIN_GUARD,
+        value: 1,
+        meta: { ...processTagMeta(), color: info.color, activeColor: info.activeColor, flippedAtMs: info.flippedAtMs, drained: res.drained, interrupted: res.interrupted, ms: res.ms },
+      });
+    } catch (err: any) {
+      logger.error(`coding worker ${workerId}: park-as-retired failed (the guard latch still blocks every claim): ${err?.message ?? err}`);
+    }
+  };
+  const claimGuard = startClaimDrainGuard({
+    onRetired: (info) => { setTimeout(() => { void parkAsRetired(info); }, 0); },
+  });
 
   // ── Durable cron (Phase 3) ─────────────────────────────────────────────
   // Register this worker's jobs (upsert — never clobbers nextRunAt/lastFiredAt)
@@ -766,7 +802,7 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
     () => logger.info(`cron: registered ${cronJobs.length} jobs (${cronJobs.map(j => j.id).join(', ')})`),
     err => logger.error(`cron: boot job registration failed (the cron loop re-registers every 60s — self-healing): ${err?.message ?? err}`),
   );
-  const cronLoop: CronLoopHandle = startCronLoop(workerId, buildCronHandlers(), cronJobs, opts?.cronTickMs ?? 5_000);
+  const cronLoop: CronLoopHandle = startCronLoop(workerId, buildCronHandlers(), cronJobs, opts?.cronTickMs ?? 5_000, { shouldClaim: () => claimGuard.allowsClaims() });
 
   // Self-host setup hardening (2026-10-20): the feed sweep / news scheduler
   // read the instance-setup leaf's web-search state — prime its admin-store
@@ -821,6 +857,7 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
   const tick = async () => {
     touchAlive();
     if (stopped) return;
+    if (!claimGuard.allowsClaims()) return;
     // Claim until the queue is empty or every slot is busy. Claim ERRORS (DB
     // hiccup) just end this tick — the worker stays alive and retries next tick.
     while (active.size < concurrency) {
@@ -834,6 +871,7 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
       // error anywhere (found 2026-08-30 fleet audit). A single-slot worker
       // must serve everything.
       const lastSlot = concurrency > 1 && active.size >= concurrency - 1;
+      if (!claimGuard.allowsClaims()) return;
       let claim: ClaimedRun | null = null;
       try {
         claim = await claimNextRun(workerId, { interactiveOnly: lastSlot });
@@ -842,6 +880,15 @@ export function startWorker(opts?: { tickMs?: number; concurrency?: number; cron
         return;
       }
       if (!claim) return;
+      if (!claimGuard.allowsClaims()) {
+        logger.warn(`coding worker ${workerId}: run ${claim.id} claimed while retiring — requeueing for a healthy worker`);
+        try {
+          await requeueRunWithBackoff(claim.id, 15_000, 'claim-drain-guard: worker retired between claim and admission');
+        } catch (err: any) {
+          logger.warn(`coding worker ${workerId}: requeue of ${claim.id} failed (${err?.message ?? err}) — its lease expires and a live worker re-claims`);
+        }
+        return;
+      }
       // ff262da5 (todo 4ecfd309, 2026-10-16): RUN admission control. Before a
       // claimed run executes its first tool (every tool exec rides the shared
       // dev container), check that container's memory working set: above the

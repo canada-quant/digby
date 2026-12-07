@@ -519,6 +519,10 @@ describe('durable cron wiring (Phase 3)', () => {
     ['telephony', 300],
     // AGT-8 work sync: due sources' bounded delta runs + ACL re-reads (DB + HTTPS; off in air-gap mode, read inside).
     ['work-sync', 300],
+    // Inbound IMAP email poller (no-op unless DIGBY_IMAP_* is configured).
+    ['inbound-email-imap', 60],
+    // Real-time event watch auto-renewal (Gmail Pub/Sub + Google Calendar watches).
+    ['event-watch-renew', 900],
   ];
 
   it('registers all sixteen jobs at boot and starts the cron loop with their handlers', async () => {

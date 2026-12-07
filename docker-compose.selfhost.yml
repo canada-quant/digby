@@ -531,6 +531,21 @@ services:
       - DIGBY_SMTP_PASS=${DIGBY_SMTP_PASS:-}
       # From: defaults to the SMTP user — never a digby.ai address on your instance.
       - DIGBY_SMTP_FROM=${DIGBY_SMTP_FROM:-${DIGBY_SMTP_USER:-}}
+      # Built-in IMAP inbound email poller (optional; off while DIGBY_IMAP_HOST is unset)
+      - DIGBY_IMAP_HOST=${DIGBY_IMAP_HOST:-}
+      - DIGBY_IMAP_PORT=${DIGBY_IMAP_PORT:-993}
+      - DIGBY_IMAP_USER=${DIGBY_IMAP_USER:-}
+      - DIGBY_IMAP_PASS=${DIGBY_IMAP_PASS:-}
+      - DIGBY_IMAP_MAILBOX=${DIGBY_IMAP_MAILBOX:-INBOX}
+      # Push event watches (Gmail Pub/Sub topic, optional)
+      - GMAIL_PUBSUB_TOPIC=${GMAIL_PUBSUB_TOPIC:-}
+      # Capped autonomous checkout (optional Stripe Issuing rail)
+      - STRIPE_ISSUING_SECRET_KEY=${STRIPE_ISSUING_SECRET_KEY:-}
+      - STRIPE_ISSUING_CARDHOLDER_ID=${STRIPE_ISSUING_CARDHOLDER_ID:-}
+      # Optional local/self-hosted video generation backend
+      - DIGBY_VIDEO_LOCAL_URL=${DIGBY_VIDEO_LOCAL_URL:-}
+      - DIGBY_VIDEO_LOCAL_MODEL=${DIGBY_VIDEO_LOCAL_MODEL:-}
+      - DIGBY_VIDEO_LOCAL_ANIMATE=${DIGBY_VIDEO_LOCAL_ANIMATE:-}
       - NODE_OPTIONS=--max-old-space-size=2560
       # Digby Code — workspaces/env/feedback volumes (named explicitly below so
       # the worker mounts the SAME volumes).
@@ -931,6 +946,21 @@ services:
       - DIGBY_SMTP_PASS=${DIGBY_SMTP_PASS:-}
       # From: defaults to the SMTP user — never a digby.ai address on your instance.
       - DIGBY_SMTP_FROM=${DIGBY_SMTP_FROM:-${DIGBY_SMTP_USER:-}}
+      # Built-in IMAP inbound email poller (optional; off while DIGBY_IMAP_HOST is unset)
+      - DIGBY_IMAP_HOST=${DIGBY_IMAP_HOST:-}
+      - DIGBY_IMAP_PORT=${DIGBY_IMAP_PORT:-993}
+      - DIGBY_IMAP_USER=${DIGBY_IMAP_USER:-}
+      - DIGBY_IMAP_PASS=${DIGBY_IMAP_PASS:-}
+      - DIGBY_IMAP_MAILBOX=${DIGBY_IMAP_MAILBOX:-INBOX}
+      # Push event watches (Gmail Pub/Sub topic, optional)
+      - GMAIL_PUBSUB_TOPIC=${GMAIL_PUBSUB_TOPIC:-}
+      # Capped autonomous checkout (optional Stripe Issuing rail)
+      - STRIPE_ISSUING_SECRET_KEY=${STRIPE_ISSUING_SECRET_KEY:-}
+      - STRIPE_ISSUING_CARDHOLDER_ID=${STRIPE_ISSUING_CARDHOLDER_ID:-}
+      # Optional local/self-hosted video generation backend
+      - DIGBY_VIDEO_LOCAL_URL=${DIGBY_VIDEO_LOCAL_URL:-}
+      - DIGBY_VIDEO_LOCAL_MODEL=${DIGBY_VIDEO_LOCAL_MODEL:-}
+      - DIGBY_VIDEO_LOCAL_ANIMATE=${DIGBY_VIDEO_LOCAL_ANIMATE:-}
       - NODE_OPTIONS=--max-old-space-size=2560
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}

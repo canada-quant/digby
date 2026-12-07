@@ -52,6 +52,7 @@ import type { Application, RequestHandler } from 'express';
  * Listed first so mount order reads old-then-new.
  */
 export const CANONICAL_API_PREFIX = '/api/crossmodel';
+export const EXTERNAL_API_PREFIX = '/api/crossmodel';
 
 /**
  * The new prefix, served additively from phase 1. Operators can move their

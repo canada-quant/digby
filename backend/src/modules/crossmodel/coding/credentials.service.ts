@@ -314,6 +314,58 @@ export function valueSlotMismatch(envKey: string, value: string): string | null 
       ?? siblingSlot(envKey, 'S3_KEY', 'S3_SECRET_ACCESS_KEY');
     return `This value looks like an AWS SECRET ACCESS KEY (exactly 40 base64 characters), but ${envKey} is the ACCESS-KEY-ID slot — the two look swapped. Store the 40-character secret access key under ${secretSlot ?? 'the *_SECRET_ACCESS_KEY slot'} and the 20-character key ID (AKIA/ASIA… prefix) under ${envKey}.`;
   }
+
+  // ── Google OAuth slot-shape guards ────────────────────────────────────────
+  // Surgical like the Cloudflare/AWS rules above: fires ONLY on unambiguous
+  // Google OAuth prefixes (`1//`, `ya29.`, `GOCSPX-`, `*.apps.googleusercontent.com`)
+  // landing in the wrong OAuth slot. Unknown shapes pass untouched.
+  const isOAuthClientSecretSlot = /(?:^|_)CLIENT_SECRET(?:_[A-Z0-9]+)*$/.test(envKey);
+  const isOAuthClientIdSlot = /(?:^|_)CLIENT_ID(?:_[A-Z0-9]+)*$/.test(envKey);
+  const isOAuthRefreshTokenSlot = /(?:^|_)REFRESH_TOKEN(?:_[A-Z0-9]+)*$/.test(envKey);
+  const isGoogleRefresh = /^1\/\/[A-Za-z0-9_-]{20,}$/.test(v);
+  const isGoogleAccess = /^ya29\.[A-Za-z0-9_.-]{20,}$/.test(v);
+  const isGoogleClientSecret = /^GOCSPX-[A-Za-z0-9_-]{20,}$/.test(v);
+  const isGoogleClientId = /^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(v);
+
+  if (isOAuthClientSecretSlot) {
+    if (isGoogleRefresh) {
+      const rtSlot = siblingSlot(envKey, 'CLIENT_SECRET', 'REFRESH_TOKEN') ?? 'the *_REFRESH_TOKEN slot';
+      return `This value is a Google OAuth REFRESH TOKEN ("1//…" prefix), not a client secret — refusing to store it under ${envKey}. Store the refresh token under ${rtSlot} and the "GOCSPX-…" client secret under ${envKey}.`;
+    }
+    if (isGoogleAccess) {
+      return `This value is an ephemeral Google OAuth ACCESS TOKEN ("ya29.…" prefix), not a client secret — refusing to store it under ${envKey}. Store the "GOCSPX-…" client secret under ${envKey}.`;
+    }
+    if (isGoogleClientId) {
+      const idSlot = siblingSlot(envKey, 'CLIENT_SECRET', 'CLIENT_ID') ?? 'the *_CLIENT_ID slot';
+      return `This value is a Google OAuth CLIENT ID ("*.apps.googleusercontent.com"), not a client secret — refusing to store it under ${envKey}. Store the client ID under ${idSlot} and the "GOCSPX-…" client secret under ${envKey}.`;
+    }
+  }
+  if (isOAuthClientIdSlot) {
+    if (isGoogleAccess) {
+      return `This value is an ephemeral Google OAuth ACCESS TOKEN ("ya29.…" prefix), not a client ID — refusing to store it under ${envKey}. Store the "*.apps.googleusercontent.com" client ID under ${envKey}.`;
+    }
+    if (isGoogleRefresh) {
+      const rtSlot = siblingSlot(envKey, 'CLIENT_ID', 'REFRESH_TOKEN') ?? 'the *_REFRESH_TOKEN slot';
+      return `This value is a Google OAuth REFRESH TOKEN ("1//…" prefix), not a client ID — refusing to store it under ${envKey}. Store the refresh token under ${rtSlot} and the "*.apps.googleusercontent.com" client ID under ${envKey}.`;
+    }
+    if (isGoogleClientSecret) {
+      const secretSlot = siblingSlot(envKey, 'CLIENT_ID', 'CLIENT_SECRET') ?? 'the *_CLIENT_SECRET slot';
+      return `This value is a Google OAuth CLIENT SECRET ("GOCSPX-…" prefix), not a client ID — refusing to store it under ${envKey}. Store the client secret under ${secretSlot} and the "*.apps.googleusercontent.com" client ID under ${envKey}.`;
+    }
+  }
+  if (isOAuthRefreshTokenSlot) {
+    if (isGoogleClientSecret) {
+      const secretSlot = siblingSlot(envKey, 'REFRESH_TOKEN', 'CLIENT_SECRET') ?? 'the *_CLIENT_SECRET slot';
+      return `This value is a Google OAuth CLIENT SECRET ("GOCSPX-…" prefix), not a refresh token — refusing to store it under ${envKey}. Store the client secret under ${secretSlot} and the "1//…" refresh token under ${envKey}.`;
+    }
+    if (isGoogleAccess) {
+      return `This value is an ephemeral Google OAuth ACCESS TOKEN ("ya29.…" prefix, expires in ~1h), not a refresh token — refusing to store it under ${envKey}. Store the durable "1//…" refresh token under ${envKey}.`;
+    }
+    if (isGoogleClientId) {
+      const idSlot = siblingSlot(envKey, 'REFRESH_TOKEN', 'CLIENT_ID') ?? 'the *_CLIENT_ID slot';
+      return `This value is a Google OAuth CLIENT ID ("*.apps.googleusercontent.com"), not a refresh token — refusing to store it under ${envKey}. Store the client ID under ${idSlot} and the "1//…" refresh token under ${envKey}.`;
+    }
+  }
   return null;
 }
 

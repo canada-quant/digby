@@ -24,25 +24,50 @@
  * Threading: the thread key is the ROOT of References (else In-Reply-To, else
  * this Message-ID), so the whole back-and-forth stays one Digby chat; the
  * reply carries In-Reply-To + References and goes out through the existing
- * Digby SMTP sender (crossmodel/email/digby-email.service).
+ * Digby SMTP sender (digby/email/digby-email.service).
  */
 
 import crypto from 'crypto';
 import type { InboundMessage } from '../inbound.types';
 import { parseEmail, stripQuotedReply, type ParsedEmail } from '../mime';
 import { parsePairCommand } from '../pair-code';
+import { extractForwardedEmailSignals, formatForwardedEmailSignalsBlock, isForwardedEmail } from './email-extract';
 
 /** Raw message cap (bounded body): 10 MB covers a long thread with small attachments. */
 export const INBOUND_EMAIL_MAX_BYTES = 10 * 1024 * 1024;
 
 export function emailInboundConfig(env: NodeJS.ProcessEnv = process.env): {
-  secret: string; allowedSenders: string[]; replyConfigured: boolean; missing: string[];
+  secret: string;
+  allowedSenders: string[];
+  replyConfigured: boolean;
+  imap: { host: string; port: number; user: string; pass: string; mailbox: string } | null;
+  imapConfigured: boolean;
+  missing: string[];
 } {
   const secret = (env.INBOUND_EMAIL_SECRET ?? '').trim();
   const allowedSenders = String(env.INBOUND_EMAIL_ALLOWED_SENDERS ?? '')
     .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-  const replyConfigured = !!(env.DIGBY_SMTP_USER?.trim() && env.DIGBY_SMTP_PASS?.trim());
-  return { secret, allowedSenders, replyConfigured, missing: secret ? [] : ['INBOUND_EMAIL_SECRET'] };
+  const smtpUser = (env.DIGBY_SMTP_USER ?? '').trim();
+  const smtpPass = (env.DIGBY_SMTP_PASS ?? '').trim();
+  const replyConfigured = !!(smtpUser && smtpPass);
+  const imapHost = (env.DIGBY_IMAP_HOST ?? '').trim();
+  const imapPortRaw = parseInt(String(env.DIGBY_IMAP_PORT ?? '').trim(), 10);
+  const imapPort = Number.isFinite(imapPortRaw) && imapPortRaw > 0 && imapPortRaw <= 65535 ? imapPortRaw : 993;
+  const imapUser = (env.DIGBY_IMAP_USER ?? '').trim() || smtpUser;
+  const imapPass = (env.DIGBY_IMAP_PASS ?? '').trim() || smtpPass;
+  const imapMailbox = (env.DIGBY_IMAP_MAILBOX ?? '').trim() || 'INBOX';
+  const imapConfigured = !!(imapHost && imapUser && imapPass);
+  const imap = imapConfigured ? { host: imapHost, port: imapPort, user: imapUser, pass: imapPass, mailbox: imapMailbox } : null;
+  const missing: string[] = [];
+  if (!secret && !imapConfigured) {
+    if (imapHost) {
+      if (!imapUser) missing.push('DIGBY_SMTP_USER');
+      if (!imapPass) missing.push('DIGBY_SMTP_PASS');
+    } else {
+      missing.push('INBOUND_EMAIL_SECRET');
+    }
+  }
+  return { secret, allowedSenders, replyConfigured, imap, imapConfigured, missing };
 }
 
 /** Allowlist check: empty list = everyone may try to pair; else an exact address or an `@domain` entry. */
@@ -83,8 +108,22 @@ export function parseInboundEmail(raw: Buffer, opts: { allowedSenders: string[];
   const messageId = parsed.messageId ?? `<sha256-${crypto.createHash('sha256').update(raw).digest('hex').slice(0, 40)}@inbound>`;
   const root = parsed.references[0] ?? parsed.inReplyTo ?? messageId;
   const pair = parsePairCommand(parsed.subject);
-  const text = pair ? `pair ${pair}` : stripQuotedReply(parsed.text);
   const subject = parsed.subject;
+  const forwardedSignals = pair
+    ? null
+    : extractForwardedEmailSignals({
+        subject,
+        body: parsed.text,
+        rawHeaders: parsed.headers,
+        attachments: parsed.attachments,
+      });
+  const forwardedHint = formatForwardedEmailSignalsBlock(forwardedSignals);
+  // Preserve full body on forwarded messages so `stripQuotedReply` does not cut
+  // off the forwarded confirmation/itinerary block at its inner `From:/Date:` header.
+  const keepFullBody = !pair && (Boolean(forwardedSignals) || isForwardedEmail(subject, parsed.text, parsed.headers));
+  const bodyText = pair ? `pair ${pair}` : keepFullBody ? parsed.text.trim() : stripQuotedReply(parsed.text);
+  const baseText = subject && !pair ? `Subject: ${subject}\n\n${bodyText}` : bodyText;
+  const finalText = forwardedHint ? `${baseText}\n\n${forwardedHint}` : baseText;
   return {
     kind: 'message',
     message: {
@@ -93,7 +132,8 @@ export function parseInboundEmail(raw: Buffer, opts: { allowedSenders: string[];
       externalThreadId: root,
       externalUserId: from,
       senderLabel: parsed.from?.name ? `${parsed.from.name} <${from}>` : from,
-      text: subject && !pair ? `Subject: ${subject}\n\n${text}` : text,
+      text: finalText,
+      ...(forwardedHint ? { forwardedHint } : {}),
       ...(parsed.attachments.length ? {
         attachments: parsed.attachments.slice(0, 20).map((a) => ({ filename: a.filename, contentType: a.contentType, size: a.size, ...(a.text ? { text: a.text } : {}) })),
       } : {}),

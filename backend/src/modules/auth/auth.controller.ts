@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import authService from './auth.service';
-import { registerSchema, loginSchema, refreshSchema, deleteAccountSchema, changePasswordSchema } from './auth.validation';
+import { registerSchema, loginSchema, refreshSchema, deleteAccountSchema, changePasswordSchema, forgotPasswordSchema, resetPasswordSchema } from './auth.validation';
+import { requestPasswordReset, resetPasswordWithToken } from './password-reset.service';
+import { googleSigninConfigured, getGoogleSigninConfig, createGoogleSigninState, buildGoogleSigninAuthUrl } from './google-signin';
 import { AuthRequest } from '../../middleware/auth';
 import { ACCESS_COOKIE, cookieSecure, issueAccessCookie } from './auth-cookie';
 import contextService from '../crossmodel/context.service';
@@ -350,6 +352,65 @@ export class AuthController {
           ? 'Verification email sent'
           : 'We could not send the verification email right now.',
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async forgotPassword(req: Request, res: Response, next: NextFunction) {
+    try {
+      const validated = forgotPasswordSchema.parse(req.body);
+      const result = await requestPasswordReset(validated.email);
+      res.json({ success: true, message: result.message });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async resetPassword(req: Request, res: Response, next: NextFunction) {
+    try {
+      const validated = resetPasswordSchema.parse(req.body);
+      const result = await resetPasswordWithToken(validated.token, validated.newPassword);
+      res.clearCookie('refreshToken');
+      res.clearCookie(ACCESS_COOKIE, { path: '/' });
+      res.json({
+        success: true,
+        data: {
+          refreshTokensRevoked: result.refreshTokensRevoked,
+          accessTokensCutOff: result.accessTokensCutOff,
+        },
+        message: 'Password reset successful. You can now sign in with your new password.',
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async googleStatus(_req: Request, res: Response, next: NextFunction) {
+    try {
+      const enabled = googleSigninConfigured();
+      res.json({ success: true, enabled, data: { enabled } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async googleStart(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!googleSigninConfigured()) {
+        res.status(503).json({ success: false, error: 'Google sign-in is not configured on this instance.' });
+        return;
+      }
+      const { clientId, redirectUri } = getGoogleSigninConfig();
+      const { state } = await createGoogleSigninState({ redirect: req.query.redirect });
+      const url = buildGoogleSigninAuthUrl({ clientId, redirectUri, state });
+      const format = typeof req.query.format === 'string' ? req.query.format : '';
+      const mode = typeof req.query.mode === 'string' ? req.query.mode : '';
+      if (format === 'json' || mode === 'json') {
+        res.json({ success: true, url, data: { url } });
+        return;
+      }
+      res.redirect(302, url);
     } catch (error) {
       next(error);
     }

@@ -165,6 +165,8 @@ model User {
   memberships     Membership[]
   ownedOrgs       Organization[] @relation("OrgOwner")
   emailVerificationTokens EmailVerificationToken[]
+  passwordResetTokens     PasswordResetToken[]
+  skillLibraryHides       SkillLibraryHide[]
 
   @@index([parentId])
   @@map("users")
@@ -1091,6 +1093,8 @@ model CrossModelChat {
   //    instead (streamQuery → ChatAgentRunArgs.ghost). Kill switch:
   //    CHAT_GHOST_MODE_DISABLED=1 (never honoured, honest notice). ──
   ghostMode    Boolean  @default(false)
+  followUpsEnabled    Boolean?
+  lastHumanActivityAt DateTime?
   // ── CHAT-11 (2026-11-20): the Assistant this chat was started with. Each
   //    run re-reads the assistant (its instructions, knowledge, tool groups
   //    and admin-set model) and re-checks the caller's access, so an edit
@@ -1888,6 +1892,7 @@ model SavedLogin {
   lastUsedAt DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  allowUnattended Boolean   @default(false)
 
   @@unique([userId, origin])
   @@map("saved_logins")
@@ -2232,6 +2237,13 @@ model Meeting {
 
   agent NamedAgent              @relation(fields: [agentId], references: [id], onDelete: Cascade)
   lines MeetingTranscriptLine[]
+  announcedAt      DateTime?
+  serviceInstance  String?
+  leaveRequestedAt DateTime?
+  leaveReason      String?
+  leaveMessage     String?   @db.Text
+  leaveSentAt      DateTime?
+  posts            MeetingChatPost[]
 
   @@unique([agentId, calendarEventKey])
   @@index([ownerId, createdAt])
@@ -2269,7 +2281,9 @@ model MeetingTranscriptLine {
 model NamedAgentMeetingSettings {
   agentId              String   @id
   ownerId              String
-  autoJoin             Boolean  @default(false)
+  autoJoin             Boolean   @default(false)
+  enabled              Boolean   @default(false)
+  enabledAt            DateTime?
   leadMinutes          Int      @default(1)
   onlyIfOrganizer      Boolean  @default(false)
   onlyWithExternal     Boolean  @default(false)
@@ -2386,6 +2400,9 @@ model UserPreferences {
   updatedAt DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  followUpSuggestionsEnabled Boolean @default(true)
+  a11yLargeTargetsEnabled    Boolean @default(false)
+  displayName                String  @default("")
 
   @@map("user_preferences")
 }
@@ -2467,6 +2484,7 @@ model ChatCodingState {
   // NULL = inherit the folder's, then the admin default. networkMode: 'on' | 'off'.
   workspaceTargetId String?
   networkMode       String?
+  sandboxRuntime    String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -2519,6 +2537,8 @@ model AgentRun {
   @@index([sessionId])
   @@index([status])
   @@index([status, leaseExpiresAt])
+  workerBootId String?
+
   @@map("agent_runs")
 }
 
@@ -2811,6 +2831,9 @@ model DriveWatch {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, folderId, targetChatId])
+  lastRenewedAt   DateTime?
+  renewalFailedAt DateTime?
+  renewalError    String?
   @@index([userId])
   @@index([targetChatId])
   @@index([expiration])
@@ -3194,6 +3217,10 @@ model ChatSchedule {
   chat CrossModelChat @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   user User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   promptHistory SchedulePromptHistory[]
+  name           String?
+  cronExpr       String?
+  timezone       String?
+  consecFailures Int       @default(0)
 
   @@index([userId])
   @@index([sessionId])
@@ -3378,6 +3405,7 @@ model OwnerQuestion {
   dismissedBy  String?
   createdAt  DateTime  @default(now())
   resolvedAt DateTime?
+  answerPayload String?
 
   @@index([userId, status])
   @@index([chatId, status])
@@ -4887,4 +4915,48 @@ model WorkSyncChunk {
   @@index([itemId])
   @@index([sourceId])
   @@map("work_sync_chunks")
+}
+
+/// Password-reset token for forgot-password recovery. Raw token is never stored
+/// (tokenHash = sha256(raw)). Single-use, short-lived (1h).
+model PasswordResetToken {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+/// Built-in skill library entries hidden by a user (Account -> Skills -> Library).
+model SkillLibraryHide {
+  userId    String
+  name      String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, name])
+  @@map("skill_library_hides")
+}
+
+/// Queued / delivered chat posts emitted by a meeting agent into an active call.
+model MeetingChatPost {
+  id        String    @id @default(uuid())
+  meetingId String
+  kind      String    @default("answer")
+  text      String    @db.Text
+  status    String    @default("pending")
+  error     String?
+  postedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@index([meetingId, status])
+  @@map("meeting_chat_posts")
 }

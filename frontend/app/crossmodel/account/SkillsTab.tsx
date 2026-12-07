@@ -51,6 +51,7 @@ import {
 import { ScanBadge, ScanFindings } from './skills/SkillScan';
 import { SkillSuggestions } from './skills/SkillSuggestions';
 import { SkillRegistryBrowser } from './skills/SkillRegistryBrowser';
+import { SkillLibraryBrowser } from './skills/SkillLibraryBrowser';
 
 const INPUT =
   'w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-brand-ring ' +
@@ -309,19 +310,19 @@ export function SkillImportForm({ onImport, onCancel }: { onImport: (content: st
   );
 }
 
-type SkillsSection = 'mine' | 'suggested' | 'registry';
-const SECTIONS: readonly SkillsSection[] = ['mine', 'suggested', 'registry'];
+type SkillsSection = 'mine' | 'builtin' | 'suggested' | 'registry';
+const SECTIONS: readonly SkillsSection[] = ['mine', 'builtin', 'suggested', 'registry'];
 
 function initialSection(): SkillsSection {
   if (typeof window === 'undefined') return 'mine';
   const s = new URLSearchParams(window.location.search).get('section');
-  return s === 'suggested' || s === 'registry' ? s : 'mine';
+  return s === 'builtin' || s === 'suggested' || s === 'registry' ? s : 'mine';
 }
 
-/** ENG-20 — the section switcher: My skills / Suggested (with the pending count) / Registry. */
+/** ENG-20 — the section switcher: My skills / Built-in / Suggested (with the pending count) / Registry. */
 function SectionTabs({ section, onChange, pending }: { section: SkillsSection; onChange: (s: SkillsSection) => void; pending: number }) {
   const t = useT('skills');
-  const label: Record<SkillsSection, string> = { mine: t('sectionMine'), suggested: t('sectionSuggested'), registry: t('sectionRegistry') };
+  const label: Record<SkillsSection, string> = { mine: t('sectionMine'), builtin: t('sectionBuiltin'), suggested: t('sectionSuggested'), registry: t('sectionRegistry') };
   return (
     <div role="tablist" aria-label={t('sectionsAria')} className="flex flex-wrap gap-1 border-b border-border">
       {SECTIONS.map((s) => (
@@ -594,6 +595,12 @@ export function SkillsTab() {
       </div>
 
       <SectionTabs section={section} onChange={changeSection} pending={pendingCount} />
+
+      {section === 'builtin' && (
+        <div role="tabpanel" id="skills-panel-builtin" aria-labelledby="skills-tab-builtin">
+          <SkillLibraryBrowser onCustomized={(skill) => setSkills((cur) => sortByName([...(cur ?? []).filter((x) => x.id !== skill.id), summary(skill)]))} />
+        </div>
+      )}
 
       {section === 'suggested' && (
         <div role="tabpanel" id="skills-panel-suggested" aria-labelledby="skills-tab-suggested">

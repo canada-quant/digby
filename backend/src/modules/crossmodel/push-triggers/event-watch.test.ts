@@ -1,0 +1,611 @@
+/**
+ * Phase 4B / G17 — Real-Time Push Event Triggers unit tests.
+ *
+ * Covers:
+ *  - Channel lifecycle (register / renew / list / stop) for Gmail (`users.watch`),
+ *    Google Calendar (`events.watch`), and Microsoft Graph (`/subscriptions`)
+ *  - Context-store namespace layout `['event-watch', provider, channelId]`
+ *  - Google Calendar header validation (`X-Goog-Channel-ID`, `X-Goog-Resource-ID`,
+ *    `X-Goog-Resource-State`, `X-Goog-Channel-Token`), sync ACK, fail-closed 401
+ *  - Gmail Pub/Sub verification (Bearer / header / query token, base64 payload,
+ *    emailAddress ownership match, monotonic historyId + messageId dedupe, fail-closed 401)
+ *  - Microsoft Graph `validationToken` handshake (`200 text/plain`) + timing-safe
+ *    `clientState` verification on notification batches (fail-closed 401)
+ *  - Per-channel burst debounce deduplication (at most 1 wake per debounce window)
+ *  - Real HTTP transport checks over `eventWatchWebhookRoutes`
+ */
+
+jest.mock('../../../utils/logger', () => ({
+  __esModule: true,
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+jest.mock('../../../middleware/auth', () => ({
+  __esModule: true,
+  rejectChild: (req: any, res: any, next: any) => (req.user?.isChild ? res.status(403).json({ code: 'CHILD_ACCOUNT_FORBIDDEN' }) : next()),
+}));
+
+import express from 'express';
+import { Server } from 'http';
+import { AddressInfo } from 'net';
+import {
+  createMemoryEventWatchStore,
+  EVENT_WATCH_RENEW_INTERVAL_SEC,
+  EVENT_WATCH_RENEW_JOB_ID,
+  handleGooglePushWebhook,
+  handleMicrosoftPushWebhook,
+  listEventWatches,
+  registerEventWatch,
+  renewExpiringEventWatches,
+  runEventWatchRenewalOnce,
+  stopEventWatch,
+  type EventWatchDeps,
+  type EventWatchFetch,
+  type EventWatchWakeInput,
+} from './event-watch.service';
+import { eventWatchWebhookRoutes } from './event-watch.routes';
+
+const USER_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_USER = '99999999-9999-4999-8999-999999999999';
+const CHAT_ID = '22222222-2222-4222-8222-222222222222';
+
+function jsonRes(body: unknown, status = 200) {
+  const raw = JSON.stringify(body);
+  return { ok: status >= 200 && status < 300, status, text: async () => raw };
+}
+
+function makeTestHarness(initialNowMs = Date.parse('2026-12-02T23:00:00.000Z')) {
+  let clock = initialNowMs;
+  const store = createMemoryEventWatchStore();
+  const wakes: EventWatchWakeInput[] = [];
+  const calls: Array<{ url: string; method?: string; body?: any }> = [];
+
+  const fetchFn: EventWatchFetch = async (url, init) => {
+    const parsedBody = init?.body ? JSON.parse(init.body) : undefined;
+    calls.push({ url, method: init?.method, body: parsedBody });
+
+    if (url.includes('gmail.googleapis.com/gmail/v1/users/me/watch')) {
+      return jsonRes({ historyId: '1000', expiration: String(clock + 6 * 24 * 3600 * 1000) });
+    }
+    if (url.includes('gmail.googleapis.com/gmail/v1/users/me/stop')) {
+      return jsonRes({}, 204);
+    }
+    if (url.includes('googleapis.com/calendar/v3/calendars/') && url.endsWith('/events/watch')) {
+      return jsonRes({
+        id: parsedBody?.id,
+        resourceId: 'gcal-res-opaque-777',
+        expiration: String(clock + 6 * 24 * 3600 * 1000),
+      });
+    }
+    if (url.includes('googleapis.com/calendar/v3/channels/stop')) {
+      return jsonRes({}, 204);
+    }
+    if (url === 'https://graph.microsoft.com/v1.0/subscriptions' && init?.method === 'POST') {
+      return jsonRes({
+        id: 'ms-sub-uuid-888',
+        expirationDateTime: new Date(clock + 4200 * 60_000).toISOString(),
+      }, 201);
+    }
+    if (url.startsWith('https://graph.microsoft.com/v1.0/subscriptions/') && init?.method === 'PATCH') {
+      return jsonRes({
+        id: 'ms-sub-uuid-888',
+        expirationDateTime: parsedBody?.expirationDateTime,
+      });
+    }
+    if (url.startsWith('https://graph.microsoft.com/v1.0/subscriptions/') && init?.method === 'DELETE') {
+      return jsonRes({}, 204);
+    }
+    return jsonRes({ error: 'unexpected_url' }, 404);
+  };
+
+  const deps: EventWatchDeps = {
+    store,
+    fetchFn,
+    nowMs: () => clock,
+    env: { FRONTEND_URL: 'https://digby.ai' },
+    getGoogleToken: async () => 'goog-access-tok',
+    getMicrosoftToken: async () => 'ms-access-tok',
+    verifyChatOwner: async (uid, cid) => uid === USER_ID && cid === CHAT_ID,
+    enqueueWake: async (input) => {
+      wakes.push(input);
+      return { ok: true, hookEventId: `he-${wakes.length}` };
+    },
+  };
+
+  return {
+    store,
+    wakes,
+    calls,
+    deps,
+    advanceMs(ms: number) { clock += ms; },
+    now() { return clock; },
+  };
+}
+
+describe('Event Watch registration, persistence, renewal & stop', () => {
+  it('registers Gmail, Google Calendar, and Microsoft Graph watches under [event-watch, provider, channelId] and never exposes secretHash', async () => {
+    const h = makeTestHarness();
+
+    const gm = await registerEventWatch({
+      provider: 'gmail',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      topicName: 'projects/digby-prod/topics/gmail-events',
+      accountEmail: 'Alice@Example.com',
+    }, h.deps);
+
+    const cal = await registerEventWatch({
+      provider: 'google_calendar',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      calendarId: 'primary',
+    }, h.deps);
+
+    const ms = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+    }, h.deps);
+
+    expect(gm.verificationToken.length).toBeGreaterThanOrEqual(24);
+    expect(cal.watch.externalId).toBe('gcal-res-opaque-777');
+    expect(ms.watch.channelId).toBe('ms-sub-uuid-888');
+    expect(ms.watch.resource).toBe("me/mailFolders('Inbox')/messages");
+
+    // Verify exact context-store namespace layout: ['event-watch', provider, channelId]
+    expect(h.store._namespaces().sort()).toEqual([
+      `event-watch:gmail:${gm.watch.channelId}`,
+      `event-watch:google_calendar:${cal.watch.channelId}`,
+      `event-watch:microsoft_graph:${ms.watch.channelId}`,
+    ].sort());
+
+    // Verify views NEVER expose secretHash or raw token
+    const list = await listEventWatches(USER_ID, h.deps);
+    expect(list).toHaveLength(3);
+    const serialized = JSON.stringify(list);
+    expect(serialized).not.toContain('secretHash');
+    expect(serialized).not.toContain(gm.verificationToken);
+    expect(serialized).not.toContain(cal.verificationToken);
+    expect(serialized).not.toContain(ms.verificationToken);
+
+    // Non-owner cannot stop another user's watch
+    expect(await stopEventWatch(OTHER_USER, 'microsoft_graph', ms.watch.channelId, h.deps)).toBe(false);
+    // Owner can stop cleanly
+    expect(await stopEventWatch(USER_ID, 'microsoft_graph', ms.watch.channelId, h.deps)).toBe(true);
+    expect(await listEventWatches(USER_ID, h.deps)).toHaveLength(2);
+  });
+
+  it('refuses registration when caller does not own targetChatId', async () => {
+    const h = makeTestHarness();
+    await expect(
+      registerEventWatch({
+        provider: 'google_calendar',
+        userId: OTHER_USER,
+        targetChatId: CHAT_ID,
+      }, h.deps),
+    ).rejects.toThrow(/targetChatId must belong/);
+  });
+
+  it('renews expiring watches across Gmail, Calendar (channel rotation), and Graph (PATCH)', async () => {
+    const h = makeTestHarness();
+    await registerEventWatch({
+      provider: 'gmail',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      topicName: 'projects/digby-prod/topics/gmail-events',
+    }, h.deps);
+    await registerEventWatch({
+      provider: 'google_calendar',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+    }, h.deps);
+    await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'calendar',
+    }, h.deps);
+
+    // Fresh channels should not renew immediately
+    const early = await renewExpiringEventWatches(h.deps);
+    expect(early).toEqual({ checked: 3, renewed: 0, failed: 0 });
+
+    // Advance 5.5 days → all 3 are expiring / expired and renew
+    h.advanceMs(5.5 * 24 * 3600 * 1000);
+    const renewed = await renewExpiringEventWatches(h.deps);
+    expect(renewed).toEqual({ checked: 3, renewed: 3, failed: 0 });
+  });
+
+  it('stores friendly trigger name across providers without interfering with Google account label routing', async () => {
+    const h = makeTestHarness();
+    const seenLabels: Array<string | undefined> = [];
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      getGoogleToken: async (_uid, label) => {
+        seenLabels.push(label);
+        return 'goog-access-tok';
+      },
+    };
+    const cal = await registerEventWatch({
+      provider: 'google_calendar',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      name: 'Executive Calendar Alerts',
+    }, deps);
+    const ms = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      name: 'Outlook VIP Inbox',
+      resource: 'mail',
+    }, deps);
+
+    expect(seenLabels).toEqual([undefined]);
+    expect(cal.watch.name).toBe('Executive Calendar Alerts');
+    expect(ms.watch.name).toBe('Outlook VIP Inbox');
+  });
+
+  it('renewExpiringEventWatches isolates per-watch errors, bounds concurrency, and runEventWatchRenewalOnce never throws', async () => {
+    const h = makeTestHarness();
+    await registerEventWatch({
+      provider: 'gmail',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      topicName: 'projects/digby-prod/topics/gmail-events',
+    }, h.deps);
+    await registerEventWatch({
+      provider: 'google_calendar',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+    }, h.deps);
+    await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+    }, h.deps);
+
+    h.advanceMs(5.5 * 24 * 3600 * 1000);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const flakyDeps: EventWatchDeps = {
+      ...h.deps,
+      fetchFn: async (url, init) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((r) => setTimeout(r, 15));
+          if (url.includes('gmail.googleapis.com')) {
+            throw new Error('simulated network reset');
+          }
+          return h.deps.fetchFn!(url, init);
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+
+    const summary = await renewExpiringEventWatches({ ...flakyDeps, concurrency: 2 });
+    expect(summary).toEqual({ checked: 3, renewed: 2, failed: 1 });
+    expect(maxInFlight).toBeLessThanOrEqual(2);
+
+    // Durable cron wrapper recovers the previously failed Gmail watch on the next tick,
+    // then becomes a quiet no-op once all channels are fresh, and never throws on store errors.
+    expect(EVENT_WATCH_RENEW_JOB_ID).toBe('event-watch-renew');
+    expect(EVENT_WATCH_RENEW_INTERVAL_SEC).toBe(900);
+    const recoverLine = await runEventWatchRenewalOnce(h.deps);
+    expect(recoverLine).toMatch(/^checked 3, renewed 1, failed 0, \d+ ms$/);
+    const okLine = await runEventWatchRenewalOnce(h.deps);
+    expect(okLine).toMatch(/^checked 3, renewed 0, failed 0, \d+ ms$/);
+
+    const errLine = await runEventWatchRenewalOnce({
+      ...h.deps,
+      store: {
+        ...h.store,
+        listIndex: async () => { throw new Error('db momentarily unreachable'); },
+      },
+    });
+    expect(errLine).toContain('failed: db momentarily unreachable');
+  });
+});
+
+describe('Google Calendar push notification verification & debounce', () => {
+  it('validates headers + secret, ACKs sync without waking, rejects invalid token/resourceId with 401, and debounces bursts', async () => {
+    const h = makeTestHarness();
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'google_calendar',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      debounceMs: 30_000,
+    }, h.deps);
+
+    // 1. Sync ping → 200 ACK, no wake
+    const sync = await handleGooglePushWebhook({
+      headers: {
+        'x-goog-channel-id': watch.channelId,
+        'x-goog-resource-id': watch.externalId!,
+        'x-goog-resource-state': 'sync',
+        'x-goog-channel-token': verificationToken,
+      },
+    }, h.deps);
+    expect(sync.status).toBe(200);
+    expect(sync.woken).toBe(false);
+    expect(h.wakes).toHaveLength(0);
+
+    // 2. Invalid token → 401 fail-closed
+    const badTok = await handleGooglePushWebhook({
+      headers: {
+        'x-goog-channel-id': watch.channelId,
+        'x-goog-resource-id': watch.externalId!,
+        'x-goog-resource-state': 'exists',
+        'x-goog-channel-token': 'wrong-token-value',
+      },
+    }, h.deps);
+    expect(badTok.status).toBe(401);
+    expect(h.wakes).toHaveLength(0);
+
+    // 3. Missing token / wrong resourceId / unknown channel → 401 fail-closed
+    for (const badHeaders of [
+      { 'x-goog-channel-id': watch.channelId, 'x-goog-resource-id': watch.externalId!, 'x-goog-resource-state': 'exists' },
+      { 'x-goog-channel-id': watch.channelId, 'x-goog-resource-id': 'wrong-res', 'x-goog-resource-state': 'exists', 'x-goog-channel-token': verificationToken },
+      { 'x-goog-channel-id': 'unknown-chan', 'x-goog-resource-id': watch.externalId!, 'x-goog-resource-state': 'exists', 'x-goog-channel-token': verificationToken },
+    ]) {
+      const r = await handleGooglePushWebhook({ headers: badHeaders }, h.deps);
+      expect(r.status).toBe(401);
+    }
+    expect(h.wakes).toHaveLength(0);
+
+    // 4. Burst of 5 valid notifications within 10s → triggers AT MOST 1 wake!
+    for (let i = 1; i <= 5; i++) {
+      h.advanceMs(2_000);
+      const res = await handleGooglePushWebhook({
+        headers: {
+          'x-goog-channel-id': watch.channelId,
+          'x-goog-resource-id': watch.externalId!,
+          'x-goog-resource-state': 'exists',
+          'x-goog-channel-token': verificationToken,
+          'x-goog-message-number': String(100 + i),
+        },
+      }, h.deps);
+      expect(res.status).toBe(202);
+      if (i === 1) expect(res.woken).toBe(true);
+      else expect(res).toMatchObject({ woken: false, debounced: true });
+    }
+    expect(h.wakes).toHaveLength(1);
+    expect(h.wakes[0].targetChatId).toBe(CHAT_ID);
+    expect(h.wakes[0].prompt).toContain('[CALENDAR PUSH]');
+
+    // 5. Duplicate message-number after debounce window → still deduped (0 extra wakes)
+    h.advanceMs(35_000);
+    const dup = await handleGooglePushWebhook({
+      headers: {
+        'x-goog-channel-id': watch.channelId,
+        'x-goog-resource-id': watch.externalId!,
+        'x-goog-resource-state': 'exists',
+        'x-goog-channel-token': verificationToken,
+        'x-goog-message-number': '101',
+      },
+    }, h.deps);
+    expect(dup.status).toBe(202);
+    expect(dup).toMatchObject({ woken: false, deduped: true });
+    expect(h.wakes).toHaveLength(1);
+
+    // 6. Fresh message-number after debounce window → wakes again (mentions coalesced burst count)
+    const afterWindow = await handleGooglePushWebhook({
+      headers: {
+        'x-goog-channel-id': watch.channelId,
+        'x-goog-resource-id': watch.externalId!,
+        'x-goog-resource-state': 'exists',
+        'x-goog-channel-token': verificationToken,
+        'x-goog-message-number': '200',
+      },
+    }, h.deps);
+    expect(afterWindow.status).toBe(202);
+    expect(afterWindow.woken).toBe(true);
+    expect(h.wakes).toHaveLength(2);
+    expect(h.wakes[1].prompt).toContain('4 additional burst notification(s) coalesced');
+  });
+});
+
+describe('Gmail Pub/Sub push verification, monotonic dedupe & debounce', () => {
+  function encodeGmailData(emailAddress: string, historyId: string): string {
+    return Buffer.from(JSON.stringify({ emailAddress, historyId }), 'utf8').toString('base64');
+  }
+
+  it('verifies Bearer/query token fail-closed, checks email ownership, dedupes older historyId, and debounces bursts', async () => {
+    const h = makeTestHarness();
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'gmail',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      topicName: 'projects/digby-prod/topics/gmail-events',
+      accountEmail: 'alice@example.com',
+      debounceMs: 30_000,
+    }, h.deps);
+
+    // 1. Missing token → 401
+    const noTok = await handleGooglePushWebhook({
+      headers: {},
+      body: { message: { data: encodeGmailData('alice@example.com', '1005'), messageId: 'm1' } },
+    }, h.deps);
+    expect(noTok.status).toBe(401);
+
+    // 2. Wrong token → 401
+    const badTok = await handleGooglePushWebhook({
+      headers: { authorization: 'Bearer not-valid' },
+      query: { channelId: watch.channelId },
+      body: { message: { data: encodeGmailData('alice@example.com', '1005'), messageId: 'm1' } },
+    }, h.deps);
+    expect(badTok.status).toBe(401);
+
+    // 3. Mismatched emailAddress → 401
+    const wrongEmail = await handleGooglePushWebhook({
+      headers: { authorization: `Bearer ${verificationToken}` },
+      query: { channelId: watch.channelId },
+      body: { message: { data: encodeGmailData('attacker@example.com', '1005'), messageId: 'm1' } },
+    }, h.deps);
+    expect(wrongEmail.status).toBe(401);
+    expect(h.wakes).toHaveLength(0);
+
+    // 4. Stale historyId (<= initial 1000) → 202 deduped, no wake
+    const stale = await handleGooglePushWebhook({
+      headers: { authorization: `Bearer ${verificationToken}` },
+      body: { message: { data: encodeGmailData('alice@example.com', '1000'), messageId: 'm0' } },
+    }, h.deps);
+    expect(stale).toMatchObject({ status: 202, deduped: true, woken: false });
+
+    // 5. Valid notification (historyId 1010) → 202 + wake
+    const first = await handleGooglePushWebhook({
+      headers: { authorization: `Bearer ${verificationToken}` },
+      body: { message: { data: encodeGmailData('alice@example.com', '1010'), messageId: 'm1' } },
+    }, h.deps);
+    expect(first).toMatchObject({ status: 202, woken: true, provider: 'gmail' });
+    expect(h.wakes).toHaveLength(1);
+    expect(h.wakes[0].prompt).toContain('[GMAIL PUSH]');
+
+    // 6. Burst of 4 newer historyIds within debounce window → debounced (0 additional wakes!)
+    for (let i = 1; i <= 4; i++) {
+      h.advanceMs(3_000);
+      const burst = await handleGooglePushWebhook({
+        headers: {},
+        query: { token: verificationToken, channelId: watch.channelId },
+        body: { message: { data: encodeGmailData('alice@example.com', String(1010 + i)), messageId: `m-burst-${i}` } },
+      }, h.deps);
+      expect(burst).toMatchObject({ status: 202, woken: false, debounced: true });
+    }
+    expect(h.wakes).toHaveLength(1);
+
+    // 7. Re-sending an already-seen historyId after window expires → deduped (cursor advanced to 1014!)
+    h.advanceMs(35_000);
+    const replayOld = await handleGooglePushWebhook({
+      headers: { authorization: `Bearer ${verificationToken}` },
+      body: { message: { data: encodeGmailData('alice@example.com', '1014'), messageId: 'm-new-id' } },
+    }, h.deps);
+    expect(replayOld).toMatchObject({ status: 202, deduped: true, woken: false });
+    expect(h.wakes).toHaveLength(1);
+  });
+});
+
+describe('Microsoft Graph validationToken handshake, timing-safe clientState & burst debounce', () => {
+  it('answers validationToken handshake as 200 text/plain without waking', async () => {
+    const h = makeTestHarness();
+    const res = await handleMicrosoftPushWebhook({
+      query: { validationToken: 'Validation: Testing client application reachability for subscription Request-Id: abc-123' },
+      body: {},
+    }, h.deps);
+    expect(res.status).toBe(200);
+    expect(res.contentType).toBe('text/plain; charset=utf-8');
+    expect(res.body).toBe('Validation: Testing client application reachability for subscription Request-Id: abc-123');
+    expect(res.woken).toBe(false);
+    expect(h.wakes).toHaveLength(0);
+  });
+
+  it('enforces fail-closed timing-safe clientState verification (401 on any invalid item) and coalesces burst notifications', async () => {
+    const h = makeTestHarness();
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, h.deps);
+
+    // 1. Invalid clientState → 401 fail-closed
+    const bad = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: 'forged-secret',
+          resource: 'Users/u1/Messages/msg-1',
+          resourceData: { id: 'msg-1' },
+        }],
+      },
+    }, h.deps);
+    expect(bad.status).toBe(401);
+    expect(h.wakes).toHaveLength(0);
+
+    // 2. Mixed batch (1 valid + 1 invalid clientState) → 401 fail-closed, ZERO wakes fired!
+    const mixed = await handleMicrosoftPushWebhook({
+      body: {
+        value: [
+          { subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'msg-1' } },
+          { subscriptionId: watch.channelId, changeType: 'created', clientState: 'wrong-secret', resourceData: { id: 'msg-2' } },
+        ],
+      },
+    }, h.deps);
+    expect(mixed.status).toBe(401);
+    expect(h.wakes).toHaveLength(0);
+
+    // 3. Valid multi-item burst batch → 202 + EXACTLY 1 wake!
+    const batch = await handleMicrosoftPushWebhook({
+      body: {
+        value: [
+          { subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'msg-10' } },
+          { subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'msg-11' } },
+          { subscriptionId: watch.channelId, changeType: 'updated', clientState: verificationToken, resourceData: { id: 'msg-12' } },
+        ],
+      },
+    }, h.deps);
+    expect(batch).toMatchObject({ status: 202, woken: true });
+    expect(h.wakes).toHaveLength(1);
+    expect(h.wakes[0].prompt).toContain('[MICROSOFT GRAPH PUSH]');
+    expect(h.wakes[0].prompt).toContain('3 Microsoft Graph');
+
+    // 4. Follow-up burst inside debounce window → 202 debounced, still only 1 wake!
+    h.advanceMs(5_000);
+    const followUp = await handleMicrosoftPushWebhook({
+      body: {
+        value: [
+          { subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'msg-13' } },
+        ],
+      },
+    }, h.deps);
+    expect(followUp).toMatchObject({ status: 202, woken: false, debounced: true });
+    expect(h.wakes).toHaveLength(1);
+  });
+});
+
+describe('HTTP transport over eventWatchWebhookRoutes', () => {
+  let server: Server;
+  let base: string;
+
+  beforeAll(async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/crossmodel', eventWatchWebhookRoutes);
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => server.once('listening', () => r()));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  it('returns 200 text/plain for Microsoft Graph validationToken handshake over real HTTP', async () => {
+    const res = await fetch(`${base}/webhooks/microsoft/push?validationToken=graph-handshake-token-xyz`, {
+      method: 'POST',
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/^text\/plain\b/i);
+    expect(await res.text()).toBe('graph-handshake-token-xyz');
+  });
+
+  it('returns 401 fail-closed for unauthenticated POSTs to google/push and microsoft/push', async () => {
+    const g = await fetch(`${base}/webhooks/google/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(g.status).toBe(401);
+
+    const m = await fetch(`${base}/webhooks/microsoft/push`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ value: [] }),
+    });
+    expect(m.status).toBe(401);
+  });
+});

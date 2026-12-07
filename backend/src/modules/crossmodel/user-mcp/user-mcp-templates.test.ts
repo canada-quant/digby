@@ -120,7 +120,8 @@ describe('MCP quick-start templates', () => {
       expect(p).toBeDefined();
       expect(t.network).toBe('your_server');
       expect(t.airgap).toBe(true);
-      expect(t.auth.kind === 'oauth').toBe(!p.supported); // the unwired one says why
+      expect(p.supported).toBe(true);
+      expect(t.auth.kind === 'oauth').toBe(p.authKind === 'oauth');
     }
   });
 

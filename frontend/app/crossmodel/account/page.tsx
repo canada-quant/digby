@@ -26,11 +26,15 @@ import { SavedLoginsTab } from './SavedLoginsTab';
 import { PhoneTab } from './PhoneTab';
 import { telephonyApi } from '@/lib/api/telephony';
 import { LanguageSection } from './LanguageSection';
+import { RoutinesSection } from './RoutinesSection';
+import { FollowUpSuggestionsSection } from './FollowUpSuggestionsSection';
+import { A11yTargetsSection } from './A11yTargetsSection';
+import { ImportChatsSection } from './ImportChatsSection';
 import { useT } from '@/lib/i18n/client';
 import type { MessageKey } from '@/lib/i18n/translate';
-import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck, KeySquare, Phone } from 'lucide-react';
+import { MessageSquarePlus, Plug, Shield, Baby, Code2, KeyRound, SquareSlash, Puzzle, ShieldCheck, KeySquare, Phone, Repeat, Upload } from 'lucide-react';
 
-type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'approvals' | 'logins' | 'phone' | 'appearance' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
+type Tab = 'profile' | 'memory' | 'prompts' | 'skills' | 'routines' | 'approvals' | 'logins' | 'phone' | 'appearance' | 'import' | 'coding' | 'developer' | 'feedback' | 'integrations' | 'admin' | 'kids';
 
 interface TabDef {
   id: Tab;
@@ -46,6 +50,7 @@ const TABS: TabDef[] = [
   { id: 'prompts',      label: 'tabPrompts',      icon: SquareSlash       },
   // ENG-6 — SKILL.md skills Digby loads on demand in chats and coding sessions (deep link: ?tab=skills).
   { id: 'skills',       label: 'tabSkills',       icon: Puzzle            },
+  { id: 'routines',     label: 'tabRoutines',     icon: Repeat            },
   // SUP-1 — when Digby acts, asks first, or hands an action to you (deep link: ?tab=approvals).
   { id: 'approvals',    label: 'tabApprovals',    icon: ShieldCheck       },
   // AGT-4 — sign-ins the browser agent may reuse (saved from the private sign-in form; deep link: ?tab=logins).
@@ -53,6 +58,7 @@ const TABS: TabDef[] = [
   // SUP-7 — verify your phone, your own Digby number (deep link: ?tab=phone). Hidden on an air-gapped Digby.
   { id: 'phone',        label: 'tabPhone',        icon: Phone             },
   { id: 'appearance',   label: 'tabAppearance',   icon: Palette           },
+  { id: 'import',       label: 'tabImport',       icon: Upload            },
   // The Advanced tab (the retired depth-picker's last home, one read-only line
   // since roster 2026-10-06 B-3) was REMOVED 2026-10-27 — ticket c99b404a:
   // there was nothing to set in it ("Digby picks depth and models per
@@ -172,9 +178,11 @@ export default function AccountPage() {
         {activeTab === 'memory'       && <MemoryTab />}
         {activeTab === 'prompts'      && <PromptsTab />}
         {activeTab === 'skills'       && <SkillsTab />}
+        {activeTab === 'routines'     && <RoutinesSection />}
         {activeTab === 'approvals'    && <ApprovalsTab />}
         {activeTab === 'logins'       && <SavedLoginsTab />}
         {activeTab === 'phone' && !phoneHidden && <PhoneTab />}
+        {activeTab === 'import'       && <ImportChatsSection />}
         {activeTab === 'coding'       && <CodingTab isAdmin={isAdmin} />}
         {activeTab === 'developer'    && <AgentTokensTab />}
         {activeTab === 'feedback'     && <FeedbackTab />}
@@ -261,9 +269,9 @@ export default function AccountPage() {
               </div>
             </div>
 
-            {/* The Mac desktop-app download moved to Integrations → "Your Mac"
-                (owner audit 2026-09-21: an app download is not an appearance
-                setting; it belongs with the Mac agent it bundles). */}
+            {/* Follow-up suggestions & accessibility target sizing */}
+            <FollowUpSuggestionsSection />
+            <A11yTargetsSection />
           </div>
           );
         })()}
