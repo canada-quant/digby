@@ -22,6 +22,7 @@ import teamAgents from './teamAgents';
 import skills from './skills';
 import workSync from './workSync';
 import chatCapabilities from './chatCapabilities';
+import memoryStudio from './memoryStudio';
 
 export const enCA = {
   common,
@@ -42,6 +43,7 @@ export const enCA = {
   telephony,
   workSync,
   chatCapabilities,
+  memoryStudio,
 };
 
 export type Catalog = typeof enCA;

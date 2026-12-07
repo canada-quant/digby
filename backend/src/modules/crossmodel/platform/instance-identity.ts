@@ -151,3 +151,11 @@ export function isSelfHosted(env: IdentityEnv = process.env): boolean {
 export function isDeclaredProdInstance(env: IdentityEnv = process.env): boolean {
   return String(env[DIGBY_INSTANCE_ENV] ?? '').trim().toLowerCase() === PROD_INSTANCE;
 }
+
+/** Rewrite the platform-identity host phrase on self-hosted instances with a non-loopback public host. */
+export function localizeIdentityHost(block: string, env: IdentityEnv = process.env): string {
+  if (!isSelfHosted(env) && !env.SELFHOST_PUBLIC_URL) return block;
+  const host = publicHost(env);
+  if (!host || /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host) || host === 'digby.ai') return block;
+  return block.replace(/\b(an|the) AI assistant at digby\.ai\b/g, `$1 AI assistant at ${host}`);
+}

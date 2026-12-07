@@ -51,6 +51,7 @@ import codingPublicRoutes from './modules/crossmodel/coding/coding-public.routes
 import platformRoutes from './modules/crossmodel/platform/platform.routes';
 import fleetRoutes from './modules/crossmodel/fleet/fleet.routes';
 import modelEndpointsRoutes from './modules/crossmodel/model-endpoints/model-endpoints.routes';
+import memoryStudioRoutes from './modules/crossmodel/memory/memory-studio.routes';
 import { listActiveRunIds } from './modules/crossmodel/coding/live-runs';
 import { buildRevision } from './modules/crossmodel/platform/build-revision';
 import { isProdInstance } from './modules/crossmodel/platform/instance-targets';
@@ -679,6 +680,7 @@ mountApi(app, '', pluginRoutes); // ENG-9 — admin instance plugins (list / ena
 mountApi(app, '', workspaceTargetRoutes); // ENG-11 / SEC-9 — workspace targets (admin CRUD, ssh host-key pin, tests, defaults) + the session / folder target pick; admin-gated / owner-gated per handler, rejectChild
 mountApi(app, '', fleetRoutes); // Fleet Management — supervisor settings/overview/thread/queue/log
 mountApi(app, '', modelEndpointsRoutes); // Digby Edge — admin custom model endpoint registry
+mountApi(app, '', memoryStudioRoutes); // Phase 3B (G14) — Memory, Knowledge Graph & Style Studio (bi-temporal KG list/expire, procedural learnings review/edit, writing-style profile); owner-only, per-route rejectChild
 mountApi(app, '', instancesRoutes); // Digby Edge Phase 3 — cloud-side instance pairing management (ADMIN)
 mountApi(app, '', cloudLinkRoutes); // Digby Edge Phase 3 — edge-side cloud link (ADMIN)
 mountApi(app, '/push', pushRoutes); // mobile push-token registration (M1) — behind the guard; rejectChild (Digby Kids never push)

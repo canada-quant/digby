@@ -2996,21 +2996,40 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
       }
       try {
         const { memClear } = await import('../memory/unified-memory.service');
-        for (const id of deadChatIds) await memClear({ type: 'chat', id }).catch(() => {});
+        for (const id of deadChatIds) {
+          await memClear({ type: 'chat', id }).catch(() => {});
+          await memClear({ type: 'session', id }).catch(() => {});
+        }
       } catch { /* best-effort */ }
     }
   }
 
-  // Unified memory: drop the project's scope rows (code index etc.) + its
-  // code-index sync state. Best-effort — never blocks the delete.
+  // Capture document IDs before the cascade delete drops project_documents so we can
+  // also remove FK-less `doc-outline` rows from context_store.
+  const projectDocRows = await (prisma as any).projectDocument
+    ?.findMany?.({ where: { projectId }, select: { id: true } })
+    .catch(() => [] as Array<{ id: string }>) ?? [];
+  const projectDocIds = Array.isArray(projectDocRows) ? projectDocRows.map((d: any) => String(d.id)).filter(Boolean) : [];
+
+  // Unified memory + Knowledge Graph + FK-less project context-store cleanup.
+  // Best-effort — never blocks the delete.
   try {
     const { memClear } = await import('../memory/unified-memory.service');
-    const { storePut, storeDelete } = await import('../memory/context-store');
+    const { storePut, storeDelete, storeDeleteNamespaces } = await import('../memory/context-store');
     await memClear({ type: 'project', id: projectId }).catch(() => {});
     await storePut([projectId, 'code-index'], 'state', { files: {} } as any).catch(() => {});
     // + the small freshness record search_code_semantic reads (walk v2).
     await storeDelete([projectId, 'code-index'], 'meta').catch(() => {});
+    await storeDeleteNamespaces([
+      [projectId, 'context'],
+      [projectId, 'settings'],
+      ['procedural-learnings', 'project', projectId],
+      ...projectDocIds.map((docId) => ['doc-outline', docId]),
+    ]).catch(() => {});
   } catch { /* best-effort */ }
+  await import('../memory/knowledge-graph.service')
+    .then((m) => m.clearProjectGraph(projectId))
+    .catch(() => {});
 
   // Children are relocated BEFORE the delete, in the SAME transaction: each
   // direct child becomes a truthful root (or moves under reparentTo) with its

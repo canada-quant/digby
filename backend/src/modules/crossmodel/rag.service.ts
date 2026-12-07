@@ -24,10 +24,108 @@ import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
 import { utilityChat } from '../../utils/utility-llm';
-import { stripNulBytes } from './memory/text-utils';
+import { stripNulBytes, stripPgUnsafe, pgSafeDeep } from './memory/text-utils';
+
+/** Guard against partial test mocks of ./memory/text-utils that only stub stripNulBytes. */
+const safePgText = (s: string): string => (typeof stripPgUnsafe === 'function' ? stripPgUnsafe(s) : stripNulBytes(s));
+const safePgJson = <T>(v: T): T => (typeof pgSafeDeep === 'function' ? pgSafeDeep(v) : v);
 import { truncateMatryoshka } from './model-endpoints/matryoshka';
 import { processTag } from './platform/process-tag';
 import { type EmbedBucket, EMBED_GWLESS_DIRECT, legFromAttributionHeaders, markEmbedLane } from './memory/embed-failure';
+import {
+  extractDocumentSections,
+  resolveSectionForOffset,
+  buildSectionAwareChunkContext,
+} from './memory/doc-outline.service';
+import { filterCrossProjectEnabledIds } from './memory/memory-access';
+
+// SOTA calibrated cross-project RAG relevance gates (No-Answer Gate + Score-Cliff Autocut):
+// Prevent unrelated plain/cross-project KB chunks from leaking into chats when
+// neither the cross-encoder reranker nor vector cosine confirms genuine relevance.
+export const GLOBAL_RAG_RERANK_MIN_SCORE = 0.35;
+export const GLOBAL_RAG_COSINE_MIN_SCORE = 0.32;
+export const GLOBAL_RAG_CLIFF_TOP_MIN = 0.65;
+export const GLOBAL_RAG_CLIFF_RATIO = 0.50;
+export const RAG_QUERY_MAX_CHARS = 2000;
+export const RAG_CHUNK_RENDER_CAP = 2400;
+
+/**
+ * Bound a RAG query string to `RAG_QUERY_MAX_CHARS` before embedding/tsquery
+ * so huge pasted prompts never blow embedding limits or Postgres tsquery cost.
+ * Pure & exported for tests.
+ */
+export function boundRagQuery(query: string): string {
+  const clean = safePgText(String(query ?? '')).trim();
+  if (clean.length <= RAG_QUERY_MAX_CHARS) return clean;
+  // Preserve BOTH the opening context and the trailing question (users frequently
+  // paste a long log/email before asking their actual question at the bottom).
+  const sep = '\n...\n';
+  const headBudget = Math.floor((RAG_QUERY_MAX_CHARS - sep.length) * 0.6);
+  const tailBudget = RAG_QUERY_MAX_CHARS - sep.length - headBudget;
+  let headCut = headBudget;
+  if (clean.charCodeAt(headCut - 1) >= 0xd800 && clean.charCodeAt(headCut - 1) <= 0xdbff) headCut -= 1;
+  let tailStart = clean.length - tailBudget;
+  if (clean.charCodeAt(tailStart) >= 0xdc00 && clean.charCodeAt(tailStart) <= 0xdfff) tailStart += 1;
+  return `${clean.slice(0, headCut).trimEnd()}${sep}${clean.slice(tailStart).trimStart()}`;
+}
+
+export interface ChunkSignalMeta {
+  semanticScore: number | null;
+  hasKeywordHit: boolean;
+}
+
+/**
+ * Calibrated No-Answer Gate + Score-Cliff Autocut for cross-project / global RAG chunks.
+ * Pure & exported for unit tests.
+ */
+export function filterRelevantCrossProjectChunks(
+  chunks: RetrievedChunk[],
+  opts: { reranked: boolean; metaById?: Map<string, ChunkSignalMeta> },
+): RetrievedChunk[] {
+  if (!chunks.length) return [];
+  if (opts.reranked) {
+    const aboveFloor = chunks.filter((c) => Number.isFinite(c.relevanceScore) && c.relevanceScore >= GLOBAL_RAG_RERANK_MIN_SCORE);
+    if (!aboveFloor.length) return [];
+    // Wave-9 F4: never assume index 0 is the maximum score (unsorted/custom rerankers).
+    const top = aboveFloor.reduce((max, c) => Math.max(max, c.relevanceScore), -Infinity);
+    if (top >= GLOBAL_RAG_CLIFF_TOP_MIN) {
+      const cliffFloor = Math.max(GLOBAL_RAG_RERANK_MIN_SCORE, top * GLOBAL_RAG_CLIFF_RATIO);
+      return aboveFloor.filter((c) => c.relevanceScore >= cliffFloor);
+    }
+    return aboveFloor;
+  }
+  return chunks.filter((c) => {
+    const meta = opts.metaById?.get(c.id);
+    if (meta?.hasKeywordHit) return true;
+    const sim = meta?.semanticScore ?? c.relevanceScore;
+    return Number.isFinite(sim) && sim >= GLOBAL_RAG_COSINE_MIN_SCORE;
+  });
+}
+
+function honestFallbackScore(candidate: any): number {
+  const sem = typeof candidate?._semanticScore === 'number' && Number.isFinite(candidate._semanticScore)
+    ? candidate._semanticScore
+    : (typeof candidate?.score === 'number' && Number.isFinite(candidate.score) && !candidate?._hasKeywordHit ? candidate.score : null);
+  if (sem !== null) return Math.max(0, Math.min(1, sem));
+  if (candidate?._hasKeywordHit) {
+    const kw = Number(candidate?.score);
+    return Number.isFinite(kw) && kw > 0 ? Math.max(0.35, Math.min(0.85, 0.45 + kw)) : 0.5;
+  }
+  return 0;
+}
+
+function toFallbackRetrievedChunk(candidate: any): RetrievedChunk {
+  return {
+    id: candidate.id,
+    documentId: candidate.documentId,
+    documentName: candidate.documentName,
+    mimeType: candidate.mimeType,
+    content: candidate.content,
+    chunkIndex: candidate.chunkIndex,
+    relevanceScore: honestFallbackScore(candidate),
+    metadata: candidate.metadata,
+  };
+}
 
 // Alibaba DashScope — RAG embeddings (text-embedding-v4) + rerank (gte-rerank), open-source only
 const DASHSCOPE_API_KEY = process.env.DASHSCOPE_API_KEY;
@@ -41,6 +139,7 @@ export interface RAGChunk {
   metadata: {
     page?: number;
     section?: string;
+    sectionIndex?: number;
     sourceUrl?: string;
     fileName: string;
   };
@@ -72,26 +171,39 @@ export async function chunkText(text: string, fileName: string): Promise<RAGChun
     separators: ['\n\n', '\n', '. ', '! ', '? ', ' ', ''], // respect paragraph boundaries
   });
 
+  const sections = extractDocumentSections(text, fileName);
   const docs = await splitter.createDocuments([text]);
+  let searchCursor = 0;
 
-  return docs.map((doc, i) => ({
-    content: doc.pageContent,
-    chunkIndex: i,
-    tokenCount: Math.ceil(doc.pageContent.length / 4), // rough estimate: 4 chars/token
-    metadata: {
-      fileName,
-      // Extract page number if present in metadata
-      page: doc.metadata?.loc?.lines?.from ? Math.floor(doc.metadata.loc.lines.from / 50) + 1 : undefined,
-    },
-  }));
+  return docs.map((doc, i) => {
+    const probe = doc.pageContent.slice(0, 80);
+    let offset = probe ? text.indexOf(probe, Math.max(0, searchCursor - 300)) : -1;
+    if (offset === -1 && probe) offset = text.indexOf(probe);
+    if (offset >= 0) searchCursor = offset + Math.max(1, doc.pageContent.length - 250);
+    const sec = offset >= 0 ? resolveSectionForOffset(sections, offset) : null;
+
+    return {
+      content: doc.pageContent,
+      chunkIndex: i,
+      tokenCount: Math.ceil(doc.pageContent.length / 4), // rough estimate: 4 chars/token
+      metadata: {
+        fileName,
+        ...(sec ? { section: sec.path, sectionIndex: sec.index } : {}),
+        // Extract page number if present in metadata
+        page: doc.metadata?.loc?.lines?.from ? Math.floor(doc.metadata.loc.lines.from / 50) + 1 : undefined,
+      },
+    };
+  });
 }
 
-// ── Contextual Retrieval (Anthropic method) ───────────────────────────────────
+// ── Contextual Retrieval (Anthropic method + Phase 3 hierarchical sections) ───
 
 /**
  * Add a brief context sentence to each chunk using Digby.
- * This prepends document-level context to each chunk, dramatically
- * improving retrieval accuracy (Anthropic reports ~49% improvement).
+ * Phase 3 upgrade: instead of contextualizing every chunk against only the
+ * opening 3,000 chars of a long document, builds a hierarchical section tree
+ * and feeds each chunk its opening overview + document TOC + exact parent
+ * section breadcrumb & extractive summary.
  *
  * For large documents with many chunks, we process in batches of 5.
  */
@@ -100,8 +212,8 @@ export async function addContextToChunks(
   chunks: RAGChunk[],
   fileName: string
 ): Promise<RAGChunk[]> {
-  // Use first 3000 chars of document as context window
-  const docContext = documentText.substring(0, 3000);
+  const sections = extractDocumentSections(documentText, fileName);
+  const sectionByIdx = new Map(sections.map((s) => [s.index, s]));
 
   const contextualizedChunks: RAGChunk[] = [];
 
@@ -113,6 +225,11 @@ export async function addContextToChunks(
     const batchResults = await Promise.all(
       batch.map(async (chunk) => {
         try {
+          const chunkSec =
+            typeof chunk.metadata?.sectionIndex === 'number'
+              ? sectionByIdx.get(chunk.metadata.sectionIndex) ?? null
+              : null;
+          const docContext = buildSectionAwareChunkContext(documentText, sections, chunkSec);
           const contextSentence = await getContextSentence(docContext, chunk.content, fileName);
           return {
             ...chunk,
@@ -233,6 +350,11 @@ export async function embedTexts(
    *  the keyword leg still answers (memory/unified-memory.service.ts). */
   opts?: {
     timeoutMs?: number;
+    /** Optional per-attempt HTTP timeout cap (default EMBED_ATTEMPT_TIMEOUT_MS = 8s).
+     *  Query-time callers leave this unset to keep fast failure; background document
+     *  ingestion may pass a slightly higher per-attempt ceiling (clamped to 30s) for
+     *  slower multi-chunk batches. */
+    attemptTimeoutMs?: number;
     /** WHICH flow is embedding (goal 4e432dff). Stamped on every attempt row
      *  this call emits, so a failure row names the flow that attempted it.
      *  Defaults to `unknown` — deliberately a visible sentinel rather than an
@@ -241,6 +363,9 @@ export async function embedTexts(
   },
 ): Promise<number[][]> {
   const timeoutMs = Math.max(500, Math.floor(opts?.timeoutMs ?? EMBED_HTTP_TIMEOUT_MS));
+  const attemptTimeoutMs = typeof opts?.attemptTimeoutMs === 'number' && Number.isFinite(opts.attemptTimeoutMs)
+    ? Math.max(RAG_MIN_ATTEMPT_MS, Math.min(30_000, Math.floor(opts.attemptTimeoutMs)))
+    : EMBED_ATTEMPT_TIMEOUT_MS;
   const bucket: EmbedBucket = opts?.bucket ?? 'unknown';
   const custom = await roleEndpointTarget('embeddings', '/embeddings');
   // PER-ATTEMPT COUNTING (2026-11-01). This used to emit ONE row per CALL, so a
@@ -253,7 +378,7 @@ export async function embedTexts(
     (a: EmbedAttemptNote) => {
       sink.push({ spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort, bucket });
       recordRagTransport('rag_embed_call', { spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort },
-        { op, lane, batch: a.batch, unit: 'attempt', ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}) });
+        { op, lane, batch: a.batch, unit: 'attempt', bucket, ...(a.chars !== undefined ? { chars: a.chars } : {}), ...(a.retried ? { retried: true } : {}) });
     };
   // `batchChars` on the CALL row (ticket d59499f4): the payload the call sent,
   // so a chunk/batch-sizing change is attributable against the payload mix.
@@ -263,7 +388,7 @@ export async function embedTexts(
     const customAttempts: RagAttempt[] = [];
     const t0 = Date.now();
     try {
-      const vecs = await embedTextsCustom(custom, texts, timeoutMs, rollFor(custom.spec, 'custom', 'embedTexts', customAttempts));
+      const vecs = await embedTextsCustom(custom, texts, timeoutMs, rollFor(custom.spec, 'custom', 'embedTexts', customAttempts), attemptTimeoutMs);
       recordRagTransport('rag_embed_call', { spec: custom.spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTexts', lane: 'custom', ...rollUp(customAttempts) });
       return vecs;
     } catch (err: any) {
@@ -292,7 +417,7 @@ export async function embedTexts(
   };
   const dsRoll = { batchChars: totalChars(texts), batchCount: Math.ceil(texts.length / EMBED_BATCH_SIZE) };
   try {
-    const vecs = await embedTextsDashscope(texts, timeoutMs, onAttempt);
+    const vecs = await embedTextsDashscope(texts, timeoutMs, onAttempt, attemptTimeoutMs);
     recordRagTransport('rag_embed_call', { spec, ok: true, ms: Date.now() - t0 }, { op: 'embedTexts', lane: 'dashscope', batchAttempts: dsAttempts.length, batchFailures: dsAttempts.filter(a => !a.ok).length, ...dsRoll });
     return vecs;
   } catch (err: any) {
@@ -514,6 +639,7 @@ async function embedTextsCustom(
   timeoutMs: number = EMBED_HTTP_TIMEOUT_MS,
   /** Emitted once per BATCH attempt — the per-attempt denominator (2026-11-01). */
   onAttempt?: (a: EmbedAttemptNote) => void,
+  attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
 ): Promise<number[][]> {
   const BATCH_SIZE = EMBED_BATCH_SIZE;
   const headers = { ...(target.apiKey ? { Authorization: `Bearer ${target.apiKey}` } : {}), 'Content-Type': 'application/json' };
@@ -536,7 +662,11 @@ async function embedTextsCustom(
     // was unbounded in practice — a prod row measured 41 263 ms against a
     // 30 000 ms "timeout". The deadline makes the WHOLE call a fixed cost.
     const remaining = deadline - Date.now();
-    if (remaining < RAG_MIN_ATTEMPT_MS) {
+    // Wave-11 P1: enforce RAG_MIN_ATTEMPT_MS only on subsequent batches (b > 0);
+    // callers passing tight 500–1499ms budgets (e.g. unified-memory's 1200ms floor)
+    // must still get their first attempt instead of failing instantly and tripping
+    // the global embed circuit breaker.
+    if (remaining <= 0 || (b > 0 && remaining < RAG_MIN_ATTEMPT_MS)) {
       const err: any = new Error(`embed call exceeded its ${timeoutMs}ms budget before batch ${b + 1}/${batches}`);
       err.code = 'ECONNABORTED';
       // No request was issued, so no leg exists and `ms` is honestly 0 — but it
@@ -561,8 +691,8 @@ async function embedTextsCustom(
     let timedOut = false;
     for (let attempt = 0; attempt <= retriesMax; attempt++) {
       const left = deadline - Date.now();
-      if (left < RAG_MIN_ATTEMPT_MS) break;
-      const attemptBudget = Math.max(1, Math.min(EMBED_ATTEMPT_TIMEOUT_MS, left));
+      if (left <= 0 || ((b > 0 || attempt > 0) && left < RAG_MIN_ATTEMPT_MS)) break;
+      const attemptBudget = Math.max(1, Math.min(attemptTimeoutMs, left));
       // Per-ATTEMPT call id (ticket b5f4d5e2) — see embedTextsDashscope.
       const callId = randomUUID();
       const a0 = Date.now();
@@ -596,21 +726,30 @@ async function embedTextsCustom(
         // Re-shape so the CALL-level row reads as a timeout, not "network" —
         // and keep the literal word "timeout" in the message, which is what
         // callers, classifyRagError and the log sweep match on.
-        const e: any = new Error(`embed attempt timeout after ${EMBED_ATTEMPT_TIMEOUT_MS}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
+        const e: any = new Error(`embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
         e.code = 'ECONNABORTED';
         throw markEmbedLane(e, 'custom');
       }
       throw markEmbedLane(attemptErr ?? new Error(`embed attempt failed for batch ${b + 1}/${batches}`), 'custom');
     }
-    const embeddings = (response.data?.data ?? [])
-      .sort((a: any, b: any) => a.index - b.index)
-      .map((item: any) => item.embedding as number[])
+    const rawItems = response.data?.data;
+    if (!Array.isArray(rawItems) || rawItems.length !== batch.length) {
+      throw new Error(
+        `Custom embeddings endpoint "${target.spec}" returned ${Array.isArray(rawItems) ? rawItems.length : 'non-array'} embeddings for ${batch.length} input(s)`,
+      );
+    }
+    const embeddings = [...rawItems]
+      .sort((a: any, b: any) => (Number(a?.index) || 0) - (Number(b?.index) || 0))
+      .map((item: any) => item?.embedding as number[])
       .map((vec: number[]) => {
-        if (Array.isArray(vec) && vec.length === EMBEDDING_DIMS) return vec;
+        if (!Array.isArray(vec) || vec.length === 0 || !vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+          throw new Error(`Custom embeddings endpoint "${target.spec}" returned a malformed or non-finite embedding vector`);
+        }
+        if (vec.length === EMBEDDING_DIMS) return vec;
         // Admin-flagged MRL model returning its native (longer) vector: the
         // client-side truncate+normalize IS the `dimensions` operation.
-        if (Array.isArray(vec) && target.matryoshka && vec.length > EMBEDDING_DIMS) return truncateMatryoshka(vec, EMBEDDING_DIMS);
-        const n = Array.isArray(vec) ? vec.length : 0;
+        if (target.matryoshka && vec.length > EMBEDDING_DIMS) return truncateMatryoshka(vec, EMBEDDING_DIMS);
+        const n = vec.length;
         throw new Error(
           `Custom embeddings endpoint "${target.spec}" returned ${n || 'no'} dimensions (the server ${dimsRejected ? 'REJECTED' : 'ignored'} the dimensions=${EMBEDDING_DIMS} request) — the vector store is pinned to ${EMBEDDING_DIMS}. `
           + (n > EMBEDDING_DIMS
@@ -636,6 +775,7 @@ async function embedTextsDashscope(
   timeoutMs: number = EMBED_HTTP_TIMEOUT_MS,
   /** Emitted once per BATCH attempt — the per-attempt denominator (2026-11-01). */
   onAttempt?: (a: EmbedAttemptNote) => void,
+  attemptTimeoutMs: number = EMBED_ATTEMPT_TIMEOUT_MS,
 ): Promise<number[][]> {
   const BATCH_SIZE = EMBED_BATCH_SIZE;
   const allEmbeddings: number[][] = [];
@@ -649,13 +789,20 @@ async function embedTextsDashscope(
     const chars = totalChars(batch);
     // Same per-attempt bound as the custom lane: the call budget caps the whole
     // call (this loop included), the attempt cap caps ONE hung request.
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || (b > 0 && remaining < RAG_MIN_ATTEMPT_MS)) {
+      const err: any = new Error(`dashscope embed call exceeded its ${timeoutMs}ms budget before batch ${b + 1}/${batches}`);
+      err.code = 'ECONNABORTED';
+      onAttempt?.({ ok: false, ms: 0, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout', gwless: EMBED_GWLESS_DIRECT });
+      throw markEmbedLane(err, 'dashscope');
+    }
     let response: any;
     let attemptErr: any;
     let timedOut = false;
     const retriesMax = embedAttemptRetries();
     for (let attempt = 0; attempt <= retriesMax; attempt++) {
       const left = deadline - Date.now();
-      if (left < RAG_MIN_ATTEMPT_MS) break;
+      if (left <= 0 || ((b > 0 || attempt > 0) && left < RAG_MIN_ATTEMPT_MS)) break;
       // Per-ATTEMPT call id (ticket b5f4d5e2): the gateway echoes this back, so
       // an attempt that WE abort still has a join key into the gateway's own
       // log — the one thing that makes a caller-side timeout attributable.
@@ -675,7 +822,7 @@ async function embedTextsDashscope(
               'Content-Type': 'application/json',
               [LITELLM_CALL_ID_HEADER]: callId,
             },
-            timeout: Math.max(1, Math.min(EMBED_ATTEMPT_TIMEOUT_MS, left)),
+            timeout: Math.max(1, Math.min(attemptTimeoutMs, left)),
           }
         );
         // THE GATEWAYLESS ASSERTION — this function posts to the literal
@@ -701,7 +848,7 @@ async function embedTextsDashscope(
         // Re-shape so the CALL-level row reads as a timeout, not "network" —
         // and keep the literal word "timeout", which classifyRagError, callers
         // and the log sweep all match on.
-        const e: any = new Error(`dashscope embed attempt timeout after ${EMBED_ATTEMPT_TIMEOUT_MS}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
+        const e: any = new Error(`dashscope embed attempt timeout after ${attemptTimeoutMs}ms (batch ${b + 1}/${batches}, ${retriesMax + 1} attempt(s))`);
         e.code = 'ECONNABORTED';
         // THE GATEWAYLESS ASSERTION (supervisor ruling 2026-11-04): this
         // function posts to the LITERAL DASHSCOPE_EMBEDDING_URL constant, so no
@@ -714,9 +861,22 @@ async function embedTextsDashscope(
       throw markEmbedLane(attemptErr ?? new Error(`dashscope embed attempt failed for batch ${b + 1}/${batches}`), 'dashscope');
     }
 
-    const embeddings = response.data.data
-      .sort((a: any, b2: any) => a.index - b2.index)
-      .map((item: any) => item.embedding as number[]);
+    const rawItems = response.data?.data;
+    if (!Array.isArray(rawItems) || rawItems.length !== batch.length) {
+      throw markEmbedLane(
+        new Error(`DashScope embeddings returned ${Array.isArray(rawItems) ? rawItems.length : 'non-array'} embeddings for ${batch.length} input(s)`),
+        'dashscope',
+      );
+    }
+    const embeddings = [...rawItems]
+      .sort((a: any, b2: any) => (Number(a?.index) || 0) - (Number(b2?.index) || 0))
+      .map((item: any) => {
+        const vec = item?.embedding as number[];
+        if (!Array.isArray(vec) || vec.length === 0 || !vec.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+          throw markEmbedLane(new Error('DashScope embeddings returned a malformed or non-finite embedding vector'), 'dashscope');
+        }
+        return vec;
+      });
 
     allEmbeddings.push(...embeddings);
   }
@@ -783,17 +943,13 @@ export async function storeChunks(
         documentId,
         projectId,
         userId,
-        // Postgres TEXT/JSONB rejects 0x00 (error 22021) — one stray NUL from
-        // extracted document text would poison the whole 50-row batch (issue #90).
-        stripNulBytes(chunk.content),
+        // Postgres TEXT/JSONB rejects 0x00 (22021) and unpaired UTF-16 surrogates
+        // (22P05) — strip both across chunk content and JSONB metadata.
+        safePgText(chunk.content),
         vectorStr,
         chunk.chunkIndex,
         chunk.tokenCount,
-        // Strip raw NULs from string values BEFORE serialization: a raw NUL
-        // breaks jsonb as 0x00 (22021) and its JSON-escaped form breaks it as
-        // 22P05. Pre-serialization stripping is escape-parity-safe — a filename
-        // containing the literal TEXT backslash-u0000 survives untouched.
-        JSON.stringify(chunk.metadata, (_k, v) => (typeof v === 'string' ? stripNulBytes(v) : v))
+        JSON.stringify(safePgJson(chunk.metadata))
       );
     }
 
@@ -839,6 +995,30 @@ const maxGlobalSlots = (topK: number): number => Math.max(1, Math.floor(topK * 0
  *   projects (never another user's, never member-shared projects). Omitted =
  *   exact pre-blend scoped behavior (anonymous/legacy callers unchanged).
  */
+/**
+ * Wave-9 F4: Best-effort query embedding helper. When the embeddings provider
+ * fails or returns an empty vector, log an external-class warning and return
+ * `null` so retrieval gracefully degrades to Postgres keyword FTS instead of
+ * aborting with 0 chunks.
+ */
+async function embedQueryVectorOrNull(
+  query: string,
+  embeddingProvider: EmbeddingProvider,
+  caller: string,
+): Promise<string | null> {
+  try {
+    const [queryEmbedding] = await embedTexts([query], embeddingProvider);
+    if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
+      logExternal(`${caller}: query embedding returned empty vector — degrading to keyword-only FTS retrieval`);
+      return null;
+    }
+    return `[${queryEmbedding.join(',')}]`;
+  } catch (err: any) {
+    logExternal(`${caller}: query embedding failed (${err?.message ?? err}) — degrading to keyword-only FTS retrieval`);
+    return null;
+  }
+}
+
 export async function retrieveChunks(
   query: string,
   projectId: string,
@@ -848,6 +1028,8 @@ export async function retrieveChunks(
   userId?: string
 ): Promise<RetrievedChunk[]> {
   try {
+    query = boundRagQuery(query);
+    if (!query) return [];
     // P2 folder tree: with ancestors in scope (inheritance flag on), chunk
     // filters widen from `= projectId` to `= ANY(scope)` so knowledge filed in
     // ancestor folders is retrievable from descendants. Single-folder scope
@@ -855,13 +1037,31 @@ export async function retrieveChunks(
     const scopeIds = [projectId, ...ancestorProjectIds.filter((id) => id && id !== projectId)];
     const scoped = scopeIds.length > 1;
 
-    // Step 1: Embed the query using the specified provider
-    const [queryEmbedding] = await embedTexts([query], embeddingProvider);
-    const vectorStr = `[${queryEmbedding.join(',')}]`;
+    // Step 1: Embed the query using the specified provider (graceful FTS-only fallback on outage)
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveChunks');
 
-    // Step 2: Semantic search (pgvector cosine)
-    const semanticResults: any[] = scoped
-      ? await prisma.$queryRawUnsafe(`
+    // Step 2: Semantic search (pgvector cosine) — skipped when query embedding unavailable
+    const semanticResults: any[] = !vectorStr
+      ? []
+      : scoped
+        ? await prisma.$queryRawUnsafe(`
+          SELECT
+            pc.id,
+            pc."documentId",
+            pd.name as "documentName",
+            pd."mimeType",
+            pc.content,
+            pc."chunkIndex",
+            pc.metadata,
+            (1 - (pc.embedding <=> $1::vector)) as score
+          FROM project_chunks pc
+          JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+          WHERE pc."projectId" = ANY($2::text[])
+            AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
+          ORDER BY pc.embedding <=> $1::vector
+          LIMIT 20
+        `, vectorStr, scopeIds)
+        : await prisma.$queryRawUnsafe(`
         SELECT
           pc.id,
           pc."documentId",
@@ -872,29 +1072,12 @@ export async function retrieveChunks(
           pc.metadata,
           (1 - (pc.embedding <=> $1::vector)) as score
         FROM project_chunks pc
-        JOIN project_documents pd ON pd.id = pc."documentId"
-        WHERE pc."projectId" = ANY($2::text[])
+        JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+        WHERE pc."projectId" = $2
           AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
         ORDER BY pc.embedding <=> $1::vector
         LIMIT 20
-      `, vectorStr, scopeIds)
-      : await prisma.$queryRawUnsafe(`
-      SELECT
-        pc.id,
-        pc."documentId",
-        pd.name as "documentName",
-        pd."mimeType",
-        pc.content,
-        pc."chunkIndex",
-        pc.metadata,
-        (1 - (pc.embedding <=> $1::vector)) as score
-      FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
-      WHERE pc."projectId" = $2
-        AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
-      ORDER BY pc.embedding <=> $1::vector
-      LIMIT 20
-    `, vectorStr, projectId);
+      `, vectorStr, projectId);
 
     // Step 3: Keyword search (tsvector BM25-like)
     const keywordResults: any[] = scoped
@@ -909,7 +1092,7 @@ export async function retrieveChunks(
           pc.metadata,
           ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
         FROM project_chunks pc
-        JOIN project_documents pd ON pd.id = pc."documentId"
+        JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
         WHERE pc."projectId" = ANY($2::text[])
           AND to_tsvector('english', pc.content) @@ plainto_tsquery('english', $1)
         ORDER BY score DESC
@@ -926,7 +1109,7 @@ export async function retrieveChunks(
         pc.metadata,
         ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
       FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
+      JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
       WHERE pc."projectId" = $2
         AND to_tsvector('english', pc.content) @@ plainto_tsquery('english', $1)
       ORDER BY score DESC
@@ -944,33 +1127,39 @@ export async function retrieveChunks(
     const globalProjectNameById = new Map<string, string>();
     if (userId) {
       const owned = await prisma.crossModelProject.findMany({
-        // Archived folders leave the blended cross-project arm (search-defaults
-        // rule; their docs stay retrievable in-scope when chatting inside them).
-        where: { userId, archivedAt: null },
+        // Archived folders and hidden User Space leave the blended cross-project arm
+        // (search-defaults rule; their docs stay retrievable in-scope when chatting inside them).
+        where: { userId, archivedAt: null, isUserSpace: false },
         select: { id: true, name: true },
       });
       for (const p of owned) globalProjectNameById.set(p.id, p.name);
       const scopeSet = new Set(scopeIds);
-      const outsideIds = owned.map((p) => p.id).filter((id) => !scopeSet.has(id));
+      const candidateOutsideIds = owned.map((p) => p.id).filter((id) => !scopeSet.has(id));
+      // Source-side crossProjectMemory: false opt-out — confidential/isolated folders never leak OUT.
+      const outsideIds = candidateOutsideIds.length > 0
+        ? await filterCrossProjectEnabledIds(candidateOutsideIds)
+        : [];
       if (outsideIds.length > 0) {
         [globalSemantic, globalKeyword] = await Promise.all([
-          prisma.$queryRawUnsafe(`
-            SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
-                   pc.content, pc."chunkIndex", pc.metadata,
-                   (1 - (pc.embedding <=> $1::vector)) as score
-            FROM project_chunks pc
-            JOIN project_documents pd ON pd.id = pc."documentId"
-            WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
-              AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
-            ORDER BY pc.embedding <=> $1::vector
-            LIMIT ${GLOBAL_ARM_LIMIT}
-          `, vectorStr, outsideIds, userId) as Promise<any[]>,
+          vectorStr
+            ? (prisma.$queryRawUnsafe(`
+                SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
+                       pc.content, pc."chunkIndex", pc.metadata,
+                       (1 - (pc.embedding <=> $1::vector)) as score
+                FROM project_chunks pc
+                JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+                WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
+                  AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
+                ORDER BY pc.embedding <=> $1::vector
+                LIMIT ${GLOBAL_ARM_LIMIT}
+              `, vectorStr, outsideIds, userId) as Promise<any[]>)
+            : Promise.resolve([] as any[]),
           prisma.$queryRawUnsafe(`
             SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
                    pc.content, pc."chunkIndex", pc.metadata,
                    ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
             FROM project_chunks pc
-            JOIN project_documents pd ON pd.id = pc."documentId"
+            JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
             WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
               AND to_tsvector('english', pc.content) @@ plainto_tsquery('english', $1)
             ORDER BY score DESC
@@ -987,16 +1176,20 @@ export async function retrieveChunks(
     // Step 4: weighted RRF merge — in-scope arms outrank the global arm at
     // equal ranks (the "current project boosted" half of the blend).
     const merged = weightedReciprocalRankFusion([
-      { rows: semanticResults, weight: 1 },
-      { rows: keywordResults, weight: 1 },
-      { rows: globalSemantic, weight: GLOBAL_RRF_WEIGHT },
-      { rows: globalKeyword, weight: GLOBAL_RRF_WEIGHT },
+      { rows: semanticResults, weight: 1, kind: 'semantic' },
+      { rows: keywordResults, weight: 1, kind: 'keyword' },
+      { rows: globalSemantic, weight: GLOBAL_RRF_WEIGHT, kind: 'semantic' },
+      { rows: globalKeyword, weight: GLOBAL_RRF_WEIGHT, kind: 'keyword' },
     ]);
 
     // No chunks found
     if (merged.length === 0) {
       return [];
     }
+
+    const metaById = new Map<string, ChunkSignalMeta>(
+      merged.map((c: any) => [c.id, { semanticScore: c._semanticScore ?? null, hasKeywordHit: !!c._hasKeywordHit }])
+    );
 
     // Step 5: Rerank with DashScope qwen3-rerank (if key available and enough
     // candidates). With global candidates in the mix, ask for a little slack
@@ -1007,19 +1200,26 @@ export async function retrieveChunks(
       merged.length
     );
     let ranked: RetrievedChunk[];
+    let wasReranked = false;
     if (merged.length > 1 && (await rerankAvailable())) {
-      ranked = await dashscopeRerank(query, merged, rerankN);
+      const rr = await dashscopeRerankWithStatus(query, merged, rerankN);
+      ranked = rr.chunks;
+      wasReranked = rr.reranked;
     } else {
-      ranked = merged.slice(0, rerankN).map((r, i) => ({
-        id: r.id,
-        documentId: r.documentId,
-        documentName: r.documentName,
-        mimeType: r.mimeType,
-        content: r.content,
-        chunkIndex: r.chunkIndex,
-        relevanceScore: 1 - i * 0.1, // synthetic score
-        metadata: r.metadata,
-      }));
+      ranked = merged.slice(0, rerankN).map(toFallbackRetrievedChunk);
+    }
+
+    // Calibrated relevance gate on OUT-OF-SCOPE cross-project chunks only (in-scope
+    // project docs stay intact; unrelated foreign-project noise is dropped).
+    if (globalProjectIdByChunk.size > 0) {
+      const survivingGlobalIds = new Set(
+        filterRelevantCrossProjectChunks(
+          ranked.filter((c) => globalProjectIdByChunk.has(c.id)),
+          { reranked: wasReranked, metaById },
+        ).map((c) => c.id),
+      );
+      ranked = ranked.filter((c) => !globalProjectIdByChunk.has(c.id) || survivingGlobalIds.has(c.id));
+      if (ranked.length === 0) return [];
     }
 
     // Step 5b: composition cap + labels — the reranker is content-only, so the
@@ -1113,7 +1313,7 @@ async function expandWithNeighbors(
       SELECT pc.id, pc."documentId", pd.name as "documentName", pd."mimeType",
              pc.content, pc."chunkIndex", pc.metadata
       FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
+      JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
       WHERE ${conds}
     `, ...params);
     const out = [...ranked];
@@ -1154,24 +1354,29 @@ export async function retrieveGlobalChunks(
   embeddingProvider: EmbeddingProvider = 'dashscope',
 ): Promise<RetrievedChunk[]> {
   try {
+    query = boundRagQuery(query);
+    if (!query) return [];
     const owned = await prisma.crossModelProject.findMany({
-      // Archived folders leave global knowledge search (search-defaults rule).
-      where: { userId, archivedAt: null },
+      // Archived folders and hidden User Space leave global knowledge search.
+      where: { userId, archivedAt: null, isUserSpace: false },
       select: { id: true, name: true },
     });
     if (owned.length === 0) return [];
-    const ownedIds = owned.map(p => p.id);
+    // Source-side crossProjectMemory: false opt-out — confidential/isolated folders never leak OUT.
+    const ownedIds = await filterCrossProjectEnabledIds(owned.map(p => p.id));
+    if (ownedIds.length === 0) return [];
     const nameById = new Map(owned.map(p => [p.id, p.name]));
 
-    const [queryEmbedding] = await embedTexts([query], embeddingProvider);
-    const vectorStr = `[${queryEmbedding.join(',')}]`;
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveGlobalChunks');
 
-    const semanticResults: any[] = await prisma.$queryRawUnsafe(`
+    const semanticResults: any[] = !vectorStr
+      ? []
+      : await prisma.$queryRawUnsafe(`
       SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
              pc.content, pc."chunkIndex", pc.metadata,
              (1 - (pc.embedding <=> $1::vector)) as score
       FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
+      JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
       WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
         AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
       ORDER BY pc.embedding <=> $1::vector
@@ -1183,7 +1388,7 @@ export async function retrieveGlobalChunks(
              pc.content, pc."chunkIndex", pc.metadata,
              ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
       FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
+      JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
       WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
         AND to_tsvector('english', pc.content) @@ plainto_tsquery('english', $1)
       ORDER BY score DESC
@@ -1193,18 +1398,26 @@ export async function retrieveGlobalChunks(
     const merged = reciprocalRankFusion(semanticResults, keywordResults);
     if (merged.length === 0) return [];
 
-    // Preserve each chunk's source projectId across the rerank (dashscopeRerank drops extra fields).
+    // Preserve each chunk's source projectId & real signal metadata across rerank.
     const projectIdByChunk = new Map<string, string>(merged.map((c: any) => [c.id, c.projectId]));
+    const metaById = new Map<string, ChunkSignalMeta>(
+      merged.map((c: any) => [c.id, { semanticScore: c._semanticScore ?? null, hasKeywordHit: !!c._hasKeywordHit }])
+    );
 
     let ranked: RetrievedChunk[];
+    let wasReranked = false;
     if (merged.length > 1 && (await rerankAvailable())) {
-      ranked = await dashscopeRerank(query, merged, Math.min(topK, merged.length));
+      const rr = await dashscopeRerankWithStatus(query, merged, Math.min(topK, merged.length));
+      ranked = rr.chunks;
+      wasReranked = rr.reranked;
     } else {
-      ranked = merged.slice(0, topK).map((r: any, i: number) => ({
-        id: r.id, documentId: r.documentId, documentName: r.documentName, mimeType: r.mimeType,
-        content: r.content, chunkIndex: r.chunkIndex, relevanceScore: 1 - i * 0.1, metadata: r.metadata,
-      }));
+      ranked = merged.slice(0, topK).map(toFallbackRetrievedChunk);
     }
+
+    // SOTA calibrated No-Answer Gate + Score-Cliff Autocut: plain chats must NOT
+    // receive unrelated KB chunks when nothing clears relevance.
+    ranked = filterRelevantCrossProjectChunks(ranked, { reranked: wasReranked, metaById });
+    if (ranked.length === 0) return [];
 
     // Attach the source project label — in a project-less chat EVERY chunk is
     // cross-project, so every entry gets attributed.
@@ -1222,13 +1435,14 @@ export async function retrieveGlobalChunks(
 }
 
 /**
- * CHAT-11 — retrieval scoped to an ASSISTANT's knowledge: the listed documents
- * only, and only while they still belong to the assistant's owner (the SQL
- * filters on BOTH the document id list and the chunk's userId, so an id the
- * owner no longer owns — or never did — can never surface). Same hybrid shape
- * as the other legs (pgvector + tsvector, RRF, rerank when available); the
- * caller never sees the document list, only the ranked passages. Never throws:
- * a failure degrades to [] and the turn runs without knowledge.
+ * CHAT-11 (public 49c6a94 / PR #108) — retrieval scoped to an ASSISTANT's
+ * knowledge: the listed documents only, and only while they still belong to the
+ * assistant's owner (the SQL filters on BOTH the document id list and the
+ * chunk's AND the document's userId, so an id the owner no longer owns — or
+ * never did — can never surface). Same hybrid shape as the other legs
+ * (pgvector + tsvector, RRF, rerank when available); the caller never sees the
+ * document list, only the ranked passages. Never throws: a failure degrades to
+ * [] and the turn runs without knowledge.
  */
 export async function retrieveDocumentChunks(
   query: string,
@@ -1240,15 +1454,18 @@ export async function retrieveDocumentChunks(
   const ids = [...new Set(documentIds.filter((id) => typeof id === 'string' && id))];
   if (ids.length === 0 || !ownerId) return [];
   try {
-    const [queryEmbedding] = await embedTexts([query], embeddingProvider);
-    const vectorStr = `[${queryEmbedding.join(',')}]`;
+    query = boundRagQuery(query);
+    if (!query) return [];
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveDocumentChunks');
 
-    const semanticResults: any[] = await prisma.$queryRawUnsafe(`
+    const semanticResults: any[] = !vectorStr
+      ? []
+      : await prisma.$queryRawUnsafe(`
       SELECT pc.id, pc."documentId", pd.name as "documentName", pd."mimeType",
              pc.content, pc."chunkIndex", pc.metadata,
              (1 - (pc.embedding <=> $1::vector)) as score
       FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
+      JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
       WHERE pc."documentId" = ANY($2::text[]) AND pc."userId" = $3 AND pd."userId" = $3
         AND pc.embedding IS NOT NULL -- un-embedded (imported) chunks are never ranked
       ORDER BY pc.embedding <=> $1::vector
@@ -1260,7 +1477,7 @@ export async function retrieveDocumentChunks(
              pc.content, pc."chunkIndex", pc.metadata,
              ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
       FROM project_chunks pc
-      JOIN project_documents pd ON pd.id = pc."documentId"
+      JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
       WHERE pc."documentId" = ANY($2::text[]) AND pc."userId" = $3 AND pd."userId" = $3
         AND to_tsvector('english', pc.content) @@ plainto_tsquery('english', $1)
       ORDER BY score DESC
@@ -1270,12 +1487,9 @@ export async function retrieveDocumentChunks(
     const merged = reciprocalRankFusion(semanticResults, keywordResults);
     if (merged.length === 0) return [];
     if (merged.length > 1 && (await rerankAvailable())) {
-      return (await dashscopeRerank(query, merged, Math.min(topK, merged.length))).slice(0, topK);
+      return (await dashscopeRerankWithStatus(query, merged, Math.min(topK, merged.length))).chunks.slice(0, topK);
     }
-    return merged.slice(0, topK).map((r: any, i: number) => ({
-      id: r.id, documentId: r.documentId, documentName: r.documentName, mimeType: r.mimeType,
-      content: r.content, chunkIndex: r.chunkIndex, relevanceScore: 1 - i * 0.1, metadata: r.metadata,
-    }));
+    return merged.slice(0, topK).map(toFallbackRetrievedChunk);
   } catch (err: any) {
     logExternal(`retrieveDocumentChunks error: ${err?.message ?? err} — the turn runs without the assistant's knowledge (returns [])`);
     return [];
@@ -1304,7 +1518,7 @@ export function buildCrossProjectBlock(
       : chunk.documentName;
     const score = (chunk.relevanceScore * 100).toFixed(0);
     lines.push(`[${i + 1}] ${icon} ${source} — from project "${chunk.sourceProjectName}" (relevance ${score}%)`);
-    lines.push(chunk.content.substring(0, 800) + (chunk.content.length > 800 ? '...' : ''));
+    lines.push(chunk.content.substring(0, RAG_CHUNK_RENDER_CAP) + (chunk.content.length > RAG_CHUNK_RENDER_CAP ? '...' : ''));
     if (i < chunks.length - 1) lines.push('');
   });
   lines.push('═══════════════════════');
@@ -1320,37 +1534,50 @@ function reciprocalRankFusion(
   keywordResults: any[]
 ): any[] {
   return weightedReciprocalRankFusion([
-    { rows: semanticResults, weight: 1 },
-    { rows: keywordResults, weight: 1 },
+    { rows: semanticResults, weight: 1, kind: 'semantic' },
+    { rows: keywordResults, weight: 1, kind: 'keyword' },
   ]);
 }
 
 /**
  * Weighted RRF over any number of ranked arms: score = Σ weight/(60 + rank + 1).
- * The blended retrieval runs its global (cross-project) arms at weight 0.75 so
- * an in-scope chunk beats an out-of-scope one holding the same ranks.
+ * Preserves each candidate's real pgvector cosine similarity (`_semanticScore`)
+ * and keyword-hit boolean (`_hasKeywordHit`) so downstream relevance gates never
+ * rely on fabricated fallback scores.
  */
 function weightedReciprocalRankFusion(
-  arms: Array<{ rows: any[]; weight: number }>
+  arms: Array<{ rows: any[]; weight: number; kind?: 'semantic' | 'keyword' }>
 ): any[] {
   const K = 60;
-  const scores = new Map<string, { chunk: any; score: number }>();
+  const scores = new Map<string, { chunk: any; score: number; semanticScore: number | null; hasKeywordHit: boolean }>();
 
-  for (const { rows, weight } of arms) {
+  for (const { rows, weight, kind } of arms) {
     rows.forEach((chunk, rank) => {
       const rrfScore = weight / (K + rank + 1);
+      const sem = kind === 'semantic' && typeof chunk.score === 'number' && Number.isFinite(chunk.score)
+        ? chunk.score
+        : null;
+      const isKw = kind === 'keyword';
       const existing = scores.get(chunk.id);
       if (existing) {
         existing.score += rrfScore;
+        if (sem !== null && (existing.semanticScore === null || sem > existing.semanticScore)) {
+          existing.semanticScore = sem;
+        }
+        if (isKw) existing.hasKeywordHit = true;
       } else {
-        scores.set(chunk.id, { chunk, score: rrfScore });
+        scores.set(chunk.id, { chunk, score: rrfScore, semanticScore: sem, hasKeywordHit: isKw });
       }
     });
   }
 
   return Array.from(scores.values())
     .sort((a, b) => b.score - a.score)
-    .map(({ chunk }) => chunk);
+    .map(({ chunk, semanticScore, hasKeywordHit }) => ({
+      ...chunk,
+      _semanticScore: semanticScore,
+      _hasKeywordHit: hasKeywordHit,
+    }));
 }
 
 // Alibaba DashScope rerank (Qwen3 reranker). Open-source-only reranker.
@@ -1363,7 +1590,7 @@ const DASHSCOPE_RERANK_MODEL = 'qwen3-rerank';
 
 // ── Transport rotation ladder (2026-11-01, RAG transport incident) ───────────
 //
-// THE INCIDENT. The `llm-exampleorg` gateway served /v1/models in 131 ms and answered
+// THE INCIDENT. The `llm-cql` gateway served /v1/models in 131 ms and answered
 // /chat/completions in 133 ms, while /v1/rerank and /v1/embeddings HUNG — no
 // response at 40 s and 90 s, with a valid key (an unauthenticated call is
 // rejected in 235 ms, so the hang is past auth, in the upstream worker). The
@@ -1386,7 +1613,7 @@ export interface RagTarget {
   url: string;
   model: string;
   apiKey?: string | null;
-  /** Stable identity for telemetry, e.g. `llm-exampleorg:Qwen3-Reranker-4B`. */
+  /** Stable identity for telemetry, e.g. `llm-cql:Qwen3-Reranker-4B`. */
   spec: string;
   matryoshka?: boolean;
 }
@@ -1420,7 +1647,7 @@ export type RagAbortReason = 'caller_timeout' | 'provider_error' | 'parse_failur
  * what duration, aborted by whom.
  *
  * `leg` is read from the gateway's OWN response headers — `x-litellm-model-api-base`
- * (the upstream that actually answered; this is what distinguishes exampleaccel from
+ * (the upstream that actually answered; this is what distinguishes AGX from
  * spark-a367) and `x-litellm-model-id` (the deployment uuid). Both are emitted
  * by default by the LiteLLM proxy on a 200, and it emits `x-litellm-model-id`
  * on an error response too. It emits NOTHING on a caller-side abort — no
@@ -1433,7 +1660,7 @@ export type RagAbortReason = 'caller_timeout' | 'provider_error' | 'parse_failur
  * its space next to `proc` and `target`.
  */
 export interface RagAttemptLeg {
-  /** Deployment identity that served the attempt, e.g. `exampleaccel-a:8001` or
+  /** Deployment identity that served the attempt, e.g. `agx-a:8001` or
    *  `id:1f2e3d4c`. Absent when nothing identified it (a caller abort, or a
    *  direct-to-provider lane with no gateway in front). */
   leg?: string;
@@ -1632,7 +1859,56 @@ export function classifyRagError(err: any): Pick<RagAttempt, 'errorKind' | 'stat
  * operator is sizing (adversarial review 2026-11-01, M3). The p50/p95 aggregate
  * reads the DB and is unaffected either way — this is about the visible sample.
  */
+// ── rag_embed_call SUCCESS SAMPLING (goal 3f4df430, todo e4adf2ab, 2026-11-26) ──
+// Measured 03:00Z (get_fleet_telemetry view 'metrics', kind rag_embed_call):
+// 52,512 rows/24 h — 29,961 attempt rows + 22,551 call roll-ups — at 99.99 %
+// ok (6 failures), all lane:dashscope bucket:store (the unified-memory
+// store flow, ~26 calls/min). The successes are the churn; the failures are
+// the signal: the 2026-11-01 per-attempt counting exists precisely so a call
+// that lost 9 of 10 batches never hides behind one row, and sampling a
+// FAILURE would betray that contract. So ok:true rows — attempts AND call
+// roll-ups, both are success-churn — are 1-in-N sampled (the first success
+// always lands so a cold process keeps one row; then every Nth); every
+// ok:false row still lands untouched; a suppressed event still taps the OTLP
+// counter (kind/value only — the tap never reads meta) so digby.loop_metric.*
+// stays exact while the loop_metrics TABLE stops carrying the churn; the
+// emitted row carries `sampledEvery` so a reader multiplies the
+// sampled-success count, never guesses. rag_rerank_call is NOT sampled (its
+// volume is the diagnostic tail, not the churn head). web_fetch_path and
+// async_tool_calls_observe ARE now sampled too, per OBS-1 (2026-11-26,
+// docs/FRAMEWORK_BACKLOG.md): the earlier deferral recorded here — "their
+// rows feed live control-loop denominators" — was re-verified at source and
+// found WRONG (the adaptive hedge's fleet-wide miss-rate window is REDIS-FED
+// via mcp-search.ts refreshSharedDirectWindow, never a loop_metrics read;
+// the observe kind has zero DB readers). web_fetch_path samples successes
+// 1-in-10 with misses never sampled (web-fetch-path-metric.ts);
+// async_tool_calls_observe samples uniformly 1-in-10, ratio-preserving
+// (coding/async-tool-observe-metric.ts).
+export const RAG_EMBED_METRIC_SAMPLE_EVERY = 20;
+let ragEmbedMetricSampleEvery = RAG_EMBED_METRIC_SAMPLE_EVERY;
+let ragEmbedMetricSuccessSeq = 0;
+/** Test seam (the transport-ladder / payload suites pin full-fidelity row
+ *  shapes): set 1 to record every success row exactly as before sampling. */
+export function __setRagEmbedMetricSampleEveryForTest(n: number): void {
+  ragEmbedMetricSampleEvery = Math.max(1, Math.floor(n) || 1);
+  ragEmbedMetricSuccessSeq = 0;
+}
+
 function recordRagTransport(kind: 'rag_rerank_call' | 'rag_embed_call', attempt: RagAttempt, extra?: Record<string, unknown>): void {
+  // SUCCESS SAMPLING (see the block above): only ok:true rag_embed_call rows.
+  const sampledEmbedSuccess = kind === 'rag_embed_call' && attempt.ok === true && ragEmbedMetricSampleEvery > 1;
+  if (sampledEmbedSuccess) {
+    ragEmbedMetricSuccessSeq += 1;
+    if (ragEmbedMetricSuccessSeq % ragEmbedMetricSampleEvery !== 1) {
+      // The suppressed event still taps the OTLP counter so the
+      // digby.loop_metric.* counts stay exact while the table does not carry
+      // the churn row.
+      void import('../../utils/telemetry/telemetry')
+        .then((t) => t.tapLoopMetric({ kind, value: attempt.ms }))
+        .catch(() => { /* telemetry is best-effort by contract */ });
+      return;
+    }
+  }
   // Pull the size keys out of `extra` so they can be placed high in the object.
   const { chars, batchChars, batchCount, gwless, ...rest } = (extra ?? {}) as Record<string, unknown>;
   // Everything the ordered block below already emits. Whatever remains is a
@@ -1678,6 +1954,7 @@ function recordRagTransport(kind: 'rag_rerank_call' | 'rag_embed_call', attempt:
         ...(attempt.leg !== undefined ? { leg: attempt.leg } : {}),
         ...(attempt.abort !== undefined ? { abort: attempt.abort } : {}),
         ok: attempt.ok,
+        ...(sampledEmbedSuccess ? { sampledEvery: ragEmbedMetricSampleEvery } : {}),
         ms: attempt.ms,
         ...(chars !== undefined ? { chars } : {}),
         ...(batchChars !== undefined ? { batchChars } : {}),
@@ -1787,7 +2064,7 @@ export function __resetRungHealthForTests(): void {
  *
  * WHY THE ORDER FLIPPED (goal 79284e7f, 2026-11-01). The old ladder put the
  * custom rung first, and the measured cost was a dead attempt on EVERY call:
- * over a 24 h prod sample of `rag_rerank_call` rows the llm-exampleorg rung logged
+ * over a 24 h prod sample of `rag_rerank_call` rows the llm-cql rung logged
  * 39 timeouts against 3 successes (4 064–9 004 ms — the 9 002 ms rows are
  * exactly the 60 % rung share of a 15 s budget), while DashScope answered
  * 867–1 854 ms in the same rows. So each rerank paid ~4–9 s of dead latency
@@ -1796,8 +2073,8 @@ export function __resetRungHealthForTests(): void {
  * 200 in 857 ms, and the workload is 83 calls/day, so there is no rate-ceiling
  * argument for keeping the custom rung in front.
  *
- * DROP vs DEMOTE: llm-exampleorg was NOT dropped. In the two calls where DashScope
- * itself failed (15:33:29Z, 1 507/1 573 ms) llm-exampleorg failed too, so it rescues
+ * DROP vs DEMOTE: llm-cql was NOT dropped. In the two calls where DashScope
+ * itself failed (15:33:29Z, 1 507/1 573 ms) llm-cql failed too, so it rescues
  * nothing today — but a rung 2 that costs ZERO on the normal path (rung 1
  * serves, rung 2 is never asked) and can only help during a DashScope outage
  * is worth keeping, and it keeps the admin's `rerank` seat meaningful. The
@@ -1917,9 +2194,19 @@ export async function rerankTexts(
       attempts,
     );
     for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'rerankTexts' });
-    return results
-      .filter((r: any) => Number.isInteger(r.index) && r.index >= 0 && r.index < texts.length)
-      .map((r: any) => ({ index: r.index as number, score: Number(r.relevance_score ?? 0) }));
+    const seenIdx = new Set<number>();
+    const cleaned = results
+      .filter((r: any) => {
+        if (!Number.isInteger(r?.index) || r.index < 0 || r.index >= texts.length) return false;
+        if (seenIdx.has(r.index)) return false;
+        const score = Number(r.relevance_score);
+        if (!Number.isFinite(score)) return false;
+        seenIdx.add(r.index);
+        return true;
+      })
+      .map((r: any) => ({ index: r.index as number, score: Number(r.relevance_score) }))
+      .sort((a, b) => b.score - a.score);
+    return cleaned.length ? cleaned : null;
   } catch (err: any) {
     // Ticket 007c1a3a (log-signal family 5ae52ca3): a rerank timeout is
     // external degradation the caller is DESIGNED to survive — it keeps its own
@@ -1943,45 +2230,63 @@ export async function rerankTexts(
 
 /**
  * Rerank candidates using DashScope qwen3-rerank (Qwen3 cross-encoder reranker).
- * Much more accurate than cosine similarity alone. Falls back to RRF order on any failure.
+ * Returns `{ chunks, reranked }` so callers know whether scores came from the
+ * cross-encoder vs honest cosine/keyword fallback (never fabricated 1.0 scores).
  */
-async function dashscopeRerank(
+async function dashscopeRerankWithStatus(
   query: string,
   candidates: any[],
   topN: number
-): Promise<RetrievedChunk[]> {
+): Promise<{ chunks: RetrievedChunk[]; reranked: boolean }> {
+  const attempts: RagAttempt[] = [];
   try {
-    const results = await postRerank(query, candidates.map(c => c.content), topN);
-    return results.map((result: any) => {
-      const candidate = candidates[result.index];
+    const results = await postRerank(query, candidates.map(c => c.content), topN, RERANK_HTTP_TIMEOUT_MS, attempts);
+    for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'dashscopeRerankWithStatus' });
+    const chunks: RetrievedChunk[] = [];
+    const seenIdx = new Set<number>();
+    if (Array.isArray(results)) {
+      for (const result of results) {
+        if (!Number.isInteger(result?.index) || result.index < 0 || result.index >= candidates.length) {
+          continue;
+        }
+        if (seenIdx.has(result.index)) continue;
+        const score = Number(result?.relevance_score);
+        if (!Number.isFinite(score)) continue;
+        seenIdx.add(result.index);
+        const candidate = candidates[result.index];
+        chunks.push({
+          id: candidate.id,
+          documentId: candidate.documentId,
+          documentName: candidate.documentName,
+          mimeType: candidate.mimeType,
+          content: candidate.content,
+          chunkIndex: candidate.chunkIndex,
+          relevanceScore: score,
+          metadata: candidate.metadata,
+        });
+      }
+    }
+    if (chunks.length === 0 && candidates.length > 0) {
+      logExternal('Rerank returned no valid scored candidates — falling back to RRF order.');
       return {
-        id: candidate.id,
-        documentId: candidate.documentId,
-        documentName: candidate.documentName,
-        mimeType: candidate.mimeType,
-        content: candidate.content,
-        chunkIndex: candidate.chunkIndex,
-        relevanceScore: result.relevance_score,
-        metadata: candidate.metadata,
+        chunks: candidates.slice(0, topN).map(toFallbackRetrievedChunk),
+        reranked: false,
       };
-    });
+    }
+    chunks.sort((a, b) => b.relevanceScore - a.relevanceScore);
+    return { chunks: chunks.slice(0, topN), reranked: true };
   } catch (err: any) {
+    for (const a of attempts) recordRagTransport('rag_rerank_call', a, { op: 'dashscopeRerankWithStatus' });
     // Same class as the rerankTexts catch above (family 5ae52ca3 review F6 —
     // this sibling was the untagged twin that would have re-filed the
     // adjudicated fingerprint): DashScope degradation, RRF fallback by design.
     const detail = err?.response?.data?.error?.message || err?.response?.data?.message || err?.message || String(err ?? 'unknown error');
     logExternal(`DashScope qwen3-rerank failed (${detail}) — falling back to RRF order.`);
-    // Fallback to RRF order
-    return candidates.slice(0, topN).map((c, i) => ({
-      id: c.id,
-      documentId: c.documentId,
-      documentName: c.documentName,
-      mimeType: c.mimeType,
-      content: c.content,
-      chunkIndex: c.chunkIndex,
-      relevanceScore: 1 - i * 0.1,
-      metadata: c.metadata,
-    }));
+    // Honest fallback scores (never fabricated 1.0/0.9/0.8).
+    return {
+      chunks: candidates.slice(0, topN).map(toFallbackRetrievedChunk),
+      reranked: false,
+    };
   }
 }
 
@@ -2030,7 +2335,7 @@ export function buildContextBlock(
       const score = (chunk.relevanceScore * 100).toFixed(0);
 
       lines.push(`[${i + 1}] ${icon} ${source}${pageInfo}${fromProject} — relevance: ${score}%`);
-      lines.push(chunk.content.substring(0, 800) + (chunk.content.length > 800 ? '...' : ''));
+      lines.push(chunk.content.substring(0, RAG_CHUNK_RENDER_CAP) + (chunk.content.length > RAG_CHUNK_RENDER_CAP ? '...' : ''));
       if (i < chunks.length - 1) lines.push('');
     });
   }

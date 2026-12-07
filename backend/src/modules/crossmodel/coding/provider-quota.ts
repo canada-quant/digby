@@ -29,3 +29,28 @@ export function isProviderQuotaRejection(turn: { errorStatus?: number; errorMess
   if (st !== 402 && st !== 403 && st !== 429) return false;
   return PROVIDER_QUOTA_RE.test(`${turn?.providerError ?? ''} ${turn?.errorMessage ?? ''}`);
 }
+
+/** Billing-suspension wording (insufficient balance / suspended account etc.). Pure leaf, no imports. */
+export const LEAD_BILLING_RE = /insufficient balance|exceeded_current_quota|suspended due to|billing details|account\b.{0,40}\bsuspended/i;
+
+/** Plan-window / account-budget wording only (excludes per-minute rate limits). */
+export const PROVIDER_PLAN_WINDOW_QUOTA_RE = new RegExp(
+  `${LEAD_BILLING_RE.source}|usage limit|reached your (?:weekly|daily|monthly|hourly|\\d+[- ]?(?:day|hour))|quota (?:(?:has been |is )?(?:exceeded|reached|exhausted)|will reset)|exceeded (?:your )?(?:current )?quota|insufficient[_ ](?:balance|quota|credits?)|credits? (?:exhausted|depleted)|plan limit|limit exhausted|(?:weekly|monthly|daily)(?:\\/(?:weekly|monthly|daily))? limit`,
+  'i',
+);
+
+export function isProviderPlanWindowQuota(turn: { errorStatus?: number; errorMessage?: string; providerError?: string }): boolean {
+  const st = turn?.errorStatus;
+  if (st !== 402 && st !== 403 && st !== 429) return false;
+  return PROVIDER_PLAN_WINDOW_QUOTA_RE.test(`${turn?.providerError ?? ''} ${turn?.errorMessage ?? ''}`);
+}
+
+export function planQuotaHoldExemptDisabled(): boolean {
+  return false;
+}
+
+export function isProviderPlanWindowQuotaText(text: string): boolean {
+  const t = String(text ?? '').slice(0, 4000);
+  if (!PROVIDER_PLAN_WINDOW_QUOTA_RE.test(t)) return false;
+  return /\b(?:HTTP\s*)?(?:402|403|429)\b/.test(t);
+}

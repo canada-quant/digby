@@ -362,6 +362,9 @@ const EXPECTED_TOOLS = [
   // build 2026-10-11 DL-1 — the delegation ledger's reads (platform/delegation-task-tools.ts;
   // behavior coverage in delegation-task-tools.test.ts)
   'task_get', 'task_list',
+  // Memory Phases 2 & 3 (platform/memory-tools.ts) — episodic past-chat recall, governed
+  // procedural learnings, temporal knowledge graph, and hierarchical document outline navigation
+  'recall_past_chats', 'list_learnings', 'manage_learning', 'query_knowledge_graph', 'get_document_outline',
 ];
 
 function makeCtx(overrides: Partial<ToolContext> = {}, approvals: Array<'allow' | 'always' | 'deny'> = []) {
@@ -449,6 +452,7 @@ describe('schema registration', () => {
       'list_chats', 'get_chat_status', 'get_chat_messages', 'list_schedules', 'schedule_get', 'list_feedback', 'get_feedback', 'get_platform_network_info', 'get_fleet_telemetry',
       // account tools reads (2026-09-08) — list_feeds retired with feeds (43c24152)
       'get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents',
+      'recall_past_chats', 'list_learnings', 'query_knowledge_graph', 'get_document_outline',
     ]) expect(MUTATING_TOOLS.has(t)).toBe(false);
   });
 

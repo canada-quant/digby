@@ -29,7 +29,7 @@ import { embedTexts, rerankTexts } from '../rag.service';
 import { stripNulBytes } from './text-utils';
 import { embedRowsWithRetry, embedFailureKey, embedGatewaylessMeta, type EmbedRowsResult, type EmbedBucket, type EmbedFailureCause } from './embed-failure';
 import {
-  ARCHIVE_DDL, ARCHIVE_EXISTS_SQL, ARCHIVE_PURGE_REFS_SQL, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_PURGE_SCOPE_SQL,
+  ARCHIVE_DDL, ARCHIVE_EXISTS_SQL, ARCHIVE_PURGE_REFS_SQL, ARCHIVE_PURGE_REFS_EXCEPT_SQL, ARCHIVE_PURGE_SCOPE_SQL, ARCHIVE_PURGE_SCOPES_SQL,
   archiveEvictionSql, archiveRefsEvictionSql, memoryArchiveDisabled,
 } from './memory-archive';
 import { guardAddColumnSql, guardCreateIndexSql, guardCreateTableSql, PG_INDEX_EXISTS_SQL } from './ddl-guard';
@@ -178,6 +178,37 @@ export function wideBlendQuotaFor(scopeCount: number): number | undefined {
   if (scopeCount <= wideBlendScopes()) return undefined;
   return widePerScopeQuota();
 }
+/**
+ * Candidate ceiling for the FTS leg before `ts_rank` + sort.
+ *
+ * On a large single scope (e.g. `code_index`, up to 40k code chunks on a
+ * ~19 GB table), a broad / OR keyword query can match thousands of rows;
+ * without a bound the outer `ORDER BY ts_rank(to_tsvector(...))` must
+ * heap-fetch, TOAST-decompress and re-tokenize every match just to keep
+ * `LIMIT k*3` (measured live: `code_index` avg `ftsMs` = 5,544 ms). Capping
+ * the pre-rank match set in a MATERIALIZED CTE bounds heap/TOAST fetches and
+ * `ts_rank` work to at most `max(k*3, FTS_CANDIDATE_CAP)` rows while keeping
+ * the exact `digby_mem_fts_idx` GIN expression intact so Postgres can still
+ * combine `digby_mem_scope_src_idx` + `digby_mem_fts_idx` via BitmapAnd and
+ * older rows beyond the vector leg's recency cap stay reachable.
+ */
+export const FTS_CANDIDATE_CAP = 200;
+
+/** The keyword (FTS) leg's SQL. Exported for the shape pins. */
+export function ftsLegSql(base: string, after: number, k: number): string {
+  const limit = Math.max(1, k * 3);
+  const cap = Math.max(limit, FTS_CANDIDATE_CAP);
+  return `WITH matched AS MATERIALIZED (
+         SELECT id, ref, title, source, content, scope_type, scope_id, created_at
+         ${base} AND to_tsvector('english', coalesce(title,'') || ' ' || content) @@ websearch_to_tsquery('english', $${after})
+         LIMIT ${cap}
+       )
+       SELECT id, ref, title, source, content, scope_type, scope_id, created_at,
+              ts_rank(to_tsvector('english', coalesce(title,'') || ' ' || content), websearch_to_tsquery('english', $${after})) AS score
+       FROM matched
+       ORDER BY score DESC LIMIT ${limit}`;
+}
+
 /** The vector leg's SQL. Exported for the shape pins. */
 export function vectorLegSql(base: string, after: number, k: number, scopes = 1): string {
   const quota = wideBlendQuotaFor(scopes);
@@ -188,16 +219,91 @@ export function vectorLegSql(base: string, after: number, k: number, scopes = 1)
              ${base} AND embedding IS NOT NULL
            ) w WHERE rn <= ${quota}
          )
-         SELECT m.id, m.ref, m.title, m.source, m.content, m.scope_type, m.scope_id, m.created_at
+         SELECT m.id, m.ref, m.title, m.source, m.content, m.scope_type, m.scope_id, m.created_at,
+                (1 - (m.embedding <=> $${after}::vector)) AS cosine_sim
          FROM digby_memory m JOIN scoped s ON s.id = m.id
          ORDER BY m.embedding <=> $${after}::vector LIMIT ${k * 3}`;
   }
   return `WITH scoped AS MATERIALIZED (
            SELECT id ${base} AND embedding IS NOT NULL ORDER BY created_at DESC LIMIT ${memSearchScanCap()}
          )
-         SELECT m.id, m.ref, m.title, m.source, m.content, m.scope_type, m.scope_id, m.created_at
+         SELECT m.id, m.ref, m.title, m.source, m.content, m.scope_type, m.scope_id, m.created_at,
+                (1 - (m.embedding <=> $${after}::vector)) AS cosine_sim
          FROM digby_memory m JOIN scoped s ON s.id = m.id
          ORDER BY m.embedding <=> $${after}::vector LIMIT ${k * 3}`;
+}
+
+// ── Wave-5 P1: dedicated partial halfvec HNSW index for single-scope `code` ──
+// Live RDS EXPLAIN (2026-12-04, 956k-row digby_memory, 165k code rows, 40k-row
+// largest project):
+//   - `prefilter` (MEM_SEARCH_SCAN_CAP=4000) scans 40,000 heap rows (15,887 pages)
+//     to sort by created_at DESC then loads 4,000 × 6 KB TOASTed vectors
+//     (68,707 pages total → p95 1,325 ms, max 3,945 ms) AND silently drops the
+//     oldest 90% of a 40k-chunk repo from semantic search.
+//   - A partial `halfvec(1536)` HNSW index covering `source = 'code'` is ~14×
+//     smaller than the global 7.9 GB `digby_mem_vec_idx` (fits RAM-resident, 6×
+//     higher per-project selectivity) and with pgvector 0.8+ `hnsw.iterative_scan
+//     = 'relaxed_order'` (bounded by max_scan_tuples) searches the FULL repo in
+//     milliseconds without TOAST churn.
+//   - Fails open: while the index is building (`indisvalid = false`), on older
+//     pgvector without `halfvec`/`iterative_scan`, or when a tiny/sparse project
+//     returns < CODE_HALFVEC_MIN_HITS rows, memSearch transparently falls back to
+//     the covering-indexed `prefilter` leg (which uses `digby_mem_scope_src_recency_idx`).
+export const CODE_HALFVEC_HNSW_INDEX = 'digby_mem_code_halfvec_idx';
+export const SCOPE_SRC_RECENCY_INDEX = 'digby_mem_scope_src_recency_idx';
+export const CODE_HALFVEC_EF_SEARCH = 64;
+export const CODE_HALFVEC_MAX_SCAN_TUPLES = 4000;
+export const CODE_HALFVEC_MIN_HITS = 12;
+const CODE_HALFVEC_PROBE_RETRY_MS = 60_000;
+
+export const CODE_HALFVEC_READY_SQL = `SELECT 1 AS ok
+  FROM pg_class c
+  JOIN pg_index i ON i.indexrelid = c.oid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = current_schema()
+    AND c.relname = $1
+    AND i.indisvalid
+    AND i.indisready
+  LIMIT 1`;
+
+let codeHalfvecReadyCache: { ready: boolean; checkedAt: number } | null = null;
+/** Test seam: reset the partial halfvec HNSW index readiness cache. */
+export function _resetCodeHalfvecReadyForTests(): void { codeHalfvecReadyCache = null; }
+
+async function isCodeHalfvecIndexReady(): Promise<boolean> {
+  const now = Date.now();
+  if (codeHalfvecReadyCache) {
+    if (codeHalfvecReadyCache.ready) return true;
+    if (now - codeHalfvecReadyCache.checkedAt < CODE_HALFVEC_PROBE_RETRY_MS) return false;
+  }
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(CODE_HALFVEC_READY_SQL, CODE_HALFVEC_HNSW_INDEX);
+    const ready = Array.isArray(rows) && rows.length > 0;
+    codeHalfvecReadyCache = { ready, checkedAt: now };
+    return ready;
+  } catch {
+    codeHalfvecReadyCache = { ready: false, checkedAt: now };
+    return false;
+  }
+}
+
+/** Pure SQL for the single-scope `code` partial halfvec HNSW leg. Exported for tests. */
+export function codeHalfvecHnswSql(k: number): string {
+  const limit = Math.max(1, k * 3);
+  return `SELECT id, ref, title, source, content, scope_type, scope_id, created_at,
+                 (1 - ((embedding::halfvec(1536)) <=> $3::halfvec(1536))) AS cosine_sim
+          FROM digby_memory
+          WHERE scope_type = $1 AND scope_id = $2 AND source = 'code' AND embedding IS NOT NULL
+          ORDER BY (embedding::halfvec(1536)) <=> $3::halfvec(1536)
+          LIMIT ${limit}`;
+}
+
+/** True when a search shape is eligible for the single-scope `code` partial halfvec HNSW fast path. */
+export function isCodeHalfvecEligible(scopes: MemScope[], opts?: Pick<MemSearchOpts, 'sources' | 'refs'>): boolean {
+  return scopes.length === 1
+    && opts?.sources?.length === 1
+    && opts.sources[0] === 'code'
+    && !(opts.refs && opts.refs.length > 0);
 }
 // 800 → 1200 default, env-tunable (operator iteration 14, 2026-09-25): a
 // DashScope latency wobble tripped the 800 ms floor 4× in one hour (keyword
@@ -346,7 +452,7 @@ const DECAY_HALF_LIFE_DAYS = 14;
 // recency cap keeps search cost flat). User scopes keep the plain cap.
 export const SESSION_SCOPE_MIN_RETENTION_HOURS_DEFAULT = 24;
 export const SESSION_SCOPE_HARD_CAP_DEFAULT = 6000;
-/** audit 2026-10-06 T1-5: session-scope store dedupe off (every chunk stored, as before). */
+/** Session-scope store dedupe kill switch. */
 export function memorySessionDedupeDisabled(): boolean { return process.env.MEMORY_SESSION_DEDUPE_DISABLED === '1'; }
 export function sessionScopeMinRetentionHours(): number {
   const n = Number(process.env.SESSION_SCOPE_MIN_RETENTION_HOURS);
@@ -550,47 +656,64 @@ async function ensureTable(): Promise<void> {
           title text,
           content text NOT NULL,
           embedding vector(1536),
-          created_at timestamptz NOT NULL DEFAULT now()
+          created_at timestamptz NOT NULL DEFAULT now(),
+          last_hit_at timestamptz
         )`,
       ));
-      // Hit-aware eviction: guard ALTER TABLE and non-concurrent CREATE INDEX
-      // with zero-lock pg_catalog DO blocks + 3s lock_timeout so cold boot never
-      // queues behind long-running readers (e.g. nightly pg_dump).
+      // Hit-aware eviction (owner 2026-09-24) + zero-lock guard (2026-12-04 incident):
+      // Bare `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` acquires ACCESS EXCLUSIVE
+      // BEFORE checking column existence, which deadlocks ALL digby_memory queries
+      // behind nightly `pg_dump` (ACCESS SHARE) on any cold boot / probe / restart.
       await prisma.$executeRawUnsafe(guardAddColumnSql(
         'digby_memory',
         'last_hit_at',
         `ALTER TABLE digby_memory ADD COLUMN last_hit_at timestamptz`,
       ));
       await prisma.$executeRawUnsafe(guardCreateIndexSql(
-        'digby_memory',
-        'digby_mem_scope_idx',
+        'digby_memory', 'digby_mem_scope_idx',
         `CREATE INDEX IF NOT EXISTS digby_mem_scope_idx ON digby_memory (scope_type, scope_id)`,
       ));
       await prisma.$executeRawUnsafe(guardCreateIndexSql(
-        'digby_memory',
-        'digby_mem_user_idx',
+        'digby_memory', 'digby_mem_user_idx',
         `CREATE INDEX IF NOT EXISTS digby_mem_user_idx ON digby_memory (user_id)`,
       ));
       await prisma.$executeRawUnsafe(guardCreateIndexSql(
-        'digby_memory',
-        'digby_mem_fts_idx',
+        'digby_memory', 'digby_mem_fts_idx',
         `CREATE INDEX IF NOT EXISTS digby_mem_fts_idx ON digby_memory USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`,
       ));
       try {
         await prisma.$executeRawUnsafe(guardCreateIndexSql(
-          'digby_memory',
-          'digby_mem_vec_idx',
+          'digby_memory', 'digby_mem_vec_idx',
           `CREATE INDEX IF NOT EXISTS digby_mem_vec_idx ON digby_memory USING hnsw (embedding vector_cosine_ops)`,
         ));
       } catch { /* HNSW unavailable on older pgvector — cosine scan still works */ }
-      // Composite scope+source btree: probe pg_indexes first so we never take
-      // ShareUpdateExclusiveLock on a table that already has the index.
+      // Composite scope+source btree + Wave-5 P1 covering recency & partial
+      // halfvec HNSW indexes: probe pg_indexes first (read-only, zero locks) —
+      // even `CREATE INDEX CONCURRENTLY IF NOT EXISTS` takes
+      // ShareUpdateExclusiveLock before checking existence and queues behind
+      // pg_dump. Run sequentially in one fire-and-forget IIFE so a single
+      // process never contends with itself on digby_memory.
       void (async () => {
-        const exists = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+        const hasScopeSrc = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
           PG_INDEX_EXISTS_SQL, 'digby_memory', 'digby_mem_scope_src_idx',
         ).catch(() => []);
-        if (Array.isArray(exists) && exists.length > 0) return;
-        await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_scope_src_idx ON digby_memory (scope_type, scope_id, source)`);
+        if (!(Array.isArray(hasScopeSrc) && hasScopeSrc.length > 0)) {
+          await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_scope_src_idx ON digby_memory (scope_type, scope_id, source)`);
+        }
+        const hasRecency = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+          PG_INDEX_EXISTS_SQL, 'digby_memory', SCOPE_SRC_RECENCY_INDEX,
+        ).catch(() => []);
+        if (!(Array.isArray(hasRecency) && hasRecency.length > 0)) {
+          await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_scope_src_recency_idx ON digby_memory (scope_type, scope_id, source, created_at DESC) INCLUDE (id) WHERE embedding IS NOT NULL`)
+            .catch((err: any) => logger.warn(`unified-memory: recency covering index build skipped this process (non-fatal): ${err?.message ?? err}`));
+        }
+        const hasCodeHalfvec = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+          PG_INDEX_EXISTS_SQL, 'digby_memory', CODE_HALFVEC_HNSW_INDEX,
+        ).catch(() => []);
+        if (!(Array.isArray(hasCodeHalfvec) && hasCodeHalfvec.length > 0)) {
+          await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_code_halfvec_idx ON digby_memory USING hnsw ((embedding::halfvec(1536)) halfvec_cosine_ops) WHERE source = 'code' AND embedding IS NOT NULL`)
+            .catch((err: any) => logger.warn(`unified-memory: code halfvec HNSW index build skipped this process (non-fatal): ${err?.message ?? err}`));
+        }
       })().catch((err: any) => logger.warn(`unified-memory: composite scope/source index build skipped this process (non-fatal): ${err?.message ?? err}`));
       // Cold tier (owner 2026-10-20 "archive instead of delete", memory-archive.ts).
       // Never throws: an archive that cannot be created leaves the hot store
@@ -611,7 +734,7 @@ type ArchiveState = 'unknown' | 'ready' | 'failed';
 let archiveState: ArchiveState = 'unknown';
 let archiveFallbackNoticed = false;
 /** Test seam: forget the table + archive readiness so the next op re-runs the DDL. */
-export function __resetMemoryTablesForTests(): void { tableReady = null; archiveState = 'unknown'; archiveFallbackNoticed = false; }
+export function __resetMemoryTablesForTests(): void { tableReady = null; archiveState = 'unknown'; archiveFallbackNoticed = false; codeHalfvecReadyCache = null; }
 
 async function ensureArchiveTable(): Promise<void> {
   try {
@@ -701,8 +824,7 @@ export async function memStore(
     // is already stored in THIS session under the same (source, ref) is skipped
     // (counted as stored — it IS in memory; read at write time, so a row the
     // cap already evicted is stored again). Within-batch repeats collapse too.
-    // Fail-open: a lookup error stores everything. Kill switch
-    // MEMORY_SESSION_DEDUPE_DISABLED=1.
+    // Fail-open: a lookup error stores everything. Kill switch MEMORY_SESSION_DEDUPE_DISABLED=1.
     let deduped = 0;
     if (scope.type === 'session' && !memorySessionDedupeDisabled()) {
       const hashOf = (r: { ref: string; content: string }) => `${r.ref}\u0000${crypto.createHash('md5').update(r.content).digest('hex')}`;
@@ -799,6 +921,60 @@ export function memQueryText(query: string): string {
 }
 
 /**
+ * SYNAPSE Dual-Stage Cognitive Gating + Lateral Inhibition (Phase 4 SOTA).
+ *
+ * Calibrated empirically on DashScope `text-embedding-v4` + `qwen3-rerank`
+ * against production queries:
+ *   - Stage 1 (bi-encoder cosine floor): drops unrelated vector rows BEFORE RRF
+ *     so small scopes (e.g. 4 rows total) never force off-topic decisions into
+ *     unrelated turns, and timeouts/breaker fallbacks stay clean.
+ *   - Stage 2 (cross-encoder verification + lateral inhibition): ALWAYS runs on
+ *     auto-injected purposes whenever `rows.length > 0` (even when `rows.length <= k`,
+ *     closing the historical bypass where ≤k rows skipped reranking entirely).
+ *     Drops hits below `minRerank` AND suppresses weak secondary distractors
+ *     when a strong primary hit (`>= lateralFloor`) dominates.
+ *
+ * Explicit tool searches (`search_memory`, `code_index`, unlabeled callers) keep
+ * broad recall untouched.
+ */
+export interface AutoInjectRelevanceGate {
+  minCosine: number;
+  minRerank: number;
+  lateralFloor: number;
+  lateralRatio: number;
+}
+
+export const AUTO_INJECT_RELEVANCE_GATES: Record<string, AutoInjectRelevanceGate> = {
+  project_learnings: { minCosine: 0.44, minRerank: 0.48, lateralFloor: 0.65, lateralRatio: 0.45 },
+  plain_chat_learnings: { minCosine: 0.44, minRerank: 0.48, lateralFloor: 0.65, lateralRatio: 0.45 },
+  fleet_learnings: { minCosine: 0.42, minRerank: 0.45, lateralFloor: 0.65, lateralRatio: 0.45 },
+  episodic: { minCosine: 0.38, minRerank: 0.35, lateralFloor: 0.65, lateralRatio: 0.45 },
+};
+
+/**
+ * Pure Stage-2 cross-encoder threshold + lateral-inhibition filter. Exported for tests.
+ */
+export function filterRerankedHitsByGate<T extends { source?: string }>(
+  pool: T[],
+  ranked: Array<{ index: number; score: number }>,
+  gate: AutoInjectRelevanceGate,
+  query: string,
+): T[] {
+  const scored = ranked
+    .map((r) => ({ row: pool[r.index], rawScore: Number(r.score ?? 0) }))
+    .filter((v): v is { row: T; rawScore: number } => Boolean(v.row));
+  if (!scored.length) return [];
+  const topScore = Math.max(...scored.map((s) => s.rawScore));
+  const lateralCut = topScore >= gate.lateralFloor ? topScore * gate.lateralRatio : 0;
+  const effectiveFloor = Math.max(gate.minRerank, lateralCut);
+  return scored
+    .filter((v) => v.rawScore >= effectiveFloor)
+    .map((v) => ({ row: v.row, finalScore: v.rawScore * sourcePrior(v.row.source || '', query) }))
+    .sort((a, b) => b.finalScore - a.finalScore)
+    .map((v) => v.row);
+}
+
+/**
  * Hybrid search across one or more scopes. Vector + FTS legs both run, RRF
  * fusion, age decay, rerank. `sources` optionally filters (e.g. only 'code').
  */
@@ -833,6 +1009,26 @@ export async function memSearch(
     const base = `FROM digby_memory WHERE (${scopeCond})${srcCond}`;
     const after = scopeParams.length + 1; // index of the query/vector param
 
+    // Start the primary FTS leg concurrently with the semantic leg (embed +
+    // vector SQL): FTS does not depend on the query embedding, so running both
+    // in parallel overlaps ~embedMs + vecMs with the keyword query while the
+    // zero-row OR retry below still waits for BOTH legs before deciding.
+    const ftsSql = ftsLegSql(base, after, k);
+    const primaryFtsQuery = ftsQueryFor(query);
+    const ftsPrimaryP: Promise<any[]> = (async () => {
+      const tF = Date.now();
+      try {
+        // websearch_to_tsquery: plainto semantics on plain text, but understands
+        // the OR keyword ftsQueryFor emits for long queries (see its docstring).
+        return await prisma.$queryRawUnsafe(ftsSql, ...scopeParams, primaryFtsQuery, ...srcParams);
+      } catch (e: any) {
+        logger.warn(`unified-memory: keyword leg failed: ${e.message}`);
+        return [];
+      } finally {
+        timing.ftsMs = Date.now() - tF;
+      }
+    })();
+
     let vecRows: any[] = [];
     try {
       const tE = Date.now();
@@ -860,9 +1056,37 @@ export async function memSearch(
       timing.embedMs = Date.now() - tE;
       if (qe) {
         const tV = Date.now();
-        vecRows = await prisma.$queryRawUnsafe(vectorLegSql(base, after, k, scopes.length), ...scopeParams, `[${qe.join(',')}]`, ...srcParams);
+        const vecLiteral = `[${qe.join(',')}]`;
+        let usedCodeHalfvec = false;
+        if (isCodeHalfvecEligible(scopes, opts) && typeof (prisma as any).$transaction === 'function' && await isCodeHalfvecIndexReady()) {
+          try {
+            const vecLimit = Math.max(1, k * 3);
+            const minSatisfied = Math.min(vecLimit, CODE_HALFVEC_MIN_HITS);
+            const hnswRows = await (prisma as any).$transaction(async (tx: any) => {
+              await tx.$executeRawUnsafe(`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
+              await tx.$executeRawUnsafe(`SET LOCAL hnsw.ef_search = ${CODE_HALFVEC_EF_SEARCH}`);
+              await tx.$executeRawUnsafe(`SET LOCAL hnsw.max_scan_tuples = ${CODE_HALFVEC_MAX_SCAN_TUPLES}`);
+              await tx.$executeRawUnsafe(`SET LOCAL enable_sort = off`);
+              await tx.$executeRawUnsafe(`SET LOCAL enable_bitmapscan = off`);
+              await tx.$executeRawUnsafe(`SET LOCAL enable_seqscan = off`);
+              return tx.$queryRawUnsafe(codeHalfvecHnswSql(k), scopes[0].type, scopes[0].id, vecLiteral);
+            }, { timeout: 10_000 });
+            if (Array.isArray(hnswRows) && hnswRows.length >= minSatisfied) {
+              vecRows = [...hnswRows].sort((a, b) => (Number(b?.cosine_sim) || 0) - (Number(a?.cosine_sim) || 0));
+              usedCodeHalfvec = true;
+            }
+          } catch (hnswErr: any) {
+            codeHalfvecReadyCache = { ready: false, checkedAt: Date.now() };
+            logger.debug(`unified-memory: code halfvec HNSW fast path skipped (falling back to prefilter): ${hnswErr?.message ?? hnswErr}`);
+          }
+        }
+        if (!usedCodeHalfvec) {
+          vecRows = await prisma.$queryRawUnsafe(vectorLegSql(base, after, k, scopes.length), ...scopeParams, vecLiteral, ...srcParams);
+        }
         timing.vecMs = Date.now() - tV;
-        timing.vecShape = wideBlendQuotaFor(scopes.length) !== undefined ? 'prefilter+quota' : 'prefilter';
+        timing.vecShape = usedCodeHalfvec
+          ? 'code_halfvec_hnsw'
+          : (wideBlendQuotaFor(scopes.length) !== undefined ? 'prefilter+quota' : 'prefilter');
       } else if (!timing.embedFailed) {
         // embedTexts resolved without a vector and did not throw — the same
         // degradation class as a throw, minus the noise.
@@ -873,83 +1097,103 @@ export async function memSearch(
       logger.warn(`unified-memory: semantic leg failed (keyword leg still runs): ${e.message}`);
     }
     let ftsRows: any[] = [];
-    const tF = Date.now();
-    try {
-      // websearch_to_tsquery: plainto semantics on plain text, but understands
-      // the OR keyword ftsQueryFor emits for long queries (see its docstring).
-      const ftsSql = `SELECT id, ref, title, source, content, scope_type, scope_id, created_at,
-                ts_rank(to_tsvector('english', coalesce(title,'') || ' ' || content), websearch_to_tsquery('english', $${after})) AS score
-         ${base} AND to_tsvector('english', coalesce(title,'') || ' ' || content) @@ websearch_to_tsquery('english', $${after})
-         ORDER BY score DESC LIMIT ${k * 3}`;
-      ftsRows = await prisma.$queryRawUnsafe(ftsSql, ...scopeParams, ftsQueryFor(query), ...srcParams);
-      // ── ZERO-ROW OR RETRY (ticket ba3d62cf, 2026-11-01) ────────────────────
-      // A ≤160-char query goes into websearch_to_tsquery VERBATIM, and that
-      // function ANDs every term — so one token absent from every stored row
-      // returns ZERO keyword rows even for a strong subject match ("…latest
-      // numbers" against a SERP row that never says "numbers").
-      //
-      // THREE GUARDS, and they are what make this safe rather than merely
-      // small. Reviewer finding B2 (2026-11-01): gating only on `ftsRows`
-      // widens ANY search whose keyword leg missed — including a HEALTHY one
-      // whose semantic leg answered — pushing OR rows into `rrfFuse` and able
-      // to displace a vector-only top hit. So the gate is the WHOLE LADDER
-      // being empty, which is exactly the precondition for the raw-fallback
-      // rescue this exists to prevent:
-      //   1. `!vecRows.length` — the semantic leg contributed nothing. A search
-      //      that already has vector rows returns them untouched; this cannot
-      //      reorder or dilute a single healthy result.
-      //   2. `!ftsRows.length` — the precise AND form matched nothing.
-      //   3. the OR text DIFFERS from the text already tried. `ftsQueryFor`
-      //      already emits OR-joined tokens for >160-char queries, and a
-      //      single-token query ORs to itself — re-issuing an identical
-      //      statement is a guaranteed-empty scan plus a `ts_rank` sort on the
-      //      largest scopes (reviewer finding B1). Skip those; the retry only
-      //      ever runs when the query is genuinely in the AND-only class.
-      //
-      // Bounded: at most ONE extra statement per search, never a loop.
-      const ftsOr = vecRows.length || ftsRows.length
-        ? null
-        : (() => { const o = ftsQueryOrFor(query); return o && o !== ftsQueryFor(query) ? o : null; })();
-      if (ftsOr) {
+    ftsRows = await ftsPrimaryP;
+    // ── ZERO-ROW OR RETRY (ticket ba3d62cf, 2026-11-01) ────────────────────
+    // A ≤160-char query goes into websearch_to_tsquery VERBATIM, and that
+    // function ANDs every term — so one token absent from every stored row
+    // returns ZERO keyword rows even for a strong subject match ("…latest
+    // numbers" against a SERP row that never says "numbers").
+    //
+    // THREE GUARDS, and they are what make this safe rather than merely
+    // small. Reviewer finding B2 (2026-11-01): gating only on `ftsRows`
+    // widens ANY search whose keyword leg missed — including a HEALTHY one
+    // whose semantic leg answered — pushing OR rows into `rrfFuse` and able
+    // to displace a vector-only top hit. So the gate is the WHOLE LADDER
+    // being empty, which is exactly the precondition for the raw-fallback
+    // rescue this exists to prevent:
+    //   1. `!vecRows.length` — the semantic leg contributed nothing. A search
+    //      that already has vector rows returns them untouched; this cannot
+    //      reorder or dilute a single healthy result.
+    //   2. `!ftsRows.length` — the precise AND form matched nothing.
+    //   3. the OR text DIFFERS from the text already tried. `ftsQueryFor`
+    //      already emits OR-joined tokens for >160-char queries, and a
+    //      single-token query ORs to itself — re-issuing an identical
+    //      statement is a guaranteed-empty scan plus a `ts_rank` sort on the
+    //      largest scopes (reviewer finding B1). Skip those; the retry only
+    //      ever runs when the query is genuinely in the AND-only class.
+    //
+    // Bounded: at most ONE extra statement per search, never a loop.
+    const ftsOr = vecRows.length || ftsRows.length
+      ? null
+      : (() => { const o = ftsQueryOrFor(query); return o && o !== primaryFtsQuery ? o : null; })();
+    if (ftsOr) {
+      const tOr = Date.now();
+      try {
         ftsRows = await prisma.$queryRawUnsafe(ftsSql, ...scopeParams, ftsOr, ...srcParams);
         timing.ftsOrRetry = ftsRows.length ? 'hit' : 'empty';
+      } catch (e: any) {
+        logger.warn(`unified-memory: keyword leg failed: ${e.message}`);
+      } finally {
+        timing.ftsMs = (Number(timing.ftsMs) || 0) + (Date.now() - tOr);
       }
-    } catch (e: any) {
-      logger.warn(`unified-memory: keyword leg failed: ${e.message}`);
     }
-    timing.ftsMs = Date.now() - tF;
+
+    const relevanceGate = opts?.purpose ? AUTO_INJECT_RELEVANCE_GATES[opts.purpose] : undefined;
+    // Stage 1 (bi-encoder cosine floor): drop low-cosine vector candidates on
+    // auto-injected purposes before RRF fusion. Only filters rows carrying a
+    // finite numeric `cosine_sim` (live Postgres always returns it; synthetic
+    // mock rows omitting it pass through to Stage 2 untouched).
+    if (relevanceGate && vecRows.length > 0) {
+      const beforeVec = vecRows.length;
+      vecRows = vecRows.filter((r) => {
+        const sim = r?.cosine_sim !== undefined && r?.cosine_sim !== null ? Number(r.cosine_sim) : NaN;
+        return !Number.isFinite(sim) || sim >= relevanceGate.minCosine;
+      });
+      if (vecRows.length < beforeVec) {
+        timing.cosineFiltered = beforeVec - vecRows.length;
+      }
+    }
 
     const now = Date.now();
     let rows: any[] = rrfFuse([vecRows, ftsRows])
       .map(r => ({ ...r, fused: r.rrf * ageDecayFactor(r.created_at, now) * sourcePrior(r.source, query) }))
       .sort((a, b) => b.fused - a.fused);
-    if (rows.length > k && remaining() < RERANK_MIN_REMAINING_MS) {
+    const shouldRerank = relevanceGate ? rows.length > 0 : rows.length > k;
+    if (shouldRerank && remaining() < RERANK_MIN_REMAINING_MS) {
       // Time-boxed: too little budget left for the rerank round trip — the
       // fused RRF order IS a ranked answer; returning it beats returning [].
       timing.rerankSkipped = true;
       rows = rows.slice(0, k);
-    } else if (rows.length > k && embedBreakerIsOpen()) {
+    } else if (shouldRerank && embedBreakerIsOpen()) {
       // Same outage class (FO f185): the vendor's cross-encoder is down with
       // its embed endpoint — the fused RRF order answers without the doomed
       // round trip.
       timing.rerankSkipped = true;
       timing.rerankBreaker = 'open';
       rows = rows.slice(0, k);
-    } else if (rows.length > k) {
+    } else if (shouldRerank) {
       const pool = rows.slice(0, Math.max(k * 2, 12));
       const tR = Date.now();
       const rerankTimeout = timebox === undefined ? undefined : Math.max(EMBED_MIN_TIMEOUT_MS, Math.floor(remaining() - 100));
-      const ranked = await rerankTexts(embedQuery, pool.map(r => `${r.title ? r.title + '\n' : ''}${r.content}`), k, rerankTimeout === undefined ? undefined : { timeoutMs: rerankTimeout });
+      const ranked = await rerankTexts(embedQuery, pool.map(r => `${r.title ? r.title + '\n' : ''}${r.content}`), Math.min(k, pool.length), rerankTimeout === undefined ? undefined : { timeoutMs: rerankTimeout });
       timing.rerankMs = Date.now() - tR;
       if (ranked && ranked.length) {
-        // The cross-encoder's rank is the primary signal; the source prior is
-        // carried through so a verbatim source chunk beats a compaction
-        // summary on a near-tie for fact-retrieval queries (ticket 7852814c).
-        rows = ranked
-          .map((r, pos) => ({ row: pool[r.index], score: (1 / (pos + 1)) * sourcePrior(pool[r.index]?.source, query) }))
-          .filter(v => v.row)
-          .sort((a, b) => b.score - a.score)
-          .map(v => v.row);
+        if (relevanceGate) {
+          const beforeGate = ranked.length;
+          rows = filterRerankedHitsByGate(pool, ranked, relevanceGate, query);
+          if (rows.length < beforeGate) {
+            timing.rerankFiltered = beforeGate - rows.length;
+          }
+        } else {
+          // The cross-encoder's rank is the primary signal; the source prior is
+          // carried through so a verbatim source chunk beats a compaction
+          // summary on a near-tie for fact-retrieval queries (ticket 7852814c).
+          rows = ranked
+            .map((r, pos) => ({ row: pool[r.index], score: (1 / (pos + 1)) * sourcePrior(pool[r.index]?.source, query) }))
+            .filter(v => v.row)
+            .sort((a, b) => b.score - a.score)
+            .map(v => v.row);
+        }
       } else {
         rows = rows.slice(0, k);
       }
@@ -1015,8 +1259,27 @@ export async function authorizedMemScopes(userId: string, scopes: MemScope[]): P
   if (!userId || !scopes?.length) return [];
   try {
     const chatIds = [...new Set(scopes.filter(s => (s.type === 'session' || s.type === 'chat') && s.id).map(s => s.id))];
-    const chatRows: Array<{ id: string; userId: string; projectId: string | null }> = chatIds.length
-      ? await prisma.crossModelChat.findMany({ where: { id: { in: chatIds } }, select: { id: true, userId: true, projectId: true } })
+    const chatRows: Array<{
+      id: string;
+      userId: string;
+      projectId: string | null;
+      ghostMode?: boolean | null;
+      isSupervisor?: boolean | null;
+      isProjectSupervisor?: boolean | null;
+      namedAgentId?: string | null;
+    }> = chatIds.length
+      ? await prisma.crossModelChat.findMany({
+          where: { id: { in: chatIds } },
+          select: {
+            id: true,
+            userId: true,
+            projectId: true,
+            ghostMode: true,
+            isSupervisor: true,
+            isProjectSupervisor: true,
+            namedAgentId: true,
+          },
+        })
       : [];
     const chatById = new Map(chatRows.map(c => [c.id, c]));
 
@@ -1037,7 +1300,15 @@ export async function authorizedMemScopes(userId: string, scopes: MemScope[]): P
       else if (s.type === 'user') ok = s.id === userId;
       else if (s.type === 'session' || s.type === 'chat') {
         const chat = chatById.get(s.id);
-        ok = !!chat && (chat.userId === userId || (!!chat.projectId && authorized.has(chat.projectId)));
+        // Wave-9 F2: private ghost chats, supervisor chats, and named-agent chats
+        // are strictly owner-only — project membership never grants read access.
+        const ownerOnly = Boolean(
+          chat?.ghostMode || chat?.isSupervisor || chat?.isProjectSupervisor || chat?.namedAgentId,
+        );
+        ok = !!chat && (
+          chat.userId === userId ||
+          (!ownerOnly && !!chat.projectId && authorized.has(chat.projectId))
+        );
       }
       const key = `${s.type}:${s.id}`;
       if (ok && !seen.has(key)) { seen.add(key); out.push({ type: s.type, id: s.id }); }
@@ -1269,7 +1540,12 @@ export async function memSearchProjectsBlended(
   // blendOwned is explicitly requested and there are NO primaries, the caller's
   // OWNED projects alone form the scope (still fail-closed: ownedProjectIds
   // returns only crossmodel_projects.userId === caller).
-  if (opts?.blendOwned && ((primaries.length && (await ownsAllProjects(userId, primaries))) || !primaries.length)) {
+  // Only widen to owned projects when the caller explicitly requested NO
+  // primaries (`primaryIds.length === 0`, e.g. projectless Fleet Supervisor /
+  // plain chat). If explicit `primaryProjectIds` all failed authorization
+  // (`primaryIds.length > 0 && primaries.length === 0`), fail closed — NEVER
+  // silently widen to all owned projects.
+  if (opts?.blendOwned && ((primaries.length > 0 && (await ownsAllProjects(userId, primaries))) || primaryIds.length === 0)) {
     const cap = Math.min(BLEND_OWNED_PROJECT_CAP, Math.max(1, opts.ownedCap ?? BLEND_OWNED_PROJECT_CAP));
     others = (await ownedProjectIds(userId, { exclude: primaryIds, limit: cap, ...(opts.excludeUserSpace ? { excludeUserSpace: true } : {}) })).filter(id => !primarySet.has(id));
   }
@@ -1402,15 +1678,23 @@ export async function enforceScopeCap(scope: MemScope, cap: number, source?: str
       deleted = await prisma.$executeRawUnsafe(deleteSql, ...params);
     }
     // 2026-09-22 audit: rows past the cap were deleted with no record at all.
+    // OBS-1g (goal bce3c529, 2026-12-01): the row writer (memory/
+    // memory-scope-evicted-metric.ts) coalesces 1-in-N per
+    // (scopeType:scopeId:source:reason) with VALUE ACCUMULATION (readers SUM
+    // value), mass-eviction anomaly rows landing untouched, `sampledEvery`
+    // stamped, suppressed events tapping OTLP. Kill switch:
+    // MEMORY_SCOPE_EVICTED_METRIC_SAMPLE_EVERY=1 restores full fidelity.
     if (typeof deleted === 'number' && deleted > 0) {
-      void import('../platform/loop-metrics.service')
-        .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
-          kind: LOOP_METRIC_KINDS.MEMORY_SCOPE_EVICTED,
+      void import('./memory-scope-evicted-metric')
+        .then((m) => m.recordMemoryScopeEvictedMetric({
           sessionId: scope.type === 'session' ? scope.id : undefined,
-          value: deleted,
-          unit: 'rows',
-          // reason is ALWAYS stamped (operator iteration 14, 2026-09-25): 307 scope-wide session evictions/24 h carried no reason, so the audit could not tell the total-cap tier from a source cap.
-          meta: { scopeType: scope.type, scopeId: scope.id, ...(source ? { source } : {}), cap, reason, ...(minAge > 0 ? { minAgeHours: minAge } : {}), ...(opts?.hitAware ? { hitAware: true } : {}), ...(opts?.tiered ? { tiered: true } : {}), ...(archived ? { archived: true } : {}), ...(archiveFailed ? { archiveFailed: true } : {}) },
+          scopeType: scope.type,
+          scopeId: scope.id,
+          source,
+          reason,
+          cap,
+          deleted,
+          extraMeta: { ...(minAge > 0 ? { minAgeHours: minAge } : {}), ...(opts?.hitAware ? { hitAware: true } : {}), ...(opts?.tiered ? { tiered: true } : {}), ...(archived ? { archived: true } : {}), ...(archiveFailed ? { archiveFailed: true } : {}) },
         }))
         .catch(() => {});
     }
@@ -1427,6 +1711,28 @@ export async function memClear(scope: MemScope): Promise<void> {
     await prisma.$executeRawUnsafe(`DELETE FROM digby_memory WHERE scope_type = $1 AND scope_id = $2`, scope.type, scope.id);
   } catch { /* nothing to clear */ }
   await purgeArchive(ARCHIVE_PURGE_SCOPE_SQL, scope.type, scope.id);
+}
+
+const MEM_CLEAR_SCOPES_BATCH = 500;
+/**
+ * Drop rows for many scopes of the SAME type (e.g. account deletion purging
+ * owned sessions / projects) in bounded batches, purging both hot
+ * (`digby_memory`) and cold (`digby_memory_archive`). Best-effort.
+ */
+export async function memClearScopes(type: MemScopeType, ids: string[]): Promise<void> {
+  const unique = [...new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+  if (!unique.length) return;
+  try { await ensureTable(); } catch { /* still attempt archive purge */ }
+  for (let i = 0; i < unique.length; i += MEM_CLEAR_SCOPES_BATCH) {
+    const chunkIds = unique.slice(i, i + MEM_CLEAR_SCOPES_BATCH);
+    try {
+      await prisma.$executeRawUnsafe(
+        `DELETE FROM digby_memory WHERE scope_type = $1 AND scope_id = ANY($2::text[])`,
+        type, chunkIds,
+      );
+    } catch { /* nothing to clear */ }
+    await purgeArchive(ARCHIVE_PURGE_SCOPES_SQL, type, chunkIds);
+  }
 }
 
 /**
@@ -1492,6 +1798,72 @@ export async function memDeleteRefs(scope: MemScope, source: string, refs: strin
   }
   await purgeArchive(ARCHIVE_PURGE_REFS_SQL, scope.type, scope.id, source, keys);
   return deleted;
+}
+
+/**
+ * Wave-10 P1-2: Delete user-scoped rows matching `predicate` across BOTH the hot
+ * `digby_memory` table AND the cold `digby_memory_archive` table using raw SQL
+ * (`digby_memory` is a runtime-managed table, not a Prisma model). Best-effort;
+ * never throws.
+ */
+export async function memDeleteMatchingUserRows(
+  userId: string,
+  predicate: (row: { title: string | null; content: string }) => boolean,
+  opts?: { sources?: string[]; limit?: number },
+): Promise<{ hotDeleted: number; archiveDeleted: number }> {
+  if (!userId || typeof predicate !== 'function') return { hotDeleted: 0, archiveDeleted: 0 };
+  const sources = Array.isArray(opts?.sources) && opts!.sources.length > 0 ? opts!.sources : ['conversation'];
+  const limit = Math.max(1, Math.min(2000, Math.floor(opts?.limit ?? 1000)));
+  let hotDeleted = 0;
+  let archiveDeleted = 0;
+  try {
+    await ensureTable();
+    const hotRows = await prisma.$queryRawUnsafe<Array<{ id: string; title: string | null; content: string }>>(
+      `SELECT id, title, content
+       FROM digby_memory
+       WHERE scope_type = 'user' AND scope_id = $1 AND source = ANY($2::text[])
+       ORDER BY created_at DESC
+       LIMIT $3`,
+      userId, sources, limit,
+    );
+    const badHotIds = (Array.isArray(hotRows) ? hotRows : [])
+      .filter((r) => predicate({ title: r?.title ?? null, content: String(r?.content ?? '') }))
+      .map((r) => r.id);
+    if (badHotIds.length > 0) {
+      const n = await prisma.$executeRawUnsafe(
+        `DELETE FROM digby_memory WHERE id = ANY($1::text[])`,
+        badHotIds,
+      );
+      hotDeleted = typeof n === 'number' ? n : badHotIds.length;
+    }
+  } catch {
+    /* best-effort */
+  }
+  if (archiveState === 'ready' && !memoryArchiveDisabled()) {
+    try {
+      const archRows = await prisma.$queryRawUnsafe<Array<{ id: string; title: string | null; content: string }>>(
+        `SELECT id, title, content
+         FROM digby_memory_archive
+         WHERE scope_type = 'user' AND scope_id = $1 AND source = ANY($2::text[])
+         ORDER BY archived_at DESC
+         LIMIT $3`,
+        userId, sources, limit,
+      );
+      const badArchIds = (Array.isArray(archRows) ? archRows : [])
+        .filter((r) => predicate({ title: r?.title ?? null, content: String(r?.content ?? '') }))
+        .map((r) => r.id);
+      if (badArchIds.length > 0) {
+        const n = await prisma.$executeRawUnsafe(
+          `DELETE FROM digby_memory_archive WHERE id = ANY($1::text[])`,
+          badArchIds,
+        );
+        archiveDeleted = typeof n === 'number' ? n : badArchIds.length;
+      }
+    } catch {
+      /* best-effort */
+    }
+  }
+  return { hotDeleted, archiveDeleted };
 }
 
 /**

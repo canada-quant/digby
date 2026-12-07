@@ -199,6 +199,29 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       const ms = await import('../microsoft/microsoft-graph');
       if (!isWrite) return await ms.runMicrosoftRead(userId, name, args);
       const r = await ms.runMicrosoftWrite(userId, name, args);
+      if (r.ok) {
+        if (name === 'outlook_create_draft') {
+          void import('../memory/writing-style-calibration')
+            .then((m) => m.recordStagedDraftBaseline({
+              userId,
+              draftId: typeof r.ids?.draftId === 'string' ? r.ids.draftId : null,
+              subject: S(args?.subject),
+              body: S(args?.body),
+              provider: 'microsoft',
+            }))
+            .catch(() => undefined);
+        } else if (name === 'outlook_send_mail') {
+          void import('../memory/writing-style-calibration')
+            .then((m) => m.calibrateStyleFromDraftEditOrSend({
+              userId,
+              draftId: args?.draftId ? S(args.draftId) : null,
+              subject: S(args?.subject),
+              editedBody: S(args?.body),
+              consumeBaseline: true,
+            }))
+            .catch(() => undefined);
+        }
+      }
       return JSON.stringify({ ok: r.ok, tool: name, ...(r.account ? { account: r.account } : {}), ...(r.reason ? { reason: r.reason } : {}), ids: r.ids ?? {}, message: r.text }, null, 1);
     } catch (e: any) {
       return isWrite
@@ -228,7 +251,47 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           meta: { tool: name, ok: r.ok, ...(r.ok ? {} : { reason: r.reason ?? (reasonMatch ? 'resolution' : 'call_failed') }), ...(r.account ? { account: r.account } : {}) },
         });
       } catch { /* telemetry must never break the tool */ }
-      return googleWriteEnvelope(name, r);
+      const envelope = googleWriteEnvelope(name, r);
+      if (r.ok) {
+        if (name === 'gmail_create_draft') {
+          const trimmed = String(r.text ?? '').trim();
+          const draftId = /\bdraftId ([A-Za-z0-9_-]{3,})/.exec(r.text)?.[1]
+            ?? (/^[A-Za-z0-9_-]{3,}$/.test(trimmed) ? trimmed : null);
+          void import('../memory/writing-style-calibration')
+            .then((m) => m.recordStagedDraftBaseline({
+              userId,
+              draftId,
+              subject: S(params.subject),
+              body: S(params.body),
+              provider: 'google',
+            }))
+            .catch(() => undefined);
+        } else if (name === 'gmail_manage_draft') {
+          const action = S(params.action).trim().toLowerCase();
+          if ((action === 'update' || action === 'send') && S(params.body).trim()) {
+            void import('../memory/writing-style-calibration')
+              .then((m) => m.calibrateStyleFromDraftEditOrSend({
+                userId,
+                draftId: S(params.draftId),
+                subject: params.subject ? S(params.subject) : null,
+                editedBody: S(params.body),
+                consumeBaseline: action === 'send',
+              }))
+              .catch(() => undefined);
+          }
+        } else if (name === 'gmail_send_email') {
+          void import('../memory/writing-style-calibration')
+            .then((m) => m.calibrateStyleFromDraftEditOrSend({
+              userId,
+              draftId: params.draftId ? S(params.draftId) : null,
+              subject: S(params.subject),
+              editedBody: S(params.body),
+              consumeBaseline: true,
+            }))
+            .catch(() => undefined);
+        }
+      }
+      return envelope;
     } catch (e: any) {
       // Always resolves to a string — the executor contract every connector keeps.
       return googleWriteEnvelope(name, { ok: false, text: `Google ${name} failed: ${String(e?.message ?? e).slice(0, 200)}` });

@@ -49,6 +49,8 @@ export function createFactVersionTable() {
     if (where.userId !== undefined && r.userId !== where.userId) return false;
     if (!keyMatches(r.key, where.key)) return false;
     if ('validTo' in where && where.validTo === null && r.validTo !== null) return false;
+    if (where.endedReason !== undefined && r.endedReason !== where.endedReason) return false;
+    if (where.replacedBy !== undefined && !keyMatches(r.replacedBy ?? '', where.replacedBy)) return false;
     if (where.id && Array.isArray(where.id.in) && !where.id.in.includes(r.id)) return false;
     return true;
   };

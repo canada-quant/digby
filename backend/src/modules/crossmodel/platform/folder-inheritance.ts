@@ -134,17 +134,39 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 /**
  * Merge two JSON values where `nearer` comes from a folder CLOSER to the leaf:
  * plain objects merge key-wise (nearer wins conflicts, recursing into nested
- * objects); arrays concatenate root→leaf (farther first); anything else the
- * nearer value wins outright.
+ * objects); arrays concatenate root→leaf by default or leaf→root with
+ * deduplication when `arrayOrder === 'leaf-first'` (so newest-first child
+ * decisions/openItems are never eclipsed by parent items on `.slice(0, N)`);
+ * anything else the nearer value wins outright.
  */
-function mergeNearest(base: unknown, nearer: unknown): unknown {
+function mergeNearest(
+  base: unknown,
+  nearer: unknown,
+  arrayOrder: 'root-first' | 'leaf-first' = 'root-first',
+): unknown {
   if (Array.isArray(base) || Array.isArray(nearer)) {
-    return [...(Array.isArray(base) ? base : []), ...(Array.isArray(nearer) ? nearer : [])];
+    const baseArr = Array.isArray(base) ? base : [];
+    const nearerArr = Array.isArray(nearer) ? nearer : [];
+    if (arrayOrder === 'leaf-first') {
+      const merged = [...nearerArr, ...baseArr];
+      const seen = new Set<string>();
+      const out: unknown[] = [];
+      for (const item of merged) {
+        if (typeof item === 'string') {
+          const key = item.trim().toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        out.push(item);
+      }
+      return out;
+    }
+    return [...baseArr, ...nearerArr];
   }
   if (isPlainObject(base) && isPlainObject(nearer)) {
     const out: Record<string, unknown> = { ...base };
     for (const [k, v] of Object.entries(nearer)) {
-      out[k] = k in out ? mergeNearest(out[k], v) : v;
+      out[k] = k in out ? mergeNearest(out[k], v, arrayOrder) : v;
     }
     return out;
   }
@@ -154,13 +176,18 @@ function mergeNearest(base: unknown, nearer: unknown): unknown {
 /**
  * Merge store states root→leaf (pass states ordered root first). Nulls are
  * skipped; all-null → null. Nearest-ancestor wins scalar key conflicts;
- * arrays concatenate root→leaf.
+ * arrays concatenate root→leaf by default or leaf→root when `opts.arrayOrder`
+ * is `'leaf-first'`.
  */
-export function mergeNearestWins<T>(states: Array<T | null>): T | null {
+export function mergeNearestWins<T>(
+  states: Array<T | null>,
+  opts?: { arrayOrder?: 'root-first' | 'leaf-first' },
+): T | null {
+  const arrayOrder = opts?.arrayOrder ?? 'root-first';
   let acc: unknown = null;
   for (const s of states) {
     if (s === null || s === undefined) continue;
-    acc = acc === null ? s : mergeNearest(acc, s);
+    acc = acc === null ? s : mergeNearest(acc, s, arrayOrder);
   }
   return acc as T | null;
 }
@@ -182,5 +209,5 @@ export async function getMergedProjectStoreState<T>(
   const states = await Promise.all(
     ids.map((id) => storeGet<T>([id, kind], 'state').catch(() => null)),
   );
-  return mergeNearestWins(states);
+  return mergeNearestWins(states, { arrayOrder: kind === 'context' ? 'leaf-first' : 'root-first' });
 }

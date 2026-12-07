@@ -92,14 +92,18 @@ describe('storeDeleteChatScoped — a deleted chat leaves no chat-keyed rows beh
     // Ticket 458342f5: a finished background worker's spilled report lives under
     // [chatId,'background-report'] and must die with the chat like thread state.
     // F1 (2026-11-22): a chat's capability state ([chatId,'chat-capabilities']) dies with it too.
-    expect(deleteMany).toHaveBeenCalledWith({ where: { namespacePath: { in: ['c1:thread', 'c1:supervisor-archive', 'c1:background-report', 'c1:chat-capabilities', 'c2:thread', 'c2:supervisor-archive', 'c2:background-report', 'c2:chat-capabilities'] } } });
+    // 2026-11-24: a research child's link + delivered claim ([chatId,'research-child']) too.
+    // 2026-11-24 (late): a run's saved checkpoints ([chatId,'run-checkpoint']) too.
+    // Wave-10: a chat's coding-session state ([chatId,'coding-session']) dies with it too.
+    // Wave-13: a chat's coding-usage totals ([chatId,'coding-usage']) die with it too.
+    expect(deleteMany).toHaveBeenCalledWith({ where: { namespacePath: { in: ['c1:thread', 'c1:coding-session', 'c1:coding-usage', 'c1:supervisor-archive', 'c1:background-report', 'c1:chat-capabilities', 'c1:research-child', 'c1:run-checkpoint', 'c2:thread', 'c2:coding-session', 'c2:coding-usage', 'c2:supervisor-archive', 'c2:background-report', 'c2:chat-capabilities', 'c2:research-child', 'c2:run-checkpoint'] } } });
   });
 
   it('chunks large account sweeps and does nothing for no chats', async () => {
     const deleteMany = jest.fn(async (args: any) => ({ count: args.where.namespacePath.in.length }));
     const ids = Array.from({ length: 600 }, (_, i) => `chat-${i}`);
-    expect(await cs.storeDeleteChatScoped(ids, { contextStoreEntry: { deleteMany } })).toBe(2400);
-    expect(deleteMany).toHaveBeenCalledTimes(5);
+    expect(await cs.storeDeleteChatScoped(ids, { contextStoreEntry: { deleteMany } })).toBe(4800); // 600 chats x 8 chat-scoped kinds
+    expect(deleteMany).toHaveBeenCalledTimes(10);
     expect(deleteMany.mock.calls.every((c: any[]) => c[0].where.namespacePath.in.length <= 500)).toBe(true);
     deleteMany.mockClear();
     expect(await cs.storeDeleteChatScoped([], { contextStoreEntry: { deleteMany } })).toBe(0);

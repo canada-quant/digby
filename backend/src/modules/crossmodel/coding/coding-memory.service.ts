@@ -29,6 +29,7 @@ import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { trackBackground } from '../../../utils/background-tasks';
 import { parseLearningsDoc, normalizeEntry } from './learnings-index.service';
+import { isMetaChatterCodingNote } from '../memory/unified-context-bridge';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 // N3 (2026-09-25): decision-gate purpose `coding_memory_fold` — one prefill of
 // per-leg nouls before the legs; shadow by default (labels only), act skips a
@@ -883,8 +884,8 @@ Deduped, most useful first, max 15 preferences / 10 notes. Preserve still-valid 
 /** The whole-object user-prefs REPLACE under the P6 shrink guard (also serves old-shape ops answers). */
 function mergeUserFoldReplace(input: CodingMemoryFoldInput, user: UserCodingMemory, updatedUser: Partial<UserCodingMemory>): UserCodingMemory {
   let nextUser: UserCodingMemory = {
-    preferences: (updatedUser.preferences || user.preferences || []).slice(0, 15),
-    notes: (updatedUser.notes || user.notes || []).slice(0, 10),
+    preferences: (updatedUser.preferences || user.preferences || []).filter((s) => !isMetaChatterCodingNote(s)).slice(0, 15),
+    notes: (updatedUser.notes || user.notes || []).filter((s) => !isMetaChatterCodingNote(s)).slice(0, 10),
     updatedAt: new Date().toISOString(),
   };
   // Same shrink guard as project memory (P6 — B22/G11); its emission
@@ -972,7 +973,7 @@ Add a command only when this exchange showed it working. Keep every item under 2
         sessionId: input.sessionId,
         meta: { store: 'project', mode: 'ops', refused: true, removed, oldLines },
       });
-      // Ticket 585e2688 sibling (adversarial review PR #2103 S1): the SAME
+      // Ticket 585e2688 sibling (adversarial review upstream PR S1): the SAME
       // doctrine as the dream removal guard below — a guard that REFUSED a
       // dangerous shrink is the guard working, not a fault, and it is already
       // recorded durably on the memory_shrunk loop_metrics row above
@@ -1044,14 +1045,14 @@ Never add an item that is already there (update it instead); remove one only whe
         sessionId: input.sessionId,
         meta: { store: 'user', mode: 'ops', refused: true, removed: applied.counts.removed, oldLines: [...user.preferences, ...user.notes].filter(Boolean).length },
       });
-      // Same doctrine as the project-fold guard above (PR #2103 S1): a refused
+      // Same doctrine as the project-fold guard above (upstream PR S1): a refused
       // shrink is the guard working, already durable on the memory_shrunk row.
       logHandled(`coding-memory: user memory fold for ${input.userId.slice(0, 8)} would remove ${applied.counts.removed} items in one run — answer refused, memory kept`);
     } else if (applied.changed) {
       logEvicted('user memory fold', input.userId.slice(0, 8), applied.evicted);
       const nextUser: UserCodingMemory = {
-        preferences: applied.state.preferences || [],
-        notes: applied.state.notes || [],
+        preferences: (applied.state.preferences || []).filter((s) => !isMetaChatterCodingNote(s)),
+        notes: (applied.state.notes || []).filter((s) => !isMetaChatterCodingNote(s)),
         updatedAt: new Date().toISOString(),
       };
       await storePut([input.userId, 'coding-user'], 'memory', nextUser as any);

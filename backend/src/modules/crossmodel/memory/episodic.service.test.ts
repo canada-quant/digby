@@ -13,7 +13,14 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 import prisma from '../../../config/database';
-import { referencesPastConversation, buildEpisodicBlock } from './episodic.service';
+import {
+  referencesPastConversation,
+  buildEpisodicBlock,
+  parseDateBound,
+  extractFocusedSnippet,
+  searchPastChats,
+} from './episodic.service';
+import { executeMemoryTool } from '../platform/memory-tools';
 
 const mockedPrisma = prisma as unknown as { $queryRawUnsafe: jest.Mock };
 
@@ -80,5 +87,109 @@ describe('buildEpisodicBlock', () => {
 
     mockedPrisma.$queryRawUnsafe.mockRejectedValue(new Error('db down'));
     expect(await buildEpisodicBlock('u1', 'what did we discuss before?', null)).toBe('');
+  });
+});
+
+describe('Option A — Structured SQL-backed message history query (searchPastChats + recall_past_chats)', () => {
+  test('parseDateBound parses YYYY-MM-DD start/end-of-day and ISO timestamps cleanly', () => {
+    expect(parseDateBound('2026-11-20', false)?.toISOString()).toBe('2026-11-20T00:00:00.000Z');
+    expect(parseDateBound('2026-11-20', true)?.toISOString()).toBe('2026-11-20T23:59:59.999Z');
+    expect(parseDateBound('2026-11-20T14:30:00Z', true)?.toISOString()).toBe('2026-11-20T14:30:00.000Z');
+    expect(parseDateBound('not-a-date', false)).toBeNull();
+    expect(parseDateBound('', false)).toBeNull();
+  });
+
+  test('extractFocusedSnippet centers around exactPhrase deep in long messages', () => {
+    const longMsg = `${'alpha '.repeat(80)}Acadian Sturgeon Black Label $107.70 CAD${' omega'.repeat(80)}`;
+    const snip = extractFocusedSnippet(longMsg, '$107.70', 120);
+    expect(snip).toContain('$107.70');
+    expect(snip.startsWith('…')).toBe(true);
+    expect(snip.endsWith('…')).toBe(true);
+  });
+
+  test('supports query-less exactPhrase + dateRange + role + chatTitle + oldest + message-level pagination with strict tenant SQL isolation', async () => {
+    mockedPrisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        messageId: 'm1',
+        chatId: 'c1',
+        chatTitle: 'Holiday Caviar',
+        role: 'user',
+        content: 'Can we check $107.70 CAD for Acadian Sturgeon?',
+        createdAt: new Date('2026-11-22T15:00:00Z'),
+        rank: 0,
+      },
+      {
+        messageId: 'm2',
+        chatId: 'c1',
+        chatTitle: 'Holiday Caviar',
+        role: 'user',
+        content: 'Also confirm $107.70 shipping threshold.',
+        createdAt: new Date('2026-11-23T15:00:00Z'),
+        rank: 0,
+      },
+    ]);
+
+    const hits = await searchPastChats({
+      userId: 'user-breanne',
+      exactPhrase: '$107.70',
+      dateFrom: '2026-11-20',
+      dateTo: '2026-11-30',
+      role: 'user',
+      chatTitle: 'caviar',
+      sortBy: 'oldest',
+      dedupeByChat: false,
+      limit: 10,
+      offset: 2,
+    });
+
+    expect(hits).toHaveLength(2);
+    expect(hits[0]).toMatchObject({
+      messageId: 'm1',
+      chatId: 'c1',
+      role: 'user',
+      source: 'transcript',
+      date: '2026-11-22',
+      timestamp: '2026-11-22T15:00:00.000Z',
+    });
+    expect(hits[1].messageId).toBe('m2'); // dedupeByChat: false preserves multiple messages from the same chat
+
+    const [sql, ...params] = mockedPrisma.$queryRawUnsafe.mock.calls[0];
+    expect(sql).toContain('c."userId" = $1');
+    expect(sql).toContain('c."namedAgentId" IS NULL');
+    expect(sql).toContain('c."archivedAt" IS NULL');
+    expect(sql).toContain('m.role =');
+    expect(sql).toContain('m."createdAt" >=');
+    expect(sql).toContain('m."createdAt" <=');
+    expect(sql).toContain('STRPOS(LOWER(COALESCE(c.title, \'\')), LOWER(');
+    expect(sql).toContain('STRPOS(LOWER(m.content), LOWER(');
+    expect(sql).toContain('ORDER BY m."createdAt" ASC');
+    expect(sql).toContain('OFFSET ');
+    expect(params[0]).toBe('user-breanne');
+    expect(params).toContain('user');
+    expect(params).toContain('caviar');
+    expect(params).toContain('$107.70');
+  });
+
+  test('recall_past_chats tool accepts date-only browse without query and rejects malformed dates', async () => {
+    mockedPrisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        messageId: 'm9',
+        chatId: 'c9',
+        chatTitle: 'Pantry',
+        role: 'user',
+        content: 'Help me organize my pantry',
+        createdAt: new Date('2026-11-28T10:00:00Z'),
+        rank: 0,
+      },
+    ]);
+    const ctx: any = { userId: 'u1', sessionId: 'c-cur' };
+    const bad = JSON.parse(await executeMemoryTool(ctx, 'recall_past_chats', { dateFrom: 'yesterday-ish' }, { platform: {} }));
+    expect(bad).toMatchObject({ ok: false, reason: 'invalid' });
+
+    const ok = JSON.parse(
+      await executeMemoryTool(ctx, 'recall_past_chats', { dateFrom: '2026-11-20', dateTo: '2026-12-01', role: 'user', dedupeByChat: false }, { platform: {} }),
+    );
+    expect(ok).toMatchObject({ ok: true, count: 1, role: 'user', dateFrom: '2026-11-20', dateTo: '2026-12-01' });
+    expect(ok.results[0].messageId).toBe('m9');
   });
 });

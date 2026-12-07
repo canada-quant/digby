@@ -64,7 +64,8 @@ export interface EnrichmentLog {
 export function enrichFollowUpReference(
   userMessage: string,
   conversationHistory: ConversationMessage[],
-  onEnrich?: (info: EnrichmentLog) => void
+  onEnrich?: (info: EnrichmentLog) => void,
+  opts?: { skipImplicit?: boolean },
 ): string {
   // Only enrich short messages that look like follow-up references
   if (userMessage.length > MAX_FOLLOWUP_ENRICHMENT_LENGTH) return userMessage;
@@ -231,9 +232,10 @@ export function enrichFollowUpReference(
   };
 
   // If no specific term was extracted (or it was a bare number cleared above), try the
-  // implicit-continuation path.
+  // implicit-continuation path — unless the caller retired the implicit opener regex
+  // (live 256k-1M chat turns already carry full verbatim history and neural topic-shift isolation).
   if (!referencedTerm || referencedTerm.length < 2) {
-    return tryImplicit() ?? userMessage;
+    return opts?.skipImplicit ? userMessage : (tryImplicit() ?? userMessage);
   }
 
   // Search for the referenced term in the last assistant message (case-insensitive)

@@ -145,7 +145,15 @@ describe('memSearchForUser — session/chat scopes', () => {
     expect(mockPrisma.crossModelChat.findMany).toHaveBeenCalledTimes(1);
     const arg = mockPrisma.crossModelChat.findMany.mock.calls[0][0];
     expect(arg.where.id.in.sort()).toEqual(['chatA', 'chatB', 'chatF']);
-    expect(arg.select).toEqual({ id: true, userId: true, projectId: true });
+    expect(arg.select).toEqual({
+      id: true,
+      userId: true,
+      projectId: true,
+      ghostMode: true,
+      isSupervisor: true,
+      isProjectSupervisor: true,
+      namedAgentId: true,
+    });
     // authorizedProjectScopeIds saw R (explicit) + C, F (from the chats) — one candidate lookup
     const projectLookups = mockPrisma.crossModelProject.findMany.mock.calls.filter((c: any[]) => c[0]?.where?.id?.in);
     expect(projectLookups[0][0].where.id.in.sort()).toEqual(['C', 'F', 'R']);

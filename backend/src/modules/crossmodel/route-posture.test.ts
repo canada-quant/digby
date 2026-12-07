@@ -214,6 +214,19 @@ jest.mock('./chat-capabilities/chat-capabilities.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return { __esModule: true, getCapabilities: ok, changeCapability: ok, templates: ok, fromTemplate: ok };
 });
+// G14 Memory, Knowledge Graph & Style Studio: real router, zod schemas and rejectChild run.
+jest.mock('./memory/memory-studio.controller', () => {
+  const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
+  return {
+    __esModule: true,
+    getKnowledgeGraphHandler: ok,
+    expireKnowledgeGraphEdgeHandler: ok,
+    listLearningsHandler: ok,
+    patchLearningHandler: ok,
+    getWritingStyleHandler: ok,
+    putWritingStyleHandler: ok,
+  };
+});
 
 // Named agents (SUP-2): same shape — the real router, zod schemas and
 // rejectChild run; the handlers answer 200 (the service, owner-only tenancy and
@@ -367,6 +380,7 @@ import codingPublicRoutes from './coding/coding-public.routes';
 import generatedFilesPublicRoutes from './generated-files-public.routes';
 import crossmodelOpenRoutes from './crossmodel-open.routes';
 import modelEndpointsRoutes from './model-endpoints/model-endpoints.routes';
+import memoryStudioRoutes from './memory/memory-studio.routes';
 import crossmodelRoutes from './crossmodel.routes';
 import childrenRoutes from './children.routes';
 import projectsRoutes from './projects.routes';
@@ -419,6 +433,7 @@ function buildApp(): Express {
   app.use('/api/crossmodel', assistantRoutes);
   app.use('/api/crossmodel', chatCapabilityRoutes);
   app.use('/api/crossmodel', modelEndpointsRoutes); // admin model registry (mounted like app.ts — the ghost-endpoint posture pins ride it)
+  app.use('/api/crossmodel', memoryStudioRoutes); // G14 Memory, Knowledge Graph & Style Studio — post-guard, per-route rejectChild (mirrors app.ts)
   app.use('/api/crossmodel', crossmodelRoutes);
   app.use('/api/crossmodel', childrenRoutes);
   app.use('/api/crossmodel', projectsRoutes);
@@ -620,6 +635,26 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   it('approval rules (SUP-1): an adult token reaches every handler', async () => {
     for (const [method, path, body] of ACTION_RULE_ROUTES) {
       expect((await promptFetch(method, path, body, 'good-token')).status).toBe(200);
+    }
+  });
+
+  // Memory, Knowledge Graph & Style Studio (G14): behind the single guard, adult-only.
+  const MEMORY_STUDIO_ROUTES: Array<[string, string, unknown?]> = [
+    ['GET', '/api/crossmodel/memory-studio/knowledge-graph'],
+    ['DELETE', '/api/crossmodel/memory-studio/knowledge-graph/edges/edg_1234567890abcdef'],
+    ['GET', '/api/crossmodel/memory-studio/learnings'],
+    ['PATCH', '/api/crossmodel/memory-studio/learnings/lrn_1234567890ab', { status: 'active' }],
+    ['GET', '/api/crossmodel/memory-studio/style'],
+    ['PUT', '/api/crossmodel/memory-studio/style', { tone: 'direct', signOff: 'Thanks,' }],
+  ];
+
+  it('memory studio (G14): 401 without a token, 403 for a child, 200 for an adult', async () => {
+    for (const [method, p, body] of MEMORY_STUDIO_ROUTES) {
+      expect((await promptFetch(method, p, body)).status).toBe(401);
+      const child = await promptFetch(method, p, body, 'child-token');
+      expect(child.status).toBe(403);
+      expect(await child.json()).toMatchObject({ code: 'CHILD_ACCOUNT_FORBIDDEN' });
+      expect((await promptFetch(method, p, body, 'good-token')).status).toBe(200);
     }
   });
 

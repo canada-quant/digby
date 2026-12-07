@@ -43,10 +43,10 @@ import {
 import { utilityChat } from '../../../utils/utility-llm';
 import { redactInboundHead, redactInboundSecrets } from '../platform/secret-scan';
 import { MACHINE_TEXT_RE } from '../chat-agent/machine-wake';
-import { recordMemoryMutation, recordExtractionOutcome, parseModelJson, salvageTruncatedJson, countVisibleFacts as countVisibleFactsInBlob, noExtractionLegServed, MemoryMutationSource, type MemoryExtractionOutcome } from '../memory/memory-audit';
+import { recordMemoryMutation, recordExtractionOutcome, noExtractionLegServed, parseModelJson, salvageTruncatedJson, countVisibleFacts as countVisibleFactsInBlob, MemoryMutationSource, type MemoryExtractionOutcome } from '../memory/memory-audit';
 import { profileFieldCapsEnabled, clampUserContextState, boundedProfileFieldsInstruction, claimProfileExtraction, settleProfileExtraction, PROFILE_FIELD_CAPS } from '../memory/profile-guard';
-import { memoryStateOpsEnabled, renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, opsJsonSchema, type OpsSpec } from '../memory/state-ops';
-import { memStore, memReplaceRef, enforceScopeCap } from '../memory/unified-memory.service';
+import { memoryStateOpsEnabled, renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, extractionJsonSchema, type OpsSpec } from '../memory/state-ops';
+import { memStore, memReplaceRef, memDeleteMatchingUserRows, enforceScopeCap } from '../memory/unified-memory.service';
 import {
   isUngroundedAnswer, dropUngroundedItem, neutralizeConfirmations, hasConfirmationClaim, UNGROUNDED_ASSISTANT_LABEL, UNGROUNDED_EXTRACTION_RULE,
   MEMORY_PROVENANCE_METRIC, type AnswerGrounding,
@@ -56,12 +56,18 @@ import type { MemItem } from '../memory/unified-memory.service';
 
 // Deterministic relevance gate — decides which stored facts are actually
 // injected into a given query's context (see memory-relevance.ts).
-import { filterFactsByRelevance, isTextRelevantToMessage } from '../memory-relevance';
+import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isTextRelevantToMessage } from '../memory-relevance';
+import { detectTopicShift } from '../chat-agent/adaptive-context';
 
-// Semantic memory layer (2026-07-10): embedding-based fact retrieval (top-K
-// cosine + recency over user_memory_facts rows, keyword-gate fallback) and
-// episodic search over past conversations.
+// Semantic memory layer (2026-07-10) + 2026 regex-free neural turn-context gate:
+// single-prefill Decision Gate + batched cross-encoder verification (keyword fallback only when offline/keyless).
 import { selectRelevantFacts, syncUserFactRows, FactSelection } from '../memory/user-facts.service';
+import {
+  buildPriorExchangeSnippet,
+  classifyTurnMemorySignals,
+  splitPreferenceClauses,
+  type NeuralContextGateCandidate,
+} from '../memory/neural-memory-gate';
 import { buildEpisodicBlock } from '../memory/episodic.service';
 // Fact versions (2026-10-20): value history + "(since …)" dates for the flat-facts extractor.
 import { recordFactVersions, getFactMeta, factVersionsEnabled, factSinceSuffix, FACT_RECENCY_RULE, type FactMetaMap } from '../memory/fact-versions';
@@ -74,6 +80,11 @@ import { guardThreadSummaryGrounding, THREAD_SUMMARY_GROUNDING_RULES } from './t
 // Decision gate (2026-09-24, purpose 'memory_extract'): typed "is there
 // anything durable to extract?" judgments ahead of the background extraction
 // LLM calls — shadow records agreement, act drops confidently-empty extractors.
+// RETIRED (ticket 28742847, 2026-12-02): the judgment is anti-predictive against
+// its own label (the label — extractor changed the stored doc — depends on the
+// stored doc the gate state never reads), so the purpose is off by default and
+// act-capped (decision-gate-modes PURPOSE_RETIRED); the consult below no-ops at
+// mode 'off' and every extractor runs on the debounce cadence.
 import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../platform/decision-gate';
 import type { DecideResult, DecisionMode, DecisionQuestion } from '../platform/decision-gate';
 
@@ -128,6 +139,21 @@ function normalizeQuotes(s: string): string {
     .replace(/[“”„‟]/g, '"');
 }
 
+/**
+ * Word-boundary rejection keyword match (Wave 3 P1-6): prevents short rejected
+ * words (e.g. "quest") from falsely scrubbing unrelated superstrings ("question")
+ * while still matching simple singular/plural forms ("joint" ↔ "joints") and
+ * multi-word phrases cleanly. Pure & exported for tests and Dream hygiene.
+ */
+export function matchesRejectionKeyword(text: string, keyword: string): boolean {
+  const k = normalizeQuotes(String(keyword ?? '')).trim().toLowerCase();
+  if (!k) return false;
+  const hay = normalizeQuotes(String(text ?? '')).toLowerCase();
+  const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pluralTail = /^[a-z]{4,}$/.test(k) && !k.endsWith('s') ? 's?' : '';
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}${pluralTail}(?:$|[^a-z0-9])`, 'i').test(hay);
+}
+
 function scrubTextAgainstRejections(text: string, rejectionKeywords: Set<string>): string {
   if (!text || rejectionKeywords.size === 0) return text;
   text = normalizeQuotes(text);
@@ -139,9 +165,8 @@ function scrubTextAgainstRejections(text: string, rejectionKeywords: Set<string>
   // This preserves the delimiter in the preceding part (unlike the old fallback).
   const parts = text.split(/(?:\.\s+|;\s+|\|\s+|\n+)/).map(p => p.trim()).filter(Boolean);
   const filtered = parts.filter(part => {
-    const lower = part.toLowerCase();
     for (const keyword of rejectionKeywords) {
-      if (lower.includes(keyword)) return false;
+      if (matchesRejectionKeyword(part, keyword)) return false;
     }
     return true;
   });
@@ -178,13 +203,26 @@ const GENERIC_REJECTION_TOKENS = new Set([
   'about', 'with', 'from', 'that', 'this', 'have', 'been', 'into', 'your', 'their', 'when', 'what', 'which',
   'also', 'just', 'like', 'more', 'some', 'than', 'them', 'then', 'they', 'were', 'will', 'only', 'over', 'very',
   'much', 'make', 'made', 'does', 'doing', 'done', 'said', 'says', 'want', 'wants', 'need', 'needs', 'keep',
+  'stop', 'talking', 'saying', 'told', 'part', 'parts', 'rate', 'rates', 'interest', 'interests', 'unrelated',
+  'separate', 'fault', 'complained', 'using', 'question', 'questions', 'general', 'mention', 'mentioning',
+  'issue', 'issues', 'thread', 'threads',
 ]);
+
+/**
+ * Guard against extraction models parroting the instructional examples from
+ * `proposeFlatFacts` ("stop talking about my joints/ACL", "stop saying X",
+ * "I told you", "I only eat seafood") verbatim into a user's `__rejections`.
+ */
+const PROMPT_EXAMPLE_REJECTION_RE = /^(?:stop talking about my joints\/acl|stop saying x|i told you|i only eat seafood|i'?m fine now|that'?s not me|i'?m not plant based)$/i;
+
+export function isPromptExampleRejection(raw: string): boolean {
+  return PROMPT_EXAMPLE_REJECTION_RE.test(normalizeQuotes(String(raw ?? '')).trim());
+}
 
 /**
  * Ticket ccd634fb (nightly suite 2026-10-06): "favourite" is a QUALIFIER, not a topic — a ban on
  * "favourite bird" scrubbed a freshly remembered favourite_spice 23 s after remember_fact stored it
  * (prod user_memory_mutation 2026-10-04 15:39). The full phrase still scrubs; "bird" still scrubs.
- * Read at call time so MEMORY_REMEMBER_LIFTS_REJECTION_DISABLED=1 restores the old keyword set.
  */
 const QUALIFIER_REJECTION_TOKENS = new Set(['favourite', 'favourites', 'favorite', 'favorites']);
 
@@ -195,9 +233,7 @@ const QUALIFIER_REJECTION_TOKENS = new Set(['favourite', 'favourites', 'favorite
  * decision: remember_fact stored the fact, the [BANNED TOPICS] block still listed "favourite spice",
  * and the model obeyed the ban. An explicit remember (the remember_fact tool, the Memory tab, or a
  * user message with a remember cue that the extractor turns into an add) now LIFTS every ban that
- * would scrub the fact being stored — the user's latest word wins. Kill switch
- * MEMORY_REMEMBER_LIFTS_REJECTION_DISABLED=1 restores bans-outlive-remember and the broad
- * "favourite" scrub word.
+ * would scrub the fact being stored — the user's latest word wins.
  */
 export function rememberLiftsRejectionDisabled(): boolean {
   return process.env.MEMORY_REMEMBER_LIFTS_REJECTION_DISABLED === '1';
@@ -210,23 +246,138 @@ export function buildRejectionKeywords(rejections: string[]): Set<string> {
     const rejLower = normalizeQuotes(rejection.toLowerCase()).trim();
     if (!rejLower) continue;
     keywords.add(rejLower); // the phrase itself always scrubs ("ACL", "joint health", "diet: vegan")
-    for (const word of rejLower.split(/[\s,\-\/:;]+/)) {
-      if (word.length >= 4 && !GENERIC_REJECTION_TOKENS.has(word) && !(skipQualifiers && QUALIFIER_REJECTION_TOKENS.has(word))) keywords.add(word);
+    // Also add hyphen/space normalized variants so "plant-based" scrubs "plant based" and vice versa.
+    const spaced = rejLower.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const hyphenated = spaced.replace(/\s+/g, '-');
+    if (spaced.length >= 3) keywords.add(spaced);
+    if (hyphenated.length >= 3) keywords.add(hyphenated);
+    for (const word of rejLower.replace(/[()[\]{}"'<>]+/g, ' ').split(/[\s,\-\/:;]+/)) {
+      if (word.length >= 4 && !GENERIC_REJECTION_TOKENS.has(word) && (!skipQualifiers || !QUALIFIER_REJECTION_TOKENS.has(word))) keywords.add(word);
     }
   }
   return keywords;
 }
 
-/** True when this one rejection would scrub the fact `key: value` (the save-time scrub's own match,
- *  plus the key with underscores read as spaces so "favourite spice" names `favourite_spice`). Pure. */
+/** True when this one rejection would scrub the fact `key: value` (word-boundary
+ *  safe via `matchesRejectionKeyword`, plus the key with underscores read as spaces
+ *  so "favourite spice" names `favourite_spice`). Pure. */
 export function factMatchesRejection(rejection: string, key: string, value: unknown): boolean {
   const kw = buildRejectionKeywords([rejection]);
   if (!kw.size) return false;
   const k = normalizeQuotes(String(key ?? '').toLowerCase());
   const v = normalizeQuotes(String(value ?? '').toLowerCase());
   const combined = `${k} ${v} ${k.replace(/_+/g, ' ')}`;
-  for (const w of kw) if (combined.includes(w)) return true;
+  for (const w of kw) if (matchesRejectionKeyword(combined, w)) return true;
   return false;
+}
+
+// ── Silent Retraction Ledger (Wave-10 P1-1 / P1-3) ────────────────────────────
+// Ordinary user deletions (`forget_fact`, Memory tab delete, extractor `remove`)
+// must NOT be dumped into `[BANNED TOPICS]` (which would echo the deleted
+// preference verbatim into every future system prompt — the PAB-20 task_4
+// tombstone/retraction-echo leak). Instead, we keep a compact, NEVER-RENDERED
+// internal ledger under `[userId, 'memory'] / 'retractedFacts'` so background
+// extractors, debounced flushes, and "Rebuild Memory" cannot resurrect a
+// preference the user explicitly deleted, while an explicit new `remember_fact`
+// or `REMEMBER_CUE_RE` turn lifts the entry automatically.
+export interface RetractedFactEntry {
+  key: string;
+  keyNorm: string;
+  valueNorm: string;
+  tokens: string[];
+  retractedAt: string;
+}
+
+const MAX_RETRACTED_FACTS = 100;
+
+function normalizeRetractionText(s: unknown): string {
+  return normalizeQuotes(String(s ?? '')).toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+export function buildRetractedFactEntry(key: string, value: unknown, now = new Date()): RetractedFactEntry | null {
+  const keyNorm = normalizeRetractionText(key);
+  const valueNorm = normalizeRetractionText(value);
+  if (!keyNorm && !valueNorm) return null;
+  const tokens = [...buildRejectionKeywords([keyNorm, valueNorm])].filter((t) => t.length >= 4).slice(0, 12);
+  return {
+    key: String(key || '').trim(),
+    keyNorm,
+    valueNorm,
+    tokens,
+    retractedAt: now.toISOString(),
+  };
+}
+
+/** True when a candidate `(key, value)` resurrects a previously user-retracted fact. Pure. */
+export function factMatchesRetractedEntry(entry: RetractedFactEntry, key: string, value: unknown): boolean {
+  const kNorm = normalizeRetractionText(key);
+  const vNorm = normalizeRetractionText(value);
+  if (!kNorm && !vNorm) return false;
+  // Exact same key + same/overlapping normalized value (either direction)
+  if (entry.keyNorm && kNorm === entry.keyNorm) {
+    if (!entry.valueNorm || vNorm === entry.valueNorm) return true;
+    if (entry.valueNorm.length >= 4 && vNorm.length >= 4 && (vNorm.includes(entry.valueNorm) || entry.valueNorm.includes(vNorm))) {
+      return true;
+    }
+  }
+  // Exact or word-bounded value phrase match on a renamed key
+  if (entry.valueNorm.length >= 8 && (vNorm === entry.valueNorm || matchesRejectionKeyword(vNorm, entry.valueNorm))) {
+    return true;
+  }
+  // Multi-token specific overlap (requires >= 2 specific tokens to avoid false positives)
+  if (entry.tokens.length >= 2) {
+    const combined = `${kNorm} ${vNorm}`;
+    let hits = 0;
+    for (const tok of entry.tokens) {
+      if (matchesRejectionKeyword(combined, tok)) hits++;
+    }
+    if (hits >= 2 && hits >= Math.ceil(entry.tokens.length * 0.5)) return true;
+  }
+  return false;
+}
+
+export async function getRetractedFacts(userId: string): Promise<RetractedFactEntry[]> {
+  if (!userId) return [];
+  try {
+    const raw = await storeGet<{ entries?: RetractedFactEntry[] }>([userId, 'memory'], 'retractedFacts');
+    return Array.isArray(raw?.entries) ? raw!.entries.filter((e) => e && typeof e.key === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function recordRetractedFact(userId: string, key: string, value: unknown): Promise<void> {
+  if (!userId || !key || key.startsWith('__')) return;
+  const entry = buildRetractedFactEntry(key, value);
+  if (!entry) return;
+  try {
+    const existing = await getRetractedFacts(userId);
+    const deduped = existing.filter((e) => !(e.keyNorm === entry.keyNorm && e.valueNorm === entry.valueNorm));
+    deduped.push(entry);
+    const bounded = deduped.slice(-MAX_RETRACTED_FACTS);
+    await storePut([userId, 'memory'], 'retractedFacts', { entries: bounded });
+  } catch { /* best-effort */ }
+}
+
+export async function liftRetractedFactsForFact(userId: string, key: string, value: unknown): Promise<number> {
+  if (!userId) return 0;
+  try {
+    const existing = await getRetractedFacts(userId);
+    if (!existing.length) return 0;
+    const kept = existing.filter((e) => !factMatchesRetractedEntry(e, key, value));
+    const lifted = existing.length - kept.length;
+    if (lifted > 0) {
+      await storePut([userId, 'memory'], 'retractedFacts', { entries: kept });
+    }
+    return lifted;
+  } catch {
+    return 0;
+  }
+}
+
+export async function clearRetractedFacts(userId: string): Promise<void> {
+  if (!userId) return;
+  await storeDelete([userId, 'memory'], 'retractedFacts').catch(() => undefined);
 }
 
 /** Split stored rejections into the ones an explicit remember of `key: value` lifts and the rest. Pure. */
@@ -344,10 +495,9 @@ export function scrubUserContextState(state: UserContextState, rejectionKeywords
     summary: scrubTextAgainstRejections(state.summary || '', rejectionKeywords),
     preferences: scrubTextAgainstRejections(state.preferences || '', rejectionKeywords),
     currentFocus: scrubTextAgainstRejections(state.currentFocus || '', rejectionKeywords),
-    communicationStyle: state.communicationStyle || '',
+    communicationStyle: scrubTextAgainstRejections(state.communicationStyle || '', rejectionKeywords),
     recentTopics: (state.recentTopics || []).filter(topic => {
-      const lower = topic.toLowerCase();
-      for (const keyword of rejectionKeywords) { if (lower.includes(keyword)) return false; }
+      for (const keyword of rejectionKeywords) { if (matchesRejectionKeyword(topic, keyword)) return false; }
       return true;
     }),
   };
@@ -358,9 +508,9 @@ function scrubThreadState(state: ConversationThreadState, rejectionKeywords: Set
   if (rejectionKeywords.size === 0) return state;
   const scrubbedFacts: Record<string, string> = {};
   for (const [k, v] of Object.entries(state.confirmedFacts || {})) {
-    const combined = `${k.toLowerCase()} ${v.toLowerCase()}`;
+    const combined = `${k} ${v}`;
     let matched = false;
-    for (const keyword of rejectionKeywords) { if (combined.includes(keyword)) { matched = true; break; } }
+    for (const keyword of rejectionKeywords) { if (matchesRejectionKeyword(combined, keyword)) { matched = true; break; } }
     if (!matched) scrubbedFacts[k] = v;
   }
   return {
@@ -368,8 +518,7 @@ function scrubThreadState(state: ConversationThreadState, rejectionKeywords: Set
     threadSummary: scrubTextAgainstRejections(state.threadSummary || '', rejectionKeywords),
     confirmedFacts: scrubbedFacts,
     openTopics: (state.openTopics || []).filter(topic => {
-      const lower = topic.toLowerCase();
-      for (const keyword of rejectionKeywords) { if (lower.includes(keyword)) return false; }
+      for (const keyword of rejectionKeywords) { if (matchesRejectionKeyword(topic, keyword)) return false; }
       return true;
     }),
     lastUserGoal: scrubTextAgainstRejections(state.lastUserGoal || '', rejectionKeywords),
@@ -445,7 +594,14 @@ STEP 1 — SCAN FOR REJECTIONS: Read the user's message. If the user denies, cor
   - "I only eat seafood" → CORRECT: remove old diet fact, add corrected one (e.g. diet: eats seafood, family eats everything)
   - Check EVERY stored fact (key AND value) against what the user is denying — if it relates, put it in "remove"
 
-STEP 2 — ADD new facts only if they don't conflict with any rejected topic. SCOPE: these facts are GLOBAL across ALL the user's projects, so store ONLY durable, project-agnostic PERSONAL facts (name, role/occupation, location, language, long-standing preferences). Do NOT store project-specific facts — NO project names, codenames, clients, initiatives, deadlines, or "working on project X / bid / challenge". Storing those here leaks one project into another.
+STEP 2 — ADD new facts only if they don't conflict with any rejected topic.
+  - NO TOMBSTONES: when a user deletes, removes, or asks to forget a preference/fact, put its key in "remove" ONLY — NEVER add a replacement fact or meta-note reciting that the preference was removed, deleted, forgotten, or no longer applies (e.g. never store "Earlier X preference was removed"). Leave deleted preferences completely absent.
+  - SCOPE: these facts are GLOBAL across ALL the user's projects, so store ONLY durable, project-agnostic PERSONAL facts (name, role/occupation, location, language, family, long-standing preferences).
+  - STRICT EXCLUSIONS — do NOT store:
+    * Project-specific facts (project names, codenames, clients, initiatives, deadlines, or "working on project X").
+    * One-off shopping/product/gift lookups, single-day errands, temporary comparisons, or relative dates ("tomorrow", "next week", "currently looking at").
+    * Casual mentions of external companies, charities, schools, brands, or organizations the user merely asked a question about — NEVER infer ownership, employment, or affiliation unless the user explicitly states it ("my company", "I own", "I work at").
+  - CANONICAL KEY REUSE: before inventing a new key, check CURRENT STORED FACTS — if a related key already exists (e.g. "children", "location", "diet"), UPDATE that existing key instead of minting duplicate variants.
 
 NAME RULE — STRICT: ONLY add or change the "name" fact when the USER explicitly states THEIR OWN name in first person (e.g. "my name is …", "call me …", "I'm …", "I go by …"). NEVER infer the user's name from an email address, email signature, Calendly/handle, quoted text, a person mentioned in the conversation, or the assistant's own words. If you are not certain the user stated their own name, leave "name" out entirely.
 
@@ -528,7 +684,7 @@ export async function applyFlatFactProposal(
     // 2026-09-15 memory-wipe incident: a rejection is the USER's decision —
     // keep only the ones grounded in the user's own message (forget/deny cue
     // + the topic's words). Everything else the model "rejected" is dropped.
-    const rawRejections = normalizeRejections(proposal.reject);
+    const rawRejections = normalizeRejections(proposal.reject).filter((r) => !isPromptExampleRejection(r));
     const newRejections = groundRejections(rawRejections, userMessage);
     if (rawRejections.length > newRejections.length) {
       logger.info(`Memory: dropped ${rawRejections.length - newRejections.length} ungrounded rejection(s) for ${userId} (not in the user's own words): ${rawRejections.filter((r) => !newRejections.includes(r)).slice(0, 5).map((r) => r.slice(0, 60)).join(' | ')}`);
@@ -542,6 +698,36 @@ export async function applyFlatFactProposal(
     // fact is injected into EVERY query via getUserMemoryBlock(), a wrong value
     // propagates everywhere. So we only accept a NEW/CHANGED name when the user declared
     // it in first person in THIS message; otherwise drop the change (existing name kept).
+    // ── Guard: spurious identity/contact overwrites from pasted content ────────
+    // Extend paste/signature protection beyond 'name' to contact/org identity keys
+    // so pasted emails/signatures/letters never overwrite the user's own email,
+    // phone, employer, job title, address, or city.
+    const looksPastedGlobal =
+      /[\w.+-]+@[\w-]+\.[\w.-]+/.test(userMessage) ||
+      /\b(?:best regards|kind regards|warm regards|regards|sincerely|cheers|many thanks|thanks (?:&|and) regards|sent from my|unsubscribe|calendly\.com|linkedin\.com\/in|book a (?:time|call|meeting))\b/i.test(userMessage) ||
+      /(?:\b(?:handle|username|user|login|@)\s*[:=]?\s*)@?[a-z][a-z0-9._-]{2,}/i.test(userMessage);
+    if (looksPastedGlobal) {
+      const PASTE_PROTECTED_KEYS = new Set([
+        'email', 'email_address', 'phone', 'phone_number', 'mobile',
+        'address', 'street_address', 'employer', 'company', 'organization',
+        'job_title', 'title', 'role', 'occupation', 'location', 'city', 'residence',
+      ]);
+      for (const k of Object.keys(factsToAdd)) {
+        const kl = k.toLowerCase();
+        if (!PASTE_PROTECTED_KEYS.has(kl)) continue;
+        const proposed = String(factsToAdd[k] ?? '').trim();
+        const existingVal = String(existingFacts[k] ?? '').trim();
+        if (!existingVal || proposed.toLowerCase() !== existingVal.toLowerCase()) {
+          // Allow only when explicitly self-declared in first person
+          const firstPerson = /\b(?:my\s+(?:email|phone|number|address|company|employer|job|title|role|city|location)|i\s+(?:work\s+(?:at|for)|live\s+in|am\s+based\s+in|moved\s+to))\b/i.test(userMessage);
+          if (!firstPerson) {
+            logger.debug(`Memory: dropped paste-attributed identity fact "${k}" for ${userId}`);
+            delete factsToAdd[k];
+          }
+        }
+      }
+    }
+
     const nameKey = Object.keys(factsToAdd).find(k => k.toLowerCase() === 'name');
     if (nameKey) {
       const proposed = String(factsToAdd[nameKey] ?? '').trim();
@@ -549,21 +735,7 @@ export async function applyFlatFactProposal(
       const existingName = existingNameKey ? String(existingFacts[existingNameKey] ?? '').trim() : '';
       const changesName = !existingName || proposed.toLowerCase() !== existingName.toLowerCase();
       if (changesName) {
-        // 2026-07-01: The first-person regex below still fired on PASTED content —
-        // an email/signature that literally contains "I'm Paul Cozzolino" (or a
-        // Calendly/LinkedIn handle) matches "i'?m <Name>" even though the *user*
-        // never declared that name. A user almost never both pastes an email AND
-        // introduces themselves in the same message, so if the message carries
-        // paste/signature markers we do NOT trust the regex and keep the existing
-        // name. This directly stops names lifted from email signatures / handles.
-        const looksPasted =
-          /[\w.+-]+@[\w-]+\.[\w.-]+/.test(userMessage) ||                       // any email address
-          /\b(?:best regards|kind regards|warm regards|regards|sincerely|cheers|many thanks|thanks (?:&|and) regards|sent from my|unsubscribe|calendly\.com|linkedin\.com\/in|book a (?:time|call|meeting))\b/i.test(userMessage) ||
-          // 2026-07-08: bare handle markers ("handle: pcozz", "@pcozz", "username pcozz").
-          // The "Paul Cozzolino" incident lifted a surname from a Calendly *handle*
-          // (pcozz) that appeared without the literal calendly.com domain, so the
-          // email/domain checks above missed it. Treat any handle-style token as paste.
-          /(?:\b(?:handle|username|user|login|@)\s*[:=]?\s*)@?[a-z][a-z0-9._-]{2,}/i.test(userMessage);
+        const looksPasted = looksPastedGlobal;
         // Capitalized 1-2 word name following a first-person self-introduction.
         // 2026-09-15: the cue is case-insensitive ("My name is Paul" at the
         // start of a sentence used to fail the guard and the name was never
@@ -584,6 +756,28 @@ export async function applyFlatFactProposal(
         if (!userDeclared) {
           logger.warn(`Memory: rejected spurious name update for ${userId} ("${proposed}") — ${looksPasted ? 'message contains paste/signature/handle markers (likely lifted from quoted text)' : 'proposed name not fully stated by the user in first person'}`);
           delete factsToAdd[nameKey];
+        }
+      }
+    }
+
+    // Wave-10 P1-3: consult silent retraction ledger so background rebuilds and
+    // post-turn extractors never resurrect preferences the user deleted via
+    // forget_fact / Memory tab (unless the user explicitly asks to remember it now).
+    const retractedEntries = Object.keys(factsToAdd).length > 0
+      ? await getRetractedFacts(userId).catch(() => [] as RetractedFactEntry[])
+      : [];
+    if (retractedEntries.length > 0) {
+      const explicitRememberNow = source !== 'rebuild'
+        && REMEMBER_CUE_RE.test(normalizeQuotes(userMessage))
+        && !FORGET_CUE_RE.test(normalizeQuotes(userMessage));
+      for (const [k, v] of Object.entries(factsToAdd)) {
+        const hit = retractedEntries.some((e) => factMatchesRetractedEntry(e, k, v));
+        if (!hit) continue;
+        if (explicitRememberNow) {
+          void liftRetractedFactsForFact(userId, k, v);
+        } else {
+          logger.debug(`Memory: suppressed resurrection of retracted fact "${k}" for ${userId} (source=${source})`);
+          delete factsToAdd[k];
         }
       }
     }
@@ -631,14 +825,16 @@ export async function applyFlatFactProposal(
     }
 
     // Programmatic scrub: remove any fact whose key or value matches a rejected topic
+    // (word-boundary matching via matchesRejectionKeyword — Wave 3 P1-6).
     const allRejections: string[] = normalizeRejections((mergedFacts as any).__rejections);
+    let activeRejKw: Set<string> = new Set();
     if (allRejections.length > 0) {
-      const rejKw = buildRejectionKeywords(allRejections);
+      activeRejKw = buildRejectionKeywords(allRejections);
       for (const key of Object.keys(mergedFacts)) {
         if (key.startsWith('__')) continue;
-        const combined = `${key.toLowerCase()} ${String(mergedFacts[key]).toLowerCase()}`;
-        for (const kw of rejKw) {
-          if (combined.includes(kw)) {
+        const combined = `${key} ${String(mergedFacts[key])}`;
+        for (const kw of activeRejKw) {
+          if (matchesRejectionKeyword(combined, kw)) {
             delete mergedFacts[key];
             logger.debug(`Memory: scrubbed fact "${key}" matching rejected keyword "${kw}"`);
             break;
@@ -652,6 +848,54 @@ export async function applyFlatFactProposal(
       create: { userId, facts: mergedFacts },
       update: { facts: mergedFacts, updatedAt: new Date() },
     });
+
+    // Wave 3 (P1-6): when the user adds a NEW rejection, cascade the scrub
+    // immediately across contextState, coding-user memory, Knowledge Graph, and
+    // Wave-10 P1-3: record removed (non-replaced) facts in the silent retraction
+    // ledger so subsequent rebuilds/flushes cannot resurrect user-deleted preferences.
+    for (const removedKey of factsToRemove) {
+      if (!(removedKey in factsToAdd) && removedKey in existingFacts && !removedKey.startsWith('__')) {
+        void recordRetractedFact(userId, removedKey, existingFacts[removedKey]);
+      }
+    }
+
+    // Wave 3 (P1-6) + Wave-10 (P1-2): when new rejections land, cascade scrub across
+    // UserContextState, coding-user memory, Knowledge Graph, AND both hot + cold
+    // digby_memory 'conversation' rows via raw SQL (digby_memory is not a Prisma model).
+    if (newRejections.length > 0 && activeRejKw.size > 0) {
+      const cascadeRejKw = activeRejKw;
+      void (async () => {
+        try {
+          const cs = await storeGet<UserContextState>([userId, 'memory'], 'contextState').catch(() => null);
+          if (cs) {
+            const scrubbedCs = scrubUserContextState(cs, cascadeRejKw);
+            if (JSON.stringify(scrubbedCs) !== JSON.stringify(cs)) {
+              await storePut([userId, 'memory'], 'contextState', scrubbedCs as unknown as Record<string, unknown>).catch(() => undefined);
+            }
+          }
+          const cu = await storeGet<{ preferences?: string[]; notes?: string[]; updatedAt?: string }>([userId, 'coding-user'], 'memory').catch(() => null);
+          if (cu && (Array.isArray(cu.preferences) || Array.isArray(cu.notes))) {
+            const keepText = (s: unknown) => typeof s === 'string' && ![...cascadeRejKw].some((kw) => matchesRejectionKeyword(s, kw));
+            const nextPrefs = Array.isArray(cu.preferences) ? cu.preferences.filter(keepText) : [];
+            const nextNotes = Array.isArray(cu.notes) ? cu.notes.filter(keepText) : [];
+            if (nextPrefs.length !== (cu.preferences?.length ?? 0) || nextNotes.length !== (cu.notes?.length ?? 0)) {
+              await storePut([userId, 'coding-user'], 'memory', { ...cu, preferences: nextPrefs, notes: nextNotes, updatedAt: new Date().toISOString() }).catch(() => undefined);
+            }
+          }
+          void import('../memory/unified-context-bridge')
+            .then((b) => b.invalidateUnifiedBridgeCacheForUser?.(userId))
+            .catch(() => undefined);
+          await import('../memory/knowledge-graph.service')
+            .then((m) => m.purgeRejectedGraphEntities(userId, cascadeRejKw))
+            .catch(() => undefined);
+          await memDeleteMatchingUserRows(
+            userId,
+            (r) => [...cascadeRejKw].some((kw) => matchesRejectionKeyword(`${r.title ?? ''} ${r.content ?? ''}`, kw)),
+            { sources: ['conversation'] },
+          ).catch(() => undefined);
+        } catch { /* cascade is best-effort */ }
+      })();
+    }
 
     // Fact versions (2026-10-20): a changed value is CLOSED as 'replaced' (kept), never
     // overwritten; removals + the rejection scrub are the user's own forget → purged.
@@ -1101,35 +1345,45 @@ export async function getProjectSettings(projectId: string): Promise<ProjectSett
 }
 
 export async function setProjectSettings(projectId: string, patch: Partial<ProjectSettings>): Promise<ProjectSettings> {
-  // Writes stay LEAF-ONLY: read the leaf's own row (not the merged view) so an
-  // inherited value is never pinned into the leaf by an unrelated patch.
-  let current: ProjectSettings;
+  // Writes stay LEAF-ONLY: read the leaf's own raw row (not the merged view) and
+  // NEVER materialize DEFAULT_PROJECT_SETTINGS keys (such as `crossProjectMemory: true`)
+  // into the leaf unless they were explicitly stored in the leaf or passed in `patch`.
+  // Materializing defaults into a child leaf would silently shadow an ancestor folder's
+  // `crossProjectMemory: false` isolation boundary on any unrelated patch!
+  let rawLeaf: Partial<ProjectSettings> = {};
   try {
-    const v = (await storeGet<Partial<ProjectSettings>>([projectId, 'settings'], 'state')) || {};
-    current = { ...DEFAULT_PROJECT_SETTINGS, ...v, crossProjectMemory: v.crossProjectMemory !== false };
+    rawLeaf = (await storeGet<Partial<ProjectSettings>>([projectId, 'settings'], 'state')) || {};
   } catch {
-    current = { ...DEFAULT_PROJECT_SETTINGS };
+    rawLeaf = {};
   }
-  const updated: ProjectSettings = { ...current, ...patch };
+  const leafToSave: Partial<ProjectSettings> = { ...rawLeaf, ...patch };
   // '' means CLEAR for optional string keys — drop the key rather than pinning
   // an empty override into the leaf (which would also shadow folder inheritance).
-  if (!updated.codingModel || !updated.codingModel.trim()) { delete updated.codingModel; delete updated.codingModelSource; }
+  if (!leafToSave.codingModel || !leafToSave.codingModel.trim()) { delete leafToSave.codingModel; delete leafToSave.codingModelSource; }
   // The provenance is only ever 'user' | 'machine' — anything else is dropped (legacy = absent).
-  if (updated.codingModelSource !== 'user' && updated.codingModelSource !== 'machine') delete updated.codingModelSource;
+  if (leafToSave.codingModelSource !== 'user' && leafToSave.codingModelSource !== 'machine') delete leafToSave.codingModelSource;
   // P7: a non-positive/invalid cap means CLEAR (same drop-the-key doctrine).
-  if (!(typeof updated.spendCapUsdPerDay === 'number' && Number.isFinite(updated.spendCapUsdPerDay) && updated.spendCapUsdPerDay > 0)) {
-    delete updated.spendCapUsdPerDay;
+  if (!(typeof leafToSave.spendCapUsdPerDay === 'number' && Number.isFinite(leafToSave.spendCapUsdPerDay) && leafToSave.spendCapUsdPerDay > 0)) {
+    delete leafToSave.spendCapUsdPerDay;
   }
   // Self-merge (2026-09-09): undefined/invalid means CLEAR — drop the trio.
-  if (updated.selfMerge !== 'on' && updated.selfMerge !== 'off') {
-    delete updated.selfMerge; delete updated.selfMergeSource; delete updated.selfMergeWhy;
+  if (leafToSave.selfMerge !== 'on' && leafToSave.selfMerge !== 'off') {
+    delete leafToSave.selfMerge; delete leafToSave.selfMergeSource; delete leafToSave.selfMergeWhy;
+  }
+  // Drop undefined keys so absent keys stay absent (allowing folder inheritance).
+  for (const k of Object.keys(leafToSave) as Array<keyof ProjectSettings>) {
+    if (leafToSave[k] === undefined) delete leafToSave[k];
   }
   try {
-    await storePut([projectId, 'settings'], 'state', updated as unknown as Record<string, unknown>);
+    await storePut([projectId, 'settings'], 'state', leafToSave as unknown as Record<string, unknown>);
   } catch (err) {
     logger.error('Memory: setProjectSettings error', err);
   }
-  return updated;
+  return {
+    ...DEFAULT_PROJECT_SETTINGS,
+    ...leafToSave,
+    crossProjectMemory: leafToSave.crossProjectMemory !== false,
+  };
 }
 
 /**
@@ -1226,6 +1480,7 @@ export function formatUserMemoryBlock(
   inProject = false,
   currentMessage = '',
   recentUserMessages: string[] = [],
+  suppressThreadState = false,
 ): string {
   const parts: string[] = [];
 
@@ -1262,13 +1517,21 @@ export function formatUserMemoryBlock(
 
   // Rich context state (LangGraph-powered) — scrub against rejections at format-time
   const scrubbed = contextState && rejKw.size > 0 ? scrubUserContextState(contextState, rejKw) : contextState;
+  const neuralEvaluated = factSelection.neuralContextEvaluated === true;
+  const neuralKept = factSelection.neuralKeptContextIds;
   if (scrubbed) {
     const lines: string[] = ['[User Context]'];
     // Profile summary/focus/topics describe WHO the user is and what they've been
     // doing lately — highly tempting for models to weave into unrelated answers.
-    // Only inject them when they topically relate to the current question (or the
-    // user is explicitly asking about themselves).
-    if (scrubbed.summary && (recallBypass || isTextRelevantToMessage(scrubbed.summary, currentMessage, recentUserMessages))) {
+    // On live turns, gated by the batched cross-encoder (`neuralContextEvaluated`);
+    // deterministic fallback runs ONLY when neural rerank is unavailable/keyless.
+    if (
+      scrubbed.summary &&
+      (recallBypass ||
+        (neuralEvaluated
+          ? Boolean(neuralKept?.has('ctx:summary'))
+          : isTextRelevantToMessage(scrubbed.summary, currentMessage, recentUserMessages)))
+    ) {
       lines.push(`Summary: ${scrubbed.summary}`);
     }
     // `currentFocus` and `recentTopics` describe the user's ACTIVE project/topics. Inside a project
@@ -1276,15 +1539,38 @@ export function formatUserMemoryBlock(
     // one — the cross-project leak. Omit them here; the [Project Context] block supplies the focus
     // for the current project. They are only injected for project-less ("general") chats,
     // and only when relevant to the current question.
-    if (!inProject && scrubbed.currentFocus && (recallBypass || isTextRelevantToMessage(scrubbed.currentFocus, currentMessage, recentUserMessages))) {
+    if (
+      !inProject &&
+      scrubbed.currentFocus &&
+      (recallBypass ||
+        (neuralEvaluated
+          ? Boolean(neuralKept?.has('ctx:focus'))
+          : isTextRelevantToMessage(scrubbed.currentFocus, currentMessage, recentUserMessages)))
+    ) {
       lines.push(`Current Focus: ${scrubbed.currentFocus}`);
     }
-    if (scrubbed.preferences) lines.push(`Preferences: ${scrubbed.preferences}`);
+    if (scrubbed.preferences) {
+      const relevantPrefs = recallBypass
+        ? scrubbed.preferences.trim()
+        : neuralEvaluated
+          ? splitPreferenceClauses(scrubbed.preferences)
+              .filter((_, i) => Boolean(neuralKept?.has(`ctx:pref:${i}`)))
+              .join('; ')
+          : filterPreferenceClausesByRelevance(
+              scrubbed.preferences,
+              currentMessage,
+              recentUserMessages,
+              recallBypass,
+            );
+      if (relevantPrefs) lines.push(`Preferences: ${relevantPrefs}`);
+    }
     if (scrubbed.communicationStyle) lines.push(`Style: ${scrubbed.communicationStyle}`);
     if (!inProject && scrubbed.recentTopics?.length > 0) {
       const relevantTopics = recallBypass
         ? scrubbed.recentTopics
-        : scrubbed.recentTopics.filter(t => isTextRelevantToMessage(t, currentMessage, recentUserMessages));
+        : neuralEvaluated
+          ? scrubbed.recentTopics.filter((_, i) => Boolean(neuralKept?.has(`ctx:topic:${i}`)))
+          : scrubbed.recentTopics.filter(t => isTextRelevantToMessage(t, currentMessage, recentUserMessages));
       if (relevantTopics.length > 0) {
         lines.push(`Recent Topics: ${relevantTopics.slice(0, 3).join(', ')}`);
       }
@@ -1293,7 +1579,8 @@ export function formatUserMemoryBlock(
   }
 
   // Conversation thread state — scrub against rejections, then inject
-  if (threadState && threadState.messageCount > 8 && threadState.threadSummary) {
+  // Suppressed when topic-shift boundary isolation detected a clean switch to a new topic.
+  if (!suppressThreadState && threadState && threadState.messageCount > 8 && threadState.threadSummary) {
     const ts = rejKw.size > 0 ? scrubThreadState(threadState, rejKw) : threadState;
     const turnCount = Math.floor(ts.messageCount / 2);
     const lines: string[] = [
@@ -1322,6 +1609,8 @@ export function formatUserMemoryBlock(
 - Only reference a stored fact when the user's CURRENT question directly relates to it, or the user explicitly asks about themselves
 - Do NOT volunteer memory facts unprompted (e.g. don't start with "Since you're in Vancouver..." when the question isn't about location)
 - Do NOT force personalization: an answer that never touches stored memory is usually the CORRECT answer
+- NEVER infer ownership, employment, or affiliation from a past question (e.g. if a user once asked about a company or charity, do NOT assume they own or work for it)
+- If the user's current message contradicts stored memory (e.g. they describe "my hardwood floors" while memory says something else), ALWAYS trust the user's live words silently without arguing or citing the old memory
 - If the user corrects or rejects ANY stored fact, IMMEDIATELY stop using it — the user's words ALWAYS override stored memory
 - Do NOT mention that you "remember" things about the user — just naturally incorporate relevant context
 - Stale/old facts may be outdated — prefer information the user provides in the current conversation over stored memory
@@ -1378,11 +1667,14 @@ interface GetContextState {
   deepHistory?: boolean;
   /** Orphan-recovery history exclusion (see GetContextInput.excludeMessageId). */
   excludeMessageId?: string;
+  /** Wave 3 (P2-5): inclusive upper timestamp bound for escalation history slicing. */
+  historyBeforeDate?: Date;
   /** A plain user-space chat — the shared project state is not loaded (see GetContextInput.skipProjectState). */
   skipProjectState?: boolean;
 
   // Accumulated state
-  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
+  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string; createdAt?: Date | string }>;
+  fullHistory: Array<{ role: 'user' | 'assistant'; content: string; createdAt?: Date | string }>;
   // wasCompressed removed in v2 Phase 1 — compression no longer happens
   userFacts: Record<string, string>;
   userContextState: UserContextState | null;
@@ -1394,6 +1686,7 @@ interface GetContextState {
   // Final output
   userMemoryBlock: string;
   projectStateBlock: string;
+  topicShifted?: boolean;
 }
 
 /**
@@ -1411,7 +1704,7 @@ async function loadConversationNode(state: GetContextState) {
 
   try {
     const [context, threadState] = await Promise.all([
-      contextService.loadChatContext(state.chatId, state.userId, undefined, { deepHistory: state.deepHistory, excludeMessageId: state.excludeMessageId }),
+      contextService.loadChatContext(state.chatId, state.userId, undefined, { deepHistory: state.deepHistory, excludeMessageId: state.excludeMessageId, historyBeforeDate: state.historyBeforeDate }),
       loadThreadState(state.chatId),
     ]);
 
@@ -1447,12 +1740,13 @@ async function loadConversationNode(state: GetContextState) {
 
     return {
       conversationHistory,
+      fullHistory: context.fullHistory || conversationHistory,
       // wasCompressed removed in v2
       chatThreadState: threadState,
     };
   } catch (err: any) {
     logger.error(`Memory: loadConversationNode failed for chat=${state.chatId}: ${err?.message || err}`);
-    return { conversationHistory: [], chatThreadState: null };
+    return { conversationHistory: [], fullHistory: [], chatThreadState: null };
   }
 }
 
@@ -1475,38 +1769,107 @@ async function loadProjectStateNode(state: GetContextState) {
 // Also scrubs conversation history against rejected keywords so the synthesizer
 // doesn't see banned topics in prior assistant responses and reference them again.
 async function buildContextBlocksNode(state: GetContextState) {
+  // 2026 Regex-Free Neural Turn Classifier (single-prefill Decision Gate ~60–150 ms,
+  // cross-encoder fallback for topic shift, deterministic fallback only when offline/keyless).
+  const hasHistory = !state.deepHistory && (state.conversationHistory?.length ?? 0) > 0;
+  const priorExchange = hasHistory ? buildPriorExchangeSnippet(state.conversationHistory) : '';
+  const neuralSignals = state.userId && !state.deepHistory
+    ? await classifyTurnMemorySignals({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
+    : null;
+
+  // Topic-Shift Boundary Isolation: neural verdict first; deterministic fallback only when offline/keyless.
+  const topicShifted = !hasHistory
+    ? false
+    : typeof neuralSignals?.topicShifted === 'boolean'
+      ? neuralSignals.topicShifted
+      : detectTopicShift(state.userMessage, state.conversationHistory).shifted;
+
   // Recent USER messages give the relevance gate topical continuity for short
   // follow-ups ("what about the other one?") that carry no topic words.
-  const recentUserMessages = (state.conversationHistory || [])
-    .filter(m => m.role === 'user')
-    .slice(-2)
-    .map(m => m.content);
+  const recentUserMessages = topicShifted
+    ? []
+    : (state.conversationHistory || [])
+        .filter(m => m.role === 'user')
+        .slice(-2)
+        .map(m => m.content);
 
-  // Select which facts to inject: semantic retrieval (embeddings, top-K +
-  // recency) when the user's fact index is available, keyword gate otherwise.
-  // Anonymous users have no stored facts — keep the deterministic gate.
-  const factSelection: FactSelection = state.userId
-    ? await selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages)
-    : { ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages), semantic: false };
+  // Package scrubbed `contextState` items so `selectRelevantFacts` verifies them
+  // inside the EXACT SAME single batched `rerankTexts` call as semantic `[User Facts]`
+  // (zero extra HTTP round-trips, 100% multilingual, zero stem/keyword false positives).
+  const inProject = !!state.projectId;
+  const rejections = normalizeRejections(state.userRejections);
+  const rejKw = rejections.length > 0 ? buildRejectionKeywords(rejections) : new Set<string>();
+  const scrubbedCtx = state.userContextState && rejKw.size > 0
+    ? scrubUserContextState(state.userContextState, rejKw)
+    : state.userContextState;
+  const extraContextItems: NeuralContextGateCandidate[] = [];
+  if (scrubbedCtx) {
+    if (scrubbedCtx.summary?.trim()) {
+      extraContextItems.push({ id: 'ctx:summary', text: `Profile summary: ${scrubbedCtx.summary.trim()}` });
+    }
+    if (!inProject && scrubbedCtx.currentFocus?.trim()) {
+      extraContextItems.push({ id: 'ctx:focus', text: `Current focus: ${scrubbedCtx.currentFocus.trim()}` });
+    }
+    if (scrubbedCtx.preferences?.trim()) {
+      const clauses = splitPreferenceClauses(scrubbedCtx.preferences);
+      clauses.forEach((c, i) => {
+        if (c) extraContextItems.push({ id: `ctx:pref:${i}`, text: `User preference: ${c}` });
+      });
+    }
+    if (!inProject && Array.isArray(scrubbedCtx.recentTopics)) {
+      scrubbedCtx.recentTopics.forEach((t, i) => {
+        if (typeof t === 'string' && t.trim()) {
+          extraContextItems.push({ id: `ctx:topic:${i}`, text: `Recent topic: ${t.trim()}` });
+        }
+      });
+    }
+  }
 
-  // Episodic memory: when the user references a past conversation ("what did
-  // we discuss last week?"), pull matching snippets from their OTHER chats.
-  // Cue-gated — zero cost for messages that don't reference the past.
-  const episodicBlock = state.userId
-    ? await buildEpisodicBlock(state.userId, state.userMessage, state.chatId)
-    : '';
+  // Run semantic fact + batched contextState cross-encoder gating IN PARALLEL with episodic recall.
+  const [factSelection, episodicBlock] = await Promise.all([
+    state.userId
+      ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
+          neuralSignals,
+          extraContextItems,
+        })
+      : Promise.resolve<FactSelection>({
+          ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
+          semantic: false,
+        }),
+    state.userId
+      ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
+          ...(typeof neuralSignals?.referencesPastChat === 'boolean'
+            ? { neuralReferencesPast: neuralSignals.referencesPastChat }
+            : {}),
+        })
+      : Promise.resolve(''),
+  ]);
 
   let userMemoryBlock = formatUserMemoryBlock(
     factSelection,
     state.userContextState,
     state.chatThreadState,   // thread state injected here for long convos
     state.userRejections,    // persistent rejections — topics user banned
-    !!state.projectId,       // in a project → omit global currentFocus/recentTopics (prevents cross-project leak)
+    inProject,               // in a project → omit global currentFocus/recentTopics (prevents cross-project leak)
     state.userMessage,       // relevance gate: only inject facts related to the current question
     recentUserMessages,
+    topicShifted,            // suppress stale [Conversation Thread] on clean topic shift
   );
   if (episodicBlock) {
-    userMemoryBlock = userMemoryBlock ? `${userMemoryBlock}\n\n${episodicBlock}` : episodicBlock;
+    let safeEpisodic = episodicBlock;
+    if (rejKw.size > 0) {
+      const keptLines = episodicBlock.split('\n').filter((line) => {
+        if (!line.startsWith('• ')) return true;
+        for (const kw of rejKw) {
+          if (matchesRejectionKeyword(line, kw)) return false;
+        }
+        return true;
+      });
+      safeEpisodic = keptLines.some((line) => line.startsWith('• ')) ? keptLines.join('\n') : '';
+    }
+    if (safeEpisodic) {
+      userMemoryBlock = userMemoryBlock ? `${userMemoryBlock}\n\n${safeEpisodic}` : safeEpisodic;
+    }
   }
   const projectStateBlock = formatProjectStateBlock(state.projectContextState);
 
@@ -1514,17 +1877,16 @@ async function buildContextBlocksNode(state: GetContextState) {
   // Without this, the LLM sees banned topics in prior assistant responses and echoes them.
   // Only scrub assistant messages — user messages should be preserved verbatim.
   let conversationHistory = state.conversationHistory;
-  if (state.userRejections && state.userRejections.length > 0 && conversationHistory.length > 0) {
-    const rejKw = buildRejectionKeywords(state.userRejections);
-    conversationHistory = conversationHistory.map(msg => {
-      if (msg.role === 'assistant') {
-        return { ...msg, content: scrubTextAgainstRejections(msg.content, rejKw) };
-      }
-      return msg;
-    });
+  let fullHistory = state.fullHistory?.length ? state.fullHistory : conversationHistory;
+  if (state.userRejections && state.userRejections.length > 0 && (conversationHistory.length > 0 || fullHistory.length > 0)) {
+    const scrub = (msgs: Array<{ role: 'user' | 'assistant'; content: string }>) => msgs.map(msg =>
+      msg.role === 'assistant' ? { ...msg, content: scrubTextAgainstRejections(msg.content, rejKw) } : msg
+    );
+    conversationHistory = scrub(conversationHistory);
+    fullHistory = scrub(fullHistory);
   }
 
-  return { userMemoryBlock, projectStateBlock, conversationHistory };
+  return { userMemoryBlock, projectStateBlock, conversationHistory, fullHistory, topicShifted };
 }
 
 // Run the get-context pipeline: sequential steps, spread-merged partials
@@ -1536,8 +1898,10 @@ async function runGetContextPipeline(input: GetContextInput): Promise<GetContext
     userMessage: input.userMessage,
     deepHistory: input.deepHistory,
     excludeMessageId: input.excludeMessageId,
+    historyBeforeDate: input.historyBeforeDate,
     skipProjectState: input.skipProjectState === true,
     conversationHistory: [],
+    fullHistory: [],
     userFacts: {},
     userContextState: null,
     projectContextState: null,
@@ -1709,7 +2073,10 @@ ${opsOn ? 'To purge: "set" each affected field to its complete new text without 
 ${opsOn ? 'Change only what this conversation changes. A field you "set" is replaced whole: write its COMPLETE new text (summary is ONE sentence), merging the new information into what it already says, within the limit shown beside it.' : capsOn ? boundedProfileFieldsInstruction() : 'Fields: summary (1 line), preferences, currentFocus, recentTopics (array max 5), communicationStyle'}
 
 SCOPE — THIS IS A GLOBAL, CROSS-PROJECT PROFILE ABOUT THE PERSON:
-Store ONLY durable, project-agnostic facts: who they are, their role/occupation, location, language, long-standing preferences, communication style. Do NOT store project-specific work here — NO project names, codenames, clients, initiatives, deadlines, or "currently working on project X / bid / challenge". Those belong to per-project memory, not this global profile (they would leak into unrelated projects). If the user's only current focus or topics are a specific project, leave currentFocus "" and recentTopics [].
+Store ONLY durable, project-agnostic facts: who they are, their role/occupation, location, language, concise communication/response preferences, communication style.
+- Do NOT pack "preferences" with one-off purchases, room hardware, pantry jars, specific products, or single-turn shopping/decor details — keep "preferences" short and focused on durable, cross-topic preferences.
+- NEVER invent alternate names in "summary" or carry over third-party names mentioned in emails/letters; only use a name the user explicitly stated as their own.
+- Do NOT store project-specific work here — NO project names, codenames, clients, initiatives, deadlines, or "currently working on project X / bid / challenge". Those belong to per-project memory, not this global profile (they would leak into unrelated projects). If the user's only current focus or topics are a specific project, leave currentFocus "" and recentTopics [].
 
 ${opsOn ? opsInstruction(PROFILE_OPS_SPEC) : `Return ONLY valid JSON matching this structure:
 {
@@ -1726,7 +2093,7 @@ ${opsOn ? opsInstruction(PROFILE_OPS_SPEC) : `Return ONLY valid JSON matching th
   let profileMeta: { leg?: string; finishReason?: string } = {};
   const rowExtras = { budgetTokens: PROFILE_EXTRACTION_BUDGET_TOKENS, throttledSkips: claim.skippedSinceLast, clampedFields: shown?.clampedFields };
   try {
-    const result = await callExtractionLLM(prompt, PROFILE_EXTRACTION_BUDGET_TOKENS, { onMeta: (m) => { profileMeta = { leg: m.leg, finishReason: m.finishReason }; }, jsonSchema: opsJsonSchema(PROFILE_OPS_SPEC, 'profile_ops') }); // firing 91: 900→1800 (20.3 % parse_error, tail cut mid-string)
+    let result = await callExtractionLLM(prompt, PROFILE_EXTRACTION_BUDGET_TOKENS, { onMeta: (m) => { profileMeta = { leg: m.leg, finishReason: m.finishReason }; }, ...extractionJsonSchema(opsOn, PROFILE_OPS_SPEC, 'profile_ops') }); // firing 91: 900→1800 (20.3 % parse_error, tail cut mid-string)
     let parsedProfile: UserContextState | null = null;
     let salvaged = false;
     let opsDetail: string | undefined;
@@ -1734,7 +2101,15 @@ ${opsOn ? opsInstruction(PROFILE_OPS_SPEC) : `Return ONLY valid JSON matching th
       // Per-item ops: the answer names only what changed; applied to the SAME bounded snapshot the
       // prompt rendered (the [ids] point into it). A truncated answer keeps its complete op groups;
       // a whole-object answer (legacyShape) is still honoured, clamped.
-      const parsed = parseStateOps(result, PROFILE_OPS_SPEC);
+      let parsed = parseStateOps(result, PROFILE_OPS_SPEC);
+      // Wave-6 P2A: premature provider stop (`finishReason === 'stop'` with truncated
+      // unparseable output — observed across all 8 DeepSeek parse_errors/24h): retry ONCE
+      // on this background call before recording parse_error. Never retries on 'length'.
+      if (!parsed && String(result ?? '').trim() && profileMeta.finishReason === 'stop') {
+        const retryResult = await callExtractionLLM(prompt, PROFILE_EXTRACTION_BUDGET_TOKENS, { onMeta: (m) => { profileMeta = { leg: m.leg, finishReason: m.finishReason }; }, ...extractionJsonSchema(opsOn, PROFILE_OPS_SPEC, 'profile_ops') });
+        if (String(retryResult ?? '').trim()) result = retryResult;
+        parsed = parseStateOps(result, PROFILE_OPS_SPEC);
+      }
       if (parsed) {
         const applied = applyStateOps(opsBase, parsed.ops, PROFILE_OPS_SPEC);
         parsedProfile = applied.state;
@@ -1772,34 +2147,35 @@ ${opsOn ? opsInstruction(PROFILE_OPS_SPEC) : `Return ONLY valid JSON matching th
       : (String(result ?? '').trim() ? 'parse_error' : 'empty');
     settle(profileOutcome);
     recordExtractionOutcome({ userId: state.userId, source: 'profile', chatId: state.chatId, outcome: profileOutcome, ms: Date.now() - t0, ...rowExtras, ...profileMeta, ...(parsedProfile ? (opsDetail ? { detail: opsDetail } : salvaged ? { detail: 'salvage:truncation' } : {}) : { detail: extractionDetail(result) }) });
-    let updated = parsedProfile ?? (existing || {
-      summary: '', preferences: '', currentFocus: '', recentTopics: [], communicationStyle: '',
-    });
-    // Hard guard: a chat INSIDE a project must NEVER overwrite the global, cross-project
-    // currentFocus/recentTopics with that project's content. That is exactly how one project's
-    // work (e.g. "IDEaS Challenge 13 / DGX B300") leaked into unrelated projects. Project specifics
-    // live in the project-scoped state (extractProjectStateNode), not this global profile.
-    if (state.projectId) {
-      updated.currentFocus = existing?.currentFocus || '';
-      updated.recentTopics = existing?.recentTopics || [];
+    // Wave 3 (P1-6): NEVER overwrite stored user contextState with a stale or
+    // empty fallback snapshot when the extraction LLM failed to parse.
+    let profileChanged = false;
+    if (parsedProfile) {
+      let updated = parsedProfile;
+      // Re-read fresh state to avoid clobbering concurrent topic additions while LLM ran
+      const freshLoaded = await loadUserContextState(state.userId).catch(() => null);
+      const freshExisting: UserContextState | null = freshLoaded?.contextState ?? null;
+      const baseForMerge: UserContextState | null = freshExisting ?? existing;
+      if (state.projectId) {
+        updated.currentFocus = baseForMerge?.currentFocus || '';
+        updated.recentTopics = baseForMerge?.recentTopics || [];
+      } else if (freshExisting && Array.isArray(freshExisting.recentTopics) && Array.isArray(existing?.recentTopics)) {
+        const oldSet = new Set(existing.recentTopics.map((t: string) => t.toLowerCase()));
+        const concurrentAdds = freshExisting.recentTopics.filter((t: string) => !oldSet.has(t.toLowerCase()));
+        if (concurrentAdds.length > 0) {
+          const curSet = new Set((updated.recentTopics || []).map((t: string) => t.toLowerCase()));
+          updated.recentTopics = [...concurrentAdds.filter((t: string) => !curSet.has(t.toLowerCase())), ...(updated.recentTopics || [])].slice(0, PROFILE_FIELD_CAPS.topics);
+        }
+      }
+      if (capsOn) updated = clampUserContextState(updated).profile;
+      profileChanged = stateContentChanged(baseForMerge ?? null, updated, []);
+      if (profileChanged || !baseForMerge) {
+        await saveUserContextState(state.userId, updated);
+        logger.info(`Memory: updated user context state for ${state.userId}`);
+      }
     }
-    // What is saved is bounded too (a model that ignored the limits, or a failed call re-saving an
-    // oversized stored profile): the next call's echo always fits the budget. After the project
-    // guard, which restores the stored focus / topics.
-    if (capsOn) updated = clampUserContextState(updated).profile;
-    // E5 honest label: did the PROFILE's content actually move? (a re-save of
-    // the same profile is not a change) — combined with the flat-facts apply
-    // outcome below: the user_fact question is "a durable fact worth
-    // remembering", which either store persisting something answers.
-    const profileChanged = !!parsedProfile && stateContentChanged(existing ?? null, updated, []);
-    await saveUserContextState(state.userId, updated);
-    logger.info(`Memory: updated user context state for ${state.userId}`);
 
     // ALSO extract flat key-value facts for the Prisma userMemory table.
-    // This replaces the old contextService.extractAndSaveMemory() which was removed
-    // from the controller to eliminate duplicate LLM calls and race conditions.
-    // The structured state above is stored in PostgresStore; the flat facts below
-    // are stored in Prisma userMemory (used by getUserMemoryBlock for [User Memory] blocks).
     const factsOutcome = await extractAndSaveFlatFacts(state.userId, state.userMessage, state.synthesis, 'turn', state.chatId, isUngroundedAnswer(state.answerGrounding));
     if (profileChanged || factsOutcome === 'changed') return { memoryExtractOutcome: 'changed' };
     if (!parsedProfile) return { memoryExtractOutcome: String(result ?? '').trim() ? 'parse_error' : 'empty' };
@@ -1913,11 +2289,18 @@ Keep arrays to max 10 items each (most recent/important first). Keep the summary
     // 2026-10-20: with per-item ops the answer no longer echoes the state, so the budget is fixed.
     const budget = opsOn ? PROJECT_OPS_BUDGET_TOKENS : projectExtractionBudget(shownChars);
     let projectMeta: { leg?: string; finishReason?: string } = {};
-    const result = await callExtractionLLM(prompt, budget, { timeoutMs: 45000, onMeta: (m) => { projectMeta = { leg: m.leg, finishReason: m.finishReason }; }, jsonSchema: opsJsonSchema(PROJECT_OPS_SPEC, 'project_ops') });
+    let result = await callExtractionLLM(prompt, budget, { timeoutMs: 45000, onMeta: (m) => { projectMeta = { leg: m.leg, finishReason: m.finishReason }; }, ...extractionJsonSchema(opsOn, PROJECT_OPS_SPEC, 'project_ops') });
     let parsedProject: ProjectContextState | null = null;
     let opsDetail: string | undefined;
     if (opsOn) {
-      const parsed = parseStateOps(result, PROJECT_OPS_SPEC);
+      let parsed = parseStateOps(result, PROJECT_OPS_SPEC);
+      // Wave-6 P2A: retry ONCE on premature provider stop (finishReason === 'stop')
+      // when even nested salvage cannot recover any complete ops.
+      if (!parsed && String(result ?? '').trim() && projectMeta.finishReason === 'stop') {
+        const retryResult = await callExtractionLLM(prompt, budget, { timeoutMs: 45000, onMeta: (m) => { projectMeta = { leg: m.leg, finishReason: m.finishReason }; }, ...extractionJsonSchema(opsOn, PROJECT_OPS_SPEC, 'project_ops') });
+        if (String(retryResult ?? '').trim()) result = retryResult;
+        parsed = parseStateOps(result, PROJECT_OPS_SPEC);
+      }
       if (parsed) {
         const applied = applyStateOps(opsBase, parsed.ops, PROJECT_OPS_SPEC);
         parsedProject = applied.state;
@@ -1929,18 +2312,42 @@ Keep arrays to max 10 items each (most recent/important first). Keep the summary
     }
     const projectOutcome = parsedProject ? 'changed' : (String(result ?? '').trim() ? 'parse_error' : 'empty');
     recordExtractionOutcome({ userId: state.userId ?? '', source: 'project', chatId: state.chatId, outcome: projectOutcome, ms: Date.now() - t0, ...(opsOn ? { ...projectMeta, budgetTokens: budget } : {}), ...(projectOutcome === 'empty' && noExtractionLegServed(projectMeta) ? { noLegServed: true } : {}), ...(parsedProject ? { budgetTokens: budget, ...(opsDetail ? { detail: opsDetail } : {}) } : { detail: extractionDetail(result) }) });
-    const updated = clampProjectStateItems(parsedProject ?? (existing || {
-      summary: '',
-      recentDecisions: [],
-      entities: { people: [], amounts: [], places: [], topics: [] },
-      openItems: [],
-      lastUpdated: new Date().toISOString(),
-    }));
+    // Wave 3 (P1-6): NEVER overwrite stored project state with an empty/stale
+    // snapshot when the LLM returned unparseable or empty output — only save
+    // clamped existing state when an already-oversized legacy state shrinks.
+    if (!parsedProject) {
+      if (existing) {
+        const clampedExisting = clampProjectStateItems(existing);
+        if (stateContentChanged(existing, clampedExisting, ['lastUpdated'])) {
+          clampedExisting.lastUpdated = new Date().toISOString();
+          await saveProjectContextState(state.projectId, clampedExisting);
+        }
+      }
+      return { memoryExtractOutcome: String(result ?? '').trim() ? 'parse_error' : 'empty' };
+    }
+    const updated = clampProjectStateItems(parsedProject);
+    // Re-read fresh project state so concurrent writes from sibling chats/lanes
+    // are preserved rather than silently clobbered.
+    const freshProject = await loadProjectContextState(state.projectId).catch(() => existing);
+    if (freshProject && existing) {
+      const oldDec = new Set((existing.recentDecisions || []).map((d) => d.toLowerCase()));
+      const newConcurrentDec = (freshProject.recentDecisions || []).filter((d) => !oldDec.has(d.toLowerCase()));
+      if (newConcurrentDec.length > 0) {
+        const curDec = new Set((updated.recentDecisions || []).map((d) => d.toLowerCase()));
+        updated.recentDecisions = [...newConcurrentDec.filter((d) => !curDec.has(d.toLowerCase())), ...(updated.recentDecisions || [])].slice(0, 10);
+      }
+      const oldOpen = new Set((existing.openItems || []).map((o) => o.toLowerCase()));
+      const newConcurrentOpen = (freshProject.openItems || []).filter((o) => !oldOpen.has(o.toLowerCase()));
+      if (newConcurrentOpen.length > 0) {
+        const curOpen = new Set((updated.openItems || []).map((o) => o.toLowerCase()));
+        updated.openItems = [...newConcurrentOpen.filter((o) => !curOpen.has(o.toLowerCase())), ...(updated.openItems || [])].slice(0, 10);
+      }
+    }
     updated.lastUpdated = new Date().toISOString();
     // audit 2026-10-08 W4-2 backstop: on an UNGROUNDED turn a NEW decision that claims a confirmation ("Cloudflare API
     // access confirmed missing") or a detail only the unverified answer stated is dropped before the save — it would
     // otherwise be filed into digby_memory as a project decision coding lanes trust.
-    if (parsedProject && isUngroundedAnswer(state.answerGrounding) && Array.isArray(updated.recentDecisions)) {
+    if (isUngroundedAnswer(state.answerGrounding) && Array.isArray(updated.recentDecisions)) {
       const prior = (Array.isArray(existing?.recentDecisions) ? existing!.recentDecisions : []).filter((x): x is string => typeof x === 'string');
       const grounded = [state.userMessage, existing ? JSON.stringify(existing) : ''];
       const dropped: string[] = [];
@@ -1956,13 +2363,12 @@ Keep arrays to max 10 items each (most recent/important first). Keep the summary
       }
     }
     // E5 honest label: content moved (lastUpdated is bookkeeping and always changes).
-    const contentChanged = !!parsedProject && stateContentChanged(existing ?? null, updated, ['lastUpdated']);
+    const contentChanged = stateContentChanged((freshProject ?? existing) ?? null, updated, ['lastUpdated']);
     await saveProjectContextState(state.projectId, updated);
     logger.info(`Memory: updated project context state for project ${state.projectId}${state.machineRun ? ' [machine run]' : ''}`);
     // Newly extracted decisions → digby_memory (diff against the PRE-merge
     // state, so each decision is filed once). Best-effort, never throws.
-    await storeProjectDecisionsToUnifiedMemory(state.projectId, state.userId, existing, updated, state.machineRun);
-    if (!parsedProject) return { memoryExtractOutcome: String(result ?? '').trim() ? 'parse_error' : 'empty' };
+    await storeProjectDecisionsToUnifiedMemory(state.projectId, state.userId, freshProject ?? existing, updated, state.machineRun);
     return { memoryExtractOutcome: contentChanged ? 'changed' : 'noop' };
   } catch (err: any) {
     recordExtractionOutcome({ userId: state.userId ?? '', source: 'project', chatId: state.chatId, outcome: 'llm_error', ms: 0, detail: String(err?.message ?? err) });
@@ -2000,12 +2406,15 @@ async function extractThreadStateNode(state: UpdateContextState): Promise<Extrac
 
   // For very early conversations (first 2 turns), save a minimal state
   // without paying for LLM extraction — not enough content yet.
+  // Wave-10 P1-1: never copy an explicit forget/rejection turn verbatim into
+  // threadSummary/lastUserGoal (avoids echoing deleted preferences on turn 2+).
   if (messageCount <= 4) {
+    const isRetractionTurn = isExplicitRejectionMessage(state.userMessage) || FORGET_CUE_RE.test(normalizeQuotes(state.userMessage));
     const minimal: ConversationThreadState = {
-      threadSummary: `Conversation started about: ${state.userMessage.substring(0, 100)}`,
+      threadSummary: isRetractionTurn ? 'Conversation started.' : `Conversation started about: ${state.userMessage.substring(0, 100)}`,
       confirmedFacts: {},
       openTopics: [],
-      lastUserGoal: state.userMessage.substring(0, 200),
+      lastUserGoal: isRetractionTurn ? '' : state.userMessage.substring(0, 200),
       messageCount,
       lastUpdated: new Date().toISOString(),
     };
@@ -2070,11 +2479,18 @@ ${THREAD_SUMMARY_GROUNDING_RULES}`}`;
   const t0 = Date.now(); // hoisted: the catch's llm_error row measures real elapsed too (firing 13)
   try {
     let threadMeta: { leg?: string; finishReason?: string } = {};
-    const result = await callExtractionLLM(prompt, 2000, { onMeta: (m) => { threadMeta = { leg: m.leg, finishReason: m.finishReason }; }, jsonSchema: opsJsonSchema(THREAD_OPS_SPEC, 'thread_ops') }); // 2026-09-22: same truncation class as the project node — 10 facts + 5 topics + summary need more than 600
+    let result = await callExtractionLLM(prompt, 2000, { onMeta: (m) => { threadMeta = { leg: m.leg, finishReason: m.finishReason }; }, ...extractionJsonSchema(opsOn, THREAD_OPS_SPEC, 'thread_ops') }); // 2026-09-22: same truncation class as the project node — 10 facts + 5 topics + summary need more than 600
     let parsedThread: ConversationThreadState | null = null;
     let opsDetail: string | undefined;
     if (opsOn) {
-      const parsed = parseStateOps(result, THREAD_OPS_SPEC);
+      let parsed = parseStateOps(result, THREAD_OPS_SPEC);
+      // Wave-6 P2A: retry ONCE on premature provider stop (finishReason === 'stop')
+      // when a single-field response like `{"set":{"threadSummary":"...trunc` drops mid-string.
+      if (!parsed && String(result ?? '').trim() && threadMeta.finishReason === 'stop') {
+        const retryResult = await callExtractionLLM(prompt, 2000, { onMeta: (m) => { threadMeta = { leg: m.leg, finishReason: m.finishReason }; }, ...extractionJsonSchema(opsOn, THREAD_OPS_SPEC, 'thread_ops') });
+        if (String(retryResult ?? '').trim()) result = retryResult;
+        parsed = parseStateOps(result, THREAD_OPS_SPEC);
+      }
       if (parsed) {
         const applied = applyStateOps(opsBase, parsed.ops, THREAD_OPS_SPEC);
         parsedThread = applied.state;
@@ -2084,14 +2500,13 @@ ${THREAD_SUMMARY_GROUNDING_RULES}`}`;
       parsedThread = parseModelJson<ConversationThreadState>(result);
     }
     recordExtractionOutcome({ userId: state.userId ?? '', source: 'thread', chatId: state.chatId, outcome: parsedThread ? 'changed' : (String(result ?? '').trim() ? 'parse_error' : 'empty'), ms: Date.now() - t0, budgetTokens: 2000, ...(opsOn ? threadMeta : {}), ...(parsedThread ? (opsDetail ? { detail: opsDetail } : {}) : { detail: extractionDetail(result) }) });
-    const updated = parsedThread ?? (existing || {
-      threadSummary: '',
-      confirmedFacts: {},
-      openTopics: [],
-      lastUserGoal: state.userMessage.substring(0, 200),
-      messageCount,
-      lastUpdated: new Date().toISOString(),
-    });
+    // Wave 3 (P1-6): NEVER overwrite stored thread state with a stale/empty
+    // snapshot on parse_error / empty LLM output — only advance messageCount.
+    if (!parsedThread) {
+      if (existing) await advanceThreadCounter(state.chatId, messageCount).catch(() => undefined);
+      return { memoryExtractOutcome: String(result ?? '').trim() ? 'parse_error' : 'empty' };
+    }
+    const updated = parsedThread;
     // Provenance guard (ticket 65aa3682): the extraction above saw only text —
     // no tool receipts — so it can confabulate operational specifics (the
     // 2026-09-17 "Progress Recap (00:13:34Z)" / curl /v1/credits → "$12.40"
@@ -2114,7 +2529,7 @@ ${THREAD_SUMMARY_GROUNDING_RULES}`}`;
     }
     // audit 2026-10-08 W4-2 backstop: on an UNGROUNDED turn a NEW confirmedFacts entry carrying a confirmation claim
     // or a detail only the unverified answer stated is dropped (the field's name is the claim — it must have a source).
-    if (parsedThread && isUngroundedAnswer(state.answerGrounding) && updated.confirmedFacts && typeof updated.confirmedFacts === 'object') {
+    if (isUngroundedAnswer(state.answerGrounding) && updated.confirmedFacts && typeof updated.confirmedFacts === 'object') {
       const before = (existing?.confirmedFacts && typeof existing.confirmedFacts === 'object') ? existing.confirmedFacts : {};
       const grounded = [state.userMessage, existing ? JSON.stringify(existing) : ''];
       const dropped: string[] = [];
@@ -2128,14 +2543,50 @@ ${THREAD_SUMMARY_GROUNDING_RULES}`}`;
     // Always override these to ensure correctness
     updated.messageCount = messageCount;
     updated.lastUpdated = new Date().toISOString();
+    // Wave-10 P1-1: scrub thread state against persistent user rejections before persisting or indexing.
+    const threadRejKw = buildRejectionKeywords(normalizeRejections((state.existingUserFacts as any)?.__rejections));
+    const safeThread = threadRejKw.size > 0 ? scrubThreadState(updated, threadRejKw) : updated;
     // E5 honest label: content moved (messageCount / lastUpdated are bookkeeping).
-    const contentChanged = !!parsedThread && stateContentChanged(existing ?? null, updated, ['messageCount', 'lastUpdated']);
-    await saveThreadState(state.chatId, updated);
+    const contentChanged = stateContentChanged(existing ?? null, safeThread, ['messageCount', 'lastUpdated']);
+    await saveThreadState(state.chatId, safeThread);
+    // Memory/Context Phase 2 + Wave 3 (P1-6) + Wave-10 (P1-1): keep a compact semantic episodic
+    // summary row in digby_memory under `thread:${chatId}`, skipping supervisor/deleted chats
+    // and explicit rejection/forget turns so retracted preferences never crystallize into recall.
+    const skipThreadIndex = isExplicitRejectionMessage(state.userMessage);
+    if (!skipThreadIndex && state.userId && !state.supervisorChat && safeThread.threadSummary && safeThread.threadSummary.trim().length >= 40) {
+      const chatStillExists = typeof (prisma as any)?.crossModelChat?.findUnique === 'function'
+        ? await (prisma as any).crossModelChat.findUnique({ where: { id: state.chatId }, select: { id: true, ghostMode: true, isSupervisor: true, isProjectSupervisor: true } })
+            .then((c: any) => (c === null ? false : (!c.ghostMode && !c.isSupervisor && !c.isProjectSupervisor)))
+            .catch(() => true)
+        : true;
+      if (chatStillExists) {
+        const factPairs = Object.entries(safeThread.confirmedFacts || {})
+          .slice(0, 6)
+          .map(([k, v]) => `${k}: ${v}`)
+          .join('; ');
+        const summaryBody = [
+          safeThread.threadSummary.trim(),
+          factPairs ? `Key facts: ${factPairs}` : '',
+          safeThread.lastUserGoal ? `Goal: ${safeThread.lastUserGoal}` : '',
+        ].filter(Boolean).join('\n');
+        const threadRef = `thread:${state.chatId}`;
+        void memReplaceRef(
+          { type: 'user', id: state.userId },
+          'conversation',
+          threadRef,
+          [{
+            ref: threadRef,
+            title: safeThread.lastUserGoal?.slice(0, 120) || 'Conversation summary',
+            content: summaryBody,
+          }],
+          { userId: state.userId },
+        ).catch(() => undefined);
+      }
+    }
     logger.info(
       `Memory: updated thread state for chat ${state.chatId} ` +
-      `(turn ${Math.floor(messageCount / 2)}, ${Object.keys(updated.confirmedFacts).length} facts)`
+      `(turn ${Math.floor(messageCount / 2)}, ${Object.keys(safeThread.confirmedFacts).length} facts)`
     );
-    if (!parsedThread) return { memoryExtractOutcome: String(result ?? '').trim() ? 'parse_error' : 'empty' };
     return { memoryExtractOutcome: contentChanged ? 'changed' : 'noop' };
   } catch (err: any) {
     recordExtractionOutcome({ userId: state.userId ?? '', source: 'thread', chatId: state.chatId, outcome: 'llm_error', ms: Date.now() - t0, budgetTokens: 2000, detail: String(err?.message ?? err) });
@@ -2176,16 +2627,40 @@ export interface MemoryExtractGateResult {
   mode: DecisionMode;
   /** Extractors the gate says to drop — act mode only; always all-false in shadow/off. */
   skip: Record<MemoryExtractor, boolean>;
+  /**
+   * Act-mode in-band extractors held back from skipping by the 1-in-10 control sample
+   * (present only when at least one in-band extractor is sampled). Those extractors run
+   * normally and stamp `control: true` so `memory_extract` keeps real labelled act-band
+   * outcomes above the 5 % label floor (decision-gate-label-floor.ts).
+   */
+  control?: Record<MemoryExtractor, boolean>;
 }
 
 const noSkips = (): Record<MemoryExtractor, boolean> => ({ thread: false, user: false, project: false });
 
 /**
+ * Deterministic 1-in-10 act-mode control sample keyed on the decision id's
+ * trailing hex byte (matches coding/self-audit-receipt-rule.ts
+ * selfAuditControlSample: 26/256 ≈ 10.2 % of UUID-prefix decision ids).
+ * Keeps `memory_extract` act-band label coverage above the 5 % label floor so
+ * durable auto-demote grades real precision instead of demoting on
+ * `label_floor`. Pure.
+ */
+export function memoryExtractControlSample(decisionId: string | null | undefined): boolean {
+  const tail = String(decisionId ?? '').replace(/[^0-9a-f]/gi, '').slice(-2);
+  const n = parseInt(tail, 16);
+  return Number.isFinite(n) && n % 10 === 0;
+}
+
+/**
  * ONE decide() over the wanted extractors' questions (state = the latest user
  * message + assistant answer only — never the transcript). shadow → skip
  * nothing; act → skip an extractor whose noul is confidently false
- * (≤ 1 − threshold, default threshold 0.8 → noul ≤ 0.2). Never throws: any
- * failure means skip nothing (the gate can only remove work, never add risk).
+ * (≤ 1 − threshold, default threshold 0.8 → noul ≤ 0.2), EXCEPT a deterministic
+ * 1-in-10 control sample (memoryExtractControlSample) which runs normally with
+ * `control: true` so act-band precision stays observable above the 5 % label
+ * floor. Never throws: any failure means skip nothing (the gate can only remove
+ * work, never add risk).
  */
 export async function consultMemoryExtractGate(input: MemoryExtractGateInput): Promise<MemoryExtractGateResult> {
   const result: MemoryExtractGateResult = { gate: null, mode: 'off', skip: noSkips() };
@@ -2209,14 +2684,23 @@ export async function consultMemoryExtractGate(input: MemoryExtractGateInput): P
     // + 1e-9: 1 − 0.8 is 0.19999999999999996 in floating point — a noul of
     // exactly 0.2 must still count as "confidently false" at the 0.8 default.
     const cutoff = 1 - decisionThreshold('memory_extract', MEMORY_EXTRACT_GATE_DEFAULT_THRESHOLD) + 1e-9;
+    const isControl = memoryExtractControlSample(result.gate.id);
     for (const ex of MEMORY_EXTRACTORS) {
       if (!input.wanted[ex]) continue;
       const a = result.gate.answers[MEMORY_EXTRACT_QUESTION[ex]];
-      if (a && a.type === 'noul' && a.noul <= cutoff) result.skip[ex] = true;
+      if (a && a.type === 'noul' && a.noul <= cutoff) {
+        if (isControl) {
+          if (!result.control) result.control = noSkips();
+          result.control[ex] = true;
+        } else {
+          result.skip[ex] = true;
+        }
+      }
     }
   } catch (err: any) {
     logger.debug(`Memory: decision gate failed open (non-fatal): ${err?.message || err}`);
     result.skip = noSkips();
+    delete result.control;
   }
   return result;
 }
@@ -2242,7 +2726,9 @@ export function memoryExtractActual(outcome: MemoryExtractionOutcome | null | un
  * (actual null — the pre-gate path did not run); one that ran is `acted:false`
  * with the HARNESS-MEASURED actual from `ran` (E5, 2026-09-25: changed ⇒ true,
  * noop ⇒ false, failure ⇒ null) — or, when `ran` is not given, the legacy
- * constant actual:true + note 'ran'. Fire-and-forget.
+ * constant actual:true + note 'ran'. An act-mode 1-in-10 control sample stamps
+ * `extra: { control: true, controlReason: 'sample' }` so in-band outcomes keep
+ * real labels above the 5 % floor. Fire-and-forget.
  */
 export function recordMemoryExtractOutcomes(gated: MemoryExtractGateResult, wanted: Record<MemoryExtractor, boolean>, sessionId?: string, ran?: MemoryExtractRanOutcomes): void {
   if (!gated.gate) return;
@@ -2250,11 +2736,12 @@ export function recordMemoryExtractOutcomes(gated: MemoryExtractGateResult, want
   for (const ex of MEMORY_EXTRACTORS) {
     if (!wanted[ex]) continue;
     const question = MEMORY_EXTRACT_QUESTION[ex];
+    const controlExtra = gated.control?.[ex] ? { extra: { control: true, controlReason: 'sample' } } : {};
     if (gated.skip[ex]) recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual: null, acted: true, sessionId });
     else if (honest) {
       const { actual, note } = memoryExtractActual(ran?.[ex]);
-      recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual, acted: false, sessionId, note });
-    } else recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual: true, acted: false, sessionId, note: 'ran' });
+      recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual, acted: false, sessionId, note, ...controlExtra });
+    } else recordDecisionOutcome(gated.gate, 'memory_extract', { question, actual: true, acted: false, sessionId, note: 'ran', ...controlExtra });
   }
 }
 
@@ -2279,7 +2766,7 @@ export function recordMemoryExtractOutcomes(gated: MemoryExtractGateResult, want
  * The designed cadence returns: thread every 2nd substantive turn past turn 5,
  * full extraction every 3rd (≤ turn 10) / 6th turn — each still through the
  * memory_extract decision gate below (messageCount > 6 is always true here, so
- * every restored extractor is asked; act mode can still drop it). A thread extraction that FAILED saves nothing, exactly as before, so
+ * every restored extractor reaches the consult; the purpose is RETIRED — ticket 28742847, 2026-12-02 — so the consult no-ops at mode 'off' and nothing is dropped). A thread extraction that FAILED saves nothing, exactly as before, so
  * it is retried on the next turn. Short messages never count: a long/short
  * alternation must not pin the long turns to the skip parity.
  * Kill switch THREAD_STATE_DEBOUNCE_FIX_DISABLED=1 restores the frozen counter.
@@ -2290,6 +2777,72 @@ export function threadStateDebounceFixDisabled(env: NodeJS.ProcessEnv = process.
 /** Does this turn owe a bookkeeping save of the advanced thread count? (`ran` = a saving thread extraction runs this turn.) Pure. */
 export function threadCounterBookkeepingDue(input: { ran: boolean; hasState: boolean }, env: NodeJS.ProcessEnv = process.env): boolean {
   return !input.ran && input.hasState && !threadStateDebounceFixDisabled(env);
+}
+
+// ── Wave 3 (P1-6): Debounced turn accumulator & broad correction detector ────
+// When user/project extraction is debounced on turns N-2, N-1, those turns were
+// previously dropped permanently and never seen by the extractor when turn N
+// finally ran. Keep a bounded per-chat digest of skipped turns so the next full
+// extraction sees every substantive fact introduced during the debounce window.
+const MAX_PENDING_DEBOUNCED_CHATS = 500;
+const MAX_PENDING_TURNS_PER_CHAT = 6;
+const pendingDebouncedTurns = new Map<string, { userId?: string | null; turns: Array<{ user: string; assistant: string }> }>();
+
+export function pushPendingDebouncedTurn(chatId: string, userMessage: string, synthesis: string, userId?: string | null): void {
+  if (!chatId) return;
+  const userSnippet = String(userMessage || '').trim().slice(0, 320);
+  if (!userSnippet) return;
+  const assistantSnippet = String(synthesis || '').trim().slice(0, 180);
+  let bucket = pendingDebouncedTurns.get(chatId);
+  if (!bucket) {
+    if (pendingDebouncedTurns.size >= MAX_PENDING_DEBOUNCED_CHATS) {
+      const oldestKey = pendingDebouncedTurns.keys().next().value;
+      if (oldestKey !== undefined) pendingDebouncedTurns.delete(oldestKey);
+    }
+    bucket = { userId: userId ?? null, turns: [] };
+    pendingDebouncedTurns.set(chatId, bucket);
+  } else if (userId && !bucket.userId) {
+    bucket.userId = userId;
+  }
+  bucket.turns.push({ user: userSnippet, assistant: assistantSnippet });
+  if (bucket.turns.length > MAX_PENDING_TURNS_PER_CHAT) {
+    bucket.turns.splice(0, bucket.turns.length - MAX_PENDING_TURNS_PER_CHAT);
+  }
+}
+
+export function drainPendingDebouncedTurns(chatId: string | null | undefined): string {
+  if (!chatId) return '';
+  const bucket = pendingDebouncedTurns.get(chatId);
+  if (!bucket || bucket.turns.length === 0) return '';
+  pendingDebouncedTurns.delete(chatId);
+  return bucket.turns
+    .map((t, i) => `- Prior turn ${i + 1} user: ${t.user}${t.assistant ? ` | assistant: ${t.assistant}` : ''}`)
+    .join('\n');
+}
+
+/** Wave-10 P2-2: drop buffered debounced turns for `userId` on clearUserMemory so pre-clear turns never resurrect wiped facts. */
+export function clearPendingDebouncedTurnsForUser(userId: string): number {
+  if (!userId) return 0;
+  let cleared = 0;
+  for (const [chatId, bucket] of pendingDebouncedTurns) {
+    if (bucket.userId === userId) {
+      pendingDebouncedTurns.delete(chatId);
+      cleared++;
+    }
+  }
+  return cleared;
+}
+
+const EXPLICIT_REJECTION_RE = /\b(stop talking about|stop mentioning|stop bringing up|stop referencing|stop saying|stop asking|stop assuming|i told you|i'm not|i am not|i don't|i do not|i never said|i never worked|i never owned|that's not me|that's not my|that's wrong|that's not right|that's incorrect|i already told you|how many times|quit bringing up|don't assume|do not assume|don't own|do not own|don't work (?:at|for)|do not work (?:at|for)|not my (?:company|org|organization|business|project|job|role)|not plant.?based|not vegan|not vegetarian|that isn't relevant|not relevant anymore|outdated|that's old|stop it|enough about|drop it|forget about|remove that|delete that|wrong about me|you got (?:that|it|me) wrong|you keep saying|you keep asking|i'm fine now|no longer|not anymore|that was before|used to but|i used to|not true anymore|please stop|quit it|cut it out|don't bring up|never bring up|my .+ (?:is|are) fine|don't mention|quit mentioning|actually,?\s+i(?:'m| am) not)\b/i;
+
+/**
+ * True when a user message explicitly rejects, corrects, or retracts a stored
+ * assumption/memory (bypasses short-message skip and extraction debounce).
+ */
+export function isExplicitRejectionMessage(msg: string): boolean {
+  if (!msg) return false;
+  const normalized = normalizeQuotes(msg);
+  return EXPLICIT_REJECTION_RE.test(normalized);
 }
 
 /**
@@ -2350,7 +2903,7 @@ async function extractAllParallelNode(state: UpdateContextState) {
   // Fix for: "I told you many times to stop talking about my joint health and I'm not plant based"
   // Fix for: "I'm fine now" (short message that IS a rejection — must not be skipped by length check)
   // Fix for: curly apostrophe "I\u2019m fine now" not matching straight apostrophe in regex (Unicode normalization)
-  const isExplicitRejection = /\b(stop talking about|stop mentioning|stop bringing up|stop referencing|stop saying|stop asking|i told you|i'm not|i am not|i don't|i do not|i never said|that's not me|that's wrong|that's not right|that's incorrect|i already told you|how many times|quit bringing up|don't assume|not plant.?based|not vegan|not vegetarian|that isn't relevant|not relevant anymore|outdated|that's old|stop it|enough about|drop it|forget about|remove that|delete that|wrong about me|you keep saying|you keep asking|i'm fine now|no longer|not anymore|that was before|used to but|i used to|not true anymore|please stop|quit it|cut it out|don't bring up|never bring up|my .+ (?:is|are) fine|don't mention|quit mentioning)\b/i.test(normalizedMsg);
+  const isExplicitRejection = isExplicitRejectionMessage(normalizedMsg);
   if (isExplicitRejection) {
     logger.info(`Memory: explicit user rejection detected — forcing full extraction to update memory: "${lastUserMsg.substring(0, 80)}"`);
   }
@@ -2418,6 +2971,10 @@ async function extractAllParallelNode(state: UpdateContextState) {
     if (skipped.length) {
       logger.debug(`Memory: decision gate skipped ${skipped.join(' + ')} extraction (turn ${turnNumber}: confidently nothing durable to extract)`);
     }
+    const controlled = gated.control ? MEMORY_EXTRACTORS.filter(ex => gated.control?.[ex]) : [];
+    if (controlled.length) {
+      logger.debug(`Memory: decision gate 1-in-10 control sample kept ${controlled.join(' + ')} extraction running (turn ${turnNumber})`);
+    }
   }
   // E5 (2026-09-25): the outcome rows are written AFTER the extractors settle
   // so each one carries what its extractor measurably did (changed / noop /
@@ -2445,12 +3002,72 @@ async function extractAllParallelNode(state: UpdateContextState) {
 
   if (runFullExtraction) {
     logger.debug(`Memory: running full extraction (turn ${turnNumber})`);
-    if (!gated.skip.user) { const p = extractUserContextNode({ ...state, explicitRejection: isExplicitRejection }); ranBy.user = p; tasks.push(p); }
-    if (wanted.project && !gated.skip.project) { const p = extractProjectStateNode(state); ranBy.project = p; tasks.push(p); }
+    const skippedDigest = drainPendingDebouncedTurns(state.chatId);
+    const fullState: UpdateContextState = skippedDigest
+      ? { ...state, userMessage: `${state.userMessage}\n\n[Prior turns since last memory update]\n${skippedDigest}` }
+      : state;
+    if (!gated.skip.user) { const p = extractUserContextNode({ ...fullState, explicitRejection: isExplicitRejection }); ranBy.user = p; tasks.push(p); }
+    if (wanted.project && !gated.skip.project) { const p = extractProjectStateNode(fullState); ranBy.project = p; tasks.push(p); }
   } else {
+    if (state.chatId) pushPendingDebouncedTurn(state.chatId, lastUserMsg, state.synthesis || '', state.userId);
     logger.debug(
       `Memory: skipping user/project LLM extraction (turn ${turnNumber}, ` +
       `next full at turn ${Math.floor((messageCount + (6 - (messageCount % 6))) / 2)})`
+    );
+  }
+
+  // Memory/Context Phase 2: automatic procedural learning proposal when a human
+  // gives a standing workflow correction ("from now on always...", "never ask...").
+  // Proposed entries NEVER enter prompts until approved; secret-scanned & fail-open.
+  if (!state.machineRun && !state.supervisorChat && state.userId && lastUserMsg) {
+    tasks.push(
+      import('../memory/procedural-learnings.service')
+        .then(async (m) => {
+          const cand = m.detectCorrectionProceduralCandidate(lastUserMsg);
+          if (!cand) return;
+          const useProject = !!state.projectId && !state.skipProjectState;
+          await m.upsertProceduralLearning({
+            scopeType: useProject ? 'project' : 'user',
+            scopeId: useProject ? state.projectId! : state.userId!,
+            key: cand.key,
+            trigger: cand.trigger,
+            rule: cand.rule,
+            source: 'correction_auto',
+            sourceChatId: state.chatId,
+            confidence: 0.78,
+            autoApprove: false,
+          });
+        })
+        .catch(() => undefined),
+    );
+  }
+
+  // Memory/Context Phase 3: background bi-temporal entity-relationship extraction
+  // into Postgres Knowledge Graph (digby_memory_entities / digby_memory_edges).
+  // Human non-supervisor turns only; skip explicit rejection turns and ungrounded
+  // assistant answers so rejected/hallucinated claims never crystallize into KG edges.
+  if (
+    !state.machineRun &&
+    !state.supervisorChat &&
+    !isExplicitRejection &&
+    !isUngroundedAnswer(state.answerGrounding) &&
+    state.userId &&
+    lastUserMsg &&
+    state.synthesis
+  ) {
+    tasks.push(
+      import('../memory/knowledge-graph.service')
+        .then((m) =>
+          m.extractAndUpsertGraphFromExchange({
+            userId: state.userId!,
+            projectId: state.projectId,
+            chatId: state.chatId,
+            userMessage: lastUserMsg,
+            synthesis: state.synthesis,
+            skipProjectState: state.skipProjectState,
+          }),
+        )
+        .catch(() => undefined),
     );
   }
 
@@ -2476,29 +3093,37 @@ async function extractAllParallelNode(state: UpdateContextState) {
 // Exported for tests (updateContextAsync is the fire-and-forget public entry).
 export async function runUpdateContextPipeline(input: UpdateContextInput): Promise<void> {
   const machineRun = input.machineRun === true;
-  // Cerebras-style distill-on-write: normalize the finished exchange into a
-  // searchable record and embed it into the UNIFIED memory store (scope user,
-  // ref chatId) — this is what makes hybrid episodic recall work. Fire-and-
-  // forget alongside the classic extraction pipeline. Machine runs skip it:
-  // the record's "question" would be distilled from a wake prompt and land in
-  // the USER scope — exactly the pollution machineRun exists to prevent.
+  // Wave 3 (P1-6): redact raw secrets/credentials ONCE at pipeline entry so no
+  // downstream extractor (distill, profile, flat facts, project, thread, KG) can
+  // ever persist or send raw API keys/tokens to background utility models.
+  const safeUserMessage = typeof input.userMessage === 'string' && input.userMessage
+    ? redactInboundSecrets(input.userMessage)
+    : input.userMessage;
+  const safeSynthesis = typeof input.synthesis === 'string' && input.synthesis
+    ? redactInboundSecrets(input.synthesis)
+    : input.synthesis;
+  const safeInput: UpdateContextInput = {
+    ...input,
+    userMessage: safeUserMessage,
+    synthesis: safeSynthesis,
+  };
   if (!machineRun) {
-    void distillConversationToUnifiedMemory(input).catch(err => {
-      recordExtractionOutcome({ userId: input.userId ?? '', source: 'distill', chatId: input.chatId, outcome: 'llm_error', ms: 0, detail: String(err?.message ?? err) });
+    void distillConversationToUnifiedMemory(safeInput).catch(err => {
+      recordExtractionOutcome({ userId: safeInput.userId ?? '', source: 'distill', chatId: safeInput.chatId, outcome: 'llm_error', ms: 0, detail: String(err?.message ?? err) });
       logger.debug(`Memory: conversation distill failed (non-fatal): ${err.message}`);
     });
   }
   let state: UpdateContextState = {
-    userId: input.userId,
-    projectId: input.projectId,
-    chatId: input.chatId,
-    userMessage: input.userMessage,
-    synthesis: input.synthesis,
+    userId: safeInput.userId,
+    projectId: safeInput.projectId,
+    chatId: safeInput.chatId,
+    userMessage: safeInput.userMessage,
+    synthesis: safeInput.synthesis,
     machineRun,
-    supervisorChat: input.supervisorChat === true,
-    skipProjectState: input.skipProjectState === true,
-    skipThreadState: input.skipThreadState === true,
-    answerGrounding: input.answerGrounding ?? null,
+    supervisorChat: safeInput.supervisorChat === true,
+    skipProjectState: safeInput.skipProjectState === true,
+    skipThreadState: safeInput.skipThreadState === true,
+    answerGrounding: safeInput.answerGrounding ?? null,
     existingUserFacts: {},
     existingUserContextState: null,
     existingProjectState: null,
@@ -2530,6 +3155,9 @@ function recordProvenance(src: { chatId?: string | null; answerGrounding?: Answe
 async function distillConversationToUnifiedMemory(input: UpdateContextInput): Promise<void> {
   if (!input.userId || !input.chatId) return;               // anonymous / unsaved — nothing durable
   if ((input.synthesis || '').length < 300) return;          // trivial exchanges aren't worth a record
+  // Wave-10 P1-1: never distill explicit forget/retraction turns into episodic
+  // conversation memory (prevents tombstone summaries reciting deleted preferences).
+  if (isExplicitRejectionMessage(input.userMessage || '')) return;
   // Firing 13 (2026-09-24): this node's outcome rows hardcoded ms: 0 — the
   // live audit's avg_ms column read 0 for every distill row (7 changed
   // in-window, avg_ms 0, ~seconds of real LLM time invisible) — and carried
@@ -2556,7 +3184,7 @@ ${askText}
 ${ungrounded ? `${UNGROUNDED_ASSISTANT_LABEL}:` : 'Assistant answered:'}
 ${answerText}
 ${ungrounded ? `\nThe answer used no tool or source: summarize it as what the assistant SAID ("Digby said …"), and the resolution as what the USER established — never "confirmed" or "verified".\n` : ''}
-Return ONLY valid JSON:
+Return ONLY valid JSON (never write tombstones or audit notes reciting preferences the user asked to delete or forget):
 {"question": "<one-line question someone would actually search for>",
  "summary": "<2-4 sentence summary of the answer>",
  "resolution": "<the concrete conclusion/decision/answer, 1-2 sentences>",
@@ -2620,24 +3248,27 @@ export async function getEnrichedContext(input: GetContextInput): Promise<Enrich
 
     return {
       conversationHistory: result.conversationHistory || [],
+      fullHistory: result.fullHistory || result.conversationHistory || [],
       // wasCompressed removed in v2
       userMemoryBlock: result.userMemoryBlock || '',
       projectStateBlock: result.projectStateBlock || '',
+      topicShifted: result.topicShifted === true,
     };
   } catch (err) {
     logger.error('Memory: getEnrichedContext failed, falling back to basic context:', err);
     // Fall back to the existing context service
     if (input.userId && input.chatId) {
-      const ctx = await contextService.loadChatContext(input.chatId, input.userId, input.userMessage, { deepHistory: input.deepHistory, excludeMessageId: input.excludeMessageId });
+      const ctx = await contextService.loadChatContext(input.chatId, input.userId, input.userMessage, { deepHistory: input.deepHistory, excludeMessageId: input.excludeMessageId, historyBeforeDate: input.historyBeforeDate });
       const userBlock = await contextService.getUserMemoryBlock(input.userId, input.userMessage);
       return {
         conversationHistory: ctx.conversationHistory,
+        fullHistory: ctx.fullHistory,
         // wasCompressed removed in v2 (compression eliminated)
         userMemoryBlock: userBlock,
         projectStateBlock: '',
       };
     }
-    return { conversationHistory: [], userMemoryBlock: '', projectStateBlock: '' };
+    return { conversationHistory: [], fullHistory: [], userMemoryBlock: '', projectStateBlock: '' };
   }
 }
 
