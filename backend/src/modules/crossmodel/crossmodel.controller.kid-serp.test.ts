@@ -189,7 +189,8 @@ describe('streamQuery kid path — SERP grounding is bounded (ticket 5e84448a)',
     const events = sseEvents(res);
     expect(events[0]).toEqual({ type: 'init', data: { mode: 'kids', webSearch: true } });
     const complete = events.find((e: any) => e.type === 'complete');
-    expect(complete?.data?.models?.qwen_kid?.webSearchUsed).toBe(true);
+    expect(complete?.data?.models?.kid?.webSearchUsed).toBe(true);
+    expect(complete?.data?.models?.qwen_kid).toBeUndefined();
     expect(complete?.data?.summary).toContain('Blue light bounces');
     expect(res.writableEnded).toBe(true);
     expect(next).not.toHaveBeenCalled();
@@ -204,7 +205,7 @@ describe('streamQuery kid path — SERP grounding is bounded (ticket 5e84448a)',
     expect(mockStreamKidResponse).toHaveBeenCalledTimes(1);
     expect(mockStreamKidResponse.mock.calls[0][1].webContext).toBe('');
     const complete = sseEvents(res).find((e: any) => e.type === 'complete');
-    expect(complete?.data?.models?.qwen_kid?.webSearchUsed).toBe(false);
+    expect(complete?.data?.models?.kid?.webSearchUsed).toBe(false);
     expect(res.writableEnded).toBe(true);
     expect(next).not.toHaveBeenCalled();
   });

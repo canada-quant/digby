@@ -97,12 +97,12 @@ describe('grounding seat — definition', () => {
     expect(isModelRoleKey('grounding')).toBe(true);
     expect(keys.indexOf('grounding')).toBe(keys.indexOf('computer_vision') + 1);
     const def = MODEL_ROLES.find(r => r.key === 'grounding')!;
-    expect(def).toMatchObject({ persona: 'Grounding', defaultModel: '', inheritsFrom: 'computer_vision', fallbackable: false });
+    expect(def).toMatchObject({ persona: 'Grounding', defaultModel: '', inheritsFrom: 'computer_vision', fallbackable: true });
     expect(def.description).toMatch(/select_target/);
     expect(def.description).toMatch(/Computer-use vision/);
     expect(VISION_ROLES.has('grounding')).toBe(true);
     expect(NON_STREAMING_TOOL_ROLES.has('grounding')).toBe(true);
-    expect(FALLBACKABLE_ROLES.has('grounding')).toBe(false);
+    expect(FALLBACKABLE_ROLES.has('grounding')).toBe(true);
     expect(SEAT_PERSONAS.grounding).toBe('Grounding');
     // The parent does not itself inherit (one hop).
     expect(MODEL_ROLES.find(r => r.key === 'computer_vision')!.inheritsFrom).toBeUndefined();

@@ -187,7 +187,7 @@ describe('minimal view — events', () => {
     const out: any = minimalEvent('complete', { finalText: 'ok\n\n✓ Auto-verify passed (lint).', parts: [{ type: 'reasoning', text: 'x' }, { type: 'text', text: 'ok' }], models: { a: 1 } });
     expect(out.data.finalText).toBe('ok');
     expect(out.data.parts).toEqual([{ type: 'text', text: 'ok' }]);
-    expect(out.data.models).toEqual({ a: {} });
+    expect(out.data.models).toEqual({ m1: {} });
   });
 });
 

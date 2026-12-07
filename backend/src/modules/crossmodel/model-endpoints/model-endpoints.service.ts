@@ -46,6 +46,20 @@ import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderC
 // badges). Each field below is typed by its meaning.
 import { endpointProviderClass, modelProviderClass, type ProviderClass as GovernanceProviderClass } from './provider-class';
 import { assertEgressAllowed, SovereignEgressRefusedError } from '../../../config/model-profile';
+import {
+  FRONTIER_PROVIDERS,
+  isFrontierApiKeyEnv,
+  resolveFrontierEnvKey,
+  frontierProviderById,
+  frontierProviderForBaseUrl,
+  endpointModelsHeaders,
+  isMaxCompletionTokensRejection,
+  filterFrontierChatModels,
+  preferProbeChatOrder,
+  entrySupportsVision,
+  type FrontierApiKeyEnvKey,
+  type FrontierProviderId,
+} from './frontier-providers';
 
 export const PROVIDER_SHAPE_OPENAI_CHAT = 'openai_chat';
 /** A TypeSafe-compatible DECISION server (POST <baseUrl>/systemone, GET
@@ -60,7 +74,7 @@ export const PROVIDER_SHAPE_SYSTEMONE = 'systemone';
  *  <baseUrl>/chat/completions with `{ model, messages:[{role:'user', content:
  *  <state text>}], questions }`; the answer map rides back as a JSON STRING in
  *  `choices[0].message.content` (`{ model, result:{ model, answers, usage } }`).
- *  Live-probed on llm.example.test (`exampleaccel-laya`): `/v1/systemone` 404s there and a
+ *  Live-probed on llm.example.test (`agx-laya`): `/v1/systemone` 404s there and a
  *  chat call with logprobs 400s ("a typed-decision model, not a chat model").
  *  Assignable ONLY to the Decision gate seat (like 'systemone'); the chat /
  *  coding run path never resolves it. GET <baseUrl>/models is served. */
@@ -117,58 +131,48 @@ export interface EndpointModelEntry {
    *  the IMAGE_CUSTOM_TIMEOUT_MS env, else the 120 s default. Read by
    *  image-generate.ts legForSpec. Meaningless on non-image models. */
   imageTimeoutMs?: number;
-  /** 2026-11-12 (ticket 521417cc): this [image]-flagged model ALSO serves an
-   *  OpenAI-compatible native EDIT route, POST <images base>/images/edits
-   *  (multipart: `image` file + model/prompt/size/n/response_format), so a
-   *  reference upload takes the pixel-conditioned edit path instead of being
-   *  described by the Image reader and folded into the prompt. Default UNSET =
-   *  text-only (the pre-521417cc behaviour — a described reference). Never set
-   *  by detection and never auto-cleared: it is an ADMIN assertion about the
+  /** Ticket 521417cc (public 2dd6c75 / #72): this [image]-flagged model ALSO
+   *  serves an OpenAI-compatible native EDIT route, POST <images base>/images/edits
+   *  (multipart: `image` file — or several `image[]` parts — + model/prompt/size/
+   *  n/response_format), so a reference upload takes the pixel-conditioned edit
+   *  path instead of being described by the Image reader and folded into the
+   *  prompt. Default UNSET = text-only (a described reference). Never set by
+   *  detection and never auto-cleared: it is an ADMIN assertion about the
    *  backend (like [calibrated]), because a wrong flag turns every reference
    *  request into a 404 on this leg. Read by image-generate.ts legForSpec. */
   edits?: boolean;
-  /** 2026-11-16 (owner ask: "add a video generation model as an option for the
-   *  endpoints"): serves the OpenAI **Videos API** — POST <base>/videos
-   *  { model, prompt, seconds: "5", size: 'WxH' } → { id, status: 'queued' },
-   *  GET <base>/videos/{id} until status 'completed', then
-   *  GET <base>/videos/{id}/content for the mp4. That is the shape LiteLLM
-   *  1.92+ routes at /v1/videos and the one a self-hosted Pika-H3-Flex /
-   *  Sora-compatible shim serves (a 67 s render behind a job keeps the HTTP
-   *  timeout out of the picture). A backend that answers a SYNC
-   *  data[0].b64_json / url, or the older <base>/videos/generations shape, is
-   *  also accepted (a 404/405 on /videos retries /videos/generations once).
-   *  The ONLY registry models the Video generator seat accepts
-   *  (model-roles.service assertAssignable; runtime video-generate.ts).
-   *  Meaningless on the chat/coding run path. */
+  /** Public c8f80ec / #57 (owner ask 2026-11-16: "add a video generation model
+   *  as an option for the endpoints"): serves the OpenAI **Videos API** —
+   *  POST <base>/videos { model, prompt, seconds: "5", size: 'WxH' } →
+   *  { id, status: 'queued' }, GET <base>/videos/{id} until status
+   *  'completed', then GET <base>/videos/{id}/content for the mp4. That is the
+   *  shape LiteLLM 1.92+ routes at /v1/videos and a self-hosted Sora-compatible
+   *  shim serves. A backend that answers a SYNC data[0].b64_json / url, or the
+   *  older <base>/videos/generations shape, is also accepted (a 404/405 on
+   *  /videos retries /videos/generations once). The ONLY registry models the
+   *  Video generator seat accepts (model-roles.service assertAssignable;
+   *  runtime video-generate.ts). Meaningless on the chat/coding run path. */
   video?: boolean;
-  /** 2026-11-16: per-model video-generation timeout in ms for [video]-flagged
-   *  registry models. Local/self-hosted video backends legitimately take
-   *  5-10 min per clip; the shipped 300 s custom-leg cap would kill a render
-   *  mid-flight. Clamped [VIDEO_MODEL_TIMEOUT_MIN_MS, VIDEO_MODEL_TIMEOUT_MAX_MS]
-   *  on save; absent = the VIDEO_CUSTOM_TIMEOUT_MS env, else 300 s. Read by
-   *  video-generate.ts legForSpec. Meaningless on non-video models. */
+  /** Per-model video-generation timeout in ms for [video]-flagged registry
+   *  models (local video backends take 5-10 min per clip). Clamped
+   *  [VIDEO_MODEL_TIMEOUT_MIN_MS, VIDEO_MODEL_TIMEOUT_MAX_MS] on save; absent =
+   *  the VIDEO_CUSTOM_TIMEOUT_MS env, else 300 s. Read by video-generate.ts. */
   videoTimeoutMs?: number;
-  /** 2026-11-16: this [video]-flagged model ALSO animates a reference STILL
-   *  (image-to-video: the still is the first frame). Default UNSET = text-only
-   *  (a reference request then skips this leg). An ADMIN assertion about the
-   *  backend, like [calibrated] — a wrong flag turns every reference call into a
-   *  provider error on this leg. Read by video-generate.ts legForSpec. */
+  /** This [video]-flagged model ALSO animates a reference STILL (image-to-video:
+   *  the still is the first frame). Default UNSET = text-only (a reference
+   *  request then skips this leg). An ADMIN assertion, like [edits]. */
   animate?: boolean;
-  /** 2026-11-16: per-model BASE-URL override for the videos route of a
-   *  [video]-flagged model — the video leg posts to <videosUrl>/videos
-   *  INSTEAD of the endpoint's baseUrl, exactly like the image seat's
-   *  imagesUrl (same path-prefix rule, http allowed for private/tailnet
-   *  links: a 67 s render over a tailnet-direct path, e.g.
-   *  http://100.106.130.29:8092/v1, is the documented use). Normalized on
-   *  save; absent = the endpoint's baseUrl. Read by video-generate.ts
-   *  legForSpec. */
+  /** Per-model BASE-URL override for the videos route of a [video]-flagged
+   *  model — the video leg posts to <videosUrl>/videos INSTEAD of the
+   *  endpoint's baseUrl, exactly like imagesUrl (same path-prefix rule, http
+   *  allowed for private/tailnet links). Normalized on save; absent = baseUrl. */
   videosUrl?: string;
   /** 2026-10-25 (todo 87b020c4, owner ruling oq_7af5537b): per-model BASE-URL
    *  override for the images route of an [image]-flagged model — the image leg
    *  posts to <imagesUrl>/images/generations (and derives its async job polls
    *  from it) INSTEAD of the endpoint's baseUrl. It is a BASE: it must carry
-   *  the SAME path prefix the endpoint's baseUrl carries (llm-exampleorg's baseUrl is
-   *  https://llm.example.test/v1, so its tailnet form is http://100.64.0.1:4001/v1
+   *  the SAME path prefix the endpoint's baseUrl carries (llm-cql's baseUrl is
+   *  https://llm.example.test/v1, so its tailnet form is http://100.127.254.254:4001/v1
    *  — the bare host would post to /images/generations and 404). Purpose: send
    *  the LONG-RUNNING image class over a direct private path while chat traffic
    *  keeps baseUrl (Cloudflare). http is allowed on purpose — the override
@@ -198,7 +202,7 @@ export interface EndpointModelEntry {
   usdPerMTokOut?: number;
   /** 2026-09-26 (Laya follow-up): THIS model on an OpenAI-compatible endpoint is
    *  a TYPED-DECISION model served through /chat/completions — LiteLLM fronting
-   *  Laya (llm.example.test `exampleaccel-laya`, registered in prod under the `exampleorg-litellm`
+   *  Laya (llm.example.test `agx-laya`, registered in prod under the `cql-litellm`
    *  endpoint next to 36 chat / embedding ids). The decision gate then calls it
    *  with the `systemone_chat` transport (the questions map in the body, the
    *  JSON answers envelope in the message content) instead of the logprob
@@ -210,7 +214,7 @@ export interface EndpointModelEntry {
    *  proxy silently cuts the state at 1,024 input tokens). */
   decision?: 'systemone_chat';
   // ── 2026-09-27 seat/provider limits (owner incident: the Fleet Supervisor on
-  //    `exampleorg-litellm:api-openai-gpt-6-astra` 400'd every turn — 195 tools on a
+  //    `cql-litellm:api-openai-gpt-6-astra` 400'd every turn — 195 tools on a
   //    128-tool OpenAI cap, then reasoning_effort injected by the proxy). ──
   /** Per-model TOOL cap (tools array length the server accepts). Unset = the
    *  endpoint's settings.maxTools, else the provider-class default (OpenAI-like
@@ -261,14 +265,13 @@ export const ENDPOINT_MODEL_KINDS: readonly EndpointModelKind[] = ['chat', 'embe
 // strictly under the agent tool's 15-min hard race (TOOL_HARD_TIMEOUT_MS,
 // coding/agent.ts) so the tool's own ceiling is never what kills the call.
 export const IMAGE_MODEL_TIMEOUT_MIN_MS = 30_000;
-export const IMAGE_MODEL_TIMEOUT_MAX_MS = 720_000; // 12 min — leaves the whole-call budget (≤780 s) real margin under the agent tool's 15-min hard race (review B2: 780+840 left only 60 s for setup+storage)
-
-// 2026-11-16: the save-time clamp for a per-model VIDEO generation timeout.
-// A clip takes minutes, so the floor is higher than the image one and the
-// ceiling is the same 12-min wall (real margin under the agent tool's 15-min
-// hard race, TOOL_HARD_TIMEOUT_MS in coding/agent.ts).
+// Public c8f80ec / #57: the save-time clamp for a per-model VIDEO generation
+// timeout. A clip takes minutes, so the floor is higher than the image one and
+// the ceiling is the same 12-min wall (real margin under the agent tool's
+// 15-min hard race, TOOL_HARD_TIMEOUT_MS in coding/agent.ts).
 export const VIDEO_MODEL_TIMEOUT_MIN_MS = 60_000;
 export const VIDEO_MODEL_TIMEOUT_MAX_MS = 720_000;
+export const IMAGE_MODEL_TIMEOUT_MAX_MS = 720_000; // 12 min — leaves the whole-call budget (≤780 s) real margin under the agent tool's 15-min hard race (review B2: 780+840 left only 60 s for setup+storage)
 
 export type DetectCapability =
   | 'chat_stream' | 'tool_calling' | 'max_tools' | 'reasoning_effort' | 'thinking_default'
@@ -315,6 +318,10 @@ export interface EndpointSettings {
    *  Unset = $0 badged "self-hosted" in API costs. */
   usdPerMTokIn?: number;
   usdPerMTokOut?: number;
+  /** 2026-11-30: allowlisted server env var for frontier API keys (OPENAI_API_KEY,
+   *  ANTHROPIC_API_KEY, GOOGLE_GEMINI_API_KEY, XAI_GROK_API_KEY). When set and
+   *  no row-stored apiKeyEnc overrides it, requests authenticate with process.env[apiKeyEnv]. */
+  apiKeyEnv?: FrontierApiKeyEnvKey;
 }
 
 /** The API shape — apiKeyEnc is NEVER part of it. */
@@ -352,15 +359,16 @@ export interface EndpointInput {
 
 function summarize(r: any): ModelEndpointSummary {
   const models: EndpointModelEntry[] = Array.isArray(r.models) ? r.models : [];
+  const settings = validateSettings(r.settings);
   return {
     id: r.id,
     ownerUserId: r.ownerUserId ?? null,
     label: r.label,
     providerShape: r.providerShape,
     baseUrl: r.baseUrl,
-    hasApiKey: !!r.apiKeyEnc,
+    hasApiKey: !!r.apiKeyEnc || !!resolveFrontierEnvKey(settings.apiKeyEnv),
     models,
-    settings: validateSettings(r.settings),
+    settings,
     enabled: r.enabled,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
@@ -420,15 +428,14 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     if (m.matryoshka === true) entry.matryoshka = true;
     if (m.thinking === 'off') entry.thinking = 'off';
     if (m.image === true) entry.image = true;
-    // 2026-11-12 (ticket 521417cc): the model takes a native POST /images/edits
-    // reference — whitelist copy (a flag missing here is silently dropped on
-    // save), present-only when true, exactly like [image]/[calibrated]. Gated on
-    // [image] like the resolution copy below: an edit route on a model with no
-    // generation route is dead state the runtime never reads.
+    // Ticket 521417cc (public 2dd6c75 / #72): the model takes a native POST
+    // /images/edits reference — whitelist copy, present-only when true, gated
+    // on [image] (an edit route on a model with no generation route is dead
+    // state the runtime never reads).
     if (m.image === true && m.edits === true) entry.edits = true;
-    // 2026-11-16: video generation (the Video generator seat). Whitelist copy
-    // like every other flag; the [animate] chip only survives next to [video]
-    // (a text-only model can never be a reference leg).
+    // Public c8f80ec / #57: video generation (the Video generator seat).
+    // Whitelist copy like every other flag; the [animate] chip only survives
+    // next to [video] (a text-only model can never be a reference leg).
     if (m.video === true) entry.video = true;
     if (m.video === true && m.animate === true) entry.animate = true;
     if (typeof m.videoTimeoutMs === 'number' && Number.isFinite(m.videoTimeoutMs) && m.videoTimeoutMs > 0) {
@@ -454,9 +461,9 @@ function validateModels(models: EndpointModelEntry[]): EndpointModelEntry[] {
     // 404 every call and mis-derive the async job poll); http(s) URL-parse;
     // garbage is dropped silently.
     if (typeof m.imagesUrl === 'string') {
-      // 521417cc review: now that an [edits] route exists, '…/images/edits' is
-      // the URL an admin is MOST likely to paste here — fold it back to the
-      // base too, or the leg builds '…/images/edits/images/generations' (404).
+      // 521417cc review: '…/images/edits' is the URL an admin is MOST likely
+      // to paste now that an [edits] route exists — fold it back to the base
+      // too, or the leg builds '…/images/edits/images/generations' (404).
       const u = m.imagesUrl.trim().replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, '').replace(/\/+$/, '');
       if (u && u.length <= 2048 && /^https?:\/\//i.test(u)) {
         try { new URL(u); entry.imagesUrl = u; } catch { /* garbage — dropped */ }
@@ -523,6 +530,7 @@ export function validateSettings(raw: unknown): EndpointSettings {
   if (typeof r.maxTools === 'number' && Number.isFinite(r.maxTools) && r.maxTools > 0) out.maxTools = Math.floor(r.maxTools);
   if (typeof r.usdPerMTokIn === 'number' && Number.isFinite(r.usdPerMTokIn) && r.usdPerMTokIn >= 0) out.usdPerMTokIn = r.usdPerMTokIn;
   if (typeof r.usdPerMTokOut === 'number' && Number.isFinite(r.usdPerMTokOut) && r.usdPerMTokOut >= 0) out.usdPerMTokOut = r.usdPerMTokOut;
+  if (isFrontierApiKeyEnv(r.apiKeyEnv)) out.apiKeyEnv = r.apiKeyEnv;
   return out;
 }
 
@@ -531,17 +539,17 @@ const KIND_ID_HEURISTICS: Array<[RegExp, EndpointModelKind]> = [
   [/embed/i, 'embeddings'],
   [/whisper|\basr\b|transcri|speech-to-text|stt\b|paraformer/i, 'asr'],
   [/\btts\b|text-to-speech|speech(?!-to)|cosyvoice/i, 'tts'],
-  // 2026-11-16: video ids — tried BEFORE the image rule, because that rule's
-  // `wan2` / `cogview` tokens also appear in video ids (wan2.7-t2v). The
-  // video tokens are specific (t2v / i2v / cogvideo / veo / sora / kling /
-  // vidu / hunyuan-video), so `wan2.7-image` still falls through to 'image'.
+  // Public c8f80ec / #57: video ids — tried BEFORE the image rule, because
+  // that rule's `wan2` / `cogview` tokens also appear in video ids
+  // (wan2.7-t2v). The video tokens are specific, so `wan2.7-image` still
+  // falls through to 'image'.
   [/t2v|i2v|text-to-video|image-to-video|cogvideo|\bveo\b|\bsora\b|kling|vidu|hunyuan-video|wan2\.[0-9]+-video/i, 'video'],
   [/dall-e|flux|stable-diffusion|sdxl|cogview|imagen|z-image|wan2|qwen-image|\bimage\b/i, 'image'],
   [/\bjev\b|\blaya\b|systemone|neohorse|\bkev\b/i, 'decision'],
 ];
 
 /**
- * 2026-10-06 chat-catalog leak (exampleaccel-embed / exampleaccel-rerank on the exampleorg-litellm
+ * 2026-10-06 chat-catalog leak (agx-embed / agx-rerank on the cql-litellm
  * gateway): runtime registry rows synced from a LiteLLM gateway's /v1/models
  * can carry a stored kind/coding flag that lies — the bounded id token wins
  * REGARDLESS of the flag. Bounded noun tokens only, so a real chat id never
@@ -655,9 +663,7 @@ export async function getEndpoint(id: string): Promise<ModelEndpointSummary | nu
   return row ? summarize(row) : null;
 }
 
-/** MODEL_PROFILE=sovereign (roadmap SEC-2): refuse to SAVE an endpoint whose
- *  base URL is a hosted model API — the egress guard would refuse every call to
- *  it anyway, so fail at the form instead of at the first chat. */
+/** MODEL_PROFILE=sovereign: refuse to save an endpoint whose base URL is a hosted model API. */
 function assertSovereignEndpointHost(baseUrl: string): void {
   let host = '';
   try { host = new URL(baseUrl).hostname; } catch { return; }
@@ -774,7 +780,7 @@ function safeTestError(err: any, apiKey: string | null): string {
 /** GET <baseUrl>/models (5s timeout). Throws on failure — callers wrap with safeTestError. */
 async function fetchRemoteModelIds(baseUrl: string, apiKey: string | null): Promise<string[]> {
   const resp = await axios.get(`${baseUrl}/models`, {
-    headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+    headers: endpointModelsHeaders(baseUrl, apiKey),
     timeout: TEST_TIMEOUT_MS,
   });
   return Array.isArray(resp.data?.data)
@@ -785,18 +791,42 @@ async function fetchRemoteModelIds(baseUrl: string, apiKey: string | null): Prom
 /**
  * POST <baseUrl>/chat/completions with a 1-token request against ONE listed
  * model (5s timeout) — proves the key is valid for the ONLY call the run path
- * ever makes. Throws on failure — callers wrap with safeTestError.
+ * ever makes. Retries once with `max_completion_tokens` when OpenAI reasoning /
+ * GPT-5+ models reject `max_tokens`. Throws on failure — callers wrap with safeTestError.
  */
 async function probeCompletionAuth(baseUrl: string, apiKey: string, model: string): Promise<void> {
-  await axios.post(`${baseUrl}/chat/completions`, {
-    model,
-    messages: [{ role: 'user', content: 'ping' }],
-    max_tokens: 1,
-    stream: false,
-  }, {
-    headers: { Authorization: `Bearer ${apiKey}` },
-    timeout: TEST_TIMEOUT_MS,
-  });
+  const headers = { Authorization: `Bearer ${apiKey}` };
+  try {
+    await axios.post(`${baseUrl}/chat/completions`, {
+      model,
+      messages: [{ role: 'user', content: 'ping' }],
+      max_tokens: 1,
+      stream: false,
+    }, {
+      headers,
+      timeout: TEST_TIMEOUT_MS,
+    });
+  } catch (err: any) {
+    if (err?.response?.status === 400) {
+      const data = err?.response?.data;
+      const detail = typeof data === 'string'
+        ? data
+        : String(data?.error?.message ?? data?.message ?? '');
+      if (isMaxCompletionTokensRejection(detail)) {
+        await axios.post(`${baseUrl}/chat/completions`, {
+          model,
+          messages: [{ role: 'user', content: 'ping' }],
+          max_completion_tokens: 16,
+          stream: false,
+        }, {
+          headers,
+          timeout: TEST_TIMEOUT_MS,
+        });
+        return;
+      }
+    }
+    throw err;
+  }
 }
 
 /**
@@ -831,7 +861,7 @@ function completionAuthErrorAll(failures: { model: string; err: any; usageGuide?
 /**
  * Ticket 2df5ed65: a typed-decision server's USAGE-GUIDE 400 — the refusal a
  * decision model gives a plain chat call (the LiteLLM gateway's verbatim
- * shape, live-probed on llm.example.test `exampleaccel-laya`: "exampleaccel-laya is a typed-decision
+ * shape, live-probed on llm.example.test `agx-laya`: "agx-laya is a typed-decision
  * model, not a chat model. Send `\"questions\": {key: {\"instructions\": str,
  * \"type\": \"choice\"|\"noul\"|\"score\", \"criteria\": [..]}}` … in the request
  * body alongside the user message (the state)"). Narrow on purpose: an
@@ -891,7 +921,7 @@ async function runConnectivityCheck(baseUrl: string, apiKey: string | null, rowM
   if (!apiKey || !models.length) return { ok: true, models };
   // Ticket 2df5ed65 — the walk is KIND-AWARE. A typed-decision model (flagged
   // [typed decisions], kind "decision", or an id the registry already reads
-  // as decision — e.g. exampleaccel-laya on a LiteLLM openai_chat row) is NOT a chat
+  // as decision — e.g. agx-laya on a LiteLLM openai_chat row) is NOT a chat
   // model: the 1-token chat probe draws its usage-guide 400 and a healthy
   // endpoint rendered broken. Three guards:
   //   1. non-chat listed models are SKIPPED by the auth walk (a chat model
@@ -918,15 +948,22 @@ async function runConnectivityCheck(baseUrl: string, apiKey: string | null, rowM
   // Ticket 2df5ed65: the walk only probes CHAT-capable entries. When none of
   // the first-listed models is chat-capable, the decision probe carries the
   // verdict and the walk stands down entirely.
-  const eligible = models
-    .map((model, index) => ({ model, index }))
-    .filter(e => kindOfListed(e.model) === 'chat');
+  const indexedModels = models.map((model, index) => ({ model, index }));
+  const orderedModels = frontierProviderForBaseUrl(baseUrl)
+    ? (() => {
+        const order = preferProbeChatOrder(baseUrl, models);
+        const rank = new Map<string, number>();
+        order.forEach((id, r) => { if (!rank.has(id)) rank.set(id, r); });
+        return [...indexedModels].sort((a, b) => (rank.get(a.model) ?? 999) - (rank.get(b.model) ?? 999) || a.index - b.index);
+      })()
+    : indexedModels;
+  const eligible = orderedModels.filter(e => kindOfListed(e.model) === 'chat');
   const attempts = (eligible.length || !listedDecisionIds.length)
-    ? (eligible.length ? eligible : models.map((model, index) => ({ model, index }))).slice(0, PROBE_MAX_ATTEMPTS)
+    ? (eligible.length ? eligible : orderedModels).slice(0, PROBE_MAX_ATTEMPTS)
     : [];
   // The typed-decision target: the declared row model first; when the row
   // declares none and no chat model can answer the auth probe, the first
-  // decision-kind LISTED id (the undeclared exampleaccel-laya case).
+  // decision-kind LISTED id (the undeclared agx-laya case).
   // Reviewer A3: a declared id that is NOT in the fetched /models list is a
   // NOTE, never the probe target — runSystemOneCheck treats the same class
   // as a note (a renamed LiteLLM route must not false-red the Test).
@@ -1056,15 +1093,30 @@ async function runConnectivityCheck(baseUrl: string, apiKey: string | null, rowM
   };
 }
 
-/** Decrypts a row's stored key; a drifted key is a friendly error string, not an exception. */
-function decryptRowKey(row: { apiKeyEnc: string | null }): { apiKey: string | null; error?: string } {
-  if (!row.apiKeyEnc) return { apiKey: null };
-  try {
-    return { apiKey: decryptValue(row.apiKeyEnc) };
-  } catch {
-    return { apiKey: null, error: 'Stored API key no longer decrypts (JWT_SECRET drift?) — re-enter it.' };
+/**
+ * Resolve a row's effective API key: an explicitly stored encrypted key wins,
+ * else an allowlisted frontier server env var (`settings.apiKeyEnv`). A drifted
+ * ciphertext or unset bound env var returns a friendly error string, never throws.
+ */
+export function resolveRowApiKey(row: { apiKeyEnc: string | null; settings?: unknown }): { apiKey: string | null; error?: string } {
+  if (row.apiKeyEnc) {
+    try {
+      return { apiKey: decryptValue(row.apiKeyEnc) };
+    } catch {
+      return { apiKey: null, error: 'Stored API key no longer decrypts (JWT_SECRET drift?) — re-enter it.' };
+    }
   }
+  const settings = validateSettings(row.settings);
+  if (settings.apiKeyEnv) {
+    const fromEnv = resolveFrontierEnvKey(settings.apiKeyEnv);
+    if (!fromEnv) {
+      return { apiKey: null, error: `Environment variable ${settings.apiKeyEnv} is not set on this instance.` };
+    }
+    return { apiKey: fromEnv };
+  }
+  return { apiKey: null };
 }
+const decryptRowKey = resolveRowApiKey;
 
 /**
  * Connectivity check for a saved endpoint: GET <baseUrl>/models with the
@@ -1124,6 +1176,7 @@ async function runSystemOneCheck(baseUrl: string, apiKey: string | null, rowMode
 export interface ProbeInput {
   baseUrl: string;
   apiKey?: string;
+  apiKeyEnv?: FrontierApiKeyEnvKey;
   endpointId?: string;
 }
 
@@ -1131,13 +1184,24 @@ export interface ProbeInput {
  * Model auto-discovery for the add/edit dialog: the same connectivity check as
  * a saved endpoint (GET /models, then the completion-auth probe when a key is
  * set) WITHOUT persisting anything. Key precedence: an explicitly passed
- * apiKey wins (the admin just typed a replacement), then the stored key of
- * endpointId (edit dialog with the key field untouched), else no auth. Never
+ * apiKey wins (the admin just typed a replacement), then an explicitly chosen
+ * allowlisted frontier env key (apiKeyEnv), then the stored key / env binding
+ * of endpointId (edit dialog with the key field untouched), else no auth. Never
  * leaks the key.
  */
 export async function probeEndpointModels(input: ProbeInput): Promise<EndpointTestResult> {
   const baseUrl = normalizeBaseUrl(input.baseUrl);
   let apiKey: string | null = String(input.apiKey || '').trim() || null;
+  if (!apiKey && input.apiKeyEnv) {
+    if (!isFrontierApiKeyEnv(input.apiKeyEnv)) {
+      return { ok: false, error: `Unsupported server env key "${String(input.apiKeyEnv)}".` };
+    }
+    const envVal = resolveFrontierEnvKey(input.apiKeyEnv);
+    if (!envVal) {
+      return { ok: false, error: `Environment variable ${input.apiKeyEnv} is not set on this instance.` };
+    }
+    apiKey = envVal;
+  }
   if (!apiKey && input.endpointId) {
     const row = await prisma.modelEndpoint.findUnique({ where: { id: input.endpointId } });
     if (!row) throw new AppError(404, 'Model endpoint not found');
@@ -1185,9 +1249,9 @@ export interface RegistryModelResolution {
   reasoningEffort: 'supported' | 'unsupported' | 'auto';
   /** Context window in tokens when the entry carries one. */
   contextWindow?: number;
-  /** ENG-4 (2026-11-19): how `contextWindow` is known — 'probed' when the last
-   *  Detect capabilities run measured exactly this value (and the admin has not
-   *  pinned the field by hand), else 'declared'. Present only with contextWindow. */
+  /** ENG-4 (public 5b8e74c / PR #93): how `contextWindow` is known — 'probed'
+   *  when the last Detect capabilities run measured exactly this value (and the
+   *  admin has not pinned the field by hand), else 'declared'. Present only with contextWindow. */
   contextWindowSource?: 'probed' | 'declared';
   /** Admin flagged this as an MRL embedding model (client-side 1536 truncation OK). */
   matryoshka: boolean;
@@ -1200,23 +1264,19 @@ export interface RegistryModelResolution {
    *  Present ONLY when true (consumers test `=== true`, like the other flags) —
    *  the existing resolution pins stay byte-identical for unflagged models. */
   image?: true;
-  /** 2026-11-12 (ticket 521417cc): the model also serves a native POST
-   *  <images base>/images/edits (multipart reference) — a reference upload takes
-   *  the pixel-conditioned edit path on this leg. Present ONLY when true (same
-   *  present-only convention as `image`), so every text-only resolution stays
-   *  byte-identical. Absent = the pre-521417cc described-reference fallback. */
+  /** Ticket 521417cc (public 2dd6c75 / #72): the model also serves a native
+   *  POST <images base>/images/edits. Present ONLY when true (and only next to
+   *  `image`), so every text-only resolution stays byte-identical. */
   edits?: true;
-  /** 2026-11-16: admin flagged this model [video] (serves POST
-   *  the OpenAI Videos API at <videosUrl>/videos). Present ONLY when true —
-   *  the same present-only convention as `image`. */
+  /** Public c8f80ec / #57: admin flagged this model [video] (serves the OpenAI
+   *  Videos API at <videosUrl ?? baseUrl>/videos). Present ONLY when true. */
   video?: true;
-  /** 2026-11-16: this [video] model animates a reference still (image-to-video).
-   *  Present ONLY when true. */
+  /** This [video] model animates a reference still (image-to-video). Present ONLY when true. */
   animate?: true;
-  /** 2026-11-16: the entry's per-model video timeout (clamped at save). Present ONLY when set. */
+  /** The entry's per-model video timeout (clamped at save). Present ONLY when set. */
   videoTimeoutMs?: number;
-  /** 2026-11-16: the entry's per-model videos-route base-URL override (normalized
-   *  at save). Present ONLY when set — video consumers fall back to baseUrl. */
+  /** The entry's per-model videos-route base-URL override (normalized at
+   *  save). Present ONLY when set — video consumers fall back to baseUrl. */
   videosUrl?: string;
   /** 2026-10-23 (04c8ffd1): the entry's per-model image timeout (already clamped at save). Present ONLY when set. */
   imageTimeoutMs?: number;
@@ -1262,6 +1322,21 @@ export function clearRegistryModelCache(): void { registryCache.clear(); }
  * is not spec-shaped (built-in ids never contain ':' — they skip the registry
  * entirely, keeping built-in resolution byte-identical).
  */
+/**
+ * ENG-4 (public 5b8e74c / PR #93): is an entry's contextWindow a MEASURED value?
+ * 'probed' when the last Detect capabilities run reported exactly this window
+ * and the admin has not pinned the field by hand (`manualFlags`), else
+ * 'declared' (typed in, imported from a catalog, or overridden). Pure —
+ * telemetry only: a coding run sizes to the window either way and names which
+ * one it was.
+ */
+export function contextWindowSourceOf(entry: Pick<EndpointModelEntry, 'contextWindow' | 'capabilities' | 'manualFlags'>): 'probed' | 'declared' {
+  const cw = typeof entry.contextWindow === 'number' ? Math.floor(entry.contextWindow) : NaN;
+  if (Array.isArray(entry.manualFlags) && entry.manualFlags.includes('contextWindow')) return 'declared';
+  const results = Array.isArray(entry.capabilities?.results) ? entry.capabilities!.results : [];
+  return results.some((r) => r?.capability === 'context_window' && r.ok === true && typeof r.value === 'number' && Math.floor(r.value) === cw) ? 'probed' : 'declared';
+}
+
 export function parseRegistrySpec(spec: string): { label: string; modelId: string } | null {
   const s = String(spec || '');
   const i = s.indexOf(':');
@@ -1269,20 +1344,6 @@ export function parseRegistrySpec(spec: string): { label: string; modelId: strin
   const label = s.slice(0, i);
   if (!ENDPOINT_LABEL_RE.test(label)) return null;
   return { label, modelId: s.slice(i + 1) };
-}
-
-/**
- * ENG-4 (2026-11-19): is an entry's contextWindow a MEASURED value? 'probed'
- * when the last Detect capabilities run reported exactly this window and the
- * admin has not pinned the field by hand (`manualFlags`), else 'declared'
- * (typed in, imported from a catalog, or overridden). Pure — telemetry only:
- * a coding run sizes to the window either way and names which one it was.
- */
-export function contextWindowSourceOf(entry: Pick<EndpointModelEntry, 'contextWindow' | 'capabilities' | 'manualFlags'>): 'probed' | 'declared' {
-  const cw = typeof entry.contextWindow === 'number' ? Math.floor(entry.contextWindow) : NaN;
-  if (Array.isArray(entry.manualFlags) && entry.manualFlags.includes('contextWindow')) return 'declared';
-  const results = Array.isArray(entry.capabilities?.results) ? entry.capabilities!.results : [];
-  return results.some((r) => r?.capability === 'context_window' && r.ok === true && typeof r.value === 'number' && Math.floor(r.value) === cw) ? 'probed' : 'declared';
 }
 
 /**
@@ -1321,14 +1382,13 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
       return null;
     }
     if (row && entry) {
-      let apiKey: string | undefined;
-      if (row.apiKeyEnc) {
-        try { apiKey = decryptValue(row.apiKeyEnc); } catch (err: any) {
-          logger.warn(`model-endpoints: key for "${parsed.label}" no longer decrypts (${err?.message}) — treating the spec as unresolvable`);
-          registryCache.set(cacheKey, { resolution: null, expiresAt: Date.now() + REGISTRY_CACHE_TTL_MS });
-          return null;
-        }
+      const resolvedKey = resolveRowApiKey(row);
+      if (resolvedKey.error) {
+        logger.warn(`model-endpoints: key for "${parsed.label}" unavailable (${resolvedKey.error}) — treating the spec as unresolvable`);
+        registryCache.set(cacheKey, { resolution: null, expiresAt: Date.now() + REGISTRY_CACHE_TTL_MS });
+        return null;
       }
+      const apiKey: string | undefined = resolvedKey.apiKey ?? undefined;
       // A DECISION-shape endpoint (systemone / systemone_chat) serves decision
       // models only — never chat-capable, whatever the entry's flags say (the
       // chat/coding run path must never resolve it; it always resolved
@@ -1352,7 +1412,7 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
         apiKey,
         model: entry.id,
         label: row.label,
-        supportsVision: entry.vision === true,
+        supportsVision: entrySupportsVision(entry, kind),
         coding: chatCapable,
         chatCapable,
         kind,
@@ -1523,4 +1583,175 @@ export async function applyModelDetection(endpointId: string, modelId: string, n
   await prisma.modelEndpoint.update({ where: { id: endpointId }, data: { models: validated as any } });
   clearRegistryModelCache();
   return validated[i];
+}
+
+// ── Frontier API providers (2026-11-30): env-key status + 1-click registration ─
+
+export interface FrontierProviderView {
+  id: FrontierProviderId;
+  label: string;
+  name: string;
+  baseUrl: string;
+  envKey: FrontierApiKeyEnvKey;
+  envKeyPresent: boolean;
+  family: string;
+  description: string;
+  endpoint: {
+    id: string;
+    label: string;
+    enabled: boolean;
+    hasApiKey: boolean;
+    usesEnvKey: boolean;
+    modelCount: number;
+    activeModelCount: number;
+  } | null;
+}
+
+/**
+ * List the 4 canonical frontier API providers (OpenAI, Anthropic, Google Gemini, xAI)
+ * with server env-key presence (never the key value) and any matching registered endpoint.
+ */
+export async function listFrontierProviders(env: NodeJS.ProcessEnv = process.env): Promise<FrontierProviderView[]> {
+  const endpoints = await listEndpoints();
+  return FRONTIER_PROVIDERS.map(preset => {
+    const matched =
+      endpoints.find(ep => ep.label === preset.label)
+      ?? endpoints.find(ep => frontierProviderForBaseUrl(ep.baseUrl)?.id === preset.id)
+      ?? null;
+    const activeModels = matched ? matched.models.filter(m => m.unservable !== true && isChatCapableEntry(m)) : [];
+    return {
+      id: preset.id,
+      label: preset.label,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      envKey: preset.envKey,
+      envKeyPresent: !!resolveFrontierEnvKey(preset.envKey, env),
+      family: preset.family,
+      description: preset.description,
+      endpoint: matched
+        ? {
+            id: matched.id,
+            label: matched.label,
+            enabled: matched.enabled,
+            hasApiKey: matched.hasApiKey,
+            usesEnvKey: matched.settings?.apiKeyEnv === preset.envKey,
+            modelCount: matched.models.length,
+            activeModelCount: activeModels.length,
+          }
+        : null,
+    };
+  });
+}
+
+export interface RegisterFrontierProviderResult {
+  provider: FrontierProviderId;
+  endpoint: ModelEndpointSummary;
+  updated: boolean;
+  totalServerModels: number;
+  sync: { added: string[]; retired: string[]; unretired: string[]; unchanged: string[] };
+}
+
+/**
+ * Register or refresh a frontier API provider as an enabled ModelEndpoint backed
+ * by its allowlisted server env key (`settings.apiKeyEnv`), fetching live chat
+ * models from `<baseUrl>/models` unless explicit `opts.models` are supplied.
+ * Preserves per-model manual flags on update, un-retires live models, and marks
+ * vanished models retired (unservable: true) without deleting them.
+ */
+export async function registerFrontierProvider(
+  providerId: string,
+  opts?: { models?: string[]; label?: string; env?: NodeJS.ProcessEnv },
+): Promise<RegisterFrontierProviderResult> {
+  const preset = frontierProviderById(providerId);
+  if (!preset) {
+    throw new AppError(400, `Unknown frontier provider "${String(providerId).slice(0, 64)}" — expected one of: ${FRONTIER_PROVIDERS.map(p => p.id).join(', ')}.`);
+  }
+  const env = opts?.env ?? process.env;
+  const apiKey = resolveFrontierEnvKey(preset.envKey, env);
+  if (!apiKey) {
+    throw new AppError(400, `${preset.name} cannot be connected via server env key: ${preset.envKey} is not set on this instance. Add ${preset.envKey} to your deployment secrets or use "Add endpoint" to paste your own API key.`);
+  }
+
+  let totalServerModels = 0;
+  let chatModelIds: string[];
+  if (Array.isArray(opts?.models) && opts.models.length > 0) {
+    chatModelIds = [...new Set(opts.models.map(s => String(s).trim()).filter(Boolean))];
+    totalServerModels = chatModelIds.length;
+  } else {
+    let rawListed: string[];
+    try {
+      rawListed = await fetchRemoteModelIds(preset.baseUrl, apiKey);
+    } catch (err: any) {
+      throw new AppError(502, `${preset.name} (${preset.baseUrl}/models) failed: ${safeTestError(err, apiKey)}`);
+    }
+    totalServerModels = rawListed.length;
+    chatModelIds = filterFrontierChatModels(preset.id, rawListed);
+    if (!chatModelIds.length) {
+      throw new AppError(502, `${preset.name} (${preset.baseUrl}/models) returned no models.`);
+    }
+  }
+
+  const label = opts?.label ? normalizeLabel(opts.label) : preset.label;
+  const existing = await prisma.modelEndpoint.findFirst({
+    where: { label, ownerUserId: null },
+  });
+
+  const liveSet = new Set(chatModelIds);
+  const sync = { added: [] as string[], retired: [] as string[], unretired: [] as string[], unchanged: [] as string[] };
+  let nextModels: EndpointModelEntry[];
+
+  if (existing && Array.isArray(existing.models)) {
+    const current = existing.models as unknown as EndpointModelEntry[];
+    const haveIds = new Set(current.map(m => m?.id).filter(Boolean));
+    nextModels = current.map(m => {
+      const entry: EndpointModelEntry = { ...m };
+      if (liveSet.has(entry.id)) {
+        if (entry.unservable === true) {
+          delete entry.unservable;
+          sync.unretired.push(entry.id);
+        } else {
+          sync.unchanged.push(entry.id);
+        }
+      } else if (entry.unservable !== true) {
+        entry.unservable = true;
+        sync.retired.push(entry.id);
+      }
+      return entry;
+    });
+    for (const id of chatModelIds) {
+      if (!haveIds.has(id)) {
+        nextModels.push({ id, kind: 'chat', providerClass: preset.providerClass });
+        sync.added.push(id);
+      }
+    }
+  } else {
+    nextModels = chatModelIds.map(id => {
+      sync.added.push(id);
+      return { id, kind: 'chat', providerClass: preset.providerClass };
+    });
+  }
+
+  const existingSettings = existing ? validateSettings((existing as any).settings) : {};
+  const nextSettings: EndpointSettings = { ...existingSettings, apiKeyEnv: preset.envKey };
+
+  const endpoint = existing
+    ? await updateEndpoint(existing.id, {
+        providerShape: PROVIDER_SHAPE_OPENAI_CHAT,
+        baseUrl: preset.baseUrl,
+        apiKey: '', // bind to server env key so rotated GitHub Secrets always take effect
+        models: nextModels,
+        settings: nextSettings,
+        enabled: true,
+      })
+    : await createEndpoint({
+        label,
+        providerShape: PROVIDER_SHAPE_OPENAI_CHAT,
+        baseUrl: preset.baseUrl,
+        models: nextModels,
+        settings: nextSettings,
+        enabled: true,
+      });
+
+  logger.info(`model-endpoints: ${existing ? 'synced' : 'registered'} frontier provider "${preset.id}" as "${endpoint.label}" (${chatModelIds.length} chat model(s) of ${totalServerModels} listed, envKey=${preset.envKey})`);
+  return { provider: preset.id, endpoint, updated: !!existing, totalServerModels, sync };
 }

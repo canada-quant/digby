@@ -13,7 +13,7 @@
 
 jest.mock('../../../utils/logger', () => ({
   __esModule: true,
-  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn(), log: jest.fn() },
 }));
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 
@@ -50,6 +50,7 @@ import type { ProviderConfig } from './coding-model';
 
 const mockPost = (axios as any).post as jest.Mock;
 const mockWarn = (logger as any).warn as jest.Mock;
+const mockLog = (logger as any).log as jest.Mock;
 
 const reply = (content: string) => ({ data: { choices: [{ message: { content }, finish_reason: 'stop' }] } });
 const http = (status: number, data?: any) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data } });
@@ -88,12 +89,13 @@ describe('classifyHelperSeatFailure', () => {
     expect(classifyHelperSeatFailure(http(status))).toMatchObject({ fallbackable: true, httpStatus: status, reason: `HTTP ${status}` });
   });
   it('an axios timeout (ECONNABORTED / "timeout of 60000ms exceeded") → timeout', () => {
-    expect(classifyHelperSeatFailure(coded('ECONNABORTED', 'timeout of 60000ms exceeded'))).toEqual({ reason: 'timeout', fallbackable: true });
+    expect(classifyHelperSeatFailure(coded('ECONNABORTED', 'timeout of 60000ms exceeded'))).toEqual({ reason: 'timeout', fallbackable: true, transport: true });
     expect(classifyHelperSeatFailure(new Error('timeout of 60000ms exceeded'))).toEqual({ reason: 'timeout', fallbackable: true });
   });
   it.each(['ECONNREFUSED', 'ENOTFOUND', 'ECONNRESET', 'EAI_AGAIN'])('%s (by code or in the message) → fallbackable, named', (code) => {
-    expect(classifyHelperSeatFailure(coded(code))).toEqual({ reason: code, fallbackable: true });
-    expect(classifyHelperSeatFailure(new Error(`connect ${code} 10.0.0.5:8000`))).toEqual({ reason: code, fallbackable: true });
+    const exp = code === 'ECONNRESET' ? { reason: code, fallbackable: true, transport: true } : { reason: code, fallbackable: true };
+    expect(classifyHelperSeatFailure(coded(code))).toEqual(exp);
+    expect(classifyHelperSeatFailure(new Error(`connect ${code} 10.0.0.5:8000`))).toEqual(exp);
   });
   it('an EMPTY answer (HelperEmptyAnswerError) → fallbackable "empty answer"', () => {
     const err = new HelperEmptyAnswerError(CUSTOM, { text: '', hadReasoning: true, finishReason: 'length' });
@@ -352,7 +354,10 @@ describe('log-signal 84dbf9c0 + 2eb4e244 — the llm-exampleorg utility-seat fal
     url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg',
     model: 'labnode-qwen3-8b-utility', label: 'llm-exampleorg', supportsVision: false, coding: true, thinkingOff: false,
   };
-  const seatWarns = () => mockWarn.mock.calls.map((c) => String(c[0])).filter((m) => m.startsWith('helper-seat'));
+  const seatWarns = () => [
+    ...mockWarn.mock.calls.map((c) => String(c[0])),
+    ...mockLog.mock.calls.map((c) => String(c[0]?.message ?? '')),
+  ].filter((m) => m.startsWith('helper-seat'));
 
   beforeEach(() => {
     mockResolveRoleModel.mockResolvedValue(PROD_SPEC);

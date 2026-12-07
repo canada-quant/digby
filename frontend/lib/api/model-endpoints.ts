@@ -64,6 +64,43 @@ export interface DetectedCapabilities {
   results: DetectedCapabilityResult[];
 }
 
+export const FRONTIER_API_KEY_ENV_KEYS = [
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'GOOGLE_GEMINI_API_KEY',
+  'XAI_GROK_API_KEY',
+] as const;
+export type FrontierApiKeyEnvKey = (typeof FRONTIER_API_KEY_ENV_KEYS)[number];
+export type FrontierProviderId = 'openai' | 'anthropic' | 'gemini' | 'xai';
+
+export interface FrontierProviderView {
+  id: FrontierProviderId;
+  label: string;
+  name: string;
+  baseUrl: string;
+  envKey: FrontierApiKeyEnvKey;
+  envKeyPresent: boolean;
+  family: string;
+  description: string;
+  endpoint: {
+    id: string;
+    label: string;
+    enabled: boolean;
+    hasApiKey: boolean;
+    usesEnvKey: boolean;
+    modelCount: number;
+    activeModelCount: number;
+  } | null;
+}
+
+export interface RegisterFrontierProviderResult {
+  provider: FrontierProviderId;
+  endpoint: ModelEndpoint;
+  updated: boolean;
+  totalServerModels: number;
+  sync: { added: string[]; retired: string[]; unretired: string[]; unchanged: string[] };
+}
+
 /** Endpoint-level settings (2026-09-27): one tool cap for every model on the
  *  endpoint that carries no per-model cap (a proxy fronting one provider family). */
 export interface EndpointSettings {
@@ -73,6 +110,8 @@ export interface EndpointSettings {
    *  "self-hosted" in Account → Admin → API costs. */
   usdPerMTokIn?: number;
   usdPerMTokOut?: number;
+  /** 2026-11-30: allowlisted server env var holding a frontier vendor API key. */
+  apiKeyEnv?: FrontierApiKeyEnvKey | null;
 }
 
 export interface EndpointModel {
@@ -109,32 +148,32 @@ export interface EndpointModel {
    *  route — the only registry models the Image generator seat accepts
    *  (2026-09-24). Distinct from [vision] (image INPUT). */
   image?: boolean;
-  /** 2026-11-12 (ticket 521417cc): this [image] model also serves an
+  /** Ticket 521417cc (public 2dd6c75 / #72): this [image] model also serves an
    *  OpenAI-compatible native POST /images/edits (multipart `image`) — a
    *  reference upload takes the pixel-conditioned edit path instead of being
-   *  described by the Image reader and folded into the prompt. Unset = text-only
-   *  (the pre-521417cc behaviour: a described reference). */
+   *  described by the Image reader and folded into the prompt. Unset =
+   *  text-only (a described reference). */
   edits?: boolean;
+  /** Video GENERATION model (public c8f80ec / #57) served on the OpenAI Videos
+   *  API (POST /videos → a job id Digby polls → /videos/{id}/content) — the
+   *  only registry models the Video generator seat accepts. */
+  video?: boolean;
+  /** This [video] model also animates a reference STILL (image-to-video: the
+   *  still is the first frame). Unset = text-to-video only. */
+  animate?: boolean;
+  /** Per-model video-generation timeout in ms for [video]-flagged registry
+   *  models — a clip takes minutes. Backend clamps [60000, 720000] on save;
+   *  absent = the VIDEO_CUSTOM_TIMEOUT_MS env, else 300 s. */
+  videoTimeoutMs?: number;
+  /** Per-model BASE-URL override for the videos route of a [video]-flagged
+   *  model (same rule as imagesUrl). */
+  videosUrl?: string;
   /** 2026-10-23 (04c8ffd1): per-model image-generation timeout in ms for
    *  [image]-flagged registry models — slow local backends (Qwen-Image behind
    *  LiteLLM, 5-10 min/generation) need 300000-600000. Backend clamps
    *  [30000, 780000] on save; absent = the IMAGE_CUSTOM_TIMEOUT_MS env, else
    *  the 120 s default. */
   imageTimeoutMs?: number;
-  /** Video GENERATION model served on an OpenAI-compatible POST /videos/generations
-   *  route (2026-11-16) — the only registry models the Video generator seat
-   *  accepts. The backend polls the job until the clip is ready. */
-  video?: boolean;
-  /** 2026-11-16: this [video] model also animates a reference STILL
-   *  (image-to-video: the still is the first frame). Unset = text-to-video only. */
-  animate?: boolean;
-  /** 2026-11-16: per-model video-generation timeout in ms for [video]-flagged
-   *  registry models — a clip takes minutes. Backend clamps [60000, 720000] on
-   *  save; absent = the VIDEO_CUSTOM_TIMEOUT_MS env, else 300 s. */
-  videoTimeoutMs?: number;
-  /** 2026-11-16: per-model BASE-URL override for the videos route of a
-   *  [video]-flagged model (same rule as imagesUrl). */
-  videosUrl?: string;
   /** MRL-trained embedding model: Digby truncates a longer vector to 1536
    *  client-side (Qwen3-Embedding, text-embedding-3, nomic v1.5…). */
   matryoshka?: boolean;
@@ -159,7 +198,7 @@ export interface EndpointModel {
   usdPerMTokOut?: number;
   /** Laya follow-up (2026-09-26): THIS model on an OpenAI-compatible endpoint is a
    *  TYPED-DECISION model served through /chat/completions (LiteLLM fronting Laya
-   *  — llm.example.test `exampleaccel-laya` on the `exampleorg-litellm` endpoint). The decision gate
+   *  — llm.example.test `agx-laya` on the `cql-litellm` endpoint). The decision gate
    *  then calls it with the systemone_chat transport (questions in the body, the
    *  JSON answers envelope in the message content) instead of the logprob
    *  readout, which that proxy refuses. Never flag a chat model. */
@@ -202,7 +241,7 @@ const KIND_ID_HEURISTICS: Array<[RegExp, EndpointModelKind]> = [
   [/embed/i, 'embeddings'],
   [/whisper|\basr\b|transcri|speech-to-text|stt\b|paraformer/i, 'asr'],
   [/\btts\b|text-to-speech|speech(?!-to)|cosyvoice/i, 'tts'],
-  // 2026-11-16: video ids BEFORE the image rule (both carry `wan2`/`cogvideo`).
+  // Public c8f80ec / #57: video ids BEFORE the image rule (both carry `wan2`).
   [/t2v|i2v|text-to-video|image-to-video|cogvideo|\bveo\b|\bsora\b|kling|vidu|hunyuan-video|wan2\.[0-9]+-video/i, 'video'],
   [/dall-e|flux|stable-diffusion|sdxl|cogview|imagen|z-image|wan2|qwen-image|\bimage\b/i, 'image'],
   [/\bjev\b|\blaya\b|systemone|neohorse|\bkev\b/i, 'decision'],
@@ -266,7 +305,7 @@ export interface ModelEndpointInput {
    *  'systemone_chat' (2026-09-26) — a proxy that serves ONLY typed-decision
    *  models through POST /chat/completions with a `questions` map (LiteLLM
    *  fronting Laya). For a proxy that ALSO serves chat models (prod's
-   *  `exampleorg-litellm`) keep 'openai_chat' and flag the decision model
+   *  `cql-litellm`) keep 'openai_chat' and flag the decision model
    *  `decision: 'systemone_chat'` instead — the documented way. */
   providerShape?: 'openai_chat' | 'systemone' | 'systemone_chat';
   baseUrl: string;
@@ -400,10 +439,26 @@ export const modelEndpointsApi = {
   /**
    * Model auto-discovery for the add/edit dialog: GET <baseUrl>/models server-
    * side WITHOUT persisting anything. Pass endpointId (edit dialog, key field
-   * untouched) to reuse the stored key; an explicit apiKey always wins.
+   * untouched) to reuse the stored key, or apiKeyEnv to use a server env key;
+   * an explicit apiKey always wins.
    */
-  probe: async (input: { baseUrl: string; apiKey?: string; endpointId?: string }): Promise<EndpointTestResult> => {
+  probe: async (input: { baseUrl: string; apiKey?: string; apiKeyEnv?: FrontierApiKeyEnvKey; endpointId?: string }): Promise<EndpointTestResult> => {
     const response = await apiClient.post('/crossmodel/admin/model-endpoints/probe', input);
+    return response.data.data;
+  },
+
+  /** Status of the 4 frontier API providers (OpenAI, Anthropic, Google Gemini, xAI). */
+  listFrontierProviders: async (): Promise<FrontierProviderView[]> => {
+    const response = await apiClient.get('/crossmodel/admin/model-endpoints/frontier-providers');
+    return response.data.data.providers;
+  },
+
+  /** Register or sync a frontier API provider backed by its server env key. */
+  registerFrontierProvider: async (
+    provider: FrontierProviderId,
+    body?: { models?: string[]; label?: string },
+  ): Promise<RegisterFrontierProviderResult> => {
+    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/frontier-providers/${provider}/register`, body ?? {});
     return response.data.data;
   },
 
@@ -496,6 +551,9 @@ export interface ModelRole {
    *  context too long) and runs on `to` until `until`. The row badges
    *  "seat unusable: <reason> — running on <to> since <since>". */
   latched?: { from: string; to: string; reason: string; fingerprint?: string; since: string; until: string };
+  /** 2026-11-24 — the Quick answers seat only: its model thinks before every answer, so quick turns are answered
+   *  on `model` (thinking off) instead. Absent when the seat's own model answers. */
+  quickAnswersOn?: { model: string; reason: string };
   /** Seat governance (audit E3, 2026-09-27): 'frontier' when the EFFECTIVE
    *  model is a registry spec whose class is frontier (a frontier vendor host,
    *  or a proxy model id naming a closed frontier family). Present ONLY then —
@@ -554,8 +612,8 @@ export interface ModelRoleTestResult {
    *  (smallest size the model serves) as base64 — the row renders it under
    *  the Test line so an admin SEES what the seat draws. */
   image?: { mediaType: string; data: string };
-  /** Video generator seat only (2026-11-16): the probe's actual CLIP
-   *  (smallest/shallowest the model serves) as base64 — the row plays it. */
+  /** Video generator seat only (public c8f80ec / #57): the probe's actual CLIP
+   *  (smallest/shortest the model serves) as base64 — the row plays it. */
   video?: { mediaType: string; data: string; durationSec?: number };
 }
 
@@ -584,10 +642,10 @@ export const ROLE_TEST_CUSTOM_WAIT_MS = 55_000;
  *  download allowance on the probe path — the wait must cover the longest
  *  possible server-concluded probe. */
 export const IMAGE_TEST_WAIT_MS = 810_000;
-/** Video-generator seat client-side wait (2026-11-16): a clip probe runs the
- *  seat's own budget (VIDEO_PROBE_TIMEOUT_MS 300 s) and a per-model
- *  videoTimeoutMs (or VIDEO_CUSTOM_TIMEOUT_MS) can raise the custom leg to
- *  720 s + a download allowance — 810 s covers the longest server-concluded probe. */
+/** Video-generator seat client-side wait (public c8f80ec / #57): a clip probe
+ *  runs the seat's own budget (VIDEO_PROBE_TIMEOUT_MS 300 s) and a per-model
+ *  videoTimeoutMs can raise it to 720 s (+ the 5 s hard-cap grace) — 810 s
+ *  covers the longest server-concluded probe. */
 export const VIDEO_TEST_WAIT_MS = 810_000;
 /** Grace over the budget before the streaming reader gives up (backend
  * IMAGE_PROBE_HARD_CAP_GRACE_MS + a round-trip allowance). */
@@ -865,7 +923,7 @@ export interface DecisionBackendCandidate {
   spec: string;
   /** 'systemone' = a TypeSafe-compatible POST /systemone server (Jev, Laya, JevK5, NeoHorse, openjev); 'logit' = a logprob readout on a chat server;
    *  'systemone_chat' (2026-09-26) = a typed-decision model reached through /chat/completions (a `systemone_chat` endpoint, or a model
-   *  flagged [typed decisions] on an OpenAI-compatible endpoint — `exampleorg-litellm:exampleaccel-laya`). */
+   *  flagged [typed decisions] on an OpenAI-compatible endpoint — `cql-litellm:agx-laya`). */
   kind: 'systemone' | 'logit' | 'systemone_chat';
   label: string;
   /** Calibrated by construction / admin assertion (or a fitted temperature) — an uncalibrated backend's answer is downgraded to shadow on an act purpose. */
@@ -1313,3 +1371,174 @@ export const ghostEndpointApi = {
     return view;
   },
 };
+
+// ── AI serving plans (ticket 255b8910, 2026-11-12) ──────────────────────────
+// The per-provider plan→direct quota ladder: coding-plan keys first, direct
+// pay-as-you-go keys of the SAME provider on quota exhaustion, auto-revert on
+// window rollover. Keys are WRITE-ONLY — views carry presence + a masked
+// preview, never a value.
+
+export interface ServingPlanThresholds {
+  rpm?: number;
+  rpd?: number;
+  tpd?: number;
+}
+
+export interface ServingPlanProviderView {
+  envKey: string;
+  label: string;
+  enabled: boolean;
+  planKey: { present: boolean; preview: string | null };
+  directKey: { present: boolean; preview: string | null };
+  thresholds: ServingPlanThresholds;
+  /** The plan leg's own endpoint — a coding-plan key is rejected (401) on the
+   *  pay-as-you-go URL. Optional: an older backend omits these. */
+  planBaseUrl?: string | null;
+  planBaseUrlDefault?: string | null;
+  planBaseUrlCustom?: boolean;
+  /** 2026-11-25: the vendor's OTHER plan products' base URLs (Alibaba sells a
+   *  Coding Plan and a Token Plan on different hosts) — one-click choices. */
+  planBaseUrlAlternatives?: Array<{ name: string; url: string }>;
+  planModels?: Record<string, string>;
+  leg: 'plan' | 'direct' | null;
+  legSince: string | null;
+  legReason: string | null;
+  /** cac38620: flat day totals plus the per-leg split (plan/direct) — the
+   * provider watch reads today.plan/direct.requests; null before any
+   * per-leg traffic was recorded. */
+  today: { requests: number; tokens: number; plan: { requests: number; tokens: number } | null; direct: { requests: number; tokens: number } | null } | null;
+  thresholdPreferred: boolean;
+  decryptFailure: boolean;
+  /** The provider's last plan-quota verdict while still current (2026-11-17).
+   *  Optional: an older backend omits these three. `holdUntil` (2026-12-03,
+   *  ticket 55677384): the epoch-ms end of the runtime hold — the ONE shared
+   *  stamp interpretation, the same read the verdict gates on; an older
+   *  backend omits it. */
+  planQuota?: (ServingPlanQuotaObservation & { holdUntil?: number }) | null;
+  /** The registry row Register creates for this provider ('zai-plan'). */
+  registryLabel?: string;
+  /** Seats pinned to one of that row's models. `directLeg` (2026-11-25; an
+   *  older backend omits it): 'ok' = while the plan is spent the seat is served
+   *  on the pay-as-you-go key, same model; anything else = it has no such leg,
+   *  and the value says why. `directModel` only when the pay-as-you-go API
+   *  knows the model under another id. */
+  pinnedSeats?: Array<{
+    seat: string;
+    spec: string;
+    slot: 'model' | 'fallback';
+    directLeg?: 'ok' | 'off' | 'not_plan_row' | 'ladder_off' | 'no_direct_key' | 'catalog_unknown' | 'not_listed' | 'plan_only' | 'direct_refused';
+    directModel?: string;
+  }>;
+}
+
+/** What the provider said about the coding plan's quota, and where we saw it. */
+export interface ServingPlanQuotaObservation {
+  at: string;
+  status?: number;
+  message: string;
+  /** The reset stamp exactly as the provider wrote it (it carries no time zone). */
+  resetText?: string;
+  source: string;
+}
+
+export interface ServingPlansView {
+  enabled: boolean;
+  killed: boolean;
+  providers: ServingPlanProviderView[];
+  failovers?: Array<{ at: string | null; provider?: string; from?: string; to?: string; reason?: string }>;
+  updatedAt?: string;
+  updatedBy?: string | null;
+}
+
+/** True for the GET view (an older backend 404s; a partial body hides the panel). */
+export function isServingPlansView(v: unknown): v is ServingPlansView {
+  if (!v || typeof v !== 'object') return false;
+  const x = v as Record<string, unknown>;
+  return Array.isArray(x.providers) && typeof x.enabled === 'boolean';
+}
+
+export interface ServingPlansSaveProvider {
+  envKey: string;
+  enabled?: boolean;
+  planKey?: string;
+  directKey?: string;
+  clearPlanKey?: boolean;
+  clearDirectKey?: boolean;
+  thresholds?: ServingPlanThresholds | null;
+  /** '' / null restores the vendor default. */
+  planBaseUrl?: string | null;
+  planModels?: Record<string, string> | null;
+}
+
+export const servingPlansApi = {
+  get: async (): Promise<ServingPlansView> => {
+    const response = await apiClient.get('/crossmodel/admin/serving-plans');
+    return response.data.data;
+  },
+  /** Patch save: only the providers SENT are touched; keys write-only
+   *  (a non-empty string replaces, clear*Key removes, omitted keeps). */
+  update: async (patch: { enabled?: boolean; providers?: ServingPlansSaveProvider[] }): Promise<ServingPlansView> => {
+    const response = await apiClient.put('/crossmodel/admin/serving-plans', patch);
+    return response.data.data.view ?? response.data.data;
+  },
+  /** Live-probe one stored leg key against the provider's own /models route. */
+  test: async (envKey: string, leg: 'plan' | 'direct'): Promise<{ ok: boolean; leg: string; status?: number; error?: string; latencyMs?: number; url?: string; note?: string; models?: string[]; quota?: ServingPlanQuotaObservation; suggestBaseUrl?: { name: string; url: string } }> => {
+    const response = await apiClient.post(`/crossmodel/admin/serving-plans/${encodeURIComponent(envKey)}/test`, { leg });
+    return response.data.data;
+  },
+  /** Ticket 626cb6fc: one-click bridge — write the plan endpoint (base URL +
+   * stored plan key + the plan's model ids) into the model-endpoints registry
+   * so its models become selectable in Model roles pickers as
+   * '<label>:<modelId>'. `models` = the listing a green plan test returned
+   * (held client-side, so the route works from any box). Ticket ec60ea61:
+   * `sync` = the reconcile diff when an existing row was updated from a
+   * listing; `catalogError` = why the live catalog fetch was skipped/failed. */
+  register: async (envKey: string, models?: string[]): Promise<{ ok: boolean; label?: string; baseUrl?: string; specs?: string[]; models?: string[]; updated?: boolean; sync?: { added: string[]; retired: string[]; unretired: string[] }; catalogError?: string; error?: string; suggestBaseUrl?: { name: string; url: string } }> => {
+    const response = await apiClient.post(`/crossmodel/admin/serving-plans/${encodeURIComponent(envKey)}/register`, models?.length ? { models } : {});
+    return response.data.data;
+  },
+  /** Put a provider back on its plan key now (a flip to direct otherwise stands until the UTC day rolls). */
+  resetLeg: async (envKey: string): Promise<ServingPlansView> => {
+    const response = await apiClient.post(`/crossmodel/admin/serving-plans/${encodeURIComponent(envKey)}/reset-leg`);
+    return response.data.data.view ?? response.data.data;
+  },
+  /** Ticket ec60ea61: every provider's persisted plan-catalog snapshot +
+   *  its drift against the registry row Register created (missing / stale
+   *  ids) — the "is this plan list stale?" surface. */
+  catalogs: async (): Promise<ServingPlansCatalogsView> => {
+    const response = await apiClient.get('/crossmodel/admin/serving-plans/catalog');
+    return response.data.data;
+  },
+};
+
+/** GET /admin/serving-plans/catalog response (ticket ec60ea61). Optional
+ *  fields — an older backend omits the route entirely. */
+export interface ServingPlanCatalogRegistryView {
+  label: string;
+  models: string[];
+  /** On the plan's catalog, ABSENT from the registry row — press Register. */
+  missing: string[];
+  /** On the registry row (and served), ABSENT from the plan's catalog. */
+  stale: string[];
+  updatedAt: string | null;
+}
+
+export interface ServingPlansCatalogProviderView {
+  envKey: string;
+  models: string[];
+  /** ISO time of the listing ('' = never listed). */
+  listedAt: string;
+  baseUrl: string;
+  registry: ServingPlanCatalogRegistryView | null;
+}
+
+export interface ServingPlansCatalogsView {
+  providers: ServingPlansCatalogProviderView[];
+}
+
+/** Older-backend guard: a catalog view is an object with a providers array. */
+export function isServingPlansCatalogsView(v: unknown): v is ServingPlansCatalogsView {
+  if (!v || typeof v !== 'object') return false;
+  const x = v as Record<string, unknown>;
+  return Array.isArray(x.providers);
+}

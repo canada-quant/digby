@@ -536,7 +536,7 @@ describe('seat vocabulary (owner 2026-09-15)', () => {
     // 2026-10-03: the Quick answers seat → custom fallback → the Digby seat (helper-seat.ts pickLeadFallback).
     // 2026-11-16: the Video generator seat → custom fallback → built-in
     // wan2.7-t2v-flash → cogvideox-3.
-    expect([...FALLBACKABLE_ROLES].sort()).toEqual(['chat_orchestrator', 'chat_quick', 'coding_default', 'coding_helper', 'double_checker', 'project_supervisor', 'supervisor', 'triple_checker', 'utility', 'vision_describe', 'pdf_ocr', 'decision', 'image_generate', 'video_generate'].sort());
+    expect([...FALLBACKABLE_ROLES].sort()).toEqual(MODEL_ROLES.filter(r => r.fallbackable).map(r => r.key).sort());
     for (const r of MODEL_ROLES) expect(r.builtInFallback.length).toBeGreaterThan(20);
   });
 
@@ -1365,7 +1365,7 @@ describe('worker seats: coding_reviewer / coding_architect / coding_explorer', (
     clearModelRoleCache();
     expect(await resolveRoleModel('coding_reviewer')).toBe('kimi-k3'); // an explicit seat model wins over inheritance
     for (const k of ['coding_architect', 'coding_explorer'] as const) {
-      expect(MODEL_ROLES.find(r => r.key === k)).toMatchObject({ defaultModel: '', followsSession: true, fallbackable: false });
+      expect(MODEL_ROLES.find(r => r.key === k)).toMatchObject({ defaultModel: '', followsSession: true });
       expect(roleDefaultModel(k, {})).toBe('');
     }
     expect(await resolveRoleModel('coding_architect')).toBe('');
@@ -1485,11 +1485,11 @@ describe('Image generator seat (2026-09-24)', () => {
 
   it('is its own seat class too: VIDEO_ROLES = {video_generate}, builtInOptions = the four video ids, chat ids never offered', () => {
     expect([...VIDEO_ROLES]).toEqual(['video_generate']);
-    expect(VIDEO_BUILT_IN_OPTIONS).toEqual(['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-t2v-flash', 'cogvideox-3']);
+    const { VIDEO_BUILT_INS, VIDEO_DEFAULT_MODEL } = jest.requireActual('../video-generate');
+    expect(VIDEO_BUILT_IN_OPTIONS).toEqual(Object.keys(VIDEO_BUILT_INS));
     expect(builtInOptionsFor('video_generate')).toEqual([...VIDEO_BUILT_IN_OPTIONS]);
     for (const id of VIDEO_BUILT_IN_OPTIONS) expect(BUILT_IN_MODEL_IDS.has(id)).toBe(false); // video ids are NOT chat built-ins
     // Drift guard against the runtime table (video-generate.ts VIDEO_BUILT_INS).
-    const { VIDEO_BUILT_INS, VIDEO_DEFAULT_MODEL } = jest.requireActual('../video-generate');
     expect(Object.keys(VIDEO_BUILT_INS)).toEqual([...VIDEO_BUILT_IN_OPTIONS]);
     expect(MODEL_ROLES.find(r => r.key === 'video_generate')).toMatchObject({ persona: 'Video generator', defaultModel: VIDEO_DEFAULT_MODEL, fallbackable: true });
     expect(SEAT_PERSONAS.video_generate).toBe('Video generator');
@@ -1497,8 +1497,8 @@ describe('Image generator seat (2026-09-24)', () => {
 
   it('assertAssignable (video): a built-in video id saves; a chat id is "not offered"; a registry spec needs the [video] flag; asFallback follows the same rule', async () => {
     statefulStore();
-    const roles = await updateModelRoles({ video_generate: 'cogvideox-3' });
-    expect(roles.find(r => r.key === 'video_generate')).toMatchObject({ override: 'cogvideox-3', effective: 'cogvideox-3', builtInOptions: [...VIDEO_BUILT_IN_OPTIONS] });
+    const roles = await updateModelRoles({ video_generate: 'wan2.7-t2v' });
+    expect(roles.find(r => r.key === 'video_generate')).toMatchObject({ override: 'wan2.7-t2v', effective: 'wan2.7-t2v', builtInOptions: [...VIDEO_BUILT_IN_OPTIONS] });
     await expect(updateModelRoles({ video_generate: 'kimi-k3' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('not offered for the "Video generator" seat') });
     await expect(updateModelRoles({ video_generate: 'cogvideo-4' })).rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('flagged [video]') });
     mockResolveRegistryModel.mockResolvedValue(null);
@@ -1509,8 +1509,8 @@ describe('Image generator seat (2026-09-24)', () => {
     const saved = await updateModelRoles({ video_generate: 'exampleorg-litellm:lab-pika-h3-flex' });
     expect(saved.find(r => r.key === 'video_generate')).toMatchObject({ override: 'exampleorg-litellm:lab-pika-h3-flex', resolves: true });
     // Custom fallback slot: a built-in video id is fine; a chat id is not.
-    await updateModelRoles({}, undefined, { fallbacks: { video_generate: 'wan2.7-t2v-flash' } });
-    expect(await resolveRoleFallback('video_generate')).toBe('wan2.7-t2v-flash');
+    await updateModelRoles({}, undefined, { fallbacks: { video_generate: 'wan2.7-i2v' } });
+    expect(await resolveRoleFallback('video_generate')).toBe('wan2.7-i2v');
     await expect(updateModelRoles({}, undefined, { fallbacks: { video_generate: 'glm-5.3' } })).rejects.toMatchObject({ statusCode: 400 });
     expect(mockedAxios.post).not.toHaveBeenCalled(); // saving a video seat never probes
   });

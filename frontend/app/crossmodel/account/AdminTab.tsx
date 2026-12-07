@@ -22,6 +22,7 @@ import { useT } from '@/lib/i18n/client';
 import JobsSection from './JobsSection';
 import { ModelEndpointsSection } from './ModelEndpointsSection';
 import { ModelRolesSection } from './ModelRolesSection';
+import { ServingPlansPanel } from './ServingPlansPanel';
 import { CloudLinkSection } from './CloudLinkSection';
 // Supervisor OFF switch (owner 2026-09-26): the Settings section's "Supervisors" panel.
 import { SupervisorsSection } from './SupervisorsSection';
@@ -1084,6 +1085,7 @@ export function AdminTab() {
         <div className="space-y-8">
           <ModelEndpointsSection />
           <ModelRolesSection />
+          <ServingPlansPanel />
         </div>
       )}
 

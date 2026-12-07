@@ -2096,7 +2096,7 @@ describe('pre-delivery action guard seam (ticket fcc4dbb4)', () => {
     await waitFor(() => !isRunActive('chat:chat-guard-user'));
 
     expect(mockGuardMachineWakeFinalAnswer).not.toHaveBeenCalled();
-    expect(assistantWrites()[0].content).toBe(phantomNote);
+    expect(assistantWrites()[0].content).toBe(phantomNote.replace('ab12cd34-9999-8888-7777-666655554444', 'ab12cd34'));
     await waitFor(() => mockVerifyRunActionClaimsAsync.mock.calls.length > 0);
     expect(mockVerifyRunActionClaimsAsync.mock.calls[0][0]).toMatchObject({ chatId: 'chat-guard-user', machineTriggered: false });
   });

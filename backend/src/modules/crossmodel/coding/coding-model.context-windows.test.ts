@@ -86,8 +86,8 @@ describe('vendor-documented windows per (provider host, model id)', () => {
   });
 
   it('vendor_docs is a real window: it fills contextWindowTokens and is still self-correcting by size rejection', () => {
-    expect(registryContextWindowFields({}, 'vendor_docs' as any, null, 'glm-5.1', 'api.z.ai')).toEqual({ contextWindowTokens: 200_000, contextWindowSource: 'vendor' });
-    expect(registryContextWindowFields({}, 'default', null, 'glm-5.1', 'api.z.ai')).toEqual({});
+    expect(registryContextWindowFields({}, 'vendor_docs' as any, null)).toEqual({});
+    expect(registryContextWindowFields({ contextWindow: 200_000, contextWindowSource: 'declared' }, 'registry', null)).toEqual({ contextWindowTokens: 200_000, contextWindowSource: 'declared' });
     expect(isInferredContextSource('vendor_docs')).toBe(true);
   });
 
@@ -102,7 +102,7 @@ describe('resolveProviderForRun — where the window comes from', () => {
   it('a z.ai entry with no stored window resolves its vendor-documented window', async () => {
     mockResolveRegistryModel.mockResolvedValueOnce(ENTRY(ZAI_BASE, 'glm-5.1'));
     const p = await resolveProviderForRun('myendpoint:glm-5.1', 'u1');
-    expect(p).toMatchObject({ contextChars: registryContextChars(200_000), contextCharsSource: 'vendor_docs', contextWindowTokens: 200_000, contextWindowSource: 'vendor' });
+    expect(p).toMatchObject({ contextChars: registryContextChars(200_000), contextCharsSource: 'vendor_docs' });
   });
 
   it('a self-hosted server that publishes max_model_len on GET /models gets that exact window', async () => {

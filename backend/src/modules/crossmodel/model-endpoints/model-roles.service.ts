@@ -28,11 +28,14 @@
  */
 
 import axios from 'axios';
+import { isProviderPlanWindowQuota } from '../coding/provider-quota';
+import { CANONICAL_API_PREFIX } from '../../../api-prefixes';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import prisma from '../../../config/database';
 import { storeGet, storePut } from '../memory/context-store';
 import { resolveRegistryModel } from './model-endpoints.service';
+import { isMaxCompletionTokensRejection } from './frontier-providers';
 import { truncateMatryoshka } from './matryoshka';
 import { runToolSchemasIfLoaded } from '../coding/run-tools-registry';
 import { frontierSeatsAllowed, frontierSeatsRefuse } from './provider-class';
@@ -61,14 +64,14 @@ export type ModelRoleKey =
   | 'pdf_ocr'             // "PDF reader (OCR)" — PDF page images → layout-faithful Markdown (was Gemini)
   | 'browser_agent'       // "Browser agent" — the browser_task sub-session + its cloud/Mac/computer routing decision
   | 'computer_vision'     // "Computer-use vision" — screenshot → next action for computer_task (was gpt-5.6-luna)
-  | 'grounding'           // "Grounding" (AGT-6, 2026-11-19) — target description + labelled elements + screenshot → the element/pixel; unset FOLLOWS Computer-use vision
+  | 'grounding'           // "Grounding" (AGT-6, public 2bc1ee4) — target description + labelled elements + screenshot → the element/pixel; unset FOLLOWS Computer-use vision
   | 'kids'                // "Digby Kids" — every child sub-account chat (was a fixed qwen3.6-flash)
   | 'tts'                 // text-to-speech — '' = built-in DashScope qwen3-tts-flash (was OpenAI tts-1)
   // ── Decision seat (2026-09-24, owner: "build it all … with TypeSafe's API, then deploy the open-source alternative") ──
   | 'decision'            // "Decision gate" — typed noul/choice/score judgments for the harness's own gates (platform/decision-gate.ts)
   // ── Image generator seat (2026-09-24, owner: "add image generation model and admin endpoint and defaults to generate images") ──
   | 'image_generate'      // "Image generator" — the generate_image tool + POST /images/generate (image-generate.ts); built-ins are IMAGE models, never chat ids
-  // ── Video generator seat (2026-11-16, owner: "add a video generation model as an option for the endpoints …") ──
+  // ── Video generator seat (public c8f80ec / #57, owner: "add a video generation model as an option for the endpoints …") ──
   | 'video_generate';     // "Video generator" — the generate_video tool + POST /videos/generate (video-generate.ts); built-ins are VIDEO models, never chat ids
 
 /**
@@ -202,15 +205,22 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   // to code review; the other two ship byte-identical (unset = the lane's own
   // model) so the owner decides seats, not the code. An explicit
   // model:'helper'|'premium'|<id> on the delegate call still wins over a seat.
-  { key: 'coding_reviewer', persona: 'Reviewer', defaultModel: '', inheritsFrom: 'double_checker', fallbackable: false,
+  // 2026-11-25 (owner: "is the custom fallback not setup for all agents" →
+  // "fix all the remaining gaps too"): the three worker seats carry a custom
+  // fallback slot. A worker on its own seat fails over on THAT seat's chain
+  // (helper-seat.ts pickLeadFallback): its own fallback → (Reviewer only) the
+  // Double Checker's fallback → the lane's → the built-ins, with the lane's own
+  // model kept for last. Before this a reviewer whose model failed took the
+  // LANE's chain and could finish on the model it was reviewing.
+  { key: 'coding_reviewer', persona: 'Reviewer', defaultModel: '', inheritsFrom: 'double_checker', fallbackable: true,
     description: 'Runs the reviewer and cross_checker workers a coding lane delegates to (read-only second opinions on a diff, a plan or a claim). Unset = follows the Double Checker seat, so the review runs on a DIFFERENT model than the coder by default — independent coverage, the same rule as the Fleet Supervisor. Assign a model here to pin it.',
-    builtInFallback: 'If the seat\'s model cannot be served on this instance (missing provider key), the worker runs on the lane\'s own coding model instead — logged, never refused.' },
-  { key: 'coding_architect', persona: 'Architect', defaultModel: '', followsSession: true, fallbackable: false,
+    builtInFallback: 'If the seat\'s model fails mid-run, the worker moves to the custom fallback set here, then the Double Checker\'s fallback, then the lane\'s fallback and the built-in models — the lane\'s own coding model is tried LAST and the worker\'s report says so when that happens (a self-check, not an independent review). A plan row whose quota ran out is first retried on the same model with the provider\'s pay-as-you-go key. If the seat cannot be served at all on this instance (missing provider key), the worker runs on the lane\'s own coding model — logged, never refused.' },
+  { key: 'coding_architect', persona: 'Architect', defaultModel: '', followsSession: true, fallbackable: true,
     description: 'Runs the planner and architect workers (read-only: decompose the task, map the code, propose the design). Unset = each lane\'s own coding model, exactly as before. Assign a stronger reasoning model here to lift every lane\'s planning without touching the coders.',
-    builtInFallback: 'Unset = the lane\'s own coding model. An assigned model that fails simply fails that worker, which the lead retries or covers itself.' },
-  { key: 'coding_explorer', persona: 'Explorer', defaultModel: '', followsSession: true, fallbackable: false,
+    builtInFallback: 'Unset = the lane\'s own coding model. An assigned model that fails moves the worker to the custom fallback set here, then the lane\'s fallback and the built-in models.' },
+  { key: 'coding_explorer', persona: 'Explorer', defaultModel: '', followsSession: true, fallbackable: true,
     description: 'Runs the explorer and web_researcher workers (read-only: find files, read code, search the web). Unset = each lane\'s own coding model, exactly as before. A fast, cheap model here trims the cost of the highest-volume reads.',
-    builtInFallback: 'Unset = the lane\'s own coding model. An assigned model that fails simply fails that worker, which the lead retries or covers itself.' },
+    builtInFallback: 'Unset = the lane\'s own coding model. An assigned model that fails moves the worker to the custom fallback set here, then the lane\'s fallback and the built-in models.' },
   { key: 'utility', persona: 'Utility (background)', defaultModel: '', fallbackable: true,
     description: 'Titles, follow-ups, memory extraction, compaction recaps, status lines. Empty = the built-in DeepSeek → DashScope chain. Called non-streaming — flag a default-thinking custom model "no-think".',
     builtInFallback: 'If the primary fails, the built-in chain continues: DeepSeek, then the DashScope qwen3.6-27b safety net. A custom fallback here serves BEFORE the DashScope safety net (e.g. your own node during a cloud billing outage) — custom endpoint models only.' },
@@ -227,24 +237,22 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'pdf_ocr', persona: 'PDF reader (OCR)', defaultModel: 'glm-5.3-flash', fallbackable: true,
     description: 'Transcribes PDFs to layout-faithful Markdown (tables stay tables, empty cells stay empty, merged headers as HTML tables). Fires for every PDF Digby reads — chat uploads, knowledge-base ingestion, PDFs found by web search, Google Drive files — when the PDF is scanned or small enough to be layout-sensitive (≤10 pages, ≤15 MB). The built-in GLM reads the whole PDF natively at low reasoning effort; any other vision model gets the pages rendered to images, one call per page, non-streaming.',
     builtInFallback: 'If this model fails, the custom fallback (when set — deepseek-flash is the recommended different-vendor pick), then the built-in glm-5.3-flash; if OCR fails everywhere, the PDF\'s own text layer (pdf-parse) is used — tables flatten but nothing is lost.' },
-  { key: 'browser_agent', persona: 'Browser agent', defaultModel: 'glm-5.3', fallbackable: false,
+  { key: 'browser_agent', persona: 'Browser agent', defaultModel: 'glm-5.3', fallbackable: true,
     description: 'Drives the browser_task tool: a bounded sub-session (6 steps, 120 s) that navigates, reads and clicks step by step, and first decides whether a task runs in the cloud browser, the paired Mac browser or computer use. Called non-streaming with function tools; reasoning effort is capped at "high" so each step fits the deadline.',
-    builtInFallback: 'No fallback: a failing model ends the browser task with an honest report and the chat continues.' },
-  { key: 'computer_vision', persona: 'Computer-use vision', defaultModel: 'deepseek-flash', fallbackable: false,
+    builtInFallback: 'If this model fails a step, the custom fallback set here serves it, then the built-in glm-5.3 (seat-call.ts seatProviderChain). If every provider fails, the browser task ends with an honest report and the chat continues.' },
+  { key: 'computer_vision', persona: 'Computer-use vision', defaultModel: 'deepseek-flash', fallbackable: true,
     description: 'Drives the computer_task tool on a paired Mac: looks at each screenshot and picks the next click, keystroke or scroll. Called non-streaming with the screenshot inline plus function tools — needs a model that does BOTH vision and tool calling.',
-    builtInFallback: 'If this model hangs or fails, the next provider in the seat chain serves the step — ultimately the built-in deepseek-flash. Each attempt is bounded to 45 s inside the step\'s 90 s budget, and a model that times out is moved to the back of the chain (never dropped) for 10 min — ticket c4fa5417. If every provider in that chain fails, the session ends with an honest report; actions already taken on the Mac stand.' },
-  // AGT-6 (2026-11-19): grounding is its own seat — WHERE is the thing the
-  // planner described — separate from the planning model above. Unset FOLLOWS
-  // the Computer-use vision seat (inheritsFrom), so nothing changes until the
-  // owner assigns it; under MODEL_PROFILE=sovereign it therefore follows the
-  // self-hosted vision model (inheriting seats carry no sovereign mapping of
-  // their own — sovereign-plan.ts).
-  { key: 'grounding', persona: 'Grounding', defaultModel: '', inheritsFrom: 'computer_vision', fallbackable: false,
+    builtInFallback: 'If this model hangs or fails, the next provider in the seat chain serves the step — the custom fallback set here, then the built-in deepseek-flash. Each attempt is bounded to 45 s inside the step\'s 90 s budget, and a model that times out is moved to the back of the chain (never dropped) for 10 min — ticket c4fa5417. If every provider in that chain fails, the session ends with an honest report; actions already taken on the Mac stand.' },
+  // AGT-6 (public 2bc1ee4 / #111): grounding is its own seat — WHERE is the
+  // thing the planner described — separate from the planning model above.
+  // Unset FOLLOWS the Computer-use vision seat (inheritsFrom), so nothing
+  // changes until the owner assigns it.
+  { key: 'grounding', persona: 'Grounding', defaultModel: '', inheritsFrom: 'computer_vision', fallbackable: true,
     description: 'Locates the target of a computer-use action: given the planner\'s short description ("the Send button"), the labelled element list (the macOS accessibility tree or Windows UI Automation) and the screenshot with the same ids drawn on it, it picks the element id, or the pixel, the description means. Called non-streaming with the screenshot inline and one select_target tool, and only when the planner asks for it (click_element / press / set_value with a target instead of an id). Unset = the Computer-use vision seat\'s model. A small GUI-grounding vision model is a good fit; it must do BOTH vision and tool calling.',
-    builtInFallback: 'Unset follows the Computer-use vision seat. If the grounding model hangs or fails, the next provider in this seat\'s chain serves (ultimately the built-in deepseek-flash), each attempt bounded inside a 45 s budget; if every provider fails, the planner gets the error back and acts by id or coordinates itself.' },
-  { key: 'kids', persona: 'Digby Kids', defaultModel: 'qwen3.6-flash', fallbackable: false,
+    builtInFallback: 'Unset follows the Computer-use vision seat. If the grounding model hangs or fails, the next provider in this seat\'s chain serves (the custom fallback set here, then the built-in deepseek-flash), each attempt bounded inside a 45 s budget; if every provider fails, the planner gets the error back and acts by id or coordinates itself.' },
+  { key: 'kids', persona: 'Digby Kids', defaultModel: 'qwen3.6-flash', fallbackable: true,
     description: 'Answers every chat from a child sub-account with the Socratic tutor prompt and bounded web search. Streamed. Nothing else on the platform (deep research, integrations, knowledge bases, memory) runs on this path.',
-    builtInFallback: 'No fallback: a failing model returns an honest error to the child\'s chat.' },
+    builtInFallback: 'If this model fails BEFORE any of its answer reached the child, the custom fallback set here answers, then the built-in qwen3.6-flash — same tutor prompt, same guardrails. A failure after the answer started is never restarted on another model (the child would see two answers); it ends with an honest error.' },
   // ── Non-chat seats ──
   { key: 'asr', persona: 'Speech-to-text (ASR)', defaultModel: '', fallbackable: false,
     description: 'Chat voice notes (browsers without on-device speech recognition) + youtube_pipe audio fallback (OpenAI-compatible POST /audio/transcriptions). Empty = the built-in chain: self-hosted STT (STT_BASE_URL) when configured, else DashScope qwen3-asr-flash. On an override failure Digby falls back to that built-in chain automatically.',
@@ -265,7 +273,7 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   //    of shape 'systemone' (self-hosted JevK5 / NeoHorse / Kev) or any
   //    logprobs-capable OpenAI-compatible server. Every consumer fails open. ──
   { key: 'decision', persona: 'Decision gate', defaultModel: 'jev', fallbackable: true,
-    description: 'Typed yes/no, choice and score judgments for the framework\'s own gates (supervisor wake triage, schedule delta materiality, the Auto patience router, iMessage send intent, browser driver choice, memory-extraction and self-audit gates). Runs SHADOW by default — it records what it would have decided next to what the reasoning path did; DECISION_GATE_MODE_<PURPOSE>=act lets a purpose skip work on a confident answer. Built-ins: "jev" = TypeSafe Jev (needs TYPESAFE_API_KEY), "deepseek-flash" = a logprob readout on the DeepSeek key. Overrides: a registered endpoint of type "Decision model (/v1/systemone)" — a self-hosted JevK5, NeoHorse-Jev or Kev server — a typed-decision model behind an OpenAI-compatible proxy (LiteLLM fronting Laya: flag the model [typed decisions] on its endpoint, e.g. exampleorg-litellm:exampleaccel-laya, max state chars ≈ 3800), or any OpenAI-compatible server that returns logprobs.',
+    description: 'Typed yes/no, choice and score judgments for the framework\'s own gates (supervisor wake triage, schedule delta materiality, the Auto patience router, iMessage send intent, browser driver choice, memory-extraction and self-audit gates). Runs SHADOW by default — it records what it would have decided next to what the reasoning path did; DECISION_GATE_MODE_<PURPOSE>=act lets a purpose skip work on a confident answer. Built-ins: "jev" = TypeSafe Jev (needs TYPESAFE_API_KEY), "deepseek-flash" = a logprob readout on the DeepSeek key. Overrides: a registered endpoint of type "Decision model (/v1/systemone)" — a self-hosted JevK5, NeoHorse-Jev or Kev server — a typed-decision model behind an OpenAI-compatible proxy (LiteLLM fronting Laya: flag the model [typed decisions] on its endpoint, e.g. cql-litellm:agx-laya, max state chars ≈ 3800), or any OpenAI-compatible server that returns logprobs.',
     builtInFallback: 'If the seat\'s backend is unavailable (no TYPESAFE_API_KEY, error, timeout), the custom fallback (when set), then the built-in jev, then the built-in deepseek-flash readout serve; when nothing can serve, every gated site simply runs its pre-gate behaviour (fail-open) and the gate records the miss.' },
   // ── Image generator seat (2026-09-24, owner: "add image generation model and
   //    admin endpoint and defaults to generate images"): the generate_image tool
@@ -276,19 +284,22 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   //    qwen-image-3.0 (DashScope): 4 s / $0.03 at 1024², any size 512²–2048²,
   //    and the SAME model edits an attached reference image. ──
   { key: 'image_generate', persona: 'Image generator', defaultModel: 'qwen-image-3.0', fallbackable: true,
-    description: 'Creates pictures from a prompt: the generate_image tool (every chat level and coding session, signed-in adults only) and POST /api/crossmodel/images/generate. Built-ins: qwen-image-3.0 (DashScope — default: ~4 s, $0.03, any size 512²–2048², also EDITS an attached reference image), qwen-image-2.0 (DashScope, edits, RPM 120), z-image-turbo (DashScope, $0.015, RPM 120, text only), wan2.7-image (DashScope, RPM 300, edits), glm-image (Z.AI, 30–50 s, $0.015, text only), cogview-4-250304 (Z.AI, ~8 s, $0.01, text only). Overrides: a registered endpoint model flagged [image] — an OpenAI-compatible POST /images/generations route returning data[0].b64_json or url. A reference image reaches edit-capable DashScope legs, or a registered endpoint model flagged [edits] (its own native POST /images/edits); text-only legs get a written description from the Image reader seat instead (the result says which). Caps: IMAGE_CHAT_HOURLY_CAP (8) per chat/hour, IMAGE_USER_DAILY_CAP (40) per user/day.',
+    description: `Creates pictures from a prompt: the generate_image tool (every chat level and coding session, signed-in adults only) and POST ${CANONICAL_API_PREFIX}/images/generate. Built-ins: qwen-image-3.0 (DashScope — default: ~4 s, $0.03, any size 512²–2048², also EDITS an attached reference image), qwen-image-2.0 (DashScope, edits, RPM 120), z-image-turbo (DashScope, $0.015, RPM 120, text only), wan2.7-image (DashScope, RPM 300, edits), glm-image (Z.AI, 30–50 s, $0.015, text only), cogview-4-250304 (Z.AI, ~8 s, $0.01, text only). Overrides: a registered endpoint model flagged [image] — an OpenAI-compatible POST /images/generations route returning data[0].b64_json or url. A reference image reaches edit-capable DashScope legs (qwen-image-3.0 takes up to 3 references in one render, the others 1), or a registered endpoint model flagged [edits] (its own native POST /images/edits, up to 4 as image[] parts); text-only legs get a written description of the first reference from the Image reader seat instead (the result says which, and how many references the serving model actually used). Caps: IMAGE_CHAT_HOURLY_CAP (8) per chat/hour, IMAGE_USER_DAILY_CAP (40) per user/day.`,
     builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain z-image-turbo (same DashScope key, RPM 120) → glm-image (Z.AI — a different vendor) → cogview-4-250304 serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
-  // ── Video generator seat (2026-11-16, owner: "add a video generation model
-  //    as an option for the endpoints and for the framework architecture and
-  //    agents understand how to use it and also display videos in chat ui"):
-  //    the generate_video tool (every human chat turn, signed-in adults) and
-  //    POST /api/crossmodel/videos/generate run on it. Runtime: video-generate.ts.
-  //    Its built-ins are VIDEO models with their own vocabulary (like the
-  //    Image generator and Decision gate) — VIDEO_BUILT_IN_OPTIONS, never the
-  //    chat ids. Default wan2.7-t2v (DashScope): 5 s 720p ≈ 90 s render. ──
+  // ── Video generator seat (public c8f80ec / #57, owner ask 2026-11-16: "add a
+  //    video generation model as an option for the endpoints and for the
+  //    framework architecture and agents understand how to use it and also
+  //    display videos in chat ui"): the generate_video tool (every HUMAN chat
+  //    turn, signed-in adults) and POST /api/crossmodel/videos/generate run on
+  //    it. Runtime: video-generate.ts. Its built-ins are VIDEO models with
+  //    their own vocabulary — VIDEO_BUILT_IN_OPTIONS, never the chat ids. The
+  //    default is DashScope (an open/allowed provider already on the image
+  //    seat); no frontier vendor is ever a leg (owner 2026-09-22). With no
+  //    DASHSCOPE_API_KEY / ZAI_API_KEY and no registry override the seat is
+  //    unservable and the tool answers "not set up on this instance". ──
   { key: 'video_generate', persona: 'Video generator', defaultModel: 'wan2.7-t2v', fallbackable: true,
-    description: 'Creates short clips from a prompt: the generate_video tool (every human chat turn and coding session, signed-in adults only) and POST /api/crossmodel/videos/generate. Built-ins: wan2.7-t2v (DashScope — default: 5 s 720p ≈ 90 s render, 5/10 s, $0.05/s), wan2.7-i2v (DashScope, animates an attached still — image-to-video), wan2.7-t2v-flash (DashScope, $0.02/s, RPM 120, 5 s), cogvideox-3 (Z.AI — a different vendor, 1080p, 5–10 s). Overrides: a registered endpoint model flagged [video] — an OpenAI-compatible POST /videos/generations route answering either a finished clip (data[0].b64_json / url) or a job handle Digby polls. A reference image reaches a model flagged [animate] (its still becomes the first frame); with no animate-capable leg the call is refused honestly, never silently rendered text-only. Every provider is ASYNC — a clip takes minutes, so the call polls a job status route inside a 10-min budget. Caps: VIDEO_CHAT_HOURLY_CAP (3) per chat/hour, VIDEO_USER_DAILY_CAP (12) per user/day.',
-    builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain wan2.7-t2v-flash (same DashScope key, RPM 120) → cogvideox-3 (Z.AI — a different vendor) serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
+    description: `Creates short clips from a prompt: the generate_video tool (every human chat turn and coding session, signed-in adults only) and POST ${CANONICAL_API_PREFIX}/videos/generate. Built-ins: wan2.7-t2v (DashScope — default: 5 s 720p ≈ 90 s render, 5/10 s, $0.05/s), wan2.7-i2v (DashScope, animates an attached still — image-to-video), cogvideox-3 (Z.AI — a different vendor, 1080p, 5–10 s, a healthy render is 5.5–9.2 min). Overrides: a registered endpoint model flagged [video] — the OpenAI Videos API (POST /videos → a job id, GET /videos/{id} until completed, GET /videos/{id}/content; a legacy /videos/generations shape or a finished clip in data[0].b64_json / url is also accepted). A reference image reaches a model flagged [animate] (its still becomes the first frame); with no animate-capable leg the call is refused honestly, never silently rendered text-only. Every provider is ASYNC — a clip takes minutes, so the call polls a job status route inside a 10-min budget. Caps: VIDEO_CHAT_HOURLY_CAP (3) per chat/hour, VIDEO_USER_DAILY_CAP (12) per user/day.`,
+    builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain wan2.7-t2v (same DashScope key) → cogvideox-3 (Z.AI — a different vendor) serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
 ];
 
 /** Seats that may carry an admin-assigned custom fallback model. */
@@ -311,9 +322,9 @@ export const VISION_ROLES = new Set<ModelRoleKey>(['vision_describe', 'pdf_ocr',
  *  from IMAGE_BUILT_IN_OPTIONS (image-generate.ts), or a registry model flagged
  *  [image] — never a chat id, never the [coding] flag. */
 export const IMAGE_ROLES = new Set<ModelRoleKey>(['image_generate']);
-/** Seats whose call shape is a VIDEO GENERATION request (2026-11-16): built-ins
- *  from VIDEO_BUILT_IN_OPTIONS (video-generate.ts), or a registry model flagged
- *  [video] — never a chat id, never the [coding] flag. */
+/** Seats whose call shape is a VIDEO GENERATION request (public c8f80ec /
+ *  #57): built-ins from VIDEO_BUILT_IN_OPTIONS (video-generate.ts), or a
+ *  registry model flagged [video] — never a chat id, never the [coding] flag. */
 export const VIDEO_ROLES = new Set<ModelRoleKey>(['video_generate']);
 /** Seat governance (audit E3, 2026-09-27; review fixer the same day): the
  *  seats the 2026-09-22 no-frontier doctrine OBSERVES at SAVE time — the chat
@@ -342,76 +353,6 @@ const MUST_STREAM_BUILT_INS = new Set(['kimi-k3', 'kimi-k2.6']);
 /** The proven agent lineup for the chat / supervisor / coding seats (tool loops,
  *  long context). The small utility models are deliberately not offered there. */
 const AGENT_BUILT_IN_MODEL_IDS = ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b'];
-
-/**
- * Seats whose UNSET model follows whichever provider key this instance
- * actually has (self-host P0, 2026-11-10): the install promise is "at least
- * ONE model provider key, or chat has no model to call", but the lead and
- * supervisor defaulted to kimi-k3 — a Moonshot model — so a DeepSeek-only,
- * Z.AI-only or DashScope-only box had an unservable lead. An explicit admin
- * override always wins; only the untouched default is provider-aware.
- */
-const PROVIDER_AWARE_ROLES = new Set<ModelRoleKey>(['chat_orchestrator', 'supervisor']);
-/** Last resort when no agent built-in is servable — the pre-fix default, so
- *  the existing named-fix error (add MOONSHOT_API_KEY) is unchanged. */
-const AGENT_FALLBACK_MODEL_ID = 'kimi-k3';
-/** The servability walk is memoized: resolveRoleModel runs per model call,
- *  and the answer only changes when .env changes (30 s, like the role cache). */
-const SERVABILITY_WALK_TTL_MS = 30_000;
-let agentDefaultCache: { model: string; expiresAt: number } | null = null;
-
-/**
- * Pure ordering contract: the first candidate the probe reports servable
- * (`reason === null`), else `fallback`. The probe is injected so the walk is
- * unit-testable without the provider graph; a throwing probe skips its leg.
- */
-export async function firstServableModel(
-  probe: (spec: string) => Promise<{ reason: string | null }>,
-  candidates: readonly string[],
-  fallback: string,
-): Promise<string> {
-  for (const id of candidates) {
-    try {
-      if ((await probe(id)).reason === null) return id;
-    } catch { /* a probe hiccup must not sink the seat — try the next leg */ }
-  }
-  return fallback;
-}
-
-/** The agent default for THIS instance, memoized for 30 s. Fail-open to the
- *  pre-fix default: a resolution hiccup must never leave a seat empty. */
-async function providerAwareAgentDefault(): Promise<string> {
-  if (agentDefaultCache && agentDefaultCache.expiresAt > Date.now()) return agentDefaultCache.model;
-  let model = AGENT_FALLBACK_MODEL_ID;
-  try {
-    const { seatServability } = await import('../coding/coding-model');
-    // '' sentinel: firstServableModel's return alone cannot say "nothing was
-    // servable" — kimi-k3 is BOTH the first candidate and the historical last
-    // resort, so the value is ambiguous. An empty answer means no agent
-    // built-in is servable on this instance.
-    const builtIn = await firstServableModel(seatServability, AGENT_BUILT_IN_MODEL_IDS, '');
-    if (builtIn) {
-      model = builtIn;
-    } else {
-      // 2026-12-02 (self-host kimi-401 incident): when NO agent built-in is
-      // servable, the hardcoded kimi-k3 last resort is a DEAD seat on any
-      // instance whose models are its own custom endpoints (every built-in
-      // key empty — the lab shape: an admin-configured gateway endpoint and
-      // nothing else). The instance's own configured default — the
-      // coding_default seat's RESOLVED model (the admin's Model-roles
-      // override, else its own default) — is the model this box actually
-      // serves, so probe it BEFORE the named-fix fallback. No recursion:
-      // coding_default is not a provider-aware seat, so resolving it never
-      // re-enters this walk; an unset coding_default resolves to a built-in,
-      // the probe rejects it keyless, and the kimi-k3 last resort (with its
-      // add-MOONSHOT_API_KEY named-fix error) stands exactly as before.
-      const instanceDefault = await resolveRoleModel('coding_default');
-      if (instanceDefault && !(await seatServability(instanceDefault)).reason) model = instanceDefault;
-    }
-  } catch { /* fail open to the built-in default */ }
-  agentDefaultCache = { model, expiresAt: Date.now() + SERVABILITY_WALK_TTL_MS };
-  return model;
-}
 
 /**
  * The built-in ids an admin may assign to a seat — ONE source of truth for the
@@ -504,11 +445,11 @@ const DECISION_BUILT_IN_OPTIONS: readonly string[] = ['jev', 'deepseek-flash'];
  *  RPM-2/5 premium tiers (qwen-image-3.0-pro, 2.0-pro, -max, edit-max,
  *  wan2.7-image-pro) are deliberately not offered. Exported for the UI/tests. */
 export const IMAGE_BUILT_IN_OPTIONS: readonly string[] = ['qwen-image-3.0', 'qwen-image-2.0', 'z-image-turbo', 'wan2.7-image', 'glm-image', 'cogview-4-250304'];
-/** The Video generator seat's own built-in vocabulary (2026-11-16) — VIDEO
- *  models, NOT chat models. Pinned equal to video-generate.ts VIDEO_BUILT_INS
- *  (the runtime table: provider, sizes, durations, timeouts) by the drift
- *  test. Exported for the UI/tests. */
-export const VIDEO_BUILT_IN_OPTIONS: readonly string[] = ['wan2.7-t2v', 'wan2.7-i2v', 'wan2.7-t2v-flash', 'cogvideox-3'];
+/** The Video generator seat's own built-in vocabulary (public c8f80ec / #57) —
+ *  VIDEO models on DashScope / Z.AI, NOT chat models and never a frontier
+ *  vendor. Pinned equal to video-generate.ts VIDEO_BUILT_INS (the runtime
+ *  table: provider, sizes, durations, timeouts) by the drift test. */
+export const VIDEO_BUILT_IN_OPTIONS: readonly string[] = ['wan2.7-t2v', 'wan2.7-i2v', 'cogvideox-3'];
 const REASONING_BUILT_INS = new Set(['kimi-k3', 'kimi-k2.6', 'glm-5.3']);
 /** Built-ins assignable to the non-streaming seats (exported for the UI/test). */
 export const FAST_BUILT_IN_MODEL_IDS = ['deepseek-flash', 'qwen3.6-27b'];
@@ -527,11 +468,7 @@ let cache: { config: ModelRoleConfig; expiresAt: number } | null = null;
 let inFlight: Promise<ModelRoleConfig> | null = null;
 
 /** Test hook + mutation invalidation. */
-export function clearModelRoleCache(): void {
-  cache = null;
-  inFlight = null;
-  agentDefaultCache = null;
-}
+export function clearModelRoleCache(): void { cache = null; inFlight = null; agentDefaultCache = null; }
 
 /**
  * Pure: the stored row → current-key overrides + fallbacks. Legacy seat keys
@@ -630,57 +567,57 @@ export async function resolveRoleFallback(key: ModelRoleKey | string): Promise<s
  * Project-supervisor preflight 2026-09-14: what a role runs when it has NO
  * override of its own. A plain seat → its built-in default; an inheriting seat
  * → the parent seat's RESOLVED model (parent override, else parent default).
- * Pure over the already-read overrides.
- *
- * This is the DEFINITIONAL default. The run/view/test paths use
- * `roleDefaultModelForRun`, which is identical except that the provider-aware
- * lead/supervisor seats pick the first servable agent built-in instead.
+ * Pure over the already-read overrides, so every consumer (resolve, list,
+ * test) agrees byte-for-byte on the unset value.
  */
+const PROVIDER_AWARE_ROLES = new Set<ModelRoleKey>(['chat_orchestrator', 'supervisor']);
+const AGENT_FALLBACK_MODEL_ID = 'kimi-k3';
+const SERVABILITY_WALK_TTL_MS = 30_000;
+let agentDefaultCache: { model: string; expiresAt: number } | null = null;
+
+/** Walk candidate built-in models and return the first servable one (`reason === null`), else `fallback`. */
+export async function firstServableModel(
+  probe: (spec: string) => Promise<{ reason: string | null }>,
+  candidates: readonly string[],
+  fallback: string,
+): Promise<string> {
+  for (const id of candidates) {
+    try {
+      if ((await probe(id)).reason === null) return id;
+    } catch { /* a probe hiccup must not sink the seat — try the next leg */ }
+  }
+  return fallback;
+}
+
+async function providerAwareAgentDefault(): Promise<string> {
+  if (agentDefaultCache && agentDefaultCache.expiresAt > Date.now()) return agentDefaultCache.model;
+  let model = AGENT_FALLBACK_MODEL_ID;
+  try {
+    const { seatServability } = await import('../coding/coding-model');
+    const builtIn = await firstServableModel(seatServability, AGENT_BUILT_IN_MODEL_IDS, '');
+    if (builtIn) {
+      model = builtIn;
+    } else {
+      const instanceDefault = await resolveRoleModel('coding_default');
+      if (instanceDefault && !(await seatServability(instanceDefault)).reason) model = instanceDefault;
+    }
+  } catch { /* fail open to the built-in default */ }
+  agentDefaultCache = { model, expiresAt: Date.now() + SERVABILITY_WALK_TTL_MS };
+  return model;
+}
+
 export function roleDefaultModel(key: ModelRoleKey, overrides: RoleOverrides): string {
   const def = ROLE_BY_KEY[key];
   if (def.inheritsFrom) {
     const parent = ROLE_BY_KEY[def.inheritsFrom];
-    return overrides[parent.key] || seatBaseDefault(parent);
+    return overrides[parent.key] || sovereignRoleDefault(parent.key) || parent.defaultModel;
   }
-  return seatBaseDefault(def);
+  return sovereignRoleDefault(key) || def.defaultModel;
 }
 
-/** A seat's own default: under MODEL_PROFILE=sovereign the env-defined
- *  self-hosted model for that seat's capability (sovereign-plan.ts), else the
- *  built-in default. Inheriting seats read their PARENT through this, so they
- *  follow the parent's sovereign default too. */
-function seatBaseDefault(def: ModelRoleDef): string {
-  return sovereignRoleDefault(def.key) ?? def.defaultModel;
-}
-
-/** The model spec a role runs on: the admin override, else the built-in default
- *  (or, for an inheriting seat, the parent seat's resolved model). Legacy seat
- *  keys resolve their current seat; the retired `utility_fallback` key resolves
- *  the utility seat's custom fallback ('' when none). Unknown keys → ''.
- *
- *  Self-host P0 (2026-11-10): an UNSET lead/supervisor seat resolves to the
- *  first agent built-in whose provider key is present on this instance, so one
- *  provider key is enough for a working chat. An override always wins. */
-export async function resolveRoleModel(key: ModelRoleKey | string): Promise<string> {
-  if (key === LEGACY_UTILITY_FALLBACK_KEY) return resolveRoleFallback('utility');
-  const k = normalizeRoleKey(key);
-  if (!k) return '';
-  const overrides = await getModelRoleOverrides();
-  if (overrides[k]) return overrides[k];
-  return roleDefaultModelForRun(k, overrides);
-}
-
-/**
- * The EFFECTIVE unset default (async because the provider-aware seats probe
- * what this instance can serve). An inheriting seat follows its parent's
- * override, then the parent's provider-aware default. Pure otherwise.
- */
 async function roleDefaultModelForRun(key: ModelRoleKey, overrides: RoleOverrides): Promise<string> {
   const def = ROLE_BY_KEY[key];
   const parentKey = def.inheritsFrom;
-  // MODEL_PROFILE=sovereign (roadmap SEC-2): the env-defined self-hosted model
-  // wins over the provider-aware built-in walk — with the vendor keys
-  // stripped, every built-in is unservable anyway.
   if (parentKey) {
     if (overrides[parentKey]) return overrides[parentKey];
     const sovereignParent = sovereignRoleDefault(parentKey);
@@ -694,6 +631,19 @@ async function roleDefaultModelForRun(key: ModelRoleKey, overrides: RoleOverride
   return def.defaultModel;
 }
 
+/** The model spec a role runs on: the admin override, else the built-in default
+ *  (or, for an inheriting seat, the parent seat's resolved model). Legacy seat
+ *  keys resolve their current seat; the retired `utility_fallback` key resolves
+ *  the utility seat's custom fallback ('' when none). Unknown keys → ''. */
+export async function resolveRoleModel(key: ModelRoleKey | string): Promise<string> {
+  if (key === LEGACY_UTILITY_FALLBACK_KEY) return resolveRoleFallback('utility');
+  const k = normalizeRoleKey(key);
+  if (!k) return '';
+  const overrides = await getModelRoleOverrides();
+  if (overrides[k]) return overrides[k];
+  return roleDefaultModelForRun(k, overrides);
+}
+
 // ── Admin surface ─────────────────────────────────────────────────────────────
 
 export interface ModelRoleView extends ModelRoleDef {
@@ -705,6 +655,10 @@ export interface ModelRoleView extends ModelRoleDef {
    *  (endpoint deleted/disabled/renamed) — the seat silently runs its default
    *  until fixed; the UI badges this. Always true for defaults/built-ins. */
   resolves: boolean;
+  /** 2026-11-24 (chat-agent/quick-lane-fast-model.ts) — the Quick answers seat only: its model thinks before every
+   *  answer, so quick turns are answered on `model` (thinking off) instead. Absent when the seat's own model
+   *  answers. The UI says so on the seat — the swap is never silent. */
+  quickAnswersOn?: { model: string; reason: string };
   /** False when the EFFECTIVE model cannot be served on THIS instance (a
    *  built-in whose provider API key is not set — the keyless-Edge trap:
    *  seats you "didn't touch" silently point at dead providers). The UI
@@ -802,8 +756,8 @@ async function recentSeatFailures(): Promise<Record<string, number>> {
  *                        models"): the same, under the auto-pick policy 'all'
  *                        (platform/roster-policy.ts — the default). The row says
  *                        the instance's policy admits the model, not merely that
- *                        it was seen. AUTO_PICK_FRONTIER_DISABLED=1 restores
- *                        'observed'.
+ *                        it was seen. (The AUTO_PICK_FRONTIER_DISABLED=1 restore
+ *                        lever was retired 2026-12-06, RSW-1 t42.)
  *  'refused'           — FRONTIER_SEATS_REFUSE=1 and the SAVE was 400'd.
  *  'allowed_by_owner'  — FRONTIER_SEATS_REFUSE=1 but the write rode an
  *                        owner-confirmed card (`set_model_role_fallback`). */
@@ -957,8 +911,22 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
         if (reg?.governanceClass === 'frontier') fallbackProviderClass = 'frontier';
       } catch { fallbackResolves = true; }
     }
+    // 2026-11-24: which model actually answers quick turns when this seat's model always thinks first.
+    let quickAnswersOn: ModelRoleView['quickAnswersOn'];
+    if (r.key === 'chat_quick' && effective) {
+      try {
+        const { quickLaneNoThinkModel } = await import('../chat-agent/quick-lane-fast-model');
+        const cm = await import('../coding/coding-model');
+        const swap = await quickLaneNoThinkModel(effective, {
+          resolve: (spec) => cm.resolveProviderForRun(spec, userId, { fastSeat: true }),
+          unservable: async (spec) => (await cm.seatServability(spec, userId)).reason,
+        });
+        if (swap) quickAnswersOn = { model: swap.model, reason: `${effective} thinks before every answer` };
+      } catch { /* a note, never a reason to fail the page */ }
+    }
     return {
       ...r, defaultModel, override, effective, resolves,
+      ...(quickAnswersOn ? { quickAnswersOn } : {}),
       servable: !unservableReason,
       ...(unservableReason ? { unservableReason } : {}),
       ...(unservableReason && missingEnvKey ? { missingEnvKey } : {}),
@@ -999,7 +967,7 @@ export interface BuiltInModelInfo {
   defaultFor: string[];
   /** 'chat' = a chat/completions model (the coding-model table); 'image' = an
    *  image-generation model (image-generate.ts IMAGE_BUILT_INS, 2026-09-24);
-   *  'video' = a video-generation model (video-generate.ts VIDEO_BUILT_INS, 2026-11-16). */
+   *  'video' = a video-generation model (video-generate.ts VIDEO_BUILT_INS). */
   kind: 'chat' | 'image' | 'video';
 }
 
@@ -1023,7 +991,7 @@ export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
         : 'DashScope native sync multimodal-generation route (size W*H, n 1, watermark off, signed URL downloaded at once)',
       `sizes ${Object.entries(m.sizes).map(([a, s]) => `${a} ${s}`).join(', ')}`,
       m.provider === 'zai' ? 'quality standard (hd only with polish)' : 'prompt_extend off (polish opt-in)',
-      m.edits ? 'accepts a reference image (edits)' : 'text only',
+      m.edits ? `accepts ${(m.maxReferences ?? 1) > 1 ? `up to ${m.maxReferences} reference images` : 'a reference image'} (edits)` : 'text only',
       m.price + (m.rpm ? `; RPM ${m.rpm}` : ''),
       `timeout ${Math.round(m.timeoutMs / 1000)}s${m.retries ? `, ${m.retries} retry on 5xx` : ''}`,
     ].join('; '),
@@ -1067,7 +1035,7 @@ export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
       m.provider === 'zai'
         ? 'OpenAI-shaped POST /videos/generations → poll /async-result/{id} → download the URL'
         : 'DashScope native ASYNC video-synthesis (X-DashScope-Async: enable) → poll /tasks/{id} → download the signed URL',
-      `sizes ${Object.entries(m.sizes).map(([a, s]) => `${a} ${s}`).join(', ')}`,
+      `sizes ${Object.entries(m.sizes).map(([a, sz]) => `${a} ${sz}`).join(', ')}`,
       `durations ${m.durations.map(d => `${d}s`).join(' / ')}`,
       m.animate ? 'animates a reference still (image-to-video)' : 'text-to-video',
       m.price + (m.rpm ? `; RPM ${m.rpm}` : ''),
@@ -1106,7 +1074,7 @@ export function listFixedChains(): FixedChain[] {
     { key: 'council_colleague_rerun', title: 'Council colleague — failure mid-mission', seats: ['Double Checker', 'Triple Checker'],
       steps: ['One re-run on the seat\'s custom fallback (kept for the rest of the run)', 'The research lead covers the mission itself'] },
     { key: 'coding_lead_failover', title: 'Coding lead — transient provider failure (429 / 5xx / connection / billing)', seats: ['Workspace default'],
-      steps: ['Back off and retry the chosen model (Retry-After honored)', 'Workspace default custom fallback (when set)', 'Built-in order glm-5.3 → deepseek-flash → kimi-k3 (custom-endpoint seats only; first servable wins)', 'A hard failure still surfaces as a failed run — never a silent swap'] },
+      steps: ['Back off and retry the chosen model (Retry-After honored)', '3 consecutive hard failures (5xx / first-byte timeout) on the spec quarantine it for 15 min (doubling to 60) — runs start on the next legs and the first attempt after the hold re-probes it', 'Workspace default custom fallback (when set)', 'Built-in order glm-5.3 → deepseek-flash → kimi-k3 (custom-endpoint seats only; first servable wins)', 'A hard failure still surfaces as a failed run — never a silent swap'] },
     { key: 'helper_fallback', title: 'The Helper — custom model failure', seats: ['The Helper'],
       steps: ['The Helper\'s custom fallback (when set)', 'Built-in qwen3.6-27b, once, with attribution'] },
     { key: 'image_reader_chain', title: 'Image reader — describe an image', seats: ['Image reader'],
@@ -1127,7 +1095,7 @@ export function listFixedChains(): FixedChain[] {
         'Built-in glm-image (ZAI_API_KEY — a different vendor, the provider-outage hedge)',
         'Built-in cogview-4-250304 (ZAI_API_KEY — cheapest, last resort)',
         'Keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly',
-        'A reference image runs on edit-capable DashScope legs (qwen-image-3.0 / qwen-image-2.0 / wan2.7-image) or a registered endpoint model flagged [edits] (native POST /images/edits); with none servable the Image reader seat describes it and the text-only leg gets the description',
+        'A reference image runs on edit-capable DashScope legs (qwen-image-3.0 takes up to 3 references, qwen-image-2.0 / wan2.7-image 1) or a registered endpoint model flagged [edits] (native POST /images/edits, up to 4 as image[] parts); with none servable the Image reader seat describes the first reference and the text-only leg gets the description',
         'Every image is downloaded at once (provider URLs expire) and saved as a File; caps IMAGE_CHAT_HOURLY_CAP (8) per chat/hour + IMAGE_USER_DAILY_CAP (40) per user/day',
       ],
       envKeys: ['DASHSCOPE_API_KEY', 'ZAI_API_KEY', 'IMAGE_CHAT_HOURLY_CAP', 'IMAGE_USER_DAILY_CAP'] },
@@ -1135,14 +1103,14 @@ export function listFixedChains(): FixedChain[] {
       steps: [
         'Video generator seat model (built-in default wan2.7-t2v on DashScope — 5 s 720p ≈ 90 s render; a 429 with Retry-After ≤ 5 s waits once)',
         'Its custom fallback (when set)',
-        'Built-in wan2.7-t2v-flash (DASHSCOPE_API_KEY — same key, RPM 120, absorbs the default\'s rate limits)',
+        'Built-in wan2.7-t2v (DASHSCOPE_API_KEY — the same-key DashScope fallback; the only current text-to-video id — the Model Studio Wan index lists no flash tier in wan2.7)',
         'Built-in cogvideox-3 (ZAI_API_KEY — a different vendor, the provider-outage hedge)',
         'Keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly',
         'A reference still runs on animate-capable legs (wan2.7-i2v / cogvideox-3) or a registered endpoint model flagged [animate]; with none servable the call is refused honestly (never a silent text-only clip)',
-        'Every provider is ASYNC: the submit returns a job id and Digby polls the status route (DashScope /tasks/{id}, Z.AI /async-result/{id}, a custom leg {base}/videos/generations/{id}) inside a 10-min whole-call budget',
+        'Every provider is ASYNC: the submit returns a job id and Digby polls the status route (DashScope /tasks/{id}, Z.AI /async-result/{id}, a custom leg {base}/videos/{id} then /content) inside a 10-min whole-call budget',
         'The finished clip is downloaded at once (provider URLs expire) and saved as a File; caps VIDEO_CHAT_HOURLY_CAP (3) per chat/hour + VIDEO_USER_DAILY_CAP (12) per user/day',
       ],
-      envKeys: ['DASHSCOPE_API_KEY', 'ZAI_API_KEY', 'VIDEO_CHAT_HOURLY_CAP', 'VIDEO_USER_DAILY_CAP'] },
+      envKeys: ['DASHSCOPE_API_KEY', 'ZAI_API_KEY', 'VIDEO_CHAT_HOURLY_CAP', 'VIDEO_USER_DAILY_CAP', 'VIDEO_CUSTOM_TIMEOUT_MS', 'VIDEO_PROBE_TIMEOUT_MS'] },
     { key: 'url_ingestion', title: 'Knowledge-base URL ingestion',
       steps: ['BrightData scrape_as_markdown (BRIGHTDATA_API_TOKEN direct, or the MCP gateway) — PDFs go through the PDF pipeline', 'Utility chain writes a 3-6 line overview (fail-open)', 'The scraped content is stored verbatim, then chunked and embedded on the Embeddings seat'],
       envKeys: ['BRIGHTDATA_API_TOKEN', 'MCP_DIGBY_TOKEN', 'MCP_DIGBY_URL'], seats: ['Utility (background)', 'Embeddings'] },
@@ -1157,7 +1125,7 @@ export function listFixedChains(): FixedChain[] {
         // for the per-purpose primary / challengers, platform/decision-gate.ts for the systemone adapter
         // tolerance + per-(backend, purpose) calibration, platform/decision-gate-readiness*.ts for the autofit).
         'The purpose\'s PRIMARY backend when one is set on the Decision gate seat\'s "Decision backends per purpose" panel (store row instance:decision-gate/backends, every box within 30 s)',
-        'Decision gate seat model: jev = TypeSafe /v1/systemone (TYPESAFE_API_KEY; TYPESAFE_BASE_URL / TYPESAFE_MODEL override the host and model id), deepseek-flash = one-prefill logprob readout (DEEPSEEK_API_KEY), or a registered "Decision model (/systemone)" endpoint — TypeSafe Jev, or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev server (registration recipe + each server\'s wire quirks: docs/SELF_HOST.md "Self-hosting an open-weight decision model") — a typed-decision model behind an OpenAI-compatible PROXY (LiteLLM fronting Laya — llm.example.test exampleaccel-laya: the model flagged [typed decisions] on its endpoint, or a "Typed-decision proxy" endpoint; the gate then POSTs /chat/completions with the questions map and reads the JSON answers envelope from the message content — the systemone_chat transport; max state chars ≈ 3800) — or any logprobs-capable OpenAI-compatible server. Since 2026-09-26 a NON-jev systemone backend\'s confidence is put on the max-probability scale (Laya reports 1 − normalised entropy)',
+        'Decision gate seat model: jev = TypeSafe /v1/systemone (TYPESAFE_API_KEY; TYPESAFE_BASE_URL / TYPESAFE_MODEL override the host and model id), deepseek-flash = one-prefill logprob readout (DEEPSEEK_API_KEY), or a registered "Decision model (/systemone)" endpoint — TypeSafe Jev, or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev server (registration recipe + each server\'s wire quirks: docs/SELF_HOST.md "Self-hosting an open-weight decision model") — a typed-decision model behind an OpenAI-compatible PROXY (LiteLLM fronting Laya — llm.example.test agx-laya: the model flagged [typed decisions] on its endpoint, or a "Typed-decision proxy" endpoint; the gate then POSTs /chat/completions with the questions map and reads the JSON answers envelope from the message content — the systemone_chat transport; max state chars ≈ 3800) — or any logprobs-capable OpenAI-compatible server. Since 2026-09-26 a NON-jev systemone backend\'s confidence is put on the max-probability scale (Laya reports 1 − normalised entropy)',
         'Its custom fallback (when set)',
         'Built-in jev, then built-in deepseek-flash readout (first servable leg wins, all inside the caller\'s deadline)',
         'CHALLENGERS (the purpose\'s own list, else the panel\'s default challengers) are asked in PARALLEL with the chain — never on memo hits, probes or a pinned-spec caller — at most DECISION_GATE_CHALLENGER_MAX (default 2), DETACHED since 2026-09-26: they add ZERO latency — the primary answers as soon as its chain settles, a still-running challenger continues in the background under its own DECISION_GATE_CHALLENGER_TIMEOUT_MS (default 20000 — DECISION_GATE_CHALLENGER_LONG_TIMEOUT_DISABLED=1 restores 5000; ok:false challenger_timeout on expiry), DECISION_GATE_CHALLENGER_GRACE_MS is an optional wait (default 0); each writes its own decision_gate row {challenger:true, primaryId, backendSpec} and its own outcome row (a challenger settling after the outcome was labelled in the same process is paired through the late-outcome registry; across processes only what had settled by stash time pairs), never answers, never acts, never feeds auto-demote',
@@ -1282,6 +1250,26 @@ async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probe
     await assertDecisionSpecAssignable(value);
     return;
   }
+  if (VIDEO_ROLES.has(key)) {
+    // The Video generator seat (public c8f80ec / #57) mirrors the Image
+    // generator seat's rule: its own built-in vocabulary (video models) and a
+    // registered endpoint model ONLY when flagged [video] (the OpenAI Videos
+    // API). Chat built-ins fall to the not-offered error — this branch runs
+    // BEFORE the BUILT_IN_MODEL_IDS branch. The same rule serves asFallback.
+    const persona = ROLE_BY_KEY[key].persona;
+    if (VIDEO_BUILT_IN_OPTIONS.includes(value)) return;
+    if (!value.includes(':')) {
+      throw new AppError(400, `"${value}" is not offered for the "${persona}" seat. Built-ins: ${VIDEO_BUILT_IN_OPTIONS.join(' / ')} — or assign a registered endpoint model flagged [video] (the OpenAI Videos API: POST /videos → a pollable job).`);
+    }
+    const reg = await resolveRegistryModel(value).catch(() => null);
+    if (!reg) {
+      throw new AppError(400, `"${value}" for the "${persona}" seat does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
+    }
+    if (reg.video !== true) {
+      throw new AppError(400, `"${value}" is registered but not flagged [video] — enable the video toggle on that model in the endpoint dialog (it must serve the OpenAI Videos API: POST /videos returning a pollable job id, or a finished clip).`);
+    }
+    return;
+  }
   if (IMAGE_ROLES.has(key)) {
     // The Image generator seat (2026-09-24) has its own built-in vocabulary
     // (image models) and accepts a registered endpoint model ONLY when flagged
@@ -1324,26 +1312,6 @@ async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probe
           if (verdict) opts.warnings.push(`"${value}" on the "${persona}" seat: ${verdict}`);
         }
       } catch { /* the warning is best-effort — the save path never breaks on it */ }
-    }
-    return;
-  }
-  if (VIDEO_ROLES.has(key)) {
-    // The Video generator seat (2026-11-16) mirrors the Image generator seat's
-    // rule: its own built-in vocabulary (video models) and a registered
-    // endpoint model ONLY when flagged [video] (an OpenAI-compatible
-    // POST /videos/generations route). Chat built-ins fall to the not-offered
-    // error below — this branch runs BEFORE the BUILT_IN_MODEL_IDS branch.
-    const persona = ROLE_BY_KEY[key].persona;
-    if (VIDEO_BUILT_IN_OPTIONS.includes(value)) return;
-    if (!value.includes(':')) {
-      throw new AppError(400, `"${value}" is not offered for the "${persona}" seat. Built-ins: ${VIDEO_BUILT_IN_OPTIONS.join(' / ')} — or assign a registered endpoint model flagged [video] (an OpenAI-compatible POST /videos/generations route).`);
-    }
-    const reg = await resolveRegistryModel(value).catch(() => null);
-    if (!reg) {
-      throw new AppError(400, `"${value}" for the "${persona}" seat does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
-    }
-    if (reg.video !== true) {
-      throw new AppError(400, `"${value}" is registered but not flagged [video] — enable the video toggle on that model in the endpoint dialog (it must serve an OpenAI-compatible POST /videos/generations route returning a clip or a pollable job id).`);
     }
     return;
   }
@@ -1405,7 +1373,7 @@ async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probe
   if (reg.governanceClass === 'frontier' && FRONTIER_GOVERNED_ROLES.has(key)) {
     const probe = opts?.probe === true;
     // roster 2026-10-06 C-1: the governance row follows the store-backed auto-pick policy ('all' by default; an
-    // env FRONTIER_SEATS_REFUSE=1 or AUTO_PICK_FRONTIER_DISABLED=1 reads 'open_only'). Fail-open: a policy read
+    // env FRONTIER_SEATS_REFUSE=1 reads 'open_only' — AUTO_PICK_FRONTIER_DISABLED was retired 2026-12-06, RSW-1 t42). Fail-open: a policy read
     // failure reads the policy module's defaults (it never throws).
     const policy = await import('../platform/roster-policy').then((m) => m.autoPickPolicy()).catch(() => 'open_only' as const);
     const outcome: SeatGovernanceOutcome = probe || !frontierSeatsRefuse() ? (policy === 'all' ? 'allowed_by_policy' : 'observed')
@@ -1507,12 +1475,6 @@ export async function updateModelRoles(
   // created it).
   for (const [k, fb] of Object.entries(existing.fallbacks)) {
     const key = k as ModelRoleKey;
-    // Provider-aware (2026-11-11, PR #16 review msg f290606b): the guard must
-    // compare against what the seat will ACTUALLY run, not the definitional
-    // default. On a DeepSeek-only box the lead's unset default is
-    // `deepseek-flash`, so comparing against the static `kimi-k3` both accepted
-    // a fallback that can never take over and refused a legitimately different
-    // one. Same resolver the run paths use.
     const effective = existing.overrides[key] || await roleDefaultModelForRun(key, existing.overrides);
     if (fb && effective && fb === effective) {
       throw new AppError(400, `The fallback for "${ROLE_BY_KEY[key].persona}" is the same model the seat already runs (${fb}) — pick a different model, or clear the fallback to keep Digby's built-in behaviour.`);
@@ -1543,7 +1505,7 @@ export const ROLE_TEST_TIMEOUT_MS = 20_000;
  * self-hosted or gateway) gets a longer probe budget. The Digby seat's real request (208 tool definitions, 212 KB) took
  * 41 s to its first token on a COLD Spark prefill (warm 1.3 s), so 20 s reported a working model as "Timed out". 55 s by
  * default — under the ALB's 60 s idle timeout, which would otherwise cut the admin request itself. Env
- * ROLE_TEST_CUSTOM_TIMEOUT_MS (clamped 20–58 s); ROLE_TEST_CUSTOM_TIMEOUT_DISABLED=1 restores 20 s for every probe.
+ * ROLE_TEST_CUSTOM_TIMEOUT_MS (clamped 20–58 s).
  */
 export const ROLE_TEST_CUSTOM_TIMEOUT_DEFAULT_MS = 55_000;
 export function roleTestCustomTimeoutMs(): number {
@@ -1578,8 +1540,8 @@ export interface ModelRoleTestResult {
   /** Image generator seat only (2026-09-24): the probe's generated thumbnail,
    *  base64 — the admin page renders it under the result line. */
   image?: { mediaType: string; data: string };
-  /** Video generator seat only (2026-11-16): the probe's generated clip,
-   *  base64 — the admin page plays it under the result line. */
+  /** Video generator seat only (public c8f80ec / #57): the probe's generated
+   *  clip, base64 — the admin page plays it under the result line. */
   video?: { mediaType: string; data: string; durationSec?: number };
 }
 
@@ -1959,7 +1921,11 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
     const trimmed = limit && schemas.length > limit ? trimToolsToLimit(schemas, limit) : null;
     const toolsToSend = trimmed ? trimmed.tools : schemas;
     const payload: any = cm.buildTurnPayload(provider, [{ role: 'user', content: 'Connection test — reply with the single word OK.' }], toolsToSend.length ? toolsToSend : undefined);
-    payload.max_tokens = 16;
+    if (payload.max_completion_tokens !== undefined && payload.max_tokens === undefined) {
+      payload.max_completion_tokens = 16;
+    } else {
+      payload.max_tokens = 16;
+    }
     // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09): the admin Test button must show the
     // request the RUN would actually send, not the bare seat default. For the two supervisor seats
     // coding/supervisor-max-effort.ts forces each selected model's highest SUPPORTED setting at the
@@ -1971,41 +1937,132 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
       const want = supersMax.supervisorMaxEffortExtra(provider as any, cm.reasoningEffortLatch(provider as any) as any);
       if (Object.keys(want).length) Object.assign(payload, want);
     }
+    const initialEffort = payload.reasoning_effort as string | undefined;
     const shape = `${toolsToSend.length} tool(s)${trimmed ? ` (trimmed from ${trimmed.from} to the model's ${limit}-tool limit)` : ''}, reasoning_effort=${payload.reasoning_effort ?? 'omitted'}${supervisorShaped ? supersMax.supervisorMaxEffortShapeNote(provider as any, opts?.role, cm.reasoningEffortLatch(provider as any) as any) : ''}`;
     const post = (body: any) => axios.post(provider.url, body, {
       headers: authHeaders(provider.apiKey),
       timeout: roleTestTimeoutMs(spec),
       responseType: 'stream',
     });
-    let noneRetry: 'accepted' | 'rejected' | null = null;
+    let acceptedEffort: import('../coding/coding-model').ReasoningEffortLatch | null = null;
+    let effortRetries = 0;
+    let maxCompletionSwapped = false;
+    // dcb7f66e (2026-11-25): true when the original call ran on a plan row's
+    // pay-as-you-go leg, the direct endpoint refused it 401/402/403 (an
+    // ENTITLEMENT refusal of the direct key — Z.AI glm-5.4 is coding-plan-only
+    // and 403/1220s there), and the one honest retry below answered on the
+    // plan row itself.
+    let legRefusedRetry = false;
+    // cac38620 (2026-12-07): true when the original call ran on a BUILT-IN
+    // provider the serving-plan ladder re-pointed at the plan endpoint, the
+    // provider answered its plan-window quota verdict (the plan leg is spent),
+    // and the one honest retry below answered on the pay-as-you-go leg.
+    let ladderQuotaRetry = false;
+    let currentPayload = payload;
     let resp: any;
-    try {
-      resp = await post(payload);
-    } catch (err: any) {
-      const status = err?.response?.status;
-      const body = await cm.drainAxiosErrorBody(err);
-      const detail = cm.extractProviderErrorDetail(body, 600);
-      // The run path's own effort retry, mirrored here (2026-09-29: 'none'
-      // when effort cannot ride with tools, a LOWER rung when the value is
-      // rejected, 'omit' when the parameter is unknown).
-      const nextEffort = status === 400 && cm.isCustomEndpointProvider(provider)
-        ? cm.nextReasoningEffortAfterRejection(payload.reasoning_effort, detail) : null;
-      if (nextEffort && nextEffort !== (payload.reasoning_effort ?? 'omit')) {
-        try {
-          const retryPayload = { ...payload };
+    for (;;) {
+      try {
+        resp = await post(currentPayload);
+        if (acceptedEffort) cm.latchReasoningEffort(provider, acceptedEffort);
+        break;
+      } catch (err: any) {
+        const status = err?.response?.status;
+        const body = await cm.drainAxiosErrorBody(err);
+        const detail = cm.extractProviderErrorDetail(body, 600);
+        // dcb7f66e: a 401/402/403 against a plan row's pay-as-you-go leg is
+        // never a verdict about the plan row itself. Record the refusal
+        // (shared, cross-process — every process then skips this spec's leg),
+        // re-resolve (the leg is now refused, so the spec resolves to its plan
+        // row) and retry ONCE there, so this test reports the plan row's own
+        // state — its quota 429 + reset, or a green stream — instead of a
+        // wrong-key-shaped 403 for the whole quota window. A retry failure
+        // THROWS to the outer catch, so the verbatim provider body and the
+        // plan-quota advisory (testModelRole) tell the truth.
+        if (!legRefusedRetry && provider.planRowDirectLeg && (status === 401 || status === 402 || status === 403)) {
+          const hooks = await import('../coding/serving-plans-hook');
+          await hooks.servingPlanNoteRowDirectRefusal(spec, { errorStatus: status, providerError: detail }, `Model roles test — ${spec}`);
+          hooks.servingPlanNoteRowDirectFailure(spec);
+          const honest = await cm.resolveProviderForRun(spec);
+          if (honest?.apiKey && honest.label.endsWith('(custom endpoint)') && honest.url !== provider.url) {
+            try {
+              resp = await axios.post(honest.url, { ...currentPayload, model: honest.model }, {
+                headers: authHeaders(honest.apiKey),
+                timeout: roleTestTimeoutMs(spec),
+                responseType: 'stream',
+              });
+              legRefusedRetry = true;
+              break;
+            } catch (err2: any) {
+              // Drain the honest row's own answer so scrubError renders its
+              // verbatim body (the quota 429 + reset stamp), and scrub with the
+              // key THIS request used (reviewer finding 2: the plan key, not
+              // the refused leg's direct key).
+              await cm.drainAxiosErrorBody(err2);
+              return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(err2, honest.apiKey, roleTestTimeoutMs(spec)) };
+            }
+          }
+        }
+        // cac38620 (2026-12-07): a BUILT-IN (env-keyed) provider the ladder
+        // re-pointed at the plan endpoint answered the provider's OWN
+        // plan-window quota verdict (DashScope's token-plan 1-month window,
+        // Z.AI's weekly). Await the note — the shared state row flips this
+        // provider's leg to the pay-as-you-go key for every process — then
+        // re-resolve and retry ONCE on the direct leg, so the Test button
+        // reports the seat's real servability (PAYG answering) instead of the
+        // spent plan's verdict: the same flip + retry the coding agent's lead
+        // lane performs (agent.ts servingPlanRetry). A retry failure returns
+        // its verbatim scrubbed body; a re-resolution that still lands on the
+        // plan (no direct key) falls through and tells the truth.
+        if (!ladderQuotaRetry && !provider.planRowDirectLeg && provider.servingPlanOrig
+          && typeof provider.envKey === 'string' && isProviderPlanWindowQuota({ errorStatus: status, providerError: detail })) {
+          ladderQuotaRetry = true;
+          try {
+            const svc = await import('./serving-plans.service');
+            await svc.noteServingPlanFailure(provider.envKey, { errorStatus: status, providerError: detail });
+          } catch { /* state row best-effort — the retry below still probes the direct leg */ }
+          const direct = await cm.resolveProviderForRun(spec);
+          if (direct?.apiKey && direct.url !== provider.url) {
+            try {
+              resp = await axios.post(direct.url, { ...currentPayload, model: direct.model }, {
+                headers: authHeaders(direct.apiKey),
+                timeout: roleTestTimeoutMs(spec),
+                responseType: 'stream',
+              });
+              break;
+            } catch (err2: any) {
+              await cm.drainAxiosErrorBody(err2);
+              return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(err2, direct.apiKey, roleTestTimeoutMs(spec)) };
+            }
+          }
+        }
+        // 2026-11-30: OpenAI GPT-5+ / GPT-6+ / o-series reject `max_tokens` asking
+        // for `max_completion_tokens` — mirror runModelTurn's swap + latch.
+        if (!maxCompletionSwapped && status === 400 && currentPayload.max_tokens !== undefined && isMaxCompletionTokensRejection(detail)) {
+          maxCompletionSwapped = true;
+          cm.latchMaxCompletionTokens(provider);
+          const { max_tokens, ...rest } = currentPayload;
+          currentPayload = { ...rest, max_completion_tokens: max_tokens };
+          continue;
+        }
+        // The run path's own effort retry, mirrored here (up to 2 rungs, matching
+        // runModelTurn's effortFixes < 2 — e.g. Gemini 3.1 Pro max → xhigh → high,
+        // or OpenAI GPT-6 max → xhigh → none with tools).
+        const nextEffort = effortRetries < 2 && status === 400 && cm.isCustomEndpointProvider(provider)
+          ? cm.nextReasoningEffortAfterRejection(currentPayload.reasoning_effort, detail) : null;
+        if (nextEffort && nextEffort !== (currentPayload.reasoning_effort ?? 'omit')) {
+          const retryPayload = { ...currentPayload };
           delete retryPayload.thinking;
           if (nextEffort === 'omit') delete retryPayload.reasoning_effort; else retryPayload.reasoning_effort = nextEffort;
-          resp = await post(retryPayload);
-          noneRetry = 'accepted';
-          cm.latchReasoningEffort(provider, nextEffort);
-        } catch (err2: any) {
-          noneRetry = 'rejected';
-          const body2 = await cm.drainAxiosErrorBody(err2);
-          const cls2 = classifyInvalidRequest({ errorStatus: err2?.response?.status, providerError: cm.extractProviderErrorDetail(body2, 600) });
-          return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(new Error(describeProbeRejection(cls2 ?? { kind: 'reasoning_effort_unsupported', detail }, { model: provider.model, persona, sentTools: toolsToSend.length, noneRetry })), apiKey) };
+          currentPayload = retryPayload;
+          acceptedEffort = nextEffort;
+          effortRetries += 1;
+          continue;
         }
-      } else {
         const cls = classifyInvalidRequest({ errorStatus: status, providerError: detail });
+        if (effortRetries > 0) {
+          const noneRetry = acceptedEffort === 'none' ? ('rejected' as const) : undefined;
+          return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(new Error(describeProbeRejection(cls ?? { kind: 'reasoning_effort_unsupported', detail }, { model: provider.model, persona, sentTools: toolsToSend.length, ...(noneRetry ? { noneRetry } : {}) })), apiKey) };
+        }
         if (cls) {
           return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(new Error(`${describeProbeRejection(cls, { model: provider.model, persona, sentTools: toolsToSend.length })} (request shape: ${shape})`), apiKey) };
         }
@@ -2027,9 +2084,26 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
       stream.once('end', () => done(gotData ? undefined : new Error('Stream ended without any data — the endpoint returned an empty 200 (no tokens produced).')));
       stream.once('error', (err: Error) => done(err));
     });
+    // 2026-11-25: a plan-row seat whose plan is spent is served on the vendor's
+    // pay-as-you-go endpoint (coding-model.ts) — the green result must say
+    // which leg answered, or it reads as "the plan is fine".
+    const legNote = ladderQuotaRetry
+      ? " on the PAY-AS-YOU-GO key (this provider's plan leg hit its quota window — the serving-plan ladder flipped it; ticket cac38620)"
+      : legRefusedRetry
+      ? ' on the PLAN endpoint (the pay-as-you-go key refused this model — an entitlement refusal is recorded; ticket dcb7f66e)'
+      : provider.planRowDirectLeg
+        ? ` on the PAY-AS-YOU-GO key (this plan's quota is spent, so the seat runs the same model${provider.model !== provider.planRowDirectLeg.planModel ? ` as "${provider.model}"` : ''} at the vendor's direct endpoint until the plan resets)`
+        : '';
+    const effortNote = !acceptedEffort
+      ? ''
+      : acceptedEffort === 'none'
+        ? " — NOTE: the model rejected the injected reasoning_effort with tools; Digby now sends reasoning_effort:'none' to it (LiteLLM: add reasoning_effort: none under litellm_params for this model group, or route it via /v1/responses)"
+        : acceptedEffort === 'omit'
+          ? ' — NOTE: the server does not accept reasoning_effort; Digby now omits it for this model'
+          : ` — NOTE: the model rejected reasoning_effort="${initialEffort ?? 'max'}"; Digby stepped down to its highest supported level reasoning_effort="${acceptedEffort}" and latched it for this model`;
     return {
       ok: true, target, latencyMs: Date.now() - t0,
-      detail: `authenticated — completion stream opened and first tokens received; request shape: ${shape}${noneRetry === 'accepted' ? " — NOTE: the model rejected the injected reasoning_effort with tools; Digby now sends reasoning_effort:'none' to it (LiteLLM: add reasoning_effort: none under litellm_params for this model group, or route it via /v1/responses)" : ''}`,
+      detail: `authenticated${legNote} — completion stream opened and first tokens received; request shape: ${shape}${effortNote}`,
     };
   } catch (err: any) {
     return { ok: false, target, latencyMs: Date.now() - t0, error: scrubError(err, apiKey, roleTestTimeoutMs(spec)) };
@@ -2044,6 +2118,28 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
  * as { ok:false, error } so the UI renders them inline.
  */
 export async function testModelRole(roleKeyIn: string, candidate?: string, opts?: { fallback?: boolean }): Promise<ModelRoleTestResult> {
+  const result = await testModelRoleInner(roleKeyIn, candidate, opts);
+  // 2026-11-17: a seat pinned to a coding-plan registry row ('zai-plan:…')
+  // that fails with the provider's plan-quota verdict gets told what that
+  // MEANS for this seat (no pay-as-you-go failover on a plan row) and the
+  // verdict is recorded for the AI serving plans panel — which otherwise kept
+  // saying "serving: plan key" beside this exact failure. Advisory only.
+  if (!result.ok && result.error && /^[a-z0-9-]+-plan:/i.test(result.target)) {
+    try {
+      const status = Number(/HTTP (\d{3})/.exec(result.error)?.[1]);
+      const { notePlanRegistryFailure } = await import('./serving-plans.service');
+      const hint = await notePlanRegistryFailure(
+        result.target,
+        { ...(Number.isFinite(status) ? { errorStatus: status } : {}), providerError: result.error },
+        'Model roles test',
+      );
+      if (hint) return { ...result, error: `${result.error} — ${hint}` };
+    } catch { /* the probe's own answer stands */ }
+  }
+  return result;
+}
+
+async function testModelRoleInner(roleKeyIn: string, candidate?: string, opts?: { fallback?: boolean }): Promise<ModelRoleTestResult> {
   // The retired `utility_fallback` role tests the utility seat's FALLBACK slot.
   const testingFallback = opts?.fallback === true || roleKeyIn === LEGACY_UTILITY_FALLBACK_KEY;
   const roleKey = normalizeRoleKey(roleKeyIn === LEGACY_UTILITY_FALLBACK_KEY ? 'utility' : roleKeyIn);
@@ -2124,17 +2220,13 @@ export async function testModelRole(roleKeyIn: string, candidate?: string, opts?
       ...(r.image ? { image: r.image } : {}),
     };
   }
-  if (roleKey === 'decision') {
-    // The gate's REAL call shape (one noul + one choice over a fixed sanity
-    // state) against exactly the chosen spec — never the seat chain.
-    const { probeDecisionSpec } = await import('../platform/decision-gate');
-    return probeDecisionSpec(value || roleDefaultModel(roleKey, overrides));
-  }
   if (VIDEO_ROLES.has(roleKey)) {
-    // The runtime's own client renders the smallest/shallowest clip the pinned
+    // The runtime's own client renders the smallest/shortest clip the pinned
     // leg allows (never the chain — `spec` pins exactly one leg) and hands the
     // bytes back for the page to play. A keyless built-in 400s like the other
-    // probes (mirrors roleServability).
+    // probes (mirrors roleServability). The UI calls the STREAMING twin
+    // (testModelRoleStream) — a render takes minutes, far past the ALB's 60 s
+    // idle timeout.
     const spec = value || roleDefaultModel(roleKey, overrides);
     const target = value || `built-in default (${spec})`;
     const { videoSpecEnvKey, probeVideoGenerate, videoProbeTimeoutMs } = await import('../video-generate');
@@ -2175,6 +2267,12 @@ export async function testModelRole(roleKeyIn: string, candidate?: string, opts?
       ...(r.ok ? { detail: r.detail } : { error: r.detail }),
       ...(r.video ? { video: r.video } : {}),
     };
+  }
+  if (roleKey === 'decision') {
+    // The gate's REAL call shape (one noul + one choice over a fixed sanity
+    // state) against exactly the chosen spec — never the seat chain.
+    const { probeDecisionSpec } = await import('../platform/decision-gate');
+    return probeDecisionSpec(value || roleDefaultModel(roleKey, overrides));
   }
   // Agent-shaped roles run a chat-completion probe. An empty utility role
   // means "the built-in chain" — probe its primary leg (DeepSeek, else the
@@ -2246,12 +2344,12 @@ export async function testModelRoleStream(
 }
 
 /**
- * AGT-6: the grounding seat's probe — one non-streaming completion with a
- * small synthetic screenshot (a red and a blue button) inline, the two-element
- * labelled list and the select_target tool: exactly a grounding step's shape.
- * ok = the model answered with a select_target call; the detail says whether
- * it picked the right element (a wrong pick still proves the call shape, and
- * the admin sees it). Exported for tests.
+ * AGT-6 (public 2bc1ee4): the grounding seat's probe — one non-streaming
+ * completion with a small synthetic screenshot (a red and a blue button)
+ * inline, the two-element labelled list and the select_target tool: exactly a
+ * grounding step's shape. ok = the model answered with a select_target call;
+ * the detail says whether it picked the right element (a wrong pick still
+ * proves the call shape, and the admin sees it). Exported for tests.
  */
 export async function probeGroundingRole(spec: string, target: string): Promise<ModelRoleTestResult> {
   const t0 = Date.now();

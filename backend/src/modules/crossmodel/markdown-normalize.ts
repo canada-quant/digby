@@ -53,7 +53,15 @@
  *     '- **Label:**' marker is the model's own list-item claim, so ≥2 of
  *     them (≥1 when the line already starts as a list item) re-line as real
  *     bullets. Numbered markers stay gated on the bold-adjacent intro colon
- *     (B1: '2 **x** and 1 **y**' is ordinary prose).
+ *     (B1: '2 **x** and 1 **y**' is ordinary prose);
+ *   - e62e53a1 (2026-11-25): a sources-status run-on paragraph (the
+ *     deep-research report's '**Sources, marked.** ✅ verified live this
+ *     run: … ⚠️ secondary only: … ❌ could not verify: …' wall — "one big
+ *     block of ugly text") is reflowed into a lead paragraph + one '- '
+ *     bullet per status-marker group. The marker+label+colon group is the
+ *     model's own grouping claim, so the split manufactures nothing;
+ *     text-preserving, gated on ≥2 groups in a ≥200-char plain paragraph,
+ *     never inside code, bold, fences or protected regions.
  */
 
 import { repairWallOfText, WALL_MIN_CHARS } from './wall-of-text';
@@ -62,7 +70,7 @@ import { repairWallOfText, WALL_MIN_CHARS } from './wall-of-text';
 // code), email drafts (user-bound text), follow-up blocks. An unterminated
 // open tag protects to end-of-string.
 const PROTECTED_REGION_RE =
-  /\[(?:CANVAS(?::[^\]\n]*)?|SEND_EMAIL(?:[^\]\n]*)?|FOLLOWUPS)\][\s\S]*?(?:\[\/(?:CANVAS|SEND_EMAIL|FOLLOWUPS)\]|$)/gi;
+  /(?:\[(?:CANVAS(?::[^\]\n]*)?|SEND_EMAIL(?:[^\]\n]*)?|FOLLOWUPS)\][\s\S]*?(?:\[\/(?:CANVAS|SEND_EMAIL|FOLLOWUPS)\]|$)|<FOLLOWUPS>[\s\S]*?(?:<\/FOLLOWUPS>|$))/gi;
 
 // Fence detection is blockquote-aware (ticket 65a0b4d5): the renderer opens
 // fences inside blockquotes ('> ```js' — up to 3 leading spaces, then any run
@@ -125,6 +133,111 @@ function demoteRunOnHeading(line: string): { text: string; demoted: boolean } {
 }
 
 type Segment = { text: string; protect: boolean };
+
+// ── Ticket 15ca35ed: raw HTML <img> → canonical markdown image ─────────────
+//
+// A raw HTML <img> tag in assistant markdown never renders (react-markdown
+// drops raw HTML — no rehype-raw), and the 36-char file UUID in its src
+// attribute reads as visible prose to the uxFriction sensor: the link-
+// destination exemptions cover ](…) and [ref]: shapes, never HTML attributes.
+// The conversion below moves the tag to the canonical markdown image the
+// uploads block TEACHES the model to emit, so the UUID lands in a protected
+// link destination and the embed actually renders (AuthedFileImage). It runs
+// inside normalizeAssistantMarkdown — the seam every persisted surface
+// already passes through (lead reply, parts, late cross-check reconcile).
+const RAW_HTML_IMG_TEST_RE = /<img\b[^>]*?>/i;
+const RAW_HTML_IMG_TAG_RE = /<img\b[^>]*?>/gi;
+// Attribute matching is anchored to whitespace (review N1): \bsrc would also
+// match the 'src' inside 'data-src' and let the wrong attribute win.
+const IMG_SRC_ATTR_RE = /(?:\s)src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))/i;
+const IMG_ALT_ATTR_RE = /(?:\s)alt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>`]+))/i;
+const IMG_INLINE_CODE_SPAN_RE = /(`+)(?:[^`]|\n(?!\n))*?\1(?!`)/g;
+// Indented code (review M1): 4 spaces or a tab at line start is a CommonMark
+// indented code block — its content is code, never converted.
+const IMG_INDENTED_CODE_LINE_RE = /^(?: {4}|\t)/;
+
+/** Convert ONE raw <img …> tag to its markdown image form. A tag without a
+ * usable src stays byte-identical (the renderer drops it today — converting
+ * it would manufacture an empty image); a src containing a newline is not a
+ * valid CommonMark destination, so that tag stays byte-identical too (review
+ * N2). Alt loses brackets and newlines (markdown labels cannot carry them);
+ * a destination containing spaces or parentheses is angle-wrapped. */
+function convertHtmlImgTag(tag: string): string {
+  const src = IMG_SRC_ATTR_RE.exec(tag);
+  const srcVal = src ? String(src[1] ?? src[2] ?? src[3] ?? '') : '';
+  if (!srcVal || /[\n\r]/.test(srcVal)) return tag;
+  const alt = IMG_ALT_ATTR_RE.exec(tag);
+  const altVal = (alt ? String(alt[1] ?? alt[2] ?? alt[3] ?? '') : '')
+    .replace(/[\[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const dest = /[ \t()]/.test(srcVal) ? `<${srcVal.replace(/[<>]/g, '')}>` : srcVal;
+  return `![${altVal}](${dest})`;
+}
+
+/** Protected ranges inside an UNPROTECTED segment: inline code spans, indented
+ * code lines, plus fenced code. Fence matching is CHAR+LENGTH aware (review
+ * M2, CommonMark): only a fence line of the SAME char and at least the
+ * opener's length, with nothing but whitespace after the run, closes the
+ * fence — a ``` line inside a ~~~ fence is fence CONTENT, and a fence with a
+ * longer info string never closes anything. Over-protecting only skips a
+ * conversion, never rewrites content. */
+function imageProtectRanges(seg: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = [];
+  IMG_INLINE_CODE_SPAN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = IMG_INLINE_CODE_SPAN_RE.exec(seg)) !== null) {
+    if (m[0].length > 0) ranges.push([m.index, m.index + m[0].length]);
+    if (m.index === IMG_INLINE_CODE_SPAN_RE.lastIndex) IMG_INLINE_CODE_SPAN_RE.lastIndex += 1;
+  }
+  const lineRe = /^.*$/gm;
+  let open: { start: number; char: string; len: number } | null = null;
+  while ((m = lineRe.exec(seg)) !== null) {
+    if (m[0].length === 0) { lineRe.lastIndex += 1; continue; }
+    const lineStart = m.index;
+    const line = m[0];
+    if (open === null && IMG_INDENTED_CODE_LINE_RE.test(line)) {
+      ranges.push([lineStart, lineStart + line.length]);
+      continue;
+    }
+    const f = FENCE_RE.exec(line);
+    FENCE_RE.lastIndex = 0;
+    if (f) {
+      const fenceRun = f[2];
+      const char = fenceRun[0];
+      const len = fenceRun.length;
+      const restIsCloserClean = /^\s*$/.test(line.slice(f.index + f[0].length));
+      if (open === null) {
+        open = { start: lineStart, char, len };
+      } else if (char === open.char && len >= open.len && restIsCloserClean) {
+        ranges.push([open.start, lineStart + line.length]);
+        open = null;
+      }
+      // else: a fence line of the wrong char / with an info string inside an
+      // open fence is CONTENT — nothing to do.
+    }
+  }
+  if (open !== null) ranges.push([open.start, seg.length]);
+  return ranges;
+}
+
+function convertSegmentImages(seg: string): string {
+  if (!RAW_HTML_IMG_TEST_RE.test(seg)) return seg;
+  const prot = imageProtectRanges(seg);
+  const isProtected = (start: number, end: number): boolean =>
+    prot.some(([s, e]) => start < e && s < end);
+  return seg.replace(RAW_HTML_IMG_TAG_RE, (tag: string, offset: number) =>
+    isProtected(offset, offset + tag.length) ? tag : convertHtmlImgTag(tag));
+}
+
+/** Ticket 15ca35ed: convert raw <img> HTML to markdown across the
+ * UNPROTECTED segments of a reply. Protected regions (canvas/SEND_EMAIL /
+ * FOLLOWUPS blocks), fenced code and inline code are never converted. */
+function convertRawHtmlImages(raw: string): string {
+  return splitProtected(raw)
+    .map((seg) => (seg.protect ? seg.text : convertSegmentImages(seg.text)))
+    .join('');
+}
 
 function splitProtected(src: string): Segment[] {
   const segments: Segment[] = [];
@@ -559,6 +672,103 @@ const COLLAPSED_LIST_MARK_RE = / (?:- |\d{1,2} )(?=\*\*)/g;
 const COLLAPSED_LIST_LABEL_RE = / - \*\*[^\n*]{1,80}:\*\*/g;
 // Non-global twin for .test() — a shared /g regex carries lastIndex across calls.
 const COLLAPSED_LIST_LABEL_TEST_RE = / - \*\*[^\n*]{1,80}:\*\*/;
+
+// ── e62e53a1 (2026-11-25): sources-status run-on paragraph reflow ───────────
+// The deep-research lead ends substantial reports with a sources section the
+// renderer shows as ONE giant paragraph (ticket e62e53a1, "formatting of
+// sources one big block of ugly text"): '**Sources, marked.** ✅ verified live
+// this run: Hyperstack, Nebius … ⚠️ secondary only: RentServers … ❌ could not
+// verify: …'. The app renderer has no soft-break rendering, so everything
+// between the status markers renders as one wall of text. The recoverable
+// landmark is the marker GROUP — the verification emoji, its short label and
+// the colon introducing the group's content ('✅ verified live this run:') is
+// an explicit grouping claim the model made, so splitting before each one
+// manufactures nothing the markers don't already claim (the 7b7480fc
+// doctrine).
+const STATUS_MARK_SOURCE = '✅|❌|⚠️|⚠'; // ⚠️ first so its variation selector is consumed
+// The markers as a character class (no alternation pipes) — excluded from
+// LABELS so an adjacent marker can never pose as another group's label.
+const STATUS_MARK_CLASS = '✅❌⚠️⚠';
+// A status group mid-line: marker + short label + colon. Adversarial review
+// of d60ba31635 tightened the label class: no sentence terminators ('.!?',
+// so '✅ overall. One caveat: …' prose never counts as a group), no status
+// markers (adjacent '✅ ⚠️ mixed:' yields one group, not a bare '✅' bullet),
+// no ';', '|' or newline (group content boundaries), and ≥1 label char (a
+// bare '✅:' is not a group). Label capped at 80 chars. NB: the escapes
+// below are REGEX escapes — in a template literal '\\n' is the two-char
+// string that RegExp reads as its newline escape (a single '\\n' would be
+// eaten by the template literal and degrade to a real newline in the class
+// — equivalent here, but the escape form is the intent).
+const STATUS_GROUP_RE = new RegExp(`(?:${STATUS_MARK_SOURCE})(?= ?[^:;|\\n.!?${STATUS_MARK_CLASS}]{1,80}:)`, 'g');
+// Non-global fast-path arm: two status markers in the string (the reflow
+// needs ≥2 groups; one marker is ordinary emoji prose).
+const SOURCES_STATUS_TEST_RE = new RegExp(`(?:${STATUS_MARK_SOURCE})[\\s\\S]{0,800}(?:${STATUS_MARK_SOURCE})`);
+// Only a real wall gets reflowed — short marker prose is left alone.
+const SOURCES_WALL_MIN_CHARS = 200;
+
+/**
+ * Reflow a sources-status run-on paragraph (e62e53a1). Cut points are the
+ * mid-line status-marker groups; each is skipped inside inline code (odd
+ * backtick count), inside a bold span (odd '**' count), or inside an
+ * unclosed parenthetical (adversarial review of d60ba31635: '⚠️ secondary
+ * only (✅ …):' must not orphan a bullet ending in '('). Fails safe — a line
+ * that is not a plain paragraph (list/heading/blockquote/indent), carries
+ * ANY pipe (GFM rows with interior pipes are the tables' territory — ticket
+ * 90308cf4's optional-pipes rows must never be torn apart), is shorter than
+ * SOURCES_WALL_MIN_CHARS, or carries fewer than 2 groups is returned
+ * unchanged. The lead prose before the first marker (the '**Sources,
+ * marked.**' ledge) stays a paragraph; each marker-led group re-lines as a
+ * REAL '- ' item and they stay tight — the blank-line pass inserts the
+ * single break before the first item. A trailing blank is emitted only when
+ * a non-blank raw line follows, so the next paragraph cannot
+ * lazy-continue into the last bullet. Idempotent: the reflowed bullets
+ * start '- ' (a list item, gate skips) and carry exactly one marker each, so
+ * the pass never re-fires on them.
+ */
+function reflowSourcesStatusLine(line: string, nextRaw?: string): string[] {
+  if (
+    !line ||
+    line.length < SOURCES_WALL_MIN_CHARS ||
+    line.includes('|') || // any pipe = GFM table territory, leading or interior
+    /^\s/.test(line) ||
+    BQ_LINE_PREFIX_RE.test(line) ||
+    ATX_RE.test(line) ||
+    ULIST_RE.test(line) ||
+    OLIST_RE.test(line) ||
+    TABLE_ROW_RE.test(line)
+  ) return [line];
+  STATUS_GROUP_RE.lastIndex = 0;
+  const cuts: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = STATUS_GROUP_RE.exec(line))) {
+    const before = line.slice(0, m.index);
+    if ((before.split('`').length - 1) % 2 === 1) continue; // inside inline code
+    if ((before.split('**').length - 1) % 2 === 1) continue; // inside a bold span
+    if (before.split('(').length > before.split(')').length) continue; // inside an unclosed parenthetical
+    cuts.push(m.index);
+  }
+  if (cuts.length < 2) return [line];
+  const pieces: string[] = [];
+  let prev = 0;
+  for (const c of cuts) {
+    const piece = line.slice(prev, c).trim();
+    if (piece) pieces.push(piece);
+    prev = c;
+  }
+  const tail = line.slice(prev).trim();
+  if (tail) pieces.push(tail);
+  if (pieces.length < 2) return [line];
+  // cuts[0] === 0 ⇒ the line itself starts with a marker (no lead ledge) —
+  // every piece is a group; otherwise pieces[0] is the lead paragraph.
+  const groups = (cuts[0] === 0 ? pieces : pieces.slice(1)).map((p) => `- ${p}`);
+  const out: string[] = [];
+  if (cuts[0] !== 0) out.push(pieces[0], '');
+  out.push(...groups);
+  // Lazy-continuation guard: prose directly after a list item merges into
+  // the last bullet in CommonMark — blank-separate when content follows.
+  if (nextRaw !== undefined && nextRaw.trim() !== '') out.push('');
+  return out;
+}
 
 /**
  * Re-line a flattened dash-led bold-label list with no usable intro colon
@@ -1055,7 +1265,12 @@ function normalizeSegment(segment: string): string {
       for (let pci = 0; pci < pieceList.length; pci++) {
         const nextRaw = pci === pieceList.length - 1 ? rawLines[li + 1] : undefined;
         for (const q of splitGluedTableHeader(pieceList[pci], nextRaw)) {
-          lines.push(...splitCollapsedLists(q));
+          // e62e53a1: the sources-status reflow runs LAST — the paragraph
+          // carries no heading/table/list signature, so it reaches this point
+          // intact; per-piece so a compound line still gets its other repairs.
+          for (const r of splitCollapsedLists(q)) {
+            lines.push(...reflowSourcesStatusLine(r, nextRaw));
+          }
         }
       }
     }
@@ -1146,14 +1361,23 @@ function normalizeSegment(segment: string): string {
 export function normalizeAssistantMarkdown(raw: string): string {
   if (!raw) return raw;
   // Ticket 6ee7a779: an answer whose line breaks ALL arrived as spaces (a
-  // 400+-char structured answer on one line) is re-lined first — gated, pure
+  // 400+-char structured answer on one line) is re-lined first — pure
   // and idempotent (wall-of-text.ts). Protected regions never reach it.
-  // MARKDOWN_WALL_REPAIR_DISABLED=1 restores the pre-6ee7a779 output.
   if (raw.length >= WALL_MIN_CHARS && process.env.MARKDOWN_WALL_REPAIR_DISABLED !== '1') {
     raw = splitProtected(raw)
       .map((seg) => (seg.protect ? seg.text : repairWallOfText(seg.text)))
       .join('');
   }
+  // A raw HTML <img> tag in assistant markdown NEVER renders — react-markdown drops raw HTML
+  // nodes (no rehype-raw), so the embed the model intended (the chat-file
+  // inline route the uploads block teaches) disappears for the user and its
+  // 36-char UUID reads as visible prose to the uxFriction sensor. Convert the
+  // tag to the CANONICAL markdown image here, at the seam every persisted
+  // surface already passes through (lead reply, parts, late cross-check
+  // reconcile): the UUID lands in a link destination — protected by
+  // scrubContinuationReplyIds and skipped by the sensor — and the image
+  // renders through the existing AuthedFileImage path.
+  if (RAW_HTML_IMG_TEST_RE.test(raw)) raw = convertRawHtmlImages(raw);
   // Fast path: single-line input with no mid-line heading marker, no mid-line
   // table delimiter (fdd85bb3 — a collapsed one-line table; also the landmark
   // for the 7b7480fc delimiter-INCLUDED reflow), no 44204e09 round-2 signature
@@ -1169,6 +1393,10 @@ export function normalizeAssistantMarkdown(raw: string): string {
     !GLUED_TABLE_HEADER_RE.test(raw) &&
     !COLLAPSED_LIST_INTRO_RE.test(raw) &&
     !COLLAPSED_LIST_LABEL_TEST_RE.test(raw) &&
+    // e62e53a1: a single-line sources-status wall has no bold/heading/table
+    // signature — without this arm the fast path would hide exactly the shape
+    // reflowSourcesStatusLine repairs.
+    !SOURCES_STATUS_TEST_RE.test(raw) &&
     // 6ee7a779: a single-line colon-intro plain-dash list ('…and post: - a …
     // - b - c') has no bold/heading/table signature — without this arm the
     // fast path would hide exactly the shape splitPlainDashList repairs.

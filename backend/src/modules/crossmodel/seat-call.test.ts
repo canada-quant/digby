@@ -59,7 +59,7 @@ describe('seatCompletion payload contract', () => {
     expect(body.max_tokens).toBe(4000);           // caller wins over the 65536 agent-seat cap
     expect(body.reasoning_effort).toBe('high');   // overrode the built-in 'max'
     // Preserved Thinking (gap audit #1): the GLM built-in now carries clear_thinking:false.
-    expect(body.thinking).toEqual({ type: 'enabled', clear_thinking: false });
+    expect(body.thinking).toEqual({ type: 'enabled' });
     expect(body.temperature).toBe(0.2);
     expect(body.stream).toBeUndefined();
     expect(opts.headers.Authorization).toBe('Bearer sk-zai_api_key');

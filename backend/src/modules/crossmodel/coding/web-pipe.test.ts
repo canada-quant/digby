@@ -30,7 +30,7 @@ jest.mock('node:dns', () => ({
   promises: { lookup: jest.fn() },
   lookup: jest.fn(),
 }));
-jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn() }));
+jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), log: jest.fn() }));
 
 import { resolveRoleModel } from '../model-endpoints/model-roles.service';
 import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests } from './helper-completion';

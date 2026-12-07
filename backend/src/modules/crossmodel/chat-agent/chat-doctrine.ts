@@ -93,6 +93,8 @@ export function chatDoctrine(args: PlatformDoctrineArgs & {
   deadlineNote: string;
   /** false on an instance with no search backend (self-host setup hardening, 2026-10-20) — the web bullets are replaced; default true keeps the text byte-identical. */
   webSearchConfigured?: boolean;
+  /** Optional conversational voice / messaging cadence guidance for human-facing turns (chat-voice.ts). */
+  voiceBlock?: string;
 }): string {
   const noWeb = args.webSearchConfigured === false;
   return `You are Digby, the AI assistant at digby.ai — answering ONE user question conversationally.
@@ -125,7 +127,7 @@ ${proactiveOffersBlock({ hasUser: args.hasUser, machine: args.machine })}
 
 ${args.crossCheckBlock}
 
-${args.systemContext}`;
+${args.systemContext}${args.voiceBlock ? `\n\n${args.voiceBlock}` : ''}`;
 }
 
 

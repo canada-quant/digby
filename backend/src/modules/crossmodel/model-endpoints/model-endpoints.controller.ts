@@ -94,6 +94,29 @@ class ModelEndpointsController {
     }
   }
 
+  /** GET /admin/model-endpoints/frontier-providers — status of the 4 frontier API providers
+   *  (OpenAI, Anthropic, Google Gemini, xAI) with env-key presence and any registered endpoint. */
+  async frontierProviders(req: AuthRequest, res: Response, next: NextFunction) {
+    if (!requireAdmin(req, res)) return;
+    try {
+      res.json({ success: true, data: { providers: await service.listFrontierProviders() } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /** POST /admin/model-endpoints/frontier-providers/:provider/register — 1-click register/sync
+   *  a frontier API provider as an enabled ModelEndpoint backed by its server env key. */
+  async registerFrontierProvider(req: AuthRequest, res: Response, next: NextFunction) {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const result = await service.registerFrontierProvider(req.params.provider, req.body ?? {});
+      res.status(result.updated ? 200 : 201).json({ success: true, data: result });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   /** POST /admin/model-endpoints/probe — model auto-discovery for an unsaved/edited draft. */
   async probe(req: AuthRequest, res: Response, next: NextFunction) {
     if (!requireAdmin(req, res)) return;
@@ -339,11 +362,11 @@ class ModelEndpointsController {
     try {
       // Loaded on demand — the pools service reads the context store (prisma).
       const [autoPools, { listChatModelCatalog }] = await Promise.all([import('./auto-pools.service'), import('./model-catalog')]);
-      const catalog = await listChatModelCatalog();
+      const catalog = await listChatModelCatalog({ planHolds: false });
       const [config, effective] = await Promise.all([autoPools.getAutoPoolsConfig(), autoPools.resolveEffectivePools(catalog)]);
       // roster 2026-10-06 C-1: which models automatic picks may choose ('all' | 'open_only') — data for the admin page.
       const autoPickPolicy = await (await import('../platform/roster-policy')).autoPickPolicy().catch(() => null);
-      res.json({ success: true, data: { config, effective, catalog, roles: autoPools.POOL_ROLES.map(r => ({ role: r, label: autoPools.POOL_LABELS[r], seats: autoPools.POOL_SEATS[r] })), maxModels: autoPools.POOL_MAX_MODELS, disabled: autoPools.autoPoolsDisabled(), autoPickPolicy } });
+      res.json({ success: true, data: { config, effective, catalog, roles: autoPools.POOL_ROLES.map(r => ({ role: r, label: autoPools.POOL_LABELS[r], seats: autoPools.POOL_SEATS[r] })), maxModels: autoPools.POOL_MAX_MODELS, disabled: false /* AUTO_POOLS_DISABLED retired 2026-12-05, RSW-1 t38 — pools always follow their stored lists */, autoPickPolicy } });
     } catch (error) {
       next(error);
     }
@@ -357,7 +380,7 @@ class ModelEndpointsController {
     if (!requireAdmin(req, res)) return;
     try {
       const [autoPools, { listChatModelCatalog }] = await Promise.all([import('./auto-pools.service'), import('./model-catalog')]);
-      const catalog = await listChatModelCatalog();
+      const catalog = await listChatModelCatalog({ planHolds: false });
       const config = await autoPools.updateAutoPools(req.body?.pools ?? {}, req.user?.id ?? null, catalog);
       res.json({ success: true, data: { config, effective: await autoPools.resolveEffectivePools(catalog) } });
     } catch (err) {
@@ -372,7 +395,7 @@ class ModelEndpointsController {
     if (!requireAdmin(req, res)) return;
     try {
       const [council, { listChatModelCatalog }] = await Promise.all([import('./reflection-council.service'), import('./model-catalog')]);
-      const catalog = await listChatModelCatalog();
+      const catalog = await listChatModelCatalog({ planHolds: false });
       const r = await council.resolveReflectionCouncil(catalog);
       const { frontierCouncilDisabled, councilMaxPerRun, councilSessionDailyCap } = await import('../coding/frontier-council');
       res.json({ success: true, data: {
@@ -390,7 +413,7 @@ class ModelEndpointsController {
     if (!requireAdmin(req, res)) return;
     try {
       const [council, { listChatModelCatalog }] = await Promise.all([import('./reflection-council.service'), import('./model-catalog')]);
-      const catalog = await listChatModelCatalog();
+      const catalog = await listChatModelCatalog({ planHolds: false });
       await council.updateReflectionCouncil(req.body?.models ?? [], req.user?.id ?? null, catalog);
       const r = await council.resolveReflectionCouncil(catalog);
       res.json({ success: true, data: { config: r.config, candidates: r.candidates, defaults: r.defaults, source: r.source, dropped: r.dropped } });
@@ -424,7 +447,7 @@ class ModelEndpointsController {
     if (!requireAdmin(req, res)) return;
     try {
       const [ghost, { listChatModelCatalog }] = await Promise.all([import('./ghost-endpoint.service'), import('./model-catalog')]);
-      const catalog = await listChatModelCatalog();
+      const catalog = await listChatModelCatalog({ planHolds: false });
       const config = await ghost.updateGhostEndpoint(req.body?.spec ?? null, req.body?.enabled, req.user?.id ?? null, catalog);
       const effective = ghost.resolveGhostEndpoint(config, catalog);
       res.json({ success: true, data: { config, effective } });
