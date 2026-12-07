@@ -64,7 +64,7 @@ describe('latchSeatContentFilter / seatContentFilterLatch', () => {
     // the same chat on a different seat role (double_checker has its own spec anyway)
     expect(seatContentFilterLatch('double_checker', 'chat-anon-9d4', 'dashscope-plan:deepseek-v4.1-flash-1017', t0 + 1)).toBeNull();
     // the same chat+role on a different spec (the fallback)
-    expect(seatContentFilterLatch('chat_orchestrator', 'chat-anon-9d4', 'cql-litellm:qwen3.8-max', t0 + 1)).toBeNull();
+    expect(seatContentFilterLatch('chat_orchestrator', 'chat-anon-9d4', 'exampleorg-litellm:qwen3.8-max', t0 + 1)).toBeNull();
   });
 
   it('is TTL-bounded: the latch lapses and is dropped on read', () => {
