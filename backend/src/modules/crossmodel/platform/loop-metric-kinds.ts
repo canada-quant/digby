@@ -1900,6 +1900,14 @@ export const LOOP_METRIC_KINDS = {
    *  kind means no turn reached its budget — the healthy steady state.
    *  Read it with get_fleet_telemetry view 'metrics' kind 'chat_turn_wall_clock'. */
   CHAT_TURN_WALL_CLOCK: 'chat_turn_wall_clock',
+  /** Serving-plan quota failover ladder leg transition (model-endpoints/serving-plans.service.ts). */
+  SERVING_PLAN_LEG_CHANGE: 'serving_plan_leg_change',
+  /** Seat breaker quarantine open/close/skip telemetry (coding/seat-breaker.ts). */
+  SEAT_QUARANTINE: 'seat_quarantine',
+  /** Quick-lane no-think fast-model swap telemetry (chat-agent/quick-lane-fast-model.ts). */
+  QUICK_LANE_NO_THINK: 'quick_lane_no_think',
+  /** Worker drain-guard refusal/requeue telemetry (coding/worker-drain-guard.ts). */
+  WORKER_DRAIN_GUARD: 'worker_drain_guard',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

@@ -34,6 +34,8 @@ import {
   seatServability,
 } from './coding/coding-model';
 import { postNonStreamingCompletion, stripLeadingThink, isCustomEndpoint } from './coding/helper-completion';
+import { isProviderPlanWindowQuota } from './coding/provider-quota';
+import { servingPlanNoteFailure, servingPlanNoteRegistryQuota } from './coding/serving-plans-hook';
 
 export interface ResolvedSeat {
   role: string;
@@ -54,7 +56,7 @@ export function providerAcceptsImages(p: ProviderConfig): boolean {
 }
 
 /** Ticket 06d2886a (2026-10-12): a vision seat whose stored override no longer
- *  resolves (endpoint deleted/disabled — e.g. the examplelabhost breach retirements)
+ *  resolves (endpoint deleted/disabled — e.g. the CQL-Public breach retirements)
  *  used to fail open through normalizeCodingModel's UNKNOWN-id default to
  *  glm-5.3 — a TEXT-ONLY model — so the first image_url part earned a provider
  *  400 and every computer_task dispatch died at step 1. The admin save-guard
@@ -161,6 +163,135 @@ export async function seatProviderChain(role: string, builtInDefault: string, op
     seen.add(k);
     return true;
   });
+}
+
+// ── Capability seats walk their chain (2026-11-25) ──────────────────────────
+// (owner: "is the custom fallback not setup for all agents" → "fix all the
+// remaining gaps too".) The Browser agent and Digby Kids seats called ONE
+// provider: a spent plan or a provider outage ended the browser task / the
+// child's turn with an error although the seat's built-in default was healthy.
+// They now try the seat, then the admin's custom fallback, then the built-in
+// default — the same chain the Image reader, PDF reader and Computer-use
+// vision seats already walk. Kill switch CAPABILITY_SEAT_CHAIN_DISABLED=1
+// (the seat's own provider only).
+export function capabilitySeatChainDisabled(): boolean {
+  const v = String(process.env.CAPABILITY_SEAT_CHAIN_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
+
+/**
+ * A failure another provider can plausibly serve: the provider ANSWERED with a
+ * rejection (a spent quota, a bad key, a 5xx, an unknown model) or the
+ * connection never opened. A timeout is not one — the caller's time budget is
+ * already spent, and a second slow attempt would only double the wait.
+ */
+export function seatFailureMovesOn(err: any): boolean {
+  const status = err?.response?.status ?? err?.status;
+  if (typeof status === 'number' && status >= 400) return true;
+  const code = String(err?.code ?? err?.cause?.code ?? '');
+  return /^(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH)$/.test(code);
+}
+
+/** The providers AFTER `primary` in the seat's chain (custom fallback, built-in
+ *  default), servable ones only. Never throws; [] under the kill switch. */
+export async function seatChainAfter(role: string, builtInDefault: string, primary: ProviderConfig, opts?: { userId?: string; requiresVision?: boolean }): Promise<ProviderConfig[]> {
+  if (capabilitySeatChainDisabled()) return [];
+  try {
+    const chain = await seatProviderChain(role, builtInDefault, opts);
+    return chain.filter(p => !(p.url === primary.url && p.model === primary.model) && !providerKeyMissing(p));
+  } catch { return []; }
+}
+
+/** A provider's failure, in the shape the plan-quota classifier reads. */
+function seatFailureReport(err: any): { errorStatus?: number; errorMessage?: string; providerError?: string } {
+  const status = err?.response?.status ?? err?.status;
+  const body = err?.response?.data;
+  const providerMsg = typeof body === 'string' ? body : (body?.error?.message || body?.message || '');
+  return {
+    ...(typeof status === 'number' ? { errorStatus: status } : {}),
+    errorMessage: String(err?.message ?? '').slice(0, 500),
+    ...(providerMsg ? { providerError: String(providerMsg).slice(0, 500) } : {}),
+  };
+}
+
+/**
+ * A capability seat's call was refused with a PLAN-WINDOW quota verdict by a
+ * plan row: share it (serving-plans state), so the next resolve of any spec on
+ * that plan goes straight to its pay-as-you-go leg instead of paying the same
+ * rejection again. Before 2026-11-25 only the chat / coding loops recorded a
+ * spent plan — the Image reader, PDF reader, Computer-use vision, Browser agent
+ * and Kids seats each re-discovered it on every call. Never the pay-as-you-go
+ * leg's own failure (that says nothing about the plan). Never throws.
+ */
+export function noteSeatPlanQuota(role: string, p: ProviderConfig, err: any): void {
+  try {
+    const spec = p.spec ?? '';
+    const report = seatFailureReport(err);
+    if (spec.includes(':')) {
+      if (!p.planRowDirectLeg && isProviderPlanWindowQuota(report)) servingPlanNoteRegistryQuota(spec, report, `${role} seat`);
+      return;
+    }
+    // cac38620 (2026-12-07): a BUILT-IN (env-keyed) provider the ladder
+    // re-pointed at the plan endpoint answered the provider's plan-window
+    // quota verdict — the same flip the coding agent's lead lane performs
+    // (agent.ts servingPlanRetry). Share it so the NEXT resolution of any
+    // seat on this provider goes straight to its pay-as-you-go leg: the
+    // Kids / capability seats each re-discovered the spent plan on every
+    // call (prod 07:17-07:18Z: two built-in qwen3.6-flash 429s, the leg
+    // never flipped). Only a re-pointed (servingPlanOrig) provider speaks
+    // for the PLAN leg — a direct-leg failure says nothing about the plan
+    // (same rule as the registry branch above).
+    if (p.servingPlanOrig && typeof p.envKey === 'string' && isProviderPlanWindowQuota(report)) {
+      servingPlanNoteFailure(p.envKey, report);
+    }
+  } catch { /* telemetry only */ }
+}
+
+/**
+ * Run `call` on the seat's provider; on a failure another provider can serve
+ * (`mayMoveOn`, default seatFailureMovesOn) walk the rest of the seat's chain.
+ * The happy path costs nothing extra — the chain is resolved only after a
+ * failure. A plan row that answers with a plan-window quota verdict is shared
+ * (serving-plans state), so the NEXT call resolves straight to that model's
+ * pay-as-you-go leg instead of paying the rejection again. Throws the LAST
+ * error when nothing serves.
+ */
+export async function seatCallWithChain<T>(
+  seat: ResolvedSeat,
+  builtInDefault: string,
+  call: (p: ProviderConfig) => Promise<T>,
+  opts?: { userId?: string; requiresVision?: boolean; caller?: string; mayMoveOn?: (err: any) => boolean },
+): Promise<{ value: T; provider: ProviderConfig; movedFrom?: { model: string; label: string; reason: string } }> {
+  const mayMoveOn = opts?.mayMoveOn ?? seatFailureMovesOn;
+  const noteQuota = (p: ProviderConfig, err: any): void => noteSeatPlanQuota(seat.role, p, err);
+  try {
+    return { value: await call(seat.provider), provider: seat.provider };
+  } catch (firstErr) {
+    const first: any = firstErr;
+    noteQuota(seat.provider, first);
+    if (!mayMoveOn(first)) throw first;
+    const rest = await seatChainAfter(seat.role, builtInDefault, seat.provider, opts);
+    if (!rest.length) throw first;
+    const reason = describeSeatError(first);
+    let last: any = first;
+    let from = seat.provider;
+    for (const p of rest) {
+      logger.warn(`${seat.role} seat: ${from.model} (${from.label}) failed — ${describeSeatError(last)} — trying ${p.model} (${p.label})`, { source: 'seat-call' });
+      try {
+        const value = await call(p);
+        void import('./platform/loop-metrics.service')
+          .then(m => m.noteSeatFallback({ role: seat.role, from: seat.spec, to: p.spec ?? p.model, reason: reason.slice(0, 200), status: 'recovered', caller: opts?.caller ?? seat.role, ...(typeof first?.response?.status === 'number' ? { httpStatus: first.response.status } : {}) }))
+          .catch(() => { /* telemetry only */ });
+        return { value, provider: p, movedFrom: { model: seat.provider.model, label: seat.provider.label, reason } };
+      } catch (e) {
+        noteQuota(p, e);
+        last = e;
+        from = p;
+        if (!mayMoveOn(e)) break;
+      }
+    }
+    throw last;
+  }
 }
 
 /** A provider that cannot be called at all on this instance (keyless built-in). */
@@ -277,5 +408,6 @@ export function describeSeatError(err: any): string {
 
 /** Warn once per (role, provider) about a seat call failure — bounded noise. */
 export function warnSeatFailure(role: string, p: ProviderConfig, err: any): void {
+  noteSeatPlanQuota(role, p, err);
   logger.warn(`${role} seat: ${p.model} (${p.label}) failed — ${describeSeatError(err)}`);
 }

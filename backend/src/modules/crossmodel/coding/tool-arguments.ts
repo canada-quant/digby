@@ -319,7 +319,7 @@ export function truncatedIdReshapeHint(toolName: string): string {
  *
  * WHAT THIS DOES NOT DO: it does not retry (measured and refuted — the re-request
  * re-cuts at the same byte, and the brief for this ticket forbids another retry
- * bandage) and it does not re-widen the completeness gate (PR #2125, refuted and
+ * bandage) and it does not re-widen the completeness gate (upstream PR, refuted and
  * reverted). It makes the class NAMEABLE and LOUD: a distinct error class, a
  * distinct model-facing text, and a distinct 2-char `ec` on the durable row, so
  * "discardedComplete=[]" can never again read as "nothing was lost".
@@ -647,6 +647,13 @@ export interface ToolCallSlot {
    * later fragments of that call would route into the FIRST slot holding it.
    */
   gwId?: string;
+  /**
+   * Provider-specific metadata attached to a streamed tool_call delta
+   * (e.g. Google Gemini's `extra_content.google.thought_signature` on the
+   * OpenAI-compatible endpoint, which MUST be echoed back on turn 2+ or
+   * Gemini rejects the turn with HTTP 400 INVALID_ARGUMENT).
+   */
+  extraContent?: Record<string, any>;
 }
 
 /** The routing key of a slot: the gateway's own id when known. */

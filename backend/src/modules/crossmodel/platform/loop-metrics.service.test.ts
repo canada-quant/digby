@@ -762,6 +762,10 @@ describe('LOOP_METRIC_KINDS', () => {
       // call — `threshold_crossed` / `delivered` / `orphaned`. The `delivered` phase is
       // the evidence that a deferred result actually reached the model at a step boundary.
       ASYNC_TOOL_CALLS_DELIVER: 'async_tool_calls_deliver',
+      SERVING_PLAN_LEG_CHANGE: 'serving_plan_leg_change',
+      SEAT_QUARANTINE: 'seat_quarantine',
+      QUICK_LANE_NO_THINK: 'quick_lane_no_think',
+      WORKER_DRAIN_GUARD: 'worker_drain_guard',
     });
   });
 });

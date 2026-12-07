@@ -1480,8 +1480,7 @@ describe('521417cc — a custom [edits] endpoint takes the native /images/edits 
     const img = await generateImage({ prompt: 'x', references: refs });
     expect(mockedPost.mock.calls[0][0]).toBe('http://10.0.0.5:8188/v1/images/generations');
     expect(mockDescribe).toHaveBeenCalledTimes(1); // the FIRST only — the rest are dropped
-    expect(img.referenceMode).toBe('described');
-    expect(img.referenceCount).toBeUndefined();
+    expect(img).toMatchObject({ referenceMode: 'described', referenceCount: 1, referencesSupplied: 2 });
   });
 
   it('UNFLAGGED (absent): keeps the pre-521417cc shape byte-identically — /images/generations, no image input, the reference DESCRIBED', async () => {

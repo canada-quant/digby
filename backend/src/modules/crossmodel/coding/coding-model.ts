@@ -33,9 +33,13 @@ import { applyMoonshotCache, isCacheParamRejection, latchCacheParamsOff } from '
 import { providerToolLimit, trimToolsToLimit, type ProviderClass } from './provider-limits';
 import { noteRegistryPrice } from './cost';
 import { traceModelCall } from '../../../utils/telemetry/telemetry';
+import { servingPlanApply, servingPlanLastLeg, servingPlanNoteRequest, servingPlanRegistryDirectLeg, planSpecEnvKeyOf } from './serving-plans-hook';
+import { providerCooldownUntil, providerCooldownIsQuotaHold } from './provider-cooldown';
 import { hoistSystemMessages, isSystemOrderRejection, latchSystemFirst, systemFirstLatched, systemFirstNormalizeDisabled, ensureSystemFirstLatchHydrated } from './system-first';
+import { effortLatchReadAll, effortLatchWrite } from './effort-latch';
 import { resolveToolCallSlot, appendArgumentsFragment, argumentFragmentLength, unreadArgumentFragmentLength, uniqueToolCallId, mergeOrphanContinuations, diagnoseToolCallFinalize, UNRESOLVABLE_SLOT, DUPLICATE_FRAGMENT, type ToolCallSlot } from './tool-arguments'; // ticket 5bdbb126: index/id-aware slotting; 3b75ba8e: finished-slot closure; efdb3d31: fold an orphaned continuation slot back into its call, + the GATEWAY-OR-OURS received-byte rule (incl. the unread-shape counter that voids a false gateway verdict)
 import { finalizeVerdictFields, finalizeVerdictSummary } from './tool-call-finalize-meta'; // efdb3d31: the verdict must survive a JSONB read (key order is canonicalised, so it rides a 2-char key), and the warn line is formatted by the SAME function so the two sinks cannot drift
+import { isMaxCompletionTokensRejection } from '../model-endpoints/frontier-providers';
 
 /**
  * Ticket 5bdbb126 (review F2): handed to every tool call in a turn whose stream
@@ -77,6 +81,9 @@ export interface ProviderConfig {
    *  custom endpoints carry their own stored key). Lets error messages and
    *  the admin UI name the EXACT variable to set instead of "an API key". */
   envKey?: string;
+  /** Serving-plan ladder (plan leg only): this provider's direct-leg url/model,
+   *  kept so a failover can put them back (serving-plans.service.ts). */
+  servingPlanOrig?: { url?: string; model?: string };
   extra: Record<string, any>;
   /** Base payload keys the provider REJECTS or fixes server-side (deleted after assembly). */
   omitParams?: string[];
@@ -118,6 +125,13 @@ export interface ProviderConfig {
    *  line (coding rows used to carry the bare modelId, chat rows the spec). Unset on
    *  built-ins. */
   spec?: string;
+  /** 2026-11-25: set ONLY while a plan REGISTRY spec ('zai-plan:glm-5.3') is
+   *  being served on the vendor's direct (pay-as-you-go) endpoint because the
+   *  plan's quota hold is live — url / apiKey / model above are then the DIRECT
+   *  leg's, and `label` names it apart from the plan row so the two never
+   *  share a cooldown or a learned limit. Unset = the plan row itself (or any
+   *  other provider). The seat spec (`spec`) is unchanged either way. */
+  planRowDirectLeg?: { envKey: string; planModel: string; holdUntil: number };
   /** audit 2026-10-06 T1-1: how a CUSTOM endpoint's `contextChars` was sized —
    *  'registry' (a published contextWindow on the model entry), 'family' (no
    *  window; the model id names a known built-in family — glm-5.3+, kimi-k3,
@@ -125,24 +139,29 @@ export interface ProviderConfig {
    *  conservative 160k). Rides the run's `context` event + `context_budget`
    *  loop_metrics row. Unset on built-ins and under the kill switch. audit
    *  2026-10-08 W2-3 adds 'model_info' (the gateway's LiteLLM /model/info
-   *  window — or the provider's own GET /models listing) and 'gateway_family'
-   *  (a verified non-built-in family); 'vendor_docs' is the vendor's documented
-   *  window for this model on this host (VENDOR_CONTEXT_WINDOWS). */
+   *  window) and 'gateway_family' (a verified non-built-in family). */
   contextCharsSource?: ContextCharsSource;
-  /** ENG-4 (2026-11-19): the custom endpoint's REAL context window in TOKENS,
-   *  when one is known — the registry entry's window (probed by Detect
-   *  capabilities, or declared by the admin) or the gateway's own LiteLLM
-   *  /model/info window. A CODING run derives its compaction budget from it
-   *  (agent-profiles.codingContextCharBudget: half the window, minus room for
-   *  the output cap and the tool schema). Unset on built-ins (their
-   *  contextChars are hand-verified per-model budgets) and on every inferred
-   *  sizing (family / gateway_family / default). */
+  /**
+   * Exact model context window in TOKENS when known (built-ins + verified
+   * registry / model_info / vendor_docs / family entries). Distinct from
+   * `contextChars` (the running-transcript compaction trigger): `seatWindowTokensFor`
+   * prefers this exact figure so 1M-token models (4M contextChars) never get
+   * over-counted as 1.33M or 2M tokens on the provider input-budget boundary.
+   */
+  windowTokens?: number;
+  /** ENG-4 (public 5b8e74c / PR #93): the custom endpoint's REAL context window
+   *  in TOKENS, when one is known — the registry entry's window (probed by
+   *  Detect capabilities, or declared by the admin) or the gateway's own
+   *  LiteLLM /model/info window when that is what sized the seat. A CODING run
+   *  derives its compaction budget from it (agent-profiles.codingContextCharBudget:
+   *  half the window, minus room for the output cap and the tool schema). Unset
+   *  on built-ins (their contextChars are hand-verified per-model budgets — the
+   *  1M-token leads keep theirs) and on every other inferred sizing (family /
+   *  vendor_docs / gateway_family / default). */
   contextWindowTokens?: number;
   /** How `contextWindowTokens` is known: 'probed' (Detect capabilities measured
-   *  it), 'declared' (the admin typed / imported it), 'gateway' (the endpoint's
-   *  /model/info or GET /models answer at run time), 'vendor' (the vendor's
-   *  documented window for this model on this host — VENDOR_CONTEXT_WINDOWS). */
-  contextWindowSource?: 'probed' | 'declared' | 'gateway' | 'vendor';
+   *  it), 'declared' (the admin typed / imported it), 'gateway' (/model/info at run time). */
+  contextWindowSource?: 'probed' | 'declared' | 'gateway';
 }
 
 /**
@@ -193,6 +212,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         label: 'DashScope intl (Qwen)',
         extra: { temperature: 0.5 },
         contextChars: 120_000,   // ~30k tok of a 128k window (helper tier stays lean)
+        windowTokens: 131_072,
         supportsVision: true,
       };
     case 'qwen3.6-flash':
@@ -208,6 +228,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         label: 'DashScope intl (Qwen 3.6 Flash)',
         extra: { temperature: 0.5 },
         contextChars: 120_000,
+        windowTokens: 1_000_000,
       };
     case 'glm-5.3-flash':
       // GLM-5.3 Flash (ZAI): the natively-multimodal member of the GLM-5
@@ -226,11 +247,9 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         model: 'glm-5.3-flash',
         envKey: 'ZAI_API_KEY',
         label: 'ZAI direct (GLM-5.3 Flash)',
-        // Preserved Thinking (owner gap audit #1): clear_thinking false turns the
-        // capability ON on the standard API endpoint — the vendor REQUIRES the
-        // complete unmodified reasoning_content replayed with it (replaysReasoning).
-        extra: { thinking: { type: 'enabled', clear_thinking: false }, reasoning_effort: 'low' },
+        extra: { thinking: { type: 'enabled' }, reasoning_effort: 'low' },
         contextChars: 400_000,
+        windowTokens: 200_000,
         supportsVision: true,
       };
     case 'deepseek-flash':
@@ -255,6 +274,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         // [1, 393216] (live-probed) — maxOutputTokensFor.
         extra: { reasoning_effort: 'max', thinking: { type: 'enabled' }, max_tokens: maxOutputTokensFor('deepseek-flash') },
         contextChars: 4_000_000, // ~1M tok — VERIFIED LIVE 2026-09-10: a 916k-token needle request answered correctly in 23s on our key
+        windowTokens: 1_000_000,
         supportsVision: true,    // VERIFIED LIVE 2026-09-10: image_url data-URL part answered correctly
       };
     case 'kimi-k3':
@@ -288,6 +308,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         // tokens, so 262k is the largest cap that can never overflow it.
         extra: { max_completion_tokens: maxOutputTokensFor('kimi-k3') },
         contextChars: 800_000,   // ~200k tok of K3's 1M window — the big-context option; raise further once per-step cost/latency at high fill is validated
+        windowTokens: 1_048_576,
         // K3 rejects params outside its fixed contract, and a payload 400 is
         // unrecoverable in the turn retry path — strip stream_options too
         // (usage falls back to the char estimate) until prod-verified on K3.
@@ -303,6 +324,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         label: 'Moonshot direct',
         extra: { temperature: 1 }, // kimi-k2.6 requires temperature=1
         contextChars: 400_000,   // ~100k tok of a 256k window
+        windowTokens: 262_144,
         supportsVision: true,
       };
     case 'glm-5.3':
@@ -326,9 +348,9 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
         // on reasoning and came back finish_reason 'length' with EMPTY content.
         // 2026-09-29 (owner: max output everywhere): the vendor's range is
         // [1, 131072] (live-probed) — maxOutputTokensFor.
-        // Preserved Thinking (owner gap audit #1): clear_thinking false — see glm-5.3-flash.
-        extra: { thinking: { type: 'enabled', clear_thinking: false }, reasoning_effort: 'max', temperature: 0.6, max_tokens: maxOutputTokensFor('glm-5.3') }, // temp 0.6 carried from 5.2 — no vendor contraindication found
+        extra: { thinking: { type: 'enabled' }, reasoning_effort: 'max', temperature: 0.6, max_tokens: maxOutputTokensFor('glm-5.3') }, // temp 0.6 carried from 5.2 — no vendor contraindication found
         contextChars: 4_000_000, // ~1M tok — GLM-5.3's real window (docs.z.ai; VERIFIED LIVE 2026-09-10: a 1.15M-token request answered 200 on our key). Prompt caching ($0.26/M cached input) keeps high-fill refills affordable.
+        windowTokens: 1_000_000,
       };
   }
 }
@@ -381,7 +403,7 @@ export function registryContextChars(contextWindowTokens: number | undefined | n
 
 // ── Context budget by MODEL FAMILY (audit 2026-10-06 T1-1) ───────────────────
 // Every lane and supervisor seated on the owner's LiteLLM gateway
-// (`exampleorg-litellm:api-optimize-zai-glm-5.3`, fallback `…moonshot-kimi-k3`) ran
+// (`cql-litellm:api-optimize-zai-glm-5.3`, fallback `…moonshot-kimi-k3`) ran
 // at the 160k-char registry DEFAULT — no gateway entry carries a contextWindow
 // and LiteLLM's /v1/models publishes none — while the SAME model on the
 // built-in seat runs at 4,000,000 chars. 7,426 compactions in 48 h on 30
@@ -418,7 +440,7 @@ export function registryContextFamilyDisabled(): boolean {
 // The 10-06 family table above only maps ids onto BUILT-INS (glm / kimi-k3 /
 // deepseek), so every other family on the owner's LiteLLM gateway stayed on
 // the 160k default — the One Piece lane's project-pinned
-// `exampleorg-litellm:api-alibaba-qwen3.8-max` logged 650 compactions in 18 h (76 % of
+// `example-litellm:api-alibaba-qwen3.8-max` logged 650 compactions in 18 h (76 % of
 // the fleet's), re-read files 35× per run and spent $63 on one feature. These
 // rows carry a budget for families with VERIFIED windows (sources below), as
 // "~X tok of the window" choices matching the built-in table's own posture:
@@ -433,16 +455,16 @@ export function registryContextFamilyDisabled(): boolean {
 //     Qwen3.8-Max bills $2/M input). Only SKUs with NO further suffix: the
 //     self-hosted `-next` checkpoints, size-tagged `-27b` builds and the `-open`
 //     route are not the hosted model and stay on the default.
-//   - Xiaomi node-b V2.6 Flash (mimo-v26-flash-rl, spark-mimo-v26-flash-rl):
+//   - Xiaomi MiMo V2.6 Flash (mimo-v26-flash-rl, spark-mimo-v26-flash-rl):
 //     hosted window 1,048,576 tokens (openrouter.ai/xiaomi/mimo-v2.6-flash), but
 //     the RL variants are self-hosted — 400,000 chars (~100k tok), conservative.
 //   - Moonshot kimi-for-coding: ~256k window — 400,000 chars (~100k tok), the
 //     built-in kimi-k2.6 entry's own choice for a 256k window.
 // A budget that overshoots a deployment is corrected by the agent loop's
-// size-rejection ceiling exactly like 'family' (isInferredContextSource). Kill
-// switch REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED=1 (this table only);
-// REGISTRY_CONTEXT_FAMILY_DISABLED=1 still restores the 160k default for every
-// inferred sizing.
+// size-rejection ceiling exactly like 'family' (isInferredContextSource). (The
+// REGISTRY_CONTEXT_GATEWAY_FAMILY kill switch was retired 2026-12-02, tranche
+// 27 — this table is permanent.) REGISTRY_CONTEXT_FAMILY_DISABLED=1 still
+// restores the 160k default for every inferred sizing.
 export interface GatewayContextFamily { key: string; windowTokens: number; chars: number }
 const GATEWAY_CONTEXT_FAMILIES: ReadonlyArray<readonly [RegExp, GatewayContextFamily]> = [
   [/(?:^|[^a-z0-9])qwen3\.(?:[7-9]|\d{2,})-(?:max|plus|flash)(?![a-z0-9-])/i, { key: 'qwen3.7+-hosted', windowTokens: 983_616, chars: 800_000 }],
@@ -453,31 +475,89 @@ export function registryContextGatewayFamilyDisabled(): boolean {
   const v = String(process.env.REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED ?? '').trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'on';
 }
-// ── Vendor-documented windows PER (PROVIDER HOST, MODEL ID) ──────────────────
-// A registry model with no stored window, no built-in family and no window the
-// endpoint publishes itself (/model/info, GET /models) used to sit on the 160k
-// unknown-window default. These rows are the windows the VENDOR documents for
-// an id ON THAT HOST — the same id can be a different window on a different
-// provider, which is why the key is the pair, never the id alone. Exact ids
-// only (never a prefix guess), and a host the table does not know is unknown.
-//   - api.z.ai — docs.z.ai/guides/llm/<model> "Context Length": glm-4.5 /
-//     glm-4.5-air 128K; glm-4.6, glm-4.7, glm-5, glm-5-turbo, glm-5.1 200K;
-//     glm-5.2 1M. (glm-5.3+ is sized by the built-in family rule above and
-//     never reaches this table.)
+// ── Vendor-documented windows PER (PROVIDER HOST, MODEL ID) (2026-11-18) ─────
+// Owner: "make sure all context windows are properly configured per model /
+// plan / api provider combo". Production inventory (CW1118A, 2026-11-18): all
+// 24 models on the three plan endpoints carry NO stored window. Moonshot's plan
+// endpoint publishes `context_length` on GET /models (read live —
+// gateway-model-info.ts); Z.AI's and Alibaba's plan endpoints publish nothing,
+// so 13 of their models (and, until the live read, every Moonshot plan id — the
+// supervisor seats' `k3.1-pro` logged 670 run starts in 3 days at the 160k
+// unknown floor, 372 compactions) sat on the default. These rows are the
+// windows the VENDOR documents for the id ON THAT HOST — the same id is a
+// different window on a different provider (glm-5: 200K on Z.AI, 202,752 on
+// Alibaba's plan), which is why the key is the pair, never the id alone:
+//   - api.z.ai — docs.z.ai/guides/llm/<model> "Context Length" cards:
+//     glm-4.5 / glm-4.5-air 128K; glm-4.6, glm-4.7, glm-5, glm-5-turbo, glm-5.1
+//     200K; glm-5.2 1M. (glm-5.3 / -flash / -flashx are sized by the built-in
+//     family rule above and never reach this table.)
+//   - coding-intl.dashscope.aliyuncs.com — the Coding Plan FAQ table
+//     (help.aliyun.com/en/model-studio/coding-plan-faq): qwen3.5-plus /
+//     qwen3.6-plus / qwen3.7-plus 1,000,000; kimi-k2.5 262,144; glm-5 202,752;
+//     MiniMax-M2.5 196,608.
+//   - api.kimi.com — the endpoint's OWN GET /models `context_length`, recorded
+//     2026-11-18, as the fallback for a run whose live read missed: k3,
+//     k3.1-pro, k3.1-pro-highspeed, kimi-for-coding 1,048,576; k3-256k,
+//     kimi-for-coding-highspeed 262,144. (The provider confirmed the k3.1-pro
+//     figure in an error body on 2026-11-16: "exceeded model token limit:
+//     1048576".)
 // Tier order (registryContextBudget): a stored window > the built-in family >
-// the endpoint's live answer > THIS table > the gateway family table > the
-// default. Sized `window * 2` like a stored window (registryContextChars) and
-// carried as contextWindowTokens (source 'vendor'); an overshoot on some
+// the provider's live answer > THIS table > the gateway family table > the
+// default. Sized `window * 2` like a stored window (registryContextChars), so
+// the input-budget guard reads the real window back; an overshoot on some
 // deployment is corrected by the size-rejection ceiling (isInferredContextSource).
-// Kill switch: REGISTRY_CONTEXT_GATEWAY_FAMILY_DISABLED=1 (shared — both tables
-// are "verified windows for ids with no built-in").
+// (The REGISTRY_CONTEXT_GATEWAY_FAMILY kill switch that shared this table was
+// retired 2026-12-02, tranche 27 — both verified-windows tables are permanent;
+// the live sibling REGISTRY_CONTEXT_FAMILY_DISABLED=1 still restores the 160k
+// default for every inferred sizing.)
 export interface VendorContextWindow { host: RegExp; id: RegExp; windowTokens: number }
 const VENDOR_CONTEXT_WINDOWS: ReadonlyArray<VendorContextWindow> = [
   { host: /(?:^|\.)z\.ai$/i, id: /^glm-4\.5(?:-air)?$/i, windowTokens: 128_000 },
   { host: /(?:^|\.)z\.ai$/i, id: /^glm-(?:4\.6|4\.7|5|5-turbo|5\.1)$/i, windowTokens: 200_000 },
   { host: /(?:^|\.)z\.ai$/i, id: /^glm-5\.2$/i, windowTokens: 1_000_000 },
+  { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^qwen3\.[5-7]-plus$/i, windowTokens: 1_000_000 },
+  { host: /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$|(?:^|\.)maas\.aliyuncs\.com$/i, id: /^qwen3\.8-flash$/i, windowTokens: 1_000_000 },
+  { host: /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$|(?:^|\.)maas\.aliyuncs\.com$/i, id: /^deepseek-v4\.1-flash$/i, windowTokens: 1_000_000 },
+  { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^kimi-k2\.5$/i, windowTokens: 262_144 },
+  { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^glm-5$/i, windowTokens: 202_752 },
+  { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^minimax-m2\.5$/i, windowTokens: 196_608 },
+  {
+    // e7fe0d7d (2026-11-25): qwen4-max — the id the dashscope plan's 16 pinned
+    // seats run (provider-watch read defaultFloorRuns=26: 26 coding runs sized
+    // at the 160k-char default floor because NO tier resolved it). Vendor
+    // figure: models.litellm.ai's Alibaba Cloud Model Studio row for
+    // dashscope/qwen4-max — input window 991,808 tokens, max output 131,072
+    // (read 2026-11-25T22:40Z); the direct API's own GET /models
+    // (dashscope-intl.aliyuncs.com/compatible-mode/v1/models, live at
+    // 22:39:29Z this run) LISTS the id but publishes no context field. The
+    // host pattern is deliberately broad: every dashscope.aliyuncs.com
+    // spelling — the coding / coding-intl plan endpoints AND the dashscope /
+    // dashscope-intl direct compatible-mode leg plan-row-direct serves the
+    // same id on — is the same vendor serving the same spec.
+    // 6fdbe855 (2026-11-26): the dashscope PLAN row's real prod baseUrl is
+    // https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1 —
+    // Alibaba's token-plan MaaS spelling, a THIRD host family the pattern
+    // above missed (in-container probe of the deployed edaf70ff build:
+    // registryContextBudget on that host answered {chars: 160000, source:
+    // 'default'} while provider-watch counted defaultFloorRuns=28 — the entry
+    // shipped in e7fe0d7d never fired on the row the seats actually call).
+    // *.maas.aliyuncs.com is the same Alibaba Cloud Model Studio vendor
+    // serving the same qwen4-max spec, so the pattern covers it too.
+    host: /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$|(?:^|\.)maas\.aliyuncs\.com$/i,
+    id: /^qwen4-max$/i,
+    windowTokens: 991_808,
+  },
+  { host: /^api\.kimi\.com$/i, id: /^(?:k3-256k|kimi-for-coding-highspeed)$/i, windowTokens: 262_144 },
+  { host: /^api\.kimi\.com$/i, id: /^(?:k3|k3\.1-pro|k3\.1-pro-highspeed|kimi-for-coding)$/i, windowTokens: 1_048_576 },
+  // 2026-11-30: direct frontier API hosts (their OpenAI-compat /models omits context_length).
+  { host: /^generativelanguage\.googleapis\.com$/i, id: /(?:^|\/)gemini-/i, windowTokens: 1_048_576 },
+  { host: /(?:^|\.)anthropic\.com$/i, id: /^claude-/i, windowTokens: 200_000 },
+  { host: /(?:^|\.)openai\.com$/i, id: /^gpt-4\.1/i, windowTokens: 1_047_576 },
+  { host: /(?:^|\.)openai\.com$/i, id: /^gpt-[5-9]/i, windowTokens: 400_000 },
+  { host: /(?:^|\.)openai\.com$/i, id: /^o[34](?:$|[-_])/i, windowTokens: 200_000 },
+  { host: /(?:^|\.)x\.ai$/i, id: /^grok-[3-9]/i, windowTokens: 256_000 },
 ];
-/** The host of an endpoint base / chat URL ('https://api.z.ai/api/paas/v4' → 'api.z.ai'), '' when unparseable. Pure. */
+/** The host of an endpoint base / chat URL ('https://api.z.ai/api/coding/paas/v4' → 'api.z.ai'), '' when unparseable. Pure. */
 export function endpointHostOf(url: string | undefined | null): string {
   const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#:]+)/i.exec(String(url ?? '').trim());
   return m ? m[1].toLowerCase() : '';
@@ -510,7 +590,7 @@ export function contextFamilyFor(modelId: string | undefined | null): CodingMode
 // assistant message must carry its reasoning_content as-is — stripping it
 // degrades multi-step tool use. agent.ts matched only the bare built-in id
 // 'kimi-k3', so the owner's gateway Kimi seat
-// (`exampleorg-litellm:api-optimize-moonshot-kimi-k3`) replayed NO reasoning on any
+// (`cql-litellm:api-optimize-moonshot-kimi-k3`) replayed NO reasoning on any
 // turn. A custom endpoint whose model id names the Kimi K3 family (the same
 // CONTEXT_FAMILIES rule that sizes its window) now replays it too. A gateway
 // that rejects the field (a 400 naming reasoning_content) gets ONE retry
@@ -526,54 +606,101 @@ const replayLatchKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p
 export function latchReasoningReplayOff(p: Pick<ProviderConfig, 'url' | 'model'>): void { reasoningReplayRejected.add(replayLatchKey(p)); }
 export function reasoningReplayLatchedOff(p: Pick<ProviderConfig, 'url' | 'model'>): boolean { return reasoningReplayRejected.has(replayLatchKey(p)); }
 export function __resetReasoningReplayLatchForTests(): void { reasoningReplayRejected.clear(); }
-/** Does this provider's assistant history carry reasoning_content back?
- *  Kimi K3 Preserved Thinking (ticket 22c309f4) — and, build 2026-11-18 (owner
- *  gap audit #1), the OTHER reasoning families whose vendors demand the same:
- *    - Z.AI GLM-5.3 / GLM-5.3-FLASH: "Preserved Thinking" — the vendor REQUIRES
- *      the complete, unmodified reasoning_content replayed on every turn and
- *      warns performance degrades otherwise (docs.z.ai Thinking Mode). The
- *      standard API endpoint has it OFF by default; the request carries
- *      `thinking.clear_thinking: false` to turn it ON (see glmPreservedThinkingExtra).
- *    - MiniMax M3 / M3.1-Flash: "you must retain the full session history,
- *      including the thinking steps" (vendor docs; the Anthropic-compat surface
- *      says the same for its thinking blocks — via the gateway these arrive as
- *      reasoning_content).
- *  The SAME latch covers every family: a 400 that rejects the replayed field
- *  gets ONE retry without it and the replay latches OFF for that (endpoint,
- *  model) for the process. Kill switch KIMI_REASONING_REPLAY_FAMILY_DISABLED=1
- *  restores the bare-id match for Kimi; GLM_MINIMAX_REASONING_REPLAY_DISABLED=1
- *  turns the GLM/MiniMax extension off without touching Kimi. */
+// ── GLM + MiniMax keep their reasoning across steps (port of public 8622cee,
+// canada-quant/digby #76 — "owner gap audit #1") ─────────────────────────────
+// The replay above was Kimi-K3-only, so every multi-step run on GLM-5.3 (the
+// production chat / supervisor / coding_default lead seat) and on MiniMax lost
+// its reasoning between turns — against both vendors' explicit contracts:
+//   - Z.AI GLM "Preserved Thinking": the vendor REQUIRES the complete,
+//     unmodified reasoning_content replayed on every turn and warns quality
+//     degrades otherwise. OFF by default on the standard API endpoint; the
+//     request carries `thinking.clear_thinking: false` to turn it ON
+//     (docs.z.ai Thinking Mode) — buildTurnPayload adds it (applyGlmPreservedThinking).
+//   - MiniMax M3 / M3.1-Flash: "you must retain the full session history,
+//     including the thinking steps" (vendor docs).
+// SELF-HEALING BY CONSTRUCTION (we cannot probe the prod Z.AI key from a dev
+// session): runModelTurn retries ONCE without the replayed field / without
+// clear_thinking when a 400 names either (or, for these families only, when an
+// unclassified parameter-shaped 400 goes away once both are removed), and
+// latches the replay OFF for that (endpoint, model) for the process — the same
+// latch the Kimi gateway rung uses, so a rejecting provider costs ONE 400 per
+// process and the run never fails because of this change. The pathological
+// per-turn valve (agent.ts ASSISTANT_REASONING_CAP) applies unchanged. Kill
+// switch GLM_MINIMAX_REASONING_REPLAY_DISABLED=1 restores the Kimi-only replay
+// (no reasoning_content stored for GLM/MiniMax, no clear_thinking sent) without
+// touching Kimi.
 export function glmMinimaxReasoningReplayDisabled(): boolean {
   const v = String(process.env.GLM_MINIMAX_REASONING_REPLAY_DISABLED ?? '').trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'on';
 }
 const GLM_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])glm-5\.[3-9](?:\.\d+)?(?:-flash)?(?![a-z0-9])/i;
 const MINIMAX_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])minimax[-_ ]?m\d(?:\.\d+)?(?:-flash)?(?![a-z0-9])/i;
-export function replaysReasoning(p: Pick<ProviderConfig, 'model' | 'url' | 'label'>): boolean {
-  // The built-in reasoning families (exact ids): Kimi K3 (ticket 22c309f4) and
-  // the Z.AI GLM-5.3 pair (owner gap audit #1 — the vendor requires the
-  // complete unmodified reasoning_content replayed; clear_thinking: false is
-  // sent with it, see glmPreservedThinkingExtra).
-  if (p.model === 'kimi-k3' || p.model === 'glm-5.3' || p.model === 'glm-5.3-flash') return true;
-  if (kimiReasoningReplayFamilyDisabled() || !isCustomEndpointProvider(p)) return false;
-  if (reasoningReplayLatchedOff(p)) return false;
-  const family = contextFamilyFor(p.model);
-  if (family === 'kimi-k3') return true;
-  if (glmMinimaxReasoningReplayDisabled()) return false;
-  // GLM + MiniMax families on custom endpoints (owner gap audit #1): the
-  // vendor contracts above. The latch covers a gateway that rejects the field.
-  return GLM_REASONING_FAMILY_RE.test(p.model) || MINIMAX_REASONING_FAMILY_RE.test(p.model);
+/** The GLM-5.3+ family (built-in ids and gateway ids that name it). Pure. */
+export function isGlmReasoningFamily(modelId: string | undefined | null): boolean {
+  return GLM_REASONING_FAMILY_RE.test(String(modelId ?? ''));
 }
-/** Z.AI Preserved Thinking (owner gap audit #1): `clear_thinking: false` turns
- *  the capability ON on the standard API endpoint (the Coding Plan endpoint has
- *  it on by default). The vendor REQUIRES the complete, unmodified
- *  reasoning_content replayed with it — coding-model.ts replaysReasoning()
- *  covers that side. `thinkingOff` (the admin's per-model switch) wins: a model
- *  told not to think gets the existing THINKING_OFF_EXTRA, never this. */
-export function glmPreservedThinkingExtra(modelId: string, thinkingOff?: boolean): Record<string, any> {
-  if (thinkingOff) return {};
-  if (!GLM_REASONING_FAMILY_RE.test(String(modelId ?? ''))) return {};
-  return { thinking: { type: 'enabled', clear_thinking: false } };
+/** The families the 8622cee port added to the replay (GLM-5.3+ / MiniMax M-series). Pure. */
+export function isGlmMinimaxReplayFamily(modelId: string | undefined | null): boolean {
+  const id = String(modelId ?? '');
+  return GLM_REASONING_FAMILY_RE.test(id) || MINIMAX_REASONING_FAMILY_RE.test(id);
+}
+/** Does this provider's assistant history carry reasoning_content back?
+ *  Kimi K3 Preserved Thinking (ticket 22c309f4; gateway Kimi by family since
+ *  build 2026-10-08 Q-2) and — port of public 8622cee — the GLM-5.3 built-ins
+ *  (exact ids) plus custom endpoints whose id names the GLM-5.3+ or MiniMax
+ *  M-series family. Every non-Kimi-built-in path honours the rejection latch. */
+export function replaysReasoning(p: Pick<ProviderConfig, 'model' | 'url' | 'label'>): boolean {
+  if (p.model === 'kimi-k3') return true; // the built-in (and an exact-id custom endpoint) — unchanged
+  if (isGlmMinimaxReplayFamily(p.model)) {
+    if (glmMinimaxReasoningReplayDisabled()) return false;
+    const builtIn = p.model === 'glm-5.3' || p.model === 'glm-5.3-flash';
+    if (!builtIn && !isCustomEndpointProvider(p)) return false;
+    return !reasoningReplayLatchedOff(p);
+  }
+  if (kimiReasoningReplayFamilyDisabled() || !isCustomEndpointProvider(p)) return false;
+  return contextFamilyFor(p.model) === 'kimi-k3' && !reasoningReplayLatchedOff(p);
+}
+/**
+ * Z.AI Preserved Thinking ON (port of public 8622cee): `clear_thinking: false`
+ * on a GLM-family request whose reasoning is being replayed. Mutates `payload`.
+ * Added at REQUEST-BUILD time (buildTurnPayload — the runModelTurn path that
+ * owns the rejection ladder), deliberately NOT in resolveProvider's static
+ * extras the way public did it: one-shot seat calls (seat-call.ts,
+ * helper-completion) gain nothing from it on a single turn and have no
+ * self-heal, so they stay byte-identical. Never applied when the replay is off
+ * (kill switch / latch), when the admin's thinkingOff directive is present, or
+ * when the request asks for thinking disabled. Custom endpoints then go through
+ * applyReasoningEffortHygiene exactly as before (it drops `thinking` unless the
+ * entry says reasoningEffort 'supported').
+ */
+export function applyGlmPreservedThinking(provider: Pick<ProviderConfig, 'model' | 'url' | 'label'>, payload: Record<string, any>): void {
+  if (!isGlmReasoningFamily(provider.model) || !replaysReasoning(provider)) return;
+  if (payload.chat_template_kwargs && typeof payload.chat_template_kwargs === 'object' && payload.chat_template_kwargs.enable_thinking === false) return;
+  const t = payload.thinking;
+  if (t !== undefined && (t === null || typeof t !== 'object')) return; // an unknown shape — leave it alone
+  if (t && t.type === 'disabled') return;
+  payload.thinking = { ...(t ?? { type: 'enabled' }), clear_thinking: false }; // a COPY — provider.extra stays untouched
+}
+/** A 400 that names the clear_thinking parameter (the Preserved-Thinking switch). Pure. */
+export function isClearThinkingRejection(detail: string): boolean {
+  return /clear[_ -]?thinking/i.test(String(detail ?? ''));
+}
+/**
+ * The 8622cee SAFETY NET's trigger: an unclassified 400 on a GLM / MiniMax
+ * request that looks like a PARAMETER / FORMAT complaint (Z.AI answers an
+ * illegal parameter with a generic "1210 / 1214 … parameter" body that need not
+ * name the field) — never a size / quota / content-filter / passback-demand
+ * shape, which removing the replay could not (or must not) fix. Pure.
+ */
+const PRESERVED_FALLBACK_PARAM_RE = /\b(?:param(?:eter)?s?|fields?|argument|attribute|propert(?:y|ies)|schema|format|invalid|unsupported|unrecognized|unknown|not (?:allowed|permitted|supported)|extra)\b|\b121[0-4]\b|参数|非法/i;
+const PRESERVED_FALLBACK_EXCLUDE_RE = /context.?length|too many tokens|maximum context|too large|too long|reduce the (?:length|size)|exceed|max[_ ]?(?:completion[_ ]?)?tokens|rate.?limit|quota|balance|insufficient|\b1261\b|\b1301\b|sensitive|content (?:filter|policy|management)|tools?\b[^\n]{0,40}(?:limit|maximum)|超长|超出|超过/i;
+/** A 400 that NAMES some other request field is about that field, never the replay. */
+const PRESERVED_FALLBACK_OTHER_FIELD_RE = /\b(?:reasoning_effort|max_(?:completion_)?tokens|temperature|top_p|tool_choice|tools?|functions?|stream_options|response_format|prompt_cache_key|cache_control|image_url)\b/i;
+export function isPreservedThinkingSuspect400(detail: string): boolean {
+  const d = String(detail ?? '');
+  if (!d.trim() || !PRESERVED_FALLBACK_PARAM_RE.test(d) || PRESERVED_FALLBACK_EXCLUDE_RE.test(d) || PRESERVED_FALLBACK_OTHER_FIELD_RE.test(d)) return false;
+  if (isReasoningPassbackDemand(d) || REASONING_CONTENT_REQUIRED_RE.test(d)) return false; // stripping would worsen these
+  return true;
 }
 /** A 400 body that REJECTS the replayed reasoning field (an unknown / extra / forbidden field) —
  *  never the opposite complaint ("reasoning_content is missing …"), which stripping would worsen. */
@@ -585,30 +712,41 @@ export function isReasoningContentRejection(detail: string): boolean {
   return REASONING_CONTENT_REJECTION_RE.test(d) && !REASONING_CONTENT_REQUIRED_RE.test(d);
 }
 
-// ── Thinking-mode reasoning PASSBACK demand ──────────────────────────────────
+// ── Thinking-mode reasoning PASSBACK demand (ticket d38d7f7f, 2026-11-14) ────
 // The OPPOSITE polarity from isReasoningContentRejection: a thinking-mode
-// backend that DEMANDS the reasoning bytes be passed back — "The
-// `reasoning_content` in the thinking mode must be passed back to the API."
-// The trigger is an agentic tool-continuation request (messages ending with a
-// tool result) with thinking ENABLED whose assistant tool_calls turns carry no
-// non-empty reasoning_content. The coding loop produces exactly that shape
-// after a mid-run seat failover: the earlier seat's turns were stored without
-// reasoning bytes (it was not a reasoning-replay family), so nothing can be
-// echoed and every resend of the same request fails the same way — the
-// backoff/shrink ladder can never fix it, and continuations that inherit the
-// transcript die too. The documented alternative when the bytes cannot be
-// provided is to run the request thinking-OFF: one corrective retry, latched
-// per (url, model) like the system-first / cache / replay-strip rungs.
+// backend that DEMANDS the reasoning bytes be passed back — the verbatim
+// incident body (probe F against api.deepseek.com, 2026-11-14, the container's
+// own key): "The `reasoning_content` in the thinking mode must be passed back
+// to the API. (request_id: …)". Empirically (probe matrix F/G/H/I/J/K) the
+// trigger is an AGENTIC tool-continuation request — messages that END with a
+// tool result and an assistant tool_calls turn carrying no non-empty
+// reasoning_content — with thinking ENABLED. The coding agent produces exactly
+// that shape after a mid-run coding-seat failover (ticket fe6f0b0b): the
+// original seat's turns were persisted without reasoning bytes to echo (glm's
+// reasoning never reached reasoningStore — replaysReasoning was kimi-only until
+// the 8622cee port; it still is under GLM_MINIMAX_REASONING_REPLAY_DISABLED or
+// a latched rejection), so
+// every failover turn 400s deterministically and the backoff/shrink ladder
+// resends a byte-identical shape until the run dies; continuations inherit the
+// transcript and die again (3 kills in 40 min). The vendor-documented
+// alternative when the bytes cannot be provided is to run the request
+// thinking-OFF (probe H: the identical shape with thinking:{type:'disabled'}
+// answers 200) — one corrective retry, latched per (url, model) exactly like
+// the system-first / cache / kimi-strip precedents.
 const REASONING_PASSBACK_DEMAND_RE = /reasoning[_ -]?content[^\n]{0,120}must be passed back|must be passed back[^\n]{0,60}reasoning[_ -]?content/i;
 /** True when a 400 detail DEMANDS the thinking-mode reasoning_content be passed back (never the extra-field rejection above). */
 export function isReasoningPassbackDemand(detail: string): boolean {
   const d = String(detail ?? '');
   return REASONING_PASSBACK_DEMAND_RE.test(d) && !REASONING_CONTENT_REJECTION_RE.test(d);
 }
-/** Families with NO thinking-off mode (thinking 'disabled' is itself a 400 there) never take the retry. */
+/** glm-5.3 AND glm-5.3-flash have NO thinking-off mode (docs + coding-model.ts: thinking 'disabled' hard-fails there, 400 code 1210 on the flash) — the retry is excluded for those families. */
 export function reasoningPassbackRetryExcluded(p: Pick<ProviderConfig, 'model'>): boolean {
   const fam = contextFamilyFor(p.model);
   return fam === 'glm-5.3' || fam === 'glm-5.3-flash';
+}
+export function reasoningPassbackRetryDisabled(): boolean {
+  const v = String(process.env.REASONING_PASSBACK_THINKING_OFF_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
 }
 const thinkingOffRetryLatched = new Set<string>();
 const thinkingOffLatchKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p.url ?? '').toLowerCase()}::${p.model}`;
@@ -643,14 +781,40 @@ export function stripReasoningContent(messages: any[]): any[] {
  * skipped and `source` is omitted (the pre-fix ProviderConfig shape). Pure
  * (reads the env per call).
  */
+/**
+ * ENG-4 (public 5b8e74c / PR #93): the ProviderConfig window fields for a
+ * registry model — `contextWindowTokens` + `contextWindowSource` — or nothing.
+ * A window the entry PUBLISHES (Detect capabilities probed it → 'probed'; else
+ * the admin declared it → 'declared') always counts; the gateway's /model/info
+ * window counts only when it is what sized the seat (source 'model_info' →
+ * 'gateway' — still an INFERRED source, so the agent loop's learned
+ * size-rejection ceiling keeps capping it, learnContextCharCeiling). Every
+ * other inferred sizing (family / vendor_docs / gateway_family / default)
+ * carries no window, so a coding run there keeps the seat's char budget
+ * exactly. Pure.
+ */
+export function registryContextWindowFields(
+  reg: { contextWindow?: number | null; contextWindowSource?: 'probed' | 'declared' },
+  source: ContextCharsSource | undefined,
+  modelInfoTokens: number | null | undefined,
+): { contextWindowTokens?: number; contextWindowSource?: 'probed' | 'declared' | 'gateway' } {
+  if (typeof reg.contextWindow === 'number' && Number.isFinite(reg.contextWindow) && reg.contextWindow > 0) {
+    return { contextWindowTokens: Math.floor(reg.contextWindow), contextWindowSource: reg.contextWindowSource === 'probed' ? 'probed' : 'declared' };
+  }
+  if (source === 'model_info' && typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
+    return { contextWindowTokens: Math.floor(modelInfoTokens), contextWindowSource: 'gateway' };
+  }
+  return {};
+}
+
 export function registryContextBudget(
   contextWindowTokens: number | undefined | null,
   modelId: string | undefined | null,
   /** audit 2026-10-08 W2-3: the gateway's LiteLLM /model/info max_input_tokens
    *  for this model (gateway-model-info.ts), when the run path read one. */
   modelInfoTokens?: number | null,
-  /** The endpoint's host (endpointHostOf) — keys the vendor-docs table, whose
-   *  windows are per (provider, model). Omitted = that tier is skipped. */
+  /** 2026-11-18: the endpoint's host (endpointHostOf) — keys the vendor-docs
+   *  table, whose windows are per (provider, model). Omitted = that tier is skipped. */
   host?: string | null,
 ): { chars: number; source?: ContextCharsSource } {
   const familyOff = registryContextFamilyDisabled();
@@ -670,48 +834,17 @@ export function registryContextBudget(
   if (typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
     return { chars: registryContextChars(modelInfoTokens), source: 'model_info' };
   }
-  // The vendor's documented window for this id ON THIS HOST beats the id-only gateway table.
-  const vendorTokens = registryContextGatewayFamilyDisabled() ? null : vendorContextWindowFor(modelId, host);
+  // 2026-11-18: the vendor's documented window for this id ON THIS HOST beats the id-only gateway table.
+  const vendorTokens = vendorContextWindowFor(modelId, host);
   if (vendorTokens) return { chars: registryContextChars(vendorTokens), source: 'vendor_docs' };
-  const gw = registryContextGatewayFamilyDisabled() ? null : gatewayContextFamilyFor(modelId);
+  const gw = gatewayContextFamilyFor(modelId);
   if (gw) return { chars: Math.min(REGISTRY_CONTEXT_CHARS_MAX, Math.max(REGISTRY_CONTEXT_CHARS, gw.chars)), source: 'gateway_family' };
   return { chars: REGISTRY_CONTEXT_CHARS, source: 'default' };
 }
 
-/**
- * ENG-4 (2026-11-19): the ProviderConfig window fields for a registry model —
- * `contextWindowTokens` + `contextWindowSource` — or nothing. A window the
- * entry PUBLISHES (Detect capabilities probed it → 'probed'; else the admin
- * declared it → 'declared') always counts; the endpoint's /model/info or GET
- * /models window counts only when it is what sized the seat (source
- * 'model_info' → 'gateway'), and so does the vendor-documented window for this
- * (host, model) (source 'vendor_docs' → 'vendor'). Every guessed sizing
- * (family / gateway_family / default) carries no window, so a coding run there
- * keeps the seat's char budget exactly. Pure.
- */
-export function registryContextWindowFields(
-  reg: { contextWindow?: number | null; contextWindowSource?: 'probed' | 'declared' },
-  source: ContextCharsSource | undefined,
-  modelInfoTokens: number | null | undefined,
-  modelId?: string | null,
-  host?: string | null,
-): { contextWindowTokens?: number; contextWindowSource?: 'probed' | 'declared' | 'gateway' | 'vendor' } {
-  if (typeof reg.contextWindow === 'number' && Number.isFinite(reg.contextWindow) && reg.contextWindow > 0) {
-    return { contextWindowTokens: Math.floor(reg.contextWindow), contextWindowSource: reg.contextWindowSource === 'probed' ? 'probed' : 'declared' };
-  }
-  if (source === 'model_info' && typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
-    return { contextWindowTokens: Math.floor(modelInfoTokens), contextWindowSource: 'gateway' };
-  }
-  if (source === 'vendor_docs') {
-    const vendorTokens = vendorContextWindowFor(modelId, host);
-    if (vendorTokens) return { contextWindowTokens: vendorTokens, contextWindowSource: 'vendor' };
-  }
-  return {};
-}
-
 /** audit 2026-10-08 W2-3: the gateway-published window for a registry model
- *  with NO published contextWindow — null when one is published, under either
- *  kill switch, under jest (unless opted in), or on any failure. */
+ *  with NO published contextWindow — null when one is published, under the
+ *  REGISTRY_CONTEXT_FAMILY kill switch, under jest (unless opted in), or on any failure. */
 async function registryModelInfoTokens(reg: { contextWindow?: number | null; baseUrl?: string; url?: string; apiKey?: string; model: string }): Promise<number | null> {
   try {
     const published = typeof reg.contextWindow === 'number' && Number.isFinite(reg.contextWindow) && reg.contextWindow > 0;
@@ -784,9 +917,31 @@ export function fastSeatProvider(p: ProviderConfig): ProviderConfig {
   // 2026-09-29: a custom-endpoint FAST seat does not inherit the agent seats'
   // reasoning_effort 'max' (parity with the built-in fast seats, which run
   // thinking off); it keeps the max output budget.
-  if (isCustomEndpointProvider(p) && p.extra && 'reasoning_effort' in p.extra) {
-    const { reasoning_effort: _fastEffort, ...restExtra } = p.extra as Record<string, any>;
-    return { ...p, extra: restExtra };
+  // Wave 2 (P1-1): Alibaba MaaS token-plan Qwen3 seats (e.g. dashscope-plan:qwen3.8-flash)
+  // AND DashScope Qwen3 registry entries carrying reasoning_effort default to hybrid thinking
+  // ON unless `enable_thinking: false` is explicitly sent — inject DASHSCOPE_THINKING_OFF_EXTRA
+  // alongside stripping reasoning_effort (honoring FAST_SEAT_QWEN_THINKING_OFF_DISABLED=1).
+  if (isCustomEndpointProvider(p)) {
+    const host = endpointHostOf(p.url);
+    const hasReasoningEffort = Boolean(p.extra && 'reasoning_effort' in p.extra);
+    const isAlibabaMaasQwen = /(?:^|\.)maas\.aliyuncs\.com$/i.test(host) && /^qwen3/i.test(p.model);
+    const isDashScopePlanQwenWithEffort = hasReasoningEffort
+      && /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$/i.test(host)
+      && /^qwen3/i.test(p.model);
+    if (isAlibabaMaasQwen || isDashScopePlanQwenWithEffort) {
+      const { reasoning_effort: _fastEffort, ...restExtra } = (p.extra ?? {}) as Record<string, any>;
+      return {
+        ...p,
+        extra: fastSeatQwenThinkingOffDisabled()
+          ? restExtra
+          : { ...restExtra, ...DASHSCOPE_THINKING_OFF_EXTRA },
+      };
+    }
+    if (hasReasoningEffort) {
+      const { reasoning_effort: _fastEffort, ...restExtra } = p.extra as Record<string, any>;
+      return { ...p, extra: restExtra };
+    }
+    return p;
   }
   if (isDashScopeQwenBuiltInProvider(p) && !fastSeatQwenThinkingOffDisabled()) {
     return { ...p, extra: { ...(p.extra ?? {}), ...DASHSCOPE_THINKING_OFF_EXTRA } };
@@ -804,12 +959,20 @@ export function fastSeatProvider(p: ProviderConfig): ProviderConfig {
  * delegate path sets it for helper-tier workers so a DeepSeek Helper does not
  * run mechanical work at reasoning_effort 'max'.
  */
-export async function resolveProviderForRun(model: string | undefined, userId?: string, opts?: { fastSeat?: boolean }): Promise<ProviderConfig> {
-  const p = await resolveProviderForRunInner(model, userId);
+export async function resolveProviderForRun(
+  model: string | undefined,
+  userId?: string,
+  /** `planRowHoldUntil` (2026-11-25): the caller has JUST seen this plan row's
+   *  quota verdict (epoch ms of the hold's end) and has not armed the breaker
+   *  yet — resolve as if the hold were live, so the turn that discovered the
+   *  spent plan can continue on the same model's pay-as-you-go leg. */
+  opts?: { fastSeat?: boolean; planRowHoldUntil?: number | null },
+): Promise<ProviderConfig> {
+  const p = await resolveProviderForRunInner(model, userId, opts?.planRowHoldUntil ?? null);
   return opts?.fastSeat ? fastSeatProvider(p) : p;
 }
 
-async function resolveProviderForRunInner(model: string | undefined, userId?: string): Promise<ProviderConfig> {
+async function resolveProviderForRunInner(model: string | undefined, userId?: string, planRowHoldHint: number | null = null): Promise<ProviderConfig> {
   if (model && model.includes(':')) {
     try {
       const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
@@ -821,11 +984,29 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
         // — cached per endpoint, awaited ≤ 1.5 s, never throws), then the
         // gateway family table, then the default.
         const modelInfoTokens = await registryModelInfoTokens(reg);
-        const endpointHost = endpointHostOf((reg as { baseUrl?: string }).baseUrl || reg.url);
-        const ctxBudget = registryContextBudget(reg.contextWindow, reg.model, modelInfoTokens, endpointHost);
+        const regHost = endpointHostOf((reg as { baseUrl?: string }).baseUrl || reg.url);
+        const ctxBudget = registryContextBudget(reg.contextWindow, reg.model, modelInfoTokens, regHost);
+        const resolvedWindowTokens: number | undefined = (() => {
+          if (typeof reg.contextWindow === 'number' && Number.isFinite(reg.contextWindow) && reg.contextWindow > 0) {
+            return Math.floor(reg.contextWindow);
+          }
+          if (ctxBudget.source === 'family') {
+            const fam = contextFamilyFor(reg.model);
+            const wt = fam ? resolveProvider(fam).windowTokens : undefined;
+            if (typeof wt === 'number' && wt > 0) return wt;
+          }
+          if (ctxBudget.source === 'model_info' && typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
+            return Math.floor(modelInfoTokens);
+          }
+          if (ctxBudget.source === 'vendor_docs') {
+            const vt = vendorContextWindowFor(reg.model, regHost);
+            if (typeof vt === 'number' && vt > 0) return vt;
+          }
+          return undefined;
+        })();
         // build 2026-10-08 Q-1: the endpoint entry's usdPerMTokIn/Out (when set) prices this spec in the run meter.
         noteRegistryPrice(model.trim(), { in: reg.usdPerMTokIn, out: reg.usdPerMTokOut });
-        return {
+        const planRow: ProviderConfig = {
           url: reg.url,
           apiKey: reg.apiKey,
           model: reg.model,
@@ -840,15 +1021,7 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
           // (customEndpointEffortExtra; a rejected value steps down + latches).
           extra: reg.thinkingOff
             ? { ...THINKING_OFF_EXTRA, ...customEndpointThinkingBudgetExtra(reg.model) }
-            : {
-                ...customEndpointThinkingBudgetExtra(reg.model),
-                ...customEndpointEffortExtra(reg),
-                // Preserved Thinking for GLM-family seats (owner gap audit #1):
-                // clear_thinking false + the reasoning_content replay
-                // (replaysReasoning) — the vendor contract. No-op for every
-                // other family; THINKING_OFF_EXTRA wins when the admin set it.
-                ...glmPreservedThinkingExtra(reg.model, reg.thinkingOff),
-              },
+            : { ...customEndpointThinkingBudgetExtra(reg.model), ...customEndpointEffortExtra(reg) },
           // 2026-09-27: a published context window (tokens, from /models
           // metadata via Detect capabilities) sizes the transcript budget at
           // ~50% of the window (chars ≈ 4/token × 0.5), inside the fleet cap;
@@ -856,11 +1029,12 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
           // id names a known built-in family (audit 2026-10-06 T1-1).
           contextChars: ctxBudget.chars,
           ...(ctxBudget.source ? { contextCharsSource: ctxBudget.source } : {}),
+          ...(resolvedWindowTokens ? { windowTokens: resolvedWindowTokens } : {}),
           // ENG-4: the window itself (tokens) rides along so a CODING run can size
           // to it (agent-profiles.codingContextCharBudget). Only a real window —
           // published on the entry, or the gateway's /model/info answer that sized
           // this seat; never an inferred family guess.
-          ...registryContextWindowFields(reg, ctxBudget.source, modelInfoTokens, reg.model, endpointHost),
+          ...registryContextWindowFields(reg, ctxBudget.source, modelInfoTokens),
           supportsVision: reg.supportsVision,
           // 2026-09-27 seat/provider limits (resolved by the registry:
           // model > endpoint > provider-class default).
@@ -868,6 +1042,47 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
           reasoningEffort: reg.reasoningEffort ?? 'auto',
           ...(reg.providerClass ? { providerClass: reg.providerClass } : {}),
         };
+        // ── A PLAN ROW'S PAY-AS-YOU-GO LEG (owner 2026-11-25) ───────────────
+        // A spec on a coding-plan registry row ('zai-plan:glm-5.3') whose plan
+        // window is spent used to have nowhere to go but the seat's fallback —
+        // a DIFFERENT model. While that plan's quota hold is live (the shared
+        // state row, or this process's own breaker on the plan row) and the
+        // vendor's direct API lists the model, the SAME seat spec is served on
+        // the direct endpoint with the direct key; it returns to the plan row
+        // by itself when the hold lapses. Everything else about the provider
+        // (flags, limits, context budget) is the registry entry's. Null in
+        // every other case and under PLAN_ROW_DIRECT_LEG_DISABLED=1 — then this
+        // is the plan row, byte-identical to before. This ONE seam covers the
+        // lead loops, workers, helper and capability seats alike.
+        const breakerHold = providerCooldownIsQuotaHold(planRow.label) ? providerCooldownUntil(planRow.label) : null;
+        const hintHold = typeof planRowHoldHint === 'number' && planRowHoldHint > Date.now() ? planRowHoldHint : null;
+        const localHold = breakerHold !== null && hintHold !== null ? Math.max(breakerHold, hintHold) : (breakerHold ?? hintHold);
+        const payg = await servingPlanRegistryDirectLeg(planRow.spec, { localHoldUntil: localHold });
+        if (payg) {
+          const sameModel = payg.model === reg.model;
+          // cac38620 (2026-12-07): count the PAYG serving on the provider's
+          // per-leg request counters — the providers view's
+          // plan/directRequestsToday read a hard 0 because plan-row
+          // resolutions (the majority of laddered traffic) never counted.
+          servingPlanNoteRequest(payg.envKey, 'direct');
+          return {
+            ...planRow,
+            url: payg.url,
+            apiKey: payg.apiKey,
+            model: payg.model,
+            label: `${reg.label} pay-as-you-go (custom endpoint)`,
+            ...(sameModel ? {} : {
+              extra: reg.thinkingOff
+                ? { ...THINKING_OFF_EXTRA, ...customEndpointThinkingBudgetExtra(payg.model) }
+                : { ...customEndpointThinkingBudgetExtra(payg.model), ...customEndpointEffortExtra(reg) },
+            }),
+            planRowDirectLeg: { envKey: payg.envKey, planModel: payg.planModel, holdUntil: payg.holdUntil },
+          };
+        }
+        // cac38620: the plan row itself serves — count it on the provider's
+        // plan leg (no-op unless the provider's ladder is enabled).
+        servingPlanNoteRequest(planSpecEnvKeyOf(planRow.spec) ?? undefined, 'plan');
+        return planRow;
       }
       // A colon-spec that misses the registry must SAY what it falls back to
       // and why — the silent version of this fallback hid the 68b1aba3
@@ -875,7 +1090,24 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
       logger.warn(`resolveProviderForRun: custom-endpoint spec "${model}" did not resolve to an enabled chat-capable registry model (${reg ? `the model entry is registered as a ${reg.kind ?? 'non-chat'} model, not a chat model` : 'no enabled registry row / model entry'}) — falling back to built-in ${normalizeCodingModel(model)}`, { source: 'run-model-turn' });
     } catch { /* registry unavailable → built-ins */ }
   }
-  return resolveProvider(normalizeCodingModel(model));
+  const builtIn = resolveProvider(normalizeCodingModel(model));
+  // ── AI SERVING PLANS (ticket 255b8910): the plan→direct quota ladder. The
+  //    built-in table's env key is re-keyed to the operator's coding-plan key
+  //    while the plan's quota holds, flipping to the direct pay-as-you-go key
+  //    of the SAME provider on a classified quota/401/billing rejection and
+  //    back when the quota window rolls. Every resolution path (coding lead,
+  //    capability seats via seat-call, utility, helper, pickLeadFallback's
+  //    servability probe) funnels through this ONE seam. Dark by default: no
+  //    config row (or SERVING_PLANS_DISABLED=1) returns the provider
+  //    byte-identical; an unregistered hook (unit tests) is a no-op — see
+  //    serving-plans-hook.ts for why this is a leaf import, not the service.
+  const laddered = await servingPlanApply(builtIn);
+  if (laddered !== builtIn) {
+    const envKey = typeof builtIn.envKey === 'string' ? builtIn.envKey : '';
+    const leg = servingPlanLastLeg(envKey)?.leg;
+    if (envKey && (leg === 'plan' || leg === 'direct')) servingPlanNoteRequest(envKey, leg);
+  }
+  return laddered;
 }
 
 /**
@@ -986,6 +1218,9 @@ export interface StreamedToolCall {
   /** The name exactly as the model emitted it when it differs from `name`
    *  (tool-scope.ts disambiguation) — replayed verbatim in the assistant record. */
   emittedName?: string;
+  /** Provider-specific metadata on a tool_call (e.g. Google Gemini's
+   *  `extra_content.google.thought_signature`, required on subsequent turns). */
+  extraContent?: Record<string, any>;
 }
 
 export interface TurnResult {
@@ -1017,7 +1252,7 @@ export interface TurnResult {
    *            severed the connection mid-payload. Any tool call still in
    *            `toolCalls` was built from a partial delta run and its
    *            arguments may be arbitrarily short (measured 17/39/41/67/84
-   *            byte cuts on the llm-exampleorg custom-endpoint path).
+   *            byte cuts on the llm-cql custom-endpoint path).
    *  `undefined`: the provider never uses the sentinel on this path (some
    *            LiteLLM configs just close), or this TurnResult was synthesized
    *            by a caller. Callers must treat undefined as "no information"
@@ -1406,7 +1641,7 @@ export function sanitizeMessages(messages: any[]): any[] {
 // injected one) made custom endpoints OMIT reasoning_effort/thinking unless the
 // registry entry said 'supported'. That silently ran every gateway-backed seat
 // at the gateway's DEFAULT effort (TB 2.1 bench probe on
-// exampleorg-litellm:api-optimize-zai-glm-5.3: 2,841 reasoning tokens with nothing
+// cql-litellm:api-optimize-zai-glm-5.3: 2,841 reasoning tokens with nothing
 // sent vs 5,525 at 'max'), and gave only glm-5.x / kimi-k3 more than the
 // 16,384 default output cap.
 //
@@ -1433,11 +1668,57 @@ export type ReasoningEffortLatch = 'none' | 'omit' | 'xhigh' | 'high' | 'medium'
 export const REASONING_EFFORT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low'] as const;
 const reasoningEffortLatches = new Map<string, ReasoningEffortLatch>();
 const reasoningLatchKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p.url ?? '').toLowerCase()}::${p.model}`;
+// Durable mirror (ticket d1a7676a, 2026-12-02 — the system-first.ts / 5809b75f
+// pattern, sibling leaf ./effort-latch.ts): the latch used to be PROCESS-LOCAL,
+// so every fresh coding worker (the fleet flips colors every few hours)
+// re-bought the same live 400 to re-learn a value another process already
+// knew — 21 rows / 17 distinct hours in the ticket's own 24 h window, volume
+// tracking worker-boot cadence. Now a fresh process INHERITS the latch: see
+// ensureReasoningEffortLatchesHydrated (called once per turn, bounded,
+// fail-open).
+let effortLatchHydration: Promise<void> | null = null;
+const VALID_EFFORT_LATCH_VALUES: ReadonlySet<string> = new Set<string>(['none', 'omit', 'xhigh', 'high', 'medium', 'low']);
+/**
+ * Hydrate the durable effort latch into this process ONCE (idempotent,
+ * best-effort, never throws, bounded 750 ms — the effort-latch.ts contract).
+ * A miss (no redis / timeout / error) clears the memo so a LATER turn
+ * retries; the miss itself costs exactly the pre-d1a7676a behaviour: this
+ * process pays its one rejection and latches locally.
+ */
+export function ensureReasoningEffortLatchesHydrated(): Promise<void> {
+  if (effortLatchHydration) return effortLatchHydration;
+  effortLatchHydration = (async () => {
+    try {
+      const entries = await effortLatchReadAll();
+      // Shape-detect the miss (a queued-forever read resolves undefined, not a
+      // throw — the system-first reviewer-B1 lesson): never memoize a miss.
+      if (!entries) { effortLatchHydration = null; return; }
+      for (const [k, v] of Object.entries(entries)) {
+        if (VALID_EFFORT_LATCH_VALUES.has(v)) reasoningEffortLatches.set(k, v as ReasoningEffortLatch);
+      }
+    } catch {
+      effortLatchHydration = null;
+    }
+  })();
+  return effortLatchHydration;
+}
 export function reasoningEffortLatch(p: Pick<ProviderConfig, 'url' | 'model'>): ReasoningEffortLatch | undefined {
   return reasoningEffortLatches.get(reasoningLatchKey(p));
 }
-export function latchReasoningEffort(p: Pick<ProviderConfig, 'url' | 'model'>, v: ReasoningEffortLatch): void {
-  reasoningEffortLatches.set(reasoningLatchKey(p), v);
+export function latchReasoningEffort(p: Pick<ProviderConfig, 'url' | 'model'> & { label?: string }, v: ReasoningEffortLatch): void {
+  const key = reasoningLatchKey(p);
+  reasoningEffortLatches.set(key, v);
+  // Mirror to Redis so the NEXT process inherits this instead of re-buying the
+  // 400 (d1a7676a). CUSTOM-ENDPOINT seats only — the 5809b75f review-N1
+  // doctrine: the ladder's classifier is deliberately broad, and a
+  // mis-classified 400 on a frontier provider must cost ONE process, not a
+  // 90-day fleet-wide effort downgrade. (The apply side is scoped the same
+  // way: applyReasoningEffortHygiene no-ops for non-custom endpoints.)
+  // Fire-and-forget: a redis failure must never touch the turn, and the
+  // in-memory latch already holds for this process.
+  if (String(p.label ?? '').endsWith('(custom endpoint)')) {
+    void effortLatchWrite(key, v).catch(() => { /* best-effort mirror */ });
+  }
 }
 export function reasoningEffortNoneLatched(p: Pick<ProviderConfig, 'url' | 'model'>): boolean {
   return reasoningEffortLatch(p) === 'none';
@@ -1445,9 +1726,13 @@ export function reasoningEffortNoneLatched(p: Pick<ProviderConfig, 'url' | 'mode
 export function latchReasoningEffortNone(p: Pick<ProviderConfig, 'url' | 'model'>): void {
   latchReasoningEffort(p, 'none');
 }
-export function __resetReasoningEffortLatchForTests(): void { reasoningEffortLatches.clear(); }
-/** The exact provider phrasing (shared with seat-invalid-request.ts's classifier). */
-export const REASONING_EFFORT_REJECTION_RE = /reasoning[_ -]?effort[^.]{0,160}(not supported|unsupported|not allowed|invalid|unknown)|(not supported|unsupported|unknown|unrecognized|invalid)[^.]{0,80}reasoning[_ -]?effort|use \/v1\/responses or set reasoning[_ -]?effort/i;
+export function __resetReasoningEffortLatchForTests(): void {
+  reasoningEffortLatches.clear();
+  effortLatchHydration = null; // a test simulating a FRESH process re-learns from Redis
+}
+/** The exact provider phrasing (shared with seat-invalid-request.ts's classifier).
+ *  Includes Google Gemini's per-model thinking-level rejection ("Thinking level XHIGH is not supported for this model"). */
+export const REASONING_EFFORT_REJECTION_RE = /reasoning[_ -]?effort[^.]{0,160}(not supported|unsupported|not allowed|invalid|unknown)|(not supported|unsupported|unknown|unrecognized|invalid)[^.]{0,80}reasoning[_ -]?effort|thinking[_ -]?level[^.]{0,120}(not supported|unsupported|not allowed|invalid)|use \/v1\/responses or set reasoning[_ -]?effort/i;
 /** Effort cannot ride WITH function tools at all (gpt-6-astra via LiteLLM) → 'none'. */
 const EFFORT_WITH_TOOLS_RE = /use \/v1\/responses or set reasoning[_ -]?effort|function tools with reasoning[_ -]?effort|reasoning[_ -]?effort[^.]{0,80}\b(?:with|and)\s+(?:function\s+)?tools/i;
 /** The server does not know the parameter at all → 'omit'. */
@@ -1497,6 +1782,9 @@ const MAX_OUTPUT_FAMILIES: ReadonlyArray<readonly [RegExp, number]> = [
   [/(?:^|[^a-z0-9])deepseek/i, 393_216],
   [/(?:^|[^a-z0-9])qwen3/i, 131_072],
   [/(?:^|[^a-z0-9])kimi-k3(?![a-z0-9])/i, 262_144],
+  // 2026-11-30 live-probed frontier maximums (both reject 131072 > 128000):
+  [/(?:^|[^a-z0-9])claude/i, 128_000],
+  [/(?:^|[^a-z0-9])gpt[-_ ]?[5-9](?![0-9])/i, 128_000],
 ];
 export const CUSTOM_ENDPOINT_DEFAULT_MAX_OUTPUT = 131_072;
 /** @deprecated 2026-09-29 — the pre-max-output budget for always-thinking families; kept for readers of old telemetry. */
@@ -1632,9 +1920,26 @@ function estimatePromptTokens(messages: any[]): number {
   return Math.ceil(chars / 3);
 }
 
-/** The payload key a provider takes its output cap under (Kimi K3: max_completion_tokens). */
+/** The payload key a provider takes its output cap under (Kimi K3 & OpenAI GPT-5+: max_completion_tokens). */
 function outputCapKey(payload: Record<string, any>): 'max_tokens' | 'max_completion_tokens' {
   return payload.max_completion_tokens !== undefined && payload.max_tokens === undefined ? 'max_completion_tokens' : 'max_tokens';
+}
+
+// ── max_completion_tokens latch (2026-11-30, frontier API providers) ─────────
+// OpenAI GPT-5+ / GPT-6+ / o-series reject `max_tokens` on /chat/completions
+// ("Unsupported parameter: 'max_tokens' is not supported with this model. Use
+// 'max_completion_tokens' instead."). Once seen, latch per (url, model) so
+// both runModelTurn and helper-completion send `max_completion_tokens` up front.
+const maxCompletionTokensModels = new Set<string>();
+const maxCompletionTokensKey = (p: Pick<ProviderConfig, 'url' | 'model'>) => `${String(p.url ?? '').toLowerCase()}::${p.model}`;
+export function usesMaxCompletionTokens(p: Pick<ProviderConfig, 'url' | 'model'>): boolean {
+  return maxCompletionTokensModels.has(maxCompletionTokensKey(p));
+}
+export function latchMaxCompletionTokens(p: Pick<ProviderConfig, 'url' | 'model'>): void {
+  maxCompletionTokensModels.add(maxCompletionTokensKey(p));
+}
+export function __resetMaxCompletionTokensLatchForTests(): void {
+  maxCompletionTokensModels.clear();
 }
 
 /** Strip / pin the reasoning params on a custom-endpoint payload. Mutates `payload`. Pure otherwise. */
@@ -1681,6 +1986,98 @@ export function capToolsForProvider(provider: ProviderConfig, tools: any[] | und
   return trimToolsToLimit(tools, limit).tools;
 }
 
+/** Google Gemini's documented sentinel for historical / cross-model function
+ *  calls that predate or did not originate from a Gemini thinking turn. */
+export const GEMINI_SKIP_THOUGHT_SIGNATURE = 'skip_thought_signature_validator';
+
+/** True when the provider targets Google Gemini (direct API or gateway-routed
+ *  `gemini-*` model) whose OpenAI-compat endpoint requires `extra_content.google.thought_signature`
+ *  on replayed assistant `tool_calls`. Pure. */
+export function isGeminiToolSignatureProvider(provider: Pick<ProviderConfig, 'url' | 'model'>): boolean {
+  const host = endpointHostOf(provider.url);
+  if (host === 'generativelanguage.googleapis.com') return true;
+  return /(?:^|[/:])gemini-/i.test(String(provider.model ?? ''));
+}
+
+/**
+ * Normalize provider-specific `extra_content` on assistant `tool_calls` for
+ * the target provider (non-mutating; returns the original array when nothing
+ * changes).
+ *  - Gemini providers: preserve real `extra_content` verbatim; for assistant
+ *    turns whose `tool_calls` have NO `thought_signature` (migrated from
+ *    another model or pre-fix checkpoint), attach Google's documented
+ *    `skip_thought_signature_validator` sentinel so Gemini does not 400.
+ *  - Non-Gemini providers: strip `extra_content` so strict validators (OpenAI,
+ *    Anthropic, Z.AI, Moonshot) never reject a turn after failover from Gemini.
+ */
+export function normalizeToolCallExtraContentForProvider(
+  provider: Pick<ProviderConfig, 'url' | 'model'>,
+  messages: any[],
+): any[] {
+  if (!Array.isArray(messages) || messages.length === 0) return messages;
+  const gemini = isGeminiToolSignatureProvider(provider);
+  let changed = false;
+  const out = messages.map((m) => {
+    if (!m || m.role !== 'assistant' || !Array.isArray(m.tool_calls) || m.tool_calls.length === 0) return m;
+    if (gemini) {
+      const hasSig = m.tool_calls.some((tc: any) => typeof tc?.extra_content?.google?.thought_signature === 'string' && tc.extra_content.google.thought_signature.length > 0);
+      if (hasSig) return m;
+      changed = true;
+      return {
+        ...m,
+        tool_calls: m.tool_calls.map((tc: any) => ({
+          ...tc,
+          extra_content: {
+            ...(tc?.extra_content && typeof tc.extra_content === 'object' ? tc.extra_content : {}),
+            google: {
+              ...(tc?.extra_content?.google && typeof tc.extra_content.google === 'object' ? tc.extra_content.google : {}),
+              thought_signature: GEMINI_SKIP_THOUGHT_SIGNATURE,
+            },
+          },
+        })),
+      };
+    }
+    const hasExtra = m.tool_calls.some((tc: any) => tc && typeof tc === 'object' && 'extra_content' in tc);
+    if (!hasExtra) return m;
+    changed = true;
+    return {
+      ...m,
+      tool_calls: m.tool_calls.map((tc: any) => {
+        if (!tc || typeof tc !== 'object' || !('extra_content' in tc)) return tc;
+        const { extra_content: _ec, ...rest } = tc;
+        return rest;
+      }),
+    };
+  });
+  return changed ? out : messages;
+}
+
+/**
+ * Keep Google Gemini's leading `systemInstruction` byte-stable across turns for
+ * implicit prompt caching (audit 2026-12-02: Gemini's OpenAI-compat endpoint
+ * hoists EVERY `role: 'system'` message into `systemInstruction` at token 0, so
+ * per-step trailing system notes like `[HARNESS CLOCK]`, `<evidence-ledger>`,
+ * and `<plan>` invalidated 100% of cached prompt tokens on every turn).
+ *
+ * Non-mutating; only touches non-leading (`idx > 0`) `role: 'system'` entries
+ * on Gemini providers, demoting them to `role: 'user'` at their original
+ * trailing position. Non-Gemini providers and transcripts with only a leading
+ * system message return the input reference unchanged.
+ */
+export function stabilizeGeminiPrefixMessages(
+  provider: Pick<ProviderConfig, 'url' | 'model'>,
+  messages: any[],
+): any[] {
+  if (!Array.isArray(messages) || messages.length <= 1) return messages;
+  if (!isGeminiToolSignatureProvider(provider)) return messages;
+  let hasMidSystem = false;
+  for (let i = 1; i < messages.length; i++) {
+    if (messages[i]?.role === 'system') { hasMidSystem = true; break; }
+  }
+  if (!hasMidSystem) return messages;
+  return messages.map((m, i) => (i > 0 && m?.role === 'system' ? { ...m, role: 'user' } : m));
+}
+
 /**
  * The request body ONE streamed turn sends — the seat's fixed extras, the
  * provider's omitParams, the tool list (capped for the provider), and (custom
@@ -1688,9 +2085,13 @@ export function capToolsForProvider(provider: ProviderConfig, tools: any[] | und
  * the Test button exercises the REAL shape (tools + effort), not a bare ping.
  */
 export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], tools: any[] | undefined): Record<string, any> {
+  const providerMessages = stabilizeGeminiPrefixMessages(
+    provider,
+    normalizeToolCallExtraContentForProvider(provider, sanitized),
+  );
   const payload: any = {
     model: provider.model,
-    messages: sanitized,
+    messages: providerMessages,
     max_tokens: 16384,
     stream: true,
     // Ask for token usage on the final stream chunk (OpenAI-compatible).
@@ -1700,6 +2101,10 @@ export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], too
     ...provider.extra,
   };
   for (const k of provider.omitParams ?? []) delete payload[k];
+  if (usesMaxCompletionTokens(provider) && payload.max_tokens !== undefined && payload.max_completion_tokens === undefined) {
+    payload.max_completion_tokens = payload.max_tokens;
+    delete payload.max_tokens;
+  }
   // 2026-09-29: a cap / context window the provider NAMED in an earlier 400
   // (runModelTurn's budget ladder) clamps every later turn in this process —
   // the model runs at its real maximum instead of re-paying the rejection.
@@ -1716,7 +2121,7 @@ export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], too
     if (capped !== tools) {
       // The trim is designed behaviour (the endpoint's tool cap), so it is an
       // info line ONCE per (endpoint, model) per process — it fired at warn on
-      // EVERY capped turn (161 rows / 2 h on the exampleorg-litellm seats). The agent
+      // EVERY capped turn (161 rows / 2 h on the cql-litellm seats). The agent
       // loop's tool_list_trimmed metric still counts every run; this fires
       // for callers that sent an over-limit list straight in.
       const key = `${provider.url}|${provider.model}`;
@@ -1728,6 +2133,10 @@ export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], too
     payload.tools = capped;
     payload.tool_choice = 'auto';
   }
+  // Port of public 8622cee: GLM Preserved Thinking (clear_thinking:false) rides
+  // the request whenever the reasoning replay is live for this provider — BEFORE
+  // the hygiene, so a custom endpoint keeps today's `thinking` rule exactly.
+  applyGlmPreservedThinking(provider, payload);
   applyReasoningEffortHygiene(provider, payload);
   return payload;
 }
@@ -1753,10 +2162,32 @@ export async function drainAxiosErrorBody(err: any): Promise<string> {
     if (d && typeof d === 'object' && typeof d.on === 'function') {
       bodyText = await new Promise<string>((resolve) => {
         let acc = '';
-        const t = setTimeout(() => resolve(acc), 1500);
-        d.on('data', (c: any) => { acc += String(c); if (acc.length > 2000) { clearTimeout(t); resolve(acc); } });
-        d.on('end', () => { clearTimeout(t); resolve(acc); });
-        d.on('error', () => { clearTimeout(t); resolve(acc); });
+        let settled = false;
+        const finishDrain = (destroyStream: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          try {
+            d.removeListener?.('data', onData);
+            d.removeListener?.('end', onEnd);
+            d.removeListener?.('error', onErr);
+          } catch { /* ignore */ }
+          if (destroyStream) {
+            try { d.destroy?.(); } catch { /* ignore */ }
+          }
+          resolve(acc);
+        };
+        const onData = (c: any) => {
+          acc += String(c);
+          if (acc.length > 2000) finishDrain(true);
+        };
+        const onEnd = () => finishDrain(false);
+        const onErr = () => finishDrain(false);
+        const t = setTimeout(() => finishDrain(true), 1500);
+        t.unref?.();
+        d.on('data', onData);
+        d.on('end', onEnd);
+        d.on('error', onErr);
       });
     } else if (typeof d === 'string') bodyText = d;
     else if (d) { try { bodyText = JSON.stringify(d); } catch { /* circular — stays empty */ } }
@@ -1787,8 +2218,122 @@ export async function drainAxiosErrorBody(err: any): Promise<string> {
 export interface ModelTurnOptions {
   /** Token-idle stall bound (ms). Unset ⇒ no watchdog (the socket timeout alone, as before). */
   stallMs?: number;
-  /** Roadmap SEC-6: the seat / role making the call, for telemetry export only (gen_ai span + Langfuse generation). */
+  /**
+   * FIRST-BYTE bound (ms) — the pre-header wait. Unset ⇒ the default rule
+   * (`firstByteBoundMs`): a CUSTOM endpoint gets CUSTOM_FIRST_BYTE_MS_DEFAULT,
+   * a built-in provider keeps today's behaviour (none). Explicit 0 disables it
+   * for this turn. See the block comment at its use in `runModelTurn`.
+   */
+  firstByteMs?: number;
+  /** Roadmap SEC-6 (public b32a666): the seat / role making the call, for telemetry export only (gen_ai span + Langfuse generation). */
   seat?: string;
+  /**
+   * Ticket a63a0c1f (defect 2): when set, this predicate reports whether the
+   * ONLY live cancel signal is a caller-side SOFT budget cut (a chat
+   * foreground-budget model-beat cut) — as opposed to a user Stop or any hard
+   * caller abort. While it returns true AND tool-call ARGUMENT bytes are
+   * actively arriving, `runModelTurn` holds the cut for up to
+   * `toolArgCompletionGraceMs` so an in-flight write-tool payload (a
+   * patch_canvas / update_canvas / create_document argument) can COMPLETE
+   * instead of being discarded mid-argument (a no_complete_payload discard
+   * that re-pays the whole stream in a turn_continuation).
+   *
+   * Unset ⇒ every cancel behaves exactly as before: abort at once.
+   */
+  cancelIsSoft?: () => boolean;
+  /** Bounded completion grace (ms) granted while `cancelIsSoft` is true and
+   *  argument bytes are actively streaming. 0/undefined ⇒ no grace. */
+  toolArgCompletionGraceMs?: number;
+}
+
+/**
+ * Ticket a63a0c1f: how recent the newest tool-call argument byte must be for
+ * the stream to count as ACTIVELY streaming (and earn the bounded completion
+ * grace). A healthy mid-argument stream emits deltas every few hundred ms; a
+ * gap past this window means the stream is stalled (or moved on to content),
+ * and a stalled stream should be cut, not graced. Generous on purpose — a
+ * provider-side hiccup mid-payload must not discard a 50 KB argument.
+ */
+export const TOOL_ARG_ACTIVE_WINDOW_MS = 5_000;
+
+/**
+ * The FIRST-BYTE (pre-header) bound for a CUSTOM endpoint seat.
+ *
+ * WHY (2026-11-12 Cloudflare-524 burst, measured on the prod box):
+ * `llm.example.test` sits behind Cloudflare, whose Proxy Read Timeout is 120 s. An
+ * identical non-streaming payload to the SAME LiteLLM completed in 93 802 ms on
+ * the tailnet origin but came back **HTTP 524 at 125 092 ms** through the edge,
+ * and EVERY production 524 row was this shape (one coding lane paid 22 of them
+ * in an hour, each a >120 s silent wait before the seat failover). The turn's own
+ * axios timeout is 290–600 s, so the harness never owned the deadline: the edge
+ * cut it, with an opaque status and an untagged log row.
+ *
+ * 90 s sits under the edge's measured cut with 30 s of margin and is ~23x the
+ * worst TTFT measured on the real coding shape (100 k-char prompt + 239 tools +
+ * reasoning_effort max: 3 869 ms headers, 3 643 ms longest gap) and ~20x the
+ * per-hop floor on every path (public 2.7–4.1 s, tailnet 2.2 s, provider-direct
+ * 3.0–5.1 s), so it does not cut healthy turns.
+ *
+ * Tuning: CUSTOM_ENDPOINT_FIRST_BYTE_MS=<ms> (a slow self-hosted endpoint);
+ * CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED=1 restores the previous behaviour exactly.
+ */
+export const CUSTOM_FIRST_BYTE_MS_DEFAULT = 90_000;
+/** Direct first-party frontier APIs (Google Gemini, Anthropic, OpenAI) do not
+ *  sit behind Cloudflare's 120 s HTTP 524 proxy timeout and legitimately take
+ *  >90 s of prefill + thinking before emitting headers on cold 150K–300K-token
+ *  prompts (prod 2026-12-02: 13 false EFIRSTBYTE failovers on gemini-4-neon).
+ *  180 s stays well under the 290 s axios timeout so genuinely hung sockets
+ *  still trigger EFIRSTBYTE failover cleanly. */
+export const DIRECT_FRONTIER_FIRST_BYTE_MS_DEFAULT = 180_000;
+
+const DIRECT_FRONTIER_HOSTS = new Set([
+  'generativelanguage.googleapis.com',
+  'api.anthropic.com',
+  'api.openai.com',
+]);
+
+export function isDirectFrontierApiUrl(url: string | null | undefined): boolean {
+  if (!url) return false;
+  try {
+    return DIRECT_FRONTIER_HOSTS.has(new URL(url).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+export function firstByteBoundMs(provider: Pick<ProviderConfig, 'label'> & { url?: string }, explicitMs?: number): number | undefined {
+  // ── AXIS 1: an explicit per-turn bound wins (including 0 = off).
+  if (explicitMs !== undefined) return Number.isFinite(explicitMs) && explicitMs > 0 ? explicitMs : undefined;
+  // ── AXIS 2: env kill switch, then the custom-endpoint rule.
+  if (process.env.CUSTOM_ENDPOINT_FIRST_BYTE_DISABLED === '1') return undefined;
+  if (!isCustomEndpointProvider(provider)) return undefined;
+  const raw = Number(process.env.CUSTOM_ENDPOINT_FIRST_BYTE_MS);
+  if (Number.isFinite(raw) && raw > 0) return raw;
+  return isDirectFrontierApiUrl(provider.url) ? DIRECT_FRONTIER_FIRST_BYTE_MS_DEFAULT : CUSTOM_FIRST_BYTE_MS_DEFAULT;
+}
+
+/**
+ * The named rejection a first-byte expiry raises (helper-seat.ts routes it to FAILOVER,
+ * never 'cancelled'). `callerClamped` (fdd7796f, 2026-12-04) marks a cut at a
+ * CALLER-SUPPLIED bound (opts.firstByteMs — the chat foreground budget's clamp since
+ * 8e81002f), not the seat's own operator default (90 s custom / 180 s frontier): the
+ * budget ran out before the provider STARTED, which is not dead-primary evidence, so
+ * the message carries FIRST_BYTE_CALLER_CLAMP_MARKER and helper-seat.ts words it as
+ * its own class (`FBTIMEOUT (clamped at N ms)`) that the seat breaker never counts —
+ * a healthy-but-slow seat (documented 7–36 s TTFT) cut at 10–20 s of a spent budget
+ * must not be quarantined as 'down' across all lanes. The failover lane is unchanged
+ * (any non-null class fails over); the provider cooldown still counts the strike.
+ */
+export const FIRST_BYTE_CALLER_CLAMP_MARKER = "cut at the caller's first-byte clamp";
+export function firstByteTimeoutError(provider: Pick<ProviderConfig, 'label' | 'model'>, firstByteMs: number, callerClamped = false): Error {
+  const err: any = new Error(
+    `EFIRSTBYTE: ${provider.label} (${provider.model}) sent no response headers within ${firstByteMs} ms — the gateway/upstream never started the turn`
+      + (callerClamped ? ` (${FIRST_BYTE_CALLER_CLAMP_MARKER}: the seat never saw its own first-byte default)` : ''),
+  );
+  err.code = 'EFIRSTBYTE';
+  err.firstByteMs = firstByteMs;
+  if (callerClamped) err.callerClamped = true;
+  return err;
 }
 
 /** The watchdog's poll cadence: ≤ 15 s, and fine enough (stall/4) for a short bound. Pure. */
@@ -1797,9 +2342,10 @@ export function streamStallPollMs(stallMs: number): number {
 }
 
 /**
- * One model turn. Roadmap SEC-6: every turn is exported as one GenAI model
- * call (utils/telemetry traceModelCall — usage, cost, latency, finish reason,
- * seat) when telemetry export is configured; a bare pass-through otherwise.
+ * One model turn. Roadmap SEC-6 (public b32a666 / #102): every turn is exported
+ * as one GenAI model call (utils/telemetry traceModelCall — usage, cost,
+ * latency, finish reason, seat) when telemetry export is configured; a bare
+ * pass-through otherwise (no scope, no record, no timer).
  */
 export function runModelTurn(
   provider: ProviderConfig,
@@ -1839,7 +2385,8 @@ async function runModelTurnUntraced(
   //    system message must be first" because the agent loop pushes its
   //    per-turn [HARNESS CLOCK] note as a trailing system message after the
   //    user turn (the logged fingerprint: system:53440 user:2407 system:265 —
-  //    265 chars is exactly buildCodingClockNote). A backend that has ALREADY
+  //    265 chars is exactly buildCodingClockNote at the time; ticket
+  //    460cef8f later appended the numeric UTC offset). A backend that has ALREADY
   //    rejected the order is LATched (system-first.ts; the latch is DURABLE in
   //    Redis since ticket 5809b75f, so a restarted process inherits it rather
   //    than re-buying the 400), so every later turn pays this pre-dispatch
@@ -1859,6 +2406,12 @@ async function runModelTurnUntraced(
   // 400. Idempotent (one Redis read per process), best-effort, and awaited so
   // the pre-dispatch merge below can actually see it on this very turn.
   if (!systemFirstNormalizeDisabled()) await ensureSystemFirstLatchHydrated();
+  // Durable effort-latch hydration (ticket d1a7676a — the same 5809b75f shape,
+  // sibling leaf ./effort-latch.ts): a fresh worker process INHERITS the
+  // reasoning-effort value an earlier process learned, so its FIRST request
+  // for a rejecting custom endpoint never re-buys the live 400. Idempotent
+  // (one bounded Redis read per process), best-effort, fail-open.
+  await ensureReasoningEffortLatchesHydrated();
   if (!systemFirstNormalizeDisabled() && systemFirstLatched(provider)) {
     const hoisted = hoistSystemMessages(sanitized);
     if (hoisted.changed) {
@@ -1921,11 +2474,75 @@ async function runModelTurnUntraced(
   // finishReason 'cancelled' and bails without persisting the partial turn.
   const abort = new AbortController();
   let cancelPoll: ReturnType<typeof setInterval> | undefined;
+  // ── Ticket a63a0c1f (defect 2): bounded completion grace for actively-
+  //    streaming tool-call ARGUMENT bytes. The observed shape (chat 39722782,
+  //    2026-12-06): a mid-loop foreground-budget model-beat cut fires while the
+  //    model is still streaming a 24-53 KB update_canvas JSON argument; the cut
+  //    destroys the stream, EVERY accumulated argument byte is discarded
+  //    (fr=cancelled verdict=no_complete_payload), and the turn splits into a
+  //    background continuation that re-reads the canvas and re-streams the whole
+  //    payload — 2x tokens and 2-5 min latency per edit. When the ONLY live
+  //    cancel signal is SOFT (`opts.cancelIsSoft`, a budget beat — never a user
+  //    Stop, which must stay immediate per the 2026-07-19 owner complaint) AND
+  //    argument bytes arrived within TOOL_ARG_ACTIVE_WINDOW_MS, we hold the cut
+  //    for up to `opts.toolArgCompletionGraceMs` so the payload can COMPLETE.
+  //    Unset opts ⇒ toolArgGraceActive() is always false ⇒ byte-identical
+  //    behaviour to before: abort at once.
+  let lastToolArgDeltaAt = 0;
+  let toolArgGraceDeadlineAt: number | undefined;
+  const toolArgGraceActive = (): boolean => {
+    const graceMs = opts?.toolArgCompletionGraceMs;
+    if (!graceMs || graceMs <= 0) return false;
+    if (!opts?.cancelIsSoft || !opts.cancelIsSoft()) return false; // hard cancel (user Stop) — no grace
+    if (lastToolArgDeltaAt === 0) return false; // no argument bytes yet — nothing mid-argument to protect
+    if (Date.now() - lastToolArgDeltaAt > TOOL_ARG_ACTIVE_WINDOW_MS) return false; // stalled, not actively streaming
+    if (toolArgGraceDeadlineAt === undefined) toolArgGraceDeadlineAt = Date.now() + graceMs; // arm once, at the first soft cut
+    return Date.now() < toolArgGraceDeadlineAt;
+  };
   if (isCancelled) {
     if (isCancelled()) return { content: '', reasoning: '', toolCalls: [], finishReason: 'cancelled' };
-    cancelPoll = setInterval(() => { try { if (isCancelled()) abort.abort(); } catch { /* ignore */ } }, 250);
+    cancelPoll = setInterval(() => {
+      try {
+        if (!isCancelled()) return;
+        if (toolArgGraceActive()) return; // a63a0c1f: grace the in-flight argument stream (bounded, soft cancels only)
+        abort.abort();
+      } catch { /* ignore */ }
+    }, 250);
   }
   const clearCancelPoll = () => { if (cancelPoll) clearInterval(cancelPoll); };
+
+  // ── FIRST-BYTE bound (2026-11-12 Cloudflare-524 incident). The pre-header wait
+  //    is the ONE deadline the harness did not own: axios `timeout` here is
+  //    290–600 s, so an origin that goes silent was cut by Cloudflare's 120 s
+  //    Proxy Read Timeout instead — an opaque HTTP 524 with no layer named and no
+  //    failover until the edge gave up (measured: 22 such turns in one hour on one
+  //    coding lane; the same payload completed 200 in 93.8 s on the tailnet origin
+  //    while the edge answered 524 at 125.1 s). This arms a pre-header timer that
+  //    aborts the request and raises EFIRSTBYTE, which helper-seat.ts routes to the
+  //    SAME lead failover lane as a 5xx — earlier, named, and attributable.
+  //    Applies to CUSTOM endpoints only (firstByteBoundMs); built-ins unchanged.
+  const firstByteBound = firstByteBoundMs(provider, opts?.firstByteMs);
+  // fdd7796f (2026-12-04): the bound was CALLER-SUPPLIED (opts.firstByteMs — the chat
+  // foreground budget's clamp since 8e81002f), not the operator default. Threaded into
+  // the EFIRSTBYTE so downstream classifiers (helper-seat leadSeatHttpFailure →
+  // seat-breaker isSeatBreakerHardFailure) can tell budget evidence from a genuine
+  // no-header stall; inert on a tree where no production caller passes an explicit bound.
+  const firstByteCallerClamped = opts?.firstByteMs !== undefined;
+  let firstByteExpired = false;
+  let firstByteTimer: ReturnType<typeof setTimeout> | undefined;
+  const firstByteCtl = new AbortController();
+  const clearFirstByteTimer = () => { if (firstByteTimer) { clearTimeout(firstByteTimer); firstByteTimer = undefined; } };
+  if (firstByteBound) {
+    firstByteTimer = setTimeout(() => {
+      firstByteExpired = true;
+      try { firstByteCtl.abort(); } catch { /* ignore */ }
+    }, firstByteBound);
+    // A pending pre-header timer must never be the reason the process stays up.
+    if (typeof (firstByteTimer as any)?.unref === 'function') (firstByteTimer as any).unref();
+    // One controller kills the in-flight axios request; the two causes are told
+    // apart by `firstByteExpired` BEFORE any 'cancelled' classification runs.
+    firstByteCtl.signal.addEventListener('abort', () => { try { abort.abort(); } catch { /* ignore */ } }, { once: true });
+  }
 
   const postTurn = (body: any) => axios.post(provider.url, body, {
     // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
@@ -1948,17 +2565,37 @@ async function runModelTurnUntraced(
     let effortFixes = 0; // up to TWO: a value step-down can be followed by an effort-with-tools refusal (OpenAI via LiteLLM)
     let budgetOverride: number | undefined;
     let stripReasoning = false; // build 2026-10-08 Q-2: the gateway rejected the replayed reasoning_content
+    // Port of public 8622cee (GLM / MiniMax replay): the clear_thinking param
+    // is dropped together with the replayed field; ONE strip retry per turn on a
+    // named rejection, ONE safety-net retry on an unclassified parameter-shaped
+    // 400 — latched only if that retry then succeeds (it proves the shape was
+    // the cause; a retry that still fails latches nothing).
+    let dropClearThinking = false;
+    let replayRejectRetried = false;
+    let preservedFallbackTried = false;
+    let preservedFallbackPending = false;
+    // A (endpoint, model) whose replay is already LATCHED off still carries the
+    // reasoning_content its earlier turns stored this run — strip it up front
+    // instead of paying the same 400 on every later turn. Part of the 8622cee
+    // port: GLM_MINIMAX_REASONING_REPLAY_DISABLED=1 restores the old ladder
+    // byte-for-byte (no pre-strip, no safety net, the strip rung custom-only).
+    const glmPortOn = !glmMinimaxReasoningReplayDisabled();
+    if (glmPortOn && reasoningReplayLatchedOff(provider) && wire.some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m)) stripReasoning = true;
     let systemFirstRetried = false; // ticket 68167bbf: ONE shape-changing retry for a system-order 400
-    // One thinking-OFF corrective retry when the backend DEMANDS the
-    // reasoning_content passback (see the rung below). Pre-applied from a latch
-    // learned on an earlier turn of this process, so every later turn whose
-    // shape would 400 anyway pays zero rejections.
+    // Ticket d38d7f7f: one thinking-OFF corrective retry when the backend
+    // DEMANDS the reasoning_content passback (see the rung below). Pre-applied
+    // from a latch learned on an earlier turn of this process (the system-first
+    // / cache precedents charge ONE rejection per seat — the pre-apply makes it
+    // zero for every later turn whose shape would 400 anyway).
     let thinkingOff = false;
     let thinkingOffRetried = false;
-    if (!reasoningPassbackRetryExcluded(provider) && thinkingOffRetryLatchedFor(provider) && hasReasoninglessToolcallTurn(wire)) {
+    if (!reasoningPassbackRetryDisabled() && !reasoningPassbackRetryExcluded(provider)
+      && thinkingOffRetryLatchedFor(provider) && hasReasoninglessToolcallTurn(wire)) {
       thinkingOff = true;
       if (wire.some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m)) stripReasoning = true;
     }
+    let maxCompletionTokensRetried = false;
+    let swapToCompletionTokens = false;
     const capKey = outputCapKey(payload);
     const bodyNow = (): any => {
       const b: any = { ...(useCache && cacheApp ? cacheApp.payload : payload) };
@@ -1966,9 +2603,20 @@ async function runModelTurnUntraced(
         delete b.thinking;
         if (effortOverride === 'omit') delete b.reasoning_effort; else b.reasoning_effort = effortOverride;
       }
-      if (budgetOverride) b[capKey] = budgetOverride;
+      if (swapToCompletionTokens && b.max_tokens !== undefined && b.max_completion_tokens === undefined) {
+        b.max_completion_tokens = b.max_tokens;
+        delete b.max_tokens;
+      }
+      const activeCapKey = swapToCompletionTokens ? 'max_completion_tokens' : capKey;
+      if (budgetOverride) b[activeCapKey] = budgetOverride;
       if (stripReasoning && Array.isArray(b.messages)) b.messages = stripReasoningContent(b.messages);
-      // The passback-demand retry runs the turn thinking-OFF (buildTurnPayload's hygiene stays untouched).
+      if (dropClearThinking && b.thinking && typeof b.thinking === 'object' && 'clear_thinking' in b.thinking) {
+        const { clear_thinking: _ct, ...restThinking } = b.thinking;
+        b.thinking = restThinking;
+      }
+      // Ticket d38d7f7f: the passback-demand retry runs the turn thinking-OFF
+      // (probe-verified 200 where the thinking-on shape 400s). Pre-emptive on
+      // later turns via the latch (buildTurnPayload's hygiene stays untouched).
       if (thinkingOff) {
         b.thinking = { type: 'disabled' };
         delete b.reasoning_effort;
@@ -1978,8 +2626,25 @@ async function runModelTurnUntraced(
     for (;;) {
       try {
         response = await postTurn(bodyNow());
+        clearFirstByteTimer();
+        if (preservedFallbackPending) {
+          // 8622cee safety net: the request WITHOUT the replay + clear_thinking
+          // succeeded where the one WITH them 400'd — latch the replay off for
+          // this (endpoint, model) so no later turn pays the rejection again.
+          preservedFallbackPending = false;
+          latchReasoningReplayOff(provider);
+          logger.warn(`runModelTurn: ${provider.model} (${provider.label}) accepted the turn only WITHOUT the replayed reasoning_content / clear_thinking — reasoning replay latched OFF for this endpoint+model for the process (GLM_MINIMAX_REASONING_REPLAY_DISABLED=1 stops the replay everywhere).`, { source: 'run-model-turn' });
+          void import('../platform/loop-metrics.service')
+            .then((lm) => lm.recordLoopMetric({ kind: 'reasoning_replay', meta: { outcome: 'rejected_latched', via: 'generic_400', model: provider.model, label: provider.label, ...(provider.spec ? { spec: provider.spec } : {}) } }))
+            .catch(() => { /* telemetry never breaks a turn */ });
+        }
         break;
       } catch (err: any) {
+        // A FIRST-BYTE expiry aborts through the same controller Stop uses, so it
+        // must be classified BEFORE the 'cancelled' branch — otherwise a silent
+        // gateway would look like the user pressing Stop and the run would end
+        // quietly instead of failing over.
+        if (firstByteExpired) { clearFirstByteTimer(); throw firstByteTimeoutError(provider, firstByteBound as number, firstByteCallerClamped); }
         const wasCancelled = abort.signal.aborted || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError';
         if (wasCancelled) throw err;
         // Cache-annotated payload rejected on shape (4xx) → single warn, latch
@@ -2037,29 +2702,48 @@ async function runModelTurnUntraced(
         }
         // build 2026-10-08 Q-2: a custom endpoint that rejects the replayed Kimi reasoning_content
         // field — retry once without it and latch the replay off for this (endpoint, model).
-        if (!stripReasoning && isCustomEndpointProvider(provider) && isReasoningContentRejection(detail)
-          && (bodyNow().messages ?? []).some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m)) {
-          latchReasoningReplayOff(provider);
-          stripReasoning = true;
-          logger.warn(`runModelTurn: ${provider.model} (${provider.label}) rejected the replayed reasoning_content (HTTP 400) — retrying once without it; reasoning replay latched OFF for this model (KIMI_REASONING_REPLAY_FAMILY_DISABLED=1 stops the replay everywhere).`, { source: 'run-model-turn' });
-          void import('../platform/loop-metrics.service')
-            .then((lm) => lm.recordLoopMetric({ kind: 'reasoning_replay', meta: { outcome: 'rejected_latched', model: provider.model, label: provider.label, ...(provider.spec ? { spec: provider.spec } : {}) } }))
-            .catch(() => { /* telemetry never breaks a turn */ });
-          continue;
+        // Port of public 8622cee: the same rung covers the GLM / MiniMax replay families
+        // (built-in glm-5.3 included — Z.AI direct) and a 400 naming clear_thinking.
+        const replayFamily = glmPortOn && isGlmMinimaxReplayFamily(provider.model);
+        if (!replayRejectRetried && (isCustomEndpointProvider(provider) || replayFamily)) {
+          const sentBody = bodyNow();
+          const carriesReasoning = (sentBody.messages ?? []).some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m);
+          const carriesClearThinking = !!sentBody.thinking && typeof sentBody.thinking === 'object' && sentBody.thinking.clear_thinking === false;
+          const via = carriesReasoning && isReasoningContentRejection(detail) ? 'reasoning_content'
+            : replayFamily && carriesClearThinking && isClearThinkingRejection(detail) ? 'clear_thinking'
+              : null;
+          if (via) {
+            replayRejectRetried = true;
+            latchReasoningReplayOff(provider);
+            stripReasoning = true;
+            dropClearThinking = true;
+            logger.warn(`runModelTurn: ${provider.model} (${provider.label}) rejected the replayed ${via === 'clear_thinking' ? 'clear_thinking parameter' : 'reasoning_content'} (HTTP 400) — retrying once without it; reasoning replay latched OFF for this model (${replayFamily ? 'GLM_MINIMAX_REASONING_REPLAY_DISABLED' : 'KIMI_REASONING_REPLAY_FAMILY_DISABLED'}=1 stops the replay everywhere).`, { source: 'run-model-turn' });
+            void import('../platform/loop-metrics.service')
+              .then((lm) => lm.recordLoopMetric({ kind: 'reasoning_replay', meta: { outcome: 'rejected_latched', ...(replayFamily ? { via } : {}), model: provider.model, label: provider.label, ...(provider.spec ? { spec: provider.spec } : {}) } }))
+              .catch(() => { /* telemetry never breaks a turn */ });
+            continue;
+          }
         }
-        // ── Thinking-mode PASSBACK demand: the OPPOSITE polarity from the
-        //    strip above. A thinking-mode backend rejects an agentic
-        //    tool-continuation whose assistant tool_calls turns carry no
-        //    reasoning_content ("… must be passed back to the API"). After a
-        //    mid-run seat failover the earlier seat's reasoning bytes were
-        //    never stored, so no backoff or shrink can fix the request — every
-        //    retry would resend the same shape. The identical request is
-        //    accepted with thinking disabled, the documented alternative when
-        //    the bytes cannot be echoed. One corrective retry: thinking OFF,
-        //    reasoning_effort dropped, any stale reasoning_content stripped (a
-        //    mixed history would still fail the validator), latched per
-        //    (url, model). Families with no thinking-off mode are excluded.
-        if (!thinkingOffRetried
+        // ── Thinking-mode PASSBACK demand (ticket d38d7f7f, 2026-11-14): the
+        //    OPPOSITE polarity from the strip above. A thinking-mode backend
+        //    (observed: the built-in deepseek-flash serving a coding run after
+        //    a mid-run seat failover off glm-5.3 — the GLM Coding Plan expired
+        //    with a 429) rejects an agentic tool-continuation whose assistant
+        //    tool_calls turns carry no reasoning_content: 400 "The
+        //    `reasoning_content` in the thinking mode must be passed back to
+        //    the API". The prior turns' reasoning bytes were never persisted
+        //    (glm is not a reasoning-replay family), so NO amount of
+        //    backoff/shrink can fix the request — every retry resends a
+        //    byte-identical shape and the run dies; continuations inherit the
+        //    transcript and die again. Live-probed (2026-11-14, probe H): the
+        //    IDENTICAL shape answers 200 with thinking:{type:'disabled'} — the
+        //    vendor-documented alternative when the bytes cannot be echoed.
+        //    One corrective retry: thinking OFF, reasoning_effort dropped, any
+        //    stale reasoning_content stripped (a mixed history would still
+        //    fail the validator), latched per (url, model) like every rung in
+        //    this ladder. glm-5.3 is EXCLUDED (thinking-off hard-fails there);
+        //    kill switch REASONING_PASSBACK_THINKING_OFF_DISABLED.
+        if (!thinkingOffRetried && !reasoningPassbackRetryDisabled()
           && !reasoningPassbackRetryExcluded(provider)
           && isReasoningPassbackDemand(detail)
           && (bodyNow().thinking?.type === 'enabled')
@@ -2068,7 +2752,15 @@ async function runModelTurnUntraced(
           latchThinkingOffRetry(provider);
           thinkingOff = true;
           stripReasoning = true;
-          logHandled(`runModelTurn: ${provider.model} (${provider.label}) demands the thinking-mode reasoning_content be passed back (HTTP 400) but the transcript carries no reasoning bytes for its tool-call turns (a mid-run seat failover) — retrying once with thinking disabled and latching it for this endpoint+model.`, { source: 'run-model-turn' });
+          // logHandled, not warn (the 6d4cebff / 5809b75f taxonomy, applied to
+          // this newest rung by ticket ef4039ed 2026-11-16): a REPAIRED
+          // request is an expected, handled recovery — exactly the class
+          // logHandled exists for. Message text and source are unchanged, so
+          // the loop metric below (kind PROVIDER_REJECTED, lane
+          // 'reasoning_passback_thinking_off', outcome 'repaired') remains the
+          // COUNTABLE signal for this rung; the warn copy only fed the sweep
+          // auto-filer an unattainable `<= 2` bar over a designed repair.
+          logHandled(`runModelTurn: ${provider.model} (${provider.label}) demands the thinking-mode reasoning_content be passed back (HTTP 400) but the transcript carries no reasoning bytes for its tool-call turns (a mid-run seat failover — the prior seat's reasoning was never persisted) — retrying once with thinking disabled (the vendor-documented alternative; probe-verified 200) and latching it for this endpoint+model (REASONING_PASSBACK_THINKING_OFF_DISABLED=1 stops the retry).`, { source: 'run-model-turn' });
           void import('../platform/loop-metrics.service')
             .then((lm) => lm.recordLoopMetric({
               kind: lm.LOOP_METRIC_KINDS.PROVIDER_REJECTED,
@@ -2078,6 +2770,7 @@ async function runModelTurnUntraced(
             .catch(() => { /* telemetry never breaks a turn */ });
           continue;
         }
+
         // Effort rejected (2026-09-27 'none' rule; 2026-09-29 value ladder).
         if (effortFixes < 2 && isCustomEndpointProvider(provider)) {
           const sent = bodyNow().reasoning_effort as string | undefined;
@@ -2090,11 +2783,21 @@ async function runModelTurnUntraced(
             continue;
           }
         }
+        // OpenAI GPT-5+ / o-series reject `max_tokens` asking for `max_completion_tokens`
+        // (must run BEFORE outputBudgetFixForRejection, whose regex also matches `max_completion_tokens`).
+        if (!maxCompletionTokensRetried && isMaxCompletionTokensRejection(detail) && bodyNow().max_tokens !== undefined) {
+          maxCompletionTokensRetried = true;
+          swapToCompletionTokens = true;
+          latchMaxCompletionTokens(provider);
+          logHandled(`runModelTurn: ${provider.model} (${provider.label}) requires max_completion_tokens instead of max_tokens (HTTP 400) — retrying once with max_completion_tokens and latching it for this model.`, { source: 'run-model-turn' });
+          continue;
+        }
         // Output budget rejected (2026-09-29): retry at the cap the provider
         // NAMED (learned), or C − M on a context overflow (window learned),
         // or the 16,384 default once when nothing parses.
         if (budgetOverride === undefined) {
-          const sentCap = Number(bodyNow()[capKey]);
+          const activeCapKey = swapToCompletionTokens ? 'max_completion_tokens' : capKey;
+          const sentCap = Number(bodyNow()[activeCapKey]);
           const fix = outputBudgetFixForRejection(sentCap, detail);
           if (fix) {
             if (fix.learn === 'cap' || (fix.learn === 'fallback' && /max[_ ]?(completion[_ ]?)?tokens/i.test(detail) && !/context/i.test(detail))) learnOutputCap(provider, fix.cap);
@@ -2124,11 +2827,36 @@ async function runModelTurnUntraced(
             continue;
           }
         }
+        // ── 8622cee SAFETY NET (GLM / MiniMax only, LAST rung): an
+        //    unclassified parameter-shaped 400 on a request that carries the
+        //    replayed reasoning_content or clear_thinking — the provider may
+        //    reject either without naming it (Z.AI's generic "1210 …
+        //    parameter" body). Retry ONCE without both; latch only when that
+        //    retry succeeds (see the success branch above). A size / quota /
+        //    content / passback 400 never takes this rung.
+        if (!preservedFallbackTried && glmPortOn && isGlmMinimaxReplayFamily(provider.model) && isPreservedThinkingSuspect400(detail)) {
+          const sentBody = bodyNow();
+          const carriesReasoning = (sentBody.messages ?? []).some((m: any) => m && typeof m === 'object' && 'reasoning_content' in m);
+          const carriesClearThinking = !!sentBody.thinking && typeof sentBody.thinking === 'object' && sentBody.thinking.clear_thinking === false;
+          if (carriesReasoning || carriesClearThinking) {
+            preservedFallbackTried = true;
+            preservedFallbackPending = true;
+            stripReasoning = true;
+            dropClearThinking = true;
+            logHandled(`runModelTurn: ${provider.model} (${provider.label}) answered HTTP 400 ("${detail.slice(0, 160)}") on a turn carrying the replayed reasoning_content / clear_thinking — retrying once without them (latched off only if that retry succeeds; GLM_MINIMAX_REASONING_REPLAY_DISABLED=1 stops the replay).`, { source: 'run-model-turn' });
+            continue;
+          }
+        }
         throw err;
       }
     }
   } catch (err: any) {
     clearCancelPoll();
+    clearFirstByteTimer();
+    // FIRST-BYTE expiry (2026-11-12): seen before the 'cancelled' mapping so a
+    // pre-header abort is a NAMED error the failover lane consumes, never a
+    // silent 'cancelled' turn.
+    if (firstByteExpired) throw firstByteTimeoutError(provider, firstByteBound as number, firstByteCallerClamped);
     // Aborted before/at connect → a clean cancelled turn (not an error the
     // recovery path would try to compact-and-retry).
     if (abort.signal.aborted || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
@@ -2201,10 +2929,19 @@ async function runModelTurnUntraced(
     let reasoning = '';
     let finishReason: string | null = null;
     let settled = false;
+    // a63a0c1f (part B): set when OUR data-handler cut ends the stream (the
+    // intentional caller-cancel path) so the finalize diag classifies the row
+    // INTENTIONAL-CANCEL at info level — a budget cut we chose, never a
+    // gateway drop masquerading as one.
+    let callerCancelledStream = false;
     // efdb3d31 EMISSION SIGNAL (see TurnResult.streamCompleted): did the SSE
     // transport send its own `data: [DONE]` terminator? Absent sentinel ⇒ the
     // connection was severed mid-payload and any tool call is partial.
     let sawDone = false;
+    // Wave-10: once any OpenAI JSON chunk object parses cleanly, this stream is
+    // confirmed JSON SSE (not a raw-text proxy) — mangled JSON / tool-call frames
+    // landing in the catch block must never be fed into user-facing prose.
+    let sawJsonChunk = false;
     let lastRepCheck = 0;
     // Ticket efdb3d31 (2026-10-29): the GATEWAY-OR-OURS discriminator.
     // Sum of every `function.arguments` fragment length the gateway ACTUALLY
@@ -2456,7 +3193,22 @@ async function runModelTurnUntraced(
             // order put `finishReason=` past char 240 in both sinks, which hid
             // the ONE field that separates an output-cap cut ('length') from a
             // clean provider end that still arrived short ('tool_calls'/null).
-            logger.warn(`tool-call stream [${provider.model}]: GATEWAY-OR-OURS ${finalizeVerdictSummary(verdictInput)} verdict=${diag.verdict} — receivedBytes=${receivedBytes} accumulatedBytes=${accumulatedBytes} droppedBytes=${droppedBytes} fragments=${deltaArgFragments} undrainedBufferBytes=${buffer.length} finishReason=${diag.finishReason ?? 'null'} slots=${diag.slots} named=${diag.named} unnamed=${diag.unnamed} broken=${diag.broken.map((b: { k: number; name: string; len: number; reason: string }) => `${b.k}:${b.name}:len${b.len}:${b.reason}`).join('|') || 'none'} discardedComplete=[${diag.discardedComplete.join(',')}] claims=${diag.claims.map((c: { k: number; owners: number[] }) => `${c.k}->[${c.owners.join(',')}]`).join('|') || 'none'}`, { source: 'run-model-turn', model: provider.model });
+            // Ticket a63a0c1f (part B): an intentional caller cancellation —
+            // OUR data-handler cut (the chat foreground-budget model-beat beat)
+            // destroying the stream at its lookup window — is NOT a gateway
+            // drop and must not read as one: it logs at INFO with the
+            // INTENTIONAL-CANCEL prefix and the SAME shared summary + tail, so
+            // the numbers cannot disagree, while the GATEWAY-OR-OURS warn line
+            // stays exactly what it exists to be — an instrument for drops
+            // nobody chose. (The tail is factored into one const so the two
+            // levels can never drift apart.)
+            const intentionalCancel = callerCancelledStream && finishReason === 'cancelled';
+            const finalizeTail = `— receivedBytes=${receivedBytes} accumulatedBytes=${accumulatedBytes} droppedBytes=${droppedBytes} fragments=${deltaArgFragments} undrainedBufferBytes=${buffer.length} finishReason=${diag.finishReason ?? 'null'} slots=${diag.slots} named=${diag.named} unnamed=${diag.unnamed} broken=${diag.broken.map((b: { k: number; name: string; len: number; reason: string }) => `${b.k}:${b.name}:len${b.len}:${b.reason}`).join('|') || 'none'} discardedComplete=[${diag.discardedComplete.join(',')}] claims=${diag.claims.map((c: { k: number; owners: number[] }) => `${c.k}->[${c.owners.join(',')}]`).join('|') || 'none'}`;
+            if (intentionalCancel) {
+              logger.info(`tool-call stream [${provider.model}]: INTENTIONAL-CANCEL ${finalizeVerdictSummary(verdictInput)} verdict=${diag.verdict} ${finalizeTail}`, { source: 'run-model-turn', model: provider.model });
+            } else {
+              logger.warn(`tool-call stream [${provider.model}]: GATEWAY-OR-OURS ${finalizeVerdictSummary(verdictInput)} verdict=${diag.verdict} ${finalizeTail}`, { source: 'run-model-turn', model: provider.model });
+            }
             // … and the durable row, so the NEXT drop is diagnosed from data.
             void import('../platform/loop-metrics.service')
               .then((lm) => lm.recordLoopMetric({
@@ -2467,8 +3219,8 @@ async function runModelTurnUntraced(
                 // model + provider label, which is enough to find the turn.
                 meta: {
                   // KEY ORDER IS NOT A LEVER HERE (efdb3d31, 2026-10-29 —
-                  // CORRECTION to PR #2087, measured after it deployed).
-                  // PR #2087 wrote `culprit` first so the verdict would lead.
+                  // CORRECTION to upstream PR, measured after it deployed).
+                  // upstream PR wrote `culprit` first so the verdict would lead.
                   // That was a NO-OP: loop_metrics.meta is a JSONB column
                   // (migration 20260902000000_loop_metrics: `"meta" JSONB`), and
                   // jsonb canonicalises object keys by LENGTH then bytewise — it
@@ -2495,6 +3247,10 @@ async function runModelTurnUntraced(
                   // row). The discriminator the row exists to answer was the one
                   // field the cut removed.
                   ...finalizeVerdictFields(verdictInput),
+                  // a63a0c1f: mark rows OUR caller-cancel cut produced, so the
+                  // reader can tell an intentional budget abort from a gateway
+                  // drop by the row itself (not just the log level).
+                  ...(intentionalCancel ? { cancelledBy: 'caller' } : {}),
                   // efdb3d31 (2026-10-30): the per-slot assembly trace and the
                   // index-handling count. `sl` = slot→fragment count, `ni` =
                   // deltas with no usable index. BOTH keys must sort AFTER `gw`:
@@ -2526,6 +3282,7 @@ async function runModelTurnUntraced(
           // tool's bytes. Same observable outcome as refusing the turn, while
           // the model still gets the per-call rejection it can recover from.
           arguments: toolAccAmbiguous ? AMBIGUOUS_STREAM_ARGUMENTS : toolAcc[+k].args,
+          ...(toolAcc[+k].extraContent ? { extraContent: toolAcc[+k].extraContent } : {}),
         }))
         .filter(tc => tc.name);
       // efdb3d31 CRITERION 1 (2026-10-30): carry the per-fragment arithmetic
@@ -2582,8 +3339,9 @@ async function runModelTurnUntraced(
       if (settled) return;
       // Stop pressed mid-stream (e.g. during a long reasoning phase): abandon
       // this turn NOW rather than waiting for the step boundary.
-      if (isCancelled?.()) {
+      if (isCancelled?.() && !toolArgGraceActive()) {
         finishReason = 'cancelled';
+        callerCancelledStream = true;
         try { stream.destroy(); } catch { /* already closing */ }
         finish();
         return;
@@ -2621,6 +3379,7 @@ async function runModelTurnUntraced(
         }
         try {
           const parsed = JSON.parse(data);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) sawJsonChunk = true;
           // Usage arrives on the final chunk (often with an empty choices array).
           if (parsed.usage && typeof parsed.usage.prompt_tokens === 'number') {
             lastDeltaAt = Date.now();
@@ -2675,6 +3434,9 @@ async function runModelTurnUntraced(
               if (fragBytes > 0) {
                 deltaArgsLen += fragBytes;
                 deltaArgFragments += 1;
+                // a63a0c1f: argument bytes are arriving — the bounded completion
+                // grace keys off this recency (see toolArgGraceActive).
+                lastToolArgDeltaAt = Date.now();
               } else {
                 // efdb3d31 (2026-10-30): ZERO BYTES ON THE PATH WE READ is not
                 // the same as ZERO BYTES SENT. A delta carrying its payload on
@@ -2729,6 +3491,9 @@ async function runModelTurnUntraced(
                 toolAcc[idx].id = uniqueToolCallId(toolAcc, idx, tc.id);
               }
               if (tc.function?.name) toolAcc[idx].name = tc.function.name;
+              if (tc.extra_content && typeof tc.extra_content === 'object') {
+                toolAcc[idx].extraContent = tc.extra_content;
+              }
               // A gateway may stream arguments as a parsed object, not a
               // fragment string — string-concatenating one produced the
               // literal text "[object Object]" (ticket 5bdbb126).
@@ -2777,7 +3542,12 @@ async function runModelTurnUntraced(
             parseFailBytes += data.length;
             if (looksLikeToolCallFrame(data)) parseFailToolCalls += 1;
           }
-          if (raw) { lastDeltaAt = Date.now(); thinkRouter.feed(raw); }
+          // Wave-10: suppress leaking mangled JSON / tool-call fragments into user
+          // prose once the stream has parsed a JSON object (or when the unparsed
+          // frame visibly starts with '{' or looks like a tool-call frame). Pure
+          // raw-text gateways still flow into thinkRouter verbatim.
+          const suppressRawProse = sawJsonChunk || looksLikeToolCallFrame(data) || raw.trimStart().startsWith('{');
+          if (raw && !suppressRawProse) { lastDeltaAt = Date.now(); thinkRouter.feed(raw); }
         }
       }
       // Abort a runaway/looping generation: drop the repeated tail, flag the turn
@@ -2803,12 +3573,20 @@ async function runModelTurnUntraced(
     stream.on('close', finish);
     stream.on('error', (err: Error) => {
       if (settled) return;
+      settled = true;
       clearStall();
       clearCancelPoll();
+      clearFirstByteTimer();
+      // Wave-10: mirror the pre-header catch — if firstByteExpired triggered
+      // abort() concurrently with headers/stream start, reject with EFIRSTBYTE
+      // rather than misclassifying the timeout as a clean user cancellation.
+      if (firstByteExpired) {
+        reject(firstByteTimeoutError(provider, firstByteBound as number, firstByteCallerClamped));
+        return;
+      }
       // An abort() (Stop) surfaces here as a stream error — resolve it as a
       // clean cancelled turn, not a reject the recovery path would retry.
       if (abort.signal.aborted || (err as any)?.code === 'ERR_CANCELED' || err?.name === 'CanceledError') {
-        settled = true;
         resolve({ content, reasoning, toolCalls: [], finishReason: 'cancelled', usage });
         return;
       }

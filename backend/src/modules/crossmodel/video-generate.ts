@@ -6,6 +6,14 @@
  * /api/crossmodel/videos/generate and the admin Test button all call
  * `generateVideo` here.
  *
+ * PRIVATE PORT of public canada-quant/digby c8f80ec (#57), 2026-11-20. No
+ * frontier vendor is ever a leg (owner 2026-09-22): the built-ins are
+ * DashScope (wan2.7) and Z.AI (CogVideoX) — the same two providers the Image
+ * generator seat already uses — and a custom leg is whatever registered
+ * endpoint model the admin flags [video]. With no key and no override the seat
+ * is unservable and every surface answers "not set up on this instance".
+ * VIDEO_GENERATION_DISABLED=1 (ops) turns the seat off.
+ *
  * A LEAF like image-generate.ts / speech.ts: axios + logger are the only
  * static imports; the seat config and the endpoint registry are
  * dynamic-imported so model-roles.service may dynamic-import THIS module
@@ -16,8 +24,11 @@
  * SUBMIT with a job handle and the clip arrives on a status route:
  *   - DashScope native (the same host speech.ts / image-generate.ts use):
  *     POST {DASHSCOPE_BASE}/services/aigc/video-generation/video-synthesis with
- *     header `X-DashScope-Async: enable`, body { model, input:{prompt,img_url?},
- *     parameters:{ size 'W*H', duration, prompt_extend, watermark:false } } →
+ *     header `X-DashScope-Async: enable`, body { model,
+ *     input:{ prompt, media?: [{ type 'first_frame', url }] }, parameters:{
+ *     resolution '720P'|'1080P', ratio?, duration, prompt_extend,
+ *     watermark:false } } — the wan2.7/3.0 contract (they REJECT the wan2.x
+ *     `size`/`img_url` shape) →
  *     { output: { task_id, task_status } }; then GET {DASHSCOPE_BASE}/tasks/{id}
  *     until output.task_status is SUCCEEDED (output.video_url) / FAILED /
  *     CANCELED. The URL is a SIGNED URL valid ~24 h — downloaded inside the
@@ -45,24 +56,32 @@
  * it (the chat player and Files both play the stored file as-is).
  *
  * CHAIN (first servable leg wins; deduplicated): the seat's effective model →
- * the admin's custom fallback → VIDEO_BUILT_IN_CHAIN (wan2.7-t2v-flash, the
- * same-key high-RPM absorber → cogvideox-3, a DIFFERENT vendor = the
+ * the admin's custom fallback → VIDEO_BUILT_IN_CHAIN (wan2.7-t2v, the same-key
+ * DashScope fallback → cogvideox-3, a DIFFERENT vendor = the
  * provider-outage hedge). Keyless built-ins are skipped naming the env var; a
  * 429 with Retry-After ≤ 5 s waits once; a content-safety refusal stops the
  * chain — no cascade of paid attempts. `spec` pins exactly ONE leg (the admin
  * probe); `probe` picks the smallest size and the shortest duration.
  *
- * IMAGE-TO-VIDEO: a reference still rides `input.img_url` on a DashScope
- * animate-capable leg (wan2.7-i2v) or `image_url` on Z.AI / a custom leg whose
- * registry entry is flagged [animate]. A leg that cannot animate is not in the
- * run set when a reference is present; when NO animate-capable leg is
- * servable, the call is refused honestly (never a silent text-only render of
- * "animate this picture").
+ * IMAGE-TO-VIDEO: a reference still rides `input.media[0]` ({ type
+ * 'first_frame', url: a data: URI }) on a DashScope animate-capable leg
+ * (wan2.7-i2v) or `image_url` on Z.AI / a custom leg whose registry entry is
+ * flagged [animate]. A leg that cannot animate is not in the run set when a
+ * reference is present; when NO animate-capable leg is servable, the call is
+ * refused honestly (never a silent text-only render of "animate this
+ * picture"). Only ADMIN-placed legs (seat / custom fallback / LOCAL) may LEAD
+ * an i2v run: the T2V built-in tail's animate member (cogvideox-3) never
+ * preempts VIDEO_ANIMATE_FALLBACK_CHAIN's fast primary (wan2.7-i2v).
  *
  * BUDGET: one call may run up to VIDEO_TOTAL_BUDGET_MS (10 min) across all
- * legs; the whole-call deadline is the polling ceiling, so no single request
- * hangs. This stays under the agent tool's 15-min hard race
- * (coding/agent.ts TOOL_HARD_TIMEOUT_MS).
+ * legs; each leg's submit/poll window is capped by its OWN deadline —
+ * min(the call deadline, legStart + leg.timeoutMs, the call deadline minus the
+ * reserve owed to the legs after it) — so no single request hangs AND a slow
+ * leg 0 can never starve its fallbacks. A leg is never STARTED below
+ * VIDEO_MIN_LEG_MS (> the reserve poll #1 needs), so no paid job is submitted
+ * only to die before its first status answer can mean anything. This stays
+ * under the agent tool's 15-min hard race (coding/agent.ts
+ * TOOL_HARD_TIMEOUT_MS).
  *
  * KEY HYGIENE: no request body or header is ever logged (bodies carry base64
  * stills); warn lines carry model / provider / HTTP status / a key-scrubbed
@@ -200,7 +219,12 @@ const CUSTOM_DURATIONS: readonly number[] = [5, 10, 15];
  * Every built-in the seat offers, mirroring the naming/versioning style of the
  * image lineup (qwen-image-3.0, wan2.7-image, glm-5.3). Keys ==
  * model-roles VIDEO_BUILT_IN_OPTIONS (drift-pinned). The premium tiers
- * (wan2.7-t2v-pro, cogvideox-3-pro) are deliberately NOT offered.
+ * (wan2.7-t2v-pro, cogvideox-3-pro) are deliberately NOT offered, and the
+ * wan2.7-t2v-flash entry was REMOVED 2026-12-06 (a3e6b358 reopen): the id has
+ * never existed on Model Studio — every submit answered HTTP 404
+ * {"code":"InvalidParameter","message":"Model not exist."} (6 in 24 h). The
+ * official Wan index has no flash tier in wan2.7; wan2.7-t2v IS the current
+ * text-to-video id.
  */
 export const VIDEO_BUILT_INS: Record<string, VideoBuiltIn> = {
   'wan2.7-t2v': {
@@ -211,24 +235,79 @@ export const VIDEO_BUILT_INS: Record<string, VideoBuiltIn> = {
   'wan2.7-i2v': {
     provider: 'dashscope', envKey: 'DASHSCOPE_API_KEY', animate: true, sizes: DASHSCOPE_SIZES, probeSize: '832*480',
     durations: [5, 10], timeoutMs: 300_000, retries: 0, price: '$0.05 / second', rpm: 20,
-    notes: 'image-to-video: the attached still is the FIRST frame and the prompt describes the motion; also renders text-to-video when no still is given',
-  },
-  'wan2.7-t2v-flash': {
-    provider: 'dashscope', envKey: 'DASHSCOPE_API_KEY', animate: false, sizes: DASHSCOPE_SIZES, probeSize: '832*480',
-    durations: [5], timeoutMs: 240_000, retries: 0, price: '$0.02 / second (5 s ≈ $0.10)', rpm: 120,
-    notes: 'cheapest fast tier; 5 s only; the same-key high-RPM fallback for wan2.7-t2v',
+    notes: 'image-to-video: the attached still is the FIRST frame and the prompt describes the motion (input.media is required — a text-only call is refused; seat wan2.7-t2v for text-to-video)',
   },
   'cogvideox-3': {
     provider: 'zai', envKey: 'ZAI_API_KEY', animate: true, sizes: ZAI_SIZES, probeSize: '1280x720',
-    durations: [5, 10], timeoutMs: 420_000, retries: 1, price: '$0.04 / second', rpm: 10,
-    notes: 'different vendor from DashScope (the provider-outage hedge); 5–10 s, 1080p; also animates a still',
+    // timeoutMs covers the MEASURED healthy envelope — 329.7–549.7 s for the
+    // 9 successes of 2026-12-06, quality mode (ticket a3e6b358) — plus the
+    // 32 s poll reserve. Z.AI documents an async PROCESSING task with NO
+    // published latency ceiling, and the old 420 s own-deadline killed healthy
+    // renders at ~389 s / 72 polls (reopen row e5f32b4e, 2026-12-06T21:09:44Z:
+    // "31185 ms left, 72 polls"). As the built-in chain TAIL the leg deadline
+    // spans the whole call budget, so the effective poll ceiling is 600 s − 32 s
+    // = 568 s, above the 549.7 s healthy max.
+    durations: [5, 10], timeoutMs: 600_000, retries: 1, price: '$0.04 / second', rpm: 10,
+    notes: 'different vendor from DashScope (the provider-outage hedge); 5–10 s, 1080p; also animates a still; a healthy quality-mode render is 5.5–9.2 min (measured 2026-12-06)',
   },
 };
 export const VIDEO_BUILT_IN_IDS: readonly string[] = Object.keys(VIDEO_BUILT_INS);
-/** The built-in fallback order appended after the seat model + its custom fallback. */
-export const VIDEO_BUILT_IN_CHAIN: readonly string[] = ['wan2.7-t2v-flash', 'cogvideox-3'];
-/** Animate-capable legs appended when a REFERENCE still is present and the seat chain has none. */
+/**
+ * The built-in fallback order appended after the seat model + its custom
+ * fallback. wan2.7-t2v — the only CURRENT DashScope text-to-video id (the
+ * Model Studio Wan index lists no flash tier in wan2.7) — is the same-key
+ * fallback; the nonexistent wan2.7-t2v-flash sat here until 2026-12-06
+ * (ticket a3e6b358 reopen) 404-ing on every call.
+ */
+export const VIDEO_BUILT_IN_CHAIN: readonly string[] = ['wan2.7-t2v', 'cogvideox-3'];
+/**
+ * Animate-capable legs appended when a REFERENCE still is present and the
+ * admin-placed prefix (seat / custom fallback / LOCAL) has no animate leg.
+ * Fast primary first (wan2.7-i2v, ~90 s for a 5 s clip): the T2V built-in
+ * tail's animate member (cogvideox-3, 5.5–9.5 min a clip) joins the run set
+ * only VIA this chain — never ahead of its primary (measured 2026-12-06,
+ * ticket a3e6b358).
+ */
 export const VIDEO_ANIMATE_FALLBACK_CHAIN: readonly string[] = ['wan2.7-i2v', 'cogvideox-3'];
+
+// ── The LOCAL leg: the runner image's bundled video-generation model seat ────
+/**
+ * The FREE/LOCAL path (docs/CODING_RUNNER_IMAGE.md § "The video-generation
+ * model seat", todo 064c5006): the Digby coding-runner image ships
+ * `digby-video-serve` — a stdlib-only OpenAI-Videos-API server over a
+ * LOCALLY-served model (weights installed by the operator's explicit opt-in
+ * `digby-video-install`; multi-GB, so NEVER a build-time layer; NEVER a paid
+ * provider, NEVER a new signup). This leg points the seat at it. The contract
+ * is exactly the custom registry leg's (POST {base}/videos → job → content),
+ * so it rides the same customVideoLeg machinery — with NO api key: a local
+ * server needs none.
+ *
+ * Config (plain env, NO switch suffix — the same class as DASHSCOPE_BASE /
+ * VIDEO_CUSTOM_TIMEOUT_MS, so the switch registry does not count them; the
+ * seat's own VIDEO_GENERATION_DISABLED ops switch gates the whole seat):
+ *   DIGBY_VIDEO_LOCAL_URL      base of the local server (e.g. http://127.0.0.1:8945
+ *                              or http://<tailnet-host>:8945/v1); ''/unset = the
+ *                              leg is ABSENT and the chain is byte-identical to
+ *                              before (off by default)
+ *   DIGBY_VIDEO_LOCAL_MODEL    model id sent in submits (default wan2.1-t2v-1.3b —
+ *                              the image's documented default local model)
+ *   DIGBY_VIDEO_LOCAL_ANIMATE  '1' when the INSTALLED local model animates a still
+ *                              (image-to-video weights); default off — the default
+ *                              T2V install cannot, and a leg that cannot animate
+ *                              never joins an image-to-video run set
+ */
+export const VIDEO_LOCAL_SPEC = 'local-video';
+export const VIDEO_LOCAL_DEFAULT_MODEL = 'wan2.1-t2v-1.3b';
+export function videoLocalUrl(env: Record<string, string | undefined> = process.env): string {
+  return String(env.DIGBY_VIDEO_LOCAL_URL ?? '').trim().replace(/\/+$/, '');
+}
+export function videoLocalModel(env: Record<string, string | undefined> = process.env): string {
+  return String(env.DIGBY_VIDEO_LOCAL_MODEL ?? '').trim() || VIDEO_LOCAL_DEFAULT_MODEL;
+}
+export function videoLocalAnimate(env: Record<string, string | undefined> = process.env): boolean {
+  const v = String(env.DIGBY_VIDEO_LOCAL_ANIMATE ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
 
 /** Total wall-clock budget for one generateVideo call across all legs (10 min). */
 export const VIDEO_TOTAL_BUDGET_MS = 600_000;
@@ -241,8 +320,20 @@ export function videoProbeTimeoutMs(): number {
   return Number.isFinite(n) && n > 0 ? Math.min(600_000, Math.max(120_000, Math.floor(n))) : VIDEO_PROBE_TIMEOUT_MS;
 }
 export const VIDEO_PROBE_PROMPT = 'Digby connection test: a single blue circle slowly rotating on a plain white background';
-/** A leg is not started with less than this left of the budget. */
-const MIN_LEG_MS = 20_000;
+/**
+ * A leg is not started with less than this left of the whole-call budget.
+ * MUST exceed VIDEO_MIN_POLL_MS + VIDEO_POLL_TIMEOUT_MS (the reserve poll #1
+ * needs): a leg started below that submits a PAID job only to die before its
+ * first status answer can mean anything (measured 2026-12-06: fallback legs
+ * entered with 26–31 s, polled once, timed out — ticket a3e6b358).
+ */
+export const VIDEO_MIN_LEG_MS = 60_000;
+/**
+ * What a leg OWES each leg after it before it may burn the rest of the budget:
+ * the round-trip of the FASTEST fallback render (submit + ~90 s render + first
+ * polls + download). Applied per later leg, capped at what is actually left.
+ */
+const FALLBACK_RESERVE_MS = 120_000;
 /** Largest clip bytes accepted from a provider (a 10 s 1080p mp4 is ~10–25 MB). */
 export const MAX_VIDEO_OUTPUT_BYTES = 96 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT_MS = 180_000;
@@ -251,9 +342,9 @@ const RETRY_AFTER_MAX_MS = 5_000;
 /** Job-status poll cadence (a clip takes minutes — 5 s is plenty and cheap). */
 export const VIDEO_POLL_INTERVAL_MS = 5_000;
 /** One status GET's own axios timeout. */
-const VIDEO_POLL_TIMEOUT_MS = 30_000;
-/** The poll loop stops (timeout) with less than this left of the call budget. */
-const MIN_POLL_MS = 2_000;
+export const VIDEO_POLL_TIMEOUT_MS = 30_000;
+/** The poll loop stops (timeout) with less than this left of the leg budget. */
+export const VIDEO_MIN_POLL_MS = 2_000;
 /** Consecutive transient (network / 429 / 5xx) status-GET failures tolerated before giving up. */
 const VIDEO_POLL_MAX_ERRORS = 8;
 /** Consecutive status bodies carrying NO recognizable job state before the poll loop gives up. */
@@ -320,28 +411,62 @@ interface VideoLeg {
   videoTimeoutMs?: number;
 }
 
-/** The seat's effective model, its custom fallback and the built-in chain (fail-open to the default). */
-async function seatChainSpecs(): Promise<string[]> {
+/** The seat's effective model, its custom fallback, the LOCAL leg and the
+ *  built-in chain, plus whether the admin EXPLICITLY seated the video model.
+ *  The LOCAL leg (the free/local path — runner image's digby-video-serve)
+ *  joins only when DIGBY_VIDEO_LOCAL_URL is set: unset, the list is
+ *  byte-identical to before the local seat existed. An EXPLICIT seat choice
+ *  still wins over the free local leg; with NO explicit choice the local leg
+ *  runs BEFORE the paid default chain — an operator who configures the local
+ *  path and has no provider keys serves every clip free, and no new paid
+ *  capacity is ever activated by turning it on. */
+async function seatChainSpecs(): Promise<{ specs: string[]; explicitSeat: boolean; prefixCount: number }> {
   let effective = VIDEO_DEFAULT_MODEL;
   let fallback = '';
+  let explicitSeat = false;
   try {
     const roles = await import('./model-endpoints/model-roles.service');
     const overrides = await roles.getModelRoleOverrides();
     effective = overrides[VIDEO_GENERATE_ROLE] || roles.roleDefaultModel(VIDEO_GENERATE_ROLE, overrides) || VIDEO_DEFAULT_MODEL;
+    explicitSeat = Boolean(overrides[VIDEO_GENERATE_ROLE]);
     fallback = (await roles.resolveRoleFallback(VIDEO_GENERATE_ROLE)) || '';
   } catch (err: any) {
     logger.warn(`video-generate: seat config unreadable (${err?.message || err}) — using the built-in default ${VIDEO_DEFAULT_MODEL}`);
   }
-  const out: string[] = [];
-  for (const s of [effective, fallback, ...VIDEO_BUILT_IN_CHAIN]) {
+  const localSpec = videoLocalUrl() ? VIDEO_LOCAL_SPEC : '';
+  // The ADMIN-placed prefix ahead of the built-in tail. `prefixCount` = how
+  // many specs came from it: image-to-video lets ONLY prefix legs lead, so the
+  // T2V built-in tail's animate member (cogvideox-3) never preempts
+  // VIDEO_ANIMATE_FALLBACK_CHAIN's fast primary (see generateVideo).
+  const rawPrefix = explicitSeat
+    ? [effective, fallback, localSpec]
+    : [localSpec, effective, fallback];
+  const prefix: string[] = [];
+  for (const s of rawPrefix) {
     const v = String(s || '').trim();
-    if (v && !out.includes(v)) out.push(v);
+    if (v && !prefix.includes(v)) prefix.push(v);
   }
-  return out;
+  const tail = VIDEO_BUILT_IN_CHAIN.filter(s => !prefix.includes(s));
+  return { specs: [...prefix, ...tail], explicitSeat, prefixCount: prefix.length };
 }
 
 /** One spec → a runnable leg, or null (reason appended to `skipped`). */
 async function legForSpec(spec: string, skipped: string[], probe = false): Promise<VideoLeg | null> {
+  if (spec === VIDEO_LOCAL_SPEC) {
+    const url = videoLocalUrl();
+    if (!url) { skipped.push(`${VIDEO_LOCAL_SPEC} needs DIGBY_VIDEO_LOCAL_URL`); return null; }
+    // No key, no registry row: the local server is the whole leg. The instance-
+    // wide VIDEO_CUSTOM_TIMEOUT_MS already covers slow local backends (its own
+    // doc names the ComfyUI / Wan stack case), and the busy-503 wait in runLeg
+    // applies (the server renders one clip at a time).
+    return {
+      spec, model: videoLocalModel(), provider: 'custom', apiKey: '',
+      animate: videoLocalAnimate(), sizes: CUSTOM_SIZES, probeSize: CUSTOM_PROBE_SIZE,
+      durations: CUSTOM_DURATIONS, retries: 0,
+      timeoutMs: probe ? Math.max(videoCustomTimeoutMs(), videoProbeTimeoutMs()) : videoCustomTimeoutMs(),
+      videosUrl: `${url}/videos`,
+    };
+  }
   const builtIn = VIDEO_BUILT_INS[spec];
   if (builtIn) {
     const apiKey = (process.env[builtIn.envKey] || '').trim();
@@ -362,6 +487,15 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
     return null;
   }
   try {
+    // 2026-11-25: a plan row whose plan is known spent is skipped (the next
+    // leg of the chain serves) instead of paying a refused call first.
+    const { nonChatPlanRowHeldUntil } = await import('./coding/serving-plans-hook');
+    const heldUntil = await nonChatPlanRowHeldUntil(spec);
+    if (heldUntil) {
+      logger.info(`video-generate: "${spec}" — its plan's quota is spent until ${new Date(heldUntil).toISOString()} — skipping this leg`);
+      skipped.push(`"${spec}" — its plan's quota is spent (resets ${new Date(heldUntil).toISOString().slice(0, 16)}Z)`);
+      return null;
+    }
     const { resolveRegistryModel } = await import('./model-endpoints/model-endpoints.service');
     const reg = await resolveRegistryModel(spec);
     if (!reg) {
@@ -382,7 +516,7 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
       retries: 0,
       // The entry's videosUrl, when set, is the videos-route BASE override for
       // the long-running video class (tailnet-direct — e.g.
-      // http://100.106.130.29:8092/v1 for a Pika-H3-Flex shim) — same rule as
+      // http://<tailnet-host>:<port>/v1 for a self-hosted shim) — same rule as
       // the image seat's imagesUrl. Absent = the endpoint's baseUrl. The route
       // is the OpenAI Videos API (POST {base}/videos); a backend that only
       // serves {base}/videos/generations is detected on the first 404 and
@@ -457,6 +591,70 @@ function isDashScopeRefusalCode(code: unknown): boolean {
 /** Z.AI / Zhipu content-safety code ("1301: sensitive content"). */
 function isZaiRefusalCode(code: unknown): boolean {
   return String(code ?? '') === '1301';
+}
+
+/**
+ * DashScope poll-time job-failure detail for the async "Green net" content
+ * check — the POLL-TIME sibling of the submit-time DataInspectionFailed code
+ * (the moderation runs AFTER the async submit, so an input-side flag arrives
+ * as a FAILED task_status whose detail carries the provider's text, not as
+ * an error code). The detail names WHICH side was flagged (live rows, ticket
+ * a3e6b358 reopen 2, 2026-12-07 12:51–12:54):
+ *   "Green net check failed for image (input): Input data may contain
+ *    inappropriate content." — the FIRST FRAME the caller attached. The same
+ *    bytes are refused on resubmission, so this is TERMINAL: 'refused' stops
+ *    the leg chain exactly like a submit-time refusal (the fallback provider
+ *    measured 2/2 refusing the same flagged image — two paid cogvideox-3
+ *    submits that only answered HTTP 400, rows 100a5e86/620eb865).
+ *   "Green net check failed for image (output): Output data may contain
+ *    inappropriate content." — the RENDERED clip was flagged after the input
+ *    passed. A different vendor's model may render the same still clean (the
+ *    cogvideox-3 fallback DELIVERED the clip 2 min after a wan2.7-i2v output
+ *    flag, 12:54:29→12:56:45), so it stays provider-class and the fallback
+ *    legs still run.
+ */
+function dashScopePollRefusalKind(detail: unknown): 'input' | 'output' | null {
+  const s = typeof detail === 'string' ? detail : '';
+  if (!s) return null;
+  if (/green net check failed for image \(input\)|input data may contain inappropriate content/i.test(s)) return 'input';
+  if (/green net check failed for image \(output\)|output data may contain inappropriate content/i.test(s)) return 'output';
+  return null;
+}
+
+/**
+ * The body of a 4xx status-poll failure, decoded and key-scrubbed. A
+ * provider's async refusal can arrive as an HTTP 4xx ON the status endpoint,
+ * and the reason (Zhipu's 1301 "content contains sensitive content") lives
+ * in that body, not the status line — the live 2026-12-07 400 rows carried no
+ * reason at all after the throw (ticket a3e6b358 reopen 2). The poll response
+ * is an ARRAYBUFFER (parseJobStatus decodes it), so accept Buffer, string or
+ * a plain object (the test harness hands objects).
+ */
+function pollStatusBody(pollErr: any, apiKey?: string): string {
+  try {
+    const d = pollErr?.response?.data;
+    if (d == null || d === '') return '';
+    let text = '';
+    if (typeof d === 'string') text = d;
+    else if (Buffer.isBuffer(d) || d instanceof ArrayBuffer || ArrayBuffer.isView(d)) text = Buffer.from(d as any).toString('utf8');
+    else { try { text = JSON.stringify(d) ?? ''; } catch { return ''; } }
+    const flat = text.replace(/\s+/g, ' ').trim();
+    return flat ? redactKeyMaterial(flat, apiKey).slice(0, 160) : '';
+  } catch { return ''; }
+}
+
+/**
+ * A content-safety refusal found in a status-endpoint error body: a Zhipu
+ * 1301 / DashScope DataInspectionFailed code, or the provider's own
+ * content-safety phrasing. Terminal like a submit-time refusal.
+ */
+function pollStatusRefusal(body: string): string {
+  if (!body) return '';
+  const m = /"(?:code|error_code)"\s*:\s*"([^"]{1,64})"/.exec(body);
+  const code = m?.[1] ?? '';
+  if (isZaiRefusalCode(code) || isDashScopeRefusalCode(code)) return code;
+  if (/sensitive content|inappropriate content|content policy|data inspection/i.test(body)) return 'content-safety';
+  return '';
 }
 
 function retryAfterMs(header: unknown): number | null {
@@ -590,6 +788,18 @@ interface LegRequest {
   reference?: { bytes: Buffer; mimeType: string };
   /** Absolute wall-clock deadline of the whole generateVideo call. */
   deadline: number;
+  /**
+   * Absolute wall-clock deadline of THIS leg — the ceiling for its submit,
+   * status polls and in-leg waits: min(call deadline, legStart +
+   * leg.timeoutMs, call deadline − the reserve owed to the legs after it).
+   * pollJob honors THIS, not the call deadline, so a slow leg 0 can never
+   * starve its fallbacks (measured 2026-12-06: cogvideox-3 polled 148 s past
+   * its own 420 s timeoutMs until the call budget hit 32 s, and the i2v
+   * fallback then died after ONE poll — ticket a3e6b358). A finished clip's
+   * byte DOWNLOAD still rides the call deadline — no later leg runs after a
+   * success, and the render is already paid for.
+   */
+  legDeadline: number;
 }
 
 /** The data URL a still rides as on every provider (DashScope img_url / Z.AI image_url / custom image_url). */
@@ -599,23 +809,59 @@ function referenceDataUrl(reference: { bytes: Buffer; mimeType: string }): strin
 
 /**
  * DashScope native video-synthesis submit (ASYNC-ONLY route: the sync
- * multimodal route used for images does not serve video). The body shape was
- * chosen to match the documented wan2.x contract: input { prompt, img_url? },
- * parameters { size 'W*H', duration, prompt_extend, watermark }.
+ * multimodal route used for images does not serve video). The wan2.7/3.0
+ * family speaks the CURRENT Model Studio contract (verified 2026-12-06
+ * against the official image-to-video / text-to-video references, ticket
+ * a3e6b358): a still rides `input.media: [{ type: 'first_frame', url }]` (a
+ * data: URI is accepted), `parameters` carries `resolution` ('720P'/'1080P')
+ * and `ratio` (t2v only — i2v follows the still's aspect) and NO `size`
+ * (wan2.7/3.0 reject it; the live error was `Field required: input.media`
+ * because the legacy shape never carries it). Older wan2.x kept input.img_url
+ * + size 'W*H' — retained for any future legacy model.
  */
+const DASHSCOPE_MEDIA_FAMILY = /^wan(2\.7|3\.0)/;
+
+/** The wan2.7-family resolution tier for a 'W*H' size (720p-class stays 720P; 1080P bills 1.5×). */
+function dashscopeResolution(size: string): '720P' | '1080P' {
+  const { width, height } = parseSize(size);
+  return Math.max(width ?? 0, height ?? 0) >= 1440 ? '1080P' : '720P';
+}
+
+/** The wan2.7-family aspect ratio for a 'W*H' size (t2v models only — i2v follows the still). */
+function dashscopeRatio(size: string): '16:9' | '9:16' | '1:1' {
+  const { width, height } = parseSize(size);
+  if (width && height) return width > height ? '16:9' : height > width ? '9:16' : '1:1';
+  return '16:9';
+}
+
 async function dashscopeSubmit(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promise<string> {
-  const body = {
+  const family = DASHSCOPE_MEDIA_FAMILY.test(leg.model);
+  const body: Record<string, unknown> = {
     model: leg.model,
     input: {
       prompt: req.prompt,
-      ...(req.reference ? { img_url: referenceDataUrl(req.reference) } : {}),
+      ...(req.reference ? {
+        ...(family
+          ? { media: [{ type: 'first_frame', url: referenceDataUrl(req.reference) }] }
+          : { img_url: referenceDataUrl(req.reference) }),
+      } : {}),
     },
-    parameters: {
-      size: req.size,
-      duration: req.durationSec,
-      prompt_extend: !req.probe,
-      watermark: false,
-    },
+    parameters: family
+      ? {
+          resolution: dashscopeResolution(req.size),
+          // i2v (any run with a still, and the -i2v model family) takes NO
+          // ratio: the output follows the first frame's aspect.
+          ...(req.reference || /-i2v/.test(leg.model) ? {} : { ratio: dashscopeRatio(req.size) }),
+          duration: req.durationSec,
+          prompt_extend: !req.probe,
+          watermark: false,
+        }
+      : {
+          size: req.size,
+          duration: req.durationSec,
+          prompt_extend: !req.probe,
+          watermark: false,
+        },
   };
   const resp = await axios.post(leg.videosUrl, body, {
     headers: { Authorization: `Bearer ${leg.apiKey}`, 'Content-Type': 'application/json', 'X-DashScope-Async': 'enable' },
@@ -809,8 +1055,9 @@ function parseJobStatus(resp: any): JobStatus {
 
 /**
  * Poll a submitted job until it finishes. Each status GET is a fresh short
- * request (≤ 30 s) so nothing hangs; the loop runs INSIDE the whole-call
- * deadline, which is the polling ceiling.
+ * request (≤ 30 s) so nothing hangs; the loop runs INSIDE the leg's OWN
+ * deadline (req.legDeadline — the call deadline clamped by the leg's
+ * timeoutMs and the fallback reserve), which is the polling ceiling.
  */
 async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, req: LegRequest, opts?: { contentUrl?: string }): Promise<LegOutput> {
   const jobLabel = safeJobLabel(jobLabelRaw);
@@ -828,14 +1075,26 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
     try {
       resp = await axios.get(statusUrl, {
         headers: { ...((leg.apiKey && pollAuth) ? { Authorization: `Bearer ${leg.apiKey}` } : {}) },
-        timeout: clampToDeadline(VIDEO_POLL_TIMEOUT_MS, req.deadline),
+        timeout: clampToDeadline(VIDEO_POLL_TIMEOUT_MS, req.legDeadline),
         maxContentLength: 2 * MAX_VIDEO_OUTPUT_BYTES,
         responseType: 'arraybuffer',
       });
     } catch (pollErr: any) {
       const status: number | undefined = pollErr?.response?.status;
       if (typeof status === 'number' && status >= 400 && status < 500 && status !== 429) {
-        throw new VideoGenerationError('provider', `${leg.model} job ${jobLabel}: status endpoint answered HTTP ${status}`);
+        // The body says WHY the provider killed the job — keep it (the live
+        // 2026-12-07 rows answered a bare "HTTP 400" while the refusal sat in
+        // the discarded body, ticket a3e6b358 reopen 2). A body-carried
+        // content-safety refusal is terminal like a submit-time one — EXCEPT
+        // an OUTPUT-side flag, which keeps the fallback legs eligible exactly
+        // as in the failed-state path below (review MINOR-1); any other 4xx
+        // stays provider-class but now carries its reason.
+        const body = pollStatusBody(pollErr, leg.apiKey);
+        const refusal = dashScopePollRefusalKind(body) === 'output' ? '' : pollStatusRefusal(body);
+        if (refusal) {
+          throw new VideoGenerationError('refused', `${leg.model} job ${jobLabel} refused on content-safety grounds — the status endpoint answered HTTP ${status} (${refusal}${body ? `: ${body}` : ''})`);
+        }
+        throw new VideoGenerationError('provider', `${leg.model} job ${jobLabel}: status endpoint answered HTTP ${status}${body ? ` — ${body}` : ''}`);
       }
       if (++consecutiveErrors > VIDEO_POLL_MAX_ERRORS) {
         throw new VideoGenerationError('provider', `${leg.model} job ${jobLabel}: the status endpoint failed ${VIDEO_POLL_MAX_ERRORS}+ times in a row (${describeError(pollErr, leg.apiKey)})`);
@@ -856,6 +1115,15 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
         consecutiveUnparseable = 0;
       }
       if (finished.state === 'failed') {
+        // An INPUT-side content flag is terminal (the same image is refused on
+        // resubmit — stop the chain like a submit-time refusal, and never
+        // submit the fallback legs the same flagged bytes will only 400 on);
+        // an OUTPUT-side flag stays provider-class so the fallback legs still
+        // run (a different vendor's model may render the same still clean —
+        // ticket a3e6b358 reopen 2, measured 2026-12-07 12:51–12:54).
+        if (dashScopePollRefusalKind(finished.detail) === 'input') {
+          throw new VideoGenerationError('refused', `${leg.model} job ${jobLabel} refused on content-safety grounds — the attached image was flagged by the provider's content check${finished.detail ? ` (${redactKeyMaterial(finished.detail, leg.apiKey).slice(0, 200)})` : ''}; the same image is refused on resubmission, so attach a different image or reword the request`);
+        }
         throw new VideoGenerationError('provider', `${leg.model} job ${jobLabel} failed${finished.detail ? ` — ${redactKeyMaterial(finished.detail, leg.apiKey).slice(0, 200)}` : ''}`);
       }
       if (finished.state === 'done') {
@@ -872,11 +1140,12 @@ async function pollJob(leg: VideoLeg, statusUrl: string, jobLabelRaw: string, re
         return { ...out, ...(finished.durationSec ? { durationSec: finished.durationSec } : {}) };
       }
     }
-    const remaining = req.deadline - Date.now();
-    if (remaining < MIN_POLL_MS + VIDEO_POLL_TIMEOUT_MS) {
-      throw new VideoGenerationError('timeout', `${leg.model} job ${jobLabel} timed out: the polling budget ran out (${Math.max(0, remaining)} ms left, ${polls} polls) before the clip completed`);
+    const remaining = req.legDeadline - Date.now();
+    if (remaining < VIDEO_MIN_POLL_MS + VIDEO_POLL_TIMEOUT_MS) {
+      const ceiling = req.legDeadline < req.deadline ? 'this leg' : 'the call';
+      throw new VideoGenerationError('timeout', `${leg.model} job ${jobLabel} timed out: ${ceiling} polling budget ran out (${Math.max(0, remaining)} ms left, ${polls} polls) before the clip completed`);
     }
-    await sleep(Math.min(VIDEO_POLL_INTERVAL_MS, Math.max(MIN_POLL_MS, remaining - VIDEO_POLL_TIMEOUT_MS)));
+    await sleep(Math.min(VIDEO_POLL_INTERVAL_MS, Math.max(VIDEO_MIN_POLL_MS, remaining - VIDEO_POLL_TIMEOUT_MS)));
   }
 }
 
@@ -977,14 +1246,15 @@ async function customVideoLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number)
 /**
  * One leg with its retry rules: a 429 with a short Retry-After waits once; a
  * 5xx retries `leg.retries` times; a refusal propagates. Every ATTEMPT is
- * clamped to the call's deadline.
+ * clamped to the leg's OWN deadline (req.legDeadline). A leg that answered
+ * with a direct URL downloads against the CALL deadline (the render is done).
  */
 async function runLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promise<LegOutput> {
   let attempt = 0;
   let waited = false;
   for (;;) {
     try {
-      const attemptTimeout = clampToDeadline(timeoutMs, req.deadline);
+      const attemptTimeout = clampToDeadline(timeoutMs, req.legDeadline);
       if (leg.provider === 'dashscope') {
         const handle = await dashscopeSubmit(leg, req, attemptTimeout);
         if (handle.startsWith('url:')) {
@@ -1010,7 +1280,7 @@ async function runLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promis
         const message = String(data?.message ?? data?.error?.message ?? '').slice(0, 160);
         throw new VideoGenerationError('refused', `${leg.model} refused the request on content-safety grounds (${code}${message ? `: ${message}` : ''})`);
       }
-      const remaining = req.deadline - Date.now();
+      const remaining = req.legDeadline - Date.now();
       // A self-hosted omni-model shim is EXCLUSIVE (one render at a time) and
       // answers a concurrent submit with 503 — a transient busy, not a broken
       // backend. Wait once (Retry-After when given, else 3 s) before falling
@@ -1018,7 +1288,7 @@ async function runLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promis
       // there too: the wait is bounded and the probe budget is minutes.
       if (status === 503 && leg.provider === 'custom' && !waited) {
         const wait = retryAfterMs(err?.response?.headers?.['retry-after']) ?? 3_000;
-        if (wait <= RETRY_AFTER_MAX_MS && remaining - wait >= MIN_LEG_MS) {
+        if (wait <= RETRY_AFTER_MAX_MS && remaining - wait >= VIDEO_MIN_LEG_MS) {
           waited = true;
           logger.warn(`video-generate: ${leg.model} (custom) busy (HTTP 503) — waiting ${wait} ms once`);
           await sleep(wait);
@@ -1027,7 +1297,7 @@ async function runLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promis
       }
       if (status === 429 && !waited) {
         const wait = retryAfterMs(err?.response?.headers?.['retry-after']);
-        if (wait != null && wait <= RETRY_AFTER_MAX_MS && remaining - wait >= MIN_LEG_MS) {
+        if (wait != null && wait <= RETRY_AFTER_MAX_MS && remaining - wait >= VIDEO_MIN_LEG_MS) {
           waited = true;
           logger.warn(`video-generate: ${leg.model} (${leg.provider}) rate-limited — waiting ${wait} ms once (Retry-After)`);
           await sleep(wait);
@@ -1035,7 +1305,7 @@ async function runLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promis
         }
       }
       if (typeof status === 'number' && status >= 500 && attempt < leg.retries) {
-        if (remaining < MIN_LEG_MS) {
+        if (remaining < VIDEO_MIN_LEG_MS) {
           logger.warn(`video-generate: ${leg.model} (${leg.provider}) HTTP ${status}${code ? ` code ${code}` : ''} — no retry, ${Math.max(0, remaining)} ms of the budget left`);
           throw err;
         }
@@ -1050,25 +1320,58 @@ async function runLeg(leg: VideoLeg, req: LegRequest, timeoutMs: number): Promis
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
+/**
+ * Ops kill switch (private port of public c8f80ec / #57): VIDEO_GENERATION_DISABLED=1
+ * turns the Video generator seat OFF instance-wide without a deploy — a paid,
+ * minutes-long provider call reachable from every human chat turn needs a
+ * one-env-change stand-down (a provider incident, a spend spike, a content
+ * review). The tool STAYS in the surface and answers honestly ("not set up on
+ * this instance … turned off"), so the doctrine's "call it, and if the call
+ * fails quote its error" holds and the capability-negation guard sees a call,
+ * not a silent gap. Read per call.
+ */
+export function videoGenerationDisabled(env: Record<string, string | undefined> = process.env): boolean {
+  const v = String(env.VIDEO_GENERATION_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
+}
+
 export async function generateVideo(input: GenerateVideoInput): Promise<GeneratedVideo> {
+  if (videoGenerationDisabled()) {
+    throw new VideoGenerationError('unconfigured', 'Video generation is turned off on this instance by its operator (VIDEO_GENERATION_DISABLED=1).');
+  }
   const t0 = Date.now();
   const prompt = buildPrompt(input.prompt);
   if (!prompt) throw new VideoGenerationError('provider', 'A prompt is required to generate a video');
   const aspect: VideoAspect = VIDEO_ASPECTS.includes(input.aspect as VideoAspect) ? (input.aspect as VideoAspect) : 'landscape';
   const pinned = String(input.spec || '').trim();
-  const specs = pinned ? [pinned] : await seatChainSpecs();
+  const chain = pinned ? { specs: [pinned], explicitSeat: true, prefixCount: 1 } : await seatChainSpecs();
+  const specs = chain.specs;
+  // When the admin never seated a model, the LOCAL leg is the PRIMARY, not a
+  // substitute: a serve by it is not narrated as "stood in for wan2.7-t2v".
+  const localPrimary = !pinned && !chain.explicitSeat;
   const skipped: string[] = [];
   const legs: VideoLeg[] = [];
-  for (const s of specs) {
+  // The ADMIN-placed legs (spec index < chain.prefixCount: the seat model, its
+  // custom fallback, the LOCAL leg) — the only legs that may LEAD an
+  // image-to-video run.
+  const prefixLegs: VideoLeg[] = [];
+  for (const [i, s] of specs.entries()) {
     const leg = await legForSpec(s, skipped, input.probe === true);
-    if (leg) legs.push(leg);
+    if (!leg) continue;
+    legs.push(leg);
+    if (i < chain.prefixCount) prefixLegs.push(leg);
   }
   if (!legs.length) throw new VideoGenerationError('unconfigured', videoUnconfiguredMessage(skipped));
 
   let referenceMode: VideoReferenceMode = 'none';
   let runLegs = legs;
   if (input.reference?.bytes?.length) {
-    const animateLegs = legs.filter(l => l.animate);
+    // ONLY admin-placed legs may lead an i2v run: the T2V built-in tail's
+    // animate member (cogvideox-3, 5.5–9.5 min a clip) must not preempt
+    // VIDEO_ANIMATE_FALLBACK_CHAIN's fast primary (wan2.7-i2v, ~90 s) — it
+    // joins the run set only VIA that chain (measured 2026-12-06, ticket
+    // a3e6b358).
+    const animateLegs = prefixLegs.filter(l => l.animate);
     // Same-key / same-vendor animate fallbacks (never for a pinned spec) — a
     // seat chain with no animate-capable leg still animates the still instead
     // of silently rendering a text-only clip.
@@ -1082,7 +1385,7 @@ export async function generateVideo(input: GenerateVideoInput): Promise<Generate
     if (!animateLegs.length) {
       throw new VideoGenerationError(
         'no-animate-leg',
-        'No animate-capable video model is servable for the reference image (image-to-video). Assign wan2.7-i2v (DashScope) or a [video] endpoint model flagged [animate], or call generate_video without a reference for text-to-video.',
+        'No animate-capable video model is servable for the reference image (image-to-video). Assign wan2.7-i2v (DashScope) or a [video] endpoint model flagged [animate], set DIGBY_VIDEO_LOCAL_ANIMATE=1 on a local install with image-to-video weights (docs/CODING_RUNNER_IMAGE.md), or call generate_video without a reference for text-to-video.',
       );
     }
     runLegs = animateLegs;
@@ -1095,16 +1398,32 @@ export async function generateVideo(input: GenerateVideoInput): Promise<Generate
   let lastErr: any = null;
   let lastLeg: VideoLeg | null = null;
   let budgetDied = false;
-  const seatSpec = pinned ? '' : (specs[0] || '');
+  let budgetSkippedLegs = 0;
+  const seatSpec = pinned ? '' : (specs.find(s => s !== VIDEO_LOCAL_SPEC) || '');
   let seatSpecReason: 'timeout' | 'provider' | 'unavailable' | null =
     seatSpec && !legs.some(l => l.spec === seatSpec) ? 'unavailable' : null;
 
-  for (const leg of runLegs) {
+  for (const [legIndex, leg] of runLegs.entries()) {
     const remaining = deadline - Date.now();
-    if (remaining < MIN_LEG_MS) {
-      if (!lastErr) { lastErr = new Error('the time budget is exhausted'); budgetDied = true; }
+    if (remaining < VIDEO_MIN_LEG_MS) {
+      // Record the starvation even when an earlier leg already failed — the
+      // final message must say the remaining legs were never attempted and
+      // the failure class must stay `timeout` (review MINOR-2, ticket
+      // a3e6b358).
+      budgetDied = true;
+      budgetSkippedLegs = runLegs.length - legIndex;
+      if (!lastErr) lastErr = new Error(`the time budget is exhausted (${Math.max(0, remaining)} ms left; a video leg needs ${VIDEO_MIN_LEG_MS} ms to start)`);
       break;
     }
+    // The leg's OWN ceiling: min(the call deadline, this leg's timeoutMs, the
+    // call deadline minus what the legs after it are owed). pollJob honors
+    // THIS, so a slow leg 0 can never poll past its own budget into the
+    // fallbacks' share (measured 2026-12-06: cogvideox-3 polled 148 s past
+    // its 420 s timeoutMs; the i2v fallback then got 26 s and died after ONE
+    // poll — ticket a3e6b358).
+    const legsAfter = runLegs.length - 1 - legIndex;
+    const reserve = Math.min(legsAfter * FALLBACK_RESERVE_MS, Math.max(0, remaining - VIDEO_MIN_LEG_MS));
+    const legDeadline = Math.min(deadline, Date.now() + leg.timeoutMs, deadline - reserve);
     const durationSec = videoDurationFor(leg.durations, input.duration, input.probe === true);
     const req: LegRequest = {
       prompt,
@@ -1113,9 +1432,10 @@ export async function generateVideo(input: GenerateVideoInput): Promise<Generate
       probe: input.probe === true,
       ...(referenceMode === 'native' ? { reference: { bytes: input.reference!.bytes, mimeType: input.reference!.mimeType } } : {}),
       deadline,
+      legDeadline,
     };
     try {
-      const out = await runLeg(leg, req, Math.min(leg.timeoutMs, remaining));
+      const out = await runLeg(leg, req, leg.timeoutMs);
       const dims = parseSize(req.size);
       return {
         ...out,
@@ -1123,6 +1443,7 @@ export async function generateVideo(input: GenerateVideoInput): Promise<Generate
         model: leg.model, provider: leg.provider, spec: leg.spec, latencyMs: Date.now() - t0, referenceMode,
         ...(out.durationSec ? {} : { durationSec }),
         ...(seatSpec && seatSpecReason && leg.spec !== seatSpec
+          && !(localPrimary && leg.spec === VIDEO_LOCAL_SPEC)
           ? { substitutedFor: seatSpec, substitutionReason: seatSpecReason }
           : {}),
       };
@@ -1135,7 +1456,10 @@ export async function generateVideo(input: GenerateVideoInput): Promise<Generate
     }
   }
   const code: VideoGenerationErrorCode = budgetDied || isTimeout(lastErr) ? 'timeout' : 'provider';
-  throw new VideoGenerationError(code, `Video generation failed${lastLeg ? ` (last leg ${lastLeg.model} via ${lastLeg.provider})` : ''}: ${describeError(lastErr, lastLeg?.apiKey)}`);
+  const budgetNote = budgetSkippedLegs > 0
+    ? ` (${budgetSkippedLegs} leg${budgetSkippedLegs === 1 ? '' : 's'} never attempted: budget exhausted)`
+    : '';
+  throw new VideoGenerationError(code, `Video generation failed${lastLeg ? ` (last leg ${lastLeg.model} via ${lastLeg.provider})` : ''}: ${describeError(lastErr, lastLeg?.apiKey)}${budgetNote}`);
 }
 
 export interface VideoProbeResult {

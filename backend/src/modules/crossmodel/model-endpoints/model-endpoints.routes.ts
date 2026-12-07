@@ -37,10 +37,12 @@ import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import controller from './model-endpoints.controller';
 import {
-  createModelEndpointSchema, updateModelEndpointSchema, probeModelEndpointSchema,
+  createModelEndpointSchema, updateModelEndpointSchema, probeModelEndpointSchema, registerFrontierProviderSchema,
   updateModelRolesSchema, testModelRoleSchema, verifyModelEndpointSchema, updateDecisionModesSchema, updateDecisionBackendsSchema, updateDecisionRolloutSchema,
   detectModelEndpointSchema, applySeatsSchema, updateAutoPoolsSchema, updateReflectionCouncilSchema, updateGhostEndpointSchema, clearTypedDecisionLatchSchema,
+  updateServingPlansSchema, testServingPlanSchema, registerServingPlanSchema,
 } from './model-endpoints.validation';
+import servingPlansController from './serving-plans.controller';
 
 const router = Router();
 
@@ -48,6 +50,8 @@ router.use(rejectChild);
 
 router.get('/admin/model-endpoints', controller.list.bind(controller));
 router.post('/admin/model-endpoints', validate(createModelEndpointSchema), controller.create.bind(controller));
+router.get('/admin/model-endpoints/frontier-providers', controller.frontierProviders.bind(controller));
+router.post('/admin/model-endpoints/frontier-providers/:provider/register', validate(registerFrontierProviderSchema), controller.registerFrontierProvider.bind(controller));
 router.post('/admin/model-endpoints/probe', validate(probeModelEndpointSchema), controller.probe.bind(controller));
 router.patch('/admin/model-endpoints/:id', validate(updateModelEndpointSchema), controller.update.bind(controller));
 router.delete('/admin/model-endpoints/:id', controller.remove.bind(controller));
@@ -101,5 +105,16 @@ router.put('/admin/model-roles/decision-backends', validate(updateDecisionBacken
 router.get('/admin/model-roles/decision-registry', controller.decisionRegistry.bind(controller));
 router.get('/admin/model-roles/decision-rollout', controller.decisionRollout.bind(controller));
 router.put('/admin/model-roles/decision-rollout', validate(updateDecisionRolloutSchema), controller.updateDecisionRollout.bind(controller));
+
+// ── AI SERVING PLANS (ticket 255b8910): the per-provider plan→direct quota
+//    ladder. Admin-gated like everything above; keys are WRITE-ONLY (views
+//    carry presence + a masked preview, never a value). GET/PUT the config,
+//    live-probe one leg, read the recent failover log.
+router.get('/admin/serving-plans', servingPlansController.view.bind(servingPlansController));
+router.get('/admin/serving-plans/catalog', servingPlansController.catalogs.bind(servingPlansController));
+router.put('/admin/serving-plans', validate(updateServingPlansSchema), servingPlansController.update.bind(servingPlansController));
+router.post('/admin/serving-plans/:envKey/test', validate(testServingPlanSchema), servingPlansController.test.bind(servingPlansController));
+router.post('/admin/serving-plans/:envKey/register', validate(registerServingPlanSchema), servingPlansController.register.bind(servingPlansController));
+router.post('/admin/serving-plans/:envKey/reset-leg', servingPlansController.resetLeg.bind(servingPlansController));
 
 export default router;

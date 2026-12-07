@@ -8,6 +8,9 @@
  */
 
 import { z } from 'zod';
+import { FRONTIER_API_KEY_ENV_KEYS } from './frontier-providers';
+
+const frontierApiKeyEnvSchema = z.enum(FRONTIER_API_KEY_ENV_KEYS);
 
 export const endpointModelSchema = z.object({
   id: z.string().min(1, 'model id is required').max(200),
@@ -23,13 +26,21 @@ export const endpointModelSchema = z.object({
   // 2026-09-24 (owner: image generation): the model serves an OpenAI-compatible
   // POST /images/generations route — assignable to the Image generator seat.
   image: z.boolean().optional(),
-  // 2026-11-12 (ticket 521417cc): the [image] model ALSO serves an
-  // OpenAI-compatible native POST /images/edits (multipart reference) — a
-  // reference upload then takes the pixel-conditioned edit path instead of the
-  // described-reference fallback. SHAPE only here: without this member zod
-  // STRIPS the flag on every POST/PATCH (the imageTimeoutMs lesson above) and
-  // the admin UI's toggle would silently never persist.
+  // Ticket 521417cc (public 2dd6c75 / #72): the [image] model ALSO serves an
+  // OpenAI-compatible native POST /images/edits (multipart reference). SHAPE
+  // only here: without this member zod STRIPS the flag on every POST/PATCH
+  // (the imageTimeoutMs lesson below) and the admin chip never persists.
   edits: z.boolean().optional(),
+  // Public c8f80ec / #57 (owner: "add a video generation model as an option for
+  // the endpoints"): the model serves the OpenAI Videos API — assignable to the
+  // Video generator seat. `animate` = it also turns a reference still into
+  // video (the service drops it unless [video] is on). SHAPE only here.
+  video: z.boolean().optional(),
+  animate: z.boolean().optional(),
+  videoTimeoutMs: z.number().int().min(1).max(86_400_000).optional(),
+  // Per-model videos-route base-URL override (the imagesUrl twin); normalized
+  // and dropped-if-garbage by validateModels, never a save failure.
+  videosUrl: z.string().max(2048).optional(),
   // 2026-10-23 (ticket 04c8ffd1, review blocker): per-model image-generation
   // timeout in ms for [image]-flagged models (slow local backends, 5-10
   // min/generation). SHAPE only at this layer — the service's validateModels
@@ -40,26 +51,13 @@ export const endpointModelSchema = z.object({
   imageTimeoutMs: z.number().int().min(1).max(86_400_000).optional(),
   // 2026-10-25 (todo 87b020c4, owner ruling oq_7af5537b): per-model images-route
   // base-URL override — the seat-side tailnet-direct flip for the LONG-RUNNING
-  // image class (e.g. http://100.64.0.1:4001/v1 — a BASE, mirroring the
+  // image class (e.g. http://100.127.254.254:4001/v1 — a BASE, mirroring the
   // endpoint baseUrl's path prefix) while chat traffic keeps the
   // endpoint's baseUrl (Cloudflare). SHAPE only at this layer (the imageTimeoutMs
   // lesson above: without the member zod STRIPS it on every POST/PATCH); the
   // service's validateModels normalizes (trim, trailing-slash strip, http(s)
   // URL-parse) and DROPS garbage instead of rejecting the save.
   imagesUrl: z.string().max(2048).optional(),
-  // 2026-11-16 (owner: "add a video generation model as an option for the
-  // endpoints"): the model serves the OpenAI Videos API — assignable to the
-  // Video generator seat. SHAPE only here (the imageTimeoutMs lesson: without
-  // these members zod STRIPS them on every POST/PATCH and the admin UI's
-  // toggles silently never persist). `animate` = it also turns a reference
-  // still into video; the service drops it unless [video] is on.
-  video: z.boolean().optional(),
-  animate: z.boolean().optional(),
-  videoTimeoutMs: z.number().int().min(1).max(86_400_000).optional(),
-  // Per-model videos-route base-URL override (the image imagesUrl twin — a
-  // tailnet-direct base for the LONG-RUNNING video class). Normalized and
-  // dropped-if-garbage by validateModels, never a save failure.
-  videosUrl: z.string().max(2048).optional(),
   // 2026-09-26 (owner: self-hosted Laya / open-weight Jev): decision-backend flags.
   // `calibrated` — the admin asserts the server's probabilities are calibrated
   // (else a registry decision backend is uncalibrated until a temperature is
@@ -112,6 +110,11 @@ export const endpointSettingsSchema = z.object({
   // 2026-09-28: endpoint-wide price (USD / M tokens) for models without their own.
   usdPerMTokIn: z.number().min(0).max(10_000).optional(),
   usdPerMTokOut: z.number().min(0).max(10_000).optional(),
+  // 2026-11-30: optional allowlisted server env var for frontier API keys
+  // (OPENAI_API_KEY / ANTHROPIC_API_KEY / GOOGLE_GEMINI_API_KEY / XAI_GROK_API_KEY).
+  // Allows endpoints to track rotated GitHub Secrets / .env keys without copying
+  // raw keys into the database.
+  apiKeyEnv: frontierApiKeyEnvSchema.nullable().optional(),
 }).nullable().optional();
 
 export const createModelEndpointSchema = z.object({
@@ -120,7 +123,7 @@ export const createModelEndpointSchema = z.object({
     providerShape: z.string().min(1).max(32),
     baseUrl: z.string().min(1, 'baseUrl is required').max(500),
     apiKey: z.string().max(1024).optional(),
-    models: z.array(endpointModelSchema).min(1, 'At least one model is required').max(100),
+    models: z.array(endpointModelSchema).min(1, 'At least one model is required').max(500),
     settings: endpointSettingsSchema,
     enabled: z.boolean().optional(),
   }),
@@ -133,7 +136,7 @@ export const updateModelEndpointSchema = z.object({
     baseUrl: z.string().min(1).max(500).optional(),
     // apiKey patch semantics: omitted = unchanged, '' = clear, value = re-encrypt.
     apiKey: z.string().max(1024).optional(),
-    models: z.array(endpointModelSchema).min(1, 'At least one model is required').max(100).optional(),
+    models: z.array(endpointModelSchema).min(1, 'At least one model is required').max(500).optional(),
     settings: endpointSettingsSchema,
     enabled: z.boolean().optional(),
   }),
@@ -155,8 +158,16 @@ export const probeModelEndpointSchema = z.object({
   body: z.object({
     baseUrl: z.string().min(1, 'baseUrl is required').max(500),
     apiKey: z.string().max(1024).optional(),
+    apiKeyEnv: frontierApiKeyEnvSchema.optional(),
     endpointId: z.string().max(64).optional(),
   }),
+});
+
+export const registerFrontierProviderSchema = z.object({
+  body: z.object({
+    models: z.array(z.string().trim().min(1).max(200)).max(200).optional(),
+    label: z.string().trim().min(1).max(64).optional(),
+  }).optional(),
 });
 
 // Model roles (Digby Edge): partial override map — '' resets a role to its
@@ -274,3 +285,8 @@ export const verifyModelEndpointSchema = z.object({
     modelId: z.string().trim().min(1).max(300),
   }),
 });
+
+// ── AI SERVING PLANS (ticket 255b8910) ─────────────────────────────────────
+// Re-exported from the dedicated module so the route file keeps its ONE
+// validation import (the convention this file established).
+export { updateServingPlansSchema, testServingPlanSchema, registerServingPlanSchema } from './serving-plans.validation';

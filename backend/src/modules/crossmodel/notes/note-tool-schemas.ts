@@ -12,8 +12,10 @@
  *     a hunk that does not match exactly once is refused, atomically.
  *   - create_note attaches the new note to the chat by default, so it rides
  *     the chat's context and a later scheduled run of the chat may edit it.
- *   - The write gating (human vs machine runs, ghost chats, approval rules)
- *     is enforced in note-tools.ts, not described to the model at length.
+ *   - The write gating (human vs machine runs, ghost chats) is enforced in
+ *     note-tools.ts, not described to the model at length.
+ *
+ * Ported from the public repo (canada-quant/digby 567ee30, PR #128 — CHAT-15).
  */
 
 export const NOTE_TOOL_NAMES = ['list_notes', 'read_note', 'create_note', 'edit_note'] as const;
@@ -26,6 +28,23 @@ export function isNoteToolName(name: unknown): name is NoteToolName {
 
 /** The tools that change a note (create_note makes one; edit_note changes one). */
 export const NOTE_WRITE_TOOL_NAMES: readonly NoteToolName[] = ['create_note', 'edit_note'];
+
+/**
+ * The first line of a SUCCESSFUL edit_note result (note-tools.ts editNoteTool):
+ * `Edited note "<title>" · id <uuid> · now version <n> (<summary>).` — the chat
+ * card's layout contract (frontend lib/note-edit.ts). A refusal, a staged
+ * confirmation or a failed patch never starts this way.
+ */
+export const NOTE_EDIT_RESULT_HEAD_RE = /^Edited note ".*" · id [0-9a-f-]{36} · now version \d+ \([^)]*\)\./;
+
+/**
+ * Is this tool result a successful note edit (the card the user reads and can
+ * Undo)? The minimal view keeps exactly these results — they are the user's
+ * own note text, not machinery (view/minimal-view.ts). Pure.
+ */
+export function isNoteEditCardResult(name: unknown, result: unknown): result is string {
+  return name === 'edit_note' && typeof result === 'string' && NOTE_EDIT_RESULT_HEAD_RE.test(result);
+}
 
 export const NOTE_TOOL_SCHEMAS = [
   {
@@ -70,6 +89,7 @@ export const NOTE_TOOL_SCHEMAS = [
           folder: { type: 'string', description: 'Optional folder name to file it under.' },
           tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
           attach: { type: 'boolean', description: 'Attach it to this chat (default true).' },
+          confirmationId: { type: 'string', description: 'Omit on the first call; after needsConfirmation, re-call with ONLY this id once the user confirms in a NEW message.' },
         },
         required: ['title', 'body'],
       },
@@ -98,6 +118,7 @@ export const NOTE_TOOL_SCHEMAS = [
           },
           append: { type: 'string', description: 'Text to add at the end of the note.' },
           title: { type: 'string', description: 'A new title (optional).' },
+          confirmationId: { type: 'string', description: 'Omit on the first call; after needsConfirmation, re-call with ONLY this id once the user confirms in a NEW message.' },
         },
         required: ['noteId'],
       },

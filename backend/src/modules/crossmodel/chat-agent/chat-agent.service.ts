@@ -78,6 +78,16 @@ import { CHAT_TURN_WALL_CLOCK_MS, TurnWallClockSpentError, attemptDeadline, turn
 import { WAKE_NOOP_NOTE_RE } from '../fleet/supervisor-reply-row';
 import { ChatAgentSSEAdapter, hostOf, LegacySend, isNonCitationHost } from './sse-adapter';
 import { STATUS } from './status-voice';
+import {
+  chatVoiceBlock,
+  scrubContinuationReplyIds,
+  userAskedForRawIds,
+  detectMessagingChannelFromTurn,
+  messagingChannelVoiceBlock,
+  scopeSupervisorPromptForHumanTurn,
+  supervisorHumanVoiceBlock,
+} from './chat-voice';
+import { isAdminUserCached } from '../view/admin-cache';
 import { withholdFromClient } from '../coding/reasoning-wire';
 // Shared vision hop (owner 2026-09-03): TEXT-ONLY ensemble peers (the DeepSeek
 // L2 checker + both council colleagues) get ONE glm-5.3-flash description of
@@ -3238,7 +3248,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // blocks in doctrine and delivering per-turn volatile blocks (clock, query-specific
   // RAG, semantic memory, journal) in turnContext beside the live user turn.
   const useKvCacheSplit = !isCouncil && !!ctx.cacheStableContext;
-  const baseSystemContext = useKvCacheSplit ? ctx.cacheStableContext! : (ctx.systemContext ?? '');
+  const rawBaseSystemContext = useKvCacheSplit ? ctx.cacheStableContext! : (ctx.systemContext ?? '');
+  const baseSystemContext = (!runIsMachineTriggered && isSupervisorChat)
+    ? scopeSupervisorPromptForHumanTurn(rawBaseSystemContext)
+    : rawBaseSystemContext;
   const doctrineSystemContext = supervisorOwnerStateBlock || laneBoardSystemBlock || priorNoteStruckBlock
     ? `${[priorNoteStruckBlock, supervisorOwnerStateBlock, laneBoardSystemBlock].filter(Boolean).join('\n\n')}\n\n${baseSystemContext}`
     : baseSystemContext;
@@ -3266,6 +3279,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // and a QUICK-lane turn gets the one-search-sized form (its own brief says "skip browser_task" and the
   // enforced web budget refuses a second read). Both keep the route-vs-video honesty rule.
   const youtubeNote = youtubeRetrievalNote(args.message, process.env, { hasUser: !!userId, quickLane: !!quickLaneModel });
+  const readerIsAdmin = (ctx as any).readerIsAdmin === true || (!sharedParticipantTurn && !!userId && (await isAdminUserCached(userId).catch(() => false)));
+  const ownerScheduledDigest = !isSupervisorChat && args.scheduleOwnerArmed === true && args.messageOrigin === 'schedule';
+  const baseVoiceBlock = isSupervisorChat
+    ? (!runIsMachineTriggered || !!args.continuation ? supervisorHumanVoiceBlock() : '')
+    : (!runIsMachineTriggered || !!args.continuation || ownerScheduledDigest ? chatVoiceBlock({ isAdmin: readerIsAdmin }) : '');
+  const messagingChannel = detectMessagingChannelFromTurn({
+    channel: (args as any).channel,
+    messageOrigin: args.messageOrigin ?? null,
+    rawMessage: (args as any).machineWakeOriginalMessage ?? args.message,
+  });
+  const messagingVoiceBlock = messagingChannel ? messagingChannelVoiceBlock(messagingChannel) : '';
+  const voiceBlock = [baseVoiceBlock, messagingVoiceBlock].filter(Boolean).join('\n\n');
   const doctrine = isCouncil
     // Review F4: the council lead took no turn-scoped slot, so an L3 turn on a YouTube link lost the
     // ladder entirely. Its systemContext is the only append point, so the note rides there.
@@ -3276,7 +3301,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // is NOT the Quick lane also carries the first-word note — open with one honest line before
     // the first tool call (chat-agent/first-word-note.ts; FIRST_WORD_OPENER_DISABLED=1). A human
     // turn only: machine wakes share this doctrine and keep their byte-identical shape.
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, youtubeNote, callInRow].filter(Boolean).join('\n\n'), deadlineNote, ...platformDoctrine });
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, youtubeNote, callInRow].filter(Boolean).join('\n\n'), deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine });
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
   // 2026-09-03): from the 2nd step on, WAIT for the checkers (bounded by their
@@ -7396,19 +7421,20 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     }
   }
   const carriedBlocks = collectStructuredBlocks(result.parts, finalText);
+  const scrubHumanTurnReply = !runIsMachineTriggered && !userAskedForRawIds(args.message);
+  const persistedModelText =
+    args.continuation || scrubHumanTurnReply ? scrubContinuationReplyIds(finalText.trim()) : finalText.trim();
+  const continuationTextPartForPersist = (raw: string): string => {
+    const guardChrome = isGuardChromeText(raw);
+    const stripped = stripAnswerScaffolding(stripAnswerMarkup(guardChrome ? raw : normalizeAssistantMarkdown(raw))).text;
+    return guardChrome || !(args.continuation || scrubHumanTurnReply) ? stripped : scrubContinuationReplyIds(stripped);
+  };
   // Dig deeper (compute policy): the rung's answer posts as a NEW message
   // titled "Deeper findings" — never a rewrite of the earlier bubble.
   const deeperTitle = args.escalation && finalText.trim() && !/^\s*(\*\*|#+\s*)?deeper findings/i.test(finalText) ? `**${DEEPER_FINDINGS_TITLE}**\n\n` : '';
-  // The carried section stays the row's LAST paragraph — get_chat_messages keeps a long row's tail for it
-  // (ticket 835595b7 F4) — so a supervisor harness appendix sits in front of it (the stored-note owner
-  // briefing peels the section before it strips the appendix: owner-briefing prepareBriefingNote).
-  // Ticket 4d161561: the row is the string the live-chat audit convicts, and it is NOT only the finalize
-  // text — the carried structured blocks and the "Deeper findings" title are appended right here, after
-  // the gate ran. scrubDeliveredRowContent gates that composed head and preserves a trailing harness
-  // appendix byte-identically (harness-authored, and the readers peel it by shape).
   const assistantContent = scrubDeliveredRowContent(carriedBlocks
-    ? `${deeperTitle}${finalText.trim()}\n\n---\n${CARRIED_FORWARD_LABEL}\n\n${carriedBlocks}`
-    : `${deeperTitle}${finalText.trim()}`) || EMPTY_RUN_FALLBACK_NOTE; // ticket 08e58e1d: shared harness-envelope constant — the watchdog's note scan excludes this shape
+    ? `${deeperTitle}${persistedModelText}\n\n---\n${CARRIED_FORWARD_LABEL}\n\n${carriedBlocks}`
+    : `${deeperTitle}${persistedModelText}`) || EMPTY_RUN_FALLBACK_NOTE;
   let assistantRowId: string | null = null; // the persisted row — the complete event carries it and the late cross-check revises it
   // build 2026-10-08 A1: an answer-first follow-through round an owner message preempted and the harness re-queued
   // persists NO row — its partial ("(Stopped.)") is not a result and was never stopped by the owner; the re-run posts it.
@@ -7456,7 +7482,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
                 // (which renders PARTS, ignoring content) can never show a shape the content strip
                 // removed. Guard chrome stays byte-identical (the exemption inside the gate already
                 // covers the two banner shapes; isGuardChromeText keeps the normalizer's hands off).
-                ? { ...p, text: stripAnswerScaffolding(stripAnswerMarkup(isGuardChromeText(p.text || '') ? (p.text || '') : normalizeAssistantMarkdown(p.text || ''))).text }
+                ? { ...p, text: continuationTextPartForPersist(p.text || '') }
                 : p))
           : undefined) as unknown as object[] | undefined,
       },

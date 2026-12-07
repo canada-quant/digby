@@ -31,6 +31,7 @@
 import type { ProviderConfig } from '../coding/coding-model';
 import { PRICES } from '../coding/cost';
 import type { EndpointModelEntry, ModelEndpointSummary } from './model-endpoints.service';
+import { entrySupportsVision } from './frontier-providers';
 import { DEFAULT_AUTO_PICK_POLICY, type AutoPickPolicy } from '../platform/roster-policy';
 
 export type ModelTier = 'fast' | 'standard' | 'strong';
@@ -63,8 +64,21 @@ export interface ModelCard {
    *  unless the entry is RETIRED (2026-10-06: `unservable` on the entry — the gateway route
    *  was torn down, so the card stays listed but never routes). */
   servable: boolean;
+  /** 2026-11-25: ISO end of a live plan-quota hold on this model's PLAN ROW when the model has no
+   *  pay-as-you-go route — `servable` is false until then. Absent = no such hold. */
+  planHeldUntil?: string;
   /** The model is flagged "no-think" on its endpoint entry (registry only). */
   thinkingOff: boolean;
+}
+
+/** 2026-11-25 (owner: "do we not have a smart routing system … to select next best and available model"):
+ *  the automatic pickers read `servable`, which knew about a missing key and a retired entry but not about a
+ *  SPENT PLAN — a pick could land on a plan-row model that cannot answer until its window resets. A plan row
+ *  whose quota hold is live and that has no pay-as-you-go route is now unservable for the length of the hold.
+ *  Kill switch CATALOG_PLAN_HOLD_DISABLED=1 (the catalog ignores plan holds, as before). */
+export function catalogPlanHoldDisabled(): boolean {
+  const v = String(process.env.CATALOG_PLAN_HOLD_DISABLED ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'on';
 }
 
 const FAMILY_RULES: ReadonlyArray<[RegExp, string]> = [
@@ -98,7 +112,7 @@ export function modelIdOf(spec: string): string {
 
 /**
  * The model family a spec belongs to — matched on the MODEL id only, never the
- * endpoint label (a gateway label like "exampleorg-litellm" says nothing about the
+ * endpoint label (a gateway label like "cql-litellm" says nothing about the
  * model). The vendor prefix a proxy adds ("api-optimize-alibaba-deepseek-…")
  * is ignored in favour of the model line it names: the rules run on the id
  * with any "api-<vendor>-" style routing prefix stripped first. Pure.
@@ -187,7 +201,7 @@ export function registryCard(ep: Pick<ModelEndpointSummary, 'label' | 'settings'
     source: 'registry',
     family: modelFamily(m.id),
     tier: modelTier(m.id),
-    vision: m.vision === true,
+    vision: entrySupportsVision(m, m.kind ?? 'chat'),
     contextChars: typeof m.contextWindow === 'number' && m.contextWindow > 0 ? toContextChars(m.contextWindow) : null,
     maxTools: maxTools && maxTools > 0 ? maxTools : null,
     priceIn,
@@ -209,7 +223,7 @@ export function registryCard(ep: Pick<ModelEndpointSummary, 'label' | 'settings'
  * run path's own order), then enabled registry models by endpoint label.
  * Never throws: a registry read failure returns the built-ins alone.
  */
-export async function listChatModelCatalog(): Promise<ModelCard[]> {
+export async function listChatModelCatalog(opts?: { planHolds?: boolean }): Promise<ModelCard[]> {
   const { BUILT_IN_CODING_MODEL_IDS, resolveProvider, registryContextChars } = await import('../coding/coding-model');
   const cards: ModelCard[] = BUILT_IN_CODING_MODEL_IDS.map((id) => builtInCard(id, resolveProvider(id)));
   try {
@@ -223,6 +237,21 @@ export async function listChatModelCatalog(): Promise<ModelCard[]> {
       for (const m of ep.models ?? []) if (isChatCapableEntry(m)) cards.push(registryCard(ep, m, registryContextChars, { autoPickPolicy: policy }));
     }
   } catch { /* registry unavailable — the built-ins alone */ }
+  // Live plan holds (runtime reads only — an admin view / save passes planHolds:false and sees the stored truth).
+  if (opts?.planHolds !== false && !catalogPlanHoldDisabled()) {
+    try {
+      const specs = cards.filter((c) => c.source === 'registry').map((c) => c.spec);
+      if (specs.length) {
+        // Through the LEAF hook: a process that never loaded the serving-plans service reads "none held".
+        const { servingPlanRowsHeldWithoutLeg } = await import('../coding/serving-plans-hook');
+        const held = await servingPlanRowsHeldWithoutLeg(specs);
+        for (const c of cards) {
+          const until = held.get(c.spec);
+          if (until) { c.servable = false; c.planHeldUntil = new Date(until).toISOString(); }
+        }
+      }
+    } catch { /* an unreadable hold never removes a model */ }
+  }
   return cards;
 }
 
