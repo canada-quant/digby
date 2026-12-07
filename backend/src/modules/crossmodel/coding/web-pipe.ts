@@ -494,6 +494,10 @@ export function looksLikeJsShell(text: string): boolean {
 /** Note on a source read through the HTML fallback — says HOW it was read, so an
  *  operator never mistakes it for a provider scrape and a model never presents
  *  it as the same evidence class. */
+export function webPipeHtmlDirectFallbackDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED === '1';
+}
+
 export const HTML_DIRECT_NOTE = 'read via direct fetch — provider scrape returned nothing, page HTML converted to text';
 
 /** Note when the direct fetch got a bot challenge / block interstitial instead of content. */
@@ -951,7 +955,7 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
   // `triedDirect` keeps it to at most ONE direct attempt per URL (no storm), and
   // a host that answered with a challenge/interstitial is reported as BLOCKED,
   // never converted into content.
-  if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS) {
+  if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && !webPipeHtmlDirectFallbackDisabled()) {
     triedDirect = true;
     const read = await directFetchReadableText(t.url, diag);
     if (read.kind === 'text' && read.text.length > text.length) {

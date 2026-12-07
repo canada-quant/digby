@@ -834,11 +834,12 @@ export function registryContextBudget(
   if (typeof modelInfoTokens === 'number' && Number.isFinite(modelInfoTokens) && modelInfoTokens > 0) {
     return { chars: registryContextChars(modelInfoTokens), source: 'model_info' };
   }
-  // 2026-11-18: the vendor's documented window for this id ON THIS HOST beats the id-only gateway table.
-  const vendorTokens = vendorContextWindowFor(modelId, host);
-  if (vendorTokens) return { chars: registryContextChars(vendorTokens), source: 'vendor_docs' };
-  const gw = gatewayContextFamilyFor(modelId);
-  if (gw) return { chars: Math.min(REGISTRY_CONTEXT_CHARS_MAX, Math.max(REGISTRY_CONTEXT_CHARS, gw.chars)), source: 'gateway_family' };
+  if (!registryContextGatewayFamilyDisabled()) {
+    const vendorTokens = vendorContextWindowFor(modelId, host);
+    if (vendorTokens) return { chars: registryContextChars(vendorTokens), source: 'vendor_docs' };
+    const gw = gatewayContextFamilyFor(modelId);
+    if (gw) return { chars: Math.min(REGISTRY_CONTEXT_CHARS_MAX, Math.max(REGISTRY_CONTEXT_CHARS, gw.chars)), source: 'gateway_family' };
+  }
   return { chars: REGISTRY_CONTEXT_CHARS, source: 'default' };
 }
 

@@ -70,7 +70,7 @@ describe('buildTurnPayload / applyReasoningEffortHygiene', () => {
     expect(supported).not.toHaveProperty('thinking');
     const b = buildTurnPayload(BUILTIN, msgs, undefined);
     expect(b.reasoning_effort).toBe('max');
-    expect(b.thinking).toEqual({ type: 'enabled' });
+    expect(b.thinking).toEqual({ type: 'enabled', clear_thinking: false });
     const payload: Record<string, any> = { reasoning_effort: 'x' };
     applyReasoningEffortHygiene(BUILTIN, payload);
     expect(payload.reasoning_effort).toBe('x');
