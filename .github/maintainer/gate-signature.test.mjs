@@ -28,11 +28,11 @@
 //   5. FAIL-CLOSED CONFIG: enforcement ON with no verification keys pinned
 //      blocks with `attestation_keys_unconfigured` — policy.json is DATA, and a
 //      flag without keys must never mean "skip the check".
-//   6. STAGE 1 (the staged rollout this change ships with): enforcement OFF —
-//      the fork's PR flow keeps passing unsigned (the live regression guard is
-//      the fork's PR #184, open while this file was written), with the
-//      signature state on the evidence and, once keys are pinned but
-//      enforcement is still off, a pending-enforcement note on the verdict.
+//   6. THE FLIP (2026-12-08): enforcement ON — the staged rollout ended when
+//      the live policy flag flipped after the prod-side lane proved a
+//      gate-validated SIGNED dry-run attestation on a real open PR; the
+//      fork's PR flow now BLOCKS unsigned at the REAL policy.json, not a
+//      constructed one.
 //   7. The signer (scripts/maintainer/attest.mjs buildPayload + signCore)
 //      produces payloads whose digest AND signature both verify in the gate,
 //      over one canonical core.
@@ -45,10 +45,13 @@
 // is exactly what PRs #182/#183 rode. The STAGE 1 tests keep passing under the
 // mutation by design: unsigned-keeps-passing is the rollout property.
 //
-// The LIVE enforcement flip is not testable from the tree (it is a separate,
-// deliberate policy.json diff AFTER the prod-side lane proves it can sign);
-// what is pinned here is that the flag exists as a boolean, starts false, and
-// that verification_keys is an array.
+// The LIVE enforcement flip LANDED 2026-12-08 — this very diff IS that
+// separate, deliberate policy.json change, made only AFTER the prod-side lane
+// proved it can sign (a gate-validated SIGNED dry-run attestation on a real
+// open PR: #192 head e8b4c54e, gate run 48139057742, zero
+// attestation_signature_* reasons). Pinned now: the flag is true at the LIVE
+// policy, verification_keys stays a one-entry array pinned to the owner's
+// key, and an unsigned fork-shaped attestation blocks at the real policy.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -262,12 +265,19 @@ test('FAIL-CLOSED CONFIG: enforcement ON with no verification keys pinned', () =
   assert.ok(r.reasons.includes('attestation_signature_missing'));
 });
 
-test('STAGE 1: enforcement OFF — the fork flow keeps working (unsigned passes)', () => {
-  // The live regression guard: the fork's PR #184 was open when this file was
-  // written; stage 1 ships with the flag OFF, so nothing changes for it.
+test('THE FLIP: enforcement ON — the fork flow no longer works unsigned (blocks at the live policy)', () => {
+  // Stage 1 held this open for the fork's PR flow (the fork's PR #184 was open
+  // when the stage-1 file was written). The staged rollout completed
+  // 2026-12-08: the prod-side lane proved a gate-validated SIGNED dry-run
+  // attestation (#192 head e8b4c54e, gate run 48139057742 — zero
+  // attestation_signature_* reasons) and THIS commit flipped the live flag.
+  // From here the fork-shaped unsigned attestation (every textual control
+  // valid) blocks at the REAL policy.json — the exact live shape the INCIDENT
+  // test above pins with a fixture policy.
   const r = evaluateWith([attestationComment(attestationPayload())], { policy: POLICY });
-  assert.equal(r.decision, 'pass', r.reasons.join(','));
-  assert.equal(r.evidence.attestation.signature.required, false);
+  assert.equal(r.decision, 'block', r.reasons.join(','));
+  assert.deepEqual(r.reasons, ['attestation_signature_missing']);
+  assert.equal(r.evidence.attestation.signature.required, true);
   assert.equal(r.evidence.attestation.signature.present, false);
 });
 
@@ -319,16 +329,16 @@ test('canonicalCoreOf/digestOf exclude the signature envelope — tampering the 
   assert.equal(canonicalCoreOf(tamperedSig), canonicalCoreOf(signed));
 });
 
-test('STAGED ROLLOUT pin: flag still false; the owner signing key is pinned, well-formed and unique', () => {
+test('FLIP pin: the flag is true at the live policy; the owner signing key stays pinned, well-formed and unique', () => {
   // Stage 1 (#185) shipped the mechanism with verification_keys empty and the
-  // flag off. This pin (stage-2) adds the owner's Ed25519 public key WITHOUT
-  // turning enforcement on, so the prod-side lane can prove a gate-validated
-  // SIGNED dry-run attestation before anything is required. The flip
-  // (require_signed_attestation:true) is a separate, deliberate policy.json
-  // diff AFTER that proof — never a side effect of another change; when it
-  // lands it updates THIS pin in the same commit.
+  // flag off. Stage 2 (#191, merge 3fc8ff63) pinned the owner's Ed25519
+  // public key WITHOUT turning enforcement on; the prod-side lane then proved
+  // a gate-validated SIGNED dry-run attestation (#192 head e8b4c54e, gate run
+  // 48139057742). THIS commit is the deliberate flip — never a side effect of
+  // another change — and it updates this pin in the same commit: enforcement
+  // is now REQUIRED, so the pinned key is load-bearing, not decorative.
   assert.equal(typeof POLICY.attestation.require_signed_attestation, 'boolean');
-  assert.equal(POLICY.attestation.require_signed_attestation, false);
+  assert.equal(POLICY.attestation.require_signed_attestation, true);
   assert.ok(Array.isArray(POLICY.attestation.verification_keys));
   assert.equal(POLICY.attestation.verification_keys.length, 1, 'exactly one pinned key at this stage');
   const [key] = POLICY.attestation.verification_keys;
@@ -344,12 +354,11 @@ test('STAGED ROLLOUT pin: flag still false; the owner signing key is pinned, wel
   // of the pinned public key fails here. (sha256(SPKI DER).hex, first 16
   // chars — the same fingerprint attest.mjs --print-public-key prints.)
   assert.equal(createHash('sha256').update(der).digest('hex').slice(0, 16), 'd8af2eb02d9964cd');
-  // Staged rollout stays intact: with the flag still false, an unsigned
-  // attestation must still pass verification (the pin alone requires
-  // nothing — it only makes SIGNED attestations verifiable).
+  // Enforcement means what it says: an unsigned attestation now BLOCKS at
+  // verification — the pinned key is required, not optional.
   const check = verifyAttestationSignature(
     { head_sha: 'a'.repeat(40), base_sha: 'b'.repeat(40), pr: 1, digest: 'c'.repeat(64), signature: null },
     POLICY,
   );
-  assert.deepEqual(check.problems, []);
+  assert.deepEqual(check.problems, ['attestation_signature_missing']);
 });
