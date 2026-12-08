@@ -92,7 +92,9 @@ PY
   # recorded yet." Numeric %u:%g also works when uid/gid have no host name.
   _state_owner="$(stat -c '%u:%g' "$STATE" 2>/dev/null || true)"
   if [ -n "$_state_owner" ]; then
-    chown "$_state_owner" "$STATUS" "$LOG" 2>/dev/null || true
+    chown -h "$_state_owner" "$STATUS" "$LOG" 2>/dev/null || true
+  else
+    log "WARN: cannot resolve $STATE owner (stat failed); skipping chown"
   fi
   mv -f "$REQ" "$STATE/request.done.json" 2>/dev/null || true
 }
@@ -383,9 +385,9 @@ else
 fi
 
 REVISION=$(docker inspect digby-backend --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' 2>/dev/null || true)
-# Both sides must be able to replace these files (B2: nodejs uid 1001 owns the
-# API side; root here) — group-writable + the shared deploy group keeps the
-# request/status exchange working in both directions.
+# Both sides must be able to read/replace these files (nodejs uid 1001 owns the
+# API side; root runs this unit) — write_status chowns status.json + deploy.log
+# to $STATE's numeric uid:gid so the request/status exchange works cleanly.
 write_status "$MODE" "${TAG:-keep}" "$RESULT" "$REASON" "$BY" "$REVISION"
 log "deploy: $RESULT (revision=${REVISION:-unknown})"
 exit 0
