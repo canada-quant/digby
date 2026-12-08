@@ -16,6 +16,17 @@
 //     --author-identity "lane:b3228585" \
 //     --author-model "deepseek-flash"
 //
+// SIGNING (2026-12-07, staged rollout): while policy.attestation.
+// require_signed_attestation is false an unsigned attestation remains valid.
+// To sign — required once enforcement flips on — also pass:
+//     --key-id "prod-attest-1"
+// with the Ed25519 PRIVATE key in $MAINTAINER_ATTESTATION_SIGNING_KEY (PKCS#8
+// PEM; literal "\n" sequences are normalised). The private key lives ONLY in
+// prod Digby's encrypted coding credentials — never in a repository, never on
+// the selfhost fork. The matching PUBLIC key is pinned in
+// policy.attestation.verification_keys, which is what the gate verifies
+// against: a signature is the one proof the fork cannot mint.
+//
 // `--report` shape (the reviewer writes this; unknown keys are ignored):
 //   {
 //     "verdict": "pass" | "fail",
@@ -30,12 +41,12 @@
 // as good as the review behind them — which is why the reviewer identity, model
 // and digest are all recorded and independently checked by the gate.
 
-import { createHash } from 'node:crypto';
+import { createHash, createPrivateKey, sign as signWithKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { digestOf } from '../../.github/maintainer/gate.mjs';
+import { canonicalJson, digestOf } from '../../.github/maintainer/gate.mjs';
 import { api, getCheckRuns, getFiles, getPr, repoRef } from './gh.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -54,7 +65,39 @@ function loadPolicy() {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-export function buildPayload({ pr, policy, report, reviewer, author, checksReviewed, now }) {
+/**
+ * Sign an attestation payload's canonical core with Ed25519 (2026-12-07).
+ *
+ * The signature binds exactly the bytes the digest covers — every payload
+ * field — so a signed payload cannot have ANY field altered without the
+ * gate's verifyAttestationSignature failing, no matter who recomputes the
+ * digest. The PUBLIC half of the key is pinned in
+ * policy.attestation.verification_keys; the PRIVATE half lives ONLY in prod
+ * Digby's encrypted coding credentials — which is what makes a signature the
+ * one proof the selfhost fork cannot mint.
+ *
+ * signingKey: a PKCS#8 PEM (literal "\n" sequences are normalised, matching
+ * how credential vaults deliver PEMs).
+ */
+export function signCore(corePayload, signingKey, keyId) {
+  if (!String(keyId || '').trim()) {
+    throw new Error('signCore: keyId is required (policy.attestation.verification_keys[].key_id)');
+  }
+  const pem = String(signingKey).includes('\\n') ? String(signingKey).replace(/\\n/g, '\n') : String(signingKey);
+  let key;
+  try {
+    key = createPrivateKey({ key: pem, format: 'pem' });
+  } catch (err) {
+    throw new Error(`signCore: cannot parse the signing key as a PKCS#8 PEM (${err && err.message})`);
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`signCore: expected an Ed25519 private key, got ${key.asymmetricKeyType}`);
+  }
+  const value = signWithKey(null, Buffer.from(canonicalJson(corePayload), 'utf8'), key);
+  return { key_id: String(keyId), alg: 'ed25519', value: Buffer.from(value).toString('base64') };
+}
+
+export function buildPayload({ pr, policy, report, reviewer, author, checksReviewed, now, signing = null }) {
   const base = {
     schema_version: policy.attestation.schema_version,
     head_sha: pr.head.sha,
@@ -70,7 +113,14 @@ export function buildPayload({ pr, policy, report, reviewer, author, checksRevie
     security_reviewed: report.security_reviewed === true,
     security_paths_reviewed: Array.isArray(report.security_paths_reviewed) ? report.security_paths_reviewed : [],
   };
-  return { ...base, digest: digestOf(base) };
+  const payload = { ...base, digest: digestOf(base) };
+  // The signature covers the SAME canonical core as the digest (base carries
+  // neither envelope field), so digest and signature stay independent proofs
+  // of one byte range — see canonicalCoreOf in gate.mjs.
+  if (signing) {
+    payload.signature = signCore(base, signing.privateKey, signing.keyId);
+  }
+  return payload;
 }
 
 export function renderComment(payload) {
@@ -84,6 +134,11 @@ export function renderComment(payload) {
     `Independent review attestation for head \`${payload.head_sha}\` — verdict **${payload.verdict}**.`,
     `Reviewer: \`${payload.reviewer.model}\` via \`${payload.reviewer.identity}\`; implementer: \`${payload.author.model}\` via \`${payload.author.identity}\`.`,
     `Digest \`${payload.digest}\` covers every field above, so any later edit to this block is detectable.`,
+    ...(payload.signature
+      ? [
+          `Signature: Ed25519, key \`${payload.signature.key_id}\`, over the same canonical core — verified by the gate against the public key pinned in policy. This is the prod-side authenticity proof a fork cannot mint.`,
+        ]
+      : []),
     '',
     '_Bound to this exact head SHA: a new commit invalidates it and requires a fresh review._',
   ].join('\n');
@@ -116,6 +171,19 @@ async function main() {
   }
   if (!report.verdict) throw new Error('the report must carry a verdict ("pass" or "fail")');
 
+  // SIGNING (2026-12-07, staged): optional until policy flips
+  // require_signed_attestation on. The key comes from the environment — prod
+  // Digby's encrypted coding credentials hold it; it is never a file in any
+  // repository and never travels through argv.
+  const keyId = arg('key-id', '');
+  const signingKey = String(process.env.MAINTAINER_ATTESTATION_SIGNING_KEY || '').trim();
+  if ((keyId ? 1 : 0) + (signingKey ? 1 : 0) === 1) {
+    throw new Error(
+      'signing needs BOTH --key-id and MAINTAINER_ATTESTATION_SIGNING_KEY (or neither: unsigned stays valid until policy flips require_signed_attestation on)',
+    );
+  }
+  const signing = keyId && signingKey ? { privateKey: signingKey, keyId } : null;
+
   const pr = await getPr(n);
   const head = arg('head', pr.head.sha);
   if (head !== pr.head.sha) {
@@ -142,6 +210,7 @@ async function main() {
     },
     checksReviewed,
     now: new Date().toISOString(),
+    signing,
   });
 
   if (!payload.reviewer.identity) throw new Error('--reviewer-identity is required (who performed the review)');
@@ -160,6 +229,7 @@ async function main() {
         head_sha: pr.head.sha,
         verdict: payload.verdict,
         digest: payload.digest,
+        signature_key_id: (payload.signature && payload.signature.key_id) || null,
         comment_id: posted && posted.id,
         checks_on_head: checks.filter((c) => c.head_sha === pr.head.sha).map((c) => `${c.name}=${c.conclusion}`),
         changed_files: (await getFiles(n)).length,

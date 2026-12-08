@@ -10,7 +10,7 @@
 // reason has a stable machine-readable code so a lane can act on it without
 // parsing prose.
 
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey, verify as verifyEd25519 } from 'node:crypto';
 
 export function sha256(text) {
   return createHash('sha256').update(String(text), 'utf8').digest('hex');
@@ -42,11 +42,23 @@ export function canonicalJson(value) {
   return JSON.stringify(String(value));
 }
 
-/** Digest of an attestation payload: everything except the digest field itself. */
-export function digestOf(payload) {
+/**
+ * The canonical bytes an attestation's integrity (digest) and authenticity
+ * (signature, 2026-12-07) both bind: the payload with the `digest` and
+ * `signature` envelope fields removed. ONE core definition is what keeps the
+ * two proofs independent — a tampered payload field breaks both, while a
+ * tampered `signature.value` alone breaks only the signature.
+ */
+export function canonicalCoreOf(payload) {
   const clone = { ...payload };
   delete clone.digest;
-  return sha256(canonicalJson(clone));
+  delete clone.signature;
+  return canonicalJson(clone);
+}
+
+/** Digest of an attestation payload: everything except the digest and signature fields. */
+export function digestOf(payload) {
+  return sha256(canonicalCoreOf(payload));
 }
 
 /** Minimal glob: ** (any depth), * (one segment), ? (one char). No brace expansion. */
@@ -290,6 +302,124 @@ function newestFirst(a, b) {
   return Number(b.comment_id || 0) - Number(a.comment_id || 0);
 }
 
+/**
+ * AUTHENTICITY of an attestation (2026-12-07 hardening): an Ed25519 detached
+ * signature over the canonical core — the same bytes the digest covers —
+ * verified against PUBLIC keys pinned in policy.attestation.verification_keys.
+ *
+ * WHY (the incident this closes): PRs #182/#183 (selfhost Waves 2/3) merged
+ * ~25-32 minutes after open on exact-head attestations posted from the FORK
+ * side under the shared maintainer account, with self-declared author/reviewer
+ * identity strings, while the prod-side reviewer lane was still mid-review.
+ * Every textual control passes that shape: the comment author is the one
+ * allowed login, the reviewer MODEL is caller-supplied free text, and the
+ * digest is an unkeyed hash the poster recomputes at will (the honesty note in
+ * validateAttestation says exactly this). The one thing the fork cannot mint
+ * is a signature by a private key that exists ONLY in prod Digby's encrypted
+ * coding credentials — a PUBLIC verification key pinned here is not a secret
+ * and carries no production credential into this repository.
+ *
+ * ROLLOUT (staged, deliberate): policy.attestation.require_signed_attestation
+ * starts FALSE — signature status is recorded in the evidence (shadow) and
+ * ordinary unsigned attestations keep passing, so the fork's PR flow and every
+ * in-flight PR are untouched. Enforcement flips on ONLY after the prod-side
+ * reviewer lane has proven it can mint a valid signed attestation end-to-end;
+ * from that moment an unsigned attestation blocks with
+ * `attestation_signature_missing` and a fork-side PR simply WAITS for the
+ * prod lane's attestation instead of self-merging.
+ *
+ * Problem classes, by design:
+ *   `attestation_keys_unconfigured` — enforcement ON with no verification keys
+ *     in policy. policy.json is DATA: a flag without keys must never mean
+ *     "skip the check" (the same fail-closed shape as
+ *     approval_app_slug_unconfigured).
+ *   `attestation_signature_missing` — enforcement ON, no signature block. The
+ *     only rollout-gated problem: absent while require_signed_attestation is
+ *     false.
+ *   `attestation_signature_malformed:*` / `attestation_signature_key_unknown` /
+ *   `attestation_signature_alg_unsupported` / `attestation_signature_invalid` /
+ *   `attestation_signature_public_key_invalid` — a signature is PRESENT but
+ *     wrong. These block regardless of the enforcement flag: a present-but-bad
+ *     signature is forgery or corruption, never a rollout state.
+ *
+ * @returns {{problems: string[], status: {required: boolean, present: boolean, valid: boolean, key_id: string|null, alg: string|null}}}
+ */
+export function verifyAttestationSignature(payload, policy) {
+  const a = (policy && policy.attestation) || {};
+  const keys = Array.isArray(a.verification_keys) ? a.verification_keys : [];
+  const required = a.require_signed_attestation === true;
+  const problems = [];
+  const status = { required, present: false, valid: false, key_id: null, alg: null };
+  const sig = payload ? payload.signature : null;
+
+  // Fail closed on the configuration itself, whatever the payload says.
+  if (required && keys.length === 0) problems.push('attestation_keys_unconfigured');
+
+  if (sig === null || sig === undefined) {
+    if (required) problems.push('attestation_signature_missing');
+    return { problems, status };
+  }
+  status.present = true;
+  if (typeof sig !== 'object' || Array.isArray(sig)) {
+    problems.push('attestation_signature_malformed:not_an_object');
+    return { problems, status };
+  }
+
+  status.key_id = str(sig.key_id) ? String(sig.key_id) : null;
+  status.alg = str(sig.alg) ? String(sig.alg) : null;
+  if (!status.key_id) {
+    problems.push('attestation_signature_malformed:key_id');
+    return { problems, status };
+  }
+  const key = keys.find((k) => k && String(k.key_id) === status.key_id);
+  if (!key) {
+    problems.push('attestation_signature_key_unknown');
+    return { problems, status };
+  }
+  if (String(sig.alg) !== 'ed25519' || String(key.alg || 'ed25519') !== 'ed25519') {
+    problems.push('attestation_signature_alg_unsupported');
+    return { problems, status };
+  }
+  if (!str(sig.value)) {
+    problems.push('attestation_signature_malformed:value');
+    return { problems, status };
+  }
+
+  const keyObject = publicKeyObject(key);
+  if (!keyObject) {
+    problems.push('attestation_signature_public_key_invalid');
+    return { problems, status };
+  }
+  const data = Buffer.from(canonicalCoreOf(payload), 'utf8');
+  let ok = false;
+  try {
+    ok = verifyEd25519(null, data, keyObject, Buffer.from(String(sig.value), 'base64'));
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    problems.push('attestation_signature_invalid');
+    return { problems, status };
+  }
+  status.valid = true;
+  return { problems, status };
+}
+
+/** A policy verification key -> a node:crypto key object, or null when unparseable. */
+function publicKeyObject(key) {
+  try {
+    const material = String(key.public_key || '').trim();
+    if (!material) return null;
+    if (material.startsWith('-----')) {
+      const pem = material.includes('\\n') ? material.replace(/\\n/g, '\n') : material;
+      return createPublicKey({ key: pem, format: 'pem' });
+    }
+    return createPublicKey({ key: Buffer.from(material, 'base64'), format: 'der', type: 'spki' });
+  } catch {
+    return null;
+  }
+}
+
 /** Schema + semantic validation of one attestation payload against the gate context. */
 export function validateAttestation(payload, ctx) {
   const { pr, policy, nowMs, securitySensitive = [], waivable = false, requiredChecks = [] } = ctx;
@@ -339,6 +469,13 @@ export function validateAttestation(payload, ctx) {
   // reviewer identity record. The digest is integrity, not authenticity.
   if (str(p.digest) && p.digest !== digestOf(p)) problems.push('digest_mismatch');
   if (!str(p.digest)) problems.push('digest_missing');
+
+  // AUTHENTICITY (2026-12-07): the honesty note above is the exact limit PRs
+  // #182/#183 reached live — a fork-side poster under the shared maintainer
+  // login recomputes the digest as easily as it writes the reviewer model. The
+  // Ed25519 signature layer is the bound the fork cannot mint; see
+  // verifyAttestationSignature for the problem classes and the staged rollout.
+  problems.push(...verifyAttestationSignature(p, policy).problems);
 
   if (!Array.isArray(p.checks_reviewed)) {
     problems.push('checks_reviewed_missing');
@@ -613,6 +750,22 @@ export function evaluate({
         digest: newest.payload.digest || null,
         problems,
       };
+      // Signature status is on EVERY verdict while the rollout is staged, so
+      // the flip moment is observable on the evidence rather than inferred.
+      const sigCheck = verifyAttestationSignature(newest.payload, policy);
+      evidence.attestation.signature = sigCheck.status;
+      // Shadow-mode visibility: keys pinned, enforcement still off, no
+      // signature on the newest trusted attestation — this PR would block the
+      // moment the flag flips. Say so in notes (not reasons — stage 1 keeps
+      // the fork flow green by design).
+      if (
+        !sigCheck.status.required &&
+        !sigCheck.status.present &&
+        Array.isArray(a.verification_keys) &&
+        a.verification_keys.length > 0
+      ) {
+        notes.push('attestation_signature_pending_enforcement');
+      }
     }
     evidence.independence = (a.require_distinct_identity ? 'identity' : 'model') + '-level';
   }
