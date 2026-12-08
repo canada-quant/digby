@@ -746,7 +746,7 @@ export function DeployCardView({
                         Squash-merge PR #{syncRecord.prNumber} into <code className="rounded bg-muted px-1">{syncRecord.forkBranch}</code>
                         {deployState?.enabled ? ' and rebuild the stack now?' : '?'}
                       </span>
-                      <Button size="sm" className="h-7 text-xs" onClick={onMergeAndDeploy} disabled={busyMerge}>
+                      <Button size="sm" className="h-7 text-xs" onClick={onMergeAndDeploy} disabled={busyMerge || !syncRecord.prHeadSha}>
                         <GitMerge className="mr-1 size-3" />
                         {deployState?.enabled ? 'Yes, merge & deploy' : 'Yes, merge PR'}
                       </Button>
@@ -756,7 +756,13 @@ export function DeployCardView({
                     </div>
                   ) : (
                     <div className="pt-0.5">
-                      <Button size="sm" className="h-7 text-xs" onClick={() => onSetConfirmingMerge(true)} disabled={busyMerge}>
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => onSetConfirmingMerge(true)}
+                        disabled={busyMerge || !syncRecord.prHeadSha}
+                        title={syncRecord.prHeadSha ? undefined : 'Refresh PR state to load exact head SHA before merging'}
+                      >
                         <GitMerge className="mr-1.5 size-3.5" />
                         {deployState?.enabled ? 'Merge & deploy' : 'Merge PR'}
                       </Button>
@@ -928,13 +934,13 @@ function DeployCard({ onOpenChat }: { onOpenChat: (chatId: string) => void }) {
 
   const mergeAndDeploy = useCallback(async () => {
     const rec = upstream?.sync?.record;
-    if (!rec?.prNumber || typeof deployApi.mergeSmartSync !== 'function') return;
+    if (!rec?.prNumber || !rec.prHeadSha || typeof deployApi.mergeSmartSync !== 'function') return;
     setBusyMerge(true);
     setMessage(null);
     try {
       const r = await deployApi.mergeSmartSync({
         prNumber: rec.prNumber,
-        expectedHeadSha: rec.prHeadSha ?? undefined,
+        expectedHeadSha: rec.prHeadSha,
         deploy: !!state?.enabled,
       });
       const msg = r.deployQueued
