@@ -8,6 +8,7 @@ import { httpTelemetryMiddleware } from './utils/telemetry/http-middleware';
 import { errorHandler, notFound } from './middleware/error-handler';
 import { authenticate } from './middleware/auth';
 import { denylistIpGuard, denylistIdentityGuard } from './middleware/security-denylist';
+import { isRegisterAttempt, recordRegistrationBlocked } from './middleware/registration-signal';
 import { RedisRateLimitStore } from './middleware/redis-rate-limit-store';
 import { openApiJsonRouter, apiDocsRouter } from './modules/openapi/api-docs';
 import authRoutes from './modules/auth/auth.routes';
@@ -402,6 +403,10 @@ const authRateLimit = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => authLimiterKey(req as any),
+  handler: (req, res, _next, options) => {
+    if (isRegisterAttempt(req)) recordRegistrationBlocked(req, 'rate_limited', (req.body as any)?.email);
+    res.status(options.statusCode).json(options.message);
+  },
   store: new RedisRateLimitStore('rl:auth:'),
 });
 app.use('/api/auth/login', authRateLimit);

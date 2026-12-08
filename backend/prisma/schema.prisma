@@ -1892,7 +1892,6 @@ model SavedLogin {
   lastUsedAt DateTime?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  allowUnattended Boolean   @default(false)
 
   @@unique([userId, origin])
   @@map("saved_logins")
@@ -2237,13 +2236,6 @@ model Meeting {
 
   agent NamedAgent              @relation(fields: [agentId], references: [id], onDelete: Cascade)
   lines MeetingTranscriptLine[]
-  announcedAt      DateTime?
-  serviceInstance  String?
-  leaveRequestedAt DateTime?
-  leaveReason      String?
-  leaveMessage     String?   @db.Text
-  leaveSentAt      DateTime?
-  posts            MeetingChatPost[]
 
   @@unique([agentId, calendarEventKey])
   @@index([ownerId, createdAt])
@@ -2537,7 +2529,6 @@ model AgentRun {
   @@index([sessionId])
   @@index([status])
   @@index([status, leaseExpiresAt])
-  workerBootId String?
 
   @@map("agent_runs")
 }
@@ -3405,7 +3396,6 @@ model OwnerQuestion {
   dismissedBy  String?
   createdAt  DateTime  @default(now())
   resolvedAt DateTime?
-  answerPayload String?
 
   @@index([userId, status])
   @@index([chatId, status])
@@ -4942,21 +4932,4 @@ model SkillLibraryHide {
 
   @@id([userId, name])
   @@map("skill_library_hides")
-}
-
-/// Queued / delivered chat posts emitted by a meeting agent into an active call.
-model MeetingChatPost {
-  id        String    @id @default(uuid())
-  meetingId String
-  kind      String    @default("answer")
-  text      String    @db.Text
-  status    String    @default("pending")
-  error     String?
-  postedAt  DateTime?
-  createdAt DateTime  @default(now())
-
-  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
-
-  @@index([meetingId, status])
-  @@map("meeting_chat_posts")
 }

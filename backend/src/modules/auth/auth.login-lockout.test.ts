@@ -67,6 +67,7 @@ jest.mock('../../config/redis', () => ({
 import prisma from '../../config/database';
 import { comparePassword } from '../../utils/password';
 import authService from './auth.service';
+import { assertNotLockedOut, lockoutKeys } from './login-lockout';
 
 const USER = {
   id: 'u1',
@@ -102,13 +103,16 @@ describe('login per-account lockout', () => {
     expect(mockMulti.expire).toHaveBeenCalledWith(expect.any(String), 15 * 60, 'NX');
   });
 
-  it('refuses the attempt at the threshold WITHOUT comparing the password', async () => {
+  it('login-lockout helper (LDAP) refuses at the threshold; password login uses soft cooldown with NO hard lockout once cooldown lapses', async () => {
     mockGet.mockResolvedValue('10');
-    (comparePassword as jest.Mock).mockResolvedValue(true); // even a right password
-
-    await expect(authService.login({ email: 'paul@cql.ca', password: 'right' } as any))
+    mockTtl.mockResolvedValue(-2);
+    await expect(assertNotLockedOut(lockoutKeys('paul@cql.ca')))
       .rejects.toMatchObject({ statusCode: 429 });
-    expect(comparePassword).not.toHaveBeenCalled();
+
+    (comparePassword as jest.Mock).mockResolvedValue(true);
+    await expect(authService.login({ email: 'paul@cql.ca', password: 'right' } as any))
+      .resolves.toMatchObject({ accessToken: 'access' });
+    expect(comparePassword).toHaveBeenCalledTimes(1);
   });
 
   it('clears the counter on a successful sign-in', async () => {

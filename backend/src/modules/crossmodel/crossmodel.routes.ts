@@ -31,6 +31,10 @@ import {
   convertToCodingSchema,
   cancelChatScheduleSchema,
   updateChatScheduleSchema,
+  previewJobSchema,
+  createJobSchema,
+  updateJobSchema,
+  jobIdParamSchema,
   adminListSecurityDenylistSchema,
   adminCreateSecurityBanSchema,
   adminRevokeSecurityBanSchema,
@@ -524,6 +528,14 @@ router.delete('/chats/:id/schedules/:scheduleId', validate(cancelChatScheduleSch
  * the active-schedule cap, and refuses completed schedules (409).
  */
 router.patch('/chats/:id/schedules/:scheduleId', validate(updateChatScheduleSchema), controller.updateChatSchedule);
+
+// ── User Jobs / Routines (Account → Routines & Task Board) ────────────────────
+router.get('/jobs', rejectChild, controller.listJobs);
+router.post('/jobs/preview', rejectChild, validate(previewJobSchema), controller.previewJob);
+router.post('/jobs', rejectChild, validate(createJobSchema), controller.createJob);
+router.patch('/jobs/:id', rejectChild, validate(updateJobSchema), controller.updateJob);
+router.delete('/jobs/:id', rejectChild, validate(jobIdParamSchema), controller.deleteJob);
+router.post('/jobs/:id/run', rejectChild, validate(jobIdParamSchema), controller.runJobNow);
 
 /**
  * @swagger

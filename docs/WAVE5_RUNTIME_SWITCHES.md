@@ -4,10 +4,11 @@ Operator rollback and tuning switches introduced for auth sign-up/login guardrai
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `GOOGLE_EMAIL_BACKFILL_RETRY_MS` | `3600000` (1 hour) | Cooldown window before retrying Google account email backfill when an older token row has a null email. |
+| `GOOGLE_EMAIL_BACKFILL_RETRY_MS` | `1800000` (30 min) | Cooldown window before retrying Google account email backfill when an older token row has a null email. |
 | `LOGIN_COOLDOWN_DISABLED` | unset (enabled) | Set to `1` to bypass progressive per-email failed-login cooldown backoff. |
-| `REG_SIGNUP_IP_DAY_LIMIT` | `15` | Maximum self-service sign-up attempts per IP per 24-hour window before throttling. |
-| `REG_SIGNUP_IP_HOUR_LIMIT` | `5` | Maximum self-service sign-up attempts per IP per 1-hour window before throttling. |
+| `REG_SIGNUP_IP_DAY_LIMIT` | `10` | Maximum self-service sign-up attempts per IP per 24-hour window before throttling. |
+| `REG_SIGNUP_IP_HOUR_LIMIT` | `3` | Maximum self-service sign-up attempts per IP per 1-hour window before throttling. |
 | `SKILLS_DISABLED` | unset (enabled) | Set to `1` to disable the skills subsystem (user skills, built-in library, and proposals). |
 | `SKILLS_LIBRARY_DISABLED` | unset (enabled) | Set to `1` to disable the built-in shipped skill library while keeping user-authored skills active. |
 | `SKILL_PROPOSALS_DISABLED` | unset (enabled) | Set to `1` to disable autonomous skill proposals from runs while keeping existing skills active. |
+| `WORKER_CLAIM_DRAIN_GUARD_DISABLED` | unset (enabled) | Set to `1` to disable the worker claim drain guard during deploy color flips. |

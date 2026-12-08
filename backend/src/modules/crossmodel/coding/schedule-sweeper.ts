@@ -6,6 +6,7 @@
  */
 
 import prisma from '../../../config/database';
+import { nextCronOccurrence } from './cron-next';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
@@ -574,7 +575,11 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
   // interval decides this claim's nextRunAt and lands in the same atomic write.
   const cadence = await reconcileCadenceAtClaim(s);
   const claimIntervalSec = cadence.intervalSec ?? s.intervalSec ?? MIN_INTERVAL_SEC;
-  const nextRunAt = new Date(now.getTime() + claimIntervalSec * 1000);
+  const storedCron = typeof (s as any).cronExpr === 'string' && (s as any).cronExpr.trim() ? (s as any).cronExpr.trim() : null;
+  const storedTz = typeof (s as any).timezone === 'string' && (s as any).timezone.trim() ? (s as any).timezone.trim() : 'UTC';
+  const nextRunAt =
+    (storedCron && s.kind === 'recurring' ? nextCronOccurrence(storedCron, storedTz, now) : null) ??
+    new Date(now.getTime() + claimIntervalSec * 1000);
   const claim = await prisma.chatSchedule.updateMany({
     where: { id: s.id, enabled: true, nextRunAt: s.nextRunAt, runsCount: s.runsCount },
     data: { nextRunAt, ...(cadence.intervalSec != null ? { intervalSec: cadence.intervalSec } : {}), ...(cadence.lastStatus ? { lastStatus: cadence.lastStatus } : {}) },

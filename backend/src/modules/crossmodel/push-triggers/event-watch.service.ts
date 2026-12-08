@@ -887,7 +887,12 @@ export async function renewEventWatch(
     await d.store.put(updated);
     return toEventWatchView(updated);
   } catch (err: any) {
-    return recordFailure(`Renewal error: ${String(err?.message ?? err)}`);
+    const rawMsg = String(err?.message ?? err ?? 'unknown')
+      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+      .replace(/(access_token|refresh_token|token|key|secret|password)=([^&\s]+)/gi, '$1=[REDACTED]')
+      .replace(/[\r\n]+/g, ' ')
+      .slice(0, 240);
+    return recordFailure(`Renewal error: ${rawMsg}`);
   }
 }
 

@@ -41,14 +41,22 @@ import {
   normalizeArmPrompt, resolveStoppedScheduleDecisionsSafe, queueStoppedScheduleAlertSafe,
 } from './schedule-renewal';
 import { parseRequiredProbes } from './schedule-alarms';
+import { nextCronOccurrence, validateCronExpr, validateTimezone } from './cron-next';
+import { fireScheduleTarget } from './schedule-fire';
 
 export interface CreateScheduleInput {
   sessionId: string;
   userId: string;
   prompt: string;
   kind: 'once' | 'recurring';
-  /** For 'once': delay from now. For 'recurring': the cadence. */
-  intervalSec: number;
+  /** For 'once': delay from now. For 'recurring': the cadence (optional when cronExpr is set). */
+  intervalSec?: number;
+  /** Optional human-friendly job label (G04 / JOBS_SPEC J1). */
+  name?: string | null;
+  /** Optional 5-field cron expression (recurring only; takes precedence over intervalSec). */
+  cronExpr?: string | null;
+  /** Optional IANA timezone for cronExpr (defaults to 'UTC'). */
+  timezone?: string | null;
   maxRuns?: number;
   /** Who wrote the prompt ('user' | 'machine' | 'system') — drift surfacing, see schema. */
   promptSetBy?: string;
@@ -256,7 +264,35 @@ export async function createSchedule(input: CreateScheduleInput): Promise<Create
     return { ok: false, error: archivedTargetRefusal(input.sessionId, 'create') };
   }
 
-  let interval = Math.round(Number(input.intervalSec));
+  // Optional human-friendly job name + 5-field cronExpr + IANA timezone (G04 / Routines).
+  let scheduleName: string | null = null;
+  if (input.name !== undefined && input.name !== null) {
+    const trimmedName = String(input.name).trim();
+    if (trimmedName.length > 120) return { ok: false, error: 'name must be ≤ 120 characters' };
+    if (trimmedName) scheduleName = trimmedName;
+  }
+  let cronExpr: string | null = null;
+  let timezone: string | null = null;
+  const rawCron = input.cronExpr !== undefined && input.cronExpr !== null ? String(input.cronExpr).trim() : '';
+  const rawTz = input.timezone !== undefined && input.timezone !== null ? String(input.timezone).trim() : '';
+  if (rawTz) {
+    const vt = validateTimezone(rawTz);
+    if (!vt.valid || !vt.normalized) return { ok: false, error: vt.error || 'Invalid timezone' };
+    timezone = vt.normalized;
+  }
+  let cronFirstRun: Date | null = null;
+  if (rawCron) {
+    if (input.kind !== 'recurring') {
+      return { ok: false, error: 'cronExpr is supported only for recurring schedules' };
+    }
+    const vc = validateCronExpr(rawCron);
+    if (!vc.valid || !vc.normalized) return { ok: false, error: vc.error || 'Invalid cron expression' };
+    cronExpr = vc.normalized;
+    cronFirstRun = nextCronOccurrence(cronExpr, timezone ?? 'UTC', new Date());
+    if (!cronFirstRun) return { ok: false, error: 'Could not compute next run time for cron expression' };
+  }
+
+  let interval = input.intervalSec !== undefined ? Math.round(Number(input.intervalSec)) : (cronExpr ? MIN_INTERVAL_SEC : NaN);
   if (!Number.isFinite(interval) || interval < MIN_INTERVAL_SEC) {
     return { ok: false, error: `interval must be ≥ ${MIN_INTERVAL_SEC}s (15 min) — the minimum between self-runs` };
   }
@@ -513,10 +549,13 @@ export async function createSchedule(input: CreateScheduleInput): Promise<Create
         prompt,
         kind: input.kind,
         intervalSec: interval,
-        nextRunAt: new Date(now + firstDelaySec * 1000),
+        nextRunAt: cronFirstRun ?? new Date(now + firstDelaySec * 1000),
         maxRuns,
         expiresAt: new Date(now + MAX_LIFETIME_MS),
         enabled: true,
+        ...(scheduleName ? { name: scheduleName } : {}),
+        ...(cronExpr ? { cronExpr } : {}),
+        ...(timezone ? { timezone } : {}),
         ...(input.promptSetBy ? { promptSetBy: input.promptSetBy } : {}),
         // Owner-subscription marker (ticket 4565991a): persisted VERBATIM from
         // the gated caller — never defaulted here (a plain machine arm stays
@@ -1120,7 +1159,17 @@ export async function cancelScheduleForUser(
 export async function updateScheduleForUser(
   userId: string,
   id: string,
-  updates: { prompt?: string; intervalSec?: number; promptSetBy?: string; requiredProbes?: unknown; deltaGate?: unknown; ownerSubscribed?: boolean },
+  updates: {
+    prompt?: string;
+    intervalSec?: number;
+    name?: string | null;
+    cronExpr?: string | null;
+    timezone?: string | null;
+    promptSetBy?: string;
+    requiredProbes?: unknown;
+    deltaGate?: unknown;
+    ownerSubscribed?: boolean;
+  },
 ): Promise<{ ok: boolean; schedule?: UserScheduleView; error?: string; warning?: string; stretchedFrom?: number }> {
   const scheduleId = await resolveScheduleIdForUser(userId, id);
   if (!scheduleId) return { ok: false, error: `No such schedule "${id}".` };
@@ -1136,7 +1185,53 @@ export async function updateScheduleForUser(
         `Nothing was updated. ${row.lastStatus === 'paused' || row.lastStatus === 'cancelled' || row.lastStatus === 'parked:dormant' ? 'Resume it first (resume_schedule, or the Schedules tab), or ' : ''}create a fresh schedule with schedule_message/schedule_self instead.`,
     };
   }
-  const data: { prompt?: string; intervalSec?: number; nextRunAt?: Date; promptSetBy?: string; requiredProbes?: any; deltaGate?: any; ownerSubscribed?: boolean } = {};
+  const data: {
+    prompt?: string;
+    intervalSec?: number;
+    name?: string | null;
+    cronExpr?: string | null;
+    timezone?: string | null;
+    nextRunAt?: Date;
+    promptSetBy?: string;
+    requiredProbes?: any;
+    deltaGate?: any;
+    ownerSubscribed?: boolean;
+  } = {};
+  if (updates.name !== undefined) {
+    if (updates.name === null || !String(updates.name).trim()) {
+      data.name = null;
+    } else {
+      const trimmed = String(updates.name).trim();
+      if (trimmed.length > 120) return { ok: false, error: 'Name must be ≤ 120 characters.' };
+      data.name = trimmed;
+    }
+  }
+  if (updates.timezone !== undefined) {
+    if (updates.timezone === null || !String(updates.timezone).trim()) {
+      data.timezone = null;
+    } else {
+      const vt = validateTimezone(String(updates.timezone).trim());
+      if (!vt.valid || !vt.normalized) return { ok: false, error: vt.error || 'Invalid timezone.' };
+      data.timezone = vt.normalized;
+    }
+  }
+  if (updates.cronExpr !== undefined) {
+    if (updates.cronExpr === null || !String(updates.cronExpr).trim()) {
+      data.cronExpr = null;
+    } else {
+      if (row.kind !== 'recurring') return { ok: false, error: 'cronExpr is supported only for recurring schedules.' };
+      const vc = validateCronExpr(String(updates.cronExpr).trim());
+      if (!vc.valid || !vc.normalized) return { ok: false, error: vc.error || 'Invalid cron expression.' };
+      const tz = data.timezone !== undefined ? (data.timezone ?? 'UTC') : ((row as any).timezone ?? 'UTC');
+      const nextAt = nextCronOccurrence(vc.normalized, tz, new Date());
+      if (!nextAt) return { ok: false, error: 'Could not compute next run time for cron expression.' };
+      data.cronExpr = vc.normalized;
+      data.nextRunAt = nextAt;
+    }
+  } else if (data.timezone !== undefined && (row as any).cronExpr) {
+    const nextAt = nextCronOccurrence((row as any).cronExpr, data.timezone ?? 'UTC', new Date());
+    if (nextAt) data.nextRunAt = nextAt;
+  }
   // Once-row retime (82c13b77): set when this update retimes a kind:'once'
   // row — the 'retimed' line is logged AFTER the write so a later
   // whole-update refusal never reports a retime that did not land (review C3).
@@ -1363,4 +1458,44 @@ export async function updateScheduleForUser(
   }
   const [schedule] = await enrichWithCapState([{ ...toView(updated), sessionId: updated.sessionId }], (v) => v.sessionId);
   return { ok: true, schedule, ...(armWarning ? { warning: armWarning } : {}), ...(stretchedFrom !== undefined ? { stretchedFrom } : {}) };
+}
+
+/**
+ * Trigger one of the user's schedules on demand (`POST /crossmodel/jobs/:id/run`).
+ * Fires immediately without shifting a recurring clock-time schedule's `nextRunAt`.
+ */
+export async function runScheduleNowForUser(
+  userId: string,
+  idOrPrefix: string,
+): Promise<
+  | { ok: true; schedule: UserScheduleView; started: true; queued: boolean; steered: boolean }
+  | { ok: false; reason: 'not_found' | 'disabled' | 'not_started'; error: string }
+> {
+  const scheduleId = await resolveScheduleIdForUser(userId, idOrPrefix);
+  if (!scheduleId) return { ok: false, reason: 'not_found', error: 'Schedule not found' };
+  const row = await prisma.chatSchedule.findFirst({ where: { id: scheduleId, userId } });
+  if (!row) return { ok: false, reason: 'not_found', error: 'Schedule not found' };
+  if (!row.enabled) {
+    return { ok: false, reason: 'disabled', error: 'Schedule is paused or disabled — resume it before running.' };
+  }
+  const res = await fireScheduleTarget({ id: row.id, sessionId: row.sessionId, prompt: row.prompt });
+  if (!res.started) {
+    return { ok: false, reason: 'not_started', error: `Could not start schedule run (${res.reason ?? 'busy'}).` };
+  }
+  const now = new Date();
+  const nextRunsCount = row.runsCount + 1;
+  const reachedCap = row.kind === 'once' || (row.maxRuns != null && nextRunsCount >= row.maxRuns);
+  const updated = await prisma.chatSchedule.update({
+    where: { id: row.id },
+    data: {
+      runsCount: nextRunsCount,
+      lastFiredAt: now,
+      lastStatus: 'started',
+      busySkips: 0,
+      ...(((row as any).consecFailures ?? 0) > 0 ? { consecFailures: 0 } : {}),
+      ...(reachedCap ? { enabled: false, disabledAt: now } : {}),
+    },
+  });
+  const [schedule] = await enrichWithCapState([{ ...toView(updated), sessionId: updated.sessionId }], (v) => v.sessionId);
+  return { ok: true, schedule, started: true, queued: res.queued === true, steered: res.steered === true };
 }

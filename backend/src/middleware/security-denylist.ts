@@ -41,6 +41,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { peelClientIp } from './client-ip';
 import { isDenied, DENIED_403, type DenylistMatch } from '../modules/auth/security-denylist.service';
+import { isRegisterAttempt, recordRegistrationBlocked } from './registration-signal';
 import logger from '../utils/logger';
 
 // ONE refusal body for every enforcement point. The constant is defined in the
@@ -92,7 +93,10 @@ export const denylistIpGuard = async (req: Request, res: Response, next: NextFun
     // subject here would ban the wrong party.
     if (!ip) return next();
     const match = await isDenied({ ip });
-    if (match.denied) return refuse('ip', match, req, res);
+    if (match.denied) {
+      if (isRegisterAttempt(req)) recordRegistrationBlocked(req, 'denylist_ip', (req.body as any)?.email);
+      return refuse('ip', match, req, res);
+    }
     return next();
   } catch (err: any) {
     logger.warn(`security-denylist: ip guard errored, allowing through (${err?.message ?? 'unknown'})`);

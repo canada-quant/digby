@@ -45,6 +45,7 @@ jest.mock('../crossmodel/context.service', () => ({ __esModule: true, default: {
 // error-handler pulls config/env → process.exit without env vars (CI is env-less).
 jest.mock('../../config/env', () => ({ __esModule: true, env: {} }));
 
+const mockGet = jest.fn();
 const mockTtl = jest.fn();
 const mockSet = jest.fn();
 const mockDel = jest.fn();
@@ -54,6 +55,7 @@ const mockMultiFactory = jest.fn(() => mockMulti);
 jest.mock('../../config/redis', () => ({
   __esModule: true,
   default: {
+    get: (...a: unknown[]) => mockGet(...a),
     ttl: (...a: unknown[]) => mockTtl(...a),
     set: (...a: unknown[]) => mockSet(...a),
     del: (...a: unknown[]) => mockDel(...a),
@@ -96,6 +98,7 @@ beforeEach(() => {
   mockMulti.incr.mockReturnValue(mockMulti);
   mockMulti.expire.mockReturnValue(mockMulti);
   mockExec.mockResolvedValue([1, true]);
+  mockGet.mockResolvedValue(null);
   mockTtl.mockResolvedValue(-2); // no cooldown
   mockSet.mockResolvedValue('OK');
   mockDel.mockResolvedValue(1);
@@ -160,7 +163,8 @@ describe('AuthService.login — per-account cooldown', () => {
     expect(mockMultiFactory).not.toHaveBeenCalled(); // a refused attempt is not a failure
   });
 
-  it('has NO hard lockout: once the cooldown lapsed, the correct password signs in and clears both keys', async () => {
+  it('has NO hard lockout: once the cooldown lapsed, even with failKey=12 the correct password signs in and clears both keys', async () => {
+    mockGet.mockResolvedValue('12');
     mockTtl.mockResolvedValue(-2);
     mockedCompare.mockResolvedValue(true);
 

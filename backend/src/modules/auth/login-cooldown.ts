@@ -99,12 +99,8 @@ export function cooldownSecondsFor(failures: number): number {
  */
 export async function assertLoginNotCoolingDown(keys: LoginCooldownKeys): Promise<void> {
   let remaining = 0;
-  let failed = 0;
   try {
     remaining = Number(await redisClient.ttl(keys.coolKey)) || 0;
-    if (typeof (redisClient as any).get === 'function') {
-      failed = Number((await redisClient.get(keys.failKey)) ?? 0) || 0;
-    }
     cooldownReadWarnAt = 0; // a successful read re-arms the warn (once per episode)
   } catch (err) {
     const now = Date.now();
@@ -118,12 +114,6 @@ export async function assertLoginNotCoolingDown(keys: LoginCooldownKeys): Promis
     throw new AppError(
       429,
       `Too many failed sign-in attempts. Try again in ${remaining} second${remaining === 1 ? '' : 's'}.`,
-    );
-  }
-  if (failed >= 10) {
-    throw new AppError(
-      429,
-      `Too many failed login attempts for this account. Try again in ${Math.round(LOGIN_FAIL_WINDOW_SEC / 60)} minutes.`,
     );
   }
 }

@@ -91,6 +91,7 @@ import {
   cancelSchedule as cancelScheduleForSession,
   setScheduleEnabledForChat,
   updateScheduleForUser,
+  runScheduleNowForUser,
   deafLaneWarningForUser,
   UserScheduleView,
   ScheduleView,
@@ -3775,7 +3776,10 @@ export const __installDependenciesForTest = installDependencies;
  */
 export async function scheduleChatRun(opts: {
   userId: string; chatId: string; prompt: string;
-  kind: 'once' | 'recurring'; intervalSec: number; maxRuns?: number;
+  kind: 'once' | 'recurring'; intervalSec?: number; maxRuns?: number;
+  name?: string | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
   /** Who wrote the prompt — 'user' (REST / user-anchored run) | 'machine' (autonomous run). */
   promptSetBy?: string;
   /** Owner-subscription marker (ticket 4565991a) — persisted verbatim; gated at the callers. */
@@ -3799,6 +3803,9 @@ export async function scheduleChatRun(opts: {
     kind: opts.kind,
     intervalSec: opts.intervalSec,
     maxRuns: opts.maxRuns,
+    ...(opts.name !== undefined ? { name: opts.name } : {}),
+    ...(opts.cronExpr !== undefined ? { cronExpr: opts.cronExpr } : {}),
+    ...(opts.timezone !== undefined ? { timezone: opts.timezone } : {}),
     ...(opts.promptSetBy ? { promptSetBy: opts.promptSetBy } : {}),
     ...(opts.ownerSubscribed !== undefined ? { ownerSubscribed: opts.ownerSubscribed } : {}),
     ...(opts.deltaGate !== undefined ? { deltaGate: opts.deltaGate } : {}),
@@ -3856,6 +3863,9 @@ export async function deafLaneWarning(opts: { userId: string; scheduleId: string
  */
 export async function updateSchedule(opts: {
   userId: string; id: string; prompt?: string; intervalSec?: number; promptSetBy?: string;
+  name?: string | null;
+  cronExpr?: string | null;
+  timezone?: string | null;
   /** Owner-subscription marking (ticket 4565991a): true/false marks/unmarks; undefined PRESERVES the row's mark. */
   ownerSubscribed?: boolean;
   /** P7 (G13): [{tool, argPattern?}] receipts each machine firing must carry; null/[] clears. */
@@ -3865,13 +3875,30 @@ export async function updateSchedule(opts: {
 }): Promise<{ ok: boolean; schedule?: UserScheduleView; error?: string; warning?: string }> {
   const res = await updateScheduleForUser(opts.userId, opts.id, {
     prompt: opts.prompt, intervalSec: opts.intervalSec,
+    ...(opts.name !== undefined ? { name: opts.name } : {}),
+    ...(opts.cronExpr !== undefined ? { cronExpr: opts.cronExpr } : {}),
+    ...(opts.timezone !== undefined ? { timezone: opts.timezone } : {}),
     ...(opts.promptSetBy ? { promptSetBy: opts.promptSetBy } : {}),
     ...(opts.ownerSubscribed !== undefined ? { ownerSubscribed: opts.ownerSubscribed } : {}),
     ...(opts.requiredProbes !== undefined ? { requiredProbes: opts.requiredProbes } : {}),
     ...(opts.deltaGate !== undefined ? { deltaGate: opts.deltaGate } : {}),
   });
-  if (res.ok) await audit(opts.userId, 'schedule.update', { scheduleId: opts.id, fields: [opts.prompt !== undefined && 'prompt', opts.intervalSec !== undefined && 'intervalSec', opts.requiredProbes !== undefined && 'requiredProbes', opts.deltaGate !== undefined && 'deltaGate'].filter(Boolean) });
+  if (res.ok) await audit(opts.userId, 'schedule.update', { scheduleId: opts.id, fields: [opts.prompt !== undefined && 'prompt', opts.intervalSec !== undefined && 'intervalSec', opts.name !== undefined && 'name', opts.cronExpr !== undefined && 'cronExpr', opts.timezone !== undefined && 'timezone', opts.requiredProbes !== undefined && 'requiredProbes', opts.deltaGate !== undefined && 'deltaGate'].filter(Boolean) });
   return res;
+}
+
+/** Trigger one of the caller's schedules on demand (`POST /crossmodel/jobs/:id/run`). */
+export async function runScheduleNow(opts: {
+  userId: string;
+  id: string;
+}): Promise<{ schedule: UserScheduleView; started: true; queued: boolean; steered: boolean }> {
+  const res = await runScheduleNowForUser(opts.userId, opts.id);
+  if (!res.ok) {
+    const status = res.reason === 'not_found' ? 404 : 409;
+    throw new AppError(status, res.error);
+  }
+  await audit(opts.userId, 'schedule.run_now', { scheduleId: res.schedule.id });
+  return { schedule: res.schedule, started: true, queued: res.queued, steered: res.steered };
 }
 
 // ── Chat-scoped schedule management (the workspace panel's Schedules tab) ──────

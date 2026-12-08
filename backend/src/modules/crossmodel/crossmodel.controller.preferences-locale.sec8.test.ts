@@ -146,3 +146,55 @@ describe('GET /api/crossmodel/preferences — locale', () => {
     expect(res2.body.data.locale).toBe('');
   });
 });
+
+describe('PUT/GET /api/crossmodel/preferences — followUpSuggestionsEnabled & a11yLargeTargetsEnabled (B2)', () => {
+  it('validates, persists, and echoes both boolean toggles end-to-end', async () => {
+    const badRes = mkRes();
+    await controller.updatePreferences(mkReq({ followUpSuggestionsEnabled: 'yes' }), badRes, jest.fn());
+    expect(badRes.statusCode).toBe(400);
+    expect(mockUpsert).not.toHaveBeenCalled();
+
+    const badRes2 = mkRes();
+    await controller.updatePreferences(mkReq({ a11yLargeTargetsEnabled: 1 }), badRes2, jest.fn());
+    expect(badRes2.statusCode).toBe(400);
+    expect(mockUpsert).not.toHaveBeenCalled();
+
+    mockUpsert.mockResolvedValueOnce(
+      storedRow({ followUpSuggestionsEnabled: false, a11yLargeTargetsEnabled: true } as any),
+    );
+    const putRes = mkRes();
+    await controller.updatePreferences(
+      mkReq({ followUpSuggestionsEnabled: false, a11yLargeTargetsEnabled: true }),
+      putRes,
+      jest.fn(),
+    );
+    expect(putRes.statusCode).toBe(200);
+    expect(mockUpsert.mock.calls[0][0].update).toMatchObject({
+      followUpSuggestionsEnabled: false,
+      a11yLargeTargetsEnabled: true,
+    });
+    expect(putRes.body.data).toMatchObject({
+      followUpSuggestionsEnabled: false,
+      a11yLargeTargetsEnabled: true,
+    });
+
+    mockFindUnique.mockResolvedValueOnce(
+      storedRow({ followUpSuggestionsEnabled: false, a11yLargeTargetsEnabled: true } as any),
+    );
+    const getRes = mkRes();
+    await controller.getPreferences(mkReq(), getRes, jest.fn());
+    expect(getRes.body.data).toMatchObject({
+      followUpSuggestionsEnabled: false,
+      a11yLargeTargetsEnabled: true,
+    });
+
+    // Defaults when no row exists: followUpSuggestionsEnabled=true, a11yLargeTargetsEnabled=false
+    mockFindUnique.mockResolvedValueOnce(null);
+    const defRes = mkRes();
+    await controller.getPreferences(mkReq(), defRes, jest.fn());
+    expect(defRes.body.data).toMatchObject({
+      followUpSuggestionsEnabled: true,
+      a11yLargeTargetsEnabled: false,
+    });
+  });
+});

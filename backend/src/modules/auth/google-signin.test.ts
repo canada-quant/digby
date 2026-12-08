@@ -40,9 +40,12 @@ jest.mock('../../middleware/error-handler', () => ({
 }));
 
 const mockPrisma: any = {
+  $executeRaw: jest.fn(async () => 1),
+  $transaction: jest.fn(async (fn: any) => fn(mockPrisma)),
   user: {
     findUnique: jest.fn(),
     findFirst: jest.fn(),
+    count: jest.fn(async () => 0),
     create: jest.fn(),
     update: jest.fn(),
   },
@@ -495,6 +498,77 @@ describe('AuthService.authenticateWithGoogle', () => {
       email: 'farmed@example.com',
       emailVerified: true,
     }, fakeReq)).rejects.toMatchObject({ statusCode: 429 });
+  });
+
+  it('M2 regression: Google sign-in does NOT re-promote a demoted SELFHOST_ADMIN_EMAIL account while another usable ADMIN exists', async () => {
+    const prevInst = process.env.DIGBY_INSTANCE;
+    const prevAdmin = process.env.SELFHOST_ADMIN_EMAIL;
+    process.env.DIGBY_INSTANCE = 'selfhost';
+    process.env.SELFHOST_ADMIN_EMAIL = 'demoted@example.com';
+    try {
+      mockPrisma.user.findUnique.mockResolvedValueOnce({
+        id: 'u-demoted',
+        email: 'demoted@example.com',
+        firstName: 'Demoted',
+        lastName: 'Admin',
+        role: 'USER',
+        isActive: true,
+        deletedAt: null,
+        isChild: false,
+        parentId: null,
+        childAge: null,
+        emailVerifiedAt: new Date(),
+      });
+      // Another usable admin ALREADY exists → count = 1
+      mockPrisma.user.count.mockResolvedValueOnce(1);
+      mockPrisma.refreshToken.create.mockResolvedValueOnce({});
+
+      const out = await authService.authenticateWithGoogle({
+        email: 'demoted@example.com',
+        emailVerified: true,
+      });
+      expect(out.user.role).toBe('USER');
+      expect(mockPrisma.$executeRaw).toHaveBeenCalled();
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    } finally {
+      if (prevInst === undefined) delete process.env.DIGBY_INSTANCE; else process.env.DIGBY_INSTANCE = prevInst;
+      if (prevAdmin === undefined) delete process.env.SELFHOST_ADMIN_EMAIL; else process.env.SELFHOST_ADMIN_EMAIL = prevAdmin;
+    }
+  });
+
+  it('M1 regression: password register() enforces denylist, reserved domains, IP quota + refund, and emits telemetry', async () => {
+    const fakeReq: any = { ip: '203.0.113.11', headers: {}, method: 'POST', originalUrl: '/api/auth/register', url: '/api/auth/register' };
+
+    // Denylisted email
+    mockIsDenied.mockResolvedValueOnce({ denied: true });
+    await expect(authService.register({ email: 'banned@example.com', password: 'Password123!' } as any, fakeReq))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(mockRecordRegBlocked).toHaveBeenCalledWith(fakeReq, 'denylist_email', 'banned@example.com');
+
+    // Reserved domain
+    mockIsDenied.mockResolvedValueOnce({ denied: false });
+    await expect(authService.register({ email: 'spoof@digby.ai', password: 'Password123!' } as any, fakeReq))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(mockRecordRegBlocked).toHaveBeenCalledWith(fakeReq, 'reserved_address', 'spoof@digby.ai');
+
+    // IP frequency quota exhausted
+    mockIsDenied.mockResolvedValueOnce({ denied: false });
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.user.findFirst.mockResolvedValueOnce(null);
+    mockReserveSignupQuota.mockResolvedValueOnce({ allowed: false, reason: 'quota_exhausted', key: 'h1', limit: 3, window: 'hour' });
+    await expect(authService.register({ email: 'farmed@example.com', password: 'Password123!' } as any, fakeReq))
+      .rejects.toMatchObject({ statusCode: 429 });
+    expect(mockRecordRegBlocked).toHaveBeenCalledWith(fakeReq, 'ip_frequency', 'farmed@example.com', 'quota_exhausted');
+
+    // DB create failure refunds quota
+    mockIsDenied.mockResolvedValueOnce({ denied: false });
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.user.findFirst.mockResolvedValueOnce(null);
+    mockReserveSignupQuota.mockResolvedValueOnce({ allowed: true, key: 'h1', limit: 3, window: 'hour' });
+    mockPrisma.user.create.mockRejectedValueOnce(new Error('db write fail'));
+    await expect(authService.register({ email: 'refund@example.com', password: 'Password123!' } as any, fakeReq))
+      .rejects.toThrow('db write fail');
+    expect(mockRefundSignupQuota).toHaveBeenCalledWith(fakeReq);
   });
 });
 

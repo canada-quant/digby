@@ -32,7 +32,6 @@ import {
   getGoogleSigninConfig,
   googleSigninConfigured,
   isGoogleSigninState,
-  peekVerifiedGoogleSigninState,
   safeSigninRedirect,
   verifyAndConsumeGoogleSigninState,
 } from '../../auth/google-signin';
