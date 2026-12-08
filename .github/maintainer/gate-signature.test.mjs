@@ -52,7 +52,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 
 import { canonicalCoreOf, digestOf, evaluate, filesDigest, verifyAttestationSignature } from './gate.mjs';
 import { buildPayload, signCore } from '../../scripts/maintainer/attest.mjs';
@@ -319,10 +319,37 @@ test('canonicalCoreOf/digestOf exclude the signature envelope — tampering the 
   assert.equal(canonicalCoreOf(tamperedSig), canonicalCoreOf(signed));
 });
 
-test('STAGE 1 config pin: the flag exists, starts false; verification_keys is an array', () => {
-  // The flip itself is a separate, deliberate policy.json diff AFTER the
-  // prod-side lane proves it can sign — never a side effect of another change.
+test('STAGED ROLLOUT pin: flag still false; the owner signing key is pinned, well-formed and unique', () => {
+  // Stage 1 (#185) shipped the mechanism with verification_keys empty and the
+  // flag off. This pin (stage-2) adds the owner's Ed25519 public key WITHOUT
+  // turning enforcement on, so the prod-side lane can prove a gate-validated
+  // SIGNED dry-run attestation before anything is required. The flip
+  // (require_signed_attestation:true) is a separate, deliberate policy.json
+  // diff AFTER that proof — never a side effect of another change; when it
+  // lands it updates THIS pin in the same commit.
   assert.equal(typeof POLICY.attestation.require_signed_attestation, 'boolean');
   assert.equal(POLICY.attestation.require_signed_attestation, false);
   assert.ok(Array.isArray(POLICY.attestation.verification_keys));
+  assert.equal(POLICY.attestation.verification_keys.length, 1, 'exactly one pinned key at this stage');
+  const [key] = POLICY.attestation.verification_keys;
+  assert.equal(key.key_id, 'prod-attest-1');
+  assert.equal(key.alg, 'ed25519');
+  // base64 DER SPKI for Ed25519: exactly 44 bytes with the standard
+  // 302a300506032b6570032100 prefix (RFC 8410 — SEQUENCE(42) of
+  // AlgId(Ed25519 OID 1.3.101.112) + BIT STRING(32)).
+  const der = Buffer.from(key.public_key, 'base64');
+  assert.equal(der.length, 44);
+  assert.equal(der.subarray(0, 12).toString('hex'), '302a300506032b6570032100');
+  // The fingerprint pins the exact key VALUE without duplicating it: any swap
+  // of the pinned public key fails here. (sha256(SPKI DER).hex, first 16
+  // chars — the same fingerprint attest.mjs --print-public-key prints.)
+  assert.equal(createHash('sha256').update(der).digest('hex').slice(0, 16), 'd8af2eb02d9964cd');
+  // Staged rollout stays intact: with the flag still false, an unsigned
+  // attestation must still pass verification (the pin alone requires
+  // nothing — it only makes SIGNED attestations verifiable).
+  const check = verifyAttestationSignature(
+    { head_sha: 'a'.repeat(40), base_sha: 'b'.repeat(40), pr: 1, digest: 'c'.repeat(64), signature: null },
+    POLICY,
+  );
+  assert.deepEqual(check.problems, []);
 });
