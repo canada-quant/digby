@@ -24,7 +24,7 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 236 behavioural tests pinning how the gate *fails*: 75 gate-logic tests in `gate.test.mjs` (incl. the `jobExitCode` delivery-code cases and the workflow-file merge class, ticket 8eb3b4c7), 29 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 6 fresh-per-cycle verdict-publication pins in `gate-check-publication.test.mjs` (2026-11-22, PR #154's suite-shadow 405), 8 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day), 12 fork-side-self-attestation signature pins in `gate-signature.test.mjs` (2026-12-07, PRs #182/#183), 6 post-merge pins in `postmerge.test.mjs` — 236 across the twelve suites (re-counted 2026-12-07). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 246 behavioural tests pinning how the gate *fails*, across the thirteen suites (re-counted 2026-12-08): gate 75, gate-arm 29, approval 21, intake 20, gate-run 17, gate-check-publication 13, postmerge 13, gate-signature 12, gate-base-currency 11, gate-workflow 10, attest-signing 10 (2026-12-08, stage-2 wiring: seed/PEM envelope parity, strict-seed refusal, public-half derivation → gate round trip, fail-closed CLI contract, no-leak), gate-fail-closed 8, gate-required-attestation 7. The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
 | Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (REQUIRED, fail-closed since 2026-11-22) the deployment health/revision leg — unset `DOGFOOD_HEALTH_URL` ⇒ verdict `unverified`, exit 3. |
@@ -255,8 +255,18 @@ verifyAttestationSignature` against PUBLIC keys pinned in
   ruling 2026-11-05).
 - The **signer** is `scripts/maintainer/attest.mjs --key-id <id>` with the
   key in `$MAINTAINER_ATTESTATION_SIGNING_KEY` (PKCS#8 PEM; literal \n
-  sequences are normalised). The key never travels through argv and is never a
+  sequences are normalised — or a raw 32-byte seed in hex or single-line
+  base64, which is strict: the re-encoded form must match the input, so the
+  decoder's lenient junk-ignoring cannot silently change which key you hold;
+  the envelope is transport, not key material). The key never travels through argv and is never a
   file in any repository.
+- The **public half** for the enforcement flip comes from the same tool:
+  `attest.mjs --print-public-key --key-id <id>` derives it from the vault key
+  and prints the paste-ready `policy.attestation.verification_keys` entry
+  (`{ "key_id": …, "alg": "ed25519", "public_key": "<base64 DER SPKI>" }`)
+  plus a fingerprint for eyeball-matching the pin — public material only,
+  the private half is never printed (signer-side pins:
+  `attest-signing.test.mjs`).
 - Problem classes: `attestation_signature_missing` (enforcement on, unsigned
   — the rollout-gated block), `attestation_keys_unconfigured` (enforcement on
   with no keys pinned — policy is DATA, fail closed), and
