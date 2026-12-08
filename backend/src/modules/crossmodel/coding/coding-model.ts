@@ -403,7 +403,7 @@ export function registryContextChars(contextWindowTokens: number | undefined | n
 
 // ── Context budget by MODEL FAMILY (audit 2026-10-06 T1-1) ───────────────────
 // Every lane and supervisor seated on the owner's LiteLLM gateway
-// (`cql-litellm:api-optimize-zai-glm-5.3`, fallback `…moonshot-kimi-k3`) ran
+// (`exampleorg-litellm:api-optimize-zai-glm-5.3`, fallback `…moonshot-kimi-k3`) ran
 // at the 160k-char registry DEFAULT — no gateway entry carries a contextWindow
 // and LiteLLM's /v1/models publishes none — while the SAME model on the
 // built-in seat runs at 4,000,000 chars. 7,426 compactions in 48 h on 30
@@ -590,7 +590,7 @@ export function contextFamilyFor(modelId: string | undefined | null): CodingMode
 // assistant message must carry its reasoning_content as-is — stripping it
 // degrades multi-step tool use. agent.ts matched only the bare built-in id
 // 'kimi-k3', so the owner's gateway Kimi seat
-// (`cql-litellm:api-optimize-moonshot-kimi-k3`) replayed NO reasoning on any
+// (`exampleorg-litellm:api-optimize-moonshot-kimi-k3`) replayed NO reasoning on any
 // turn. A custom endpoint whose model id names the Kimi K3 family (the same
 // CONTEXT_FAMILIES rule that sizes its window) now replays it too. A gateway
 // that rejects the field (a 400 naming reasoning_content) gets ONE retry
@@ -1253,7 +1253,7 @@ export interface TurnResult {
    *            severed the connection mid-payload. Any tool call still in
    *            `toolCalls` was built from a partial delta run and its
    *            arguments may be arbitrarily short (measured 17/39/41/67/84
-   *            byte cuts on the llm-cql custom-endpoint path).
+   *            byte cuts on the llm-exampleorg custom-endpoint path).
    *  `undefined`: the provider never uses the sentinel on this path (some
    *            LiteLLM configs just close), or this TurnResult was synthesized
    *            by a caller. Callers must treat undefined as "no information"
@@ -1642,7 +1642,7 @@ export function sanitizeMessages(messages: any[]): any[] {
 // injected one) made custom endpoints OMIT reasoning_effort/thinking unless the
 // registry entry said 'supported'. That silently ran every gateway-backed seat
 // at the gateway's DEFAULT effort (TB 2.1 bench probe on
-// cql-litellm:api-optimize-zai-glm-5.3: 2,841 reasoning tokens with nothing
+// exampleorg-litellm:api-optimize-zai-glm-5.3: 2,841 reasoning tokens with nothing
 // sent vs 5,525 at 'max'), and gave only glm-5.x / kimi-k3 more than the
 // 16,384 default output cap.
 //
@@ -2122,7 +2122,7 @@ export function buildTurnPayload(provider: ProviderConfig, sanitized: any[], too
     if (capped !== tools) {
       // The trim is designed behaviour (the endpoint's tool cap), so it is an
       // info line ONCE per (endpoint, model) per process — it fired at warn on
-      // EVERY capped turn (161 rows / 2 h on the cql-litellm seats). The agent
+      // EVERY capped turn (161 rows / 2 h on the exampleorg-litellm seats). The agent
       // loop's tool_list_trimmed metric still counts every run; this fires
       // for callers that sent an over-limit list straight in.
       const key = `${provider.url}|${provider.model}`;

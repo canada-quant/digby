@@ -3,7 +3,7 @@
  *
  * REPLAY SHAPE (context.md §1.7, agent.ts:4280 before this change): the loop replayed reasoning_content
  * only when `provider.model === 'kimi-k3'`, so the owner's gateway Kimi seat
- * (`cql-litellm:api-optimize-moonshot-kimi-k3` — 2,098 chat + 197 coding runs in 14 days) never carried its
+ * (`exampleorg-litellm:api-optimize-moonshot-kimi-k3` — 2,098 chat + 197 coding runs in 14 days) never carried its
  * reasoning back, against Moonshot's Preserved-Thinking contract. Pins: the predicate; the one corrective
  * retry when a gateway REJECTS the field (and only then — never on "reasoning_content is missing"); the latch.
  */
@@ -28,8 +28,8 @@ import {
 } from './coding-model';
 
 const mockPost = (axios as any).post as jest.Mock;
-const GATEWAY_KIMI: ProviderConfig = { url: 'https://llm.example.test/v1/chat/completions', apiKey: 'sk', model: 'api-optimize-moonshot-kimi-k3', spec: 'cql-litellm:api-optimize-moonshot-kimi-k3', label: 'cql-litellm (custom endpoint)', extra: {}, reasoningEffort: 'auto' };
-const GATEWAY_GLM: ProviderConfig = { ...GATEWAY_KIMI, model: 'api-optimize-zai-glm-5.3', spec: 'cql-litellm:api-optimize-zai-glm-5.3' };
+const GATEWAY_KIMI: ProviderConfig = { url: 'https://llm.example.test/v1/chat/completions', apiKey: 'sk', model: 'api-optimize-moonshot-kimi-k3', spec: 'exampleorg-litellm:api-optimize-moonshot-kimi-k3', label: 'exampleorg-litellm (custom endpoint)', extra: {}, reasoningEffort: 'auto' };
+const GATEWAY_GLM: ProviderConfig = { ...GATEWAY_KIMI, model: 'api-optimize-zai-glm-5.3', spec: 'exampleorg-litellm:api-optimize-zai-glm-5.3' };
 const BUILTIN_KIMI: ProviderConfig = { url: 'https://api.moonshot.ai/v1/chat/completions', apiKey: 'k', model: 'kimi-k3', label: 'Moonshot direct', extra: {} };
 const http400 = (body: string) => Object.assign(new Error('Request failed with status code 400'), { response: { status: 400, data: Readable.from([`{"error":{"message":${JSON.stringify(body)}}}`]) } });
 const okStream = () => ({ data: Readable.from(['data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\n', 'data: [DONE]\n\n']) });

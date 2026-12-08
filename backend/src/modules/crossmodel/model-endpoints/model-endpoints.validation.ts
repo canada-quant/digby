@@ -51,7 +51,7 @@ export const endpointModelSchema = z.object({
   imageTimeoutMs: z.number().int().min(1).max(86_400_000).optional(),
   // 2026-10-25 (todo 87b020c4, owner ruling oq_7af5537b): per-model images-route
   // base-URL override — the seat-side tailnet-direct flip for the LONG-RUNNING
-  // image class (e.g. http://100.127.254.254:4001/v1 — a BASE, mirroring the
+  // image class (e.g. http://100.64.0.1:4001/v1 — a BASE, mirroring the
   // endpoint baseUrl's path prefix) while chat traffic keeps the
   // endpoint's baseUrl (Cloudflare). SHAPE only at this layer (the imageTimeoutMs
   // lesson above: without the member zod STRIPS it on every POST/PATCH); the
