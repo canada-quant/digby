@@ -47,7 +47,13 @@
     "allowed_severities": ["blocker", "major", "minor", "note"],
     "blocking_severities": ["blocker", "major"],
     "require_signed_attestation": false,
-    "verification_keys": []
+    "verification_keys": [
+      {
+        "key_id": "prod-attest-1",
+        "alg": "ed25519",
+        "public_key": "MCowBQYDK2VwAyEAx/Gn98y0fBi2R6OKxW9GDvF6FFrRsDcCF9v6neCpS2U="
+      }
+    ]
   },
   "security_sensitive_paths": [
     "backend/src/**/auth/**",
