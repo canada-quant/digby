@@ -42,10 +42,14 @@ permissions:
   # pull-requests: read is REQUIRED for approve.mjs's PR/files reads (getPr →
   # GET /pulls/{n}); with any permissions block present every other scope is
   # none, so omitting it 403s the documented approval path (adversarial review
-  # M2, 2026-11-22). The App's OWN identity comes from the environment-scoped
-  # secret, not from this token — this token is read-only.
+  # M2, 2026-11-22). actions: write allows approve.mjs to best-effort
+  # workflow_dispatch maintainer-gate.yml immediately after posting the
+  # approval check run, so an owner approval evaluates and lands the PR without
+  # requiring a separate manual gate dispatch. The App's OWN identity still
+  # comes solely from the environment-scoped secret, never from this token.
   contents: read
   pull-requests: read
+  actions: write
 
 jobs:
   approve:
