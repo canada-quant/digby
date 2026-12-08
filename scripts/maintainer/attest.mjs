@@ -22,7 +22,9 @@
 //     --key-id "prod-attest-1"
 // with the Ed25519 PRIVATE key in $MAINTAINER_ATTESTATION_SIGNING_KEY, as a
 // PKCS#8 PEM (literal "\n" sequences are normalised) OR a raw 32-byte seed
-// in hex or base64 — the envelope is transport, not key material. The
+// in hex or single-line base64 — the envelope is transport, not key material
+// (base64 is STRICT: the re-encoded form must match the input, so a corrupted
+// seed cannot sign under a different key). The
 // private key lives ONLY in prod Digby's encrypted coding credentials — never
 // in a repository, never on the selfhost fork. The matching PUBLIC key is
 // pinned in policy.attestation.verification_keys, which is what the gate
@@ -74,9 +76,19 @@ function loadPolicy() {
 /**
  * Parse Ed25519 private-key material the credential vault may deliver: a
  * PKCS#8 PEM (literal "\n" sequences are normalised, matching how vaults
- * deliver PEMs) OR a raw 32-byte seed in hex (64 characters) or base64. The
- * envelope is transport, not key material — one key in any envelope parses
+ * deliver PEMs) OR a raw 32-byte seed in hex (64 characters) or base64.
+ * The envelope is transport, not key material — one key in any envelope parses
  * to the same Ed25519 key, so parity is checkable and drift is impossible.
+ *
+ * Base64 seeds are STRICT: `Buffer.from(s, 'base64')` is lenient (junk
+ * characters and unused bit-padding are silently ignored), which would let
+ * the decoded bytes silently DIVERGE from the written string — the seed is
+ * accepted only when re-encoding the decoded bytes reproduces the input
+ * (modulo trailing '=' padding, a spelling variant of the same bytes). Hex
+ * is strict by regex. A SUBSTITUTED character is a different VALID seed —
+ * no syntax can tell "corrupted" from "another key" — and rejecting that is
+ * the gate's job (verifyAttestationSignature against the pinned key), not
+ * the signer's. Multi-line material belongs in a PEM.
  *
  * @returns an Ed25519 private-key KeyObject.
  * @throws on non-Ed25519 material and anything unparseable — never a weak
@@ -94,15 +106,26 @@ export function parseSigningKey(material) {
       throw new Error(`cannot parse the signing key as a PKCS#8 PEM (${err && err.message})`);
     }
   } else {
-    // Raw seed: exactly 64 hex chars, or any base64 that decodes to exactly
-    // 32 bytes. Hex wins the tie — a 64-char hex string IS the hex seed.
+    // Raw seed: exactly 64 hex chars, or a STRICT base64 string that decodes
+    // to exactly 32 bytes and re-encodes to itself. Hex wins the tie — the
+    // two languages are length-disjoint (64 b64 chars decode to 48 bytes).
     const s = text.trim();
     const hexSeed = /^[0-9a-fA-F]{64}$/.test(s) ? Buffer.from(s, 'hex') : null;
-    const b64Seed = hexSeed ? null : Buffer.from(s, 'base64');
-    const seed = hexSeed || (b64Seed.length === 32 ? b64Seed : null);
+    let b64Seed = null;
+    if (!hexSeed) {
+      const decoded = Buffer.from(s, 'base64');
+      // Strict modulo PADDING ONLY: trailing '=' is a spelling variant of the
+      // same bytes (a 32-byte seed's canonical form is 44 chars with one '='),
+      // so both sides are compared padding-stripped — every other difference
+      // (substituted characters, ignored junk, wrong length) is a refusal.
+      const canonical = decoded.toString('base64').replace(/=+$/, '');
+      const normalized = s.replace(/=+$/, '');
+      if (decoded.length === 32 && canonical === normalized) b64Seed = decoded;
+    }
+    const seed = hexSeed || b64Seed;
     if (!seed) {
       throw new Error(
-        'cannot parse the signing key: expected a PKCS#8 PEM or a raw 32-byte Ed25519 seed (64 hex chars or base64)',
+        'cannot parse the signing key: expected a PKCS#8 PEM or a raw 32-byte Ed25519 seed (64 hex chars, or strict single-line base64)',
       );
     }
     // Minimal Ed25519 PKCS#8 DER wrapper (RFC 5958 + RFC 8410):
@@ -163,22 +186,31 @@ export function publicKeyOf(privateKeyMaterial) {
 }
 
 /**
- * The CLI's signing contract, as a pure seam: --key-id and
+ * The CLI's signing contract, as a pure seam: `--key-id` and
  * $MAINTAINER_ATTESTATION_SIGNING_KEY are BOTH present or BOTH absent.
  * Neither → unsigned (valid while policy keeps require_signed_attestation
- * false). Exactly one → refuse: half-configured signing must never silently
- * degrade to an unsigned attestation the moment enforcement flips on.
+ * false). A provided key id is INTENT to sign: without key material that
+ * fails closed (both-or-neither), with material but a blank-after-trim id it
+ * fails closed too — a caller asking to sign must never silently degrade to
+ * an unsigned attestation the moment enforcement flips on. The id is trimmed
+ * for use, so a padded flag value cannot mint an unusable policy entry.
  *
+ * @param {string|null} keyId null when the CLI flag is absent; the flag value
+ *   otherwise (any string, including whitespace).
  * @returns {{signing: {privateKey: string, keyId: string} | null}}
  */
-export function resolveSigningInput({ keyId = '', signingKey = '' } = {}) {
-  const id = String(keyId || '');
+export function resolveSigningInput({ keyId = null, signingKey = '' } = {}) {
+  const provided = keyId !== null && keyId !== undefined;
+  const id = provided ? String(keyId).trim() : '';
   const material = String(signingKey || '').trim();
-  if (!id && !material) return { signing: null };
-  if (!id || !material) {
+  if (!provided && !material) return { signing: null };
+  if (!material) {
     throw new Error(
       'signing needs BOTH --key-id and MAINTAINER_ATTESTATION_SIGNING_KEY (or neither: unsigned stays valid until policy flips require_signed_attestation on)',
     );
+  }
+  if (!id) {
+    throw new Error('signing needs a non-blank --key-id (policy.attestation.verification_keys[].key_id)');
   }
   return { signing: { privateKey: material, keyId: id } };
 }
@@ -236,7 +268,7 @@ async function main() {
   // and nothing is posted, so it runs before every PR-dependent validation.
   if (process.argv.includes('--print-public-key')) {
     const { signing } = resolveSigningInput({
-      keyId: arg('key-id', ''),
+      keyId: arg('key-id', null),
       signingKey: process.env.MAINTAINER_ATTESTATION_SIGNING_KEY,
     });
     if (!signing) {
@@ -284,7 +316,7 @@ async function main() {
   // repository and never travels through argv. Both-or-neither is enforced by
   // resolveSigningInput so the CLI rule and the tests share one seam.
   const signing = resolveSigningInput({
-    keyId: arg('key-id', ''),
+    keyId: arg('key-id', null),
     signingKey: process.env.MAINTAINER_ATTESTATION_SIGNING_KEY,
   }).signing;
 

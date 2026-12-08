@@ -8,27 +8,32 @@
 //   1. RAW SEEDS: $MAINTAINER_ATTESTATION_SIGNING_KEY may hold a PKCS#8 PEM
 //      OR a raw 32-byte seed (hex or base64). Both must sign, and ONE key in
 //      all three envelopes must produce the SAME signature — the envelope is
-//      transport, not key material.
+//      transport, not key material. Base64 is STRICT (re-encoded form must
+//      match): the decoder's lenient junk-ignoring cannot silently change
+//      which key you hold. A substituted character is a different VALID seed
+//      — the GATE's pinned-key check rejects it (defense in depth).
 //   2. PUBLIC-HALF DERIVATION: publicKeyOf() derives the exact public key a
 //      policy verification_keys entry pins (base64 DER SPKI, plus a
 //      fingerprint), and an entry built from it makes the gate ACCEPT a
 //      signature minted with that same material — the keygen→flip round trip
 //      in one test, via the real buildPayload() path.
-//   3. THE CLI CONTRACT: --key-id and the env var are both-or-neither
-//      (resolveSigningInput) — half-configured signing is never silently
-//      unsigned.
-//   4. REFUSALS: seeds that are not 32 bytes, non-Ed25519 keys and garbage
-//      are refused with a parse error — never a weak fallback.
+//   3. THE CLI CONTRACT: a provided --key-id is INTENT to sign —
+//      half-configured signing is never silently unsigned, a blank-after-trim
+//      id fails closed, and the id is trimmed for use (resolveSigningInput).
+//   4. REFUSALS: seeds that are not 32 bytes or not canonically encoded,
+//      non-Ed25519 keys and garbage are refused with a parse error — never a
+//      weak fallback.
 //   5. NO-LEAK PIN: no file under scripts/ or .github/ carries the literal
 //      "PRIVATE KEY" except the scanners' own detection needles and THIS
 //      file's own needle — the throwaway keypairs here are generated
 //      in-process and never touch disk, and that must stay the only shape.
 //
 // FAIL-FIRST (verified by mutation while writing this file): dropping the
-// seed branch from parseSigningKey fails tests 1, 2 and 4; making
-// publicKeyOf() return the wrong half fails test 2; deleting the throw in
-// resolveSigningInput fails test 3; committing any PEM fixture file fails
-// test 5.
+// seed branch from parseSigningKey fails the seed and parity tests; making
+// publicKeyOf() return the wrong half fails the derivation round trip;
+// deleting a throw in resolveSigningInput fails the CLI-contract test;
+// dropping the strict re-encode check fails the corrupted-seed refusal;
+// committing any PEM fixture file fails the no-leak test.
 //
 // Run like every maintainer suite: node --test .github/maintainer/
 
@@ -109,9 +114,13 @@ test('ENVELOPE PARITY: literal "\\n" PEM sequences are normalised to the same ke
 // ── 2. PUBLIC-HALF DERIVATION ───────────────────────────────────────────────
 
 test('DERIVATION: publicKeyOf returns the keypair\'s true public half from every envelope', () => {
-  for (const material of [PEM, SEED_HEX, SEED_B64]) {
+  for (const [envelope, material] of [
+    ['pem', PEM],
+    ['hex-seed', SEED_HEX],
+    ['base64-seed', SEED_B64],
+  ]) {
     const derived = publicKeyOf(material);
-    assert.equal(derived.b64, PUBLIC_B64, `b64 mismatch for ${material.slice(0, 12)}…`);
+    assert.equal(derived.b64, PUBLIC_B64, `b64 mismatch for the ${envelope} envelope`);
     assert.equal(derived.pem, PUBLIC_PEM);
     assert.match(derived.fingerprint, /^[0-9a-f]{16}$/);
   }
@@ -145,20 +154,49 @@ test('FLIP ROUND TRIP: an entry built from publicKeyOf makes the gate accept the
 
 // ── 3. THE CLI CONTRACT ─────────────────────────────────────────────────────
 
-test('CLI CONTRACT: --key-id and the env var are both-or-neither (resolveSigningInput)', () => {
-  assert.deepEqual(resolveSigningInput({ keyId: '', signingKey: '' }), { signing: null });
-  // whitespace-only MATERIAL counts as absent (the CLI trims the env var);
-  // a whitespace-only KEY ID counts as PRESENT and trips both-or-neither —
-  // exactly the pre-change CLI behaviour (arg() delivered a value).
-  assert.deepEqual(resolveSigningInput({ keyId: '', signingKey: '   ' }), { signing: null });
-  assert.throws(() => resolveSigningInput({ keyId: '  ', signingKey: '' }), /signing needs BOTH/);
-  const resolved = resolveSigningInput({ keyId: KEY_ID, signingKey: SEED_HEX });
-  assert.deepEqual(resolved, { signing: { privateKey: SEED_HEX, keyId: KEY_ID } });
+test('CLI CONTRACT: a provided --key-id is intent to sign — fail-closed, trimmed for use', () => {
+  // absent flag + no material (or whitespace-only material): unsigned,
+  // valid while policy keeps require_signed_attestation false.
+  assert.deepEqual(resolveSigningInput({ keyId: null, signingKey: '' }), { signing: null });
+  assert.deepEqual(resolveSigningInput({ keyId: null, signingKey: '   ' }), { signing: null });
+  // any provided id without key material: both-or-neither (never silent unsigned).
   assert.throws(() => resolveSigningInput({ keyId: KEY_ID, signingKey: '' }), /signing needs BOTH/);
-  assert.throws(() => resolveSigningInput({ keyId: '', signingKey: SEED_HEX }), /signing needs BOTH/);
+  assert.throws(() => resolveSigningInput({ keyId: '  ', signingKey: '' }), /signing needs BOTH/);
+  // material with a blank-after-trim id: fail closed on the id, not a usable entry.
+  assert.throws(() => resolveSigningInput({ keyId: '  ', signingKey: SEED_HEX }), /non-blank --key-id/);
+  assert.throws(() => resolveSigningInput({ keyId: '', signingKey: SEED_HEX }), /non-blank --key-id/);
+  // the happy path trims the id, so a padded flag value cannot mint an
+  // unusable policy entry (gate str() would reject ' key ' as malformed).
+  assert.deepEqual(resolveSigningInput({ keyId: `  ${KEY_ID}  `, signingKey: SEED_HEX }), {
+    signing: { privateKey: SEED_HEX, keyId: KEY_ID },
+  });
 });
 
 // ── 4. REFUSALS ─────────────────────────────────────────────────────────────
+
+test('STRICT BASE64: lenient-decoding divergences are refused; a different seed is the gate\'s job', () => {
+  // Junk characters are silently IGNORED by Buffer.from — the decoded bytes
+  // would silently diverge from the written string. The strict re-encode
+  // check refuses exactly that class.
+  assert.throws(() => signCore(CORE, SEED_B64.slice(0, 5) + '!!' + SEED_B64.slice(5), KEY_ID), /cannot parse/);
+  assert.throws(() => signCore(CORE, SEED_B64 + ' junk', KEY_ID), /cannot parse/);
+  // The padded and unpadded spellings of the same bytes are the same key
+  // (trailing '=' is transport, not material).
+  assert.deepEqual(signCore(CORE, SEED_B64.replace(/=+$/, ''), KEY_ID), signCore(CORE, SEED_B64, KEY_ID));
+  assert.deepEqual(signCore(CORE, SEED_B64 + '=', KEY_ID), signCore(CORE, SEED_B64, KEY_ID));
+  // A SUBSTITUTED character is a different VALID 32-byte seed — no syntax
+  // can tell "corrupted" from "another key" — so it parses and SIGNS. The
+  // layer that rejects it is the gate's pinned-key verification
+  // (attestation_signature_invalid), pinned here as defense in depth.
+  const substituted = SEED_B64.slice(0, 5) + (SEED_B64[5] === 'A' ? 'B' : 'A') + SEED_B64.slice(6);
+  assert.notEqual(substituted, SEED_B64);
+  const payload = { ...CORE, digest: digestOf(CORE), signature: signCore(CORE, substituted, KEY_ID) };
+  const check = verifyAttestationSignature(
+    payload,
+    policyWith({ key_id: KEY_ID, alg: 'ed25519', public_key: PUBLIC_B64 }),
+  );
+  assert.ok(check.problems.includes('attestation_signature_invalid'), check.problems.join(','));
+});
 
 test('REFUSALS: non-32-byte seeds, non-Ed25519 keys and garbage never produce a weak fallback', () => {
   assert.throws(() => signCore(CORE, 'abcd', KEY_ID), /cannot parse/);
