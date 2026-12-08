@@ -215,7 +215,7 @@ const endpointOf = (url: string | undefined | null): string => String(url ?? '')
 // A 502/503/504 from a custom endpoint is the GATEWAY failing (LiteLLM down /
 // redeploying / its upstream pool dead), and every other model behind the same
 // endpoint label shares that gateway: the fleet audit saw
-// `cql-litellm:…glm-5.3` 502 → `cql-litellm:…kimi-k3` (502 again, same second)
+// `exampleorg-litellm:…glm-5.3` 502 → `exampleorg-litellm:…kimi-k3` (502 again, same second)
 // → built-in glm-5.3 on every episode — a wasted same-host hop, and the
 // fallback's 160k budget flipped compaction mid-run. On those statuses the
 // candidates on the FAILED spec's endpoint label are tried LAST (never

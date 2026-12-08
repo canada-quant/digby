@@ -112,7 +112,7 @@ export function modelIdOf(spec: string): string {
 
 /**
  * The model family a spec belongs to — matched on the MODEL id only, never the
- * endpoint label (a gateway label like "cql-litellm" says nothing about the
+ * endpoint label (a gateway label like "exampleorg-litellm" says nothing about the
  * model). The vendor prefix a proxy adds ("api-optimize-alibaba-deepseek-…")
  * is ignored in favour of the model line it names: the rules run on the id
  * with any "api-<vendor>-" style routing prefix stripped first. Pure.

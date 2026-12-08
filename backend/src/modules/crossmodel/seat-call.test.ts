@@ -32,7 +32,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
 
 import axios from 'axios';
 import { resolveProvider } from './coding/coding-model';
-import { seatCompletion, seatProviderChain, imageUrlPart, providerKeyMissing, resolveSeat } from './seat-call';
+import { seatCompletion, seatProviderChain, imageUrlPart, providerKeyMissing, resolveSeat, redactKeyMaterial, seatFailureReport } from './seat-call';
 
 const mockedPost = axios.post as jest.Mock;
 const ok = (message: any, finish = 'stop') => ({ data: { choices: [{ message, finish_reason: finish }] } });
@@ -136,5 +136,44 @@ describe('seat resolution + chain', () => {
     delete process.env.ZAI_API_KEY;
     expect(providerKeyMissing(resolveProvider('glm-5.3-flash'))).toContain('ZAI_API_KEY');
     expect(providerKeyMissing({ url: 'http://x/v1/chat/completions', apiKey: undefined, model: 'm', label: 'n (custom endpoint)', extra: {} })).toBeNull();
+  });
+});
+
+describe('seatFailureReport key scrub (PR #183 review finding 4, comment 7491000392)', () => {
+  it('scrubs the seat key and Bearer tokens from provider error text', () => {
+    const key = ['sk-live-', 'abcdef0123456789'].join('');
+    const err = { response: { status: 429, data: { error: { message: `quota exceeded for key ${key} (Bearer ${key})` } } } };
+    const report = seatFailureReport(err, key);
+    expect(report.errorStatus).toBe(429);
+    expect(report.providerError).not.toContain(key);
+    expect(report.providerError).toContain('•••');
+  });
+
+  it('redacts BEFORE the 500-char clip — a key straddling the cut never leaks a prefix', () => {
+    const key = ['sk-straddle-', '0123456789abcdef'].join('');
+    const body = 'x'.repeat(480) + ` key=${key} ` + 'y'.repeat(80);
+    const report = seatFailureReport({ response: { data: body } }, key);
+    expect(report.providerError!.length).toBeLessThanOrEqual(500);
+    expect(report.providerError).not.toContain(key.slice(0, 12));
+  });
+
+  it('the JSON-escaped rendering of the key is scrubbed too', () => {
+    const key = ['sk-with', '"quote'].join('');
+    const escaped = JSON.stringify(key).slice(1, -1);
+    const report = seatFailureReport({ response: { data: `rejected key ${escaped}` } }, key);
+    expect(report.providerError).not.toContain('sk-with');
+  });
+
+  it('redactKeyMaterial leaves ordinary provider text untouched and handles a missing key', () => {
+    expect(redactKeyMaterial('HTTP 502 bad gateway', undefined)).toBe('HTTP 502 bad gateway');
+    expect(redactKeyMaterial('Bearer abc123', 'nope')).toBe('Bearer •••');
+  });
+
+  it('a dotted id.secret key has each long half scrubbed too (an echo may quote one side)', () => {
+    const key = ['abcdefgh', '.', 'ijklmnop'].join('');
+    expect(redactKeyMaterial(`rejected id abcdefgh (key half quoted)`, key)).not.toContain('abcdefgh');
+    expect(redactKeyMaterial(`rejected secret ijklmnop`, key)).not.toContain('ijklmnop');
+    // Short parts (<8 chars) stay untouched — no over-redaction of ordinary text.
+    expect(redactKeyMaterial('ab cd', 'ab.cd')).toBe('ab cd');
   });
 });
