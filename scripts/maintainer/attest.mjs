@@ -20,12 +20,18 @@
 // require_signed_attestation is false an unsigned attestation remains valid.
 // To sign — required once enforcement flips on — also pass:
 //     --key-id "prod-attest-1"
-// with the Ed25519 PRIVATE key in $MAINTAINER_ATTESTATION_SIGNING_KEY (PKCS#8
-// PEM; literal "\n" sequences are normalised). The private key lives ONLY in
-// prod Digby's encrypted coding credentials — never in a repository, never on
-// the selfhost fork. The matching PUBLIC key is pinned in
-// policy.attestation.verification_keys, which is what the gate verifies
-// against: a signature is the one proof the fork cannot mint.
+// with the Ed25519 PRIVATE key in $MAINTAINER_ATTESTATION_SIGNING_KEY, as a
+// PKCS#8 PEM (literal "\n" sequences are normalised) OR a raw 32-byte seed
+// in hex or base64 — the envelope is transport, not key material. The
+// private key lives ONLY in prod Digby's encrypted coding credentials — never
+// in a repository, never on the selfhost fork. The matching PUBLIC key is
+// pinned in policy.attestation.verification_keys, which is what the gate
+// verifies against: a signature is the one proof the fork cannot mint.
+//
+// To derive that public half — the paste-ready policy entry for the
+// enforcement flip — run with --print-public-key --key-id <id> (same env var;
+// no PR is touched and nothing is posted, only the entry is printed):
+//     { "key_id": "<id>", "alg": "ed25519", "public_key": "<base64 DER SPKI>" }
 //
 // `--report` shape (the reviewer writes this; unknown keys are ignored):
 //   {
@@ -41,7 +47,7 @@
 // as good as the review behind them — which is why the reviewer identity, model
 // and digest are all recorded and independently checked by the gate.
 
-import { createHash, createPrivateKey, sign as signWithKey } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, sign as signWithKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +72,52 @@ function loadPolicy() {
 }
 
 /**
+ * Parse Ed25519 private-key material the credential vault may deliver: a
+ * PKCS#8 PEM (literal "\n" sequences are normalised, matching how vaults
+ * deliver PEMs) OR a raw 32-byte seed in hex (64 characters) or base64. The
+ * envelope is transport, not key material — one key in any envelope parses
+ * to the same Ed25519 key, so parity is checkable and drift is impossible.
+ *
+ * @returns an Ed25519 private-key KeyObject.
+ * @throws on non-Ed25519 material and anything unparseable — never a weak
+ *   fallback: a signer that cannot tell which key it holds must stop.
+ */
+export function parseSigningKey(material) {
+  const raw = String(material || '');
+  const text = raw.includes('\\n') ? raw.replace(/\\n/g, '\n') : raw;
+
+  let key;
+  if (text.trim().startsWith('-----')) {
+    try {
+      key = createPrivateKey({ key: text, format: 'pem' });
+    } catch (err) {
+      throw new Error(`cannot parse the signing key as a PKCS#8 PEM (${err && err.message})`);
+    }
+  } else {
+    // Raw seed: exactly 64 hex chars, or any base64 that decodes to exactly
+    // 32 bytes. Hex wins the tie — a 64-char hex string IS the hex seed.
+    const s = text.trim();
+    const hexSeed = /^[0-9a-fA-F]{64}$/.test(s) ? Buffer.from(s, 'hex') : null;
+    const b64Seed = hexSeed ? null : Buffer.from(s, 'base64');
+    const seed = hexSeed || (b64Seed.length === 32 ? b64Seed : null);
+    if (!seed) {
+      throw new Error(
+        'cannot parse the signing key: expected a PKCS#8 PEM or a raw 32-byte Ed25519 seed (64 hex chars or base64)',
+      );
+    }
+    // Minimal Ed25519 PKCS#8 DER wrapper (RFC 5958 + RFC 8410):
+    // 302e020100300506032b657004220420 || <32-byte seed>.
+    const PKCS8_ED25519_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex');
+    key = createPrivateKey({ key: Buffer.concat([PKCS8_ED25519_PREFIX, seed]), format: 'der', type: 'pkcs8' });
+  }
+
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new Error(`expected an Ed25519 private key, got ${key.asymmetricKeyType}`);
+  }
+  return key;
+}
+
+/**
  * Sign an attestation payload's canonical core with Ed25519 (2026-12-07).
  *
  * The signature binds exactly the bytes the digest covers — every payload
@@ -76,25 +128,59 @@ function loadPolicy() {
  * Digby's encrypted coding credentials — which is what makes a signature the
  * one proof the selfhost fork cannot mint.
  *
- * signingKey: a PKCS#8 PEM (literal "\n" sequences are normalised, matching
- * how credential vaults deliver PEMs).
+ * signingKey: a PKCS#8 PEM or a raw 32-byte seed (hex or base64) — see
+ * parseSigningKey. Literal "\n" sequences in PEMs are normalised.
  */
 export function signCore(corePayload, signingKey, keyId) {
   if (!String(keyId || '').trim()) {
     throw new Error('signCore: keyId is required (policy.attestation.verification_keys[].key_id)');
   }
-  const pem = String(signingKey).includes('\\n') ? String(signingKey).replace(/\\n/g, '\n') : String(signingKey);
-  let key;
-  try {
-    key = createPrivateKey({ key: pem, format: 'pem' });
-  } catch (err) {
-    throw new Error(`signCore: cannot parse the signing key as a PKCS#8 PEM (${err && err.message})`);
-  }
-  if (key.asymmetricKeyType !== 'ed25519') {
-    throw new Error(`signCore: expected an Ed25519 private key, got ${key.asymmetricKeyType}`);
-  }
+  const key = parseSigningKey(signingKey);
   const value = signWithKey(null, Buffer.from(canonicalJson(corePayload), 'utf8'), key);
   return { key_id: String(keyId), alg: 'ed25519', value: Buffer.from(value).toString('base64') };
+}
+
+/**
+ * Derive the PUBLIC half of the Ed25519 signing key — the exact shape a
+ * policy verification_keys entry pins (base64 DER SPKI), plus a fingerprint
+ * for eyeball-matching the pinned entry and the PEM form for humans. Accepts
+ * the same envelopes the signer accepts, because keygen and signing read
+ * ONE env var: pin what you derived from what you sign with.
+ *
+ * The public half is not a secret (owner security-posture ruling 2026-11-05:
+ * a public verification key carries no production credential) — which is
+ * what makes --print-public-key safe to print.
+ */
+export function publicKeyOf(privateKeyMaterial) {
+  const privateKey = parseSigningKey(privateKeyMaterial);
+  const publicKey = createPublicKey(privateKey);
+  const der = publicKey.export({ type: 'spki', format: 'der' });
+  return {
+    b64: Buffer.from(der).toString('base64'),
+    fingerprint: createHash('sha256').update(der).digest('hex').slice(0, 16),
+    pem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+  };
+}
+
+/**
+ * The CLI's signing contract, as a pure seam: --key-id and
+ * $MAINTAINER_ATTESTATION_SIGNING_KEY are BOTH present or BOTH absent.
+ * Neither → unsigned (valid while policy keeps require_signed_attestation
+ * false). Exactly one → refuse: half-configured signing must never silently
+ * degrade to an unsigned attestation the moment enforcement flips on.
+ *
+ * @returns {{signing: {privateKey: string, keyId: string} | null}}
+ */
+export function resolveSigningInput({ keyId = '', signingKey = '' } = {}) {
+  const id = String(keyId || '');
+  const material = String(signingKey || '').trim();
+  if (!id && !material) return { signing: null };
+  if (!id || !material) {
+    throw new Error(
+      'signing needs BOTH --key-id and MAINTAINER_ATTESTATION_SIGNING_KEY (or neither: unsigned stays valid until policy flips require_signed_attestation on)',
+    );
+  }
+  return { signing: { privateKey: material, keyId: id } };
 }
 
 export function buildPayload({ pr, policy, report, reviewer, author, checksReviewed, now, signing = null }) {
@@ -145,6 +231,27 @@ export function renderComment(payload) {
 }
 
 async function main() {
+  // Derive-and-print mode (--print-public-key): the keygen runbook's
+  // paste-ready policy entry, straight from the vault key. No PR is touched
+  // and nothing is posted, so it runs before every PR-dependent validation.
+  if (process.argv.includes('--print-public-key')) {
+    const { signing } = resolveSigningInput({
+      keyId: arg('key-id', ''),
+      signingKey: process.env.MAINTAINER_ATTESTATION_SIGNING_KEY,
+    });
+    if (!signing) {
+      throw new Error(
+        '--print-public-key needs BOTH --key-id and MAINTAINER_ATTESTATION_SIGNING_KEY in the environment',
+      );
+    }
+    const derived = publicKeyOf(signing.privateKey);
+    console.log(JSON.stringify({ key_id: signing.keyId, alg: 'ed25519', public_key: derived.b64 }, null, 2));
+    console.error(
+      `public key fingerprint: ${derived.fingerprint} — pin the entry above in policy.attestation.verification_keys`,
+    );
+    return;
+  }
+
   const policy = loadPolicy();
   const { owner, repo } = repoRef();
   const n = Number(arg('pr', process.env.PR_NUMBER || 0));
@@ -174,15 +281,12 @@ async function main() {
   // SIGNING (2026-12-07, staged): optional until policy flips
   // require_signed_attestation on. The key comes from the environment — prod
   // Digby's encrypted coding credentials hold it; it is never a file in any
-  // repository and never travels through argv.
-  const keyId = arg('key-id', '');
-  const signingKey = String(process.env.MAINTAINER_ATTESTATION_SIGNING_KEY || '').trim();
-  if ((keyId ? 1 : 0) + (signingKey ? 1 : 0) === 1) {
-    throw new Error(
-      'signing needs BOTH --key-id and MAINTAINER_ATTESTATION_SIGNING_KEY (or neither: unsigned stays valid until policy flips require_signed_attestation on)',
-    );
-  }
-  const signing = keyId && signingKey ? { privateKey: signingKey, keyId } : null;
+  // repository and never travels through argv. Both-or-neither is enforced by
+  // resolveSigningInput so the CLI rule and the tests share one seam.
+  const signing = resolveSigningInput({
+    keyId: arg('key-id', ''),
+    signingKey: process.env.MAINTAINER_ATTESTATION_SIGNING_KEY,
+  }).signing;
 
   const pr = await getPr(n);
   const head = arg('head', pr.head.sha);
@@ -230,6 +334,8 @@ async function main() {
         verdict: payload.verdict,
         digest: payload.digest,
         signature_key_id: (payload.signature && payload.signature.key_id) || null,
+        signature_public_key_fingerprint:
+          (signing && payload.signature && publicKeyOf(signing.privateKey).fingerprint) || null,
         comment_id: posted && posted.id,
         checks_on_head: checks.filter((c) => c.head_sha === pr.head.sha).map((c) => `${c.name}=${c.conclusion}`),
         changed_files: (await getFiles(n)).length,
