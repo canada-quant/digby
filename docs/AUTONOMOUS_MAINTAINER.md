@@ -24,7 +24,7 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 147 behavioural tests pinning how the gate *fails*: 75 gate-logic tests in `gate.test.mjs` (incl. the `jobExitCode` delivery-code cases and the workflow-file merge class, ticket 8eb3b4c7), 29 arm-confirmation/merge-fallback tests in `gate-arm.test.mjs`, 16 PR-resolution tests in `gate-run.test.mjs`, 6 fresh-per-cycle verdict-publication pins in `gate-check-publication.test.mjs` (2026-11-22, PR #154's suite-shadow 405), 8 workflow pins in `gate-workflow.test.mjs`, 7 bypass-replay pins in `gate-required-attestation.test.mjs` (2026-11-20; extended to the writer dimension the same day), 6 post-merge pins in `postmerge.test.mjs` (75+29+16+6+8+7+6 = 147, re-counted 2026-11-22). The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 246 behavioural tests pinning how the gate *fails*, across the thirteen suites (re-counted 2026-12-08): gate 75, gate-arm 29, approval 21, intake 20, gate-run 17, gate-check-publication 13, postmerge 13, gate-signature 12, gate-base-currency 11, gate-workflow 10, attest-signing 10 (2026-12-08, stage-2 wiring: seed/PEM envelope parity, strict-seed refusal, public-half derivation → gate round trip, fail-closed CLI contract, no-leak), gate-fail-closed 8, gate-required-attestation 7. The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
 | Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (REQUIRED, fail-closed since 2026-11-22) the deployment health/revision leg — unset `DOGFOOD_HEALTH_URL` ⇒ verdict `unverified`, exit 3. |
@@ -195,7 +195,8 @@ it renders as prose for a human and parses as data for the gate.
 | `tests.command` | for source changes | The command that was run. |
 | `security_reviewed` | when security paths touched | Must be `true`. |
 | `security_paths_reviewed[]` | when security paths touched | Must cover every security-sensitive changed file. |
-| `digest` | yes | `sha256` over the canonical (key-sorted) payload **excluding** `digest` itself. |
+| `digest` | yes | `sha256` over the canonical (key-sorted) payload **excluding** the `digest` and `signature` fields. |
+| `signature` | when enforcement is on | `{key_id, alg, value}` — Ed25519 detached signature over the SAME canonical core the digest covers. The public half of the key is pinned in `policy.attestation.verification_keys`; the private half exists only in prod Digby's credential vault. See §5b. |
 
 ### Why the digest matters
 
@@ -206,17 +207,21 @@ worth — it is an unkeyed `sha256` over public data, so anyone who rewrites the
 can recompute the digest. It proves **integrity**, not **authenticity**, and not
 authorship.
 
-Authenticity comes from a different control: the gate ignores an attestation unless it
-was posted by an identity in `policy.attestation.allowed_attestation_authors`, and it
-records the comment author in its evidence. Independence (the reviewer is a different
-model than the implementer) is enforced from the payload and is a real check.
+Authenticity comes from two stacked controls. The first: the gate ignores an
+attestation unless it was posted by an identity in
+`policy.attestation.allowed_attestation_authors`, and it records the comment author
+in its evidence. The second (2026-12-07): an Ed25519 **signature** over the canonical
+core by a key the poster cannot have — see §5b. Independence (the reviewer is a
+different model than the implementer) is enforced from the payload and is a real
+check.
 
-So the honest summary is three-layered, and each layer is separately recorded:
+So the honest summary is four-layered, and each layer is separately recorded:
 
 | Layer | Mechanism | What it defeats |
 | --- | --- | --- |
 | Integrity | `digest` (unkeyed sha256) | Hand edits and accidental corruption |
-| Authenticity | authorised comment author | A stranger posting themselves a "pass" |
+| Authenticity (author) | authorised comment author | A stranger posting themselves a "pass" |
+| Authenticity (proof) | Ed25519 signature by a vault-held key (§5b) | The fork posting itself a "pass" under the shared maintainer login — PRs #182/#183 |
 | Independence | reviewer model ≠ author model | A reviewer sharing the author's blind spots |
 
 What **no** layer defeats on its own: a maintainer who deliberately writes a false
@@ -224,6 +229,58 @@ attestation. This repository has exactly one account with write access, so that
 residual risk is structural, not something a workflow can remove. It is recorded in
 the attestation (who, which model, which head, which findings) so that a false one is
 attributable after the fact rather than invisible.
+
+### 5b. The signature layer — authenticity a fork cannot mint (2026-12-07)
+
+PRs #182 and #183 (selfhost Waves 2 and 3) merged 25–32 minutes after open on
+exact-head attestations posted from the FORK side under the shared maintainer
+account, with self-declared author/reviewer identity strings, while the
+prod-side reviewer lane was still mid-review. Every textual control passed:
+the comment author was the one allowed login, the reviewer model was
+caller-supplied free text, and the digest — an unkeyed hash — was recomputed
+by the poster. The owner's canonical autonomous loop (2026-11-24) has the
+prod-side recurring maintainer lane review with an independent different model
+and post the attestation; nothing in the old checks distinguished that lane's
+attestation from the fork's.
+
+The control that does: an **Ed25519 detached signature** over the canonical
+core (the same bytes the digest covers), verified by `gate.mjs →
+verifyAttestationSignature` against PUBLIC keys pinned in
+`policy.attestation.verification_keys`.
+
+- The **private** key exists ONLY in prod Digby's encrypted coding credentials
+  — never in this repository, never on the selfhost fork. That is the one
+  thing the fork cannot mint. A public verification key is not a secret and
+  carries no production credential into this tree (owner security-posture
+  ruling 2026-11-05).
+- The **signer** is `scripts/maintainer/attest.mjs --key-id <id>` with the
+  key in `$MAINTAINER_ATTESTATION_SIGNING_KEY` (PKCS#8 PEM; literal \n
+  sequences are normalised — or a raw 32-byte seed in hex or single-line
+  base64, which is strict: the re-encoded form must match the input, so the
+  decoder's lenient junk-ignoring cannot silently change which key you hold;
+  the envelope is transport, not key material). The key never travels through argv and is never a
+  file in any repository.
+- The **public half** for the enforcement flip comes from the same tool:
+  `attest.mjs --print-public-key --key-id <id>` derives it from the vault key
+  and prints the paste-ready `policy.attestation.verification_keys` entry
+  (`{ "key_id": …, "alg": "ed25519", "public_key": "<base64 DER SPKI>" }`)
+  plus a fingerprint for eyeball-matching the pin — public material only,
+  the private half is never printed (signer-side pins:
+  `attest-signing.test.mjs`).
+- Problem classes: `attestation_signature_missing` (enforcement on, unsigned
+  — the rollout-gated block), `attestation_keys_unconfigured` (enforcement on
+  with no keys pinned — policy is DATA, fail closed), and
+  `attestation_signature_invalid` / `_key_unknown` / `_alg_unsupported` /
+  `_malformed:*` (a signature is present but wrong — always blocks, whatever
+  the flag says: forgery is not a rollout state).
+- **Staged rollout**: `policy.attestation.require_signed_attestation` ships
+  `false`. While it is false, unsigned attestations keep passing, the
+  signature state rides every verdict's evidence, and a PR whose policy pins
+  keys but whose attestation carries no signature gets an
+  `attestation_signature_pending_enforcement` note. Enforcement flips on ONLY
+  after the prod-side lane has proven it can mint a valid signed attestation
+  end-to-end; from that moment a fork-side PR simply WAITS for the prod lane's
+  attestation instead of self-merging.
 
 ### Independence
 

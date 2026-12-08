@@ -225,14 +225,14 @@ describe('seatBreakerConsult + listSeatBreakerQuarantines — the run-start read
     await noteSeatBreakerFailure('supervisor', 'gemini:models/gemini-4-neon', 'HTTP 503', T0 + 60_000);
     await noteSeatBreakerFailure('supervisor', 'gemini:models/gemini-4-neon', 'HTTP 503', T0 + 120_000);
     // the second seat trips 5 minutes later — its hold lapses later too
-    await noteSeatBreakerFailure('coding_default', 'cql-litellm:gpt-x', 'FBTIMEOUT (no first byte)', T0 + 300_000);
-    await noteSeatBreakerFailure('coding_default', 'cql-litellm:gpt-x', 'FBTIMEOUT (no first byte)', T0 + 360_000);
-    await noteSeatBreakerFailure('coding_default', 'cql-litellm:gpt-x', 'FBTIMEOUT (no first byte)', T0 + 420_000);
+    await noteSeatBreakerFailure('coding_default', 'exampleorg-litellm:gpt-x', 'FBTIMEOUT (no first byte)', T0 + 300_000);
+    await noteSeatBreakerFailure('coding_default', 'exampleorg-litellm:gpt-x', 'FBTIMEOUT (no first byte)', T0 + 360_000);
+    await noteSeatBreakerFailure('coding_default', 'exampleorg-litellm:gpt-x', 'FBTIMEOUT (no first byte)', T0 + 420_000);
     const list = await listSeatBreakerQuarantines(T0 + 421_000);
     expect(list).toHaveLength(2);
     expect(list.map((q) => [q.role, q.spec, q.lastHardReason])).toEqual([
       ['supervisor', 'gemini:models/gemini-4-neon', 'HTTP 503'],
-      ['coding_default', 'cql-litellm:gpt-x', 'FBTIMEOUT (no first byte)'],
+      ['coding_default', 'exampleorg-litellm:gpt-x', 'FBTIMEOUT (no first byte)'],
     ]);
     expect(list[0].until).toBeLessThan(list[1].until);
     // after BOTH holds lapse, nothing is quarantined (the next attempts re-probe)

@@ -338,6 +338,12 @@ export function describeGateNextStep(reasons: string[]): string {
   if (list.some((r) => r === 'identity_bound_approval_missing' || r === 'identity_bound_approval_invalid' || r === 'approval_prerequisites_unconfigured' || r.startsWith('approval_'))) {
     return 'This PR touches security-sensitive paths and requires a valid identity-bound owner approval via the maintainer-approval environment/workflow — wait for approval instead of looping retries.';
   }
+  if (list.some((r) => r === 'attestation_signature_missing' || r === 'attestation_keys_unconfigured')) {
+    return 'The gate requires a SIGNED exact-head attestation (policy.attestation.require_signed_attestation) — the Ed25519 signing key exists only in prod Digby\'s credential vault, so wait for the prod-side maintainer lane to post a signed attestation; retrying cannot mint a signature.';
+  }
+  if (list.some((r) => r.startsWith('attestation_signature_'))) {
+    return 'The attestation\'s signature is present but FAILED verification (invalid, unknown key, unsupported algorithm, malformed, or an unparseable pinned public key) — a present-but-bad signature is forgery or corruption, not a transient state; obtain a fresh SIGNED attestation on this head instead of retrying.';
+  }
   if (list.some((r) => matchesAnyPrefix(r, ATTESTATION_POLICY_REJECTION_PREFIXES))) {
     return 'The attestation was rejected by gate policy — resolve the policy violation (distinct reviewer model/identity, authorized commenter, valid fail-first test evidence, security review coverage, fresh timestamp, or new head) instead of retrying the same attestation.';
   }

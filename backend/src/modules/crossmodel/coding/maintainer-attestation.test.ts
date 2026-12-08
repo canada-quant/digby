@@ -227,5 +227,27 @@ describe('maintainer-attestation (ticket a946e48f)', () => {
       }
       expect(unexpectedRetry).toEqual([]);
     });
+
+    it('SIGNATURE (2026-12-07): attestation_signature_* block reasons advise a signed attestation, never a blind retry', () => {
+      // The rollout-gated missing-signature and fail-closed unconfigured-keys
+      // classes: only the prod-side lane holds the signing key, so retrying the
+      // merge cannot satisfy them.
+      for (const code of ['attestation_signature_missing', 'attestation_keys_unconfigured']) {
+        const advice = describeGateNextStep([code]);
+        expect(advice).not.toContain('retry merge_pull_request');
+        expect(advice).toContain('signed attestation');
+      }
+      // Present-but-wrong signatures: forgery or corruption, never transient.
+      for (const code of [
+        'attestation_signature_invalid',
+        'attestation_signature_key_unknown',
+        'attestation_signature_alg_unsupported',
+        'attestation_signature_public_key_invalid',
+        'attestation_signature_malformed:not_an_object',
+      ]) {
+        const advice = describeGateNextStep([code]);
+        expect(advice).not.toContain('retry merge_pull_request');
+      }
+    });
   });
 });
