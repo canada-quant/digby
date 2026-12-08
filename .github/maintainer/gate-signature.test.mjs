@@ -42,8 +42,9 @@
 // validateAttestation makes the five enforcement and forgery tests fail (the
 // incident replay, the tampered-core forgery, the unknown key, the tampered
 // signature value, and the fail-closed config pin) — the pre-change behaviour
-// is exactly what PRs #182/#183 rode. The STAGE 1 tests keep passing under the
-// mutation by design: unsigned-keeps-passing is the rollout property.
+// is exactly what PRs #182/#183 rode. After the flip the rewritten live-policy
+// test (THE FLIP) also fails under that same mutation — unsigned-no-longer-
+// passing is the enforcement property.
 //
 // The LIVE enforcement flip LANDED 2026-12-08 — this very diff IS that
 // separate, deliberate policy.json change, made only AFTER the prod-side lane
