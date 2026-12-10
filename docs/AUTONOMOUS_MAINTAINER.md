@@ -273,14 +273,15 @@ verifyAttestationSignature` against PUBLIC keys pinned in
   `attestation_signature_invalid` / `_key_unknown` / `_alg_unsupported` /
   `_malformed:*` (a signature is present but wrong — always blocks, whatever
   the flag says: forgery is not a rollout state).
-- **Staged rollout**: `policy.attestation.require_signed_attestation` ships
-  `false`. While it is false, unsigned attestations keep passing, the
-  signature state rides every verdict's evidence, and a PR whose policy pins
-  keys but whose attestation carries no signature gets an
-  `attestation_signature_pending_enforcement` note. Enforcement flips on ONLY
-  after the prod-side lane has proven it can mint a valid signed attestation
-  end-to-end; from that moment a fork-side PR simply WAITS for the prod lane's
-  attestation instead of self-merging.
+- **Staged rollout → enforcement (flipped 2026-12-08)**: the flag shipped
+  `false`; while it was false, unsigned attestations kept passing, the
+  signature state rode every verdict's evidence, and a PR whose policy pinned
+  keys but whose attestation carried no signature got an
+  `attestation_signature_pending_enforcement` note. Enforcement flipped on
+  ONLY after the prod-side lane proved it could mint a valid signed
+  attestation end-to-end (gate-validated dry-run on a real open PR: zero
+  `attestation_signature_*` reasons); since the flip a fork-side PR simply
+  WAITS for the prod lane's signed attestation instead of self-merging.
 
 ### Independence
 
