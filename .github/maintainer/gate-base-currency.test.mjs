@@ -17,18 +17,38 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateKeyPairSync } from 'node:crypto';
 
 import { digestOf, evaluate } from './gate.mjs';
+import { signCore } from '../../scripts/maintainer/attest.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASE_POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
+// The enforcement flip (2026-12-08) makes a SIGNED attestation required, so
+// this suite's "green and attested" fixture models the enforcement-on world:
+// each run mints a throwaway Ed25519 keypair (hermetic) pinned in the fixture
+// policies, exactly as gate-signature.test.mjs models it. The live policy pins
+// the real prod-attest-1 key; this fixture pins its own throwaway key.
+const TEST_SIGNING = generateKeyPairSync('ed25519');
+const TEST_SIGNING_PEM = TEST_SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+const FIXTURE_BASE = {
+  ...BASE_POLICY,
+  attestation: {
+    ...BASE_POLICY.attestation,
+    verification_keys: [{
+      key_id: 'test-attest-base-currency',
+      alg: 'ed25519',
+      public_key: TEST_SIGNING.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+    }],
+  },
+};
 
 const HEAD = 'b'.repeat(40);
 const MAIN_HEAD = 'a'.repeat(40);
 const OLD_MERGE_BASE = 'c'.repeat(40);
 
 function policy(overrides = {}) {
-  return { ...BASE_POLICY, ...overrides };
+  return { ...FIXTURE_BASE, ...overrides };
 }
 
 function greenChecks(required) {
@@ -61,6 +81,8 @@ function attestationComment(overrides = {}) {
     security_paths_reviewed: [],
     ...overrides,
   };
+  // Sign while `payload` is the pure core (before the digest lands on it).
+  payload.signature = signCore(payload, TEST_SIGNING_PEM, 'test-attest-base-currency');
   payload.digest = digestOf(payload);
   return { id: 42, user: { login: 'pasta-paul' }, created_at: new Date().toISOString(), body: ['<!-- digby-maintainer-attestation:begin -->', '```json', JSON.stringify(payload, null, 2), '```', '<!-- digby-maintainer-attestation:end -->'].join('\n') };
 }
@@ -114,7 +136,7 @@ test('flag on but main head NOT supplied: BLOCK base_currency_unverified (fail-c
 test('flag absent + no main head: back-compat note only, never blocks (pins old callers)', () => {
   // "Flag absent" must mean the KEY is missing — the real policy.json now sets
   // require_current_base:true, so strip it explicitly.
-  const { require_current_base: _stripped, ...withoutFlag } = BASE_POLICY;
+  const { require_current_base: _stripped, ...withoutFlag } = FIXTURE_BASE;
   const off = evaluate({
     pr: greenPr(),
     checks: greenChecks(withoutFlag.required_checks),

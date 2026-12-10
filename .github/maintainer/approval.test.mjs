@@ -22,15 +22,34 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { appJwt, buildApprovalPayload, dispatchGate } from '../../scripts/maintainer/approve.mjs';
+import { signCore } from '../../scripts/maintainer/attest.mjs';
 import { digestOf, evaluate, filesDigest, validateApproval } from './gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
+// The enforcement flip (2026-12-08) makes a SIGNED attestation required, so
+// this suite's "valid attestation" fixtures model the enforcement-on world:
+// each run mints a throwaway Ed25519 keypair (hermetic — no fixture key
+// material on disk, private half never leaves the process) pinned in the
+// fixture policies, exactly as gate-signature.test.mjs models it. The live
+// policy pins the real prod-attest-1 key; these fixtures pin their own
+// throwaway key.
+const TEST_SIGNING = generateKeyPairSync('ed25519');
+const TEST_SIGNING_PEM = TEST_SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+const TEST_ATTESTATION = {
+  ...POLICY.attestation,
+  verification_keys: [{
+    key_id: 'test-attest-approval',
+    alg: 'ed25519',
+    public_key: TEST_SIGNING.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+  }],
+};
 // Live policy.json enforces strict approval mode (required_for_security_sensitive: true).
-const STRICT_POLICY = POLICY;
+const STRICT_POLICY = { ...POLICY, attestation: TEST_ATTESTATION };
 const SOFT_LAUNCH_POLICY = {
   ...POLICY,
   approval: { ...POLICY.approval, required_for_security_sensitive: false },
+  attestation: TEST_ATTESTATION,
 };
 
 const HEAD = '9'.repeat(40);
@@ -83,6 +102,9 @@ function attestationComment() {
     security_reviewed: true,
     security_paths_reviewed: [FILES[0].filename],
   };
+  // Sign while `payload` is still the pure core (no digest, no signature): the
+  // signature covers exactly the bytes the digest covers — the buildPayload order.
+  payload.signature = signCore(payload, TEST_SIGNING_PEM, 'test-attest-approval');
   payload.digest = digestOf(payload);
   return {
     id: 77,
@@ -236,7 +258,9 @@ test('an ORDINARY (non-security-sensitive) PR does not need the App approval —
     checks: greenChecks(),
     comments: [attestationComment()],
     files: [{ filename: 'docs/note.md', status: 'modified', sha: '2'.repeat(40) }],
-    policy: POLICY,
+    // STRICT_POLICY differs from the live policy only by pinning this suite's
+    // throwaway verification key, so the signed fixture attestation verifies.
+    policy: STRICT_POLICY,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,
   });
