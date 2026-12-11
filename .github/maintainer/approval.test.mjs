@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { appJwt, buildApprovalPayload } from '../../scripts/maintainer/approve.mjs';
+import { appJwt, buildApprovalPayload, dispatchGate } from '../../scripts/maintainer/approve.mjs';
 import { signCore } from '../../scripts/maintainer/attest.mjs';
 import { digestOf, evaluate, filesDigest, validateApproval } from './gate.mjs';
 
@@ -363,4 +363,49 @@ test('resolveApprovalToken fails CLOSED with no credential envs (the pre-setup s
       if (k === 'C') process.env.MAINTAINER_APPROVAL_TOKEN = v;
     }
   }
+});
+
+test('dispatchGate posts workflow_dispatch for maintainer-gate.yml using default GITHUB_TOKEN (never App token)', async () => {
+  const calls = [];
+  const res = await dispatchGate(191, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async (path, opts) => {
+      calls.push({ path, opts });
+      return { status: 204, body: null };
+    },
+  });
+  assert.deepEqual(res, { dispatched: true, status: 204 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/repos/canada-quant/digby/actions/workflows/maintainer-gate.yml/dispatches');
+  assert.equal(calls[0].opts.method, 'POST');
+  assert.deepEqual(calls[0].opts.body, { ref: POLICY.default_branch || 'main', inputs: { pr: '191' } });
+  assert.equal(calls[0].opts.authToken, undefined, 'dispatchGate must use the run GITHUB_TOKEN, never the approver App token');
+});
+
+test('dispatchGate is best-effort: non-2xx and thrown errors report dispatched:false without failing an already-posted approval', async () => {
+  const refused = await dispatchGate(191, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async () => ({ status: 403, body: { message: 'Resource not accessible by integration' } }),
+  });
+  assert.deepEqual(refused, { dispatched: false, status: 403 });
+
+  const thrown = await dispatchGate(191, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async () => {
+      throw new Error('network timeout');
+    },
+  });
+  assert.equal(thrown.dispatched, false);
+  assert.match(thrown.error, /network timeout/);
+
+  let called = false;
+  const invalid = await dispatchGate(0, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async () => {
+      called = true;
+      return { status: 204 };
+    },
+  });
+  assert.deepEqual(invalid, { dispatched: false, reason: 'invalid_pr_number' });
+  assert.equal(called, false);
 });
