@@ -207,12 +207,11 @@ fi
 # step-gating read above — so it is an EXPLICIT allow-list with its reason
 # written down. A workflow must be named here to be excused, which means a new
 # workflow cannot silently join the exception.
-# maintainer-postmerge (ticket ff1810f8, synced 2026-12-13): it reads
-# vars.DOGFOOD_HEALTH_URL as an `env:` VALUE only (postmerge.mjs receives it
-# as process.env and reports "not configured" when unset) — the same class (3)
-# shape as windows.yml: no step can FIRE on it, an unset var only narrows what
-# the step does. It deliberately ships with no `secrets.` reference at all
-# (GITHUB_TOKEN is exempt everywhere).
+# maintainer-postmerge (ticket ff1810f8, synced 2026-12-13): it maps a
+# DOGFOOD_HEALTH_TOKEN secret, so it is NOT secret-free. It is inert because
+# policy sets require_health_target false: the health-target step cannot FIRE
+# on that token, and the token is passed only as a value that narrows what the
+# step does. Class (3), proven by the step-gating read above.
 C2_REVIEWED_INERT="windows maintainer-postmerge"
 if [ -d "$DIR/.github/workflows" ]; then
   c2_bad=""; c2_inert=""
@@ -285,12 +284,11 @@ fi
 # sg- placeholder allow-list is anchored to the full 17-hex id plus one digit,
 # which is the shape of the exporter's replacement value; any other sg- id is
 # still a finding.
-# NOTE: `grep -o` with `{8,17}` is GREEDY but stops at the first non-hex char,
-# so the documented placeholder (17 hex + a digit) is captured WITHOUT its
-# trailing digit. The allow-list therefore has to match that truncated form
-# too, or it convicts the placeholder it was written to excuse.
+# `grep -o` with `{8,17}` captures the documented placeholder IN FULL
+# (`sg-0123456789abcdef0`: 17 hex after the leading 0), so the allow-list is
+# the single exact fixture value — no truncated form, no digit wildcard.
 TOPO_RE='arn:aws:iam::[0-9]{12}:role/|sg-0[0-9a-f]{8,17}|\bi-0[0-9a-f]{17}\b|digby-ca-[a-z0-9-]+|digby-alb-[0-9]+'
-TOPO_ALLOW='^sg-0123456789abcdef[0-9]?$|^i-0123456789abcdef[0-9]$'
+TOPO_ALLOW='^sg-0123456789abcdef0$|^i-0123456789abcdef0$'
 hits=$(grep -rhoE "$TOPO_RE" "$DIR" 2>/dev/null \
        | grep -vE 'arn:aws:iam::123456789012:role/' \
        | grep -vE "$TOPO_ALLOW" | sort -u)

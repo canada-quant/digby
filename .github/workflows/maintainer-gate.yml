@@ -217,20 +217,15 @@ jobs:
           MAINTAINER_MERGE_TOKEN: ${{ secrets.MAINTAINER_MERGE_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
           GATE_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        # CREDENTIAL PRESENCE GUARD (release-gate follow-up, 2026-12-13): fail
-        # early, by NAME, when MAINTAINER_MERGE_TOKEN is absent. No new mapping
-        # (the 8eb3b4c7 pin requires exactly one), no credential added, no
-        # protected environment touched. Behaviour is unchanged when present.
-        # NOTE: this makes the token REQUIRED for every gate run; the documented
-        # "absent => PASS + merge-arm annotation + owner merge" fallback
-        # (ticket 8eb3b4c7) no longer applies while this guard stands.
+          # MAINTAINER_MERGE_TOKEN stays OPTIONAL (ticket 8eb3b4c7): absent =>
+          # PASS with the `workflow_files_no_merge_token` annotation and an owner
+          # merges workflow-file PRs by hand. A required-token form is proposed
+          # only in a separate PR, after the repository secret is provisioned.
         run: |
           set -eu
           if [ -z "${MAINTAINER_MERGE_TOKEN:-}" ]; then
-            echo "::error::maintainer-gate: required variable MAINTAINER_MERGE_TOKEN is not set (repository secret). The gate cannot land workflow-file PRs without it; refusing to evaluate."
-            exit 1
+            echo "::notice::maintainer-gate: MAINTAINER_MERGE_TOKEN is not set — workflow-file PRs will PASS with the merge-arm annotation and need an owner merge."
           fi
-          echo "MAINTAINER_MERGE_TOKEN present (value never printed)"
           node scripts/maintainer/gate-run.mjs --enable-auto-merge
 
       - name: Verdict summary
