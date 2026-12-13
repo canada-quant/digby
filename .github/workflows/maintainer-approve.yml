@@ -56,6 +56,27 @@ jobs:
     runs-on: ubuntu-latest
     environment: maintainer-approval
     steps:
+      # CREDENTIAL PRESENCE GUARD (release-gate follow-up, 2026-12-13): fail
+      # early, by NAME, when an App identity variable is absent. This adds no
+      # credential and changes no protected environment — approve.mjs already
+      # refuses the same way; the guard only makes the missing variable visible
+      # as its own failed step instead of a stack trace from the token mint.
+      # Behaviour is unchanged when both are present.
+      - name: Preflight — approver App identity present
+        env:
+          MAINTAINER_APP_ID: ${{ secrets.MAINTAINER_APP_ID }}
+          MAINTAINER_APP_PRIVATE_KEY: ${{ secrets.MAINTAINER_APP_PRIVATE_KEY }}
+        run: |
+          set -eu
+          missing=""
+          for v in MAINTAINER_APP_ID MAINTAINER_APP_PRIVATE_KEY; do
+            if [ -z "${!v:-}" ]; then missing="$missing $v"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::maintainer-approve: required variable(s) not set:$missing (environment 'maintainer-approval' secrets). The approval cannot be posted."
+            exit 1
+          fi
+          echo "approver App identity present (values never printed)"
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
