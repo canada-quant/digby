@@ -6,9 +6,10 @@
  * Ported from the private upstream tree's pin test (same ticket). The login
  * step self-diagnoses: docker login SUCCEEDS for any well-formed credential,
  * so a repository whose Actions token lacks package READ access goes green at
- * login and dies at the first pull with a manifest HEAD 403. The probe performs
- * docker's own token exchange (Basic auth at /token -> a registry JWT) and HEADs
- * the manifest: 200 readable / 403 denied / 404 unpublished. A raw GitHub token
+ * login and dies at the first pull with a manifest 403. The probe performs
+ * docker's own token exchange (Basic auth at /token -> a registry JWT) and GETs
+ * the manifest (body discarded):
+ * 200 readable / 403 denied / 404 unpublished. A raw GitHub token
  * as a Bearer header is REJECTED by the ghcr v2 API, so the exchange form is
  * required or the probe false-positives.
  *
@@ -86,6 +87,17 @@ describe('airgap registry-auth self-diagnosis (ticket 762d2842)', () => {
     expect(workflowText).toContain('for V in "$FROM_VERSION" "$TO_VERSION"');
     // only org package names — no private owner markers
     expect(workflowText).not.toMatch(/pasta[-_ ]paul/i);
+    // the registry JWT never appears on a command line: no `-H` argv form
+    // carries it, and the manifest probe takes it from a stdin curl config
+    // (-K -). docker login already reads the token with --password-stdin; the
+    // JWT exchanged for it is just as secret.
+    expect(workflowText).not.toMatch(/-H\s+"?Authorization: Bearer \$JWT/);
+    const lines = workflowText.split('\n');
+    const probe = lines.findIndex((l) => l.includes('manifests/$V'));
+    expect(probe).toBeGreaterThan(0);
+    const probeWindow = lines.slice(probe - 3, probe + 1).join('\n');
+    expect(probeWindow).toContain('header = "Authorization: Bearer %s"');
+    expect(probeWindow).toMatch(/printf[^\n]*\$JWT[^\n]*\n[^\n]*curl -sS -K -/);
   });
 
   it('L3 — every run: block in the workflow parses under bash -n (the probe is new shell in a CI-critical file)', () => {

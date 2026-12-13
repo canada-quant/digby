@@ -191,9 +191,14 @@ jobs:
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           # Token exchange, as the docker client performs it: Basic auth at
           # /token buys a short-lived registry JWT (piped to curl -K -, never
-          # on the argv), and a manifest HEAD with that JWT is the real
-          # pull-authorisation verdict: 200 readable / 403 authenticated but
-          # denied / 404 genuinely unpublished.
+          # on the argv), and a manifest GET with that JWT (body discarded)
+          # is the real pull-authorisation verdict: 200 readable / 403 authenticated but
+          # denied / 404 genuinely unpublished. The probe is a GET with the
+          # body discarded (-o /dev/null), not a HEAD: the request must be
+          # the same one a pull makes, so the verdict cannot drift from it.
+          # the JWT itself goes to curl through a stdin config file (-K -),
+          # never on the command line where any process on the runner could
+          # read it out of the argv table.
           ACTOR="${{ github.actor }}"
           TOKEN="${{ github.token }}"
           JWT=$(printf 'user = "%s:%s"\n' "$ACTOR" "$TOKEN" \
@@ -205,7 +210,8 @@ jobs:
           # block — the same pair the bundle builds run on, so the probe can
           # never drift from what is about to be pulled.
           for V in "$FROM_VERSION" "$TO_VERSION"; do
-            CODE=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $JWT" \
+            CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$JWT" \
+              | curl -sS -K - -o /dev/null -w '%{http_code}' \
               -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
               "https://ghcr.io/v2/canada-quant/digby-backend/manifests/$V") \
               || { echo "::error::the manifest probe request to ghcr.io failed at the network layer — re-run before touching the gate."; exit 1; }

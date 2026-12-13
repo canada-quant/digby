@@ -281,11 +281,10 @@ fi
 # Synced from the private upstream tree (2026-12-13): `example-db` is the
 # exporter's own documentation replacement for the private DB host, so matching
 # it convicted the scrub's placeholder; it is removed from the shape class. The
-# sg- placeholder allow-list is anchored to the full 17-hex id plus one digit,
-# which is the shape of the exporter's replacement value; any other sg- id is
-# still a finding.
+# sg- placeholder allow-list is the single exact exporter replacement value
+# (17 hex digits after `sg-`); any other sg- id is still a finding.
 # `grep -o` with `{8,17}` captures the documented placeholder IN FULL
-# (`sg-0123456789abcdef0`: 17 hex after the leading 0), so the allow-list is
+# (`sg-0123456789abcdef0`: 17 hex digits in all, a leading 0 then 16), so the allow-list is
 # the single exact fixture value — no truncated form, no digit wildcard.
 TOPO_RE='arn:aws:iam::[0-9]{12}:role/|sg-0[0-9a-f]{8,17}|\bi-0[0-9a-f]{17}\b|digby-ca-[a-z0-9-]+|digby-alb-[0-9]+'
 TOPO_ALLOW='^sg-0123456789abcdef0$|^i-0123456789abcdef0$'
