@@ -102,19 +102,20 @@ regexes = [
   #      platform/secret-scan.3b573ce3.test.ts
   #      platform/secret-scan.a65bc528.test.ts
   #      const SECRET = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ab';
-  #    A SYNTHETIC fixture: the base64 alphabet in order, in five 8-char groups,
+  #    A SYNTHETIC fixture: the mixed-case base64 alphabet in order, in five 8-char groups,
   #    padded to the AWS secret-key length to replay a malformed fused key. No
   #    provider issues sequential alphabets. The tip of all three files no longer
   #    holds the literal (each now joins the groups at runtime, the same rule the
   #    github-pat fixture in skills/skill-library.test.ts follows); only history
   #    does, and history cannot be edited without another rewrite. Allowed by this
   #    EXACT literal only (not by path), so any other value in those files is
-  #    still scanned.
-  '''AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\+/ab''',
+  #    still scanned. Anchored (^ and $) so a longer secret merely containing this
+  #    substring is not excused.
+  '''^AbCdEfGhIjKlMnOpQrStUvWxYz0123456789\+/ab$''',
   # 5. Commit 9b692b15 added a bare `ghp_` + the alphabet in order to
   #    skills/skill-library.test.ts as the "leaky" skill the library must reject.
   #    A SYNTHETIC fixture: 26 letters then 10 digits. The tip no longer holds
   #    the literal (it is joined from two halves at runtime); only history does.
-  #    Allowed by this EXACT literal only.
-  '''ghp_abcdefghijklmnopqrstuvwxyz0123456789''',
+  #    Allowed by this EXACT literal only, anchored (^ and $).
+  '''^ghp_abcdefghijklmnopqrstuvwxyz0123456789$''',
 ]
