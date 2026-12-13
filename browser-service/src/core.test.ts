@@ -731,7 +731,10 @@ test('SSRF guard blocks metadata, loopback, RFC1918 and internal hosts while all
     'http://169.254.169.254/latest/meta-data/',
     'http://127.0.0.1:3100/health',
     'http://localhost:8080/',
-    'http://10.60.1.22:8201/',
+    // Generic RFC1918 example (10.0.0.0/8) — NOT a real internal host. The SSRF
+    // guard must block any 10.x address; a documentation-safe example keeps the
+    // test's meaning without leaking a production box IP into the public tree.
+    'http://10.0.0.11:8201/',
     'http://192.168.1.1/',
     'http://172.16.0.5/',
     'http://redis:6379/',
