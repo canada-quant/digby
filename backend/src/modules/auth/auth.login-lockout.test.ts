@@ -71,7 +71,7 @@ import { assertNotLockedOut, lockoutKeys } from './login-lockout';
 
 const USER = {
   id: 'u1',
-  email: 'paul@cql.ca',
+  email: 'user@example.com',
   password: 'hashed',
   role: 'ADMIN',
   isActive: true,
@@ -96,7 +96,7 @@ describe('login per-account lockout', () => {
 
   it('counts a wrong password and sets the window only when absent (NX)', async () => {
     (comparePassword as jest.Mock).mockResolvedValue(false);
-    await expect(authService.login({ email: 'paul@cql.ca', password: 'nope' } as any))
+    await expect(authService.login({ email: 'user@example.com', password: 'nope' } as any))
       .rejects.toMatchObject({ statusCode: 401 });
 
     expect(mockMulti.incr).toHaveBeenCalledTimes(1);
@@ -106,11 +106,11 @@ describe('login per-account lockout', () => {
   it('login-lockout helper (LDAP) refuses at the threshold; password login uses soft cooldown with NO hard lockout once cooldown lapses', async () => {
     mockGet.mockResolvedValue('10');
     mockTtl.mockResolvedValue(-2);
-    await expect(assertNotLockedOut(lockoutKeys('paul@cql.ca')))
+    await expect(assertNotLockedOut(lockoutKeys('user@example.com')))
       .rejects.toMatchObject({ statusCode: 429 });
 
     (comparePassword as jest.Mock).mockResolvedValue(true);
-    await expect(authService.login({ email: 'paul@cql.ca', password: 'right' } as any))
+    await expect(authService.login({ email: 'user@example.com', password: 'right' } as any))
       .resolves.toMatchObject({ accessToken: 'access' });
     expect(comparePassword).toHaveBeenCalledTimes(1);
   });
@@ -119,7 +119,7 @@ describe('login per-account lockout', () => {
     mockGet.mockResolvedValue('3');
     (comparePassword as jest.Mock).mockResolvedValue(true);
 
-    await authService.login({ email: 'paul@cql.ca', password: 'right' } as any);
+    await authService.login({ email: 'user@example.com', password: 'right' } as any);
     expect(mockDel).toHaveBeenCalledTimes(1);
   });
 
@@ -128,7 +128,7 @@ describe('login per-account lockout', () => {
     mockTtl.mockResolvedValue(8);
     (comparePassword as jest.Mock).mockResolvedValue(true);
 
-    await expect(authService.login({ email: 'paul@cql.ca', password: 'right' } as any))
+    await expect(authService.login({ email: 'user@example.com', password: 'right' } as any))
       .rejects.toMatchObject({ statusCode: 429 });
     expect(comparePassword).not.toHaveBeenCalled();
   });
@@ -136,7 +136,7 @@ describe('login per-account lockout', () => {
   it('starts a cooldown at the 4th failure, capped, without extending one', async () => {
     (comparePassword as jest.Mock).mockResolvedValue(false);
     mockExec.mockResolvedValue([4, 1]);
-    await expect(authService.login({ email: 'paul@cql.ca', password: 'bad' } as any))
+    await expect(authService.login({ email: 'user@example.com', password: 'bad' } as any))
       .rejects.toMatchObject({ statusCode: 401 });
 
     expect(mockSet).toHaveBeenCalledWith(expect.stringContaining('login:cool:'), '1', { EX: 1, NX: true });
@@ -146,7 +146,7 @@ describe('login per-account lockout', () => {
     mockGet.mockRejectedValue(new Error('redis down'));
     (comparePassword as jest.Mock).mockResolvedValue(true);
 
-    await expect(authService.login({ email: 'paul@cql.ca', password: 'right' } as any))
+    await expect(authService.login({ email: 'user@example.com', password: 'right' } as any))
       .resolves.toMatchObject({ accessToken: 'access' });
   });
 });

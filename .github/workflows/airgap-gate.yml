@@ -174,9 +174,56 @@ jobs:
         # org's packages grant pull access to this repository's Actions token
         # (publish-images pushes them with that same token), so no secret is
         # added and the repo's zero-secrets posture is untouched.
+        # SELF-DIAGNOSE (2026-11-29, defect family airgap-gate-registry-auth):
+        # docker login above SUCCEEDS for any well-formed credential — ghcr
+        # accepts the token and stores it. Package READ access is a separate
+        # per-repository grant, automatic only for this org's own repository;
+        # on any other repository syncing this gate the login step is GREEN
+        # and the first image pull then dies with a manifest HEAD 403. Probe
+        # one manifest HERE, through the same token exchange the docker client
+        # performs, so a denial names its own fix instead of surfacing three
+        # legs later as the bundle builder's "is $VERSION published?" guess.
+        # The exchange form is measured: a raw GitHub token as a Bearer header
+        # is REJECTED by the ghcr v2 API (403), so probing with it directly
+        # would false-positive exactly this check.
         run: |
           set -euo pipefail
           echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          # Token exchange, as the docker client performs it: Basic auth at
+          # /token buys a short-lived registry JWT (piped to curl -K -, never
+          # on the argv), and a manifest GET with that JWT (body discarded)
+          # is the real pull-authorisation verdict: 200 readable / 403 authenticated but
+          # denied / 404 genuinely unpublished. The probe is a GET with the
+          # body discarded (-o /dev/null), not a HEAD: the request must be
+          # the same one a pull makes, so the verdict cannot drift from it.
+          # the JWT itself goes to curl through a stdin config file (-K -),
+          # never on the command line where any process on the runner could
+          # read it out of the argv table.
+          ACTOR="${{ github.actor }}"
+          TOKEN="${{ github.token }}"
+          JWT=$(printf 'user = "%s:%s"\n' "$ACTOR" "$TOKEN" \
+            | curl -sS -K - "https://ghcr.io/token?scope=repository:canada-quant/digby-backend:pull&service=ghcr.io" \
+            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write((JSON.parse(s).token)||""))') \
+            || { echo "::error::the ghcr.io token exchange itself failed (network / auth endpoint) — the docker login above succeeded; re-run the job before suspecting the gate."; exit 1; }
+          [ -n "$JWT" ] || { echo "::error::ghcr.io answered the token exchange with no JWT — the credential was accepted by docker login but rejected at the registry API. Re-run with a fresh job token."; exit 1; }
+          # $FROM_VERSION / $TO_VERSION come from the workflow-level env:
+          # block — the same pair the bundle builds run on, so the probe can
+          # never drift from what is about to be pulled.
+          for V in "$FROM_VERSION" "$TO_VERSION"; do
+            CODE=$(printf 'header = "Authorization: Bearer %s"\n' "$JWT" \
+              | curl -sS -K - -o /dev/null -w '%{http_code}' \
+              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+              "https://ghcr.io/v2/canada-quant/digby-backend/manifests/$V") \
+              || { echo "::error::the manifest probe request to ghcr.io failed at the network layer — re-run before touching the gate."; exit 1; }
+            echo "manifest probe: ghcr.io/canada-quant/digby-backend:$V -> HTTP $CODE"
+            case "$CODE" in
+              200) ;;
+              403) echo "::error::login SUCCEEDED but the manifest read is DENIED (HTTP 403): the ghcr.io/canada-quant packages grant pull to THIS repository's Actions token only on canada-quant/digby itself. On any other repository: an owner adds that repository under each package's Settings -> Manage Actions access (role Read), or that copy drops 'schedule:' (workflow_dispatch and the airgap/** push trigger stay) and lets the org repo own the nightly proof. NOT a missing image, NOT an unpublished version."; exit 1 ;;
+              404) echo "::error::ghcr.io/canada-quant/digby-backend:$V has no manifest (HTTP 404) — FROM_VERSION/TO_VERSION name an unpublished pair; bump the workflow_dispatch input defaults AND the env fallbacks together (the on: header pins them in sync)."; exit 1 ;;
+              *)   echo "::error::unexpected HTTP $CODE from the manifest probe — treat as a registry condition and re-run before touching the gate."; exit 1 ;;
+            esac
+          done
+          echo "PROBE OK — this repository's Actions token reads the digby-backend manifests for both bundle versions"
 
       # ── Build the two bundles ──────────────────────────────────────────────
       # Real bundles from REAL published releases. A single fake bundle would let
