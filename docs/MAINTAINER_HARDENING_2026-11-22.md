@@ -138,8 +138,8 @@ stale "exits 1" claim found by the round-2 adversarial review).
 2. ~~The `digby-maintainer-approver` App + protected environment (§3)~~ — **LIVE (2026-11-24).**
 3. `DOGFOOD_HEALTH_URL` variable (§4) — still deferred (`require_health_target: false`):
    no public auto-deploying instance tracking `canada-quant/digby:main` is currently
-   reachable from GitHub Actions (`digby.cql.ca` is Tailscale-private and runs a
-   separate revision; `digby.ai` is production and omits `revision`). Set
+   reachable from GitHub Actions (the private dogfood host is Tailscale-only and runs a
+   separate revision; the hosted cloud instance omits `revision`). Set
    `DOGFOOD_HEALTH_URL` and flip `postmerge.require_health_target: true` once a
    reachable dogfood instance auto-deploys `main`.
 

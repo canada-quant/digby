@@ -26,9 +26,6 @@
 #       own header below is also ">"-form, and outer-">" + inner-">" yields
 #       exactly one HSTS line (the terminator's value wins). A bare (append)
 #       header at the terminator would stack a second line on every response.
-#       (a host-level HSTS header was added for digby.cql.ca on 2026-11-17;
-#       as of 2026-11-18 it was still the bare form there — two STS lines on
-#       /api/* — so convert it to ">" when hardening.)
 #   5. Rebuild the frontend (NEXT_PUBLIC_API_URL is baked at build time):
 #        docker compose -f docker-compose.selfhost.yml up -d --build
 

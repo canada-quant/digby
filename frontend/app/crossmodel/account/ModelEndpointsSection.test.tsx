@@ -333,8 +333,17 @@ describe('8. ticket 2df5ed65 — the endpoint Test result renders the healthy ty
   it('the Test button tooltip tells the admin typed-decision models are probed with a typed decision (the old text said only the Verify button does)', () => {
     // The old gap text: "A model flagged [typed decisions] is probed with a typed decision by its own Verify button and by Model roles → Decision gate → Test."
     expect(SECTION).not.toContain('by its own Verify button and by Model roles');
-    expect(SECTION).toContain('Typed-decision models — flagged [typed decisions], kind "decision", or a decision id like exampleaccel-laya — are probed with a typed decision here too');
+    expect(SECTION).toContain('Typed-decision models — flagged [typed decisions], kind "decision", or a Laya decision id — are probed with a typed decision here too');
     expect(SECTION).toContain('re-probed with the decision shape');
+    // Operator-facing copy hygiene: never surface scrubbed fixture hostnames/ids or internal ticket hashes in visible UI copy.
+    for (const forbidden of ['llm.example.test', 'exampleaccel-laya', 'exampleorg-litellm']) {
+      expect(SECTION).not.toContain(forbidden);
+    }
+    const visibleSection = renderToStaticMarkup(createElement(EndpointDialogLegend)) + SECTION.slice(SECTION.indexOf('export function ModelEndpointsSection()'));
+    const visibleJsx = renderToStaticMarkup(createElement(EndpointDialogLegend)) + visibleSection.slice(visibleSection.indexOf('return ('));
+    for (const ticketHash of ['04c8ffd1', '780cd7a4']) {
+      expect(visibleJsx).not.toContain(ticketHash);
+    }
   });
 });
 
