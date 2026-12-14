@@ -480,6 +480,20 @@ describe('deactivation refusals are distinct and write nothing', () => {
     expect(res.ok).toBe(true);
   });
 
+  it('does not protect the hosted smoke email by default on self-hosted instances', async () => {
+    mockedIsProd.mockReturnValue(false);
+    delete process.env.ADMIN_DELETE_PROTECTED_EMAILS;
+    db.user.findUnique.mockResolvedValue(isActiveTarget({ email: 'claudebot@digby.ai' }));
+    const res = await deactivateUser({ targetId: TARGET_ID, actorId: ADMIN_ID });
+    expect(res.ok).toBe(true);
+
+    // Explicit ADMIN_DELETE_PROTECTED_EMAILS still works on self-host.
+    process.env.ADMIN_DELETE_PROTECTED_EMAILS = 'ops@selfhost.example';
+    db.user.findUnique.mockResolvedValue(isActiveTarget({ email: 'ops@selfhost.example' }));
+    const blocked = await deactivateUser({ targetId: TARGET_ID, actorId: ADMIN_ID });
+    expect(blocked.outcome).toBe('protected_account');
+  });
+
   it('refuses a child account', async () => {
     db.user.findUnique.mockResolvedValue(isActiveTarget({ isChild: true }));
     const res = await deactivateUser({ targetId: TARGET_ID, actorId: ADMIN_ID });

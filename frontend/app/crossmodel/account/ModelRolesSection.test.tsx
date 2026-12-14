@@ -426,20 +426,24 @@ describe('Laya via LiteLLM — the [typed decisions] model flag + the systemone_
   const ENDPOINTS = readSrc('./ModelEndpointsSection.tsx');
   const LIB = readSrc('../../../lib/decision-backends.ts');
 
-  it('the Endpoints dialog offers the [typed decisions] chip (decision "systemone_chat" ⇄ unset), shows the max-state-chars input for a flagged model, badges the card, and its copy names llm.example.test / exampleaccel-laya / ≈ 3800 / the [typed decisions] flag as the documented way', () => {
+  it('the Endpoints dialog offers the [typed decisions] chip (decision "systemone_chat" ⇄ unset), shows the max-state-chars input for a flagged model, badges the card, and uses clean operator-facing proxy copy', () => {
     expect(ENDPOINTS).toContain("{ key: 'typed-decisions', label: 'typed decisions', on: m.decision === 'systemone_chat', flip: () => toggleTypedDecisions(i)");
     expect(ENDPOINTS).toContain("decision: m.decision === 'systemone_chat' ? undefined : 'systemone_chat'");
     expect(ENDPOINTS).toContain("(draft.providerShape === 'systemone' || draft.providerShape === 'systemone_chat' || m.decision === 'systemone_chat' || m.maxStateChars !== undefined) && (");
     expect(ENDPOINTS).toContain("{m.decision === 'systemone_chat' && ' · typed decisions'}");
     expect(ENDPOINTS).toContain('<option value="systemone_chat">Typed-decision proxy (LiteLLM /chat/completions + questions — decision models only)</option>');
-    for (const s of ['llm.example.test', 'exampleaccel-laya', '3800', '[typed decisions]', '1,024 input tokens']) expect(ENDPOINTS).toContain(s);
+    for (const s of ['proxy.example.com', '3800', '[typed decisions]', '1,024 input tokens']) expect(ENDPOINTS).toContain(s);
     expect(ENDPOINTS).toContain('typed decisions = a DECISION model behind an OpenAI-compatible proxy');
     // The API type + the stripped-fields warning cover the new flag.
     expect(API).toContain("decision?: 'systemone_chat';");
     expect(API).toContain("providerShape?: 'openai_chat' | 'systemone' | 'systemone_chat';");
     expect(LIB).toContain("if (m.decision === 'systemone_chat' && echo.decision !== 'systemone_chat') add('[typed decisions]');");
-    // The seat copy + the panel copy name the flagged prod model and the detached challengers.
-    expect(SECTION).toContain('exampleorg-litellm:exampleaccel-laya');
+    // The seat copy + the panel copy name a generic proxy spec (never scrubbed internal fixture strings).
+    expect(SECTION).toContain('my-proxy:laya');
+    for (const forbidden of ['exampleorg-litellm', 'exampleaccel-laya', 'llm.example.test']) {
+      expect(SECTION).not.toContain(forbidden);
+      expect(ENDPOINTS).not.toContain(forbidden);
+    }
     expect(SECTION).toContain('DECISION_GATE_CHALLENGER_TIMEOUT_MS');
     expect(SECTION).not.toContain('a slow one is cut at the grace window');
   });

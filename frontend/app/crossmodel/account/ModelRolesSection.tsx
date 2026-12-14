@@ -552,7 +552,7 @@ function DecisionBackendsPanel({ view, readiness, modes, seatEffective: seatEffe
         )}
       </div>
       <p className="text-[11px] text-muted-foreground">
-        The <span className="font-medium text-foreground">primary</span> is the first leg of a purpose&apos;s chain (then the Decision gate seat&apos;s own chain above). <span className="font-medium text-foreground">Challengers</span> are asked in parallel with the primary and only ever add shadow rows — they never answer, never act, cost nothing but their own call, and add no latency (a slow one keeps running in the background and records its row when it settles) — so a self-hosted Laya, JevK5, NeoHorse or openjev — or Laya behind LiteLLM (<code className="font-mono">exampleorg-litellm:exampleaccel-laya</code>, the model flagged [typed decisions] on its endpoint) — can be measured against TypeSafe Jev on the same labels before it answers anything. The comparison table below ranks every (purpose, backend) pair the readiness job has seen.
+        The <span className="font-medium text-foreground">primary</span> is the first leg of a purpose&apos;s chain (then the Decision gate seat&apos;s own chain above). <span className="font-medium text-foreground">Challengers</span> are asked in parallel with the primary and only ever add shadow rows — they never answer, never act, cost nothing but their own call, and add no latency (a slow one keeps running in the background and records its row when it settles) — so a self-hosted Laya, JevK5, NeoHorse or openjev — or Laya behind LiteLLM (<code className="font-mono">my-proxy:laya</code>, the model flagged [typed decisions] on its endpoint) — can be measured against TypeSafe Jev on the same labels before it answers anything. The comparison table below ranks every (purpose, backend) pair the readiness job has seen.
       </p>
 
       {/* Backends: every candidate with its kind / calibration / servability + a real probe. */}
@@ -1411,7 +1411,7 @@ export function ModelRolesSection() {
                 <DecisionRegistryPanel view={decisionRegistry} onRollout={(rollout) => setDecisionRegistry(v => (v ? { ...v, rollout } : v))} />
               )}
               {decisionSeat && (
-                <p className="text-[11px] text-muted-foreground mt-1">This seat takes the built-in backends (jev = TypeSafe /v1/systemone, deepseek-flash = a logprob readout) or ANY registered endpoint model — a &quot;Decision model (/systemone)&quot; endpoint (TypeSafe Jev, or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev), a typed-decision model behind an OpenAI-compatible proxy (LiteLLM → Laya: flag it [typed decisions] on its endpoint, e.g. exampleorg-litellm:exampleaccel-laya) or an OpenAI-compatible server that returns logprobs; the model need not be chat-capable.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">This seat takes the built-in backends (jev = TypeSafe /v1/systemone, deepseek-flash = a logprob readout) or ANY registered endpoint model — a &quot;Decision model (/systemone)&quot; endpoint (TypeSafe Jev, or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev), a typed-decision model behind an OpenAI-compatible proxy (LiteLLM → Laya: flag it [typed decisions] on its endpoint, e.g. my-proxy:laya) or an OpenAI-compatible server that returns logprobs; the model need not be chat-capable.</p>
               )}
               {test && (
                 <p className={cn('flex items-center gap-1 text-xs mt-2', test.ok ? 'text-success' : 'text-destructive')}>

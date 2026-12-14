@@ -1186,7 +1186,7 @@ cut slow challengers at once, as before 2026-09-26),
 fits per backend). Everything fails open: a bad backends row is the plain
 seat chain, and challengers can only add telemetry.
 
-#### Laya behind LiteLLM (a typed-decision proxy serving e.g. `exampleaccel-laya`)
+#### Laya behind LiteLLM (a typed-decision proxy serving e.g. `laya`)
 
 A LiteLLM proxy can front Laya as a **typed-decision model on the chat
 route**: `POST <base URL>/chat/completions` with `{ model, messages:[{ role:
@@ -1201,7 +1201,7 @@ flagged, not guessed:
 > target it with bare chat completions.** A bare
 > completion (with or without `logprobs`) is refused by the gateway's own
 > guard, in ~30 ms, HTTP 400, body verbatim: `litellm.BadRequestError:
-> exampleaccel-laya is a typed-decision model, not a chat model. Send "questions":
+> laya is a typed-decision model, not a chat model. Send "questions":
 > {key: {...}} ... or "preset": ...`. The guard fires BEFORE logprobs is
 > considered, so an `allowed_openai_params` pin cannot bypass it and no model
 > can read token logprobs out of it — only the questions shape above answers
@@ -1220,7 +1220,7 @@ flagged, not guessed:
 > retiring the endpoint.
 
 1. If the proxy also serves chat models (the usual LiteLLM case — one
-   endpoint listing `exampleaccel-laya` next to the chat / embedding ids), keep the
+   endpoint listing `laya` next to the chat / embedding ids), keep the
    endpoint as **OpenAI-compatible chat** and, on the decision model's row in
    the Endpoints dialog, tick **[typed decisions]** and set **max state chars
    ≈ 3800** (the proxy silently truncates the state at 1,024 input tokens;
@@ -1232,7 +1232,7 @@ flagged, not guessed:
 2. If the proxy serves ONLY decision models, register it with Server type
    **Typed-decision proxy** (`systemone_chat`) instead; Test then requires
    `GET /models` and probes the first listed model through the chat route.
-3. Model roles → Decision gate → add `<label>:exampleaccel-laya` as a challenger (or
+3. Model roles → Decision gate → add `<label>:laya` as a challenger (or
    the seat Test button / the model's **Verify** button run one typed noul +
    choice through the chat route).
 
@@ -1240,7 +1240,7 @@ flagged, not guessed:
 LiteLLM-style gateway registered as Server type **OpenAI-compatible** lists
 its decision routes next to chat models. The endpoint **Test** button is
 kind-aware for them: a model flagged **[typed decisions]** (or kind
-"decision", or a decision id like `exampleaccel-laya`) is never sent the 1-token chat
+"decision", or a decision id like `laya`) is never sent the 1-token chat
 probe — a chat sibling answers the auth probe and the decision model is
 probed with one typed decision through the chat route; when the endpoint has
 no chat sibling, the typed-decision probe is the verdict. A model that
