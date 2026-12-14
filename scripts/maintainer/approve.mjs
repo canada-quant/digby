@@ -135,6 +135,42 @@ export function buildApprovalPayload({ pr, mainHead, digest, verdict, policy, no
   };
 }
 
+/**
+ * Trigger `maintainer-gate.yml` right after posting the identity-bound approval
+ * so an owner approval immediately re-evaluates (and lands, if green) the PR
+ * without requiring a second manual `workflow_dispatch`.
+ *
+ * Best-effort by design: the approval check run is already published, so a
+ * refused dispatch (e.g., an owner running approve.mjs locally with a read-only
+ * GITHUB_TOKEN) is reported in stdout evidence and never fails the approval.
+ * Always uses the caller's GITHUB_TOKEN (never the approver App token).
+ */
+export async function dispatchGate(prNumber, policy, { apiImpl = api, repoRefImpl = repoRef } = {}) {
+  const num = Number(prNumber);
+  if (!Number.isInteger(num) || num <= 0) {
+    return { dispatched: false, reason: 'invalid_pr_number' };
+  }
+  try {
+    const { owner, repo } = repoRefImpl();
+    const { status } = await apiImpl(`/repos/${owner}/${repo}/actions/workflows/maintainer-gate.yml/dispatches`, {
+      method: 'POST',
+      body: {
+        ref: (policy && policy.default_branch) || 'main',
+        inputs: { pr: String(num) },
+      },
+    });
+    return {
+      dispatched: status === 204 || status === 200,
+      status,
+    };
+  } catch (err) {
+    return {
+      dispatched: false,
+      error: String((err && err.message) || err).slice(0, 300),
+    };
+  }
+}
+
 async function main() {
   const policy = loadPolicy();
   const { owner, repo } = repoRef();
@@ -212,9 +248,20 @@ async function main() {
     console.error(`POST check-runs -> ${status}: ${JSON.stringify(created).slice(0, 400)}`);
     process.exit(2);
   }
+  const gateDispatch = process.argv.includes('--no-dispatch-gate')
+    ? { dispatched: false, reason: 'disabled_by_flag' }
+    : await dispatchGate(n, policy);
   console.log(
     JSON.stringify(
-      { pr: n, head_sha: payload.head_sha, base_sha: payload.base_sha, files_digest: payload.files_digest, check_run_id: created.id, token_source: resolved.source },
+      {
+        pr: n,
+        head_sha: payload.head_sha,
+        base_sha: payload.base_sha,
+        files_digest: payload.files_digest,
+        check_run_id: created.id,
+        token_source: resolved.source,
+        gate_dispatch: gateDispatch,
+      },
       null,
       2,
     ),

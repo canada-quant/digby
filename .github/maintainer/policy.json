@@ -46,7 +46,7 @@
     "require_distinct_reviewer_model": true,
     "allowed_severities": ["blocker", "major", "minor", "note"],
     "blocking_severities": ["blocker", "major"],
-    "require_signed_attestation": false,
+    "require_signed_attestation": true,
     "verification_keys": [
       {
         "key_id": "prod-attest-1",

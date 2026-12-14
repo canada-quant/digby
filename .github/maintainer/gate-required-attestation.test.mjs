@@ -63,11 +63,31 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateKeyPairSync } from 'node:crypto';
 
 import { digestOf, evaluate, filesDigest, mayMutate } from './gate.mjs';
+import { signCore } from '../../scripts/maintainer/attest.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(join(HERE, 'policy.json'), 'utf8'));
+// The enforcement flip (2026-12-08) makes a SIGNED attestation required, so
+// the "valid distinct-model attestation" fixture models the enforcement-on
+// world: each run mints a throwaway Ed25519 keypair (hermetic) pinned in the
+// fixture policy, exactly as gate-signature.test.mjs models it. The live
+// policy pins the real prod-attest-1 key; this fixture pins its own throwaway key.
+const TEST_SIGNING = generateKeyPairSync('ed25519');
+const TEST_SIGNING_PEM = TEST_SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+const TEST_POLICY = {
+  ...POLICY,
+  attestation: {
+    ...POLICY.attestation,
+    verification_keys: [{
+      key_id: 'test-attest-required',
+      alg: 'ed25519',
+      public_key: TEST_SIGNING.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+    }],
+  },
+};
 
 const HEAD = 'd'.repeat(40);
 const NOW = '2026-11-20T18:00:00Z';
@@ -142,7 +162,8 @@ function attestationPayload(overrides = {}) {
     ],
     ...overrides,
   };
-  return { ...base, digest: digestOf(base) };
+  // digest AND signature over one canonical core — the buildPayload order.
+  return { ...base, digest: digestOf(base), signature: signCore(base, TEST_SIGNING_PEM, 'test-attest-required') };
 }
 
 function attestationComment(p) {
@@ -201,7 +222,7 @@ function evaluateWith(comments, overrides = {}) {
     checks: greenCi(),
     comments,
     files: FILES,
-    policy: POLICY,
+    policy: TEST_POLICY,
     now: NOW,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,

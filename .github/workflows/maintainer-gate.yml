@@ -217,7 +217,16 @@ jobs:
           MAINTAINER_MERGE_TOKEN: ${{ secrets.MAINTAINER_MERGE_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr }}
           GATE_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node scripts/maintainer/gate-run.mjs --enable-auto-merge
+          # MAINTAINER_MERGE_TOKEN stays OPTIONAL (ticket 8eb3b4c7): absent =>
+          # PASS with the `workflow_files_no_merge_token` annotation and an owner
+          # merges workflow-file PRs by hand. A required-token form is proposed
+          # only in a separate PR, after the repository secret is provisioned.
+        run: |
+          set -eu
+          if [ -z "${MAINTAINER_MERGE_TOKEN:-}" ]; then
+            echo "::notice::maintainer-gate: MAINTAINER_MERGE_TOKEN is not set — workflow-file PRs will PASS with the merge-arm annotation and need an owner merge."
+          fi
+          node scripts/maintainer/gate-run.mjs --enable-auto-merge
 
       - name: Verdict summary
         if: always()

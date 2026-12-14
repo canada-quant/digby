@@ -286,4 +286,9 @@ test('REGRESSION (M2): maintainer-approve.yml keeps pull-requests: read so appro
     'read',
     'the run token needs contents: read for the pinned default-branch checkout',
   );
+  assert.equal(
+    perms.actions,
+    'write',
+    'maintainer-approve.yml must grant actions: write so approve.mjs can workflow_dispatch maintainer-gate.yml immediately after posting the identity-bound approval',
+  );
 });

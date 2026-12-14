@@ -403,7 +403,7 @@ it — same as the auto-updater):
    `/run/digby/deploy.lock` (`0660 root:docker`); the hardened deploy unit needs
    the file to exist (see `scripts/selfhost/deploy-lock.sh` for the full story).
 5. **Create the state dir with the right owner** — the backend container runs
-   the server as uid/gid 1001, so the directory must be writable by it:
+   the server as uid 1001 (`nodejs`), so the directory must be owned by it:
    `mkdir -p deploy-state && sudo chown 1001:1001 deploy-state`
    (the backend image's entrypoint also chowns the mount on boot).
 

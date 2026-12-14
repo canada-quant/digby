@@ -25,21 +25,43 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateKeyPairSync } from 'node:crypto';
 
 import { digestOf, evaluate, filesDigest } from './gate.mjs';
+import { signCore } from '../../scripts/maintainer/attest.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
+// The enforcement flip (2026-12-08) makes a SIGNED attestation required, so
+// the "fully valid self-posted attestation" fixture models the enforcement-on
+// world: each run mints a throwaway Ed25519 keypair (hermetic) pinned in the
+// fixture policies, exactly as gate-signature.test.mjs models it. The live
+// policy pins the real prod-attest-1 key; these fixtures pin their own
+// throwaway key — the PR #154 shape this file pins is unchanged: everything
+// textual about the attestation is still valid, it is still self-posted, and
+// it STILL cannot approve a sensitive PR without the identity-bound channel.
+const TEST_SIGNING = generateKeyPairSync('ed25519');
+const TEST_SIGNING_PEM = TEST_SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+const TEST_ATTESTATION = {
+  ...POLICY.attestation,
+  verification_keys: [{
+    key_id: 'test-attest-fail-closed',
+    alg: 'ed25519',
+    public_key: TEST_SIGNING.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+  }],
+};
 // Live policy.json now ships with required_for_security_sensitive: true;
 // SOFT_LAUNCH_POLICY explicitly exercises the code guard if a future PR flips
 // the flag back to false.
 const STRICT_POLICY = {
   ...POLICY,
   approval: { ...POLICY.approval, required_for_security_sensitive: true },
+  attestation: TEST_ATTESTATION,
 };
 const SOFT_LAUNCH_POLICY = {
   ...POLICY,
   approval: { ...POLICY.approval, required_for_security_sensitive: false },
+  attestation: TEST_ATTESTATION,
 };
 
 const HEAD = '9'.repeat(40);
@@ -102,6 +124,8 @@ function attestationComment({ securityPaths = SENSITIVE_FILES.map((f) => f.filen
     security_reviewed: true,
     security_paths_reviewed: securityPaths,
   };
+  // Sign while `payload` is the pure core (before the digest lands on it).
+  payload.signature = signCore(payload, TEST_SIGNING_PEM, 'test-attest-fail-closed');
   payload.digest = digestOf(payload);
   return {
     id: 88,

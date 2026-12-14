@@ -397,11 +397,14 @@ describe('custom registry leg — the OpenAI Videos API', () => {
   });
 
   it('a per-model videoTimeoutMs wins over the instance default', async () => {
-    mockResolveRegistryModel.mockResolvedValue({ ...REG_VIDEO, videoTimeoutMs: 600_000 });
-    mockedPost.mockResolvedValueOnce({ data: { id: 'video_t', status: 'queued' } });
-    mockedGet.mockResolvedValueOnce({ data: { status: 'completed' } }).mockResolvedValueOnce({ data: mp4() });
-    await generateVideo({ prompt: 'a slow backend', spec: 'exampleorg-litellm:lab-pika-h3-flex' });
-    expect(mockedPost.mock.calls[0][2].timeout).toBe(600_000);
+    jest.useFakeTimers();
+    try {
+      mockResolveRegistryModel.mockResolvedValue({ ...REG_VIDEO, videoTimeoutMs: 600_000 });
+      mockedPost.mockResolvedValueOnce({ data: { id: 'video_t', status: 'queued' } });
+      mockedGet.mockResolvedValueOnce({ data: { status: 'completed' } }).mockResolvedValueOnce({ data: mp4() });
+      await generateVideo({ prompt: 'a slow backend', spec: 'exampleorg-litellm:lab-pika-h3-flex' });
+      expect(mockedPost.mock.calls[0][2].timeout).toBe(600_000);
+    } finally { jest.useRealTimers(); }
   });
 });
 

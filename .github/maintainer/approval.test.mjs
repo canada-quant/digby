@@ -21,16 +21,35 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { appJwt, buildApprovalPayload } from '../../scripts/maintainer/approve.mjs';
+import { appJwt, buildApprovalPayload, dispatchGate } from '../../scripts/maintainer/approve.mjs';
+import { signCore } from '../../scripts/maintainer/attest.mjs';
 import { digestOf, evaluate, filesDigest, validateApproval } from './gate.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLICY = JSON.parse(readFileSync(resolve(HERE, 'policy.json'), 'utf8'));
+// The enforcement flip (2026-12-08) makes a SIGNED attestation required, so
+// this suite's "valid attestation" fixtures model the enforcement-on world:
+// each run mints a throwaway Ed25519 keypair (hermetic — no fixture key
+// material on disk, private half never leaves the process) pinned in the
+// fixture policies, exactly as gate-signature.test.mjs models it. The live
+// policy pins the real prod-attest-1 key; these fixtures pin their own
+// throwaway key.
+const TEST_SIGNING = generateKeyPairSync('ed25519');
+const TEST_SIGNING_PEM = TEST_SIGNING.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+const TEST_ATTESTATION = {
+  ...POLICY.attestation,
+  verification_keys: [{
+    key_id: 'test-attest-approval',
+    alg: 'ed25519',
+    public_key: TEST_SIGNING.publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+  }],
+};
 // Live policy.json enforces strict approval mode (required_for_security_sensitive: true).
-const STRICT_POLICY = POLICY;
+const STRICT_POLICY = { ...POLICY, attestation: TEST_ATTESTATION };
 const SOFT_LAUNCH_POLICY = {
   ...POLICY,
   approval: { ...POLICY.approval, required_for_security_sensitive: false },
+  attestation: TEST_ATTESTATION,
 };
 
 const HEAD = '9'.repeat(40);
@@ -83,6 +102,9 @@ function attestationComment() {
     security_reviewed: true,
     security_paths_reviewed: [FILES[0].filename],
   };
+  // Sign while `payload` is still the pure core (no digest, no signature): the
+  // signature covers exactly the bytes the digest covers — the buildPayload order.
+  payload.signature = signCore(payload, TEST_SIGNING_PEM, 'test-attest-approval');
   payload.digest = digestOf(payload);
   return {
     id: 77,
@@ -236,7 +258,9 @@ test('an ORDINARY (non-security-sensitive) PR does not need the App approval —
     checks: greenChecks(),
     comments: [attestationComment()],
     files: [{ filename: 'docs/note.md', status: 'modified', sha: '2'.repeat(40) }],
-    policy: POLICY,
+    // STRICT_POLICY differs from the live policy only by pinning this suite's
+    // throwaway verification key, so the signed fixture attestation verifies.
+    policy: STRICT_POLICY,
     mainHead: MAIN_HEAD,
     mergeBase: MAIN_HEAD,
   });
@@ -339,4 +363,49 @@ test('resolveApprovalToken fails CLOSED with no credential envs (the pre-setup s
       if (k === 'C') process.env.MAINTAINER_APPROVAL_TOKEN = v;
     }
   }
+});
+
+test('dispatchGate posts workflow_dispatch for maintainer-gate.yml using default GITHUB_TOKEN (never App token)', async () => {
+  const calls = [];
+  const res = await dispatchGate(191, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async (path, opts) => {
+      calls.push({ path, opts });
+      return { status: 204, body: null };
+    },
+  });
+  assert.deepEqual(res, { dispatched: true, status: 204 });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/repos/canada-quant/digby/actions/workflows/maintainer-gate.yml/dispatches');
+  assert.equal(calls[0].opts.method, 'POST');
+  assert.deepEqual(calls[0].opts.body, { ref: POLICY.default_branch || 'main', inputs: { pr: '191' } });
+  assert.equal(calls[0].opts.authToken, undefined, 'dispatchGate must use the run GITHUB_TOKEN, never the approver App token');
+});
+
+test('dispatchGate is best-effort: non-2xx and thrown errors report dispatched:false without failing an already-posted approval', async () => {
+  const refused = await dispatchGate(191, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async () => ({ status: 403, body: { message: 'Resource not accessible by integration' } }),
+  });
+  assert.deepEqual(refused, { dispatched: false, status: 403 });
+
+  const thrown = await dispatchGate(191, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async () => {
+      throw new Error('network timeout');
+    },
+  });
+  assert.equal(thrown.dispatched, false);
+  assert.match(thrown.error, /network timeout/);
+
+  let called = false;
+  const invalid = await dispatchGate(0, POLICY, {
+    repoRefImpl: () => ({ owner: 'canada-quant', repo: 'digby' }),
+    apiImpl: async () => {
+      called = true;
+      return { status: 204 };
+    },
+  });
+  assert.deepEqual(invalid, { dispatched: false, reason: 'invalid_pr_number' });
+  assert.equal(called, false);
 });
