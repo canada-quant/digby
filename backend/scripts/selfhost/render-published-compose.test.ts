@@ -374,3 +374,15 @@ describe('installer is safe for a stranger to run', () => {
     expect(sh).not.toMatch(/^\s*POSTGRES_PASSWORD=\S+/m);
   });
 });
+
+describe('Smart Upstream Sync env forwarding (M5 pin)', () => {
+  it('forwards DIGBY_UPSTREAM_REPO, DIGBY_UPSTREAM_BRANCH, and DIGBY_BRANCH to backend and worker in all selfhost composes', () => {
+    for (const file of ['docker-compose.selfhost.yml', 'docker-compose.selfhost.published.yml', 'docker-compose.airgap.yml']) {
+      const content = read(path.join(REPO_ROOT, file));
+      for (const key of ['DIGBY_UPSTREAM_REPO', 'DIGBY_UPSTREAM_BRANCH', 'DIGBY_BRANCH']) {
+        const matches = content.match(new RegExp(`-\\s+${key}=\\$\\{${key}:-\\}`, 'g')) || [];
+        expect(matches.length).toBeGreaterThanOrEqual(2);
+      }
+    }
+  });
+});

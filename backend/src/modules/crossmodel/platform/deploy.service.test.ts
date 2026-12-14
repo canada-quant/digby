@@ -1,7 +1,7 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { deployDefaultMode, deployEnabled, deployPending, readDeployStatus, requestDeploy } from './deploy.service';
+import { deployDefaultMode, deployEnabled, deployPending, readDeployStatus, readRunningBuild, requestDeploy } from './deploy.service';
 
 let dir: string;
 beforeEach(async () => {
@@ -105,5 +105,21 @@ describe('status + enable flag', () => {
     expect(deployDefaultMode({ DEPLOY_DEFAULT_MODE: 'pull' } as any)).toBe('pull');
     expect(deployDefaultMode({ DEPLOY_DEFAULT_MODE: 'forkk' } as any)).toBe('pull');
     expect(deployDefaultMode({} as any)).toBe('pull');
+  });
+
+  it('readRunningBuild pairs validated DEPLOY_SHA with deployDefaultMode', () => {
+    expect(
+      readRunningBuild({
+        DEPLOY_SHA: 'd7815398c486561add7b8fc56a358d3f4278796d',
+        DEPLOY_DEFAULT_MODE: 'fork',
+      } as any),
+    ).toEqual({
+      revision: 'd7815398c486561add7b8fc56a358d3f4278796d',
+      mode: 'fork',
+    });
+    expect(readRunningBuild({ DEPLOY_SHA: 'dev' } as any)).toEqual({
+      revision: null,
+      mode: 'pull',
+    });
   });
 });

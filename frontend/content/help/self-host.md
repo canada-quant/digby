@@ -424,6 +424,19 @@ environment; `pull` when unset):
   replaced them), they are rebuilt to match. Set
   `DEPLOY_DEFAULT_MODE=fork` in `.env` for a fork-first install — the box
   that tracks its own fork, self-enhances and self-deploys.
+- **Smart Upstream Sync & Deploy** (fork installs): right inside the same
+  Deployment card, Digby compares your fork against upstream
+  (`DIGBY_UPSTREAM_REPO`, default `canada-quant/digby`, branch
+  `DIGBY_UPSTREAM_BRANCH`, default `main`; your fork branch is `DIGBY_BRANCH`,
+  default `main`), flags incoming config/compose/migration/deploy-script
+  changes, and lets you launch a **Smart sync** coding session. The instance's
+  configured coding model merges upstream onto a branch, resolves conflicts,
+  audits self-hosted config compatibility (reading **env key names only** —
+  never secret values), runs verification tests, and opens a PR on your fork.
+  By default it stops for review and offers one-click **Merge & deploy**
+  (exact-head guarded); toggle **Auto-merge & deploy when checks pass** to
+  auto-merge green PRs and trigger the `fork` deploy immediately (it still
+  falls back to manual review if a new mandatory secret is required).
 
 Either way a deploy is reported `success` only when the stack comes back
 **healthy**, and every deploy holds the **deploy lock** for its whole docker
