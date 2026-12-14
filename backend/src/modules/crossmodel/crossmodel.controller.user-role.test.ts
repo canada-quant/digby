@@ -224,5 +224,29 @@ describe('adminDeleteUser (review 2026-10-23)', () => {
       expect(res.statusCode).toBe(200);
       expect(mockPurgeUserAccount).toHaveBeenCalledWith('u-t');
     });
+
+    it('on self-host (DIGBY_INSTANCE=selfhost), the hosted smoke account is not protected unless explicitly listed', async () => {
+      const prevInstance = process.env.DIGBY_INSTANCE;
+      try {
+        delete process.env.ADMIN_DELETE_PROTECTED_EMAILS;
+        process.env.DIGBY_INSTANCE = 'selfhost';
+        mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'claudebot@digby.ai' });
+        const res = mkRes();
+        await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-smoke' }, body: {} } as any, res);
+        expect(res.statusCode).toBe(200);
+        expect(mockPurgeUserAccount).toHaveBeenCalledWith('u-smoke');
+
+        mockPurgeUserAccount.mockClear();
+        process.env.ADMIN_DELETE_PROTECTED_EMAILS = 'ops@selfhost.example';
+        mockFindUnique.mockResolvedValue({ id: 'u-ops', email: 'ops@selfhost.example' });
+        const blocked = mkRes();
+        await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-ops' }, body: {} } as any, blocked);
+        expect(blocked.statusCode).toBe(400);
+        expect(mockPurgeUserAccount).not.toHaveBeenCalled();
+      } finally {
+        if (prevInstance === undefined) delete process.env.DIGBY_INSTANCE;
+        else process.env.DIGBY_INSTANCE = prevInstance;
+      }
+    });
   });
 });

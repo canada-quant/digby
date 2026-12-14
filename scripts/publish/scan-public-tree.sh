@@ -212,7 +212,14 @@ fi
 # policy sets require_health_target false: the health-target step cannot FIRE
 # on that token, and the token is passed only as a value that narrows what the
 # step does. Class (3), proven by the step-gating read above.
-C2_REVIEWED_INERT="windows maintainer-postmerge"
+# maintainer-approve and maintainer-gate (hardened in #196): maintainer-approve
+# is workflow_dispatch-only behind the protected maintainer-approval environment
+# with an explicit fail-early presence guard for MAINTAINER_APP_ID /
+# MAINTAINER_APP_PRIVATE_KEY; maintainer-gate treats MAINTAINER_MERGE_TOKEN as
+# optional (absent => emits a notice and leaves workflow-file merges to the
+# owner). Both are explicitly reviewed maintainer-gate workflows, never silent
+# unguarded consumers.
+C2_REVIEWED_INERT="windows maintainer-postmerge maintainer-approve maintainer-gate"
 if [ -d "$DIR/.github/workflows" ]; then
   c2_bad=""; c2_inert=""
   for wf in "$DIR/.github/workflows"/*.yml; do
