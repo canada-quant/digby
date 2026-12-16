@@ -1162,7 +1162,7 @@ function armTrailingTimer(
   const ck = indexKey(provider, channelId);
   cancelTrailingWake(ck);
   const timer = d.scheduleTrailingWake(Math.max(1, delayMs), () => {
-    void flushTrailingDebounceWake(provider, channelId, d);
+    void flushTrailingDebounceWake(provider, channelId, d).catch(() => { /* best-effort; renewal sweep recovers */ });
   });
   trailingWakes.set(ck, { timer, summary, meta, attempts });
 }
@@ -1198,23 +1198,49 @@ async function flushTrailingDebounceWake(
     }
 
     const coalescedSummary = `${summary} (${current.suppressedCount} debounced event(s) coalesced)`;
-    const trailingIdempotencyKey = sha256Hex(
-      `${current.provider}:${current.channelId}:${current.lastFiredAtMs ?? 0}:${current.suppressedCount}`,
-    ).slice(0, 24);
+    const trailingKey = `trailing:${sha256Hex(
+      `${current.provider}:${current.channelId}:${current.lastFiredAtMs ?? 0}:${current.suppressedCount}:${summary}`,
+    ).slice(0, 24)}`;
+
+    // Real idempotency guard: if this exact trailing batch was already enqueued
+    // before a crash prior to clearing persisted state, clear the stale pending
+    // fields without enqueuing a duplicate wake.
+    let claimedTrailingKey = false;
+    if ((current.recentEventKeys ?? []).includes(trailingKey)) {
+      await d.store.put({
+        ...current,
+        suppressedCount: 0,
+        pendingTrailingSummary: null,
+        pendingTrailingMeta: null,
+        updatedAt: nowIso,
+      });
+      if (claimedDebounce && d.atomicGate) {
+        await d.atomicGate.releaseDebounce(ck);
+      }
+      return;
+    }
+    if (d.atomicGate) {
+      claimedTrailingKey = await d.atomicGate.claimEventKey(ck, trailingKey, EVENT_WATCH_DEDUPE_TTL_MS);
+      if (!claimedTrailingKey) {
+        await d.store.put({
+          ...current,
+          suppressedCount: 0,
+          pendingTrailingSummary: null,
+          pendingTrailingMeta: null,
+          updatedAt: nowIso,
+        });
+        if (claimedDebounce) {
+          await d.atomicGate.releaseDebounce(ck);
+        }
+        return;
+      }
+    }
+
     const prompt = buildPushWakePrompt(current, coalescedSummary);
 
-    // Clear persisted pending state BEFORE enqueuing so a crash between enqueue
-    // and persistence cannot cause duplicate restart wakes; restore & re-arm on
-    // enqueue failure.
-    await d.store.put({
-      ...current,
-      lastFiredAtMs: now,
-      suppressedCount: 0,
-      pendingTrailingSummary: null,
-      pendingTrailingMeta: null,
-      updatedAt: nowIso,
-    });
-
+    // Enqueue FIRST, clear persisted pending state AFTER so a crash before
+    // enqueue never drops the wake; `trailingKey` prevents duplicate enqueues
+    // if a crash occurs between enqueueWake and the clearing store.put.
     const wake = await d
       .enqueueWake({
         targetChatId: current.targetChatId,
@@ -1224,7 +1250,6 @@ async function flushTrailingDebounceWake(
           eventWatchChannelId: current.channelId,
           resource: current.resource,
           trailingDebounce: true,
-          trailingIdempotencyKey,
           suppressedCount: current.suppressedCount,
           ...meta,
         },
@@ -1232,19 +1257,29 @@ async function flushTrailingDebounceWake(
       .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
 
     if (!wake.ok) {
-      await d.store.put({
-        ...current,
-        pendingTrailingSummary: summary,
-        pendingTrailingMeta: meta,
-        updatedAt: nowIso,
-      }).catch(() => { /* best-effort restore */ });
-      if (claimedDebounce && d.atomicGate) {
-        await d.atomicGate.releaseDebounce(ck);
+      if (d.atomicGate) {
+        if (claimedTrailingKey) await d.atomicGate.releaseEventKey(ck, trailingKey);
+        if (claimedDebounce) await d.atomicGate.releaseDebounce(ck);
       }
       if (attempts < MAX_TRAILING_REARM_ATTEMPTS) {
         armTrailingTimer(provider, channelId, current.debounceMs, summary, meta, attempts + 1, d);
       }
       return;
+    }
+
+    try {
+      await d.store.put({
+        ...current,
+        lastFiredAtMs: now,
+        recentEventKeys: appendRecentKeys(current.recentEventKeys ?? [], [trailingKey]),
+        suppressedCount: 0,
+        pendingTrailingSummary: null,
+        pendingTrailingMeta: null,
+        updatedAt: nowIso,
+      });
+    } catch {
+      // Best-effort clear: trailingKey is already claimed in atomicGate so a
+      // subsequent renewal sweep will clear stale pending fields without duplicating the wake.
     }
   });
 }

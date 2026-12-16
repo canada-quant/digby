@@ -1011,6 +1011,88 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
     await new Promise((r) => setTimeout(r, 20));
     expect(h.wakes).toHaveLength(2);
     expect(h.wakes[1].meta).toMatchObject({ trailingDebounce: true, suppressedCount: 1 });
-    expect(typeof h.wakes[1].meta?.trailingIdempotencyKey).toBe('string');
+  });
+
+  it('enqueues trailing wake before clearing pending state and deduplicates restart recovery via atomicGate trailing key if post-enqueue clear fails', async () => {
+    const h = makeTestHarness();
+    const seenKeys = new Set<string>();
+    const debounceLocks = new Set<string>();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let failNextPut = false;
+
+    const flakyStore = {
+      get: h.store.get.bind(h.store),
+      async put(w: any) {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('post_enqueue_clear_failed');
+        }
+        return h.store.put(w);
+      },
+      delete: h.store.delete.bind(h.store),
+      listIndex: h.store.listIndex.bind(h.store),
+    };
+
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
+      async claimDebounce(ck) {
+        if (debounceLocks.has(ck)) return false;
+        debounceLocks.add(ck);
+        return true;
+      },
+      async releaseDebounce(ck) { debounceLocks.delete(ck); },
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      store: flakyStore,
+      atomicGate,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    // Event 1 opens debounce window; Event 2 is debounced and arms trailing wake.
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'idemp-1', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm1' } }] },
+    }, deps);
+    h.advanceMs(5_000);
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'idemp-2', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm2' } }] },
+    }, deps);
+    expect(scheduled).toHaveLength(1);
+
+    // Simulate crash/write failure AFTER enqueueWake succeeds when clearing suppressedCount.
+    debounceLocks.clear();
+    failNextPut = true;
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Trailing wake WAS enqueued once, while persisted suppressedCount remained 1 due to failed clear.
+    expect(h.wakes).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
+
+    // Restart recovery sweep runs: atomicGate sees trailingKey already claimed, clears stale pending state, and enqueues ZERO duplicates!
+    debounceLocks.clear();
+    __resetEventWatchRuntimeForTests();
+    await renewExpiringEventWatches(deps);
+    expect(h.wakes).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
   });
 });
