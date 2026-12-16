@@ -38,6 +38,7 @@ import {
   renewExpiringEventWatches,
   runEventWatchRenewalOnce,
   stopEventWatch,
+  __resetEventWatchRuntimeForTests,
   type EventWatchDeps,
   type EventWatchFetch,
   type EventWatchWakeInput,
@@ -607,5 +608,154 @@ describe('HTTP transport over eventWatchWebhookRoutes', () => {
       body: JSON.stringify({ value: [] }),
     });
     expect(m.status).toBe(401);
+  });
+});
+
+describe('Event-watch concurrency, Graph repeated updates, and trailing-edge debounce', () => {
+  afterEach(() => {
+    __resetEventWatchRuntimeForTests();
+  });
+
+  it('serializes concurrent identical/burst deliveries so at most one wake fires', async () => {
+    const h = makeTestHarness();
+    // Wrap store with an async delay to force an interleaving race without locking.
+    const slowStore = {
+      async get(p: any, id: string) {
+        await new Promise((r) => setTimeout(r, 15));
+        return h.store.get(p, id);
+      },
+      async put(w: any) {
+        await new Promise((r) => setTimeout(r, 15));
+        return h.store.put(w);
+      },
+      delete: h.store.delete.bind(h.store),
+      listIndex: h.store.listIndex.bind(h.store),
+    };
+    const deps: EventWatchDeps = { ...h.deps, store: slowStore };
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    const payload = {
+      body: {
+        value: [{
+          id: 'notif-race-1',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-race', '@odata.etag': 'W/"v1"' },
+        }],
+      },
+    };
+
+    const [r1, r2] = await Promise.all([
+      handleMicrosoftPushWebhook(payload, deps),
+      handleMicrosoftPushWebhook(payload, deps),
+    ]);
+    expect(r1.status).toBe(202);
+    expect(r2.status).toBe(202);
+    expect(h.wakes).toHaveLength(1);
+    expect([r1.woken, r2.woken].filter(Boolean)).toHaveLength(1);
+  });
+
+  it('does not drop repeated real updates to the same Microsoft Graph resource when notification id or etag changes', async () => {
+    const h = makeTestHarness();
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'calendar',
+      debounceMs: 10_000,
+    }, h.deps);
+
+    const first = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          id: 'notif-1',
+          subscriptionId: watch.channelId,
+          changeType: 'updated',
+          clientState: verificationToken,
+          resourceData: { id: 'evt-42', '@odata.etag': 'W/"etag-1"' },
+        }],
+      },
+    }, h.deps);
+    expect(first).toMatchObject({ status: 202, woken: true });
+
+    h.advanceMs(15_000);
+    const second = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          id: 'notif-2',
+          subscriptionId: watch.channelId,
+          changeType: 'updated',
+          clientState: verificationToken,
+          resourceData: { id: 'evt-42', '@odata.etag': 'W/"etag-2"' },
+        }],
+      },
+    }, h.deps);
+    expect(second).toMatchObject({ status: 202, woken: true, deduped: false });
+    expect(h.wakes).toHaveLength(2);
+  });
+
+  it('schedules a trailing-edge wake for events suppressed inside a debounce window so late updates are never lost', async () => {
+    const h = makeTestHarness();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    };
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    const first = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          id: 'n-1',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-1' },
+        }],
+      },
+    }, deps);
+    expect(first).toMatchObject({ status: 202, woken: true });
+    expect(h.wakes).toHaveLength(1);
+
+    h.advanceMs(12_000);
+    const suppressed = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          id: 'n-2',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-2' },
+        }],
+      },
+    }, deps);
+    expect(suppressed).toMatchObject({ status: 202, woken: false, debounced: true });
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0].delayMs).toBe(18_000);
+
+    // Advance past the debounce window and fire the trailing-edge callback.
+    h.advanceMs(18_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(h.wakes).toHaveLength(2);
+    expect(h.wakes[1].prompt).toContain('debounced event(s) coalesced');
+    expect(h.wakes[1].meta).toMatchObject({ trailingDebounce: true, suppressedCount: 1 });
   });
 });

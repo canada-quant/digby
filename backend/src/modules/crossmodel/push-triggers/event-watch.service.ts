@@ -198,6 +198,13 @@ export interface EventWatchWakeInput {
   meta?: Record<string, unknown>;
 }
 
+export interface EventWatchAtomicGate {
+  /** Atomically claim an event key for a channel (returns false if already claimed). */
+  claimEventKey(channelKey: string, eventKey: string, ttlMs: number): Promise<boolean>;
+  /** Atomically claim the debounce slot for a channel (returns false if already in debounce window). */
+  claimDebounce(channelKey: string, ttlMs: number): Promise<boolean>;
+}
+
 export interface EventWatchDeps {
   store?: EventWatchStore;
   fetchFn?: EventWatchFetch;
@@ -207,6 +214,10 @@ export interface EventWatchDeps {
   getMicrosoftToken?: (userId: string) => Promise<string | null>;
   verifyChatOwner?: (userId: string, chatId: string) => Promise<boolean>;
   enqueueWake?: (input: EventWatchWakeInput) => Promise<{ ok: boolean; hookEventId?: string; error?: string }>;
+  /** Optional cross-process atomic gate (defaults to Redis NX in production when using the default store). */
+  atomicGate?: EventWatchAtomicGate | null;
+  /** Optional timer scheduler override for deterministic trailing-edge debounce tests. */
+  scheduleTrailingWake?: (delayMs: number, fn: () => void) => ReturnType<typeof setTimeout>;
 }
 
 export interface PushWebhookOutcome {
@@ -509,7 +520,85 @@ async function defaultEnqueueWake(input: EventWatchWakeInput): Promise<{ ok: boo
   return enqueueDirectWake(input);
 }
 
+const EVENT_WATCH_DEDUPE_TTL_MS = 24 * 60 * 60 * 1000;
+const channelLocks = new Map<string, Promise<void>>();
+
+async function withChannelLock<T>(channelKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = channelLocks.get(channelKey) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const tail = prev.then(() => current);
+  channelLocks.set(channelKey, tail);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (channelLocks.get(channelKey) === tail) {
+      channelLocks.delete(channelKey);
+    }
+  }
+}
+
+interface PendingTrailingWake {
+  timer: ReturnType<typeof setTimeout>;
+  summary: string;
+  meta: Record<string, unknown>;
+}
+
+const trailingWakes = new Map<string, PendingTrailingWake>();
+
+function cancelTrailingWake(channelKey: string): void {
+  const existing = trailingWakes.get(channelKey);
+  if (existing) {
+    clearTimeout(existing.timer);
+    trailingWakes.delete(channelKey);
+  }
+}
+
+/** Test seam: clear in-process channel locks and pending trailing-edge timers. */
+export function __resetEventWatchRuntimeForTests(): void {
+  for (const [, entry] of trailingWakes) {
+    clearTimeout(entry.timer);
+  }
+  trailingWakes.clear();
+  channelLocks.clear();
+}
+
+const defaultRedisAtomicGate: EventWatchAtomicGate = {
+  async claimEventKey(channelKey: string, eventKey: string, ttlMs: number): Promise<boolean> {
+    if (process.env.JEST_WORKER_ID && !process.env.REDIS_URL) return true;
+    try {
+      const { default: redisClient } = await import('../../../config/redis');
+      if (typeof (redisClient as any)?.isReady === 'boolean' && !(redisClient as any).isReady) return true;
+      const hash = sha256Hex(`${channelKey}:${eventKey}`);
+      const res = await (redisClient as any).set(`event_watch:seen:${hash}`, '1', { NX: true, PX: Math.max(1_000, ttlMs) });
+      return res === 'OK';
+    } catch {
+      return true;
+    }
+  },
+  async claimDebounce(channelKey: string, ttlMs: number): Promise<boolean> {
+    if (process.env.JEST_WORKER_ID && !process.env.REDIS_URL) return true;
+    try {
+      const { default: redisClient } = await import('../../../config/redis');
+      if (typeof (redisClient as any)?.isReady === 'boolean' && !(redisClient as any).isReady) return true;
+      const res = await (redisClient as any).set(`event_watch:debounce:${channelKey}`, '1', { NX: true, PX: Math.max(1_000, ttlMs) });
+      return res === 'OK';
+    } catch {
+      return true;
+    }
+  },
+};
+
+function defaultScheduleTrailingWake(delayMs: number, fn: () => void): ReturnType<typeof setTimeout> {
+  const timer = setTimeout(fn, delayMs);
+  if (typeof (timer as any).unref === 'function') (timer as any).unref();
+  return timer;
+}
+
 function resolveDeps(deps?: EventWatchDeps) {
+  const usesCustomStore = Boolean(deps?.store);
   return {
     store: deps?.store ?? defaultStore,
     fetchFn: deps?.fetchFn ?? defaultFetch,
@@ -519,6 +608,8 @@ function resolveDeps(deps?: EventWatchDeps) {
     getMicrosoftToken: deps?.getMicrosoftToken ?? defaultGetMicrosoftToken,
     verifyChatOwner: deps?.verifyChatOwner ?? defaultVerifyChatOwner,
     enqueueWake: deps?.enqueueWake ?? defaultEnqueueWake,
+    atomicGate: deps?.atomicGate !== undefined ? deps.atomicGate : (usesCustomStore ? null : defaultRedisAtomicGate),
+    scheduleTrailingWake: deps?.scheduleTrailingWake ?? defaultScheduleTrailingWake,
   };
 }
 
@@ -995,6 +1086,7 @@ export async function stopEventWatch(
     // Best-effort upstream teardown; always remove our stored watch row cleanly.
   }
 
+  cancelTrailingWake(indexKey(provider, channelId));
   await d.store.delete(provider, channelId);
   return true;
 }
@@ -1023,6 +1115,55 @@ export async function listEventWatches(userId: string, deps?: EventWatchDeps): P
 
 // ── Shared dedupe + bounded debounce wake gate ───────────────────────────────
 
+async function flushTrailingDebounceWake(
+  provider: EventWatchProvider,
+  channelId: string,
+  d: ReturnType<typeof resolveDeps>,
+): Promise<void> {
+  const ck = indexKey(provider, channelId);
+  const pending = trailingWakes.get(ck);
+  trailingWakes.delete(ck);
+  if (!pending) return;
+
+  await withChannelLock(ck, async () => {
+    const current = await d.store.get(provider, channelId);
+    if (!current || (current.suppressedCount || 0) <= 0) return;
+
+    const now = d.nowMs();
+    const nowIso = new Date(now).toISOString();
+    if (d.atomicGate) {
+      const claimed = await d.atomicGate.claimDebounce(ck, current.debounceMs);
+      if (!claimed) return;
+    }
+
+    const coalescedSummary = `${pending.summary} (${current.suppressedCount} debounced event(s) coalesced)`;
+    const prompt = buildPushWakePrompt(current, coalescedSummary);
+    const wake = await d
+      .enqueueWake({
+        targetChatId: current.targetChatId,
+        prompt,
+        meta: {
+          eventWatchProvider: current.provider,
+          eventWatchChannelId: current.channelId,
+          resource: current.resource,
+          trailingDebounce: true,
+          suppressedCount: current.suppressedCount,
+          ...pending.meta,
+        },
+      })
+      .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
+
+    if (!wake.ok) return;
+
+    await d.store.put({
+      ...current,
+      lastFiredAtMs: now,
+      suppressedCount: 0,
+      updatedAt: nowIso,
+    });
+  });
+}
+
 async function applyDedupeDebounceAndWake(
   watch: StoredEventWatch,
   eventKeys: string[],
@@ -1031,60 +1172,97 @@ async function applyDedupeDebounceAndWake(
   d: ReturnType<typeof resolveDeps>,
   nextCursor?: string | null,
 ): Promise<{ woken: boolean; deduped: boolean; debounced: boolean }> {
-  const now = d.nowMs();
-  const nowIso = new Date(now).toISOString();
-  const seenSet = new Set(watch.recentEventKeys ?? []);
-  const freshKeys = eventKeys.filter((k) => k && !seenSet.has(k));
+  const ck = indexKey(watch.provider, watch.channelId);
+  return withChannelLock(ck, async () => {
+    // Re-read inside the per-channel lock so concurrent deliveries never race on stale state.
+    const current = (await d.store.get(watch.provider, watch.channelId)) ?? watch;
+    const now = d.nowMs();
+    const nowIso = new Date(now).toISOString();
+    const seenSet = new Set(current.recentEventKeys ?? []);
+    let freshKeys = eventKeys.filter((k) => k && !seenSet.has(k));
 
-  if (eventKeys.length > 0 && freshKeys.length === 0) {
-    return { woken: false, deduped: true, debounced: false };
-  }
+    if (d.atomicGate && freshKeys.length > 0) {
+      const claimedKeys: string[] = [];
+      for (const k of freshKeys) {
+        if (await d.atomicGate.claimEventKey(ck, k, EVENT_WATCH_DEDUPE_TTL_MS)) {
+          claimedKeys.push(k);
+        }
+      }
+      freshKeys = claimedKeys;
+    }
 
-  const nextRecent = appendRecentKeys(watch.recentEventKeys ?? [], freshKeys);
-  const inDebounceWindow =
-    watch.lastFiredAtMs !== null &&
-    Number.isFinite(watch.lastFiredAtMs) &&
-    now - watch.lastFiredAtMs < watch.debounceMs;
+    if (eventKeys.length > 0 && freshKeys.length === 0) {
+      return { woken: false, deduped: true, debounced: false };
+    }
 
-  if (inDebounceWindow) {
+    const nextRecent = appendRecentKeys(current.recentEventKeys ?? [], freshKeys);
+    let inDebounceWindow =
+      current.lastFiredAtMs !== null &&
+      Number.isFinite(current.lastFiredAtMs) &&
+      now - current.lastFiredAtMs < current.debounceMs;
+
+    if (!inDebounceWindow && d.atomicGate) {
+      const claimedDebounce = await d.atomicGate.claimDebounce(ck, current.debounceMs);
+      if (!claimedDebounce) inDebounceWindow = true;
+    }
+
+    if (inDebounceWindow) {
+      const updatedSuppressed = (current.suppressedCount || 0) + 1;
+      await d.store.put({
+        ...current,
+        cursor: nextCursor ?? current.cursor,
+        recentEventKeys: nextRecent,
+        suppressedCount: updatedSuppressed,
+        updatedAt: nowIso,
+      });
+
+      const existingTrailing = trailingWakes.get(ck);
+      if (existingTrailing) {
+        existingTrailing.summary = summary;
+        existingTrailing.meta = meta;
+      } else {
+        const elapsed = current.lastFiredAtMs !== null ? Math.max(0, now - current.lastFiredAtMs) : 0;
+        const remainingMs = Math.max(1, current.debounceMs - elapsed);
+        const timer = d.scheduleTrailingWake(remainingMs, () => {
+          void flushTrailingDebounceWake(current.provider, current.channelId, d);
+        });
+        trailingWakes.set(ck, { timer, summary, meta });
+      }
+      return { woken: false, deduped: false, debounced: true };
+    }
+
+    // Immediate wake supersedes any stale trailing timer.
+    cancelTrailingWake(ck);
+
+    const prompt = buildPushWakePrompt(current, summary);
+    const wake = await d
+      .enqueueWake({
+        targetChatId: current.targetChatId,
+        prompt,
+        meta: {
+          eventWatchProvider: current.provider,
+          eventWatchChannelId: current.channelId,
+          resource: current.resource,
+          ...meta,
+        },
+      })
+      .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
+
+    if (!wake.ok) {
+      // Do not advance lastFiredAtMs or dedupe keys if wake failed to enqueue.
+      return { woken: false, deduped: false, debounced: false };
+    }
+
     await d.store.put({
-      ...watch,
-      cursor: nextCursor ?? watch.cursor,
+      ...current,
+      cursor: nextCursor ?? current.cursor,
+      lastFiredAtMs: now,
       recentEventKeys: nextRecent,
-      suppressedCount: (watch.suppressedCount || 0) + 1,
+      suppressedCount: 0,
       updatedAt: nowIso,
     });
-    return { woken: false, deduped: false, debounced: true };
-  }
-
-  const prompt = buildPushWakePrompt(watch, summary);
-  const wake = await d
-    .enqueueWake({
-      targetChatId: watch.targetChatId,
-      prompt,
-      meta: {
-        eventWatchProvider: watch.provider,
-        eventWatchChannelId: watch.channelId,
-        resource: watch.resource,
-        ...meta,
-      },
-    })
-    .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
-
-  if (!wake.ok) {
-    // Do not advance lastFiredAtMs or dedupe keys if wake failed to enqueue.
-    return { woken: false, deduped: false, debounced: false };
-  }
-
-  await d.store.put({
-    ...watch,
-    cursor: nextCursor ?? watch.cursor,
-    lastFiredAtMs: now,
-    recentEventKeys: nextRecent,
-    suppressedCount: 0,
-    updatedAt: nowIso,
+    return { woken: true, deduped: false, debounced: false };
   });
-  return { woken: true, deduped: false, debounced: false };
 }
 
 // ── Public Webhook Receivers ─────────────────────────────────────────────────
@@ -1353,6 +1531,7 @@ export async function handleMicrosoftPushWebhook(
     changeType: string;
     resource: string;
     resourceDataId: string;
+    discriminator: string | null;
   }
   const verified: VerifiedItem[] = [];
   const watchCache = new Map<string, StoredEventWatch>();
@@ -1389,7 +1568,20 @@ export async function handleMicrosoftPushWebhook(
       : null;
     const resourceDataId = typeof rd?.id === 'string' ? rd.id.trim() : '';
 
-    verified.push({ watch, subscriptionId, changeType, resource, resourceDataId });
+    // Capture a notification-unique version/id/timestamp discriminator so
+    // repeated real updates to the same resource are never dropped as duplicates.
+    const notifId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
+    const odataEtag = typeof rd?.['@odata.etag'] === 'string' && String(rd['@odata.etag']).trim() ? String(rd['@odata.etag']).trim() : '';
+    const etag = typeof rd?.etag === 'string' && rd.etag.trim() ? rd.etag.trim() : '';
+    const changeKey = typeof rd?.changeKey === 'string' && rd.changeKey.trim() ? rd.changeKey.trim() : '';
+    const lastMod = typeof rd?.lastModifiedDateTime === 'string' && rd.lastModifiedDateTime.trim() ? rd.lastModifiedDateTime.trim() : '';
+    const itemTs = typeof item.timestamp === 'string' && item.timestamp.trim() ? item.timestamp.trim() : '';
+    const encData = item.encryptedContent && typeof item.encryptedContent === 'object' && typeof (item.encryptedContent as any).data === 'string'
+      ? sha256Hex(String((item.encryptedContent as any).data)).slice(0, 16)
+      : '';
+    const discriminator = notifId || odataEtag || etag || changeKey || lastMod || itemTs || encData || null;
+
+    verified.push({ watch, subscriptionId, changeType, resource, resourceDataId, discriminator });
   }
 
   // Group verified notifications by channel so a burst batch wakes each channel at most once.
@@ -1411,8 +1603,9 @@ export async function handleMicrosoftPushWebhook(
       continue;
     }
 
+    const windowBucket = Math.floor(d.nowMs() / Math.max(1_000, latestWatch.debounceMs));
     const eventKeys = group.map(
-      (g) => `ms:${subId}:${g.changeType}:${g.resourceDataId || g.resource}`,
+      (g) => `ms:${subId}:${g.changeType}:${g.resourceDataId || g.resource}:${g.discriminator ?? `b${windowBucket}`}`,
     );
     const changeTypes = [...new Set(group.map((g) => g.changeType))].join(', ');
     const summary = `${group.length} Microsoft Graph ${changeTypes} notification(s) on ${latestWatch.resource}`;

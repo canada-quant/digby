@@ -399,8 +399,12 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
-      # Wave 5 rollback switches (M4): auth cooldown, skills subsystem, worker drain guard.
+      # Wave 5 rollback switches & runtime limits (M4): auth cooldown, signup rate limits, Google email backfill retry, skills subsystem, worker drain guard.
+      - GOOGLE_EMAIL_BACKFILL_RETRY_MS=${GOOGLE_EMAIL_BACKFILL_RETRY_MS:-}
       - LOGIN_COOLDOWN_DISABLED=${LOGIN_COOLDOWN_DISABLED:-}
+      - REG_SIGNUP_IP_HOUR_LIMIT=${REG_SIGNUP_IP_HOUR_LIMIT:-}
+      - REG_SIGNUP_IP_DAY_LIMIT=${REG_SIGNUP_IP_DAY_LIMIT:-}
+      - INBOUND_EMAIL_TRUSTED_AUTH_SERVERS=${INBOUND_EMAIL_TRUSTED_AUTH_SERVERS:-}
       - SKILLS_DISABLED=${SKILLS_DISABLED:-}
       - SKILLS_LIBRARY_DISABLED=${SKILLS_LIBRARY_DISABLED:-}
       - SKILL_PROPOSALS_DISABLED=${SKILL_PROPOSALS_DISABLED:-}
@@ -828,8 +832,12 @@ services:
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
-      # Wave 5 rollback switches (M4): auth cooldown, skills subsystem, worker drain guard.
+      # Wave 5 rollback switches & runtime limits (M4): auth cooldown, signup rate limits, Google email backfill retry, skills subsystem, worker drain guard.
+      - GOOGLE_EMAIL_BACKFILL_RETRY_MS=${GOOGLE_EMAIL_BACKFILL_RETRY_MS:-}
       - LOGIN_COOLDOWN_DISABLED=${LOGIN_COOLDOWN_DISABLED:-}
+      - REG_SIGNUP_IP_HOUR_LIMIT=${REG_SIGNUP_IP_HOUR_LIMIT:-}
+      - REG_SIGNUP_IP_DAY_LIMIT=${REG_SIGNUP_IP_DAY_LIMIT:-}
+      - INBOUND_EMAIL_TRUSTED_AUTH_SERVERS=${INBOUND_EMAIL_TRUSTED_AUTH_SERVERS:-}
       - SKILLS_DISABLED=${SKILLS_DISABLED:-}
       - SKILLS_LIBRARY_DISABLED=${SKILLS_LIBRARY_DISABLED:-}
       - SKILL_PROPOSALS_DISABLED=${SKILL_PROPOSALS_DISABLED:-}

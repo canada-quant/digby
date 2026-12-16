@@ -1189,6 +1189,7 @@ model CrossModelMessage {
 
   @@index([chatId])
   @@index([chatId, createdAt])
+  @@index([role, createdAt], map: "crossmodel_messages_role_createdat_idx")
   @@map("crossmodel_messages")
 }
 

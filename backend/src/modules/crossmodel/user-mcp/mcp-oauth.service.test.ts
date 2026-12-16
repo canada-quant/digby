@@ -365,10 +365,11 @@ describe('PKCE S256 round-trip, state replay rejection, encryption & refresh', (
     const expectedChallenge = authUrl.searchParams.get('code_challenge')!;
     expect(expectedChallenge.length).toBeGreaterThan(20);
 
-    // Complete callback with valid code + state
+    // Complete callback with valid code + state + initiating browser's binding cookie
     const completed = await completeMcpOAuthCallback({
       code: 'auth_code_xyz',
       state: started.state,
+      bindingCookie: started.bindingCookieToken,
       fetchFn,
       serverStore: store,
       nowSec: startNowSec + 15,
@@ -406,6 +407,7 @@ describe('PKCE S256 round-trip, state replay rejection, encryption & refresh', (
       completeMcpOAuthCallback({
         code: 'auth_code_xyz',
         state: started.state,
+        bindingCookie: started.bindingCookieToken,
         fetchFn,
         serverStore: store,
         nowSec: startNowSec + 20,
@@ -428,7 +430,7 @@ describe('PKCE S256 round-trip, state replay rejection, encryption & refresh', (
     };
 
     const startSec = 1_796_250_000;
-    const { state } = await startMcpOAuthFlow({
+    const { state, bindingCookieToken } = await startMcpOAuthFlow({
       userId: USER_ID,
       serverId: SERVER_ID,
       serverUrl: MCP_SERVER_URL,
@@ -437,20 +439,68 @@ describe('PKCE S256 round-trip, state replay rejection, encryption & refresh', (
       nowSec: startSec,
     });
 
+    // Cross-session CSRF: missing or mismatched browser binding cookie fails closed with 403
+    await expect(
+      completeMcpOAuthCallback({ code: 'c1', state, fetchFn, serverStore: store, nowSec: startSec + 5 }),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'session_binding_mismatch' });
+
     // Flip last character of signature
     const lastChar = state.slice(-1);
     const tampered = state.slice(0, -1) + (lastChar === 'A' ? 'B' : 'A');
     await expect(
-      completeMcpOAuthCallback({ code: 'c1', state: tampered, fetchFn, serverStore: store, nowSec: startSec + 10 }),
+      completeMcpOAuthCallback({ code: 'c1', state: tampered, bindingCookie: bindingCookieToken, fetchFn, serverStore: store, nowSec: startSec + 10 }),
     ).rejects.toThrow(/Invalid, expired, or already-used OAuth state/);
 
     // Expired state (+700s past 600s TTL)
     await expect(
-      completeMcpOAuthCallback({ code: 'c1', state, fetchFn, serverStore: store, nowSec: startSec + 700 }),
+      completeMcpOAuthCallback({ code: 'c1', state, bindingCookie: bindingCookieToken, fetchFn, serverStore: store, nowSec: startSec + 700 }),
     ).rejects.toThrow(/Invalid, expired, or already-used OAuth state/);
   });
 
-  it('uses Redis getDel atomically in createRedisMcpOAuthStateStore', async () => {
+  it('rejects cross-session callback with wrong binding cookie before token exchange or persistence', async () => {
+    const { store, rows } = createServerStore(makeStoredServer());
+    let tokenExchanges = 0;
+    const fetchFn: McpOAuthFetch = async (url) => {
+      if (url.includes('oauth-protected-resource')) {
+        return jsonResponse({ resource: MCP_SERVER_URL, authorization_servers: [AUTH_SERVER_ORIGIN] });
+      }
+      if (url.includes('oauth-authorization-server')) {
+        return jsonResponse({
+          issuer: AUTH_SERVER_ORIGIN,
+          authorization_endpoint: `${AUTH_SERVER_ORIGIN}/authorize`,
+          token_endpoint: `${AUTH_SERVER_ORIGIN}/token`,
+        });
+      }
+      tokenExchanges += 1;
+      return jsonResponse({ access_token: 'victim_secret', token_type: 'Bearer' });
+    };
+
+    const startSec = 1_796_250_000;
+    const attackerFlow = await startMcpOAuthFlow({
+      userId: USER_ID,
+      serverId: SERVER_ID,
+      serverUrl: MCP_SERVER_URL,
+      clientId: 'static-client',
+      fetchFn,
+      nowSec: startSec,
+    });
+
+    // Victim's browser arrives at callback with a different binding cookie
+    await expect(
+      completeMcpOAuthCallback({
+        code: 'victim_auth_code',
+        state: attackerFlow.state,
+        bindingCookie: '0'.repeat(64),
+        fetchFn,
+        serverStore: store,
+        nowSec: startSec + 10,
+      }),
+    ).rejects.toMatchObject({ statusCode: 403, code: 'session_binding_mismatch' });
+    expect(tokenExchanges).toBe(0);
+    expect(rows.get(`${USER_ID}:${SERVER_ID}`)?.oauth).toBeUndefined();
+  });
+
+  it('uses Redis getDel atomically and encrypts codeVerifier & clientSecret at rest in createRedisMcpOAuthStateStore', async () => {
     const kv = new Map<string, string>();
     const redisStore = createRedisMcpOAuthStateStore({
       async setEx(key, _sec, val) { kv.set(key, val); },
@@ -463,17 +513,29 @@ describe('PKCE S256 round-trip, state replay rejection, encryption & refresh', (
       },
     });
 
+    const verifier = generatePkceVerifier();
+    const dcrSecret = 'dcr_super_secret_value_9999';
     const dummyFlow = {
       userId: USER_ID, serverId: SERVER_ID, serverUrl: MCP_SERVER_URL,
       resource: MCP_SERVER_URL, issuer: AUTH_SERVER_ORIGIN,
       authorizationEndpoint: `${AUTH_SERVER_ORIGIN}/authorize`,
       tokenEndpoint: `${AUTH_SERVER_ORIGIN}/token`,
-      clientId: 'c1', redirectUri: mcpOAuthCallbackUrl(),
-      codeVerifier: generatePkceVerifier(), scopes: [],
+      clientId: 'c1', clientSecret: dcrSecret, redirectUri: mcpOAuthCallbackUrl(),
+      codeVerifier: verifier, scopes: [],
       createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
     };
     await redisStore.set('n1', dummyFlow, 600);
-    expect((await redisStore.consume('n1'))?.clientId).toBe('c1');
+    const rawStored = kv.get('mcp_oauth_state:n1')!;
+    expect(rawStored).toBeDefined();
+    expect(rawStored).not.toContain(verifier);
+    expect(rawStored).not.toContain(dcrSecret);
+    expect(rawStored).toContain('codeVerifierEnc');
+    expect(rawStored).toContain('clientSecretEnc');
+
+    const consumed = await redisStore.consume('n1');
+    expect(consumed?.clientId).toBe('c1');
+    expect(consumed?.codeVerifier).toBe(verifier);
+    expect(consumed?.clientSecret).toBe(dcrSecret);
     expect(await redisStore.consume('n1')).toBeNull();
   });
 

@@ -48,7 +48,12 @@ export async function runInboundEmailImapCronOnce(env: NodeJS.ProcessEnv = proce
       config: cfg.imap,
       store,
       async onRawMessage(raw) {
-        const parsed = parseInboundEmail(raw, { allowedSenders: cfg.allowedSenders, ownAddresses: own });
+        const parsed = parseInboundEmail(raw, {
+          allowedSenders: cfg.allowedSenders,
+          ownAddresses: own,
+          requireAuthResults: true,
+          trustedAuthServers: cfg.trustedAuthServers,
+        });
         if (parsed.kind === 'ignore') return 'ignored';
         const res = await processInbound(parsed.message);
         if ((res.outcome.status === 'paired' || res.outcome.status === 'steered') && res.notice && parsed.message.replyTarget.channel === 'email' && cfg.replyConfigured) {

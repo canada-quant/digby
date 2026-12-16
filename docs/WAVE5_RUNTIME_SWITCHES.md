@@ -5,6 +5,7 @@ Operator rollback and tuning switches introduced for auth sign-up/login guardrai
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GOOGLE_EMAIL_BACKFILL_RETRY_MS` | `1800000` (30 min) | Cooldown window before retrying Google account email backfill when an older token row has a null email. |
+| `INBOUND_EMAIL_TRUSTED_AUTH_SERVERS` | unset (any MTA authserv-id) | Optional comma-separated allowlist of receiving MTA `authserv-id` hostnames trusted in topmost `Authentication-Results` headers for IMAP inbound polling. |
 | `LOGIN_COOLDOWN_DISABLED` | unset (enabled) | Set to `1` to bypass progressive per-email failed-login cooldown backoff. |
 | `REG_SIGNUP_IP_DAY_LIMIT` | `10` | Maximum self-service sign-up attempts per IP per 24-hour window before throttling. |
 | `REG_SIGNUP_IP_HOUR_LIMIT` | `3` | Maximum self-service sign-up attempts per IP per 1-hour window before throttling. |

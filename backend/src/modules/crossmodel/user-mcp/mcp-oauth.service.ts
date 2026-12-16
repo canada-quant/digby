@@ -42,6 +42,7 @@ import type { StoredMcpServer } from './user-mcp.store';
 // ── Constants ────────────────────────────────────────────────────────────────
 
 export const MCP_OAUTH_STATE_PREFIX = 'mcpoa.';
+export const MCP_OAUTH_BINDING_COOKIE = 'digby_mcp_oauth_bind';
 export const MCP_OAUTH_STATE_TTL_SEC = 600; // 10 minutes
 const STATE_CLOCK_SKEW_SEC = 30;
 const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
@@ -136,6 +137,8 @@ export interface McpOAuthPendingFlow {
   clientSecret?: string;
   redirectUri: string;
   codeVerifier: string;
+  /** SHA-256 hex digest of the initiating browser's HttpOnly session-binding cookie. */
+  bindingHash?: string;
   scopes: string[];
   createdAtMs: number;
   expiresAtMs: number;
@@ -168,6 +171,8 @@ export interface StartMcpOAuthFlowInput {
 export interface StartMcpOAuthFlowResult {
   authorizeUrl: string;
   state: string;
+  /** Opaque secret placed in an HttpOnly SameSite=Lax cookie to bind callback to the initiating browser session. */
+  bindingCookieToken: string;
   clientId: string;
   metadata: McpOAuthMetadata;
 }
@@ -175,6 +180,8 @@ export interface StartMcpOAuthFlowResult {
 export interface CompleteMcpOAuthCallbackInput {
   code: string;
   state: string;
+  /** Value of `MCP_OAUTH_BINDING_COOKIE` presented by the browser hitting the callback. */
+  bindingCookie?: string;
   fetchFn?: McpOAuthFetch;
   stateStore?: McpOAuthStateStore;
   serverStore?: McpOAuthServerPersistence;
@@ -546,6 +553,23 @@ export const memoryMcpOAuthStateStore: McpOAuthStateStore = {
   },
 };
 
+interface EncryptedRedisPendingFlow extends Omit<McpOAuthPendingFlow, 'codeVerifier' | 'clientSecret'> {
+  codeVerifierEnc: string;
+  clientSecretEnc?: string;
+}
+
+function sha256Hex(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (!/^[0-9a-f]{64}$/i.test(a) || !/^[0-9a-f]{64}$/i.test(b)) return false;
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
 export function createRedisMcpOAuthStateStore(redis: {
   setEx: (key: string, seconds: number, value: string) => Promise<unknown>;
   getDel?: (key: string) => Promise<string | null>;
@@ -554,7 +578,13 @@ export function createRedisMcpOAuthStateStore(redis: {
 }): McpOAuthStateStore {
   return {
     async set(nonce: string, flow: McpOAuthPendingFlow, ttlSec: number): Promise<void> {
-      await redis.setEx(`${REDIS_STATE_KEY_PREFIX}${nonce}`, ttlSec, JSON.stringify(flow));
+      const { codeVerifier, clientSecret, ...rest } = flow;
+      const encryptedPayload: EncryptedRedisPendingFlow = {
+        ...rest,
+        codeVerifierEnc: encryptToken(codeVerifier),
+        ...(clientSecret ? { clientSecretEnc: encryptToken(clientSecret) } : {}),
+      };
+      await redis.setEx(`${REDIS_STATE_KEY_PREFIX}${nonce}`, ttlSec, JSON.stringify(encryptedPayload));
     },
     async consume(nonce: string): Promise<McpOAuthPendingFlow | null> {
       const key = `${REDIS_STATE_KEY_PREFIX}${nonce}`;
@@ -570,7 +600,20 @@ export function createRedisMcpOAuthStateStore(redis: {
       }
       if (!raw) return null;
       try {
-        return JSON.parse(raw) as McpOAuthPendingFlow;
+        const stored = JSON.parse(raw) as Partial<EncryptedRedisPendingFlow & McpOAuthPendingFlow>;
+        if (!stored || typeof stored !== 'object' || typeof stored.codeVerifierEnc !== 'string') {
+          return null;
+        }
+        const codeVerifier = decryptToken(stored.codeVerifierEnc);
+        const clientSecret = typeof stored.clientSecretEnc === 'string'
+          ? decryptToken(stored.clientSecretEnc)
+          : undefined;
+        const { codeVerifierEnc: _cv, clientSecretEnc: _cs, ...rest } = stored;
+        return {
+          ...(rest as Omit<McpOAuthPendingFlow, 'codeVerifier' | 'clientSecret'>),
+          codeVerifier,
+          ...(clientSecret ? { clientSecret } : {}),
+        };
       } catch {
         return null;
       }
@@ -956,6 +999,8 @@ export async function startMcpOAuthFlow(
 
   const codeVerifier = generatePkceVerifier();
   const codeChallenge = computePkceChallenge(codeVerifier);
+  const bindingCookieToken = randomBytes(32).toString('hex');
+  const bindingHash = sha256Hex(bindingCookieToken);
   const scopes = (input.scopes && input.scopes.length > 0 ? input.scopes : metadata.scopesSupported)
     .map((s) => s.trim())
     .filter(Boolean);
@@ -975,6 +1020,7 @@ export async function startMcpOAuthFlow(
     ...(clientSecret ? { clientSecret } : {}),
     redirectUri,
     codeVerifier,
+    bindingHash,
     scopes,
     createdAtMs: nowMs,
     expiresAtMs: nowMs + MCP_OAUTH_STATE_TTL_SEC * 1000,
@@ -1001,6 +1047,7 @@ export async function startMcpOAuthFlow(
   return {
     authorizeUrl: authUrl.toString(),
     state,
+    bindingCookieToken,
     clientId,
     metadata,
   };
@@ -1043,6 +1090,14 @@ export async function completeMcpOAuthCallback(
   if (!code || !state) {
     throw new McpOAuthError(400, 'Missing authorization code or OAuth state.', 'invalid_callback');
   }
+  const bindingCookie = typeof input.bindingCookie === 'string' ? input.bindingCookie.trim() : '';
+  if (!bindingCookie) {
+    throw new McpOAuthError(
+      403,
+      'Missing OAuth browser session binding cookie. Start the connection again from this browser.',
+      'session_binding_mismatch',
+    );
+  }
 
   const env = input.env ?? process.env;
   const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
@@ -1053,6 +1108,13 @@ export async function completeMcpOAuthCallback(
   });
   if (!pending) {
     throw new McpOAuthError(400, 'Invalid, expired, or already-used OAuth state.', 'invalid_state');
+  }
+  if (!pending.bindingHash || !timingSafeHexEqual(sha256Hex(bindingCookie), pending.bindingHash)) {
+    throw new McpOAuthError(
+      403,
+      'OAuth callback browser session does not match the initiating session.',
+      'session_binding_mismatch',
+    );
   }
 
   const safeTokenEndpoint = assertSafeMcpOAuthUrl(pending.tokenEndpoint, 'token_endpoint').toString();

@@ -99,7 +99,22 @@ async function tryAcquireResetCooldown(normalizedEmail: string): Promise<boolean
  *
  * After that point, EVERY outcome returns the exact same generic message.
  */
-export async function requestPasswordReset(rawEmail: string): Promise<{ message: string }> {
+const DEFAULT_MIN_RESET_RESPONSE_MS = 150;
+
+async function padResetResponseTiming(startedAtMs: number, minResponseMs: number): Promise<void> {
+  if (minResponseMs <= 0) return;
+  const elapsed = Date.now() - startedAtMs;
+  const jitter = randomBytes(1)[0] % 30;
+  const remaining = minResponseMs + jitter - elapsed;
+  if (remaining > 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, remaining));
+  }
+}
+
+export async function requestPasswordReset(
+  rawEmail: string,
+  opts?: { minResponseMs?: number },
+): Promise<{ message: string }> {
   const normalizedEmail = String(rawEmail ?? '').toLowerCase().trim();
 
   if (!isDigbyEmailConfigured() || !instancePublicUrl()) {
@@ -109,82 +124,100 @@ export async function requestPasswordReset(rawEmail: string): Promise<{ message:
     );
   }
 
-  // Per-email cooldown runs BEFORE the DB lookup so unknown and real addresses
-  // behave identically and one address cannot be email-bombed.
-  const canSend = await tryAcquireResetCooldown(normalizedEmail);
-  if (!canSend) {
-    return { message: PASSWORD_RESET_GENERIC_MESSAGE };
-  }
+  const startedAtMs = Date.now();
+  const minResponseMs = opts?.minResponseMs !== undefined
+    ? opts.minResponseMs
+    : (process.env.JEST_WORKER_ID ? 0 : DEFAULT_MIN_RESET_RESPONSE_MS);
 
-  // Respect email denylist silently (never leak ban or existence status).
-  const denied = await isDenied({ email: normalizedEmail }).catch(() => ({ denied: false }));
-  if (denied.denied) {
-    return { message: PASSWORD_RESET_GENERIC_MESSAGE };
-  }
+  try {
+    // Per-email cooldown runs BEFORE the DB lookup so unknown and real addresses
+    // behave identically and one address cannot be email-bombed.
+    const canSend = await tryAcquireResetCooldown(normalizedEmail);
+    if (!canSend) {
+      return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+    }
 
-  // Case-insensitive fallback for legacy mixed-case accounts (mirrors authService.login).
-  let user = await prisma.user.findUnique({
-    where: { email: normalizedEmail },
-    select: { id: true, email: true, isActive: true, deletedAt: true, isChild: true },
-  });
-  if (!user) {
-    user = await prisma.user.findFirst({
-      where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+    // Respect email denylist silently (never leak ban or existence status).
+    const denied = await isDenied({ email: normalizedEmail }).catch(() => ({ denied: false }));
+    if (denied.denied) {
+      return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+    }
+
+    // Case-insensitive fallback for legacy mixed-case accounts (mirrors authService.login).
+    let user = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
       select: { id: true, email: true, isActive: true, deletedAt: true, isChild: true },
     });
-  }
+    if (!user) {
+      user = await prisma.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+        select: { id: true, email: true, isActive: true, deletedAt: true, isChild: true },
+      });
+    }
 
-  // Non-existent, deactivated, soft-deleted, or Digby Kids child accounts:
-  // return the exact same message without sending mail (no enumeration oracle;
-  // child passwords are managed by the parent under Account → Kids).
-  if (!user || !user.isActive || user.deletedAt || user.isChild) {
+    // Non-existent, deactivated, soft-deleted, or Digby Kids child accounts:
+    // return the exact same message without sending mail (no enumeration oracle;
+    // child passwords are managed by the parent under Account → Kids).
+    if (!user || !user.isActive || user.deletedAt || user.isChild) {
+      return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+    }
+
+    const raw = randomBytes(32).toString('hex');
+    const tokenHash = sha256(raw);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
+
+    // Supersede earlier live tokens so only the newest link works.
+    await prisma.passwordResetToken.updateMany({
+      where: { userId: user.id, consumedAt: null },
+      data: { consumedAt: now },
+    }).catch((err: any) => {
+      logger.warn(`password-reset: supersede failed: ${err?.message ?? err}`);
+    });
+
+    await prisma.passwordResetToken.create({
+      data: { userId: user.id, tokenHash, expiresAt },
+    });
+
+    const link = passwordResetLinkFor(raw);
+    if (!link) {
+      return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+    }
+
+    // Dispatch SMTP off the HTTP response path so mail-server latency cannot
+    // act as an account-existence timing oracle.
+    const userIdHash = sha256(user.id).slice(0, 16);
+    void Promise.resolve()
+      .then(() =>
+        sendDigbyEmail({
+          to: user.email,
+          subject: 'Reset your Digby password',
+          text: [
+            'We received a request to reset your Digby password.',
+            '',
+            'Open the link below to choose a new password:',
+            link,
+            '',
+            'This link expires in 1 hour and can only be used once.',
+            "If you didn't request a password reset, you can safely ignore this email — your password will stay unchanged.",
+          ].join('\n'),
+        }, { sessionId: user.id }),
+      )
+      .then((mailResult) => {
+        if (!mailResult.ok) {
+          logger.warn(`password-reset: email send failed for user ${userIdHash}: ${mailResult.error}`);
+        } else {
+          logger.info(`password-reset: email sent for user ${userIdHash}`, { source: 'auth' });
+        }
+      })
+      .catch((err: any) => {
+        logger.warn(`password-reset: email dispatch threw for user ${userIdHash}: ${err?.message ?? err}`);
+      });
+
     return { message: PASSWORD_RESET_GENERIC_MESSAGE };
+  } finally {
+    await padResetResponseTiming(startedAtMs, minResponseMs);
   }
-
-  const raw = randomBytes(32).toString('hex');
-  const tokenHash = sha256(raw);
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + PASSWORD_RESET_TTL_MS);
-
-  // Supersede earlier live tokens so only the newest link works.
-  await prisma.passwordResetToken.updateMany({
-    where: { userId: user.id, consumedAt: null },
-    data: { consumedAt: now },
-  }).catch((err: any) => {
-    logger.warn(`password-reset: supersede failed: ${err?.message ?? err}`);
-  });
-
-  await prisma.passwordResetToken.create({
-    data: { userId: user.id, tokenHash, expiresAt },
-  });
-
-  const link = passwordResetLinkFor(raw);
-  if (!link) {
-    return { message: PASSWORD_RESET_GENERIC_MESSAGE };
-  }
-
-  const userIdHash = sha256(user.id).slice(0, 16);
-  const mailResult = await sendDigbyEmail({
-    to: user.email,
-    subject: 'Reset your Digby password',
-    text: [
-      'We received a request to reset your Digby password.',
-      '',
-      'Open the link below to choose a new password:',
-      link,
-      '',
-      'This link expires in 1 hour and can only be used once.',
-      "If you didn't request a password reset, you can safely ignore this email — your password will stay unchanged.",
-    ].join('\n'),
-  }, { sessionId: user.id });
-
-  if (!mailResult.ok) {
-    logger.warn(`password-reset: email send failed for user ${userIdHash}: ${mailResult.error}`);
-  } else {
-    logger.info(`password-reset: email sent for user ${userIdHash}`, { source: 'auth' });
-  }
-
-  return { message: PASSWORD_RESET_GENERIC_MESSAGE };
 }
 
 export interface ResetPasswordResult {

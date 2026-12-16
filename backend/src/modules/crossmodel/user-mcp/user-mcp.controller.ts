@@ -112,7 +112,8 @@ class UserMcpController {
         res.status(400).json({ error: 'The stored server URL no longer decrypts — re-enter the server URL first.' });
         return;
       }
-      const { startMcpOAuthFlow } = await import('./mcp-oauth.service');
+      const { MCP_OAUTH_BINDING_COOKIE, MCP_OAUTH_STATE_TTL_SEC, startMcpOAuthFlow } = await import('./mcp-oauth.service');
+      const { cookieSecure } = await import('../../auth/auth-cookie');
       const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { clientId?: string; scopes?: string[] };
       const started = await startMcpOAuthFlow({
         userId,
@@ -120,6 +121,13 @@ class UserMcpController {
         serverUrl,
         clientId: body.clientId,
         scopes: body.scopes,
+      });
+      res.cookie(MCP_OAUTH_BINDING_COOKIE, started.bindingCookieToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: cookieSecure(),
+        path: '/',
+        maxAge: MCP_OAUTH_STATE_TTL_SEC * 1000,
       });
       res.json({
         success: true,
@@ -165,8 +173,18 @@ class UserMcpController {
         res.status(400).json({ error: 'Missing required OAuth code or state parameter.' });
         return;
       }
-      const { completeMcpOAuthCallback } = await import('./mcp-oauth.service');
-      const result = await completeMcpOAuthCallback({ code, state });
+      const { completeMcpOAuthCallback, MCP_OAUTH_BINDING_COOKIE } = await import('./mcp-oauth.service');
+      const { cookieSecure } = await import('../../auth/auth-cookie');
+      const bindingCookie = typeof req.cookies?.[MCP_OAUTH_BINDING_COOKIE] === 'string'
+        ? req.cookies[MCP_OAUTH_BINDING_COOKIE].trim()
+        : '';
+      res.clearCookie(MCP_OAUTH_BINDING_COOKIE, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: cookieSecure(),
+        path: '/',
+      });
+      const result = await completeMcpOAuthCallback({ code, state, bindingCookie });
       try {
         const { getServer } = await import('./user-mcp.store');
         const server = await getServer(result.userId, result.serverId);

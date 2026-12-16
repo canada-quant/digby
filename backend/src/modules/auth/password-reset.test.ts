@@ -202,6 +202,7 @@ describe('requestPasswordReset', () => {
     expect(stored.expiresAt.getTime() - before).toBeGreaterThanOrEqual(PASSWORD_RESET_TTL_MS - 5_000);
     expect(stored.expiresAt.getTime() - before).toBeLessThanOrEqual(PASSWORD_RESET_TTL_MS + 5_000);
 
+    await new Promise((r) => setImmediate(r));
     expect(mockSendEmail).toHaveBeenCalledTimes(1);
     const mail = mockSendEmail.mock.calls[0][0];
     expect(mail.to).toBe('alice@example.com');
@@ -263,6 +264,7 @@ describe('requestPasswordReset', () => {
     mockedRedis.set.mockRejectedValueOnce(new Error('redis down'));
     const res = await requestPasswordReset('alice@example.com');
     expect(res).toEqual({ message: PASSWORD_RESET_GENERIC_MESSAGE });
+    await new Promise((r) => setImmediate(r));
     expect(mockSendEmail).toHaveBeenCalledTimes(1);
   });
 
@@ -281,7 +283,35 @@ describe('requestPasswordReset', () => {
     mockSendEmail.mockResolvedValueOnce({ ok: false, error: 'smtp timeout' });
     const res = await requestPasswordReset('alice@example.com');
     expect(res).toEqual({ message: PASSWORD_RESET_GENERIC_MESSAGE });
+    await new Promise((r) => setImmediate(r));
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('email send failed'));
+  });
+
+  it('does not block HTTP response on slow SMTP delivery and equalizes known vs unknown timing', async () => {
+    let releaseMail!: () => void;
+    mockSendEmail.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        releaseMail = () => resolve({ ok: true, messageId: 'm-slow', from: 'digby@digby.ai' });
+      }),
+    );
+
+    const tKnownStart = Date.now();
+    const resKnown = await requestPasswordReset('alice@example.com', { minResponseMs: 40 });
+    const knownElapsed = Date.now() - tKnownStart;
+    expect(resKnown).toEqual({ message: PASSWORD_RESET_GENERIC_MESSAGE });
+    expect(knownElapsed).toBeGreaterThanOrEqual(35);
+    expect(knownElapsed).toBeLessThan(250);
+
+    db.user.findUnique.mockResolvedValueOnce(null);
+    db.user.findFirst.mockResolvedValueOnce(null);
+    const tUnknownStart = Date.now();
+    const resUnknown = await requestPasswordReset('unknown@example.com', { minResponseMs: 40 });
+    const unknownElapsed = Date.now() - tUnknownStart;
+    expect(resUnknown).toEqual({ message: PASSWORD_RESET_GENERIC_MESSAGE });
+    expect(unknownElapsed).toBeGreaterThanOrEqual(35);
+
+    releaseMail();
+    await new Promise((r) => setImmediate(r));
   });
 });
 

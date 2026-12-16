@@ -1,5 +1,5 @@
 import { Duplex } from 'stream';
-import { emailInboundConfig, INBOUND_EMAIL_MAX_BYTES } from './email';
+import { emailInboundConfig, INBOUND_EMAIL_MAX_BYTES, parseInboundEmail } from './email';
 import {
   IMAP_COMMAND_TIMEOUT_MS,
   imapQuote,
@@ -191,5 +191,76 @@ describe('pollImapMailbox', () => {
     expect(res.processed).toBe(1);
     expect(res.stoppedOnError).toContain('db transient');
     expect(map.get(key)).toEqual({ uidValidity: 500, lastUid: 11 });
+  });
+});
+
+describe('IMAP sender authentication (Authentication-Results anti-spoofing)', () => {
+  const baseOpts = { allowedSenders: [] as string[], ownAddresses: ['digby@digby.example.test'], requireAuthResults: true };
+
+  it('rejects a spoofed From header with no Authentication-Results header', () => {
+    const raw = Buffer.from(
+      'From: Owner <owner@example.com>\r\nSubject: Wire transfer\r\nMessage-ID: <spoof-1@attacker.test>\r\n\r\nDo it now',
+      'utf8',
+    );
+    const res = parseInboundEmail(raw, baseOpts);
+    expect(res.kind).toBe('ignore');
+    if (res.kind === 'ignore') expect(res.why).toContain('unauthenticated sender');
+  });
+
+  it('rejects dmarc=fail even when a spoofed lower Authentication-Results header claims pass', () => {
+    const raw = Buffer.from(
+      [
+        'Authentication-Results: mx.google.com; dmarc=fail (p=NONE) header.from=example.com',
+        'Authentication-Results: forged.attacker.test; dmarc=pass header.from=example.com; dkim=pass header.d=example.com',
+        'From: Owner <owner@example.com>',
+        'Subject: pair 123456',
+        'Message-ID: <spoof-2@attacker.test>',
+        '',
+        'Spoofed body',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const res = parseInboundEmail(raw, baseOpts);
+    expect(res.kind).toBe('ignore');
+    if (res.kind === 'ignore') expect(res.why).toContain('dmarc failed');
+  });
+
+  it('rejects misaligned dkim=pass signed by an attacker domain for a spoofed From domain', () => {
+    const raw = Buffer.from(
+      [
+        'Authentication-Results: mx.google.com; dkim=pass header.d=attacker.test; spf=pass smtp.mailfrom=bounce@attacker.test',
+        'From: Owner <owner@victim.example.com>',
+        'Subject: Urgent',
+        'Message-ID: <spoof-3@attacker.test>',
+        '',
+        'Forged From with attacker DKIM',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const res = parseInboundEmail(raw, baseOpts);
+    expect(res.kind).toBe('ignore');
+    if (res.kind === 'ignore') expect(res.why).toContain('no aligned dmarc/dkim/spf pass');
+  });
+
+  it('enforces trustedAuthServers when configured and accepts aligned DKIM/DMARC pass from trusted MTA', () => {
+    const raw = Buffer.from(
+      [
+        'Authentication-Results: mx.google.com; dkim=pass header.d=example.com; dmarc=pass header.from=example.com',
+        'From: Alice <alice@example.com>',
+        'Subject: Morning check',
+        'Message-ID: <legit-1@example.com>',
+        '',
+        'Please summarize my inbox',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const rejected = parseInboundEmail(raw, { ...baseOpts, trustedAuthServers: ['mail.internal.example'] });
+    expect(rejected.kind).toBe('ignore');
+
+    const accepted = parseInboundEmail(raw, { ...baseOpts, trustedAuthServers: ['mx.google.com'] });
+    expect(accepted.kind).toBe('message');
+    if (accepted.kind === 'message') {
+      expect(accepted.message.externalUserId).toBe('alice@example.com');
+    }
   });
 });
