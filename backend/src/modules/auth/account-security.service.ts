@@ -85,7 +85,8 @@ export const DEFAULT_PROTECTED_EMAILS = ['claudebot@digby.ai'];
 
 export function adminDeleteProtectedEmails(env: NodeJS.ProcessEnv = process.env): string[] {
   const raw = env.ADMIN_DELETE_PROTECTED_EMAILS;
-  const list = (raw === undefined ? DEFAULT_PROTECTED_EMAILS : raw.split(','))
+  const defaults = isProdInstance(env) ? DEFAULT_PROTECTED_EMAILS : [];
+  const list = (raw === undefined ? defaults : raw.split(','))
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
   return [...new Set(list)];

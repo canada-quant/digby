@@ -13,7 +13,13 @@
  */
 import { Router, Request, Response, NextFunction } from 'express';
 import controller from './crossmodel.controller';
-import { getDeployStatus, postDeploy } from './platform/deploy.controller';
+import {
+  getDeployStatus,
+  getUpstreamSync,
+  postDeploy,
+  postMergeSmartSync,
+  postSmartUpstreamSync,
+} from './platform/deploy.controller';
 import { getViewMode, putViewMode } from './view/view-mode.controller';
 import { getInstanceSetup } from './platform/instance-setup.controller';
 import confirmationsController from './confirmations.controller';
@@ -775,6 +781,26 @@ router.get('/admin/deploy/status', getDeployStatus);
  * docker itself (admin only).
  */
 router.post('/admin/deploy', postDeploy);
+/**
+ * GET /api/crossmodel/admin/deploy/upstream
+ * Compares upstream canada-quant/digby against this fork, reports incoming
+ * commits and config/compose/migration risk areas, and reconciles the active
+ * Smart Sync coding session / PR / deploy state (admin only).
+ */
+router.get('/admin/deploy/upstream', getUpstreamSync);
+/**
+ * POST /api/crossmodel/admin/deploy/smart-sync
+ * Launches a Framework coding session that merges upstream canada-quant/digby
+ * onto a branch, audits self-host config/compose/migration compatibility,
+ * resolves conflicts, runs verification, and opens a PR on the fork (admin only).
+ */
+router.post('/admin/deploy/smart-sync', postSmartUpstreamSync);
+/**
+ * POST /api/crossmodel/admin/deploy/smart-sync/merge
+ * Squash-merges the verified Smart Sync PR on the fork (exact-head guarded) and
+ * immediately queues a fork deploy when deployment is enabled (admin only).
+ */
+router.post('/admin/deploy/smart-sync/merge', postMergeSmartSync);
 
 /**
  * GET /api/crossmodel/admin/users

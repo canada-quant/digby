@@ -14,6 +14,7 @@ import prisma from '../../config/database';
 // The register password floor — the admin password reset enforces the same rule
 // (goal 6c5459d9). Imported from the validation leaf so the two can never drift.
 import { PASSWORD_MIN_LENGTH } from '../auth/auth.validation';
+import { isProdInstance } from './platform/instance-targets';
 
 // Ticket 054daeb7 (2026-10-27): accounts the DEPLOY GATE depends on —
 // deploy-auth-smoke.sh logs in as the canonical user on every wave
@@ -22,10 +23,10 @@ import { PASSWORD_MIN_LENGTH } from '../auth/auth.validation';
 // Default protects the documented canonical account (AGENTS.md); override with
 // a comma-separated ADMIN_DELETE_PROTECTED_EMAILS (empty string = unprotected).
 const ADMIN_DELETE_PROTECTED_EMAILS_DEFAULT = 'claudebot@digby.ai';
-const adminDeleteProtectedEmails = (): string[] => {
-  const raw = process.env.ADMIN_DELETE_PROTECTED_EMAILS !== undefined
-    ? process.env.ADMIN_DELETE_PROTECTED_EMAILS
-    : ADMIN_DELETE_PROTECTED_EMAILS_DEFAULT;
+const adminDeleteProtectedEmails = (env: NodeJS.ProcessEnv = process.env): string[] => {
+  const raw = env.ADMIN_DELETE_PROTECTED_EMAILS !== undefined
+    ? env.ADMIN_DELETE_PROTECTED_EMAILS
+    : (isProdInstance(env) ? ADMIN_DELETE_PROTECTED_EMAILS_DEFAULT : '');
   return String(raw)
     .split(',')
     .map((e) => e.trim().toLowerCase())

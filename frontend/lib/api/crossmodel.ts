@@ -3411,15 +3411,162 @@ export interface DeployStatus {
   by?: string;
 }
 
+export interface RunningBuild {
+  revision: string | null;
+  mode: 'pull' | 'fork';
+}
+
+export interface UpstreamReleaseInfo {
+  tagName: string;
+  name: string;
+  publishedAt: string | null;
+  htmlUrl: string;
+}
+
+export interface UpstreamCommitSummary {
+  sha: string;
+  shortSha: string;
+  message: string;
+  date: string | null;
+  author: string | null;
+}
+
+export type UpstreamImpactArea =
+  | 'env-config'
+  | 'compose'
+  | 'migrations'
+  | 'deploy-scripts'
+  | 'dependencies';
+
+export interface UpstreamImpactSummary {
+  totalFiles: number;
+  configFiles: string[];
+  composeFiles: string[];
+  migrationFiles: string[];
+  deployScriptFiles: string[];
+  dependencyFiles: string[];
+  impactAreas: UpstreamImpactArea[];
+  riskLevel: 'low' | 'medium' | 'high';
+}
+
+export interface UpstreamComparison {
+  checkedAt: string;
+  upstreamHeadSha: string | null;
+  forkHeadSha: string | null;
+  mergeBaseSha: string | null;
+  commitsAhead: number;
+  commitsBehind: number | null;
+  truncated: boolean;
+  aheadCommits: UpstreamCommitSummary[];
+  latestRelease: UpstreamReleaseInfo | null;
+  impact: UpstreamImpactSummary;
+  error: string | null;
+}
+
+export type SmartSyncPhase =
+  | 'idle'
+  | 'syncing'
+  | 'pr_open'
+  | 'merged'
+  | 'deploying'
+  | 'deployed'
+  | 'failed';
+
+export interface UpstreamSyncRecord {
+  id: string;
+  startedAt: string;
+  startedBy: string;
+  sessionId: string;
+  sessionBranch: string;
+  upstreamRepo: string;
+  upstreamRef: string;
+  upstreamHeadSha: string | null;
+  forkRepo: string;
+  forkBranch: string;
+  autoMerge: boolean;
+  autoDeploy: boolean;
+  prNumber?: number | null;
+  prUrl?: string | null;
+  prTitle?: string | null;
+  prHeadSha?: string | null;
+  prState?: 'open' | 'merged' | 'closed' | null;
+  mergeCommitSha?: string | null;
+  deployTriggeredAt?: string | null;
+  lastError?: string | null;
+}
+
+export interface UpstreamSyncStatus {
+  targets: {
+    upstreamRepo: string;
+    upstreamBranch: string;
+    forkRepo: string | null;
+    forkBranch: string;
+    isFork: boolean;
+    blockedReason: string | null;
+  };
+  comparison: UpstreamComparison;
+  sync: {
+    phase: SmartSyncPhase;
+    phaseLabel: string;
+    sessionStatus: string | null;
+    latestRunStatus: string | null;
+    record: UpstreamSyncRecord | null;
+  };
+  canSmartSync: boolean;
+  smartSyncUnavailableReason: string | null;
+  frameworkProjectId: string | null;
+  deployEnabled: boolean;
+  deployDefaultMode: 'pull' | 'fork';
+  runningRevision: string | null;
+}
+
 export const deployApi = {
-  /** Admin-only: last deploy, whether one is queued, and whether the button is armed. */
-  status: async (): Promise<{ enabled: boolean; pending: boolean; status: DeployStatus | null } | null> => {
+  /** Admin-only: last deploy, whether one is queued, running build, and whether the button is armed. */
+  status: async (): Promise<{
+    enabled: boolean;
+    pending: boolean;
+    status: DeployStatus | null;
+    running?: RunningBuild;
+  } | null> => {
     const response = await apiClient.get('/crossmodel/admin/deploy/status');
     return response.data?.data ?? null;
   },
-  /** Admin-only: queue one pull-and-recreate (the host path unit runs it). */
+  /** Admin-only: queue one pull-and-recreate or fork self-deploy (the host path unit runs it). */
   deployNow: async (opts: { mode?: string; tag?: string } = {}) => {
     const response = await apiClient.post('/crossmodel/admin/deploy', opts);
+    return response.data?.data;
+  },
+  /** Admin-only: compare upstream canada-quant/digby against this fork + reconcile active Smart Sync state. */
+  upstreamStatus: async (refresh = false): Promise<UpstreamSyncStatus | null> => {
+    const response = await apiClient.get('/crossmodel/admin/deploy/upstream', {
+      params: refresh ? { refresh: '1' } : undefined,
+    });
+    return response.data?.data ?? null;
+  },
+  /** Admin-only: launch a model-assisted Smart Upstream Sync session in the Framework project. */
+  smartSync: async (opts: {
+    targetRef?: string;
+    autoMerge?: boolean;
+    autoDeploy?: boolean;
+    model?: string;
+    force?: boolean;
+  } = {}): Promise<{ started: true; sessionId: string; branch: string; record: UpstreamSyncRecord }> => {
+    const response = await apiClient.post('/crossmodel/admin/deploy/smart-sync', opts);
+    return response.data?.data;
+  },
+  /** Admin-only: squash-merge the tracked Smart Sync PR (exact-head guarded) and trigger fork deploy. */
+  mergeSmartSync: async (opts: {
+    prNumber?: number;
+    expectedHeadSha?: string;
+    deploy?: boolean;
+  } = {}): Promise<{
+    merged: true;
+    prNumber: number;
+    prUrl: string | null;
+    mergeCommitSha: string | null;
+    deployQueued: boolean;
+  }> => {
+    const response = await apiClient.post('/crossmodel/admin/deploy/smart-sync/merge', opts);
     return response.data?.data;
   },
 };

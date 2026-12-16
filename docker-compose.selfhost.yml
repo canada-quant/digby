@@ -500,6 +500,11 @@ services:
       # button defaults to the fork self-deploy instead of the published
       # release. Unset/anything-else keeps 'pull' (upstream default).
       - DEPLOY_DEFAULT_MODE=${DEPLOY_DEFAULT_MODE:-}
+      # Smart Upstream Sync & fork branch alignment (M5): keep container-side
+      # upstream/fork targets in lockstep with host-side deploy.sh DIGBY_BRANCH.
+      - DIGBY_UPSTREAM_REPO=${DIGBY_UPSTREAM_REPO:-}
+      - DIGBY_UPSTREAM_BRANCH=${DIGBY_UPSTREAM_BRANCH:-}
+      - DIGBY_BRANCH=${DIGBY_BRANCH:-}
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
@@ -923,6 +928,11 @@ services:
       # button defaults to the fork self-deploy instead of the published
       # release. Unset/anything-else keeps 'pull' (upstream default).
       - DEPLOY_DEFAULT_MODE=${DEPLOY_DEFAULT_MODE:-}
+      # Smart Upstream Sync & fork branch alignment (M5): keep container-side
+      # upstream/fork targets in lockstep with host-side deploy.sh DIGBY_BRANCH.
+      - DIGBY_UPSTREAM_REPO=${DIGBY_UPSTREAM_REPO:-}
+      - DIGBY_UPSTREAM_BRANCH=${DIGBY_UPSTREAM_BRANCH:-}
+      - DIGBY_BRANCH=${DIGBY_BRANCH:-}
       # Telegram needs a real TLS public URL, then ONE setWebhook call
       # (Account → Admin → Setup → Telegram prints it).
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}

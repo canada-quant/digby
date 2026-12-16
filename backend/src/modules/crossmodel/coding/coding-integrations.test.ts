@@ -584,9 +584,9 @@ describe('executeIntegrationTool', () => {
   // leaked into the other accounts' walks. The label threads through to
   // getGmailMessages exactly like every other Google tool.
   it('gmail_search passes an explicit label through to the wrapper (single-account scoping); no label stays undefined', async () => {
-    asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\n--- CQL (paul@cql.ca) ---\nrows');
-    await executeIntegrationTool(U, 'gmail_search', { query: 'newer_than:2d', label: 'CQL' });
-    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'newer_than:2d', undefined, undefined, 'CQL');
+    asMock(google.getGmailMessages).mockResolvedValue('[Gmail Messages]\n--- Work (user@example.com) ---\nrows');
+    await executeIntegrationTool(U, 'gmail_search', { query: 'newer_than:2d', label: 'Work' });
+    expect(google.getGmailMessages).toHaveBeenCalledWith(U, 'newer_than:2d', undefined, undefined, 'Work');
     await executeIntegrationTool(U, 'gmail_search', { query: 'q' });
     expect(google.getGmailMessages).toHaveBeenLastCalledWith(U, 'q', undefined, undefined, undefined);
   });

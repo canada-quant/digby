@@ -13,8 +13,16 @@
  */
 import fs from 'fs/promises';
 import path from 'path';
+import { buildRevision } from './build-revision';
 
 export type DeployMode = 'pull' | 'fork';
+
+export interface RunningBuild {
+  /** Full commit SHA baked into the running container via DEPLOY_SHA, or null when unknown. */
+  revision: string | null;
+  /** Default deploy mode configured on this host ('fork' or 'pull'). */
+  mode: DeployMode;
+}
 
 export interface DeployRequest {
   mode: DeployMode;
@@ -56,6 +64,14 @@ export function deployEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
  */
 export function deployDefaultMode(env: NodeJS.ProcessEnv = process.env): DeployMode {
   return String(env.DEPLOY_DEFAULT_MODE ?? '').trim().toLowerCase() === 'fork' ? 'fork' : 'pull';
+}
+
+/** What commit SHA and deploy mode the currently running backend container was built with. */
+export function readRunningBuild(env: NodeJS.ProcessEnv = process.env): RunningBuild {
+  return {
+    revision: buildRevision(env),
+    mode: deployDefaultMode(env),
+  };
 }
 
 /**

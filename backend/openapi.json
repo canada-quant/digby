@@ -9321,6 +9321,81 @@
         "description": "/deploy-state; the host systemd path unit then runs deploy.sh, which pulls\nthe published release and recreates the stack. The backend never runs\ndocker itself (admin only).\nAdmin-only (role enforced in the controller)."
       }
     },
+    "/api/crossmodel/admin/deploy/upstream": {
+      "get": {
+        "summary": "Compares upstream canada-quant/digby against this fork, reports incoming",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "commits and config/compose/migration risk areas, and reconciles the active\nSmart Sync coding session / PR / deploy state (admin only).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/deploy/smart-sync": {
+      "post": {
+        "summary": "Launches a Framework coding session that merges upstream canada-quant/digby",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "onto a branch, audits self-host config/compose/migration compatibility,\nresolves conflicts, runs verification, and opens a PR on the fork (admin only).\nAdmin-only (role enforced in the controller)."
+      }
+    },
+    "/api/crossmodel/admin/deploy/smart-sync/merge": {
+      "post": {
+        "summary": "Squash-merges the verified Smart Sync PR on the fork (exact-head guarded) and",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "immediately queues a fork deploy when deployment is enabled (admin only).\nAdmin-only (role enforced in the controller)."
+      }
+    },
     "/api/crossmodel/admin/users": {
       "get": {
         "summary": "Returns all users with role, status, chat count, message count, last active (admin only).",

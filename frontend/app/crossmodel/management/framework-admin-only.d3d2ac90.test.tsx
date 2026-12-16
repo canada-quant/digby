@@ -72,6 +72,9 @@ vi.mock('@/lib/api/crossmodel', () => ({
   deployApi: {
     status: record('deployApi.status', { enabled: true, pending: false, status: null }),
     deployNow: record('deployApi.deployNow', {}),
+    upstreamStatus: record('deployApi.upstreamStatus', null),
+    smartSync: record('deployApi.smartSync', {}),
+    mergeSmartSync: record('deployApi.mergeSmartSync', {}),
   },
 }));
 vi.mock('@/lib/api/fleet', () => ({
