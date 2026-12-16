@@ -1198,7 +1198,23 @@ async function flushTrailingDebounceWake(
     }
 
     const coalescedSummary = `${summary} (${current.suppressedCount} debounced event(s) coalesced)`;
+    const trailingIdempotencyKey = sha256Hex(
+      `${current.provider}:${current.channelId}:${current.lastFiredAtMs ?? 0}:${current.suppressedCount}`,
+    ).slice(0, 24);
     const prompt = buildPushWakePrompt(current, coalescedSummary);
+
+    // Clear persisted pending state BEFORE enqueuing so a crash between enqueue
+    // and persistence cannot cause duplicate restart wakes; restore & re-arm on
+    // enqueue failure.
+    await d.store.put({
+      ...current,
+      lastFiredAtMs: now,
+      suppressedCount: 0,
+      pendingTrailingSummary: null,
+      pendingTrailingMeta: null,
+      updatedAt: nowIso,
+    });
+
     const wake = await d
       .enqueueWake({
         targetChatId: current.targetChatId,
@@ -1208,6 +1224,7 @@ async function flushTrailingDebounceWake(
           eventWatchChannelId: current.channelId,
           resource: current.resource,
           trailingDebounce: true,
+          trailingIdempotencyKey,
           suppressedCount: current.suppressedCount,
           ...meta,
         },
@@ -1215,6 +1232,12 @@ async function flushTrailingDebounceWake(
       .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
 
     if (!wake.ok) {
+      await d.store.put({
+        ...current,
+        pendingTrailingSummary: summary,
+        pendingTrailingMeta: meta,
+        updatedAt: nowIso,
+      }).catch(() => { /* best-effort restore */ });
       if (claimedDebounce && d.atomicGate) {
         await d.atomicGate.releaseDebounce(ck);
       }
@@ -1223,15 +1246,6 @@ async function flushTrailingDebounceWake(
       }
       return;
     }
-
-    await d.store.put({
-      ...current,
-      lastFiredAtMs: now,
-      suppressedCount: 0,
-      pendingTrailingSummary: null,
-      pendingTrailingMeta: null,
-      updatedAt: nowIso,
-    });
   });
 }
 
@@ -1278,17 +1292,34 @@ async function applyDedupeDebounceAndWake(
       if (!claimedDebounce) inDebounceWindow = true;
     }
 
+    const releaseAtomicClaims = async () => {
+      if (!d.atomicGate) return;
+      for (const k of claimedKeys) {
+        await d.atomicGate.releaseEventKey(ck, k);
+      }
+      if (claimedDebounce) {
+        await d.atomicGate.releaseDebounce(ck);
+      }
+    };
+
     if (inDebounceWindow) {
       const updatedSuppressed = (current.suppressedCount || 0) + 1;
-      await d.store.put({
-        ...current,
-        cursor: nextCursor ?? current.cursor,
-        recentEventKeys: nextRecent,
-        suppressedCount: updatedSuppressed,
-        pendingTrailingSummary: summary,
-        pendingTrailingMeta: meta,
-        updatedAt: nowIso,
-      });
+      try {
+        await d.store.put({
+          ...current,
+          cursor: nextCursor ?? current.cursor,
+          recentEventKeys: nextRecent,
+          suppressedCount: updatedSuppressed,
+          pendingTrailingSummary: summary,
+          pendingTrailingMeta: meta,
+          updatedAt: nowIso,
+        });
+      } catch (err) {
+        // Release atomic dedupe/debounce claims when persisting debounced state fails
+        // so provider retries are never dropped as deduped with no trailing wake armed.
+        await releaseAtomicClaims();
+        throw err;
+      }
 
       const existingTrailing = trailingWakes.get(ck);
       if (existingTrailing) {
@@ -1321,14 +1352,7 @@ async function applyDedupeDebounceAndWake(
 
     if (!wake.ok) {
       // Release atomic claims so provider retries are never dropped for the TTL.
-      if (d.atomicGate) {
-        for (const k of claimedKeys) {
-          await d.atomicGate.releaseEventKey(ck, k);
-        }
-        if (claimedDebounce) {
-          await d.atomicGate.releaseDebounce(ck);
-        }
-      }
+      await releaseAtomicClaims();
       return { woken: false, deduped: false, debounced: false };
     }
 

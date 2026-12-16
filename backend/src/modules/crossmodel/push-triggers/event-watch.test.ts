@@ -909,4 +909,108 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
     expect(h.wakes).toHaveLength(1);
     expect(h.wakes[0].prompt).toContain('debounced event(s) coalesced');
   });
+
+  it('releases atomicGate dedupe/debounce claims when store.put rejects inside the debounce branch so provider retry succeeds', async () => {
+    const h = makeTestHarness();
+    const seenKeys = new Set<string>();
+    const debounceLocks = new Set<string>();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let failNextPut = false;
+
+    const flakyStore = {
+      get: h.store.get.bind(h.store),
+      async put(w: any) {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('transient_store_write_failure');
+        }
+        return h.store.put(w);
+      },
+      delete: h.store.delete.bind(h.store),
+      listIndex: h.store.listIndex.bind(h.store),
+    };
+
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
+      async claimDebounce(ck) {
+        if (debounceLocks.has(ck)) return false;
+        debounceLocks.add(ck);
+        return true;
+      },
+      async releaseDebounce(ck) { debounceLocks.delete(ck); },
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      store: flakyStore,
+      atomicGate,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    // Event 1 wakes immediately and opens the debounce window.
+    const first = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          id: 'put-fail-1',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-pf-1' },
+        }],
+      },
+    }, deps);
+    expect(first).toMatchObject({ status: 202, woken: true });
+    expect(seenKeys.size).toBe(1);
+
+    // Event 2 hits debounce window while store.put transiently rejects → must release Event 2's atomic claim!
+    h.advanceMs(5_000);
+    failNextPut = true;
+    const debouncedPayload = {
+      body: {
+        value: [{
+          id: 'put-fail-2',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-pf-2' },
+        }],
+      },
+    };
+    await expect(handleMicrosoftPushWebhook(debouncedPayload, deps)).rejects.toThrow(/transient_store_write_failure/);
+    expect(seenKeys.size).toBe(1); // Event 2 claim released; only Event 1 remains
+    expect(scheduled).toHaveLength(0);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
+
+    // Provider retries Event 2 → succeeds (debounced, NOT deduped) and arms the trailing wake!
+    const retry = await handleMicrosoftPushWebhook(debouncedPayload, deps);
+    expect(retry).toMatchObject({ status: 202, woken: false, deduped: false, debounced: true });
+    expect(scheduled).toHaveLength(1);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
+
+    // Trailing wake fires after debounce window and clears pending state cleanly.
+    debounceLocks.clear();
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.wakes).toHaveLength(2);
+    expect(h.wakes[1].meta).toMatchObject({ trailingDebounce: true, suppressedCount: 1 });
+    expect(typeof h.wakes[1].meta?.trailingIdempotencyKey).toBe('string');
+  });
 });
