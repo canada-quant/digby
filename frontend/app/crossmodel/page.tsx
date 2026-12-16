@@ -918,6 +918,10 @@ export default function CrossModelPage() {
   // ── Upload / attachment state ─────────────────────────────────────────────
   const [attachments, setAttachments] = useState<AttachmentInfo[]>([]);
   const [uploading, setUploading] = useState(false);
+  // Counted across the full read + upload lifecycle so sends stay closed
+  // while picked files are still staging.
+  const attachBusyRef = useRef(0);
+  const [attachBusy, setAttachBusy] = useState(false);
   // Ticket 33a742c1: files that FAILED to stage, kept visible inline next to
   // the chips. Before this a rejected file produced only a transient toast and
   // no chip — so an attachment the composer had just shown as picked appeared
@@ -2824,6 +2828,10 @@ export default function CrossModelPage() {
     async (e: React.FormEvent | null, overrideMessage?: string, overrideDisplayContent?: string, opts?: { spoken?: boolean }) => {
       if (e) e.preventDefault();
       const messageText = (overrideMessage ?? composerRef.current?.getValue() ?? '').trim();
+      if (attachBusy) {
+        toast.error(tComposer('uploadingAttachments'));
+        return;
+      }
       // Attachment state snapshot (the staged chips ride the view's
       // plain.takeAttachments at hand-off — they are NOT consumed here).
       const hasAttachments = attachments.length > 0;
@@ -2954,7 +2962,7 @@ export default function CrossModelPage() {
     setCodeInitialDisplay(overrideDisplayContent ?? null);
     setCodeInitialImages([]);
   },
-  [user, mode, attachments, discardRecording, setNewChatGhost, tComposer, fmt]
+  [user, mode, attachments, attachBusy, discardRecording, setNewChatGhost, tComposer, fmt]
 );
   // Safety-net wrapper: ANY rejection in the send pipeline (createChat race,
   // EventSource constructor, a thrown regression) must surface and reset —
@@ -3081,6 +3089,8 @@ export default function CrossModelPage() {
   // ONLY after every byte is in memory (a mid-read disable would revoke File
   // permission in Chrome — see the module header).
   const processFiles = useCallback(async (fileList: FileList | File[]) => {
+    attachBusyRef.current += 1;
+    setAttachBusy(true);
     let newItems: AttachmentInfo[] = [];
     try {
       newItems = await uploadChatFiles(fileList, {
@@ -3092,6 +3102,8 @@ export default function CrossModelPage() {
       });
     } finally {
       setUploading(false);
+      attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
+      if (attachBusyRef.current === 0) setAttachBusy(false);
     }
     if (newItems.length) setAttachments(prev => [...prev, ...newItems]);
   }, []);
@@ -4907,6 +4919,7 @@ export default function CrossModelPage() {
               // params exactly like a signed-in send, and the open /upload
               // route has always accepted anonymous callers.
               hasAttachments: attachments.length > 0,
+              attachmentsUploading: attachBusy,
               takeAttachments: () => {
                 const s = attachments;
                 if (s.length) setAttachments([]);
@@ -5053,7 +5066,7 @@ export default function CrossModelPage() {
                 onSubmit={submitFromComposer}
                 onEmptyChange={handleComposerEmptyChange}
                 onPaste={handlePaste}
-                canSubmit={hasText || attachments.length > 0}
+                canSubmit={(hasText || attachments.length > 0) && !attachBusy}
                 isStreaming={false}
                 onStop={() => {}}
                 placeholder={isRecording ? tComposer('placeholderListening') : dragOver ? tComposer('placeholderDropFiles') : tComposer('placeholderHome')}

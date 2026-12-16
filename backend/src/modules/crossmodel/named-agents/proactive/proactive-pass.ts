@@ -400,6 +400,7 @@ export async function runProactivePass(
           timeZone: tz,
           items: gathered.items,
           morning: opts.trigger === 'schedule' && isMorningSlot(now, settings, tz),
+          autoDraftFollowUps: settings.autoDraftFollowUps === true,
         });
         const answer = await (deps.model ?? defaultScanModel)(messages, { ownerId, agentModel, chatId, trigger: opts.trigger });
         const candidates = parseScanAnswer(answer, gathered.items, now);
@@ -447,7 +448,7 @@ export async function runProactivePass(
           createdKinds.push(c.kind);
           firstTitle ??= c.title;
           stats.new += 1;
-          if (c.kind === 'open_loop' && c.item.type === 'mail' && c.draft && c.loop) {
+          if (settings.autoDraftFollowUps === true && c.kind === 'open_loop' && c.item.type === 'mail' && c.draft && c.loop) {
             let draft: DraftOutcome;
             if (drafts >= L.draftsPerPassMax) {
               draft = { state: 'skipped', provider: c.item.provider, to: [], subject: c.draft.subject, body: c.draft.body, reason: 'pass_cap' };

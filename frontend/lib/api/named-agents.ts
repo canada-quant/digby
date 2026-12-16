@@ -330,6 +330,7 @@ export interface ProactiveSettings {
   weekdaysOnly: boolean;
   quietStartHour: number;
   quietEndHour: number;
+  autoDraftFollowUps?: boolean;
 }
 
 export interface ProactivePassStats {

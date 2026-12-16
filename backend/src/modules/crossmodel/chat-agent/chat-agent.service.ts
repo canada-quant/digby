@@ -569,6 +569,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // with just the preamble — never break run start.
   let supervisorStateBlock = '';
   let wakeLedgerAt: string | null = null;
+  let isPersonalOwnerSchedule = false;
   if (args.machineWake && args.chatId) {
     try {
       const chat = await prisma.crossModelChat.findUnique({
@@ -763,6 +764,14 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ) {
         const laneBoard = await buildLaneBoardBlock(args.chatId).catch(() => '');
         if (laneBoard) supervisorStateBlock = supervisorStateBlock ? `${supervisorStateBlock}\n\n${laneBoard}` : laneBoard;
+        if (
+          chat
+          && !supervisorStateBlock
+          && args.scheduleOwnerArmed === true
+          && args.messageOrigin === 'schedule'
+        ) {
+          isPersonalOwnerSchedule = true;
+        }
       }
     } catch (err: any) {
       logger.warn(`chat-agent: supervisor state load failed for ${args.chatId}: ${err?.message ?? err}`, { source: 'chat-agent' });
@@ -774,7 +783,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // The PRE-PREAMBLE message is captured alongside (machineWakeOriginalMessage
   // → persisted metadata.machineMessage) so the orphan sweeper can re-fire a
   // dead wake down this same path with a FRESH preamble (ticket bb2eca92).
-  if (args.machineWake) args = { ...args, machineWakeOriginalMessage: args.message, message: machineWakePreamble() + (supervisorStateBlock ? `\n${supervisorStateBlock}\n` : '') + args.message, ...(wakeLedgerAt ? { wakeLedgerAt } : {}) };
+  if (args.machineWake) args = { ...args, machineWakeOriginalMessage: args.message, message: machineWakePreamble(new Date(), isPersonalOwnerSchedule ? { personalSchedule: true } : undefined) + (supervisorStateBlock ? `\n${supervisorStateBlock}\n` : '') + args.message, ...(wakeLedgerAt ? { wakeLedgerAt } : {}) };
   // CHAT-14: a SHARED chat's open member views re-read the chat and attach to
   // this run's stream (a hint only — no content; a no-op for unshared chats).
   notifyChatRoomActivity(chatId, 'run_started');

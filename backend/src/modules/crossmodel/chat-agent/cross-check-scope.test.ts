@@ -109,7 +109,7 @@ describe('lane wiring — the exemption reaches both affected cross_checker lane
     // MACHINE_ACT_ENABLED=1 — default off) gets the contract with no
     // exemption. This pin ties the two call-site shapes together so changing
     // one gate without the other fails here.
-    expect(SERVICE_SOURCE).toContain('machineWakePreamble() + (supervisorStateBlock ? `\\n${supervisorStateBlock}\\n` : \'\') + args.message');
+    expect(SERVICE_SOURCE).toContain('machineWakePreamble(new Date(), isPersonalOwnerSchedule ? { personalSchedule: true } : undefined) + (supervisorStateBlock ? `\\n${supervisorStateBlock}\\n` : \'\') + args.message');
     expect(SERVICE_SOURCE).toContain('const queryMessage = args.documentText');
     // … and the L2 checker's userMessage is that same post-preamble query —
     // the contract demonstrably rides into the checker lane.

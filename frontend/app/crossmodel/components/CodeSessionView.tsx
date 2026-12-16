@@ -762,13 +762,27 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // like the dead paperclip it was meant to fix.
   // Drag-over visual state for the composer (drop zone highlight).
   const [dragOver, setDragOver] = useState(false);
+  // Counted across in-flight coding attachment reads/uploads so send() stays
+  // closed until picked images/documents finish staging.
+  const attachIoRef = useRef(0);
+  const [attachIo, setAttachIo] = useState(false);
+  const beginAttachIo = useCallback(() => {
+    attachIoRef.current += 1;
+    setAttachIo(true);
+  }, []);
+  const endAttachIo = useCallback(() => {
+    attachIoRef.current = Math.max(0, attachIoRef.current - 1);
+    if (attachIoRef.current === 0) setAttachIo(false);
+  }, []);
   const addImageFiles = useCallback((files: Iterable<File>) => {
     const ALLOWED = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
     for (const f of files) {
       if (!ALLOWED.has(f.type)) { setImageNote('Only PNG, JPEG, WebP, or GIF images.'); continue; }
       if (f.size > 5 * 1024 * 1024) { setImageNote(`"${f.name}" is over the 5 MB per-image limit.`); continue; }
+      beginAttachIo();
       const reader = new FileReader();
       reader.onload = () => {
+        endAttachIo();
         const url = String(reader.result || '');
         const data = url.includes(',') ? url.slice(url.indexOf(',') + 1) : url;
         setPendingImages(prev => {
@@ -777,9 +791,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           return [...prev, { mediaType: f.type, data, name: f.name, previewUrl: url }];
         });
       };
+      reader.onerror = () => endAttachIo();
       reader.readAsDataURL(f);
     }
-  }, []);
+  }, [beginAttachIo, endAttachIo]);
   // File router for the paperclip picker AND drag-and-drop (2026-08-14: drops
   // used to hit a composer with no drag handlers at all — a dead interaction,
   // and the paperclip only accepted images so non-vision sessions felt broken).
@@ -823,9 +838,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // Stage through the shared upload flow (attachments.tsx) — per-file
       // staging failures toast inside uploadChatFiles (loud, never silent) and
       // only the successes land as chips.
+      beginAttachIo();
       void uploadChatFiles(docs).then(newItems => {
         if (newItems.length) setPendingUploads(prev => [...prev, ...newItems]);
-      });
+      }).finally(endAttachIo);
     }
     if (images.length) {
       // NEVER refuse: text-only models get describe-and-inject server-side
@@ -2944,6 +2960,12 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const send = async (overrideMessage?: string, overrideImages?: ChatImage[], opts?: { bypassRunningGuard?: boolean; displayContent?: string; escalationOf?: string; overrideUploads?: AttachmentInfo[]; interrupt?: boolean }) => {
     const message = (overrideMessage ?? composerRef.current?.getValue() ?? '').trim();
     const plainCfg = plainRef.current;
+    // Refuse Enter/programmatic sends while picked attachments are still
+    // reading or uploading (exempting drained sends carrying overrideUploads).
+    if (!opts?.overrideUploads && (plainCfg?.attachmentsUploading || attachIoRef.current > 0)) {
+      toast.error(tComposer('uploadingAttachments'));
+      return;
+    }
     if (plainCfg) {
       // Depth UX "Dig deeper" (2026-09-26, lib/depth-ux.ts): an escalation
       // re-sends the chat with escalationOf=<assistantMessageId> and a FIXED
@@ -4798,7 +4820,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             }}
             // d0777a67: a GUEST mid-run send is queueable (the client-side guest
             // queue) — the hold only applies to the authed chatless fallback.
-            canSubmit={!memberViewOnly && ((hasText || pendingImages.length > 0 || pendingUploads.length > 0 || (plain ? !!plain.hasAttachments : false)) && !(plain && !chatId && !plain.guest && live.running))}
+            canSubmit={!memberViewOnly && ((hasText || pendingImages.length > 0 || pendingUploads.length > 0 || (plain ? !!plain.hasAttachments : false)) && !(plain && !chatId && !plain.guest && live.running) && !(plain && plain.attachmentsUploading) && !attachIo)}
             // No depth control in the composer (roster 2026-10-06 B-3: the plain picker slot is gone — Digby picks
             // depth and models per message); coding sessions keep permission mode in the ⋯ menu. The mic stays.
             rightActions={(<>
@@ -4832,9 +4854,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // passthrough), so don't show the coding variant's steer tooltip.
             // Ticket b54efe5d: "send now" is no longer a mode on this circle —
             // interrupting has its own small button (onInterrupt above).
-            submitTitle={plain ? (live.running
-              ? (chatId ? tComposer('queueMessage') : (plain.guest ? tComposer('queueMessage') : tComposer('waitForAnswer')))
-              : tComposer('sendMessage')) : undefined}
+            submitTitle={(plain?.attachmentsUploading || attachIo)
+              ? tComposer('uploadingAttachments')
+              : plain ? (live.running
+                ? (chatId ? tComposer('queueMessage') : (plain.guest ? tComposer('queueMessage') : tComposer('waitForAnswer')))
+                : tComposer('sendMessage')) : undefined}
             submitPending={steering}
             isStreaming={composerRun.streaming}
             onStop={composerRun.streaming ? () => void stopRun() : undefined}

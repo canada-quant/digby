@@ -31,6 +31,12 @@ export interface ProactiveSettings {
   /** Quiet hours, local: no scheduled pass and no escalation inside [start, end) (wraps midnight). start === end = none. */
   quietStartHour: number;
   quietEndHour: number;
+  /**
+   * Opt-in follow-up auto-drafting: OFF by default so proactive passes never
+   * save unrequested Gmail/Outlook drafts or stage unsolicited draft approval
+   * cards unless the user explicitly enables it.
+   */
+  autoDraftFollowUps: boolean;
 }
 
 export const DEFAULT_PROACTIVE_SETTINGS: Readonly<ProactiveSettings> = Object.freeze({
@@ -42,6 +48,7 @@ export const DEFAULT_PROACTIVE_SETTINGS: Readonly<ProactiveSettings> = Object.fr
   weekdaysOnly: true,
   quietStartHour: 21,
   quietEndHour: 7,
+  autoDraftFollowUps: false,
 });
 
 export const PROACTIVE_LIMITS = Object.freeze({
@@ -178,6 +185,7 @@ export function normalizeProactiveSettings(raw: unknown): ProactiveSettings {
     weekdaysOnly: typeof r.weekdaysOnly === 'boolean' ? r.weekdaysOnly : d.weekdaysOnly,
     quietStartHour: isInt(r.quietStartHour, 0, 23) ? r.quietStartHour : d.quietStartHour,
     quietEndHour: isInt(r.quietEndHour, 0, 23) ? r.quietEndHour : d.quietEndHour,
+    autoDraftFollowUps: typeof r.autoDraftFollowUps === 'boolean' ? r.autoDraftFollowUps : d.autoDraftFollowUps,
   };
 }
 
@@ -214,6 +222,7 @@ export function mergeProactiveSettings(current: ProactiveSettings, patch: Proact
     if (!isInt(patch.quietEndHour, 0, 23)) return { ok: false, error: 'Quiet hours end between 0 and 23.' };
     next.quietEndHour = patch.quietEndHour;
   }
+  if (patch.autoDraftFollowUps !== undefined) next.autoDraftFollowUps = patch.autoDraftFollowUps === true;
   return { ok: true, settings: next };
 }
 

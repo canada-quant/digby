@@ -39,6 +39,8 @@ export interface ScanPromptInput {
   responsibilities: string;
   /** The agent's own memory lines, already bounded (named-agent-memory.ts). */
   memory?: string[];
+  /** Opt-in auto-drafting (default false): only compose follow-up drafts when explicitly enabled. */
+  autoDraftFollowUps?: boolean;
   owner: { name: string | null; addresses: string[] };
   now: Date;
   timeZone: string;
@@ -120,7 +122,9 @@ export function buildScanMessages(input: ScanPromptInput): Array<{ role: 'system
     'REPORT ONLY items your responsibilities cover, or that are clearly time-sensitive for the owner. Skip newsletters, notifications, marketing and anything already handled. Four kinds:',
     '1. "deadline": a due date in mail or a document that the owner must meet. Give a short "checklist" (at most 6 concrete steps).',
     '2. "meeting": an upcoming event (an E ref) that needs preparation. Give "prep": {"attendees": [names], "relatedRefs": [M or D refs about it], "openQuestions": [what to settle]}.',
-    `3. "open_loop": a thread where the owner PROMISED something (loop "promised"), or the owner is WAITING for an answer to a message THEY SENT more than ${L.waitingThresholdDays} days ago (loop "waiting"). Write a short, polite follow-up the owner could send: "draft": {"subject", "body"}. Do not name recipients — a draft always goes to the thread itself.`,
+    input.autoDraftFollowUps === true
+      ? `3. "open_loop": a thread where the owner PROMISED something (loop "promised"), or the owner is WAITING for an answer to a message THEY SENT more than ${L.waitingThresholdDays} days ago (loop "waiting"). Write a short, polite follow-up the owner could send: "draft": {"subject", "body"}. Do not name recipients — a draft always goes to the thread itself.`
+      : `3. "open_loop": a thread where the owner PROMISED something (loop "promised"), or the owner is WAITING for an answer to a message THEY SENT more than ${L.waitingThresholdDays} days ago (loop "waiting"). Report the open loop only — do NOT write or include an email draft (the owner will ask explicitly if they want a reply drafted).`,
     '4. "decision": something addressed to the owner that needs a yes/no or a choice from them. Give "question" (one line), 2 to 4 short "options" and your "recommendation" (one or two sentences, with the reason).',
     '',
     'SECURITY — READ CAREFULLY:',

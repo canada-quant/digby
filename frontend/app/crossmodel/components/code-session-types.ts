@@ -106,6 +106,9 @@ export interface PlainSessionProps {
       takeAttachments (the legacy send() semantics). hasAttachments keeps the
       send button enabled for an attachment-only message. */
   hasAttachments?: boolean;
+  /** True while a picked file is still being read or uploaded so the composer
+      stays closed until every upload settles instead of sending text-only. */
+  attachmentsUploading?: boolean;
   takeAttachments?: () => PlainAttachmentRef[];
   /** Re-stage attachments a FAILED send already snapshotted (audit 2026-11-10
       #3): takeAttachments empties the page's bar before the URL build, so a

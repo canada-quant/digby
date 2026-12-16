@@ -106,7 +106,7 @@ and calendar (and documents, if you choose) and:
 
 - lists deadlines coming up,
 - prepares you for meetings,
-- drafts follow-ups — saved as drafts, never sent without you,
+- surfaces open follow-ups — never drafts or sends emails unless you ask,
 - brings you the decisions only you can make, as questions.
 
 You need Google or Microsoft 365 connected in **Account → Integrations** first. The section shows which

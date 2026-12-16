@@ -289,6 +289,43 @@ describe('titles clip at word boundaries and todo-bound lanes stay distinguishab
     expect(await resolveGoalHalf({ ...row, charterTodoId: null }, null)).toBe('H2H benchmark S3 and S5 shards');
   });
 
+  it('setSupervisorStep and bindCharter use $executeRaw when available so updatedAt is not bumped', async () => {
+    const execRaw = jest.fn(async () => 1);
+    (mockPrisma as any).$executeRaw = execRaw;
+    try {
+      mockPrisma.crossModelChat.findUnique.mockResolvedValueOnce({
+        id: 'sup-raw',
+        title: 'Project Supervisor',
+        titlePinned: false,
+        isSupervisor: false,
+        isProjectSupervisor: true,
+        charterGoalId: null,
+        charterTodoId: null,
+      });
+      const stepRes = await setSupervisorStep('sup-raw', 'sweep', { now: new Date('2026-12-16T10:00:00Z') });
+      expect(stepRes.changed).toBe(true);
+      expect(execRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
+
+      execRaw.mockClear();
+      mockPrisma.crossModelChat.findUnique.mockResolvedValueOnce({
+        id: 'lane-raw',
+        title: 'Lane',
+        titlePinned: false,
+        isSupervisor: false,
+        isProjectSupervisor: false,
+        charterGoalId: null,
+        charterTodoId: null,
+      });
+      const bindRes = await bindCharter('lane-raw', { goalId: 'goal-1', todoId: 'todo-1' });
+      expect(bindRes.bound).toBe(true);
+      expect(execRaw).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
+    } finally {
+      delete (mockPrisma as any).$executeRaw;
+    }
+  });
+
   it('kill switches restore the plain clip, the plain hard cut and the goal-first half', async () => {
     process.env.HARNESS_TITLE_WORD_CLIP_DISABLED = '1';
     expect(clipWords('Push hardened recorder to box (base64 encoded tarball over SSM)')).toBe('Push hardened recorder to box (base64');
