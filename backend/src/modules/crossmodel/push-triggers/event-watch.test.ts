@@ -39,6 +39,7 @@ import {
   runEventWatchRenewalOnce,
   stopEventWatch,
   __resetEventWatchRuntimeForTests,
+  type EventWatchAtomicGate,
   type EventWatchDeps,
   type EventWatchFetch,
   type EventWatchWakeInput,
@@ -757,5 +758,155 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
     expect(h.wakes).toHaveLength(2);
     expect(h.wakes[1].prompt).toContain('debounced event(s) coalesced');
     expect(h.wakes[1].meta).toMatchObject({ trailingDebounce: true, suppressedCount: 1 });
+  });
+
+  it('releases atomicGate dedupe and debounce claims when enqueueWake fails so provider retries succeed', async () => {
+    const h = makeTestHarness();
+    const seenKeys = new Set<string>();
+    const debounceLocks = new Set<string>();
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
+      async claimDebounce(ck) {
+        if (debounceLocks.has(ck)) return false;
+        debounceLocks.add(ck);
+        return true;
+      },
+      async releaseDebounce(ck) { debounceLocks.delete(ck); },
+    };
+
+    let failOnce = true;
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      atomicGate,
+      enqueueWake: async (input) => {
+        if (failOnce) {
+          failOnce = false;
+          return { ok: false, error: 'transient_queue_err' };
+        }
+        h.wakes.push(input);
+        return { ok: true, hookEventId: `he-${h.wakes.length}` };
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    const payload = {
+      body: {
+        value: [{
+          id: 'retry-notif-1',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-retry' },
+        }],
+      },
+    };
+
+    // First delivery fails enqueueWake → claims MUST be released
+    const r1 = await handleMicrosoftPushWebhook(payload, deps);
+    expect(r1).toMatchObject({ status: 202, woken: false, deduped: false, debounced: false });
+    expect(seenKeys.size).toBe(0);
+    expect(debounceLocks.size).toBe(0);
+
+    // Provider retry of the exact same notification succeeds instead of being dropped as deduped!
+    const r2 = await handleMicrosoftPushWebhook(payload, deps);
+    expect(r2).toMatchObject({ status: 202, woken: true, deduped: false });
+    expect(h.wakes).toHaveLength(1);
+  });
+
+  it('re-arms trailing-edge debounce wake when atomicGate claimDebounce denies or enqueueWake fails, and recovers across restarts via renewal sweep', async () => {
+    const h = makeTestHarness();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let denyClaimCount = 1;
+    let failTrailingEnqueueCount = 1;
+    let debounceHeld = false;
+
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey() { return true; },
+      async releaseEventKey() {},
+      async claimDebounce() {
+        if (denyClaimCount > 0) {
+          denyClaimCount -= 1;
+          return false;
+        }
+        if (debounceHeld) return false;
+        debounceHeld = true;
+        return true;
+      },
+      async releaseDebounce() { debounceHeld = false; },
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      atomicGate,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      enqueueWake: async (input) => {
+        if (input.meta?.trailingDebounce && failTrailingEnqueueCount > 0) {
+          failTrailingEnqueueCount -= 1;
+          return { ok: false, error: 'transient_trailing_err' };
+        }
+        h.wakes.push(input);
+        return { ok: true, hookEventId: `he-${h.wakes.length}` };
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    // Event 1: claimDebounce denies once → debounced, persists pendingTrailingSummary & schedules trailing wake #1
+    const r1 = await handleMicrosoftPushWebhook({
+      body: {
+        value: [{
+          id: 'tr-1',
+          subscriptionId: watch.channelId,
+          changeType: 'created',
+          clientState: verificationToken,
+          resourceData: { id: 'msg-t1' },
+        }],
+      },
+    }, deps);
+    expect(r1).toMatchObject({ status: 202, woken: false, debounced: true });
+    expect(scheduled).toHaveLength(1);
+
+    // Trailing wake #1 fires while claimDebounce is denied → must re-arm (#2) instead of dropping
+    denyClaimCount = 1;
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.wakes).toHaveLength(0);
+    expect(scheduled).toHaveLength(2);
+
+    // Trailing wake #2 fires, claims debounce, hits enqueueWake failure → must release claim and re-arm (#3)
+    scheduled[1].fn();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(h.wakes).toHaveLength(0);
+    expect(debounceHeld).toBe(false);
+    expect(scheduled).toHaveLength(3);
+
+    // Simulate process restart clearing in-memory timers, then durable renewal sweep recovers the persisted trailing wake
+    __resetEventWatchRuntimeForTests();
+    h.advanceMs(35_000);
+    await renewExpiringEventWatches(deps);
+    expect(h.wakes).toHaveLength(1);
+    expect(h.wakes[0].prompt).toContain('debounced event(s) coalesced');
   });
 });

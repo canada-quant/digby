@@ -140,7 +140,10 @@ export function verifyInboundEmailAuthHeaders(
 
   const authServId = normalized.slice(0, semi).trim().split(/\s+/)[0] || '';
   const trusted = (opts?.trustedAuthServers ?? []).map((s) => s.trim().toLowerCase()).filter(Boolean);
-  if (trusted.length > 0 && !trusted.includes(authServId)) {
+  if (trusted.length === 0) {
+    return { ok: false, reason: 'no trusted authserv-id configured (set INBOUND_EMAIL_TRUSTED_AUTH_SERVERS)' };
+  }
+  if (!trusted.includes(authServId)) {
     return { ok: false, reason: `untrusted authserv-id: ${authServId}` };
   }
 

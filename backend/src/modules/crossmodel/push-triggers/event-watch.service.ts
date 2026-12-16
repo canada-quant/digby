@@ -101,6 +101,9 @@ export interface StoredEventWatch {
   lastFiredAtMs: number | null;
   recentEventKeys: string[];
   suppressedCount: number;
+  /** Durable trailing-edge summary persisted while events are suppressed inside a debounce window. */
+  pendingTrailingSummary?: string | null;
+  pendingTrailingMeta?: Record<string, unknown> | null;
   createdAt: string;
   updatedAt: string;
   lastRenewedAt: string | null;
@@ -201,8 +204,12 @@ export interface EventWatchWakeInput {
 export interface EventWatchAtomicGate {
   /** Atomically claim an event key for a channel (returns false if already claimed). */
   claimEventKey(channelKey: string, eventKey: string, ttlMs: number): Promise<boolean>;
+  /** Release a previously claimed event key when downstream wake enqueue fails. */
+  releaseEventKey(channelKey: string, eventKey: string): Promise<void>;
   /** Atomically claim the debounce slot for a channel (returns false if already in debounce window). */
   claimDebounce(channelKey: string, ttlMs: number): Promise<boolean>;
+  /** Release a previously claimed debounce slot when downstream wake enqueue fails. */
+  releaseDebounce(channelKey: string): Promise<void>;
 }
 
 export interface EventWatchDeps {
@@ -540,10 +547,13 @@ async function withChannelLock<T>(channelKey: string, fn: () => Promise<T>): Pro
   }
 }
 
+const MAX_TRAILING_REARM_ATTEMPTS = 5;
+
 interface PendingTrailingWake {
   timer: ReturnType<typeof setTimeout>;
   summary: string;
   meta: Record<string, unknown>;
+  attempts: number;
 }
 
 const trailingWakes = new Map<string, PendingTrailingWake>();
@@ -578,6 +588,15 @@ const defaultRedisAtomicGate: EventWatchAtomicGate = {
       return true;
     }
   },
+  async releaseEventKey(channelKey: string, eventKey: string): Promise<void> {
+    if (process.env.JEST_WORKER_ID && !process.env.REDIS_URL) return;
+    try {
+      const { default: redisClient } = await import('../../../config/redis');
+      if (typeof (redisClient as any)?.isReady === 'boolean' && !(redisClient as any).isReady) return;
+      const hash = sha256Hex(`${channelKey}:${eventKey}`);
+      await (redisClient as any).del(`event_watch:seen:${hash}`);
+    } catch { /* best-effort release */ }
+  },
   async claimDebounce(channelKey: string, ttlMs: number): Promise<boolean> {
     if (process.env.JEST_WORKER_ID && !process.env.REDIS_URL) return true;
     try {
@@ -588,6 +607,14 @@ const defaultRedisAtomicGate: EventWatchAtomicGate = {
     } catch {
       return true;
     }
+  },
+  async releaseDebounce(channelKey: string): Promise<void> {
+    if (process.env.JEST_WORKER_ID && !process.env.REDIS_URL) return;
+    try {
+      const { default: redisClient } = await import('../../../config/redis');
+      if (typeof (redisClient as any)?.isReady === 'boolean' && !(redisClient as any).isReady) return;
+      await (redisClient as any).del(`event_watch:debounce:${channelKey}`);
+    } catch { /* best-effort release */ }
   },
 };
 
@@ -1014,6 +1041,14 @@ export async function renewExpiringEventWatches(
         const watch = await d.store.get(entry.provider, entry.channelId);
         if (!watch) return;
         summary.checked++;
+        // Restart durability: flush any persisted trailing debounce wake whose
+        // debounce window elapsed across a process restart.
+        if (
+          (watch.suppressedCount || 0) > 0 &&
+          (watch.lastFiredAtMs === null || now - watch.lastFiredAtMs >= watch.debounceMs)
+        ) {
+          await flushTrailingDebounceWake(watch.provider, watch.channelId, d);
+        }
         if (!shouldRenewEventWatch(watch, now)) return;
         const result = await renewEventWatch(watch.provider, watch.channelId, d);
         if (result && !result.renewalError) summary.renewed++;
@@ -1115,6 +1150,23 @@ export async function listEventWatches(userId: string, deps?: EventWatchDeps): P
 
 // ── Shared dedupe + bounded debounce wake gate ───────────────────────────────
 
+function armTrailingTimer(
+  provider: EventWatchProvider,
+  channelId: string,
+  delayMs: number,
+  summary: string,
+  meta: Record<string, unknown>,
+  attempts: number,
+  d: ReturnType<typeof resolveDeps>,
+): void {
+  const ck = indexKey(provider, channelId);
+  cancelTrailingWake(ck);
+  const timer = d.scheduleTrailingWake(Math.max(1, delayMs), () => {
+    void flushTrailingDebounceWake(provider, channelId, d);
+  });
+  trailingWakes.set(ck, { timer, summary, meta, attempts });
+}
+
 async function flushTrailingDebounceWake(
   provider: EventWatchProvider,
   channelId: string,
@@ -1123,20 +1175,29 @@ async function flushTrailingDebounceWake(
   const ck = indexKey(provider, channelId);
   const pending = trailingWakes.get(ck);
   trailingWakes.delete(ck);
-  if (!pending) return;
 
   await withChannelLock(ck, async () => {
     const current = await d.store.get(provider, channelId);
     if (!current || (current.suppressedCount || 0) <= 0) return;
 
+    const summary = pending?.summary ?? current.pendingTrailingSummary ?? `Pending ${current.provider} event(s) on ${current.resource}`;
+    const meta = pending?.meta ?? current.pendingTrailingMeta ?? {};
+    const attempts = pending?.attempts ?? 0;
+
     const now = d.nowMs();
     const nowIso = new Date(now).toISOString();
+    let claimedDebounce = false;
     if (d.atomicGate) {
-      const claimed = await d.atomicGate.claimDebounce(ck, current.debounceMs);
-      if (!claimed) return;
+      claimedDebounce = await d.atomicGate.claimDebounce(ck, current.debounceMs);
+      if (!claimedDebounce) {
+        if (attempts < MAX_TRAILING_REARM_ATTEMPTS) {
+          armTrailingTimer(provider, channelId, current.debounceMs, summary, meta, attempts + 1, d);
+        }
+        return;
+      }
     }
 
-    const coalescedSummary = `${pending.summary} (${current.suppressedCount} debounced event(s) coalesced)`;
+    const coalescedSummary = `${summary} (${current.suppressedCount} debounced event(s) coalesced)`;
     const prompt = buildPushWakePrompt(current, coalescedSummary);
     const wake = await d
       .enqueueWake({
@@ -1148,17 +1209,27 @@ async function flushTrailingDebounceWake(
           resource: current.resource,
           trailingDebounce: true,
           suppressedCount: current.suppressedCount,
-          ...pending.meta,
+          ...meta,
         },
       })
       .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
 
-    if (!wake.ok) return;
+    if (!wake.ok) {
+      if (claimedDebounce && d.atomicGate) {
+        await d.atomicGate.releaseDebounce(ck);
+      }
+      if (attempts < MAX_TRAILING_REARM_ATTEMPTS) {
+        armTrailingTimer(provider, channelId, current.debounceMs, summary, meta, attempts + 1, d);
+      }
+      return;
+    }
 
     await d.store.put({
       ...current,
       lastFiredAtMs: now,
       suppressedCount: 0,
+      pendingTrailingSummary: null,
+      pendingTrailingMeta: null,
       updatedAt: nowIso,
     });
   });
@@ -1181,8 +1252,8 @@ async function applyDedupeDebounceAndWake(
     const seenSet = new Set(current.recentEventKeys ?? []);
     let freshKeys = eventKeys.filter((k) => k && !seenSet.has(k));
 
+    const claimedKeys: string[] = [];
     if (d.atomicGate && freshKeys.length > 0) {
-      const claimedKeys: string[] = [];
       for (const k of freshKeys) {
         if (await d.atomicGate.claimEventKey(ck, k, EVENT_WATCH_DEDUPE_TTL_MS)) {
           claimedKeys.push(k);
@@ -1201,8 +1272,9 @@ async function applyDedupeDebounceAndWake(
       Number.isFinite(current.lastFiredAtMs) &&
       now - current.lastFiredAtMs < current.debounceMs;
 
+    let claimedDebounce = false;
     if (!inDebounceWindow && d.atomicGate) {
-      const claimedDebounce = await d.atomicGate.claimDebounce(ck, current.debounceMs);
+      claimedDebounce = await d.atomicGate.claimDebounce(ck, current.debounceMs);
       if (!claimedDebounce) inDebounceWindow = true;
     }
 
@@ -1213,6 +1285,8 @@ async function applyDedupeDebounceAndWake(
         cursor: nextCursor ?? current.cursor,
         recentEventKeys: nextRecent,
         suppressedCount: updatedSuppressed,
+        pendingTrailingSummary: summary,
+        pendingTrailingMeta: meta,
         updatedAt: nowIso,
       });
 
@@ -1223,10 +1297,7 @@ async function applyDedupeDebounceAndWake(
       } else {
         const elapsed = current.lastFiredAtMs !== null ? Math.max(0, now - current.lastFiredAtMs) : 0;
         const remainingMs = Math.max(1, current.debounceMs - elapsed);
-        const timer = d.scheduleTrailingWake(remainingMs, () => {
-          void flushTrailingDebounceWake(current.provider, current.channelId, d);
-        });
-        trailingWakes.set(ck, { timer, summary, meta });
+        armTrailingTimer(current.provider, current.channelId, remainingMs, summary, meta, 0, d);
       }
       return { woken: false, deduped: false, debounced: true };
     }
@@ -1249,7 +1320,15 @@ async function applyDedupeDebounceAndWake(
       .catch((err: any) => ({ ok: false, error: String(err?.message ?? err) }));
 
     if (!wake.ok) {
-      // Do not advance lastFiredAtMs or dedupe keys if wake failed to enqueue.
+      // Release atomic claims so provider retries are never dropped for the TTL.
+      if (d.atomicGate) {
+        for (const k of claimedKeys) {
+          await d.atomicGate.releaseEventKey(ck, k);
+        }
+        if (claimedDebounce) {
+          await d.atomicGate.releaseDebounce(ck);
+        }
+      }
       return { woken: false, deduped: false, debounced: false };
     }
 
@@ -1259,6 +1338,8 @@ async function applyDedupeDebounceAndWake(
       lastFiredAtMs: now,
       recentEventKeys: nextRecent,
       suppressedCount: 0,
+      pendingTrailingSummary: null,
+      pendingTrailingMeta: null,
       updatedAt: nowIso,
     });
     return { woken: true, deduped: false, debounced: false };

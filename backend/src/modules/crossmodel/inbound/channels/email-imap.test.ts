@@ -195,7 +195,34 @@ describe('pollImapMailbox', () => {
 });
 
 describe('IMAP sender authentication (Authentication-Results anti-spoofing)', () => {
-  const baseOpts = { allowedSenders: [] as string[], ownAddresses: ['digby@digby.example.test'], requireAuthResults: true };
+  const baseOpts = {
+    allowedSenders: [] as string[],
+    ownAddresses: ['digby@digby.example.test'],
+    requireAuthResults: true,
+    trustedAuthServers: ['mx.google.com'],
+  };
+
+  it('fails closed when INBOUND_EMAIL_TRUSTED_AUTH_SERVERS is unset even if an attacker supplies a forged topmost Authentication-Results header', () => {
+    const raw = Buffer.from(
+      [
+        'Authentication-Results: x.invalid; dkim=pass header.d=example.com; dmarc=pass header.from=example.com',
+        'From: Owner <owner@example.com>',
+        'Subject: pair 123456',
+        'Message-ID: <spoof-empty-trust@attacker.test>',
+        '',
+        'Forged Authentication-Results with empty trust list',
+      ].join('\r\n'),
+      'utf8',
+    );
+    const res = parseInboundEmail(raw, {
+      allowedSenders: [],
+      ownAddresses: ['digby@digby.example.test'],
+      requireAuthResults: true,
+      trustedAuthServers: [],
+    });
+    expect(res.kind).toBe('ignore');
+    if (res.kind === 'ignore') expect(res.why).toContain('no trusted authserv-id configured');
+  });
 
   it('rejects a spoofed From header with no Authentication-Results header', () => {
     const raw = Buffer.from(
