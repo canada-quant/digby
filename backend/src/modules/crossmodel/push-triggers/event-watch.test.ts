@@ -771,6 +771,7 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
         seenKeys.add(key);
         return true;
       },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
       async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
       async claimDebounce(ck) {
         if (debounceLocks.has(ck)) return false;
@@ -829,13 +830,20 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
   it('re-arms trailing-edge debounce wake when atomicGate claimDebounce denies or enqueueWake fails, and recovers across restarts via renewal sweep', async () => {
     const h = makeTestHarness();
     const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    const seenKeys = new Set<string>();
     let denyClaimCount = 1;
     let failTrailingEnqueueCount = 1;
     let debounceHeld = false;
 
     const atomicGate: EventWatchAtomicGate = {
-      async claimEventKey() { return true; },
-      async releaseEventKey() {},
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
+      async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
       async claimDebounce() {
         if (denyClaimCount > 0) {
           denyClaimCount -= 1;
@@ -937,6 +945,7 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
         seenKeys.add(key);
         return true;
       },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
       async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
       async claimDebounce(ck) {
         if (debounceLocks.has(ck)) return false;
@@ -1040,6 +1049,7 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
         seenKeys.add(key);
         return true;
       },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
       async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
       async claimDebounce(ck) {
         if (debounceLocks.has(ck)) return false;
@@ -1088,10 +1098,438 @@ describe('Event-watch concurrency, Graph repeated updates, and trailing-edge deb
     expect(h.wakes).toHaveLength(2);
     expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
 
-    // Restart recovery sweep runs: atomicGate sees trailingKey already claimed, clears stale pending state, and enqueues ZERO duplicates!
+    // Restart recovery sweep runs: atomicGate sees trailingKey already marked delivered, clears stale pending state, and enqueues ZERO duplicates!
     debounceLocks.clear();
     __resetEventWatchRuntimeForTests();
     await renewExpiringEventWatches(deps);
+    expect(h.wakes).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
+  });
+
+  it('never creates a stale pre-enqueue trailing key claim on enqueueWake failure or lost release, so recovery delivers the wake', async () => {
+    const h = makeTestHarness();
+    const seenKeys = new Set<string>();
+    const debounceLocks = new Set<string>();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let enqueueAttempts = 0;
+
+    // Simulate Redis release calls silently failing/swallowing errors (as defaultRedisAtomicGate does on blip).
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
+      async releaseEventKey() { /* intentionally lost release */ },
+      async claimDebounce(ck) {
+        if (debounceLocks.has(ck)) return false;
+        debounceLocks.add(ck);
+        return true;
+      },
+      async releaseDebounce() { /* intentionally lost release; expires via TTL */ },
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      atomicGate,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      enqueueWake: async (input) => {
+        if (input.meta?.trailingDebounce) {
+          enqueueAttempts += 1;
+          // Attempt 1 throws (simulating pre-enqueue crash / transport abort); Attempt 2 returns ok:false.
+          if (enqueueAttempts === 1) throw new Error('aborted_before_delivery');
+          if (enqueueAttempts === 2) return { ok: false, error: 'transient_enqueue_error' };
+        }
+        h.wakes.push(input);
+        return { ok: true, hookEventId: `he-${h.wakes.length}` };
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    // Event 1 opens debounce window; Event 2 debounces and arms trailing timer.
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'stale-1', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm1' } }] },
+    }, deps);
+    h.advanceMs(5_000);
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'stale-2', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm2' } }] },
+    }, deps);
+    expect(scheduled).toHaveLength(1);
+
+    // Attempt 1 throws before delivering; NO trailing key may exist in seenKeys, and persisted batch MUST survive.
+    debounceLocks.clear();
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(enqueueAttempts).toBe(1);
+    expect([...seenKeys].some((k) => k.includes(':trailing:'))).toBe(false);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
+    expect(scheduled).toHaveLength(2);
+
+    // Debounce TTL expires; Attempt 2 returns ok:false with lost release — STILL no trailing key!
+    debounceLocks.clear();
+    h.advanceMs(30_000);
+    scheduled[1].fn();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(enqueueAttempts).toBe(2);
+    expect([...seenKeys].some((k) => k.includes(':trailing:'))).toBe(false);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
+
+    // Simulate process restart + debounce TTL expiry: renewal sweep delivers the wake cleanly (never discarded!).
+    debounceLocks.clear();
+    __resetEventWatchRuntimeForTests();
+    h.advanceMs(30_000);
+    await renewExpiringEventWatches(deps);
+    expect(enqueueAttempts).toBe(3);
+    expect(h.wakes).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
+  });
+
+  it('preserves a concurrent debounced write (suppressedCount, cursor, recentEventKeys, summary) that arrives while trailing enqueueWake is awaited', async () => {
+    const h = makeTestHarness();
+    const seenKeys = new Set<string>();
+    const debounceLocks = new Set<string>();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+
+    let releaseFirstTrailingEnqueue!: () => void;
+    let trailingEnqueueStarted!: () => void;
+    const firstTrailingStartedP = new Promise<void>((r) => { trailingEnqueueStarted = r; });
+    const firstTrailingGateP = new Promise<void>((r) => { releaseFirstTrailingEnqueue = r; });
+    let trailingCalls = 0;
+
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
+      async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
+      async claimDebounce(ck) {
+        if (debounceLocks.has(ck)) return false;
+        debounceLocks.add(ck);
+        return true;
+      },
+      async releaseDebounce(ck) { debounceLocks.delete(ck); },
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      atomicGate,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+      enqueueWake: async (input) => {
+        if (input.meta?.trailingDebounce) {
+          trailingCalls += 1;
+          if (trailingCalls === 1) {
+            trailingEnqueueStarted();
+            await firstTrailingGateP;
+          }
+        }
+        h.wakes.push(input);
+        return { ok: true, hookEventId: `he-${h.wakes.length}` };
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'gmail',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      topicName: 'projects/demo/topics/gmail-push',
+      accountEmail: 'alice@example.com',
+      debounceMs: 30_000,
+    }, deps);
+
+    const makeGmailReq = (historyId: string, messageId: string) => ({
+      headers: { authorization: `Bearer ${verificationToken}` },
+      body: {
+        message: {
+          messageId,
+          data: Buffer.from(JSON.stringify({ emailAddress: 'alice@example.com', historyId })).toString('base64'),
+        },
+      },
+    });
+
+    // Event 1 wakes immediately (cursor 9001); Event 2 debounces (cursor 9002, suppressedCount 1).
+    await handleGooglePushWebhook(makeGmailReq('9001', 'gm-1'), deps);
+    h.advanceMs(5_000);
+    await handleGooglePushWebhook(makeGmailReq('9002', 'gm-2'), deps);
+    expect(scheduled).toHaveLength(1);
+
+    // Instance A begins flushing Event 2 and pauses inside enqueueWake while holding debounce.
+    debounceLocks.clear();
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await firstTrailingStartedP;
+
+    // While Instance A awaits enqueueWake, Instance B receives Event 3 (cursor 9003) on another process
+    // (outside Instance A's process-local withChannelLock). Simulate Instance B persisting its debounced write.
+    h.advanceMs(2_000);
+    const rowMidFlight = (await h.store.get('gmail', watch.channelId))!;
+    await h.store.put({
+      ...rowMidFlight,
+      cursor: '9003',
+      recentEventKeys: ['gmail-msg:gm-3', 'gmail-hist:9003', ...rowMidFlight.recentEventKeys],
+      suppressedCount: rowMidFlight.suppressedCount + 1,
+      pendingTrailingSummary: 'New Gmail activity for alice@example.com (historyId 9003)',
+      pendingTrailingMeta: { emailAddress: 'alice@example.com', historyId: '9003', messageId: 'gm-3' },
+      pendingTrailingUpdatedAt: new Date(h.deps.nowMs!()).toISOString(),
+      updatedAt: new Date(h.deps.nowMs!()).toISOString(),
+    });
+
+    // Release Instance A's enqueueWake — its clearing write MUST re-read and preserve Event 3!
+    releaseFirstTrailingEnqueue();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const afterFirstFlush = (await h.store.get('gmail', watch.channelId))!;
+    expect(h.wakes).toHaveLength(2);
+    expect(afterFirstFlush.suppressedCount).toBe(1);
+    expect(afterFirstFlush.cursor).toBe('9003');
+    expect(afterFirstFlush.recentEventKeys).toContain('gmail-hist:9003');
+    expect(afterFirstFlush.pendingTrailingSummary).toContain('9003');
+    expect(scheduled).toHaveLength(2); // Re-armed trailing timer for preserved Event 3
+
+    // The re-armed trailing timer flushes Event 3 cleanly!
+    debounceLocks.clear();
+    h.advanceMs(30_000);
+    scheduled[1].fn();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(h.wakes).toHaveLength(3);
+    expect(h.wakes[2].prompt).toContain('9003');
+    expect((await h.store.get('gmail', watch.channelId))?.suppressedCount).toBe(0);
+  });
+
+  it('derives trailingKey exclusively from persisted state so workers with divergent in-memory summaries deduplicate identically even after channel updatedAt changes', async () => {
+    const h = makeTestHarness();
+    const seenKeys = new Set<string>();
+    const debounceLocks = new Set<string>();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let failNextPut = false;
+
+    const flakyStore = {
+      get: h.store.get.bind(h.store),
+      async put(w: any) {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('worker_a_clear_failed');
+        }
+        return h.store.put(w);
+      },
+      delete: h.store.delete.bind(h.store),
+      listIndex: h.store.listIndex.bind(h.store),
+    };
+
+    const atomicGate: EventWatchAtomicGate = {
+      async claimEventKey(ck, k) {
+        const key = `${ck}:${k}`;
+        if (seenKeys.has(key)) return false;
+        seenKeys.add(key);
+        return true;
+      },
+      async hasEventKey(ck, k) { return seenKeys.has(`${ck}:${k}`); },
+      async releaseEventKey(ck, k) { seenKeys.delete(`${ck}:${k}`); },
+      async claimDebounce(ck) {
+        if (debounceLocks.has(ck)) return false;
+        debounceLocks.add(ck);
+        return true;
+      },
+      async releaseDebounce(ck) { debounceLocks.delete(ck); },
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      store: flakyStore,
+      atomicGate,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    // Event 1 opens debounce window; Event 2 arms Worker A's in-memory timer with summary for Event 2.
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'div-1', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm1' } }] },
+    }, deps);
+    h.advanceMs(5_000);
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'div-2', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm2' } }] },
+    }, deps);
+    expect(scheduled).toHaveLength(1);
+
+    // Worker B (remote instance) debounces Event 3, updating persisted pendingTrailingSummary & pendingTrailingUpdatedAt
+    // while Worker A's in-memory timer still holds Event 2's stale summary.
+    h.advanceMs(5_000);
+    const persisted = (await h.store.get('microsoft_graph', watch.channelId))!;
+    await h.store.put({
+      ...persisted,
+      suppressedCount: 2,
+      pendingTrailingSummary: 'Worker B latest summary (Event 3)',
+      pendingTrailingUpdatedAt: new Date(h.deps.nowMs!()).toISOString(),
+      updatedAt: new Date(h.deps.nowMs!()).toISOString(),
+    });
+
+    // Worker A's timer fires: enqueues using persisted Worker B summary, marks trailingKey delivered, and fails clearing write.
+    debounceLocks.clear();
+    failNextPut = true;
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(h.wakes).toHaveLength(2);
+    expect(h.wakes[1].prompt).toContain('Worker B latest summary (Event 3)');
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(2);
+
+    // Even if unrelated channel metadata bumps `updatedAt` (e.g. renewal), `pendingTrailingUpdatedAt` keeps trailingKey stable!
+    h.advanceMs(5_000);
+    const rowAfterFail = (await h.store.get('microsoft_graph', watch.channelId))!;
+    await h.store.put({ ...rowAfterFail, updatedAt: new Date(h.deps.nowMs!()).toISOString() });
+
+    // Worker B / renewal sweep runs with no matching local timer entry: computes the EXACT same key, clears state, ZERO duplicate wake!
+    debounceLocks.clear();
+    __resetEventWatchRuntimeForTests();
+    await renewExpiringEventWatches(deps);
+    expect(h.wakes).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
+  });
+
+  it('falls back to at-least-once recovery without dropping wakes when atomicGate is null and post-enqueue clear fails', async () => {
+    const h = makeTestHarness();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let failNextPut = false;
+
+    const flakyStore = {
+      get: h.store.get.bind(h.store),
+      async put(w: any) {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('null_gate_clear_failed');
+        }
+        return h.store.put(w);
+      },
+      delete: h.store.delete.bind(h.store),
+      listIndex: h.store.listIndex.bind(h.store),
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      store: flakyStore,
+      atomicGate: null,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'ng-1', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm1' } }] },
+    }, deps);
+    h.advanceMs(5_000);
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'ng-2', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm2' } }] },
+    }, deps);
+
+    failNextPut = true;
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(h.wakes).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
+
+    // With atomicGate: null, restart recovery re-delivers (at-least-once) and clears cleanly once store recovers.
+    __resetEventWatchRuntimeForTests();
+    await renewExpiringEventWatches(deps);
+    expect(h.wakes).toHaveLength(3);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
+  });
+
+  it('re-arms trailing timer on attempt budget when store.get transiently rejects inside the timer callback', async () => {
+    const h = makeTestHarness();
+    const scheduled: Array<{ delayMs: number; fn: () => void }> = [];
+    let failNextGet = false;
+
+    const flakyStore = {
+      async get(p: any, id: string) {
+        if (failNextGet) {
+          failNextGet = false;
+          throw new Error('transient_store_read_error');
+        }
+        return h.store.get(p, id);
+      },
+      put: h.store.put.bind(h.store),
+      delete: h.store.delete.bind(h.store),
+      listIndex: h.store.listIndex.bind(h.store),
+    };
+
+    const deps: EventWatchDeps = {
+      ...h.deps,
+      store: flakyStore,
+      atomicGate: null,
+      scheduleTrailingWake: (delayMs, fn) => {
+        scheduled.push({ delayMs, fn });
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      },
+    };
+
+    const { watch, verificationToken } = await registerEventWatch({
+      provider: 'microsoft_graph',
+      userId: USER_ID,
+      targetChatId: CHAT_ID,
+      resource: 'mail',
+      debounceMs: 30_000,
+    }, deps);
+
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'get-err-1', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm1' } }] },
+    }, deps);
+    h.advanceMs(5_000);
+    await handleMicrosoftPushWebhook({
+      body: { value: [{ id: 'get-err-2', subscriptionId: watch.channelId, changeType: 'created', clientState: verificationToken, resourceData: { id: 'm2' } }] },
+    }, deps);
+    expect(scheduled).toHaveLength(1);
+
+    // Timer #1 hits store.get failure → must NOT throw unhandled rejection and MUST re-arm Timer #2.
+    failNextGet = true;
+    h.advanceMs(25_000);
+    scheduled[0].fn();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(h.wakes).toHaveLength(1);
+    expect(scheduled).toHaveLength(2);
+    expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(1);
+
+    // Timer #2 succeeds and delivers the coalesced wake cleanly.
+    h.advanceMs(5_000);
+    scheduled[1].fn();
+    await new Promise((r) => setTimeout(r, 25));
     expect(h.wakes).toHaveLength(2);
     expect((await h.store.get('microsoft_graph', watch.channelId))?.suppressedCount).toBe(0);
   });
