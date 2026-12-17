@@ -209,4 +209,30 @@ describe('agent loop × user MCP servers (ticket e294f9a4)', () => {
     expect(toolNamesOf(mockRunModelTurn.mock.calls[0])).not.toContain('mcp_linear_list_issues');
     expect(mockMcpExecute).not.toHaveBeenCalled();
   });
+
+  // Security regression: peerResearch chat peers (consult_checkers / Dig-deeper
+  // legs) must get a strictly READ-ONLY user-MCP surface even when a server
+  // opted into machineWrites.
+  it('a peerResearch chat peer NEVER sees a machineWrites write tool: read-only mcp_ tools still pass, and a by-name write call is refused', async () => {
+    const WRITE_SCHEMA = {
+      type: 'function' as const,
+      function: { name: 'mcp_linear_create_issue', description: '[MCP · Linear · write] Create an issue', parameters: { type: 'object', properties: { title: { type: 'string' } } } },
+    };
+    mockLoadUserMcpRunTools.mockResolvedValue({
+      ...runTools(),
+      schemas: [MCP_SCHEMA, WRITE_SCHEMA],
+      names: new Set(['mcp_linear_list_issues', 'mcp_linear_create_issue']),
+    });
+    const writeTurn = { content: '', reasoning: 'file it', toolCalls: [{ id: 'w1', name: 'mcp_linear_create_issue', arguments: JSON.stringify({ title: 'x' }) }], finishReason: 'tool_calls' };
+    mockRunModelTurn.mockResolvedValueOnce(writeTurn).mockResolvedValue(FINAL);
+    const r = await runChatWorker({ ...makeInput(), peerResearch: true }, 'cross_checker');
+    expect(r.finalText).toBe(FINAL.content);
+    expect(mockLoadUserMcpRunTools).toHaveBeenCalledWith('user-1', { machine: true });
+    const first = mockRunModelTurn.mock.calls[0];
+    expect(toolNamesOf(first)).toContain('mcp_linear_list_issues');
+    expect(toolNamesOf(first)).not.toContain('mcp_linear_create_issue');
+    expect(JSON.stringify(mockRunModelTurn.mock.calls[1][1])).toContain('mcp_linear_create_issue');
+    expect(JSON.stringify(mockRunModelTurn.mock.calls[1][1])).toMatch(/did not execute|not in your tool list|not permitted for your role/);
+    expect(mockMcpExecute).not.toHaveBeenCalled();
+  });
 });

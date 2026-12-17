@@ -66,7 +66,7 @@ export function ReflectionCouncilPanel() {
           <span className="text-xs font-semibold inline-flex items-center gap-1.5"><Users className="size-3.5 text-brand-accent" /> Reflection council</span>
           <p className="text-[11px] text-muted-foreground mt-0.5">
             Frontier models are never picked automatically. When an agent fails repeatedly it writes a reflection and asks 1–3 frontier models of its choosing for advice; it keeps its own model. This list is who the harness asks when the agent ignores that step (at most {view.maxPerRun} councils per run, {view.sessionDailyCap} per session a day). Empty = the first {view.maxModels} frontier models by vendor.
-            {view.disabled && <span className="text-warning"> FRONTIER_REFLECTION_COUNCIL_DISABLED is set on this instance — agents use the Double Checker instead.</span>}
+            {view.disabled && <span className="text-warning"> FRONTIER_REFLECTION_COUNCIL_DISABLED is set on this instance — agents fall back to the configured Checker models instead.</span>}
           </p>
         </div>
         {dirty && (
@@ -81,7 +81,7 @@ export function ReflectionCouncilPanel() {
       </div>
 
       {view.candidates.length === 0 ? (
-        <p className="text-[11px] text-muted-foreground">No frontier model is configured on this instance (add one under Endpoints) — agents fall back to the Double Checker.</p>
+        <p className="text-[11px] text-muted-foreground">No frontier model is configured on this instance (add one under Endpoints) — agents fall back to the configured Checker models.</p>
       ) : draft.length === 0 ? (
         <p className="text-[11px] text-muted-foreground">Default: {view.defaults.join(', ') || 'none'}</p>
       ) : (

@@ -522,6 +522,11 @@ export class ChatAgentSSEAdapter {
     }
   }
 
+  /** Public entry point for peers/colleagues to propagate verified web URLs into Sources pills. */
+  harvestToolSources(name: string, result: any): void {
+    this.onToolResult(name, result);
+  }
+
   private onToolResult(name: string, result: any): void {
     // Collect source URLs (first few per result) for complete.sources.
     // Filter BEFORE counting toward the caps: tool results often LEAD with

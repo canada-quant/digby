@@ -218,20 +218,20 @@ describe('the Double Checker must not be the lead\'s OWN model (digby.example.te
 });
 
 describe('Dig deeper — next rung, chips, ETA', () => {
-  it('nextRungForMessage: unchecked → verify; checked → research; council / research-escalated / deeper-findings → none', () => {
-    expect(nextRungForMessage({ mode: 'single_thinking' })).toBe('verify');
+  it('nextRungForMessage: any non-research answer escalates in 1 step straight to research; council / research-escalated / deeper-findings → none', () => {
+    expect(nextRungForMessage({ mode: 'single_thinking' })).toBe('research');
     expect(nextRungForMessage({ mode: 'thinking' })).toBe('research');
     expect(nextRungForMessage({ mode: 'deep_research' })).toBeNull();
-    expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false } } })).toBe('verify');
+    expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false } } })).toBe('research');
     expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: true, source: 'gate_act' } } })).toBe('research');
-    expect(nextRungForMessage({ depth: { plan: { preset: 'thinking', spawnChecker: false, source: 'gate_act' } } })).toBe('verify');
+    expect(nextRungForMessage({ depth: { plan: { preset: 'thinking', spawnChecker: false, source: 'gate_act' } } })).toBe('research');
     expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false }, escalations: [{ rung: 'verify', at: 'x' }] } })).toBe('research');
     expect(nextRungForMessage({ depth: { plan: { preset: 'thinking', spawnChecker: true }, escalations: [{ rung: 'research', at: 'x' }] } })).toBeNull();
     expect(nextRungForMessage({ kind: DEEPER_FINDINGS_KIND, mode: 'thinking' })).toBeNull();
-    expect(nextRungForMessage(null)).toBe('verify');
+    expect(nextRungForMessage(null)).toBe('research');
   });
   it('nextRungForPlan mirrors it for the chip at finalize', () => {
-    expect(nextRungForPlan(plan({ preset: 'single_thinking', spawnChecker: false }))).toBe('verify');
+    expect(nextRungForPlan(plan({ preset: 'single_thinking', spawnChecker: false }))).toBe('research');
     expect(nextRungForPlan(plan())).toBe('research');
     expect(nextRungForPlan(plan({ preset: 'deep_research', spawnChecker: false }))).toBeNull();
     // Audit 2026-09-26 (routing-unify-3): a gate `council:'background'` is NOT a council that ran — the research chip stays.
@@ -272,16 +272,16 @@ describe('Dig deeper — next rung, chips, ETA', () => {
     expect(escalationPlan('verify', 90_000)).toMatchObject({ preset: 'thinking', spawnChecker: true, checkerWaitMs: 90_000, leadEffort: 'max', council: 'none', source: 'escalation' });
     expect(escalationPlan('research', 90_000)).toMatchObject({ preset: 'deep_research', spawnChecker: false, council: 'background', leadEffort: 'max', source: 'escalation' });
     expect(escalationUserNote('verify')).toMatch(/DIG DEEPER/);
-    expect(escalationUserNote('research')).toMatch(/council/);
+    expect(escalationUserNote('research')).toMatch(/multi-model autonomous research/);
   });
 
-  it('escalationUserNote: the research rung carries the ambition-map depth mandate; the verify rung stays a verification note (map A1, 2026-10-15)', () => {
-    // docs/AMBITIOUS_PROMPTING_MAP_2026-10-15.md §2 A1 (tranche 2 of the §7 sequencing):
-    // the research rung's harness note is the essay's depth moment — verify against
-    // PRIMARY SOURCES and challenge ASSUMPTIONS, not just re-check facts. The verify
-    // rung is deliberately untouched: it is the outside judge (Double Checker + live
-    // evidence), and the map scopes the depth language to the research rung only.
-    expect(escalationUserNote('research')).toContain('[DIG DEEPER — the user asked for a deeper look at your earlier answer to this question. Lead the research council on it now: verify the earlier answer\'s key claims against primary sources, challenge its underlying assumptions (not just its facts), correct what was wrong, add what was missing. Write "Deeper findings" as a complete stand-alone answer.]');
+  it('escalationUserNote: the research rung carries the ambition-map depth mandate + autonomous parallel team instruction; the verify rung stays a verification note (map A1, 2026-10-15)', () => {
+    const researchNote = escalationUserNote('research');
+    expect(researchNote).toContain('[DIG DEEPER — the user asked for full multi-model autonomous research');
+    expect(researchNote).toContain('collect_research_reports');
+    expect(researchNote).toContain('primary sources');
+    expect(researchNote).toContain('challenge underlying assumptions');
+    expect(researchNote).toContain('"Deeper findings"');
     // the verify rung keeps its re-verification shape — no assumptions mandate leaked into it
     expect(escalationUserNote('verify')).toContain('Re-verify its key claims with live evidence');
     expect(escalationUserNote('verify')).not.toMatch(/assumption/i);
@@ -473,27 +473,27 @@ describe('roster 2026-10-06 A-4 — Dig-deeper rungs as LANE steps (quick / stan
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const w = require('./compute-policy-wiring') as typeof import('./compute-policy-wiring');
   afterEach(() => { delete process.env.LANE_RUNGS_DISABLED; });
-  it('planLane: the plan\'s own lane, else the preset alias; nextLaneRung climbs one lane', () => {
+  it('planLane: the plan\'s own lane, else the preset alias; nextLaneRung escalates any non-research lane straight to research', () => {
     expect(w.planLane({ preset: 'single_thinking', spawnChecker: false, lane: 'quick' })).toBe('quick');
     expect(w.planLane({ preset: 'single_thinking', spawnChecker: false })).toBe('standard');
     expect(w.planLane({ preset: 'thinking', spawnChecker: true })).toBe('checked');
     expect(w.planLane({ preset: 'deep_research', spawnChecker: false })).toBe('research');
     expect(w.planLane(null)).toBe('standard');
-    expect(w.nextLaneRung('quick')).toBe('verify');
-    expect(w.nextLaneRung('standard')).toBe('verify');
+    expect(w.nextLaneRung('quick')).toBe('research');
+    expect(w.nextLaneRung('standard')).toBe('research');
     expect(w.nextLaneRung('checked')).toBe('research');
     expect(w.nextLaneRung('research')).toBeNull();
   });
-  it('a lane-governed row reads its LANE: standard ⇒ verify, checked ⇒ research, research ⇒ none; a spent verify moves a standard row to research', () => {
-    expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'turn_plan' } } })).toBe('verify');
+  it('a lane-governed row escalates directly to research unless already research', () => {
+    expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'turn_plan' } } })).toBe('research');
     expect(nextRungForMessage({ depth: { plan: { preset: 'thinking', spawnChecker: true, lane: 'checked', source: 'turn_plan' } } })).toBe('research');
     expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'lane_fail_open' }, escalations: [{ rung: 'verify', at: 'x' }] } })).toBe('research');
-    expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false, lane: 'quick' } } })).toBe('verify');
-    expect(nextRungForPlan(plan({ preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'turn_plan' }))).toBe('verify');
+    expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false, lane: 'quick' } } })).toBe('research');
+    expect(nextRungForPlan(plan({ preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'turn_plan' }))).toBe('research');
     expect(nextRungForPlan(plan({ preset: 'thinking', spawnChecker: true, lane: 'checked', source: 'turn_plan' }))).toBe('research');
     expect(nextRungForPlan(plan({ preset: 'deep_research', spawnChecker: false, lane: 'research' }))).toBeNull();
   });
-  it('the rung plans record the lane they run (verify = checked, research = research); LANE_RUNGS_DISABLED=1 drops it and reads the preset again', () => {
+  it('the rung plans record the lane they run (verify = checked, research = research); LANE_RUNGS_DISABLED=1 drops lane stamping while keeping 1-step research escalation', () => {
     expect(escalationPlan('verify', 90_000).lane).toBe('checked');
     expect(escalationPlan('research', 90_000).lane).toBe('research');
     process.env.LANE_RUNGS_DISABLED = '1';
@@ -501,7 +501,7 @@ describe('roster 2026-10-06 A-4 — Dig-deeper rungs as LANE steps (quick / stan
     expect(escalationPlan('verify', 90_000).lane).toBeUndefined();
     expect(nextRungForMessage({ mode: 'thinking' })).toBe('research');
     expect(nextRungForMessage({ depth: { plan: { preset: 'single_thinking', spawnChecker: false }, escalations: [{ rung: 'verify', at: 'x' }] } })).toBe('research');
-    expect(nextRungForPlan(plan({ preset: 'single_thinking', spawnChecker: false }))).toBe('verify');
+    expect(nextRungForPlan(plan({ preset: 'single_thinking', spawnChecker: false }))).toBe('research');
   });
   it('depthMetadataFor persists a lane-governed plan\'s lane + source', () => {
     const m = depthMetadataFor(plan({ preset: 'single_thinking', spawnChecker: false, lane: 'standard', source: 'turn_plan' }), depthBudgetFor(plan({ preset: 'single_thinking', spawnChecker: false })));

@@ -154,10 +154,10 @@ export function renderWorkHits(hits: WorkSearchHit[], query: string): string {
 }
 
 /** Is the tool offered on this run? A signed-in adult's chat lead, on an instance with work sync, with at least one source in reach. Never throws. */
-export async function workFilesToolOffered(opts: { userId?: string | null; sessionId?: string | null; role?: string | null }): Promise<boolean> {
+export async function workFilesToolOffered(opts: { userId?: string | null; sessionId?: string | null; role?: string | null; peerResearch?: boolean }): Promise<boolean> {
   try {
     if (!workSyncAvailable()) return false;
-    if (opts.role) return false;
+    if (opts.role && !opts.peerResearch) return false;
     const userId = String(opts.userId ?? '');
     if (!userId || userId === 'anonymous' || userId.startsWith('anon-') || String(opts.sessionId ?? '').startsWith('anon-')) return false;
     if (await isChild(userId)) return false;

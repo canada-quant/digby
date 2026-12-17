@@ -122,11 +122,11 @@ async function isChildAccount(userId: string): Promise<boolean | null> {
  * switch, a guest, a worker — then the container runtime (the coding plane's
  * memoized probe) — then the account (one indexed read).
  */
-export async function codeInterpreterOffer(input: { userId?: string | null; sessionId: string; role?: string | null }): Promise<CodeInterpreterOffer> {
+export async function codeInterpreterOffer(input: { userId?: string | null; sessionId: string; role?: string | null; peerResearch?: boolean }): Promise<CodeInterpreterOffer> {
   try {
     if (codeInterpreterDisabled()) return { offered: false, reason: 'disabled' };
     if (isGuestUserId(input.userId) || String(input.sessionId ?? '').startsWith('anon-')) return { offered: false, reason: 'guest' };
-    if (input.role) return { offered: false, reason: 'worker' };
+    if (input.role && !input.peerResearch) return { offered: false, reason: 'worker' };
     if (!(await chatPythonSandboxAvailable())) return { offered: false, reason: 'no_sandbox' };
     const child = await isChildAccount(String(input.userId));
     if (child === null) return { offered: false, reason: 'lookup_failed' };

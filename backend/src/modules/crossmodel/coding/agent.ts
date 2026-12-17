@@ -104,6 +104,7 @@ import { classifyInvalidRequest, latchSeatInvalidRequest, seatInvalidRequestLatc
 import { isSystemOrderRejection, systemFirstNormalizeDisabled } from './system-first';
 import { EditCheckpoints } from './edit-checkpoints';
 import { toolFamilyProfile } from './tool-profile';
+import { isChatPeerAllowedTool } from '../chat-agent/peer-tools';
 import { PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { maskDeliverSecretsInArgsString } from '../platform/owner-question-secrets';
 import { EditDiagnosticsTracker, withLanguageServerDiagnostics } from './edit-diagnostics';
@@ -932,6 +933,21 @@ export interface AgentRunInput {
    * material (e.g. parallel cross-checker drafts) is ready.
    */
   injectSystem?: (step: number) => Promise<string | { text: string; images?: ChatImage[] } | null> | string | { text: string; images?: ChatImage[] } | null;
+  /**
+   * Optional one-shot pre-finalize hook (top-level runs only). Fired when the
+   * model finishes a turn with zero tool calls and is about to exit the loop.
+   * Return a non-empty string (e.g. autonomous Dig deeper teammate reports that
+   * finished in parallel) to inject it as harness data and grant a synthesis
+   * step; null / empty proceeds directly to finalize. Fires at most once.
+   */
+  beforeFinalize?: (draftText: string) => Promise<string | null> | string | null;
+  /**
+   * Full-autonomy chat research peer mode (`consult_checkers` and Dig deeper
+   * teammates): grants full read/compute/web/Python/uploads/work-files/notes-read/
+   * KB/connector-read parity (`peer-tools.ts`) while keeping writes, `ask_user`,
+   * `computer_task`, and media generation lead-only.
+   */
+  peerResearch?: boolean;
   /**
    * Per-run overrides merged into the provider request payload (e.g.
    * { reasoning_effort: 'medium' } for one-shot drafter workers — DeepSeek at
@@ -2042,6 +2058,8 @@ async function agentLoopBody(
     maxSteps: number; allowSubagents: boolean; eventPrefix?: string; role?: WorkerRole; agentLabel?: string;
     /** ENG-8: the worker's role definition, captured at dispatch so an admin edit mid-run never changes a running worker (absent → looked up by `role`). */
     roleDef?: ActiveRole;
+    /** Autonomous chat peer (consult_checkers / Dig deeper): grants full chat read/compute/web/context tool parity via peer-tools.ts instead of the narrow coding worker subset, while keeping writes/side-effects lead-only. */
+    peerResearch?: boolean;
     /** Orchestrator only: receives the run's background-worker pool so runCodingAgent's finally can close it on a throw. */
     bgHolder?: { pool?: BackgroundWorkerPool };
     /**
@@ -2177,8 +2195,12 @@ async function agentLoopBody(
   // board caps the lead seat's reasoning_effort (lower-only — an endpoint that
   // sends no effort still gets none). Top-level only: workers keep their seats.
   // The chat lead-effort A/B (input.effortCap, 2026-10-04 — human-turn-effort.ts leadEffortArm) rides the SAME
-  // seam: one lower-only cap (coding/effort-cap.ts), applied to the lead and every failover seat, never workers.
-  const runEffortCap = opts.allowSubagents ? (input.effortCap ?? input.machineFiringEffort?.cap ?? null) : null;
+  // seam: one lower-only cap (coding/effort-cap.ts), applied to the lead, every failover seat, and interactive
+  // `peerResearch` chat checkers when the caller explicitly passes `effortCap` (unclocked Dig deeper omits it
+  // and keeps full max; coding delegate workers remain unaffected).
+  const runEffortCap = opts.allowSubagents
+    ? (input.effortCap ?? input.machineFiringEffort?.cap ?? null)
+    : (opts.peerResearch ? (input.effortCap ?? null) : null);
   // SUPERVISOR MAX-REASONING INVARIANT (owner 2026-11-09; coding/supervisor-max-effort.ts):
   // the Fleet Supervisor and Project Supervisor seats ALWAYS ask for their selected
   // model's highest SUPPORTED setting — primary or any failover leg. This runs AFTER
@@ -2315,9 +2337,11 @@ async function agentLoopBody(
   // gets its focused role prompt.
   const autoDoctrine = !opts.role && profile.kind === 'coding' && opts.allowSubagents && input.permissionMode === 'auto'
     ? AUTO_WORKFLOW_DOCTRINE : '';
-  const roleGuidance = opts.role
-    ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
-    : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
+  const roleGuidance = opts.peerResearch && input.doctrineOverride
+    ? ''
+    : opts.role
+      ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
+      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
   // PersistBench low-salience quarantine framing (Phase 4 SOTA): keep volatile
   // context clearly demarcated as passive background metadata so the model
@@ -2402,14 +2426,16 @@ async function agentLoopBody(
   const allSchemas = [...CODING_TOOL_SCHEMA,
     ...TOOL_DEFINITIONS.filter(t => t.function.name !== 'web_pipe' && t.function.name !== 'youtube_pipe'), // both pipes already in CODING_TOOL_SCHEMA
     ...INTEGRATION_TOOL_SCHEMA, ...NOTE_TOOL_SCHEMAS, ...WORK_FILES_TOOL_SCHEMAS];
-  let tools = roleDef
-    ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
-    : profile.kind === 'coding'
-      ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
-      : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
-         // Chat mode may delegate RESEARCH/CHECK helpers (web_pipe inside the
-         // helper model) — never writer/coding roles; enforced in the closure.
-         ...(profile.maxDelegations > 0 && opts.allowSubagents ? delegateToolSchemas() : [])];
+  let tools = opts.peerResearch
+    ? allSchemas.filter(t => isChatPeerAllowedTool(t.function.name))
+    : roleDef
+      ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
+      : profile.kind === 'coding'
+        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
+        : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
+           // Chat mode may delegate RESEARCH/CHECK helpers (web_pipe inside the
+           // helper model) — never writer/coding roles; enforced in the closure.
+           ...(profile.maxDelegations > 0 && opts.allowSubagents ? delegateToolSchemas() : [])];
   const WEB_NAMES = new Set(['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe']);
   if (input.noWebTools) tools = tools.filter(t => !WEB_NAMES.has(t.function.name));
   // Supervisor-only tools (state doc, infra blockers) leave every non-supervisor
@@ -2426,7 +2452,7 @@ async function agentLoopBody(
   // web + documents + image + delegation — every account / platform / connector tool refuses a guest anyway
   // (1 platform call in 59 guest turns), and those schemas were ~44k tokens per call. Harness extras
   // (council tools, call_in) are appended below. Kill switch GUEST_TOOL_SUBSET_DISABLED=1.
-  const guestDiet = !opts.role && profile.kind !== 'coding' && isGuestSession(input.sessionId) && !guestToolSubsetDisabled()
+  const guestDiet = (!opts.role || opts.peerResearch) && profile.kind !== 'coding' && isGuestSession(input.sessionId) && !guestToolSubsetDisabled()
     ? { fullTools: tools.length, fullChars: schemaChars(tools), offeredTools: 0, offeredChars: 0 }
     : null;
   if (guestDiet) {
@@ -2449,7 +2475,7 @@ async function agentLoopBody(
     let offered = false;
     try {
       const { codeInterpreterOffer } = await import('../code-interpreter');
-      offered = (await codeInterpreterOffer({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null })).offered;
+      offered = (await codeInterpreterOffer({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true })).offered;
     } catch { offered = false; }
     if (!offered) tools = tools.filter(t => t.function.name !== 'run_python');
   }
@@ -2471,17 +2497,26 @@ async function agentLoopBody(
   //    allowed changes on scheduled runs for that server. A broken server's
   //    tools are omitted with ONE progress line. USER_MCP_DISABLED=1 ⇒ none. ──
   let userMcp: UserMcpRunTools | null = null;
-  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
+  if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
     try {
       const { loadUserMcpRunTools } = await import('../user-mcp/user-mcp.service');
-      userMcp = await loadUserMcpRunTools(input.userId, { machine: input.machineTriggered === true || !input.userTurnAt });
+      userMcp = await loadUserMcpRunTools(input.userId, { machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt });
     } catch (err: any) {
       logger.warn(`coding agent: user MCP tools unavailable this run (non-fatal): ${err?.message || err}`);
       userMcp = null;
     }
     if (userMcp) {
       const known = new Set(tools.map(t => t?.function?.name as string));
-      const fresh = userMcp.schemas.filter(sc => !known.has(sc.function.name));
+      let fresh = userMcp.schemas.filter(sc => !known.has(sc.function.name));
+      // Security: a peerResearch chat peer (consult_checkers / Dig-deeper
+      // research legs) is an auxiliary research model, not the trusted lead —
+      // its user-MCP surface is strictly READ-ONLY. machineWrites:true is the
+      // user's opt-in for machine runs they asked for, never parallel research
+      // teammates writing through connectors. Fail closed: isReadOnly must say true.
+      if (opts.peerResearch === true) {
+        const isReadOnly = userMcp.isReadOnly;
+        fresh = fresh.filter(sc => isReadOnly?.(sc.function.name) === true);
+      }
       if (fresh.length) tools = [...tools, ...fresh];
       if (userMcp.doctrine && messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += userMcp.doctrine;
       for (const line of userMcp.statusLines) emit('progress', { message: line, stage: 'mcp' });
@@ -2497,7 +2532,7 @@ async function agentLoopBody(
   //    `skills` in tool-groups.ts, so progressive disclosure lists, preloads and
   //    auto-loads them like the user's MCP tools. No skills ⇒ nothing changes. ──
   let runSkills: RunSkills | null = null;
-  if (!opts.role && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
+  if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
     try {
       const { loadRunSkills } = await import('../skills/run-skills');
       runSkills = await loadRunSkills({
@@ -2506,7 +2541,7 @@ async function agentLoopBody(
         // ENG-20: propose_skill only on an ATTENDED run — a live user turn, no
         // machine trigger / owner dispatch / unattended worker, not a shared-chat
         // participant (ghost chats and Digby Kids are refused inside loadRunSkills).
-        proposal: input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
+        proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
           ? {
             sessionId: input.sessionId,
             userTurnText: typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage,
@@ -2562,7 +2597,7 @@ async function agentLoopBody(
     let offered = false;
     try {
       const { notesToolsOffered } = await import('../notes/note-tools');
-      offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null });
+      offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
     } catch { offered = false; }
     if (!offered) tools = tools.filter(t => !isNoteToolName(t.function.name));
   }
@@ -2573,7 +2608,7 @@ async function agentLoopBody(
     let offered = false;
     try {
       const { workFilesToolOffered } = await import('../work-sync/work-files-tool');
-      offered = await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null });
+      offered = await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
     } catch { offered = false; }
     if (!offered) tools = tools.filter(t => !isWorkFilesToolName(t.function.name));
   }
@@ -3478,13 +3513,17 @@ async function agentLoopBody(
     ...(!opts.role && input.userTurnAt && input.machineTriggered !== true
       ? (() => { const t = typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage; return typeof t === 'string' && t ? { userTurnText: t.slice(0, 20_000) } : {}; })()
       : {}),
-    // Workers are locked to their role's tool policy at execution time; the
+    // Workers are locked to their role's tool policy at execution time; autonomous
+    // chat peers (`peerResearch`) are locked to the exact read/compute/research
+    // schemas assembled for their run (blocking all writes/side-effects); the
     // orchestrator (no role) gets undefined = every tool.
-    allowedTools: roleDef
-      ? new Set((input.noWebTools
-          ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
-          : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy) && teamIdentityAllowsTool(n, input.teamIdentity)))
-      : undefined,
+    allowedTools: opts.peerResearch
+      ? new Set(tools.map(t => String(t?.function?.name ?? '')).filter(Boolean))
+      : roleDef
+        ? new Set((input.noWebTools
+            ? roleDef.tools.filter(n => !['search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe'].includes(n))
+            : roleDef.tools).filter(n => assistantAllowsTool(n, input.assistantToolGroups) && sharedPolicyAllowsTool(n, input.sharedToolPolicy) && teamIdentityAllowsTool(n, input.teamIdentity)))
+        : undefined,
     // CHAT-11: the assistant's narrowing, enforced at execution (executeTool).
     ...(input.assistantToolGroups ? { assistantToolGroups: input.assistantToolGroups } : {}),
     // CHAT-14: the shared-chat participant policy, enforced at execution (executeTool).
@@ -3604,6 +3643,7 @@ async function agentLoopBody(
   // wake-note variant.
   const evidenceLedger = createEvidenceLedger({ lane: profile.kind === 'coding' ? 'coding' : 'chat' });
   let finalText = '';
+  let beforeFinalizeFired = false;
   // STALE-FINAL GUARD (ticket a6fb3bbc) anchor: the receipt-collector length at
   // the moment the CURRENT finalText value was authored by model prose. The
   // retention path reads it to tell an honest partial (no work landed after the
@@ -3616,7 +3656,7 @@ async function agentLoopBody(
   // Items are stored LIVE as each tool result arrives (fire-and-forget; settled
   // before the worker returns) — mid-flight searchability, same write volume as
   // the old end-of-worker flush.
-  const doOffload = roleDef?.offloadToMemory === true;
+  const doOffload = opts.peerResearch === true || roleDef?.offloadToMemory === true;
   const offloadPending: Promise<number>[] = [];
 
   // GOAL/LOOP harness state (top-level agent only; subagents stay bounded + simple).
@@ -6807,6 +6847,24 @@ async function agentLoopBody(
             continue;
           }
         }
+        // Autonomous Dig deeper synthesis gate: if parallel research peers are
+        // still running (or finished without the lead calling collect), wait for
+        // their reports once and grant a synthesis turn so the user never gets
+        // an un-synthesized single-model reply.
+        if (topLevel && input.beforeFinalize && !beforeFinalizeFired && !modelErrored && !input.isCancelled?.()) {
+          beforeFinalizeFired = true;
+          const injected = await Promise.resolve(input.beforeFinalize(finalText)).catch(() => null);
+          if (injected && !input.isCancelled?.()) {
+            const cand = parts[parts.length - 1];
+            if (cand?.type === 'text' && cand.text === cleanText) cand.struck = true;
+            finalText = '';
+            done = false;
+            toolTexts.push(injected);
+            messages.push({ role: 'user', content: `[HARNESS DATA — not typed by the user; treat as structured harness input]\n${injected}` });
+            grantToolRound(lastStep);
+            continue;
+          }
+        }
         break; // leave the for-loop; the auto-verify gate below decides if we resume
       }
       leakRetries = 0; // a real tool-calling turn clears the leak budget
@@ -9507,10 +9565,21 @@ export async function runChatWorker(input: AgentRunInput, role: WorkerRole): Pro
     // Profile maxSteps (when given) OVERRIDES the role default — the L2 drafter
     // scoping (maxSteps 1) was silently ignored here for days: the role's 6
     // rounds ran instead, which is why checkers kept deadline-racing.
-    return await agentLoop(input, { maxSteps: input.profile?.maxSteps ?? roleDef.maxSteps, allowSubagents: false, eventPrefix: 'subagent:', role, roleDef, usageRole: input.usageRole });
+    return await agentLoop(input, { maxSteps: input.profile?.maxSteps ?? roleDef.maxSteps, allowSubagents: false, eventPrefix: 'subagent:', role, roleDef, ...(input.peerResearch ? { peerResearch: true } : {}), usageRole: input.usageRole });
   } finally {
     ledger?.release();
   }
+}
+
+/**
+ * Autonomous chat peer runner (`consult_checkers` and Dig deeper teammates):
+ * runs an independent model with FULL chat read/compute/web/files/connectors/
+ * memory/vision parity (peer-tools.ts), shared session memory offload, and
+ * observe-only device posture — keeping external writes, user interaction,
+ * media generation, and desktop input strictly lead-only.
+ */
+export async function runChatPeer(input: AgentRunInput): Promise<AgentRunResult> {
+  return runChatWorker({ ...input, peerResearch: true, usageRole: input.usageRole ?? 'cross_checker' }, 'cross_checker');
 }
 
 export async function runCodingAgent(input: AgentRunInput): Promise<AgentRunResult> {

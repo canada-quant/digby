@@ -487,64 +487,56 @@ beforeEach(() => {
 });
 afterAll(() => { for (const k of ENV) delete process.env[k]; });
 
-describe('call_in (roster 2026-10-06 D-2) — offered on an eligible human turn, through the real chat turn', () => {
-  it('a CANARY user on a plain Level 1 turn: the lead carries the call_in tool (both roles) + its doctrine row; one offer row', async () => {
-    mockRosterConfigRow.current = { rosterCanaryUserIds: ['u1'] };
+describe('consult_checkers (autonomous checker models) — offered on every eligible human turn, through the real chat turn', () => {
+  const consultTool = (input: any) => (input?.extraTools ?? []).find((t: any) => t?.schema?.function?.name === 'consult_checkers');
+
+  it('a signed-in human turn carries the consult_checkers tool + its doctrine row without needing a canary gate; records one offer row', async () => {
     await runTurn({ mode: 'single_thinking', chatId: 'chat-ci-1' });
     const input = agentMock.mock.calls[0][0];
-    expect(callInTool(input)?.schema.function.parameters.properties.role.enum).toEqual(['checker', 'colleague']);
-    expect(String(input.doctrineOverride)).toMatch(/## Calling in help \(call_in\)/);
-    expect(metricRows('call_in')[0].meta).toMatchObject({ phase: 'offer', roles: ['checker', 'colleague'], mode: 'canary', canary: true });
+    expect(consultTool(input)?.schema.function.parameters.properties.checks).toBeTruthy();
+    expect(String(input.doctrineOverride)).toMatch(/## Independent Checker Models \(`consult_checkers`\)/);
+    expect(metricRows('call_in')[0].meta).toMatchObject({ phase: 'offer', tool: 'consult_checkers' });
   });
 
-  it('a Level 2 turn whose Double Checker already runs offers only the colleague role (one checker per answer)', async () => {
-    mockRosterConfigRow.current = { callIn: 'act' };
+  it('a Level 2 human turn offers consult_checkers instead of auto-spawning a hardcoded Double Checker', async () => {
     await runTurn({ mode: 'thinking', chatId: 'chat-ci-l2' });
-    expect(callInTool(agentMock.mock.calls[0][0])?.schema.function.parameters.properties.role.enum).toEqual(['colleague']);
+    expect(consultTool(agentMock.mock.calls[0][0])).toBeTruthy();
+    expect(workerMock).not.toHaveBeenCalled();
   });
 
-  it('never offered: the default canary with nobody on it, CALL_IN_DISABLED=1, a supervisor chat, a machine wake, a council turn', async () => {
-    const offered = () => agentMock.mock.calls.map((c: any[]) => !!callInTool(c[0]) || /Calling in help/.test(String(c[0].doctrineOverride)));
-    await runTurn({ mode: 'single_thinking', chatId: 'chat-ci-default' });
-    mockRosterConfigRow.current = { callIn: 'act', rosterCanaryUserIds: ['u1'] };
+  it('never offered when CALL_IN_DISABLED=1, on a supervisor chat, or on a machine wake; council turns carry collect_research_reports + autonomous peers', async () => {
     process.env.CALL_IN_DISABLED = '1';
     await runTurn({ mode: 'single_thinking', chatId: 'chat-ci-ks' });
     delete process.env.CALL_IN_DISABLED;
     await runTurn({ mode: 'single_thinking', chatId: 'chat-ci-wake', machineWake: true, messageOrigin: 'schedule' });
-    await runTurn({ mode: 'deep_research', chatId: 'chat-ci-council' });
     mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
     await runTurn({ mode: 'thinking', chatId: 'chat-ci-sup' });
-    expect(offered().every((o: boolean) => o === false)).toBe(true);
-    expect(agentMock.mock.calls.length).toBeGreaterThanOrEqual(5);
+    const blockedCalls = agentMock.mock.calls.slice(0, 3);
+    expect(blockedCalls.every((c: any[]) => !consultTool(c[0]) && !/Independent Checker Models/.test(String(c[0].doctrineOverride)))).toBe(true);
     expect(metricRows('call_in')).toEqual([]);
-    // the council keeps its own tools
-    expect(agentMock.mock.calls.some((c: any[]) => (c[0].extraTools ?? []).some((t: any) => t?.schema?.function?.name === 'dispatch_colleagues'))).toBe(true);
+
+    // Council / Dig deeper turn launches autonomous peers at t=0 and offers collect_research_reports
+    mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'A proper existing title' }));
+    workerMock.mockImplementation(async () => ({ finalText: 'AUTONOMOUS PEER RESEARCH REPORT' }));
+    await runTurn({ mode: 'deep_research', chatId: 'chat-ci-council' });
+    const councilInput = agentMock.mock.calls[3][0];
+    expect((councilInput.extraTools ?? []).some((t: any) => t?.schema?.function?.name === 'collect_research_reports')).toBe(true);
+    expect(workerMock).toHaveBeenCalled();
   });
 
-  it('the lead CALLS it: one other-family model runs the brief as a read-only peer; its report is the tool result; card + team note + call row record it', async () => {
-    mockRosterConfigRow.current = { callIn: 'act' };
-    // Hermetic candidate field (see the boundary mock above): a keyless runner
-    // must not decide this test — pin pools + catalog so the pick is fixed and
-    // servable regardless of which provider keys this environment happens to
-    // carry. Lead = kimi-k3 (kimi family); field = deepseek + glm + qwen.
-    mockResolveEffectivePools.mockImplementation(async () => ({
-      quick: { role: 'quick', models: [], source: 'seats', dropped: [] },
-      lead: { role: 'lead', models: [], source: 'seats', dropped: [] },
-      checker: { role: 'checker', models: ['deepseek-flash'], source: 'pool', dropped: [] },
-      colleague: { role: 'colleague', models: ['deepseek-flash', 'glm-5.3', 'qwen3.6-27b'], source: 'pool', dropped: [] },
-    }));
+  it('the lead CALLS consult_checkers: an independent other-family peer runs with peerResearch:true; report + checker_1 card + team note + call row record it', async () => {
     mockListChatModelCatalog.mockImplementation(async () => [
-      { spec: 'kimi-k3', family: 'kimi', servable: true },
-      { spec: 'deepseek-flash', family: 'deepseek', servable: true },
-      { spec: 'glm-5.3', family: 'glm', servable: true },
-      { spec: 'qwen3.6-27b', family: 'qwen', servable: true },
+      { spec: 'kimi-k3', family: 'kimi', servable: true, tier: 'strong', vision: true },
+      { spec: 'deepseek-flash', family: 'deepseek', servable: true, tier: 'strong', vision: true },
+      { spec: 'glm-5.3', family: 'glm', servable: true, tier: 'strong', vision: false },
+      { spec: 'qwen3.6-27b', family: 'qwen', servable: true, tier: 'fast', vision: false },
     ] as any);
     let toolOut = '';
     let lead = '';
     agentMock.mockImplementation(async (input: any) => {
       lead = input.model;
-      const t = callInTool(input);
-      toolOut = t ? await t.execute({ role: 'checker', brief: 'verify the 2.1% growth figure' }) : '';
+      const t = consultTool(input);
+      toolOut = t ? await t.execute({ checks: [{ model: 'deepseek-flash', mode: 'independent', brief: 'verify the 2.1% growth figure' }] }) : '';
       return { finalText: 'A'.repeat(500), parts: [] };
     });
     workerMock.mockImplementation(async () => ({ finalText: 'INDEPENDENT ANSWER: 2.1% is right (stats.gov).', parts: [{ type: 'tool_call', name: 'search_engine' }] }));
@@ -552,30 +544,36 @@ describe('call_in (roster 2026-10-06 D-2) — offered on an eligible human turn,
     expect(workerMock).toHaveBeenCalledTimes(1);
     const [w, role] = workerMock.mock.calls[0];
     expect(role).toBe('cross_checker');
-    expect(w.doctrineOverride).toMatch(/CALLED IN mid-answer by Digby's lead/);
+    expect(w.peerResearch).toBe(true);
     expect(w.doctrineOverride).toMatch(/verify the 2\.1% growth figure/);
-    expect(w.profile).toMatchObject({ maxSteps: 6 });
+    expect(w.profile).toMatchObject({ maxSteps: 10 });
     expect(modelFamily(w.model)).not.toBe(modelFamily(lead));
-    expect(toolOut).toMatch(/^\[CALL-IN REPORT — the Double Checker/);
+    expect(toolOut).toContain('Checker 1');
     expect(toolOut).toMatch(/INDEPENDENT ANSWER/);
     const meta = persistedMeta();
-    expect(meta.models.double_checker).toMatchObject({ persona: 'Double Checker', modelUsed: w.model });
-    expect(meta.depth.team.members).toContainEqual({ role: 'checker', model: w.model, via: 'call_in' });
-    expect(meta.depth.team.line).toMatch(/\(called in\)/);
-    expect(metricRows('call_in').map((r: any) => r.meta)).toEqual(expect.arrayContaining([expect.objectContaining({ phase: 'call', outcome: 'ok', role: 'checker', model: w.model })]));
+    expect(meta.models.checker_1).toMatchObject({ persona: 'Checker 1', modelUsed: w.model });
+    expect(meta.depth.team.members).toContainEqual({ role: 'checker', model: w.model, via: 'consult_checkers' });
+    expect(meta.check).toMatchObject({ state: 'checked' });
+    expect(metricRows('call_in').map((r: any) => r.meta)).toEqual(expect.arrayContaining([expect.objectContaining({ phase: 'call', ok: true, model: w.model })]));
     await waitFor(() => rosterPuts('chat-ci-run').length > 0);
     expect(rosterPuts('chat-ci-run')[0][2]).toMatchObject({ sessionLane: 'checked', last: { callIn: { role: 'checker', model: w.model, ok: true }, needLane: 'checked' } });
   });
 });
 
 describe('team note (roster 2026-10-06 D-3)', () => {
-  it('a Level 2 turn: "Checked · <lead> + <checker>" on metadata.depth.team and the complete event; TEAM_NOTE_DISABLED=1 drops it; a machine turn carries none', async () => {
+  it('a turn that consulted a checker writes "Checked · <lead> + <checker>" on metadata.depth.team and complete; TEAM_NOTE_DISABLED=1 drops it; a machine turn carries none', async () => {
+    agentMock.mockImplementationOnce(async (input: any) => {
+      const t = (input?.extraTools ?? []).find((x: any) => x?.schema?.function?.name === 'consult_checkers');
+      await t?.execute({ checks: [{ model: 'auto', mode: 'independent' }] });
+      return { finalText: 'A'.repeat(500), parts: [] };
+    });
+    workerMock.mockImplementationOnce(async () => ({ finalText: 'Verified.', parts: [] }));
     const { events } = await runTurn({ mode: 'thinking', chatId: 'chat-team-1' });
     const team = persistedMeta().depth.team;
     expect(team).toMatchObject({ lane: 'checked' });
     expect(team.line).toMatch(/^Checked · /);
     expect(team.members[0].role).toBe('lead');
-    expect(team.members[1]).toMatchObject({ role: 'checker', via: 'plan' });
+    expect(team.members[1]).toMatchObject({ role: 'checker', via: 'consult_checkers' });
     expect(events.find((e) => e.type === 'complete')?.data.depth.team).toEqual(team);
     process.env.TEAM_NOTE_DISABLED = '1';
     await runTurn({ mode: 'thinking', chatId: 'chat-team-off' });

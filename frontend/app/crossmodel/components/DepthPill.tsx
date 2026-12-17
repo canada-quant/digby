@@ -20,7 +20,7 @@
  */
 
 import { useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, Loader2, Sparkles, Zap } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, Loader2, Sparkles, Telescope, Zap } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
   PILL_TEXT, quotaBlocksResearch, quotaHintFor,
@@ -66,10 +66,20 @@ export function DepthPill({ state, previousContent, currentContent, checkerLabel
       </div>
     );
   }
+  if (state.kind === 'consulted') {
+    return (
+      <div className="pt-1.5" data-depth-pill="consulted">
+        <span className={base} title="Checker models ran scoped research missions for the lead — research, not an independent check of the answer.">
+          <Telescope className="size-3.5 text-ink-3" strokeWidth={1.75} />
+          {PILL_TEXT.consulted}
+        </span>
+      </div>
+    );
+  }
   if (state.kind === 'quick') {
     return (
       <div className="pt-1.5" data-depth-pill="quick">
-        <span className={base} title="Answered on the quick lane — one fast model with a web search, no second check. Dig deeper for a checked answer.">
+        <span className={base} title="Answered on the quick lane — one fast model with a web search. Dig deeper for full multi-model research.">
           <Zap className="size-3.5 text-ink-3" strokeWidth={1.75} />
           {PILL_TEXT.quick}
         </span>

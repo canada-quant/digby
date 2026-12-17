@@ -133,6 +133,14 @@ export const PURPOSE_RETIRED: Partial<Record<Exclude<DecisionPurpose, 'probe'>, 
     since: '2026-09-28',
     why: 'no act consumer exists or is planned (the derail guard reads the regex verdict directly); it was 70 % of all gate calls — off in the store since 2026-09-26 13:02Z, retired in the registry (backlog E13)',
   },
+  checker_route: {
+    since: '2026-12-07',
+    why: 'superseded by autonomous consult_checkers: main Digby decides when and which configured Checker models to consult instead of a hardcoded Level 2 Double Checker router',
+  },
+  drafts_agree: {
+    since: '2026-12-07',
+    why: 'superseded by autonomous consult_checkers: the old hardcoded Double Checker reconciliation gate has no remaining act consumer',
+  },
 };
 
 /** The env that lifts a purpose's registry retirement on this process. */
@@ -178,16 +186,6 @@ export const PURPOSE_RETIRED_ON_HUMAN_TURNS: Partial<Record<Exclude<DecisionPurp
     since: '2026-10-06',
     why: 'AUROC 0.511, act-band precision 0.43 on the 2026-10-06 readout — the preset plan already ran every human turn (shadow); machine-wake asks continue',
     sites: 'platform/compute-policy-gate.ts decideComputePlan (machine === false)',
-  },
-  checker_route: {
-    since: '2026-10-06',
-    why: 'AUROC 0.553 on the 2026-10-06 readout — the isSimpleQuestion regex placed the checker on every human turn (shadow)',
-    sites: 'chat-agent/chat-agent.service.ts checker-site router (human turns)',
-  },
-  drafts_agree: {
-    since: '2026-10-06',
-    why: 'near chance on the 2026-10-06 readout and shadow — the reconcile ran on every human turn regardless; revision_material (deterministic diff first) still judges the reconcile',
-    sites: 'platform/compute-policy-gate.ts decideDraftsAgree (machine === false; the inline + late reconcile seams)',
   },
 };
 
@@ -266,6 +264,14 @@ export const PURPOSE_ACT_CAPS: Partial<Record<Exclude<DecisionPurpose, 'probe'>,
   task_kind: {
     since: '2026-10-20',
     why: 'a pure evidence key (no gate act consumer): the kind picks the model-pick quality bucket; whether a kind-aware pick leads is the modelPickKind store mode on the turn-plan config, never this gate mode',
+  },
+  checker_route: {
+    since: '2026-12-07',
+    why: 'retired with autonomous consult_checkers: hardcoded Level 2 Double Checker routing is gone',
+  },
+  drafts_agree: {
+    since: '2026-12-07',
+    why: 'retired with autonomous consult_checkers: hardcoded Double Checker reconciliation is gone',
   },
 };
 

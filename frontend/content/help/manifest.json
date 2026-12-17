@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T20:29:28.674Z",
+  "generatedAt": "2026-12-17T21:04:25.334Z",
   "docs": [
     {
       "slug": "self-host",
@@ -1591,6 +1591,21 @@
         },
         {
           "depth": 2,
+          "text": "Answers arrive inside a time limit",
+          "id": "answers-arrive-inside-a-time-limit"
+        },
+        {
+          "depth": 2,
+          "text": "Quick answers start quickly",
+          "id": "quick-answers-start-quickly"
+        },
+        {
+          "depth": 2,
+          "text": "Research runs in the background",
+          "id": "research-runs-in-the-background"
+        },
+        {
+          "depth": 2,
           "text": "\"This one matters — double-checking\"",
           "id": "this-one-matters--double-checking"
         },
@@ -1613,6 +1628,11 @@
           "depth": 2,
           "text": "Depth settings",
           "id": "depth-settings"
+        },
+        {
+          "depth": 2,
+          "text": "Follow-up suggestions",
+          "id": "follow-up-suggestions"
         },
         {
           "depth": 2,

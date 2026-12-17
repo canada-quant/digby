@@ -13,21 +13,24 @@
  */
 import type { PillState } from '@/lib/depth-ux';
 
-export const SEAT_NAMES: Record<SeatKey, string> = {
+export const SEAT_NAMES: Record<'digby' | 'double_checker' | 'triple_checker', string> = {
   digby: 'Digby',
   double_checker: 'Double Checker',
   triple_checker: 'Triple Checker',
 };
 
-export type SeatKey = 'digby' | 'double_checker' | 'triple_checker';
+export type SeatKey = 'digby' | 'double_checker' | 'triple_checker' | `checker_${number}`;
 
 /** Legacy transcripts keyed cards by vendor; map them onto their seat. */
-const LEGACY_SEAT: Record<string, SeatKey> = {
+const LEGACY_SEAT: Record<string, 'digby' | 'double_checker' | 'triple_checker'> = {
   digby: 'digby', kimi: 'digby',
   double_checker: 'double_checker', deepseek: 'double_checker',
   triple_checker: 'triple_checker', glm: 'triple_checker',
 };
-const SEAT_ORDER: SeatKey[] = ['digby', 'double_checker', 'triple_checker'];
+const LEGACY_PEER_ORDER: Array<'double_checker' | 'triple_checker'> = ['double_checker', 'triple_checker'];
+const DYNAMIC_CHECKER_KEY_RE = /^checker_(\d+)$/;
+const ANONYMOUS_MODEL_KEY_RE = /^m(\d+)$/;
+const SAFE_PEER_LABEL_RE = /^(?:Checker|Researcher)\s+\d+$/i;
 
 export interface ModelResponseLike {
   response?: string;
@@ -126,11 +129,34 @@ function modelLine(r?: ModelResponseLike): string | undefined {
   return web ? `${id} · web search` : id;
 }
 
+function dynamicPeerNote(
+  state: PillState,
+  meta: TransparencyMetaInput,
+  r: ModelResponseLike | undefined,
+  isResearch: boolean,
+  webSearchConfigured: boolean,
+): string {
+  if (r?.error) return "Didn't finish.";
+  if (state?.kind === 'updated' || state?.kind === 'checking' || state?.kind === 'interrupted') {
+    return checkerNote(state, meta, r);
+  }
+  const n = searchCount(r);
+  if (!webSearchConfigured && n > 0) return isResearch ? 'Researched independently (web search not set up).' : 'Checked independently (web search not set up).';
+  if (n > 0) {
+    return isResearch
+      ? `Researched independently (searched the web ${n === 1 ? 'once' : `${n} times`}).`
+      : `Checked independently (searched the web ${n === 1 ? 'once' : `${n} times`}).`;
+  }
+  if (r?.webSearchUsed) return isResearch ? 'Researched independently with web search.' : 'Checked independently with web search.';
+  return isResearch ? 'Researched independently.' : 'Checked independently.';
+}
+
 /**
- * One row per seat that worked on the answer, in seat order. Rows come from
- * `metadata.models` (seat or legacy vendor keys); with no models map, the
- * depth plan still yields the lead (+ the checker when one ran) so the panel
- * is never empty for a checked answer.
+ * One row per model/seat that worked on the answer, lead first, then dynamic
+ * autonomous checker/researcher cards (`checker_1`, `checker_2`, …) in numeric
+ * order, then any legacy `double_checker` / `triple_checker` cards. With no
+ * models map, the depth plan still yields the lead (+ checker when one ran)
+ * so the panel is never empty for a checked answer.
  */
 export function buildHowRows(
   meta: TransparencyMetaInput | undefined,
@@ -139,35 +165,90 @@ export function buildHowRows(
 ): HowRow[] {
   const showModels = opts.showModels === true;
   const webSearchConfigured = opts.webSearchConfigured !== false;
+  const isResearch = meta?.mode === 'deep_research' || meta?.mode === 'deep_research_all' || state?.kind === 'consulted';
   const models = (meta?.models && typeof meta.models === 'object') ? meta.models : {};
-  const bySeat = new Map<SeatKey, { key: string; r: ModelResponseLike }>();
+  const byLegacySeat = new Map<'digby' | 'double_checker' | 'triple_checker', { key: string; r: ModelResponseLike }>();
+  const dynamicPeers: Array<{ index: number; key: `checker_${number}`; r: ModelResponseLike }> = [];
+  const anonymousModels: Array<{ index: number; key: string; r: ModelResponseLike }> = [];
   for (const [key, val] of Object.entries(models)) {
+    if (!val || typeof val !== 'object') continue;
+    const dynMatch = DYNAMIC_CHECKER_KEY_RE.exec(key);
+    if (dynMatch) {
+      dynamicPeers.push({ index: Number(dynMatch[1]), key: key as `checker_${number}`, r: val as ModelResponseLike });
+      continue;
+    }
+    const anonMatch = ANONYMOUS_MODEL_KEY_RE.exec(key);
+    if (anonMatch) {
+      anonymousModels.push({ index: Number(anonMatch[1]), key, r: val as ModelResponseLike });
+      continue;
+    }
     const seat = LEGACY_SEAT[key];
-    if (!seat || bySeat.has(seat) || !val || typeof val !== 'object') continue;
-    bySeat.set(seat, { key, r: val as ModelResponseLike });
+    if (!seat || byLegacySeat.has(seat)) continue;
+    byLegacySeat.set(seat, { key, r: val as ModelResponseLike });
   }
-  if (bySeat.size === 0 && meta) {
+  dynamicPeers.sort((a, b) => a.index - b.index);
+  if (byLegacySeat.size === 0 && dynamicPeers.length === 0 && anonymousModels.length > 0) {
+    // Non-admin minimal-view payloads anonymize model map keys to opaque m1, m2, m3...
+    // Preserve lead + every peer's webSearchUsed and accurate model count without vendor names.
+    anonymousModels.sort((a, b) => a.index - b.index);
+    const [leadAnon, ...peerAnons] = anonymousModels;
+    if (leadAnon) byLegacySeat.set('digby', { key: leadAnon.key, r: leadAnon.r });
+    peerAnons.forEach((peer, idx) => {
+      dynamicPeers.push({ index: idx + 1, key: `checker_${idx + 1}`, r: peer.r });
+    });
+  }
+
+  if (byLegacySeat.size === 0 && dynamicPeers.length === 0 && meta) {
     // No per-model map (non-admin payloads / older rows): derive from the plan.
-    bySeat.set('digby', { key: 'digby', r: {} });
+    byLegacySeat.set('digby', { key: 'digby', r: {} });
     const checkerRan = state?.kind === 'checked' || state?.kind === 'updated' || state?.kind === 'checking' || state?.kind === 'interrupted'
       || meta.depth?.plan?.spawnChecker === true;
-    if (checkerRan) bySeat.set('double_checker', { key: 'double_checker', r: { time: meta.crossCheck?.checkerTimeMs ?? meta.revision?.checkerTimeMs } });
+    if (checkerRan) byLegacySeat.set('double_checker', { key: 'double_checker', r: { time: meta.crossCheck?.checkerTimeMs ?? meta.revision?.checkerTimeMs } });
   }
+
   const rows: HowRow[] = [];
-  for (const seat of SEAT_ORDER) {
-    const hit = bySeat.get(seat);
-    if (!hit) continue;
-    const lead = seat === 'digby';
+  const digbyHit = byLegacySeat.get('digby');
+  if (digbyHit) {
     rows.push({
-      // The models-map key can be a legacy vendor name — non-admins get the seat.
+      key: showModels ? digbyHit.key : 'digby',
+      seat: 'digby',
+      n: rows.length + 1,
+      name: (showModels && (meta?.modelLabels?.[digbyHit.key] || meta?.modelLabels?.digby)) || SEAT_NAMES.digby,
+      role: 'wrote the answer',
+      note: leadNote(digbyHit.r, webSearchConfigured),
+      model: showModels ? modelLine(digbyHit.r) : undefined,
+      time: fmtSecs(digbyHit.r.time),
+      response: digbyHit.r,
+    });
+  }
+
+  for (const peer of dynamicPeers) {
+    const defaultLabel = `${isResearch ? 'Researcher' : 'Checker'} ${peer.index}`;
+    const rawLabel = meta?.modelLabels?.[peer.key]?.trim();
+    const safeLabel = rawLabel && SAFE_PEER_LABEL_RE.test(rawLabel) ? rawLabel : defaultLabel;
+    rows.push({
+      key: peer.key,
+      seat: peer.key,
+      n: rows.length + 1,
+      name: showModels ? (rawLabel || defaultLabel) : safeLabel,
+      role: isResearch ? 'researched independently' : 'reviewed it',
+      note: dynamicPeerNote(state, meta ?? {}, peer.r, isResearch, webSearchConfigured),
+      model: showModels ? modelLine(peer.r) : undefined,
+      time: fmtSecs(peer.r.time),
+      response: peer.r,
+    });
+  }
+
+  for (const seat of LEGACY_PEER_ORDER) {
+    const hit = byLegacySeat.get(seat);
+    if (!hit) continue;
+    rows.push({
       key: showModels ? hit.key : seat,
       seat,
       n: rows.length + 1,
-      // modelLabels can carry a vendor name — admins only; everyone else
-      // sees the fixed seat name.
       name: (showModels && (meta?.modelLabels?.[hit.key] || meta?.modelLabels?.[seat])) || SEAT_NAMES[seat],
-      role: lead ? 'wrote the answer' : 'reviewed it',
-      note: lead ? leadNote(hit.r, webSearchConfigured) : checkerNote(state, meta ?? {}, hit.r),
+      role: 'reviewed it',
+      note: checkerNote(state, meta ?? {}, hit.r),
       model: showModels ? modelLine(hit.r) : undefined,
       time: fmtSecs(hit.r.time),
       response: hit.r,
@@ -188,6 +269,7 @@ export function transparencyLabel(state: PillState, seats: number, open: boolean
   switch (state?.kind) {
     case 'checking': return { label: 'Checking…', tone: 'spin' };
     case 'checked': return { label: `Checked by ${Math.max(seats, 2)} models`, tone: 'ok' };
+    case 'consulted': return { label: `Researched by ${Math.max(seats, 2)} models`, tone: 'ok' };
     case 'updated': {
       const n = state.changed.length;
       return { label: n > 0 ? `Updated · ${n} ${n === 1 ? 'correction' : 'corrections'}` : 'Updated', tone: 'updated' };

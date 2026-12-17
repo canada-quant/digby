@@ -3,7 +3,7 @@
   "version": 1,
   "sse": {
     "checkStateEvent": "check_state",
-    "checkStates": ["checking", "checked", "updated", "interrupted", "skipped"],
+    "checkStates": ["checking", "checked", "consulted", "updated", "interrupted", "skipped"],
     "checkStateFields": { "state": "state", "changed": "changed", "revisionId": "revisionId" },
     "progressEvent": "progress",
     "progressKeyField": "key",

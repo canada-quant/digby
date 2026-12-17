@@ -568,6 +568,9 @@ export interface ModelRole {
    *  seat; false = FRONTIER_SEATS_REFUSE=1 is set on this instance. Absent on
    *  pre-2026-09-27 backends (treated as allowed). */
   frontierSeatsAllowed?: boolean;
+  /** True on legacy seats superseded by the Checker models pool (double_checker,
+   *  triple_checker) — still stored & honoured as fallback when the pool is empty. */
+  deprecated?: boolean;
 }
 
 /** One built-in model with the call parameters the code fixes for it (the
@@ -748,6 +751,10 @@ export interface DecisionRegistryRow {
   tierWhy: string;
   bars: { minLabels: number; minDays: number; minActBandN: number; minActBandPrecision: number; minAuroc: number; minCoverageAt5: number; controlGated: boolean };
   actCap: { since: string; why: string; liftEnv: string; active: boolean } | null;
+  /** backlog E13 / 2026-12-07: fully retired purpose — bare default is off and act is refused. Absent on an older backend. */
+  retired?: { since: string; why: string; liftEnv: string; active: boolean } | null;
+  /** backlog E13: explicit registry lifecycle verdict when a purpose does not simply wait for READY. Absent on an older backend. */
+  lifecycle?: { decision: 'retire' | 'shadow_review' | 'shadow'; reviewBy?: string; bar?: string; why: string };
   /** roster 2026-10-06 B-2: the purpose is no longer ASKED on human turns (machine turns still ask). Absent on an older backend. */
   retiredOnHumanTurns?: { since: string; why: string; sites: string; liftEnv: string; globalLiftEnv: string; active: boolean } | null;
   effective: 'off' | 'shadow' | 'act' | null;

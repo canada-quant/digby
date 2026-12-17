@@ -19,9 +19,13 @@ afterEach(() => { for (const k of ENV) delete process.env[k]; });
 
 describe('E13 — PURPOSE_RETIRED (tool_intent)', () => {
   it('names tool_intent with a since date + why; purposeRetired reads it; the lift env is DECISION_GATE_TOOL_INTENT_RETIRE_LIFTED', () => {
-    expect(Object.keys(PURPOSE_RETIRED)).toEqual(['tool_intent']);
+    expect(Object.keys(PURPOSE_RETIRED).sort()).toEqual(['checker_route', 'drafts_agree', 'tool_intent']);
     expect(PURPOSE_RETIRED.tool_intent).toMatchObject({ since: '2026-09-28', why: expect.stringMatching(/no act consumer/) });
+    expect(PURPOSE_RETIRED.checker_route).toMatchObject({ since: '2026-12-07', why: expect.stringMatching(/consult_checkers/) });
+    expect(PURPOSE_RETIRED.drafts_agree).toMatchObject({ since: '2026-12-07', why: expect.stringMatching(/consult_checkers/) });
     expect(purposeRetired('tool_intent')).toBe(true);
+    expect(purposeRetired('checker_route')).toBe(true);
+    expect(purposeRetired('drafts_agree')).toBe(true);
     expect(purposeRetired('wake_triage')).toBe(false);
     expect(retireLiftEnv('tool_intent')).toBe('DECISION_GATE_TOOL_INTENT_RETIRE_LIFTED');
     process.env.DECISION_GATE_TOOL_INTENT_RETIRE_LIFTED = '1';

@@ -97,8 +97,12 @@ describe('get_decision_gate_status', () => {
     expect(wt).toMatchObject({ tier: 1, effective: 'act', source: 'store', ready: 'READY', labels: 300, readinessBackend: 'TypeSafe Jev', parked: false, actCap: null });
     expect(r.purposes.find((p: any) => p.purpose === 'browser_driver').parked).toBe(true);
     expect(r.purposes.find((p: any) => p.purpose === 'drain_triage').actCap).toMatch(/^since 2026-09-27/);
-    // roster 2026-10-06 B-2: the four purposes no longer asked on human turns say so; every other purpose carries no such key
-    for (const p of ['auto_route', 'compute_policy', 'checker_route', 'drafts_agree']) expect(r.purposes.find((x: any) => x.purpose === p).humanTurns).toMatch(/^retired since 2026-10-06/);
+    // roster 2026-10-06 B-2: auto_route & compute_policy remain human-turn retired; checker_route & drafts_agree graduated to full PURPOSE_RETIRED (2026-12-07, autonomous consult_checkers).
+    for (const p of ['auto_route', 'compute_policy']) expect(r.purposes.find((x: any) => x.purpose === p).humanTurns).toMatch(/^retired since 2026-10-06/);
+    for (const p of ['checker_route', 'drafts_agree']) {
+      expect(r.purposes.find((x: any) => x.purpose === p).humanTurns).toBeUndefined();
+      expect(r.purposes.find((x: any) => x.purpose === p).actCap).toMatch(/^since 2026-12-07/);
+    }
     expect(wt.humanTurns).toBeUndefined();
     expect(r.purposes.find((p: any) => p.purpose === 'sweep_triage').ready).toBe('no stamp');
     expect(r.rollout).toMatchObject({ enabled: true, dryRun: false, lastSummary: 'flipped 1', inconsistencies: [expect.stringMatching(/^drain_triage/)] });

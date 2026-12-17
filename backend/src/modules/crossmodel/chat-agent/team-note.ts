@@ -20,7 +20,7 @@ import type { Lane } from '../platform/turn-plan';
 export interface TeamMember {
   role: 'lead' | 'checker' | 'colleague';
   model: string;
-  via?: 'plan' | 'council' | 'call_in';
+  via?: 'plan' | 'council' | 'call_in' | 'consult_checkers';
 }
 
 export interface TeamNote {
@@ -58,8 +58,9 @@ export function shortModelName(spec: string): string {
 export interface TeamNoteInput {
   lane: Lane;
   lead: string | null;
-  checker?: { model: string; via: 'plan' | 'call_in' } | null;
-  colleagues?: Array<{ model: string; via: 'council' | 'call_in' }>;
+  checker?: { model: string; via: 'plan' | 'call_in' | 'consult_checkers' } | null;
+  checkers?: Array<{ model: string; via: 'plan' | 'call_in' | 'consult_checkers' }>;
+  colleagues?: Array<{ model: string; via: 'council' | 'call_in' | 'consult_checkers' }>;
   web: boolean;
 }
 
@@ -67,14 +68,23 @@ export interface TeamNoteInput {
 export function teamNoteFor(i: TeamNoteInput): TeamNote | null {
   if (!i.lead) return null;
   const members: TeamMember[] = [{ role: 'lead', model: i.lead }];
-  if (i.checker?.model) members.push({ role: 'checker', model: i.checker.model, via: i.checker.via });
+  const seenCheckers = new Set<string>();
+  const allCheckers = [
+    ...(i.checker?.model ? [i.checker] : []),
+    ...(i.checkers ?? []),
+  ];
+  for (const ch of allCheckers) {
+    if (!ch?.model || seenCheckers.has(`${ch.via}:${ch.model}`)) continue;
+    seenCheckers.add(`${ch.via}:${ch.model}`);
+    members.push({ role: 'checker', model: ch.model, via: ch.via });
+  }
   const seen = new Set<string>();
   for (const c of i.colleagues ?? []) {
     if (!c?.model || seen.has(`${c.via}:${c.model}`)) continue;
     seen.add(`${c.via}:${c.model}`);
     members.push({ role: 'colleague', model: c.model, via: c.via });
   }
-  const parts = members.map((m) => `${shortModelName(m.model)}${m.via === 'call_in' ? ' (called in)' : ''}`);
+  const parts = members.map((m) => `${shortModelName(m.model)}${m.via === 'call_in' || m.via === 'consult_checkers' ? ' (called in)' : ''}`);
   const line = `${LANE_LABEL[i.lane] ?? 'Standard'} · ${parts.join(' + ')}${i.web ? ' + web' : ''}`;
   return { line: line.slice(0, 200), lane: i.lane, web: i.web, members };
 }

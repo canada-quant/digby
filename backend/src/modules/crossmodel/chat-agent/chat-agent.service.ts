@@ -119,7 +119,7 @@ export {
 } from './chat-turn-helpers';
 import {
   chatDoctrine, COUNCIL_MODELS, COUNCIL_LEAD_BACKSTOP_MS, MAX_CLONES_PER_COLLEAGUE, CLONE_PARENT_MARGIN_MS,
-  CLONE_MIN_DEADLINE_MS, MAX_DISPATCH_ROUNDS, councilLeadDoctrine, councilColleagueDoctrine, councilBackstopMs,
+  CLONE_MIN_DEADLINE_MS, councilLeadDoctrine, councilColleagueDoctrine, councilBackstopMs,
   councilProfile,
 } from './chat-doctrine';
 import type { PlatformDoctrineArgs } from './chat-doctrine';
@@ -195,7 +195,7 @@ import { isOwnerDispatchRun } from '../platform/agent-send-header';
 // of 1757b07d): the same leaf the fleet read path uses, so one authority
 // decides "is this agent send my child reporting back?" on both sides.
 import { isChildSessionRelaySend } from '../platform/child-session-relay';
-import { humanTurnProviderExtra, effortProviderExtra, leadEffortArm } from './human-turn-effort';
+import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm } from './human-turn-effort';
 import { readMachineCaps } from './machine-caps';
 // N9 (2026-09-25): type-only — the machine-wake effort gate itself is a dynamic import (decision-gate's static graph reaches config/env).
 import type { WakeEffortGate } from '../platform/wake-effort';
@@ -225,7 +225,7 @@ import { crossCheckDraftIntegrityBanner, findPhantomDraftIds } from './cross-che
 import { getSupervisorState, formatStateForWake, appendDirective, closeAskOnReply, buildFleetAttentionBlock, buildFleetLivenessBlock, buildProjectScheduleBlock, buildInflightPreemptBlock } from '../platform/supervisor-state.service';
 import { loadKpisForSupervisorChat } from '../platform/kpi-register.service';
 import { kpiReplyFooter } from '../platform/kpi-of-record';
-import { runBoundedColleague, normalizeCouncilSeat, fitColleagueDeadline, fittedDispatchCeiling, researchRungColleagueFitDisabled, councilPresetColleagueFitDisabled, COUNCIL_DISPATCH_CEILING_MS, researchNoWallClock, isLateCouncilFinding, councilDispatchStallMs, councilReasoningOnlyMs, councilLateStragglerWaitMs, createSeatProgress, noteSeatProgress, seatIdleMs, COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, type CouncilProgressEvent } from './council-dispatch';
+import { runBoundedColleague, fitColleagueDeadline, fittedDispatchCeiling, researchRungColleagueFitDisabled, councilPresetColleagueFitDisabled, COUNCIL_DISPATCH_CEILING_MS, researchNoWallClock, isLateCouncilFinding, councilDispatchStallMs, councilReasoningOnlyMs, councilLateStragglerWaitMs, createSeatProgress, noteSeatProgress, seatIdleMs, COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, type CouncilProgressEvent } from './council-dispatch';
 import { decideTurnPlan, turnPlanDisabled, turnPlanMetadata, turnPlanCanaryIncludes, TURN_PLAN_PRIOR_TURNS, TURN_PLAN_TIMEOUT_MS, TURN_PLAN_PURPOSE, type TurnPlan } from '../platform/turn-plan';
 import { turnPlanFromMetadata, turnPlanSupervisorSkipDisabled, ranRosterOf, TURN_PLAN_HYGIENE_KIND } from './turn-plan-labels';
 import { skipRetiredHumanAsk } from '../platform/human-turn-retirement';
@@ -290,9 +290,24 @@ import {
   readSessionRosterForTurn, saveSessionRosterTurn, guardPriorLane, applyStickyLead, stickyLeadDisabled, ranLaneOf,
   newRosterTrace, rosterDepthRecord, sessionRosterMetricMeta, type RosterRead,
 } from './session-roster';
-import { callInOffer, callInDoctrineRow, createCallInTool, type CallInOffer } from './call-in';
+import {
+  resolveCheckerModels,
+  checkerCardKey,
+  checkerPersonaLabel,
+  type CheckerModelCandidate,
+} from '../model-endpoints/checker-models.service';
+import {
+  consultCheckersOffer,
+  consultCheckersDoctrineRow,
+  createConsultCheckersTool,
+  CONSULT_CHECKERS_TOOL,
+  type ConsultCheckersOffer,
+} from './consult-checkers';
 import { teamNoteFor, teamNoteDisabled } from './team-note';
-import { rosterConfig, DEFAULT_ROSTER_CONFIG } from '../platform/roster-config';
+
+function stripModelContextBlock(text: string): string {
+  return String(text || '').replace(/\[YOUR MODEL CONTEXT[^\]]*\][\s\S]*?\[\/YOUR MODEL CONTEXT\]\s*/gi, '').trim();
+}
 // Roster 2026-10-06 (Team A): the turn plan decides DEPTH — the checker by lane (A-2), the lane fail-open (A-4); the
 // research route itself runs at the controller (A-3) and hands its answered plan in as args.turnPlanPrefetched.
 import { answerGroundingFromParts } from '../memory/answer-grounding';
@@ -1109,9 +1124,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     if (withholdFromClient(type, data)) return;
     if (type === 'progress' || type === 'thinking-summary' || type === 'chunk') lastStatusAt = Date.now();
     if (type === 'chunk') pulseMood = 'writing';
-    else if (type === 'progress' && pulseMood !== 'writing') {
-      if (data?.message === STATUS.thinking) pulseMood = 'thinking';
-      else if (data?.stage === 'model-searching' || data?.stage === 'agent') pulseMood = 'digging';
+    else if (type === 'progress') {
+      if (data?.stage === 'model-searching' || data?.stage === 'web_pipe' || data?.stage === 'query') pulseMood = 'digging';
+      else if (pulseMood !== 'writing') {
+        if (data?.message === STATUS.thinking) pulseMood = 'thinking';
+        else if (data?.stage === 'agent') pulseMood = 'digging';
+      }
     }
     if (type === 'chunk' && firstChunkAt === null && String(data?.content ?? '').length) firstChunkAt = Date.now();
     rawSend(type, data);
@@ -2363,6 +2381,15 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       logger.info(`chat-agent: LANE DEPTH ${laneDecision.applied} — lane ${plan.lane}, checker ${plan.spawnChecker ? 'on' : 'off'} (${laneDecision.why})`, { source: 'chat-agent' });
     }
   }
+  // Deprecate automatic hardcoded parallel Double Checker spawning on normal
+  // turns. Placed BEFORE rolePicks / pickAvoidingFamily so no downstream
+  // routing hook swaps the lead expecting an auto-spawned parallel checker.
+  // Keep legacy 'verify' escalation handling only if a stale client explicitly
+  // sends rung === 'verify'.
+  const legacyVerifyEscalation = args.escalation?.rung === 'verify';
+  if (!legacyVerifyEscalation && !isCouncilMode && (plan.spawnChecker || plan.checkerWaitMs > 0)) {
+    plan = { ...plan, spawnChecker: false, checkerWaitMs: 0 };
+  }
   // Integration order (roster 2026-10-06): lane depth (A) → session sticky lead (D) → role picks (C) → family guard + lead pick.
   // roster 2026-10-06 D-1: the SESSION's lead stays when the pick would swap it for a model only marginally better
   // (a lead swap throws the provider's prompt cache away) — only when the roster acts for this sender; the family guard
@@ -2390,8 +2417,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     const rolePickReq: RolePickRequest = {
       userId: userId ?? null, lead: rawLead, stakes: turnPlan?.cls?.stakes ?? null, images: (args.userImages?.length ?? 0) > 0,
       quick: quickLaneModel ? { seat: quickLaneModel } : null,
-      checker: plan.spawnChecker && !quickLaneModel ? { seat: seatDoubleChecker } : null,
-      colleagues: isCouncilMode ? [{ slot: 'double_checker', seat: seatDoubleChecker }, { slot: 'triple_checker', seat: seatTripleChecker }] : null,
+      checker: legacyVerifyEscalation && plan.spawnChecker && !quickLaneModel ? { seat: seatDoubleChecker } : null,
+      colleagues: null,
       sessionId: runSessionId, lane: quickLaneModel ? 'quick' : (turnPlan?.lane ?? null),
     };
     if (rolePickReq.quick || rolePickReq.checker || rolePickReq.colleagues) {
@@ -2580,21 +2607,36 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // already says the checker is "a DIFFERENT frontier model" — the guard makes it true.
   // Decided AFTER the lead/checker picks so it sees what the turn will actually run.
   const leadSpecForChecker = quickLaneModel ?? pickedLeadModel ?? seatOrchestrator;
+  // Autonomous checker architecture: resolve the admin-selected Checker models
+  // pool (falling back to legacy double_checker + triple_checker seats when no
+  // pool is stored). Automatic hardcoded parallel Double Checker spawning is
+  // deprecated — Main Digby decides autonomously via `consult_checkers`
+  // when/how many/which checker models to invoke, and Dig deeper unleashes ALL
+  // configured checker models in parallel with full tools & full context.
+  const checkerCandidates: CheckerModelCandidate[] = ghostSingleModel
+    ? []
+    : await resolveCheckerModels({
+      leadSpec: leadSpecForChecker,
+      distinctFamilyOnly: false,
+      legacySeats: [
+        ...(seatDoubleChecker ? [{ spec: seatDoubleChecker, fallback: doubleCheckerFallback || null }] : []),
+        ...(seatTripleChecker ? [{ spec: seatTripleChecker, fallback: tripleCheckerFallback || null }] : []),
+      ],
+      unservable: (spec) => seatUnservableReason(spec, runUserId),
+    }).catch(() => []);
   const checkerSameModel = !checkerSameModelGuardDisabled() && checkerSameModelAsLead(leadSpecForChecker, crossCheckers[0]);
-  if (checkerSameModel && plan.spawnChecker) {
-    logger.info(`chat-agent: cross-checker skipped — the Double Checker seat resolves to the lead's own model ${String(crossCheckers[0])} (no independent second opinion). CHECKER_SAME_MODEL_GUARD_DISABLED=1 restores it.`, { source: 'chat-agent' });
-  }
-  const wantsChecker = shouldSpawnChecker({ plan, machineTurnSkipsChecker: machineTurnSkipsChecker && !gateSpawnedOnMachine, checkerSeatProblem: null, isCouncil: isCouncilMode, ghost: ghostSingleModel, checkerSameModel });
+  const wantsChecker = legacyVerifyEscalation
+    && shouldSpawnChecker({ plan, machineTurnSkipsChecker: machineTurnSkipsChecker && !gateSpawnedOnMachine, checkerSeatProblem: null, isCouncil: isCouncilMode, ghost: ghostSingleModel, checkerSameModel });
   const checkerSeatProblem = wantsChecker
     ? await seatUnservableReason(crossCheckers[0], runUserId)
     : null;
   if (checkerSeatProblem) {
     logger.warn(`chat-agent: cross-checker seat skipped — ${checkerSeatProblem}`, { source: 'chat-agent' });
-    // The admin detail (no servable model on the Double Checker seat — assign one under Account → Admin →
-    // Endpoints → Model roles) is on that page's seat badge; the user line stays plain (status-voice.ts).
     send('progress', { message: STATUS.checker.unavailable, stage: 'query' });
   }
   const spawnChecker = wantsChecker && !checkerSeatProblem;
+  // Dynamic non-vendor card labels for metadata.modelLabels / complete event.
+  const dynamicModelLabels: Record<string, string> = {};
   // The pill state this turn ends in (metadata.check + the check_state event).
   let checkState: CheckStatePayload | null = null;
   // drafts_agree at first answer (D1): the decision + whether it ACTED (skipped
@@ -2602,18 +2644,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let draftsAgreeResult: Awaited<ReturnType<typeof decideDraftsAgree>> | null = null;
   let draftsAgreeActed = false;
   if (args.escalation?.rung === 'research') {
-    // Ghost = one lead inference (owner ruling 2026-11-03): the collapse above
-    // forced council 'none' and `isCouncil` is false, so no research rung runs —
-    // this line would promise "Deeper findings will post here" and then never
-    // post them. Same defect class as the Double Checker banner: a status line
-    // advertising a second model that is not going to run. Say nothing instead;
-    // the ghost notice already explains that one private answer is coming.
     if (!ghostSingleModel) send('progress', keyedProgress('deeper_findings_started'));
-  } else if (plan.source === 'gate_act' && !plan.spawnChecker && plan.preset === 'thinking') checkState = { state: 'skipped' };
-  // SAME-MODEL skip (2026-11-06 review): the plan wanted a checker but the seat IS the
-  // lead's own model, so nothing ran. Mirror the gate_act 'skipped' state above rather
-  // than staying silent — a user who saw "Checked ✓" on the prior turn of this chat must
-  // be able to tell "no check was needed" from "the check was dropped".
+  }
   if (plan.spawnChecker && !spawnChecker && checkerSameModel) checkState = { state: 'skipped' };
 
   // N4 checker-site router (shadow by default): fire the typed request now,
@@ -2929,31 +2961,70 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     try { setRunMeta(researchKey, { isResearchCouncil: true }); } catch { /* registry stamp is best-effort */ }
     noteResearchProgress();
   }
-  // Council slots are SEATS (owner 2026-09-15): the Double Checker and the
-  // Triple Checker — the same names the admin page and the status stream use.
-  const inbox: Record<string, string[]> = { lead: [], double_checker: [], triple_checker: [] };
-  const personaOf = (key: string) =>
-    key === 'double_checker' ? SEAT_LABELS.double : key === 'triple_checker' ? SEAT_LABELS.triple
-    : SEAT_LABELS.lead;
+  // Dynamic research team: built from ALL admin-selected Checker models (not
+  // hardcoded to 2 fixed seats). Every teammate launches in parallel at t=0
+  // with full context, full adaptive history, native vision (when supported),
+  // and full read/compute/web/files/connectors/Python parity.
+  interface CouncilPeerSlot {
+    key: string;
+    handle: string;
+    persona: string;
+    spec: string;
+    fallback: string;
+    family: string;
+    tier: string;
+    vision: boolean;
+  }
+  const councilPeers: CouncilPeerSlot[] = isCouncil
+    ? checkerCandidates.map((c, idx) => {
+      const key = checkerCardKey(idx);
+      const persona = checkerPersonaLabel(idx, 'researcher');
+      dynamicModelLabels[key] = persona;
+      return {
+        key,
+        handle: c.handle,
+        persona,
+        spec: c.spec,
+        fallback: c.fallbackSpec || (idx === 0 ? doubleCheckerFallback : idx === 1 ? tripleCheckerFallback : ''),
+        family: c.family,
+        tier: c.tier,
+        vision: c.vision,
+      };
+    })
+    : [];
+  const peerByKey = new Map<string, CouncilPeerSlot>(councilPeers.map((p) => [p.key, p]));
+  const councilPeerModels: Record<string, string> = Object.fromEntries(councilPeers.map((p) => [p.key, p.spec]));
+  const inbox: Record<string, string[]> = { lead: [], ...Object.fromEntries(councilPeers.map((p) => [p.key, [] as string[]])) };
+  const personaOf = (key: string) => peerByKey.get(key)?.persona ?? (key === 'double_checker' ? SEAT_LABELS.double : key === 'triple_checker' ? SEAT_LABELS.triple : SEAT_LABELS.lead);
+  const resolveNoteTarget = (raw: string): string | null => {
+    const q = raw.trim().toLowerCase();
+    if (q === 'all' || q === 'lead') return q;
+    if (inbox[q]) return q;
+    const byHandle = councilPeers.find((p) => p.handle.toLowerCase() === q || p.persona.toLowerCase() === q);
+    if (byHandle) return byHandle.key;
+    if ((q === 'double_checker' || q === 'double checker') && councilPeers[0]) return councilPeers[0].key;
+    if ((q === 'triple_checker' || q === 'triple checker') && councilPeers[1]) return councilPeers[1].key;
+    return null;
+  };
+  const noteRecipientKeys = ['lead', ...councilPeers.map((p) => p.key), 'all'];
 
   const makeNoteTool = (from: string) => ({
     schema: { type: 'function' as const, function: {
       name: 'send_note',
-      description: `Send a short note to another council member mid-flight (they see it between their reasoning steps). Use for significant findings, surprises, questions, or reconciling disagreements.`,
+      description: 'Send a short note to another research teammate mid-flight (they see it between their reasoning steps). Use for significant findings, surprises, questions, or reconciling disagreements.',
       parameters: { type: 'object', properties: {
-        to: { type: 'string', enum: ['lead', 'double_checker', 'triple_checker', 'all'], description: 'Recipient (a council seat, the lead, or all).' },
+        to: { type: 'string', enum: noteRecipientKeys, description: 'Recipient (a teammate key, lead, or all).' },
         content: { type: 'string', description: 'The note (keep it tight — findings, sources, questions).' },
       }, required: ['to', 'content'] },
     } },
     execute: async (a: any) => {
-      const rawTo = String(a?.to || 'all').trim().toLowerCase();
-      const to = rawTo === 'all' || rawTo === 'lead' ? rawTo : (normalizeCouncilSeat(rawTo) ?? rawTo);
+      const to = resolveNoteTarget(String(a?.to || 'all'));
       const content = String(a?.content || '').slice(0, 4000);
       if (!content) return 'Empty note — nothing sent.';
+      if (!to) return `Unknown recipient '${String(a?.to)}' — nothing sent (use ${noteRecipientKeys.join(', ')}).`;
       const line = `[NOTE from ${personaOf(from)}] ${content}`;
       const targets = to === 'all' ? Object.keys(inbox).filter(k => k !== from) : [to];
-      // Never report a dropped note as delivered (audit 2026-10-03).
-      if (!targets.every(t => inbox[t])) return `Unknown recipient '${String(a?.to)}' — nothing sent (use lead, double_checker, triple_checker or all).`;
+      if (!targets.length || !targets.every(t => inbox[t])) return `No active recipient for '${String(a?.to)}' — nothing sent.`;
       for (const t of targets) inbox[t].push(line);
       send('agent-activity', { kind: 'tool', label: personaOf(from), name: 'send_note', detail: `→ ${to}: ${content.slice(0, 60)}` });
       return `Note delivered to ${targets.join(', ')}.`;
@@ -2962,60 +3033,72 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const drainInbox = (who: string) => () => {
     const q = inbox[who]; if (!q?.length) return null;
     const batch = q.splice(0, q.length).join('\n');
-    return `[COUNCIL NOTES — messages from your colleagues since your last step]\n${batch}`;
+    return `[TEAM NOTES — messages from your teammates since your last step]\n${batch}`;
   };
 
-  // onProgress (no wall clock, 2026-10-20): every event of this colleague — and of its clones — feeds the dispatch's
-  // progress-based wait (council-dispatch.ts runBoundedColleague `stall`); unset ⇒ nothing is reported.
-  const runColleague = async (key: CouncilSeat, mission: string, opts?: { clone?: boolean; cloneIdx?: number; fallbackOf?: string; cancelled?: () => boolean; deadlineMs?: number; onProgress?: (e: CouncilProgressEvent) => void }): Promise<string> => {
-    let model = councilModels[key];
+  /** Build full adaptive conversation history sized for a peer model's real context window. */
+  const buildPeerHistory = async (peerSpec: string) => {
+    const rawHist = Array.isArray(ctx.untruncatedHistory) && ctx.untruncatedHistory.length > 0
+      ? ctx.untruncatedHistory
+      : ctx.conversationHistory;
+    if (!rawHist.length) return { history: [] as Array<{ role: 'user' | 'assistant'; content: string }>, omittedNotice: '' };
+    const peerCtxChars = await resolveProviderForRun(peerSpec, runUserId)
+      .then((p) => (typeof p?.contextChars === 'number' ? p.contextChars : null))
+      .catch(() => null);
+    const windowed = applyAdaptiveHistoryWindow(rawHist, {
+      modelContextChars: peerCtxChars,
+      machineWake: args.machineWake,
+      chatId,
+      currentMessage: args.message,
+      ...(typeof ctx.topicShifted === 'boolean' ? { precomputedTopicShifted: ctx.topicShifted } : {}),
+    });
+    return {
+      history: windowed.history.map((h) => ({ role: h.role, content: h.content })),
+      omittedNotice: windowed.omittedNotice || '',
+    };
+  };
+
+  /** Full clean system context for autonomous chat peers (uploads, project brief, KB, instructions). */
+  const peerFullSystemContext = stripModelContextBlock(ctx.systemContext || '');
+
+  const runColleague = async (key: string, mission: string, opts?: { clone?: boolean; cloneIdx?: number; fallbackOf?: string; cancelled?: () => boolean; deadlineMs?: number; onProgress?: (e: CouncilProgressEvent) => void }): Promise<string> => {
+    const peerSlot = peerByKey.get(key);
+    let model = councilPeerModels[key] ?? peerSlot?.spec ?? '';
     const persona = personaOf(key) + (opts?.clone ? ` clone ${opts.cloneIdx}` : '');
-    const cardKey = key; // seat card key (SEAT_CARD_KEYS.double / .triple)
-    const customFallback = councilFallbacks[key];
-    // Ticket 9aedb32f: the dispatch ceiling can cancel ONE attempt from
-    // outside (a wedged run is retried on a fresh connection) without
-    // touching the run-level Stop latch — opts.cancelled is that per-attempt
-    // latch; args.isCancelled stays the user's Stop for every attempt.
+    const cardKey = key;
+    const customFallback = peerSlot?.fallback || '';
     const cancelledNow = () => !!(args.isCancelled?.() || opts?.cancelled?.());
-    // Seat pre-flight (2026-09-04): a colleague seat that cannot be served on
-    // this instance (keyless built-in) reports back to the lead immediately
-    // instead of dispatching a run that can only 401 its way to an error note.
-    // Admin custom fallback (owner 2026-09-15): an unservable seat with a
-    // servable configured backup runs on the backup for the rest of this run.
     let colleagueSeatProblem = await seatUnservableReason(model, runUserId);
     if (colleagueSeatProblem && customFallback && customFallback !== model && !(await seatUnservableReason(customFallback, runUserId).catch(() => 'probe failed'))) {
-      logger.warn(`deep-council: ${persona} seat ${model} unservable (${colleagueSeatProblem}) — running on the admin's custom fallback ${customFallback}`, { source: 'chat-agent' });
+      logger.warn(`deep-council: ${persona} model ${model} unservable (${colleagueSeatProblem}) — running on custom fallback ${customFallback}`, { source: 'chat-agent' });
       recordLoopMetric({ kind: LOOP_METRIC_KINDS.SEAT_FALLBACK, sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, failedSeat: model, fallbackModel: customFallback, recovered: true, reason: 'unservable', customFallback: true } });
-      councilModels[key] = customFallback;
+      councilPeerModels[key] = customFallback;
       model = customFallback;
       colleagueSeatProblem = null;
     }
     if (colleagueSeatProblem) {
-      logger.warn(`deep-council: ${persona} seat unservable — ${colleagueSeatProblem}`, { source: 'chat-agent' });
+      logger.warn(`deep-council: ${persona} model unservable — ${colleagueSeatProblem}`, { source: 'chat-agent' });
       send('progress', { message: STATUS.team.unavailable(persona), stage: 'query' });
-      return `(${persona} unavailable on this instance: ${colleagueSeatProblem}. Cover this mission yourself; an admin can assign the seat a model under Account → Admin → Endpoints → Model roles.)`;
+      return `(${persona} unavailable on this instance: ${colleagueSeatProblem}.)`;
     }
-    const peer = personaOf(key === 'double_checker' ? 'triple_checker' : 'double_checker');
+    const otherPeers = councilPeers.filter((p) => p.key !== key).map((p) => `${p.persona} (\`${p.key}\`)`);
+    const peersSummary = ['Digby (`lead`)', ...otherPeers].join(', ');
     let clonesSpawned = 0;
     send('agent-activity', { kind: 'sub_start', label: persona });
-    send('progress', { message: STATUS.team.on(persona, mission), stage: 'query' });
+    send('progress', { message: STATUS.team.on(persona, mission || undefined), stage: 'query' });
     const t0 = Date.now();
-    // This attempt's FINAL-TURN deadline: the dispatch's per-attempt fit (opts.deadlineMs) else the run's fit / backstop.
-    // deadlineAt bounds this colleague's clones — spawn_self blocks the parent, so a clone must finish inside it.
     const deadlineMs = opts?.deadlineMs ?? councilDeadlineFor(opts?.clone ? 'clone' : 'colleague');
     const deadlineAt = typeof deadlineMs === 'number' ? t0 + deadlineMs : undefined;
-    // A fallback re-run gets what is LEFT of this attempt's deadline, never a fresh full one (it must still fit the wait).
     const leftFor = (): { deadlineMs?: number } => (deadlineAt !== undefined ? { deadlineMs: Math.max(60_000, deadlineAt - Date.now()) } : {});
     const colleagueEmit = (type: string, data: any) => {
-      // Reasoning is reported as its own kind (review 2026-10-20): the dispatch wait bounds reasoning-only liveness.
       opts?.onProgress?.(type === 'subagent:tool_call' ? 'tool_start' : type === 'subagent:tool_result' ? 'tool_end' : type === 'subagent:reasoning' ? 'reasoning' : 'event');
       if (type === 'subagent:reasoning') {
         send('agent-activity', { kind: 'reasoning', label: persona, delta: String(data?.delta ?? '') });
       } else if (type === 'subagent:tool_call') {
-        send('agent-activity', { kind: 'tool', label: persona, name: String(data?.name ?? ''), detail: String(data?.args?.query || data?.args?.url || data?.args?.subtask || '').slice(0, 80) });
+        send('agent-activity', { kind: 'tool', label: persona, name: String(data?.name ?? ''), detail: String(data?.args?.query || data?.args?.url || data?.args?.subtask || data?.args?.code || '').slice(0, 80) });
       } else if (type === 'subagent:tool_result') {
-        // Owner 2026-09-15: pair the colleague's rows too (see checkerEmit).
         send('agent-activity', { kind: 'tool_done', label: persona, name: String(data?.name ?? ''), size: String(data?.result ?? '').length });
+        adapter.harvestToolSources(String(data?.name ?? ''), data?.result);
       }
     };
     const extraTools: Array<{ schema: any; execute: (a: any) => Promise<string> }> = [makeNoteTool(key)];
@@ -3023,21 +3106,17 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       extraTools.push({
         schema: { type: 'function' as const, function: {
           name: 'spawn_self',
-          description: `Spawn an autonomous clone of yourself (same model) on a scoped subtask — use for parallel legs of your mission. Up to ${MAX_CLONES_PER_COLLEAGUE} clones. The clone returns its full report to you.`,
+          description: `Spawn an autonomous clone of yourself (same model, same full research/read/compute tools) on a scoped subtask — use for parallel legs of your investigation. Up to ${MAX_CLONES_PER_COLLEAGUE} clones. The clone returns its full report to you.`,
           parameters: { type: 'object', properties: {
             subtask: { type: 'string', description: 'Complete, self-contained subtask: objective + expected output format.' },
           }, required: ['subtask'] },
         } },
         execute: async (a: any) => {
           if (clonesSpawned >= MAX_CLONES_PER_COLLEAGUE) return `Clone limit reached (${MAX_CLONES_PER_COLLEAGUE}).`;
-          // Not enough of this colleague's deadline left for a clone to finish inside it — refuse rather than floor (a
-          // floored clone would outlive its parent). Not counted against the clone limit.
           if (deadlineAt !== undefined && deadlineAt - Date.now() - CLONE_PARENT_MARGIN_MS < CLONE_MIN_DEADLINE_MS) {
             return 'Not enough time left in your deadline for a clone — cover this subtask yourself and write your report.';
           }
           clonesSpawned += 1;
-          // 2026-10-20 review: a clone is bounded by what is LEFT of its parent's deadline (minus room for the parent's
-          // own final turn), and inherits the parent attempt's cancel latch (a cancelled attempt's clone stops too).
           const cloneDeadlineMs = deadlineAt !== undefined
             ? Math.min(councilDeadlineFor('clone') ?? Number.POSITIVE_INFINITY, deadlineAt - Date.now() - CLONE_PARENT_MARGIN_MS)
             : undefined;
@@ -3045,58 +3124,64 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         },
       });
     }
+    const peerHist = await buildPeerHistory(model);
+    const peerTurnCtx = [ctx.turnVolatileContext || '', peerHist.omittedNotice].filter(Boolean).join('\n\n');
+    const peerHasVision = !!args.userImages?.length && await modelSupportsVisionForRun(model, runUserId).catch(() => false);
+    const peerImageBlock = peerHasVision ? '' : await sharedImageBlock();
     try {
       const result = await runChatWorker({
         worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
         permissionMode: 'auto', model, projectName: 'chat', branch: 'chat',
+        peerResearch: true,
         userTurnAt,
-        history: [],
+        history: peerHist.history,
+        ...(peerTurnCtx ? { turnContext: peerTurnCtx } : {}),
         userMessage: queryMessage,
+        ...(peerHasVision ? { userImages: args.userImages } : {}),
         profile: councilProfile(opts?.clone ? 'clone' : 'colleague', deadlineMs),
-        // Council colleagues research with their OWN web tools (the SERP-await
-        // grounding handoff is gone — owner 2026-09-03); colleagues (glm-5.3 +
-        // deepseek-flash) get the shared image description when the user
-        // attached images.
-        doctrineOverride: councilColleagueDoctrine({ persona, peer, mission, imageBlock: await sharedImageBlock(), clone: opts?.clone, machineWake: args.machineWake, noLiveWeb: webSearchMissingOnInstance() }),
+        doctrineOverride: councilColleagueDoctrine({
+          persona,
+          peersSummary,
+          mission: mission || undefined,
+          imageBlock: peerImageBlock,
+          clone: opts?.clone,
+          machineWake: args.machineWake,
+          noLiveWeb: webSearchMissingOnInstance(),
+          systemContext: peerFullSystemContext,
+          isDigDeeper: !!args.escalation,
+        }),
         emit: colleagueEmit,
-        isCancelled: cancelledNow, // latch-aware: the dispatch retry cancels a wedged attempt via opts.cancelled — passing the bare Stop flag left the latch dead outside the pre-flight check
+        isCancelled: cancelledNow,
         extraTools,
         injectSystem: opts?.clone ? undefined : async () => drainInbox(key)(),
-        usage: turnUsage, // WI-D: colleagues (and their clones) meter onto the turn's ledger
+        usage: turnUsage,
       }, 'cross_checker');
       const time = Date.now() - t0;
       const text = (result.finalText || '').trim();
-      // Admin custom fallback (owner 2026-09-15): a provider-errored or empty
-      // colleague run → ONE re-run on the configured backup model (never for a
-      // run that is itself the fallback). The seat keeps the backup for the
-      // rest of this run so later dispatches and clones stop hitting the dead model.
       if ((result.modelErrored || !text) && !opts?.fallbackOf && customFallback && customFallback !== model && !(await seatUnservableReason(customFallback, runUserId).catch(() => 'probe failed'))) {
         const reason = result.modelErrored ? 'provider_error' : 'empty';
-        logger.warn(`deep-council: ${persona} seat ${model} ${reason === 'empty' ? 'produced no report' : 'was rejected by its provider'} — re-running on the admin's custom fallback ${customFallback}`, { source: 'chat-agent' });
+        logger.warn(`deep-council: ${persona} model ${model} ${reason === 'empty' ? 'produced no report' : 'was rejected by its provider'} — re-running on fallback ${customFallback}`, { source: 'chat-agent' });
         send('progress', { message: STATUS.team.snag(persona), stage: 'query' });
         recordLoopMetric({ kind: LOOP_METRIC_KINDS.SEAT_FALLBACK, sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, failedSeat: model, fallbackModel: customFallback, recovered: null, reason, customFallback: true } });
-        councilModels[key] = customFallback;
+        councilPeerModels[key] = customFallback;
         return runColleague(key, mission, { ...opts, fallbackOf: model, ...leftFor() });
       }
-      // Emit sub_end directly ONLY when the adapter path below won't (clones and
-      // empty reports) — adapter.handle('subagent_end') emits its own sub_end,
-      // so sending both produced duplicate "finished in Xs" rows (owner report).
       if (opts?.clone || !text) {
         send('agent-activity', { kind: 'sub_end', label: persona, time });
       }
       send('progress', { message: STATUS.team.done(persona, !!opts?.clone, time), stage: 'query' });
       if (!opts?.clone && text) {
-        models[cardKey] = { model: cardKey, response: text, time, modelUsed: model, persona: personaOf(key), webSearchUsed: true };
+        const usedWeb = (result.parts ?? []).some((p: any) => p?.type === 'tool_call' && /search|scrape|web_pipe|youtube_pipe|browser/i.test(String(p?.name ?? '')));
+        models[cardKey] = { model: cardKey, response: text, time, modelUsed: model, persona: personaOf(key), webSearchUsed: usedWeb };
         adapter.handle('subagent_end', { model, summary: text, time, persona: personaOf(key), cardKey });
       }
       return text || '(no report produced)';
     } catch (err: any) {
-      // Same custom-fallback lane for a THROWN colleague run (deadline/network).
       if (!opts?.fallbackOf && customFallback && customFallback !== model && !args.isCancelled?.() && !(await seatUnservableReason(customFallback, runUserId).catch(() => 'probe failed'))) {
-        logger.warn(`deep-council: ${persona} seat ${model} failed (${err.message}) — re-running on the admin's custom fallback ${customFallback}`, { source: 'chat-agent' });
+        logger.warn(`deep-council: ${persona} model ${model} failed (${err.message}) — re-running on fallback ${customFallback}`, { source: 'chat-agent' });
         send('progress', { message: STATUS.team.snag(persona), stage: 'query' });
         recordLoopMetric({ kind: LOOP_METRIC_KINDS.SEAT_FALLBACK, sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, failedSeat: model, fallbackModel: customFallback, recovered: null, reason: 'error', customFallback: true } });
-        councilModels[key] = customFallback;
+        councilPeerModels[key] = customFallback;
         return runColleague(key, mission, { ...opts, fallbackOf: model, ...leftFor() });
       }
       send('agent-activity', { kind: 'sub_end', label: persona, time: Date.now() - t0 });
@@ -3105,111 +3190,81 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     }
   };
 
-  // Ticket c7d5f885: capture-always, decide-later holder for late council
-  // findings on a DEGRADED run (see council-late-addendum.ts). Armed here
-  // where runSessionId is in scope; chatMetricStamp is built later, so the
-  // stamp is resolved lazily at settle time (turnSpendStamp precedent, :1922).
-  // No wall clock (review 2026-10-20): the follow-up posts what is in hand after its grace, then each tracked straggler's
-  // finding as it lands — for at most councilLateStragglerWaitMs (nothing is tracked under the switch: no bound armed).
   const lateCouncil = armLateCouncilAddendum({ chatId, sessionId: runSessionId, stamp: () => chatMetricStamp, ...(researchUnclocked ? { stragglerWaitMs: councilLateStragglerWaitMs() } : {}) });
 
   let dispatchRounds = 0;
-  // Ticket 9aedb32f: colleagues that returned REAL research this run — a
-  // deep-research run where the council was dispatched but this stayed 0 is
-  // DEGRADED (lead-only answer, deep-research quota paid) and the final
-  // message says so.
   let councilRealReports = 0;
+
+  /** Launch a batch of autonomous council peers under bounded stall orchestration. */
+  const runPeerBatch = async (batch: Array<{ peer: CouncilPeerSlot; mission: string }>): Promise<string> => {
+    dispatchRounds += 1;
+    const reports = await Promise.all(batch.map(({ peer, mission }) => {
+      const key = peer.key;
+      const persona = peer.persona;
+      let latch: { cancelled: boolean } | undefined;
+      const fitCeilingMs = rungColleagueFit ? fittedDispatchCeiling(councilDeadlineFor('colleague') ?? COUNCIL_DISPATCH_CEILING_MS) : undefined;
+      if (fitCeilingMs !== undefined) recordLoopMetric({ kind: 'council_rung_fit', sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, persona, ceilingMs: fitCeilingMs, colleagueDeadlineMs: councilDeadlineFor('colleague') ?? null, elapsedMs: Date.now() - startedAt } });
+      let seatProgress = createSeatProgress();
+      const reasoningOnlyMs = councilReasoningOnlyMs();
+      const stallWait = researchUnclocked ? { ms: councilDispatchStallMs(), idleMs: () => seatIdleMs(seatProgress, Date.now(), COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, reasoningOnlyMs) } : undefined;
+      return runBoundedColleague({
+        persona,
+        run: (attemptInfo) => {
+          const mine = { cancelled: false }; latch = mine;
+          const attemptDeadline = presetAttemptFit && attemptInfo ? fitColleagueDeadline(councilBackstopMs('colleague'), attemptInfo.ceilingMs) : undefined;
+          const progress = createSeatProgress();
+          if (stallWait) seatProgress = progress;
+          const onProgress = stallWait ? (e: CouncilProgressEvent) => { noteSeatProgress(progress, e); noteResearchProgress(); } : undefined;
+          return runColleague(key, mission, { cancelled: () => !!mine.cancelled, ...(attemptDeadline !== undefined ? { deadlineMs: attemptDeadline } : {}), ...(onProgress ? { onProgress } : {}) });
+        },
+        retryDisabled: fitCeilingMs !== undefined,
+        ...(fitCeilingMs !== undefined ? { ceilingMs: fitCeilingMs } : {}),
+        ...(stallWait ? { stall: stallWait, onStraggler: (p: Promise<string>) => lateCouncil.track(p) } : {}),
+        onTimeout: info => {
+          if (!info.terminal && latch) latch.cancelled = true;
+          const reasoningOnly = !!stallWait && seatIdleMs(seatProgress) <= stallWait.ms;
+          recordLoopMetric({ kind: LOOP_METRIC_KINDS.COUNCIL_DISPATCH_TIMEOUT, sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, persona, attempt: info.attempt, terminal: info.terminal, ceilingMs: info.ceilingMs, retryDisabled: false, ...(fitCeilingMs !== undefined ? { rungFit: true } : {}), ...(stallWait ? { stall: true } : {}), ...(reasoningOnly ? { reasoningOnly: true } : {}) } });
+          if (!info.terminal) send('progress', { message: stallWait ? (reasoningOnly ? STATUS.team.stuckThinking(persona) : STATUS.team.stalled(persona)) : STATUS.team.slow(persona), stage: 'query' });
+        },
+        onLateReport: text => { inbox.lead.push(`[LATE REPORT from ${persona}] ${String(text).slice(0, 4000)}`); if (!stallWait || isLateCouncilFinding(text)) lateCouncil.note(persona, String(text).slice(0, 4000)); },
+      }).then(outcome => {
+        if (outcome.realReport) councilRealReports += 1;
+        return `=== REPORT: ${persona} (${peer.handle}) ===\n${outcome.report.slice(0, 12000)}`;
+      });
+    }));
+    return reports.join('\n\n');
+  };
+
+  // IMMEDIATE AUTONOMOUS PARALLEL LAUNCH AT t=0 (Dig deeper & deep research):
+  // State is declared here so councilTools / beforeFinalize / emit can close
+  // over it; actual runPeerBatch launch fires right after chatMetricStamp is
+  // initialized (before the lead's first model call at t=0).
+  let peersCollectedByLead = !isCouncil || councilPeers.length === 0;
+  let autonomousPeersSettled = false;
+  let autonomousReportsCache: string | null = null;
+  let autonomousPeersPromise: Promise<string> | null = null;
+  const collectAutonomousPeerReports = async (): Promise<string> => {
+    if (!autonomousPeersPromise) {
+      peersCollectedByLead = true;
+      return 'No additional checker models are configured on this instance — synthesize directly from your own thorough research.';
+    }
+    if (!autonomousPeersSettled) {
+      send('progress', { message: STATUS.team.collecting(councilPeers.length), stage: 'synthesis' });
+    }
+    const block = autonomousReportsCache ?? await autonomousPeersPromise;
+    peersCollectedByLead = true;
+    return block;
+  };
+
   const councilTools = isCouncil ? [
-    {
+    ...(councilPeers.length > 0 ? [{
       schema: { type: 'function' as const, function: {
-        name: 'dispatch_colleagues',
-        description: 'Dispatch one or both autonomous colleagues — the Double Checker (double_checker) and the Triple Checker (triple_checker) — IN PARALLEL with sharp mission briefs. Each works until it judges its mission complete (spawning clones, messaging you and each other as needed) and returns a full structured report. You may dispatch again in later rounds for gaps/follow-ups.',
-        parameters: { type: 'object', properties: {
-          tasks: { type: 'array', items: { type: 'object', properties: {
-            model: { type: 'string', enum: ['double_checker', 'triple_checker'], description: 'Which colleague (council seat).' },
-            mission: { type: 'string', description: 'Sharp brief: objective, expected output format, suggested angles/sources, explicit boundaries (no overlap with the other missions).' },
-          }, required: ['model', 'mission'] }, description: '1-2 missions (dispatch both colleagues in ONE call for parallelism).' },
-        }, required: ['tasks'] },
+        name: 'collect_research_reports',
+        description: `Collect the completed independent research reports from all ${councilPeers.length} autonomous teammate model(s) running in parallel alongside you. Call this after completing your own independent research leg, before writing your final Deeper findings synthesis.`,
+        parameters: { type: 'object', properties: {} },
       } },
-      execute: async (a: any) => {
-        if (dispatchRounds >= MAX_DISPATCH_ROUNDS) return `Dispatch limit reached (${MAX_DISPATCH_ROUNDS} rounds) — synthesize with what the council has gathered.`;
-        // Validate BEFORE spending a round (audit 2026-10-03): a refused call
-        // used to count against MAX_DISPATCH_ROUNDS.
-        const tasks = (Array.isArray(a?.tasks) ? a.tasks : []).slice(0, 2)
-          .map((t: any) => ({ ...t, model: normalizeCouncilSeat(t?.model) }))
-          .filter((t: any) => t.model && councilModels[t.model as CouncilSeat]);
-        if (!tasks.length) return 'No valid tasks (model must be double_checker or triple_checker) — no dispatch round was used.';
-        dispatchRounds += 1;
-        // Carry the first mission brief in the status line (owner directive
-        // 2026-08-30: real activity, not a canned "autonomous research" beat).
-        const firstMission = String(tasks[0]?.mission || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-        send('progress', { message: STATUS.team.dispatched(tasks.length, personaOf(tasks[0].model), firstMission), stage: 'query' });
-        // Generous-but-FINITE ceiling per dispatch round (ticket 9aedb32f:
-        // this used to be a raw Promise.race that resolved a slow colleague
-        // to a placeholder with NO retry, NO telemetry and NO user notice —
-        // the lead answered alone while deep-research quota was paid, chat
-        // 2f25f493). runBoundedColleague (council-dispatch.ts) bounds each
-        // attempt at the ceiling, gives a wedged attempt ONE fresh retry
-        // (the timed-out attempt is cancelled via its latch so it stops
-        // spending), lets the TERMINAL straggler keep running — its late
-        // report lands in the lead's council-note inbox instead of being
-        // discarded — and logs council_dispatch_timeout either way.
-        const reports = await Promise.all(tasks.map((t: any) => {
-          const key = String(t.model);
-          const persona = personaOf(key);
-          // Per-ATTEMPT latch: every attempt mints a FRESH one, so cancelling
-          // a wedged attempt can never be un-cancelled when the retry resets
-          // the shared state; the user's Stop is OR-ed in inside runColleague.
-          // The closure captures the attempt's OWN latch in a local const —
-          // reading the outer (reassignable) binding let attempt 2's fresh
-          // latch silently un-cancel attempt 1 (reviewer F1).
-          let latch: { cancelled: boolean } | undefined;
-          // audit 2026-10-08 W4-8: a budgeted research rung waits the colleague's fitted deadline + the final-turn grace,
-          // ONE attempt (council-dispatch.ts fittedDispatchCeiling); the L3 preset keeps the 12-min ceiling + retry.
-          const fitCeilingMs = rungColleagueFit ? fittedDispatchCeiling(councilDeadlineFor('colleague') ?? COUNCIL_DISPATCH_CEILING_MS) : undefined;
-          if (fitCeilingMs !== undefined) recordLoopMetric({ kind: 'council_rung_fit', sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, persona, ceilingMs: fitCeilingMs, colleagueDeadlineMs: councilDeadlineFor('colleague') ?? null, elapsedMs: Date.now() - startedAt } });
-          // No wall clock (2026-10-20): the lead waits while the colleague PROGRESSES — a fresh per-attempt tracker fed
-          // by every event of the attempt and its clones (a tool in flight counts) — and gives an attempt up only after
-          // 1.5 × COUNCIL_STALL_MS without progress (the colleague's own stream-stall retry acts first). The retry gets
-          // the same window; every straggler is tracked so its late report is flushed, never dropped. Reasoning alone is
-          // bounded progress (review 2026-10-20 — a looping reasoning stream held the wait for hours): past one more
-          // window since the seat's last NON-reasoning event its reasoning-only time counts as idle.
-          let seatProgress = createSeatProgress();
-          const reasoningOnlyMs = councilReasoningOnlyMs();
-          const stallWait = researchUnclocked ? { ms: councilDispatchStallMs(), idleMs: () => seatIdleMs(seatProgress, Date.now(), COUNCIL_TOOL_IN_FLIGHT_GRACE_MS, reasoningOnlyMs) } : undefined;
-          return runBoundedColleague({
-            persona,
-            // Per-attempt fit on the preset (2026-10-20 review): attempt N's FINAL-TURN deadline fits ITS ceiling (12 min ⇒ 9;
-            // the half-ceiling retry 6 min ⇒ 3) — a 9-min deadline inside a 6-min retry window was a guaranteed timeout.
-            run: (attemptInfo) => {
-              const mine = { cancelled: false }; latch = mine;
-              const attemptDeadline = presetAttemptFit && attemptInfo ? fitColleagueDeadline(councilBackstopMs('colleague'), attemptInfo.ceilingMs) : undefined;
-              const progress = createSeatProgress();
-              if (stallWait) seatProgress = progress;
-              const onProgress = stallWait ? (e: CouncilProgressEvent) => { noteSeatProgress(progress, e); noteResearchProgress(); } : undefined;
-              return runColleague(key as CouncilSeat, String(t.mission || ''), { cancelled: () => !!mine.cancelled, ...(attemptDeadline !== undefined ? { deadlineMs: attemptDeadline } : {}), ...(onProgress ? { onProgress } : {}) });
-            },
-            retryDisabled: fitCeilingMs !== undefined,
-            ...(fitCeilingMs !== undefined ? { ceilingMs: fitCeilingMs } : {}),
-            ...(stallWait ? { stall: stallWait, onStraggler: (p: Promise<string>) => lateCouncil.track(p) } : {}),
-            onTimeout: info => {
-              if (!info.terminal && latch) latch.cancelled = true; // stop the wedged attempt; a fresh one follows
-              // The give-up was the reasoning-only bound (the seat kept streaming reasoning, nothing else) — not silence.
-              const reasoningOnly = !!stallWait && seatIdleMs(seatProgress) <= stallWait.ms;
-              recordLoopMetric({ kind: LOOP_METRIC_KINDS.COUNCIL_DISPATCH_TIMEOUT, sessionId: runSessionId, stamp: chatMetricStamp, meta: { seat: key, persona, attempt: info.attempt, terminal: info.terminal, ceilingMs: info.ceilingMs, retryDisabled: false, ...(fitCeilingMs !== undefined ? { rungFit: true } : {}), ...(stallWait ? { stall: true } : {}), ...(reasoningOnly ? { reasoningOnly: true } : {}) } });
-              if (!info.terminal) send('progress', { message: stallWait ? (reasoningOnly ? STATUS.team.stuckThinking(persona) : STATUS.team.stalled(persona)) : STATUS.team.slow(persona), stage: 'query' });
-            },
-            // No wall clock: the late-findings follow-up (now on every dispatched run) carries research only — never the
-            // "(Stopped.)" of an abandoned attempt or a failure note (council-dispatch.ts isLateCouncilFinding).
-            onLateReport: text => { inbox.lead.push(`[LATE REPORT from ${persona}] ${String(text).slice(0, 4000)}`); if (!stallWait || isLateCouncilFinding(text)) lateCouncil.note(persona, String(text).slice(0, 4000)); },
-          }).then(outcome => {
-            if (outcome.realReport) councilRealReports += 1;
-            return `=== REPORT: ${persona} ===\n${outcome.report.slice(0, 12000)}`;
-          });
-        }));
-        return reports.join('\n\n');
-      },
-    },
+      execute: async () => collectAutonomousPeerReports(),
+    }] : []),
     makeNoteTool('lead'),
   ] : undefined;
 
@@ -3264,14 +3319,22 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const doctrineSystemContext = supervisorOwnerStateBlock || laneBoardSystemBlock || priorNoteStruckBlock
     ? `${[priorNoteStruckBlock, supervisorOwnerStateBlock, laneBoardSystemBlock].filter(Boolean).join('\n\n')}\n\n${baseSystemContext}`
     : baseSystemContext;
-  // ── The lead's call_in tool (roster 2026-10-06 D-2, chat-agent/call-in.ts): offered on an eligible HUMAN turn of a
-  // signed-in user on a plain chat — never a supervisor chat, a machine-triggered run, a Dig-deeper rung, a council or
-  // the Quick lane — under the store mode (canary by default). Its doctrine row rides the cross-check slot; the tool
-  // itself is built just before the lead runs. CALL_IN_DISABLED=1 = never offered.
-  const callInOffered: CallInOffer = (userId && !isSupervisorChat && !runIsMachineTriggered)
-    ? callInOffer({ userId, supervisor: isSupervisorChat, machine: runIsMachineTriggered, escalation: !!args.escalation, council: isCouncil, quick: !!quickLaneModel, checkerRunning: spawnChecker }, await rosterConfig().catch(() => DEFAULT_ROSTER_CONFIG))
-    : { offered: false, roles: [], why: 'not a human plain-chat turn', mode: 'off', canary: false };
-  const callInRow = callInOffered.offered ? callInDoctrineRow(callInOffered.roles) : '';
+  // Autonomous `consult_checkers` offer: replaces canary-only call_in and
+  // automatic Double Checker spawning. Main Digby decides whether, how many,
+  // and which configured Checker models to invoke (and on Dig deeper, can
+  // invoke targeted follow-up rounds after collecting the initial team).
+  const consultOffer: ConsultCheckersOffer = consultCheckersOffer({
+    userId,
+    supervisor: isSupervisorChat,
+    machine: runIsMachineTriggered,
+    ghost: ghostSingleModel,
+    quick: !!quickLaneModel,
+    council: isCouncil,
+    candidates: checkerCandidates,
+  });
+  const consultRow = (!isCouncil && consultOffer.offered)
+    ? consultCheckersDoctrineRow(consultOffer.candidates, { maxModelsPerTurn: consultOffer.maxModelsPerTurn, guest: consultOffer.guest })
+    : '';
   // Ticket e3113ec9 (2026-11-01): a HUMAN turn whose message asks for a VIDEO gets a turn-scoped
   // brief — the gap in the first line, then what Digby CAN make in the same answer. It rides the
   // cross-check slot beside the first-word note (same turn shape, same audience). Machine wakes
@@ -3301,16 +3364,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const messagingVoiceBlock = messagingChannel ? messagingChannelVoiceBlock(messagingChannel) : '';
   const voiceBlock = [baseVoiceBlock, messagingVoiceBlock].filter(Boolean).join('\n\n');
   const doctrine = isCouncil
-    // Review F4: the council lead took no turn-scoped slot, so an L3 turn on a YouTube link lost the
-    // ladder entirely. Its systemContext is the only append point, so the note rides there.
-    ? councilLeadDoctrine({ systemContext: youtubeNote ? `${doctrineSystemContext}\n\n${youtubeNote}` : doctrineSystemContext, ...platformDoctrine })
-    // A Quick-lane turn runs no checker, so the cross-check slot carries the lane's brief instead
-    // (one search, answer from it — chat-agent/quick-lane-note.ts; QUICK_LANE_BRIEF_DISABLED=1).
-    // First-word opener (ticket 4f7263e4, sighting-4 class fix): every HUMAN plain-chat turn that
-    // is NOT the Quick lane also carries the first-word note — open with one honest line before
-    // the first tool call (chat-agent/first-word-note.ts; FIRST_WORD_OPENER_DISABLED=1). A human
-    // turn only: machine wakes share this doctrine and keep their byte-identical shape.
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, youtubeNote, callInRow].filter(Boolean).join('\n\n'), deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine });
+    ? councilLeadDoctrine({
+      systemContext: youtubeNote ? `${doctrineSystemContext}\n\n${youtubeNote}` : doctrineSystemContext,
+      peers: councilPeers,
+      autonomousStarted: isCouncil && councilPeers.length > 0,
+      ...platformDoctrine,
+    })
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine });
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
   // 2026-09-03): from the 2nd step on, WAIT for the checkers (bounded by their
@@ -3555,50 +3615,89 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const turnWallClockCapMs = turnWallClockApplies({ isCouncil: !!isCouncil, isSupervisorChat: !!isSupervisorChat })
     ? CHAT_TURN_WALL_CLOCK_MS
     : 0;
-  const callIn = callInOffered.offered ? createCallInTool({
-    roles: callInOffered.roles,
+  // Autonomous `consult_checkers` tool instance: runs invoked checker models
+  // in parallel via `runChatPeer` with FULL context, adaptive history, native
+  // vision (when supported), and full read/compute/web/Python tool parity.
+  const consultCheckers = consultOffer.offered ? createConsultCheckersTool({
+    candidates: consultOffer.candidates,
+    maxModelsPerTurn: consultOffer.maxModelsPerTurn,
+    maxRounds: consultOffer.maxRounds,
+    guest: consultOffer.guest,
+    noWallClock: isCouncil && researchUnclocked,
+    cardStartIndex: councilPeers.length,
     leadModel: () => orchestratorModel,
-    // Measured from the turn's start and clamped to the turn cap, so a call_in
-    // window can never outlast the turn's remaining time.
     leadBudget: () => ({ startedAt: orchestratorT0, deadlineMs: turnLeadBudgetMs(profile.runDeadlineMs, turnWallClockCapMs, 240_000) }),
-    candidates: async () => {
-      const seats = { pools: { checker: [seatDoubleChecker], colleague: [seatDoubleChecker, seatTripleChecker] }, catalog: new Map() };
-      const live = (async () => {
-        const [{ resolveEffectivePools }, { listChatModelCatalog }] = await Promise.all([import('../model-endpoints/auto-pools.service'), import('../model-endpoints/model-catalog')]);
-        const [pools, cards] = await Promise.all([resolveEffectivePools(), listChatModelCatalog()]);
-        return { pools: { checker: pools.checker.models, colleague: pools.colleague.models }, catalog: new Map(cards.map((c) => [c.spec, c] as const)) };
-      })();
-      return Promise.race([live, new Promise<typeof seats>((res) => setTimeout(() => res(seats), 3000).unref())]).catch(() => seats);
-    },
-    familyOf: modelFamily,
     unservable: (spec) => seatUnservableReason(spec, runUserId),
-    runWorker: (req) => runChatWorker({
-      worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
-      permissionMode: 'auto', model: req.model, projectName: 'chat', branch: 'chat',
-      userTurnAt,
-      // A checker answers the same question with the recent turns; a colleague works its brief on its own.
-      history: req.role === 'checker' ? ctx.conversationHistory.slice(-6).map(h => ({ role: h.role, content: h.content })) : [],
-      userMessage: queryMessage,
-      profile: { ...chatProfile('thinking', false), maxSteps: req.maxSteps, runDeadlineMs: req.windowMs },
-      // DeepSeek built-ins run reasoning max with thinking on (owner 2026-09-03) — never on a custom endpoint id.
-      providerExtra: (!req.model.includes(':') && req.model.startsWith('deepseek')) ? { reasoning_effort: 'max', thinking: { type: 'enabled' } } : undefined,
-      doctrineOverride: req.doctrine,
-      emit: req.emit,
-      isCancelled: req.isCancelled,
-      usage: turnUsage, // the call-in's tokens land on THIS turn's run_spend row
-    }, 'cross_checker'),
+    runPeer: async (req) => {
+      const peerHist = await buildPeerHistory(req.model);
+      const peerTurnCtx = [ctx.turnVolatileContext || '', peerHist.omittedNotice].filter(Boolean).join('\n\n');
+      const peerHasVision = req.vision && !!args.userImages?.length && await modelSupportsVisionForRun(req.model, runUserId).catch(() => false);
+      const interactiveCheck = typeof req.windowMs === 'number';
+      const peerEffort = interactiveCheck ? humanTurnEffort() : 'max';
+      const peerProviderExtra = (!req.model.includes(':') && req.model.startsWith('deepseek'))
+        ? { reasoning_effort: peerEffort, thinking: { type: 'enabled' } }
+        : (interactiveCheck ? humanTurnProviderExtra(req.model, false).providerExtra : undefined);
+      return runChatWorker({
+        worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
+        permissionMode: 'auto', model: req.model, projectName: 'chat', branch: 'chat',
+        peerResearch: true,
+        userTurnAt,
+        history: peerHist.history,
+        ...(peerTurnCtx ? { turnContext: peerTurnCtx } : {}),
+        userMessage: queryMessage,
+        ...(peerHasVision ? { userImages: args.userImages } : {}),
+        profile: { ...chatProfile('thinking', false), maxSteps: req.maxSteps, ...(typeof req.windowMs === 'number' ? { runDeadlineMs: req.windowMs } : {}) },
+        ...(peerProviderExtra ? { providerExtra: peerProviderExtra } : {}),
+        ...(interactiveCheck && peerEffort !== 'max' ? { effortCap: peerEffort } : {}),
+        doctrineOverride: req.doctrine,
+        emit: req.emit,
+        isCancelled: req.isCancelled,
+        usage: turnUsage,
+      }, 'cross_checker');
+    },
     imageBlock: () => sharedImageBlock(),
-    systemContext: ctx.systemContext,
+    systemContext: peerFullSystemContext,
     send,
+    onToolResult: (toolName, result) => { adapter.harvestToolSources(toolName, result); },
     onCard: (cardKey, card) => {
+      dynamicModelLabels[cardKey] = card.persona;
       models[cardKey] = card;
       adapter.handle('subagent_end', { model: card.modelUsed, summary: card.response, time: card.time, persona: card.persona, cardKey });
     },
     record: (meta) => recordLoopMetric({ kind: LOOP_METRIC_KINDS.CALL_IN, sessionId: runSessionId, stamp: chatMetricStamp, meta }),
     isCancelled: args.isCancelled,
   }) : null;
-  if (callInOffered.offered) {
-    recordLoopMetric({ kind: LOOP_METRIC_KINDS.CALL_IN, sessionId: runSessionId, stamp: chatMetricStamp, meta: { phase: 'offer', roles: callInOffered.roles, mode: callInOffered.mode, canary: callInOffered.canary } });
+  if (consultOffer.offered) {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.CALL_IN,
+      sessionId: runSessionId,
+      stamp: chatMetricStamp,
+      meta: {
+        phase: 'offer',
+        tool: CONSULT_CHECKERS_TOOL,
+        why: consultOffer.why,
+        guest: consultOffer.guest,
+        maxModelsPerTurn: consultOffer.maxModelsPerTurn,
+        candidates: consultOffer.candidates.map((c) => c.spec),
+      },
+    });
+  }
+  // Launch all configured Checker models autonomously in parallel at t=0
+  // (right after chatMetricStamp is initialized, before the lead's first model call).
+  if (isCouncil && councilPeers.length > 0) {
+    send('progress', { message: STATUS.team.autonomousStart(councilPeers.length), stage: 'query' });
+    autonomousPeersPromise = runPeerBatch(councilPeers.map((peer) => ({ peer, mission: '' })))
+      .then((block) => {
+        autonomousPeersSettled = true;
+        autonomousReportsCache = block;
+        return block;
+      })
+      .catch(() => {
+        autonomousPeersSettled = true;
+        autonomousReportsCache = '(No teammate reports returned — synthesize from your own thorough research.)';
+        return autonomousReportsCache;
+      });
+    autonomousPeersPromise.catch(() => {});
   }
   // ── TURN-LEVEL WALL CLOCK (turn-wall-clock.ts) ──────────────────────────────
   // `profile.runDeadlineMs` is per ATTEMPT: the agent loop restarts its clock at every
@@ -3800,11 +3899,28 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       const phone = phoneToolkit && chatId && userId && !sharedParticipantTurn
         ? phoneToolkit.makePhoneTools({ ownerId: userId, chatId, agentId: runNamedAgent?.id ?? null, userTurnAt, machineTriggered: runIsMachineTriggered })
         : [];
-      const base = phone.length ? [...(councilTools ?? (callIn ? [callIn.tool] : [])), ...phone] : councilTools ?? (callIn ? [callIn.tool] : undefined);
+      const teamTools = [
+        ...(councilTools ?? []),
+        ...(consultCheckers ? [consultCheckers.tool] : []),
+      ];
+      const base = phone.length ? [...teamTools, ...phone] : (teamTools.length ? teamTools : undefined);
       if (sharedParticipantTurn && chatId) return [...(base ?? []), ...(agentHandoffTool ? [agentHandoffTool] : []), ...chatFileToolsFor(chatId)];
       return agentHandoffTool ? [...(base ?? []), agentHandoffTool] : base;
     })(),
+    ...(isCouncil && autonomousPeersPromise ? {
+      beforeFinalize: async () => {
+        if (peersCollectedByLead || args.isCancelled?.()) return null;
+        const reports = await collectAutonomousPeerReports();
+        if (args.isCancelled?.()) return null;
+        return `[ALL INDEPENDENT RESEARCH TEAM REPORTS HAVE ARRIVED]\nSynthesize your own research above with every teammate's report below into the final comprehensive Deeper findings report. Reconcile contradictions, highlight verified primary numbers/sources, and note any genuine disagreements plainly.\n\n${reports}`;
+      },
+    } : {}),
     emit: (type, data) => {
+      if (isCouncil && autonomousPeersPromise && !peersCollectedByLead && type === 'text') {
+        // Hold un-synthesized lead prose off the user bubble until teammates'
+        // reports have been collected (via collect_research_reports or beforeFinalize).
+        return;
+      }
       // Hand-off polish (CT-2 a): notice the successful spawn as its tool
       // result streams (the same envelope reader the finalize card uses).
       if (spawnEndsTurn && !spawnedSessionThisTurn && type === 'tool_result' && (data as any)?.name === 'start_coding_session') {
@@ -7006,6 +7122,16 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   const ownerAskAnswered = ownerAskWake && result.modelErrored !== true
     && ownerAskReplyText.trim().length > 0 && !isHarnessErrorNote(finalText) && !WAKE_NOOP_NOTE_RE.test(ownerAskReplyText);
 
+  const consultRecs = consultCheckers?.records() ?? [];
+  const okConsults = consultRecs.filter((r) => r.ok);
+  const runModelLabels: Record<string, string> = { ...SEAT_MODEL_LABELS, ...dynamicModelLabels };
+  if (!isCouncil && okConsults.length > 0 && !checkState) {
+    // 'checked' requires at least one ok consult with mode 'independent' (blind
+    // second opinion); scoped-only research legs mint the honest 'consulted'
+    // state ("Researched by N models", never claiming an independent check).
+    checkState = { state: okConsults.some((r) => r.mode === 'independent') ? 'checked' : 'consulted' };
+  }
+
   let metadata = {
     ...ghostTurnStamp(ghostStamp), // ENG-17 follow-up: a turn written in ghost mode stays identifiable after the chat leaves it
     // ticket 0c647003: the owner-turn forged-chrome strip's stamp (present only when something was stripped)
@@ -7013,7 +7139,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // webSearch here means "web tools were AVAILABLE to the run" (always true
     // for agent runs) — the forced-search product posture died 2026-09-03;
     // per-run actual usage lives on the model cards' webSearchUsed.
-    models, modelLabels: SEAT_MODEL_LABELS, mode, engine: 'agent', synthesisTime: Date.now() - orchestratorT0, webSearch: true,
+    models, modelLabels: runModelLabels, mode, engine: 'agent', synthesisTime: Date.now() - orchestratorT0, webSearch: true,
     ...(runSources.length ? { sources: runSources } : {}),
     // Fleet origin marking: the reply inherits the turn's origin so machine-run
     // answers are classified like their wake prompts in the fleet views.
@@ -7095,19 +7221,22 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // pill; it rides the 'complete' event's `depth` too; TEAM_NOTE_DISABLED=1 drops it) and the turn the session roster
   // folds in once the row persists (below). Members are what RAN: the lead after any fallback, the plan's Double
   // Checker, the council colleagues that reported, a successful call_in.
-  const callInRec = callIn?.record() ?? null;
-  const rosterRanLane = ranLaneOf({ quick: !!quickLaneModel, council: isCouncil, checker: spawnChecker });
+  const firstConsultRec = okConsults[0] ?? consultRecs[0] ?? null;
+  const rosterRanLane = ranLaneOf({ quick: !!quickLaneModel, council: isCouncil, checker: spawnChecker || okConsults.some((r) => r.mode === 'independent') });
   const rosterChecker: string | null = !isCouncil && spawnChecker ? (String(models[SEAT_CARD_KEYS.double]?.modelUsed || crossCheckers[0] || '') || null) : null;
   const rosterColleagues: string[] = isCouncil
-    ? (['double_checker', 'triple_checker'] as const).filter((k) => !!String(models[k]?.response ?? '').trim()).map((k) => String(models[k].modelUsed || councilModels[k]))
+    ? councilPeers.filter((p) => !!String(models[p.key]?.response ?? '').trim()).map((p) => String(models[p.key].modelUsed || councilPeerModels[p.key] || p.spec))
     : [];
+  const consultedCheckers = okConsults.filter((r) => r.mode === 'independent').map((r) => ({ model: r.model, via: 'consult_checkers' as const }));
+  const consultedColleagues = okConsults.filter((r) => r.mode === 'scoped').map((r) => ({ model: r.model, via: 'consult_checkers' as const }));
   if (!runIsMachineTriggered && !teamNoteDisabled() && metadata.depth && typeof metadata.depth === 'object') {
     const team = teamNoteFor({
       lane: rosterRanLane,
       lead: orchestratorModel,
-      checker: rosterChecker ? { model: rosterChecker, via: 'plan' } : callInRec?.ok && callInRec.role === 'checker' ? { model: callInRec.model, via: 'call_in' } : null,
-      colleagues: [...rosterColleagues.map((m) => ({ model: m, via: 'council' as const })), ...(callInRec?.ok && callInRec.role === 'colleague' ? [{ model: callInRec.model, via: 'call_in' as const }] : [])],
-      web: Object.values(models).some((m: any) => m?.webSearchUsed === true) || (callInRec?.webToolCalls ?? 0) > 0,
+      checker: rosterChecker ? { model: rosterChecker, via: 'plan' } : null,
+      checkers: consultedCheckers,
+      colleagues: [...rosterColleagues.map((m) => ({ model: m, via: 'council' as const })), ...consultedColleagues],
+      web: Object.values(models).some((m: any) => m?.webSearchUsed === true) || okConsults.some((r) => r.webToolCalls > 0),
     });
     if (team) metadata.depth.team = team;
   }
@@ -7501,7 +7630,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // holder and settle it (grace window, then ONE council_addendum follow-up
     // row if the run went degraded — no-op otherwise). fire-and-forget: the
     // holder never rejects, and a null assistantRowId (persist failed) no-ops.
-    lateCouncil.bind(assistantRowId, { models, modelLabels: SEAT_MODEL_LABELS, mode });
+    lateCouncil.bind(assistantRowId, { models, modelLabels: runModelLabels, mode });
     void lateCouncil.settle();
     // roster 2026-10-06 D-1: fold this HUMAN turn (a Dig-deeper rung included) into the chat's session roster —
     // read-modify-write, fire-and-forget, never on the answer path — plus one session_roster row. Supervisor chats and
@@ -7512,9 +7641,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         planLane: turnPlanFinal?.cls ? turnPlanFinal.lane : null,
         ranLane: rosterRanLane,
         lead: orchestratorModel,
-        checker: rosterChecker ?? (callInRec?.ok && callInRec.role === 'checker' ? callInRec.model : null),
-        colleagues: [...rosterColleagues, ...(callInRec?.ok && callInRec.role === 'colleague' ? [callInRec.model] : [])],
-        callIn: callInRec ? { role: callInRec.role, model: callInRec.model, ok: callInRec.ok } : null,
+        checker: rosterChecker ?? (consultedCheckers[0]?.model ?? null),
+        colleagues: [...rosterColleagues, ...consultedColleagues.map((c) => c.model), ...consultedCheckers.slice(1).map((c) => c.model)],
+        callIn: firstConsultRec ? { role: firstConsultRec.mode === 'scoped' ? 'colleague' : 'checker', model: firstConsultRec.model, ok: firstConsultRec.ok } : null,
         escalationRung: args.escalation?.rung ?? null,
       }).then((saved) => {
         if (saved) recordLoopMetric({ kind: LOOP_METRIC_KINDS.SESSION_ROSTER, sessionId: chatId, stamp: chatMetricStamp, meta: sessionRosterMetricMeta(chatId, saved, rosterTrace) });
@@ -8174,9 +8303,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     ...((reconciledLive || actionGuardStruck || rejectBackSwapped || leakRetrySwapped || continuationRewrote || seatFallbackSwapped || forgedChromeSwapped) ? { finalText, corrected: true } : {}),
     ...((claimsLaneAnnotated || markdownLintSwapped || harnessReceiptsSwapped || unverifiedFootnoteAppended || struckRepeatAnnotated || computerClaimAnnotated || forgedChromeSwapped) && !(reconciledLive || actionGuardStruck || rejectBackSwapped || leakRetrySwapped || continuationRewrote || seatFallbackSwapped) ? { finalText } : {}),
     models: slimChatModelCards(models),
-    // Seat labels per card key (owner 2026-09-15) — the More-info panel names
-    // the SEAT that produced each card, never the vendor.
-    modelLabels: SEAT_MODEL_LABELS,
+    // Seat / dynamic peer labels per card key — never raw vendors for users.
+    modelLabels: runModelLabels,
     synthesisTime: Math.round((Date.now() - orchestratorT0) / 1000),
     totalTime: Math.round((Date.now() - startedAt) / 1000),
     // Same list the persisted metadata carries (runSources above) — the live

@@ -427,6 +427,17 @@ export class ChatRunCheckpointer {
     return rec && rec.v === 1 && rec.seats && typeof rec.seats === 'object' ? rec : null;
   }
 
+  /** Whether an unfinished council record exists for the resumed lead step (so the lead still needs to collect reports). */
+  async hasOpenCouncil(): Promise<boolean> {
+    try {
+      if (this.leadResumedAtStep === null) return false;
+      const stored = await this.readCouncil();
+      return !!stored && stored.completed !== true && stored.leadStep >= this.leadResumedAtStep;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * A dispatch is starting. For each seat: `report` = it had already reported before the process was replaced
    * (hand it back, run nothing); `resume` = it was still working (resume its loop); neither = start it normally.
@@ -738,7 +749,7 @@ export function priorCloneCount(messages: unknown, refusals: ReadonlyArray<strin
  */
 export function priorDispatches(messages: unknown, refusals: ReadonlyArray<string>, isRealReport: (text: string) => boolean): { rounds: number; realReports: number } {
   let rounds = 0; let realReports = 0;
-  for (const c of completedToolCalls(messages, 'dispatch_colleagues')) {
+  for (const c of [...completedToolCalls(messages, 'collect_research_reports'), ...completedToolCalls(messages, 'dispatch_colleagues')]) {
     if (startsWithAny(c.result, refusals)) continue;
     rounds += 1;
     const sections = c.result.split(/^=== REPORT: [^\n]*===[ \t]*$/m).slice(1);

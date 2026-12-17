@@ -15,7 +15,7 @@ import { skipRetiredHumanAsk, DECISION_ASK_RETIRED_KIND } from './human-turn-ret
 import { LOOP_METRIC_KINDS } from './loop-metrics.service';
 import { TURN_PLAN_HYGIENE_KIND } from '../chat-agent/turn-plan-labels';
 
-const ENV = ['DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED', 'DECISION_GATE_COMPUTE_POLICY_HUMAN_RETIRE_LIFTED'];
+const ENV = ['DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED', 'DECISION_GATE_COMPUTE_POLICY_HUMAN_RETIRE_LIFTED', 'DECISION_GATE_CHECKER_ROUTE_RETIRE_LIFTED'];
 beforeEach(() => { mockRecord.mockReset(); for (const k of ENV) delete process.env[k]; });
 afterAll(() => { for (const k of ENV) delete process.env[k]; });
 
@@ -24,6 +24,16 @@ describe('skipRetiredHumanAsk', () => {
     expect(skipRetiredHumanAsk('compute_policy', { site: 'send', segment: 'user', sessionId: 'c1' })).toBe(true);
     expect(mockRecord).toHaveBeenCalledTimes(1);
     expect(mockRecord.mock.calls[0][0]).toEqual({ kind: 'decision_ask_retired', sessionId: 'c1', meta: { purpose: 'compute_policy', site: 'send', segment: 'user' } });
+  });
+
+  it('a fully retired purpose (checker_route / drafts_agree) is also skipped on human turns unless lifted or globally disabled', () => {
+    expect(skipRetiredHumanAsk('checker_route', { site: 'checker', segment: 'user', sessionId: 'c2' })).toBe(true);
+    expect(mockRecord).toHaveBeenCalledTimes(1);
+    process.env.DECISION_GATE_CHECKER_ROUTE_RETIRE_LIFTED = '1';
+    expect(skipRetiredHumanAsk('checker_route', { site: 'checker', segment: 'user' })).toBe(false);
+    delete process.env.DECISION_GATE_CHECKER_ROUTE_RETIRE_LIFTED;
+    process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED = '1';
+    expect(skipRetiredHumanAsk('checker_route', { site: 'checker', segment: 'user' })).toBe(false);
   });
 
   it('a purpose that is not retired on human turns ⇒ false, no row', () => {
@@ -35,9 +45,9 @@ describe('skipRetiredHumanAsk', () => {
   it('the per-purpose lift env and the global kill switch ⇒ false, no row (the ask runs as before)', () => {
     process.env.DECISION_GATE_COMPUTE_POLICY_HUMAN_RETIRE_LIFTED = '1';
     expect(skipRetiredHumanAsk('compute_policy', { site: 'send' })).toBe(false);
-    expect(skipRetiredHumanAsk('drafts_agree', { site: 'reconcile' })).toBe(true);
+    expect(skipRetiredHumanAsk('auto_route', { site: 'route' })).toBe(true);
     process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED = '1';
-    expect(skipRetiredHumanAsk('drafts_agree', { site: 'reconcile' })).toBe(false);
+    expect(skipRetiredHumanAsk('auto_route', { site: 'route' })).toBe(false);
     expect(mockRecord).toHaveBeenCalledTimes(1);
   });
 

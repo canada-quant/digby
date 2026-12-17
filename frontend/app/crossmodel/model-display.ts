@@ -55,9 +55,26 @@ export const MODEL_PERSONAS: Record<string, ModelPersona> = {
 
 export const FALLBACK_PERSONA_NAME = 'AI Agent';
 
+const DYNAMIC_SEAT_LABEL_RE = /^(checker|researcher)\s+(\d+)$/i;
+const DYNAMIC_SEAT_KEY_RE = /^checker_(\d+)$/i;
+
+function formatDynamicSeatLabel(raw: string): string | null {
+  const trimmed = raw.trim();
+  const labelMatch = DYNAMIC_SEAT_LABEL_RE.exec(trimmed);
+  if (labelMatch) {
+    const kind = labelMatch[1].toLowerCase() === 'researcher' ? 'Researcher' : 'Checker';
+    return `${kind} ${labelMatch[2]}`;
+  }
+  const keyMatch = DYNAMIC_SEAT_KEY_RE.exec(trimmed);
+  if (keyMatch) return `Checker ${keyMatch[1]}`;
+  return null;
+}
+
 /** True for a seat label the backend sent (case-insensitive) — passed through verbatim. */
 export function isSeatLabel(raw: string | null | undefined): boolean {
-  return !!raw && SEAT_LABEL_SET.has(raw.trim().toLowerCase());
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  return SEAT_LABEL_SET.has(trimmed.toLowerCase()) || DYNAMIC_SEAT_LABEL_RE.test(trimmed);
 }
 
 // Normalization: strip provider path + decoration, then match by keyword.
@@ -93,6 +110,8 @@ export function displayModelName(raw: string | null | undefined): string {
   if (Object.hasOwn(SEAT_LABELS, lower)) return SEAT_LABELS[lower as keyof typeof SEAT_LABELS];
   const canonicalSeat = SEAT_LABEL_LIST.find(l => l.toLowerCase() === lower);
   if (canonicalSeat) return canonicalSeat;
+  const dynamicSeat = formatDynamicSeatLabel(raw);
+  if (dynamicSeat) return dynamicSeat;
   const direct = MODEL_PERSONAS[raw.trim().toLowerCase()];
   if (direct) return direct.name;
   // Idempotence (review N1): an already-persona string maps to itself, so

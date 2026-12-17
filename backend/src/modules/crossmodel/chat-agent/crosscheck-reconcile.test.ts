@@ -22,6 +22,8 @@ const mockPrisma: any = {
   crossModelMessage: {
     create: jest.fn(async () => ({})),
     count: jest.fn(async ({ where }: any) => (where?.OR ? 0 : 2)),
+    findUnique: jest.fn(async () => null),
+    update: jest.fn(async () => ({})),
   },
   crossModelChat: {
     update: jest.fn(async () => ({})),
@@ -153,7 +155,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
         ? { finalText: 'RECONCILED-FINAL-OMEGA' }
         : { finalText: 'CHECKER-DRAFT-X' });
 
-    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-1', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-1', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     expect(key).toBe('chat:chat-rc-1');
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
@@ -187,7 +189,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
         ? { finalText: '' }
         : { finalText: 'CHECKER-DRAFT-Y' });
 
-    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-2', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-2', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => !isRunActive(key!));
@@ -209,7 +211,7 @@ describe('L2 cross-check reconcile (step-0 fast answers)', () => {
     });
     mockRunChatWorker.mockImplementation(async () => ({ finalText: 'CHECKER-DRAFT-Z' }));
 
-    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-3', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-3', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     await waitFor(() => !isRunActive(key!));
 
     expect(mockRunChatWorker).toHaveBeenCalledTimes(1); // the checker only — no reconcile
@@ -225,11 +227,27 @@ describe('reconcile pass — user-space isolation (2026-10-20 re-review)', () =>
     mockRunCodingAgent.mockImplementation(async () => ({ finalText: 'ORCH-DRAFT-ISO' }));
     mockRunChatWorker.mockImplementation(async (input: any) =>
       String(input.userMessage).includes('YOUR DRAFT ANSWER') ? { finalText: 'RECONCILED-ISO' } : { finalText: 'CHECKER-DRAFT-ISO' });
-    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso', sessionId: null });
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     await waitFor(() => !isRunActive(key!));
     const inputs = mockRunChatWorker.mock.calls.map(([i]: any[]) => i);
     const reconcile = inputs.find((i: any) => String(i.userMessage).includes('YOUR DRAFT ANSWER'));
     expect(reconcile).toMatchObject({ projectId: 'userspace', projectMemoryIsolated: true });
     expect(inputs.every((i: any) => i.projectMemoryIsolated === true)).toBe(true);
+  });
+
+  it('autonomous consult_checkers on a plain user-space chat also threads projectMemoryIsolated to every peer', async () => {
+    const { buildChatQueryContext } = jest.requireMock('./chat-context') as { buildChatQueryContext: jest.Mock };
+    buildChatQueryContext.mockResolvedValueOnce({ queryMessage: NON_TRIVIAL_QUERY, systemContext: '', conversationHistory: [{ role: 'user', content: 'earlier' }], projectId: 'userspace', projectMemoryIsolated: true });
+    mockRunCodingAgent.mockImplementation(async (input: any) => {
+      const consult = (input.extraTools ?? []).find((t: any) => t?.schema?.function?.name === 'consult_checkers');
+      expect(consult).toBeTruthy();
+      await consult.execute({ checks: [{ model: 'auto', mode: 'independent', brief: 'check numbers' }] });
+      return { finalText: 'ORCH-AUTONOMOUS-ISO' };
+    });
+    mockRunChatWorker.mockImplementation(async () => ({ finalText: 'PEER-ISO-REPORT' }));
+    const key = await startDetachedChatRun({ message: 'explain the answer to the question in full detail', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-rc-iso-auto', sessionId: null });
+    await waitFor(() => !isRunActive(key!));
+    expect(mockRunChatWorker).toHaveBeenCalledTimes(1);
+    expect(mockRunChatWorker.mock.calls[0][0]).toMatchObject({ projectId: 'userspace', projectMemoryIsolated: true, peerResearch: true });
   });
 });

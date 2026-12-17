@@ -397,6 +397,9 @@ export function ModelEndpointsSection() {
   const [detecting, setDetecting] = useState<string | null>(null);
   const [reports, setReports] = useState<Record<string, DetectedModelReport>>({});
   const [openReports, setOpenReports] = useState<Record<string, boolean>>({});
+  // Advanced dialog disclosures: keep decision-model flags and the field guide collapsed unless needed.
+  const [showDecisionOptions, setShowDecisionOptions] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -418,6 +421,13 @@ export function ModelEndpointsSection() {
     setDetecting(null);
     setReports({});
     setOpenReports({});
+    setShowDecisionOptions(Boolean(
+      d && (
+        d.providerShape !== 'openai_chat'
+        || d.models.some(m => m.decision === 'systemone_chat' || m.calibrated || m.maxStateChars !== undefined)
+      ),
+    ));
+    setLegendOpen(false);
   };
 
   const openEdit = (ep: ModelEndpoint) => openDraft({
@@ -554,7 +564,12 @@ export function ModelEndpointsSection() {
   /** Chip catalog — label, whether it is on, how to flip it, and the tooltip. */
   const modelChips = (m: EndpointModel, i: number): ModelChip[] => {
     const manual = new Set(m.manualFlags ?? []);
-    return [
+    const decisionOptionsVisible = showDecisionOptions
+      || draft?.providerShape !== 'openai_chat'
+      || m.decision === 'systemone_chat'
+      || !!m.calibrated
+      || m.maxStateChars !== undefined;
+    const allChips: ModelChip[] = [
       { key: 'vision', label: 'vision', on: !!m.vision, flip: () => toggleFlag(i, 'vision'), title: 'Accepts image input', manual: manual.has('vision') },
       { key: 'image', label: 'image', on: !!m.image, flip: () => toggleFlag(i, 'image'), title: 'Image GENERATION model served on an OpenAI-shaped POST /images/generations route (b64_json) — the only registry models the Image generator seat accepts. Distinct from vision (image INPUT).', manual: manual.has('image') },
       { key: 'matryoshka', label: 'MRL', on: !!m.matryoshka, flip: () => toggleFlag(i, 'matryoshka'), title: 'Matryoshka-trained EMBEDDING model (Qwen3-Embedding, text-embedding-3, nomic v1.5…): when it returns more than 1536 dimensions Digby truncates to 1536 + renormalizes client-side. Only for MRL models — truncating anything else corrupts retrieval.', manual: manual.has('matryoshka') },
@@ -566,6 +581,9 @@ export function ModelEndpointsSection() {
       { key: 'animate', label: 'animate', on: m.animate === true, flip: () => toggleAnimate(i), disabled: !m.video, title: 'This video GENERATION model also turns a reference STILL into video (image-to-video: the still is the first frame). Only meaningful next to [video] — the save drops it otherwise. A wrong flag fails every reference call on this leg.', manual: manual.has('animate') },
       { key: 'retired', label: 'retired', on: m.unservable === true, flip: () => toggleRetired(i), title: 'RETIRED (2026-10-06): listed for provenance but never served — the gateway route behind this model was torn down, so every call 400s "Invalid model name" (a deterministic rejection retries cannot fix). The spec stops resolving (seats fall back to their built-in and badge resolves:false), the catalog card goes servable:false, and no automatic pick ever routes here. Un-retiring is a human decision.', manual: manual.has('unservable') },
     ];
+    return decisionOptionsVisible
+      ? allChips
+      : allChips.filter(c => c.key !== 'typed-decisions' && c.key !== 'calibrated');
   };
 
   const removeModel = (idx: number) =>
@@ -740,7 +758,7 @@ export function ModelEndpointsSection() {
         <div className="min-w-0">
           <h3 className="text-sm font-semibold">Model endpoints</h3>
           <p className="text-xs text-muted-foreground mt-0.5 break-words">
-            Point Digby at any OpenAI-compatible server (Ollama, vLLM, LM Studio, OpenRouter, a LiteLLM proxy) — or a TypeSafe-compatible decision server (TypeSafe Jev, or a self-hosted Laya / JevK5 / NeoHorse-Jev / openjev) for the Decision gate seat. Any chat-capable model (kind: chat) appears in Account → Coding and the chat / agent seats as &quot;label:model-id&quot;; Detect capabilities fills in the limits (max tools, reasoning-effort support, vision…) with evidence.
+            Connect any OpenAI-compatible server (Ollama, vLLM, LM Studio, OpenRouter, LiteLLM) or a frontier provider. Chat-capable models appear in Account → Coding and Model roles as &quot;label:model-id&quot;; Detect capabilities probes limits automatically.
           </p>
         </div>
         <Button size="sm" onClick={() => openDraft(EMPTY_DRAFT)} className="shrink-0">
@@ -1051,6 +1069,18 @@ export function ModelEndpointsSection() {
                       {detecting === '*' ? <Loader2 className="size-3 animate-spin" /> : <Radar className="size-3" />}
                       Detect capabilities
                     </button>
+                    {draft.providerShape === 'openai_chat' && (
+                      <button
+                        type="button"
+                        onClick={() => setShowDecisionOptions(v => !v)}
+                        data-testid="toggle-decision-options"
+                        aria-expanded={showDecisionOptions}
+                        className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                        title="Show advanced Decision gate model flags ([typed decisions], [calibrated]) for proxies that also serve decision models"
+                      >
+                        {showDecisionOptions ? 'Hide decision flags' : 'Decision flags'}
+                      </button>
+                    )}
                   </div>
                 </div>
                 {detecting && (
@@ -1162,7 +1192,19 @@ export function ModelEndpointsSection() {
                     Add
                   </Button>
                 </div>
-                <EndpointDialogLegend />
+                <div className="mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setLegendOpen(o => !o)}
+                    aria-expanded={legendOpen}
+                    data-testid="toggle-endpoint-legend"
+                    className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+                  >
+                    {legendOpen ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+                    <span>Field guide &amp; capability reference</span>
+                  </button>
+                  {legendOpen && <EndpointDialogLegend />}
+                </div>
               </div>
               <div className="flex justify-end gap-2 pt-1">
                 <Button variant="ghost" size="sm" onClick={() => openDraft(null)}>Cancel</Button>

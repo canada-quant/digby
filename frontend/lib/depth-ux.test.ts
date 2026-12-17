@@ -37,6 +37,7 @@ const MSG = '11111111-1111-4111-8111-111111111111';
 describe('check_state parsing + the pill state machine', () => {
   it('parses the five states, keeps only non-empty changed strings, drops junk', () => {
     expect(parseCheckState({ state: 'checking' })).toEqual({ state: 'checking' });
+    expect(parseCheckState({ state: 'consulted' })).toEqual({ state: 'consulted' });
     expect(parseCheckState({ state: 'updated', changed: ['price 12 → 14', '', 7, '  '], revisionId: 'r1' }))
       .toEqual({ state: 'updated', changed: ['price 12 → 14'], revisionId: 'r1' });
     expect(parseCheckState({ state: 'done' })).toBeNull();
@@ -59,6 +60,7 @@ describe('check_state parsing + the pill state machine', () => {
     const updated = reduceCheckState(undefined, { state: 'updated', changed: ['x'], revisionId: 'r1' });
     expect(reduceCheckState(updated, { state: 'checked' })).toBe(updated);
     expect(reduceCheckState(updated, { state: 'skipped', revisionId: 'r1' })).toBe(updated);
+    expect(reduceCheckState(updated, { state: 'consulted', revisionId: 'r1' })).toBe(updated);
     // a NEW revision id is a new check — it may report checked
     expect(reduceCheckState(updated, { state: 'checked', revisionId: 'r2' })).toEqual({ state: 'checked', revisionId: 'r2' });
   });
@@ -70,6 +72,7 @@ describe('check_state parsing + the pill state machine', () => {
   });
 
   it('pillFromMeta: live state beats persisted, persisted beats legacy, skipped renders nothing', () => {
+    expect(pillFromMeta({ check: { state: 'consulted' } })).toEqual({ kind: 'consulted' });
     expect(pillFromMeta({ check: { state: 'checked' } }, { state: 'checking' })).toEqual({ kind: 'checking' });
     expect(pillFromMeta({ check: { state: 'updated', changed: ['a', 'b'] }, pendingCrossCheck: true })).toEqual({ kind: 'updated', changed: ['a', 'b'] });
     expect(pillFromMeta({ check: { state: 'skipped' }, revision: { previousContent: 'old' } })).toBeNull();
@@ -88,7 +91,7 @@ describe('check_state parsing + the pill state machine', () => {
   });
 
   it('pill copy is fixed strings, never prose from the wire', () => {
-    expect(PILL_TEXT).toEqual({ checking: 'Checking…', checked: 'Checked ✓', updated: 'Updated', interrupted: 'Check didn’t finish', quick: 'Quick answer' });
+    expect(PILL_TEXT).toEqual({ checking: 'Checking…', checked: 'Checked ✓', consulted: 'Researched', updated: 'Updated', interrupted: 'Check didn’t finish', quick: 'Quick answer' });
   });
 });
 
@@ -130,10 +133,9 @@ describe('chips — parsing and derivation', () => {
     expect(parseChips({})).toEqual([]);
   });
 
-  it('the rung ladder: L1 → verify → research; L2 → research; L3 / council → nothing', () => {
-    expect(nextRungFor('single_thinking', 0)).toBe('verify');
-    expect(nextRungFor('single_thinking', 1)).toBe('research');
-    expect(nextRungFor('single_thinking', 2)).toBeNull();
+  it('the rung ladder: L1 & L2 escalate in 1 step straight to research; L3 / council → nothing', () => {
+    expect(nextRungFor('single_thinking', 0)).toBe('research');
+    expect(nextRungFor('single_thinking', 1)).toBeNull();
     expect(nextRungFor('thinking', 0)).toBe('research');
     expect(nextRungFor('thinking', 1)).toBeNull();
     expect(nextRungFor('deep_research', 0)).toBeNull();

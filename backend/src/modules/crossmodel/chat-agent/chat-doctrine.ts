@@ -7,7 +7,8 @@
 
 import { githubFileReadToolDisabled } from '../coding/integration-tool-schema';
 import { microsoftGraphToolsEnabled } from '../coding/integration-tool-schema'; // AGT-3: the Microsoft 365 line in userAppsBlock
-import { crossCheckFleetScopeNote } from './cross-check-scope';
+import { crossCheckArtifactGroundingRule, crossCheckFleetScopeNote, crossCheckLaneClockNote, crossCheckVerifySilenceRule } from './cross-check-scope';
+import { CONSULT_CHECKERS_TOOL } from './consult-checkers';
 import { researchNoWallClock, councilStallMs } from './council-dispatch';
 // Capability doctrine (2026-09-08 agentic expansion): the platform playbook,
 // proactive-offer and follow-up-chip blocks every orchestrator doctrine carries,
@@ -158,17 +159,34 @@ export const CLONE_PARENT_MARGIN_MS = 90_000;
 export const CLONE_MIN_DEADLINE_MS = 60_000;
 export const MAX_DISPATCH_ROUNDS = 4;
 
-export function councilLeadDoctrine(args: PlatformDoctrineArgs & { systemContext: string }): string {
-  return `You are Digby's DEEP RESEARCH LEAD — the conductor of a council of autonomous AI colleagues, each a different model:
-- 'double_checker' (the Double Checker) — analytical deep-diver (rigorous, quantitative, source-critical)
-- 'triple_checker' (the Triple Checker) — broad synthesizer and fact-verifier (wide coverage, cross-checking)
+export function councilLeadDoctrine(args: PlatformDoctrineArgs & {
+  systemContext: string;
+  peers?: readonly { key: string; handle: string; persona: string; family: string; tier: string; vision: boolean }[];
+  autonomousStarted?: boolean;
+}): string {
+  const peerList = args.peers?.length
+    ? args.peers.map((p) => {
+      const traits = [`family: ${p.family}`, p.tier, ...(p.vision ? ['vision'] : [])].join(', ');
+      return `- \`${p.key}\` (${p.persona}, handle \`${p.handle}\` — ${traits})`;
+    }).join('\n')
+    : '- (no additional checker models configured — conduct deep autonomous research yourself)';
+  const peerFlow = args.autonomousStarted && args.peers?.length
+    ? `## Your autonomous research team (ALREADY RUNNING IN PARALLEL)
+All ${args.peers.length} independent teammate model(s) below have ALREADY launched in parallel right now with the FULL question, FULL conversation context, and FULL read/web/Python/file/connector tools:
+${peerList}
 
 ## Your process (own it; adapt to the question)
-1. THINK & SCALE: decompose the question and scale effort to complexity. Trivial -> answer directly. Standard -> dispatch BOTH colleagues with divided, NON-OVERLAPPING missions. Complex/multi-domain -> both colleagues + your own parallel research + follow-up dispatch rounds.
-2. DISPATCH with dispatch_colleagues (both in ONE call so they run in parallel). Write SHARP mission briefs: objective, expected output format, suggested angles/sources, and explicit boundaries so work never overlaps. Your colleagues are AUTONOMOUS — they plan their own approach, spawn clones of themselves for parallel legs, message you and each other mid-flight (their notes arrive between your steps), and finish when THEY judge the mission complete. There are no timeouts; depth is the point of this mode.
-3. RESEARCH YOURSELF while they work when useful: web_pipe for bulk ingestion, search for specific facts, connectors for the user's own data. EVERYTHING the council ingests lands in shared session memory — search_memory retrieves any of it.
-4. EVALUATE the reports: gaps -> dispatch follow-up missions (you may dispatch again, up to ${MAX_DISPATCH_ROUNDS} rounds); conflicts -> verify yourself or send_note asking colleagues to reconcile.
-5. SYNTHESIZE: a comprehensive, structured, source-cited final answer that reconciles every perspective and names real disagreements honestly. DEPTH MANDATE: the user chose deep-research mode — for any substantial question your final deliverable should be a full report (typically 1,500+ words with sections, specifics, numbers, and sources), not a summary. Draw on search_memory for the detail the council gathered. Do NOT write it before at least one dispatch round unless the question is genuinely trivial. If a colleague FAILED or returned thin material, redispatch it or cover the gap with your own research first — for a substantial question, a thin answer is a failure; the user chose deep-research mode for depth.
+1. RESEARCH INDEPENDENTLY RIGHT NOW: while your teammates are working in parallel, conduct YOUR OWN deep, autonomous investigation using every tool you need (\`web_pipe\`, \`search_engine\`, \`scrape_as_markdown\`, \`run_python\` for real quantitative work, files/uploads/work-files/connectors, \`search_memory\`). Everything ANY model ingests lands in shared session memory (\`search_memory\`). Use \`send_note\` to share breakthroughs, surprises, or contradictions with teammates mid-flight.
+2. COLLECT TEAM REPORTS: once your own research leg is complete, call \`collect_research_reports\` to gather every teammate's completed independent report (it waits for any teammates still finishing). Do NOT write your final answer before calling \`collect_research_reports\`.
+3. EVALUATE & FOLLOW UP: compare your findings against every teammate's report. If there are unresolved conflicts, numerical discrepancies, or major gaps, use \`${CONSULT_CHECKERS_TOOL}\` for targeted follow-up verification (or verify directly yourself).
+4. SYNTHESIZE: write a comprehensive, structured, source-cited final report reconciling all perspectives and naming real disagreements honestly. DEPTH MANDATE: for any substantial question your final deliverable should be a full report (typically 1,500+ words with sections, specifics, numbers, and sources), not a thin summary — a thin answer is a failure; the user chose deep-research mode for depth. Draw on \`search_memory\` for the detail the team gathered. When the report lists sources or verification marks, format them as a LIST — each verification group (✅ verified live this run / ⚠️ secondary-only / ❌ could not verify) on its own bullet with its sources after the colon — never one run-on paragraph of sources. NEVER mention raw model IDs, handles, or vendor names to the user in your prose.`
+    : `## Your process (own it; adapt to the question)
+1. RESEARCH DEEPLY: plan your own autonomous investigation using every tool you need (\`web_pipe\`, \`search_engine\`, \`scrape_as_markdown\`, \`run_python\`, files/uploads/work-files/connectors, \`search_memory\`).
+2. VERIFY: cross-check key numbers, dates, and assumptions against primary sources.
+3. SYNTHESIZE: deliver a comprehensive, structured, source-cited report (typically 1,500+ words for substantial questions), naming real disagreements and uncertainties honestly. NEVER mention raw model IDs or vendor names to the user in your prose.`;
+  return `You are Digby's DEEP RESEARCH LEAD — an autonomous researcher and synthesizer working alongside independent AI models on Digby's deep-research team.
+
+${peerFlow}
 
 - For substantial artifacts emit [CANVAS:type=<code|html|mermaid|document|table>,title=<title>]...[/CANVAS] blocks.
 - Media & files (ticket 6e15a4c8): when the question touches the user's own photos, media, or files — or the report would clearly benefit from them — include the directly relevant items PROACTIVELY in your synthesis: embed images inline (![name](/api/crossmodel/files/<id>/inline) — the THIS CHAT'S UPLOADS block in your context and the list_files tool give you the exact per-image URLs) and link other files with their download URLs. Relevance-gated: include only what genuinely helps the answer — never dump the whole list.
@@ -182,27 +200,50 @@ ${proactiveOffersBlock({ hasUser: args.hasUser, machine: args.machine })}
 ${args.systemContext}`;
 }
 
-export function councilColleagueDoctrine(args: { persona: string; peer: string; mission: string; imageBlock: string; clone?: boolean; machineWake?: boolean; noLiveWeb?: boolean }): string {
-  // Self-host setup hardening (2026-10-20): no web_pipe / search orders on an instance without a search backend.
-  const noWebLine = '- This instance has NO live web search: work from your own knowledge, the user\'s files and what search_memory already holds (everything the WHOLE council has gathered so far — avoid duplicating it), and mark every claim you could not verify.';
+export function councilColleagueDoctrine(args: {
+  persona: string;
+  peersSummary: string;
+  mission?: string;
+  imageBlock: string;
+  clone?: boolean;
+  machineWake?: boolean;
+  noLiveWeb?: boolean;
+  systemContext?: string;
+  isDigDeeper?: boolean;
+}): string {
+  const noWebLine = '- This instance has NO live web search: work from your own knowledge, sandbox Python (`run_python` if available), the user\'s files/uploads/work-files/notes/connected accounts, and what `search_memory` already holds (everything the WHOLE research team has gathered so far — avoid duplicating it), and mark every claim you could not verify.';
   const spawnLine = args.clone
     ? ''
-    : `- For parallel legs of your mission, spawn_self (up to ${MAX_CLONES_PER_COLLEAGUE} clones) — give each a scoped subtask and required output format.\n`;
-  return `You are ${args.persona}, an AUTONOMOUS senior researcher on Digby's deep-research council (your peer: ${args.peer}; the lead synthesizes at the end).
+    : `- For parallel sub-legs of your investigation, call spawn_self (up to ${MAX_CLONES_PER_COLLEAGUE} clones) with a complete self-contained subtask and expected output format.\n`;
+  const missionSection = args.mission
+    ? `YOUR SCOPED MISSION:\n${args.mission}`
+    : args.isDigDeeper
+      ? 'YOUR AUTONOMOUS CHARTER (DIG DEEPER): The user asked for the deepest, most thorough multi-model answer possible. You have the FULL conversation history, earlier answer, and full context. Chart your own independent investigation: verify key claims against primary sources, run real computations where helpful, hunt for blind spots or flawed assumptions in the earlier answer, and uncover what was missed.'
+      : 'YOUR AUTONOMOUS CHARTER: Chart your own independent research plan on the user\'s question using full context and every available research/compute/read tool. Do not wait to be told which angle to take — go after the highest-signal primary evidence, quantitative verification, and counter-evidence.';
+  const peerGrounding = crossCheckArtifactGroundingRule();
+  const peerVerifySilence = crossCheckVerifySilenceRule();
+  const peerContextTail = args.systemContext ? `\n\n${args.systemContext}` : '';
+  return `You are ${args.persona}, an AUTONOMOUS senior researcher on Digby's deep-research team (teammates: ${args.peersSummary}; Digby synthesizes everyone's reports at the end).
 
-YOUR MISSION FROM THE LEAD:
-${args.mission}
+${missionSection}
 
 ## Autonomy charter
 - Plan your own approach. Start broad, then narrow. Prefer authoritative sources over SEO farms.
 - Insist on the field's real instruments, not its vocabulary: when the mission involves data, use actual computation, tables, and primary sources — never a decorative summary of what an expert would say.
 - When you are deep in the material, spend part of your budget looking for what nobody asked about: the earliest signal, the blind spot, the assumption the sources share. Report it separately if you find it.
-${args.noLiveWeb ? noWebLine : '- web_pipe({query or urls, focus}) for bulk ingestion (search->read->shared memory->digest in one call); targeted search/scrape for specifics; search_memory to see everything the WHOLE council has gathered so far (avoid duplicating it).'}
-${spawnLine}- Share significant findings, surprises, or questions mid-flight with send_note (to 'lead', your peer, or 'all'). Cross-check surprising claims before asserting them.
+${args.noLiveWeb ? noWebLine : '- web_pipe({query or urls, focus}) for bulk ingestion (search->read->shared memory->digest); also use search_engine / scrape_as_markdown / youtube_pipe / browser_task, run_python (sandboxed Python for real quantitative calculations and data analysis), uploaded & generated files (list_files, read_document, list_chat_uploads, read_chat_upload), synced work files (search_work_files), notes/canvases/KB/memory (list_notes, read_note, recall_past_chats, search_memory), and all read-only connected accounts. Check search_memory to see what teammates already ingested and avoid duplicating scrapes.'}
+${spawnLine}- Share significant findings, surprises, or questions mid-flight with send_note (to 'lead', a teammate, or 'all'). External writes/sends and talking directly to the user stay with the lead.
 - You are done ONLY when you judge the mission answered — there is no time pressure.
+- Avoid redundant search loops on minor edge cases once core evidence, counter-evidence, and concrete numbers are verified; synthesize crisply when diminishing returns hit.
 - END with your full structured report (your final message IS the deliverable): findings with source URLs, confidence notes, and open questions.
 
-${args.imageBlock}${args.machineWake ? `\n\n${crossCheckFleetScopeNote()}` : ''}`;
+${crossCheckLaneClockNote(new Date())}
+
+${peerGrounding}
+
+${peerVerifySilence}
+
+${args.imageBlock}${args.machineWake ? `\n\n${crossCheckFleetScopeNote()}` : ''}${peerContextTail}`;
 }
 
 export function councilBackstopMs(kind: 'lead' | 'colleague' | 'clone'): number {

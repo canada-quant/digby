@@ -61,8 +61,8 @@ export function presetFromMode(mode: unknown): DepthPreset | null {
 
 // ── check_state ──────────────────────────────────────────────────────────────
 
-export type CheckStateName = 'checking' | 'checked' | 'updated' | 'interrupted' | 'skipped';
-const CHECK_STATES: readonly CheckStateName[] = ['checking', 'checked', 'updated', 'interrupted', 'skipped'];
+export type CheckStateName = 'checking' | 'checked' | 'consulted' | 'updated' | 'interrupted' | 'skipped';
+const CHECK_STATES: readonly CheckStateName[] = ['checking', 'checked', 'consulted', 'updated', 'interrupted', 'skipped'];
 
 export interface CheckState {
   state: CheckStateName;
@@ -97,7 +97,7 @@ export function reduceCheckState(prev: CheckState | undefined, raw: unknown): Ch
   if (!next) return prev;
   if (
     prev?.state === 'updated' &&
-    (next.state === 'checked' || next.state === 'skipped') &&
+    (next.state === 'checked' || next.state === 'consulted' || next.state === 'skipped') &&
     (!next.revisionId || next.revisionId === prev.revisionId)
   ) {
     return prev;
@@ -110,6 +110,8 @@ export function reduceCheckState(prev: CheckState | undefined, raw: unknown): Ch
 export type PillState =
   | { kind: 'checking' }
   | { kind: 'checked' }
+  /** Scoped research legs ran (no independent check of the answer) — "Researched by N models", never "Checked". */
+  | { kind: 'consulted' }
   | { kind: 'updated'; changed: string[] }
   | { kind: 'interrupted' }
   /** Dynamic roster (2026-10-03): the answer ran on the QUICK lane (one fast model + web search, no checker). */
@@ -141,6 +143,7 @@ export function pillFromMeta(meta: PillMetaInput | undefined, live?: CheckState)
     switch (c.state) {
       case 'checking': return { kind: 'checking' };
       case 'checked': return { kind: 'checked' };
+      case 'consulted': return { kind: 'consulted' };
       case 'updated': return { kind: 'updated', changed: c.changed ?? [] };
       case 'interrupted': return { kind: 'interrupted' };
       case 'skipped': return null;
@@ -161,6 +164,7 @@ export function pillFromMeta(meta: PillMetaInput | undefined, live?: CheckState)
 export const PILL_TEXT: Record<Exclude<PillState, null>['kind'], string> = {
   checking: 'Checking…',
   checked: 'Checked ✓',
+  consulted: 'Researched',
   updated: 'Updated',
   interrupted: 'Check didn’t finish',
   quick: 'Quick answer',
@@ -308,10 +312,12 @@ export function isEscalatableMessageId(id: unknown): id is string {
   return typeof id === 'string' && MSG_ID_RE.test(id);
 }
 
-/** The rung after `preset`, with `spent` escalations already run on the message. */
+/** The rung after `preset`, with `spent` escalations already run on the message.
+ *  Dig deeper now escalates any non-research answer directly in ONE step to full
+ *  multi-model autonomous `'research'`. */
 export function nextRungFor(preset: DepthPreset | null, spent: number): NextRung | null {
   if (!preset) return null;
-  const ladder: NextRung[] = preset === 'single_thinking' ? ['verify', 'research'] : preset === 'thinking' ? ['research'] : [];
+  const ladder: NextRung[] = (preset === 'single_thinking' || preset === 'thinking') ? ['research'] : [];
   return ladder[spent] ?? null;
 }
 
@@ -355,9 +361,12 @@ export function escalationChipFor(input: EscalationChipInput): DepthChip | null 
   if (!server) return null;
   const spent = input.spent ?? 0;
   if (spent === 0) return server;
-  // A plan marked `council:'background'` is NOT a council that ran (audit
-  // 2026-09-26 routing-unify-3 — nothing consumes the marker; the server no
-  // longer emits it by default): the ladder walks the preset like any row.
+  // Historical 2-rung rows carried a `verify` server chip — if one escalation was
+  // spent on a `single_thinking` row, still allow the step up to `'research'`.
+  // Modern 1-step rows already ran `'research'` on spent === 1, so return null.
+  if (server.nextRung === 'verify' && spent === 1 && input.depth?.plan?.preset === 'single_thinking') {
+    return { kind: 'escalate', label: ESCALATE_LABEL, escalationOf: server.escalationOf, nextRung: 'research', etaText: RUNG_ETA_TEXT.research };
+  }
   const nextRung = nextRungFor(input.depth?.plan?.preset ?? null, spent);
   if (!nextRung) return null;
   return { kind: 'escalate', label: ESCALATE_LABEL, escalationOf: server.escalationOf, nextRung, etaText: RUNG_ETA_TEXT[nextRung] };

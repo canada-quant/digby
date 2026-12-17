@@ -483,15 +483,15 @@ describe('DECISION-GATE-LIFECYCLE', () => {
     const early = planLifecycle({ now: new Date('2026-10-05T12:00:00Z'), modes: config(), stamp: { self_audit: lstamp({ at: '2026-10-05T11:00:00Z' }, { auroc: 0.55, n: 260, days: 11 }) }, state: emptyRolloutState() });
     expect(early.retire).toEqual([]);
     expect(early.skipped.find(k => k.purpose === 'self_audit')?.reason).toMatch(/review date 2026-10-12 has not passed — judged on its reviewBar then, never parked early/);
-    // compute_policy / drafts_agree: human asks retired 2026-10-06, machine turns still ask — the stale human partition is never the basis for a park.
-    const retired = planLifecycle({ now: LNOW, modes: config(), stamp: { compute_policy: lstamp({}, { auroc: 0.55, n: 250 }), drafts_agree: lstamp() }, state: emptyRolloutState(), env: {} });
+    // compute_policy / auto_route: human asks retired 2026-10-06, machine turns still ask — the stale human partition is never the basis for a park.
+    const retired = planLifecycle({ now: LNOW, modes: config(), stamp: { compute_policy: lstamp({}, { auroc: 0.55, n: 250 }), auto_route: lstamp() }, state: emptyRolloutState(), env: {} });
     expect(retired.retire).toEqual([]);
-    expect(retired.skipped.filter(k => /human-turn ask is retired/.test(k.reason)).map(k => k.purpose).sort()).toEqual(['compute_policy', 'drafts_agree']);
+    expect(retired.skipped.filter(k => /human-turn ask is retired/.test(k.reason)).map(k => k.purpose).sort()).toEqual(['auto_route', 'compute_policy']);
     // (self_audit, past its reviewBy with no stamp entry in this pass, is named too — never retired on absent evidence)
     expect(retired.skipped.find(k => k.purpose === 'self_audit')?.reason).toMatch(/no fresh measured readiness stamp to judge the bar \(no stamp entry\)/);
     // lifting the human-turn retirement on this process makes the partition live again — judged as any other purpose
-    const lifted = planLifecycle({ now: LNOW, modes: config(), stamp: { drafts_agree: lstamp() }, state: emptyRolloutState(), env: { DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED: '1' } });
-    expect(lifted.retire.map(r => r.purpose)).toEqual(['drafts_agree']);
+    const lifted = planLifecycle({ now: LNOW, modes: config(), stamp: { auto_route: lstamp() }, state: emptyRolloutState(), env: { DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED: '1' } });
+    expect(lifted.retire.map(r => r.purpose)).toEqual(['auto_route']);
   });
 
   it('review_by: a met bar stays; a missing / stale stamp is skipped (never retired on absent evidence); before the date nothing happens', () => {
