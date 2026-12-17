@@ -64,4 +64,34 @@ router.delete('/disconnect', authenticate, (req, res, next) => controller.discon
  */
 router.post('/send-email', authenticate, (req, res, next) => controller.sendEmail(req, res, next));
 
+/**
+ * GET /api/crossmodel/google/draft
+ * [authenticated] Read one REAL Gmail draft for the in-chat draft card
+ * (ticket b6952bd4). Query: { draftId, label? } — label is the connected
+ * account holding the draft ("Label (email)" composite, bare label, or email
+ * all resolve). 404-shaped JSON when the draft no longer exists there.
+ */
+router.get('/draft', authenticate, (req, res, next) => controller.getDraft(req, res, next));
+
+/**
+ * POST /api/crossmodel/google/draft
+ * [authenticated] Round-trip the card's edits onto the REAL Gmail draft
+ * (ticket b6952bd4 — gmail_manage_draft action=update, update never a fork).
+ * Body: { draftId, label?, to?, subject?, body?, cc?, bcc?, attachments?, dropAttachments? } —
+ * omitted fields keep the existing draft's values; attachments (the
+ * {fileId}|{chatFileId}|{messageId,filename} specs) REPLACE the draft's set;
+ * dropAttachments names existing ones to remove; at least one change required.
+ */
+router.post('/draft', authenticate, (req, res, next) => controller.updateDraft(req, res, next));
+
+/**
+ * POST /api/crossmodel/google/send-draft
+ * [authenticated] Send the REAL Gmail draft after the card's Send click —
+ * the same UI-confirmed-send contract POST /google/send-email serves.
+ * Body: { draftId, label?, chatId?, messageId? } — chatId/messageId are
+ * optional provenance (ba5cee97 idiom) stamped as metadata.emailSent so the
+ * card's sent state survives a remount.
+ */
+router.post('/send-draft', authenticate, (req, res, next) => controller.sendDraft(req, res, next));
+
 export default router;

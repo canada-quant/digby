@@ -51,3 +51,21 @@ export const changePasswordSchema = z
   });
 
 export type ChangePasswordBody = z.infer<typeof changePasswordSchema>;
+
+export const forgotPasswordSchema = z.object({
+  email: z.email('Invalid email address').transform(e => e.toLowerCase().trim()),
+});
+
+export const resetPasswordSchema = z.object({
+  token: z
+    .string({ error: (iss) => (iss.input === undefined ? 'Reset token is required' : undefined) })
+    .transform(t => t.trim())
+    .pipe(z.string().min(1, 'Reset token is required')),
+  newPassword: z
+    .string({ error: (iss) => (iss.input === undefined ? 'New password is required' : undefined) })
+    .transform(p => p.trim())
+    .pipe(z.string().min(PASSWORD_MIN_LENGTH, PASSWORD_MIN_MESSAGE)),
+});
+
+export type ForgotPasswordBody = z.infer<typeof forgotPasswordSchema>;
+export type ResetPasswordBody = z.infer<typeof resetPasswordSchema>;

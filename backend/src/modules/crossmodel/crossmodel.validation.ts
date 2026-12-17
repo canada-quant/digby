@@ -234,6 +234,65 @@ export const updateChatScheduleSchema = z.object({
   }),
 });
 
+const JOB_MIN_INTERVAL_SEC = 15 * 60;
+
+/** POST /api/crossmodel/jobs/preview — read-only dry-run schedule preview (Routines). */
+export const previewJobSchema = z.object({
+  body: z.object({
+    cronExpr: z.string().max(120),
+    timezone: z.string().max(100).optional(),
+    prompt: z.string().max(100_000).optional(),
+  }),
+});
+
+/** POST /api/crossmodel/jobs — create a named/clock-time or interval job on a chat. */
+export const createJobSchema = z.object({
+  body: z.object({
+    chatId: uuidString('Invalid chat ID').optional(),
+    prompt: z.string().min(1, 'prompt is required').max(100_000),
+    kind: z.enum(['once', 'recurring']).default('recurring'),
+    intervalSec: z.number().int().min(JOB_MIN_INTERVAL_SEC).optional(),
+    maxRuns: z.number().int().min(1).max(500).optional(),
+    name: z.string().max(120).nullable().optional(),
+    cronExpr: z.string().min(1).max(120).nullable().optional(),
+    timezone: z.string().min(1).max(100).nullable().optional(),
+  }).refine(
+    (b) => b.intervalSec !== undefined || (typeof b.cronExpr === 'string' && b.cronExpr.trim().length > 0),
+    { message: 'Pass intervalSec or cronExpr' },
+  ),
+});
+
+/** PATCH /api/crossmodel/jobs/:id — edit prompt/cadence/clock-time/name and/or pause/resume. */
+export const updateJobSchema = z.object({
+  params: z.object({
+    id: uuidString('Invalid job ID'),
+  }),
+  body: z.object({
+    enabled: z.boolean().optional(),
+    prompt: z.string().min(1).max(100_000).optional(),
+    intervalSec: z.number().int().min(JOB_MIN_INTERVAL_SEC).max(31 * 86_400).optional(),
+    name: z.string().max(120).nullable().optional(),
+    cronExpr: z.string().min(1).max(120).nullable().optional(),
+    timezone: z.string().min(1).max(100).nullable().optional(),
+  }).refine(
+    (b) =>
+      b.enabled !== undefined ||
+      b.prompt !== undefined ||
+      b.intervalSec !== undefined ||
+      b.name !== undefined ||
+      b.cronExpr !== undefined ||
+      b.timezone !== undefined,
+    { message: 'Pass at least one field to update (enabled, prompt, intervalSec, name, cronExpr, or timezone)' },
+  ),
+});
+
+/** DELETE /api/crossmodel/jobs/:id and POST /api/crossmodel/jobs/:id/run. */
+export const jobIdParamSchema = z.object({
+  params: z.object({
+    id: uuidString('Invalid job ID'),
+  }),
+});
+
 export const updateMemoryFactSchema = z.object({
   body: z.object({
     key: z.string().min(1, 'Key is required').max(100),

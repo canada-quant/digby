@@ -96,7 +96,7 @@ describe('sections', () => {
   it('opens on My skills with scan badges, and shows the pending count on Suggested', async () => {
     await mount();
     const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map((t) => t.textContent?.replace(/\d+$/, '').trim());
-    expect(tabs).toEqual(['My skills', 'Suggested', 'Registry']);
+    expect(tabs).toEqual(['My skills', 'Built-in', 'Suggested', 'Registry']);
     expect($('[data-skills-section="mine"]')!.getAttribute('aria-selected')).toBe('true');
     expect($('[data-pending-count]')!.textContent).toBe('2');
     expect($('[data-skill-row="standup"] [data-scan-badge]')!.textContent).toContain('Scan: clean');
@@ -260,7 +260,7 @@ describe('fr-CA', () => {
     window.history.replaceState(null, '', '/crossmodel/account?tab=skills&section=suggested');
     await mount(createElement(SkillsTab), 'fr-CA');
     const tabs = Array.from(host.querySelectorAll('[role="tab"]')).map((t) => t.textContent?.replace(/\d+$/, '').trim());
-    expect(tabs).toEqual(['Mes compétences', 'Suggérées', 'Registre']);
+    expect(tabs).toEqual(['Mes compétences', 'Intégrées', 'Suggérées', 'Registre']);
     expect($('[data-suggestion-row="weekly-report"]')!.textContent).toContain('Suggérée par Digby');
     expect($('[data-suggestion-row="weekly-report"]')!.textContent).toContain('Réviser');
     expect($('[data-suggestion-row="deploy-notes"]')!.textContent).toContain('Suggérée par Sales Scout');

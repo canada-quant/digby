@@ -39,7 +39,7 @@ describe('buildCatalog', () => {
     expect(e['mcp:linear'].status).toBe('connected');
     expect(e['bridge:bridge-n8n']).toMatchObject({ status: 'connected', source: 'bridge', provider: 'n8n' });
     expect(e['bridge:bridge-node-red'].status).toBe('available');
-    expect(e['bridge:bridge-activepieces']).toMatchObject({ status: 'coming', statusReason: 'bridge_coming' });
+    expect(e['bridge:bridge-activepieces']).toMatchObject({ status: 'coming', statusReason: 'oauth_coming' });
     expect(e['mcp:notion']).toMatchObject({ status: 'coming', statusReason: 'oauth_coming' });
     expect(e['mcp:filesystem']).toMatchObject({ status: 'needs_admin', statusReason: 'admin_only' });
     expect(e['mcp:airtable'].status).toBe('available');

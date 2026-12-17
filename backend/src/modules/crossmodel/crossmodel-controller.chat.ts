@@ -25,6 +25,7 @@ import {
 import prisma from '../../config/database';
 import { isSupportedUiLocale, SUPPORTED_UI_LOCALES } from './ui-locale';
 import { updateContextAsync } from './langgraph/memory.graph';
+import { humanizeCron, projectCronOccurrences, validateCronExpr, validateTimezone } from './coding/cron-next';
 
 export class CrossModelChatHandlers {
   // ── User Preferences (model set) ──────────────────────────────────────────
@@ -69,6 +70,9 @@ export class CrossModelChatHandlers {
           devContainerEnabled: prefs?.devContainerEnabled ?? false,
           // SEC-8: the saved UI language — '' when the user never chose one.
           locale: prefs?.locale ?? '',
+          // B2: Account preference toggles persisted on UserPreferences.
+          followUpSuggestionsEnabled: (prefs as any)?.followUpSuggestionsEnabled ?? true,
+          a11yLargeTargetsEnabled: (prefs as any)?.a11yLargeTargetsEnabled ?? false,
         },
       });
     } catch (error) {
@@ -84,8 +88,22 @@ export class CrossModelChatHandlers {
   async updatePreferences(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
-      const { modelSet, codingModel, codingPermissionMode, devContainerEnabled, locale } = req.body as {
-        modelSet?: string; codingModel?: string; codingPermissionMode?: string; devContainerEnabled?: boolean; locale?: unknown;
+      const {
+        modelSet,
+        codingModel,
+        codingPermissionMode,
+        devContainerEnabled,
+        locale,
+        followUpSuggestionsEnabled,
+        a11yLargeTargetsEnabled,
+      } = req.body as {
+        modelSet?: string;
+        codingModel?: string;
+        codingPermissionMode?: string;
+        devContainerEnabled?: boolean;
+        locale?: unknown;
+        followUpSuggestionsEnabled?: unknown;
+        a11yLargeTargetsEnabled?: unknown;
       };
 
       if (modelSet !== undefined && modelSet !== 'frontier' && modelSet !== 'open_source') {
@@ -117,6 +135,12 @@ export class CrossModelChatHandlers {
       if (locale !== undefined && !isSupportedUiLocale(locale)) {
         return res.status(400).json({ success: false, message: `locale must be one of ${SUPPORTED_UI_LOCALES.join(', ')}` });
       }
+      if (followUpSuggestionsEnabled !== undefined && typeof followUpSuggestionsEnabled !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'followUpSuggestionsEnabled must be a boolean' });
+      }
+      if (a11yLargeTargetsEnabled !== undefined && typeof a11yLargeTargetsEnabled !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'a11yLargeTargetsEnabled must be a boolean' });
+      }
       // 2026-07-23 agentic-only cutover: chatEngine is no longer validated or
       // persisted — every chat runs the agent engine now. The column stays in
       // the schema (old clients still send/read the key; it is accepted and
@@ -128,6 +152,8 @@ export class CrossModelChatHandlers {
       if (codingPermissionMode !== undefined) data.codingPermissionMode = codingPermissionMode;
       if (devContainerEnabled !== undefined) data.devContainerEnabled = devContainerEnabled;
       if (locale !== undefined) data.locale = locale;
+      if (followUpSuggestionsEnabled !== undefined) data.followUpSuggestionsEnabled = followUpSuggestionsEnabled;
+      if (a11yLargeTargetsEnabled !== undefined) data.a11yLargeTargetsEnabled = a11yLargeTargetsEnabled;
 
       const prefs = await prisma.userPreferences.upsert({
         where: { userId },
@@ -163,10 +189,187 @@ export class CrossModelChatHandlers {
           chatEngine: (prefs as any).chatEngine ?? '',
           devContainerEnabled: prefs.devContainerEnabled ?? false,
           locale: prefs.locale ?? '',
+          followUpSuggestionsEnabled: (prefs as any).followUpSuggestionsEnabled ?? true,
+          a11yLargeTargetsEnabled: (prefs as any).a11yLargeTargetsEnabled ?? false,
         },
       });
     } catch (error) {
       next(error);
+    }
+  }
+
+  /** GET /api/crossmodel/jobs — list all schedules/jobs owned by the caller. */
+  async listJobs(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const jobs = await platformService.listSchedules({ userId });
+      return res.json({ success: true, data: { jobs, schedules: jobs } });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /** POST /api/crossmodel/jobs/preview — read-only dry-run cron/timezone schedule preview. */
+  async previewJob(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { cronExpr, timezone, prompt } = req.body as {
+        cronExpr: string;
+        timezone?: string;
+        prompt?: string;
+      };
+      const rawTz = typeof timezone === 'string' && timezone.trim() ? timezone.trim() : 'UTC';
+      const promptStr = typeof prompt === 'string' ? prompt : '';
+      const mentionsExternalAction = /\b(send|email|reply|post|tweet|slack|message|delete|pay|charge|book|invite|cancel|transfer|publish)\b/i.test(promptStr);
+      const safetySummary = mentionsExternalAction
+        ? 'Unattended runs stay draft-only and honor your Approvals rules — external actions (such as sending emails or messages) are drafted or held for your confirmation before anything is sent.'
+        : 'Unattended runs stay draft-only and honor your Approvals rules — Digby prepares updates and drafts without sending messages or changing external records unless you approve.';
+
+      const tzCheck = validateTimezone(rawTz);
+      if (!tzCheck.valid || !tzCheck.normalized) {
+        return res.json({
+          success: true,
+          data: { valid: false, error: tzCheck.error || 'Invalid timezone', cronHuman: null, timezone: rawTz, nextRuns: [], safetySummary },
+        });
+      }
+      const cronCheck = validateCronExpr(cronExpr);
+      if (!cronCheck.valid || !cronCheck.normalized) {
+        return res.json({
+          success: true,
+          data: { valid: false, error: cronCheck.error || 'Invalid cron expression', cronHuman: null, timezone: tzCheck.normalized, nextRuns: [], safetySummary },
+        });
+      }
+      const nextRuns = projectCronOccurrences(cronCheck.normalized, tzCheck.normalized, new Date(), 3);
+      const cronHuman = humanizeCron(cronCheck.normalized, tzCheck.normalized);
+      return res.json({
+        success: true,
+        data: { valid: true, cronHuman, timezone: tzCheck.normalized, nextRuns, safetySummary },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /** POST /api/crossmodel/jobs — create a named/clock-time or interval job on a chat. */
+  async createJob(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { chatId, prompt, kind, intervalSec, maxRuns, name, cronExpr, timezone } = req.body as {
+        chatId?: string;
+        prompt: string;
+        kind?: 'once' | 'recurring';
+        intervalSec?: number;
+        maxRuns?: number;
+        name?: string | null;
+        cronExpr?: string | null;
+        timezone?: string | null;
+      };
+      let targetChatId = chatId;
+      if (!targetChatId) {
+        const firstLine = prompt.trim().split('\n')[0]?.trim() || 'Routine';
+        const chatTitle = (name?.trim() || firstLine).slice(0, 120) || 'Routine';
+        const chat = await platformService.createChat({ userId, title: chatTitle, mode: 'auto' });
+        targetChatId = (chat as { id: string }).id;
+        if (prisma.crossModelChat) {
+          await prisma.crossModelChat.update({
+            where: { id: targetChatId },
+            data: { lastHumanActivityAt: new Date() },
+          }).catch(() => {});
+        }
+      }
+      const job = await platformService.scheduleChatRun({
+        userId,
+        chatId: targetChatId,
+        prompt,
+        kind: kind ?? 'recurring',
+        ...(intervalSec !== undefined ? { intervalSec } : {}),
+        ...(maxRuns !== undefined ? { maxRuns } : {}),
+        ...(name !== undefined ? { name } : {}),
+        ...(cronExpr !== undefined ? { cronExpr } : {}),
+        ...(timezone !== undefined ? { timezone } : {}),
+        promptSetBy: 'user',
+        ownerSubscribed: true,
+      });
+      return res.status(201).json({ success: true, data: { job, schedule: job } });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /** PATCH /api/crossmodel/jobs/:id — edit name/prompt/cadence/clock-time and/or pause/resume. */
+  async updateJob(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.params as { id: string };
+      const { enabled, prompt, intervalSec, name, cronExpr, timezone } = req.body as {
+        enabled?: boolean;
+        prompt?: string;
+        intervalSec?: number;
+        name?: string | null;
+        cronExpr?: string | null;
+        timezone?: string | null;
+      };
+      const existing = await platformService.getSchedule({ userId, id });
+      if (!existing) return res.status(404).json({ error: 'Job not found' });
+
+      let schedule: any = existing;
+      let warning: string | undefined;
+      if (prompt !== undefined || intervalSec !== undefined || name !== undefined || cronExpr !== undefined || timezone !== undefined) {
+        const upd = await platformService.updateSchedule({
+          userId,
+          id: existing.id,
+          ...(prompt !== undefined ? { prompt } : {}),
+          ...(intervalSec !== undefined ? { intervalSec } : {}),
+          ...(name !== undefined ? { name } : {}),
+          ...(cronExpr !== undefined ? { cronExpr } : {}),
+          ...(timezone !== undefined ? { timezone } : {}),
+          promptSetBy: 'user',
+        });
+        if (!upd.ok || !upd.schedule) {
+          return res.status(400).json({ error: upd.error || 'Job update refused' });
+        }
+        schedule = upd.schedule;
+        warning = upd.warning;
+      }
+      if (enabled !== undefined) {
+        const toggled = await platformService.setChatScheduleEnabled({
+          userId,
+          chatId: existing.sessionId,
+          scheduleId: existing.id,
+          enabled,
+        });
+        schedule = { ...toggled.schedule, sessionId: existing.sessionId };
+      }
+      return res.json({
+        success: true,
+        data: { job: schedule, schedule, ...(warning ? { warning } : {}) },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /** DELETE /api/crossmodel/jobs/:id — cancel (disable) one of the caller's jobs. */
+  async deleteJob(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.params as { id: string };
+      const ok = await platformService.cancelSchedule({ userId, id });
+      if (!ok) return res.status(404).json({ error: 'Job not found' });
+      return res.json({ success: true, data: { cancelled: true } });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  /** POST /api/crossmodel/jobs/:id/run — trigger one of the caller's jobs immediately on demand. */
+  async runJobNow(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.params as { id: string };
+      const result = await platformService.runScheduleNow({ userId, id });
+      return res.json({ success: true, data: { ...result, job: result.schedule } });
+    } catch (error) {
+      return next(error);
     }
   }
 

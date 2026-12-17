@@ -1910,6 +1910,8 @@ export const LOOP_METRIC_KINDS = {
   WORKER_DRAIN_GUARD: 'worker_drain_guard',
   RESEARCH_REARM: 'research_rearm',
   STALE_WORK_HYGIENE: 'stale_work_hygiene',
+  REGISTRATION_ATTEMPT: 'registration_attempt',
+  REGISTRATION_BLOCKED: 'registration_blocked',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

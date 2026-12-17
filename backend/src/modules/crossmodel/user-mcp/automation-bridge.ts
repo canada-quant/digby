@@ -44,6 +44,8 @@ export interface AutomationProvider {
   id: AutomationProviderId;
   name: string;
   strategy: BridgeStrategy;
+  /** How this bridge signs in (bearer token or MCP OAuth 2.1). */
+  authKind?: 'bearer' | 'oauth';
   /** false = designed and documented, not wired yet (`unsupportedReason` says why). */
   supported: boolean;
   unsupportedReason?: string;
@@ -62,7 +64,7 @@ export interface AutomationProvider {
 
 export const AUTOMATION_PROVIDERS: readonly AutomationProvider[] = Object.freeze([
   {
-    id: 'n8n', name: 'n8n', strategy: 'mcp', supported: true,
+    id: 'n8n', name: 'n8n', strategy: 'mcp', authKind: 'bearer', supported: true,
     description: 'Run the workflows you expose through an n8n MCP Server Trigger (one tool per workflow), or n8n\'s instance-level MCP server.',
     docsUrl: 'https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-langchain.mcptrigger/',
     baseUrlHint: 'https://n8n.example.com',
@@ -73,7 +75,7 @@ export const AUTOMATION_PROVIDERS: readonly AutomationProvider[] = Object.freeze
     verifiedAt: '2026-11-20',
   },
   {
-    id: 'node_red', name: 'Node-RED', strategy: 'rest', supported: true,
+    id: 'node_red', name: 'Node-RED', strategy: 'rest', authKind: 'bearer', supported: true,
     description: 'Run Node-RED flows that start with an HTTP In node under a path prefix (default /digby/).',
     docsUrl: 'https://nodered.org/docs/api/admin/methods/get/flows/',
     baseUrlHint: 'https://nodered.example.com:1880',
@@ -84,13 +86,13 @@ export const AUTOMATION_PROVIDERS: readonly AutomationProvider[] = Object.freeze
     verifiedAt: '2026-11-20',
   },
   {
-    id: 'activepieces', name: 'Activepieces', strategy: 'mcp', supported: false,
-    unsupportedReason: 'Activepieces serves MCP (flows that start with the MCP Tool trigger become tools) but signs clients in with OAuth only. It plugs into this bridge as soon as Digby supports MCP OAuth sign-in.',
-    description: 'Flows that start with the MCP Tool trigger, served by your Activepieces instance.',
+    id: 'activepieces', name: 'Activepieces', strategy: 'mcp', authKind: 'oauth', supported: true,
+    description: 'Flows that start with the MCP Tool trigger, served by your Activepieces instance and connected via MCP OAuth 2.1.',
     docsUrl: 'https://www.activepieces.com/docs/mcp/overview',
     baseUrlHint: 'https://activepieces.example.com',
-    tokenLabel: 'OAuth sign-in (coming next)',
-    tokenHelp: 'Activepieces MCP uses OAuth.',
+    pathField: { label: 'MCP path', hint: 'Optional path to your Activepieces MCP endpoint (defaults to /mcp if omitted).' },
+    tokenLabel: 'MCP OAuth 2.1 sign-in',
+    tokenHelp: 'Connects via OAuth 2.1 + PKCE on your Activepieces sign-in page — no static token required.',
     readOnlyConvention: 'MCP readOnlyHint annotation, or [read-only] in the flow\'s tool description.',
     verifiedAt: '2026-11-20',
   },
@@ -123,6 +125,16 @@ export function resolveBridgeEndpoint(provider: AutomationProviderId, baseUrl: s
     if (!p) return `${base}/mcp-server/http`;
     if (/^(?:mcp|mcp-test)\//.test(p) || p === 'mcp-server/http') return `${base}/${p}`;
     if (!/^[A-Za-z0-9._~:@!$&'()*+,;=%/-]+$/.test(p)) throw new Error('The MCP path may only contain URL path characters.');
+    return `${base}/mcp/${p}`;
+  }
+  if (provider === 'activepieces') {
+    let pathname = '';
+    try { pathname = new URL(base).pathname; } catch { throw new Error('That is not a valid URL.'); }
+    if (/\/mcp(?:\/|$)/.test(pathname)) return base;
+    const p = String(path ?? '').trim().replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!p) return `${base}/mcp`;
+    if (!/^[A-Za-z0-9._~:@!$&'()*+,;=%/-]+$/.test(p)) throw new Error('The MCP path may only contain URL path characters.');
+    if (/^(?:mcp|api)\//.test(p) || p === 'mcp') return `${base}/${p}`;
     return `${base}/mcp/${p}`;
   }
   // rest (Node-RED): the admin API root itself.
@@ -290,6 +302,11 @@ export async function connectRestBridge(target: { provider: string; baseUrl: str
       const route = list.find((r) => r.tool.name === name);
       if (!route) throw new McpClientError('rpc', `no Node-RED flow named ${name} under ${prefix} (it was renamed, disabled or removed)`, undefined, { rpcCode: -32602 });
       let url = `${origin}${joinPath(httpNodeRoot, route.url)}`;
+      let flowOrigin = '';
+      try { flowOrigin = new URL(url).origin; } catch { /* refused below */ }
+      if (flowOrigin !== origin) {
+        throw new McpClientError('protocol', `the Node-RED flow ${name} resolves outside ${origin} (check httpNodeRoot) — refused`);
+      }
       const isGet = route.method === 'get';
       if (isGet) {
         const qs = new URLSearchParams();

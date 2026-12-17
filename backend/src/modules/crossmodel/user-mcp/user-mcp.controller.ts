@@ -97,6 +97,123 @@ class UserMcpController {
       res.json({ success: true });
     } catch (error) { next(error); }
   }
+
+  /** POST /user-mcp/:id/oauth/start — start MCP OAuth 2.1 + PKCE + DCR flow for a saved server. */
+  async startOAuth(req: AuthRequest, res: Response, next: NextFunction) {
+    const userId = userIdOf(req, res); if (!userId) return;
+    try {
+      const { userMcpDisabled } = await import('./user-mcp-tools');
+      if (userMcpDisabled()) { res.status(404).json({ error: 'MCP servers are switched off on this instance.' }); return; }
+      const { getServer, tryDecrypt } = await import('./user-mcp.store');
+      const server = await getServer(userId, String(req.params.id));
+      if (!server) { res.status(404).json({ error: 'MCP server not found' }); return; }
+      const serverUrl = tryDecrypt(server.urlEnc);
+      if (!serverUrl) {
+        res.status(400).json({ error: 'The stored server URL no longer decrypts — re-enter the server URL first.' });
+        return;
+      }
+      const { MCP_OAUTH_BINDING_COOKIE, MCP_OAUTH_STATE_TTL_SEC, startMcpOAuthFlow } = await import('./mcp-oauth.service');
+      const { cookieSecure } = await import('../../auth/auth-cookie');
+      const body = (req.body && typeof req.body === 'object' ? req.body : {}) as { clientId?: string; scopes?: string[] };
+      const started = await startMcpOAuthFlow({
+        userId,
+        serverId: server.id,
+        serverUrl,
+        clientId: body.clientId,
+        scopes: body.scopes,
+      });
+      res.cookie(MCP_OAUTH_BINDING_COOKIE, started.bindingCookieToken, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: cookieSecure(),
+        path: '/',
+        maxAge: MCP_OAUTH_STATE_TTL_SEC * 1000,
+      });
+      res.json({
+        success: true,
+        data: {
+          authorizeUrl: started.authorizeUrl,
+          authorizationUrl: started.authorizeUrl,
+          state: started.state,
+          clientId: started.clientId,
+        },
+      });
+    } catch (error) { next(error); }
+  }
+
+  /** GET /user-mcp/oauth/callback — public OAuth callback verified strictly via HMAC-signed single-use state. */
+  async oauthCallback(req: AuthRequest, res: Response, next: NextFunction) {
+    const accepts = String(req.headers.accept || '');
+    const wantsHtml = accepts.includes('text/html') && !accepts.includes('application/json');
+    const redirectIntegrations = async (params: Record<string, string>) => {
+      const { publicBaseUrl } = await import('../platform/instance-identity');
+      const qs = new URLSearchParams({ tab: 'integrations', ...params });
+      res.redirect(302, `${publicBaseUrl()}/account?${qs.toString()}`);
+    };
+    try {
+      const { userMcpDisabled } = await import('./user-mcp-tools');
+      if (userMcpDisabled()) { res.status(404).json({ error: 'MCP servers are switched off on this instance.' }); return; }
+      const providerError = typeof req.query.error === 'string' ? req.query.error.trim() : '';
+      if (providerError) {
+        const safeCode = providerError.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64) || 'oauth_denied';
+        if (wantsHtml) {
+          await redirectIntegrations({ mcpOAuth: 'error', reason: safeCode });
+          return;
+        }
+        res.status(400).json({ error: 'MCP OAuth authorization was denied or failed.', code: safeCode });
+        return;
+      }
+      const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+      const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+      if (!code || !state) {
+        if (wantsHtml) {
+          await redirectIntegrations({ mcpOAuth: 'error', reason: 'missing_params' });
+          return;
+        }
+        res.status(400).json({ error: 'Missing required OAuth code or state parameter.' });
+        return;
+      }
+      const { completeMcpOAuthCallback, MCP_OAUTH_BINDING_COOKIE } = await import('./mcp-oauth.service');
+      const { cookieSecure } = await import('../../auth/auth-cookie');
+      const bindingCookie = typeof req.cookies?.[MCP_OAUTH_BINDING_COOKIE] === 'string'
+        ? req.cookies[MCP_OAUTH_BINDING_COOKIE].trim()
+        : '';
+      res.clearCookie(MCP_OAUTH_BINDING_COOKIE, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: cookieSecure(),
+        path: '/',
+      });
+      const result = await completeMcpOAuthCallback({ code, state, bindingCookie });
+      try {
+        const { getServer } = await import('./user-mcp.store');
+        const server = await getServer(result.userId, result.serverId);
+        if (server && server.enabled) {
+          const { probeAndRecord } = await svc();
+          await probeAndRecord(server);
+        }
+      } catch {
+        // Non-fatal: the periodic health sweep or manual Test will probe later.
+      }
+      if (wantsHtml) {
+        await redirectIntegrations({ mcpOAuth: 'connected', serverId: result.serverId });
+        return;
+      }
+      res.json({ success: true, data: result });
+    } catch (error: any) {
+      if (wantsHtml) {
+        const rawCode = typeof error?.code === 'string' ? error.code : 'oauth_failed';
+        const safeCode = rawCode.replace(/[^a-zA-Z0-9_.-]/g, '').slice(0, 64) || 'oauth_failed';
+        try {
+          await redirectIntegrations({ mcpOAuth: 'error', reason: safeCode });
+          return;
+        } catch {
+          // Fall through to Express error handler if redirect construction fails.
+        }
+      }
+      next(error);
+    }
+  }
 }
 
 export default new UserMcpController();

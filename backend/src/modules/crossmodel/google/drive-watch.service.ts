@@ -27,12 +27,13 @@
  * google-mcp's tool surface has no watch tool, so it is never round-tripped.
  */
 
+import { EXTERNAL_API_PREFIX } from '../../../api-prefixes';
+import { publicBaseUrl } from '../platform/instance-identity';
 import axios, { type AxiosResponse } from 'axios';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { getValidToken } from './token-manager';
 import { enqueueDirectWake } from '../platform/hooks.service';
-import { publicBaseUrl } from '../platform/instance-identity';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -102,6 +103,84 @@ export interface DriveWatchView {
   channelActive: boolean;
   lastFiredAt: string | null;
   createdAt: string;
+  // Renewal observability (ticket 750ddacd) — a read-only status surface must
+  // answer "is the daily renewal still healthy?" without waiting for the
+  // tutor's updates to silently stop.
+  lastRenewedAt: string | null;
+  renewalFailedAt: string | null;
+  renewalError: string | null;
+  /** When the daily tick would next renew this channel (expiration − 24h). */
+  nextRenewalAt: string | null;
+  lastSyncedAt: string | null;
+  /** Derived one-word state — see driveWatchHealth(). */
+  health: DriveWatchHealth;
+}
+
+/**
+ * Derived health for ONE watch (ticket 750ddacd). Deliberately a PURE function
+ * of the row so the status surface, the tests and any future UI agree.
+ *
+ *   no_channel     — the row has no live push channel (subscribe-time failure or
+ *                    a channel that was never bound). The reconciliation pull
+ *                    still covers the folder at ≤1 day latency, so this is
+ *                    DEGRADED, not broken.
+ *   renewal_failed — the newest renewal attempt failed (renewalError set AFTER
+ *                    the last success). The channel may already be dead.
+ *   expired        — the stored expiration is in the past: pushes have stopped.
+ *   expiring       — inside the daily renewal window (a tick is due); healthy
+ *                    unless a failure follows.
+ *   healthy        — a live channel with time left.
+ */
+export type DriveWatchHealth =
+  | 'healthy'
+  | 'expiring'
+  | 'expired'
+  | 'renewal_failed'
+  | 'no_channel';
+
+export function driveWatchHealth(
+  row: {
+    resourceId: string;
+    expiration: Date | string | null;
+    renewalError?: string | null;
+    renewalFailedAt?: Date | string | null;
+    lastRenewedAt?: Date | string | null;
+  },
+  now: Date = new Date(),
+): DriveWatchHealth {
+  const failedAt = row.renewalFailedAt ? new Date(row.renewalFailedAt).getTime() : null;
+  const renewedAt = row.lastRenewedAt ? new Date(row.lastRenewedAt).getTime() : null;
+  // A failure is CURRENT only when it is newer than the last success — a
+  // successful renewal clears the error pair, but a stale row would otherwise
+  // report a long-fixed failure forever.
+  const failureCurrent = !!row.renewalError
+    && (failedAt === null || renewedAt === null || (Number.isFinite(failedAt) && failedAt > renewedAt));
+  if (failureCurrent) return 'renewal_failed';
+  if (row.resourceId === NO_CHANNEL) return 'no_channel';
+  if (!row.expiration) return 'no_channel';
+  const exp = row.expiration instanceof Date ? row.expiration : new Date(row.expiration);
+  if (Number.isNaN(exp.getTime())) return 'no_channel';
+  const msLeft = exp.getTime() - now.getTime();
+  if (msLeft <= 0) return 'expired';
+  if (msLeft <= RENEWAL_WINDOW_MS) return 'expiring';
+  return 'healthy';
+}
+
+/**
+ * When the daily tick becomes due for this expiration (expiration − window).
+ * A row with NO channel (subscribe-time or renewal-time changes.watch failure
+ * ⇒ expiration null) is retried by EVERY tick — ticket edb240e3: the surface
+ * must never read "no retry scheduled" for a channel-less row, so it degrades
+ * to now (due immediately), never null.
+ */
+export function nextRenewalAt(
+  expiration: Date | string | null | undefined,
+  now: Date = new Date(),
+): Date | null {
+  if (!expiration) return now;
+  const exp = expiration instanceof Date ? expiration : new Date(expiration);
+  if (Number.isNaN(exp.getTime())) return now;
+  return new Date(exp.getTime() - RENEWAL_WINDOW_MS);
 }
 
 // ── Pure helpers (exported for tests) ────────────────────────────────────────
@@ -212,7 +291,7 @@ export function shouldRenew(expiration: Date | string | null | undefined, now: D
 /** The public push URL handed to Google (share-link host convention). */
 export function driveWatchWebhookUrl(): string {
   const host = publicBaseUrl();
-  return `${host}/api/crossmodel/google/drive-watch/webhook`;
+  return `${host}${EXTERNAL_API_PREFIX}/google/drive-watch/webhook`;
 }
 
 /**
@@ -267,7 +346,15 @@ export async function createDriveWatch(input: SubscribeDriveWatchInput): Promise
       }
     }
     const channelId = `dg-dw-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    const channel = await openChannel(token, channelId);
+    // Seed the channel from the CURRENT change id (aaf7a0d1): pageToken is a
+    // required changes/watch parameter. seedToken (fetched above) is the
+    // fresh start token; the channel pushes changes AFTER it while the row's
+    // persisted pull pointer (also seedToken) covers everything older.
+    const channel = await openChannel(token, channelId, seedToken ?? null);
+    // re-subscribe IS a renewal attempt, so a success clears the failure pair
+    // and a failed channel open stamps it — the row must never still read the
+    // PRE-re-arm failure after a successful re-arm, nor report an ancient
+    // error as current when the newest attempt failed differently.
     const row = await prisma.driveWatch.update({
       where: { id: existing.id },
       data: {
@@ -277,6 +364,9 @@ export async function createDriveWatch(input: SubscribeDriveWatchInput): Promise
         token: seedToken,
         expiration: channel?.expiration ?? null,
         promptTemplate: input.promptTemplate ?? '',
+        ...(channel
+          ? { lastRenewedAt: new Date(), renewalFailedAt: null, renewalError: null }
+          : { renewalFailedAt: new Date(), renewalError: 'changes.watch channel open failed at re-arm (subscribe_drive_watch)' }),
       },
     });
     if (!channel) {
@@ -289,7 +379,11 @@ export async function createDriveWatch(input: SubscribeDriveWatchInput): Promise
   }
 
   const channelId = `dg-dw-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const channel = await openChannel(token, channelId);
+  // Seed the channel from the CURRENT change id (aaf7a0d1): pageToken is a
+  // required changes/watch parameter. seedToken (fetched above) is the fresh
+  // start token; the channel pushes changes AFTER it while the row's persisted
+  // pull pointer (also seedToken) covers everything older.
+  const channel = await openChannel(token, channelId, seedToken ?? null);
 
   const row = await prisma.driveWatch.create({
     data: {
@@ -302,6 +396,9 @@ export async function createDriveWatch(input: SubscribeDriveWatchInput): Promise
       expiration: channel?.expiration ?? null,
       targetChatId: input.targetChatId,
       promptTemplate: input.promptTemplate ?? '',
+      // Health reflects the subscribe outcome (ticket edb240e3): a row whose
+      // channel never opened carries the CURRENT failure, not a silent null.
+      ...(channel ? {} : { renewalFailedAt: new Date(), renewalError: 'changes.watch channel open failed at subscribe (subscribe_drive_watch)' }),
     },
   });
   if (!channel) {
@@ -331,26 +428,68 @@ export async function removeDriveWatch(userId: string, watchId: string): Promise
   return true;
 }
 
-/** List a user's watches (for the tools' unsubscribe-by-folder UX). */
-export async function listDriveWatches(userId: string): Promise<DriveWatchView[]> {
+/** List a user's watches (for the tools' unsubscribe-by-folder UX and the
+ *  read-only status surface, ticket 750ddacd). An optional `targetChatId`
+ *  narrows to the watches that wake ONE chat — the get_chat_status view. */
+export async function listDriveWatches(
+  userId: string,
+  opts: { targetChatId?: string | null } = {},
+): Promise<DriveWatchView[]> {
   const rows = await prisma.driveWatch.findMany({
-    where: { userId },
+    where: { userId, ...(opts.targetChatId ? { targetChatId: opts.targetChatId } : {}) },
     orderBy: { createdAt: 'desc' },
   });
   return rows.map(toView);
 }
 
+/** Read ONE watch (read-only status surface, ticket 750ddacd). Owner-scoped;
+ *  accepts the full id or a unique ≥8-char prefix — the fleet's id idiom. */
+export async function getDriveWatch(
+  userId: string,
+  watchId: string,
+): Promise<{ watch: DriveWatchView | null; candidates: DriveWatchView[] }> {
+  const id = String(watchId || '').trim();
+  if (!id) return { watch: null, candidates: [] };
+  const all = await listDriveWatches(userId);
+  const exact = all.find((w) => w.id === id);
+  if (exact) return { watch: exact, candidates: [] };
+  if (id.length >= 8) {
+    const matches = all.filter((w) => w.id.startsWith(id));
+    if (matches.length === 1) return { watch: matches[0], candidates: [] };
+    if (matches.length > 1) return { watch: null, candidates: matches };
+  }
+  // No prefix tier applies (or nothing matched a ≥8-char input): a miss. The
+  // caller lists every watch so the operator can pick a real id — never a
+  // guess, and never a silently empty candidates list implying "no watches"
+  // (adversarial review F4: the old slice(0,8) fallback was dead code).
+  return { watch: null, candidates: [] };
+}
+
 async function openChannel(
   accessToken: string,
   channelId: string,
+  pageToken: string | null,
 ): Promise<{ resourceId: string; expiration: Date } | null> {
   try {
+    // pageToken is REQUIRED by changes/watch (ticket aaf7a0d1, verified live
+    // 2026-11-13): without it Google answers 400 "Required parameter:
+    // pageToken" and the channel never opens — the renewal-failed state the
+    // Schooltime watch sat in since 2026-11-10 while the reconciliation pull
+    // (changes.list, which DOES pass its own pageToken) masked it. The caller
+    // seeds the change id the channel should start from; the pull keeps its
+    // own persisted pointer, so pushes and pulls stay independent.
+    if (!pageToken) {
+      logger.warn('drive-watch: changes.watch skipped — no pageToken to seed the channel', {
+        source: 'drive-watch', channelId,
+      });
+      return null;
+    }
     const res = await axios.post(
       `${DRIVE_API}/changes/watch`,
       { id: channelId, type: 'web_hook', address: driveWatchWebhookUrl() },
       {
         headers: { Authorization: `Bearer ${accessToken}` },
-        params: { supportsAllDrives: true, includeItemsFromAllDrives: true },
+        params: { pageToken, supportsAllDrives: true, includeItemsFromAllDrives: true },
         timeout: 15000,
       },
     );
@@ -360,8 +499,14 @@ async function openChannel(
     const expiration = !Number.isNaN(expMs) && expMs > 0 ? new Date(expMs) : new Date(Date.now() + 6 * 24 * 3600 * 1000);
     return { resourceId, expiration };
   } catch (err: any) {
+    // Google's error BODY is the diagnosis (the plain axios message is just
+    // "Request failed with status code 400" — the aaf7a0d1 triage had to
+    // re-probe Google by hand to learn the missing pageToken). Keep it short
+    // and credential-free; the renewal row carries the stamped reason.
+    const g = err?.response?.data?.error;
+    const body = g ? `: ${String(g.message ?? '').slice(0, 200)}` : '';
     logger.warn(
-      `drive-watch: changes.watch failed: ${err?.response?.status ?? ''} ${err?.message ?? err}`,
+      `drive-watch: changes.watch failed: ${err?.response?.status ?? ''} ${err?.message ?? err}${body}`,
       { source: 'drive-watch', channelId },
     );
     return null;
@@ -605,8 +750,32 @@ export async function renewDriveWatches(now: Date = new Date()): Promise<Renewal
 async function rewatchChannel(watchId: string): Promise<boolean> {
   const row = await prisma.driveWatch.findUnique({ where: { id: watchId } });
   if (!row) return false;
+
+  // Renewal observability (ticket 750ddacd): persist the OUTCOME of every
+  // attempt, success or failure. Before this, a failed re-create left the row
+  // byte-identical to a healthy one, so a silent renewal failure could only be
+  // noticed when the watched folder's updates stopped arriving. `fail` stamps
+  // the reason; the caller keeps the boolean contract unchanged.
+  const fail = async (reason: string): Promise<false> => {
+    try {
+      await prisma.driveWatch.update({
+        where: { id: row.id },
+        data: { renewalFailedAt: new Date(), renewalError: reason.slice(0, 500) },
+      });
+    } catch (err: any) {
+      // Observability must never change the renewal outcome — but a DB write
+      // that keeps failing must not be INVISIBLE either, or the operator sees
+      // no renewal error at all while the channel stays dead (review F5).
+      logger.warn(`drive-watch: could not persist renewal failure for watch ${row.id}: ${err?.message ?? err}`, {
+        source: 'drive-watch',
+        watchId: row.id,
+      });
+    }
+    return false;
+  };
+
   const token = await getValidToken(row.userId, row.label ?? undefined);
-  if (!token) return false;
+  if (!token) return fail('No valid Google token for the watch owner — reconnect the Google account');
   if (row.resourceId !== NO_CHANNEL) {
     try {
       await stopChannel(row.userId, row.label, row.channelId, row.resourceId);
@@ -615,11 +784,26 @@ async function rewatchChannel(watchId: string): Promise<boolean> {
     }
   }
   const channelId = `dg-dw-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  const channel = await openChannel(token, channelId);
-  if (!channel) return false;
+  // Seed the channel from the CURRENT change id (aaf7a0d1): pageToken is a
+  // required changes/watch parameter. A fresh start token makes the renewed
+  // channel push only FUTURE changes; the row's persisted pull pointer (row.
+  // token) already covers everything older, so it is the fallback when Google
+  // will not mint a fresh one.
+  const seedChannelToken = (await fetchStartPageToken(token)) ?? row.token ?? null;
+  const channel = await openChannel(token, channelId, seedChannelToken);
+  if (!channel) return fail('changes.watch channel open failed at Google (see drive-watch-renew logs)');
   await prisma.driveWatch.update({
     where: { id: row.id },
-    data: { channelId, resourceId: channel.resourceId, expiration: channel.expiration },
+    data: {
+      channelId,
+      resourceId: channel.resourceId,
+      expiration: channel.expiration,
+      lastRenewedAt: new Date(),
+      // A success CLEARS the failure pair — the recorded error is always the
+      // newest attempt's, never a stale one from a long-fixed outage.
+      renewalFailedAt: null,
+      renewalError: null,
+    },
   });
   return true;
 }
@@ -640,6 +824,10 @@ function toView(row: {
   expiration: Date | null;
   resourceId: string;
   lastFiredAt: Date | null;
+  lastSyncedAt?: Date | null;
+  lastRenewedAt?: Date | null;
+  renewalFailedAt?: Date | null;
+  renewalError?: string | null;
   createdAt: Date;
 }): DriveWatchView {
   return {
@@ -652,5 +840,11 @@ function toView(row: {
     channelActive: row.resourceId !== NO_CHANNEL,
     lastFiredAt: row.lastFiredAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
+    lastRenewedAt: row.lastRenewedAt?.toISOString() ?? null,
+    renewalFailedAt: row.renewalFailedAt?.toISOString() ?? null,
+    renewalError: row.renewalError ?? null,
+    nextRenewalAt: nextRenewalAt(row.expiration)?.toISOString() ?? null,
+    lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
+    health: driveWatchHealth(row),
   };
 }

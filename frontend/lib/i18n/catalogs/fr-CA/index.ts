@@ -23,6 +23,7 @@ import skills from './skills';
 import workSync from './workSync';
 import chatCapabilities from './chatCapabilities';
 import memoryStudio from './memoryStudio';
+import routines from './routines';
 
 export const frCA: CatalogTranslation = {
   common,
@@ -44,4 +45,5 @@ export const frCA: CatalogTranslation = {
   workSync,
   chatCapabilities,
   memoryStudio,
+  routines,
 };

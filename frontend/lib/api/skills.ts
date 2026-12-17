@@ -15,7 +15,11 @@
  *
  * ENG-20 adds the signed skill registry (browse / install / update), the
  * skills Digby proposed (review), and the registry admin (publish / import /
- * export / revoke).
+ * export / revoke). Private adds the BUILT-IN skill library (browse / read /
+ * hide one) — skillLibraryApi.
+ *
+ * Ported from the public repo (canada-quant/digby b9dda22, PR #90 — ENG-6;
+ * 3a57e9c, PR #132 — ENG-20).
  */
 
 import apiClient from '../api-client';
@@ -305,3 +309,139 @@ export const skillRegistryAdminApi = {
 export function suggestionChatHref(chatId: string): string {
   return `/?chatId=${encodeURIComponent(chatId)}`;
 }
+
+// ── The BUILT-IN skill library (private addition) ───────────────────────────
+
+export type LibrarySurface = 'any' | 'coding';
+
+export interface LibrarySkillSummary {
+  name: string;
+  description: string;
+  /** The kind of task it is grouped under (e.g. "Documents & data"). */
+  category: string;
+  /** 'coding' ⇒ offered only in coding sessions (it needs a workspace). */
+  surface: LibrarySurface;
+  /** The first 12 hex of the shipped file's sha256. */
+  version: string;
+  /** You hid it: Digby does not list it in your chats and sessions. */
+  hidden: boolean;
+  /** You have a skill of your own with this name, which replaces it. */
+  customized: boolean;
+}
+
+export interface LibrarySkill extends LibrarySkillSummary {
+  body: string;
+}
+
+export interface LibraryList {
+  /** false when an operator switched the library off on this server. */
+  enabled: boolean;
+  categories: string[];
+  skills: LibrarySkillSummary[];
+}
+
+export const skillLibraryApi = {
+  list: async (): Promise<LibraryList> => (await apiClient.get('/crossmodel/skill-library')).data.data,
+  get: async (name: string): Promise<LibrarySkill> => (await apiClient.get(`/crossmodel/skill-library/${encodeURIComponent(name)}`)).data.data,
+  setHidden: async (name: string, hidden: boolean): Promise<LibrarySkillSummary> =>
+    (await apiClient.put(`/crossmodel/skill-library/${encodeURIComponent(name)}/hidden`, { hidden })).data.data,
+};
+
+// ── Skill ROI, 90-Day Curator & `/learn` Quick-Capture (Wave 1B · B5c) ──────
+
+export type SkillRoiTier = 'high' | 'neutral' | 'needs_review' | 'stale';
+export type SkillCurationAction = 'keep' | 'propose_edit' | 'propose_retire';
+export type SkillCuratorDecision = 'keep' | 'archive';
+
+export interface SkillRoiStats {
+  skillKey: string;
+  verifiedCompletions: number;
+  ownerEdits: number;
+  rejections: number;
+  errors: number;
+  avgLatencyMs: number | null;
+  firstUsedAt: string | null;
+  lastUsedAt: string | null;
+  lastNote: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface SkillRoiScore {
+  score: number;
+  tier: SkillRoiTier;
+  totalOutcomes: number;
+  verifiedCompletionRate: number | null;
+  negativeRate: number | null;
+  daysSinceLastUse: number | null;
+  reason: string;
+}
+
+export interface CuratedSkillItem {
+  skillKey: string;
+  title: string;
+  source: 'user_skill' | 'procedural_learning' | 'tracked';
+  skillId: string | null;
+  learningId: string | null;
+  stats: SkillRoiStats;
+  roi: SkillRoiScore;
+  action: SkillCurationAction;
+  recommendation: string;
+}
+
+export interface SkillCurationReport {
+  generatedAt: string;
+  windowDays: number;
+  nonDestructive: true;
+  summary: {
+    totalTracked: number;
+    keepCount: number;
+    proposeEditCount: number;
+    proposeRetireCount: number;
+    highRoiCount: number;
+  };
+  skills: CuratedSkillItem[];
+  keep: CuratedSkillItem[];
+  proposeEdit: CuratedSkillItem[];
+  proposeRetire: CuratedSkillItem[];
+}
+
+export interface LearnSkillInput {
+  title: string;
+  instruction: string;
+  triggerHint?: string;
+  sourceChatId?: string | null;
+}
+
+export interface LearnSkillResult {
+  id: string;
+  key: string;
+  title: string;
+  instruction: string;
+  triggerHint: string;
+  status: 'proposed';
+  secretsRedacted: boolean;
+  deduplicated?: boolean;
+  scan?: { verdict: ScanVerdict; warnings: number };
+  roi: SkillRoiScore;
+}
+
+export interface SkillCuratorActionResult {
+  skillKey: string;
+  action: SkillCuratorDecision;
+  archived: boolean;
+  deletedSkillId: string | null;
+  stats: SkillRoiStats;
+  roi: SkillRoiScore;
+}
+
+export const skillRoiApi = {
+  getRoi: async (): Promise<SkillCurationReport> =>
+    (await apiClient.get('/crossmodel/skills/roi')).data.data,
+  getCurator: async (): Promise<SkillCurationReport> =>
+    (await apiClient.get('/crossmodel/skills/curator')).data.data,
+  learn: async (input: LearnSkillInput): Promise<LearnSkillResult> =>
+    (await apiClient.post('/crossmodel/skills/learn', input)).data.data,
+  curatorAction: async (skillKey: string, action: SkillCuratorDecision): Promise<SkillCuratorActionResult> =>
+    (await apiClient.post('/crossmodel/skills/curator/action', { skillKey, action })).data.data,
+};

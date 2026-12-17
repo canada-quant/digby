@@ -1,6 +1,16 @@
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import prisma from '../../config/database';
-import { lockoutKeys, assertNotLockedOut, recordLoginFailure, clearLoginFailures } from './login-lockout';
+import {
+  assertLoginNotCoolingDown,
+  clearLoginFailures,
+  loginCooldownDisabled,
+  loginCooldownKeys,
+  recordLoginFailure,
+} from './login-cooldown';
+import { reserveSignupQuota, refundSignupQuota } from './signup-guard';
+import { isDenied } from './security-denylist.service';
+import { recordRegistrationAttempt, recordRegistrationBlocked } from '../../middleware/registration-signal';
+import { reservedSignupDomains } from '../crossmodel/platform/instance-identity';
 import { hashPassword, comparePassword } from '../../utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../utils/jwt';
 import { AppError } from '../../middleware/error-handler';
@@ -170,6 +180,8 @@ export async function purgeUserAccount(userId: string): Promise<void> {
   // namespaces (UUIDs contain no ':').
   let supervisorChatIds: string[] = [];
   let chatIds: string[] = [];
+  let projectIds: string[] = [];
+  let documentIds: string[] = [];
   await prisma.$transaction(async (tx) => {
     await tx.userMemoryFact.deleteMany({ where: { userId } });
     // 2026-10-20: the fact value history (memory/fact-versions.ts) — FK-less like user_memory_facts.
@@ -177,6 +189,10 @@ export async function purgeUserAccount(userId: string): Promise<void> {
     await tx.contextStoreEntry.deleteMany({
       where: { namespacePath: { startsWith: `${userId}:` } },
     });
+    const projects = (await (tx as any).crossModelProject?.findMany?.({ where: { userId }, select: { id: true } })) ?? [];
+    projectIds = projects.map((p: { id: string }) => p.id);
+    const docs = (await (tx as any).projectDocument?.findMany?.({ where: { project: { userId } }, select: { id: true } })) ?? [];
+    documentIds = docs.map((d: { id: string }) => d.id);
     // 2026-10-23 (fs-durable-memory review): the store also keys rows by
     // CHAT id — the thread summary [chatId,'thread'] and a supervisor's
     // cold closed-row archive [chatId,'supervisor-archive'] (owner
@@ -222,6 +238,32 @@ export async function purgeUserAccount(userId: string): Promise<void> {
       logger.warn(`purgeUserAccount: supervisor chat-scope memory cleanup failed: ${err?.message ?? err}`);
     }
   }
+
+  // FK-less Knowledge Graph, procedural learnings, writing style, project
+  // context-store rows, and document outlines cleanup (post-commit, best-effort).
+  await import('../crossmodel/memory/knowledge-graph.service')
+    .then((m) => m.clearUserGraph(userId))
+    .catch((err: any) => {
+      logger.warn(`purgeUserAccount: knowledge-graph cleanup failed: ${err?.message ?? err}`);
+    });
+  try {
+    const { storeDeleteNamespaces } = await import('../crossmodel/memory/context-store');
+    const extraNamespaces: string[][] = [
+      ['procedural-learnings', 'user', userId],
+      ['writing-style', 'user', userId],
+      ...projectIds.flatMap((pid) => [
+        [pid, 'context'],
+        [pid, 'settings'],
+        [pid, 'code-index'],
+        [pid, 'coding-project'],
+        ['procedural-learnings', 'project', pid],
+      ]),
+      ...documentIds.map((docId) => ['doc-outline', docId]),
+    ];
+    await storeDeleteNamespaces(extraNamespaces);
+  } catch (err: any) {
+    logger.warn(`purgeUserAccount: extra context-store cleanup failed: ${err?.message ?? err}`);
+  }
 }
 
 export interface RegisterInput {
@@ -239,9 +281,30 @@ export interface LoginInput {
 }
 
 export class AuthService {
-  async register(data: RegisterInput) {
+  async register(data: RegisterInput, req?: unknown) {
     // Normalize email to lowercase — prevents case-sensitive duplicates
     const normalizedEmail = data.email.toLowerCase().trim();
+
+    // M1: mirror the signup denylist + reserved-domain + IP-frequency gate and
+    // registration telemetry on the password-registration door (same order as
+    // authenticateWithGoogle).
+    try {
+      const emailDenied = await isDenied({ email: normalizedEmail });
+      if (emailDenied.denied) {
+        if (req) recordRegistrationBlocked(req as any, 'denylist_email', normalizedEmail);
+        throw new AppError(403, 'Access to this service is not available from your location or account.');
+      }
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      /* fail open on denylist lookup errors */
+    }
+
+    const domain = normalizedEmail.split('@')[1] ?? '';
+    const isConfiguredBootstrapEmail = selfhostAdminEmailFor(normalizedEmail);
+    if (!isConfiguredBootstrapEmail && reservedSignupDomains().some((d) => domain === d)) {
+      if (req) recordRegistrationBlocked(req as any, 'reserved_address', normalizedEmail);
+      throw new AppError(403, 'This email address cannot be used to create an account.');
+    }
 
     // Check if user already exists (case-insensitive for legacy accounts)
     let existingUser = await prisma.user.findUnique({
@@ -255,6 +318,7 @@ export class AuthService {
     }
 
     if (existingUser) {
+      if (req) recordRegistrationAttempt(req as any, normalizedEmail, 'already_exists');
       throw new AppError(400, 'User already exists');
     }
 
@@ -264,7 +328,23 @@ export class AuthService {
     // exist even while enforcement is still OFF); refusing is policy-gated.
     const terms = await evaluateTermsAcceptance(data.acceptedTerms);
     if (!terms.allowed) {
+      if (req) recordRegistrationAttempt(req as any, normalizedEmail, 'terms_refused');
       throw new AppError(400, terms.message ?? 'Terms acceptance is required');
+    }
+
+    let quotaReserved = false;
+    if (req) {
+      const quota = await reserveSignupQuota(req as any);
+      if (!quota.allowed) {
+        recordRegistrationBlocked(req as any, 'ip_frequency', normalizedEmail, quota.reason);
+        throw new AppError(
+          429,
+          quota.reason === 'quota_unavailable'
+            ? 'Registration is temporarily unavailable. Please try again shortly.'
+            : 'Too many accounts created from your network. Please try again later.',
+        );
+      }
+      quotaReserved = true;
     }
 
     // Hash password
@@ -288,66 +368,75 @@ export class AuthService {
     const configuredAdminEmail = selfhostAdminEmailFor(normalizedEmail);
 
     // Create user and account — always store email as lowercase
-    const created = await prisma.$transaction(async (tx) => {
-      let promote = false;
-      let reason: BootstrapReason | null = null;
-      if (bootstrapCandidate) {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
-        // USABLE admins only: a deactivated or soft-deleted ADMIN row cannot
-        // administer anything, so counting it would leave this instance with no
-        // way in (review 2026-11-11, M1 — same predicate as
-        // account-security.service.countRemainingAdmins).
-        if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) === 0) {
-          // configured-email → only that address; first-signup → only the
-          // instance's very first account.
-          if (bootstrapMode === 'configured-email') {
-            promote = configuredAdminEmail;
-            if (promote) reason = 'configured-email';
-          } else if (bootstrapMode === 'first-signup' && (await tx.user.count()) === 0) {
-            promote = true;
-            reason = 'first-signup';
+    let created: { row: any; reason: BootstrapReason | null };
+    try {
+      created = await prisma.$transaction(async (tx) => {
+        let promote = false;
+        let reason: BootstrapReason | null = null;
+        if (bootstrapCandidate) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+          // USABLE admins only: a deactivated or soft-deleted ADMIN row cannot
+          // administer anything, so counting it would leave this instance with no
+          // way in (review 2026-11-11, M1 — same predicate as
+          // account-security.service.countRemainingAdmins).
+          if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) === 0) {
+            // configured-email → only that address; first-signup → only the
+            // instance's very first account.
+            if (bootstrapMode === 'configured-email') {
+              promote = configuredAdminEmail;
+              if (promote) reason = 'configured-email';
+            } else if (bootstrapMode === 'first-signup' && (await tx.user.count()) === 0) {
+              promote = true;
+              reason = 'first-signup';
+            }
           }
         }
-      }
 
-      const row = await tx.user.create({
-        data: {
-          email: normalizedEmail,
-          password: hashedPassword,
-          firstName: data.firstName,
-          lastName: data.lastName,
-          // AUTO-VERIFIED AT CREATION (owner directive 2026-11-07T06:40Z: "we dont
-          // want to limit usage by email verfication at all … people need to freely
-          // use digby.ai logged in or not"). Every NEW account is stamped verified
-          // the same way the 94 grandfathered pre-existing accounts were backfilled,
-          // so all 94 + every new signup share ONE posture. The verification gate
-          // itself is a permanent no-op (org/email-verification.service.ts), so this
-          // is belt AND braces: even a stale build that still consulted the setting
-          // cannot block a new signup, and the "verify your email" prompt never
-          // appears because the account is already verified.
-          emailVerifiedAt: new Date(),
-          ...(promote ? { role: 'ADMIN' as const } : {}),
-          accounts: {
-            create: {
-              type: 'local',
-              provider: 'email',
+        const row = await tx.user.create({
+          data: {
+            email: normalizedEmail,
+            password: hashedPassword,
+            firstName: data.firstName,
+            lastName: data.lastName,
+            // AUTO-VERIFIED AT CREATION (owner directive 2026-11-07T06:40Z: "we dont
+            // want to limit usage by email verfication at all … people need to freely
+            // use digby.ai logged in or not"). Every NEW account is stamped verified
+            // the same way the 94 grandfathered pre-existing accounts were backfilled,
+            // so all 94 + every new signup share ONE posture. The verification gate
+            // itself is a permanent no-op (org/email-verification.service.ts), so this
+            // is belt AND braces: even a stale build that still consulted the setting
+            // cannot block a new signup, and the "verify your email" prompt never
+            // appears because the account is already verified.
+            emailVerifiedAt: new Date(),
+            ...(promote ? { role: 'ADMIN' as const } : {}),
+            accounts: {
+              create: {
+                type: 'local',
+                provider: 'email',
+              },
             },
           },
-        },
-        select: {
-          id: true,
-          email: true,
-          firstName: true,
-          lastName: true,
-          role: true,
-          emailVerifiedAt: true,
-          createdAt: true,
-        },
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            emailVerifiedAt: true,
+            createdAt: true,
+          },
+        });
+        return { row, reason };
       });
-      return { row, reason };
-    });
+    } catch (err) {
+      if (quotaReserved && req) void refundSignupQuota(req as any);
+      throw err;
+    }
 
     const user = created.row;
+    if (req) {
+      try { recordRegistrationAttempt(req as any, normalizedEmail, 'created'); } catch { /* telemetry best-effort */ }
+    }
 
     // Every self-host promotion is logged with its actor and reason (review
     // 2026-11-11). Outside the transaction on purpose: the row is committed, so
@@ -435,10 +524,10 @@ export class AuthService {
     // in app.ts is per-IP (20/15 min), so a botnet gets 20 guesses per IP
     // against one account. Count failures per account in Redis (shared across
     // replicas), short window, fail OPEN on a Redis outage — a lockout that
-    // cannot read its counter must never lock a real user out. The rule lives
-    // in ./login-lockout (shared with LDAP sign-in, roadmap SEC-7).
-    const lockout = lockoutKeys(normalizedEmail);
-    await assertNotLockedOut(lockout);
+    // Per-account login cooldown + lockout gate (login-cooldown.ts). Runs before
+    // any DB lookup or password work; fails open on Redis errors.
+    const cooldown = loginCooldownDisabled() ? null : loginCooldownKeys(normalizedEmail);
+    if (cooldown) await assertLoginNotCoolingDown(cooldown);
 
     // Find user (case-insensitive for legacy accounts with mixed-case emails)
     let user = await prisma.user.findUnique({
@@ -452,6 +541,7 @@ export class AuthService {
     }
 
     if (!user || !user.isActive) {
+      if (cooldown) await recordLoginFailure(cooldown);
       throw new AppError(401, 'Invalid credentials');
     }
 
@@ -459,12 +549,12 @@ export class AuthService {
     const isValidPassword = await comparePassword(data.password, user.password);
 
     if (!isValidPassword) {
-      await recordLoginFailure(lockout);
+      if (cooldown) await recordLoginFailure(cooldown);
       throw new AppError(401, 'Invalid credentials');
     }
 
     // A successful sign-in clears the account's failure window and cooldown.
-    await clearLoginFailures(lockout);
+    if (cooldown) await clearLoginFailures(cooldown);
 
     // Self-host first-admin bootstrap (2026-10-20; hardened 2026-11-10; FAIL-
     // CLOSED 2026-11-11). An already-registered SELFHOST_ADMIN_EMAIL account is
@@ -779,6 +869,213 @@ export class AuthService {
       .catch(() => undefined);
 
     return { accessToken, refreshToken, refreshTokensRevoked, accessTokensCutOff };
+  }
+
+  async authenticateWithGoogle(data: { email: string; emailVerified?: boolean; firstName?: string; lastName?: string; avatar?: string }, req?: unknown) {
+    if (data.emailVerified !== true) {
+      throw new AppError(403, 'Google account email must be verified to sign in.');
+    }
+    const normalizedEmail = typeof data.email === 'string' ? data.email.toLowerCase().trim() : '';
+    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+      throw new AppError(400, 'A valid email address is required.');
+    }
+
+    const emailDenied = await isDenied({ email: normalizedEmail });
+    if (emailDenied.denied) {
+      if (req) recordRegistrationBlocked(req as any, 'denylist_email', normalizedEmail);
+      throw new AppError(403, 'Access to this service is not available from your location or account.');
+    }
+
+    let existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (!existingUser) {
+      existingUser = await prisma.user.findFirst({ where: { email: { equals: normalizedEmail, mode: 'insensitive' } } });
+    }
+    if (existingUser) {
+      if (!existingUser.isActive || existingUser.deletedAt) {
+        throw new AppError(403, 'This account is no longer active.');
+      }
+      if (existingUser.isChild) {
+        throw new AppError(403, 'Child accounts cannot sign in with Google.');
+      }
+      const accountDenied = await isDenied({ userId: existingUser.id, email: existingUser.email });
+      if (accountDenied.denied) {
+        throw new AppError(403, 'Access to this service is not available from your location or account.');
+      }
+      if (!existingUser.emailVerifiedAt) {
+        try {
+          existingUser = await prisma.user.update({
+            where: { id: existingUser.id },
+            data: { emailVerifiedAt: new Date() },
+          });
+        } catch { /* best-effort */ }
+      }
+      // M2: Google sign-in follows the EXACT same one-time advisory-locked
+      // bootstrap rule + audit trail as password login — never re-promoting a
+      // demoted account while another usable ADMIN exists.
+      if (existingUser.role !== 'ADMIN' && selfhostAdminCandidateFor(existingUser.email)) {
+        const current = existingUser;
+        const mode = selfhostAdminBootstrapMode();
+        let promotedReason: BootstrapReason | null = null;
+        try {
+          const outcome = await prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+            if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) > 0) return { user: current, reason: null };
+            const eligible = mode === 'configured-email'
+              ? selfhostAdminEmailFor(current.email)
+              : (await tx.user.count()) === 1;
+            if (!eligible) return { user: current, reason: null };
+            const row = await tx.user.update({ where: { id: current.id }, data: { role: 'ADMIN' } });
+            const reason: BootstrapReason = mode === 'configured-email' ? 'configured-email' : 'sole-user';
+            return { user: row, reason };
+          });
+          existingUser = outcome.user;
+          promotedReason = outcome.reason;
+        } catch { /* promotion is best-effort */ }
+        if (promotedReason) {
+          logAdminBootstrap({ userId: existingUser.id, email: existingUser.email, reason: promotedReason, actor: existingUser.id });
+        }
+      }
+      const tokenPayload = {
+        userId: existingUser.id,
+        email: existingUser.email,
+        role: existingUser.role,
+        isChild: existingUser.isChild,
+        parentId: existingUser.parentId,
+      };
+      const accessToken = generateAccessToken(tokenPayload);
+      const refreshToken = generateRefreshToken(tokenPayload);
+      await prisma.refreshToken.create({
+        data: { userId: existingUser.id, token: refreshToken, expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS) },
+      });
+      return {
+        user: {
+          id: existingUser.id,
+          email: existingUser.email,
+          firstName: existingUser.firstName,
+          lastName: existingUser.lastName,
+          role: existingUser.role,
+          isChild: existingUser.isChild,
+          parentId: existingUser.parentId,
+          childAge: existingUser.childAge,
+        },
+        accessToken,
+        refreshToken,
+        created: false,
+      };
+    }
+
+    const domain = normalizedEmail.split('@')[1] ?? '';
+    const isSelfhostBootstrapEmail = selfhostAdminEmailFor(normalizedEmail);
+    if (!isSelfhostBootstrapEmail && reservedSignupDomains().some((d) => domain === d)) {
+      if (req) recordRegistrationBlocked(req as any, 'reserved_address', normalizedEmail);
+      throw new AppError(403, 'This email address cannot be used to create an account.');
+    }
+
+    if (req) {
+      const quota = await reserveSignupQuota(req as any);
+      if (!quota.allowed) {
+        recordRegistrationBlocked(req as any, 'ip_frequency', normalizedEmail, quota.reason);
+        throw new AppError(
+          429,
+          quota.reason === 'quota_unavailable'
+            ? 'Registration is temporarily unavailable. Please try again shortly.'
+            : 'Too many accounts created from your network. Please try again later.',
+        );
+      }
+    }
+
+    const hashedPassword = await hashPassword(randomBytes(32).toString('hex'));
+    const bootstrapMode = selfhostAdminBootstrapMode();
+    const bootstrapCandidate = selfhostAdminCandidateFor(normalizedEmail);
+    let user: any;
+    let createdBootstrapReason: BootstrapReason | null = null;
+    try {
+      // M2: one-time advisory-locked bootstrap check inside the creation transaction.
+      const created = await prisma.$transaction(async (tx) => {
+        let promote = false;
+        let reason: BootstrapReason | null = null;
+        if (bootstrapCandidate) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+          if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) === 0) {
+            if (bootstrapMode === 'configured-email') {
+              promote = isSelfhostBootstrapEmail;
+              if (promote) reason = 'configured-email';
+            } else if (bootstrapMode === 'first-signup' && (await tx.user.count()) === 0) {
+              promote = true;
+              reason = 'first-signup';
+            }
+          }
+        }
+        const row = await tx.user.create({
+          data: {
+            email: normalizedEmail,
+            password: hashedPassword,
+            firstName: data.firstName?.trim() || undefined,
+            lastName: data.lastName?.trim() || undefined,
+            avatar: data.avatar?.trim() || undefined,
+            emailVerifiedAt: new Date(),
+            ...(promote ? { role: 'ADMIN' as const } : {}),
+            accounts: { create: { type: 'google', provider: 'google' } },
+          },
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            emailVerifiedAt: true,
+            isChild: true,
+            parentId: true,
+            childAge: true,
+            createdAt: true,
+          },
+        });
+        return { row, reason };
+      });
+      user = created.row;
+      createdBootstrapReason = created.reason;
+    } catch (err) {
+      if (req) void refundSignupQuota(req as any);
+      throw err;
+    }
+    if (createdBootstrapReason) {
+      logAdminBootstrap({ userId: user.id, email: user.email, reason: createdBootstrapReason, actor: 'system' });
+    }
+    if (req) {
+      try { recordRegistrationAttempt(req as any, normalizedEmail, 'created'); } catch { /* telemetry best-effort */ }
+    }
+    try {
+      await ensurePersonalOrg(user.id, user.email, user.firstName);
+    } catch (err: any) {
+      logger.warn(`google-signin: personal org creation failed for ${user.id}: ${err?.message ?? err}`);
+    }
+    const tokenPayload = {
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+      isChild: user.isChild,
+      parentId: user.parentId,
+    };
+    const accessToken = generateAccessToken(tokenPayload);
+    const refreshToken = generateRefreshToken(tokenPayload);
+    await prisma.refreshToken.create({
+      data: { userId: user.id, token: refreshToken, expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS) },
+    });
+    return {
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        role: user.role,
+        isChild: user.isChild,
+        parentId: user.parentId,
+        childAge: user.childAge,
+      },
+      accessToken,
+      refreshToken,
+      created: true,
+    };
   }
 
   async me(userId: string) {

@@ -406,8 +406,20 @@ services:
       # is set without it (ticket 387a5760).
       - GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID:-}
       - GOOGLE_OAUTH_CLIENT_SECRET=${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
+      # Wave 5 rollback switches & runtime limits (M4): auth cooldown, signup rate limits, Google email backfill retry, skills subsystem, worker drain guard.
+      - GOOGLE_EMAIL_BACKFILL_RETRY_MS=${GOOGLE_EMAIL_BACKFILL_RETRY_MS:-}
+      - LOGIN_COOLDOWN_DISABLED=${LOGIN_COOLDOWN_DISABLED:-}
+      - REG_SIGNUP_IP_HOUR_LIMIT=${REG_SIGNUP_IP_HOUR_LIMIT:-}
+      - REG_SIGNUP_IP_DAY_LIMIT=${REG_SIGNUP_IP_DAY_LIMIT:-}
+      - INBOUND_EMAIL_TRUSTED_AUTH_SERVERS=${INBOUND_EMAIL_TRUSTED_AUTH_SERVERS:-}
+      - SKILLS_DISABLED=${SKILLS_DISABLED:-}
+      - SKILLS_LIBRARY_DISABLED=${SKILLS_LIBRARY_DISABLED:-}
+      - SKILL_PROPOSALS_DISABLED=${SKILL_PROPOSALS_DISABLED:-}
+      - WORKER_CLAIM_DRAIN_GUARD_DISABLED=${WORKER_CLAIM_DRAIN_GUARD_DISABLED:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
       - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
@@ -547,6 +559,21 @@ services:
       - DIGBY_SMTP_PASS=${DIGBY_SMTP_PASS:-}
       # From: defaults to the SMTP user — never a digby.ai address on your instance.
       - DIGBY_SMTP_FROM=${DIGBY_SMTP_FROM:-${DIGBY_SMTP_USER:-}}
+      # Built-in IMAP inbound email poller (optional; off while DIGBY_IMAP_HOST is unset)
+      - DIGBY_IMAP_HOST=${DIGBY_IMAP_HOST:-}
+      - DIGBY_IMAP_PORT=${DIGBY_IMAP_PORT:-993}
+      - DIGBY_IMAP_USER=${DIGBY_IMAP_USER:-}
+      - DIGBY_IMAP_PASS=${DIGBY_IMAP_PASS:-}
+      - DIGBY_IMAP_MAILBOX=${DIGBY_IMAP_MAILBOX:-INBOX}
+      # Push event watches (Gmail Pub/Sub topic, optional)
+      - GMAIL_PUBSUB_TOPIC=${GMAIL_PUBSUB_TOPIC:-}
+      # Capped autonomous checkout (optional Stripe Issuing rail)
+      - STRIPE_ISSUING_SECRET_KEY=${STRIPE_ISSUING_SECRET_KEY:-}
+      - STRIPE_ISSUING_CARDHOLDER_ID=${STRIPE_ISSUING_CARDHOLDER_ID:-}
+      # Optional local/self-hosted video generation backend
+      - DIGBY_VIDEO_LOCAL_URL=${DIGBY_VIDEO_LOCAL_URL:-}
+      - DIGBY_VIDEO_LOCAL_MODEL=${DIGBY_VIDEO_LOCAL_MODEL:-}
+      - DIGBY_VIDEO_LOCAL_ANIMATE=${DIGBY_VIDEO_LOCAL_ANIMATE:-}
       - NODE_OPTIONS=--max-old-space-size=2560
       # Digby Code — workspaces/env/feedback volumes (named explicitly below so
       # the worker mounts the SAME volumes).
@@ -804,8 +831,20 @@ services:
       - WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED=${WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED:-}
       - GOOGLE_OAUTH_CLIENT_ID=${GOOGLE_OAUTH_CLIENT_ID:-}
       - GOOGLE_OAUTH_CLIENT_SECRET=${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
       - GOOGLE_OAUTH_REDIRECT_URI=${GOOGLE_OAUTH_REDIRECT_URI:-}
       - GOOGLE_TOKEN_ENCRYPTION_KEY=${GOOGLE_TOKEN_ENCRYPTION_KEY:-}
+      # Wave 5 rollback switches & runtime limits (M4): auth cooldown, signup rate limits, Google email backfill retry, skills subsystem, worker drain guard.
+      - GOOGLE_EMAIL_BACKFILL_RETRY_MS=${GOOGLE_EMAIL_BACKFILL_RETRY_MS:-}
+      - LOGIN_COOLDOWN_DISABLED=${LOGIN_COOLDOWN_DISABLED:-}
+      - REG_SIGNUP_IP_HOUR_LIMIT=${REG_SIGNUP_IP_HOUR_LIMIT:-}
+      - REG_SIGNUP_IP_DAY_LIMIT=${REG_SIGNUP_IP_DAY_LIMIT:-}
+      - INBOUND_EMAIL_TRUSTED_AUTH_SERVERS=${INBOUND_EMAIL_TRUSTED_AUTH_SERVERS:-}
+      - SKILLS_DISABLED=${SKILLS_DISABLED:-}
+      - SKILLS_LIBRARY_DISABLED=${SKILLS_LIBRARY_DISABLED:-}
+      - SKILL_PROPOSALS_DISABLED=${SKILL_PROPOSALS_DISABLED:-}
+      - WORKER_CLAIM_DRAIN_GUARD_DISABLED=${WORKER_CLAIM_DRAIN_GUARD_DISABLED:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
       - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
@@ -944,6 +983,21 @@ services:
       - DIGBY_SMTP_PASS=${DIGBY_SMTP_PASS:-}
       # From: defaults to the SMTP user — never a digby.ai address on your instance.
       - DIGBY_SMTP_FROM=${DIGBY_SMTP_FROM:-${DIGBY_SMTP_USER:-}}
+      # Built-in IMAP inbound email poller (optional; off while DIGBY_IMAP_HOST is unset)
+      - DIGBY_IMAP_HOST=${DIGBY_IMAP_HOST:-}
+      - DIGBY_IMAP_PORT=${DIGBY_IMAP_PORT:-993}
+      - DIGBY_IMAP_USER=${DIGBY_IMAP_USER:-}
+      - DIGBY_IMAP_PASS=${DIGBY_IMAP_PASS:-}
+      - DIGBY_IMAP_MAILBOX=${DIGBY_IMAP_MAILBOX:-INBOX}
+      # Push event watches (Gmail Pub/Sub topic, optional)
+      - GMAIL_PUBSUB_TOPIC=${GMAIL_PUBSUB_TOPIC:-}
+      # Capped autonomous checkout (optional Stripe Issuing rail)
+      - STRIPE_ISSUING_SECRET_KEY=${STRIPE_ISSUING_SECRET_KEY:-}
+      - STRIPE_ISSUING_CARDHOLDER_ID=${STRIPE_ISSUING_CARDHOLDER_ID:-}
+      # Optional local/self-hosted video generation backend
+      - DIGBY_VIDEO_LOCAL_URL=${DIGBY_VIDEO_LOCAL_URL:-}
+      - DIGBY_VIDEO_LOCAL_MODEL=${DIGBY_VIDEO_LOCAL_MODEL:-}
+      - DIGBY_VIDEO_LOCAL_ANIMATE=${DIGBY_VIDEO_LOCAL_ANIMATE:-}
       - NODE_OPTIONS=--max-old-space-size=2560
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}

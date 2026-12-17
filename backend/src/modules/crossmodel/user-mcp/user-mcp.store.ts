@@ -27,6 +27,7 @@ import { storeGet, storePut, storeDelete } from '../memory/context-store';
 import type { CachedMcpTool, McpHealthStatus, McpErrorClassLite } from './user-mcp-tools';
 import type { McpTransport, McpTransportPref } from './mcp-client';
 import type { AutomationProviderId } from './automation-bridge';
+import type { StoredMcpOAuthState } from './mcp-oauth.service';
 
 export const SERVERS_NS = ['user-mcp'];
 export const HEALTH_NS = ['user-mcp-health'];
@@ -63,6 +64,8 @@ export interface StoredMcpServer {
   authEnc: string | null;
   /** "••••abcd" — the last 4 chars of the token. */
   authPreview: string | null;
+  /** Encrypted MCP OAuth 2.1 tokens & client metadata (mcp-oauth.service.ts). */
+  oauth?: StoredMcpOAuthState | null;
   enabled: boolean;
   /** Allow tools that change data on unattended (machine) runs. Default false. */
   machineWrites: boolean;

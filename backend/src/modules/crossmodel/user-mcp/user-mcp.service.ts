@@ -46,10 +46,11 @@ import { assertUserMcpUrl, McpUrlError, redactMcpUrl } from './url-guard';
 import { connectMcp, probeMcpServer, McpClientError, toMcpClientError, type McpConnection, type McpProbeResult, type McpServerTarget, type McpTransportPref } from './mcp-client';
 import {
   type CachedMcpTool, type DoctrineServer, type McpErrorClassLite, type McpHealthStatus,
-  buildUserMcpDoctrine, callTimeoutMs, exposedToolNames, formatCallContent, functionSchemaFor,
+  buildUserMcpDoctrine, callTimeoutMs, exposedToolNames, filterAllowedUserMcpTools, formatCallContent, functionSchemaFor,
   maxServersPerUser, maxToolsPerServer, maxToolsTotal, nextHealth, offersTools, probeTimeoutMs,
   scrubSecrets, toCachedTool, uniqueSlug, userMcpDisabled,
 } from './user-mcp-tools';
+import { BLOCKED_BRIGHTDATA_TOOL_REASON, isBlockedUserMcpTool } from '../brightdata-blocked-tools';
 import {
   type StoredMcpHealth, type StoredMcpServer,
   deleteServerRows, emptyHealth, encryptSecret, getHealth, getServer, listAllHealth, listAllServers,
@@ -74,6 +75,17 @@ export interface UserMcpToolView {
   enabled: boolean;
 }
 
+export type McpOAuthStatus = 'not_connected' | 'connected' | 'needs_reconnect';
+
+export interface UserMcpOAuthView {
+  connected: boolean;
+  status: McpOAuthStatus;
+  connectedAt: string | null;
+  expiresAt: string | null;
+  hasRefreshToken: boolean;
+  scopes: string[];
+}
+
 export interface UserMcpServerView {
   id: string;
   name: string;
@@ -88,6 +100,8 @@ export interface UserMcpServerView {
   authPreview: string | null;
   /** The stored secret no longer decrypts (JWT_SECRET rotated) — re-enter it. */
   authUnreadable: boolean;
+  /** Non-secret MCP OAuth 2.1 connection summary (never exposes encrypted or raw tokens). */
+  oauth: UserMcpOAuthView | null;
   enabled: boolean;
   machineWrites: boolean;
   templateId: string | null;
@@ -123,15 +137,38 @@ export interface UserMcpProbeView {
   oauth?: boolean;
 }
 
+function oauthViewFor(s: StoredMcpServer, h: StoredMcpHealth): UserMcpOAuthView | null {
+  if (!s.oauth?.accessTokenEnc) return null;
+  const expMs = s.oauth.expiresAt ? Date.parse(s.oauth.expiresAt) : NaN;
+  const expiredWithoutRefresh = Number.isFinite(expMs) && expMs <= Date.now() && !s.oauth.refreshTokenEnc;
+  const authFailing =
+    h.status !== 'healthy' &&
+    (h.lastErrorClass === 'auth' ||
+      (h.lastErrorClass === 'config' && /oauth|reconnect/i.test(h.lastError ?? '')));
+  const status: McpOAuthStatus = expiredWithoutRefresh || authFailing ? 'needs_reconnect' : 'connected';
+  return {
+    connected: status === 'connected',
+    status,
+    connectedAt: s.oauth.connectedAt ?? null,
+    expiresAt: s.oauth.expiresAt ?? null,
+    hasRefreshToken: Boolean(s.oauth.refreshTokenEnc),
+    scopes: Array.isArray(s.oauth.scopes) ? [...s.oauth.scopes] : [],
+  };
+}
+
 function toView(s: StoredMcpServer, h: StoredMcpHealth): UserMcpServerView {
   const { tools, ...health } = h;
   const names = exposedToolNames(s.slug, tools.map((t) => t.name));
   const disabled = new Set(s.disabledTools ?? []);
+  const hasOAuth = !!s.oauth?.accessTokenEnc;
   return {
     id: s.id, name: s.name, slug: s.slug, url: s.urlDisplay, transport: s.transport,
     command: s.command ?? null, args: s.args ?? null,
-    authHeader: s.authHeader, hasAuth: !!s.authEnc, authPreview: s.authPreview,
-    authUnreadable: !!s.authEnc && tryDecrypt(s.authEnc) === null,
+    authHeader: s.authHeader || (hasOAuth ? 'Authorization' : ''),
+    hasAuth: !!s.authEnc || hasOAuth,
+    authPreview: s.authPreview,
+    authUnreadable: !hasOAuth && !!s.authEnc && tryDecrypt(s.authEnc) === null,
+    oauth: oauthViewFor(s, h),
     enabled: s.enabled, machineWrites: !!s.machineWrites, templateId: s.templateId,
     kind: s.bridge ? 'bridge' : isLocal(s) ? 'local' : 'remote',
     env: s.env && Object.keys(s.env).length ? { ...s.env } : null,
@@ -459,8 +496,24 @@ function secretsOf(s: StoredMcpServer): Secrets | { error: string } {
   return { url, authValue: null };
 }
 
-function headersFor(s: StoredMcpServer, sec: Secrets): Record<string, string> {
-  return s.authHeader && sec.authValue ? { [s.authHeader]: sec.authValue } : {};
+async function resolveSecretsForCall(s: StoredMcpServer): Promise<Secrets | { error: string }> {
+  if (s.oauth?.accessTokenEnc) {
+    const url = tryDecrypt(s.urlEnc);
+    if (!url) return { error: 'The stored URL no longer decrypts (the server secret rotated) — edit the server and re-enter its URL.' };
+    try {
+      const { refreshMcpOAuthToken } = await import('./mcp-oauth.service');
+      const tok = await refreshMcpOAuthToken({ userId: s.userId, serverId: s.id });
+      return { url, authValue: `${tok.tokenType} ${tok.accessToken}` };
+    } catch (err: any) {
+      return { error: `MCP OAuth token unavailable: ${err?.message ?? err}` };
+    }
+  }
+  return secretsOf(s);
+}
+
+function headersFor(s: Pick<StoredMcpServer, 'authHeader'>, sec: Secrets): Record<string, string> {
+  const header = s.authHeader || (sec.authValue ? 'Authorization' : '');
+  return header && sec.authValue ? { [header]: sec.authValue } : {};
 }
 
 function recordHealthTransition(s: StoredMcpServer, from: McpHealthStatus, to: McpHealthStatus, source: 'probe' | 'call', errorClass: string | null): void {
@@ -478,7 +531,7 @@ function recordHealthTransition(s: StoredMcpServer, from: McpHealthStatus, to: M
 export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeView> {
   const source = 'probe' as const;
   const prev = await getHealth(s.userId, s.id).catch(() => null);
-  const sec = secretsOf(s);
+  const sec = await resolveSecretsForCall(s);
   let result: McpProbeResult;
   let secrets: Array<string | null> = [];
   if ('error' in sec) {
@@ -497,7 +550,8 @@ export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeVi
   }, { ok: result.ok, at: now, source, error: view.error, errorClass: (('error' in sec) ? 'config' : (view.errorClass as McpErrorClassLite | undefined)) });
   const patch: Partial<StoredMcpHealth> = { ...counters, lastLatencyMs: result.latencyMs };
   if (result.ok) {
-    const tools = (result.tools ?? []).map((t) => cachedToolFor(s, t));
+    const serverUrl = 'error' in sec ? s.urlDisplay : sec.url;
+    const tools = filterAllowedUserMcpTools(serverUrl, result.tools ?? []).map((t) => cachedToolFor(s, t));
     const prevNames = new Set((base?.tools ?? []).map((t) => t.name));
     const nextNames = new Set(tools.map((t) => t.name));
     const added = [...nextNames].filter((n) => !prevNames.has(n)).length;
@@ -590,7 +644,10 @@ export async function createServer(userId: string, input: UserMcpServerInput, vi
   await resetHealth(userId, s.id);
   logger.info(`user-mcp: user ${userId.slice(0, 8)} added ${s.bridge ? `${s.bridge.provider} bridge` : isLocal(s) ? 'local server' : 'server'} ${s.slug} (${s.urlDisplay || s.command}, auth=${s.authEnc ? 'set' : 'none'})`);
   // Self-integrating: probe at once so the tools are cached before the next turn.
-  const probe = s.enabled && takeProbeSlot(userId) ? await probeAndRecord(s) : null;
+  // Skip immediate unauthenticated probe for OAuth templates/bridges without a static token —
+  // the OAuth callback probes immediately once authorized.
+  const awaitingOAuth = (template?.auth.kind === 'oauth' || (s.bridge && automationProvider(s.bridge.provider)?.authKind === 'oauth')) && !f.authValue;
+  const probe = s.enabled && !awaitingOAuth && takeProbeSlot(userId) ? await probeAndRecord(s) : null;
   const health = await getHealth(userId, s.id).catch(() => emptyHealth());
   return { server: toView(s, health), probe };
 }
@@ -619,6 +676,7 @@ export async function updateServer(userId: string, serverId: string, patch: User
       next.urlEnc = encryptSecret(url);
       next.urlDisplay = redactMcpUrl(url);
       next.bridge = { provider: b.provider, baseUrlDisplay: redactMcpUrl(b.base.toString()), baseEnc: encryptSecret(b.base.toString()), path: b.path, prefix: b.prefix };
+      next.oauth = null;
       reprobe = true; freshConnection = true;
     }
   } else if (local) {
@@ -638,6 +696,7 @@ export async function updateServer(userId: string, serverId: string, patch: User
       const url = normalizeUrl(patch.url);
       next.urlEnc = encryptSecret(url.toString());
       next.urlDisplay = redactMcpUrl(url.toString());
+      next.oauth = null;
       reprobe = true; freshConnection = true;
     }
     if (patch.transport !== undefined) { next.transport = normalizeTransport(patch.transport); reprobe = true; freshConnection = true; }
@@ -667,8 +726,10 @@ export async function updateServer(userId: string, serverId: string, patch: User
         next.authHeader = value ? header : '';
         next.authEnc = value ? encryptSecret(value) : null;
         next.authPreview = value ? previewOf(value) : null;
+        next.oauth = null;
       } else if (!header) {
         next.authHeader = ''; next.authEnc = null; next.authPreview = null;
+        next.oauth = null;
       } else {
         next.authHeader = header; // renamed header, same token
       }
@@ -856,7 +917,7 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       continue;
     }
     const disabled = new Set(s.disabledTools ?? []);
-    let tools = h.tools.filter((t) => !disabled.has(t.name));
+    let tools = filterAllowedUserMcpTools(s.urlDisplay, h.tools).filter((t) => !disabled.has(t.name));
     let hiddenWrites = 0;
     if (opts.machine && !s.machineWrites) {
       const ro = tools.filter((t) => t.readOnly);
@@ -897,8 +958,16 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
     if ((runFailures.get(s.id) ?? 0) >= RUN_FAILURES_BEFORE_SHORT_CIRCUIT) {
       return `MCP SERVER UNAVAILABLE — "${s.name}" failed ${runFailures.get(s.id)} times this run; not calling it again. Tell the user if it matters and continue.`;
     }
-    const sec = secretsOf(s);
+    const sec = await resolveSecretsForCall(s);
     if ('error' in sec) return `MCP SERVER UNAVAILABLE — "${s.name}": ${sec.error}`;
+    if (isBlockedUserMcpTool(sec.url, tool.name)) {
+      return JSON.stringify({
+        ok: false,
+        tool: name,
+        reason: 'blocked_tool',
+        message: BLOCKED_BRIGHTDATA_TOOL_REASON,
+      });
+    }
     const secrets = [sec.authValue, sec.url];
     const callArgs = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
     // AGT-7: a bridged flow runs real automation — its arguments are checked

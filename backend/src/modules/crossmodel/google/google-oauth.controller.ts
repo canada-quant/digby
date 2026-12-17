@@ -14,18 +14,28 @@
  *   POST   /api/crossmodel/google/send-email    — Send email (called after UI confirmation)
  */
 
+import { EXTERNAL_API_PREFIX } from '../../../api-prefixes';
+import { publicBaseUrl } from '../platform/instance-identity';
 import { Request, Response, NextFunction } from 'express';
 import { randomBytes } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import { encrypt, decrypt, EncryptionKeyError } from './crypto';
-import { sendGmailEmail } from './google-mcp';
+import { sendGmailEmail, getGmailDraft, updateGmailDraft, sendGmailDraft } from './google-mcp';
+import { fetchGmailProfileEmail } from './token-manager';
 import { GOOGLE_ALL_SCOPES, missingGoogleWriteScopes } from './google-scopes';
 import { googleSyncScopesFor } from '../work-sync/work-sync-scopes';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
+import {
+  GOOGLE_OIDC_USERINFO_URL,
+  getGoogleSigninConfig,
+  googleSigninConfigured,
+  isGoogleSigninState,
+  safeSigninRedirect,
+  verifyAndConsumeGoogleSigninState,
+} from '../../auth/google-signin';
 import logger from '../../../utils/logger';
-import { publicBaseUrl } from '../platform/instance-identity';
 
 // ── OAuth configuration ────────────────────────────────────────────────────────
 
@@ -41,19 +51,22 @@ const SCOPES = GOOGLE_ALL_SCOPES.join(' ');
 
 /** True when the OAuth app is configured on this instance (the Integrations tab reads it as `configured`). */
 function oauthConfigured(): boolean {
-  return !!(process.env.GOOGLE_OAUTH_CLIENT_ID && process.env.GOOGLE_OAUTH_CLIENT_SECRET);
+  return !!(
+    (process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID) &&
+    (process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET)
+  );
 }
 
 function getConfig() {
-  const clientId     = process.env.GOOGLE_OAUTH_CLIENT_ID;
-  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
+  const clientId     = process.env.GOOGLE_OAUTH_CLIENT_ID || process.env.GOOGLE_CLIENT_ID;
+  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET;
   const frontendUrl  = publicBaseUrl();
   // The callback derives from THIS instance's public URL (self-host setup
   // hardening 2026-10-20): a self-host without the explicit override used to
   // send its OAuth dance to production. On production FRONTEND_URL's first
   // entry is https://digby.ai, so the derived value is byte-identical.
   const redirectUri  = process.env.GOOGLE_OAUTH_REDIRECT_URI ||
-    `${frontendUrl}/api/crossmodel/google/callback`;
+    `${frontendUrl}${EXTERNAL_API_PREFIX}/google/callback`;
 
   if (!clientId || !clientSecret) {
     throw new Error('GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET must be set');
@@ -69,14 +82,15 @@ function getConfig() {
 interface OAuthStateData {
   userId: string;
   label:  string;
+  desktop?: boolean;
 }
 
 // Use the shared Redis singleton — avoids creating a new connection per OAuth state operation.
 // Previously each call created its own client + connection, leading to connection leaks
 // when the client.quit() path was not reached (e.g. on exceptions).
 
-async function storeOAuthState(state: string, userId: string, label: string): Promise<void> {
-  const value = JSON.stringify({ userId, label });
+async function storeOAuthState(state: string, userId: string, label: string, desktop = false): Promise<void> {
+  const value = JSON.stringify({ userId, label, ...(desktop ? { desktop: true } : {}) });
   await redisClient.setEx(`google_oauth_state:${state}`, 300, value); // 5 min TTL
 }
 
@@ -125,13 +139,14 @@ export class GoogleOAuthController {
         return;
       }
       const { clientId, redirectUri } = getConfig();
+      const desktop = req.query.desktop === '1' || req.query.desktop === 'true';
 
       const state = randomBytes(32).toString('hex');
-      await storeOAuthState(state, userId, label);
+      await storeOAuthState(state, userId, label, desktop);
 
-      // AGT-8 work sync: ?workSync=personal|org asks for its read-only Drive scope (already in the
-      // standard list) and ?workSync=directory ALSO the optional Directory group scope an org source's
-      // admin grants for group-aware permissions — incrementally (include_granted_scopes), only on that click.
+      // AGT-8 work sync (public 9c3ee34 / PR #137): ?workSync=personal|org asks for its read-only Drive scope
+      // (already in the standard list) and ?workSync=directory ALSO the optional Directory group scope an org
+      // source's admin grants for group-aware permissions — incrementally (include_granted_scopes), only on that click.
       const ws = req.query.workSync;
       const extra = ws === 'directory' ? googleSyncScopesFor('org', { directory: true }) : ws === 'personal' || ws === 'org' ? googleSyncScopesFor(ws) : [];
       const params = new URLSearchParams({
@@ -158,33 +173,50 @@ export class GoogleOAuthController {
    * GET /api/crossmodel/google/callback
    * [no authentication — callback from Google]
    *
-   * Exchange authorization code for tokens, encrypt, and store in DB.
-   * Redirects to the frontend account page.
+   * Serves BOTH Google flows on the single registered callback URI:
+   *   1. Sign in with Google (`state` prefixed with `gsi.`): HMAC-verified,
+   *      single-use nonce, minimal `openid email profile` scopes, verifies
+   *      `email_verified === true` (fail-closed), issues normal Digby session
+   *      cookies, and redirects to a validated same-origin relative path.
+   *   2. Workspace integration connect (hex CSRF state in Redis): exchanges code
+   *      for tokens, encrypts and stores in DB, redirects to Account → Integrations.
    */
   async handleCallback(req: Request, res: Response, next: NextFunction) {
     const { code, state, error: oauthError } = req.query as Record<string, string>;
+
+    if (isGoogleSigninState(state)) {
+      return this.handleGoogleSigninCallback(req, res);
+    }
+
     const { clientId, clientSecret, redirectUri, frontendUrl } = getConfig();
-    const errorRedirect = `${frontendUrl}/account?tab=integrations&google=error`;
+    const finishRedirect = (path: string, _isDesktop?: boolean) =>
+      res.redirect(`${frontendUrl}${path}`);
+    let isDesktopFlow = false;
 
     try {
       if (oauthError) {
         logger.warn(`Google OAuth callback error: ${oauthError}`);
-        return res.redirect(errorRedirect);
+        if (state) {
+          const st = await validateAndConsumeOAuthState(state);
+          isDesktopFlow = st?.desktop === true;
+        }
+        return finishRedirect('/account?tab=integrations&google=error', isDesktopFlow);
       }
 
       if (!code || !state) {
         logger.warn('Google OAuth callback: missing code or state');
-        return res.redirect(errorRedirect);
+        return finishRedirect('/account?tab=integrations&google=error', false);
       }
 
       // Validate CSRF state and extract userId + label
       const stateData = await validateAndConsumeOAuthState(state);
       if (!stateData) {
         logger.warn('Google OAuth callback: invalid or expired state');
-        return res.redirect(errorRedirect);
+        return finishRedirect('/account?tab=integrations&google=error', false);
       }
 
       const { userId, label } = stateData;
+      isDesktopFlow = stateData.desktop === true;
 
       // Exchange code for tokens
       const params = new URLSearchParams({
@@ -216,7 +248,7 @@ export class GoogleOAuthController {
         // Google only returns refresh_token on first authorization (or with prompt=consent).
         // This shouldn't happen since we set prompt=consent, but handle it gracefully.
         logger.error(`Google OAuth: no refresh_token in response for userId=${userId}`);
-        return res.redirect(errorRedirect);
+        return finishRedirect('/account?tab=integrations&google=error', isDesktopFlow);
       }
 
       // Get the user's Google email for display purposes
@@ -228,6 +260,14 @@ export class GoogleOAuthController {
         });
         googleEmail = infoRes.data.email;
       } catch { /* non-critical — email display only */ }
+      // 0bacd2c2: pre-userinfo.email consents 401 on /userinfo — fall back to
+      // Gmail users.getProfile, which the gmail.readonly scope a Gmail-granting
+      // consent already carries. A row still lands email-less only when BOTH
+      // lookups fail (a Gmail-less consent or a transient outage); the lazy
+      // backfill in getAllValidTokens heals it on the next resolution.
+      if (!googleEmail) {
+        googleEmail = (await fetchGmailProfileEmail(access_token)) || undefined;
+      }
 
       const expiresAt    = new Date(Date.now() + expires_in * 1000);
       const grantedScopes = scope.split(' ');
@@ -255,17 +295,147 @@ export class GoogleOAuthController {
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
       logger.info(`Google OAuth: connected userId=${userId}, label=${label}, email=${googleEmail || 'unknown'}`);
-      res.redirect(`${frontendUrl}/account?tab=integrations&google=connected`);
+      finishRedirect('/account?tab=integrations&google=connected', isDesktopFlow);
     } catch (error: any) {
       logger.error('Google OAuth callback error:', error.message);
       // A completed consent that cannot be stored (no GOOGLE_TOKEN_ENCRYPTION_KEY on
       // this instance) is a configuration fact, not "try again" (2026-10-20).
       if (error instanceof EncryptionKeyError) {
-        const frontendUrl = publicBaseUrl();
-        res.redirect(`${frontendUrl}/account?tab=integrations&google=not_configured&reason=encryption_key`);
+        finishRedirect('/account?tab=integrations&google=not_configured&reason=encryption_key', isDesktopFlow);
         return;
       }
-      res.redirect(errorRedirect);
+      finishRedirect('/account?tab=integrations&google=error', isDesktopFlow);
+    }
+  }
+
+  /**
+   * Sign in with Google callback branch (Phase 2B).
+   * Reuses the registered `/api/crossmodel/google/callback` URI when the OAuth
+   * `state` carries a verified signed `flow: 'signin'` payload.
+   */
+  private async handleGoogleSigninCallback(req: Request, res: Response) {
+    const { code, state, error: oauthError } = req.query as Record<string, string>;
+    const frontendUrl = publicBaseUrl();
+    const signinError = (reason: string) =>
+      res.redirect(`${frontendUrl}/login?googleError=${encodeURIComponent(reason)}`);
+
+    try {
+      if (oauthError) {
+        logger.warn(`Google Sign-In callback error: ${oauthError}`);
+        return signinError(oauthError === 'access_denied' ? 'cancelled' : 'oauth_error');
+      }
+
+      if (!code || !state) {
+        logger.warn('Google Sign-In callback: missing code or state');
+        return signinError('invalid_request');
+      }
+
+      if (!googleSigninConfigured()) {
+        logger.warn('Google Sign-In callback: Google OAuth credentials not configured');
+        return signinError('not_configured');
+      }
+
+      // Verify timing-safe HMAC signature, TTL, flow==='signin', and consume single-use nonce.
+      const statePayload = await verifyAndConsumeGoogleSigninState(state);
+      if (!statePayload) {
+        logger.warn('Google Sign-In callback: invalid, expired, or replayed state');
+        return signinError('invalid_state');
+      }
+
+      const { clientId, clientSecret, redirectUri } = getGoogleSigninConfig();
+
+      // Exchange authorization code for an access token (no refresh_token needed for identity sign-in).
+      const tokenParams = new URLSearchParams({
+        code,
+        client_id: clientId,
+        client_secret: clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      });
+
+      const tokenRes = await axios.post(
+        GOOGLE_TOKEN_URL,
+        tokenParams.toString(),
+        {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: 15000,
+        },
+      );
+
+      const accessToken = (tokenRes.data as { access_token?: string })?.access_token;
+      if (!accessToken) {
+        logger.error('Google Sign-In callback: token response missing access_token');
+        return signinError('token_exchange_failed');
+      }
+
+      // Fetch OIDC userinfo and fail closed unless email_verified === true.
+      const infoRes = await axios.get(GOOGLE_OIDC_USERINFO_URL, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        timeout: 10000,
+      });
+
+      const info = (infoRes.data || {}) as {
+        email?: unknown;
+        email_verified?: unknown;
+        given_name?: unknown;
+        family_name?: unknown;
+        picture?: unknown;
+      };
+
+      if (typeof info.email !== 'string' || !info.email.trim() || info.email_verified !== true) {
+        logger.warn('Google Sign-In callback: rejected unverified or missing Google email');
+        return signinError('email_unverified');
+      }
+
+      // Lazy-import auth service & cookie helpers so google-oauth.controller stays lean for unit tests.
+      const [
+        { default: authService },
+        { cookieSecure, issueAccessCookie },
+      ] = await Promise.all([
+        import('../../auth/auth.service'),
+        import('../../auth/auth-cookie'),
+      ]);
+
+      const result = await authService.authenticateWithGoogle(
+        {
+          email: info.email,
+          emailVerified: true,
+          firstName: typeof info.given_name === 'string' ? info.given_name : undefined,
+          lastName: typeof info.family_name === 'string' ? info.family_name : undefined,
+          avatar: typeof info.picture === 'string' ? info.picture : undefined,
+        },
+        req,
+      );
+
+      res.cookie('refreshToken', result.refreshToken, {
+        httpOnly: true,
+        secure: cookieSecure(),
+        sameSite: 'strict',
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      issueAccessCookie(res, result.accessToken);
+
+      // Best-effort visitor stitching + anonymous session migration (mirrors AuthController).
+      void import('../visitors/visitor.service')
+        .then(({ recordAuthVisit }) => recordAuthVisit(req, result.user, result.created ? 'signup_complete' : 'login'))
+        .catch(() => undefined);
+
+      const sessionId = (req as any).cookies?.cm_session;
+      if (sessionId) {
+        void import('../context.service')
+          .then(({ default: contextService }) => contextService.migrateSessionToChat(sessionId, result.user.id))
+          .catch((err) => logger.warn('Session migration after Google sign-in failed:', err));
+      }
+
+      const safeTarget = safeSigninRedirect(statePayload.redirect, '/digby');
+      logger.info(`Google Sign-In: ${result.created ? 'created' : 'signed in'} userId=${result.user.id}`);
+      return res.redirect(`${frontendUrl}${safeTarget}`);
+    } catch (error: any) {
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 500;
+      logger.warn(`Google Sign-In callback failed (status=${status}): ${error?.message ?? error}`);
+      if (status === 429) return signinError('rate_limited');
+      if (status === 403) return signinError('access_denied');
+      return signinError('signin_failed');
     }
   }
 
@@ -500,59 +670,223 @@ export class GoogleOAuthController {
         return res.status(502).json({ success: false, error: result.error });
       }
 
-      // ── Durable "sent" stamp (ticket ba5cee97) ────────────────────────────
+      // ── Durable "sent" stamp (ticket ba5cee97) ──────────────────────────────
       // BEST-EFFORT and deliberately AFTER the send: the mail has already left,
       // so a stamp failure must never turn a delivered email into an error the
-      // user retries (which would send it twice). Ownership is proven the same
-      // way the credential-vault door proves it — the row must belong to this
-      // chat AND this caller — and a refusal is silent to the client because the
-      // send itself already succeeded; only the badge is missing.
-      const stampedAt = new Date().toISOString();
-      // Only reported back when the stamp actually LANDED — a field that claims
-      // provenance for a skipped/failed write would be a lie the client could
-      // one day trust (review finding 4).
-      let stamped = false;
-      if (chatId && messageId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(messageId))) {
-        try {
-          const row = await prisma.crossModelMessage.findUnique({
-            where: { id: messageId },
-            select: { id: true, chatId: true, metadata: true, chat: { select: { userId: true } } },
-          });
-          if (row && row.chatId === chatId && row.chat?.userId === userId) {
-            const existing = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
-              ? (row.metadata as Record<string, unknown>)
-              : {};
-            await prisma.crossModelMessage.update({
-              where: { id: row.id },
-              data: {
-                metadata: {
-                  ...existing,
-                  emailSent: {
-                    at: stampedAt,
-                    to: to.trim(),
-                    ...(label ? { label } : {}),
-                    ...(result.messageId ? { gmailMessageId: result.messageId } : {}),
-                  },
-                } as any,
-              },
-            });
-            stamped = true;
-          } else {
-            // Wrong chat / foreign row / no such row — same answer for all three,
-            // because this is a WRITE-adjacent probe and must not be an oracle.
-            logger.warn(`send-email: provenance stamp skipped (row not owned) userId=${userId} chat=${chatId}`);
-          }
-        } catch (err: any) {
-          logger.warn(`send-email: provenance stamp failed for ${messageId}: ${err.message}`);
-        }
-      }
+      // user retries (which would send it twice). Extracted to stampEmailSent
+      // (ticket b6952bd4) so the draft card's send-draft route shares the exact
+      // same ownership gate and failure posture.
+      const stamped = await this.stampEmailSent({
+        userId,
+        chatId,
+        messageId,
+        to: to.trim(),
+        ...(label ? { label } : {}),
+        ...(result.messageId ? { gmailMessageId: result.messageId } : {}),
+      });
 
       logger.info(`send-email success for userId=${userId} to=${to}${label ? ` from=${label}` : ''}`);
       res.json({
         success: true,
         messageId: result.messageId,
         label: label || null,
-        ...(stamped ? { emailSent: { at: stampedAt, to: to.trim() } } : {}),
+        ...(stamped ? { emailSent: stamped } : {}),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Best-effort durable "sent" stamp (ticket ba5cee97, shared by the
+   * send-email and send-draft routes since b6952bd4): write
+   * `metadata.emailSent` on the drafting row ONLY when that row is genuinely
+   * this caller's row in that chat. Returns the stamp payload when it LANDED,
+   * null otherwise — a stamp that claims provenance for a skipped/failed
+   * write would be a lie the client could one day trust (review finding 4),
+   * and a failure must never turn a delivered email into a retriable error.
+   */
+  private async stampEmailSent(opts: {
+    userId: string;
+    chatId?: string;
+    messageId?: string;
+    to?: string;
+    label?: string;
+    gmailMessageId?: string;
+  }): Promise<{ at: string; to?: string } | null> {
+    const { userId, chatId, messageId, to, label, gmailMessageId } = opts;
+    if (!chatId || !messageId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(messageId))) {
+      return null;
+    }
+    const at = new Date().toISOString();
+    try {
+      const row = await prisma.crossModelMessage.findUnique({
+        where: { id: messageId },
+        select: { id: true, chatId: true, metadata: true, chat: { select: { userId: true } } },
+      });
+      if (row && row.chatId === chatId && row.chat?.userId === userId) {
+        const existing = row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+          ? (row.metadata as Record<string, unknown>)
+          : {};
+        await prisma.crossModelMessage.update({
+          where: { id: row.id },
+          data: {
+            metadata: {
+              ...existing,
+              emailSent: {
+                at,
+                ...(to ? { to } : {}),
+                ...(label ? { label } : {}),
+                ...(gmailMessageId ? { gmailMessageId } : {}),
+              },
+            } as any,
+          },
+        });
+        return { at, ...(to ? { to } : {}) };
+      }
+      // Wrong chat / foreign row / no such row — same answer for all three,
+      // because this is a WRITE-adjacent probe and must not be an oracle.
+      logger.warn(`send-email: provenance stamp skipped (row not owned) userId=${userId} chat=${chatId}`);
+    } catch (err: any) {
+      logger.warn(`send-email: provenance stamp failed for ${messageId}: ${err.message}`);
+    }
+    return null;
+  }
+
+  /**
+   * GET /api/crossmodel/google/draft
+   * [authenticated] Read one REAL Gmail draft for the in-chat draft card
+   * (ticket b6952bd4). Query: { draftId, label? } — `label` is the connected
+   * account that holds the draft; the card passes the tool envelope's account
+   * string and resolveGoogleAccount's matcher accepts "Label (email)", the
+   * bare label, or the email. The draft's content is authoritative from Gmail
+   * (the card never trusts the model's narration of what it drafted).
+   */
+  async getDraft(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const draftId = String(req.query.draftId ?? '').trim();
+      const label = String(req.query.label ?? '').trim() || undefined;
+      if (!draftId) return res.status(400).json({ error: '"draftId" is required' });
+      const result = await getGmailDraft(userId, draftId, label);
+      if (!result.success || !result.draft) {
+        return res.status(404).json({ success: false, error: result.error });
+      }
+      res.json({ success: true, draft: result.draft, ...(label ? { label } : {}) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/crossmodel/google/draft
+   * [authenticated] Round-trip the card's edits onto the REAL Gmail draft
+   * (ticket b6952bd4 — gmail_manage_draft action=update, update never a fork).
+   * Body: { draftId, label?, to?, subject?, body?, cc?, bcc? } — omitted fields
+   * keep the existing draft's values; at least one field is required.
+   */
+  async updateDraft(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { draftId, label, to, subject, body, cc, bcc, attachments, dropAttachments } = req.body as {
+        draftId?: string;
+        label?: string;
+        to?: string;
+        subject?: string;
+        body?: string;
+        cc?: string;
+        bcc?: string;
+        attachments?: unknown[];
+        dropAttachments?: unknown[];
+      };
+      if (!String(draftId ?? '').trim()) return res.status(400).json({ error: '"draftId" is required' });
+      const fields: Record<string, string> = {};
+      for (const [k, v] of Object.entries({ to, subject, body, cc, bcc })) {
+        if (typeof v === 'string') fields[k] = v;
+      }
+      // Attachment specs pass through as objects only — shape validation (and
+      // the whole-call refusal on an unresolvable item) is
+      // resolveGmailWriteAttachments' job, the same path agent writes ride.
+      const specs = Array.isArray(attachments) ? attachments.filter((a) => !!a && typeof a === 'object' && !Array.isArray(a)) : [];
+      const drops = Array.isArray(dropAttachments) ? dropAttachments.filter((d): d is string => typeof d === 'string' && !!d.trim()) : [];
+      if (Object.keys(fields).length === 0 && specs.length === 0 && drops.length === 0) {
+        return res.status(400).json({ error: 'Nothing to update — pass at least one of to, subject, body, cc, bcc, attachments, dropAttachments' });
+      }
+      const result = await updateGmailDraft(
+        userId,
+        String(draftId).trim(),
+        {
+          ...fields,
+          ...(specs.length ? { attachments: specs } : {}),
+          ...(drops.length ? { dropAttachments: drops } : {}),
+        },
+        typeof label === 'string' ? label.trim() || undefined : undefined,
+      );
+      if (!result.success) {
+        logger.warn(`draft update failed for userId=${userId}: ${result.error}`);
+        return res.status(502).json({ success: false, error: result.error });
+      }
+      // The fresh post-update view rides back so the card re-renders the real
+      // draft (new messageId, carried-forward + newly added attachments).
+      res.json({ success: true, ...(result.draft ? { draft: result.draft } : {}) });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/crossmodel/google/send-draft
+   * [authenticated] Send the REAL Gmail draft after the card's Send click —
+   * the same UI-confirmed-send contract POST /google/send-email already
+   * serves for composed emails (ticket b6952bd4). Body: { draftId, label?,
+   * chatId?, messageId? } — chatId/messageId are optional provenance
+   * (ba5cee97 idiom): the send stamps `metadata.emailSent` on the drafting row
+   * so the card's sent state survives a remount. The stamped `to` is read
+   * from the draft itself (best-effort, BEFORE the send) — never trusted from
+   * the client.
+   */
+  async sendDraft(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { draftId, label, chatId, messageId } = req.body as {
+        draftId?: string;
+        label?: string;
+        chatId?: string;
+        messageId?: string;
+      };
+      const id = String(draftId ?? '').trim();
+      if (!id) return res.status(400).json({ error: '"draftId" is required' });
+      const lab = typeof label === 'string' ? label.trim() || undefined : undefined;
+
+      // Truthful `to` for the stamp — read from the real draft, best-effort and
+      // BEFORE the send (a read failure must not block the send).
+      let to: string | undefined;
+      try {
+        const view = await getGmailDraft(userId, id, lab);
+        if (view.success && view.draft) to = view.draft.to;
+      } catch { /* best-effort only */ }
+
+      const result = await sendGmailDraft(userId, id, lab);
+      if (!result.success) {
+        logger.warn(`send-draft failed for userId=${userId}: ${result.error}`);
+        return res.status(502).json({ success: false, error: result.error });
+      }
+
+      const stamped = await this.stampEmailSent({
+        userId,
+        chatId,
+        messageId,
+        ...(to ? { to } : {}),
+        ...(lab ? { label: lab } : {}),
+        ...(result.messageId ? { gmailMessageId: result.messageId } : {}),
+      });
+
+      logger.info(`send-draft success for userId=${userId} draftId=${id}${lab ? ` from=${lab}` : ''}`);
+      res.json({
+        success: true,
+        messageId: result.messageId,
+        label: lab ?? null,
+        ...(stamped ? { emailSent: stamped } : {}),
       });
     } catch (error) {
       next(error);

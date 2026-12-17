@@ -11,6 +11,18 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Label } from '@/components/ui/label';
 import { surfaceConfirmSecret } from '@/lib/confirm-secret';
+import {
+  taskBoardApi,
+  type TaskBoardConfirmationItem,
+  type TaskBoardData,
+  type TaskBoardFindingActionName,
+} from '@/lib/api/task-board';
+import {
+  homePanelsApi,
+  type HomePanel,
+  type PinHomePanelInput,
+} from '@/lib/api/home-panels';
+import OnboardingWizard from './components/OnboardingWizard';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
 import {
@@ -235,6 +247,9 @@ const ImportProjectDialog = dynamic(() => import('./components/ImportProjectDial
 const ImportChatsDialog = dynamic(() => import('./components/ImportChatsDialog'));
 const AutonomyDialog = dynamic(() => import('./components/AutonomyDialog'));
 const DeepSearchDialog = dynamic(() => import('./components/DeepSearchDialog'));
+const HomeActionFeed = dynamic(() => import('./components/HomeActionFeed'));
+const TaskBoardDrawer = dynamic(() => import('./components/TaskBoardDrawer'));
+const LiveHomePanels = dynamic(() => import('./components/LiveHomePanels'));
 // F1 (owner 2026-11-22, "everything is a chat"): the new-chat flow's "Start from a template".
 const TemplatePickerDialog = dynamic(() => import('./components/TemplatePickerDialog'));
 
@@ -415,6 +430,236 @@ export default function CrossModelPage() {
     (signal) => refreshPendingConfirmations(signal),
     { intervalMs: 20_000, enabled: !!user },
   );
+
+  // ── G10: State-only user task board + Home 1-tap action feed ──────────────
+  const [taskBoardOpen, setTaskBoardOpen] = useState(false);
+  const [taskBoardData, setTaskBoardData] = useState<TaskBoardData | null>(null);
+  const [taskBoardLoading, setTaskBoardLoading] = useState(false);
+  const [taskBoardError, setTaskBoardError] = useState(false);
+  const [taskBoardBusyId, setTaskBoardBusyId] = useState<string | null>(null);
+
+  const refreshTaskBoard = useCallback(async (signal?: AbortSignal) => {
+    if (!user || isKid) return;
+    setTaskBoardLoading(true);
+    try {
+      const next = await taskBoardApi.get({ signal });
+      setTaskBoardData(next);
+      setTaskBoardError(false);
+    } catch (err: any) {
+      if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+        setTaskBoardError(true);
+      }
+    } finally {
+      setTaskBoardLoading(false);
+    }
+  }, [user, isKid]);
+
+  useEffect(() => {
+    if (!user || isKid) {
+      setTaskBoardData(null);
+      setTaskBoardOpen(false);
+      setTaskBoardError(false);
+    }
+  }, [user, isKid]);
+
+  usePolling(
+    (signal) => refreshTaskBoard(signal),
+    { intervalMs: 30_000, enabled: !!user && !isKid },
+  );
+
+  const handleTaskBoardConfirm = useCallback(async (item: TaskBoardConfirmationItem) => {
+    setTaskBoardBusyId(item.id);
+    try {
+      const res = await taskBoardApi.confirmAction(item.id);
+      if (res.success) {
+        if (!surfaceConfirmSecret(res.result)) {
+          toast.success(tNav('toastActionConfirmed'));
+        }
+      } else {
+        toast.error(
+          res.error === 'expired'
+            ? tNav('toastActionExpired')
+            : res.error === 'already_resolved'
+              ? tNav('toastAlreadyResolved')
+              : res.error || tNav('toastActionFailed'),
+        );
+      }
+    } catch {
+      toast.error(tCommon('serverUnreachable'));
+    } finally {
+      setTaskBoardBusyId(null);
+      void refreshTaskBoard();
+      void refreshPendingConfirmations();
+    }
+  }, [refreshPendingConfirmations, refreshTaskBoard, tCommon, tNav]);
+
+  const handleTaskBoardReject = useCallback(async (item: TaskBoardConfirmationItem) => {
+    setTaskBoardBusyId(item.id);
+    try {
+      const res = await taskBoardApi.cancelAction(item.id);
+      if (res.success) {
+        toast.success(tNav('toastActionCancelled'));
+      } else {
+        toast.error(res.error === 'already_resolved' ? tNav('toastAlreadyResolved') : res.error || tNav('toastActionFailed'));
+      }
+    } catch {
+      toast.error(tCommon('serverUnreachable'));
+    } finally {
+      setTaskBoardBusyId(null);
+      void refreshTaskBoard();
+      void refreshPendingConfirmations();
+    }
+  }, [refreshPendingConfirmations, refreshTaskBoard, tCommon, tNav]);
+
+  const handleTaskBoardFindingAction = useCallback(async (
+    findingId: string,
+    action: TaskBoardFindingActionName,
+    snoozeHours?: number,
+  ) => {
+    setTaskBoardBusyId(findingId);
+    try {
+      await taskBoardApi.actOnFinding(findingId, { action, snoozeHours });
+      setTaskBoardData((prev) => {
+        if (!prev) return prev;
+        const waitingOnYou = prev.waitingOnYou.filter(
+          (w) => !(w.itemType === 'finding' && w.id === findingId),
+        );
+        return {
+          ...prev,
+          waitingOnYou,
+          counts: { ...prev.counts, waitingOnYou: waitingOnYou.length },
+        };
+      });
+      toast.success(
+        action === 'done'
+          ? tHome('taskBoardToastMarkedDone')
+          : action === 'snooze'
+            ? tHome('taskBoardToastSnoozed')
+            : tHome('taskBoardToastDismissed'),
+      );
+    } catch {
+      toast.error(tHome('taskBoardToastActionFailed'));
+    } finally {
+      setTaskBoardBusyId(null);
+      void refreshTaskBoard();
+    }
+  }, [refreshTaskBoard, tHome]);
+
+  const handleTaskBoardRunJobNow = useCallback(async (jobId: string) => {
+    setTaskBoardBusyId(jobId);
+    try {
+      await taskBoardApi.runJobNow(jobId);
+      toast.success(tHome('taskBoardToastJobStarted'));
+    } catch {
+      toast.error(tHome('taskBoardToastActionFailed'));
+    } finally {
+      setTaskBoardBusyId(null);
+      void refreshTaskBoard();
+    }
+  }, [refreshTaskBoard, tHome]);
+
+  const handleTaskBoardToggleJobEnabled = useCallback(async (jobId: string, enabled: boolean) => {
+    setTaskBoardBusyId(jobId);
+    try {
+      await taskBoardApi.setJobEnabled(jobId, enabled);
+      toast.success(enabled ? tHome('taskBoardToastJobResumed') : tHome('taskBoardToastJobPaused'));
+    } catch {
+      toast.error(tHome('taskBoardToastActionFailed'));
+    } finally {
+      setTaskBoardBusyId(null);
+      void refreshTaskBoard();
+    }
+  }, [refreshTaskBoard, tHome]);
+
+  // ── G20: Prompt-built live refreshable Home panels ─────────────────────────
+  const [homePanels, setHomePanels] = useState<HomePanel[]>([]);
+  const [homePanelsBusyId, setHomePanelsBusyId] = useState<string | null>(null);
+  const [homePanelsPinning, setHomePanelsPinning] = useState(false);
+
+  useEffect(() => {
+    if (!user || isKid) {
+      setHomePanels([]);
+      setHomePanelsBusyId(null);
+      setHomePanelsPinning(false);
+      return;
+    }
+    const ctrl = new AbortController();
+    homePanelsApi
+      .list({ signal: ctrl.signal })
+      .then((list) => setHomePanels(list))
+      .catch(() => { /* non-blocking: home stays usable if panels fail to load */ });
+    return () => ctrl.abort();
+  }, [user, isKid]);
+
+  const handlePinHomePanel = useCallback(async (input: PinHomePanelInput): Promise<boolean> => {
+    setHomePanelsPinning(true);
+    try {
+      const created = await homePanelsApi.pin(input);
+      setHomePanels((prev) => [...prev, created]);
+      toast.success(tHome('livePanelsToastPinned'));
+      return true;
+    } catch {
+      toast.error(tHome('livePanelsToastFailed'));
+      return false;
+    } finally {
+      setHomePanelsPinning(false);
+    }
+  }, [tHome]);
+
+  const handleRefreshHomePanel = useCallback(async (panelId: string) => {
+    setHomePanelsBusyId(panelId);
+    try {
+      const updated = await homePanelsApi.refresh(panelId);
+      setHomePanels((prev) => prev.map((p) => (p.id === panelId ? updated : p)));
+      toast.success(tHome('livePanelsToastRefreshed'));
+    } catch {
+      toast.error(tHome('livePanelsToastFailed'));
+    } finally {
+      setHomePanelsBusyId(null);
+    }
+  }, [tHome]);
+
+  const handleUnpinHomePanel = useCallback(async (panelId: string) => {
+    setHomePanelsBusyId(panelId);
+    try {
+      await homePanelsApi.unpin(panelId);
+      setHomePanels((prev) => prev.filter((p) => p.id !== panelId));
+      toast.success(tHome('livePanelsToastUnpinned'));
+    } catch {
+      toast.error(tHome('livePanelsToastFailed'));
+    } finally {
+      setHomePanelsBusyId(null);
+    }
+  }, [tHome]);
+
+  const handleOpenHomePanel = useCallback((panel: HomePanel) => {
+    if (panel.kind === 'commitments') {
+      setTaskBoardOpen(true);
+      return;
+    }
+    if (panel.kind === 'routines') {
+      router.push('/account?tab=routines');
+      return;
+    }
+    if (panel.kind === 'calendar') {
+      const el = typeof document !== 'undefined' ? document.getElementById('home-today-calendar') : null;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        router.push('/account?tab=integrations');
+      }
+      return;
+    }
+    if ((panel.kind === 'plaid' || panel.kind === 'mcp') && (!panel.items || panel.items.length === 0)) {
+      router.push('/account?tab=integrations');
+      return;
+    }
+    const prompt = (panel.prompt || panel.title).trim();
+    if (prompt) {
+      setInput(prompt);
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [router, setInput]);
   // Sidebar pending-action card: confirm/cancel a DB-persisted staged
   // consequential action inline — the server consumes the row one-shot and
   // executes the STORED args, so a double-click can never run it twice.
@@ -4985,6 +5230,47 @@ export default function CrossModelPage() {
               )}
             </div>
 
+            {/* ── G10 Home 1-Tap Action Feed — rendered ONLY when open waitingOnYou items exist ── */}
+            {user && !isKid && !currentChatId && taskBoardData && taskBoardData.waitingOnYou.length > 0 && (
+              <HomeActionFeed
+                items={taskBoardData.waitingOnYou}
+                busyId={taskBoardBusyId}
+                onConfirm={handleTaskBoardConfirm}
+                onReject={handleTaskBoardReject}
+                onFindingAction={handleTaskBoardFindingAction}
+                onOpenTaskBoard={() => setTaskBoardOpen(true)}
+                onOpenChat={openChatById}
+              />
+            )}
+
+            {/* ── First-session 60-second onboarding card (Phase 2B / G11) ── */}
+            {user && !isKid && !currentChatId && (
+              <div className="w-full px-4 sm:px-6">
+                <OnboardingWizard
+                  userId={user.id}
+                  isChild={isKid}
+                  chatCount={chats.length}
+                  chatsLoaded={sidebarHydrated && !chatListError}
+                  onOpenChat={(chatId) => { void handleOpenSearchResult(chatId); }}
+                  onFocusComposer={() => { requestAnimationFrame(() => textareaRef.current?.focus()); }}
+                />
+              </div>
+            )}
+
+            {/* ── G20 Prompt-built live refreshable Home panels ── */}
+            {user && !isKid && !currentChatId && (
+              <LiveHomePanels
+                panels={homePanels}
+                busyId={homePanelsBusyId}
+                pinning={homePanelsPinning}
+                showEmptyTrigger={homePanels.length > 0 || chats.length > 0}
+                onPin={handlePinHomePanel}
+                onRefresh={handleRefreshHomePanel}
+                onUnpin={handleUnpinHomePanel}
+                onOpen={handleOpenHomePanel}
+              />
+            )}
+
             {/* ── Briefing + schedule ── max 52rem, auto-fit 300px columns,
                 gap 36; dg-rise 620ms (+80ms). No bordered containers or
                 category dots (Digby Frontier). */}
@@ -5777,6 +6063,25 @@ export default function CrossModelPage() {
           open={templatePickerOpen}
           onOpenChange={setTemplatePickerOpen}
           onStarted={(started) => { void handleOpenSearchResult(started.chatId); }}
+        />
+      )}
+
+      {/* ── G10 State-Only User Task Board Drawer ── */}
+      {user && !isKid && (
+        <TaskBoardDrawer
+          open={taskBoardOpen}
+          onOpenChange={setTaskBoardOpen}
+          data={taskBoardData}
+          loading={taskBoardLoading}
+          error={taskBoardError}
+          busyId={taskBoardBusyId}
+          onRefresh={() => { void refreshTaskBoard(); }}
+          onOpenChat={openChatById}
+          onConfirm={handleTaskBoardConfirm}
+          onReject={handleTaskBoardReject}
+          onFindingAction={handleTaskBoardFindingAction}
+          onRunJobNow={handleTaskBoardRunJobNow}
+          onToggleJobEnabled={handleTaskBoardToggleJobEnabled}
         />
       )}
 

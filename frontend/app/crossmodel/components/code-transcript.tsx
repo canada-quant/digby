@@ -2328,7 +2328,7 @@ let stopPlainReadAloud: (() => void) | null = null;
  * live here. Used by the unified plain transcript; page.tsx can adopt it in a
  * later pass (its own copy is untouched for now).
  */
-export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, trailing, autoReadToken, ghost, ghostReadAloudAllowed }: {
+export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, onSaveRoutine, trailing, autoReadToken, ghost, ghostReadAloudAllowed }: {
   content: string;
   chatId: string;
   /** Ghost mode (2026-11-19, docs/GHOST_MODE.md): the conversation is in ghost
@@ -2345,6 +2345,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   /** RotateCcw — re-send the question this answer replied to (a NEW turn at the
       bottom). The view offers it only where Regenerate is not offered. */
   onRetry?: () => void;
+  onSaveRoutine?: () => void;
   /** CHAT-2 RefreshCw — Regenerate: re-run this (the latest) reply's turn and
       REPLACE the reply. Undefined = not offered (older reply, member, busy…). */
   onRegenerate?: () => void;
@@ -2816,6 +2817,18 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
           >
             <RotateCcw className={ICON} strokeWidth={1.75} />
             <span className="sr-only">{t('retry')}</span>
+          </button>
+        )}
+        {!isKid && onSaveRoutine && (
+          <button
+            onClick={onSaveRoutine}
+            className={iconBtn}
+            aria-label="Do this again"
+            title="Do this again"
+            data-msg-action="save-routine"
+          >
+            <RefreshCw className={ICON} strokeWidth={1.75} />
+            <span className="sr-only">Do this again</span>
           </button>
         )}
         {onBranch && (

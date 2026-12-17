@@ -9,6 +9,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { hookAlarmCauseAwareDisabled } from '../platform/alarm-cause';
 import { parseStoredDeltaGate } from './delta-gate.service';
+import { countCronFiringsIn24h, humanizeCron, projectCronOccurrences } from './cron-next';
 
 export const MIN_INTERVAL_SEC = 15 * 60;         // 15 minutes
 export const MAX_PROMPT_CHARS = 8000;            // reject over-length prompts (documented in schedule_self tool)
@@ -223,6 +224,16 @@ export interface ScheduleView {
    *  where headers carries header NAMES only — values may be secrets and are
    *  never echoed. null when no gate is armed. */
   deltaGate: unknown | null;
+  /** Human-friendly job label (G04 / Routines); null = legacy ad-hoc schedule. */
+  name?: string | null;
+  /** 5-field cron expression; when set, drives drift-free clock-time firing. */
+  cronExpr?: string | null;
+  /** IANA timezone for cronExpr; null = UTC. */
+  timezone?: string | null;
+  /** Human-readable description of cronExpr + timezone; null for interval schedules. */
+  cronHuman?: string | null;
+  /** Consecutive run/fire failures. */
+  consecFailures?: number;
 }
 
 /** Redact a stored delta gate for read surfaces: header VALUES never leave the
@@ -245,6 +256,25 @@ function redactDeltaGate(raw: unknown): unknown | null {
 }
 
 export function toView(s: any): ScheduleView {
+  const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim() : null;
+  const cronExpr = typeof s.cronExpr === 'string' && s.cronExpr.trim() ? s.cronExpr.trim() : null;
+  const timezone = typeof s.timezone === 'string' && s.timezone.trim() ? s.timezone.trim() : null;
+  const cronTz = timezone ?? 'UTC';
+  let projectedDailyFirings = projectedDailyFiringsFor(s.kind, s.intervalSec ?? null);
+  let clockDriftMinutes = clockDriftMinutesFor(s.kind, s.intervalSec ?? null);
+  let projectedNextFirings = s.nextRunAt
+    ? projectNextFirings(s.kind, s.intervalSec ?? null, s.nextRunAt, 3)
+    : null;
+  if (cronExpr && s.kind === 'recurring') {
+    clockDriftMinutes = 0;
+    try {
+      const anchor = s.nextRunAt ? new Date(s.nextRunAt) : new Date();
+      if (Number.isFinite(anchor.getTime())) {
+        projectedDailyFirings = countCronFiringsIn24h(cronExpr, cronTz, anchor);
+        projectedNextFirings = projectCronOccurrences(cronExpr, cronTz, anchor, 3);
+      }
+    } catch { /* fall back to interval projections if stored cron is unreadable */ }
+  }
   return {
     id: s.id, kind: s.kind, prompt: s.prompt, intervalSec: s.intervalSec ?? null,
     nextRunAt: s.nextRunAt instanceof Date ? s.nextRunAt.toISOString() : s.nextRunAt,
@@ -261,14 +291,17 @@ export function toView(s: any): ScheduleView {
     busySkips: s.busySkips ?? 0,
     // Cap state is stamped by enrichWithCapState after mapping — toView stays sync.
     dailyFiresUsed: null, dailyCapLimit: MAX_FIRES_PER_SESSION_PER_DAY, capWindowResetsAt: null,
-    projectedDailyFirings: projectedDailyFiringsFor(s.kind, s.intervalSec ?? null),
+    projectedDailyFirings,
     // Clock drift (ticket 903249e5): projected from nextRunAt — the row's own
     // anchor — so every read surface (list/get/REST/UI) sees the march.
-    clockDriftMinutes: clockDriftMinutesFor(s.kind, s.intervalSec ?? null),
-    projectedNextFirings: s.nextRunAt
-      ? projectNextFirings(s.kind, s.intervalSec ?? null, s.nextRunAt, 3)
-      : null,
+    clockDriftMinutes,
+    projectedNextFirings,
     deltaGate: redactDeltaGate(s.deltaGate ?? null),
+    name,
+    cronExpr,
+    timezone,
+    cronHuman: cronExpr ? humanizeCron(cronExpr, cronTz) : null,
+    consecFailures: typeof s.consecFailures === 'number' ? s.consecFailures : 0,
   };
 }
 

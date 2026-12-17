@@ -20,8 +20,9 @@ import { validate } from '../../../middleware/validate';
 import { uuidString } from '../../../utils/zod-uuid';
 import {
   acceptSkillSuggestion, adminExport, adminImport, adminPublish, adminRegistry, adminRevoke, adminScan, adminVersion,
-  deleteSkillSuggestion, getRegistrySkill, getSkillSuggestion, installSkill, listRegistry, listSkillSuggestions,
-  rejectSkillSuggestion, uninstallSkill, updateInstall, updateSkillSuggestion,
+  deleteSkillSuggestion, getRegistrySkill, getSkillLibraryEntry, getSkillSuggestion, installSkill, listRegistry,
+  listSkillLibrary, listSkillSuggestions, rejectSkillSuggestion, setSkillLibraryHidden, uninstallSkill, updateInstall,
+  updateSkillSuggestion,
 } from './skill-registry.controller';
 import { SKILL_NAME_RE, USER_SKILL_LIMITS } from './user-skills.service';
 import { SKILL_VERSION_RE } from './registry-signing';
@@ -117,7 +118,19 @@ export const adminImportSchema = z.object({
 });
 export const adminRevokeSchema = z.object({ params: idParams, body: z.object({ reason: reasonField }).strict() });
 
+const libraryNameParams = z.object({ name: z.string().regex(SKILL_NAME_RE, 'Invalid skill name') });
+export const libraryEntrySchema = z.object({ params: libraryNameParams });
+export const libraryHideSchema = z.object({ params: libraryNameParams, body: z.object({ hidden: z.boolean() }).strict() });
+
 const router = Router();
+
+// ── The built-in skill library (every adult account) ──
+// GET /skill-library — Digby's built-in skills, with which ones you hid or replaced with your own
+router.get('/skill-library', rejectChild, listSkillLibrary);
+// GET /skill-library/:name — One built-in skill, with its instructions
+router.get('/skill-library/:name', rejectChild, validate(libraryEntrySchema), getSkillLibraryEntry);
+// PUT /skill-library/:name/hidden — Hide a built-in skill from your chats and coding sessions (or show it again)
+router.put('/skill-library/:name/hidden', rejectChild, validate(libraryHideSchema), setSkillLibraryHidden);
 
 // ── The registry, for users ──
 // GET /skill-registry — Browse the instance's signed skills, with your installs, their state and update notices

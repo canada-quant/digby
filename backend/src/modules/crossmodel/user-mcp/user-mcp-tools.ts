@@ -14,6 +14,16 @@
  */
 
 import { createHash } from 'crypto';
+import { isBlockedUserMcpTool } from '../brightdata-blocked-tools';
+
+/**
+ * Filter a user MCP server's tool catalog against Digby's Bright Data policy:
+ * drops `web_data_*` globally across all servers and drops all Bright Data
+ * paid batch/dataset/scraper/`data_*` tools when `serverUrl` targets a Bright Data MCP host.
+ */
+export function filterAllowedUserMcpTools<T extends { name: string }>(serverUrl: string, tools: readonly T[]): T[] {
+  return tools.filter((t) => !isBlockedUserMcpTool(serverUrl, t.name));
+}
 
 export type McpHealthStatus = 'unknown' | 'healthy' | 'degraded' | 'unhealthy';
 export type McpErrorClassLite = 'auth' | 'not_found' | 'timeout' | 'network' | 'protocol' | 'http' | 'blocked_url' | 'too_large' | 'rpc' | 'config';
@@ -51,8 +61,8 @@ export interface CachedMcpTool {
    * — when the server sent NO readOnlyHint at all (many do not annotate; the
    * live DeepWiki server for one) — a strict read-verb NAME (get_/list_/
    * search_/read_/ask_ … with no write word anywhere in the name).
-   * 'declared' (AGT-7): an automation-bridge flow tagged [read-only] in its
-   * description — bridges never infer read-only from a name.
+   * 'declared' (AGT-7, automation-bridge.ts): an automation-bridge flow tagged
+   * [read-only] in its description — bridges never infer read-only from a name.
    */
   readOnlySource?: 'annotation' | 'name' | 'declared';
   /** annotations.destructiveHint === true (shown in the UI; the doctrine names it). */

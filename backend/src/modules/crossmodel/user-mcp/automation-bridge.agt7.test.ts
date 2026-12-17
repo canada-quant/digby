@@ -16,11 +16,10 @@ import {
 import { connectMcp, McpClientError } from './mcp-client';
 
 describe('providers', () => {
-  it('n8n (MCP) and Node-RED (REST) are wired; Activepieces is designed and says why it is not yet', () => {
+  it('n8n (MCP), Node-RED (REST), and Activepieces (MCP OAuth 2.1) are wired', () => {
     expect(automationProvider('n8n')).toMatchObject({ strategy: 'mcp', supported: true });
     expect(automationProvider('node_red')).toMatchObject({ strategy: 'rest', supported: true });
-    expect(automationProvider('activepieces')).toMatchObject({ supported: false });
-    expect(automationProvider('activepieces')!.unsupportedReason).toMatch(/OAuth/);
+    expect(automationProvider('activepieces')).toMatchObject({ strategy: 'mcp', authKind: 'oauth', supported: true });
     expect(automationProvider('zapier')).toBeNull();
     for (const p of AUTOMATION_PROVIDERS) {
       expect(p.docsUrl).toMatch(/^https:\/\//);

@@ -31,6 +31,7 @@ import {
   type ActionDecision,
   type ActionRule,
 } from '@/lib/api/action-rules';
+import { CommerceLimitsSection } from './CommerceLimitsSection';
 
 const INPUT =
   'w-full rounded-md border border-border bg-transparent px-2.5 py-1.5 text-sm outline-none focus:border-brand-ring ' +
@@ -488,6 +489,8 @@ export function ApprovalsTab() {
               </ul>
             </section>
           )}
+
+          <CommerceLimitsSection />
         </>
       )}
     </div>

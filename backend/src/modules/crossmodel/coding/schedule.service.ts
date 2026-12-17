@@ -64,7 +64,7 @@ export {
   cancelSchedule, pauseSchedulesForLaneArchive, rememberArchivePausedSchedules, resumeSchedulesForRestoredChat,
   deafLaneWarningForUser, setScheduleEnabledForChat, OWNER_ANSWER_RETRY_MARKER_PREFIX,
   armOwnerAnswerRetrySchedule, getScheduleHealth, MIN_SCHEDULE_ID_PREFIX_LEN, resolveScheduleIdForUser,
-  getScheduleForUser, listSchedulesForUser, cancelScheduleForUser, updateScheduleForUser,
+  getScheduleForUser, listSchedulesForUser, cancelScheduleForUser, updateScheduleForUser, runScheduleNowForUser,
 } from './schedule-crud';
 export type {
   CreateScheduleInput, CreateScheduleResult, SetScheduleEnabledResult, UserScheduleView,

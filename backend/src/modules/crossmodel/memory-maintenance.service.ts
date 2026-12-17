@@ -56,8 +56,10 @@ import logger from '../../utils/logger';
 import { utilityChat } from '../../utils/utility-llm';
 import { storeGet, storePut } from './memory/context-store';
 import { syncUserFactRows } from './memory/user-facts.service';
-import { buildRejectionKeywords, scrubUserContextState } from './langgraph/memory.graph';
+import { buildRejectionKeywords, matchesRejectionKeyword, scrubUserContextState } from './langgraph/memory.graph';
 import { dreamCodingProjects } from './coding/coding-memory.service';
+import { purgeRejectedGraphEntities } from './memory/knowledge-graph.service';
+import { isMetaChatterCodingNote } from './memory/unified-context-bridge';
 import { UserContextState } from './langgraph/types';
 import { topicalTokens } from './memory-relevance';
 import { recordMemoryMutation, countVisibleFacts, recordExtractionOutcome, parseModelJson, extractionDetailOf } from './memory/memory-audit';
@@ -87,6 +89,15 @@ const MIN_FACTS_FOR_LLM_PASS = 2;                 // nothing to consolidate belo
 // rarely removes more than a third; the LLM's "project-specific" rule was the
 // likelier way a power user's profile shrank 16 → 3 with no trail.
 const MAX_DREAM_DROP_RATIO = 0.34;
+// Phase 4 SOTA (Letta sleep-time map-reduce consolidation): memories that grew
+// past DREAM_CHUNK_THRESHOLD (e.g. 400 facts) exceed single-pass output budgets
+// and clip on finishReason='length'. Partition alphabetically into chunks of
+// DREAM_CHUNK_SIZE and allow a higher bloat-cleanup ceiling (BLOAT_DREAM_DROP_RATIO)
+// so bloated profiles converge cleanly while Guard B still blocks all invention.
+export const DREAM_CHUNK_THRESHOLD = 140;
+export const DREAM_CHUNK_SIZE = 60;
+const BLOAT_DREAM_DROP_RATIO = 0.65;
+const PREFERENCES_DISTILL_MIN_CHARS = 280;
 
 // ── 2026-10-20: every active user, one per-TICK lock ──
 const TICK_LOCK_KEY = 'crossmodel:memory-dream:tick-lock';
@@ -188,15 +199,24 @@ export async function runDreamCycle(force = false): Promise<void> {
     const results = await Promise.allSettled(
       batch.map(c =>
         withTimeout(
-          dreamIfStillEligible(c.userId),
+          (signal) => dreamIfStillEligible(c.userId, signal),
           DREAM_USER_TIMEOUT_MS,
           `dream timed out after ${DREAM_USER_TIMEOUT_MS / 1000}s`,
         )
       )
     );
     results.forEach((r, idx) => {
-      if (r.status === 'fulfilled') { if (r.value) processed++; else skipped++; }
-      else {
+      if (r.status === 'fulfilled') {
+        if (r.value) {
+          processed++;
+          // Memory/Context Phase 2: sleep-time cross-project procedural promotion (best-effort)
+          void import('./memory/procedural-learnings.service')
+            .then((m) => m.promoteCrossProjectLearnings(batch[idx].userId))
+            .catch(() => undefined);
+        } else {
+          skipped++;
+        }
+      } else {
         failed++;
         logger.warn(`memory-maintenance: dream failed for user ${batch[idx].userId} (non-fatal): ${r.reason?.message || r.reason}`);
       }
@@ -212,6 +232,59 @@ export async function runDreamCycle(force = false): Promise<void> {
   } catch (err: any) {
     logger.warn(`memory-maintenance: coding project dream failed (non-fatal): ${err.message}`);
   }
+
+  // Wave 3 (P2-7): expire stale currentFocus / recentTopics for users idle > 14d
+  // even when their flat facts haven't changed since their last dream.
+  try {
+    const expired = await expireIdleContextStates(tickStart);
+    if (expired) logger.info(`memory-maintenance: cleared stale contextState focus for ${expired} idle user(s)`);
+  } catch (err: any) {
+    logger.debug(`memory-maintenance: idle contextState expiry skipped (non-fatal): ${err.message}`);
+  }
+}
+
+const IDLE_CONTEXT_EXPIRE_LIMIT = 50;
+
+/**
+ * Wave 3 (P2-7): clear stale `currentFocus` / `recentTopics` on UserContextState
+ * for users whose `UserMemory.updatedAt` is older than `STALE_FOCUS_MS` (14 days).
+ * Previously `cleanContextState` only ran for users eligible for a flat-fact dream
+ * (which requires `updatedAt > __dream.lastRunAt`), so an idle user's stale focus
+ * persisted forever once they had already dreamt. Capped at 50 rows/tick, fail-open.
+ */
+export async function expireIdleContextStates(now: number = Date.now()): Promise<number> {
+  const cutoff = new Date(now - STALE_FOCUS_MS);
+  const rows: Array<{ userId: string; facts: unknown; updatedAt: Date }> = await prisma.userMemory.findMany({
+    where: { updatedAt: { lt: cutoff } },
+    orderBy: { updatedAt: 'asc' },
+    take: IDLE_CONTEXT_EXPIRE_LIMIT,
+    select: { userId: true, facts: true, updatedAt: true },
+  }).catch(() => []);
+
+  let cleared = 0;
+  for (const row of rows) {
+    if (!row?.userId || !row.updatedAt) continue;
+    const idleMs = now - new Date(row.updatedAt).getTime();
+    if (!Number.isFinite(idleMs) || idleMs <= STALE_FOCUS_MS) continue;
+    try {
+      const state = await storeGet<UserContextState>([row.userId, 'memory'], 'contextState');
+      if (!state) continue;
+      const hasFocus = Boolean(state.currentFocus) || (Array.isArray(state.recentTopics) && state.recentTopics.length > 0);
+      if (!hasFocus) continue;
+      const facts = (row.facts && typeof row.facts === 'object' && !Array.isArray(row.facts) ? row.facts : {}) as Record<string, any>;
+      const rejections: string[] = Array.isArray(facts.__rejections)
+        ? facts.__rejections.filter((r: unknown): r is string => typeof r === 'string')
+        : [];
+      const rejKw = buildRejectionKeywords(rejections);
+      let updated: UserContextState = rejKw.size > 0 ? scrubUserContextState(state, rejKw) : { ...state };
+      updated = { ...updated, currentFocus: '', recentTopics: [] };
+      await storePut([row.userId, 'memory'], 'contextState', updated as unknown as Record<string, unknown>);
+      cleared++;
+    } catch {
+      // fail-open per user
+    }
+  }
+  return cleared;
 }
 
 interface DreamCandidate {
@@ -247,10 +320,10 @@ export function dreamEligibility(row: { facts: unknown; updatedAt: Date }, now: 
  * whole blob. A user who wrote since the scan (now inside the quiet period) is
  * skipped and picked up by a later tick. Returns whether it dreamt.
  */
-async function dreamIfStillEligible(userId: string): Promise<boolean> {
+async function dreamIfStillEligible(userId: string, signal?: { aborted: boolean }): Promise<boolean> {
   const row = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true, updatedAt: true } });
   if (!row || !dreamEligibility(row, Date.now())) return false;
-  await dreamUserMemory(userId, (row.facts as Record<string, any>) || {}, row.updatedAt);
+  await dreamUserMemory(userId, (row.facts as Record<string, any>) || {}, row.updatedAt, { signal });
   return true;
 }
 
@@ -342,7 +415,7 @@ async function runDreamCycleCapped(force: boolean): Promise<void> {
     const results = await Promise.allSettled(
       batch.map(row =>
         withTimeout(
-          dreamUserMemory(row.userId, (row.facts as Record<string, any>) || {}, row.updatedAt),
+          (signal) => dreamUserMemory(row.userId, (row.facts as Record<string, any>) || {}, row.updatedAt, { signal }),
           DREAM_USER_TIMEOUT_MS,
           `dream timed out after ${DREAM_USER_TIMEOUT_MS / 1000}s`,
         )
@@ -371,21 +444,31 @@ async function runDreamCycleCapped(force: boolean): Promise<void> {
 
 // ── Per-user dream ────────────────────────────────────────────────────────────
 
-/** Reject with `message` if `p` hasn't settled within `ms`. The timer is cleared
- *  when `p` settles so a resolved promise never leaves a dangling handle. */
-function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+/** Reject with `message` if `fn(signal)` hasn't settled within `ms`. Sets
+ *  `signal.aborted = true` right when the timeout fires so the detached work
+ *  can bail cooperatively before committing stale DB writes. */
+function withTimeout<T>(fn: (signal: { aborted: boolean }) => Promise<T>, ms: number, message: string): Promise<T> {
+  const signal = { aborted: false };
   let timer: NodeJS.Timeout;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer = setTimeout(() => {
+      signal.aborted = true;
+      reject(new Error(message));
+    }, ms);
+    timer.unref?.();
   });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer)) as Promise<T>;
+  return Promise.race([fn(signal), timeout]).finally(() => clearTimeout(timer)) as Promise<T>;
 }
 
-async function dreamUserMemory(
+export async function dreamUserMemory(
   userId: string,
   rawFacts: Record<string, any>,
   memoryUpdatedAt: Date,
+  opts?: { deadlineMs?: number; signal?: { aborted: boolean } },
 ): Promise<void> {
+  const deadlineMs = opts?.deadlineMs;
+  const signal = opts?.signal;
+  const expired = () => Boolean(signal?.aborted) || (typeof deadlineMs === 'number' && Date.now() >= deadlineMs);
   // f176: a malformed stored __rejections (legacy non-array shape — a bare string
   // has .length > 0 but no .join) wedged this user's dream cycle with
   // "rejections.join is not a function" every tick (prod error rows 2026-10-21,
@@ -396,6 +479,12 @@ async function dreamUserMemory(
     : [];
   const rejKw = buildRejectionKeywords(rejections);
 
+  // Fallback-safe word-boundary rejection matcher (tolerates unit-test partial mocks of memory.graph).
+  const rejMatch = (text: string, kw: string): boolean =>
+    typeof matchesRejectionKeyword === 'function'
+      ? matchesRejectionKeyword(text, kw)
+      : text.toLowerCase().includes(kw.toLowerCase());
+
   // ── 1. Programmatic rejection re-scrub (defense in depth) ──
   const plainFacts: Record<string, string> = {};
   let scrubbedCount = 0;
@@ -405,9 +494,9 @@ async function dreamUserMemory(
     const value = typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '');
     if (!value.trim()) { scrubbedCount++; continue; } // drop empty values
     if (rejKw.size > 0) {
-      const combined = `${k.toLowerCase()} ${value.toLowerCase()}`;
+      const combined = `${k} ${value}`;
       let banned = false;
-      for (const kw of rejKw) { if (combined.includes(kw)) { banned = true; break; } }
+      for (const kw of rejKw) { if (rejMatch(combined, kw)) { banned = true; break; } }
       if (banned) { scrubbedCount++; bannedKeys.push(k); continue; }
     }
     plainFacts[k] = value;
@@ -418,35 +507,142 @@ async function dreamUserMemory(
   let removedByLLM: Array<{ key: string; reason: string }> = [];
   let mergedInto: Record<string, string> = {};
   let consolidationRejected: string | undefined;
-  if (Object.keys(plainFacts).length >= MIN_FACTS_FOR_LLM_PASS) {
-    const llmResult = await consolidateFactsWithLLM(userId, plainFacts, rejections);
+  let llmFailed = false;
+  if (Object.keys(plainFacts).length >= MIN_FACTS_FOR_LLM_PASS && !expired()) {
+    const llmResult = await consolidateFactsWithLLM(userId, plainFacts, rejections, deadlineMs, signal);
     if (llmResult && 'rejected' in llmResult) {
       consolidationRejected = llmResult.rejected;
     } else if (llmResult) {
       finalFacts = llmResult.facts;
       removedByLLM = llmResult.removed;
       mergedInto = llmResult.mergedInto ?? {};
+    } else {
+      // Transient LLM outage / timeout / parse error: do NOT stamp a fresh
+      // `__dream.lastRunAt` so this user is retried on the next hourly tick
+      // instead of locked out for 20 hours (Wave 3 P1-6).
+      llmFailed = true;
     }
   }
 
-  // ── 3. Save (preserve internal keys, stamp bookkeeping) ──
+  // ── 3. Save (preserve internal keys, merge concurrent writes, stamp bookkeeping) ──
   const removedTotal = scrubbedCount + removedByLLM.length;
   const changed = removedTotal > 0
     || Object.keys(finalFacts).length !== Object.keys(plainFacts).length
     || Object.entries(finalFacts).some(([k, v]) => plainFacts[k] !== v);
 
+  // Wave-10 P1-4: never commit a stale write after the per-user Dream timeout
+  // fired (prevents detached zombie writers from overwriting fresh facts).
+  if (expired()) {
+    logger.warn(`memory-maintenance: aborting stale dream commit for ${userId} (deadline exceeded)`);
+    return;
+  }
+
+  // Wave 3 (P1-6) + Wave-10 (P1-4): true 3-way concurrency diff against the live
+  // row right before writing so concurrent additions, deletions, edits, clear-all,
+  // and new rejections arriving during the LLM pass are ALL honored (zero resurrection).
+  let mergedRejections = [...rejections];
+  let mergedRejKw = rejKw;
+  const concurrentAdditions: Record<string, string> = {};
+  const concurrentDeletions = new Set<string>();
+  const concurrentEdits: Record<string, string> = {};
+  try {
+    const liveRow = typeof prisma.userMemory?.findUnique === 'function'
+      ? await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } })
+      : undefined;
+    if (liveRow === null) {
+      // User row was deleted mid-Dream — never recreate it.
+      return;
+    }
+    const liveFacts = (liveRow?.facts && typeof liveRow.facts === 'object' && !Array.isArray(liveRow.facts)
+      ? liveRow.facts : null) as Record<string, any> | null;
+    if (liveFacts) {
+      const liveVisibleKeys = Object.keys(liveFacts).filter((k) => !k.startsWith('__'));
+      if (liveVisibleKeys.length === 0 && Object.keys(plainFacts).length > 0) {
+        // User ran Clear All Memory mid-Dream — abort instead of resurrecting wiped facts!
+        logger.info(`memory-maintenance: skipping dream write for ${userId} — user memory was cleared mid-dream`);
+        return;
+      }
+      if (Array.isArray(liveFacts.__rejections)) {
+        const liveRej = liveFacts.__rejections.filter((r): r is string => typeof r === 'string');
+        const seenRej = new Set(mergedRejections.map((r) => r.toLowerCase()));
+        for (const r of liveRej) {
+          if (!seenRej.has(r.toLowerCase())) {
+            seenRej.add(r.toLowerCase());
+            mergedRejections.push(r);
+          }
+        }
+        if (mergedRejections.length > rejections.length) {
+          mergedRejKw = buildRejectionKeywords(mergedRejections);
+        }
+      }
+      // Detect keys that existed at T0 and were deleted or edited by the user mid-Dream
+      for (const [k, rawV] of Object.entries(rawFacts)) {
+        if (k.startsWith('__')) continue;
+        if (!(k in liveFacts)) {
+          concurrentDeletions.add(k);
+          continue;
+        }
+        const liveVal = typeof liveFacts[k] === 'object' && liveFacts[k] !== null ? JSON.stringify(liveFacts[k]) : String(liveFacts[k] ?? '');
+        const rawVal = typeof rawV === 'object' && rawV !== null ? JSON.stringify(rawV) : String(rawV ?? '');
+        if (liveVal !== rawVal && liveVal.trim()) {
+          concurrentEdits[k] = liveVal;
+        }
+      }
+      for (const [k, v] of Object.entries(liveFacts)) {
+        if (k.startsWith('__')) continue;
+        if (k in rawFacts || k in finalFacts) continue;
+        const val = typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '');
+        if (!val.trim()) continue;
+        let banned = false;
+        if (mergedRejKw.size > 0) {
+          const combined = `${k} ${val}`;
+          for (const kw of mergedRejKw) { if (rejMatch(combined, kw)) { banned = true; break; } }
+        }
+        if (!banned) concurrentAdditions[k] = val;
+      }
+    }
+  } catch {
+    // fail-open — proceed with snapshot
+  }
+
   const merged: Record<string, any> = { ...finalFacts };
+  for (const delKey of concurrentDeletions) {
+    delete merged[delKey];
+    // If Dream merged a mid-Dream-deleted key into a target key, drop that target too if it only held the deleted value
+    const mergedTarget = mergedInto[delKey];
+    if (mergedTarget && !(mergedTarget in rawFacts) && !(mergedTarget in concurrentAdditions)) {
+      delete merged[mergedTarget];
+    }
+  }
+  Object.assign(merged, concurrentEdits, concurrentAdditions);
+  // If new rejections landed mid-Dream, scrub merged visible keys against mergedRejKw too.
+  if (mergedRejections.length > rejections.length && mergedRejKw.size > 0) {
+    for (const [k, v] of Object.entries(merged)) {
+      if (k.startsWith('__')) continue;
+      const combined = `${k} ${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')}`;
+      for (const kw of mergedRejKw) {
+        if (rejMatch(combined, kw)) { delete merged[k]; break; }
+      }
+    }
+  }
   // Other internal bookkeeping (`__rebuild` status, future `__*` keys) rides
   // along untouched — the dream used to drop it, so the Memory tab lost its
   // "last rebuild" status every night.
   for (const [k, v] of Object.entries(rawFacts)) {
     if (k.startsWith('__') && k !== '__rejections' && k !== '__dream') merged[k] = v;
   }
-  if (rejections.length > 0) merged.__rejections = rejections;
-  merged.__dream = {
-    lastRunAt: new Date().toISOString(),
-    lastRemovedCount: removedTotal,
-  } satisfies DreamBookkeeping;
+  if (mergedRejections.length > 0) merged.__rejections = mergedRejections;
+  if (llmFailed) {
+    // Keep prior __dream untouched so dreamEligibility retries on the next tick.
+    if (rawFacts.__dream && typeof rawFacts.__dream === 'object') {
+      merged.__dream = rawFacts.__dream;
+    }
+  } else {
+    merged.__dream = {
+      lastRunAt: new Date().toISOString(),
+      lastRemovedCount: removedTotal,
+    } satisfies DreamBookkeeping;
+  }
 
   await prisma.userMemory.update({
     where: { userId },
@@ -486,7 +682,7 @@ async function dreamUserMemory(
   }
 
   // ── 4. Structured context state cleanup ──
-  await cleanContextState(userId, rejKw, memoryUpdatedAt);
+  await cleanContextState(userId, mergedRejKw, memoryUpdatedAt);
 }
 
 type ConsolidationResult =
@@ -503,9 +699,11 @@ async function consolidateFactsWithLLM(
   userId: string,
   facts: Record<string, string>,
   rejections: string[],
+  deadlineMs?: number,
+  signal?: { aborted: boolean },
 ): Promise<ConsolidationResult> {
   return dreamStateOpsEnabled()
-    ? consolidateFactsWithOps(userId, facts, rejections)
+    ? consolidateFactsWithOps(userId, facts, rejections, deadlineMs, signal)
     : consolidateFactsLegacy(userId, facts, rejections);
 }
 
@@ -525,7 +723,7 @@ CLEANING RULES — you may ONLY remove, merge, or normalize. NEVER invent new in
 1. MERGE duplicates/overlaps: keys that store the same thing (e.g. "location" and "lives_in") become ONE fact under the clearest key, keeping the most complete value.
 2. RESOLVE contradictions: when two facts conflict, keep the one that reads as the newer/corrected state and remove the other. If you cannot tell which is newer, keep both.
 3. REMOVE stale ephemera: facts that were only true at a moment in time and are clearly expired now — "currently preparing for…", "this week…", events/deadlines with past dates.
-4. REMOVE one-off task context: a single request, a deadline that passed, a ticket/bid/PR id, this week's to-do. KEEP facts about the user's own businesses, products, employers, clients, long-running projects and recurring habits — for a professional those ARE who the user is. When unsure whether something is task context or part of who the user is, KEEP it.
+4. REMOVE one-off task context & consumer ephemera: a single request, a deadline that passed, a ticket/bid/PR id, this week's to-do, one-off shopping/product/gift lookups, temporary comparisons, or casual mentions of third-party charities/brands/organizations the user merely asked about (never keep inferred ownership/affiliation). KEEP facts about the user's own businesses, products, employers, clients, long-running projects and recurring habits — for a professional those ARE who the user is. When unsure whether something is task context or part of who the user is, KEEP it.
 5. REMOVE non-facts: assistant instructions, conversation fragments, questions, or anything that is not a durable statement about the user.
 6. KEEP durable personal facts verbatim: name, occupation, location, language, family, long-standing preferences/interests. When in doubt, KEEP the fact unchanged.
 
@@ -615,7 +813,7 @@ CLEANING RULES — you may ONLY remove, merge, or normalize. NEVER invent new in
 1. MERGE duplicates/overlaps: keys that store the same thing (e.g. "location" and "lives_in") become ONE fact under the clearest key, keeping the most complete value.
 2. RESOLVE contradictions: when two facts conflict, keep the one that reads as the newer/corrected state and remove the other. If you cannot tell which is newer, keep both.
 3. REMOVE stale ephemera: facts that were only true at a moment in time and are clearly expired now — "currently preparing for…", "this week…", events/deadlines with past dates.
-4. REMOVE one-off task context: a single request, a deadline that passed, a ticket/bid/PR id, this week's to-do. KEEP facts about the user's own businesses, products, employers, clients, long-running projects and recurring habits — for a professional those ARE who the user is. When unsure whether something is task context or part of who the user is, KEEP it.
+4. REMOVE one-off task context & consumer ephemera: a single request, a deadline that passed, a ticket/bid/PR id, this week's to-do, one-off shopping/product/gift lookups, temporary comparisons, or casual mentions of third-party charities/brands/organizations the user merely asked about (never keep inferred ownership/affiliation). KEEP facts about the user's own businesses, products, employers, clients, long-running projects and recurring habits — for a professional those ARE who the user is. When unsure whether something is task context or part of who the user is, KEEP it.
 5. REMOVE non-facts: assistant instructions, conversation fragments, questions, or anything that is not a durable statement about the user.
 6. KEEP durable personal facts verbatim: name, occupation, location, language, family, long-standing preferences/interests. When in doubt, KEEP the fact unchanged.
 ${dated ? `7. ${FACT_RECENCY_RULE}\n` : ''}
@@ -707,10 +905,15 @@ export function applyDreamOps(input: Record<string, string>, ops: any): AppliedD
  * path's guards, per item. `reason` is audited (keys only, never values — the
  * memory-audit rule); `novel` (value words) goes to the log line only.
  */
-export function dreamOpsGuardVerdict(input: Record<string, string>, applied: AppliedDreamOps): { reason: string; novel?: string[] } | null {
+export function dreamOpsGuardVerdict(
+  input: Record<string, string>,
+  applied: AppliedDreamOps,
+  opts?: { maxDropRatio?: number },
+): { reason: string; novel?: string[] } | null {
   const inputCount = Object.keys(input).length;
   const dropped = applied.removed.length; // keys removed + keys merged away
-  const maxDrop = Math.max(1, Math.floor(inputCount * MAX_DREAM_DROP_RATIO));
+  const ratio = opts?.maxDropRatio ?? MAX_DREAM_DROP_RATIO;
+  const maxDrop = Math.max(1, Math.floor(inputCount * ratio));
   if (inputCount >= 2 && dropped > maxDrop) return { reason: `kept only ${inputCount - dropped}/${inputCount} facts (max drop ${maxDrop})` };
   const inputTokens = new Set(topicalTokens(Object.entries(input).map(([k, v]) => `${k} ${v}`).join(' ')));
   for (const k of applied.changedKeys) {
@@ -724,16 +927,136 @@ export function dreamOpsGuardVerdict(input: Record<string, string>, applied: App
 }
 
 /**
+ * Chunked Map-Reduce Consolidation (Phase 4 SOTA):
+ * Partitions bloated memories (> DREAM_CHUNK_THRESHOLD facts, or any single-pass
+ * call that clipped on `finishReason === 'length'`) alphabetically into chunks
+ * of DREAM_CHUNK_SIZE so adjacent duplicate keys land together, runs per-item
+ * ops on each chunk independently with Guard A (bloat-aware ceiling) + Guard B
+ * (strict no-invention), and merges clean chunk outputs. A failed/rejected chunk
+ * simply keeps its originals so consolidation never wedges completely.
+ */
+export async function consolidateFactsChunked(
+  userId: string,
+  facts: Record<string, string>,
+  rejections: string[],
+  meta?: Awaited<ReturnType<typeof getFactMeta>> | null,
+  deadlineMs?: number,
+  signal?: { aborted: boolean },
+): Promise<ConsolidationResult> {
+  const sortedKeys = Object.keys(facts).sort((a, b) => a.localeCompare(b));
+  if (sortedKeys.length < MIN_FACTS_FOR_LLM_PASS) return null;
+
+  const isBloated = sortedKeys.length > DREAM_CHUNK_THRESHOLD;
+  const maxDropRatio = isBloated ? BLOAT_DREAM_DROP_RATIO : MAX_DREAM_DROP_RATIO;
+  const effectiveMeta = meta !== undefined ? meta : (factVersionsEnabled() ? await getFactMeta(userId) : null);
+
+  const chunks: Array<Record<string, string>> = [];
+  for (let i = 0; i < sortedKeys.length; i += DREAM_CHUNK_SIZE) {
+    const chunk: Record<string, string> = {};
+    for (const k of sortedKeys.slice(i, i + DREAM_CHUNK_SIZE)) {
+      chunk[k] = facts[k];
+    }
+    chunks.push(chunk);
+  }
+
+  const startedAt = Date.now();
+  const mergedFacts: Record<string, string> = {};
+  const totalRemoved: Array<{ key: string; reason: string }> = [];
+  const totalMergedInto: Record<string, string> = {};
+  let succeededChunks = 0;
+
+  for (const chunk of chunks) {
+    if (signal?.aborted || (typeof deadlineMs === 'number' && Date.now() >= deadlineMs)) {
+      return null;
+    }
+    if (Object.keys(chunk).length < MIN_FACTS_FOR_LLM_PASS) {
+      Object.assign(mergedFacts, chunk);
+      continue;
+    }
+    let dated = false;
+    const factsStr = Object.entries(chunk).map(([k, v]) => {
+      const since = factSinceSuffix(effectiveMeta, k);
+      if (since) dated = true;
+      return `  ${k}: ${v}${since}`;
+    }).join('\n');
+    const prompt = buildDreamOpsPrompt(factsStr, rejections, dated);
+    let raw = '';
+    try {
+      raw = await utilityChat([{ role: 'user' as const, content: prompt }], {
+        maxTokens: DREAM_OPS_LENGTH_RETRY_BUDGET_TOKENS,
+        temperature: 0.2,
+        timeout: 45000,
+        retryNotFound: true,
+        contentOnly: true,
+      });
+    } catch {
+      Object.assign(mergedFacts, chunk);
+      continue;
+    }
+    const parsed = raw && String(raw).trim() ? parseModelJson<Record<string, unknown>>(raw) : null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      Object.assign(mergedFacts, chunk);
+      continue;
+    }
+    const applied = applyDreamOps(chunk, parsed);
+    const verdict = dreamOpsGuardVerdict(chunk, applied, { maxDropRatio });
+    if (verdict) {
+      logger.warn(`memory-maintenance: chunked consolidation chunk rejected for ${userId}: ${verdict.reason} — keeping chunk originals`);
+      Object.assign(mergedFacts, chunk);
+      continue;
+    }
+    succeededChunks++;
+    Object.assign(mergedFacts, applied.facts);
+    totalRemoved.push(...applied.removed);
+    Object.assign(totalMergedInto, applied.mergedInto);
+  }
+
+  if (succeededChunks === 0) {
+    recordExtractionOutcome({
+      userId,
+      source: 'dream',
+      outcome: 'parse_error',
+      ms: Date.now() - startedAt,
+      budgetTokens: DREAM_OPS_LENGTH_RETRY_BUDGET_TOKENS,
+      detail: `chunked(${chunks.length}): 0 succeeded`,
+    });
+    return null;
+  }
+
+  const changed = totalRemoved.length > 0
+    || Object.keys(mergedFacts).length !== sortedKeys.length
+    || Object.entries(mergedFacts).some(([k, v]) => facts[k] !== v);
+
+  recordExtractionOutcome({
+    userId,
+    source: 'dream',
+    outcome: changed ? 'changed' : 'noop',
+    ms: Date.now() - startedAt,
+    budgetTokens: DREAM_OPS_LENGTH_RETRY_BUDGET_TOKENS,
+    detail: `chunked(${succeededChunks}/${chunks.length}, removed=${totalRemoved.length})`,
+  });
+  return { facts: mergedFacts, removed: totalRemoved, mergedInto: totalMergedInto };
+}
+
+/**
  * Per-item ops consolidation: the model answers ONLY changes, so the answer is
  * bounded by the changes — a 120-fact memory no longer truncates the JSON.
+ * For bloated memories (> DREAM_CHUNK_THRESHOLD facts) OR when a single-pass
+ * call still clips at `finishReason === 'length'` after retry, automatically
+ * delegates to `consolidateFactsChunked` so no user wedges permanently.
  * Every call records a memory_extraction outcome (source 'dream').
  */
 async function consolidateFactsWithOps(
   userId: string,
   facts: Record<string, string>,
   rejections: string[],
+  deadlineMs?: number,
+  signal?: { aborted: boolean },
 ): Promise<ConsolidationResult> {
   const meta = factVersionsEnabled() ? await getFactMeta(userId) : null;
+  if (Object.keys(facts).length > DREAM_CHUNK_THRESHOLD) {
+    return consolidateFactsChunked(userId, facts, rejections, meta, deadlineMs, signal);
+  }
   let dated = false;
   const factsStr = Object.entries(facts).map(([k, v]) => {
     const since = factSinceSuffix(meta, k);
@@ -790,6 +1113,11 @@ async function consolidateFactsWithOps(
   }
   if (!raw || !String(raw).trim()) { outcome('empty'); return null; }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    // Self-healing fallback: if even the 4000-token retry clipped on length and
+    // we have enough facts to partition, run chunked map-reduce consolidation.
+    if (finishReason === 'length' && Object.keys(facts).length > DREAM_CHUNK_SIZE) {
+      return consolidateFactsChunked(userId, facts, rejections, meta, deadlineMs, signal);
+    }
     outcome('parse_error', extractionDetailOf(raw));
     return null;
   }
@@ -807,33 +1135,95 @@ async function consolidateFactsWithOps(
 }
 
 /**
- * Clean the structured UserContextState in PostgresStore:
+ * Clean the structured UserContextState in PostgresStore + companion sleep-time hygiene:
  * - scrub every field against the user's persistent rejections
+ * - distill bloated `preferences` (> 280 chars) into compact cross-topic preferences
  * - clear `currentFocus`/`recentTopics` when memory has been idle 14+ days
- *   (they describe CURRENT activity — long-idle values are stale by definition
- *   and are prime "randomly inserted memory" material)
+ * - purge rejected Knowledge Graph entities/edges (`purgeRejectedGraphEntities`)
+ * - strip meta-chatter non-coding notes from `[userId, 'coding-user']/memory`
  */
-async function cleanContextState(
+export async function cleanContextState(
   userId: string,
   rejKw: Set<string>,
   memoryUpdatedAt: Date,
 ): Promise<void> {
   try {
     const state = await storeGet<UserContextState>([userId, 'memory'], 'contextState');
-    if (!state) return;
+    if (state) {
+      let updated: UserContextState = rejKw.size > 0 ? scrubUserContextState(state, rejKw) : { ...state };
 
-    let updated: UserContextState = rejKw.size > 0 ? scrubUserContextState(state, rejKw) : { ...state };
+      const idleMs = Date.now() - memoryUpdatedAt.getTime();
+      if (idleMs > STALE_FOCUS_MS && (updated.currentFocus || (updated.recentTopics || []).length > 0)) {
+        logger.info(`memory-maintenance: clearing stale currentFocus/recentTopics for ${userId} (idle ${Math.round(idleMs / 86400000)}d)`);
+        updated = { ...updated, currentFocus: '', recentTopics: [] };
+      }
 
-    const idleMs = Date.now() - memoryUpdatedAt.getTime();
-    if (idleMs > STALE_FOCUS_MS && (updated.currentFocus || (updated.recentTopics || []).length > 0)) {
-      logger.info(`memory-maintenance: clearing stale currentFocus/recentTopics for ${userId} (idle ${Math.round(idleMs / 86400000)}d)`);
-      updated = { ...updated, currentFocus: '', recentTopics: [] };
+      // Distill bloated preferences walls (> 280 chars) into concise durable preferences
+      // (removing one-off product/room/pantry details that otherwise bleed across turns).
+      if (typeof updated.preferences === 'string' && updated.preferences.length > PREFERENCES_DISTILL_MIN_CHARS) {
+        try {
+          const distilledRaw = await utilityChat(
+            [{
+              role: 'user',
+              content: `Condense this user preferences summary into at most 200 characters of ONLY durable, cross-topic preferences (communication style, general high-level preferences). Remove specific room hardware, pantry jars, one-off shopping items, single products, and transient details. Never invent new info.\n\nPreferences:\n${updated.preferences}\n\nReturn ONLY the condensed plain text (or empty string if nothing durable remains):`,
+            }],
+            { maxTokens: 160, temperature: 0.1, timeout: 15000, contentOnly: true },
+          );
+          const cleaned = String(distilledRaw || '').trim().replace(/^["']|["']$/g, '').trim();
+          if (cleaned.length > 0 && cleaned.length < updated.preferences.length && cleaned.length <= 260) {
+            // Re-scrub against rejections so distillation can never re-introduce a banned term.
+            updated = rejKw.size > 0
+              ? scrubUserContextState({ ...updated, preferences: cleaned }, rejKw)
+              : { ...updated, preferences: cleaned };
+          }
+        } catch {
+          // fail-open
+        }
+      }
+
+      const changed = JSON.stringify(updated) !== JSON.stringify(state);
+      if (changed) {
+        await storePut([userId, 'memory'], 'contextState', updated as unknown as Record<string, unknown>);
+        logger.debug(`memory-maintenance: cleaned context state for ${userId}`);
+      }
     }
 
-    const changed = JSON.stringify(updated) !== JSON.stringify(state);
-    if (changed) {
-      await storePut([userId, 'memory'], 'contextState', updated as unknown as Record<string, unknown>);
-      logger.debug(`memory-maintenance: cleaned context state for ${userId}`);
+    // Companion sleep-time hygiene: purge rejected Knowledge Graph entities/edges
+    if (rejKw.size > 0) {
+      await purgeRejectedGraphEntities(userId, rejKw).catch(() => undefined);
+    }
+
+    // Strip meta-chatter non-coding filler notes AND rejected topics from coding-user memory
+    const codingUser = await storeGet<{ preferences?: string[]; notes?: string[]; updatedAt?: string }>([userId, 'coding-user'], 'memory').catch(() => null);
+    if (codingUser && (Array.isArray(codingUser.notes) || Array.isArray(codingUser.preferences))) {
+      const keepCodingText = (s: unknown): s is string => {
+        if (typeof s !== 'string' || isMetaChatterCodingNote(s)) return false;
+        if (rejKw.size > 0) {
+          for (const kw of rejKw) {
+            if (typeof matchesRejectionKeyword === 'function' ? matchesRejectionKeyword(s, kw) : s.toLowerCase().includes(kw.toLowerCase())) {
+              return false;
+            }
+          }
+        }
+        return true;
+      };
+      const nextPrefs = Array.isArray(codingUser.preferences)
+        ? codingUser.preferences.filter(keepCodingText)
+        : [];
+      const nextNotes = Array.isArray(codingUser.notes)
+        ? codingUser.notes.filter(keepCodingText)
+        : [];
+      if (
+        nextPrefs.length !== (codingUser.preferences?.length ?? 0) ||
+        nextNotes.length !== (codingUser.notes?.length ?? 0)
+      ) {
+        await storePut([userId, 'coding-user'], 'memory', {
+          ...codingUser,
+          preferences: nextPrefs,
+          notes: nextNotes,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => undefined);
+      }
     }
   } catch (err: any) {
     logger.debug(`memory-maintenance: cleanContextState failed for ${userId} (non-fatal): ${err.message}`);

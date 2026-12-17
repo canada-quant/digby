@@ -1524,6 +1524,12 @@ export interface UserPrefs {
   codingPermissionMode?: 'auto' | 'plan' | 'ask';
   /** Shared tailnet dev container (Account → Coding; admin-only v1). */
   devContainerEnabled?: boolean;
+  /** Account default for follow-up suggestion chips. */
+  followUpSuggestionsEnabled?: boolean;
+  /** Larger tap targets accessibility setting. */
+  a11yLargeTargetsEnabled?: boolean;
+  /** User display name. */
+  displayName?: string;
 }
 
 export const preferencesApi = {
@@ -1546,6 +1552,9 @@ export const preferencesApi = {
     codingModel?: 'glm-5.3' | 'deepseek-flash' | 'kimi-k3' | (string & {});
     codingPermissionMode?: 'auto' | 'plan' | 'ask';
     devContainerEnabled?: boolean;
+    followUpSuggestionsEnabled?: boolean;
+    a11yLargeTargetsEnabled?: boolean;
+    displayName?: string;
   }): Promise<UserPrefs> => {
     const response = await apiClient.put('/crossmodel/preferences', body);
     return response.data.data;

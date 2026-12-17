@@ -262,9 +262,138 @@ async function refreshToken(row: any): Promise<string | null> {
 }
 
 /**
+ * Lazy account-email backfill (ticket 0bacd2c2, 2026-12-02).
+ *
+ * Every Google OAuth consent this app ever requested omitted the
+ * userinfo.email scope, so the callback's /oauth2/v2/userinfo lookup 401'd and
+ * google_oauth_tokens.email stayed NULL on every connected account. That made
+ * `accountMatchesLabel`'s email half dead weight: every tool schema invites
+ * `label: "user@example.com"`, yet those calls answered label_not_found.
+ *
+ * Fix WITHOUT re-auth: rows with a NULL email get their address resolved via
+ * Gmail `users.getProfile` (https://gmail.googleapis.com/gmail/v1/users/me/profile),
+ * which needs only the gmail.readonly scope every account already grants, and
+ * the result is persisted back onto the row. Bounded and fail-open:
+ * - one in-process negative cache per row id — a dead/failed profile call
+ *   never turns every account resolution into another profile call
+ *   (GOOGLE_EMAIL_BACKFILL_RETRY_MS, default 30 min; 0 = backfill off);
+ * - single-flight — CONCURRENT resolutions of the same row share ONE
+ *   in-flight profile call (adversarial review, 0bacd2c2);
+ * - success is persisted in Postgres, so the next findMany already carries it;
+ * - any error leaves the row exactly as before (fail-open — resolution
+ *   behaves exactly as pre-fix, never worse).
+ */
+const GMAIL_PROFILE_URL = 'https://gmail.googleapis.com/gmail/v1/users/me/profile';
+const EMAIL_BACKFILL_RETRY_DEFAULT_MS = 30 * 60 * 1000;
+const EMAIL_BACKFILL_TIMEOUT_MS = 5000;
+/** Hard cap on the negative cache — pathological row churn can't grow it forever. */
+const EMAIL_BACKFILL_NEGATIVE_CACHE_MAX = 512;
+/** row id → epoch ms after which a failed backfill may be retried. */
+const emailBackfillRetryAfter = new Map<string, number>();
+/** row id → the in-flight backfill attempt (single-flight, review finding 2). */
+const emailBackfillInFlight = new Map<string, Promise<string | undefined>>();
+
+export function __resetGoogleEmailBackfillForTests(): void {
+  emailBackfillRetryAfter.clear();
+  emailBackfillInFlight.clear();
+}
+
+function emailBackfillRetryMs(): number {
+  const raw = process.env.GOOGLE_EMAIL_BACKFILL_RETRY_MS;
+  if (raw === undefined || raw.trim() === '') return EMAIL_BACKFILL_RETRY_DEFAULT_MS;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : EMAIL_BACKFILL_RETRY_DEFAULT_MS;
+}
+
+/**
+ * The Google account's email address via Gmail users.getProfile, or null on
+ * ANY error (fail-open). Shared by the lazy backfill and the OAuth callback's
+ * userinfo fallback (0bacd2c2) — both callers hold a live access token that
+ * already carries gmail.readonly.
+ */
+export async function fetchGmailProfileEmail(accessToken: string): Promise<string | null> {
+  try {
+    const res = await axios.get(GMAIL_PROFILE_URL, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      timeout: EMAIL_BACKFILL_TIMEOUT_MS,
+    });
+    const email = (res.data as { emailAddress?: string } | undefined)?.emailAddress;
+    return typeof email === 'string' && email.includes('@') ? email : null;
+  } catch {
+    return null; // non-critical — email display/label-matching only (0bacd2c2)
+  }
+}
+
+/**
+ * Attempt to fill a NULL row.email from Gmail and persist it. Returns the
+ * resolved email or undefined (never throws). Bounded: a failed attempt is
+ * negative-cached for GOOGLE_EMAIL_BACKFILL_RETRY_MS; the kill switch (0)
+ * disables the lookup entirely. Single-flight (review finding 2, 0bacd2c2):
+ * the negative cache alone bounded only SEQUENTIAL retries — N concurrent
+ * getAllValidTokens calls on the same NULL-email row (read fan-out racing a
+ * write resolution) each fired their own profile call; now they share one.
+ */
+async function backfillAccountEmail(
+  row: { id: string; userId: string; label: string },
+  accessToken: string
+): Promise<string | undefined> {
+  const retryMs = emailBackfillRetryMs();
+  if (retryMs === 0) return undefined; // kill switch — legacy email-less behavior
+
+  const now = Date.now();
+  // Prune expired negative-cache entries on access, and hard-cap the map —
+  // row ids that are never checked again (row deleted, user gone) must not
+  // accumulate for the process lifetime (review finding 4).
+  for (const [id, at] of emailBackfillRetryAfter) {
+    if (at <= now) emailBackfillRetryAfter.delete(id);
+  }
+  if (emailBackfillRetryAfter.size > EMAIL_BACKFILL_NEGATIVE_CACHE_MAX) emailBackfillRetryAfter.clear();
+
+  const retryAfter = emailBackfillRetryAfter.get(row.id);
+  if (retryAfter !== undefined && now < retryAfter) return undefined;
+
+  const inFlight = emailBackfillInFlight.get(row.id);
+  if (inFlight) return inFlight;
+  const attempt = performBackfill(row, accessToken, retryMs).finally(() => {
+    emailBackfillInFlight.delete(row.id);
+  });
+  emailBackfillInFlight.set(row.id, attempt);
+  return attempt;
+}
+
+/** The actual profile fetch + persist — shared by every concurrent caller. */
+async function performBackfill(
+  row: { id: string; userId: string; label: string },
+  accessToken: string,
+  retryMs: number
+): Promise<string | undefined> {
+  const email = await fetchGmailProfileEmail(accessToken);
+  if (!email) {
+    emailBackfillRetryAfter.set(row.id, Date.now() + retryMs);
+    return undefined;
+  }
+
+  emailBackfillRetryAfter.delete(row.id);
+  try {
+    await (prisma as any).googleOAuthToken.update({
+      where: { id: row.id },
+      data: { email },
+    });
+    logger.info(`Google email backfill: userId=${row.userId} label="${row.label}" → ${email} (0bacd2c2)`);
+  } catch (err: any) {
+    // Persisting failed (row deleted mid-flight etc.) — still return the
+    // email so THIS resolution matches; the next call will re-derive it.
+    logger.warn(`Google email backfill persist failed for row id=${row.id}: ${err.message}`);
+  }
+  return email;
+}
+
+/**
  * Returns valid access tokens for ALL connected Google accounts for the user.
  * Used to fan-out queries across every workspace the user has authorized.
  * Each entry contains the decrypted, refreshed token plus its label and email.
+ * Rows saved without an email (pre-userinfo.email consents) get it backfilled
+ * lazily via Gmail users.getProfile (0bacd2c2) — bounded, fail-open.
  */
 export async function getAllValidTokens(
   userId: string
@@ -288,7 +417,7 @@ export async function getAllValidTokens(
           results.push({
             token: accessToken,
             label: row.label || 'Personal',
-            email: row.email || undefined,
+            email: row.email || (await backfillAccountEmail(row, accessToken)),
           });
         } else {
           // Near expiry — refresh before use
@@ -297,7 +426,7 @@ export async function getAllValidTokens(
             results.push({
               token: refreshed,
               label: row.label || 'Personal',
-              email: row.email || undefined,
+              email: row.email || (await backfillAccountEmail(row, refreshed)),
             });
           }
         }

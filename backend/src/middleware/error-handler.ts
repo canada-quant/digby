@@ -4,6 +4,7 @@ import { ZodError } from 'zod';
 import logger from '../utils/logger';
 import { logHandled } from '../utils/log-level';
 import { buildInvalidTokenSample, recordInvalidTokenSignal } from './auth-signal';
+import { isRegisterAttempt, recordRegistrationBlocked } from './registration-signal';
 import { peelClientIp } from './client-ip';
 import { env } from '../config/env';
 import { EncryptionKeyError } from '../modules/crossmodel/google/crypto';
@@ -174,6 +175,7 @@ export const errorHandler = (
 
   // Zod validation errors
   if (err instanceof ZodError) {
+    if (isRegisterAttempt(req)) recordRegistrationBlocked(req, 'validation_error', (req.body as any)?.email);
     res.status(400).json({
       error: 'Validation error',
       // zod v4 renamed .errors → .issues (same array, same issue objects).

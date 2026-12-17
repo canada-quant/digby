@@ -192,4 +192,40 @@ router.post('/verify-email', authController.verifyEmail);
  */
 router.post('/resend-verification', authenticate, authController.resendVerification);
 
+/**
+ * @swagger
+ * /api/auth/forgot-password:
+ *   post:
+ *     summary: Request a password-reset email
+ *     tags: [Auth]
+ */
+router.post('/forgot-password', authController.forgotPassword);
+
+/**
+ * @swagger
+ * /api/auth/reset-password:
+ *   post:
+ *     summary: Reset an account's password with an emailed reset token
+ *     tags: [Auth]
+ */
+router.post('/reset-password', authController.resetPassword);
+
+/**
+ * @swagger
+ * /api/auth/google/status:
+ *   get:
+ *     summary: Check whether Sign in with Google is enabled on this instance
+ *     tags: [Auth]
+ */
+router.get('/google/status', authController.googleStatus);
+
+/**
+ * @swagger
+ * /api/auth/google/start:
+ *   get:
+ *     summary: Start Sign in with Google OAuth flow (openid email profile only)
+ *     tags: [Auth]
+ */
+router.get('/google/start', authController.googleStart);
+
 export default router;

@@ -84,3 +84,11 @@ export const testDraftUserMcpServerSchema = z.object({
 export const userMcpServerIdSchema = z.object({
   params: z.object({ id: uuidString() }),
 });
+
+export const startMcpOAuthSchema = z.object({
+  params: z.object({ id: uuidString() }),
+  body: z.object({
+    clientId: z.string().min(1).max(512).optional(),
+    scopes: z.array(z.string().min(1).max(200)).max(50).optional(),
+  }).strict().optional(),
+});

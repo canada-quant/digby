@@ -23,6 +23,7 @@ import {
 import {
   acceptSuggestion, deleteSuggestion, getSuggestion, listSuggestions, rejectSuggestion, updateSuggestion,
 } from './skill-suggestions.service';
+import { getLibrarySkillForUser, listLibraryForUser, setLibrarySkillHidden } from './skill-library.service';
 
 type Handler = (req: AuthRequest, res: Response) => Promise<void>;
 
@@ -53,6 +54,20 @@ function skillText(body: Record<string, unknown>): SkillTextInput {
   if (typeof body.content === 'string') return skillInputFromSkillMd(body.content).input;
   return { name: String(body.name), description: String(body.description), body: String(body.body) };
 }
+
+// ── User: built-in skill library ────────────────────────────────────────────
+
+export const listSkillLibrary = handle(async (req, res) => {
+  res.json({ success: true, data: await listLibraryForUser(uid(req)) });
+});
+
+export const getSkillLibraryEntry = handle(async (req, res) => {
+  res.json({ success: true, data: await getLibrarySkillForUser(uid(req), param(req, 'name')) });
+});
+
+export const setSkillLibraryHidden = handle(async (req, res) => {
+  res.json({ success: true, data: await setLibrarySkillHidden(uid(req), param(req, 'name'), req.body?.hidden === true) });
+});
 
 // ── User: registry ──────────────────────────────────────────────────────────
 

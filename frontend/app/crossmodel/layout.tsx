@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import InAppBrowser from './components/InAppBrowser';
 import AppViewportVars from './AppViewportVars';
 import UtcClockLocalizer from './UtcClockLocalizer';
+import A11yTargetsBoot from './components/A11yTargetsBoot';
 import { DEFAULT_DESCRIPTION, DEFAULT_TITLE, OG_IMAGE, isOriginlessSelfHost, organizationLd, softwareApplicationLd, websiteLd } from '@/lib/site/seo';
 import { SITE_URL } from '@/lib/site/content';
 import { brandingFromEnv } from '@/lib/branding';
@@ -79,6 +80,7 @@ export default async function CrossModelLayout({ children }: { children: React.R
       <AppViewportVars />
       {/* Every UTC clock on screen ("· idle since 17:39Z") in the viewer's own time zone (owner 2026-10-16). */}
       <UtcClockLocalizer />
+      <A11yTargetsBoot />
       {children}
       {/* In the installed app (standalone), external links open in this in-app
           browser overlay (Back-to-Digby chrome) instead of hijacking the window. */}
