@@ -19,7 +19,6 @@ describe('isChatPeerAllowedTool — full read/compute/research parity', () => {
       'web_pipe',
       'youtube_pipe',
       'browser_task',
-      'batch_read_tools',
       'list_files',
       'read_document',
       'list_chat_uploads',

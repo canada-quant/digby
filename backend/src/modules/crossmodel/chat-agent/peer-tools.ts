@@ -104,6 +104,10 @@ export const CHAT_PEER_CORE_TOOLS: ReadonlySet<string> = new Set([
   // Generated files & document reads
   'list_files',
   'read_document',
+  // Client workspace local reads (read-only)
+  'local_read_file',
+  'local_list_files',
+  'local_search_files',
   // Synced work files (M365 / Google Drive)
   ...WORK_FILES_TOOL_NAMES,
   // User notes (read-only)
