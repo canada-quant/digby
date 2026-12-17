@@ -149,7 +149,7 @@ jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...a),
 }));
 
-import { runCodingAgent } from './agent';
+import { runCodingAgent, runChatPeer, runChatWorker } from './agent';
 import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
 
@@ -482,5 +482,21 @@ describe('lead-effort A/B — effortCap reaches the request (2026-10-04)', () =>
     queueIncidentTurns(4);
     await runCodingAgent(makeInput('spark:spark-glm-5.3-flash'));
     expect(mockRunModelTurn.mock.calls[4][0]?.extra?.reasoning_effort).toBe('max');
+  });
+
+  it("peerResearch chat checkers honor explicit effortCap: 'high', while unclocked peers and plain coding workers keep 'max'", async () => {
+    mockRunModelTurn.mockResolvedValueOnce({ content: 'checked', toolCalls: [], finishReason: 'stop' });
+    await runChatPeer(makeInput('glm-5.3', { effortCap: 'high' }));
+    expect(mockRunModelTurn.mock.calls[0][0]?.extra?.reasoning_effort).toBe('high');
+
+    mockRunModelTurn.mockClear();
+    mockRunModelTurn.mockResolvedValueOnce({ content: 'deep', toolCalls: [], finishReason: 'stop' });
+    await runChatPeer(makeInput('glm-5.3'));
+    expect(mockRunModelTurn.mock.calls[0][0]?.extra?.reasoning_effort).toBe('max');
+
+    mockRunModelTurn.mockClear();
+    mockRunModelTurn.mockResolvedValueOnce({ content: 'worker', toolCalls: [], finishReason: 'stop' });
+    await runChatWorker(makeInput('glm-5.3', { effortCap: 'high' }), 'explorer');
+    expect(mockRunModelTurn.mock.calls[0][0]?.extra?.reasoning_effort).toBe('max');
   });
 });

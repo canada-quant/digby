@@ -350,9 +350,9 @@ export async function executeConfirmedNoteTool(userId: string, chatId: string, t
  * only — never a guest, a delegated worker or a Digby Kids account. Never
  * throws; fails closed.
  */
-export async function notesToolsOffered(input: { userId?: string | null; sessionId: string; role?: string | null }): Promise<boolean> {
+export async function notesToolsOffered(input: { userId?: string | null; sessionId: string; role?: string | null; peerResearch?: boolean }): Promise<boolean> {
   try {
-    if (input.role) return false;
+    if (input.role && !input.peerResearch) return false;
     if (isGuest({ userId: String(input.userId ?? ''), sessionId: input.sessionId })) return false;
     return (await isChild(String(input.userId))) === false;
   } catch {

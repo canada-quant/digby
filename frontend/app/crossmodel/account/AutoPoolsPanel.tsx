@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Loader2, Layers, ArrowUp, ArrowDown, X } from 'lucide-react';
 import { autoPoolsApi, isAutoPoolsView, type AutoPoolRole, type AutoPoolsView, type CatalogModelCard } from '@/lib/api/model-endpoints';
-import { AUTO_POOL_HELP, AUTO_POOL_ROLES, addableModels, cardBadges, dirtyPoolPatch, draftFromView, movePoolEntry, type PoolDraft } from '@/lib/auto-pools';
+import { AUTO_POOL_HELP, addableModels, cardBadges, dirtyPoolPatch, draftFromView, movePoolEntry, type PoolDraft } from '@/lib/auto-pools';
 
 export function AutoPoolsPanel() {
   const [view, setView] = useState<AutoPoolsView | null>(null);
@@ -40,8 +40,17 @@ export function AutoPoolsPanel() {
 
   const patch = dirtyPoolPatch(view, draft);
   const dirty = Object.keys(patch).length;
-  const labelOf = (role: AutoPoolRole) => view.roles.find(r => r.role === role)?.label ?? role;
+  const labelOf = (role: AutoPoolRole) => (role === 'checker'
+    ? 'Checker models'
+    : role === 'colleague'
+      ? 'Legacy research colleagues'
+      : (view.roles.find(r => r.role === role)?.label ?? role));
   const setRole = (role: AutoPoolRole, list: string[]) => setDraft(d => (d ? { ...d, [role]: list } : d));
+  // Show Checker models first (autonomous checking + parallel Dig deeper), then Quick lane & Lead.
+  // Keep legacy `colleague` visible only if it currently holds stored models so admins can migrate/clear it.
+  const orderedRoles: AutoPoolRole[] = (['checker', 'quick', 'lead'] as AutoPoolRole[]).concat(
+    draft.colleague.length > 0 || (view.config.pools.colleague?.length ?? 0) > 0 ? ['colleague'] : [],
+  );
 
   const save = async () => {
     setSaving(true);
@@ -50,7 +59,7 @@ export function AutoPoolsPanel() {
       const next = { ...view, config: r.config, effective: r.effective };
       setView(next);
       setDraft(draftFromView(next));
-      toast.success('Auto pools saved');
+      toast.success('Checker models & Auto pools saved');
     } catch (err: any) {
       toast.error(err?.response?.data?.error || err?.response?.data?.message || 'Failed to save the Auto pools');
     } finally {
@@ -62,9 +71,9 @@ export function AutoPoolsPanel() {
     <div className="rounded-xl border p-3 space-y-3" data-testid="auto-pools-panel">
       <div className="flex flex-wrap items-start gap-2">
         <div className="min-w-0 flex-1">
-          <span className="text-xs font-semibold inline-flex items-center gap-1.5"><Layers className="size-3.5 text-brand-accent" /> Auto pools</span>
+          <span className="text-xs font-semibold inline-flex items-center gap-1.5"><Layers className="size-3.5 text-brand-accent" /> Checker models &amp; Auto pools</span>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            The models an Auto chat picks its team from, per lane. Auto sorts each message into a lane (Quick, Standard, Checked or Research) and takes models from these lists in order. An empty list follows its seat. Only open models can be added; frontier models are never picked automatically.
+            Select the <strong>Checker models</strong> that main Digby can autonomously consult when verifying an answer — and that all run in parallel with full tools and context on <strong>Dig deeper</strong>. Quick lane and Lead pools govern Auto routing. An empty list falls back to legacy seats. Only open models can be added; frontier models are never picked automatically.
             {view.disabled && <span className="text-warning"> AUTO_POOLS_DISABLED is set on this instance, so every pool follows its seats.</span>}
           </p>
         </div>
@@ -79,10 +88,14 @@ export function AutoPoolsPanel() {
         )}
       </div>
 
-      {AUTO_POOL_ROLES.map(role => {
+      {orderedRoles.map(role => {
         const list = draft[role];
         const eff = view.effective[role];
         const options = addableModels(view.catalog, role, list);
+        // When Checker models is unset, runtime falls back to legacy Double + Triple Checker seats (or legacy colleague pool).
+        const fallbackPreview = role === 'checker'
+          ? Array.from(new Set([...(view.effective.colleague?.models ?? []), ...(eff?.models ?? [])]))
+          : (eff?.models ?? []);
         return (
           <div key={role} className="space-y-1" data-testid={`auto-pool-${role}`}>
             <div className="flex flex-wrap items-baseline gap-x-2">
@@ -91,7 +104,7 @@ export function AutoPoolsPanel() {
             </div>
             {list.length === 0 ? (
               <p className="text-[11px] text-muted-foreground">
-                Following the seat{eff.models.length === 1 ? '' : 's'}: {eff.models.length ? eff.models.join(', ') : 'none resolved'}
+                Following {role === 'checker' ? 'legacy checker seats' : `the seat${fallbackPreview.length === 1 ? '' : 's'}`}: {fallbackPreview.length ? fallbackPreview.join(', ') : 'none resolved'}
               </p>
             ) : (
               <ol className="space-y-1">

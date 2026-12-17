@@ -27,7 +27,7 @@ describe('E13 — registry lifecycle decisions', () => {
     const withLifecycle = Object.entries(DECISION_ROLE_REGISTRY).filter(([, s]) => s.lifecycle).map(([p]) => p).sort();
     // task-aware pick (2026-10-20): task_kind stays shadow (never retired — the ask must keep running) and names its next step.
     expect(DECISION_ROLE_REGISTRY.task_kind.lifecycle).toMatchObject({ decision: 'shadow', bar: expect.stringMatching(/label writer/), why: expect.stringMatching(/never retired/) });
-    expect(withLifecycle).toEqual(['self_audit', 'task_kind', 'tool_intent', 'wake_effort']);
+    expect(withLifecycle).toEqual(['checker_route', 'drafts_agree', 'self_audit', 'task_kind', 'tool_intent', 'wake_effort']);
     for (const [, s] of Object.entries(DECISION_ROLE_REGISTRY)) {
       if (!s.lifecycle) continue;
       expect(['retire', 'shadow_review', 'shadow']).toContain(s.lifecycle.decision);
@@ -43,7 +43,7 @@ describe('E13 — registry lifecycle decisions', () => {
     process.env.DECISION_GATE_TOOL_INTENT_RETIRE_LIFTED = '1';
     expect(decisionRegistryRow('tool_intent').retired?.active).toBe(false);
     expect(decisionRegistryRow('wake_triage').retired).toBeNull();
-    expect(listDecisionRegistry().filter(x => x.retired).map(x => x.purpose)).toEqual(['tool_intent']);
+    expect(listDecisionRegistry().filter(x => x.retired).map(x => x.purpose).sort()).toEqual(['checker_route', 'drafts_agree', 'tool_intent']);
   });
 });
 
@@ -57,8 +57,8 @@ describe('E11 — the bars row documents the volume-scaled floor', () => {
 });
 
 describe('roster 2026-10-06 B-2 — retired on HUMAN turns', () => {
-  it('exactly auto_route / compute_policy / checker_route / drafts_agree; each row names its ask site and why; the registry row joins it (active unless lifted), every other purpose null', () => {
-    expect(Object.keys(PURPOSE_RETIRED_ON_HUMAN_TURNS).sort()).toEqual(['auto_route', 'checker_route', 'compute_policy', 'drafts_agree']);
+  it('exactly auto_route / compute_policy (checker_route / drafts_agree graduated to full PURPOSE_RETIRED with autonomous consult_checkers); each row names its ask site and why; the registry row joins it (active unless lifted), every other purpose null', () => {
+    expect(Object.keys(PURPOSE_RETIRED_ON_HUMAN_TURNS).sort()).toEqual(['auto_route', 'compute_policy']);
     for (const p of Object.keys(PURPOSE_RETIRED_ON_HUMAN_TURNS) as Array<keyof typeof PURPOSE_RETIRED_ON_HUMAN_TURNS>) {
       const row = decisionRegistryRow(p as any);
       expect(row.retiredOnHumanTurns).toMatchObject({ since: '2026-10-06', liftEnv: humanRetireLiftEnv(p), globalLiftEnv: 'DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED', active: true, why: expect.any(String), sites: expect.any(String) });
@@ -69,12 +69,14 @@ describe('roster 2026-10-06 B-2 — retired on HUMAN turns', () => {
     }
     expect(decisionRegistryRow('turn_plan').retiredOnHumanTurns).toBeNull();
     expect(decisionRegistryRow('revision_material').retiredOnHumanTurns).toBeNull();
+    expect(decisionRegistryRow('checker_route').retired?.active).toBe(true);
+    expect(decisionRegistryRow('drafts_agree').retired?.active).toBe(true);
   });
   it('the lift env clears ONE purpose; the global switch clears all', () => {
-    process.env.DECISION_GATE_CHECKER_ROUTE_HUMAN_RETIRE_LIFTED = '1';
-    expect(purposeRetiredOnHumanTurns('checker_route')).toBe(false);
+    process.env.DECISION_GATE_AUTO_ROUTE_HUMAN_RETIRE_LIFTED = '1';
+    expect(purposeRetiredOnHumanTurns('auto_route')).toBe(false);
     expect(purposeRetiredOnHumanTurns('compute_policy')).toBe(true);
-    expect(decisionRegistryRow('checker_route').retiredOnHumanTurns?.active).toBe(false);
+    expect(decisionRegistryRow('auto_route').retiredOnHumanTurns?.active).toBe(false);
     process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED = '1';
     expect(listDecisionRegistry().filter(r => r.retiredOnHumanTurns?.active).map(r => r.purpose)).toEqual([]);
     expect(purposeRetiredOnHumanTurns('wake_triage')).toBe(false);

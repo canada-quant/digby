@@ -101,9 +101,10 @@ describe('ModelRolesSection — seat names + custom fallbacks (owner 2026-09-15)
     expect(API).toContain('fallback: string | null;');
   });
 
-  it('the copy uses the seat vocabulary and none of the retired names', () => {
-    expect(SECTION).toContain('Digby (the lead), the Double Checker');
-    expect(SECTION).toContain('the Triple Checker (Level 3 council)');
+  it('the copy uses the seat vocabulary and none of the retired names, and isolates deprecated seats into a collapsible disclosure', () => {
+    expect(SECTION).toContain('Digby (the lead), Checker models (configured below)');
+    expect(SECTION).toContain('data-testid="legacy-deprecated-seats"');
+    expect(SECTION).toContain('Legacy seats (deprecated)');
     const visibleCopy = SECTION.slice(SECTION.indexOf('return ('));
     expect(visibleCopy).not.toMatch(/fact-checker|Logician|Professor|Cross-checker/i);
   });
@@ -142,13 +143,12 @@ describe('ModelRolesSection — Image generator seat (owner ask 2026-09-24)', ()
     // the [image]-flagged registry models for BOTH the seat and fallback pickers.
     expect(SECTION).toContain('const options = nonChat || decisionSeat ? registryOptions : registryOptions.filter(o => o.chatCapable);');
     expect(SECTION).toContain('const imageSeat = IMAGE_ROLES.has(role.key);');
-    // 2026-11-16: the video seat joined the same picker rule (a nested ternary).
+    // Public c8f80ec / #57: the video seat joined the same picker rule (a nested ternary).
     expect(SECTION).toContain('const seatOptions = imageSeat');
     expect(SECTION).toContain('? registryOptions.filter(o => o.image)');
     expect(SECTION).toContain(': videoSeat');
     expect(SECTION).toContain('? registryOptions.filter(o => o.video)');
     expect(SECTION).toContain('image: m.image === true');
-    expect(SECTION).toContain('video: m.video === true');
     expect(SECTION.match(/seatOptions\.map\(o => <option key=\{o\.spec\}/g) || []).toHaveLength(2);
     expect(SECTION).not.toMatch(/\boptions\.map\(o => <option/);
     // Built-ins still flow from the backend — no client-side image-id table.
@@ -176,12 +176,28 @@ describe('ModelRolesSection — Image generator seat (owner ask 2026-09-24)', ()
   it('the Endpoints dialog exposes the [image] flag chip on registry models and the api type carries it', () => {
     expect(API).toContain('image?: boolean;');
     // 2026-09-27: `coding` is no longer a toggle — "coding is a seat choice, not a model capability".
-    // 2026-11-16: 'video' joined the toggle union (the Video generator seat).
+    // Public c8f80ec / #57: 'video' joined the toggle union (the Video generator seat).
     expect(ENDPOINTS).toContain("const toggleFlag = (idx: number, flag: 'vision' | 'image' | 'video' | 'matryoshka' | 'calibrated') =>");
     expect(ENDPOINTS).not.toContain("toggleFlag(i, 'coding')");
     expect(ENDPOINTS).toContain("{ key: 'image', label: 'image', on: !!m.image, flip: () => toggleFlag(i, 'image')");
     expect(ENDPOINTS).toContain("{m.image && ' · image'}");
     expect(ENDPOINTS).toContain('image = generates pictures via an OpenAI-shaped /images/generations route');
+  });
+});
+
+describe('ModelRolesSection — Video generator seat (public c8f80ec / #57)', () => {
+  it('mirrors VIDEO_ROLES, filters the picker to [video] models, streams the Test and plays the probe clip', () => {
+    expect(SECTION).toContain("const VIDEO_ROLES = new Set(['video_generate']);");
+    expect(SECTION).toContain('video: m.video === true');
+    expect(SECTION).toContain('const result = IMAGE_ROLES.has(role.key) || VIDEO_ROLES.has(role.key)');
+    expect(SECTION).toContain('data-testid="probe-video"');
+    expect(SECTION).toContain('{test?.ok && test.video && <ProbeVideo video={test.video}');
+    expect(SECTION).toContain('{fallbackTest?.ok && fallbackTest.video && <ProbeVideo video={fallbackTest.video}');
+    expect(SECTION).toContain('a custom endpoint model must be flagged [video] on its endpoint entry');
+    expect(SECTION).toContain('The Video generator seat takes the built-in video models');
+    // Built-ins still flow from the backend — no client-side video-id table.
+    expect(SECTION).not.toMatch(/'wan2\.7-t2v'|'cogvideox-3'/);
+    expect(API).toContain('video?: { mediaType: string; data: string; durationSec?: number };');
   });
 });
 
@@ -256,7 +272,7 @@ describe('ModelRolesSection — decision backends: per-purpose primary + challen
     expect(SECTION).toContain("const decisionSeat = role.key === DECISION_ROLE_KEY;");
     expect(SECTION).toContain('const options = nonChat || decisionSeat ? registryOptions : registryOptions.filter(o => o.chatCapable);');
     // The other seats keep their filters untouched.
-    // 2026-11-16: the video seat joined the same picker rule (a nested ternary).
+    // Public c8f80ec / #57: the video seat joined the same picker rule (a nested ternary).
     expect(SECTION).toContain('const seatOptions = imageSeat');
     expect(SECTION).toContain('? registryOptions.filter(o => o.image)');
     expect(SECTION).toContain(': videoSeat');
@@ -426,7 +442,7 @@ describe('Laya via LiteLLM — the [typed decisions] model flag + the systemone_
   const ENDPOINTS = readSrc('./ModelEndpointsSection.tsx');
   const LIB = readSrc('../../../lib/decision-backends.ts');
 
-  it('the Endpoints dialog offers the [typed decisions] chip (decision "systemone_chat" ⇄ unset), shows the max-state-chars input for a flagged model, badges the card, and uses clean operator-facing proxy copy', () => {
+  it('the Endpoints dialog offers the [typed decisions] chip (decision "systemone_chat" ⇄ unset), shows the max-state-chars input for a flagged model, badges the card, and its copy names generic proxy examples / ≈ 3800 / the [typed decisions] flag as the documented way', () => {
     expect(ENDPOINTS).toContain("{ key: 'typed-decisions', label: 'typed decisions', on: m.decision === 'systemone_chat', flip: () => toggleTypedDecisions(i)");
     expect(ENDPOINTS).toContain("decision: m.decision === 'systemone_chat' ? undefined : 'systemone_chat'");
     expect(ENDPOINTS).toContain("(draft.providerShape === 'systemone' || draft.providerShape === 'systemone_chat' || m.decision === 'systemone_chat' || m.maxStateChars !== undefined) && (");
@@ -637,13 +653,13 @@ describe('ModelRolesSection — Apply seats to existing sessions (2026-09-28)', 
 
   it('seatApplySummaryLines names the seat, the cleared / kept overrides, the re-stamped / explicit sessions and the preference split', () => {
     const lines = seatApplySummaryLines({
-      dryRun: true, seat: 'exampleorg-litellm:api-optimize-glm-5.3', at: '2026-09-28T12:00:00.000Z',
+      dryRun: true, seat: 'my-proxy:api-optimize-glm-5.3', at: '2026-09-28T12:00:00.000Z',
       projects: { cleared: 5, kept: 1, rows: [] },
       sessions: { restamped: 55, explicit: 2, alreadyOnSeat: 3, rows: [] },
       prefs: { explicit: 1, ignored: 4, rows: [] },
       errors: [],
     });
-    expect(lines[0]).toBe('Seat: exampleorg-litellm:api-optimize-glm-5.3');
+    expect(lines[0]).toBe('Seat: my-proxy:api-optimize-glm-5.3');
     expect(lines[1]).toContain('5 overrides to clear');
     expect(lines[1]).toContain('1 human / registry pick left alone');
     expect(lines[2]).toContain('55 live sessions to re-stamp');
@@ -678,5 +694,48 @@ describe('ModelRolesSection — Grounding seat (AGT-6, 2026-11-19)', () => {
 
   it('the api type carries inheritsFrom so the row can name the parent seat', () => {
     expect(API).toContain('inheritsFrom?: string;');
+  });
+
+  // 2026-11-24 (backend chat-agent/quick-lane-fast-model.ts): a Quick answers seat whose model thinks before every
+  // answer has its quick turns answered on a thinking-off model — and the seat SAYS so (never a silent swap).
+  it('the Quick answers seat names the model quick turns answer on, and why, when its own model always thinks first', () => {
+    expect(API).toContain('quickAnswersOn?: { model: string; reason: string };');
+    expect(SECTION).toContain('{role.quickAnswersOn && !dirty && (');
+    expect(SECTION).toContain('data-testid="seat-quick-answers-on"');
+    expect(SECTION).toContain('quick turns answer on {role.quickAnswersOn.model} — {role.quickAnswersOn.reason}');
+    expect(SECTION).toContain('QUICK_LANE_NO_THINK_DISABLED=1');
+  });
+});
+
+describe('ModelRolesSection — Endpoints & Decision gate declutter (2026-12-07)', () => {
+  it('supports mode="roles" (grouped seats, no Decision gate) and mode="decision" (summary strip + dedicated Decision gate view)', () => {
+    expect(SECTION).toContain("mode?: 'roles' | 'decision' | 'all';");
+    expect(SECTION).toContain('groupModelRoles(roles, { excludeKeys: [DECISION_ROLE_KEY] })');
+    expect(SECTION).toContain('data-testid={`role-group-${group.id}`}');
+    expect(SECTION).toContain('data-testid="decision-gate-summary"');
+    expect(SECTION).toContain('data-testid="open-decision-gate-tab"');
+    // Maintenance drawers start collapsed by default
+    expect(SECTION).toContain('const [providerKeysOpen, setProviderKeysOpen] = useState(false);');
+    expect(SECTION).toContain('const [seatApplyOpen, setSeatApplyOpen] = useState(false);');
+    expect(SECTION).toContain('const [notesOpen, setNotesOpen] = useState(false);');
+    expect(SECTION).toContain('data-testid="provider-keys-drawer"');
+    expect(SECTION).toContain('data-testid="seat-apply-drawer"');
+    expect(SECTION).toContain('data-testid="model-roles-notes"');
+  });
+
+  it('partitions Decision gate purposes into active vs collapsed retired/superseded drawers and collapses advanced matrices by default', () => {
+    expect(SECTION).toContain('partitionDecisionPurposes(');
+    expect(SECTION).toContain('data-testid="decision-modes-retired"');
+    expect(SECTION).toContain('data-testid="decision-readiness-retired"');
+    expect(SECTION).toContain('data-testid="decision-backends-retired"');
+    expect(SECTION).toContain('data-testid="toggle-decision-backends"');
+    expect(SECTION).toContain('data-testid="toggle-decision-registry"');
+    expect(SECTION).toContain('data-testid="toggle-registry-inactive"');
+    // Comparison table + Backends panel + Registry panel start collapsed by default
+    expect(SECTION).toContain('const [tableOpen, setTableOpen] = useState(false);');
+    expect(SECTION).not.toContain('const [tableOpen, setTableOpen] = useState(true);');
+    // DecisionRegistryRow carries optional retired & lifecycle fields for status badges
+    expect(API).toContain('retired?: { since: string; why: string; liftEnv: string; active: boolean } | null;');
+    expect(API).toContain("lifecycle?: { decision: 'retire' | 'shadow_review' | 'shadow'; reviewBy?: string; bar?: string; why: string };");
   });
 });

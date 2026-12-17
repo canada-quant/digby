@@ -85,6 +85,11 @@ describe('seat labels (owner 2026-09-15 — Digby / Double Checker / Triple Chec
     for (const label of Object.values(SEAT_LABELS)) expect(displayModelName(label)).toBe(label);
     expect(displayModelName('double checker')).toBe('Double Checker'); // canonical casing
     expect(isSeatLabel('Triple Checker')).toBe(true);
+    expect(isSeatLabel('Checker 1')).toBe(true);
+    expect(isSeatLabel('Researcher 2')).toBe(true);
+    expect(displayModelName('checker_1')).toBe('Checker 1');
+    expect(displayModelName('checker_3')).toBe('Checker 3');
+    expect(displayModelName('Researcher 2')).toBe('Researcher 2');
     expect(isSeatLabel('The Professor')).toBe(false);
     expect(isSeatLabel('')).toBe(false);
   });

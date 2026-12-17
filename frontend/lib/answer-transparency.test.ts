@@ -4,6 +4,7 @@ import { buildHowRows, transparencyLabel } from './answer-transparency';
 describe('transparencyLabel', () => {
   it('maps every check state onto the one pill', () => {
     expect(transparencyLabel({ kind: 'checked' }, 2, false)).toEqual({ label: 'Checked by 2 models', tone: 'ok' });
+    expect(transparencyLabel({ kind: 'consulted' }, 2, false)).toEqual({ label: 'Researched by 2 models', tone: 'ok' });
     expect(transparencyLabel({ kind: 'checking' }, 2, false)).toEqual({ label: 'Checking…', tone: 'spin' });
     expect(transparencyLabel({ kind: 'updated', changed: ['a'] }, 2, false)).toEqual({ label: 'Updated · 1 correction', tone: 'updated' });
     expect(transparencyLabel({ kind: 'updated', changed: ['a', 'b'] }, 2, false)?.label).toBe('Updated · 2 corrections');
@@ -64,5 +65,82 @@ describe('buildHowRows', () => {
     expect(buildHowRows({ models: { digby: {} }, modelLabels: { digby: 'Digby (custom)' } }, null)[0].name).toBe('Digby');
     const rows = buildHowRows({ models: { digby: {} }, modelLabels: { digby: 'Digby (custom)' } }, null, { showModels: true });
     expect(rows[0].name).toBe('Digby (custom)');
+  });
+
+  it('renders dynamic autonomous checker_1..N cards in numeric order, hiding raw vendor ids from non-admins', () => {
+    const dynamicMeta = {
+      mode: 'deep_research',
+      models: {
+        digby: { response: 'Synthesized report', time: 14000, modelUsed: 'kimi-k3', webSearchUsed: true },
+        checker_3: { response: 'Third research report', time: 18500, modelUsed: 'exampleorg:qwen3.6-27b', webSearchUsed: false },
+        checker_1: { response: 'First research report', time: 12000, modelUsed: 'deepseek-flash', toolCalls: [{ name: 'search_engine' }] },
+        checker_2: { response: 'Second research report', time: 16000, modelUsed: 'glm-5.3', webSearchUsed: true },
+      },
+      modelLabels: {
+        digby: 'Digby',
+        checker_1: 'Researcher 1',
+        checker_2: 'Researcher 2',
+        checker_3: 'Qwen Vendor Leak Attempt',
+      },
+    };
+    const userRows = buildHowRows(dynamicMeta, null);
+    expect(userRows.map((r) => [r.n, r.seat, r.name, r.role])).toEqual([
+      [1, 'digby', 'Digby', 'wrote the answer'],
+      [2, 'checker_1', 'Researcher 1', 'researched independently'],
+      [3, 'checker_2', 'Researcher 2', 'researched independently'],
+      [4, 'checker_3', 'Researcher 3', 'researched independently'],
+    ]);
+    expect(userRows.every((r) => r.model === undefined)).toBe(true);
+    expect(JSON.stringify(userRows.map(({ response: _r, ...rest }) => rest))).not.toMatch(/kimi|deepseek|glm|qwen/i);
+    expect(transparencyLabel(null, userRows.length, false)).toEqual({ label: 'Checked by 4 models', tone: 'ok' });
+
+    const adminRows = buildHowRows(dynamicMeta, null, { showModels: true });
+    expect(adminRows.map((r) => r.model)).toEqual([
+      'kimi-k3 · web search',
+      'deepseek-flash · web search',
+      'glm-5.3 · web search',
+      'exampleorg:qwen3.6-27b',
+    ]);
+  });
+
+  it('renders non-admin minimal-view anonymized m1..mN maps accurately with webSearchUsed and multi-model count', () => {
+    const anonChecked = {
+      mode: 'thinking',
+      models: {
+        m1: { webSearchUsed: true },
+        m2: { webSearchUsed: true },
+        m3: { webSearchUsed: false },
+      },
+    };
+    const checkedRows = buildHowRows(anonChecked, { kind: 'checked' });
+    expect(checkedRows.map((r) => [r.n, r.seat, r.name, r.note])).toEqual([
+      [1, 'digby', 'Digby', 'Searched the web before answering.'],
+      [2, 'checker_1', 'Checker 1', 'Checked independently with web search.'],
+      [3, 'checker_2', 'Checker 2', 'Checked independently.'],
+    ]);
+    expect(checkedRows.every((r) => r.model === undefined)).toBe(true);
+    expect(transparencyLabel({ kind: 'checked' }, checkedRows.length, false)).toEqual({
+      label: 'Checked by 3 models',
+      tone: 'ok',
+    });
+
+    const anonDeep = {
+      mode: 'deep_research',
+      models: {
+        m1: { webSearchUsed: true },
+        m2: { webSearchUsed: true },
+        m3: { webSearchUsed: true },
+      },
+    };
+    const deepRows = buildHowRows(anonDeep, null);
+    expect(deepRows.map((r) => [r.n, r.seat, r.name, r.role])).toEqual([
+      [1, 'digby', 'Digby', 'wrote the answer'],
+      [2, 'checker_1', 'Researcher 1', 'researched independently'],
+      [3, 'checker_2', 'Researcher 2', 'researched independently'],
+    ]);
+    expect(transparencyLabel(null, deepRows.length, false)).toEqual({
+      label: 'Checked by 3 models',
+      tone: 'ok',
+    });
   });
 });

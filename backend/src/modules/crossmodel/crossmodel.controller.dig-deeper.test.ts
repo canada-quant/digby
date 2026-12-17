@@ -178,7 +178,7 @@ describe('early header flush (design §5 step 0)', () => {
 describe('Dig deeper — escalationOf', () => {
   const assistantRow = (metadata: any, createdAt = new Date()) => ({ id: MSG, chatId: CHAT, role: 'assistant', metadata, createdAt });
 
-  it('an unchecked (L1) answer → the VERIFY rung: mode thinking, the ORIGINAL question, escalation {ofMessageId, rung verify}, routingSource escalation, no router, no label window, the escalated label written', async () => {
+  it('an unchecked (L1) answer → 1-step RESEARCH rung: mode deep_research, the ORIGINAL question, escalation {ofMessageId, rung research}, routingSource escalation, no router, no label window, quota reserved, the escalated label written', async () => {
     mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking', depth: { plan: { preset: 'single_thinking', spawnChecker: false }, decision: { id: 'cp-9', answers: { depth: { type: 'choice', choice: 'ordinary', confidence: 0.6, probabilities: {} } }, mode: 'shadow' } } }));
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'Dig deeper', mode: 'auto', chatId: CHAT, escalationOf: MSG, modeSource: 'picked' } }), res, jest.fn());
@@ -186,11 +186,11 @@ describe('Dig deeper — escalationOf', () => {
     expect(mockRoute).not.toHaveBeenCalled();
     expect(mockShadow).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).toHaveBeenCalledTimes(1);
-    expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'thinking', message: ORIGINAL_Q, chatId: CHAT, escalation: { ofMessageId: MSG, rung: 'verify' }, routingSource: 'escalation' });
+    expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ mode: 'deep_research', message: ORIGINAL_Q, chatId: CHAT, escalation: { ofMessageId: MSG, rung: 'research' }, routingSource: 'escalation' });
     expect(mockStartDetachedChatRun.mock.calls[0][0].routing).toBeUndefined();
     expect(mockLabelEscalated).toHaveBeenCalledTimes(1);
-    expect(mockLabelEscalated.mock.calls[0][0]).toMatchObject({ rung: 'verify', sessionId: CHAT, decisionStash: { id: 'cp-9' } });
-    expect(mockReserve).not.toHaveBeenCalled(); // verify is not a council rung
+    expect(mockLabelEscalated.mock.calls[0][0]).toMatchObject({ rung: 'research', sessionId: CHAT, decisionStash: { id: 'cp-9' } });
+    expect(mockReserve).toHaveBeenCalledWith('u1');
   });
 
   it('audit 2026-10-03: a tap on a chat the caller cannot WRITE is refused before the answer row is read or any label is written', async () => {
@@ -241,12 +241,14 @@ describe('Dig deeper — escalationOf', () => {
     expect(mockReserve).not.toHaveBeenCalled();
     expect(mockLabelEscalated).not.toHaveBeenCalled();
     expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
-    // a VERIFY rung never consults the allowance (no council)
+    // 1-step Dig deeper: an L1 answer also escalates straight to research and respects the allowance
     mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking' }));
-    await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'x', mode: 'thinking', chatId: CHAT, escalationOf: MSG } }), mkRes(), jest.fn());
+    const res2 = mkRes();
+    await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'x', mode: 'thinking', chatId: CHAT, escalationOf: MSG } }), res2, jest.fn());
     await flush();
-    expect(mockAllowance).toHaveBeenCalledTimes(1);
-    expect(mockStartDetachedChatRun).toHaveBeenCalledTimes(1);
+    expect(events(res2).find((e: any) => e.type === 'error')?.data.code).toBe('ESCALATION_QUOTA');
+    expect(mockAllowance).toHaveBeenCalledTimes(2);
+    expect(mockStartDetachedChatRun).not.toHaveBeenCalled();
   });
 
   it('a research-rung tap that passed the allowance but LOSES the reserve race is still refused (RATE_LIMIT_DEEP_RESEARCH), no run starts', async () => {

@@ -14,15 +14,19 @@
  */
 
 import { recordLoopMetric } from './loop-metrics.service';
-import { purposeRetiredOnHumanTurns } from './decision-gate-modes';
+import { humanRetireLiftEnv, humanTurnRetireDisabled, purposeRetired, purposeRetiredOnHumanTurns } from './decision-gate-modes';
 import type { DecisionPurpose } from './decision-gate';
 
 /** The loop_metrics kind (literal: partial LOOP_METRIC_KINDS mocks in the consumers' suites cannot drop it). */
 export const DECISION_ASK_RETIRED_KIND = 'decision_ask_retired';
 
+const envOn = (v: string | undefined): boolean => /^(1|true|yes)$/i.test(String(v ?? '').trim());
+
 export function skipRetiredHumanAsk(purpose: DecisionPurpose, opts: { site: string; segment?: string; sessionId?: string }): boolean {
   try {
-    if (!purposeRetiredOnHumanTurns(purpose)) return false;
+    const retired = purposeRetiredOnHumanTurns(purpose)
+      || (purposeRetired(purpose) && !humanTurnRetireDisabled() && !envOn(process.env[humanRetireLiftEnv(purpose)]));
+    if (!retired) return false;
     recordLoopMetric({
       kind: DECISION_ASK_RETIRED_KIND,
       ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),

@@ -93,6 +93,8 @@ export const STATUS = {
     stalled: (who: string) => `${who} stopped responding — giving it a fresh start…`,
     /** …or it only kept THINKING — no search, no answer — past the reasoning-only bound (review 2026-10-20). */
     stuckThinking: (who: string) => `${who} got stuck thinking — giving it a fresh start…`,
+    autonomousStart: (n: number) => (n > 1 ? `Digby and ${n} independent researchers are digging in parallel…` : 'Digby and an independent researcher are digging in parallel…'),
+    collecting: (n: number) => (n > 1 ? `Waiting for ${n} researchers to finish up before combining findings…` : 'Waiting for the researcher to finish up before combining findings…'),
   },
   // ── A helper Digby called in mid-answer (chat-agent/call-in.ts, roster 2026-10-06 D-2) ──
   callIn: {

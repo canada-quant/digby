@@ -193,7 +193,7 @@ describe('search-force removal (owner 2026-09-03)', () => {
   // predecessor suite carried (jest's 5s default races parallel workers).
   jest.setTimeout(30000);
 
-  it('(a) NO harness search fires — orchestrator and checker start immediately, run completes', async () => {
+  it('(a) NO harness search fires — orchestrator starts immediately with autonomous consult_checkers offered, run completes', async () => {
     const t0 = Date.now();
     const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-sd-a', sessionId: null });
     expect(key).toBe('chat:chat-sd-a');
@@ -201,11 +201,14 @@ describe('search-force removal (owner 2026-09-03)', () => {
     subscribeRun(key!, e => events.push(e));
 
     await waitFor(() => mockRunCodingAgent.mock.calls.length > 0);
-    await waitFor(() => mockRunChatWorker.mock.calls.length > 0);
     expect(Date.now() - t0).toBeLessThan(5000); // nothing serialized behind any search
     await waitFor(() => !isRunActive(key!), 20000);
     await new Promise(r => setTimeout(r, 50)); // let stray fire-and-forgets settle
     expect(mockSearch).not.toHaveBeenCalled(); // the chat lane owns no harness search anymore
+    // Automatic hardcoded Double Checker is deprecated: lead decides autonomously via consult_checkers.
+    expect(mockRunChatWorker).not.toHaveBeenCalled();
+    const extraNames = (mockRunCodingAgent.mock.calls[0][0].extraTools ?? []).map((t: any) => t?.schema?.function?.name);
+    expect(extraNames).toContain('consult_checkers');
     expect(events.some(e => e.type === 'complete')).toBe(true);
     expect(persistedAssistantContent('chat-sd-a')).toContain('A'.repeat(100));
   });
@@ -240,15 +243,15 @@ describe('search-force removal (owner 2026-09-03)', () => {
     expect(doctrine).toContain('[FOLLOWUPS]\\n- q1\\n- q2\\n[/FOLLOWUPS]');
     expect(doctrine).toContain('ONE action chip');
     expect(doctrine).not.toContain('follow-up questions inside a');
-    // Order: the playbook sits after the connected-apps block and before the cross-check note.
+    // Order: the playbook sits after the connected-apps block and before the autonomous checker block.
     const apps = doctrine.indexOf('## Your connected apps');
     const playbook = doctrine.indexOf('## Doing things for the user');
     const offers = doctrine.indexOf('## Offer the next step');
-    const crossCheck = doctrine.indexOf('[PARALLEL CROSS-CHECK IN PROGRESS]');
+    const checkers = doctrine.indexOf('## Independent Checker Models (`consult_checkers`)');
     expect(apps).toBeGreaterThan(-1);
     expect(playbook).toBeGreaterThan(apps);
     expect(offers).toBeGreaterThan(playbook);
-    expect(crossCheck).toBeGreaterThan(offers);
+    expect(checkers).toBeGreaterThan(offers);
   });
 
   it('(g2) an ANONYMOUS run gets the no-account-tools variants (never pretends to save/schedule/remember)', async () => {
@@ -264,7 +267,13 @@ describe('search-force removal (owner 2026-09-03)', () => {
     expect(doctrine).toContain('no action chips');
   });
 
-  it('(c) the L2 checker runs as a FULL autonomous peer (deepseek-flash, 8 steps, web tools, max thinking)', async () => {
+  it('(c) when the lead invokes consult_checkers, the peer runs as a FULL autonomous peer (deepseek-flash, peerResearch:true, web/Python tools, interactive high thinking)', async () => {
+    mockRunCodingAgent.mockImplementationOnce(async (input: any) => {
+      const consult = (input.extraTools ?? []).find((t: any) => t?.schema?.function?.name === 'consult_checkers');
+      expect(consult).toBeTruthy();
+      await consult.execute({ checks: [{ model: 'auto', mode: 'independent', brief: 'Verify the claim' }] });
+      return { finalText: 'A'.repeat(500) };
+    });
     mockRunChatWorker.mockImplementation(async () => ({
       finalText: 'PEER-DRAFT',
       parts: [{ type: 'tool_call', name: 'search_engine', args: { query: 'x' } }],
@@ -274,69 +283,51 @@ describe('search-force removal (owner 2026-09-03)', () => {
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => !isRunActive(key!), 20000);
 
-    const checkerCall = mockRunChatWorker.mock.calls.find(([i]: any[]) => !String(i.userMessage).includes('YOUR DRAFT ANSWER'));
+    const checkerCall = mockRunChatWorker.mock.calls[0];
     expect(checkerCall).toBeTruthy();
     const [input, role] = checkerCall!;
     expect(role).toBe('cross_checker');
-    expect(input.model).toBe('deepseek-flash'); // V4.1 Flash cutover 2026-09-10 (deepseek-v4-pro 2026-09-03 → 09-10; glm-5.2 one-shot before)
-    // FULL peer: role-default step budget from chatProfile('thinking') — never
-    // the one-shot maxSteps:1 drafter — under the raised soft deadline.
-    expect(input.profile.maxSteps).toBe(8);
-    expect(input.profile.runDeadlineMs).toBe(CROSS_CHECK_SOFT_MS);
+    expect(input.peerResearch).toBe(true);
+    expect(input.model).toBe('deepseek-flash');
+    expect(input.profile.maxSteps).toBe(10);
     expect(CROSS_CHECK_SOFT_MS).toBe(300_000);
-    // Web tools ON (no gateway-down muzzle), full-depth reasoning.
     expect(input.noWebTools).toBeUndefined();
-    expect(input.providerExtra).toEqual({ reasoning_effort: 'max', thinking: { type: 'enabled' } });
-    // Autonomy doctrine: its own tools, honest grounding, no user interaction,
-    // and ZERO one-shot/pre-run-search wording.
+    expect(input.providerExtra).toEqual({ reasoning_effort: 'high', thinking: { type: 'enabled' } });
+    expect(input.effortCap).toBe('high');
     const doctrine = String(input.doctrineOverride);
-    expect(doctrine).toContain('independent CROSS-CHECKER');
-    expect(doctrine).toContain('your OWN live web tools');
-    expect(doctrine).toContain('state your grounding honestly');
-    expect(doctrine).toContain('CANNOT ask the user');
-    // Artifact grounding (ticket ce9ee48d): the phantom-recap defense rides in
-    // EVERY L2 checker doctrine, not just supervisor chats.
+    expect(doctrine).toContain('Checker 1');
+    expect(doctrine).toContain('run_python');
     expect(doctrine).toContain('ARTIFACT GROUNDING');
     expect(doctrine).toContain('not present in my provided context');
-    expect(doctrine).not.toContain('ALREADY RUN');
-    expect(doctrine).not.toContain('UNVERIFIED');
-    expect(doctrine).not.toContain('no tool calls are needed');
 
-    // The card is honest telemetry: the peer fired a web tool → webSearchUsed.
     const complete = events.find(e => e.type === 'complete')!.data;
-    // Owner 2026-09-15: the checker's card is the DOUBLE CHECKER seat's card.
-    expect(complete.models.double_checker).toBeTruthy();
-    expect(complete.models.double_checker.webSearchUsed).toBe(true);
-    expect(complete.models.double_checker.modelUsed).toBe('deepseek-flash');
-    expect(complete.models.deepseek).toBeUndefined(); // no vendor-keyed cards anymore
-    expect(complete.models.glm).toBeUndefined(); // the Triple Checker is not in the L2 lineup
-    expect(complete.models.triple_checker).toBeUndefined();
+    expect(complete.models.checker_1).toBeTruthy();
+    expect(complete.models.checker_1.webSearchUsed).toBe(true);
+    expect(complete.models.checker_1.modelUsed).toBe('deepseek-flash');
+    expect(complete.models.deepseek).toBeUndefined();
   });
 
-  it("(c2) a peer that never fired a web tool gets webSearchUsed:false — the flag is real usage, not the old forced-SERP claim", async () => {
+  it("(c2) a consulted peer that never fired a web tool gets webSearchUsed:false — the flag is real usage, not a hardcoded claim", async () => {
+    mockRunCodingAgent.mockImplementationOnce(async (input: any) => {
+      const consult = (input.extraTools ?? []).find((t: any) => t?.schema?.function?.name === 'consult_checkers');
+      await consult.execute({ checks: [{ model: 'auto', mode: 'independent' }] });
+      return { finalText: 'A'.repeat(500) };
+    });
     mockRunChatWorker.mockImplementation(async () => ({ finalText: 'MEMORY-DRAFT', parts: [] }));
     const key = await startDetachedChatRun({ message: 'the question', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-sd-c2', sessionId: null });
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => !isRunActive(key!), 20000);
     const complete = events.find(e => e.type === 'complete')!.data;
-    expect(complete.models.double_checker.webSearchUsed).toBe(false);
+    expect(complete.models.checker_1.webSearchUsed).toBe(false);
   });
 
-  it('(d) a router-classified SIMPLE question proceeds without the checker draft and skips the step-0 reconcile wait', async () => {
-    // The checker draft never arrives within the test…
-    mockRunChatWorker.mockImplementation(async () => new Promise(() => {}));
+  it('(d) a simple question answers directly without spawning any hardcoded parallel checker', async () => {
     const t0 = Date.now();
-    // 'What is the capital of France?' — the auto router's existing heuristic
-    // classifies this as single_thinking (SIMPLE): the run must NOT wait the
-    // 60s step-0 late-wait (nor the 75s soft deadline) for the missing draft.
     const key = await startDetachedChatRun({ message: 'What is the capital of France?', mode: 'thinking' as const, userId: 'u1', chatId: 'chat-sd-d', sessionId: null });
     await waitFor(() => !isRunActive(key!), 20000);
     expect(Date.now() - t0).toBeLessThan(20000);
-    // No reconcile pass (the second worker call shape) — the only worker
-    // invocation is the still-pending checker itself.
-    expect(mockRunChatWorker).toHaveBeenCalledTimes(1);
-    expect(String(mockRunChatWorker.mock.calls[0][0].userMessage)).not.toContain('YOUR DRAFT ANSWER');
+    expect(mockRunChatWorker).not.toHaveBeenCalled();
     expect(persistedAssistantContent('chat-sd-d')).toContain('A'.repeat(100));
   });
 
@@ -373,7 +364,7 @@ describe('search-force removal (owner 2026-09-03)', () => {
     expect(mockRunChatWorker).not.toHaveBeenCalled();
   });
 
-  it('(e3) kill switch MACHINE_TURN_CROSSCHECK_ENABLED=1 restores the checker on hook/agent-origin turns (machineWake still skips)', async () => {
+  it('(e3) machine/agent turns never auto-spawn a checker or receive consult_checkers', async () => {
     process.env.MACHINE_TURN_CROSSCHECK_ENABLED = '1';
     try {
       const key = await startDetachedChatRun({
@@ -381,7 +372,9 @@ describe('search-force removal (owner 2026-09-03)', () => {
         messageOrigin: 'agent', userTurnAt: new Date(),
       });
       await waitFor(() => !isRunActive(key!));
-      expect(mockRunChatWorker).toHaveBeenCalled();
+      expect(mockRunChatWorker).not.toHaveBeenCalled();
+      const extraNames = (mockRunCodingAgent.mock.calls.at(-1)?.[0]?.extraTools ?? []).map((t: any) => t?.schema?.function?.name);
+      expect(extraNames).not.toContain('consult_checkers');
     } finally {
       delete process.env.MACHINE_TURN_CROSSCHECK_ENABLED;
     }

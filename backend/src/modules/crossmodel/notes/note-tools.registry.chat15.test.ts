@@ -51,6 +51,6 @@ describe('note tools in the run registry', () => {
   it('the agent routes a note call to the notes executor and filters the tools per run', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'coding', 'agent.ts'), 'utf8');
     expect(src).toMatch(/if \(isNoteToolName\(tc\.name\)\) \{\s*const \{ executeNoteTool \} = await import\('\.\.\/notes\/note-tools'\);/);
-    expect(src).toContain('offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null });');
+    expect(src).toContain('offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });');
   });
 });

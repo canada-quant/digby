@@ -19,6 +19,8 @@ const mockPrisma: any = {
     // count; a bare where is the total. Default: 1 prior human message + the
     // current row, nothing machine (parity with the 1-message ctx mocks below).
     count: jest.fn(async ({ where }: any) => (where?.OR ? 0 : 2)),
+    findUnique: jest.fn(async () => null),
+    update: jest.fn(async () => ({})),
   },
   crossModelChat: {
     update: jest.fn(async () => ({})),
@@ -156,6 +158,7 @@ jest.mock('../memory/context-store', () => ({
 }));
 jest.mock('../model-endpoints/model-catalog', () => ({
   __esModule: true,
+  ...jest.requireActual('../model-endpoints/model-catalog'),
   listChatModelCatalog: jest.fn(async () => [
     // A minimal catalog: the built-ins + the homelab ghost designation target.
     { spec: 'homelab:abliterated-llama-70b', name: 'Abliterated Llama 70B', source: 'registry', family: 'other', tier: 'standard', vision: false, contextChars: null, maxTools: null, priceIn: null, priceOut: null, frontier: false, autoEligible: true, servable: true, thinkingOff: false },
@@ -3402,7 +3405,7 @@ describe('orchestrator empty-output handling (feedback 5f22a689: Kimi K3 returne
             conversationHistory: [{ role: 'user', content: 'earlier' }],
             projectId: null,
           }));
-          const key = await startDetachedChatRun({ ...OWNER, chatId });
+          const key = await startDetachedChatRun({ ...OWNER, chatId, escalation: { ofMessageId: 'm0', rung: 'verify' } });
           await waitFor(() => !isRunActive(key!));
         }));
       } finally {
@@ -4177,7 +4180,7 @@ describe('full-peer cross-checker gate (owner 2026-09-03)', () => {
     mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'Fleet Supervisor', isSupervisor: true, userId: 'u1' }));
     const key = await startDetachedChatRun({
       ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-gate-sup', sessionId: null,
-      messageOrigin: 'user', userTurnAt: new Date(),
+      messageOrigin: 'user', userTurnAt: new Date(), escalation: { ofMessageId: 'm0', rung: 'verify' },
     });
     await waitFor(() => !isRunActive(key!));
 
@@ -4191,12 +4194,13 @@ describe('full-peer cross-checker gate (owner 2026-09-03)', () => {
     expect(orch.profile.maxSteps).toBe(24);
   });
 
-  it('a plain (non-supervisor) L2 user turn gets the peer checker with the stock 8-step chat profile orchestrator', async () => {
+  it('a plain (non-supervisor) L2 user turn offers autonomous consult_checkers (no hardcoded parallel Double Checker) on the stock 8-step chat profile orchestrator', async () => {
     const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-gate-plain', sessionId: null });
     await waitFor(() => !isRunActive(key!));
-    const checkerCall = workerMock.mock.calls.find(([i]: any[]) => !String(i.userMessage).includes('YOUR DRAFT ANSWER'));
-    expect(checkerCall).toBeTruthy();
-    expect(agentMock.mock.calls.at(-1)?.[0].profile.maxSteps).toBe(8);
+    expect(workerMock).not.toHaveBeenCalled();
+    const orch = agentMock.mock.calls.at(-1)?.[0];
+    expect(orch.profile.maxSteps).toBe(8);
+    expect((orch.extraTools ?? []).some((t: any) => t?.schema?.function?.name === 'consult_checkers')).toBe(true);
   });
 
   it('L1 (single_thinking) never spawns the checker', async () => {
@@ -4230,7 +4234,7 @@ describe('text-only peer image parity (owner 2026-09-03 — shared glm-5.3-flash
     mockDescribeImage.mockImplementation(async () => 'A screenshot of the Digby settings page.');
     const key = await startDetachedChatRun({
       ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-img-a', sessionId: null,
-      userImages: [IMG],
+      userImages: [IMG], escalation: { ofMessageId: 'm0', rung: 'verify' },
     });
     await waitFor(() => !isRunActive(key!));
 
@@ -4258,7 +4262,7 @@ describe('text-only peer image parity (owner 2026-09-03 — shared glm-5.3-flash
     mockDescribeImage.mockImplementation(async () => { throw new Error('vision endpoint down'); });
     const key = await startDetachedChatRun({
       ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-img-b', sessionId: null,
-      userImages: [IMG],
+      userImages: [IMG], escalation: { ofMessageId: 'm0', rung: 'verify' },
     });
     await waitFor(() => !isRunActive(key!));
     const checker = workerMock.mock.calls.find(([i]: any[]) => !String(i.userMessage).includes('YOUR DRAFT ANSWER'))![0];
@@ -4267,7 +4271,7 @@ describe('text-only peer image parity (owner 2026-09-03 — shared glm-5.3-flash
   });
 
   it('without images the describe hop never fires and no block is injected', async () => {
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-img-c', sessionId: null });
+    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-img-c', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     await waitFor(() => !isRunActive(key!));
     expect(mockDescribeImage).not.toHaveBeenCalled();
     const checker = workerMock.mock.calls.find(([i]: any[]) => !String(i.userMessage).includes('YOUR DRAFT ANSWER'))![0];
@@ -5913,7 +5917,7 @@ describe('shared turn spend ledger (WI-D — the Double Checker is metered into 
   });
 
   it('an L2 user turn threads ONE ledger to the lead and the checker and writes ONE run_spend naming both models, stamped profile chat', async () => {
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ledger-l2', sessionId: null });
+    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ledger-l2', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     await waitFor(() => !isRunActive(key!));
     await waitFor(() => mockRecordRunSpend.mock.calls.length > 0);
 
@@ -5980,7 +5984,7 @@ describe('shared turn spend ledger (WI-D — the Double Checker is metered into 
   });
 
   it('the L2 reconcile pass (the LEAD model re-run one-shot in the checker worker shape) is metered under seat "reconcile", never "cross_checker" (prod 2026-09-25: glm-5.3:[lead,cross_checker])', async () => {
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ledger-reconcile', sessionId: null });
+    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ledger-reconcile', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     await waitFor(() => !isRunActive(key!));
     await waitFor(() => mockRecordRunSpend.mock.calls.length > 0);
 
@@ -6009,7 +6013,7 @@ describe('shared turn spend ledger (WI-D — the Double Checker is metered into 
   it('checker-only usage is NOT dropped when the lead finishes first: the ledger waits for the checker\'s hold before writing', async () => {
     let workerDoneAt = 0;
     workerMock.mockImplementation(recordingWorker(250, () => { workerDoneAt = Date.now(); }));
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ledger-late', sessionId: null });
+    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ledger-late', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     await waitFor(() => !isRunActive(key!));
     await waitFor(() => mockRecordRunSpend.mock.calls.length > 0, 5000);
     expect(workerDoneAt).toBeGreaterThan(0);
@@ -6465,7 +6469,7 @@ describe('N4 checker-site router wiring (purpose checker_route — shadow never 
     delete process.env.DECISION_GATE_HUMAN_TURN_RETIRE_DISABLED;
     mockRecordLoopMetric.mockClear();
     mockDecide.mockResolvedValue(shadowResult());
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-retired', sessionId: null });
+    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-retired', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => events.some(e => e.type === 'complete'));
@@ -6480,7 +6484,7 @@ describe('N4 checker-site router wiring (purpose checker_route — shadow never 
   it('a human Level 2 turn fires decide(checker_route) beside the regex and NEVER awaits it: the checker spawns at effort max and the run completes while the gate is still pending; the recorder fires once with the turn\'s real facts when the decision settles', async () => {
     const d = deferred();
     mockDecide.mockReturnValue(d.promise);
-    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-shadow', sessionId: null });
+    const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-shadow', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
     const events: Array<{ type: string; data: any }> = [];
     subscribeRun(key!, e => events.push(e));
     await waitFor(() => events.some(e => e.type === 'complete'));
@@ -6535,7 +6539,7 @@ describe('N4 checker-site router wiring (purpose checker_route — shadow never 
     mockDecide.mockResolvedValue(shadowResult());
     (runCodingAgent as jest.Mock).mockResolvedValue({ finalText: '' });
     try {
-      await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-empty', sessionId: null });
+      await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-n4-empty', sessionId: null, escalation: { ofMessageId: 'm0', rung: 'verify' } });
       await waitFor(() => !isRunActive('chat:chat-n4-empty'));
       await waitFor(() => mockRecordCheckerOutcome.mock.calls.length > 0);
       expect(mockRecordCheckerOutcome).toHaveBeenCalledTimes(1);
@@ -8439,7 +8443,7 @@ describe('ghost mode routing + privacy (owner 2026-10-22)', () => {
     });
   });
 
-  it('a NON-ghost chat is untouched: the normal seats resolve (kimi-k3 lead) and the checker still runs', async () => {
+  it('a NON-ghost chat is untouched: the normal seats resolve (kimi-k3 lead) and autonomous consult_checkers is offered', async () => {
     setGhostDesignationForTests('homelab:abliterated-llama-70b');
     mockPrisma.crossModelChat.findUnique.mockImplementation(async () => ({ title: 'New Chat', isSupervisor: false, isProjectSupervisor: false, userId: 'u1', leadModel: null, projectId: null, ghostMode: false }));
     const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-plain-1', sessionId: null });
@@ -8447,8 +8451,8 @@ describe('ghost mode routing + privacy (owner 2026-10-22)', () => {
     await new Promise(r => setTimeout(r, 50));
     const orch = agentMock.mock.calls.at(-1)?.[0];
     expect(orch.model).toBe('kimi-k3');
-    // Non-ghost behaviour is PRESERVED: 'thinking' still spawns the Double Checker.
-    expect(workerMock).toHaveBeenCalled();
+    // Non-ghost behaviour: normal lineup with autonomous consult_checkers offered (ghost chat gets none).
+    expect((orch.extraTools ?? []).some((t: any) => t?.schema?.function?.name === 'consult_checkers')).toBe(true);
   });
 
   it('a ghost chat with NO designation keeps the normal lineup (never a throw) and skips the extractors', async () => {

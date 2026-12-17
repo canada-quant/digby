@@ -112,7 +112,7 @@ export function keyedProgress(key: ProgressKey, extra: Record<string, unknown> =
 }
 
 // ── check_state ──────────────────────────────────────────────────────────────
-export const CHECK_STATES = ['checking', 'checked', 'updated', 'interrupted', 'skipped'] as const;
+export const CHECK_STATES = ['checking', 'checked', 'consulted', 'updated', 'interrupted', 'skipped'] as const;
 export type CheckState = typeof CHECK_STATES[number];
 
 export interface CheckStatePayload { state: CheckState; changed?: string[]; revisionId?: string }
@@ -560,19 +560,17 @@ export function planLane(plan: { preset?: unknown; spawnChecker?: unknown; lane?
   return plan?.spawnChecker === true ? 'checked' : 'standard';
 }
 
-/** The rung after a lane (pure): quick / standard → 'verify' (the checked lane), checked → 'research', research → none. */
+/** The rung after a lane (pure): any non-research answer escalates in ONE step straight to 'research' (full autonomous multi-model deep research). */
 export function nextLaneRung(lane: DepthLane): NextRung | null {
   if (lane === 'research') return null;
-  if (lane === 'checked') return 'research';
-  return 'verify';
+  return 'research';
 }
 
 /**
  * The next rung NOT yet spent on a persisted assistant message (pure):
- *   - a council answer (preset deep_research / lane research, or a research escalation) has no next rung;
- *   - a checked answer (lane checked / checker spawned / thinking preset / a verify escalation) ⇒ research;
- *   - an unchecked answer (lane quick / standard) ⇒ verify.
- * Reads metadata.depth first, then the legacy metadata.mode.
+ *   - a research / council / deeper-findings answer (or a message with a spent 'research' escalation) has no next rung;
+ *   - every other answer escalates directly in ONE click to 'research' (full multi-model autonomous research with all configured Checker models + full tools/context).
+ * Legacy 'verify' escalations remain readable on historical rows without blocking a 'research' escalation.
  */
 export function nextRungForMessage(metadata: unknown): NextRung | null {
   const meta = (metadata && typeof metadata === 'object') ? metadata as Record<string, any> : {};
@@ -584,35 +582,26 @@ export function nextRungForMessage(metadata: unknown): NextRung | null {
   // A rung still RUNNING is not spent, but a second tap on it would double-spend
   // the quota (audit 2026-09-26 routing-unify-4): refuse until it settles.
   if (escalations.some(e => e?.status === 'running')) return null;
+  const spent = (rung: NextRung) => escalations.some(e => e?.rung === rung && e?.status !== 'interrupted');
+  if (spent('research')) return null;
   if (!laneRungsDisabled()) {
-    const spentRung = (rung: NextRung) => escalations.some(e => e?.rung === rung && e?.status !== 'interrupted');
-    if (spentRung('research')) return null;
     const lane = depth?.plan ? planLane(depth.plan) : planLane({ preset: String(meta.mode ?? 'single_thinking'), spawnChecker: meta.mode === 'thinking' });
-    // A spent verify rung already ran the checked lane on this question.
-    return nextLaneRung(spentRung('verify') && (lane === 'quick' || lane === 'standard') ? 'checked' : lane);
+    return nextLaneRung(lane);
   }
   const preset: string = depth?.plan?.preset ?? String(meta.mode ?? 'single_thinking');
   if (preset === 'deep_research' || preset === 'deep_research_all') return null;
-  const spent = (rung: NextRung) => escalations.some(e => e?.rung === rung && e?.status !== 'interrupted');
-  if (spent('research')) return null;
-  const checked = depth?.plan ? depth.plan.spawnChecker === true : preset === 'thinking';
-  if (checked || spent('verify')) return 'research';
-  return 'verify';
+  return 'research';
 }
 
 /**
  * The rung the NEXT tap would run after THIS turn's plan (chip at finalize; pure).
- * `plan.council === 'background'` no longer counts as a council that RAN (audit
- * 2026-09-26 routing-unify-3: nothing in the harness consumes it, so a gate_act
- * research_request used to lose the Dig-deeper chip AND get no council); only
- * the L3 preset or a research escalation exhausts the ladder.
+ * Any non-research turn offers one-click 'research' (full autonomous multi-model Dig deeper).
  */
 export function nextRungForPlan(plan: Pick<DepthPlan, 'preset' | 'spawnChecker' | 'source' | 'council'> & { lane?: DepthPlan['lane'] }, escalationRung?: NextRung): NextRung | null {
   if (escalationRung === 'research') return null;
-  if (!laneRungsDisabled()) return nextLaneRung(escalationRung === 'verify' && planLane(plan) !== 'research' ? 'checked' : planLane(plan));
+  if (!laneRungsDisabled()) return nextLaneRung(planLane(plan));
   if (plan.preset === 'deep_research') return null;
-  if (plan.spawnChecker || escalationRung === 'verify') return 'research';
-  return 'verify';
+  return 'research';
 }
 
 /**
@@ -688,8 +677,8 @@ export function escalationPlan(rung: NextRung, stakesBoundMs: number): DepthPlan
 /** The harness note the escalation run's user message carries (never persisted as a user row). */
 export function escalationUserNote(rung: NextRung): string {
   return rung === 'research'
-    ? '[DIG DEEPER — the user asked for a deeper look at your earlier answer to this question. Lead the research council on it now: verify the earlier answer\'s key claims against primary sources, challenge its underlying assumptions (not just its facts), correct what was wrong, add what was missing. Write "Deeper findings" as a complete stand-alone answer.]'
-    : '[DIG DEEPER — the user asked for a second look at your earlier answer to this question. Re-verify its key claims with live evidence and the Double Checker\'s draft, correct what was wrong, add what was missing. Write "Deeper findings" as a complete stand-alone answer.]';
+    ? '[DIG DEEPER — the user asked for full multi-model autonomous research on this question. All configured independent models are running in parallel with full conversation context and full read/web/Python/file/connector tools right now. Conduct your own independent research, collect all teammates\' reports via collect_research_reports, verify key claims against primary sources, challenge underlying assumptions, correct what was wrong, and synthesize "Deeper findings" as a complete stand-alone answer.]'
+    : '[DIG DEEPER — the user asked for a deeper second look at your earlier answer to this question. Re-verify its key claims with live evidence and independent checker models, correct what was wrong, add what was missing. Write "Deeper findings" as a complete stand-alone answer.]';
 }
 
 

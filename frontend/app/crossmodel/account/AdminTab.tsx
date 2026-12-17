@@ -91,6 +91,7 @@ import {
 } from 'lucide-react';
 
 type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'workspaces' | 'licence' | 'phone' | 'work-sources';
+type EndpointsSubTab = 'endpoints' | 'roles' | 'plans' | 'decision';
 export type { AdminSection };
 
 export interface AdminTabProps {
@@ -111,6 +112,7 @@ export function AdminTab({
 }: AdminTabProps = {}) {
   const tWorkSync = useT('workSync');
   const [internalSection, setInternalSection] = useState<AdminSection>('overview');
+  const [endpointsTab, setEndpointsTab] = useState<EndpointsSubTab>('endpoints');
   const section = controlledSection ?? internalSection;
   const setSection = useCallback((next: AdminSection) => {
     setInternalSection(next);
@@ -714,7 +716,7 @@ export function AdminTab({
                   Deactivate <strong>{confirmDeactivateUser?.email}</strong>? They will be signed out of every
                   device immediately, their running work will be stopped, and they will not be able to sign in.
                   Their chats, messages and data are <strong>kept</strong> — you can reactivate the account at any time.
-                  {confirmDeactivateUser?.email?.toLowerCase() === users.find(x => x.role === 'ADMIN')?.email && (
+                  {confirmDeactivateUser?.role === 'ADMIN' && users.filter(x => x.role === 'ADMIN' && x.isActive).length <= 1 && (
                     <span className="mt-2 block text-xs text-warn-ink">
                       This is an administrator. If it is the last active one, the server will refuse.
                     </span>
@@ -816,7 +818,7 @@ export function AdminTab({
                 <AlertDialogAction
                   onClick={() => confirmDeleteUser && handleDeleteUser(confirmDeleteUser)}
                   disabled={!!confirmDeleteUser && deletingUserId === confirmDeleteUser.id}
-                  className="bg-destructive hover:bg-destructive/90 text-white gap-1.5"
+                  className="bg-destructive hover:bg-destructive/90 text-destructive-foreground gap-1.5"
                 >
                   {confirmDeleteUser && deletingUserId === confirmDeleteUser.id
                     ? <Loader2 className="size-3.5 animate-spin" />
@@ -874,7 +876,7 @@ export function AdminTab({
           </div>
 
           {/* Summary cards — RECORDED spend (loop_metrics run_spend rows) + truthful chat query count */}
-          <div className="grid grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
             <div className="rounded-lg border bg-card p-4 text-center">
               <div className="text-2xl font-bold tabular-nums text-success">${apiCosts.totalSpendUsd.toFixed(2)}</div>
               <div className="text-[10px] text-muted-foreground mt-1">Total Spend ({apiCosts.spendWindowDays}d recorded)</div>
@@ -1003,7 +1005,7 @@ export function AdminTab({
                   <DollarSign className="size-4 text-ink-2" />
                   Decision gate ({dg.windowDays}d)
                 </h3>
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
                   <div className="rounded-md bg-muted/40 p-3 text-center">
                     <div className="text-lg font-bold tabular-nums">{dg.totals.calls.toLocaleString()}</div>
                     <div className="text-[10px] text-muted-foreground">Decision calls{dg.totals.memoHits > 0 ? ` (+${dg.totals.memoHits.toLocaleString()} memo hits, free)` : ''}</div>
@@ -1029,7 +1031,7 @@ export function AdminTab({
                 {unbackfilled > 0 && (
                   <div className="text-[11px] text-muted-foreground">{unbackfilled.toLocaleString()} calls in this window carry no spend rows yet (history before the 2026-09-28 deploy) — run <code className="font-mono">scripts/framework-audit/backfill-decision-gate-spend.js --apply</code> via prodq.sh to mint them.</div>
                 )}
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <div className="text-[11px] font-medium mb-1">Per backend</div>
                     <table className="w-full text-[11px]">
@@ -1074,7 +1076,7 @@ export function AdminTab({
                     <div className="font-medium">What it replaced — an ESTIMATE, not a saving claim</div>
                     {dg.replaced.map(r => (
                       <div key={r.purpose} className="text-muted-foreground" title={r.basis}>
-                        <code className="font-mono">{r.purpose}</code>: {r.avoided.toLocaleString()} {r.unit}{r.avoided === 1 ? '' : 's'} × {r.meanRunUsd === null ? 'no comparable runs in the window' : `${fmtUsd(r.meanRunUsd)} mean run (n={r.runsSampled})`} {r.estimateUsd === null ? '' : `≈ ${fmtUsd(r.estimateUsd)}`}
+                        <code className="font-mono">{r.purpose}</code>: {r.avoided.toLocaleString()} {r.unit}{r.avoided === 1 ? '' : 's'} × {r.meanRunUsd === null ? 'no comparable runs in the window' : `${fmtUsd(r.meanRunUsd)} mean run (n=${r.runsSampled})`} {r.estimateUsd === null ? '' : `≈ ${fmtUsd(r.estimateUsd)}`}
                       </div>
                     ))}
                   </div>
@@ -1177,12 +1179,54 @@ export function AdminTab({
       )}
 
       {/* MODEL ENDPOINTS (Digby Edge — custom OpenAI-compatible registry)
-          + MODEL ROLES (which model serves each named seat of the experience) */}
+          + MODEL ROLES (which model serves each named seat of the experience)
+          + AI SERVING PLANS + DECISION GATE (advanced) */}
       {section === 'endpoints' && (
-        <div className="space-y-8">
-          <ModelEndpointsSection />
-          <ModelRolesSection />
-          <ServingPlansPanel />
+        <div className="space-y-6">
+          <div
+            role="tablist"
+            aria-label="Models and endpoints views"
+            data-testid="endpoints-subtabs"
+            className="flex flex-wrap items-center gap-1.5 border-b pb-3"
+          >
+            {([
+              { id: 'endpoints' as const, label: 'Endpoints', icon: Cable },
+              { id: 'roles' as const, label: 'Model roles', icon: Layers },
+              { id: 'plans' as const, label: 'Serving plans', icon: KeyRound },
+              { id: 'decision' as const, label: 'Decision gate', icon: ShieldCheck, badge: 'Advanced' },
+            ]).map(tab => {
+              const Icon = tab.icon;
+              const active = endpointsTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`endpoints-subtab-${tab.id}`}
+                  onClick={() => setEndpointsTab(tab.id)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
+                    active
+                      ? 'bg-brand-accent/15 text-brand-text border border-brand-accent/30'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-muted/60 border border-transparent',
+                  )}
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                  {tab.badge && (
+                    <Badge variant="outline" className="text-[10px] px-1.5 py-0 font-normal">
+                      {tab.badge}
+                    </Badge>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {endpointsTab === 'endpoints' && <ModelEndpointsSection />}
+          {endpointsTab === 'roles' && <ModelRolesSection mode="roles" onOpenDecisionGate={() => setEndpointsTab('decision')} />}
+          {endpointsTab === 'plans' && <ServingPlansPanel />}
+          {endpointsTab === 'decision' && <ModelRolesSection mode="decision" />}
         </div>
       )}
 
@@ -1248,7 +1292,7 @@ export function AdminTab({
               <h3 className="text-sm font-semibold">Deep Research Daily Limit</h3>
             </div>
             <p className="text-xs text-muted-foreground">
-              Max deep research (Patience 4) queries per user per day. Resets at midnight UTC.
+              Max deep research queries per user per day. Resets at midnight UTC.
             </p>
             <div className="flex items-center gap-3">
               <input type="number" min={0} max={1000} value={editLimit}

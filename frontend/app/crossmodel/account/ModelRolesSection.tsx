@@ -52,8 +52,8 @@ import {
 import {
   modelRolesApi, modelEndpointsApi, decisionGateApi, decisionBackendsApi, isChatCapableModel,
   type ModelRole, type ModelRoleTestResult, type ModelEndpoint, type ProviderKeyStatus, type BuiltInModelInfo, type FixedChain,
-  type DecisionModeConfig, type DecisionReadinessView, type DecisionBackendsView, type DecisionBackendsPatch, type DecisionBackendCandidate, type DecisionReadinessEntry,
-  type DecisionRegistryView, type DecisionRolloutView, type SeatApplyReport,
+  type DecisionModeConfig, type DecisionModeView, type DecisionReadinessView, type DecisionBackendsView, type DecisionBackendsPatch, type DecisionBackendCandidate, type DecisionReadinessEntry,
+  type DecisionRegistryRow, type DecisionRegistryView, type DecisionRolloutView, type SeatApplyReport,
 } from '@/lib/api/model-endpoints';
 import { sortRegistryRows, TIER_TITLE, type RegistrySortKey } from '@/lib/decision-registry';
 import {
@@ -61,7 +61,11 @@ import {
   fmtMetric, fmtMs, fmtPercent, isDecisionBackendsView, primaryChangesOnActPurposes, promotePatch, purposeKeys, purposeLabelFor, purposeView, readinessEntryMetrics,
   type BackendsDraft,
 } from '@/lib/decision-backends';
-import { Loader2, PlugZap, Check, X, UsersRound, KeyRound, LifeBuoy, Plus, Map, ChevronDown, ChevronRight, ToggleLeft, Scale, ArrowUpToLine, FlaskConical } from 'lucide-react';
+import {
+  classifyDecisionPurposeStatus, groupModelRoles, partitionDecisionPurposes, summarizeProviderKeys,
+  type DecisionPurposeStatusInfo,
+} from '@/lib/model-role-groups';
+import { Loader2, PlugZap, Check, X, UsersRound, KeyRound, LifeBuoy, Plus, Map, ChevronDown, ChevronRight, ToggleLeft, Scale, ArrowUpToLine, FlaskConical, SlidersHorizontal, BookOpen, ArrowRight } from 'lucide-react';
 import { ExpandableDataImage } from '@/components/ui/custom/prompt/expandable-data-image';
 import { AutoPoolsPanel } from './AutoPoolsPanel';
 import { ReflectionCouncilPanel } from './ReflectionCouncilPanel';
@@ -172,11 +176,21 @@ function SeatApplyPanel({ onApplied }: { onApplied: () => void }) {
 // The sort + tier copy live in lib/decision-registry.ts (pure, tested without rendering).
 
 function DecisionRegistryPanel({ view, onRollout }: { view: DecisionRegistryView; onRollout: (rollout: DecisionRolloutView) => void }) {
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [showInactive, setShowInactive] = useState(false);
   const [sortKey, setSortKey] = useState<RegistrySortKey>('tier');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [flipping, setFlipping] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
-  const rows = useMemo(() => sortRegistryRows(view.registry, sortKey, sortDir), [view.registry, sortKey, sortDir]);
+  const allRows = useMemo(() => sortRegistryRows(view.registry, sortKey, sortDir), [view.registry, sortKey, sortDir]);
+  const statusByPurpose = useMemo(() => {
+    const out: Record<string, DecisionPurposeStatusInfo> = {};
+    for (const r of view.registry) out[r.purpose] = classifyDecisionPurposeStatus(r.purpose, r);
+    return out;
+  }, [view.registry]);
+  const activeCount = useMemo(() => allRows.filter(r => statusByPurpose[r.purpose]?.active !== false).length, [allRows, statusByPurpose]);
+  const inactiveCount = allRows.length - activeCount;
+  const rows = useMemo(() => (showInactive ? allRows : allRows.filter(r => statusByPurpose[r.purpose]?.active !== false)), [allRows, showInactive, statusByPurpose]);
   const sw = view.rollout.switch;
   const st = view.rollout.state;
   const parked = Object.entries(st.parked).filter(([, p]) => Date.parse(p.until) > Date.now()).map(([k]) => k);
@@ -206,7 +220,18 @@ function DecisionRegistryPanel({ view, onRollout }: { view: DecisionRegistryView
   return (
     <div className="mt-2 rounded-lg border border-dashed p-2.5 space-y-1.5" data-testid="decision-gate-registry">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1 text-xs font-medium"><Map className="size-3.5 text-brand-accent" /> Decision roles registry + rollout automaton</span>
+        <button
+          type="button"
+          onClick={() => setPanelOpen(o => !o)}
+          aria-expanded={panelOpen}
+          data-testid="toggle-decision-registry"
+          className="inline-flex items-center gap-1 text-xs font-medium text-left hover:text-foreground"
+        >
+          {panelOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+          <Map className="size-3.5 text-brand-accent" />
+          <span>Rollout automaton &amp; full purpose registry</span>
+          <span className="text-[11px] font-normal text-muted-foreground ml-1">({activeCount} active · {inactiveCount} retired/superseded)</span>
+        </button>
         <Badge variant={sw.enabled ? 'default' : 'outline'} className={cn('text-[10px]', sw.enabled && 'bg-success text-success-foreground')} title={`SystemSetting decision_gate_auto_rollout (boot default ${sw.bootDefault ? 'ON' : 'OFF'}; since ${sw.since ?? 'never set'}${sw.updatedBy ? ` by ${sw.updatedBy}` : ''}). The worker cron decision-gate-rollout runs every ${sw.intervalMin} min and judges each readiness report once.`} data-testid="decision-rollout-switch">
           auto-rollout {sw.enabled ? 'ON' : 'OFF'}
         </Badge>
@@ -220,78 +245,97 @@ function DecisionRegistryPanel({ view, onRollout }: { view: DecisionRegistryView
           {sw.enabled ? 'Turn auto-rollout off' : 'Turn auto-rollout on'}
         </Button>
       </div>
-      <p className="text-[11px] text-muted-foreground">{view.tierRule}. A wrong act shows up as an auto-demote; a purpose auto-demoted twice in a week is parked for a week. Off purposes are never touched; a store row that says act for a code-capped purpose is reported here, never rewritten.</p>
-      <div className="overflow-x-auto">
-        <table className="w-full text-[11px]" data-testid="decision-registry-table">
-          <thead>
-            <tr className="text-left border-b">
-              <th className="py-1 pr-2">{header('label', 'Purpose')}</th>
-              <th className="py-1 pr-2">{header('tier', 'Tier')}</th>
-              <th className="py-1 pr-2">{header('effective', 'Now')}</th>
-              <th className="py-1 pr-2">{header('ready', 'Readiness')}</th>
-              <th className="py-1 pr-2 text-muted-foreground font-medium" title="Answered backend calls (memo hits excluded) and the recorded run_spend USD for this purpose over the last 24 h — Account → Admin → API costs has the full window.">24 h</th>
-              <th className="py-1 pr-2 text-muted-foreground font-medium">What act does</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(r => {
-              const readyNow = !!r.readiness?.ready && !r.readiness?.stale;
-              const isOpen = open === r.purpose;
-              return (
-                <Fragment key={r.purpose}>
-                  <tr className="border-b border-dashed align-top cursor-pointer hover:bg-muted/40" onClick={() => setOpen(isOpen ? null : r.purpose)} data-testid={`decision-registry-${r.purpose}`}>
-                    <td className="py-1 pr-2">
-                      <span className="font-medium">{purposeLabelFor(r.purpose, r.label)}</span>
-                      <code className="ml-1 font-mono text-[10px] text-muted-foreground">{r.purpose}</code>
-                      {r.parked && <Badge variant="outline" className="ml-1 text-[10px]" title={`Parked by the automaton until ${st.parked[r.purpose]?.until ?? '?'} (${st.parked[r.purpose]?.reason ?? 'repeated auto-demotes'}).`}>parked</Badge>}
-                      {r.actCap?.active && <Badge variant="outline" className="ml-1 text-[10px]" title={`Capped at shadow in code since ${r.actCap.since}: ${r.actCap.why} — lift with ${r.actCap.liftEnv}=1.`}>capped</Badge>}
-                      {r.retiredOnHumanTurns?.active && <Badge variant="outline" className="ml-1 text-[10px]" data-testid={`decision-registry-human-retired-${r.purpose}`} title={`Not asked on human turns since ${r.retiredOnHumanTurns.since}: ${r.retiredOnHumanTurns.why} — machine turns still ask. Restore with ${r.retiredOnHumanTurns.liftEnv}=1 (or ${r.retiredOnHumanTurns.globalLiftEnv}=1 for all).`}>human: retired</Badge>}
-                      {st.ownerAsks[r.purpose] && <Badge variant="outline" className="ml-1 text-[10px]" title={`Owner question ${st.ownerAsks[r.purpose].questionId} filed ${st.ownerAsks[r.purpose].at} — ready, needs the owner.`}>needs owner</Badge>}
-                    </td>
-                    <td className="py-1 pr-2"><Badge variant="outline" className="text-[10px]" title={`${TIER_TITLE[r.tier]} ${r.tierWhy}`}>tier {r.tier}</Badge></td>
-                    <td className="py-1 pr-2"><code className="font-mono" title={`from ${r.effectiveSource ?? '?'}${r.storeMode ? ` (store ${r.storeMode})` : ''}${r.primarySpec ? `; primary ${r.primarySpec}` : ''}`}>{r.effective ?? '?'}</code></td>
-                    <td className="py-1 pr-2">
-                      {r.readiness
-                        ? <Badge variant={readyNow ? 'default' : 'secondary'} className={cn('text-[10px]', readyNow && 'bg-success')} title={`${r.readiness.ready ? 'READY' : 'NOT READY'}${r.readiness.stale ? ' (stale)' : ''}${r.readiness.at ? ` — stamped ${r.readiness.at}` : ''}${r.readiness.reasons?.length ? ` — ${r.readiness.reasons.join('; ')}` : ''}${r.admission?.reason ? `\nadmission: ${r.admission.reason}` : ''}`}>{readyNow ? 'READY' : r.readiness.ready ? 'stale' : 'not ready'}</Badge>
-                        : <Badge variant="outline" className="text-[10px]" title={r.admission?.reason ?? 'no readiness stamp'}>no stamp</Badge>}
-                    </td>
-                    <td className="py-1 pr-2 tabular-nums whitespace-nowrap" data-testid={`decision-registry-cost-${r.purpose}`} title={typeof r.calls24h === 'number' ? `${r.calls24h} answered calls in 24 h; $${(r.costUsd24h ?? 0).toFixed(4)} recorded over ${r.pricedCalls24h ?? 0} priced calls` : 'cost readout needs the 2026-09-28 backend'}>
-                      {typeof r.calls24h === 'number' ? <>{r.calls24h.toLocaleString()} · <span className="text-success">${(r.costUsd24h ?? 0) >= 0.01 ? (r.costUsd24h ?? 0).toFixed(2) : (r.costUsd24h ?? 0).toFixed(4)}</span></> : <span className="text-muted-foreground">—</span>}
-                    </td>
-                    <td className="py-1 pr-2 text-muted-foreground max-w-[420px]">{r.actDoes}</td>
-                  </tr>
-                  {isOpen && (
-                    <tr className="border-b border-dashed bg-muted/20" data-testid={`decision-registry-detail-${r.purpose}`}>
-                      <td colSpan={6} className="py-1.5 px-2 space-y-0.5 text-muted-foreground">
-                        <div><span className="font-medium text-foreground">Decides:</span> {r.decides}</div>
-                        <div><span className="font-medium text-foreground">Consumer:</span> <code className="font-mono">{r.consumerSite}</code></div>
-                        <div><span className="font-medium text-foreground">Question:</span> <code className="font-mono">{r.question}</code> — {r.questionShape}, τ {r.defaultThreshold}</div>
-                        <div><span className="font-medium text-foreground">Harness label:</span> {r.harnessLabel}</div>
-                        <div><span className="font-medium text-foreground">Act bars:</span> labels ≥ {r.bars.minLabels} over ≥ {r.bars.minDays} d, act band n ≥ {r.bars.minActBandN} at precision ≥ {r.bars.minActBandPrecision}, AUROC ≥ {r.bars.minAuroc}, coverage@5% ≥ {r.bars.minCoverageAt5}{r.bars.controlGated ? ', control-gated (act-period floor turns)' : ''}</div>
-                        <div><span className="font-medium text-foreground">Why tier {r.tier}:</span> {r.tierWhy}</div>
-                        <div><span className="font-medium text-foreground">Kill switches:</span> {r.killSwitches.map(k => <code key={k} className="font-mono mr-1">{k}</code>)}</div>
-                        {r.ownerLock && <div><span className="font-medium text-foreground">Owner lock:</span> {r.ownerLock}</div>}
-                        {r.actCap && <div><span className="font-medium text-foreground">Act cap:</span> since {r.actCap.since} — {r.actCap.why} (lift: <code className="font-mono">{r.actCap.liftEnv}=1</code>{r.actCap.active ? '' : '; lifted on the answering backend'})</div>}
-                        {r.retiredOnHumanTurns && <div><span className="font-medium text-foreground">Human turns:</span> not asked since {r.retiredOnHumanTurns.since} — {r.retiredOnHumanTurns.why} ({r.retiredOnHumanTurns.sites}; lift: <code className="font-mono">{r.retiredOnHumanTurns.liftEnv}=1</code>{r.retiredOnHumanTurns.active ? '' : '; lifted on the answering backend'})</div>}
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      {(st.actions.length > 0 || parked.length > 0 || view.rollout.recentDemotes.length > 0) && (
-        <div className="rounded-md border p-2 space-y-0.5 text-[11px]" data-testid="decision-rollout-ledger">
-          <div className="font-medium">Automaton ledger</div>
-          {st.actions.slice(0, 8).map((a, i) => (
-            <div key={`${a.at}-${a.purpose}-${i}`} className="text-muted-foreground">{new Date(a.at).toLocaleString()} · <code className="font-mono">{a.purpose}</code> {a.from} → {a.to} ({a.reason}{a.by ? ` by ${a.by}` : ''})</div>
-          ))}
-          {view.rollout.recentDemotes.slice(0, 5).map((d, i) => (
-            <div key={`${d.at}-${d.purpose}-${i}`} className="text-muted-foreground">{new Date(d.at).toLocaleString()} · <code className="font-mono">{d.purpose}</code> auto-demoted ({d.outcome}{d.precision !== null ? `, precision ${d.precision}` : ''}{d.n !== null ? ` over n=${d.n}` : ''})</div>
-          ))}
-          {parked.length > 0 && <div className="text-muted-foreground">Parked: {parked.join(', ')}</div>}
+      {panelOpen && (
+        <div className="space-y-2 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-muted-foreground flex-1 min-w-0">{view.tierRule}. A wrong act shows up as an auto-demote; a purpose auto-demoted twice in a week is parked for a week. Off purposes are never touched; a store row that says act for a code-capped purpose is reported here, never rewritten.</p>
+            {inactiveCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowInactive(v => !v)}
+                aria-pressed={showInactive}
+                data-testid="toggle-registry-inactive"
+                className="text-[11px] text-brand-text hover:underline shrink-0"
+              >
+                {showInactive ? 'Hide retired & superseded' : `Show retired & superseded (${inactiveCount})`}
+              </button>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[11px]" data-testid="decision-registry-table">
+              <thead>
+                <tr className="text-left border-b">
+                  <th className="py-1 pr-2">{header('label', 'Purpose')}</th>
+                  <th className="py-1 pr-2">{header('tier', 'Tier')}</th>
+                  <th className="py-1 pr-2">{header('effective', 'Now')}</th>
+                  <th className="py-1 pr-2">{header('ready', 'Readiness')}</th>
+                  <th className="py-1 pr-2 text-muted-foreground font-medium" title="Answered backend calls (memo hits excluded) and the recorded run_spend USD for this purpose over the last 24 h — Account → Admin → API costs has the full window.">24 h</th>
+                  <th className="py-1 pr-2 text-muted-foreground font-medium">What act does</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(r => {
+                  const readyNow = !!r.readiness?.ready && !r.readiness?.stale;
+                  const isOpen = open === r.purpose;
+                  return (
+                    <Fragment key={r.purpose}>
+                      <tr className="border-b border-dashed align-top cursor-pointer hover:bg-muted/40" onClick={() => setOpen(isOpen ? null : r.purpose)} data-testid={`decision-registry-${r.purpose}`}>
+                        <td className="py-1 pr-2">
+                          <span className="font-medium">{purposeLabelFor(r.purpose, r.label)}</span>
+                          <code className="ml-1 font-mono text-[10px] text-muted-foreground">{r.purpose}</code>
+                          {r.retired?.active && <Badge variant="outline" className="ml-1 text-[10px] text-muted-foreground" title={`Retired since ${r.retired.since}: ${r.retired.why}`}>retired</Badge>}
+                          {r.parked && <Badge variant="outline" className="ml-1 text-[10px]" title={`Parked by the automaton until ${st.parked[r.purpose]?.until ?? '?'} (${st.parked[r.purpose]?.reason ?? 'repeated auto-demotes'}).`}>parked</Badge>}
+                          {r.actCap?.active && !r.retired?.active && <Badge variant="outline" className="ml-1 text-[10px]" title={`Capped at shadow in code since ${r.actCap.since}: ${r.actCap.why} — lift with ${r.actCap.liftEnv}=1.`}>capped</Badge>}
+                          {r.retiredOnHumanTurns?.active && <Badge variant="outline" className="ml-1 text-[10px]" data-testid={`decision-registry-human-retired-${r.purpose}`} title={`Not asked on human turns since ${r.retiredOnHumanTurns.since}: ${r.retiredOnHumanTurns.why} — machine turns still ask. Restore with ${r.retiredOnHumanTurns.liftEnv}=1 (or ${r.retiredOnHumanTurns.globalLiftEnv}=1 for all).`}>human: retired</Badge>}
+                          {st.ownerAsks[r.purpose] && <Badge variant="outline" className="ml-1 text-[10px]" title={`Owner question ${st.ownerAsks[r.purpose].questionId} filed ${st.ownerAsks[r.purpose].at} — ready, needs the owner.`}>needs owner</Badge>}
+                        </td>
+                        <td className="py-1 pr-2"><Badge variant="outline" className="text-[10px]" title={`${TIER_TITLE[r.tier]} ${r.tierWhy}`}>tier {r.tier}</Badge></td>
+                        <td className="py-1 pr-2"><code className="font-mono" title={`from ${r.effectiveSource ?? '?'}${r.storeMode ? ` (store ${r.storeMode})` : ''}${r.primarySpec ? `; primary ${r.primarySpec}` : ''}`}>{r.effective ?? '?'}</code></td>
+                        <td className="py-1 pr-2">
+                          {r.readiness
+                            ? <Badge variant={readyNow ? 'default' : 'secondary'} className={cn('text-[10px]', readyNow && 'bg-success')} title={`${r.readiness.ready ? 'READY' : 'NOT READY'}${r.readiness.stale ? ' (stale)' : ''}${r.readiness.at ? ` — stamped ${r.readiness.at}` : ''}${r.readiness.reasons?.length ? ` — ${r.readiness.reasons.join('; ')}` : ''}${r.admission?.reason ? `\nadmission: ${r.admission.reason}` : ''}`}>{readyNow ? 'READY' : r.readiness.ready ? 'stale' : 'not ready'}</Badge>
+                            : <Badge variant="outline" className="text-[10px]" title={r.admission?.reason ?? 'no readiness stamp'}>no stamp</Badge>}
+                        </td>
+                        <td className="py-1 pr-2 tabular-nums whitespace-nowrap" data-testid={`decision-registry-cost-${r.purpose}`} title={typeof r.calls24h === 'number' ? `${r.calls24h} answered calls in 24 h; $${(r.costUsd24h ?? 0).toFixed(4)} recorded over ${r.pricedCalls24h ?? 0} priced calls` : 'cost readout needs the 2026-09-28 backend'}>
+                          {typeof r.calls24h === 'number' ? <>{r.calls24h.toLocaleString()} · <span className="text-success">${(r.costUsd24h ?? 0) >= 0.01 ? (r.costUsd24h ?? 0).toFixed(2) : (r.costUsd24h ?? 0).toFixed(4)}</span></> : <span className="text-muted-foreground">—</span>}
+                        </td>
+                        <td className="py-1 pr-2 text-muted-foreground max-w-[420px]">{r.actDoes}</td>
+                      </tr>
+                      {isOpen && (
+                        <tr className="border-b border-dashed bg-muted/20" data-testid={`decision-registry-detail-${r.purpose}`}>
+                          <td colSpan={6} className="py-1.5 px-2 space-y-0.5 text-muted-foreground">
+                            <div><span className="font-medium text-foreground">Decides:</span> {r.decides}</div>
+                            <div><span className="font-medium text-foreground">Consumer:</span> <code className="font-mono">{r.consumerSite}</code></div>
+                            <div><span className="font-medium text-foreground">Question:</span> <code className="font-mono">{r.question}</code> — {r.questionShape}, τ {r.defaultThreshold}</div>
+                            <div><span className="font-medium text-foreground">Harness label:</span> {r.harnessLabel}</div>
+                            <div><span className="font-medium text-foreground">Act bars:</span> labels ≥ {r.bars.minLabels} over ≥ {r.bars.minDays} d, act band n ≥ {r.bars.minActBandN} at precision ≥ {r.bars.minActBandPrecision}, AUROC ≥ {r.bars.minAuroc}, coverage@5% ≥ {r.bars.minCoverageAt5}{r.bars.controlGated ? ', control-gated (act-period floor turns)' : ''}</div>
+                            <div><span className="font-medium text-foreground">Why tier {r.tier}:</span> {r.tierWhy}</div>
+                            <div><span className="font-medium text-foreground">Kill switches:</span> {r.killSwitches.map(k => <code key={k} className="font-mono mr-1">{k}</code>)}</div>
+                            {r.ownerLock && <div><span className="font-medium text-foreground">Owner lock:</span> {r.ownerLock}</div>}
+                            {r.retired && <div><span className="font-medium text-foreground">Retired:</span> since {r.retired.since} — {r.retired.why} (lift: <code className="font-mono">{r.retired.liftEnv}=1</code>{r.retired.active ? '' : '; lifted on the answering backend'})</div>}
+                            {r.actCap && <div><span className="font-medium text-foreground">Act cap:</span> since {r.actCap.since} — {r.actCap.why} (lift: <code className="font-mono">{r.actCap.liftEnv}=1</code>{r.actCap.active ? '' : '; lifted on the answering backend'})</div>}
+                            {r.retiredOnHumanTurns && <div><span className="font-medium text-foreground">Human turns:</span> not asked since {r.retiredOnHumanTurns.since} — {r.retiredOnHumanTurns.why} ({r.retiredOnHumanTurns.sites}; lift: <code className="font-mono">{r.retiredOnHumanTurns.liftEnv}=1</code>{r.retiredOnHumanTurns.active ? '' : '; lifted on the answering backend'})</div>}
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {(st.actions.length > 0 || parked.length > 0 || view.rollout.recentDemotes.length > 0) && (
+            <div className="rounded-md border p-2 space-y-0.5 text-[11px]" data-testid="decision-rollout-ledger">
+              <div className="font-medium">Automaton ledger</div>
+              {st.actions.slice(0, 8).map((a, i) => (
+                <div key={`${a.at}-${a.purpose}-${i}`} className="text-muted-foreground">{new Date(a.at).toLocaleString()} · <code className="font-mono">{a.purpose}</code> {a.from} → {a.to} ({a.reason}{a.by ? ` by ${a.by}` : ''})</div>
+              ))}
+              {view.rollout.recentDemotes.slice(0, 5).map((d, i) => (
+                <div key={`${d.at}-${d.purpose}-${i}`} className="text-muted-foreground">{new Date(d.at).toLocaleString()} · <code className="font-mono">{d.purpose}</code> auto-demoted ({d.outcome}{d.precision !== null ? `, precision ${d.precision}` : ''}{d.n !== null ? ` over n=${d.n}` : ''})</div>
+              ))}
+              {parked.length > 0 && <div className="text-muted-foreground">Parked: {parked.join(', ')}</div>}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -314,10 +358,10 @@ const VISION_ROLES = new Set(['vision_describe', 'pdf_ocr', 'computer_vision', '
  *  models. Mirrors IMAGE_ROLES in the backend. */
 const IMAGE_ROLES = new Set(['image_generate']);
 
-/** Video GENERATION seats (owner ask 2026-11-16): the picker offers the
+/** Video GENERATION seats (public c8f80ec / #57): the picker offers the
  *  backend's built-in video ids (builtInOptions) plus registry models flagged
- *  [video] (an OpenAI-compatible /videos/generations route) — never [coding]
- *  chat models. Mirrors VIDEO_ROLES in the backend. */
+ *  [video] (the OpenAI Videos API) — never chat models. Mirrors VIDEO_ROLES in
+ *  the backend. */
 const VIDEO_ROLES = new Set(['video_generate']);
 
 /** The decision-gate seat (WI-S, 2026-09-25) carries a second control under
@@ -355,7 +399,7 @@ function ProbeImage({ image, label }: { image: { mediaType: string; data: string
 }
 
 /** The Video generator seat's Test result carries the probe's actual CLIP
- *  (2026-11-16) — played inline so the admin SEES what the seat renders. */
+ *  (public c8f80ec / #57) — played inline so the admin SEES what the seat renders. */
 function ProbeVideo({ video, label }: { video: { mediaType: string; data: string; durationSec?: number }; label: string }) {
   return (
     <div className="mt-1.5" data-testid="probe-video">
@@ -405,10 +449,11 @@ function ToggleChip({ on, label, title, onClick, disabled, testId }: { on: boole
  * on an ACT purpose the backend drops the purpose to shadow until the job
  * re-stamps the new backend (≤ 6 h) — the confirm dialog says so first.
  */
-function DecisionBackendsPanel({ view, readiness, modes, seatEffective: seatEffectiveProp, onSaved }: {
+function DecisionBackendsPanel({ view, readiness, modes, registryByPurpose, seatEffective: seatEffectiveProp, onSaved }: {
   view: DecisionBackendsView;
   readiness: DecisionReadinessView | null;
   modes: DecisionModeConfig | null;
+  registryByPurpose?: Readonly<Record<string, DecisionRegistryRow>>;
   /** The Decision gate seat's effective model — the head of the seat chain a purpose without a primary runs. */
   seatEffective: string;
   onSaved: (next: DecisionBackendsView) => void;
@@ -418,13 +463,15 @@ function DecisionBackendsPanel({ view, readiness, modes, seatEffective: seatEffe
   // Tolerated: a view whose candidates went missing renders an empty strip, never a crash (coerceBackendsView keeps
   // the previous list on a short PUT body; the initial GET is guarded by isDecisionBackendsView in the section).
   const candidates: DecisionBackendCandidate[] = Array.isArray(view.candidates) ? view.candidates : [];
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [retiredPurposesOpen, setRetiredPurposesOpen] = useState(false);
   const [draft, setDraft] = useState<BackendsDraft>(() => draftFromConfig(view.config, view.purposes));
   const [saving, setSaving] = useState(false);
   const [testingSpec, setTestingSpec] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, ModelRoleTestResult>>({});
   // A PUT waiting for the admin to accept the act → shadow drop it causes.
   const [confirm, setConfirm] = useState<{ patch: DecisionBackendsPatch; purposes: string[]; what: string } | null>(null);
-  const [tableOpen, setTableOpen] = useState(true);
+  const [tableOpen, setTableOpen] = useState(false);
 
   useEffect(() => { setDraft(draftFromConfig(view.config, view.purposes)); }, [view]);
 
@@ -537,10 +584,107 @@ function DecisionBackendsPanel({ view, readiness, modes, seatEffective: seatEffe
     return [...purposes.filter(p => p in entriesByPurpose), ...extra];
   }, [entriesByPurpose, purposes]);
 
+  const modesByPurpose = useMemo(() => {
+    const m: Record<string, DecisionModeView> = {};
+    for (const p of modes?.purposes ?? []) m[p.purpose] = p;
+    return m;
+  }, [modes]);
+  const partitionedPurposes = useMemo(
+    () => partitionDecisionPurposes(purposes, p => p, registryByPurpose, modesByPurpose),
+    [purposes, registryByPurpose, modesByPurpose],
+  );
+  const inactiveBackendsDirty = partitionedPurposes.inactive.some(({ item: p }) => !!pendingPatch?.purposes?.[p]);
+  const showRetiredBackends = retiredPurposesOpen || inactiveBackendsDirty;
+  const expanded = panelOpen || dirtyCount > 0;
+
+  const renderPurposeBackendRow = (p: string, statusInfo?: DecisionPurposeStatusInfo) => {
+    const row = draft.purposes[p] ?? { primary: '', challengers: null };
+    const dirty = !!pendingPatch?.purposes?.[p];
+    const mode = modeByPurpose[p];
+    // null = no list of its own → the default challengers apply; [] = explicitly none.
+    const own = row.challengers;
+    const explicitNone = own !== null && own.length === 0;
+    const inherited = own === null ? effectiveChallengers({ purposes: {}, defaultChallengers: draft.defaultChallengers }, p) : [];
+    return (
+      <div key={p} className={cn('flex flex-wrap items-center gap-2 text-xs rounded-md px-1 py-0.5', dirty && 'bg-brand-accent/5')} data-testid={`decision-backend-purpose-${p}`}>
+        <span className="font-medium min-w-[180px]">{purposeLabel(p)}</span>
+        <code className="font-mono text-[10px] text-muted-foreground">{p}</code>
+        {statusInfo?.badge && (
+          <Badge variant="outline" className="text-[10px] text-muted-foreground" title={statusInfo.reason ?? undefined}>
+            {statusInfo.badge}
+          </Badge>
+        )}
+        {mode && (
+          <Badge variant={mode === 'act' ? 'default' : 'outline'} className={cn('text-[10px]', mode === 'act' ? 'bg-success text-success-foreground' : 'text-muted-foreground')} title={mode === 'act' ? 'Runs in act — a primary change drops it to shadow until the readiness job re-stamps the new backend (≤ 6 h).' : `Effective mode: ${mode}`}>
+            {mode}
+          </Badge>
+        )}
+        <div className="flex-1" />
+        <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+          primary
+          <select
+            value={row.primary}
+            onChange={e => setPrimary(p, e.target.value)}
+            className={cn('h-7 max-w-[240px] rounded-md border bg-background px-2 text-xs font-mono', dirty && 'border-brand-accent/50')}
+            aria-label={`${purposeLabel(p)} primary decision backend`}
+            disabled={saving}
+          >
+            <option value="">Seat chain — {seatEffective || 'built-in'} first</option>
+            {candidates.map(c => (
+              <option key={c.spec} value={c.spec} disabled={!c.servable && c.spec !== row.primary}>
+                {c.label}{c.calibrated ? '' : ' (uncalibrated)'}{c.servable ? '' : ' (unservable)'}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="inline-flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+          challengers
+          {candidates.map(c => (
+            <ToggleChip
+              key={c.spec}
+              on={own?.includes(c.spec) ?? false}
+              label={c.label}
+              title={`${c.spec}${c.servable ? '' : ` — ${c.unservableReason || 'unservable'}`}`}
+              onClick={() => toggleChallenger(p, c.spec)}
+              disabled={saving}
+              testId={`challenger-${p}-${c.spec}`}
+            />
+          ))}
+          <ToggleChip
+            on={explicitNone}
+            label="none"
+            title={explicitNone
+              ? 'Explicitly NO challengers for this purpose (overrides the default challengers) — click to inherit the defaults again'
+              : 'Run NO challengers for this purpose even while default challengers are set (a request-path purpose with a tight budget). Stored as an explicit empty list.'}
+            onClick={() => toggleNoChallengers(p)}
+            disabled={saving}
+            testId={`challenger-${p}-none`}
+          />
+          {own === null && (inherited.length > 0
+            ? <span className="text-[10px]" title="No challengers of its own — the default challengers apply.">(default: {inherited.map(labelFor).join(', ')})</span>
+            : <span className="text-[10px]" title="No challengers of its own and no default challengers set.">(default: none)</span>)}
+        </span>
+      </div>
+    );
+  };
+
   return (
     <div className="mt-2 rounded-lg border border-dashed p-2.5 space-y-2" data-testid="decision-gate-backends">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1 text-xs font-medium"><Scale className="size-3.5 text-brand-accent" /> Decision backends per purpose (fleet-wide)</span>
+        <button
+          type="button"
+          onClick={() => setPanelOpen(o => !o)}
+          aria-expanded={expanded}
+          data-testid="toggle-decision-backends"
+          className="inline-flex items-center gap-1 text-xs font-medium text-left hover:text-foreground"
+        >
+          {expanded ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+          <Scale className="size-3.5 text-brand-accent" />
+          <span>Backends, challengers &amp; logprob readouts (fleet-wide)</span>
+          <span className="text-[11px] font-normal text-muted-foreground ml-1">
+            ({candidates.length} backend{candidates.length === 1 ? '' : 's'}{tablePurposes.length ? ` · ${tablePurposes.length} compared` : ''})
+          </span>
+        </button>
         {view.config?.updatedAt && <span className="text-[11px] text-muted-foreground" title={view.config.updatedBy ? `by ${view.config.updatedBy}` : undefined}>saved {new Date(view.config.updatedAt).toLocaleString()}</span>}
         {dirtyCount > 0 && <Badge className="text-[10px] bg-brand-accent">unsaved</Badge>}
         <div className="flex-1" />
@@ -551,238 +695,196 @@ function DecisionBackendsPanel({ view, readiness, modes, seatEffective: seatEffe
           </Button>
         )}
       </div>
-      <p className="text-[11px] text-muted-foreground">
-        The <span className="font-medium text-foreground">primary</span> is the first leg of a purpose&apos;s chain (then the Decision gate seat&apos;s own chain above). <span className="font-medium text-foreground">Challengers</span> are asked in parallel with the primary and only ever add shadow rows — they never answer, never act, cost nothing but their own call, and add no latency (a slow one keeps running in the background and records its row when it settles) — so a self-hosted Laya, JevK5, NeoHorse or openjev — or Laya behind LiteLLM (<code className="font-mono">my-proxy:laya</code>, the model flagged [typed decisions] on its endpoint) — can be measured against TypeSafe Jev on the same labels before it answers anything. The comparison table below ranks every (purpose, backend) pair the readiness job has seen.
-      </p>
-
-      {/* Backends: every candidate with its kind / calibration / servability + a real probe. */}
-      <div className="rounded-md border p-2 space-y-1" data-testid="decision-backend-candidates">
-        <div className="text-[11px] font-semibold">Backends</div>
-        {candidates.length === 0 && <p className="text-[11px] text-muted-foreground">No backend can be called on this instance — add TYPESAFE_API_KEY / DEEPSEEK_API_KEY, or register a &quot;Decision model (/systemone)&quot; endpoint above.</p>}
-        {candidates.map(c => {
-          const t = tests[c.spec];
-          return (
-            <div key={c.spec} className="space-y-0.5" data-testid={`decision-backend-${c.spec}`}>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="font-medium">{c.label}</span>
-                <code className="font-mono text-[10px] text-muted-foreground">{c.spec}</code>
-                <Badge variant="outline" className="text-[10px]" title={c.kind === 'systemone' ? 'A TypeSafe-compatible POST /systemone decision server — typed answers with probabilities in one prefill.' : c.kind === 'systemone_chat' ? 'A typed-decision model reached through POST /chat/completions with a questions map (LiteLLM fronting Laya — the [typed decisions] flag on its endpoint model, or a typed-decision proxy endpoint). Same answer shape and calibration rule as a systemone server.' : 'A logprob readout: one prefill, max_tokens 1, top_logprobs over the option letters, softmax ÷ the fitted temperature.'}>
-                  {c.kind === 'systemone' ? 'systemone' : c.kind === 'systemone_chat' ? 'typed decisions via chat' : 'logprob readout'}
-                </Badge>
-                {c.calibrated
-                  ? <Badge variant="secondary" className="text-[10px]" title="Calibrated: a systemone server the admin flagged [calibrated] (or TypeSafe Jev), or a readout with a fitted temperature — an act purpose may act on its answers.">calibrated</Badge>
-                  : <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Uncalibrated: an act purpose this backend answers is downgraded to shadow until the readiness job fits a temperature for it (or the admin flags the endpoint model [calibrated]).">uncalibrated</Badge>}
-                {!c.servable && <Badge variant="destructive" className="text-[10px]" title={c.unservableReason || 'This backend cannot be called on this instance.'}>unservable</Badge>}
-                <div className="flex-1" />
-                <button
-                  type="button"
-                  onClick={() => runTest(c.spec)}
-                  disabled={testingSpec !== null || saving}
-                  className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
-                  title="Live probe through the Decision gate's real call shape (one typed noul + choice with sanity answers) — checks the answer parses, not calibration"
-                  data-testid={`test-decision-backend-${c.spec}`}
-                >
-                  {testingSpec === c.spec ? <Loader2 className="size-3.5 animate-spin" /> : <PlugZap className="size-3.5" />}
-                  Test
-                </button>
-              </div>
-              {t && (
-                <p className={cn('flex items-center gap-1 text-[11px]', t.ok ? 'text-success' : 'text-destructive')}>
-                  {t.ok ? <Check className="size-3 shrink-0" /> : <X className="size-3 shrink-0" />}
-                  {t.ok ? `${t.target}: ${t.detail || 'answered'} (${(t.latencyMs / 1000).toFixed(1)}s)` : `${t.target}: ${t.error || 'probe failed'}`}
-                </p>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Default challengers: every purpose without a list of its own runs these. */}
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="decision-default-challengers">
-        <span className="inline-flex items-center gap-1 font-medium"><FlaskConical className="size-3 text-brand-accent" /> Default challengers</span>
-        <span className="text-muted-foreground">(purposes with no challengers of their own)</span>
-        {candidates.map(c => (
-          <ToggleChip
-            key={c.spec}
-            on={draft.defaultChallengers.includes(c.spec)}
-            label={c.label}
-            title={`${c.spec}${c.servable ? '' : ` — ${c.unservableReason || 'unservable'}`}`}
-            onClick={() => toggleChallenger(null, c.spec)}
-            disabled={saving}
-            testId={`default-challenger-${c.spec}`}
-          />
-        ))}
-      </div>
-
-      {/* Per purpose: primary select + own challenger chips. */}
-      <div className="space-y-1">
-        {purposes.map(p => {
-          const row = draft.purposes[p] ?? { primary: '', challengers: null };
-          const dirty = !!pendingPatch?.purposes?.[p];
-          const mode = modeByPurpose[p];
-          // null = no list of its own → the default challengers apply; [] = explicitly none.
-          const own = row.challengers;
-          const explicitNone = own !== null && own.length === 0;
-          const inherited = own === null ? effectiveChallengers({ purposes: {}, defaultChallengers: draft.defaultChallengers }, p) : [];
-          return (
-            <div key={p} className={cn('flex flex-wrap items-center gap-2 text-xs rounded-md px-1 py-0.5', dirty && 'bg-brand-accent/5')} data-testid={`decision-backend-purpose-${p}`}>
-              <span className="font-medium min-w-[180px]">{purposeLabel(p)}</span>
-              <code className="font-mono text-[10px] text-muted-foreground">{p}</code>
-              {mode && (
-                <Badge variant={mode === 'act' ? 'default' : 'outline'} className={cn('text-[10px]', mode === 'act' ? 'bg-success text-success-foreground' : 'text-muted-foreground')} title={mode === 'act' ? 'Runs in act — a primary change drops it to shadow until the readiness job re-stamps the new backend (≤ 6 h).' : `Effective mode: ${mode}`}>
-                  {mode}
-                </Badge>
-              )}
-              <div className="flex-1" />
-              <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                primary
-                <select
-                  value={row.primary}
-                  onChange={e => setPrimary(p, e.target.value)}
-                  className={cn('h-7 max-w-[240px] rounded-md border bg-background px-2 text-xs font-mono', dirty && 'border-brand-accent/50')}
-                  aria-label={`${purposeLabel(p)} primary decision backend`}
-                  disabled={saving}
-                >
-                  <option value="">Seat chain — {seatEffective || 'built-in'} first</option>
-                  {candidates.map(c => (
-                    <option key={c.spec} value={c.spec} disabled={!c.servable && c.spec !== row.primary}>
-                      {c.label}{c.calibrated ? '' : ' (uncalibrated)'}{c.servable ? '' : ' (unservable)'}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <span className="inline-flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                challengers
-                {candidates.map(c => (
-                  <ToggleChip
-                    key={c.spec}
-                    on={own?.includes(c.spec) ?? false}
-                    label={c.label}
-                    title={`${c.spec}${c.servable ? '' : ` — ${c.unservableReason || 'unservable'}`}`}
-                    onClick={() => toggleChallenger(p, c.spec)}
-                    disabled={saving}
-                    testId={`challenger-${p}-${c.spec}`}
-                  />
-                ))}
-                <ToggleChip
-                  on={explicitNone}
-                  label="none"
-                  title={explicitNone
-                    ? 'Explicitly NO challengers for this purpose (overrides the default challengers) — click to inherit the defaults again'
-                    : 'Run NO challengers for this purpose even while default challengers are set (a request-path purpose with a tight budget). Stored as an explicit empty list.'}
-                  onClick={() => toggleNoChallengers(p)}
-                  disabled={saving}
-                  testId={`challenger-${p}-none`}
-                />
-                {own === null && (inherited.length > 0
-                  ? <span className="text-[10px]" title="No challengers of its own — the default challengers apply.">(default: {inherited.map(labelFor).join(', ')})</span>
-                  : <span className="text-[10px]" title="No challengers of its own and no default challengers set.">(default: none)</span>)}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Comparison: purpose × backend from the readiness job's stored report. */}
-      <div className="rounded-md border p-2 space-y-1" data-testid="decision-backend-comparison">
-        <button type="button" onClick={() => setTableOpen(o => !o)} className="flex w-full items-center gap-1.5 text-left" aria-expanded={tableOpen}>
-          {tableOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
-          <span className="text-[11px] font-semibold">Comparison — purpose × backend</span>
-          <span className="text-[11px] text-muted-foreground">
-            {readiness?.report?.computedAt ? `from the report computed ${new Date(readiness.report.computedAt).toLocaleString()}` : 'no report yet'}
-          </span>
-        </button>
-        {tableOpen && (tablePurposes.length === 0 ? (
+      {expanded && (
+        <div className="space-y-2 pt-1">
           <p className="text-[11px] text-muted-foreground">
-            No labelled (purpose, backend) pair in the last report. Set challengers above, let the gate run, and the worker&apos;s readiness job ({readiness?.job?.id ?? 'decision-gate-readiness'}, every {readiness?.job?.intervalMin ?? 360} min) fills this table — one row per backend per purpose, on the same outcome labels.
+            The <span className="font-medium text-foreground">primary</span> is the first leg of a purpose&apos;s chain (then the Decision gate seat&apos;s own chain above). <span className="font-medium text-foreground">Challengers</span> are asked in parallel with the primary and only ever add shadow rows — they never answer, never act, cost nothing but their own call, and add no latency (a slow one keeps running in the background and records its row when it settles) — so a self-hosted Laya, JevK5, NeoHorse or openjev — or Laya behind LiteLLM (<code className="font-mono">my-proxy:laya</code>, the model flagged [typed decisions] on its endpoint) — can be measured against TypeSafe Jev on the same labels before it answers anything. The comparison table below ranks every (purpose, backend) pair the readiness job has seen.
           </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-[11px]" data-testid="decision-backend-table">
-              <thead>
-                <tr className="text-left text-muted-foreground">
-                  <th className="pr-2 py-0.5 font-medium">Backend</th>
-                  <th className="pr-2 py-0.5 font-medium">Role</th>
-                  <th className="pr-2 py-0.5 font-medium text-right" title="Labelled outcomes on the newest question partition">n</th>
-                  <th className="pr-2 py-0.5 font-medium text-right" title="Agreement with the outcome label at the purpose's act cutoff">agree</th>
-                  <th className="pr-2 py-0.5 font-medium text-right" title="Precision inside the act band at the purpose's real cutoff (correct / in-band)">act band</th>
-                  <th className="pr-2 py-0.5 font-medium text-right">Brier</th>
-                  <th className="pr-2 py-0.5 font-medium text-right">ECE</th>
-                  <th className="pr-2 py-0.5 font-medium text-right">AUROC</th>
-                  <th className="pr-2 py-0.5 font-medium text-right" title="Latency of this backend's decision calls in the window">p50 / p95</th>
-                  <th className="pr-2 py-0.5 font-medium text-right" title="Share of this backend's calls that errored or timed out (challenger timeouts count)">fail</th>
-                  <th className="py-0.5" />
-                </tr>
-              </thead>
-              <tbody>
-                {tablePurposes.map(p => (
-                  <Fragment key={p}>
-                    <tr className="border-t">
-                      <th colSpan={11} className="pt-1.5 pb-0.5 text-left">
-                        <span className="font-medium">{purposeLabel(p)}</span>
-                        <code className="ml-1.5 font-mono text-[10px] text-muted-foreground">{p}</code>
-                        {modeByPurpose[p] && <span className="ml-1.5 text-[10px] text-muted-foreground">· now: {modeByPurpose[p]}</span>}
-                      </th>
-                    </tr>
-                    {(entriesByPurpose[p] ?? []).map(e => {
-                      const m = readinessEntryMetrics(e)!;
-                      const role = backendRoleFor(e, view.config, seatEffective);
-                      const key = entryBackendKey(e);
-                      const spec = e.backendSpec;
-                      const candidate = spec ? candidateBySpec[spec] : undefined;
-                      const calibrated = e.calibrated ?? candidate?.calibrated;
-                      return (
-                        <tr key={`${p}|${key}${e.segment ? `|${e.segment}` : ''}`} data-testid={`decision-backend-row-${p}-${key}`} data-segment={e.segment ?? 'human'}>
-                          <td className="pr-2 py-0.5">
-                            <span className="font-medium">{spec ? labelFor(spec) : e.backend}</span>
-                            {spec && <code className="ml-1 font-mono text-[10px] text-muted-foreground">{spec}</code>}
-                          </td>
-                          <td className="pr-2 py-0.5">
-                            <span className="inline-flex flex-wrap gap-1">
-                              {role === 'primary' && <Badge className="text-[10px] bg-brand-accent">primary</Badge>}
-                              {role === 'challenger' && <Badge variant="secondary" className="text-[10px]">challenger</Badge>}
-                              {role === 'fallback' && !e.segment && <Badge variant="outline" className="text-[10px] text-muted-foreground">fallback</Badge>}
-                              {e.segment && <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Rows from this sender segment are partitioned out of the human sample — no harness label exists for them yet, so this entry is never the stamp and never READY">{e.segment} segment</Badge>}
-                              {e.ready && <Badge variant="default" className="text-[10px] bg-success text-success-foreground" title="Every flip bar holds for this backend on this purpose">READY</Badge>}
-                              {calibrated === false && <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Its probabilities are not calibrated yet — an act purpose it answers is downgraded to shadow">uncalibrated</Badge>}
-                            </span>
-                          </td>
-                          <td className="pr-2 py-0.5 text-right font-mono">{m.n}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono">{fmtPercent(m.accuracy, 1)}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono" title={`τ=${m.actBand.threshold}`}>{m.actBand.n > 0 ? `${m.actBand.correct}/${m.actBand.n} (${fmtMetric(m.actBand.precision, 3)})` : 'n/a'}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono">{fmtMetric(m.brier)}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono">{fmtMetric(m.ece)}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono">{fmtMetric(m.auroc)}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono whitespace-nowrap">{m.p50Ms === undefined && m.p95Ms === undefined ? 'n/a' : `${fmtMs(m.p50Ms)} / ${fmtMs(m.p95Ms)}`}</td>
-                          <td className="pr-2 py-0.5 text-right font-mono">{fmtPercent(m.failRate, 1)}</td>
-                          <td className="py-0.5 text-right">
-                            {spec && role !== 'primary' && (
-                              <button
-                                type="button"
-                                onClick={() => promote(p, spec)}
-                                disabled={saving || (candidate ? !candidate.servable : false)}
-                                className="inline-flex items-center gap-1 text-[11px] text-brand-accent hover:underline disabled:opacity-50 disabled:no-underline whitespace-nowrap"
-                                title={candidate && !candidate.servable ? (candidate.unservableReason || 'unservable') : `Make ${labelFor(spec)} the primary for ${p}; the current primary becomes a challenger`}
-                                data-testid={`promote-${p}-${spec}`}
-                              >
-                                <ArrowUpToLine className="size-3" /> Promote to primary
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ))}
-      </div>
 
-      <p className="text-[11px] text-muted-foreground">
-        Stored once for the whole fleet (every box within 30 seconds, no redeploy). A purpose with no primary runs the Decision gate seat&apos;s chain (seat model → its custom fallback → built-in jev → built-in deepseek-flash readout). Challengers run only on the seat-chain path — never on memo hits, probes or a caller that pins a backend — at most <code className="font-mono">DECISION_GATE_CHALLENGER_MAX</code> (default 2) per call, DETACHED — the primary answers as soon as its chain settles and a still-running challenger continues in the background under its own <code className="font-mono">DECISION_GATE_CHALLENGER_TIMEOUT_MS</code> (default 5000; <code className="font-mono">DECISION_GATE_CHALLENGER_GRACE_MS</code> is an optional wait, default 0); their rows carry <code className="font-mono">challenger:true</code> and never feed auto-demote. Promoting a backend for an act purpose: {PROMOTE_CONFIRM_COPY}.
-      </p>
+          {/* Backends: every candidate with its kind / calibration / servability + a real probe. */}
+          <div className="rounded-md border p-2 space-y-1" data-testid="decision-backend-candidates">
+            <div className="text-[11px] font-semibold">Backends</div>
+            {candidates.length === 0 && <p className="text-[11px] text-muted-foreground">No backend can be called on this instance — add TYPESAFE_API_KEY / DEEPSEEK_API_KEY, or register a &quot;Decision model (/systemone)&quot; endpoint under Endpoints.</p>}
+            {candidates.map(c => {
+              const t = tests[c.spec];
+              return (
+                <div key={c.spec} className="space-y-0.5" data-testid={`decision-backend-${c.spec}`}>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-medium">{c.label}</span>
+                    <code className="font-mono text-[10px] text-muted-foreground">{c.spec}</code>
+                    <Badge variant="outline" className="text-[10px]" title={c.kind === 'systemone' ? 'A TypeSafe-compatible POST /systemone decision server — typed answers with probabilities in one prefill.' : c.kind === 'systemone_chat' ? 'A typed-decision model reached through POST /chat/completions with a questions map (LiteLLM fronting Laya — the [typed decisions] flag on its endpoint model, or a typed-decision proxy endpoint). Same answer shape and calibration rule as a systemone server.' : 'A logprob readout: one prefill, max_tokens 1, top_logprobs over the option letters, softmax ÷ the fitted temperature.'}>
+                      {c.kind === 'systemone' ? 'systemone' : c.kind === 'systemone_chat' ? 'typed decisions via chat' : 'logprob readout'}
+                    </Badge>
+                    {c.calibrated
+                      ? <Badge variant="secondary" className="text-[10px]" title="Calibrated: a systemone server the admin flagged [calibrated] (or TypeSafe Jev), or a readout with a fitted temperature — an act purpose may act on its answers.">calibrated</Badge>
+                      : <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Uncalibrated: an act purpose this backend answers is downgraded to shadow until the readiness job fits a temperature for it (or the admin flags the endpoint model [calibrated]).">uncalibrated</Badge>}
+                    {!c.servable && <Badge variant="destructive" className="text-[10px]" title={c.unservableReason || 'This backend cannot be called on this instance.'}>unservable</Badge>}
+                    <div className="flex-1" />
+                    <button
+                      type="button"
+                      onClick={() => runTest(c.spec)}
+                      disabled={testingSpec !== null || saving}
+                      className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50"
+                      title="Live probe through the Decision gate's real call shape (one typed noul + choice with sanity answers) — checks the answer parses, not calibration"
+                      data-testid={`test-decision-backend-${c.spec}`}
+                    >
+                      {testingSpec === c.spec ? <Loader2 className="size-3.5 animate-spin" /> : <PlugZap className="size-3.5" />}
+                      Test
+                    </button>
+                  </div>
+                  {t && (
+                    <p className={cn('flex items-center gap-1 text-[11px]', t.ok ? 'text-success' : 'text-destructive')}>
+                      {t.ok ? <Check className="size-3 shrink-0" /> : <X className="size-3 shrink-0" />}
+                      {t.ok ? `${t.target}: ${t.detail || 'answered'} (${(t.latencyMs / 1000).toFixed(1)}s)` : `${t.target}: ${t.error || 'probe failed'}`}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Default challengers: every purpose without a list of its own runs these. */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]" data-testid="decision-default-challengers">
+            <span className="inline-flex items-center gap-1 font-medium"><FlaskConical className="size-3 text-brand-accent" /> Default challengers</span>
+            <span className="text-muted-foreground">(purposes with no challengers of their own)</span>
+            {candidates.map(c => (
+              <ToggleChip
+                key={c.spec}
+                on={draft.defaultChallengers.includes(c.spec)}
+                label={c.label}
+                title={`${c.spec}${c.servable ? '' : ` — ${c.unservableReason || 'unservable'}`}`}
+                onClick={() => toggleChallenger(null, c.spec)}
+                disabled={saving}
+                testId={`default-challenger-${c.spec}`}
+              />
+            ))}
+          </div>
+
+          {/* Per purpose: active purposes directly, retired/superseded behind a collapsed drawer. */}
+          <div className="space-y-1">
+            {partitionedPurposes.active.map(p => renderPurposeBackendRow(p))}
+          </div>
+          {partitionedPurposes.inactive.length > 0 && (
+            <div className="rounded-md border border-dashed px-2 py-1.5 space-y-1" data-testid="decision-backends-retired">
+              <button
+                type="button"
+                onClick={() => setRetiredPurposesOpen(o => !o)}
+                aria-expanded={showRetiredBackends}
+                className="flex w-full items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                {showRetiredBackends ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+                <span>Retired, superseded &amp; machine-only purposes ({partitionedPurposes.inactive.length})</span>
+              </button>
+              {showRetiredBackends && (
+                <div className="space-y-1 pt-1">
+                  {partitionedPurposes.inactive.map(({ item: p, info }) => renderPurposeBackendRow(p, info))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Comparison: purpose × backend from the readiness job's stored report. */}
+          <div className="rounded-md border p-2 space-y-1" data-testid="decision-backend-comparison">
+            <button type="button" onClick={() => setTableOpen(o => !o)} className="flex w-full items-center gap-1.5 text-left" aria-expanded={tableOpen}>
+              {tableOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+              <span className="text-[11px] font-semibold">Comparison — purpose × backend</span>
+              <span className="text-[11px] text-muted-foreground">
+                {readiness?.report?.computedAt ? `from the report computed ${new Date(readiness.report.computedAt).toLocaleString()}` : 'no report yet'}
+              </span>
+            </button>
+            {tableOpen && (tablePurposes.length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">
+                No labelled (purpose, backend) pair in the last report. Set challengers above, let the gate run, and the worker&apos;s readiness job ({readiness?.job?.id ?? 'decision-gate-readiness'}, every {readiness?.job?.intervalMin ?? 360} min) fills this table — one row per backend per purpose, on the same outcome labels.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[11px]" data-testid="decision-backend-table">
+                  <thead>
+                    <tr className="text-left text-muted-foreground">
+                      <th className="pr-2 py-0.5 font-medium">Backend</th>
+                      <th className="pr-2 py-0.5 font-medium">Role</th>
+                      <th className="pr-2 py-0.5 font-medium text-right" title="Labelled outcomes on the newest question partition">n</th>
+                      <th className="pr-2 py-0.5 font-medium text-right" title="Agreement with the outcome label at the purpose's act cutoff">agree</th>
+                      <th className="pr-2 py-0.5 font-medium text-right" title="Precision inside the act band at the purpose's real cutoff (correct / in-band)">act band</th>
+                      <th className="pr-2 py-0.5 font-medium text-right">Brier</th>
+                      <th className="pr-2 py-0.5 font-medium text-right">ECE</th>
+                      <th className="pr-2 py-0.5 font-medium text-right">AUROC</th>
+                      <th className="pr-2 py-0.5 font-medium text-right" title="Latency of this backend's decision calls in the window">p50 / p95</th>
+                      <th className="pr-2 py-0.5 font-medium text-right" title="Share of this backend's calls that errored or timed out (challenger timeouts count)">fail</th>
+                      <th className="py-0.5" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tablePurposes.map(p => (
+                      <Fragment key={p}>
+                        <tr className="border-t">
+                          <th colSpan={11} className="pt-1.5 pb-0.5 text-left">
+                            <span className="font-medium">{purposeLabel(p)}</span>
+                            <code className="ml-1.5 font-mono text-[10px] text-muted-foreground">{p}</code>
+                            {modeByPurpose[p] && <span className="ml-1.5 text-[10px] text-muted-foreground">· now: {modeByPurpose[p]}</span>}
+                          </th>
+                        </tr>
+                        {(entriesByPurpose[p] ?? []).map(e => {
+                          const m = readinessEntryMetrics(e)!;
+                          const role = backendRoleFor(e, view.config, seatEffective);
+                          const key = entryBackendKey(e);
+                          const spec = e.backendSpec;
+                          const candidate = spec ? candidateBySpec[spec] : undefined;
+                          const calibrated = e.calibrated ?? candidate?.calibrated;
+                          return (
+                            <tr key={`${p}|${key}${e.segment ? `|${e.segment}` : ''}`} data-testid={`decision-backend-row-${p}-${key}`} data-segment={e.segment ?? 'human'}>
+                              <td className="pr-2 py-0.5">
+                                <span className="font-medium">{spec ? labelFor(spec) : e.backend}</span>
+                                {spec && <code className="ml-1 font-mono text-[10px] text-muted-foreground">{spec}</code>}
+                              </td>
+                              <td className="pr-2 py-0.5">
+                                <span className="inline-flex flex-wrap gap-1">
+                                  {role === 'primary' && <Badge className="text-[10px] bg-brand-accent">primary</Badge>}
+                                  {role === 'challenger' && <Badge variant="secondary" className="text-[10px]">challenger</Badge>}
+                                  {role === 'fallback' && !e.segment && <Badge variant="outline" className="text-[10px] text-muted-foreground">fallback</Badge>}
+                                  {e.segment && <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Rows from this sender segment are partitioned out of the human sample — no harness label exists for them yet, so this entry is never the stamp and never READY">{e.segment} segment</Badge>}
+                                  {e.ready && <Badge variant="default" className="text-[10px] bg-success text-success-foreground" title="Every flip bar holds for this backend on this purpose">READY</Badge>}
+                                  {calibrated === false && <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Its probabilities are not calibrated yet — an act purpose it answers is downgraded to shadow">uncalibrated</Badge>}
+                                </span>
+                              </td>
+                              <td className="pr-2 py-0.5 text-right font-mono">{m.n}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono">{fmtPercent(m.accuracy, 1)}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono" title={`τ=${m.actBand.threshold}`}>{m.actBand.n > 0 ? `${m.actBand.correct}/${m.actBand.n} (${fmtMetric(m.actBand.precision, 3)})` : 'n/a'}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono">{fmtMetric(m.brier)}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono">{fmtMetric(m.ece)}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono">{fmtMetric(m.auroc)}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono whitespace-nowrap">{m.p50Ms === undefined && m.p95Ms === undefined ? 'n/a' : `${fmtMs(m.p50Ms)} / ${fmtMs(m.p95Ms)}`}</td>
+                              <td className="pr-2 py-0.5 text-right font-mono">{fmtPercent(m.failRate, 1)}</td>
+                              <td className="py-0.5 text-right">
+                                {spec && role !== 'primary' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => promote(p, spec)}
+                                    disabled={saving || (candidate ? !candidate.servable : false)}
+                                    className="inline-flex items-center gap-1 text-[11px] text-brand-accent hover:underline disabled:opacity-50 disabled:no-underline whitespace-nowrap"
+                                    title={candidate && !candidate.servable ? (candidate.unservableReason || 'unservable') : `Make ${labelFor(spec)} the primary for ${p}; the current primary becomes a challenger`}
+                                    data-testid={`promote-${p}-${spec}`}
+                                  >
+                                    <ArrowUpToLine className="size-3" /> Promote to primary
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ))}
+          </div>
+
+          <p className="text-[11px] text-muted-foreground">
+            Stored once for the whole fleet (every box within 30 seconds, no redeploy). A purpose with no primary runs the Decision gate seat&apos;s chain (seat model → its custom fallback → built-in jev → built-in deepseek-flash readout). Challengers run only on the seat-chain path — never on memo hits, probes or a caller that pins a backend — at most <code className="font-mono">DECISION_GATE_CHALLENGER_MAX</code> (default 2) per call, DETACHED — the primary answers as soon as its chain settles and a still-running challenger continues in the background under its own <code className="font-mono">DECISION_GATE_CHALLENGER_TIMEOUT_MS</code> (default 5000; <code className="font-mono">DECISION_GATE_CHALLENGER_GRACE_MS</code> is an optional wait, default 0); their rows carry <code className="font-mono">challenger:true</code> and never feed auto-demote. Promoting a backend for an act purpose: {PROMOTE_CONFIRM_COPY}.
+          </p>
+        </div>
+      )}
 
       <AlertDialog open={!!confirm} onOpenChange={open => !open && setConfirm(null)}>
         <AlertDialogContent>
@@ -805,12 +907,27 @@ function DecisionBackendsPanel({ view, readiness, modes, seatEffective: seatEffe
 }
 
 
-export function ModelRolesSection() {
+export interface ModelRolesSectionProps {
+  /** 'roles' = main Model roles sub-tab (excludes Decision gate); 'decision' = dedicated Decision gate (Advanced) sub-tab; 'all' = standalone fallback. */
+  mode?: 'roles' | 'decision' | 'all';
+  /** Optional shortcut from the Model roles sub-tab to jump to the Decision gate sub-tab. */
+  onOpenDecisionGate?: () => void;
+}
+
+export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRolesSectionProps = {}) {
+  const showRoles = mode !== 'decision';
+  const showDecision = mode !== 'roles';
   const [roles, setRoles] = useState<ModelRole[]>([]);
   const [providerKeys, setProviderKeys] = useState<ProviderKeyStatus[]>([]);
   const [builtIns, setBuiltIns] = useState<BuiltInModelInfo[]>([]);
   const [chains, setChains] = useState<FixedChain[]>([]);
   const [mapOpen, setMapOpen] = useState(false);
+  const [legacySeatsOpen, setLegacySeatsOpen] = useState(false);
+  const [providerKeysOpen, setProviderKeysOpen] = useState(false);
+  const [seatApplyOpen, setSeatApplyOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [retiredModesOpen, setRetiredModesOpen] = useState(false);
+  const [retiredReadinessOpen, setRetiredReadinessOpen] = useState(false);
   const [endpoints, setEndpoints] = useState<ModelEndpoint[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -861,14 +978,14 @@ export function ModelRolesSection() {
         modelRolesApi.list(),
         modelEndpointsApi.list(),
         // Tolerated: a pre-WI-S backend has no decision-modes route — the seats still load.
-        decisionGateApi.listModes().catch(() => null),
+        mode === 'roles' ? Promise.resolve(null) : decisionGateApi.listModes().catch(() => null),
         // Tolerated the same way: a pre-E1 backend has no readiness route.
-        decisionGateApi.readiness().catch(() => null),
+        mode === 'roles' ? Promise.resolve(null) : decisionGateApi.readiness().catch(() => null),
         // Tolerated the same way: a pre-2026-09-26 backend has no decision-backends route — the panel hides. A
         // body that is not the full view hides it too (isDecisionBackendsView) instead of crashing the section.
-        decisionBackendsApi.get().then(v => (isDecisionBackendsView(v) ? v : null)).catch(() => null),
+        mode === 'roles' ? Promise.resolve(null) : decisionBackendsApi.get().then(v => (isDecisionBackendsView(v) ? v : null)).catch(() => null),
         // Tolerated the same way: a pre-2026-09-27 backend has no decision-registry route — the registry panel hides.
-        decisionGateApi.registry().catch(() => null),
+        mode === 'roles' ? Promise.resolve(null) : decisionGateApi.registry().catch(() => null),
       ]);
       setDecisionReadiness(readiness);
       setDecisionBackends(backends);
@@ -886,7 +1003,7 @@ export function ModelRolesSection() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [mode]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -985,6 +1102,25 @@ export function ModelRolesSection() {
     }
   };
 
+  const registryByPurpose = useMemo(() => {
+    const out: Record<string, DecisionRegistryRow> = {};
+    for (const r of decisionRegistry?.registry ?? []) out[r.purpose] = r;
+    return out;
+  }, [decisionRegistry]);
+
+  const modesByPurpose = useMemo(() => {
+    const out: Record<string, DecisionModeView> = {};
+    for (const p of decisionModes?.purposes ?? []) out[p.purpose] = p;
+    return out;
+  }, [decisionModes]);
+
+  const partitionedModes = useMemo(
+    () => partitionDecisionPurposes(decisionModes?.purposes ?? [], p => p.purpose, registryByPurpose, modesByPurpose),
+    [decisionModes, registryByPurpose, modesByPurpose],
+  );
+
+  const providerKeySummary = useMemo(() => summarizeProviderKeys(providerKeys), [providerKeys]);
+
   if (loading) {
     return <div className="flex items-center justify-center py-12"><Loader2 className="size-5 animate-spin text-brand-accent" /></div>;
   }
@@ -996,68 +1132,178 @@ export function ModelRolesSection() {
     );
   }
 
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
-          <h3 className="text-sm font-semibold flex items-center gap-1.5">
-            <UsersRound className="size-4 text-brand-accent" /> Model roles
-          </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Which model serves each seat of the Digby experience — Digby (the lead), the Double Checker (Level 2 second opinion and Level 3 council, one model), the Triple Checker (Level 3 council), the helper tier, background utility, the capability seats (image reader, PDF OCR, browser agent, computer use, Digby Kids), RAG embeddings/rerank, and speech-to-text plus text-to-speech. The Image generator seat draws the pictures generate_image makes (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView, or your own [image] endpoint model); the Video generator seat renders the short clips generate_video makes (DashScope Wan t2v/i2v, Z.AI CogVideoX, or your own [video] endpoint model). Every model Digby calls anywhere is one of these seats — there are no fixed vendor models left in the code. Assign registered endpoint models to run everything on your own servers. These are the exact names the chat shows while it works and in an answer&apos;s More info panel.
-          </p>
-          <p className="text-xs text-muted-foreground mt-1">
-            <span className="font-medium text-foreground">Instance-wide:</span> these seats are the production defaults for <em>every</em> user and chat on this instance (stored once, not per account). A change applies to new runs within ~30 seconds — no redeploy. Seats govern EXISTING coding sessions too: a session&apos;s stored model is a record, and the Workspace default is resolved live at every run — it yields only to an explicit session pick, a human-set project pick, or a personal pick the user made themselves in Account → Coding (flagged on the row when it affects you).
-          </p>
-        </div>
-        {dirtyCount > 0 && (
-          <Button size="sm" onClick={save} disabled={saving} className="shrink-0">
-            {saving && <Loader2 className="size-3.5 animate-spin mr-1" />}
-            Save {dirtyCount} change{dirtyCount === 1 ? '' : 's'}
-          </Button>
+  const renderDecisionModeRow = (p: DecisionModeView, statusInfo?: DecisionPurposeStatusInfo) => {
+    const v = decisionDraft[p.purpose] ?? '';
+    const dirtyMode = v !== (p.storeMode ?? '');
+    // E12: the flip-readiness stamp decides whether "act" can be
+    // saved — the backend refuses (409) an unready purpose, and
+    // the badge says so BEFORE the save.
+    const admitted = p.admission ? p.admission.admitted : true;
+    const readyNow = !!p.readiness?.ready && !p.readiness?.stale;
+    const readinessTitle = p.readiness
+      ? `${p.readiness.ready ? 'READY' : 'NOT READY'}${p.readiness.stale ? ' (stale)' : ''}${p.readiness.at ? ` — stamped ${p.readiness.at}` : ''}${Object.keys(p.readiness.metrics ?? {}).length ? ` — ${Object.entries(p.readiness.metrics).slice(0, 8).map(([k, m]) => `${k}=${typeof m === 'number' ? (Number.isInteger(m) ? m : m.toFixed(3)) : String(m)}`).join(', ')}` : ''}${p.readiness.reasons?.length ? ` — ${p.readiness.reasons.join('; ')}` : ''}`
+      : 'No flip-readiness stamp: the report (npm run decision-gate:fit) has never marked this purpose READY, so "act" will be refused.';
+    return (
+      <div key={p.purpose} className="flex flex-wrap items-center gap-2 text-xs" data-testid={`decision-mode-${p.purpose}`}>
+        <span className="font-medium min-w-[180px]" title={p.description}>{purposeLabelFor(p.purpose, p.label)}</span>
+        <code className="font-mono text-[10px] text-muted-foreground">{p.purpose}</code>
+        {statusInfo?.badge && (
+          <Badge variant="outline" className="text-[10px] text-muted-foreground" title={statusInfo.reason ?? undefined}>
+            {statusInfo.badge}
+          </Badge>
         )}
+        {p.admission && (
+          <Badge
+            variant={readyNow ? 'default' : 'outline'}
+            className={cn('text-[10px]', readyNow ? 'bg-success text-success-foreground' : v === 'act' && !admitted ? 'border-destructive/40 text-destructive' : 'text-muted-foreground')}
+            title={p.admission.reason ?? readinessTitle}
+            data-testid={`decision-readiness-${p.purpose}`}
+          >
+            {readyNow ? 'ready' : v === 'act' && !admitted ? 'not ready — act will be refused' : 'not ready'}
+          </Badge>
+        )}
+        <div className="flex-1" />
+        <span className="text-[11px] text-muted-foreground" title={`Effective now: ${p.effective} (from ${p.effectiveSource.replace('_', ' ')}); env alone would give ${p.envMode}`}>
+          now: <code className="font-mono">{p.effective}</code>
+        </span>
+        <select
+          value={v}
+          onChange={e => setDecisionDraft(d => ({ ...d, [p.purpose]: e.target.value }))}
+          className={cn('h-7 max-w-[260px] rounded-md border bg-background px-2 text-xs font-mono', dirtyMode && 'border-brand-accent/50')}
+          aria-label={`${purposeLabelFor(p.purpose, p.label)} decision-gate mode`}
+        >
+          {DECISION_MODE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+        </select>
       </div>
+    );
+  };
 
-      <SeatApplyPanel onApplied={() => { void load(); }} />
+  const renderDecisionReadinessRow = (p: DecisionModeView, statusInfo?: DecisionPurposeStatusInfo) => {
+    const r = decisionReadiness?.purposes?.[p.purpose];
+    const m = r?.metrics;
+    const h = r?.health;
+    const tip = r && m
+      ? `${r.backend} · n=${m.n} over ${m.days.toFixed(1)} d · act band at τ=${m.actBand.threshold}: ${m.actBand.correct}/${m.actBand.n} (precision ${Number.isFinite(m.actBand.precision) ? m.actBand.precision.toFixed(3) : 'n/a'}) · AUROC ${Number.isFinite(m.auroc) ? m.auroc.toFixed(3) : 'n/a'} · coverage@≤5% ${(m.coverageAt5.coverage * 100).toFixed(1)}% · positives ${m.positives}${r.reasons.length ? `\nmissing: ${r.reasons.join('; ')}` : ''}`
+      : 'not in the last report';
+    return (
+      <div key={p.purpose} className="flex flex-wrap items-center gap-2 text-[11px]" data-testid={`decision-readiness-${p.purpose}`} title={tip}>
+        <span className="font-medium min-w-[150px]">{purposeLabelFor(p.purpose, p.label)}</span>
+        <code className="font-mono text-muted-foreground min-w-[120px]">{p.purpose}</code>
+        {statusInfo?.badge && (
+          <Badge variant="outline" className="text-[10px] text-muted-foreground" title={statusInfo.reason ?? undefined}>
+            {statusInfo.badge}
+          </Badge>
+        )}
+        {r
+          ? <Badge variant={r.ready ? 'default' : 'secondary'} className={cn('text-[10px]', r.ready && 'bg-success')}>{r.ready ? 'READY' : 'NOT READY'}</Badge>
+          : <Badge variant="outline" className="text-[10px]">no data</Badge>}
+        {m && <span className="text-muted-foreground">n={m.n} · band {m.actBand.correct}/{m.actBand.n} @τ{m.actBand.threshold} · AUROC {Number.isFinite(m.auroc) ? m.auroc.toFixed(2) : 'n/a'} · cov@5% {(m.coverageAt5.coverage * 100).toFixed(0)}%</span>}
+        {h && (
+          <span
+            className={cn('text-muted-foreground', (h.downgraded > 0 || h.latched > 0 || h.fails > 0) && 'text-warn-ink')}
+            data-testid={`decision-health-${p.purpose}`}
+            title={`Health over the window, summed across this purpose's non-challenger backends: ${h.calls} calls · ${h.fails} failed · ${h.fellThrough} answered by a later leg · ${h.latched} skipped a latched backend · ${h.downgraded} act asks answered by an uncalibrated backend (the consumer ran its pre-gate path).`}
+          >
+            · health {h.calls}c/{h.fails}f{h.fellThrough ? `/${h.fellThrough}ft` : ''}{h.latched ? `/${h.latched}lat` : ''}{h.downgraded ? `/${h.downgraded}dg` : ''}
+          </span>
+        )}
+        {r && !r.ready && r.reasons[0] && <span className="text-muted-foreground truncate max-w-[360px]">— {r.reasons[0]}{r.reasons.length > 1 ? ` (+${r.reasons.length - 1})` : ''}</span>}
+      </div>
+    );
+  };
 
-      {/* Dynamic roster phase 1 (2026-10-03): per-lane Auto pools — self-loading, hides on an older backend. */}
-      <AutoPoolsPanel />
+  const inactiveModesDirty = partitionedModes.inactive.some(({ item: p }) => (decisionDraft[p.purpose] ?? '') !== (p.storeMode ?? ''));
+  const showRetiredModes = retiredModesOpen || inactiveModesDirty;
+  const activeActCount = partitionedModes.active.filter(p => p.effective === 'act').length;
+  const activeShadowCount = partitionedModes.active.filter(p => p.effective === 'shadow').length;
+  const activeOffCount = partitionedModes.active.filter(p => p.effective === 'off').length;
+  const latchedBackendsCount = decisionReadiness?.latches?.latches.filter(l => l.holding).length ?? 0;
 
-      {/* F2 (2026-10-06): the reflection council — the one place frontier models run. Self-loading, hides on an older backend. */}
-      <ReflectionCouncilPanel />
-
-      {/* Ghost mode (2026-10-22): the admin-designated self-hosted endpoint
-          per-chat ghost mode routes through. Self-loading, hides on an older
-          backend (404 / partial body). */}
-      <GhostModePanel />
-
-      {providerKeys.length > 0 && (
-        <div className="rounded-xl border p-3 space-y-2">
-          <div className="flex items-center gap-1.5">
-            <KeyRound className="size-3.5 text-brand-accent" />
-            <span className="text-xs font-semibold">Provider API keys on this instance</span>
+  return (
+    <div className="space-y-5">
+      {showRoles && (
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <h3 className="text-sm font-semibold flex items-center gap-1.5">
+              <UsersRound className="size-4 text-brand-accent" /> Model roles
+            </h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Choose which model serves each seat of Digby — Digby (the lead), Checker models (configured below), the helper tier, background utility, the capability seats (image reader, PDF OCR, browser agent, computer use, grounding, Digby Kids), RAG embeddings/rerank, and speech-to-text plus text-to-speech. The Image generator seat draws the pictures generate_image makes and the Video generator seat renders the short clips generate_video makes.
+            </p>
+            <p className="text-xs text-muted-foreground mt-1">
+              <span className="font-medium text-foreground">Instance-wide:</span> defaults for every user and chat (live within ~30 seconds, no redeploy). Seats govern EXISTING coding sessions too — yielding only to an explicit session pick, a human-set project pick, or a personal pick in Account → Coding.
+            </p>
           </div>
-          <div className="space-y-1">
-            {providerKeys.map(pk => (
-              <div key={pk.envKey} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
-                <code className="font-mono text-[11px]">{pk.envKey}</code>
-                {pk.present ? (
-                  <span className="inline-flex items-center gap-0.5 text-success"><Check className="size-3" /> set</span>
-                ) : (
-                  <span className="inline-flex items-center gap-0.5 text-destructive"><X className="size-3" /> missing</span>
-                )}
-                <span className="text-muted-foreground">{pk.provider} — {pk.serves.join(', ')}</span>
-              </div>
-            ))}
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            These are the cloud providers behind the built-in seat defaults. Add a missing key to the backend <code className="font-mono">.env</code> and restart — or skip the key entirely by assigning your own endpoint models to the seats below. Key values never leave the server; only set/missing is shown.
-          </p>
+          {dirtyCount > 0 && (
+            <Button size="sm" onClick={save} disabled={saving} className="shrink-0">
+              {saving && <Loader2 className="size-3.5 animate-spin mr-1" />}
+              Save {dirtyCount} change{dirtyCount === 1 ? '' : 's'}
+            </Button>
+          )}
         </div>
       )}
 
-      <div className="space-y-2">
-        {roles.map(role => {
+      {!showRoles && showDecision && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <Scale className="size-4 text-brand-accent" /> Decision gate
+                <Badge variant="outline" className="text-[10px] font-normal">Advanced</Badge>
+              </h3>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                Optional fast typed-decision and logprob classifiers behind Digby&apos;s internal harness gates (triage, guard checks, memory folding). Every gate fails open; retired and superseded purposes are tucked away below so only live gates stay in view.
+              </p>
+            </div>
+            {dirtyCount > 0 && (
+              <Button size="sm" onClick={save} disabled={saving} className="shrink-0">
+                {saving && <Loader2 className="size-3.5 animate-spin mr-1" />}
+                Save {dirtyCount} change{dirtyCount === 1 ? '' : 's'}
+              </Button>
+            )}
+          </div>
+          {decisionModes && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="decision-gate-summary">
+              <div className="rounded-lg border bg-card px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">Active purposes</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {partitionedModes.active.length} active
+                  {partitionedModes.inactive.length > 0 && (
+                    <span className="text-[11px] font-normal text-muted-foreground"> · {partitionedModes.inactive.length} retired/superseded</span>
+                  )}
+                </div>
+              </div>
+              <div className="rounded-lg border bg-card px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">Active modes</div>
+                <div className="text-sm font-semibold tabular-nums mt-0.5">
+                  {activeActCount} act · {activeShadowCount} shadow · {activeOffCount} off
+                </div>
+              </div>
+              <div className="rounded-lg border bg-card px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">Auto-rollout</div>
+                <div className="text-sm font-semibold mt-0.5">
+                  {decisionRegistry ? (decisionRegistry.rollout.switch.enabled ? 'ON' : 'OFF') : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border bg-card px-3 py-2">
+                <div className="text-[11px] text-muted-foreground">Backend health</div>
+                <div className={cn('text-sm font-semibold mt-0.5', latchedBackendsCount > 0 ? 'text-destructive' : 'text-success')}>
+                  {decisionReadiness?.latches == null ? '—' : latchedBackendsCount > 0 ? `${latchedBackendsCount} latched` : 'Healthy'}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Dynamic roster phase 1 (2026-10-03): Checker models & per-lane Auto pools — primary configuration at the top of Model roles. */}
+      {showRoles && <AutoPoolsPanel />}
+
+      {(() => {
+        const deprecatedRoles = roles.filter(r => r.deprecated);
+        const legacyDirty = deprecatedRoles.some(r => (draft[r.key] ?? '') !== (r.override ?? '') || (r.fallbackable && (fallbackDraft[r.key] ?? '') !== (r.fallback ?? '')));
+        const showLegacy = legacySeatsOpen || legacyDirty;
+        const renderedCards = roles.map(role => {
           const value = draft[role.key] ?? '';
           const nonChat = NON_CHAT_ROLES.has(role.key);
           // The Decision gate seat takes ANY registered endpoint model — a
@@ -1078,7 +1324,7 @@ export function ModelRolesSection() {
           // flagged [image] (an /images/generations route), never the [coding]
           // chat models; the built-in image ids come from builtInOptions.
           const imageSeat = IMAGE_ROLES.has(role.key);
-          // Video generator seat (2026-11-16): same rule with the [video] flag.
+          // Video generator seat (public c8f80ec / #57): same rule with the [video] flag.
           const videoSeat = VIDEO_ROLES.has(role.key);
           const seatOptions = imageSeat
             ? registryOptions.filter(o => o.image)
@@ -1095,10 +1341,18 @@ export function ModelRolesSection() {
           // the Grounding seat follows Computer-use vision) — name the parent
           // so an admin sees that leaving it unset changes nothing.
           const followsPersona = role.inheritsFrom ? roles.find(r => r.key === role.inheritsFrom)?.persona : undefined;
-          return (
+          return {
+            key: role.key,
+            deprecated: !!role.deprecated,
+            el: (
             <div key={role.key} className={cn('rounded-xl border p-3', (dirty || fallbackDirty) && 'border-brand-accent/50')}>
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium">{role.persona}</span>
+                {role.deprecated && (
+                  <Badge variant="outline" className="text-[10px] text-muted-foreground" title="Superseded by Checker models above — kept as fallback when the Checker models list is empty and for legacy seats that inherit from it.">
+                    deprecated
+                  </Badge>
+                )}
                 {role.override && <Badge variant="secondary" className="text-[10px]">custom</Badge>}
                 {role.override && role.resolves === false && (
                   <Badge variant="destructive" className="text-[10px]" title="The assigned endpoint model no longer resolves (endpoint deleted/disabled/renamed) — this seat is silently running its default until fixed.">
@@ -1122,6 +1376,19 @@ export function ModelRolesSection() {
                     title={`${role.latched.fingerprint ? `${role.latched.fingerprint} — ` : ''}${role.latched.reason}. Retried after ${role.latched.until.slice(0, 16).replace('T', ' ')}Z. Fix the model entry in Endpoints (max tools / effort / kind) or re-seat.`}
                   >
                     seat unusable: {role.latched.reason} — running on {role.latched.to || 'the built-in fallback'} since {role.latched.since.slice(0, 16).replace('T', ' ')}Z (retried after {role.latched.until.slice(11, 16)}Z)
+                  </Badge>
+                )}
+                {role.quickAnswersOn && !dirty && (
+                  // 2026-11-24: this seat's model reasons before every answer and cannot be told not to, so a
+                  // one-line fact waited ~10 s for its first word. Quick turns run on a model that answers straight
+                  // away; the seat is untouched and takes over again the moment it holds a model that can.
+                  <Badge
+                    variant="outline"
+                    data-testid="seat-quick-answers-on"
+                    className="text-[10px] border-warn/60 bg-warn/10 text-warn-ink max-w-full whitespace-normal break-words"
+                    title={`${role.quickAnswersOn.reason}, so quick turns would wait for reasoning nobody reads. They are answered on ${role.quickAnswersOn.model} with thinking off. Seat a model that can answer without thinking (for example deepseek-flash or qwen3.6-flash) to choose it yourself, or set QUICK_LANE_NO_THINK_DISABLED=1 to make this seat's model answer.`}
+                  >
+                    quick turns answer on {role.quickAnswersOn.model} — {role.quickAnswersOn.reason}
                   </Badge>
                 )}
                 {role.providerClass === 'frontier' && (
@@ -1258,7 +1525,7 @@ export function ModelRolesSection() {
                 </p>
               )}
               {nonChat && options.length === 0 && (
-                <p className="text-[11px] text-muted-foreground mt-1">Add the embedding / rerank / speech-to-text / text-to-speech model to an endpoint above to make it assignable here.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">Add the embedding / rerank / speech-to-text / text-to-speech model to an endpoint under the Endpoints tab to make it assignable here.</p>
               )}
               {needsVision && (
                 <p className="text-[11px] text-muted-foreground mt-1">This seat sends images inline — a custom endpoint model must be flagged [vision] (and be a chat model — kind: chat) on its endpoint entry.</p>
@@ -1267,12 +1534,13 @@ export function ModelRolesSection() {
                 <p className="text-[11px] text-muted-foreground mt-1">This seat generates pictures — a custom endpoint model must be flagged [image] on its endpoint entry (an OpenAI-shaped /images/generations route); Test draws a small picture and shows it here.</p>
               )}
               {videoSeat && (
-                <p className="text-[11px] text-muted-foreground mt-1">This seat generates video clips — a custom endpoint model must be flagged [video] on its endpoint entry (an OpenAI-compatible /videos/generations route that answers a clip or a pollable job id); flag [animate] too if it turns a still into video. Test renders a short clip and plays it here — a render takes 1–5 minutes.</p>
+                <p className="text-[11px] text-muted-foreground mt-1">This seat generates video clips — a custom endpoint model must be flagged [video] on its endpoint entry (the OpenAI Videos API: POST /videos returning a pollable job); flag [animate] too if it turns a still into video. Test renders a short clip and plays it here — a render takes 1–5 minutes.</p>
               )}
               {role.key === DECISION_ROLE_KEY && decisionModes && (
                 <div className="mt-2 rounded-lg border border-dashed p-2.5 space-y-1.5" data-testid="decision-gate-modes">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1 text-xs font-medium"><ToggleLeft className="size-3.5 text-brand-accent" /> Gate mode per purpose (fleet-wide)</span>
+                    <span className="inline-flex items-center gap-1 text-xs font-medium"><ToggleLeft className="size-3.5 text-brand-accent" /> Active gate modes (fleet-wide)</span>
+                    <span className="text-[11px] text-muted-foreground">({partitionedModes.active.length} active)</span>
                     {decisionModes.gateDisabled && <Badge variant="destructive" className="text-[10px]" title="DECISION_GATE_DISABLED is set on the answering backend — every purpose is off there regardless of these settings.">DECISION_GATE_DISABLED</Badge>}
                     {decisionModes.admissionDisabled && <Badge variant="destructive" className="text-[10px]" title="DECISION_GATE_ADMISSION_DISABLED is set on the answering backend — act is admitted without a flip-readiness stamp.">admission off</Badge>}
                     {dirtyDecisionKeys.length > 0 && <Badge className="text-[10px] bg-brand-accent">unsaved</Badge>}
@@ -1285,47 +1553,26 @@ export function ModelRolesSection() {
                     )}
                   </div>
                   <div className="space-y-1">
-                    {decisionModes.purposes.map(p => {
-                      const v = decisionDraft[p.purpose] ?? '';
-                      const dirtyMode = v !== (p.storeMode ?? '');
-                      // E12: the flip-readiness stamp decides whether "act" can be
-                      // saved — the backend refuses (409) an unready purpose, and
-                      // the badge says so BEFORE the save.
-                      const admitted = p.admission ? p.admission.admitted : true;
-                      const readyNow = !!p.readiness?.ready && !p.readiness?.stale;
-                      const readinessTitle = p.readiness
-                        ? `${p.readiness.ready ? 'READY' : 'NOT READY'}${p.readiness.stale ? ' (stale)' : ''}${p.readiness.at ? ` — stamped ${p.readiness.at}` : ''}${Object.keys(p.readiness.metrics ?? {}).length ? ` — ${Object.entries(p.readiness.metrics).slice(0, 8).map(([k, m]) => `${k}=${typeof m === 'number' ? (Number.isInteger(m) ? m : m.toFixed(3)) : String(m)}`).join(', ')}` : ''}${p.readiness.reasons?.length ? ` — ${p.readiness.reasons.join('; ')}` : ''}`
-                        : 'No flip-readiness stamp: the report (npm run decision-gate:fit) has never marked this purpose READY, so "act" will be refused.';
-                      return (
-                        <div key={p.purpose} className="flex flex-wrap items-center gap-2 text-xs" data-testid={`decision-mode-${p.purpose}`}>
-                          <span className="font-medium min-w-[180px]" title={p.description}>{purposeLabelFor(p.purpose, p.label)}</span>
-                          <code className="font-mono text-[10px] text-muted-foreground">{p.purpose}</code>
-                          {p.admission && (
-                            <Badge
-                              variant={readyNow ? 'default' : 'outline'}
-                              className={cn('text-[10px]', readyNow ? 'bg-success text-success-foreground' : v === 'act' && !admitted ? 'border-destructive/40 text-destructive' : 'text-muted-foreground')}
-                              title={p.admission.reason ?? readinessTitle}
-                              data-testid={`decision-readiness-${p.purpose}`}
-                            >
-                              {readyNow ? 'ready' : v === 'act' && !admitted ? 'not ready — act will be refused' : 'not ready'}
-                            </Badge>
-                          )}
-                          <div className="flex-1" />
-                          <span className="text-[11px] text-muted-foreground" title={`Effective now: ${p.effective} (from ${p.effectiveSource.replace('_', ' ')}); env alone would give ${p.envMode}`}>
-                            now: <code className="font-mono">{p.effective}</code>
-                          </span>
-                          <select
-                            value={v}
-                            onChange={e => setDecisionDraft(d => ({ ...d, [p.purpose]: e.target.value }))}
-                            className={cn('h-7 max-w-[260px] rounded-md border bg-background px-2 text-xs font-mono', dirtyMode && 'border-brand-accent/50')}
-                            aria-label={`${purposeLabelFor(p.purpose, p.label)} decision-gate mode`}
-                          >
-                            {DECISION_MODE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                          </select>
-                        </div>
-                      );
-                    })}
+                    {partitionedModes.active.map(p => renderDecisionModeRow(p))}
                   </div>
+                  {partitionedModes.inactive.length > 0 && (
+                    <div className="rounded-md border border-dashed px-2 py-1.5 space-y-1" data-testid="decision-modes-retired">
+                      <button
+                        type="button"
+                        onClick={() => setRetiredModesOpen(o => !o)}
+                        aria-expanded={showRetiredModes}
+                        className="flex w-full items-center gap-1.5 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        {showRetiredModes ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+                        <span>Retired, superseded &amp; machine-only purposes ({partitionedModes.inactive.length})</span>
+                      </button>
+                      {showRetiredModes && (
+                        <div className="space-y-1 pt-1">
+                          {partitionedModes.inactive.map(({ item: p, info }) => renderDecisionModeRow(p, info))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <p className="text-[11px] text-muted-foreground">
                     Stored once for the whole fleet: the web backends and the coding worker all read this row within 30 seconds — no env staging on three boxes, no redeploy. &quot;Not set&quot; leaves the purpose on its environment value (<code className="font-mono">DECISION_GATE_MODE_&lt;PURPOSE&gt;</code>, else <code className="font-mono">DECISION_GATE_DEFAULT_MODE</code>, else shadow). Every purpose fails open: act can only skip work on a confident answer. &quot;act&quot; is admitted only for a purpose the flip-readiness report has stamped <em>ready</em> (≥200 labelled outcomes, act-band precision ≥ 0.9, AUROC ≥ 0.8, coverage ≥ 60%, a calibrated backend) — an unready purpose is refused on save and named — and a purpose whose act-band precision later falls below the bar is demoted to shadow automatically. Kill switches: <code className="font-mono">DECISION_GATE_DISABLED=1</code> (no calls at all), <code className="font-mono">DECISION_GATE_ADMISSION_DISABLED=1</code> (admit act without a stamp).
                   </p>
@@ -1362,35 +1609,28 @@ export function ModelRolesSection() {
                       ))}
                     </div>
                     {decisionReadiness?.purposes && Object.keys(decisionReadiness.purposes).length > 0 ? (
-                      <div className="space-y-0.5">
-                        {decisionModes.purposes.map(p => {
-                          const r = decisionReadiness.purposes?.[p.purpose];
-                          const m = r?.metrics;
-                          const h = r?.health;
-                          const tip = r && m
-                            ? `${r.backend} · n=${m.n} over ${m.days.toFixed(1)} d · act band at τ=${m.actBand.threshold}: ${m.actBand.correct}/${m.actBand.n} (precision ${Number.isFinite(m.actBand.precision) ? m.actBand.precision.toFixed(3) : 'n/a'}) · AUROC ${Number.isFinite(m.auroc) ? m.auroc.toFixed(3) : 'n/a'} · coverage@≤5% ${(m.coverageAt5.coverage * 100).toFixed(1)}% · positives ${m.positives}${r.reasons.length ? `\nmissing: ${r.reasons.join('; ')}` : ''}`
-                            : 'not in the last report';
-                          return (
-                            <div key={p.purpose} className="flex flex-wrap items-center gap-2 text-[11px]" data-testid={`decision-readiness-${p.purpose}`} title={tip}>
-                              <span className="font-medium min-w-[150px]">{purposeLabelFor(p.purpose, p.label)}</span>
-                              <code className="font-mono text-muted-foreground min-w-[120px]">{p.purpose}</code>
-                              {r
-                                ? <Badge variant={r.ready ? 'default' : 'secondary'} className={cn('text-[10px]', r.ready && 'bg-success')}>{r.ready ? 'READY' : 'NOT READY'}</Badge>
-                                : <Badge variant="outline" className="text-[10px]">no data</Badge>}
-                              {m && <span className="text-muted-foreground">n={m.n} · band {m.actBand.correct}/{m.actBand.n} @τ{m.actBand.threshold} · AUROC {Number.isFinite(m.auroc) ? m.auroc.toFixed(2) : 'n/a'} · cov@5% {(m.coverageAt5.coverage * 100).toFixed(0)}%</span>}
-                              {h && (
-                                <span
-                                  className={cn('text-muted-foreground', (h.downgraded > 0 || h.latched > 0 || h.fails > 0) && 'text-warn-ink')}
-                                  data-testid={`decision-health-${p.purpose}`}
-                                  title={`Health over the window, summed across this purpose's non-challenger backends: ${h.calls} calls · ${h.fails} failed · ${h.fellThrough} answered by a later leg · ${h.latched} skipped a latched backend · ${h.downgraded} act asks answered by an uncalibrated backend (the consumer ran its pre-gate path).`}
-                                >
-                                  · health {h.calls}c/{h.fails}f{h.fellThrough ? `/${h.fellThrough}ft` : ''}{h.latched ? `/${h.latched}lat` : ''}{h.downgraded ? `/${h.downgraded}dg` : ''}
-                                </span>
-                              )}
-                              {r && !r.ready && r.reasons[0] && <span className="text-muted-foreground truncate max-w-[360px]">— {r.reasons[0]}{r.reasons.length > 1 ? ` (+${r.reasons.length - 1})` : ''}</span>}
-                            </div>
-                          );
-                        })}
+                      <div className="space-y-1">
+                        <div className="space-y-0.5">
+                          {partitionedModes.active.map(p => renderDecisionReadinessRow(p))}
+                        </div>
+                        {partitionedModes.inactive.length > 0 && (
+                          <div className="rounded border border-dashed px-2 py-1 space-y-0.5" data-testid="decision-readiness-retired">
+                            <button
+                              type="button"
+                              onClick={() => setRetiredReadinessOpen(o => !o)}
+                              aria-expanded={retiredReadinessOpen}
+                              className="flex w-full items-center gap-1 text-left text-[11px] text-muted-foreground hover:text-foreground"
+                            >
+                              {retiredReadinessOpen ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+                              <span>Retired &amp; superseded readiness ({partitionedModes.inactive.length})</span>
+                            </button>
+                            {retiredReadinessOpen && (
+                              <div className="space-y-0.5 pt-0.5">
+                                {partitionedModes.inactive.map(({ item: p, info }) => renderDecisionReadinessRow(p, info))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <p className="text-[11px] text-muted-foreground">Run <code className="font-mono">{decisionReadiness?.howTo ?? 'cd backend && npm run decision-gate:fit -- --days=14 --stamp'}</code> to measure every purpose against the flip bars (labels ≥ {decisionReadiness?.bars.minLabels ?? 200} over ≥ {decisionReadiness?.bars.minDays ?? 3} d, act-band precision ≥ {decisionReadiness?.bars.minActBandPrecision ?? 0.9} at the real cutoff, AUROC ≥ {decisionReadiness?.bars.minAuroc ?? 0.8}, coverage at ≤5% error ≥ {decisionReadiness?.bars.minCoverageAt5 ?? 0.6}) and stamp the verdict here. A purpose without a READY stamp has no evidence for act.</p>
@@ -1403,6 +1643,7 @@ export function ModelRolesSection() {
                   view={decisionBackends}
                   readiness={decisionReadiness}
                   modes={decisionModes}
+                  registryByPurpose={registryByPurpose}
                   seatEffective={role.effective}
                   onSaved={setDecisionBackends}
                 />
@@ -1424,59 +1665,241 @@ export function ModelRolesSection() {
               {test?.ok && test.image && <ProbeImage image={test.image} label={`${role.persona} test image`} />}
               {test?.ok && test.video && <ProbeVideo video={test.video} label={`${role.persona} test clip`} />}
             </div>
-          );
-        })}
-      </div>
-
-      {(builtIns.length > 0 || chains.length > 0) && (
-        <div className="rounded-xl border p-3 space-y-2" data-testid="model-map">
-          <button type="button" onClick={() => setMapOpen(o => !o)} className="flex w-full items-center gap-1.5 text-left" aria-expanded={mapOpen}>
-            {mapOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
-            <Map className="size-3.5 text-brand-accent" />
-            <span className="text-xs font-semibold">Model map — what every built-in model is set to, and every fixed chain</span>
-            <span className="text-[11px] text-muted-foreground ml-1">({builtIns.length} built-in models · {chains.length} chains)</span>
-          </button>
-          {mapOpen && (
-            <div className="space-y-3">
-              <p className="text-[11px] text-muted-foreground">
-                Read-only. The seats above decide WHICH model runs; this lists the call parameters the code fixes for each built-in (reasoning, thinking, output caps, context budget) and the orders Digby walks when a model fails — so nothing about which model runs when is hidden in source.
-              </p>
-              <div className="space-y-1">
-                <div className="text-[11px] font-semibold">Built-in models</div>
-                {builtIns.map(m => (
-                  <div key={m.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px]">
-                    <code className="font-mono">{m.id}</code>
-                    <span className="text-muted-foreground">{m.provider}</span>
-                    {m.envKey && (m.present
-                      ? <span className="inline-flex items-center gap-0.5 text-success"><Check className="size-3" /> {m.envKey}</span>
-                      : <span className="inline-flex items-center gap-0.5 text-destructive"><X className="size-3" /> {m.envKey} missing</span>)}
-                    {m.supportsVision && <Badge variant="secondary" className="text-[10px]">vision</Badge>}
-                    {m.mustStream && <Badge variant="secondary" className="text-[10px]">must stream</Badge>}
-                    <span className="text-muted-foreground">{m.params}{m.contextChars ? `; context budget ~${Math.round(m.contextChars / 4000)}k tokens` : ''}</span>
-                    {m.defaultFor.length > 0 && <span className="text-muted-foreground">— default for {m.defaultFor.join(', ')}</span>}
+            ),
+          };
+        });
+        // Plain record, not Map: the lucide `Map` icon import shadows global Map in this file.
+        const cardByKey: Record<string, (typeof renderedCards)[number]['el']> = {};
+        for (const c of renderedCards) cardByKey[c.key] = c.el;
+        const groupedRoleSections = groupModelRoles(roles, { excludeKeys: [DECISION_ROLE_KEY] });
+        const deprecatedCards = renderedCards.filter(c => c.deprecated).map(c => c.el);
+        const decisionCard = cardByKey[DECISION_ROLE_KEY];
+        return (
+          <div className="space-y-5">
+            {showRoles && groupedRoleSections.map(group => (
+              <section key={group.id} className="space-y-2" data-testid={`role-group-${group.id}`}>
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b pb-1">
+                  <div>
+                    <h4 className="text-xs font-semibold tracking-tight">{group.title}</h4>
+                    <p className="text-[11px] text-muted-foreground">{group.description}</p>
                   </div>
-                ))}
-              </div>
-              <div className="space-y-2">
-                <div className="text-[11px] font-semibold">Fixed chains</div>
-                {chains.map(c => (
-                  <div key={c.key} className="text-[11px]">
-                    <div className="font-medium">{c.title}{c.seats?.length ? <span className="text-muted-foreground font-normal"> · seats: {c.seats.join(', ')}</span> : null}</div>
-                    <ol className="list-decimal pl-5 text-muted-foreground">
-                      {c.steps.map((s, i) => <li key={i}>{s}</li>)}
-                    </ol>
-                    {c.envKeys?.length ? <div className="text-muted-foreground">env: {c.envKeys.map(k => <code key={k} className="font-mono mr-1">{k}</code>)}</div> : null}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+                  <Badge variant="outline" className="text-[10px] font-normal">
+                    {group.roles.length} seat{group.roles.length === 1 ? '' : 's'}
+                  </Badge>
+                </div>
+                <div className="space-y-2">
+                  {group.roles.map(r => cardByKey[r.key])}
+                </div>
+              </section>
+            ))}
 
-      <p className="text-[11px] text-muted-foreground">
-        Agent seats take built-ins or any chat-capable endpoint model (kind: chat — coding is a seat choice, not a model capability; embeddings / rerank / speech / image / decision models never appear here); the image seats (Image reader, PDF reader, Computer-use vision) also need the [vision] flag. A seat whose model rejected a request deterministically (tools over its cap, reasoning_effort refused with tools, an unsupported parameter, model not found, context too long) is latched off for 30 minutes and shows an amber &quot;seat unusable&quot; badge naming what runs instead — fix the model entry under Model endpoints (max tools / effort / kind, or run Detect capabilities) or re-seat it. The Helper and Utility seats (and their custom fallbacks) are called non-streaming — a default-thinking custom model (Qwen3…) should be flagged &quot;no-think&quot; on its endpoint entry or it spends the whole budget reasoning; the Test button now probes that exact shape. The Browser agent, Computer-use vision and image seats are also non-streaming (one bounded call per step) — Kimi is offered only where its per-step latency fits. A custom fallback only takes over when the seat&apos;s own model fails; leave it empty to keep Digby&apos;s built-in behaviour. Embeddings overrides must yield 1536-dimension vectors: an MRL model that natively returns more (Qwen3-Embedding…) works when flagged &quot;MRL&quot; on its endpoint entry (Digby truncates client-side), Save refuses a mismatch, and switching embedding models means re-ingesting existing documents. The reranker expects a Cohere-style /rerank route and falls back to fused keyword+vector order on failure. The speech-to-text (ASR) seat expects an OpenAI-compatible /audio/transcriptions route (voice notes + YouTube audio); when it errors or is unset, the built-in chain (self-hosted STT_BASE_URL, else DashScope qwen3-asr-flash) serves instead. The text-to-speech seat expects an OpenAI-compatible /audio/speech route; unset = DashScope qwen3-tts-flash. The Image generator seat takes the built-in image models (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView) or an endpoint model flagged [image] (an OpenAI-compatible /images/generations route returning b64_json); when its model fails, the built-in image chain serves next, and its Test draws a small picture and shows it under the row. The Video generator seat takes the built-in video models (DashScope Wan t2v / i2v / t2v-flash, Z.AI CogVideoX-3) or an endpoint model flagged [video] (an OpenAI-compatible /videos/generations route answering a clip or a pollable job id; flag [animate] when it turns a still into video). Every provider is async, so the seat polls the job inside a 10-minute budget; when its model fails the built-in video chain serves next, and its Test renders a short clip and plays it under the row (a render takes 1–5 minutes). The Decision gate seat takes any registered endpoint model (a Decision model (/systemone) server such as TypeSafe Jev, Laya, JevK5, NeoHorse-Jev or openjev, or a logprobs-capable chat server) and carries its own per-purpose primary / challenger panel — flag a self-hosted decision server&apos;s model [calibrated] only when its probabilities really are, and set &quot;max state chars&quot; for a short-context model (Laya: ~1,200).
-      </p>
+            {showRoles && (
+              <section className="space-y-2" data-testid="specialized-modes">
+                <div className="border-b pb-1">
+                  <h4 className="text-xs font-semibold tracking-tight">Specialized modes</h4>
+                  <p className="text-[11px] text-muted-foreground">Self-hosted ghost mode routing and the frontier reflection council.</p>
+                </div>
+                {/* Ghost mode (2026-10-22): the admin-designated self-hosted endpoint per-chat ghost mode routes through. */}
+                <GhostModePanel />
+                {/* F2 (2026-10-06): the reflection council — the one place frontier models run. */}
+                <ReflectionCouncilPanel />
+              </section>
+            )}
+
+            {showDecision && decisionCard && (
+              <div className="space-y-2" data-testid="decision-gate-seat-container">
+                {decisionCard}
+              </div>
+            )}
+
+            {showRoles && onOpenDecisionGate && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed px-3 py-2 text-xs text-muted-foreground">
+                <span>Looking for Decision gate backends, logprobs, or retired gate purposes?</span>
+                <button
+                  type="button"
+                  onClick={onOpenDecisionGate}
+                  data-testid="open-decision-gate-tab"
+                  className="inline-flex items-center gap-1 font-medium text-brand-text hover:underline"
+                >
+                  Open Decision gate (Advanced) <ArrowRight className="size-3.5" />
+                </button>
+              </div>
+            )}
+
+            {showRoles && (
+              <section className="space-y-2" data-testid="roles-maintenance-section">
+                <div className="border-b pb-1">
+                  <h4 className="text-xs font-semibold tracking-tight">Maintenance &amp; legacy</h4>
+                  <p className="text-[11px] text-muted-foreground">Provider keys, session seat migrations, built-in chains, deprecated seats, and technical notes.</p>
+                </div>
+
+                {providerKeys.length > 0 && (
+                  <div className="rounded-xl border p-3 space-y-2" data-testid="provider-keys-drawer">
+                    <button
+                      type="button"
+                      onClick={() => setProviderKeysOpen(o => !o)}
+                      aria-expanded={providerKeysOpen}
+                      className="flex w-full flex-wrap items-center gap-1.5 text-left"
+                    >
+                      {providerKeysOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+                      <KeyRound className="size-3.5 text-brand-accent" />
+                      <span className="text-xs font-semibold">Provider API keys on this instance</span>
+                      <Badge variant="outline" className="text-[10px] font-normal ml-1">
+                        {providerKeySummary.present}/{providerKeySummary.total} set
+                      </Badge>
+                      {providerKeySummary.missing > 0 && (
+                        <Badge variant="secondary" className="text-[10px] text-warn-ink">
+                          {providerKeySummary.missing} missing
+                        </Badge>
+                      )}
+                    </button>
+                    {providerKeysOpen && (
+                      <div className="space-y-2 pt-1">
+                        <div className="space-y-1">
+                          {providerKeys.map(pk => (
+                            <div key={pk.envKey} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+                              <code className="font-mono text-[11px]">{pk.envKey}</code>
+                              {pk.present ? (
+                                <span className="inline-flex items-center gap-0.5 text-success"><Check className="size-3" /> set</span>
+                              ) : (
+                                <span className="inline-flex items-center gap-0.5 text-destructive"><X className="size-3" /> missing</span>
+                              )}
+                              <span className="text-muted-foreground">{pk.provider} — {pk.serves.join(', ')}</span>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">
+                          These are the cloud providers behind the built-in seat defaults. Add a missing key to the backend <code className="font-mono">.env</code> and restart — or skip the key entirely by assigning your own endpoint models to the seats above. Key values never leave the server; only set/missing is shown.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="rounded-xl border p-3 space-y-2" data-testid="seat-apply-drawer">
+                  <button
+                    type="button"
+                    onClick={() => setSeatApplyOpen(o => !o)}
+                    aria-expanded={seatApplyOpen}
+                    className="flex w-full items-center gap-1.5 text-left"
+                  >
+                    {seatApplyOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+                    <SlidersHorizontal className="size-3.5 text-brand-accent" />
+                    <span className="text-xs font-semibold">Apply seats to existing sessions</span>
+                    <span className="text-[11px] text-muted-foreground ml-1">(dry-run preview &amp; bulk re-stamp)</span>
+                  </button>
+                  {seatApplyOpen && (
+                    <div className="pt-1">
+                      <SeatApplyPanel onApplied={() => { void load(); }} />
+                    </div>
+                  )}
+                </div>
+
+                {(builtIns.length > 0 || chains.length > 0) && (
+                  <div className="rounded-xl border p-3 space-y-2" data-testid="model-map">
+                    <button type="button" onClick={() => setMapOpen(o => !o)} className="flex w-full items-center gap-1.5 text-left" aria-expanded={mapOpen}>
+                      {mapOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+                      <Map className="size-3.5 text-brand-accent" />
+                      <span className="text-xs font-semibold">Model map — built-in models &amp; fixed fallback chains</span>
+                      <span className="text-[11px] text-muted-foreground ml-1">({builtIns.length} built-in models · {chains.length} chains)</span>
+                    </button>
+                    {mapOpen && (
+                      <div className="space-y-3 pt-1">
+                        <p className="text-[11px] text-muted-foreground">
+                          Read-only. The seats above decide WHICH model runs; this lists the call parameters the code fixes for each built-in (reasoning, thinking, output caps, context budget) and the orders Digby walks when a model fails — so nothing about which model runs when is hidden in source.
+                        </p>
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-semibold">Built-in models</div>
+                          {builtIns.map(m => (
+                            <div key={m.id} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-[11px]">
+                              <code className="font-mono">{m.id}</code>
+                              <span className="text-muted-foreground">{m.provider}</span>
+                              {m.envKey && (m.present
+                                ? <span className="inline-flex items-center gap-0.5 text-success"><Check className="size-3" /> {m.envKey}</span>
+                                : <span className="inline-flex items-center gap-0.5 text-destructive"><X className="size-3" /> {m.envKey} missing</span>)}
+                              {m.supportsVision && <Badge variant="secondary" className="text-[10px]">vision</Badge>}
+                              {m.mustStream && <Badge variant="secondary" className="text-[10px]">must stream</Badge>}
+                              <span className="text-muted-foreground">{m.params}{m.contextChars ? `; context budget ~${Math.round(m.contextChars / 4000)}k tokens` : ''}</span>
+                              {m.defaultFor.length > 0 && <span className="text-muted-foreground">— default for {m.defaultFor.join(', ')}</span>}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-semibold">Fixed chains</div>
+                          {chains.map(c => (
+                            <div key={c.key} className="text-[11px]">
+                              <div className="font-medium">{c.title}{c.seats?.length ? <span className="text-muted-foreground font-normal"> · seats: {c.seats.join(', ')}</span> : null}</div>
+                              <ol className="list-decimal pl-5 text-muted-foreground">
+                                {c.steps.map((s, i) => <li key={i}>{s}</li>)}
+                              </ol>
+                              {c.envKeys?.length ? <div className="text-muted-foreground">env: {c.envKeys.map(k => <code key={k} className="font-mono mr-1">{k}</code>)}</div> : null}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {deprecatedCards.length > 0 && (
+                  <div className="rounded-xl border border-dashed p-3 space-y-2" data-testid="legacy-deprecated-seats">
+                    <button
+                      type="button"
+                      onClick={() => setLegacySeatsOpen(o => !o)}
+                      className="flex w-full items-center gap-1.5 text-left"
+                      aria-expanded={showLegacy}
+                    >
+                      {showLegacy ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+                      <span className="text-xs font-semibold">Legacy seats (deprecated)</span>
+                      <span className="text-[11px] text-muted-foreground ml-1">
+                        ({deprecatedCards.length} seat{deprecatedCards.length === 1 ? '' : 's'} — superseded by Checker models above)
+                      </span>
+                    </button>
+                    {showLegacy && (
+                      <div className="space-y-2 pt-1">
+                        <p className="text-[11px] text-muted-foreground">
+                          Fixed Double Checker and Triple Checker seats are deprecated. Configure <strong>Checker models</strong> in the panel above so main Digby autonomously decides when and which checkers to invoke (and Dig deeper runs them all in parallel). These legacy seats remain only as fallback defaults when the Checker models list is empty, or for coding review inheritance.
+                        </p>
+                        {deprecatedCards}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="rounded-xl border p-3 space-y-2" data-testid="model-roles-notes">
+                  <button
+                    type="button"
+                    onClick={() => setNotesOpen(o => !o)}
+                    aria-expanded={notesOpen}
+                    className="flex w-full items-center gap-1.5 text-left"
+                  >
+                    {notesOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
+                    <BookOpen className="size-3.5 text-brand-accent" />
+                    <span className="text-xs font-semibold">Technical notes &amp; fallback rules</span>
+                    <span className="text-[11px] text-muted-foreground ml-1">(non-streaming seats, MRL embeddings, vision/image/video flags)</span>
+                  </button>
+                  {notesOpen && (
+                    <div className="space-y-1.5 pt-1 text-[11px] text-muted-foreground">
+                      <p>
+                        Agent seats take built-ins or any chat-capable endpoint model (kind: chat — coding is a seat choice, not a model capability; embeddings / rerank / speech / image / decision models never appear here); the image seats (Image reader, PDF reader, Computer-use vision) also need the [vision] flag. A seat whose model rejected a request deterministically (tools over its cap, reasoning_effort refused with tools, an unsupported parameter, model not found, context too long) is latched off for 30 minutes and shows an amber &quot;seat unusable&quot; badge naming what runs instead — fix the model entry under Endpoints (max tools / effort / kind, or run Detect capabilities) or re-seat it.
+                      </p>
+                      <p>
+                        The Helper and Utility seats (and their custom fallbacks) are called non-streaming — a default-thinking custom model (Qwen3…) should be flagged &quot;no-think&quot; on its endpoint entry or it spends the whole budget reasoning; the Test button probes that exact shape. The Browser agent, Computer-use vision and image seats are also non-streaming (one bounded call per step) — Kimi is offered only where its per-step latency fits. A custom fallback only takes over when the seat&apos;s own model fails; leave it empty to keep Digby&apos;s built-in behaviour.
+                      </p>
+                      <p>
+                        Embeddings overrides must yield 1536-dimension vectors: an MRL model that natively returns more (Qwen3-Embedding…) works when flagged &quot;MRL&quot; on its endpoint entry (Digby truncates client-side), Save refuses a mismatch, and switching embedding models means re-ingesting existing documents. The reranker expects a Cohere-style /rerank route and falls back to fused keyword+vector order on failure. The speech-to-text (ASR) seat expects an OpenAI-compatible /audio/transcriptions route (voice notes + YouTube audio); when it errors or is unset, the built-in chain (self-hosted STT_BASE_URL, else DashScope qwen3-asr-flash) serves instead. The text-to-speech seat expects an OpenAI-compatible /audio/speech route; unset = DashScope qwen3-tts-flash.
+                      </p>
+                      <p>
+                        The Image generator seat takes the built-in image models (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView) or an endpoint model flagged [image] (an OpenAI-compatible /images/generations route returning b64_json); when its model fails, the built-in image chain serves next, and its Test draws a small picture and shows it under the row. The Video generator seat takes the built-in video models (DashScope Wan t2v / i2v / t2v-flash, Z.AI CogVideoX-3) or an endpoint model flagged [video] (the OpenAI Videos API — POST /videos returning a pollable job; flag [animate] when it turns a still into video). Every provider is async, so the seat polls the job inside a 10-minute budget; when its model fails the built-in video chain serves next, and its Test renders a short clip and plays it under the row (a render takes 1–5 minutes).
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

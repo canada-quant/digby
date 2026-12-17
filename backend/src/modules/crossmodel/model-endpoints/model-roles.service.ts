@@ -142,6 +142,8 @@ export interface ModelRoleDef {
    *  failed"): seats whose runtime has a fallback seam the admin may point at
    *  a model of their own. Unset = Digby's built-in fallback behaviour. */
   fallbackable: boolean;
+  /** True for legacy seats superseded by a newer config (e.g. Checker models). Still honored as fallback and by legacy callers. */
+  deprecated?: boolean;
   /** What happens when the seat's model fails and NO custom fallback is set
    *  (shown under the fallback picker). */
   builtInFallback: string;
@@ -153,7 +155,7 @@ export interface ModelRoleDef {
  *  model-roles.service.test.ts pins the coding ones. */
 export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'chat_orchestrator', persona: 'Digby', defaultModel: 'kimi-k3', fallbackable: true,
-    description: 'The lead. Digby answers every chat at every patience level: runs the tools, talks to you, and writes the final answer. At Level 2 and 3 it also reconciles what the checkers found.',
+    description: 'The lead. Digby answers every chat, runs tools, autonomously decides when to consult Checker models, and synthesizes parallel multi-model findings on Dig deeper.',
     builtInFallback: 'If this model returns nothing or rejects the request, the turn is finished on the built-in kimi-k3.' },
   // Dynamic roster phase 1 (owner chose option B, 2026-10-03 — docs/DYNAMIC_ROSTER_PLAN_2026-10-03.md):
   // the lead of the Auto QUICK lane — weather, scores, prices, definitions,
@@ -183,14 +185,16 @@ export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'project_supervisor', persona: 'Project Supervisor', defaultModel: '', inheritsFrom: 'supervisor', fallbackable: true,
     description: 'Runs each project\'s supervisor chat — the layer whose job is to fan out workers (start_coding_session, steer) and report up to the Fleet Supervisor. Unset = follows the Fleet Supervisor seat. Pick a model that uses tools reliably — the 2026-09-13 review measured 58% zero-tool machine finals on kimi-k3 vs 0% on glm-5.3 / deepseek-flash.',
     builtInFallback: 'If this model returns nothing or rejects the request, the wake is finished on the built-in kimi-k3.' },
-  // Owner 2026-09-15: ONE secondary model for both levels — the same "Double
-  // Checker" answers Level 2 independently and sits on the Level 3 council.
-  { key: 'double_checker', persona: 'Double Checker', defaultModel: 'deepseek-flash', fallbackable: true,
-    description: 'Digby\'s second opinion — one model for both levels. Level 2: answers the same question independently, in parallel, with its own web tools; Digby then reconciles the two answers. Level 3: the first colleague on the research council.',
-    builtInFallback: 'If this model fails, Level 2 continues on Digby\'s answer alone (flagged lower confidence) and Level 3\'s lead covers the mission itself.' },
-  { key: 'triple_checker', persona: 'Triple Checker', defaultModel: 'glm-5.3', fallbackable: true,
-    description: 'Digby\'s third opinion. Level 3 only: the second colleague on the research council, working alongside the Double Checker until Digby synthesizes.',
-    builtInFallback: 'If this model fails, the research lead covers the mission itself.' },
+  // Legacy seats (superseded 2026-12-07 by the admin-selected Checker models pool
+  // + autonomous consult_checkers + full-autonomy Dig deeper). Kept for backwards
+  // compatibility with existing instances, coding_reviewer inheritance, reflection
+  // fallbacks, and legacy API callers when no Checker models list is saved yet.
+  { key: 'double_checker', persona: 'Double Checker', defaultModel: 'deepseek-flash', fallbackable: true, deprecated: true,
+    description: 'Deprecated legacy seat — configure Checker models in the panel above instead. Still used as a fallback when no Checker models are selected, and for legacy callers / coding_reviewer inheritance.',
+    builtInFallback: 'If this model fails, autonomous checks use other configured Checker models or Digby answers on its own.' },
+  { key: 'triple_checker', persona: 'Triple Checker', defaultModel: 'glm-5.3', fallbackable: true, deprecated: true,
+    description: 'Deprecated legacy seat — configure Checker models in the panel above instead. Still used as a fallback when no Checker models are selected.',
+    builtInFallback: 'If this model fails, Digby and the remaining Checker models cover the research.' },
   { key: 'coding_default', persona: 'Workspace default', defaultModel: 'glm-5.3', fallbackable: true,
     description: 'The coding model stamped on new workspace sessions when no (valid) per-user pick exists.',
     builtInFallback: 'On a transient provider failure (429/5xx/connection), a coding run backs off and retries, then fails over to this custom fallback — or, for a custom-endpoint seat with no fallback set, to the built-in glm-5.3 — with attribution (ticket fe6f0b0b). A hard failure still surfaces as a failed run, never a silent swap.' },
@@ -232,7 +236,7 @@ export const MODEL_ROLES: ModelRoleDef[] = [
     builtInFallback: 'Any failure falls back to the fused keyword+vector order.' },
   // ── Capability seats (2026-09-22): the model calls that were fixed constants ──
   { key: 'vision_describe', persona: 'Image reader', defaultModel: 'glm-5.3-flash', fallbackable: true,
-    description: 'Turns an image into a written description. Fires when a text-only seat needs to "see" an attached image (the Double / Triple Checker in chat, text-only coding models), when an image is added to a project knowledge base, and for screenshots on feedback tickets. Called non-streaming with the image inline — needs a vision-capable model.',
+    description: 'Turns an image into a written description. Fires when a text-only seat needs to "see" an attached image (text-only checker/research models in chat, text-only coding models), when an image is added to a project knowledge base, and for screenshots on feedback tickets. Called non-streaming with the image inline — needs a vision-capable model.',
     builtInFallback: 'If this model fails, the built-in glm-5.3-flash describes the image; if that is unavailable too, the image is skipped with an honest note.' },
   { key: 'pdf_ocr', persona: 'PDF reader (OCR)', defaultModel: 'glm-5.3-flash', fallbackable: true,
     description: 'Transcribes PDFs to layout-faithful Markdown (tables stay tables, empty cells stay empty, merged headers as HTML tables). Fires for every PDF Digby reads — chat uploads, knowledge-base ingestion, PDFs found by web search, Google Drive files — when the PDF is scanned or small enough to be layout-sensitive (≤10 pages, ≤15 MB). The built-in GLM reads the whole PDF natively at low reasoning effort; any other vision model gets the pages rendered to images, one call per page, non-streaming.',

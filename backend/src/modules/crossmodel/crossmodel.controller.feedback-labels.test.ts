@@ -242,10 +242,10 @@ describe('Dig deeper tap → labels (end to end through streamQuery)', () => {
     await controller.streamQuery(mkReq(), mkRes(), jest.fn());
     await settle();
     expect(mockStartDetachedChatRun).toHaveBeenCalledTimes(1);
-    expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ escalation: { ofMessageId: MSG, rung: 'verify' } });
+    expect(mockStartDetachedChatRun.mock.calls[0][0]).toMatchObject({ escalation: { ofMessageId: MSG, rung: 'research' } });
     const rows = gateRows();
     expect(rows.map((r: any) => `${r.purpose}/${r.question}/${r.label ?? '-'}`)).toEqual(['compute_policy/depth/escalated', 'revision_material/material/human']);
-    expect(rows[0]).toMatchObject({ id: 'cp-7', actual: 'ordinary', escalated: true, escalatedTo: 'verify', rungChoice: 'forced', source: 'dig_deeper', finalChars: 300, checkerSpawned: false, checkerMerged: true });
+    expect(rows[0]).toMatchObject({ id: 'cp-7', actual: 'contestable', escalated: true, escalatedTo: 'research', rungChoice: 'forced', source: 'dig_deeper', finalChars: 300, checkerSpawned: false, checkerMerged: true });
     expect(rows[1]).toMatchObject({ id: 'rm-7', actual: true, escalated: true });
   });
 

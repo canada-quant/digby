@@ -495,4 +495,12 @@ describe('11. ticket 521417cc — the [edits] chip (native /images/edits capabil
     expect(flagFields).not.toBeNull();
     expect(flagFields![0]).not.toContain('edits');
   });
+
+  it('hides decision-model chips and collapses the field guide legend by default on standard chat endpoints', () => {
+    expect(SECTION).toContain('const [showDecisionOptions, setShowDecisionOptions] = useState(false);');
+    expect(SECTION).toContain('const [legendOpen, setLegendOpen] = useState(false);');
+    expect(SECTION).toContain('data-testid="toggle-decision-options"');
+    expect(SECTION).toContain('data-testid="toggle-endpoint-legend"');
+    expect(SECTION).toContain('{legendOpen && <EndpointDialogLegend />}');
+  });
 });

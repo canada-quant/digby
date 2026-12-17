@@ -10,9 +10,9 @@ export const AUTO_POOL_ROLES: readonly AutoPoolRole[] = ['quick', 'lead', 'check
 /** What each pool is for — plain words for the admin. */
 export const AUTO_POOL_HELP: Readonly<Record<AutoPoolRole, string>> = {
   quick: 'Answers lookups and live facts (weather, scores, prices, definitions) with web search and thinking off — the first model that is up is used.',
-  lead: 'Leads every other Auto answer (Standard, Checked and Research lanes) — the first model that is up is used; a later one covers an image the first cannot see.',
-  checker: 'The second opinion on a Checked answer — the planner picks the first model from a DIFFERENT family than the lead, so the check is independent.',
-  colleague: 'The research council — the planner takes as many as the question needs, from the top of the list.',
+  lead: 'Leads every other Auto answer — the first model that is up is used; a later one covers an image the first cannot see.',
+  checker: 'Models Digby can autonomously consult when verifying or cross-checking an answer — and all models launched in parallel on Dig deeper. Leave empty to follow legacy Double/Triple Checker seats.',
+  colleague: 'Legacy research-colleague list — used only when Checker models above is empty. Prefer configuring Checker models instead.',
 };
 
 export type PoolDraft = Record<AutoPoolRole, string[]>;
