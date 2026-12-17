@@ -166,10 +166,22 @@ describe('the setting', () => {
       enabled: false, nextPassAt: null, running: false, lastPass: null, timezone: TZ, timezoneKnown: true, agentStatus: 'active',
       available: { mail: ['google'], calendar: ['google', 'microsoft'], documents: [] },
       counts: { open: 0, done: 0, dismissed: 0, snoozed: 0 },
-      settings: { cadenceHours: 4, morningPass: true, workStartHour: 8, workEndHour: 18 },
+      settings: { cadenceHours: 4, morningPass: true, workStartHour: 8, workEndHour: 18, autoDraftFollowUps: false },
       limits: { cadenceHours: [2, 4, 8] },
     });
     expect(mockAvailability).toHaveBeenCalledWith(ALICE, null);
+  });
+
+  it('autoDraftFollowUps defaults to false and accepts explicit boolean opt-in/opt-out (rejects non-booleans)', async () => {
+    await enable();
+    const bad = await req('PUT', `${P}/proactive`, ALICE, { autoDraftFollowUps: 'yes' });
+    expect(bad.status).toBe(400);
+    const optIn = await req('PUT', `${P}/proactive`, ALICE, { autoDraftFollowUps: true });
+    expect(optIn.status).toBe(200);
+    expect((await data(optIn)).settings.autoDraftFollowUps).toBe(true);
+    const optOut = await req('PUT', `${P}/proactive`, ALICE, { autoDraftFollowUps: false });
+    expect(optOut.status).toBe(200);
+    expect((await data(optOut)).settings.autoDraftFollowUps).toBe(false);
   });
 
   it('turns on with connected sources: one managed schedule on the home chat, paced on the next slot', async () => {

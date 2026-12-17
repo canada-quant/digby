@@ -25,6 +25,7 @@ const composer = {
   placeholderDropFilesCoding: '📎 Drop files to attach — images, text/code, or PDF/DOCX/XLSX…',
   addFilesCoding: 'Add files — images, text/code files, or PDF/DOCX/XLSX documents',
   waitForAnswer: 'Wait for this answer…',
+  uploadingAttachments: 'Uploading attachment(s) — send in a moment…',
 
   // Send / stop circle (ChatComposer)
   stopRun: 'Stop the run',

@@ -27,6 +27,7 @@ const composer: NamespaceTranslation<typeof en> = {
   placeholderDropFilesCoding: '📎 Déposez des fichiers à joindre — images, texte ou code, ou PDF, DOCX, XLSX…',
   addFilesCoding: 'Ajouter des fichiers — images, fichiers texte ou de code, ou documents PDF, DOCX, XLSX',
   waitForAnswer: 'Attendez la fin de cette réponse…',
+  uploadingAttachments: 'Téléversement de la pièce jointe… envoyez dans un instant…',
 
   stopRun: 'Arrêter l’exécution',
   stopGenerating: 'Arrêter la génération',

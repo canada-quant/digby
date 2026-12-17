@@ -625,7 +625,21 @@ export async function bindCharter(chatId: string, charter: { goalId?: string | n
       if (t?.goalId) data.charterGoalId = t.goalId;
     }
     if (!Object.keys(data).length) return { bound: false };
-    await prisma.crossModelChat.update({ where: { id: chatId }, data });
+    // Charter metadata binds must NOT bump updatedAt on crossmodel_chats —
+    // run-reaper and idle-chat-archiver pre-filter on updatedAt. Use
+    // parameterized raw SQL on real PrismaClient, falling back to delegate
+    // .update() in minimal unit-test mocks.
+    if (typeof (prisma as any).$executeRaw === 'function') {
+      if (data.charterGoalId !== undefined && data.charterTodoId !== undefined) {
+        await (prisma as any).$executeRaw`UPDATE "crossmodel_chats" SET "charterGoalId" = ${data.charterGoalId}, "charterTodoId" = ${data.charterTodoId} WHERE "id" = ${chatId}`;
+      } else if (data.charterGoalId !== undefined) {
+        await (prisma as any).$executeRaw`UPDATE "crossmodel_chats" SET "charterGoalId" = ${data.charterGoalId} WHERE "id" = ${chatId}`;
+      } else if (data.charterTodoId !== undefined) {
+        await (prisma as any).$executeRaw`UPDATE "crossmodel_chats" SET "charterTodoId" = ${data.charterTodoId} WHERE "id" = ${chatId}`;
+      }
+    } else {
+      await prisma.crossModelChat.update({ where: { id: chatId }, data });
+    }
     void refreshSessionTitle(chatId, opts.reason ?? 'todo', { emit: opts.emit, force: true });
     return { bound: true };
   } catch (err: any) {
@@ -651,9 +665,17 @@ export async function setSupervisorStep(chatId: string, step: string, opts: { em
     const title = renderSessionTitle({ goal, step, rawGoal: true });
     noteWrite(chatId, now.getTime());
     if (title === row.title) return { changed: false, title };
-    await prisma.crossModelChat.update({ where: { id: chatId }, data: { title, titleStep: clipWords(step) } });
+    const clippedStep = clipWords(step);
+    // Cosmetic supervisor step stamps ("· sweep", "· idle since HH:MMZ") must
+    // NOT bump updatedAt on crossmodel_chats so quiet no-op sweeps do not
+    // float dormant supervisors to the top of project chat lists.
+    if (typeof (prisma as any).$executeRaw === 'function') {
+      await (prisma as any).$executeRaw`UPDATE "crossmodel_chats" SET "title" = ${title}, "titleStep" = ${clippedStep} WHERE "id" = ${chatId}`;
+    } else {
+      await prisma.crossModelChat.update({ where: { id: chatId }, data: { title, titleStep: clippedStep } });
+    }
     recordTitleRender({ chatId, source: 'harness', reason: opts.reason ?? 'wake', changed: true });
-    try { opts.emit?.('session_title', { chatId, title, goal, step: clipWords(step), pinned: false }); } catch { /* best-effort */ }
+    try { opts.emit?.('session_title', { chatId, title, goal, step: clippedStep, pinned: false }); } catch { /* best-effort */ }
     return { changed: true, title };
   } catch (err: any) {
     logger.warn(`session-titles: supervisor step skipped for ${chatId}: ${err?.message ?? err}`);

@@ -57,7 +57,13 @@ describe('d0777a67 [CodeSessionView] — a guest mid-run send stages, echoes, dr
   it('the composer lets a GUEST submit mid-run (queue) — the hold is fallback-only', () => {
     // The old gate dropped every chatless mid-run send: `!(plain && !chatId && live.running)`.
     expect(VIEW).not.toContain('!(plain && !chatId && live.running)}');
-    expect(VIEW).toContain('!(plain && !chatId && !plain.guest && live.running))}');
+    expect(VIEW).toContain('!(plain && !chatId && !plain.guest && live.running)');
+  });
+
+  it('the attachment-in-flight refusal exempts the guest drain send (overrideUploads)', () => {
+    expect(VIEW).toContain('if (!opts?.overrideUploads && (plainCfg?.attachmentsUploading || attachIoRef.current > 0)) {');
+    expect(VIEW).toContain("toast.error(tComposer('uploadingAttachments'));");
+    expect(VIEW).toContain('&& !(plain && plain.attachmentsUploading) && !attachIo)}');
     // Guests get the queue affordance, not the wait hold.
     expect(VIEW).toContain("(plain.guest ? tComposer('queueMessage') : tComposer('waitForAnswer'))"); // SEC-8: catalog keys
   });

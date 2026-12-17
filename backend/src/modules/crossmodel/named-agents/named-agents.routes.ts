@@ -207,6 +207,7 @@ export const proactiveUpdateSchema = z.object({
       workEndHour: hourField(1, 24, 'The end of working hours').optional(),
       quietStartHour: hourField(0, 23, 'The start of quiet hours').optional(),
       quietEndHour: hourField(0, 23, 'The end of quiet hours').optional(),
+      autoDraftFollowUps: z.boolean().optional(),
     })
     .strict()
     .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to update'),

@@ -54,8 +54,31 @@ export const OWNER_DIGEST_KIND = 'owner_digest';
  *             2c15e65a); per-turn [HARNESS CLOCK] note (2026-09-16, ad325229)
  */
 
+/**
+ * Slim wake preamble for personal owner-armed scheduled digests and watches on
+ * plain non-supervisor chats. Keeps the exact WAKE_PREFIX
+ * ('[MACHINE-TRIGGERED RUN') so UI wake collapsing and transcript filters work
+ * identically, grounds the server clock, enforces fresh tool pulls, honest
+ * action reporting, and strict quiet-watch ("Nothing new.") compliance —
+ * without dumping Fleet Supervisor jargon into personal inbox watches or
+ * morning briefings.
+ */
+export function personalScheduleWakePreamble(now: Date = new Date()): string {
+  return (
+    `[MACHINE-TRIGGERED RUN — scheduled check for the user (no live user turn). Current time: ${now.toISOString()} — this is the ONLY trustworthy clock; never reconstruct times or dates from earlier notes.]\n` +
+    `[SCHEDULED RUN GUIDELINES:]\n` +
+    `1. Verify fresh via tools: pull live data with your tools this run rather than repeating earlier messages from memory. If a tool fails or something cannot be confirmed right now, say so plainly in everyday language (avoid internal audit jargon or third-person operator phrasing).\n` +
+    `2. Honest actions only: never claim you sent an email, saved a draft, modified a calendar event, posted a message, or changed a schedule unless the tool returned success this run.\n` +
+    `3. Quiet-watch discipline: if the schedule instructs you to reply with a quiet no-op when nothing changed (for example, "Nothing new."), reply with ONLY that exact phrase (e.g. Nothing new.) — do not add timestamped status headers, "nothing has moved" recaps, or commentary.\n` +
+    `4. Direct human reply: write directly to the user ("you") in a calm, concise, scannable tone. Only your final message is saved to the chat, so put the complete update there.\n\n`
+  );
+}
+
 /** Prepended to every machine-triggered plain-chat prompt (schedule or hook). */
-export function machineWakePreamble(now: Date = new Date()): string {
+export function machineWakePreamble(now: Date = new Date(), opts?: { personalSchedule?: boolean }): string {
+  if (opts?.personalSchedule === true) {
+    return personalScheduleWakePreamble(now);
+  }
   return (
     `[MACHINE-TRIGGERED RUN — no user is on this turn. Current time: ${now.toISOString()} — this is the ONLY trustworthy clock; never reconstruct times or dates from earlier notes.]\n` +
     `[FRESHNESS CONTRACT — mandatory:]\n` +

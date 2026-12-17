@@ -130,6 +130,8 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
   // the chips, so a rejection can never read as a silent disappearance.
   const [attachmentRejections, setAttachmentRejections] = useState<AttachmentRejection[]>([]);
   const [uploading, setUploading] = useState(false);
+  const attachBusyRef = useRef(0);
+  const [attachBusy, setAttachBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -674,6 +676,8 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
    *  Never rejects (callers clear the file input in .finally). */
   const attachFiles = useCallback(async (files: File[]) => {
     if (!files.length) return;
+    attachBusyRef.current += 1;
+    setAttachBusy(true);
     let staged: AttachmentInfo[] = [];
     try {
       staged = await uploadChatFiles(files, {
@@ -687,6 +691,8 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
       staged = []; // uploadChatFiles toasts per-file; this is belt-and-braces
     } finally {
       setUploading(false);
+      attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
+      if (attachBusyRef.current === 0) setAttachBusy(false);
     }
     if (staged.length) setAttachments((prev) => [...prev, ...staged]);
   }, []);
@@ -704,6 +710,10 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
 
   const send = async () => {
     const typed = (composerRef.current?.getValue() ?? '').trim();
+    if (attachBusyRef.current > 0) {
+      toast.error(tComposer('uploadingAttachments'));
+      return;
+    }
     if ((!typed && attachments.length === 0) || sending) return;
     // Busy + attachments are SUPPORTED (ac65d51e): the staged uploadIds ride
     // pending_chat_messages with their Redis TTL stretched to 24h, and the
@@ -1183,7 +1193,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             e.preventDefault();
             void attachFiles(imgs.map((it) => it.getAsFile()).filter((f): f is File => !!f));
           }}
-          canSubmit={(hasText || attachments.length > 0) && !sending && !uploading}
+          canSubmit={(hasText || attachments.length > 0) && !sending && !attachBusy}
           submitPending={sending}
           placeholder={isRecording ? '🎤 Listening… speak now' : dragOver ? '📎 Drop files to attach…' : 'Message your fleet supervisor…'}
           submitTitle="Send"
