@@ -22,6 +22,14 @@ import {
   type HomePanel,
   type PinHomePanelInput,
 } from '@/lib/api/home-panels';
+import {
+  DEFAULT_HOME_VISIBILITY,
+  HOME_VISIBILITY_EVENT,
+  HOME_VISIBILITY_STORAGE_KEY,
+  readCachedHomeVisibility,
+  writeCachedHomeVisibility,
+  type HomeVisibilityState,
+} from '@/lib/home-visibility';
 import OnboardingWizard from './components/OnboardingWizard';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
@@ -56,7 +64,6 @@ import {
   Search,
   Shield,
   ScrollText,
-  Newspaper,
   ArrowRight,
   ChevronUp,
   Clock,
@@ -70,8 +77,6 @@ import {
   Archive,
   ShieldCheck,
   ArrowUp,
-  Share,
-  FileUp,
   LayoutTemplate,
   NotebookPen,
 } from 'lucide-react';
@@ -120,18 +125,15 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
-import { crossModelApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, newsApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, CrossModelChat, Project, SharedProject, DeepResearchQuota, NewsHeadline, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/crossmodel';
-// Self-host setup hardening (2026-10-20): what THIS instance has configured (web search → news card, transparency pill).
+import { crossModelApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, CrossModelChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/crossmodel';
+// Self-host setup hardening (2026-10-20): what THIS instance has configured (web search → transparency pill).
 import { webSearchUnavailable } from '@/lib/instance-setup';
 import { summarizeFolderSessions, FOLDER_SESSION_SUMMARY_TTL_MS, type FolderSessionSummary } from '@/lib/folder-session-summary';
 import { fleetApi } from '@/lib/api/fleet';
-import { INITIAL_NEWS_POLL_STATE, NEWS_POLL_HEALTHY_MS, nextNewsPoll, NewsPollOutcome, NewsPollState } from '@/lib/news-polling';
-// Ticket 94b93132: dated, honestly-labeled context for "ask about this story" injections.
-import { buildNewsAskContext } from '@/lib/news-ask-context';
-import { newsFreshnessChip } from '@/lib/news-freshness';
 import { groupChatsByParent, flattenChatGroups, previewChatGroups } from '@/lib/chat-lineage';
 import { groupRowsByRecency } from '@/lib/chat-recency';
 import { RailBrandRow, RailActionRow, RailSectionLabel, RailLabelButton, RailFooter, WarnDot, railRowClass } from './components/rail-parts';
@@ -163,7 +165,6 @@ import { ghostToggleTarget, ghostEligibleChatId, createChatWithGhost, flipChatGh
 import GhostComposerToggle from './components/GhostComposerToggle';
 import { HomeHandsFreeToggle, type HomeHandsFreeHandle } from './components/HandsFreeToggle';
 import { ChatExportMenuItems } from './components/ChatTransferMenu';
-import { describeImportResult } from '@/lib/api/chat-transfer';
 import type { ChatImage, CodingMessage } from '@/lib/api/coding';
 import type { ChatComposerHandle } from './components/ChatComposerTextarea';
 import { readPrefill, withoutPrefill } from '@/lib/chat-prefill';
@@ -243,8 +244,6 @@ const ConnectedInstancesSection = dynamic(() => import('./components/ConnectedIn
 const ArchivedSection = dynamic(() => import('./components/ArchivedSection').then((m) => m.ArchivedSection));
 const SessionSettingsSection = dynamic(() => import('./components/SessionSettingsSection'));
 const ImportProjectDialog = dynamic(() => import('./components/ImportProjectDialog'));
-// CHAT-5: import Digby / ChatGPT / Claude export files (opened from the account menu).
-const ImportChatsDialog = dynamic(() => import('./components/ImportChatsDialog'));
 const AutonomyDialog = dynamic(() => import('./components/AutonomyDialog'));
 const DeepSearchDialog = dynamic(() => import('./components/DeepSearchDialog'));
 const HomeActionFeed = dynamic(() => import('./components/HomeActionFeed'));
@@ -576,6 +575,90 @@ export default function CrossModelPage() {
   const [homePanelsBusyId, setHomePanelsBusyId] = useState<string | null>(null);
   const [homePanelsPinning, setHomePanelsPinning] = useState(false);
 
+  // ── Home screen panel visibility (Task board "Waiting on you" & Live panels) ──
+  const [homeVisibility, setHomeVisibility] = useState<HomeVisibilityState>(() => readCachedHomeVisibility());
+  const homeVisibilityRef = useRef<HomeVisibilityState>(homeVisibility);
+  homeVisibilityRef.current = homeVisibility;
+
+  useEffect(() => {
+    if (!user || isKid) {
+      setHomeVisibility({ ...DEFAULT_HOME_VISIBILITY });
+      return;
+    }
+    let alive = true;
+    preferencesApi
+      .get()
+      .then((p) => {
+        if (!alive) return;
+        const next: HomeVisibilityState = {
+          homeTaskBoardVisible: p.homeTaskBoardVisible !== false,
+          homeLivePanelsVisible: p.homeLivePanelsVisible !== false,
+        };
+        setHomeVisibility(next);
+        writeCachedHomeVisibility(next);
+      })
+      .catch(() => { /* keep cached/default visibility if offline */ });
+
+    const onSameTab = (ev: Event) => {
+      const detail = (ev as CustomEvent<HomeVisibilityState>).detail;
+      if (detail && typeof detail === 'object') {
+        setHomeVisibility({
+          homeTaskBoardVisible: detail.homeTaskBoardVisible !== false,
+          homeLivePanelsVisible: detail.homeLivePanelsVisible !== false,
+        });
+      }
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === HOME_VISIBILITY_STORAGE_KEY) {
+        setHomeVisibility(readCachedHomeVisibility());
+      }
+    };
+    window.addEventListener(HOME_VISIBILITY_EVENT, onSameTab);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      alive = false;
+      window.removeEventListener(HOME_VISIBILITY_EVENT, onSameTab);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [user, isKid]);
+
+  const handleSetHomeVisibility = useCallback(async (
+    patch: Partial<HomeVisibilityState>,
+    opts?: { toastMessage?: string },
+  ) => {
+    const prev = homeVisibilityRef.current;
+    const optimistic: HomeVisibilityState = {
+      homeTaskBoardVisible: patch.homeTaskBoardVisible ?? prev.homeTaskBoardVisible,
+      homeLivePanelsVisible: patch.homeLivePanelsVisible ?? prev.homeLivePanelsVisible,
+    };
+    setHomeVisibility(optimistic);
+    writeCachedHomeVisibility(optimistic);
+    try {
+      const saved = await preferencesApi.updateCoding(patch);
+      const resolved: HomeVisibilityState = {
+        homeTaskBoardVisible: saved.homeTaskBoardVisible !== false,
+        homeLivePanelsVisible: saved.homeLivePanelsVisible !== false,
+      };
+      setHomeVisibility(resolved);
+      writeCachedHomeVisibility(resolved);
+      if (opts?.toastMessage) {
+        const undoPatch: Partial<HomeVisibilityState> = {};
+        if (patch.homeTaskBoardVisible !== undefined) undoPatch.homeTaskBoardVisible = prev.homeTaskBoardVisible;
+        if (patch.homeLivePanelsVisible !== undefined) undoPatch.homeLivePanelsVisible = prev.homeLivePanelsVisible;
+        toast.success(opts.toastMessage, {
+          action: {
+            label: tHome('homeVisibilityUndo'),
+            onClick: () => { void handleSetHomeVisibility(undoPatch); },
+          },
+        });
+      }
+    } catch {
+      setHomeVisibility(prev);
+      writeCachedHomeVisibility(prev);
+      toast.error(tHome('homeVisibilitySaveFailed'));
+    }
+  }, [tHome]);
+
   useEffect(() => {
     if (!user || isKid) {
       setHomePanels([]);
@@ -734,13 +817,6 @@ export default function CrossModelPage() {
   // project folders are hidden from the sidebar (they live under /management
   // instead). Empty sets until the supervisor endpoint answers (or on failure).
   const [fleetHidden, setFleetHidden] = useState<{ chatIds: Set<string>; projectIds: Set<string> }>({ chatIds: new Set(), projectIds: new Set() });
-  const [newsHeadlines, setNewsHeadlines] = useState<NewsHeadline[]>([]);
-  const [newsLoading, setNewsLoading] = useState(false);
-  const [expandedNewsIndices, setExpandedNewsIndices] = useState<Set<number>>(new Set());
-  const [copiedNewsIndex, setCopiedNewsIndex] = useState<number | null>(null);
-  const [readNewsIndices, setReadNewsIndices] = useState<Set<number>>(new Set());
-  const newsCardRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const [newsVisibleCount, setNewsVisibleCount] = useState(6); // Show 6 initially, load more on click
 
   // ── Home screen: personalized starter questions + location/weather ────────
   const DEFAULT_STARTER_QUESTIONS = [
@@ -1014,8 +1090,6 @@ export default function CrossModelPage() {
   // Audit 2026-07-16: the coding-project ImportDialog was lost with the code
   // page — restored as a component, opened from the New Folder dialog.
   const [showImportProjectDialog, setShowImportProjectDialog] = useState(false);
-  // CHAT-5: the Import chats dialog (account menu).
-  const [showImportChatsDialog, setShowImportChatsDialog] = useState(false);
   // Deep search across all chats + messages (ticket 4fd1de3c) — command-palette
   // dialog opened from the sidebar search button or ⌘K / Ctrl+K.
   const [deepSearchOpen, setDeepSearchOpen] = useState(false);
@@ -1256,12 +1330,6 @@ export default function CrossModelPage() {
   // effect, and the bg-chat state snapshots are gone — they served signed-in
   // chats rendered on the legacy transcript, a class that no longer exists.
   // The unified view owns attach/re-attach for every stored chat.)
-  // Pending news prompt — set when a news follow-up button is clicked, consumed after startNewChat() clears messages
-  const pendingNewsPromptRef = useRef<string | null>(null);
-  const pendingNewsDisplayRef = useRef<string | null>(null);
-  // Trigger counter — bumped by handleNewsFollowUp to force the pending-news useEffect to re-run
-  // even when messages.length is already 0 (home screen, no active chat)
-  const [newsTrigger, setNewsTrigger] = useState(0);
   // Stable ref to owned projects (for project name lookup in loadChat)
   const ownedProjectsRef = useRef<Project[]>([]);
 
@@ -1497,178 +1565,14 @@ export default function CrossModelPage() {
   }, [isKid, mode]);
 
 
-  // Fetch personalized news headlines for the home screen.
-  // The backend returns instantly: either cached headlines or { pending: true }
-  // when a background fetch is in progress. We poll every 6s while pending
-  // so the user sees news as soon as the backend has it ready.
-  // Honest degraded state (ticket d86cf931): poll outcomes feed the
-  // lib/news-polling state machine — after sustained failures (or when the API
-  // itself reports degraded/backoff) the card admits "temporarily unavailable"
-  // and backs off to a 60s cadence instead of claiming "checking every few
-  // seconds" forever (the 2026-08-29 ~6h outage lie). First success restores
-  // the live state.
-  // News staleness: backend refreshes cache at 6am/12pm/4pm/9pm, but the
-  // frontend must also re-fetch periodically so users don't see yesterday's news.
-  const newsPollingRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const newsAutoRefreshRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const newsLastFetchedRef = useRef<number>(0);
-  const newsPollStateRef = useRef<NewsPollState>({ ...INITIAL_NEWS_POLL_STATE });
-  const [newsDegraded, setNewsDegraded] = useState(false);
-  // Self-host setup hardening (2026-10-20): this instance has no web search, so a
-  // briefing can never be built — say so once, never poll.
-  const [newsUnconfigured, setNewsUnconfigured] = useState(false);
-  // 2026-10-26: which pipeline piece is missing — drives the honest copy
-  // ('search' vs 'formatter' name different admin fixes).
-  const [newsUnconfiguredReason, setNewsUnconfiguredReason] = useState<'search' | 'formatter' | null>(null);
   // What THIS instance has configured (null until known; a failed read changes nothing).
   const [instanceSetup, setInstanceSetup] = useState<InstanceSetup | null>(null);
   useEffect(() => {
     if (!user) return;
     instanceSetupApi.get().then(setInstanceSetup).catch(() => { /* unknown ⇒ render as today */ });
   }, [user]);
-  const NEWS_STALE_MS = 30 * 60 * 1000;       // 30 min — re-fetch on tab focus if older
-  const NEWS_AUTO_REFRESH_MS = 60 * 60 * 1000; // 60 min — auto-refresh for always-open tabs
 
-  // Feed one poll outcome into the state machine; returns the next poll delay.
-  const applyNewsOutcome = (outcome: NewsPollOutcome): number => {
-    const next = nextNewsPoll(newsPollStateRef.current, outcome);
-    newsPollStateRef.current = next.state;
-    setNewsDegraded(next.state.degraded);
-    return next.delayMs;
-  };
-
-  // Stop the poll chain and restore the healthy live state (on real headlines).
-  const resetNewsPolling = () => {
-    if (newsPollingRef.current) {
-      clearTimeout(newsPollingRef.current);
-      newsPollingRef.current = null;
-    }
-    newsPollStateRef.current = { ...INITIAL_NEWS_POLL_STATE };
-    setNewsDegraded(false);
-  };
-
-  // (Re-)schedule the next poll. The poll body: headlines → reset + stop;
-  // anything else → feed the state machine and continue at its cadence.
-  const scheduleNewsPoll = (delayMs: number) => {
-    if (newsPollingRef.current) clearTimeout(newsPollingRef.current);
-    newsPollingRef.current = setTimeout(async () => {
-      newsPollingRef.current = null; // the timeout that called us has fired
-      try {
-        const poll = await newsApi.getHeadlines();
-        if (poll.headlines.length > 0) {
-          setNewsHeadlines(poll.headlines);
-          newsLastFetchedRef.current = Date.now();
-          resetNewsPolling(); // success — stop the chain, restore live state
-          return;
-        }
-        scheduleNewsPoll(applyNewsOutcome(poll.degraded ? 'degraded' : 'pending'));
-      } catch {
-        scheduleNewsPoll(applyNewsOutcome('error'));
-      }
-    }, delayMs);
-  };
-
-  // Start polling if not already running (initial fetch said pending/degraded,
-  // or a terminal fetch failure — the card must keep probing, honestly).
-  const startNewsPollChain = () => {
-    if (newsPollingRef.current) return;
-    scheduleNewsPoll(NEWS_POLL_HEALTHY_MS);
-  };
-
-  const fetchNewsWithRetry = useCallback(async (retryCount = 0) => {
-    if (!user || isKid) { setNewsHeadlines([]); return; }
-    // Only show loading spinner on first attempt (not retries)
-    if (retryCount === 0) setNewsLoading(true);
-    try {
-      const result = await newsApi.getHeadlines();
-      setNewsHeadlines(result.headlines);
-      // If we got headlines, stop any polling and record fetch time
-      if (result.headlines.length > 0) {
-        // Reset read/expanded state when content actually changes (stale refresh)
-        const isStaleRefresh = newsLastFetchedRef.current > 0 &&
-          Date.now() - newsLastFetchedRef.current > NEWS_STALE_MS;
-        if (isStaleRefresh) {
-          setReadNewsIndices(new Set());
-          setExpandedNewsIndices(new Set());
-        }
-        newsLastFetchedRef.current = Date.now();
-        resetNewsPolling();
-      } else {
-        // No headlines: a degraded response flips the card to its honest
-        // unavailable state immediately; then keep probing via the poll chain.
-        if (result.unconfigured) {
-          // The instance can never build a briefing (search or formatter
-          // missing) — a terminal state, not an outage. Remember WHICH piece
-          // so the copy names the right admin fix.
-          setNewsUnconfigured(true);
-          setNewsUnconfiguredReason(result.unconfiguredReason ?? 'search');
-          return;
-        }
-        if (result.degraded) applyNewsOutcome('degraded');
-        if (result.pending || result.degraded) {
-          startNewsPollChain();
-        } else if (retryCount < 3) {
-          // Not pending but empty (rare — maybe the LLM failed). Retry a few times.
-          const delays = [10000, 20000, 40000];
-          setTimeout(() => fetchNewsWithRetry(retryCount + 1), delays[retryCount]);
-        } else {
-          // Terminal empty — keep probing honestly via the poll chain rather
-          // than showing "being prepared" with nothing actually polling.
-          startNewsPollChain();
-        }
-      }
-    } catch {
-      // On error, retry up to 2 times — then hand off to the poll chain so the
-      // card keeps probing at a backed-off cadence and degrades honestly.
-      if (retryCount < 2) {
-        setTimeout(() => fetchNewsWithRetry(retryCount + 1), 10000);
-      } else {
-        startNewsPollChain();
-      }
-    } finally {
-      setNewsLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- poll helpers are ref/setState-only closures; first-render capture is safe.
-  }, [user]);
-
-  useEffect(() => {
-    fetchNewsWithRetry(0);
-
-    // Auto-refresh every 60 min so always-open tabs get fresh news
-    newsAutoRefreshRef.current = setInterval(() => {
-      fetchNewsWithRetry(0);
-    }, NEWS_AUTO_REFRESH_MS);
-
-    return () => {
-      if (newsPollingRef.current) {
-        clearTimeout(newsPollingRef.current);
-        newsPollingRef.current = null;
-      }
-      if (newsAutoRefreshRef.current) {
-        clearInterval(newsAutoRefreshRef.current);
-        newsAutoRefreshRef.current = null;
-      }
-    };
-  }, [fetchNewsWithRetry]);
-
-  // Re-fetch news when user returns to the tab if news is stale (>30 min old)
-  // or missing. The backend scheduler refreshes Redis cache 4x/day, so a
-  // returning user should almost always get fresh headlines on re-focus.
-  useEffect(() => {
-    if (!user) return;
-    const handleVisibility = () => {
-      if (document.visibilityState !== 'visible') return;
-      const isStale = Date.now() - newsLastFetchedRef.current > NEWS_STALE_MS;
-      if (newsHeadlines.length === 0 || isStale) {
-        fetchNewsWithRetry(0);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [user, newsHeadlines.length, fetchNewsWithRetry]);
-
-  // Fetch calendar events for the home screen (runs alongside news). Also the
-  // Today card's Retry (2026-10-21).
+  // Fetch calendar events for the home screen. Also the Today card's Retry (2026-10-21).
   const loadCalendar = useCallback(() => {
     if (!user || isKid) { setCalendarEvents([]); setCalendarConnected(false); setCalendarError(null); setCalendarApple(null); return; }
     setCalendarLoading(true);
@@ -2684,63 +2588,6 @@ export default function CrossModelPage() {
     if (retitleGuestSession(gid, title)) setGuestSessions(loadGuestSessions());
   }, []);
 
-  // Start a new chat from a news headline follow-up button.
-  // Stores the prompt in a ref, calls startNewChat(), and the useEffect
-  // (after handleSendMessage) fires the prompt once messages are cleared.
-  const handleNewsExpand = useCallback((index: number) => {
-    setExpandedNewsIndices(prev => {
-      const next = new Set(prev);
-      if (next.has(index)) {
-        next.delete(index);
-      } else {
-        next.add(index);
-        // Mark as read when first expanded
-        setReadNewsIndices(rp => {
-          if (rp.has(index)) return rp;
-          const rn = new Set(rp);
-          rn.add(index);
-          return rn;
-        });
-      }
-      return next;
-    });
-    // Scroll the expanded card into view after React re-renders
-    requestAnimationFrame(() => {
-      const el = newsCardRefs.current.get(index);
-      if (el) {
-        // Use 'start' so the full expanded card is visible from the top
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        // On mobile, nudge up a bit so the card header isn't hidden behind sticky elements
-        setTimeout(() => {
-          const rect = el.getBoundingClientRect();
-          if (rect.top < 8) window.scrollBy({ top: rect.top - 16, behavior: 'smooth' });
-        }, 250);
-      }
-    });
-  }, []);
-
-  // Escape key collapses all expanded news cards
-  useEffect(() => {
-    const handleEscapeNews = (e: KeyboardEvent) => {
-      // Home condition (C3): no converged view mounted (coded or chatless).
-      if (e.key === 'Escape' && expandedNewsIndices.size > 0 && !codeChatId && !chatlessActive) {
-        setExpandedNewsIndices(new Set());
-      }
-    };
-    window.addEventListener('keydown', handleEscapeNews);
-    return () => window.removeEventListener('keydown', handleEscapeNews);
-  }, [expandedNewsIndices.size, codeChatId, chatlessActive]);
-
-  const handleNewsFollowUp = useCallback((prompt: string, displayText?: string) => {
-    setExpandedNewsIndices(new Set());
-    pendingNewsPromptRef.current = prompt;
-    pendingNewsDisplayRef.current = displayText || null;
-    startNewChat();
-    // Bump trigger so the pending-news useEffect re-fires even when
-    // messages.length was already 0 (user on home screen, no active chat)
-    setNewsTrigger(n => n + 1);
-  }, [startNewChat]);
-
   // Delete a chat (called after confirmation)
   const deleteChat = useCallback(async (chatId: string) => {
     setDeletingChatId(null);
@@ -3009,26 +2856,6 @@ export default function CrossModelPage() {
     if (isRecording) handleMicClick();
     void loadCodeSessionView();
   }, [isRecording, handleMicClick]);
-
-  // Fire pending news prompt after startNewChat() clears messages.
-  // newsTrigger ensures this also fires when messages were already empty
-  // (user on home screen with no active chat — messages.length stays 0).
-  useEffect(() => {
-    // Home is guaranteed: any send mounts the converged view (C3), so a
-    // pending news prompt can only fire while no chat is open.
-    if (pendingNewsPromptRef.current) {
-      const prompt = pendingNewsPromptRef.current;
-      const displayText = pendingNewsDisplayRef.current;
-      pendingNewsPromptRef.current = null;
-      pendingNewsDisplayRef.current = null;
-      // Use requestAnimationFrame to ensure React has flushed the state reset
-      requestAnimationFrame(() => {
-        handleSendMessage(null, prompt, displayText || undefined);
-      });
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleSendMessage, newsTrigger]);
-
 
   // (C3 deletion pass, §5b: the idle-chat liveness watch — runs started
   // elsewhere surfacing into an open LEGACY chat — is gone. Every stored chat
@@ -4161,7 +3988,7 @@ export default function CrossModelPage() {
                             onAnswer={handleAnswerOwnerQuestion}
                             onDismiss={handleDismissOwnerQuestion}
                             onOpenChat={handleOpenPendingConfirmation}
-                            onOpenInbox={() => router.push('/management?tab=inbox')}
+                            onOpenInbox={() => router.push(isAdmin ? '/admin?tab=inbox' : '/management?tab=inbox')}
                           />
                         ))}
                       </div>
@@ -4276,7 +4103,7 @@ export default function CrossModelPage() {
                             onAnswer={handleAnswerOwnerQuestion}
                             onDismiss={handleDismissOwnerQuestion}
                             onOpenChat={handleOpenPendingConfirmation}
-                            onOpenInbox={() => router.push('/management?tab=inbox')}
+                            onOpenInbox={() => router.push(isAdmin ? '/admin?tab=inbox' : '/management?tab=inbox')}
                           />
                         ) : (
                           /* Tool approval / ask_user question (owner 2026-10-20: "i
@@ -4664,18 +4491,10 @@ export default function CrossModelPage() {
                     title={tNav('accountMenu')}
                     aria-label={tNav('accountMenu')}
                     onOpenSettings={isKid ? undefined : () => router.push('/account')}
-                    trailing={!isKid && pendingOwnerDecisions.length > 0 ? (
-                      <span
-                        className="flex-shrink-0 rounded-full bg-warn px-1.5 py-0.5 text-[10px] font-semibold leading-none text-send-ink dark:text-background"
-                        title={tNav('decisionsNeededBadge', { count: pendingOwnerDecisions.length })}
-                      >
-                        {pendingOwnerDecisions.length}
-                      </span>
-                    ) : undefined}
                   />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent side="top" align="start" className="w-[240px] rounded-xl">
-                  {/* Digby Kids: no Files / Settings / Management for child accounts. */}
+                  {/* Digby Kids: no Files / Settings / Management / Admin for child accounts. */}
                   {!isKid && (
                     <>
                       <DropdownMenuItem onClick={() => router.push('/account')}>
@@ -4686,22 +4505,30 @@ export default function CrossModelPage() {
                         <Files className="size-4 mr-2" strokeWidth={1.75} />
                         {tNav('files')}
                       </DropdownMenuItem>
-                      {/* CHAT-5: Digby / ChatGPT / Claude export files → new chats. */}
-                      <DropdownMenuItem onClick={() => setShowImportChatsDialog(true)}>
-                        <FileUp className="size-4 mr-2" strokeWidth={1.75} />
-                        {tNav('importChats')}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => router.push('/management')}>
-                        <Gauge className="size-4 mr-2" strokeWidth={1.75} />
-                        <span className="flex-1">{tNav('management')}</span>
-                        {/* Decisions-needed badge (ticket 43212128): the open-decision
-                            count rides the Management link too. */}
-                        {pendingOwnerDecisions.length > 0 && (
-                          <span className="ml-auto rounded-full bg-warn/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-send-ink dark:text-background">
-                            {pendingOwnerDecisions.length}
-                          </span>
-                        )}
-                      </DropdownMenuItem>
+                      {isAdmin ? (
+                        <DropdownMenuItem onClick={() => router.push('/admin')}>
+                          <ShieldCheck className="size-4 mr-2 text-brand-accent" strokeWidth={1.75} />
+                          <span className="flex-1">{tNav('admin')}</span>
+                          {pendingOwnerDecisions.length > 0 && (
+                            <span className="ml-auto rounded-full bg-warn/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-send-ink dark:text-background">
+                              {pendingOwnerDecisions.length}
+                            </span>
+                          )}
+                        </DropdownMenuItem>
+                      ) : (
+                        <DropdownMenuItem onClick={() => router.push('/management')}>
+                          <Gauge className="size-4 mr-2" strokeWidth={1.75} />
+                          <span className="flex-1">{tNav('management')}</span>
+                          {/* Decisions-needed badge (ticket 43212128): the open-decision
+                              count rides the Management link too. */}
+                          {pendingOwnerDecisions.length > 0 && (
+                            <span className="ml-auto rounded-full bg-warn/90 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-send-ink dark:text-background">
+                              {pendingOwnerDecisions.length}
+                            </span>
+                          )}
+                        </DropdownMenuItem>
+                      )}
+                      <DropdownMenuSeparator />
                     </>
                   )}
                   <DropdownMenuItem onClick={() => router.push('/help')}>
@@ -4716,6 +4543,7 @@ export default function CrossModelPage() {
                     <ScrollText className="size-4 mr-2" strokeWidth={1.75} />
                     {tNav('termsOfService')}
                   </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem
                     onClick={() => {
                       // Digby Kids: a child can't leave their account without the
@@ -4785,7 +4613,7 @@ export default function CrossModelPage() {
             pendingOwnerQuestions={openChatOwnerQuestions}
             onAnswerOwnerQuestion={handleAnswerOwnerQuestion}
             onDismissOwnerQuestion={handleDismissOwnerQuestion}
-            onOpenInbox={() => router.push('/management?tab=inbox')}
+            onOpenInbox={() => router.push(isAdmin ? '/admin?tab=inbox' : '/management?tab=inbox')}
             onOpenChat={openChatById}
             header={headerNode}
             plain={(codeChatPlain || chatlessActive) ? {
@@ -5243,8 +5071,8 @@ export default function CrossModelPage() {
               )}
             </div>
 
-            {/* ── G10 Home 1-Tap Action Feed — rendered ONLY when open waitingOnYou items exist ── */}
-            {user && !isKid && !currentChatId && taskBoardData && taskBoardData.waitingOnYou.length > 0 && (
+            {/* ── G10 Home 1-Tap Action Feed — rendered ONLY when open waitingOnYou items exist and not hidden by user ── */}
+            {user && !isKid && !currentChatId && homeVisibility.homeTaskBoardVisible && taskBoardData && taskBoardData.waitingOnYou.length > 0 && (
               <HomeActionFeed
                 items={taskBoardData.waitingOnYou}
                 busyId={taskBoardBusyId}
@@ -5252,6 +5080,12 @@ export default function CrossModelPage() {
                 onReject={handleTaskBoardReject}
                 onFindingAction={handleTaskBoardFindingAction}
                 onOpenTaskBoard={() => setTaskBoardOpen(true)}
+                onHideFromHome={() => {
+                  void handleSetHomeVisibility(
+                    { homeTaskBoardVisible: false },
+                    { toastMessage: tHome('homeTaskBoardHiddenToast') },
+                  );
+                }}
                 onOpenChat={openChatById}
               />
             )}
@@ -5271,257 +5105,31 @@ export default function CrossModelPage() {
             )}
 
             {/* ── G20 Prompt-built live refreshable Home panels ── */}
-            {user && !isKid && !currentChatId && (
+            {user && !isKid && !currentChatId && homeVisibility.homeLivePanelsVisible && (
               <LiveHomePanels
                 panels={homePanels}
                 busyId={homePanelsBusyId}
                 pinning={homePanelsPinning}
-                showEmptyTrigger={homePanels.length > 0 || chats.length > 0}
+                showEmptyTrigger={homePanels.length > 0}
                 onPin={handlePinHomePanel}
                 onRefresh={handleRefreshHomePanel}
                 onUnpin={handleUnpinHomePanel}
                 onOpen={handleOpenHomePanel}
+                onHideFromHome={() => {
+                  void handleSetHomeVisibility(
+                    { homeLivePanelsVisible: false },
+                    { toastMessage: tHome('homeLivePanelsHiddenToast') },
+                  );
+                }}
               />
             )}
 
-            {/* ── Briefing + schedule ── max 52rem, auto-fit 300px columns,
-                gap 36; dg-rise 620ms (+80ms). No bordered containers or
-                category dots (Digby Frontier). */}
+            {/* ── Today (calendar) ── single calm column, max 46rem (Digby Frontier). */}
             {user && !currentChatId && (
-              <div className="dg-rise-late mx-auto grid w-full max-w-[52rem] gap-9 px-4 pt-11 pb-16 text-left sm:px-6 [grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))]">
-
-              {/* ── Your daily briefing ── */}
-              <section aria-label={tHome('dailyBriefing')} className="min-w-0">
-                <div className="flex items-center gap-2 px-2.5 pb-2.5 text-ink-2">
-                  <Newspaper className="size-[15px] flex-shrink-0" strokeWidth={1.75} />
-                  <span className="flex-1 text-[13px] font-medium">{tHome('dailyBriefing')}</span>
-                  {!newsLoading && newsHeadlines.length > 0 && readNewsIndices.size > 0 && (
-                    <span className="text-[12px] text-ink-3 tabular-nums">
-                      {tHome('readCount', { read: readNewsIndices.size, total: newsHeadlines.length })}
-                    </span>
-                  )}
-                  {expandedNewsIndices.size >= 2 && (
-                    <button
-                      onClick={() => setExpandedNewsIndices(new Set())}
-                      className="text-[12px] text-ink-3 hover:text-ink transition-colors"
-                      title={tHome('collapseAllTitle')}
-                    >
-                      {tHome('collapseAll')}
-                    </button>
-                  )}
-                  {expandedNewsIndices.size === 0 && newsHeadlines.length >= 2 && (
-                    <button
-                      onClick={() => setExpandedNewsIndices(new Set(newsHeadlines.slice(0, newsVisibleCount).map((_, idx) => idx)))}
-                      className="text-[12px] text-ink-3 hover:text-ink transition-colors"
-                    >
-                      {tHome('expandAll')}
-                    </button>
-                  )}
-                  {!newsLoading && (
-                    <button
-                      onClick={() => fetchNewsWithRetry(0)}
-                      className="flex size-[26px] items-center justify-center rounded-[7px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                      title={tHome('refreshNews')}
-                      aria-label={tHome('refreshNews')}
-                    >
-                      <RefreshCw className="size-[13px]" strokeWidth={1.75} />
-                    </button>
-                  )}
-                </div>
-                {newsLoading ? (
-                  <div className="flex items-center gap-2 px-2.5 py-6 text-[13.5px] text-ink-3">
-                    <Loader2 className="size-4 animate-spin" />
-                    {tHome('curatingNews')}
-                  </div>
-                ) : newsHeadlines.length === 0 ? (
-                  <div className="px-2.5 py-4 text-[13.5px] text-ink-3">
-                    {newsUnconfigured ? (
-                      <p className="flex items-center gap-2" data-testid="news-unconfigured">
-                        <Clock className="size-3.5" />
-                        {newsUnconfiguredReason === 'formatter'
-                          ? tHome('newsNeedsSummarizer')
-                          : tHome('newsNeedsSearch')}
-                      </p>
-                    ) : newsDegraded ? (
-                      <>
-                        <p className="flex items-center gap-2"><Clock className="size-3.5" />{tHome('newsDegraded')}</p>
-                        <p className="mt-1 text-[12px]">{tHome('newsDegradedHint')}</p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="flex items-center gap-2"><Loader2 className="size-3.5 animate-spin" />{tHome('newsPreparing')}</p>
-                        <p className="mt-1 text-[12px]">{tHome('newsPreparingHint')}</p>
-                      </>
-                    )}
-                    <button
-                      onClick={() => fetchNewsWithRetry(0)}
-                      className="mt-3 flex items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1.5 text-[12.5px] text-ink-2 transition-colors hover:border-line-2 hover:text-ink"
-                    >
-                      <RefreshCw className="size-3" />
-                      {tHome('refreshNow')}
-                    </button>
-                  </div>
-                ) : (
-                  <div>
-                    {newsHeadlines.slice(0, newsVisibleCount).map((item, i) => {
-                      const isExpanded = expandedNewsIndices.has(i);
-                      const isRead = readNewsIndices.has(i);
-                      const categoryLabel = item.category === 'local' ? tHome('categoryLocal') : item.category === 'us' ? tHome('categoryTrending') : tHome('categoryForYou');
-                      return (
-                        <div
-                          key={i}
-                          ref={(el) => { if (el) newsCardRefs.current.set(i, el); else newsCardRefs.current.delete(i); }}
-                          className={cn('rounded-xl transition-colors duration-150', isExpanded ? 'bg-hover/60' : 'hover:bg-hover')}
-                        >
-                          {/* Row — always visible, toggles the story open/closed */}
-                          <button
-                            onClick={() => handleNewsExpand(i)}
-                            className="flex w-full items-baseline gap-3 p-2.5 text-left"
-                            aria-label={isExpanded ? tHome('collapseStory', { headline: item.headline }) : tHome('expandStory', { headline: item.headline })}
-                            aria-expanded={isExpanded}
-                          >
-                            <span className={cn(
-                              'min-w-0 flex-1 text-[14px] leading-[1.45] text-pretty',
-                              isRead && !isExpanded ? 'text-ink-2' : 'text-ink',
-                              isExpanded && 'font-medium',
-                            )}>
-                              {item.headline}
-                            </span>
-                            <span className="flex-shrink-0 text-[11.5px] text-ink-3">{categoryLabel}</span>
-                          </button>
-                          {/* Ticket 8e3aca0c: the story's own date, when the sources
-                              gave one. Previously the row showed only the category, so
-                              a fresh re-post of a weeks-old event read as breaking news.
-                              "Originally <date>" = the event itself is older than today. */}
-                          {(() => {
-                            const chip = newsFreshnessChip(item);
-                            if (!chip.text) return null;
-                            return (
-                              <div className="px-2.5 pb-1">
-                                <span
-                                  className={cn(
-                                    'text-[11.5px]',
-                                    chip.kind === 'resurfaced' ? 'text-ink-2 font-medium' : 'text-ink-3'
-                                  )}
-                                  title={chip.kind === 'resurfaced'
-                                    ? tHome('resurfacedTitle')
-                                    : tHome('publishedTitle')}
-                                >
-                                  {chip.text}
-                                </span>
-                              </div>
-                            );
-                          })()}
-                          {/* Expanded story */}
-                          {isExpanded && (
-                            <div className="dg-rise-fast px-2.5 pb-3">
-                              <p className="text-[15px] leading-[1.6] text-ink-2 whitespace-pre-wrap">{item.summary}</p>
-                              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                                <button
-                                  onClick={() => handleNewsFollowUp(
-                                    buildNewsAskContext(item.chatPrompt || tHome('tellMeMorePrompt'), item),
-                                    tHome('tellMeMoreDisplay', { headline: item.headline })
-                                  )}
-                                  className="flex items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1.5 text-[12.5px] text-ink-2 transition-colors hover:border-line-2 hover:text-ink"
-                                >
-                                  {tHome('askBrandAbout', { brand: branding.name })}
-                                  <ArrowRight className="size-[13px]" />
-                                </button>
-                                {([
-                                  [tHome('implications'), tHome('implicationsPrompt', { headline: item.headline, summary: item.summary }), tHome('implicationsDisplay', { headline: item.headline })],
-                                  [tHome('affectsMe'), tHome('affectsMePrompt', { headline: item.headline, summary: item.summary }), tHome('affectsMeDisplay', { headline: item.headline })],
-                                  [tHome('explainSimply'), tHome('explainSimplyPrompt', { headline: item.headline, summary: item.summary }), tHome('explainSimplyDisplay', { headline: item.headline })],
-                                ] as const).map(([label, prompt, display]) => (
-                                  <button
-                                    key={label}
-                                    onClick={() => handleNewsFollowUp(prompt, display)}
-                                    className="rounded-full border border-line px-3 py-1.5 text-[12.5px] text-ink-3 transition-colors hover:border-line-2 hover:bg-raised hover:text-ink"
-                                  >
-                                    {label}
-                                  </button>
-                                ))}
-                                <span className="flex-1" />
-                                <button
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(`${item.headline}\n\n${item.summary}`);
-                                    setCopiedNewsIndex(i);
-                                    setTimeout(() => setCopiedNewsIndex(null), 2000);
-                                    toast.success(tHome('storyCopied'));
-                                  }}
-                                  className="flex size-[28px] items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                                  title={tHome('copyStory')}
-                                  aria-label={tHome('copyStoryAria', { headline: item.headline })}
-                                >
-                                  {copiedNewsIndex === i ? <Check className="size-3.5" /> : <Copy className="size-3.5" strokeWidth={1.75} />}
-                                </button>
-                                <button
-                                  onClick={async () => {
-                                    const shareText = `${item.headline}\n\n${item.summary}`;
-                                    if (typeof navigator.share === 'function') {
-                                      try { await navigator.share({ title: item.headline, text: shareText }); } catch { /* cancelled */ }
-                                    } else {
-                                      navigator.clipboard.writeText(shareText);
-                                      toast.success(tHome('storyCopiedForSharing'));
-                                    }
-                                  }}
-                                  className="flex size-[28px] items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                                  title={tHome('shareStory')}
-                                  aria-label={tHome('shareStoryAria', { headline: item.headline })}
-                                >
-                                  <Share className="size-3.5" strokeWidth={1.75} />
-                                </button>
-                              </div>
-                              {/* Ask anything about this story */}
-                              <form
-                                className="mt-2.5 flex gap-1.5"
-                                onSubmit={(e) => {
-                                  e.preventDefault();
-                                  const formData = new FormData(e.currentTarget);
-                                  const q = (formData.get('newsQ') as string || '').trim();
-                                  if (!q) return;
-                                  handleNewsFollowUp(
-                                    buildNewsAskContext(q, item),
-                                    `📰 ${q}`
-                                  );
-                                }}
-                              >
-                                <input
-                                  name="newsQ"
-                                  type="text"
-                                  placeholder={tHome('askOwnQuestion')}
-                                  className="h-8 flex-1 rounded-full border border-line bg-raised px-3 text-[12.5px] text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-line-2"
-                                  autoComplete="off"
-                                />
-                                <button
-                                  type="submit"
-                                  className="flex size-8 flex-shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-hover hover:text-ink"
-                                  title={tHome('askAboutStory')}
-                                  aria-label={tHome('askAboutStory')}
-                                >
-                                  <ArrowUp className="size-3.5" strokeWidth={2} />
-                                </button>
-                              </form>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-                {/* Load more — quiet text action */}
-                {!newsLoading && newsHeadlines.length > newsVisibleCount && (
-                  <button
-                    onClick={() => setNewsVisibleCount(prev => Math.min(prev + 6, newsHeadlines.length))}
-                    className="mt-1 flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12.5px] text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                  >
-                    <ChevronDown className="size-3.5" />
-                    {tHome('showMore', { count: Math.min(6, newsHeadlines.length - newsVisibleCount) })}
-                  </button>
-                )}
-              </section>
+              <div className="dg-rise-late mx-auto w-full max-w-[46rem] px-4 pt-10 pb-16 text-left sm:px-6">
 
               {/* ── Today (calendar) ── */}
-              <section aria-label={tHome('today')} className="min-w-0">
+              <section id="home-today-calendar" aria-label={tHome('today')} className="min-w-0">
               {!calendarConnected && !calendarLoading && (
                 <>
                   <div className="flex items-center gap-2 px-2.5 pb-2.5 text-ink-2">
@@ -6046,21 +5654,6 @@ export default function CrossModelPage() {
         />
       )}
 
-      {/* ── Import chats (CHAT-5) — opened from the account menu ── */}
-      {showImportChatsDialog && (
-        <ImportChatsDialog
-          onClose={() => setShowImportChatsDialog(false)}
-          onImported={(r) => {
-            toast.success(describeImportResult(r));
-            void fetchChatList();
-          }}
-          onOpenChat={(chatId) => {
-            setShowImportChatsDialog(false);
-            void handleOpenSearchResult(chatId);
-          }}
-        />
-      )}
-
       {/* ── Per-chat Autonomy editor (ticket ba733210) ── */}
       {autonomyChatId && (
         <AutonomyDialog
@@ -6095,6 +5688,8 @@ export default function CrossModelPage() {
           onFindingAction={handleTaskBoardFindingAction}
           onRunJobNow={handleTaskBoardRunJobNow}
           onToggleJobEnabled={handleTaskBoardToggleJobEnabled}
+          showOnHome={homeVisibility.homeTaskBoardVisible}
+          onToggleShowOnHome={(visible) => { void handleSetHomeVisibility({ homeTaskBoardVisible: visible }); }}
         />
       )}
 

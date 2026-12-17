@@ -73,6 +73,7 @@ export class CrossModelChatHandlers {
           // B2: Account preference toggles persisted on UserPreferences.
           followUpSuggestionsEnabled: (prefs as any)?.followUpSuggestionsEnabled ?? true,
           a11yLargeTargetsEnabled: (prefs as any)?.a11yLargeTargetsEnabled ?? false,
+          ...(await import('./home-panels/home-visibility').then((m) => m.getHomeVisibilityPrefs(userId)).catch(() => ({ homeTaskBoardVisible: true, homeLivePanelsVisible: true }))),
         },
       });
     } catch (error) {
@@ -96,6 +97,8 @@ export class CrossModelChatHandlers {
         locale,
         followUpSuggestionsEnabled,
         a11yLargeTargetsEnabled,
+        homeTaskBoardVisible,
+        homeLivePanelsVisible,
       } = req.body as {
         modelSet?: string;
         codingModel?: string;
@@ -104,6 +107,8 @@ export class CrossModelChatHandlers {
         locale?: unknown;
         followUpSuggestionsEnabled?: unknown;
         a11yLargeTargetsEnabled?: unknown;
+        homeTaskBoardVisible?: boolean;
+        homeLivePanelsVisible?: boolean;
       };
 
       if (modelSet !== undefined && modelSet !== 'frontier' && modelSet !== 'open_source') {
@@ -140,6 +145,13 @@ export class CrossModelChatHandlers {
       }
       if (a11yLargeTargetsEnabled !== undefined && typeof a11yLargeTargetsEnabled !== 'boolean') {
         return res.status(400).json({ success: false, message: 'a11yLargeTargetsEnabled must be a boolean' });
+      }
+      // Home screen panel visibility toggles (Task board "Waiting on you" & Live panels).
+      if (homeTaskBoardVisible !== undefined && typeof homeTaskBoardVisible !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'homeTaskBoardVisible must be a boolean' });
+      }
+      if (homeLivePanelsVisible !== undefined && typeof homeLivePanelsVisible !== 'boolean') {
+        return res.status(400).json({ success: false, message: 'homeLivePanelsVisible must be a boolean' });
       }
       // 2026-07-23 agentic-only cutover: chatEngine is no longer validated or
       // persisted — every chat runs the agent engine now. The column stays in
@@ -179,7 +191,17 @@ export class CrossModelChatHandlers {
         redisClient.setEx(`user:modelset:${userId}`, 60, modelSet).catch(() => {});
       }
 
-      logger.info(`Preferences updated: userId=${userId} ${JSON.stringify(data)}`);
+      // Home screen panel visibility (persisted in context-store; zero Prisma schema edits).
+      const homeVisibility =
+        homeTaskBoardVisible !== undefined || homeLivePanelsVisible !== undefined
+          ? await import('./home-panels/home-visibility').then((m) =>
+              m.updateHomeVisibilityPrefs(userId, { homeTaskBoardVisible, homeLivePanelsVisible }),
+            )
+          : await import('./home-panels/home-visibility')
+              .then((m) => m.getHomeVisibilityPrefs(userId))
+              .catch(() => ({ homeTaskBoardVisible: true, homeLivePanelsVisible: true }));
+
+      logger.info(`Preferences updated: userId=${userId} ${JSON.stringify({ ...data, ...(homeTaskBoardVisible !== undefined ? { homeTaskBoardVisible } : {}), ...(homeLivePanelsVisible !== undefined ? { homeLivePanelsVisible } : {}) })}`);
       res.json({
         success: true,
         data: {
@@ -191,6 +213,7 @@ export class CrossModelChatHandlers {
           locale: prefs.locale ?? '',
           followUpSuggestionsEnabled: (prefs as any).followUpSuggestionsEnabled ?? true,
           a11yLargeTargetsEnabled: (prefs as any).a11yLargeTargetsEnabled ?? false,
+          ...homeVisibility,
         },
       });
     } catch (error) {

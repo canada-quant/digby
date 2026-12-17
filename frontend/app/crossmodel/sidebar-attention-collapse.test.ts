@@ -75,7 +75,7 @@ describe('1101e72c — "Decisions needed" rail block collapsed by default', () =
     expect(expanded).toContain('<OwnerQuestionCard');
     expect(expanded).toContain('onAnswer={handleAnswerOwnerQuestion}');
     expect(expanded).toContain('onDismiss={handleDismissOwnerQuestion}');
-    expect(expanded).toContain("onOpenInbox={() => router.push('/management?tab=inbox')}");
+    expect(expanded).toContain("onOpenInbox={() => router.push(isAdmin ? '/admin?tab=inbox' : '/management?tab=inbox')}");
     // The queue keeps its own capped scroll track (never pushes the chat list).
     expect(expanded).toContain('max-h-72 overflow-y-auto');
     expect(CARD).toContain('Approve');

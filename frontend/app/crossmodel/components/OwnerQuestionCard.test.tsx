@@ -41,7 +41,7 @@ describe('OwnerQuestionCard', () => {
     expect(html).toContain('data-owner-question');
     expect(html).toContain('data-triaged="true"');
     expect(html).toContain('Your supervisor is answering this first');
-    expect(html).toContain('answer now to pre-empt');
+    expect(html).toContain('answer now to override');
     expect(html).toContain('1. Re-enable Digby under Accessibility (30 seconds)');
     expect(html).toContain('2. Stand down the Mac route for now');
     expect(html).toContain('completes tonight');
@@ -151,7 +151,6 @@ describe('OwnerQuestionCard — f3a69ed3 recorded reply + prior-reply fold', () 
     expect(html).toContain('data-owner-prior-reply-fold');
     expect(html).toContain('Folded in from your earlier reply');
     expect(html).toContain(REPLY);
-    expect(html).toContain('oq_510a512a');
     // … and the raw fold mark does NOT leak into the question body.
     expect(html).not.toContain('FROM YOUR EARLIER REPLY — (card');
   });

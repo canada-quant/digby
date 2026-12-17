@@ -24,6 +24,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  EyeOff,
   ListTodo,
   Mail,
   MessageSquare,
@@ -362,6 +363,7 @@ export interface HomeActionFeedProps {
   onReject: (item: TaskBoardConfirmationItem) => void;
   onFindingAction: (findingId: string, action: TaskBoardFindingActionName, snoozeHours?: number) => void;
   onOpenTaskBoard: () => void;
+  onHideFromHome?: () => void;
   onOpenChat?: (chatId: string) => void;
 }
 
@@ -373,6 +375,7 @@ export default function HomeActionFeed({
   onReject,
   onFindingAction,
   onOpenTaskBoard,
+  onHideFromHome,
   onOpenChat,
 }: HomeActionFeedProps) {
   const t = useT('home');
@@ -402,15 +405,30 @@ export default function HomeActionFeed({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenTaskBoard}
-          data-testid="home-action-feed-open-board"
-          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:bg-hover hover:text-ink"
-        >
-          <ListTodo className="size-3.5" aria-hidden="true" />
-          {t('actionFeedOpenBoard')}
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenTaskBoard}
+            data-testid="home-action-feed-open-board"
+            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-raised px-3 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:bg-hover hover:text-ink"
+          >
+            <ListTodo className="size-3.5" aria-hidden="true" />
+            {t('actionFeedOpenBoard')}
+          </button>
+          {onHideFromHome && (
+            <button
+              type="button"
+              onClick={onHideFromHome}
+              data-testid="home-action-feed-hide"
+              aria-label={t('actionFeedHideFromHomeTitle')}
+              title={t('actionFeedHideFromHomeTitle')}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+            >
+              <EyeOff className="size-3.5" aria-hidden="true" />
+              {t('actionFeedHideFromHome')}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid gap-2.5 sm:grid-cols-2">

@@ -208,4 +208,27 @@ describe('HomeActionFeed', () => {
 
     expect(host.querySelector('[data-action="open-finding-draft"]')).toBeNull();
   });
+
+  it('renders a Hide button when onHideFromHome is passed and invokes it on click', async () => {
+    const onHideFromHome = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(HomeActionFeed, {
+          items: [SAMPLE_FINDING],
+          onConfirm: vi.fn(),
+          onReject: vi.fn(),
+          onFindingAction: vi.fn(),
+          onOpenTaskBoard: vi.fn(),
+          onHideFromHome,
+        }),
+      );
+    });
+
+    const hideBtn = host.querySelector<HTMLButtonElement>('[data-testid="home-action-feed-hide"]');
+    expect(hideBtn).toBeTruthy();
+    expect(hideBtn?.textContent).toContain('Hide');
+    await act(async () => { hideBtn?.click(); });
+    expect(onHideFromHome).toHaveBeenCalledTimes(1);
+  });
 });

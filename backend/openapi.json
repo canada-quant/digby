@@ -10081,7 +10081,7 @@
     },
     "/api/crossmodel/news": {
       "get": {
-        "summary": "Returns personalized news headlines for the home screen.",
+        "summary": "Retired (2026-12-11): returns `{ success: true, data: [], retired: true }`",
         "tags": [
           "crossmodel"
         ],
@@ -10101,7 +10101,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Uses user memory (location, interests) + web search to generate tailored headlines.\nCached per user for 30 minutes."
+        "description": "so older native mobile clients stay error-free without background fetches.\nUses user memory (location, interests) + web search to generate tailored headlines.\nCached per user for 30 minutes."
       }
     },
     "/api/crossmodel/suggested-questions": {

@@ -33,8 +33,8 @@ const KEY_OF: Record<'fleet' | 'project', string> = {
 };
 
 const TARGET_HINT: Record<'fleet' | 'project', string> = {
-  fleet: 'The one pinned Fleet Supervisor chat per owner — hook wakes, 2 h sweeps, infra alerts, follow-through nudges, spawns.',
-  project: 'Every per-project supervisor lane — project-scope hook wakes, hourly sweeps, worker spawns; no new lane is scaffolded while off.',
+  fleet: 'Your top-level Fleet Supervisor — periodic check-ins, alerts, and follow-through across projects.',
+  project: 'Per-project supervisors — project check-ins, background wakes, and worker coordination.',
 };
 
 export function SupervisorsSection() {
@@ -84,14 +84,13 @@ export function SupervisorsSection() {
   const copy = confirmOff ? confirmOffCopy(confirmOff) : null;
 
   const row = (t: SupervisorSwitchTargetState) => (
-    <div key={t.target} className="flex items-start justify-between gap-4 rounded-md bg-muted/40 px-3 py-3" data-testid={`supervisor-switch-${t.target}`}>
+    <div key={t.target} className="flex items-start justify-between gap-4 rounded-md bg-muted/40 px-3 py-3" data-testid={`supervisor-switch-${t.target}`} title={t.key}>
       <div className="min-w-0 space-y-1">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium">{SUPERVISOR_SWITCH_LABEL[t.target]}</span>
           {t.enabled
             ? <Badge variant="success" className="text-[10px]">ON</Badge>
             : <Badge variant="warning" className="text-[10px]">OFF</Badge>}
-          <code className="text-[10px] font-mono text-muted-foreground">{t.key}</code>
         </div>
         <p className="text-xs text-muted-foreground">{TARGET_HINT[t.target]}</p>
         <p className="text-xs" data-testid={`supervisor-switch-${t.target}-status`}>{describeSwitchTarget(t)}</p>
@@ -135,12 +134,14 @@ export function SupervisorsSection() {
           )}
         </div>
       ) : null}
-      <div className="space-y-1">
-        <p className="text-xs font-medium">What OFF means</p>
-        <ul className="list-disc pl-4 space-y-0.5">
+      <details className="rounded-md border border-border/60 bg-muted/20 px-3 py-2" data-testid="supervisor-off-disclosure">
+        <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">
+          What OFF means
+        </summary>
+        <ul className="mt-2 list-disc pl-4 space-y-0.5">
           {SUPERVISOR_OFF_FACTS.map((f) => <li key={f} className="text-xs text-muted-foreground">{f}</li>)}
         </ul>
-      </div>
+      </details>
 
       <AlertDialog open={confirmOff !== null} onOpenChange={(open) => { if (!open) setConfirmOff(null); }}>
         <AlertDialogContent>

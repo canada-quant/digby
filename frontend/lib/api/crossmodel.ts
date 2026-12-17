@@ -755,11 +755,15 @@ export interface ProjectSessionRow {
   spendTodayUsd: number | null;
   goalId: string | null;
   goalTitle: string | null;
-  todoCounts: { open: number };
+  /** Optional additive field from backend: DB status of the charter goal. */
+  goalStatus?: string | null;
+  todoCounts: { open: number; blocked?: number };
   runs14d: number;
   enabledSchedules: number;
   isSupervisor: boolean;
   hasWorkspaceState: boolean;
+  /** Optional additive hygiene badge for stale/orphan/all-blocked scheduled lanes. */
+  healthHint?: 'goal_closed' | 'all_todos_blocked' | 'stale_scheduled' | null;
   updatedAt: string;
   archivedAt: string | null;
 }
@@ -1530,6 +1534,10 @@ export interface UserPrefs {
   a11yLargeTargetsEnabled?: boolean;
   /** User display name. */
   displayName?: string;
+  /** Home screen visibility — show "Waiting on you" Task board feed on Home (default true). */
+  homeTaskBoardVisible?: boolean;
+  /** Home screen visibility — show pinned Live panels & "+ Pin panel" on Home (default true). */
+  homeLivePanelsVisible?: boolean;
 }
 
 export const preferencesApi = {
@@ -1555,6 +1563,8 @@ export const preferencesApi = {
     followUpSuggestionsEnabled?: boolean;
     a11yLargeTargetsEnabled?: boolean;
     displayName?: string;
+    homeTaskBoardVisible?: boolean;
+    homeLivePanelsVisible?: boolean;
   }): Promise<UserPrefs> => {
     const response = await apiClient.put('/crossmodel/preferences', body);
     return response.data.data;
@@ -3160,59 +3170,6 @@ export const adminApi = {
   getJobHealth: async (): Promise<JobHealthData> => {
     const response = await apiClient.get('/crossmodel/admin/job-health');
     return response.data.data;
-  },
-};
-
-// ── News Headlines API ────────────────────────────────────────────────────────
-
-export interface NewsHeadline {
-  headline: string;
-  summary: string;
-  category: 'local' | 'us' | 'interest';
-  chatPrompt: string;
-  /** Ticket 94b93132: the story's publication date or age label, copied verbatim
-   * from the search result it came from (e.g. "3 hours ago", "Oct 28, 2021").
-   * '' (or missing, on briefings cached before the field existed) = no date was
-   * shown for the story — the UI then displays the item WITHOUT a date instead
-   * of implying it is from today. */
-  published?: string;
-  /** Ticket 8e3aca0c: when the story's UNDERLYING EVENT happened (or was first
-   * reported), when the sources said so — e.g. "Oct 17, 2026" for an aggregator
-   * re-post of a three-week-old crash. NEVER the republish date; '' / missing
-   * when no source showed one. Items whose event is older than the freshness
-   * window are dropped backend-side, so this mostly powers the card's
-   * "Originally <date>" label for the stories it keeps. */
-  eventDate?: string;
-}
-
-export interface NewsResponse {
-  headlines: NewsHeadline[];
-  pending: boolean;
-  /** True when the backend knows it recently failed to produce news (per-user
-   * failure backoff or the fetch circuit breaker) — the card shows the honest
-   * unavailable state instead of "checking every few seconds". */
-  degraded: boolean;
-  /** Self-host setup hardening (2026-10-20): this instance has no web search, so no
-   *  briefing can ever be built — the card says so instead of polling forever. */
-  unconfigured: boolean;
-  /** 2026-10-26: which pipeline piece is missing — 'search' (no web-search
-   *  backend) or 'formatter' (no utility LLM: a gateway-only self-host with no
-   *  DEEPSEEK_API_KEY / DASHSCOPE_API_KEY and no Utility seat assignment).
-   *  Drives the honest copy; absent on configured instances. */
-  unconfiguredReason?: 'search' | 'formatter';
-}
-
-export const newsApi = {
-  /** Get personalized news headlines for the home screen */
-  getHeadlines: async (): Promise<NewsResponse> => {
-    const response = await apiClient.get('/crossmodel/news');
-    return {
-      headlines: response.data.data || [],
-      pending: !!response.data.pending,
-      degraded: !!response.data.degraded,
-      unconfigured: !!response.data.unconfigured,
-      unconfiguredReason: response.data.unconfiguredReason,
-    };
   },
 };
 

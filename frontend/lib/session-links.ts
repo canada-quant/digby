@@ -54,7 +54,7 @@ export const CHAT_DEEP_LINK = '/?chatId=';
  *  tab, instead of navigating the guest to the sign-up form in the SAME tab.
  *  (It does not sign the guest up in place — a link cannot; it just stops
  *  stranding them in a duplicate app window.) */
-const INTERNAL_APP_LINK_RE = /^\/(?:crossmodel(?:[/?#]|$)|\?|(?:login|account|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
+const INTERNAL_APP_LINK_RE = /^\/(?:crossmodel(?:[/?#]|$)|\?|(?:login|account|admin|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
 export function isInternalAppLink(href: unknown): href is string {
   return typeof href === 'string' && INTERNAL_APP_LINK_RE.test(href);
 }

@@ -4,8 +4,8 @@ import type en from '../en-CA/account';
 /** fr-CA — Compte : en-tête, onglets, Profil, Apparence, Langue, Mot de passe, Notifications du navigateur. */
 const account: NamespaceTranslation<typeof en> = {
   backToChats: 'Retour aux discussions',
-  title: 'Compte',
-  sectionsAria: 'Sections du compte',
+  title: 'Paramètres',
+  sectionsAria: 'Catégories des paramètres',
 
   tabProfile: 'Profil',
   tabMemory: 'Mémoire',
@@ -16,7 +16,7 @@ const account: NamespaceTranslation<typeof en> = {
   tabPhone: 'Téléphone',
   tabAppearance: 'Apparence',
   tabCoding: 'Code',
-  tabDeveloper: 'Développeur',
+  tabDeveloper: 'API et CLI',
   tabFeedback: 'Commentaires',
   tabIntegrations: 'Intégrations',
   tabKids: 'Enfants',
@@ -186,6 +186,17 @@ const account: NamespaceTranslation<typeof en> = {
   groupPrivacyLoadFailed: 'Impossible de charger les paramètres de confidentialité de groupe.',
   groupPrivacyRetry: 'Réessayer',
   groupPrivacyImessageForwardLabel: 'Transférer aussi les discussions de groupe avec ces contacts (mode confidentialité sur mention)',
+
+  // Visibilité de l’écran d’accueil (Compte → Apparence)
+  homePanelsSectionTitle: 'Écran d’accueil',
+  homePanelsSectionHint: 'Choisissez les sections affichées sous la zone de saisie sur votre page d’accueil. Votre tableau des tâches reste toujours accessible depuis Tâches dans le menu latéral.',
+  homeTaskBoardToggleTitle: 'En attente (Tableau des tâches)',
+  homeTaskBoardToggleDesc: 'Afficher les approbations en attente et les engagements ouverts sur l’accueil',
+  homeLivePanelsToggleTitle: 'Panneaux en direct',
+  homeLivePanelsToggleDesc: 'Afficher les panneaux épinglés et le bouton Épingler un panneau sur l’accueil',
+  homePanelsSavedOn: 'Affiché sur l’accueil.',
+  homePanelsSavedOff: 'Masqué de l’accueil.',
+  homePanelsSaveFailed: 'Impossible d’enregistrer la préférence de l’écran d’accueil.',
 };
 
 export default account;

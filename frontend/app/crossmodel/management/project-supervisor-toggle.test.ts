@@ -37,7 +37,11 @@ describe('Project supervisor toggle [2026-09-14] — bound on both surfaces', ()
     expect(PROJECT_PAGE).toContain('setSupervisorEnabled(data.projectSupervisorEnabled === true);');
   });
 
-  it('projects/[id] settings page labels the switch as the dedicated per-project agent', () => {
+  it('projects/[id] settings page labels the switch as the dedicated per-project agent with clear operator-facing copy (Wave B36)', () => {
     expect(PROJECT_PAGE).toContain('Project supervisor (dedicated agent for this project)');
+    expect(PROJECT_PAGE).toContain('Fleet supervision');
+    expect(PROJECT_PAGE).not.toContain('it will scaffold within a minute');
+    expect(PROJECT_PAGE).not.toContain('fans out worker');
+    expect(DASHBOARD).not.toContain('it will scaffold within a minute');
   });
 });

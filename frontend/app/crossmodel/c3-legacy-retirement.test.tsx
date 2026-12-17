@@ -102,7 +102,7 @@ describe('C3 render fork [page.tsx] — every session mounts the converged view'
   });
 
   it('startNewChat clears the chatless mount (home is reachable again)', () => {
-    const snc = region(PAGE, 'const startNewChat = useCallback(() => {', 'const handleNewsExpand');
+    const snc = region(PAGE, 'const startNewChat = useCallback(() => {', '// Delete a chat (called after confirmation)');
     expect(snc).toContain('setChatless(null);');
     expect(snc).not.toContain('isStreaming');
   });

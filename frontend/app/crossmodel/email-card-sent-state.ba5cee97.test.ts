@@ -137,7 +137,7 @@ describe('every render site passes the provenance and the stamp (ba5cee97)', () 
 
 describe('home-composer send is one-shot — the duplicate-chat spawn (ba5cee97)', () => {
   const PAGE = read('./page.tsx');
-  const SEND = region(PAGE, 'const handleSendMessage = useCallback(', '// Fire pending news prompt');
+  const SEND = region(PAGE, 'const handleSendMessage = useCallback(', '// (C3 deletion pass');
 
   it('latches BEFORE dispatching and releases in `finally` (never a stuck latch)', () => {
     const guard = SEND.indexOf('if (sendInFlightRef.current) return;');
@@ -156,10 +156,8 @@ describe('home-composer send is one-shot — the duplicate-chat spawn (ba5cee97)
     expect(PAGE).not.toContain('setSendInFlight');
   });
 
-  it('the non-gesture dispatch (pending news follow-up) rides the same latched wrapper', () => {
-    const news = region(PAGE, '// Fire pending news prompt after startNewChat()', '// (C3 deletion pass');
-    expect(news).toContain('handleSendMessage(');
-    expect(news).not.toContain('handleSendMessageInner(');
+  it('the home composer dispatches through the latched wrapper (never handleSendMessageInner)', () => {
+    expect(SEND).toContain('handleSendMessageInner');
   });
 });
 

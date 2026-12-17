@@ -776,7 +776,7 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
     try {
       await projectsApi.update(projectId, { projectSupervisorEnabled: enabled });
       toast.success(enabled
-        ? 'Project supervisor enabled — it will scaffold within a minute.'
+        ? 'Project supervisor enabled — ready within a minute.'
         : 'Project supervisor paused (history preserved).');
     } catch {
       setOverview((prev) =>

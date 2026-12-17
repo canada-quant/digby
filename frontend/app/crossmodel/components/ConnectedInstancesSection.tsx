@@ -411,8 +411,8 @@ export function ConnectedInstancesSection({
             <DialogTitle>Pair an instance</DialogTitle>
             <DialogDescription>
               {pairMode === 'generate'
-                ? 'Enter this code on the edge instance under Settings → Cloud link (Account → Admin). It is single-use and valid for 10 minutes.'
-                : 'On your self-hosted instance: Account → Admin → Cloud link → Pair to a cloud, then enter the code it shows here.'}
+                ? 'Enter this code on the edge instance under Admin → Cloud link. It is single-use and valid for 10 minutes.'
+                : 'On your self-hosted instance: Admin → Cloud link → Pair to a cloud, then enter the code it shows here.'}
             </DialogDescription>
           </DialogHeader>
 

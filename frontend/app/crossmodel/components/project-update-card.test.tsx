@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import ProjectStatusCard, { changeCountText, detailsLabel } from './ProjectStatusCard';
+import ProjectStatusCard, { changeCountText, detailsLabel, nextLine } from './ProjectStatusCard';
 import MachineBundle, { bundleLabel } from './MachineBundle';
 import { normalizeProjectUpdate } from '@/lib/machine-wake';
 import { bundleMachineGroups, groupMachineRows, type MachineRowProbe } from '@/lib/machine-turn-grouping';
@@ -107,6 +107,14 @@ describe('ProjectStatusCard with an update', () => {
     expect(changeCountText({ changes: ['a', 'b', 'c', 'd', 'e', '…and 3 more changes'] })).toBe('8 changes');
     expect(detailsLabel({ hasBrief: true, hasTiming: true, openAsks: 0, asks: 2 })).toBe('Details — summary, lanes and goals · your recent requests');
     expect(detailsLabel({ hasBrief: false, hasTiming: false, openAsks: 0, asks: 0 })).toBe('Details');
+    // Wave B54: deduplicate identical check & update timestamps
+    const sameIso = '2026-09-28T23:03:00.000Z';
+    const deduped = nextLine({ nextCheckAt: sameIso }, sameIso);
+    expect(deduped).toContain('Next check');
+    expect(deduped).not.toContain('Next update');
+    const distinct = nextLine({ nextCheckAt: sameIso }, '2026-09-29T00:07:00.000Z');
+    expect(distinct).toContain('Next check');
+    expect(distinct).toContain('Next update ~');
   });
 });
 

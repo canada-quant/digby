@@ -26,12 +26,8 @@ export function supervisorPanelFor(chat: { isSupervisor?: boolean | null; isProj
  * narrower/mobile viewports keep the drawer closed by default so it never
  * covers the conversation.
  */
-export function shouldAutoOpenSupervisorPanel(
-  target: SupervisorPanelTarget | null | undefined,
-  viewportWidth: number | null | undefined,
-): boolean {
-  if (!target) return false;
-  return typeof viewportWidth === 'number' && Number.isFinite(viewportWidth) && viewportWidth >= SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH;
+export function shouldAutoOpenSupervisorPanel(innerWidth: number | null | undefined): boolean {
+  return typeof innerWidth === 'number' && Number.isFinite(innerWidth) && innerWidth >= SUPERVISOR_PANEL_AUTO_OPEN_MIN_WIDTH;
 }
 
 export interface SupervisorAutoOpenTracker {
@@ -64,14 +60,14 @@ export function createSupervisorAutoOpenTracker(): SupervisorAutoOpenTracker {
       }
     },
     claimAutoOpen(chatId, target, viewportWidth) {
-      if (!chatId) return false;
+      if (!chatId || !target) return false;
       if (chatId !== activeChatId) {
         activeChatId = chatId;
         autoOpenedChatId = null;
       }
       if (autoOpenedChatId === chatId) return false;
       autoOpenedChatId = chatId;
-      return shouldAutoOpenSupervisorPanel(target, viewportWidth);
+      return shouldAutoOpenSupervisorPanel(viewportWidth);
     },
     reset() {
       activeChatId = null;

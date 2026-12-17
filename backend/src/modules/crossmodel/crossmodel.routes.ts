@@ -185,7 +185,7 @@ router.delete('/fleet-notice', rejectChild, async (req: Request, res: Response, 
  *       - bearerAuth: []
  *     responses:
  *       200:
- *         description: Current preferences. `locale` is the saved UI language ('' when never chosen).
+ *         description: Current preferences. `locale` is the saved UI language ('' when never chosen); `homeTaskBoardVisible` and `homeLivePanelsVisible` control whether the Home screen shows the Task board ("Waiting on you") feed and Live panels sections (both default true).
  */
 router.get('/preferences', controller.getPreferences);
 
@@ -211,6 +211,12 @@ router.get('/preferences', controller.getPreferences);
  *                 type: string
  *                 enum: [en-CA, fr-CA]
  *                 description: The UI language (SEC-8). Also sets the chat agent's reply language.
+ *               homeTaskBoardVisible:
+ *                 type: boolean
+ *                 description: Show the Waiting on you (Task board) feed on the Home screen (default true). false hides it from Home while keeping the sidebar Tasks drawer available.
+ *               homeLivePanelsVisible:
+ *                 type: boolean
+ *                 description: Show pinned Live panels and the Pin panel trigger on the Home screen (default true). false hides the section from Home.
  *     responses:
  *       200:
  *         description: Preference updated
@@ -958,11 +964,12 @@ router.delete('/feeds/:id', feedRetired);
 router.post('/feeds/enhance', feedRetired);
 router.post('/feeds/:id/refresh', feedRetired);
 
-// ── Home Page News Headlines ──────────────────────────────────────────────────
+// ── Home Page News Headlines (retired 2026-12-11 — zero-work compat stub) ────
 
 /**
  * GET /api/crossmodel/news
- * Returns personalized news headlines for the home screen.
+ * Retired (2026-12-11): returns `{ success: true, data: [], retired: true }`
+ * so older native mobile clients stay error-free without background fetches.
  * Uses user memory (location, interests) + web search to generate tailored headlines.
  * Cached per user for 30 minutes.
  */

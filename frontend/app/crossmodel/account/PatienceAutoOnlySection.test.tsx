@@ -45,9 +45,12 @@ describe('PatienceAutoOnlySection — Admin → Settings → Depth policy (2026-
     expect(SECTION).toContain('data-testid="patience-auto-only-status">{describeAutoOnlyState(state)}');
   });
 
-  it('explains what ON means: Advanced preset = requested depth only, guests routed, OFF restores, admin-only', () => {
+  it('explains what ON means inside a collapsed progressive disclosure without raw setting-key clutter', () => {
     expect(SECTION).toContain('What ON means');
     expect(SECTION).toContain('AUTO_ONLY_ON_FACTS.map(');
+    expect(SECTION).toContain('<details');
+    expect(SECTION).toContain('data-testid="patience-auto-only-disclosure"');
+    expect(SECTION).not.toContain('>{state.key}</code>');
     expect(AUTO_ONLY_ON_FACTS.some((f) => f.includes('requestedMode'))).toBe(true);
     expect(AUTO_ONLY_ON_FACTS.some((f) => f.includes('Guests are routed too'))).toBe(true);
     expect(AUTO_ONLY_ON_FACTS.some((f) => f.includes('Turning it OFF restores'))).toBe(true);

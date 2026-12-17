@@ -1073,6 +1073,10 @@ export async function pinHomePanel(
   }
 
   await writeUserPanels(userId, [...existing, panel]);
+  // Explicitly pinning a panel ensures the Live panels section is visible on Home again.
+  await import('./home-visibility')
+    .then((m) => m.updateHomeVisibilityPrefs(userId, { homeLivePanelsVisible: true }))
+    .catch(() => {});
   return panel;
 }
 

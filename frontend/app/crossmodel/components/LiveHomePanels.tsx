@@ -21,6 +21,7 @@ import {
   ArrowUpRight,
   CalendarDays,
   CheckCircle2,
+  EyeOff,
   Landmark,
   LayoutGrid,
   PinOff,
@@ -123,6 +124,7 @@ export interface LiveHomePanelsProps {
   onRefresh: (panelId: string) => void;
   onUnpin: (panelId: string) => void;
   onOpen: (panel: HomePanel) => void;
+  onHideFromHome?: () => void;
 }
 
 export default function LiveHomePanels({
@@ -134,6 +136,7 @@ export default function LiveHomePanels({
   onRefresh,
   onUnpin,
   onOpen,
+  onHideFromHome,
 }: LiveHomePanelsProps) {
   const t = useT('home');
   const fmt = useFormat();
@@ -236,21 +239,36 @@ export default function LiveHomePanels({
             </span>
           </div>
 
-          {!atCap && (
-            <button
-              type="button"
-              onClick={() => setPickerOpen((prev) => !prev)}
-              aria-expanded={pickerOpen}
-              data-testid="live-home-panels-pin-trigger"
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-raised px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:bg-hover hover:text-ink"
-            >
-              <Plus className="size-3.5" aria-hidden="true" />
-              {t('livePanelsPinTrigger')}
-            </button>
-          )}
+          <div className="flex items-center gap-1.5">
+            {!atCap && (
+              <button
+                type="button"
+                onClick={() => setPickerOpen((prev) => !prev)}
+                aria-expanded={pickerOpen}
+                data-testid="live-home-panels-pin-trigger"
+                className="inline-flex items-center gap-1 rounded-full border border-line bg-raised px-2.5 py-1 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:bg-hover hover:text-ink"
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+                {t('livePanelsPinTrigger')}
+              </button>
+            )}
+            {onHideFromHome && (
+              <button
+                type="button"
+                onClick={onHideFromHome}
+                data-testid="live-home-panels-hide"
+                aria-label={t('livePanelsHideFromHomeTitle')}
+                title={t('livePanelsHideFromHomeTitle')}
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+              >
+                <EyeOff className="size-3.5" aria-hidden="true" />
+                {t('livePanelsHideFromHome')}
+              </button>
+            )}
+          </div>
         </div>
       ) : (
-        <div className="flex justify-end px-1">
+        <div className="flex items-center justify-end gap-1.5 px-1">
           <button
             type="button"
             onClick={() => setPickerOpen((prev) => !prev)}
@@ -261,6 +279,19 @@ export default function LiveHomePanels({
             <Plus className="size-3.5" aria-hidden="true" />
             {t('livePanelsPinTrigger')}
           </button>
+          {onHideFromHome && (
+            <button
+              type="button"
+              onClick={onHideFromHome}
+              data-testid="live-home-panels-hide"
+              aria-label={t('livePanelsHideFromHomeTitle')}
+              title={t('livePanelsHideFromHomeTitle')}
+              className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+            >
+              <EyeOff className="size-3.5" aria-hidden="true" />
+              {t('livePanelsHideFromHome')}
+            </button>
+          )}
         </div>
       )}
 
@@ -477,9 +508,10 @@ export default function LiveHomePanels({
                       data-action="unpin-panel"
                       aria-label={t('livePanelsUnpinAria', { title: panel.title })}
                       title={t('livePanelsUnpin')}
-                      className="flex size-7 items-center justify-center rounded-lg text-ink-3 transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-medium text-ink-3 transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
                     >
-                      <PinOff className="size-3.5" aria-hidden="true" />
+                      <PinOff className="size-3" aria-hidden="true" />
+                      {t('livePanelsUnpin')}
                     </button>
                   </div>
                 </div>

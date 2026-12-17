@@ -312,4 +312,47 @@ describe('LiveHomePanels', () => {
     await act(async () => { mcpPreset?.click(); });
     expect(onPin).toHaveBeenCalledWith({ kind: 'mcp' });
   });
+
+  it('renders a Hide button in both empty and populated states and invokes onHideFromHome', async () => {
+    const onHideFromHome = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(LiveHomePanels, {
+          panels: [],
+          showEmptyTrigger: true,
+          onPin: vi.fn(),
+          onRefresh: vi.fn(),
+          onUnpin: vi.fn(),
+          onOpen: vi.fn(),
+          onHideFromHome,
+        }),
+      );
+    });
+
+    const emptyHide = host.querySelector<HTMLButtonElement>('[data-testid="live-home-panels-hide"]');
+    expect(emptyHide).toBeTruthy();
+    await act(async () => { emptyHide?.click(); });
+    expect(onHideFromHome).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(
+        createElement(LiveHomePanels, {
+          panels: SAMPLE_PANELS,
+          onPin: vi.fn(),
+          onRefresh: vi.fn(),
+          onUnpin: vi.fn(),
+          onOpen: vi.fn(),
+          onHideFromHome,
+        }),
+      );
+    });
+
+    const populatedHide = host.querySelector<HTMLButtonElement>('[data-testid="live-home-panels-hide"]');
+    expect(populatedHide).toBeTruthy();
+    const unpinBtn = host.querySelector<HTMLButtonElement>('[data-action="unpin-panel"]');
+    expect(unpinBtn?.textContent).toContain('Unpin');
+    await act(async () => { populatedHide?.click(); });
+    expect(onHideFromHome).toHaveBeenCalledTimes(2);
+  });
 });

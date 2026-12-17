@@ -853,7 +853,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       addImageFiles(images);
       const sessionModel = activeSession?.model;
       if (!sessionModel || !modelSupportsVision(sessionModel)) {
-        toast.info('Attached — Digby will describe the image for this text-only model', { description: 'For native vision, switch the coding model to Digby or DeepSeek V4.1 Flash (Account → Coding).' });
+        toast.info('Attached — Digby will describe the image for this text-only model', { description: 'Switch to a vision-capable model in Account → Coding for native image input.' });
       }
     }
     if (rejected.length) {
@@ -4815,7 +4815,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               e.preventDefault();
               addImageFiles(pasted.map(it => it.getAsFile()).filter((f): f is File => !!f));
               if (!minimal && !modelSupportsVision(activeSession?.model)) {
-                toast.info('Attached — Digby will describe the image for this text-only model', { description: 'For native vision, switch the coding model to Digby or DeepSeek V4.1 Flash (Account → Coding).' });
+                toast.info('Attached — Digby will describe the image for this text-only model', { description: 'Switch to a vision-capable model in Account → Coding for native image input.' });
               }
             }}
             // d0777a67: a GUEST mid-run send is queueable (the client-side guest

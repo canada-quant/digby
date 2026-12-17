@@ -263,7 +263,7 @@ describe('proactiveOffersBlock', () => {
     expect(b).toContain('Good:');
     expect(b).toContain('check this again tomorrow morning and message you on Telegram');
     expect(b).toContain("save these sources to the project's knowledge base");
-    expect(b).toContain('turn this into a daily feed');
+    expect(b).toContain('send you a daily briefing on this');
     expect(b).toContain('Bad:');
     expect(b).toContain('joke');
     expect(b).toContain('status block shows it linked');
@@ -358,7 +358,7 @@ describe('followUpsInstruction', () => {
     expect(line).toContain('imperative, ≤ 80 chars');
     expect(line).toContain('"Check this again tomorrow morning and message me on Telegram"');
     expect(line).toContain('"Save this to my project\'s knowledge base"');
-    expect(line).toContain('"Turn this into a daily feed"');
+    expect(line).toContain('"Send me a daily briefing on this"');
     expect(line).toContain('"Set up Telegram so you can message me" (only when Telegram is not linked)');
   });
 
@@ -407,7 +407,7 @@ describe('example action chips survive parseFollowUps intact', () => {
   const CHIPS = [
     'Check this again tomorrow morning and message me on Telegram',
     "Save this to my project's knowledge base",
-    'Turn this into a daily feed',
+    'Send me a daily briefing on this',
     'Set up Telegram so you can message me',
   ];
 
@@ -441,7 +441,7 @@ describe('isActionChip / countActionChips (telemetry heuristic)', () => {
   });
 
   it('counts offers in a list and tolerates garbage', () => {
-    expect(countActionChips(['Save this to my project', 'What next?', 'Turn this into a daily feed'])).toBe(2);
+    expect(countActionChips(['Save this to my project', 'What next?', 'Send me a daily briefing on this'])).toBe(2);
     expect(countActionChips([])).toBe(0);
     expect(countActionChips(undefined)).toBe(0);
     expect(countActionChips('nope')).toBe(0);

@@ -151,25 +151,17 @@ describe('utilityChainUnconfigured — the structural gate (2026-10-26)', () => 
 });
 
 describe('the wiring — every degrade-forever surface consults the gate first', () => {
-  it('GET /news: the formatter gate answers unconfigured (with the reason) BEFORE any cache-miss machinery', () => {
-    // SEC-10 (2026-11-20): the home handlers moved (pure moves) to crossmodel-controller.home.ts.
+  it('GET /news: retired compat stub answers 200 without invoking news.service or polling', () => {
     const src = read('./crossmodel-controller.home.ts');
-    const searchGate = src.indexOf("webSearchMissingOnInstance())");
-    const formatterGate = src.indexOf("utilityChainUnconfigured())");
-    const cacheMiss = src.indexOf('getNewsFromCache(userId)');
-    const prefetchKick = src.indexOf('triggering background fetch');
-    expect(searchGate).toBeGreaterThan(-1);
-    expect(formatterGate).toBeGreaterThan(searchGate);
-    expect(cacheMiss).toBeGreaterThan(formatterGate);
-    expect(prefetchKick).toBeGreaterThan(formatterGate);
-    expect(src).toContain("unconfiguredReason: 'formatter'");
+    const start = src.indexOf('async getNewsHeadlines');
+    expect(start).toBeGreaterThan(-1);
+    expect(src.slice(start, start + 350)).toContain('retired: true');
+    expect(src).not.toContain('./news.service');
   });
 
-  it('GET /suggested-questions: the same gate answers unconfigured BEFORE the generation kick', () => {
+  it('GET /suggested-questions: the formatter gate answers unconfigured BEFORE the generation kick', () => {
     // SEC-10 (2026-11-20): the home handlers moved (pure moves) to crossmodel-controller.home.ts.
     const src = read('./crossmodel-controller.home.ts');
-    // The gate text appears TWICE (news handler first) — the suggested-questions
-    // copy is the second. Scope to the suggested-questions handler block.
     const handlerStart = src.indexOf('async getSuggestedQuestions');
     const gate = src.indexOf('if (await utilityChainUnconfigured())', handlerStart);
     const generateKick = src.indexOf('generateQuestionsForUser(userId).catch', handlerStart);
@@ -179,17 +171,7 @@ describe('the wiring — every degrade-forever surface consults the gate first',
     expect(src.slice(gate - 1400, gate)).toContain('suggested-questions.service');
   });
 
-  it('the news scheduler tick skips on a structurally-missing formatter (news.service)', () => {
-    const src = read('./news.service.ts');
-    const tickGate = src.indexOf('if (await utilityChainUnconfigured())');
-    const searchGate = src.indexOf('webSearchMissingOnInstance()) {');
-    const breaker = src.indexOf('isSchedulerCircuitOpen())');
-    expect(searchGate).toBeGreaterThan(-1);
-    expect(tickGate).toBeGreaterThan(searchGate);
-    expect(breaker).toBeGreaterThan(tickGate);
-  });
-
-  it('F1 (review 2026-10-27): the gates are CAPABILITY-keyed — no isProdInstance() conjunct anywhere in the three gate sites', () => {
+  it('F1 (review 2026-10-27): the gate is CAPABILITY-keyed — no isProdInstance() conjunct', () => {
     // An Edge deployed without DIGBY_INSTANCE reads as 'prod' (instanceKind
     // defaults unset→'prod'); a !isProdInstance() guard would silently
     // no-op the gates on exactly that box. The capability check is prod-safe
@@ -197,13 +179,9 @@ describe('the wiring — every degrade-forever surface consults the gate first',
     // SEC-10 (2026-11-20): the controller is the entry plus its crossmodel-controller.<area>.ts handler files.
     const controller = ['./crossmodel.controller.ts', ...require('fs').readdirSync(__dirname).filter((f: string) => /^crossmodel-controller\..+\.ts$/.test(f) && !f.endsWith('.test.ts')).map((f: string) => `./${f}`)]
       .map((f: string) => read(f)).join('\n');
-    const news = read('./news.service.ts');
     expect(controller).not.toMatch(/if\s*\(\s*!\s*isProdInstance\(\)\s*&&\s*await\s+utilityChainUnconfigured/);
-    expect(news).not.toMatch(/!\s*prod\s*&&\s*\(?\s*await\s+utilityChainUnconfigured/);
-    // And the bare gate is present exactly twice in the controller (news +
-    // suggested-questions) and once in the scheduler tick.
-    expect(controller.match(/if \(await utilityChainUnconfigured\(\)\)/g) || []).toHaveLength(2);
-    expect(news.match(/if \(await utilityChainUnconfigured\(\)\)/g) || []).toHaveLength(1);
+    // Bare gate is present once in the controller (suggested-questions; news retired 2026-12-11).
+    expect(controller.match(/if \(await utilityChainUnconfigured\(\)\)/g) || []).toHaveLength(1);
   });
 
   it('F2 (review 2026-10-27): the vision upgrade consults the vision_describe seat only via an OVERRIDE — never the effective default', () => {
@@ -225,19 +203,6 @@ describe('the wiring — every degrade-forever surface consults the gate first',
     // coding-model exports the override-only helper and documents why.
     const codingModel = read('./coding/coding-model.ts');
     expect(codingModel).toContain('export async function roleOverrideForRun');
-  });
-
-  it('the frontend news card renders a distinct formatter-missing message (page.tsx)', () => {
-    const src = read('../../../../frontend/app/crossmodel/page.tsx');
-    // SEC-8: the copy lives in the i18n catalog (frontend/lib/i18n); page.tsx
-    // picks the key per state. Pin both: the branch → key, and the key → copy.
-    const home = read('../../../../frontend/lib/i18n/catalogs/en-CA/home.ts');
-    expect(src).toMatch(/newsUnconfiguredReason === 'formatter'\s*\?\s*tHome\('newsNeedsSummarizer'\)/);
-    expect(home).toMatch(/newsNeedsSummarizer:[^\n]*background summarizer model/);
-    // The dishonest degrade-forever copy still exists for REAL outages —
-    // the fix split the states, it did not delete the outage copy.
-    expect(src).toContain("tHome('newsDegraded')");
-    expect(home).toMatch(/newsDegraded:[^\n]*Personalized news is temporarily unavailable/);
   });
 
   it('the suggested-questions poll chain stops on unconfigured (no ~140s poll of a dead pipeline)', () => {

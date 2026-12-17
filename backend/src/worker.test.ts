@@ -59,10 +59,7 @@ jest.mock('./modules/crossmodel/cron.service', () => ({
   retireOrphanCronJobs: (...args: any[]) => mockRetireOrphanCronJobs(...args),
 }));
 
-const mockNewsSweep: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/news.service', () => ({
-  runNewsSweepOnce: (...args: any[]) => mockNewsSweep(...args),
-}));
+// (The news.service module — and its news-prefetch cron — was retired on 2026-12-11.)
 
 // (The feed.service module — and its feed-refresh cron — was retired with the
 // topic-feeds subsystem, ticket 43c24152, 2026-10-20.)
@@ -443,7 +440,8 @@ describe('startWorker', () => {
 
 describe('durable cron wiring (Phase 3)', () => {
   const EXPECTED_JOBS: Array<[string, number]> = [
-    ['news-prefetch', 900],    // Audit 2026-09-26 (H1): the compute_policy window-closed negative writer.
+    // (news-prefetch 900 s was retired with the dedicated news service, 2026-12-11.)
+    // Audit 2026-09-26 (H1): the compute_policy window-closed negative writer.
     ['compute-policy-window-closer', 600],
     // Session topology (2026-09-27): the +24 h placement labels + the observe-only R6 retire scan.
     ['session-topology-outcomes', 21600],
@@ -584,7 +582,7 @@ describe('durable cron wiring (Phase 3)', () => {
       expect(claimable).not.toContain(id);
     }
     // DB-only sweeps (the agent-run reaper included — it never touches disk) stay claimable on the cron-only box.
-    for (const id of ['agent-run-reaper', 'agent-events-retention', 'attention-watchdog', 'project-status', 'session-status', 'project-digest', 'premise-check', 'ticket-drain', 'strike-adjudication', 'news-prefetch', 'memory-dream', 'branch-janitor', 'memory-embed-backfill']) {
+    for (const id of ['agent-run-reaper', 'agent-events-retention', 'attention-watchdog', 'project-status', 'session-status', 'project-digest', 'premise-check', 'ticket-drain', 'strike-adjudication', 'memory-dream', 'branch-janitor', 'memory-embed-backfill']) {
       expect(registered).toContain(id);
       expect(claimable).toContain(id);
     }
@@ -610,8 +608,7 @@ describe('durable cron wiring (Phase 3)', () => {
     await settle();
     const handlers = mockStartCronLoop.mock.calls[0][1] as Record<string, () => Promise<void>>;
 
-    await handlers['news-prefetch']();
-    expect(mockNewsSweep).toHaveBeenCalledTimes(1);
+    // (the news-prefetch handler was retired with the news service, 2026-12-11)
     // (the feed-refresh handler was retired with the feeds subsystem, 43c24152)
     await handlers['worktree-reaper']();
     expect(mockWorktreeReap).toHaveBeenCalledTimes(1);

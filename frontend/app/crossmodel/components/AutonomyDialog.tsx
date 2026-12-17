@@ -24,6 +24,7 @@
 
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { useMinimalView } from '@/lib/view-mode';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -62,6 +63,7 @@ export default function AutonomyDialog({ chatId, chatTitle, onClose }: {
   chatTitle?: string;
   onClose: () => void;
 }) {
+  const minimal = useMinimalView();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [allowed, setAllowed] = useState<Set<FleetAutonomyTool>>(new Set());
@@ -132,12 +134,9 @@ export default function AutonomyDialog({ chatId, chatTitle, onClose }: {
             Autonomy{chatTitle ? ` — ${chatTitle}` : ''}
           </DialogTitle>
           <DialogDescription className="text-xs">
-            Checked tools run in this chat <strong>without a confirmation card</strong> —
-            including scheduled and hook-triggered runs. On coding chats, setting
-            Agent mode to <em>Auto</em> grants all of these automatically (and
-            leaving Auto revokes that grant) — <strong>except</strong> tools marked
-            explicit-grant-only, which Auto never enables for you; edits made here
-            are yours and survive mode changes.
+            Checked actions run automatically without asking for confirmation,
+            including scheduled runs. Coding chats in <em>Auto</em> enable
+            standard actions automatically; custom edits saved here stay pinned.
           </DialogDescription>
         </DialogHeader>
 
@@ -165,7 +164,7 @@ export default function AutonomyDialog({ chatId, chatTitle, onClose }: {
                   />
                   <Label htmlFor={`autonomy-${tool}`} className="text-xs font-normal cursor-pointer">
                     {TOOL_LABELS[tool]}
-                    <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{tool}</span>
+                    {!minimal && <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">{tool}</span>}
                   </Label>
                 </div>
               ))}

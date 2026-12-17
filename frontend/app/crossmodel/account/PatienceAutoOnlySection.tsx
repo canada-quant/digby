@@ -97,14 +97,13 @@ export function PatienceAutoOnlySection() {
       ) : error && !state ? (
         <p className="text-xs text-destructive">Could not load the always-Auto switch.</p>
       ) : state ? (
-        <div className="flex items-start justify-between gap-4 rounded-md bg-muted/40 px-3 py-3" data-testid="patience-auto-only-switch">
+        <div className="flex items-start justify-between gap-4 rounded-md bg-muted/40 px-3 py-3" data-testid="patience-auto-only-switch" title={state.key}>
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2">
               <span className="text-sm font-medium">Always-Auto</span>
               {state.enabled
                 ? <Badge variant="success" className="text-[10px]">ON</Badge>
                 : <Badge variant="warning" className="text-[10px]">OFF</Badge>}
-              <code className="text-[10px] font-mono text-muted-foreground">{state.key}</code>
             </div>
             <p className="text-xs" data-testid="patience-auto-only-status">{describeAutoOnlyState(state)}</p>
           </div>
@@ -116,12 +115,14 @@ export function PatienceAutoOnlySection() {
           />
         </div>
       ) : null}
-      <div className="space-y-1">
-        <p className="text-xs font-medium">What ON means</p>
-        <ul className="list-disc pl-4 space-y-0.5">
+      <details className="rounded-md border border-border/60 bg-muted/20 px-3 py-2" data-testid="patience-auto-only-disclosure">
+        <summary className="cursor-pointer select-none text-xs font-medium text-muted-foreground hover:text-foreground">
+          What ON means
+        </summary>
+        <ul className="mt-2 list-disc pl-4 space-y-0.5">
           {AUTO_ONLY_ON_FACTS.map((f) => <li key={f} className="text-xs text-muted-foreground">{f}</li>)}
         </ul>
-      </div>
+      </details>
 
       <AlertDialog open={confirmOff} onOpenChange={(open) => { if (!open) setConfirmOff(false); }}>
         <AlertDialogContent>
