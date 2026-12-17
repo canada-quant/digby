@@ -82,7 +82,7 @@ export interface SessionSettingsProps {
 const INSTRUCTIONS_MAX = 20000;
 /** Ghost mode — the honest one-liner (lib/ghost-mode.ts owns the exact copy;
  *  it names guarantees the backend really implements — keep them in sync). */
-const GHOST_HINT = "Ghost mode routes this chat through the admin's private endpoint and keeps it out of memory and learning. Your transcript stays in your account.";
+const GHOST_HINT = 'Runs on the private endpoint and stays out of memory and learning.';
 
 /**
  * Ghost mode (2026-10-22) — the per-chat switch for the owner's own PLAIN

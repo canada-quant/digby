@@ -56,7 +56,7 @@ describe('Advanced-tab retirement (c99b404a) — the account page', () => {
   });
 
   it('every remaining tab id is still deep-linkable (?tab= accepts the TABS list)', () => {
-    expect(ACCOUNT_PAGE).toContain("TABS.some((t) => t.id === tab) || tab === 'admin'");
+    expect(ACCOUNT_PAGE).toContain('TABS.some((item) => item.id === tab)');
   });
 });
 

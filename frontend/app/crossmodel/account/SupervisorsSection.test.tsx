@@ -48,10 +48,13 @@ describe('SupervisorsSection — Admin → Settings → Supervisors (2026-09-26)
     expect(SECTION).toContain('totalSkipped(state)');
   });
 
-  it('explains what OFF means with the shared facts (no replay, in-flight finishes, lanes unaffected, turn on to resume)', () => {
+  it('explains what OFF means with the shared facts inside a collapsed progressive disclosure without raw setting-key clutter', () => {
     expect(SECTION).toContain('What OFF means');
     expect(SECTION).toContain('SUPERVISOR_OFF_FACTS.map(');
     expect(SECTION).toContain('live within 60 s on every box — no deploy');
+    expect(SECTION).toContain('<details');
+    expect(SECTION).toContain('data-testid="supervisor-off-disclosure"');
+    expect(SECTION).not.toContain('>{t.key}</code>');
   });
 
   it('is mounted in the Admin tab Settings section and the API client exposes both calls', () => {

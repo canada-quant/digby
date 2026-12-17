@@ -332,7 +332,7 @@ export function CodingTab({ isAdmin = false }: { isAdmin?: boolean } = {}) {
                 <span className="text-sm font-medium">Following the admin seat{seatModel ? ` (${seatModel})` : ''}</span>
                 <Check className="size-4 text-brand-text shrink-0" />
               </div>
-              <p className="text-xs text-muted-foreground mt-0.5">Your coding sessions run whatever Account → Admin → Endpoints → Model roles sets as the Workspace default — existing sessions pick it up on their next run.</p>
+              <p className="text-xs text-muted-foreground mt-0.5">Your coding sessions run whatever Admin → Models &amp; endpoints → Model roles sets as the Workspace default — existing sessions pick it up on their next run.</p>
               {!choosingOwn && (
                 <button type="button" onClick={() => setChoosingOwn(true)} className="mt-2 text-xs text-brand-text hover:underline" data-testid="coding-model-choose-own">
                   Choose my own

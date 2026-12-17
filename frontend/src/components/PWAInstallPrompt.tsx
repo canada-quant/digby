@@ -1,10 +1,50 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { useBranding } from "@/app/branding/BrandingProvider";
 
 const DISMISSED_KEY = "pwa-install-dismissed";
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+/** App routes where the floating PWA install banner is allowed (mirrors proxy.ts APP_SUB_PATHS). */
+const APP_PROMPT_PREFIXES = [
+  "/digby",
+  "/crossmodel",
+  "/account",
+  "/admin",
+  "/agents",
+  "/assistants",
+  "/files",
+  "/instances",
+  "/management",
+  "/notes",
+  "/profile",
+  "/projects",
+  "/shared",
+] as const;
+
+/**
+ * Suppress the floating bottom install banner everywhere outside the Digby web
+ * app itself — auth pages, `/try` starter previews, `/help`, `/learn`, legal
+ * pages, and all `(site)` marketing pages where it overlaps cards and sticky
+ * ask bars.
+ */
+export function shouldSuppressPwaInstallPrompt(
+  pathname: string | null | undefined,
+  search?: string | null,
+): boolean {
+  if (!pathname) return false;
+  const normalized = pathname.trim().toLowerCase();
+  if (search) {
+    const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+    if (params.has('chat')) return true;
+  }
+  if (normalized === "/") return false;
+  return !APP_PROMPT_PREFIXES.some(
+    (route) => normalized === route || normalized.startsWith(`${route}/`)
+  );
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -13,6 +53,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 export function PWAInstallPrompt() {
   const branding = useBranding();
+  const pathname = usePathname();
   const [visible, setVisible] = useState(false);
   const deferredPrompt = useRef<BeforeInstallPromptEvent | null>(null);
 
@@ -74,11 +115,13 @@ export function PWAInstallPrompt() {
     localStorage.setItem(DISMISSED_KEY, Date.now().toString());
   };
 
-  if (!visible) return null;
+  const currentSearch = typeof window !== "undefined" ? window.location.search : "";
+  if (!visible || shouldSuppressPwaInstallPrompt(pathname, currentSearch)) return null;
 
   return (
     <div
       role="dialog"
+      data-pwa-install-prompt="true"
       aria-label={`Install ${branding.name}`}
       className="fixed left-1/2 z-(--z-rail) flex w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 shadow-2xl"
       style={{ bottom: 'calc(7.25rem + env(safe-area-inset-bottom, 0px))' }}

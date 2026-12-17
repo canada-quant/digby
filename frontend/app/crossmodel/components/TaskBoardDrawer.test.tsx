@@ -236,4 +236,34 @@ describe('TaskBoardDrawer & TaskBoardView', () => {
       expect(host.querySelector(`[data-testid="${testId}"]`)).toBeTruthy();
     }
   });
+
+  it('renders the Show on Home switch when onToggleShowOnHome is provided and toggles visibility', async () => {
+    const onToggleShowOnHome = vi.fn();
+
+    await act(async () => {
+      root.render(
+        createElement(TaskBoardView, {
+          data: SAMPLE_DATA,
+          activeTab: 'waitingOnYou',
+          onTabChange: vi.fn(),
+          onRefresh: vi.fn(),
+          onClose: vi.fn(),
+          onOpenChat: vi.fn(),
+          onConfirm: vi.fn(),
+          onReject: vi.fn(),
+          onFindingAction: vi.fn(),
+          onRunJobNow: vi.fn(),
+          onToggleJobEnabled: vi.fn(),
+          showOnHome: false,
+          onToggleShowOnHome,
+        }),
+      );
+    });
+
+    const sw = host.querySelector<HTMLButtonElement>('[data-testid="task-board-show-on-home-switch"]');
+    expect(sw).toBeTruthy();
+    expect(sw?.getAttribute('aria-checked')).toBe('false');
+    await act(async () => { sw?.click(); });
+    expect(onToggleShowOnHome).toHaveBeenCalledWith(true);
+  });
 });

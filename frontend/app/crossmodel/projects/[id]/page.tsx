@@ -391,7 +391,7 @@ export default function ProjectPage() {
     try {
       await projectsApi.update(projectId, { projectSupervisorEnabled: enabled });
       toast.success(enabled
-        ? 'Project supervisor enabled — it will scaffold within a minute.'
+        ? 'Project supervisor enabled — ready within a minute.'
         : 'Project supervisor paused (history preserved).');
     } catch {
       setSupervisorEnabled(!enabled);
@@ -678,7 +678,7 @@ export default function ProjectPage() {
                       {s.pinned && <span className="ml-1 text-[10px] text-muted-foreground" title="Title pinned by a rename">pinned</span>}
                     </p>
                     <p className="text-xs text-muted-foreground truncate">
-                      {s.isSupervisor ? 'supervisor' : s.goalTitle ? `goal: ${s.goalTitle}` : minimal ? '' : 'no charter'}
+                      {s.isSupervisor ? 'supervisor' : s.goalTitle ? `goal: ${s.goalTitle}` : minimal ? '' : 'general'}
                       {s.todoCounts.open > 0 ? ` · ${s.todoCounts.open} open todo${s.todoCounts.open === 1 ? '' : 's'}` : ''}
                       {!minimal && ` · last receipt ${receiptAgeLabel(s.lastReceiptAgeSec)}`}
                       {!minimal && s.spendTodayUsd != null ? ` · $${s.spendTodayUsd.toFixed(2)} today` : ''}
@@ -1078,11 +1078,10 @@ export default function ProjectPage() {
             {!project?.isFrameworkProject && (
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0 space-y-1">
-                  <h3 className="font-semibold text-sm">Supervise this folder</h3>
+                  <h3 className="font-semibold text-sm">Fleet supervision</h3>
                   <p className="text-xs text-muted-foreground">
-                    When on, the Fleet Supervisor watches this folder — its chats wake the supervisor on
-                    blocked goals and failed runs, and the folder appears in hourly digests and watchdog
-                    alerts. On by default — turn off to keep this folder out of fleet supervision.
+                    Include this folder in the Fleet Supervisor&apos;s digests and alerts when runs fail
+                    or get blocked. Turn off to keep this folder managed only on its own.
                   </p>
                 </div>
                 <Switch
@@ -1111,9 +1110,8 @@ export default function ProjectPage() {
               <div className="min-w-0 space-y-1">
                 <h3 className="font-semibold text-sm">Project supervisor</h3>
                 <p className="text-xs text-muted-foreground">
-                  A dedicated supervisor agent watches this project's sessions, fans out worker
-                  sub-sessions, and reports progress to the Fleet Supervisor. Pausing never
-                  deletes its history.
+                  A dedicated agent that coordinates sessions and long-running work inside this
+                  project. Pausing keeps its history.
                 </p>
                 {supervisorChatId && (
                   <p className="text-xs">

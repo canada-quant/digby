@@ -19,6 +19,7 @@ import {
 import { relativeTime, absoluteDate } from '@/lib/relative-time';
 import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
 import { useT } from '@/lib/i18n/client';
+import { LoadErrorState } from '@/components/ui/load-error-state';
 import JobsSection from './JobsSection';
 import { ModelEndpointsSection } from './ModelEndpointsSection';
 import { ModelRolesSection } from './ModelRolesSection';
@@ -38,6 +39,8 @@ import { PatienceAutoOnlySection } from './PatienceAutoOnlySection';
 // Phase 2 Cloud — seasonal/holiday branding packs (todo 61dc8aaf).
 import { BrandingPacksSection } from './BrandingPacksSection';
 import { OrgBrandingSection } from './OrgBrandingSection';
+// Tenant (workspace) operator surface — workspaces list, suspend/reinstate, quotas.
+import { OrgAdminSection } from '../admin/OrgAdminSection';
 // Phase 3 Enterprise licence UI (todo 63514e72): the customer-facing surface for
 // GET/PUT/DELETE /orgs/:orgId/licence — previously shell + API only.
 import { LicenceSection } from './LicenceSection';
@@ -80,17 +83,39 @@ import {
   Palette,
   Building2,
   Phone,
+  Layers,
   UserX,
   UserCheck,
   KeyRound,
   FolderSync,
 } from 'lucide-react';
 
-type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'licence' | 'phone' | 'work-sources';
+type AdminSection = 'overview' | 'setup' | 'jobs' | 'users' | 'traffic' | 'feedback' | 'costs' | 'settings' | 'endpoints' | 'cloud' | 'instances' | 'branding' | 'org-branding' | 'workspaces' | 'licence' | 'phone' | 'work-sources';
+export type { AdminSection };
 
-export function AdminTab() {
+export interface AdminTabProps {
+  /** When hosted inside the dedicated /admin console, the parent controls which section is shown. */
+  controlledSection?: AdminSection;
+  onSectionChange?: (section: AdminSection) => void;
+  /** Hide the inner header + tab bar when hosted inside /admin's grouped sidebar shell. */
+  hideChrome?: boolean;
+  /** Bubble up job error-spike state so the outer nav can show a live alert badge. */
+  onJobErrorSpikeChange?: (hasSpike: boolean) => void;
+}
+
+export function AdminTab({
+  controlledSection,
+  onSectionChange,
+  hideChrome = false,
+  onJobErrorSpikeChange,
+}: AdminTabProps = {}) {
   const tWorkSync = useT('workSync');
-  const [section, setSection] = useState<AdminSection>('overview');
+  const [internalSection, setInternalSection] = useState<AdminSection>('overview');
+  const section = controlledSection ?? internalSection;
+  const setSection = useCallback((next: AdminSection) => {
+    setInternalSection(next);
+    onSectionChange?.(next);
+  }, [onSectionChange]);
   // SUP-7: the Phone section's label comes from the `telephony` catalog.
   const tPhone = useT('telephony');
   const [settings, setSettings] = useState<Record<string, string>>({});
@@ -104,7 +129,10 @@ export function AdminTab() {
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [apiCosts, setApiCosts] = useState<ApiCostData | null>(null);
+  const [apiCostsError, setApiCostsError] = useState<string | null>(null);
+  const [retryingCosts, setRetryingCosts] = useState(false);
   const [costDays, setCostDays] = useState(30);
+  const [accessToken, setAccessToken] = useState('');
   const [deletingUserId, setDeletingUserId] = useState<string | null>(null);
   const [confirmDeleteUser, setConfirmDeleteUser] = useState<AdminUser | null>(null);
   const [confirmRole, setConfirmRole] = useState<{ user: AdminUser; role: 'ADMIN' | 'USER' } | null>(null);
@@ -122,12 +150,14 @@ export function AdminTab() {
 
   const loadData = useCallback(async (): Promise<boolean> => {
     try {
-      const [settingsData, usageData, statsData, usersData, costsData] = await Promise.all([
+      const [settingsData, usageData, statsData, usersData, costsResult] = await Promise.all([
         adminApi.getSettings(),
         adminApi.getDeepResearchUsage(),
         adminApi.getStats(),
         adminApi.getUsers(),
-        adminApi.getApiCosts(costDays),
+        adminApi.getApiCosts(costDays)
+          .then((data) => ({ ok: true as const, data }))
+          .catch((err: any) => ({ ok: false as const, err })),
       ]);
       setSettings(settingsData);
       const limit = settingsData.deep_research_daily_limit || '5';
@@ -137,13 +167,32 @@ export function AdminTab() {
       setUsageDate(usageData.date);
       setStats(statsData);
       setUsers(usersData);
-      setApiCosts(costsData);
-      return true;
-    } catch {
+      if (costsResult.ok) {
+        setApiCosts(costsResult.data);
+        setApiCostsError(null);
+      } else {
+        setApiCostsError(costsResult.err?.response?.data?.error || costsResult.err?.message || 'Failed to load API cost data.');
+      }
+      return costsResult.ok;
+    } catch (err: any) {
+      setApiCostsError(err?.response?.data?.error || err?.message || 'Failed to load API cost data.');
       toast.error('Failed to load admin data');
       return false;
     } finally {
       setLoading(false);
+    }
+  }, [costDays]);
+
+  const retryApiCosts = useCallback(async () => {
+    setRetryingCosts(true);
+    setApiCostsError(null);
+    try {
+      const costsData = await adminApi.getApiCosts(costDays);
+      setApiCosts(costsData);
+    } catch (err: any) {
+      setApiCostsError(err?.response?.data?.error || err?.message || 'Failed to load API cost data.');
+    } finally {
+      setRetryingCosts(false);
     }
   }, [costDays]);
 
@@ -280,6 +329,16 @@ export function AdminTab() {
 
   // Load job health when Jobs tab is selected
   useEffect(() => { if (section === 'jobs' && !jobHealth) loadJobHealth(); }, [section, jobHealth, loadJobHealth]);
+  useEffect(() => {
+    onJobErrorSpikeChange?.(!!jobHealth?.errorSummary?.errorSpike);
+  }, [jobHealth, onJobErrorSpikeChange]);
+
+  // Keep the Bearer token in sync for OrgAdminSection (refreshes after loadData / tab switches).
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setAccessToken(localStorage.getItem('accessToken') || '');
+    }
+  }, [section, loading]);
 
   // --- End hooks. Safe to early-return now. ---
 
@@ -328,6 +387,8 @@ export function AdminTab() {
     // them as two entries makes the scope difference visible instead of leaving
     // an operator to guess which one paints their own workspace.
     { id: 'org-branding', label: 'White-label', icon: Building2 },
+    // Tenant (workspace) operator surface — workspaces list, suspension, quotas.
+    { id: 'workspaces', label: 'Workspaces', icon: Layers },
     // Phase 3 Enterprise (todo 63514e72): licence + support terms. Reads are
     // open to OWNER/ADMIN/BILLING (the payer must see seats and support), and
     // install/uninstall are OWNER-only server-side.
@@ -342,27 +403,43 @@ export function AdminTab() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Shield className="size-5 text-brand-accent" />
-          <h2 className="text-lg font-semibold">Admin Panel</h2>
-        </div>
-        <button onClick={handleRefresh} disabled={refreshing}
-          className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">
-          <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
-          Refresh
-        </button>
-      </div>
+      {/* Header + tab bar — shown standalone; hidden when /admin owns the grouped nav chrome */}
+      {!hideChrome ? (
+        <>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Shield className="size-5 text-brand-accent" />
+              <h2 className="text-lg font-semibold">Admin Panel</h2>
+            </div>
+            <button onClick={handleRefresh} disabled={refreshing}
+              className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors">
+              <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
+              Refresh
+            </button>
+          </div>
 
-      <ScrollableTabBar
-        ariaLabel="Admin sections"
-        size="sm"
-        value={section}
-        onChange={setSection}
-        tabs={sections}
-        className="border-b"
-      />
+          <ScrollableTabBar
+            ariaLabel="Admin sections"
+            size="sm"
+            value={section}
+            onChange={setSection}
+            tabs={sections}
+            className="border-b"
+          />
+        </>
+      ) : (
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-hover transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
+            Refresh
+          </button>
+        </div>
+      )}
 
       {/* OVERVIEW */}
       {section === 'overview' && (
@@ -760,10 +837,30 @@ export function AdminTab() {
       {section === 'feedback' && <HeldTicketsSection />}
 
       {/* API COSTS */}
+      {section === 'costs' && !apiCosts && (
+        <LoadErrorState
+          message={apiCostsError ?? 'Failed to load API cost data.'}
+          onRetry={() => void retryApiCosts()}
+          retrying={retryingCosts}
+        />
+      )}
       {section === 'costs' && apiCosts && (
         <div className="space-y-6">
+          {apiCostsError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <span>{apiCostsError} Showing the last loaded data.</span>
+              <button
+                type="button"
+                onClick={() => void retryApiCosts()}
+                disabled={retryingCosts}
+                className="rounded-md border border-destructive/40 px-2 py-0.5 text-xs font-medium hover:bg-destructive/10 disabled:opacity-50"
+              >
+                {retryingCosts ? 'Retrying…' : 'Retry'}
+              </button>
+            </div>
+          )}
           {/* Date range selector */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs text-muted-foreground">Period:</span>
             {[7, 14, 30, 60, 90].map(d => (
               <button key={d} onClick={() => setCostDays(d)}
@@ -1093,7 +1190,7 @@ export function AdminTab() {
       {section === 'instances' && (
         <div className="max-w-sm">
           <p className="text-xs text-muted-foreground mb-2">
-            Self-hosted Digby instances paired to this one. Expand an instance to browse its chats; the full browser lives at /crossmodel/instances.
+            Self-hosted Digby instances paired to this one. Expand an instance to browse its chats; the full browser lives at /instances.
           </p>
           <div className="rounded-xl border bg-card">
             <ConnectedInstancesSection />
@@ -1109,6 +1206,7 @@ export function AdminTab() {
           an admin puts on and takes off at runtime; no rebuild, no fork. */}
       {section === 'branding' && <BrandingPacksSection />}
       {section === 'org-branding' && <OrgBrandingSection />}
+      {section === 'workspaces' && <OrgAdminSection token={accessToken} />}
       {section === 'licence' && <LicenceSection />}
       {section === 'phone' && <TelephonyAdminSection />}
 

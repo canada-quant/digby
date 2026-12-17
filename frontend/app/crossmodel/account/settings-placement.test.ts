@@ -80,8 +80,10 @@ describe('Account page', () => {
     expect(ACCOUNT_PAGE).not.toContain('/Digby.dmg');
   });
 
-  it('every tab id is a valid ?tab= deep link (the old allow-list dropped memory / appearance / coding)', () => {
-    expect(ACCOUNT_PAGE).toContain("TABS.some((t) => t.id === tab) || tab === 'admin'");
+  it('every tab id is a valid ?tab= deep link and ?tab=admin redirects to /admin', () => {
+    expect(ACCOUNT_PAGE).toContain("TABS.some((item) => item.id === tab)");
+    expect(ACCOUNT_PAGE).toContain("params.get('tab') === 'admin'");
+    expect(ACCOUNT_PAGE).toContain('routerRef.current.replace(`/admin${qs}`)');
     expect(ACCOUNT_PAGE).not.toContain("if (tab === 'integrations') return 'integrations';");
   });
 });

@@ -5,7 +5,8 @@
  * header, stat tiles, a 14-day bar strip, a status dot and the number formatters. Frontier tokens only.
  */
 
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { UsageDay } from '@/lib/api/supervisor-usage';
 
@@ -17,6 +18,41 @@ export function PanelSection({ title, aside, children, className }: { title: str
         {aside ? <div className="text-[12px] text-ink-3">{aside}</div> : null}
       </div>
       {children}
+    </section>
+  );
+}
+
+/** Progressive-disclosure section (closed by default) for secondary telemetry like Cost & tokens. */
+export function CollapsiblePanelSection({
+  title,
+  summary,
+  defaultOpen = false,
+  testAttr,
+  children,
+  className,
+}: {
+  title: string;
+  summary?: ReactNode;
+  defaultOpen?: boolean;
+  testAttr?: string;
+  children: ReactNode;
+  className?: string;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className={cn('flex flex-col gap-2 border-t border-line pt-3', className)} data-collapsible-section={testAttr ?? title}>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(v => !v)}
+        className="flex w-full items-center gap-1.5 rounded-md py-0.5 text-left hover:text-ink"
+        data-usage-toggle={testAttr === 'usage' ? true : undefined}
+      >
+        <ChevronRight className={cn('size-3.5 shrink-0 text-ink-3 transition-transform duration-150', open && 'rotate-90')} aria-hidden />
+        <h3 className="text-[12px] font-medium text-ink-2">{title}</h3>
+        {summary ? <div className="ml-auto truncate text-[11.5px] tabular-nums text-ink-3">{summary}</div> : null}
+      </button>
+      {open ? <div className="flex flex-col gap-2">{children}</div> : null}
     </section>
   );
 }

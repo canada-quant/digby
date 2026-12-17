@@ -108,14 +108,16 @@ describe('page wiring (source scan)', () => {
     expect(PAGE).toMatch(/\{\(!user\?\.id \|\| !chat\.userId \|\| chat\.userId === user\.id\) && \(\s*<ChatExportMenuItems chatId=\{chat\.id\} \/>\s*\)\}/);
   });
 
-  it('Import chats sits in the adult-only part of the account menu and mounts the dialog', () => {
-    const kidGate = PAGE.indexOf('{/* Digby Kids: no Files / Settings / Management for child accounts. */}');
-    const importItem = PAGE.indexOf('onClick={() => setShowImportChatsDialog(true)}');
-    const gateEnd = PAGE.indexOf("onClick={() => router.push('/management')}", kidGate);
-    expect(kidGate).toBeGreaterThan(0);
-    expect(importItem).toBeGreaterThan(kidGate);
-    expect(importItem).toBeLessThan(gateEnd);
-    expect(PAGE).toMatch(/\{showImportChatsDialog && \(\s*<ImportChatsDialog/);
-    expect(PAGE).toContain("const ImportChatsDialog = dynamic(() => import('./components/ImportChatsDialog'));");
+  it('Import chats is relocated out of the sidebar account menu and into Settings (adult-only /account)', () => {
+    // Removed from the sidebar account menu so the rail footer menu stays uncluttered.
+    expect(PAGE).not.toContain('setShowImportChatsDialog(true)');
+    expect(PAGE).not.toContain('<ImportChatsDialog');
+    // Lives inside Settings → General → Import & data (/account?tab=import).
+    const ACCOUNT = readFileSync(new URL('../account/page.tsx', import.meta.url), 'utf8');
+    const IMPORT_SECTION = readFileSync(new URL('../account/ImportChatsSection.tsx', import.meta.url), 'utf8');
+    expect(ACCOUNT).toContain("import { ImportChatsSection } from './ImportChatsSection';");
+    expect(ACCOUNT).toContain("{activeTab === 'import'       && <ImportChatsSection />}");
+    expect(IMPORT_SECTION).toContain('<ImportChatsBody');
+    expect(IMPORT_SECTION).toContain('importChatsFile');
   });
 });

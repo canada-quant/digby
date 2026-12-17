@@ -79,12 +79,10 @@ describe('Mac agent card — one-liners come from the page origin', () => {
   });
 });
 
-describe('Headlines read the web-search state', () => {
-  it('the home news card says headlines need web search instead of showing an empty list', () => {
-    expect(PAGE).toContain('if (result.unconfigured) {');
-    expect(PAGE).toContain('setNewsUnconfigured(true)');
-    expect(PAGE).toContain('data-testid="news-unconfigured"');
+describe('Web-search state & Plaid setup copy', () => {
+  it('passes webSearchConfigured from instanceSetup (dedicated home news card is retired)', () => {
     expect(PAGE).toContain('webSearchConfigured: !webSearchUnavailable(instanceSetup)');
+    expect(PAGE).not.toContain('data-testid="news-unconfigured"');
   });
   it('Plaid surfaces the backend reason instead of a generic credentials line', () => {
     expect(PLAID).toContain("e?.response?.data?.error || (e?.response ? 'Plaid is not set up on this instance yet");

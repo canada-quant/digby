@@ -267,12 +267,11 @@ catalogs when it is converted. Add a converted file to
   notices, the slash-command menu, and the import-chats, autonomy, iMessage and
   browser-takeover dialogs.
 - **Small library strings:** the ghost-mode tooltips (`lib/ghost-mode.ts`),
-  the news freshness chips (`lib/news-freshness.ts`), the device names on the
-  notifications list ("Firefox on Linux"), and the compact "3m ago" stamps in
+  the device names on the notifications list ("Firefox on Linux"), and the compact "3m ago" stamps in
   unconverted components.
 - **Text the server sends:** API error messages (for example a refused sign-in),
   email-verification refusals, outgoing emails and push notifications, agent
-  progress lines, news headlines and summaries, and weather descriptions.
+  progress lines, and weather descriptions.
 - **Operator branding:** the instance name, tagline, title and description come
   from `DIGBY_BRAND_*`. They are English by default.
 - **Native apps:** the macOS app, the Windows shell and the iMessage agent.

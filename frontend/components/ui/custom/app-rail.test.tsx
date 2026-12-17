@@ -115,9 +115,10 @@ describe('AppRail SSR markup — initial (pre-hydration) state', () => {
 
   it('OPEN: backdrop on the z scale + slid-in aside; no dialog role in SSR (desktop default — the role lands via matchMedia on mobile)', () => {
     const html = render(true);
-    // Frontier skin: raised gradient, right corners rounded, the rail shadow.
+    // Frontier skin: raised gradient, right corners rounded on sm+/desktop, full-screen on phones.
     expect(html).toContain('dg-rail-skin');
     expect(html).toContain('rounded-r-[18px]');
+    expect(html).toContain('w-full sm:w-[320px]');
     expect(html).toContain('shadow-(--rail-shadow)');
     expect(html).toContain('bg-black/50');
     expect(html).toContain('z-(--z-overlay-backdrop)');

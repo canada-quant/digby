@@ -848,7 +848,7 @@ function InstanceBanner({ setup }: { setup: InstanceSetup }) {
     <div className="rounded-lg border border-line bg-hover dark:bg-hover/20 px-3 py-2.5 text-[11px] text-ink dark:text-ink-2" data-testid="instance-banner">
       <strong>Self-hosted instance</strong> at {host} — {ready} of {integrations.length} integrations are set up here.{' '}
       {setup.viewer.admin
-        ? <>Configure the rest under <NextLink href="/account?tab=admin" className="underline underline-offset-2">Account → Admin → Setup</NextLink>.</>
+        ? <>Configure the rest under <NextLink href="/admin?tab=setup" className="underline underline-offset-2">Admin → Setup</NextLink>.</>
         : <>An administrator configures the rest.</>}{' '}
       <NextLink href={SELF_HOST_HELP} className="underline underline-offset-2">Self-hosting guide</NextLink>
     </div>

@@ -213,6 +213,27 @@ export default function AppRail({
     />
   );
 
+  // Touch swipe-to-close on mobile/PWA drawers (left rail closes on swipe-left,
+  // right rail closes on swipe-right; ignores vertical scrolling).
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const handleTouchStart = useCallback((e: React.TouchEvent<HTMLElement>) => {
+    if (!open || isDesktop || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  }, [open, isDesktop]);
+  const handleTouchEnd = useCallback((e: React.TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || !open || isDesktop || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const horizontalEnough = Math.abs(dx) > 64 && Math.abs(dx) > Math.abs(dy) * 1.5;
+    if (horizontalEnough && (isLeft ? dx < 0 : dx > 0)) {
+      onClose();
+    }
+  }, [open, isDesktop, isLeft, onClose]);
+
   return (
     <>
       {/* Mobile backdrop — tap to close. Pinned to the visual viewport. */}
@@ -234,6 +255,8 @@ export default function AppRail({
         tabIndex={-1}
         aria-label={label}
         data-rail-open={open ? 'true' : 'false'}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
         {...railA11yProps(open, isDesktop)}
         style={{
           ['--rail-w' as string]: `${railWidth}px`,
@@ -255,10 +278,11 @@ export default function AppRail({
           // border, only the inner corners rounded, and a soft one-sided
           // shadow that falls onto the main column (none while closed).
           'dg-rail-skin flex flex-col outline-none overflow-hidden',
-          isLeft ? 'rounded-r-[18px]' : 'rounded-l-[18px]',
+          isLeft ? 'rounded-r-[18px] max-sm:rounded-none' : 'rounded-l-[18px] max-sm:rounded-none',
           open ? (isLeft ? 'shadow-(--rail-shadow)' : 'shadow-(--panel-shadow)') : 'shadow-none',
-          // Mobile: fixed slide-over drawer — overflow-hidden clips content.
-          'fixed inset-y-0 z-(--z-overlay) w-[280px] transition-[translate,box-shadow] duration-200 ease-in-out',
+          // Mobile: full-screen drawer on phones (<640px, matching Claude/ChatGPT/Gemini
+          // mobile UX), calm 320px drawer on phablets/tablets (<md).
+          'fixed inset-y-0 z-(--z-overlay) w-full sm:w-[320px] transition-[translate,box-shadow] duration-200 ease-in-out',
           isLeft ? 'left-0' : 'right-0',
           open ? 'translate-x-0' : (isLeft ? '-translate-x-full' : 'translate-x-full'),
           // Desktop (md+): an in-flow column whose WIDTH animates open/closed

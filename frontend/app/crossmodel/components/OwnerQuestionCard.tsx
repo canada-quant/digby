@@ -21,6 +21,7 @@
 import { useState } from 'react';
 import { BellRing, Check, Copy, Eye, EyeOff, KeyRound, Reply, X } from 'lucide-react';
 import { cn, copyTextToClipboard } from '@/lib/utils';
+import { useMinimalView } from '@/lib/view-mode';
 import type { PendingConfirmation } from '@/lib/api/crossmodel';
 import { confirmationsApi } from '@/lib/api/crossmodel';
 import { MarkdownContent } from '@/components/ui/custom/prompt/markdown-content';
@@ -102,6 +103,7 @@ export default function OwnerQuestionCard({
   // this literal is only the belt-and-braces strip for a fold the API has
   // already announced, so a desync degrades to rendering the fold inline —
   // never to losing the owner's reply.
+  const minimal = useMinimalView();
   const FOLD_MARK = '\n\n↩ FROM YOUR EARLIER REPLY —';
   const stripFold = (t: string): string => {
     const at = t.indexOf(FOLD_MARK);
@@ -175,7 +177,7 @@ export default function OwnerQuestionCard({
       </div>
       {p.triaged && (
         <p className={cn('text-ink-3', compact ? 'text-[11.5px] leading-snug' : 'text-[12px] mb-1')}>
-          It is listed so you can see the wait; answer now to pre-empt, or leave it to the supervisor.
+          Your supervisor is reviewing this — answer now to override, or leave it to them.
         </p>
       )}
       {p.recordedReply && (
@@ -217,7 +219,7 @@ export default function OwnerQuestionCard({
           <div className="flex items-center gap-1.5 text-[12px] font-medium text-ink">
             <Reply className="size-3 text-ink-3" aria-hidden="true" />
             Folded in from your earlier reply
-            <span className="text-ink-4">(card {p.priorReplyFold.fromQuestionId.slice(0, 11)})</span>
+            {!minimal && <span className="text-ink-4">(card {p.priorReplyFold.fromQuestionId.slice(0, 11)})</span>}
           </div>
           <p className="mt-1 whitespace-pre-wrap break-words text-ink-2 text-[12.5px] leading-snug" data-prior-reply-text>
             {p.priorReplyFold.text}

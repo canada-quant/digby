@@ -258,7 +258,7 @@ function ReachSection({ caps, apply, busy, t }: { caps: ChatCapabilities; apply:
         return (
           <p key={p} className="px-2 text-xs text-muted-foreground" data-reach-hint={p}>
             {t(PROVIDER_LABEL_KEY[p as 'slack' | 'teams' | 'meetings'])}{' · '}
-            <Link href={entry.details.setupHref ?? '/account?tab=admin'} title={entry.details.howToSetUp} className="underline underline-offset-2 hover:text-foreground">{t('notSetUpHow')}</Link>
+            <Link href={entry.details.setupHref ?? '/admin?tab=setup'} title={entry.details.howToSetUp} className="underline underline-offset-2 hover:text-foreground">{t('notSetUpHow')}</Link>
           </p>
         );
       })}

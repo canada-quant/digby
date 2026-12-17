@@ -1,12 +1,14 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { authApi } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { Spinner } from '@/components/ui/spinner';
+import { AuthLoadError } from '@/components/ui/custom/auth-load-error';
 import { cn } from '@/lib/utils';
-import { Inbox, Gauge, MessageSquare, ScrollText, CalendarClock, Bot } from 'lucide-react';
+import { Inbox, Gauge, MessageSquare, ScrollText, CalendarClock, Bot, Shield } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { PageBackButton } from '@/components/ui/page-back-button';
 import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
 import { InboxTab } from './InboxTab';
@@ -38,8 +40,12 @@ const TABS: TabDef[] = [
 
 export default function ManagementPage() {
   const router = useRouter();
+  const routerRef = useRef(router);
+  routerRef.current = router;
   const [authed, setAuthed] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState(false);
+  const authReqRef = useRef(0);
   // TICKET d3d2ac90 (owner directive 2026-11-09: "only ADMINS should ever have
   // access to the Framework tab and acess to see anything related to the acutal
   // framework"). `isAdmin` is null until the server says who we are — NOTHING
@@ -75,12 +81,15 @@ export default function ManagementPage() {
     return 'dashboard';
   });
 
-  useEffect(() => {
+  const loadAuth = useCallback(() => {
+    const reqId = ++authReqRef.current;
+    setLoading(true);
     authApi.getCurrentUser()
       .then((u) => {
+        if (reqId !== authReqRef.current) return;
         // Digby Kids: fleet management is adult-only (the backend rejects child
         // accounts with 403) — bounce them back to chat like Account does.
-        if ((u as any)?.isChild) { router.replace('/'); return; }
+        if ((u as any)?.isChild) { routerRef.current.replace('/'); return; }
         // TICKET d3d2ac90: server-confirmed ADMIN only. The backend enforces the
         // same boundary on every framework surface — this decides what the nav
         // offers, never whether the data is protected.
@@ -96,15 +105,32 @@ export default function ManagementPage() {
         const admin = u?.role === 'ADMIN' || (u?.email ?? '').toLowerCase() === 'example-user@example.com';
         setIsAdmin(admin);
         if (admin && pendingFrameworkTab) setActiveTab('framework');
-        setAuthed(true); setLoading(false);
+        setAuthError(false);
+        setAuthed(true);
+        setLoading(false);
       })
       .catch((err) => {
+        if (reqId !== authReqRef.current) return;
         // 05303f58: bounce only on a definitive 401 (refresh already failed) —
-        // a network blip/5xx keeps the token and the loading state stays.
-        if (isDefinitiveAuthFailure(err)) router.push('/login');
-        else console.warn('getCurrentUser failed (non-auth) — staying put', err);
+        // a network blip/5xx keeps the token and surfaces a retryable error panel.
+        if (isDefinitiveAuthFailure(err)) {
+          routerRef.current.push('/login');
+        } else {
+          console.warn('getCurrentUser failed (non-auth) — staying put', err);
+          setAuthError(true);
+          setLoading(false);
+        }
       });
-  }, [router, pendingFrameworkTab]);
+  }, [pendingFrameworkTab]);
+
+  useEffect(() => {
+    loadAuth();
+    return () => { authReqRef.current += 1; };
+  }, [loadAuth]);
+
+  if (authError) {
+    return <AuthLoadError onRetry={loadAuth} retrying={loading} />;
+  }
 
   if (loading || !authed) {
     return (
@@ -125,9 +151,24 @@ export default function ManagementPage() {
     <div className="fixed inset-0 flex flex-col bg-background overflow-hidden" style={{ height: 'var(--app-height, 100dvh)', top: 'var(--app-top, 0px)' }}>
       {/* Header — fixed at top, never scrolls */}
       <div className="shrink-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 z-10" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center gap-3">
-          <PageBackButton onClick={() => router.push('/')} label="Back to chats" />
-          <h1 className="text-base font-semibold">Management</h1>
+        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <PageBackButton onClick={() => router.push('/')} label="Back to chats" />
+            <h1 className="text-base font-semibold">Management</h1>
+          </div>
+          {isAdmin === true && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => router.push(`/admin?tab=${activeTab}`)}
+              className="h-8 gap-1.5 text-xs shrink-0"
+              data-testid="management-open-admin"
+            >
+              <Shield className="size-3.5 text-brand-accent" aria-hidden />
+              Admin console
+            </Button>
+          )}
         </div>
 
         <div className="max-w-7xl mx-auto px-4">

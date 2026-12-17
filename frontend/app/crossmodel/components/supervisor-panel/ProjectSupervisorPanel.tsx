@@ -13,17 +13,17 @@
  */
 
 import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleDot, CircleSlash, PauseCircle } from 'lucide-react';
+import { Archive, ArrowUpRight, ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleDot, CircleSlash, PauseCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { ChatOpenContext } from '@/lib/chat-open-context';
 import { CHAT_DEEP_LINK } from '@/lib/session-links';
 import { fleetApi as platformApi, type FleetGoal, type FleetTodo } from '@/lib/api/platform';
 import { fleetApi } from '@/lib/api/fleet';
-import { projectsApi, type ProjectSessionRow } from '@/lib/api/crossmodel';
+import { crossModelApi, projectsApi, type ProjectSessionRow } from '@/lib/api/crossmodel';
 import { supervisorUsageApi, type ProjectUsage } from '@/lib/api/supervisor-usage';
 import { isSessionDead } from '@/lib/session-latch';
 import { SessionProjectPulse } from '../ProjectPulse';
-import { DailyBars, EmptyLine, PanelSection, StatTile, StatusDot, fmtAgeSec, fmtCadence, fmtTokens, fmtUntil, fmtUsd } from './panel-ui';
+import { CollapsiblePanelSection, DailyBars, EmptyLine, PanelSection, StatTile, StatusDot, fmtAgeSec, fmtCadence, fmtTokens, fmtUntil, fmtUsd } from './panel-ui';
 import { useMinimalView } from '@/lib/view-mode';
 
 const REFRESH_MS = 60_000;
@@ -56,6 +56,31 @@ function TodoIcon({ status }: { status: FleetTodo['status'] }) {
 }
 
 const GOAL_ORDER: Record<string, number> = { active: 0, blocked: 1, done: 2, archived: 3 };
+
+const HEALTH_HINT_LABEL: Record<NonNullable<ProjectSessionRow['healthHint']>, string> = {
+  all_todos_blocked: 'Blocked externally',
+  goal_closed: 'Goal finished',
+  stale_scheduled: 'Idle watch',
+};
+
+/** Pure: partition non-supervisor project sessions so externally blocked or stale watch lanes
+ *  do not clutter "Working now". Exported for unit tests. */
+export function partitionProjectSessions(sessions: ProjectSessionRow[] | null | undefined, selfChatId?: string | null) {
+  const peers = (sessions ?? []).filter(s => s.chatId !== selfChatId);
+  const working = peers.filter(s => s.status === 'running' || (s.status === 'scheduled' && !s.healthHint));
+  const waiting = peers.filter(s => !s.isSupervisor && s.status !== 'running' && !!s.healthHint);
+  const idleCount = peers.filter(s => s.status === 'idle' && !s.healthHint).length;
+  return { working, waiting, idleCount };
+}
+
+/** Pure: split schedules into enabled (shown immediately) and paused (collapsed behind a toggle). */
+export function partitionProjectSchedules<T extends { enabled: boolean }>(schedules: readonly T[] | null | undefined) {
+  const list = schedules ?? [];
+  return {
+    active: list.filter(s => s.enabled),
+    paused: list.filter(s => !s.enabled),
+  };
+}
 
 function GoalRow({ goal, todos, laneTitle, onOpen }: {
   goal: FleetGoal;
@@ -117,6 +142,9 @@ export function ProjectSupervisorPanel({ projectId, selfChatId }: { projectId: s
   const [data, setData] = useState<ProjectData>({ name: null, goals: null, todos: null, sessions: null, usage: null, schedules: null });
   const [loaded, setLoaded] = useState(false);
   const [showDone, setShowDone] = useState(false);
+  const [showWaiting, setShowWaiting] = useState(false);
+  const [showPausedSchedules, setShowPausedSchedules] = useState(false);
+  const [archivingId, setArchivingId] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -170,9 +198,34 @@ export function ProjectSupervisorPanel({ projectId, selfChatId }: { projectId: s
     for (const l of m.values()) l.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
     return m;
   }, [data.todos]);
-  const working = (data.sessions ?? []).filter(s => s.chatId !== selfChatId && (s.status === 'running' || s.status === 'scheduled'));
-  const idleCount = (data.sessions ?? []).filter(s => s.chatId !== selfChatId && s.status === 'idle').length;
+  const { working, waiting, idleCount } = useMemo(
+    () => partitionProjectSessions(data.sessions, selfChatId),
+    [data.sessions, selfChatId],
+  );
+  const workingAside = [
+    waiting.length ? `${waiting.length} waiting` : null,
+    idleCount ? `${idleCount} idle` : null,
+  ].filter(Boolean).join(' · ') || undefined;
+  const archiveSession = useCallback(async (chatId: string) => {
+    setArchivingId(chatId);
+    try {
+      await crossModelApi.archiveChat(chatId);
+      setData(prev => ({
+        ...prev,
+        sessions: prev.sessions ? prev.sessions.filter(s => s.chatId !== chatId) : prev.sessions,
+      }));
+    } catch {
+      // Fail quietly; periodic refresh will reconcile state if archive was rejected (e.g. active schedule).
+    } finally {
+      setArchivingId(curr => (curr === chatId ? null : curr));
+    }
+  }, []);
   const u = data.usage;
+  const { active: activeSchedules, paused: pausedSchedules } = useMemo(
+    () => partitionProjectSchedules(data.schedules),
+    [data.schedules],
+  );
+  const usageSummary = u ? `${fmtUsd(u.today.usd)} today · ${fmtUsd(u.d7.usd)} 7d` : undefined;
 
   // h-full + overflow-y-auto on the root (owner 2026-10-20: "it's only the
   // project tab in the sidebar that won't scroll down"): the panel host mounts
@@ -193,33 +246,6 @@ export function ProjectSupervisorPanel({ projectId, selfChatId }: { projectId: s
 
       <SessionProjectPulse projectId={projectId} />
 
-      {!minimal && (
-      <PanelSection title="Cost & tokens" aside={u ? `30 days ${fmtUsd(u.d30.usd)}` : undefined}>
-        {u ? (
-          <>
-            <div className="grid grid-cols-3 gap-2">
-              <StatTile label="Today" value={fmtUsd(u.today.usd)} sub={`${fmtTokens(u.today.tokensIn + u.today.tokensOut)} tok`} />
-              <StatTile label="7 days" value={fmtUsd(u.d7.usd)} sub={`${fmtTokens(u.d7.tokensIn + u.d7.tokensOut)} tok`} />
-              <StatTile label="Tokens 7d" value={fmtTokens(u.d7.tokensIn + u.d7.tokensOut)} sub={`${fmtTokens(u.d7.tokensIn)} in · ${fmtTokens(u.d7.tokensOut)} out`} />
-            </div>
-            <DailyBars days={u.daily} />
-            {u.topChats.length ? (
-              <ul className="flex flex-col" data-usage-top>
-                {u.topChats.map(c => (
-                  <li key={c.chatId}>
-                    <button type="button" onClick={() => open(c.chatId)} className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] hover:bg-hover">
-                      <span className="min-w-0 truncate text-ink-2">{c.title || c.chatId.slice(0, 8)}</span>
-                      <span className="shrink-0 tabular-nums text-ink-3">{fmtUsd(c.usd7d)} · {fmtTokens(c.tokens7d)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </>
-        ) : <EmptyLine>{loaded ? 'No usage recorded yet.' : 'Loading…'}</EmptyLine>}
-      </PanelSection>
-      )}
-
       <PanelSection title="Goals" aside={goals.length ? `${openGoals.length} open` : undefined}>
         {openGoals.length ? openGoals.map(g => (
           <GoalRow key={g.id} goal={g} todos={todosByGoal.get(g.id) ?? []} laneTitle={laneTitle} onOpen={open} />
@@ -232,7 +258,7 @@ export function ProjectSupervisorPanel({ projectId, selfChatId }: { projectId: s
         {showDone ? doneGoals.map(g => <GoalRow key={g.id} goal={g} todos={todosByGoal.get(g.id) ?? []} laneTitle={laneTitle} onOpen={open} />) : null}
       </PanelSection>
 
-      <PanelSection title="Working now" aside={idleCount ? `${idleCount} idle` : undefined}>
+      <PanelSection title="Working now" aside={workingAside}>
         {working.length ? (
           <ul className="flex flex-col gap-1">
             {working.map(s => (
@@ -252,23 +278,123 @@ export function ProjectSupervisorPanel({ projectId, selfChatId }: { projectId: s
             ))}
           </ul>
         ) : <EmptyLine>{loaded ? 'Nothing running right now.' : 'Loading…'}</EmptyLine>}
+        {waiting.length ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowWaiting(w => !w)}
+              aria-expanded={showWaiting}
+              className="self-start text-[12px] text-ink-3 hover:text-ink"
+              data-waiting-toggle
+            >
+              {showWaiting ? 'Hide' : 'Show'} {waiting.length} waiting or ready to archive
+            </button>
+            {showWaiting ? (
+              <ul className="flex flex-col gap-1" data-waiting-sessions>
+                {waiting.map(s => {
+                  const hintLabel = s.healthHint ? HEALTH_HINT_LABEL[s.healthHint] : 'Waiting';
+                  const canQuickArchive = s.enabledSchedules === 0 && archivingId !== s.chatId;
+                  return (
+                    <li key={s.chatId} className="flex items-center gap-1.5 rounded-lg border border-line bg-raised px-2.5 py-1.5" data-waiting-session={s.healthHint ?? 'waiting'}>
+                      <button type="button" onClick={() => open(s.chatId)} className="flex min-w-0 flex-1 items-center gap-2 text-left hover:opacity-85">
+                        <CircleSlash className="size-3.5 shrink-0 text-warn-ink" aria-hidden />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[12.5px] text-ink-2">{s.title}</div>
+                          <div className="truncate text-[11px] text-ink-3">
+                            {hintLabel} · {s.enabledSchedules > 0 ? 'Scheduled watch' : 'Idle'}
+                          </div>
+                        </div>
+                      </button>
+                      {s.enabledSchedules === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => void archiveSession(s.chatId)}
+                          disabled={!canQuickArchive}
+                          title="Archive session"
+                          aria-label={`Archive ${s.title}`}
+                          className="shrink-0 rounded-md border border-line p-1 text-ink-3 hover:bg-hover hover:text-ink disabled:opacity-50"
+                          data-archive-waiting-session
+                        >
+                          <Archive className="size-3.5" aria-hidden />
+                        </button>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+          </>
+        ) : null}
       </PanelSection>
 
-      <PanelSection title="Schedules" aside={data.schedules?.length ? `${data.schedules.filter(s => s.enabled).length} on` : undefined}>
-        {data.schedules?.length ? (
+      <PanelSection title="Schedules" aside={data.schedules?.length ? `${activeSchedules.length} on${pausedSchedules.length ? ` · ${pausedSchedules.length} paused` : ''}` : undefined}>
+        {activeSchedules.length ? (
           <ul className="flex flex-col gap-1">
-            {data.schedules.map(s => (
+            {activeSchedules.map(s => (
               <li key={s.id}>
-                <button type="button" onClick={() => open(s.chatId)} className={cn('flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] hover:bg-hover', !s.enabled && 'opacity-60')}>
-                  {s.enabled ? <StatusDot tone="scheduled" /> : <PauseCircle className="size-3 shrink-0 text-ink-3" aria-label="Paused" />}
-                  <span className="min-w-0 flex-1 truncate text-ink-2">{s.chatTitle || titleBy.get(s.chatId) || s.chatId.slice(0, 8)}</span>
-                  <span className="shrink-0 tabular-nums text-ink-3">{fmtCadence(s.kind, s.intervalSec)}{s.enabled && fmtUntil(s.nextRunAt) ? ` · ${fmtUntil(s.nextRunAt)}` : ''}</span>
+                <button type="button" onClick={() => open(s.chatId)} className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] hover:bg-hover">
+                  <StatusDot tone="scheduled" />
+                  <span className="min-w-0 flex-1 truncate text-ink-2">{s.chatTitle || titleBy.get(s.chatId) || 'Untitled chat'}</span>
+                  <span className="shrink-0 tabular-nums text-ink-3">{fmtCadence(s.kind, s.intervalSec)}{fmtUntil(s.nextRunAt) ? ` · ${fmtUntil(s.nextRunAt)}` : ''}</span>
                 </button>
               </li>
             ))}
           </ul>
-        ) : <EmptyLine>{loaded ? 'No schedules in this project.' : 'Loading…'}</EmptyLine>}
+        ) : <EmptyLine>{loaded ? (pausedSchedules.length ? 'No active schedules.' : 'No schedules in this project.') : 'Loading…'}</EmptyLine>}
+        {pausedSchedules.length ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowPausedSchedules(v => !v)}
+              aria-expanded={showPausedSchedules}
+              className="self-start text-[12px] text-ink-3 hover:text-ink"
+              data-paused-schedules-toggle
+            >
+              {showPausedSchedules ? 'Hide' : 'Show'} {pausedSchedules.length} paused
+            </button>
+            {showPausedSchedules ? (
+              <ul className="flex flex-col gap-1" data-paused-schedules>
+                {pausedSchedules.map(s => (
+                  <li key={s.id}>
+                    <button type="button" onClick={() => open(s.chatId)} className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] opacity-60 hover:bg-hover">
+                      <PauseCircle className="size-3 shrink-0 text-ink-3" aria-label="Paused" />
+                      <span className="min-w-0 flex-1 truncate text-ink-2">{s.chatTitle || titleBy.get(s.chatId) || 'Untitled chat'}</span>
+                      <span className="shrink-0 tabular-nums text-ink-3">{fmtCadence(s.kind, s.intervalSec)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        ) : null}
       </PanelSection>
+
+      {!minimal && (
+      <CollapsiblePanelSection title="Cost & tokens" summary={usageSummary} testAttr="usage">
+        {u ? (
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              <StatTile label="Today" value={fmtUsd(u.today.usd)} sub={`${fmtTokens(u.today.tokensIn + u.today.tokensOut)} tok`} />
+              <StatTile label="7 days" value={fmtUsd(u.d7.usd)} sub={`${fmtTokens(u.d7.tokensIn + u.d7.tokensOut)} tok`} />
+              <StatTile label="30 days" value={fmtUsd(u.d30.usd)} sub={`${fmtTokens(u.d7.tokensIn)} in · ${fmtTokens(u.d7.tokensOut)} out (7d)`} />
+            </div>
+            <DailyBars days={u.daily} />
+            {u.topChats.length ? (
+              <ul className="flex flex-col" data-usage-top>
+                {u.topChats.map(c => (
+                  <li key={c.chatId}>
+                    <button type="button" onClick={() => open(c.chatId)} className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] hover:bg-hover">
+                      <span className="min-w-0 truncate text-ink-2">{c.title || 'Untitled chat'}</span>
+                      <span className="shrink-0 tabular-nums text-ink-3">{fmtUsd(c.usd7d)} · {fmtTokens(c.tokens7d)}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </>
+        ) : <EmptyLine>{loaded ? 'No usage recorded yet.' : 'Loading…'}</EmptyLine>}
+      </CollapsiblePanelSection>
+      )}
     </div>
   );
 }

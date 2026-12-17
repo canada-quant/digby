@@ -18,7 +18,7 @@ import { fleetApi, type FleetDigest, type FleetOverview } from '@/lib/api/fleet'
 import { confirmationsApi } from '@/lib/api/crossmodel';
 import { supervisorUsageApi, type FleetUsage } from '@/lib/api/supervisor-usage';
 import { isSessionDead } from '@/lib/session-latch';
-import { DailyBars, EmptyLine, PanelSection, StatTile, StatusDot, fmtTokens, fmtUsd } from './panel-ui';
+import { CollapsiblePanelSection, DailyBars, EmptyLine, PanelSection, StatTile, StatusDot, fmtTokens, fmtUsd } from './panel-ui';
 import { useMinimalView } from '@/lib/view-mode';
 
 const REFRESH_MS = 60_000;
@@ -146,21 +146,6 @@ export function FleetSupervisorPanel({ selfChatId }: { selfChatId?: string | nul
         <StatTile label="Queued messages" value={c ? String(c.queuedMessages) : '…'} />
       </div>
 
-      {!minimal && (
-      <PanelSection title="Cost & tokens" aside={usage ? `30 days ${fmtUsd(usage.d30.usd)}` : undefined}>
-        {usage ? (
-          <>
-            <div className="grid grid-cols-3 gap-2">
-              <StatTile label="Today" value={fmtUsd(usage.today.usd)} sub={`${fmtTokens(usage.today.tokensIn + usage.today.tokensOut)} tok`} />
-              <StatTile label="7 days" value={fmtUsd(usage.d7.usd)} sub={`${fmtTokens(usage.d7.tokensIn + usage.d7.tokensOut)} tok`} />
-              <StatTile label="Tokens 7d" value={fmtTokens(usage.d7.tokensIn + usage.d7.tokensOut)} sub={`${fmtTokens(usage.d7.tokensIn)} in · ${fmtTokens(usage.d7.tokensOut)} out`} />
-            </div>
-            <DailyBars days={usage.daily} />
-          </>
-        ) : <EmptyLine>{loaded ? 'No usage recorded yet.' : 'Loading…'}</EmptyLine>}
-      </PanelSection>
-      )}
-
       <PanelSection title="Projects" aside={projects.length ? `${projects.length}` : undefined}>
         {projects.length ? (
           <ul className="flex flex-col gap-1.5">
@@ -208,6 +193,25 @@ export function FleetSupervisorPanel({ selfChatId }: { selfChatId?: string | nul
           </ul>
         ) : <EmptyLine>{loaded ? 'Nothing running right now.' : 'Loading…'}</EmptyLine>}
       </PanelSection>
+
+      {!minimal && (
+      <CollapsiblePanelSection
+        title="Cost & tokens"
+        summary={usage ? `${fmtUsd(usage.today.usd)} today · ${fmtUsd(usage.d7.usd)} 7d` : undefined}
+        testAttr="usage"
+      >
+        {usage ? (
+          <>
+            <div className="grid grid-cols-3 gap-2">
+              <StatTile label="Today" value={fmtUsd(usage.today.usd)} sub={`${fmtTokens(usage.today.tokensIn + usage.today.tokensOut)} tok`} />
+              <StatTile label="7 days" value={fmtUsd(usage.d7.usd)} sub={`${fmtTokens(usage.d7.tokensIn + usage.d7.tokensOut)} tok`} />
+              <StatTile label="30 days" value={fmtUsd(usage.d30.usd)} sub={`${fmtTokens(usage.d7.tokensIn)} in · ${fmtTokens(usage.d7.tokensOut)} out (7d)`} />
+            </div>
+            <DailyBars days={usage.daily} />
+          </>
+        ) : <EmptyLine>{loaded ? 'No usage recorded yet.' : 'Loading…'}</EmptyLine>}
+      </CollapsiblePanelSection>
+      )}
     </div>
   );
 }

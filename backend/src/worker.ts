@@ -35,7 +35,9 @@ import { requeueRunWithBackoff } from './modules/crossmodel/coding/run-claim';
 import { recordAttemptError } from './modules/crossmodel/coding/run-state';
 import { cancelRun, markRunShutdownInterrupted, requestDrainYield } from './modules/crossmodel/coding/live-runs';
 import { registerCronJob, startCronLoop, CronLoopHandle, retireOrphanCronJobs } from './modules/crossmodel/cron.service';
-import { runNewsSweepOnce } from './modules/crossmodel/news.service';
+// (The news.service module — and its news-prefetch cron — was retired on
+// 2026-12-11; users request live news updates or custom scheduled briefings
+// directly on any chat via schedule_message / web search.)
 import { runDreamCycle } from './modules/crossmodel/memory-maintenance.service';
 import { runProjectDigestOnce } from './modules/crossmodel/fleet/project-digest.service';
 import { isContainerMode, reapIdleContainers } from './modules/crossmodel/coding/container.service';
@@ -180,7 +182,7 @@ export function codingRunTelemetryIdDisabled(): boolean {
  * Durable cron (Phase 3) — the jobs this worker registers + serves. Each id is
  * claimed out of the cron_jobs table; intervals preserve the cadences the
  * in-process web schedulers used (see docs/durable-cron-phase3.md):
- *   news-prefetch     900 s   (news.service startNewsScheduler: 15-min interval)
+ *   (news-prefetch retired 2026-12-11 — users ask Digby for live news or custom scheduled briefings)
  *   memory-dream      3600 s  (memory-maintenance: an hourly TICK under a 55-min Redis-NX
  *                              tick lock; every eligible user — changed since their
  *                              last dream, last dream ≥ 20 h ago — until the tick
@@ -223,7 +225,8 @@ export function codingRunTelemetryIdDisabled(): boolean {
  *                              DECISION_GATE_READINESS_INTERVAL_MIN; DB-only)
  */
 const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
-  { id: 'news-prefetch', intervalSec: 900 },
+  // (news-prefetch 900 s was retired on 2026-12-11 — users request news updates
+  // or custom scheduled briefings directly on any chat.)
   // compute_policy window closer (audit 2026-09-26, H1): the `escalated:false` negative 30 min after an untapped answer.
   { id: COMPUTE_POLICY_WINDOW_CLOSER_JOB_ID, intervalSec: COMPUTE_POLICY_WINDOW_CLOSER_INTERVAL_SEC },
   // session-topology-outcomes (2026-09-27): the +24 h label of every placement decision + the observe-only R6 retire scan.
@@ -452,7 +455,6 @@ export const VOLUME_BOUND_CRON_JOBS: ReadonlySet<string> = new Set([
 /** job id → sweep. Guards that lived in the old start* wrappers ride along. */
 function buildCronHandlers(): Record<string, () => Promise<void | string>> {
   return {
-    'news-prefetch': () => runNewsSweepOnce(),
     'memory-dream': async () => {
       if (process.env.MEMORY_DREAM_DISABLED === '1') return; // the old start* guard
       await runDreamCycle();

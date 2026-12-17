@@ -326,13 +326,13 @@ export function changeCountText(u: Pick<ProjectUpdateData, 'changes'>): string {
   return total === 0 ? 'no change' : `${total} change${total === 1 ? '' : 's'}`;
 }
 
-/** "Next check 11:03 PM · Next update ~12:07 AM" — parts the row lacks omitted. */
+/** "Next check 11:03 PM · Next update ~12:07 AM" — parts the row lacks (or duplicates) omitted. */
 export function nextLine(update: Pick<ProjectUpdateData, 'nextCheckAt'>, nextStatusAt?: string): string {
   const parts: string[] = [];
   const check = update.nextCheckAt ? formatMessageTime(update.nextCheckAt) : null;
   if (check) parts.push(`Next check ${check}`);
   const status = nextStatusAt ? formatMessageTime(nextStatusAt) : null;
-  if (status) parts.push(`Next update ~${status}`);
+  if (status && status !== check) parts.push(`Next update ~${status}`);
   return parts.join(' · ');
 }
 
@@ -574,7 +574,7 @@ export default function ProjectStatusCard({
             <div className="text-[11px] text-muted-foreground" data-status-headline>{headline}</div>
             {plainWords && (
               <div className="mt-1.5 rounded-md border border-border/60 bg-background/60 px-2.5 py-2" data-project-brief>
-                <div className="mb-0.5 text-[12px] font-medium text-ink-3">Summary (written by Digby)</div>
+                <div className="mb-0.5 text-[12px] font-medium text-ink-3">Summary</div>
                 <p className="text-[12.5px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{plainWords}</p>
                 {brief?.next && <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"><span className="font-medium text-foreground/80">Next:</span> {brief.next}</p>}
               </div>

@@ -1,12 +1,10 @@
 /**
- * CrossModelController — the home screen's cards: news headlines, suggested questions, weather and the merged
+ * CrossModelController — the home screen's cards: suggested questions, weather and the merged
  * calendar. Split out of crossmodel.controller.ts (SEC-10, 2026-11-20; a pure move); mixed onto
  * CrossModelController there.
  */
 
 import { Request, Response } from 'express';
-// Self-host setup hardening (2026-10-20): instance-level configuration truth (pure leaf).
-import { webSearchMissingOnInstance } from './platform/instance-setup';
 import { utilityChainUnconfigured } from '../../utils/utility-llm';
 import logger from '../../utils/logger';
 import { mergeAppleAndGoogleEvents } from './calendar/home-calendar-merge';
@@ -20,84 +18,16 @@ export class CrossModelHomeHandlers {
   // (see crossmodel.routes.ts) and every handler below was deleted with the
   // feed.service module. A topic digest is a schedule on a real chat.
 
-  // ── Home Page News Headlines ────────────────────────────────────────────────
-
-  // ── Home Page News Headlines ──────────────────────────────────────────────
+  // ── Home Page News Headlines (RETIRED, 2026-12-11) ──────────────────────────
+  // The dedicated news curator (news.service.ts + news-prefetch cron + web/mobile
+  // Daily Briefing cards) was retired; users request live news updates or custom
+  // scheduled briefings directly on any chat. Keep GET /api/crossmodel/news as a
+  // zero-work 200 compat stub so older clients degrade cleanly without polling.
 
   async getNewsHeadlines(req: Request, res: Response) {
     const user = (req as any).user;
     if (!user?.id) return res.status(401).json({ error: 'Authentication required' });
-    const userId = user.id;
-
-    try {
-      // Self-host setup hardening (2026-10-20): on a NON-production instance
-      // with no search backend the briefing can never be built — say so once
-      // (no background prefetch, no "checking every few seconds" poll loop).
-      if (webSearchMissingOnInstance()) {
-        return res.json({ success: true, data: [], unconfigured: true, unconfiguredReason: 'search' });
-      }
-      // Edge formatter hardening (2026-10-26, the digby.example.test outage): search
-      // can be configured while the utility FORMATTER is not — a gateway-only
-      // self-host with no DEEPSEEK_API_KEY / DASHSCOPE_API_KEY and no Utility
-      // seat assignment. Previously that corner degraded forever
-      // ("temporarily unavailable — we'll retry automatically") while retrying
-      // could never succeed: the missing piece is configuration, not a
-      // transient outage. Same terminal honesty as the search gate — one
-      // response, no prefetch kick, no poll loop.
-      // CAPABILITY-keyed, not instance-kind-keyed (review F1, 2026-10-27):
-      // NOT conjunct-guarded on !isProdInstance() — an Edge deployed without
-      // DIGBY_INSTANCE reads as 'prod' and the gate must still fire (the
-      // reported digby.example.test box may be exactly that shape). Prod-safe on
-      // its own: production's env keys make utilityChainUnconfigured() false
-      // before any config read, and a read error fail-opens to false.
-      if (await utilityChainUnconfigured()) {
-        return res.json({ success: true, data: [], unconfigured: true, unconfiguredReason: 'formatter' });
-      }
-      // ── Step 1: Check Redis cache (instant — headlines pre-fetched by scheduler) ──
-      const { getNewsFromCache, prefetchNewsForUser, isNewsFetchInProgress, MIN_HEALTHY_HEADLINES } = await import('./news.service');
-      const cached = await getNewsFromCache(userId);
-      if (cached && cached.length > 0) {
-        logger.info(`getNewsHeadlines: cache hit for userId=${userId} (${cached.length} headlines)`);
-        // Thin briefing (junk filtered down or degenerate fetch): still render it,
-        // but kick a background refresh so it repairs without user action. The
-        // Redis NX fetching lock + in-memory set dedupe concurrent kicks.
-        if (cached.length < MIN_HEALTHY_HEADLINES && !isNewsFetchInProgress(userId)) {
-          prefetchNewsForUser(userId).catch((err: any) => {
-            logger.error(`getNewsHeadlines: background thin-cache repair failed for userId=${userId}: ${err.message}`);
-          });
-        }
-        return res.json({ success: true, data: cached });
-      }
-
-      // ── Step 2: Cache miss — respond immediately, fetch in background ──
-      // Instead of blocking the HTTP response for 15-180s while OpenAI generates
-      // news, we return immediately with pending=true. The frontend retries every
-      // few seconds and will pick up the cached result once the background fetch
-      // completes. This ensures the home page loads instantly every time.
-      const { isNewsFailureBackoff, isNewsFetchCircuitOpen } = await import('./news.service');
-      // Honest degraded signal (ticket d86cf931): when the backend already knows
-      // it recently failed (per-user 5-min failure backoff armed, or the fetch
-      // circuit breaker open on a sustained outage), say so — the home news card
-      // switches to "temporarily unavailable" + a 60s cadence instead of lying
-      // "checking every few seconds" for the length of an outage (2026-08-29 ~6h).
-      const degraded = (await isNewsFailureBackoff(userId)) || isNewsFetchCircuitOpen();
-      const alreadyFetching = isNewsFetchInProgress(userId);
-      if (!alreadyFetching) {
-        logger.info(`getNewsHeadlines: cache miss for userId=${userId} — triggering background fetch`);
-        // Fire-and-forget — don't await. prefetchNewsForUser handles its own errors.
-        prefetchNewsForUser(userId).catch((err: any) => {
-          logger.error(`getNewsHeadlines: background prefetch failed for userId=${userId}: ${err.message}`);
-        });
-      } else {
-        logger.info(`getNewsHeadlines: cache miss for userId=${userId} — fetch already in progress`);
-      }
-
-      return res.json({ success: true, data: [], pending: true, degraded });
-    } catch (error: any) {
-      logger.error('getNewsHeadlines error:', error.message);
-      // The read itself failed — that IS a degraded state; say so honestly.
-      return res.json({ success: true, data: [], pending: true, degraded: true });
-    }
+    return res.json({ success: true, data: [], retired: true });
   }
 
   // ── Home Page Personalized Starter Questions ────────────────────────────────

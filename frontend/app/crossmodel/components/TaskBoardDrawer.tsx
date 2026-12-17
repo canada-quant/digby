@@ -39,6 +39,7 @@ import type {
   TaskBoardScheduledItem,
 } from '@/lib/api/task-board';
 import { useFormat, useT } from '@/lib/i18n/client';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { WaitingItemCard } from './HomeActionFeed';
 
@@ -80,6 +81,8 @@ export interface TaskBoardViewProps {
   onFindingAction: (findingId: string, action: TaskBoardFindingActionName, snoozeHours?: number) => void;
   onRunJobNow: (jobId: string) => void;
   onToggleJobEnabled: (jobId: string, enabled: boolean) => void;
+  showOnHome?: boolean;
+  onToggleShowOnHome?: (visible: boolean) => void;
 }
 
 export function TaskBoardView({
@@ -97,6 +100,8 @@ export function TaskBoardView({
   onFindingAction,
   onRunJobNow,
   onToggleJobEnabled,
+  showOnHome = true,
+  onToggleShowOnHome,
 }: TaskBoardViewProps) {
   const t = useT('home');
   const fmt = useFormat();
@@ -420,6 +425,25 @@ export function TaskBoardView({
           </div>
         )}
       </div>
+
+      {onToggleShowOnHome && (
+        <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-3">
+          <div className="min-w-0">
+            <div className="text-[12.5px] font-medium text-ink">
+              {t('taskBoardShowOnHomeLabel')}
+            </div>
+            <div className="text-[11.5px] text-ink-3">
+              {t('taskBoardShowOnHomeHint')}
+            </div>
+          </div>
+          <Switch
+            aria-label={t('taskBoardShowOnHomeLabel')}
+            checked={showOnHome !== false}
+            onCheckedChange={onToggleShowOnHome}
+            data-testid="task-board-show-on-home-switch"
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -438,6 +462,8 @@ export interface TaskBoardDrawerProps {
   onFindingAction: (findingId: string, action: TaskBoardFindingActionName, snoozeHours?: number) => void;
   onRunJobNow: (jobId: string) => void;
   onToggleJobEnabled: (jobId: string, enabled: boolean) => void;
+  showOnHome?: boolean;
+  onToggleShowOnHome?: (visible: boolean) => void;
 }
 
 export default function TaskBoardDrawer({
@@ -454,6 +480,8 @@ export default function TaskBoardDrawer({
   onFindingAction,
   onRunJobNow,
   onToggleJobEnabled,
+  showOnHome = true,
+  onToggleShowOnHome,
 }: TaskBoardDrawerProps) {
   const t = useT('home');
   const [activeTab, setActiveTab] = useState<TaskBoardTab>(() => defaultTaskBoardTab(data));
@@ -513,6 +541,8 @@ export default function TaskBoardDrawer({
           onFindingAction={onFindingAction}
           onRunJobNow={onRunJobNow}
           onToggleJobEnabled={onToggleJobEnabled}
+          showOnHome={showOnHome}
+          onToggleShowOnHome={onToggleShowOnHome}
         />
       </aside>
     </div>

@@ -1,8 +1,8 @@
 /** en-CA (source) — Account: page chrome, tab names, Profile, Appearance, Language, Change password, Browser notifications. */
 const account = {
   backToChats: 'Back to chats',
-  title: 'Account',
-  sectionsAria: 'Account sections',
+  title: 'Settings',
+  sectionsAria: 'Settings categories',
 
   // Tab names (app/crossmodel/account/page.tsx TABS). The tabs' CONTENT beyond
   // Profile / Appearance is the long tail (docs/I18N.md).
@@ -15,7 +15,7 @@ const account = {
   tabPhone: 'Phone',
   tabAppearance: 'Appearance',
   tabCoding: 'Coding',
-  tabDeveloper: 'Developer',
+  tabDeveloper: 'API & CLI',
   tabFeedback: 'Feedback',
   tabIntegrations: 'Integrations',
   tabKids: 'Kids',
@@ -190,6 +190,17 @@ const account = {
   groupPrivacyLoadFailed: 'Could not load group privacy settings.',
   groupPrivacyRetry: 'Try again',
   groupPrivacyImessageForwardLabel: 'Also forward group chats with these contacts (mention-only Privacy mode)',
+
+  // Home screen panel visibility (Account → Appearance)
+  homePanelsSectionTitle: 'Home screen',
+  homePanelsSectionHint: 'Choose which sections appear under the composer on your Home page. Your Task board is always available from Tasks in the sidebar.',
+  homeTaskBoardToggleTitle: 'Waiting on you (Task board)',
+  homeTaskBoardToggleDesc: 'Show pending approvals and open commitments on Home',
+  homeLivePanelsToggleTitle: 'Live panels',
+  homeLivePanelsToggleDesc: 'Show pinned live widgets and the Pin panel button on Home',
+  homePanelsSavedOn: 'Shown on Home.',
+  homePanelsSavedOff: 'Hidden from Home.',
+  homePanelsSaveFailed: 'Could not save Home screen preference.',
 } as const;
 
 export default account;
