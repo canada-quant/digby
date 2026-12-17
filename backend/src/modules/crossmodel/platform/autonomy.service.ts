@@ -1360,26 +1360,7 @@ export async function checkProjectSupervisorScope(opts: {
     return { allowed: true };
   }
 
-  const caller = await prisma.crossModelChat.findUnique({
-    where: { id: callerChatId },
-    select: {
-      id: true,
-      userId: true,
-      projectId: true,
-      parentChatId: true,
-      isSupervisor: true,
-      isProjectSupervisor: true,
-      title: true,
-    },
-  }).catch(() => null);
-
-  // Only Project Supervisors (isProjectSupervisor && !isSupervisor && projectId) are bounded here.
-  // Fleet Supervisor, ordinary chats, coding lanes, and legacy partial mocks pass through untouched.
-  if (!caller || caller.userId !== userId || caller.isSupervisor === true || caller.isProjectSupervisor !== true || !caller.projectId) {
-    return { allowed: true };
-  }
-
-  const callerProjectId = caller.projectId;
+  let callerProjectId = '';
   const deny = async (
     targetLabel: string,
     targetProjectId: string | null,
@@ -1387,7 +1368,7 @@ export async function checkProjectSupervisorScope(opts: {
     reason: string,
   ): Promise<ProjectSupervisorScopeVerdict> => {
     const [callerProjectName, lookedUpTargetName] = await Promise.all([
-      lookupProjectNameBestEffort(callerProjectId),
+      callerProjectId ? lookupProjectNameBestEffort(callerProjectId) : Promise.resolve(null),
       targetProjectNameOverride ? Promise.resolve(targetProjectNameOverride) : lookupProjectNameBestEffort(targetProjectId),
     ]);
     return {
@@ -1402,6 +1383,26 @@ export async function checkProjectSupervisorScope(opts: {
   };
 
   try {
+    const caller = await prisma.crossModelChat.findUnique({
+      where: { id: callerChatId },
+      select: {
+        id: true,
+        userId: true,
+        projectId: true,
+        parentChatId: true,
+        isSupervisor: true,
+        isProjectSupervisor: true,
+        title: true,
+      },
+    });
+
+    // Only Project Supervisors (isProjectSupervisor && !isSupervisor && projectId) are bounded here.
+    // Fleet Supervisor, ordinary chats, coding lanes, and legacy partial mocks pass through untouched.
+    if (!caller || caller.userId !== userId || caller.isSupervisor === true || caller.isProjectSupervisor !== true || !caller.projectId) {
+      return { allowed: true };
+    }
+
+    callerProjectId = caller.projectId;
     // 1. Chat-targeted tools (including send_chat_message with peer-supervisor / Fleet coordination carve-out).
     if (PROJECT_SUPERVISOR_CHAT_TARGET_TOOLS.has(tool)) {
       const raw = String(args?.chatId || '').trim();

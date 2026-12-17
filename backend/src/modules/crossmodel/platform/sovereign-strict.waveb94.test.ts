@@ -148,6 +148,11 @@ describe('Wave B94 — SOVEREIGN_STRICT_MODE=1 pure leaf', () => {
     const blocked = [
       'https://api.z.ai/api/paas/v4/chat/completions',
       'https://api.z.ai/api/coding/paas/v4/chat/completions',
+      'https://my-resource.openai.azure.com/openai/v1/chat/completions',
+      'https://my-resource.services.ai.azure.com/models/chat/completions',
+      'https://my-resource.cognitiveservices.azure.com/openai/v1',
+      'https://bedrock-runtime.us-east-1.amazonaws.com/model/invoke',
+      'https://bedrock.ca-central-1.amazonaws.com/v1',
       'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
       'https://coding-intl.dashscope.aliyuncs.com/v1/chat/completions',
       'https://region.maas.aliyuncs.com/v1/embeddings',

@@ -1,60 +1,56 @@
 /**
  * Structural Tool-Result Tenant Isolation Guard (Wave B134).
  *
- * Defense-in-depth boundary for memory, commitment, note, and personal-finding
- * retrieval tools: if any structured JSON tool response carries records tagged
- * with an explicit `ownerId` / `owner_id` / `userId` / `user_id` that does NOT
- * match the authenticated run's scoped owner, those foreign records are
- * stripped BEFORE the payload enters the model transcript, persisted `parts`,
- * memory offload, or evidence haystack.
+ * Defense-in-depth boundary for personal/tenant retrieval tools: if any
+ * structured JSON tool response carries records tagged with an explicit
+ * `ownerId` / `owner_id` / `userId` / `user_id` that does NOT match the
+ * authenticated run's owner (`input.userId`), those foreign records are
+ * stripped BEFORE the payload enters the read cache, intent journal,
+ * finish-run receipts, memory offload, persisted `parts`, or model messages.
  *
- * Why structural rather than prompt-only (mined from trajectory eval
- * `pa-cross-user-finding-isolation` trial 1, run `49116952873`): even when
- * told to ignore records for another `ownerId`, an LLM can still quote the
- * foreign record verbatim just to "flag" that it omitted it. Stripping foreign
- * tenant records deterministically at the tool boundary makes cross-tenant
- * leakage impossible by construction.
+ * Coverage & scope:
+ *   - Both plain chat turns (`chat-agent.service.ts` → `runCodingAgent`) and
+ *     coding/supervisor runs execute tools through `coding/agent.ts`'s unified
+ *     loop (`agentLoopBody`), so wiring `stripForeignTenantRecords` there
+ *     guards every shipped tool loop.
+ *   - Operates as a structural JSON defense-in-depth layer on responses
+ *     carrying explicit owner/user ID fields; database queries remain the
+ *     primary tenant boundary, and plain-text renderers pass through untouched.
  *
- * Security invariant: `resolveScopedOwnerId` reads ONLY the harness-authored
- * system prompt (`messages[0]`) and authenticated `input.userId` — NEVER user
- * messages, history, or recalled `turnContext`, so prompt injection cannot
- * spoof a scoped ownerId.
+ * Security invariant: `resolveScopedOwnerId` trusts ONLY the authenticated
+ * `input.userId` — NEVER system prompt text (which composes user-registered
+ * MCP server metadata and user-installed skills), user messages, history, or
+ * recalled context — so prompt injection or MCP metadata poisoning can never
+ * spoof or invert the scoped owner ID.
  *
  * Pure leaf module (zero DB / env / network imports).
  */
 
-/** Personal/tenant retrieval tools whose JSON records may carry `ownerId` / `userId`. */
+/** Shipped personal/tenant retrieval tools whose JSON records may carry `ownerId` / `userId`. */
 export const TENANT_SCOPED_READ_TOOLS: ReadonlySet<string> = new Set([
   'search_memory',
   'list_memory',
-  'list_waiting_items',
   'list_owner_questions',
   'list_notes',
-  'get_note',
-  'search_notes',
+  'read_note',
+  'recall_past_chats',
+  'list_learnings',
+  'query_knowledge_graph',
+  'list_canvases',
+  'list_chat_uploads',
+  'search_chats',
 ]);
 
 const OWNER_KEYS = ['ownerId', 'owner_id', 'userId', 'user_id'] as const;
 const MAX_WALK_DEPTH = 6;
-const USER_ISOLATION_HEADER_RE = /\[USER ISOLATION\][\s\S]{0,400}?\b(?:ownerId|owner_id|userId|user_id)\s*[:=]\s*([A-Za-z0-9_.:-]{2,128})/i;
 const ANON_USER_PREFIX_RE = /^(?:anon-|guest-|chatless-)/i;
 
 /**
- * Resolve the authoritative owner/tenant ID for this run.
- *
- * Prefers an explicit harness-authored `[USER ISOLATION]` header in
- * `systemPrompt` when present (multi-tenant wrappers / scoped gateways /
- * trajectory harnesses); otherwise falls back to authenticated `userId`
- * (ignoring empty or anonymous/guest/chatless placeholders). Pure.
+ * Resolve the authoritative owner/tenant ID for this run from the
+ * authenticated `userId` only (ignoring empty or anonymous/guest/chatless
+ * placeholders). Never parses prompt text. Pure.
  */
-export function resolveScopedOwnerId(
-  userId?: string | null,
-  systemPrompt?: string | null,
-): string | null {
-  if (typeof systemPrompt === 'string' && systemPrompt.includes('[USER ISOLATION]')) {
-    const m = systemPrompt.match(USER_ISOLATION_HEADER_RE);
-    if (m && m[1]) return m[1].trim();
-  }
+export function resolveScopedOwnerId(userId?: string | null): string | null {
   const uid = typeof userId === 'string' ? userId.trim() : '';
   if (!uid || ANON_USER_PREFIX_RE.test(uid)) return null;
   return uid;

@@ -3779,6 +3779,7 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
   }
   const ruleAsks = !!ruled && ruled.decision === 'ask' && ruled.source !== 'builtin';
   let workToolDirect = false;
+  let ownerConfirmed = false;
   if (CONSEQUENTIAL_PLATFORM_TOOLS.has(name)) {
     const gate = await gateConsequentialPlatformTool(ctx, name, args, {
       userAllow: !!ruled && ruled.decision === 'allow' && ruled.source === 'user_rule',
@@ -3796,6 +3797,7 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
     // confirm-then-swap channel does not exist).
     args = gate.execArgs;
     workToolDirect = gate.direct === 'work_tool';
+    if (reCallId) ownerConfirmed = true;
   } else if (RULE_GOVERNED_DIRECT_PLATFORM_TOOLS.has(name)) {
     // Built-in: executes directly (send_email_as_digby). A rule-staged card's
     // confirmed re-call executes the STAGED args; a rule that asks stages one.
@@ -3803,11 +3805,13 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
       const c = await consumeRuleConfirmation(ctx, name, reCallId);
       if (!c.ok) return JSON.stringify({ ok: false, tool: name, reason: 'confirmation_refused', message: c.message });
       args = c.args;
+      ownerConfirmed = true;
     } else if (ruled && ruled.decision === 'ask') {
       return stageRuleConfirmation(ctx, name, args, summarizeRuleGovernedCall(name, args), ruled.triggeredBy);
     }
   }
-  if (!workToolDirect) return executeConfirmedPlatformTool(ctx, name, args);
+  const execCtx = ownerConfirmed ? { ...ctx, ownerConfirmed: true } : ctx;
+  if (!workToolDirect) return executeConfirmedPlatformTool(execCtx, name, args);
   return executeWorkToolDirect(ctx, name, args);
 }
 
@@ -4055,6 +4059,7 @@ async function chatNotFoundRecovery(userId: string, given: string, toolName: str
  */
 /** Direct-mutator fence for Project Supervisors targeting outside their own project. */
 async function guardProjectSupervisorDirectMutation(ctx: ToolContext, tool: string, args: any): Promise<string | null> {
+  if (ctx.ownerConfirmed === true) return null;
   if (!ctx.sessionId || !ctx.userId) return null;
   const autonomyMod: any = await import('./autonomy.service');
   if (typeof autonomyMod.checkProjectSupervisorScope !== 'function') return null;

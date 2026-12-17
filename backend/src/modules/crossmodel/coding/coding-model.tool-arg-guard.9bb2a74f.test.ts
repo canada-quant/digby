@@ -303,6 +303,32 @@ describe('runModelTurn — runaway tool-call argument guard (ticket 9bb2a74f)', 
       expect(settled.value.finishReason).toBeNull();
       expect(mockRecordLoopMetric.mock.calls.find((c: any[]) => c[0]?.kind === 'tool_arg_runaway_guard')).toBeUndefined();
     });
+
+    it('tracks repetition probe watermarks per slot so a large parallel slot 0 never starves slot 1 repetition detection', async () => {
+      const { p, settled } = await start();
+      const slotFrag = (index: number, args: string, name?: string) =>
+        `data: ${JSON.stringify({
+          choices: [{ delta: { tool_calls: [{ index, ...(name ? { id: `call_${index}`, type: 'function', function: { name, arguments: args } } : { function: { arguments: args } }) }] } }],
+        })}\n\n`;
+      // Slot 0 advances its own update_plan watermark to ~12 KB first (unique items, not repeating)
+      stream.write(slotFrag(0, '{"items":[', 'update_plan'));
+      for (let i = 0; i < 60 && !settled.done; i++) {
+        stream.write(slotFrag(0, `{"id":"step-${i}","title":"unique step ${i} ${'a'.repeat(160)}"},`));
+      }
+      // Slot 1 starts a small-schema repeating loop (far below slot 0's ~12 KB watermark).
+      // Per-slot watermarks probe slot 1 promptly at ~1–3 KB and cut immediately.
+      stream.write(slotFrag(1, '{"items":[', 'update_plan'));
+      let slot1Chars = '{"items":['.length;
+      for (let i = 0; i < 50 && !settled.done; i++) {
+        stream.write(slotFrag(1, LOOP_UNIT));
+        slot1Chars += LOOP_UNIT.length;
+      }
+      stream.end();
+      await p;
+      expect(settled.value.finishReason).toBe('repetition');
+      expect(stream.destroyed).toBe(true);
+      expect(slot1Chars).toBeLessThan(6_000);
+    });
   });
 });
 

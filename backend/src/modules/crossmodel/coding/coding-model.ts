@@ -3110,13 +3110,15 @@ async function runModelTurnUntraced(
     // retransmitting gateway must not fire a mutating call twice. Logged so the
     // drop is observable, never silent.
     let toolAccDuplicates = 0;
-    // Ticket 9bb2a74f: the runaway tool-call argument guard state. `lastToolArgRepCheck`
-    // throttles the repetition probe to one pass per TOOL_ARG_REPEAT_CHECK_EVERY_CHARS of
-    // accumulated argument bytes; `toolArgLimitsNow` is read ONCE per turn (env knobs are
-    // turn-scoped, not fragment-scoped). The durable guard row goes through the same
-    // dynamic import as every other metric write in this file (loop-metrics.service pulls
+    // Ticket 9bb2a74f: the runaway tool-call argument guard state. `lastToolArgRepCheckBySlot`
+    // throttles the repetition probe PER TOOL SLOT to one pass per
+    // TOOL_ARG_REPEAT_CHECK_EVERY_CHARS of that slot's accumulated argument bytes
+    // (so parallel tool-call slots never starve each other's probe watermark);
+    // `toolArgLimitsNow` is read ONCE per turn (env knobs are turn-scoped, not
+    // fragment-scoped). The durable guard row goes through the same dynamic
+    // import as every other metric write in this file (loop-metrics.service pulls
     // config/database — it must not load at module import).
-    let lastToolArgRepCheck = 0;
+    const lastToolArgRepCheckBySlot: Record<number, number> = {};
     const toolArgLimitsNow = toolArgLimits();
     const recordToolArgGuardCut = (slot: number, tool: string, reason: 'repetition' | 'ceiling', ceiling: number, argsChars: number, fragments: number) => {
       void import('../platform/loop-metrics.service')
@@ -3645,8 +3647,9 @@ async function runModelTurnUntraced(
                   // Throttle mirrors reasoningLooping(): the watermark advances whenever
                   // a probe RUNS (not only when it fires).
                   const repetitionEligible = !!toolAcc[idx].name && TOOL_ARG_SMALL_TOOLS.has(toolAcc[idx].name);
-                  const probeDue = repetitionEligible && slotArgs.length - lastToolArgRepCheck >= TOOL_ARG_REPEAT_CHECK_EVERY_CHARS;
-                  if (probeDue) lastToolArgRepCheck = slotArgs.length;
+                  const prevRepCheck = lastToolArgRepCheckBySlot[idx] ?? 0;
+                  const probeDue = repetitionEligible && slotArgs.length - prevRepCheck >= TOOL_ARG_REPEAT_CHECK_EVERY_CHARS;
+                  if (probeDue) lastToolArgRepCheckBySlot[idx] = slotArgs.length;
                   const repeating = probeDue && looksToolArgLoop(slotArgs);
                   if (overCeiling || repeating) {
                     finishReason = 'repetition';

@@ -380,7 +380,7 @@ async function executeConfirmedCard(
   }
   const { executeConfirmedPlatformTool } = await import('./platform/platform-tools');
   return executeConfirmedPlatformTool(
-    { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: opts.ownerBrowser !== false } as any,
+    { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: opts.ownerBrowser !== false, ownerConfirmed: true } as any,
     row.tool,
     row.args,
   );

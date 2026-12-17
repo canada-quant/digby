@@ -296,8 +296,9 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 
-import { executePlatformTool } from './platform-tools';
+import { executePlatformTool, executeConfirmedPlatformTool } from './platform-tools';
 import { checkProjectSupervisorScope } from './autonomy.service';
+import prisma from '../../../config/database';
 import { ToolContext } from '../coding/tools';
 
 function makeCtx(sessionId: string, overrides: Partial<ToolContext> = {}): ToolContext {
@@ -501,6 +502,44 @@ describe('Project Supervisor cross-project scope boundary', () => {
       expect(rWatch.ok).toBe(false);
       expect(rWatch.reason).toBe('cross_project_supervisor_scope');
       expect(driveWatchSvc.removeDriveWatch).not.toHaveBeenCalled();
+    });
+
+    it('honors explicit owner confirmation (ownerConfirmed: true — REST confirm / post-card consume) for the fenced direct mutators instead of dead-ending', async () => {
+      const confirmedCtx = makeCtx(CHAT_OP_SUP, {
+        userTurnAt: new Date(Date.now() + 60_000),
+        machineTriggered: false,
+        ownerConfirmed: true,
+      });
+
+      const rProj = await executeConfirmedPlatformTool(confirmedCtx, 'update_project', { projectId: PROJ_CM, projectSupervisorEnabled: false });
+      expect(rProj).toContain('Updated project');
+      expect(svc.updateProject).toHaveBeenCalledTimes(1);
+
+      const rArch = await executeConfirmedPlatformTool(confirmedCtx, 'archive_chat', { chatId: CHAT_FO });
+      expect(rArch).toContain('Archived chat');
+      expect(svc.archiveChat).toHaveBeenCalledTimes(1);
+
+      const rHook = await executeConfirmedPlatformTool(confirmedCtx, 'hook_update', { hookId: HOOK_CM_WILDCARD, enabled: false });
+      expect(rHook).toContain('PAUSED');
+      expect(hooksSvc.updateHook).toHaveBeenCalledTimes(1);
+
+      const rWatch = await executeConfirmedPlatformTool(confirmedCtx, 'unsubscribe_drive_watch', { watchId: WATCH_CM });
+      expect(rWatch).toContain('Removed Drive watch');
+      expect(driveWatchSvc.removeDriveWatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('fails closed when the caller-row DB lookup throws a transient error', async () => {
+      (prisma.crossModelChat.findUnique as jest.Mock).mockRejectedValueOnce(new Error('transient connection reset'));
+      const verdict = await checkProjectSupervisorScope({
+        callerChatId: CHAT_OP_SUP,
+        userId: USER,
+        tool: 'pause_schedule',
+        args: { id: SCHED_CM_SUP },
+      });
+      expect(verdict.allowed).toBe(false);
+      if (!verdict.allowed) {
+        expect(verdict.reason).toBe('project supervisor scope verification failed');
+      }
     });
   });
 });

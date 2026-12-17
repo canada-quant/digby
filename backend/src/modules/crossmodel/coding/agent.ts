@@ -4450,11 +4450,8 @@ async function agentLoopBody(
   // metadata.depth.facts.backgroundDeadlineHit (the compute_policy row's
   // budget then describes a bound the run actually ran under).
   // Structural tool-result tenant isolation (pure, zero prompt-injection surface —
-  // reads only harness-authored system prompt + authenticated userId).
-  const scopedTenantOwnerId = resolveScopedOwnerId(
-    input.userId,
-    typeof messages[0]?.content === 'string' ? messages[0].content : null,
-  );
+  // trusts ONLY the authenticated input.userId, never prompt/MCP/skill text).
+  const scopedTenantOwnerId = resolveScopedOwnerId(input.userId);
   let deadlineHit = false;
   let stepBudgetWrapUpEmitted = false;
   /** Hand-off polish (CT-2): the custom FINAL-TURN notice from `endTurnAfterToolRound`, once it fired. */
@@ -7562,6 +7559,20 @@ async function agentLoopBody(
             } else {
               result = await hardTimedWork;
             }
+            // Structural tenant isolation: strip any foreign-tenant JSON records
+            // from scoped personal retrieval tools BEFORE readCache, intentJournal,
+            // finishRun receipts, offload, persisted parts, or messages.
+            if (!asyncStarted) {
+              const tenantIso = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
+              if (tenantIso.droppedCount > 0) {
+                result = tenantIso.text;
+                recordLoopMetric({
+                  kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+                  sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+                  meta: { seam: 'tenant_isolation_strip', tool: tc.name, droppedCount: tenantIso.droppedCount },
+                });
+              }
+            }
             // A handed-off call has no result yet — caching its "Started" text would
             // answer a later identical read with "Started" and never run it.
             if (!asyncStarted) readCache?.record(tc.name, tc.arguments, result, step, receiptId);
@@ -7577,6 +7588,19 @@ async function agentLoopBody(
           }
         }
 
+        // Structural tenant isolation backstop for cached/preflight/delegation branches
+        // (idempotent — already-stripped results incur zero drops and no duplicate metric).
+        if (!asyncStarted) {
+          const tenantIsoBackstop = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
+          if (tenantIsoBackstop.droppedCount > 0) {
+            result = tenantIsoBackstop.text;
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+              sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+              meta: { seam: 'tenant_isolation_strip', tool: tc.name, droppedCount: tenantIsoBackstop.droppedCount },
+            });
+          }
+        }
         toolGroups?.noteUse(tc.name); // LRU: a used group is the last to be evicted
         // build 2026-10-08 F-1: get_run_receipts rows (relayed evidence) + email sends / file writes (executed tier);
         // build 2026-10-11 FA-1: + every READ tool (the read index a `verify` claim rests on); DL: a withheld resend never counts as executed.
@@ -7593,18 +7617,6 @@ async function agentLoopBody(
         // >8k run_command/verify/process output carried a FALSE pointer. Every
         // >8k result is now offloaded (head+tail for huge ones) and the marker
         // states what actually happened. ──
-        // Structural tenant isolation: strip any foreign-tenant JSON records
-        // from scoped personal retrieval tools BEFORE offload, persisted parts,
-        // receipts, or messages.
-        const tenantIso = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
-        if (tenantIso.droppedCount > 0) {
-          result = tenantIso.text;
-          recordLoopMetric({
-            kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
-            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
-            meta: { seam: 'tenant_isolation_strip', tool: tc.name, droppedCount: tenantIso.droppedCount },
-          });
-        }
         const isContentRead = !asyncStarted && OFFLOAD_TOOLS.has(tc.name) && !!result && result.length > 200;
         // Ticket f03b739c: gate every offload through the SERP/failure
         // sanitizer — a failed search surface never embeds its body (a compact

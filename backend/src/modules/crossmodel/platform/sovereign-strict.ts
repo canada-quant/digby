@@ -54,6 +54,10 @@ const EXTERNAL_THIRD_PARTY_VENDOR_HOST_PATTERNS: readonly RegExp[] = [
   /(?:^|\.)cohere\.com$/i,
   /(?:^|\.)cohere\.ai$/i,
   /(?:^|\.)perplexity\.ai$/i,
+  /(?:^|\.)openai\.azure\.com$/i,
+  /(?:^|\.)services\.ai\.azure\.com$/i,
+  /(?:^|\.)cognitiveservices\.azure\.com$/i,
+  /(?:^|\.)bedrock(?:-runtime)?\.[a-z0-9-]+\.amazonaws\.com$/i,
 ];
 
 /** True when `SOVEREIGN_STRICT_MODE` is armed (`1`, `true`, `yes`, or `on`). */
