@@ -739,3 +739,13 @@ describe('ModelRolesSection — Endpoints & Decision gate declutter (2026-12-07)
     expect(API).toContain("lifecycle?: { decision: 'retire' | 'shadow_review' | 'shadow'; reviewBy?: string; bar?: string; why: string };");
   });
 });
+
+describe('ModelRolesSection — Wave B94 Sovereign Strict badge', () => {
+  it('reads governance.sovereignStrictMode and renders the Sovereign Strict badge only when active', () => {
+    expect(API).toContain('sovereignStrictMode?: boolean');
+    expect(API).toContain('response.data.data.governance?.sovereignStrictMode === true');
+    expect(SECTION).toContain('const [sovereignStrict, setSovereignStrict] = useState(false);');
+    expect(SECTION).toContain('data-testid="sovereign-strict-badge"');
+    expect(SECTION).toContain('Sovereign Strict');
+  });
+});

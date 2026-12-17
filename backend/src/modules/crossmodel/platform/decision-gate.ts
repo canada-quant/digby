@@ -167,6 +167,7 @@ import {
 // graph and keeps the module acyclic; it is also the only shape available, because
 // stateTextDetailed is SYNC and sits on the hot decide() path.
 import { planInlineSpill } from './inline-spill';
+import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './sovereign-strict';
 
 // ── Contract ─────────────────────────────────────────────────────────────────
 
@@ -1278,16 +1279,18 @@ async function backendForSpec(spec: string): Promise<Backend | null> {
   const s = String(spec || '').trim();
   if (!s) return null;
   if (s === DECISION_BUILT_IN_JEV) {
-    const apiKey = (process.env[TYPESAFE_ENV_KEY] || '').trim();
+    const apiKey = (externalProviderEnvKey(TYPESAFE_ENV_KEY) || '').trim();
     if (!apiKey) return null;
+    const baseUrl = (process.env.TYPESAFE_BASE_URL || TYPESAFE_DEFAULT_BASE_URL).trim().replace(/\/+$/, '');
+    if (sovereignStrictMode() && isExternalThirdPartyVendorUrl(baseUrl)) return null;
     return {
       kind: 'systemone', spec: s, label: 'TypeSafe Jev',
-      baseUrl: (process.env.TYPESAFE_BASE_URL || TYPESAFE_DEFAULT_BASE_URL).trim().replace(/\/+$/, ''),
+      baseUrl,
       apiKey, model: (process.env.TYPESAFE_MODEL || TYPESAFE_DEFAULT_MODEL).trim(),
     };
   }
   if (s === DECISION_BUILT_IN_DEEPSEEK) {
-    const apiKey = (process.env.DEEPSEEK_API_KEY || '').trim();
+    const apiKey = (externalProviderEnvKey('DEEPSEEK_API_KEY') || '').trim();
     if (!apiKey) return null;
     return { kind: 'logit', spec: s, label: 'DeepSeek logprob readout', url: 'https://api.deepseek.com/chat/completions', apiKey, model: 'deepseek-flash', thinkingOff: 'deepseek' };
   }
@@ -1296,6 +1299,7 @@ async function backendForSpec(spec: string): Promise<Backend | null> {
       const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
       const reg = await resolveRegistryModel(s);
       if (!reg) return null;
+      if (sovereignStrictMode() && isExternalThirdPartyVendorUrl(reg.baseUrl)) return null;
       const flags: BackendRegistryFlags = {
         registry: true,
         ...(reg.calibrated === true ? { calibrated: true } : {}),

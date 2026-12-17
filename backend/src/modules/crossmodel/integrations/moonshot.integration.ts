@@ -30,6 +30,7 @@ import { utilityChat, UTILITY_MODEL_NAME, sanitizeStatusLine } from '../../../ut
 import { rewriteFollowUp, retryOnModelNotFound, isLeakedReasoningFollowUp } from '../langgraph/pipeline-utils';
 import { stripLeadingMachineHeaders } from '../platform/agent-send-header';
 import { stripParentContextDigest } from '../coding/parent-context-block';
+import { assertSovereignUrlAllowed, sovereignStrictMode } from '../platform/sovereign-strict';
 
 // Moonshot direct API — sole provider for Kimi K3 (OpenAI-compatible).
 // kimi-k3 always reasons before content — ALL calls must be streamed.
@@ -37,6 +38,7 @@ import { stripParentContextDigest } from '../coding/parent-context-block';
 const MOONSHOT_API_KEY   = process.env.MOONSHOT_API_KEY;
 const MOONSHOT_BASE_URL  = 'https://api.moonshot.ai/v1/chat/completions';
 const KIMI_MODEL         = 'kimi-k3';
+const activeMoonshotKey = (): string | undefined => (sovereignStrictMode() ? undefined : MOONSHOT_API_KEY);
 
 // Utility model for structured JSON tasks (titles, follow-ups, consolidation, commentary)
 // Uses DeepSeek V4 Flash via utility-llm.ts — fast, cheap, stable model IDs.
@@ -159,11 +161,13 @@ export class MoonshotIntegration {
       let collectedContent = '';
 
       // ── Moonshot direct API (kimi-k3) ──
-      if (MOONSHOT_API_KEY) {
+      const msKey = activeMoonshotKey();
+      if (msKey) {
         try {
+          assertSovereignUrlAllowed(MOONSHOT_BASE_URL, 'moonshot.query');
           // 2026-06-17: Wrap with retryOnModelNotFound for daily ~6am maintenance window
           collectedContent = await retryOnModelNotFound(
-            () => this._streamKimiQuery(messages, streamConfig, MOONSHOT_BASE_URL, MOONSHOT_API_KEY, KIMI_MODEL, 290000),
+            () => this._streamKimiQuery(messages, streamConfig, MOONSHOT_BASE_URL, msKey, KIMI_MODEL, 290000),
             'Kimi K3 query',
           );
         } catch (moonshotErr: any) {
@@ -290,11 +294,13 @@ export class MoonshotIntegration {
 
       let collectedContent = '';
 
-      if (MOONSHOT_API_KEY) {
+      const msStreamKey = activeMoonshotKey();
+      if (msStreamKey) {
         try {
+          assertSovereignUrlAllowed(MOONSHOT_BASE_URL, 'moonshot.queryStream');
           // 2026-06-17: Wrap with retryOnModelNotFound for daily ~6am maintenance window
           collectedContent = await retryOnModelNotFound(
-            () => this._streamKimiQuery(messages, streamConfig, MOONSHOT_BASE_URL, MOONSHOT_API_KEY, KIMI_MODEL, 290000, onEvent),
+            () => this._streamKimiQuery(messages, streamConfig, MOONSHOT_BASE_URL, msStreamKey, KIMI_MODEL, 290000, onEvent),
             'Kimi K3 queryStream',
           );
         } catch (moonshotErr: any) {
@@ -417,8 +423,9 @@ export class MoonshotIntegration {
     const loopDeadline = Date.now() + AGENTIC_LOOP_TIMEOUT_MS;
 
     // Agentic calls go to Moonshot direct (kimi-k3 supports OpenAI-style tool calling)
+    assertSovereignUrlAllowed(MOONSHOT_BASE_URL, 'moonshot._agenticLoop');
     const agenticUrl = MOONSHOT_BASE_URL;
-    const agenticKey = MOONSHOT_API_KEY!;
+    const agenticKey = activeMoonshotKey()!;
     const agenticModel = KIMI_MODEL;
 
     const payload: any = {
@@ -578,12 +585,14 @@ export class MoonshotIntegration {
 
   /** Get the Kimi API config — Moonshot direct API (kimi-k3) */
   private _getKimiAPI(): { url: string; apiKey: string; model: string; label: string } {
-    return { url: MOONSHOT_BASE_URL, apiKey: MOONSHOT_API_KEY!, model: KIMI_MODEL, label: 'Moonshot' };
+    assertSovereignUrlAllowed(MOONSHOT_BASE_URL, 'moonshot._getKimiAPI');
+    return { url: MOONSHOT_BASE_URL, apiKey: activeMoonshotKey()!, model: KIMI_MODEL, label: 'Moonshot' };
   }
 
   /** Static helper for external callers (e.g. deep-research.pipeline.ts) */
   static getKimiAPIConfig(): { url: string; apiKey: string; model: string; label: string } {
-    return { url: MOONSHOT_BASE_URL, apiKey: MOONSHOT_API_KEY!, model: KIMI_MODEL, label: 'Moonshot' };
+    assertSovereignUrlAllowed(MOONSHOT_BASE_URL, 'moonshot.getKimiAPIConfig');
+    return { url: MOONSHOT_BASE_URL, apiKey: activeMoonshotKey()!, model: KIMI_MODEL, label: 'Moonshot' };
   }
 
   async synthesize(

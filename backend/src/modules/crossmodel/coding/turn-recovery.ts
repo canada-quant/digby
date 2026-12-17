@@ -77,3 +77,66 @@ export function recoveryExtras(extra: Record<string, any> | undefined, omitParam
     ...(prev.reasoning_effort === 'max' ? { reasoning_effort: 'high' } : {}),
   };
 }
+
+/**
+ * Proactive step-budget wrap-up notice for bounded top-level chat and coding
+ * runs (`stepBudget >= 10`). Fires at most once when remaining tool-enabled
+ * steps `(stepBudget - 1) - step` drop to `<= clamp(floor(stepBudget * 0.1), 3, 5)`
+ * (e.g. 5 tool steps left on a 60-step run, 3 on a 15–30 step run), never
+ * duplicates a wall-clock wrap-up notice, and leaves short (< 10 step)
+ * runs/checkers untouched. Pure.
+ */
+export const STEP_BUDGET_WRAPUP_MIN_BUDGET = 10;
+export const STEP_BUDGET_WRAPUP_MIN_REMAINING = 3;
+export const STEP_BUDGET_WRAPUP_MAX_REMAINING = 5;
+export const STEP_BUDGET_WRAPUP_FRACTION = 0.1;
+
+export function shouldEmitStepBudgetWrapUpNotice(o: {
+  profileKind: string;
+  step: number;
+  stepBudget: number;
+  alreadyEmitted: boolean;
+  wrapUpNoticeEmitted: boolean;
+  lastStep: boolean;
+  deadlineHit: boolean;
+  hasTools: boolean;
+}): { emit: boolean; remainingToolSteps: number } {
+  if (
+    o.alreadyEmitted
+    || o.wrapUpNoticeEmitted
+    || o.lastStep
+    || o.deadlineHit
+    || !o.hasTools
+    || (o.profileKind !== 'coding' && o.profileKind !== 'chat')
+  ) {
+    return { emit: false, remainingToolSteps: 0 };
+  }
+  if (!Number.isFinite(o.stepBudget) || o.stepBudget < STEP_BUDGET_WRAPUP_MIN_BUDGET) {
+    return { emit: false, remainingToolSteps: 0 };
+  }
+  if (!Number.isFinite(o.step) || o.step <= 0) {
+    return { emit: false, remainingToolSteps: 0 };
+  }
+  const remainingToolSteps = Math.floor(o.stepBudget) - 1 - Math.floor(o.step);
+  if (remainingToolSteps <= 0) return { emit: false, remainingToolSteps: 0 };
+  const threshold = Math.min(
+    STEP_BUDGET_WRAPUP_MAX_REMAINING,
+    Math.max(STEP_BUDGET_WRAPUP_MIN_REMAINING, Math.floor(o.stepBudget * STEP_BUDGET_WRAPUP_FRACTION)),
+  );
+  if (remainingToolSteps > threshold) {
+    return { emit: false, remainingToolSteps };
+  }
+  return { emit: true, remainingToolSteps };
+}
+
+export function buildStepBudgetWrapUpNotice(
+  profileKind: string,
+  remainingToolSteps: number,
+): string {
+  const n = Math.max(1, Math.floor(remainingToolSteps));
+  const stepWord = n === 1 ? 'step remains' : 'steps remain';
+  if (profileKind === 'coding') {
+    return `[HARNESS STEP BUDGET — not typed by the user] Only ${n} tool-calling ${stepWord} before tool calls close. Stop further exploration and immediately write, verify, and finalize your requested deliverables now.`;
+  }
+  return `[HARNESS STEP BUDGET — not typed by the user] Only ${n} tool-calling ${stepWord} before tool calls close. Stop redundant read/search/pagination loops and immediately execute any remaining required actions (writes, edits, messages, or replies) now.`;
+}

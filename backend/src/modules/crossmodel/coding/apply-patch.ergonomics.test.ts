@@ -111,4 +111,15 @@ describe('apply_patch replace_all per hunk', () => {
     expect(p3.failures).toHaveLength(1);
     expect(p3.failures[0].reason).toBe('overlap');
   });
+
+  it('tolerates camelCase oldString / newString aliases in both hunks and top-level single-hunk calls (Wave B3)', () => {
+    const { parseApplyPatchArgs } = require('./apply-patch');
+    const nested = parseApplyPatchArgs({
+      edits: [{ path: 'src/a.ts', hunks: [{ oldString: 'foo', newString: 'bar' }] }],
+    });
+    expect(nested).toEqual({ ok: true, files: [{ path: 'src/a.ts', hunks: [{ oldString: 'foo', newString: 'bar' }] }] });
+
+    const flat = parseApplyPatchArgs({ path: 'src/b.ts', oldString: 'alpha', newString: 'beta' });
+    expect(flat).toEqual({ ok: true, files: [{ path: 'src/b.ts', hunks: [{ oldString: 'alpha', newString: 'beta' }] }] });
+  });
 });

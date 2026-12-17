@@ -210,6 +210,28 @@ describe('model roles handlers (ADMIN)', () => {
     expect(res.json).toHaveBeenCalledWith({ success: true, data: { roles: [], providerKeys: [], builtIns: [], chains: [], governance: { frontierSeatsAllowed: true } } });
   });
 
+  it('roles attaches governance.sovereignStrictMode=true only when SOVEREIGN_STRICT_MODE=1', async () => {
+    const prev = process.env.SOVEREIGN_STRICT_MODE;
+    process.env.SOVEREIGN_STRICT_MODE = '1';
+    try {
+      const res = mkRes();
+      await controller.roles(mkReq('ADMIN'), res, next);
+      expect(res.json).toHaveBeenCalledWith({
+        success: true,
+        data: {
+          roles: [],
+          providerKeys: [],
+          builtIns: [],
+          chains: [],
+          governance: { frontierSeatsAllowed: true, sovereignStrictMode: true },
+        },
+      });
+    } finally {
+      if (prev === undefined) delete process.env.SOVEREIGN_STRICT_MODE;
+      else process.env.SOVEREIGN_STRICT_MODE = prev;
+    }
+  });
+
   it('updateRoles hands the body roles map to the service (09a03aef: plus the advisory save-warnings collector)', async () => {
     const res = mkRes();
     const req = mkReq('ADMIN');

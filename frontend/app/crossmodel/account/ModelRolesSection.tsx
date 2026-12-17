@@ -921,6 +921,7 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
   const [providerKeys, setProviderKeys] = useState<ProviderKeyStatus[]>([]);
   const [builtIns, setBuiltIns] = useState<BuiltInModelInfo[]>([]);
   const [chains, setChains] = useState<FixedChain[]>([]);
+  const [sovereignStrict, setSovereignStrict] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const [legacySeatsOpen, setLegacySeatsOpen] = useState(false);
   const [providerKeysOpen, setProviderKeysOpen] = useState(false);
@@ -994,6 +995,7 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
       setProviderKeys(rolesResp.providerKeys);
       setBuiltIns(rolesResp.builtIns);
       setChains(rolesResp.chains);
+      setSovereignStrict(rolesResp.sovereignStrictMode === true);
       setEndpoints(eps);
       resetDraft(rolesResp.roles);
       setDecisionModes(modes);
@@ -1226,6 +1228,16 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold flex items-center gap-1.5">
               <UsersRound className="size-4 text-brand-accent" /> Model roles
+              {sovereignStrict && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] font-medium border-success/50 text-success"
+                  data-testid="sovereign-strict-badge"
+                  title="Sovereign strict mode is active: built-in external vendor API keys and public third-party vendor hosts are hard-blocked; only configured sovereign endpoints serve traffic."
+                >
+                  Sovereign Strict
+                </Badge>
+              )}
             </h3>
             <p className="text-xs text-muted-foreground mt-0.5">
               Choose which model serves each seat of Digby — Digby (the lead), Checker models (configured below), the helper tier, background utility, the capability seats (image reader, PDF OCR, browser agent, computer use, grounding, Digby Kids), RAG embeddings/rerank, and speech-to-text plus text-to-speech. The Image generator seat draws the pictures generate_image makes and the Video generator seat renders the short clips generate_video makes.

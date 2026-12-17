@@ -44,6 +44,7 @@ import {
 import { HelperEmptyAnswerError, NonStreamingAnswer, isCustomEndpoint, runHelperCompletion } from './helper-completion';
 import { seatInvalidRequestLatch } from './seat-invalid-request';
 import type { ModelRoleKey } from '../model-endpoints/model-roles.service';
+import { isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../platform/sovereign-strict';
 
 export const HELPER_SEAT_ROLE = 'coding_helper' as const;
 /** The LEAD coding seat (the orchestrator's own model) — see leadSeatConnectionFailure. */
@@ -325,12 +326,13 @@ export async function pickLeadFallback(
   // candidate for it; a built-in skips itself (normalizeCodingModel folds
   // legacy aliases onto the live id).
   const current = currentModel && currentModel.includes(':') ? null : normalizeCodingModel(currentModel);
+  const strict = sovereignStrictMode();
   const baseCandidates = [...new Set([
     ...(custom && custom !== currentModel ? [custom] : []),
     ...(inherited && inherited !== currentModel ? [inherited] : []),
     ...(laneCustom && laneCustom !== currentModel ? [laneCustom] : []),
     ...(quickHandoff && quickHandoff !== currentModel ? [quickHandoff] : []),
-    ...LEAD_BUILTIN_FALLBACK_ORDER.filter((m) => m !== current && m !== currentModel && m !== quickHandoff),
+    ...(strict ? [] : LEAD_BUILTIN_FALLBACK_ORDER.filter((m) => m !== current && m !== currentModel && m !== quickHandoff)),
   ])];
   const { order: candidates, deferred } = orderFallbackCandidates(baseCandidates, failure?.spec ?? currentModel, failure?.httpStatus, failure?.contentFilter ? { contentFilter: true } : undefined);
   const skipped: Array<{ to: string; reason: string }> = [];
@@ -342,12 +344,17 @@ export async function pickLeadFallback(
     const latch = m.includes(':') ? seatInvalidRequestLatch(m) : null;
     if (latch) { skipped.push({ to: m, reason: `latched off until ${new Date(latch.until).toISOString().slice(11, 19)}Z (${latch.kind})` }); continue; }
     const p = await resolveProviderForRun(m, userId).catch(() => null);
-    if (!p || !p.apiKey) { skipped.push({ to: m, reason: 'not servable here (no key / no endpoint)' }); continue; }
+    const sovereignKeylessCustom = strict && !!p && p.label.endsWith('(custom endpoint)') && !isExternalThirdPartyVendorUrl(p.url);
+    if (!p || (!p.apiKey && !sovereignKeylessCustom)) { skipped.push({ to: m, reason: 'not servable here (no key / no endpoint)' }); continue; }
     // fe6f0b0b nit 2: a colon spec whose registry row is DEAD falls through to
     // a built-in (fail-open) — serving it under the dead NAME is the silent
     // mislabel this feature forbids. Skip it; the built-in leg is offered
     // properly labeled.
     if (m.includes(':') && !p.label.endsWith('(custom endpoint)')) { skipped.push({ to: m, reason: 'fallback spec unresolved (registry fell through to a built-in)' }); continue; }
+    if (strict && (!p.label.endsWith('(custom endpoint)') || isExternalThirdPartyVendorUrl(p.url))) {
+      skipped.push({ to: m, reason: 'blocked by SOVEREIGN_STRICT_MODE=1 (external provider)' });
+      continue;
+    }
     // A no-op hop reaches the SAME endpoint with the same model. The same
     // model on ANOTHER provider (the admin's cross-vendor fallback, the
     // built-in on the vendor's direct key) is a real hop — 2026-11-25. With no
@@ -644,7 +651,7 @@ export async function runHelperSeatCompletion(opts: {
   const customFallback = await resolveRoleFallbackForRun(HELPER_SEAT_ROLE);
   const chain: string[] = [];
   if (customFallback && customFallback !== spec) chain.push(customFallback);
-  if (isCustomEndpoint(p) && builtIn !== spec && !chain.includes(builtIn)) chain.push(builtIn);
+  if (!sovereignStrictMode() && isCustomEndpoint(p) && builtIn !== spec && !chain.includes(builtIn)) chain.push(builtIn);
   if (!chain.length) throw seatError;
   const failure = classifyHelperSeatFailure(seatError);
   if (!failure.fallbackable) throw seatError;
@@ -693,7 +700,7 @@ export async function runHelperSeatCompletion(opts: {
   // (parity with pickLeadFallback: a spent plan row like dashscope-plan:qwen3.8-flash
   // continues on the exact same model at the vendor's direct endpoint before
   // dropping to the fallback model chain).
-  if (!p.planRowDirectLeg && spec.includes(':') && (quotaUntilArmed !== null || skipProbeReason)) {
+  if (!sovereignStrictMode() && !p.planRowDirectLeg && spec.includes(':') && (quotaUntilArmed !== null || skipProbeReason)) {
     const payg = await resolveProviderForRun(spec, opts.userId, { fastSeat: true, planRowHoldUntil: quotaUntilArmed }).catch(() => null);
     if (payg?.planRowDirectLeg && payg.apiKey && endpointOf(payg.url) !== endpointOf(p.url)) {
       const paygTo = `${spec} (pay-as-you-go)`;

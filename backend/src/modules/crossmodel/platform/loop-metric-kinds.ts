@@ -457,6 +457,17 @@ export const LOOP_METRIC_KINDS = {
    *  EXECUTES: the re-emit is a retry, and the original partial call is still
    *  discarded, exactly as before this row existed. */
   SEVERED_STREAM_RECOVERY: 'severed_stream_recovery',
+  /** ticket 9bb2a74f (2026-12-08) — RUNAWAY TOOL-CALL ARGUMENT GUARD. A
+   *  degenerating model streamed 5 352 982 bytes of malformed `update_plan`
+   *  JSON in 68 149 argument fragments — token-live, so the stall watchdog
+   *  never fired — and wedged the coding worker 31–69 minutes until
+   *  `finish=length` (18/18 EXECUTION STALL rows that day). This row records
+   *  the guard's CUT: which slot, which tool, repetition or ceiling, the
+   *  accumulated chars and the fragment count at the cut. BYTE-FREE: counts and
+   *  lengths only, never payload content. Kill switch:
+   *  TOOL_ARG_RUNAWAY_GUARD_DISABLED=1. The cut itself is a reject the agent
+   *  loop's transient/repetition lanes retry — never a silent discard. */
+  TOOL_ARG_RUNAWAY_GUARD: 'tool_arg_runaway_guard',
   // ── Remediation P0 kinds (2026-09-09 autonomy-remediation program, phase 0;
   //    see docs/reviews/2026-09-09-autonomy-remediation-record.md). All are
   //    fire-and-forget observations of EXISTING behavior — no site changes what

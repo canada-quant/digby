@@ -27,6 +27,7 @@ import {
   isDeepSeekBuiltInProvider, isDashScopeQwenBuiltInProvider, fastSeatQwenThinkingOffDisabled,
   latchReasoningEffort, nextReasoningEffortAfterRejection, reasoningEffortLatch,
 } from './coding-model';
+import { assertSovereignProviderAllowed } from '../platform/sovereign-strict';
 
 export interface NonStreamingAnswer {
   /** Answer prose with any leading <think>…</think> removed; '' when the model
@@ -115,6 +116,7 @@ export async function postNonStreamingCompletion(
   requested: Record<string, any>,
   opts: { timeout: number; keepThinking?: boolean; effortOverride?: 'low' },
 ): Promise<any> {
+  assertSovereignProviderAllowed(p, 'postNonStreamingCompletion');
   let payload = requested;
   if (isDeepSeekBuiltIn(p) && !opts.keepThinking) {
     const { reasoning_effort: _reasoningEffort, ...rest } = requested;
@@ -264,6 +266,7 @@ async function postWithEffortLadder(
   let fixes = 0;
   for (;;) {
     try {
+      assertSovereignProviderAllowed(p, 'postNonStreamingCompletion');
       return await axios.post(p.url, body, { headers, timeout });
     } catch (err: any) {
       if (err?.response?.status !== 400 || fixes >= 2) throw err;

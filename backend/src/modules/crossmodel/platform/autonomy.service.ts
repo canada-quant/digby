@@ -1151,3 +1151,398 @@ export async function autoModeTargetAllows(opts: {
     return false; // fail closed — the confirmation gate applies
   }
 }
+
+// ── Project Supervisor cross-project scope boundary ──────────────────────────
+
+/**
+ * Tools whose target is checked against a Project Supervisor's own project
+ * tree (caller.isProjectSupervisor === true && !caller.isSupervisor).
+ *
+ * Why: Project Supervisors carry a pre-granted manual ChatAutonomy row
+ * (stop_run, pause_schedule, resume_schedule, cancel_schedule, update_schedule,
+ * schedule_message, send_chat_message, ...) and direct-mutator tools
+ * (update_project, hook_update, hook_unsubscribe, hook_subscribe, archive_chat,
+ * unsubscribe_drive_watch). Without a project-scope fence, an ambiguous owner
+ * ask or runaway sweep inside ONE project supervisor (e.g. One Piece TCG
+ * Supervisor on 2026-12-17) can unilaterally stop runs, pause 26 schedules,
+ * disable hooks, and flip projectSupervisorEnabled:false across EVERY other
+ * project and the Fleet Supervisor.
+ *
+ * Coordination vs control boundary:
+ *   - Read tools (list_chats, list_projects, get_chat_status, ...) remain
+ *     unrestricted so Project Supervisors can see related projects.
+ *   - send_chat_message to ANOTHER Project Supervisor or the Fleet Supervisor
+ *     (same owner) stays ALLOWED card-free so supervisors of overlapping /
+ *     related projects can coordinate directly and escalate to Fleet.
+ *   - Direct control / schedule / project / hook / archive / watch mutations
+ *     targeting OUTSIDE the supervisor's own project (or nested child folders)
+ *     are out of scope: machine turns refuse with a peer-coordination hint, and
+ *     consequential human turns stage an explicit [Cross-project] confirmation
+ *     card instead of bypassing via pre-granted autonomy.
+ *   - Fleet Supervisor (isSupervisor === true) and ordinary chats/coding lanes
+ *     (isProjectSupervisor !== true) are untouched.
+ */
+export const PROJECT_SUPERVISOR_SCOPED_TOOLS: ReadonlySet<string> = new Set([
+  'send_chat_message',
+  'schedule_message', 'update_schedule', 'cancel_schedule', 'pause_schedule', 'resume_schedule',
+  'stop_run', 'answer_chat_question', 'approve_request', 'set_chat_instructions',
+  'archive_chat',
+  'update_project', 'delete_project',
+  'hook_subscribe', 'hook_update', 'hook_unsubscribe',
+  'unsubscribe_drive_watch',
+]);
+
+export type ProjectSupervisorScopeVerdict =
+  | { allowed: true }
+  | {
+      allowed: false;
+      callerProjectId: string;
+      callerProjectName: string | null;
+      targetLabel: string;
+      targetProjectId: string | null;
+      targetProjectName: string | null;
+      reason: string;
+    };
+
+const PROJECT_SUPERVISOR_CHAT_TARGET_TOOLS = new Set([
+  'send_chat_message', 'schedule_message', 'stop_run', 'answer_chat_question',
+  'approve_request', 'set_chat_instructions', 'archive_chat',
+]);
+
+const PROJECT_SUPERVISOR_SCHEDULE_TARGET_TOOLS = new Set([
+  'pause_schedule', 'resume_schedule', 'cancel_schedule', 'update_schedule',
+]);
+
+type ScopedChatRow = {
+  id: string;
+  userId: string;
+  projectId: string | null;
+  parentChatId: string | null;
+  isSupervisor: boolean;
+  isProjectSupervisor: boolean;
+  title: string | null;
+};
+
+async function isProjectWithinSubtree(rootProjectId: string, candidateProjectId: string | null | undefined): Promise<boolean> {
+  if (!candidateProjectId) return false;
+  if (candidateProjectId === rootProjectId) return true;
+  if (typeof (prisma as any)?.crossModelProject?.findUnique !== 'function') return false;
+  let cur: string | null = candidateProjectId;
+  const seen = new Set<string>();
+  for (let depth = 0; depth < 10 && cur; depth += 1) {
+    if (seen.has(cur)) return false;
+    seen.add(cur);
+    const row: { parentId?: string | null } | null = await prisma.crossModelProject.findUnique({
+      where: { id: cur },
+      select: { parentId: true },
+    }).catch(() => null);
+    if (!row?.parentId) return false;
+    if (row.parentId === rootProjectId) return true;
+    cur = row.parentId;
+  }
+  return false;
+}
+
+async function lookupProjectNameBestEffort(projectId: string | null | undefined): Promise<string | null> {
+  if (!projectId) return null;
+  if (typeof (prisma as any)?.crossModelProject?.findUnique !== 'function') return null;
+  const row: { name?: string | null } | null = await prisma.crossModelProject.findUnique({
+    where: { id: projectId },
+    select: { name: true },
+  }).catch(() => null);
+  return row?.name ? String(row.name) : null;
+}
+
+async function resolveProjectIdForScope(userId: string, rawProjectId: string): Promise<string> {
+  const id = String(rawProjectId || '').trim();
+  if (!id || typeof (prisma as any)?.crossModelProject?.findUnique !== 'function') return id;
+  const exact = await prisma.crossModelProject.findUnique({ where: { id }, select: { id: true } }).catch(() => null);
+  if (exact?.id) return exact.id;
+  if (id.length >= CHAT_ID_PREFIX_MIN && typeof (prisma as any)?.crossModelProject?.findMany === 'function') {
+    const matches = await prisma.crossModelProject.findMany({
+      where: { userId, id: { startsWith: id } },
+      select: { id: true },
+      take: 2,
+    }).catch(() => []);
+    if (Array.isArray(matches) && matches.length === 1 && matches[0]?.id) return matches[0].id;
+  }
+  return id;
+}
+
+async function loadScopedChatRow(userId: string, rawChatId: string): Promise<ScopedChatRow | null> {
+  const raw = String(rawChatId || '').trim();
+  if (!raw) return null;
+  const resolved = await resolveChatTarget(userId, raw).catch(() => null);
+  const id = resolved?.id ?? raw;
+  const row = await prisma.crossModelChat.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      userId: true,
+      projectId: true,
+      parentChatId: true,
+      isSupervisor: true,
+      isProjectSupervisor: true,
+      title: true,
+    },
+  }).catch(() => null);
+  if (!row) return null;
+  return {
+    id: row.id ?? id,
+    userId: row.userId,
+    projectId: row.projectId ?? null,
+    parentChatId: row.parentChatId ?? null,
+    isSupervisor: row.isSupervisor === true,
+    isProjectSupervisor: row.isProjectSupervisor === true,
+    title: row.title ?? null,
+  };
+}
+
+async function resolveHookForScope(userId: string, rawHookId: string): Promise<{ id: string; userId: string; targetChatId: string; projectId: string | null } | null> {
+  const id = String(rawHookId || '').trim();
+  if (!id) return null;
+  const delegate = (prisma as any)?.eventHook;
+  if (!delegate || typeof delegate.findUnique !== 'function') return null;
+  const exact = await prisma.eventHook.findUnique({
+    where: { id },
+    select: { id: true, userId: true, targetChatId: true, projectId: true },
+  }).catch(() => null);
+  if (exact) return { id: exact.id, userId: exact.userId, targetChatId: exact.targetChatId, projectId: exact.projectId ?? null };
+  if (id.length >= CHAT_ID_PREFIX_MIN && typeof delegate.findMany === 'function') {
+    const matches = await prisma.eventHook.findMany({
+      where: { userId, id: { startsWith: id } },
+      select: { id: true, userId: true, targetChatId: true, projectId: true },
+      take: 2,
+    }).catch(() => []);
+    if (Array.isArray(matches) && matches.length === 1) {
+      const m = matches[0];
+      return { id: m.id, userId: m.userId, targetChatId: m.targetChatId, projectId: m.projectId ?? null };
+    }
+  }
+  return null;
+}
+
+async function resolveDriveWatchForScope(userId: string, rawWatchId: string): Promise<{ id: string; userId: string; targetChatId: string } | null> {
+  const id = String(rawWatchId || '').trim();
+  if (!id) return null;
+  const delegate = (prisma as any)?.driveWatch;
+  if (!delegate || typeof delegate.findUnique !== 'function') return null;
+  const exact = await prisma.driveWatch.findUnique({
+    where: { id },
+    select: { id: true, userId: true, targetChatId: true },
+  }).catch(() => null);
+  if (exact) return { id: exact.id, userId: exact.userId, targetChatId: exact.targetChatId };
+  if (id.length >= CHAT_ID_PREFIX_MIN && typeof delegate.findMany === 'function') {
+    const matches = await prisma.driveWatch.findMany({
+      where: { userId, id: { startsWith: id } },
+      select: { id: true, userId: true, targetChatId: true },
+      take: 2,
+    }).catch(() => []);
+    if (Array.isArray(matches) && matches.length === 1) {
+      const m = matches[0];
+      return { id: m.id, userId: m.userId, targetChatId: m.targetChatId };
+    }
+  }
+  return null;
+}
+
+export async function checkProjectSupervisorScope(opts: {
+  callerChatId: string;
+  userId: string;
+  tool: string;
+  args: any;
+}): Promise<ProjectSupervisorScopeVerdict> {
+  const { callerChatId, userId, tool, args } = opts;
+  if (!callerChatId || !userId || !PROJECT_SUPERVISOR_SCOPED_TOOLS.has(tool)) {
+    return { allowed: true };
+  }
+  if (typeof (prisma as any)?.crossModelChat?.findUnique !== 'function') {
+    return { allowed: true };
+  }
+
+  const caller = await prisma.crossModelChat.findUnique({
+    where: { id: callerChatId },
+    select: {
+      id: true,
+      userId: true,
+      projectId: true,
+      parentChatId: true,
+      isSupervisor: true,
+      isProjectSupervisor: true,
+      title: true,
+    },
+  }).catch(() => null);
+
+  // Only Project Supervisors (isProjectSupervisor && !isSupervisor && projectId) are bounded here.
+  // Fleet Supervisor, ordinary chats, coding lanes, and legacy partial mocks pass through untouched.
+  if (!caller || caller.userId !== userId || caller.isSupervisor === true || caller.isProjectSupervisor !== true || !caller.projectId) {
+    return { allowed: true };
+  }
+
+  const callerProjectId = caller.projectId;
+  const deny = async (
+    targetLabel: string,
+    targetProjectId: string | null,
+    targetProjectNameOverride: string | null,
+    reason: string,
+  ): Promise<ProjectSupervisorScopeVerdict> => {
+    const [callerProjectName, lookedUpTargetName] = await Promise.all([
+      lookupProjectNameBestEffort(callerProjectId),
+      targetProjectNameOverride ? Promise.resolve(targetProjectNameOverride) : lookupProjectNameBestEffort(targetProjectId),
+    ]);
+    return {
+      allowed: false,
+      callerProjectId,
+      callerProjectName,
+      targetLabel,
+      targetProjectId,
+      targetProjectName: lookedUpTargetName,
+      reason,
+    };
+  };
+
+  try {
+    // 1. Chat-targeted tools (including send_chat_message with peer-supervisor / Fleet coordination carve-out).
+    if (PROJECT_SUPERVISOR_CHAT_TARGET_TOOLS.has(tool)) {
+      const raw = String(args?.chatId || '').trim();
+      if (!raw || raw === callerChatId) return { allowed: true };
+      const target = await loadScopedChatRow(userId, raw);
+      if (!target) return { allowed: true }; // unresolved — let 404 / doomed-action handler answer
+      if (target.id === callerChatId) return { allowed: true };
+      if (target.parentChatId === callerChatId) return { allowed: true }; // own first-degree child
+      if (tool === 'send_chat_message') {
+        if (caller.parentChatId === target.id) return { allowed: true };
+        // Peer coordination & Fleet report-up: ALWAYS allowed card-free for same-owner supervisors.
+        if (target.userId === userId && (target.isProjectSupervisor === true || target.isSupervisor === true)) {
+          return { allowed: true };
+        }
+      }
+      if (await isProjectWithinSubtree(callerProjectId, target.projectId)) return { allowed: true };
+      const targetDesc = target.title ? `chat "${target.title}" (${target.id.slice(0, 8)})` : `chat ${target.id.slice(0, 8)}`;
+      const fallbackProjName = target.isSupervisor ? 'Fleet Supervisor' : (!target.projectId ? 'ungrouped / Workspace' : null);
+      return deny(targetDesc, target.projectId, fallbackProjName, 'target chat is outside this Project Supervisor\'s project');
+    }
+
+    // 2. Schedule-targeted tools (pause/resume/cancel/update_schedule).
+    if (PROJECT_SUPERVISOR_SCHEDULE_TARGET_TOOLS.has(tool)) {
+      const raw = String(args?.id || '').trim();
+      if (!raw) return { allowed: true };
+      const sched = await resolveOwnedScheduleTarget(userId, raw).catch(() => null);
+      if (!sched) return { allowed: true }; // unresolved — let doomed-action handler answer
+      if (sched.sessionId === callerChatId) return { allowed: true };
+      const target = await loadScopedChatRow(userId, sched.sessionId);
+      if (!target) return { allowed: true };
+      if (target.parentChatId === callerChatId) return { allowed: true };
+      if (await isProjectWithinSubtree(callerProjectId, target.projectId)) return { allowed: true };
+      const schedShort = raw.slice(0, 8);
+      const targetDesc = target.title
+        ? `schedule ${schedShort} on "${target.title}" (${target.id.slice(0, 8)})`
+        : `schedule ${schedShort} on chat ${target.id.slice(0, 8)}`;
+      const fallbackProjName = target.isSupervisor ? 'Fleet Supervisor' : (!target.projectId ? 'ungrouped / Workspace' : null);
+      return deny(targetDesc, target.projectId, fallbackProjName, 'target schedule belongs to a chat outside this Project Supervisor\'s project');
+    }
+
+    // 3. Project-targeted tools (update_project / delete_project).
+    if (tool === 'update_project' || tool === 'delete_project') {
+      const raw = String(args?.projectId || '').trim();
+      if (!raw) return { allowed: true };
+      const resolvedProjectId = await resolveProjectIdForScope(userId, raw);
+      if (await isProjectWithinSubtree(callerProjectId, resolvedProjectId)) return { allowed: true };
+      const targetName = await lookupProjectNameBestEffort(resolvedProjectId);
+      const targetDesc = targetName ? `project "${targetName}" (${resolvedProjectId.slice(0, 8)})` : `project ${resolvedProjectId.slice(0, 8)}`;
+      return deny(targetDesc, resolvedProjectId, targetName, 'target project is outside this Project Supervisor\'s project');
+    }
+
+    // 4. Hook-targeted tools (hook_update / hook_unsubscribe / hook_subscribe).
+    if (tool === 'hook_update' || tool === 'hook_unsubscribe') {
+      const raw = String(args?.hookId || '').trim();
+      if (!raw) return { allowed: true };
+      const hook = await resolveHookForScope(userId, raw);
+      if (!hook || hook.userId !== userId) return { allowed: true };
+      if (hook.projectId) {
+        if (await isProjectWithinSubtree(callerProjectId, hook.projectId)) return { allowed: true };
+        const targetName = await lookupProjectNameBestEffort(hook.projectId);
+        return deny(`hook ${hook.id.slice(0, 8)}`, hook.projectId, targetName, 'target hook is scoped to another project');
+      }
+      if (hook.targetChatId === callerChatId) return { allowed: true };
+      const target = await loadScopedChatRow(userId, hook.targetChatId);
+      if (!target) return { allowed: true };
+      if (target.parentChatId === callerChatId) return { allowed: true };
+      if (await isProjectWithinSubtree(callerProjectId, target.projectId)) return { allowed: true };
+      const targetDesc = target.title
+        ? `hook ${hook.id.slice(0, 8)} on "${target.title}" (${target.id.slice(0, 8)})`
+        : `hook ${hook.id.slice(0, 8)} on chat ${target.id.slice(0, 8)}`;
+      const fallbackProjName = target.isSupervisor ? 'Fleet Supervisor' : (!target.projectId ? 'ungrouped / Workspace' : null);
+      return deny(targetDesc, target.projectId, fallbackProjName, 'target hook belongs to a chat outside this Project Supervisor\'s project');
+    }
+
+    if (tool === 'hook_subscribe') {
+      const rawProj = String(args?.projectId || '').trim();
+      if (rawProj) {
+        const resolvedProj = await resolveProjectIdForScope(userId, rawProj);
+        if (!(await isProjectWithinSubtree(callerProjectId, resolvedProj))) {
+          const targetName = await lookupProjectNameBestEffort(resolvedProj);
+          return deny(`project-scope hook on ${targetName ? `"${targetName}"` : resolvedProj.slice(0, 8)}`, resolvedProj, targetName, 'hook projectId is outside this Project Supervisor\'s project');
+        }
+      }
+      const rawTarget = String(args?.targetChatId || '').trim();
+      if (rawTarget && rawTarget !== callerChatId) {
+        const target = await loadScopedChatRow(userId, rawTarget);
+        if (target && target.id !== callerChatId && target.parentChatId !== callerChatId) {
+          if (!(await isProjectWithinSubtree(callerProjectId, target.projectId))) {
+            const targetDesc = target.title ? `chat "${target.title}" (${target.id.slice(0, 8)})` : `chat ${target.id.slice(0, 8)}`;
+            const fallbackProjName = target.isSupervisor ? 'Fleet Supervisor' : (!target.projectId ? 'ungrouped / Workspace' : null);
+            return deny(targetDesc, target.projectId, fallbackProjName, 'hook targetChatId is outside this Project Supervisor\'s project');
+          }
+        }
+      }
+      return { allowed: true };
+    }
+
+    // 5. Drive-watch removal (unsubscribe_drive_watch).
+    if (tool === 'unsubscribe_drive_watch') {
+      const raw = String(args?.watchId || '').trim();
+      if (!raw) return { allowed: true };
+      const watch = await resolveDriveWatchForScope(userId, raw);
+      if (!watch || watch.userId !== userId) return { allowed: true };
+      if (watch.targetChatId === callerChatId) return { allowed: true };
+      const target = await loadScopedChatRow(userId, watch.targetChatId);
+      if (!target) return { allowed: true };
+      if (target.parentChatId === callerChatId) return { allowed: true };
+      if (await isProjectWithinSubtree(callerProjectId, target.projectId)) return { allowed: true };
+      const targetDesc = target.title
+        ? `Drive watch ${watch.id.slice(0, 8)} on "${target.title}" (${target.id.slice(0, 8)})`
+        : `Drive watch ${watch.id.slice(0, 8)} on chat ${target.id.slice(0, 8)}`;
+      const fallbackProjName = target.isSupervisor ? 'Fleet Supervisor' : (!target.projectId ? 'ungrouped / Workspace' : null);
+      return deny(targetDesc, target.projectId, fallbackProjName, 'Drive watch belongs to a chat outside this Project Supervisor\'s project');
+    }
+
+    return { allowed: true };
+  } catch {
+    // Fail closed once the caller is positively known to be a Project Supervisor.
+    return deny('target outside this project', null, null, 'project supervisor scope verification failed');
+  }
+}
+
+export function formatProjectSupervisorScopeRefusal(
+  tool: string,
+  verdict: Extract<ProjectSupervisorScopeVerdict, { allowed: false }>,
+): string {
+  const callerProj = verdict.callerProjectName ? `"${verdict.callerProjectName}"` : `project ${verdict.callerProjectId.slice(0, 8)}`;
+  const targetProj = verdict.targetProjectName
+    ? (verdict.targetProjectName === 'Fleet Supervisor' || verdict.targetProjectName === 'ungrouped / Workspace'
+      ? verdict.targetProjectName
+      : `"${verdict.targetProjectName}"`)
+    : (verdict.targetProjectId ? `project ${verdict.targetProjectId.slice(0, 8)}` : 'another project');
+  const coordHint = tool === 'send_chat_message'
+    ? `To coordinate with ${targetProj}, send_chat_message its Project Supervisor directly (peer supervisor messaging is always allowed) or escalate to Fleet Supervisor rather than messaging another project's worker lane directly.`
+    : `To coordinate across related or overlapping projects, message ${targetProj}'s Project Supervisor via send_chat_message or escalate to Fleet Supervisor. For a multi-project or fleet-wide action requested by the owner, confirm scope with the owner or hand off to Fleet Supervisor.`;
+  return JSON.stringify({
+    ok: false,
+    tool,
+    reason: 'cross_project_supervisor_scope',
+    callerProjectId: verdict.callerProjectId,
+    ...(verdict.targetProjectId ? { targetProjectId: verdict.targetProjectId } : {}),
+    message: `Cross-project ${tool} refused: this chat is a Project Supervisor scoped to ${callerProj} and cannot directly modify ${verdict.targetLabel} (in ${targetProj}). ${coordHint}`,
+  });
+}

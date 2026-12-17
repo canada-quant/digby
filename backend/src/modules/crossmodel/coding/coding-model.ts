@@ -40,6 +40,13 @@ import { effortLatchReadAll, effortLatchWrite } from './effort-latch';
 import { resolveToolCallSlot, appendArgumentsFragment, argumentFragmentLength, unreadArgumentFragmentLength, uniqueToolCallId, mergeOrphanContinuations, diagnoseToolCallFinalize, UNRESOLVABLE_SLOT, DUPLICATE_FRAGMENT, type ToolCallSlot } from './tool-arguments'; // ticket 5bdbb126: index/id-aware slotting; 3b75ba8e: finished-slot closure; efdb3d31: fold an orphaned continuation slot back into its call, + the GATEWAY-OR-OURS received-byte rule (incl. the unread-shape counter that voids a false gateway verdict)
 import { finalizeVerdictFields, finalizeVerdictSummary } from './tool-call-finalize-meta'; // efdb3d31: the verdict must survive a JSONB read (key order is canonicalised, so it rides a 2-char key), and the warn line is formatted by the SAME function so the two sinks cannot drift
 import { isMaxCompletionTokensRejection } from '../model-endpoints/frontier-providers';
+import {
+  assertSovereignProviderAllowed,
+  externalProviderEnvKey,
+  isExternalThirdPartyVendorUrl,
+  sovereignStrictMode,
+  sovereignStrictRefusalMessage,
+} from '../platform/sovereign-strict';
 
 /**
  * Ticket 5bdbb126 (review F2): handed to every tool call in a turn whose stream
@@ -206,7 +213,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
       // endpoint supports function calling + streaming.
       return {
         url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
-        apiKey: process.env.DASHSCOPE_API_KEY,
+        apiKey: externalProviderEnvKey('DASHSCOPE_API_KEY'),
         model: 'qwen3.6-27b',
         envKey: 'DASHSCOPE_API_KEY',
         label: 'DashScope intl (Qwen)',
@@ -222,7 +229,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
       // kid path streams it with its own max_tokens. Text-only here.
       return {
         url: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions',
-        apiKey: process.env.DASHSCOPE_API_KEY,
+        apiKey: externalProviderEnvKey('DASHSCOPE_API_KEY'),
         model: 'qwen3.6-flash',
         envKey: 'DASHSCOPE_API_KEY',
         label: 'DashScope intl (Qwen 3.6 Flash)',
@@ -243,7 +250,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
       // max_tokens up to 131,072; tool_choice 'auto' only.
       return {
         url: 'https://api.z.ai/api/paas/v4/chat/completions',
-        apiKey: process.env.ZAI_API_KEY,
+        apiKey: externalProviderEnvKey('ZAI_API_KEY'),
         model: 'glm-5.3-flash',
         envKey: 'ZAI_API_KEY',
         label: 'ZAI direct (GLM-5.3 Flash)',
@@ -262,7 +269,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
       // every DeepSeek reasoning call site).
       return {
         url: 'https://api.deepseek.com/chat/completions',
-        apiKey: process.env.DEEPSEEK_API_KEY,
+        apiKey: externalProviderEnvKey('DEEPSEEK_API_KEY'),
         model: 'deepseek-flash',
         envKey: 'DEEPSEEK_API_KEY',
         label: 'DeepSeek direct',
@@ -291,7 +298,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
       // knob for kimi-k3 explicitly since this entry omits it).
       return {
         url: 'https://api.moonshot.ai/v1/chat/completions',
-        apiKey: process.env.MOONSHOT_API_KEY,
+        apiKey: externalProviderEnvKey('MOONSHOT_API_KEY'),
         model: 'kimi-k3',
         envKey: 'MOONSHOT_API_KEY',
         label: 'Moonshot direct',
@@ -318,7 +325,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
     case 'kimi-k2.6':
       return {
         url: 'https://api.moonshot.ai/v1/chat/completions',
-        apiKey: process.env.MOONSHOT_API_KEY,
+        apiKey: externalProviderEnvKey('MOONSHOT_API_KEY'),
         model: 'kimi-k2.6',
         envKey: 'MOONSHOT_API_KEY',
         label: 'Moonshot direct',
@@ -337,7 +344,7 @@ export function resolveProvider(modelId: CodingModelId): ProviderConfig {
       // image-describe.ts) — supportsVision deliberately unset.
       return {
         url: 'https://api.z.ai/api/paas/v4/chat/completions',
-        apiKey: process.env.ZAI_API_KEY,
+        apiKey: externalProviderEnvKey('ZAI_API_KEY'),
         model: 'glm-5.3',
         envKey: 'ZAI_API_KEY',
         label: 'ZAI direct',
@@ -1184,6 +1191,11 @@ export async function seatServability(
 ): Promise<{ reason: string | null; missingEnvKey?: string }> {
   try {
     const p = await resolveProviderForRun(model, userId);
+    if (sovereignStrictMode() && (!p.label.endsWith('(custom endpoint)') || isExternalThirdPartyVendorUrl(p.url))) {
+      return {
+        reason: sovereignStrictRefusalMessage('model seat', model?.includes(':') ? `"${model}"` : `"${p.model}"`),
+      };
+    }
     if (p.apiKey || p.label.endsWith('(custom endpoint)')) return { reason: null };
     const need = p.envKey
       ? `needs the ${p.envKey} environment variable (${p.label}), which is not set on this instance`
@@ -1517,6 +1529,85 @@ export function looksReasoningLoop(reasoning: string): boolean {
   let count = 0, idx = 0;
   while ((idx = window.indexOf(unit, idx)) !== -1) { count++; idx += unit.length; }
   return count >= REASONING_REPEAT_MIN_OCCURRENCES;
+}
+
+// ── Ticket 9bb2a74f: the tool-call ARGUMENT twin of the reasoning guard ─────────────
+// MEASURED (prod 2026-12-08, serving build 2a09e8d0): every `EXECUTION STALL` row in
+// 24h (18/18, 4/4 runs) was a built-in kimi-k3 coding session wedged inside
+// runModelTurn's tool-call assembly for 31–69 minutes — one streamed 5 352 982 bytes
+// of malformed `update_plan` JSON in 68 149 fragments until `finish=length` cut it.
+// Both existing bounds were structurally blind to it:
+//   - the token-idle watchdog counts every tool_calls delta as LIVENESS, and a
+//     degenerating stream emits fragments continuously — so it never fires;
+//   - `looksReasoningLoop`/`looksRepetitive` read `reasoning`/`content` only,
+//     never the accumulated `tool_calls[].function.arguments`.
+// The guard below is therefore UNCONDITIONAL (not `stallMs`-gated: coding turns
+// carry no `streamStallMs` in their profile, and the incident class is
+// token-live anyway). Two probes, complementary:
+//   1. REPETITION — the reasoning detector mirrored onto one slot's accumulated
+//      arguments (tail unit × occurrences in the tail window), gated to the
+//      small-schema metadata tools ONLY. Content tools (update_canvas / write_file /
+//      apply_patch …) legitimately carry repetitive bulk text — padding runs, divider
+//      lines, identical fixture rows (the a63a0c1f suite streams an update_canvas
+//      whose content is 'x'.repeat(2048)) — so cutting one mid-stream on repetition
+//      would re-create defect 2 of a63a0c1f; they are bounded by the hard ceiling
+//      instead. The repeating unit must also carry JSON/code structure, so padding
+//      can never trip the probe.
+//   2. CEILING — a hard per-slot byte cap. Tool-aware: `update_plan`'s schema is
+//      3–8 small steps (a legitimate payload is a few KB), so it gets a 128 KB
+//      ceiling ~30× above its real maximum; every other tool gets 2 MB — above the
+//      largest legitimate single-call argument we could ground (update_canvas's
+//      400 000-char content cap, ~800 KB in the JSON-escaped worst case) with
+//      headroom. Catches non-repeating runaway garbage.
+// On a trip the stream is destroyed at once, the turn ends `finishReason:
+// 'repetition'` (the agent loop's existing bounded nudge-and-retry lane — the
+// garbage turn is never recorded or dispatched), and a warn line names the trip.
+// Env: TOOL_ARG_RUNAWAY_GUARD_DISABLED=1 restores the unguarded path exactly;
+// TOOL_ARG_MAX_BYTES / TOOL_ARG_SMALL_MAX_BYTES tune the ceilings (ops knob).
+export const TOOL_ARG_REPEAT_UNIT_CHARS = 200;
+export const TOOL_ARG_REPEAT_WINDOW_CHARS = 24_000;
+export const TOOL_ARG_REPEAT_MIN_OCCURRENCES = 6;
+export const TOOL_ARG_REPEAT_CHECK_EVERY_CHARS = 2_000;
+/** A repeating unit must carry JSON/code STRUCTURE to count as a model loop — padding
+ *  runs ('x'×2048 canvas content, '---' dividers) are legitimate, never a loop. */
+const TOOL_ARG_STRUCT_DELIM_RE = /[{}\[\]":,]/;
+/** Pure + exported for unit tests: would ONE tool-call argument payload's tail
+ *  repeat like a degenerating model? Same shape as looksReasoningLoop. */
+export function looksToolArgLoop(args: string): boolean {
+  const unit = args.slice(-TOOL_ARG_REPEAT_UNIT_CHARS);
+  if (unit.length < TOOL_ARG_REPEAT_UNIT_CHARS || unit.trim().length < 24) return false;
+  // Ticket 9bb2a74f false-positive class, pinned by the a63a0c1f suite: LEGITIMATE
+  // tool payloads contain padding-shaped runs (update_canvas content 'x'.repeat(2048),
+  // markdown '---' dividers, indentation). A repeating unit with NO JSON/code
+  // delimiter in it is padding, not a degenerating model — only a STRUCTURED unit
+  // (a JSON fragment like the incident's '"steps":[{"text":"…') counts as a loop.
+  if (!TOOL_ARG_STRUCT_DELIM_RE.test(unit)) return false;
+  const window = args.slice(-TOOL_ARG_REPEAT_WINDOW_CHARS);
+  let count = 0, idx = 0;
+  while ((idx = window.indexOf(unit, idx)) !== -1) { count++; idx += unit.length; }
+  return count >= TOOL_ARG_REPEAT_MIN_OCCURRENCES;
+}
+
+/** Small-schema metadata tools whose legitimate arguments are a few KB at most.
+ *  Kept deliberately short — every entry must have a schema-bounded payload. */
+export const TOOL_ARG_SMALL_TOOLS: ReadonlySet<string> = new Set(['update_plan']);
+export const TOOL_ARG_MAX_BYTES_DEFAULT = 2 * 1024 * 1024;        // 2 MB — any tool
+export const TOOL_ARG_SMALL_MAX_BYTES_DEFAULT = 128 * 1024;       // 128 KB — small-schema tools
+/** The ceiling for one tool call's accumulated argument bytes. `name` may still
+ *  be '' (the name fragment has not arrived) — an unnamed call gets the
+ *  generous general ceiling, never the small one. */
+export function toolArgCeilingFor(name: string, general: number, small: number): number {
+  return name && TOOL_ARG_SMALL_TOOLS.has(name) ? small : general;
+}
+/** Ticket 9bb2a74f env knobs (per-turn read): the kill switch and the two
+ *  ceilings. Invalid/absent values fall back to the defaults. */
+export function toolArgLimits(env: NodeJS.ProcessEnv = process.env): { general: number; small: number; disabled: boolean } {
+  if (env.TOOL_ARG_RUNAWAY_GUARD_DISABLED === '1') return { general: Infinity, small: Infinity, disabled: true };
+  const num = (raw: string | undefined, dflt: number) => {
+    const n = Number(raw);
+    return raw !== undefined && String(raw).trim() !== '' && Number.isFinite(n) && n > 0 ? Math.floor(n) : dflt;
+  };
+  return { general: num(env.TOOL_ARG_MAX_BYTES, TOOL_ARG_MAX_BYTES_DEFAULT), small: num(env.TOOL_ARG_SMALL_MAX_BYTES, TOOL_ARG_SMALL_MAX_BYTES_DEFAULT), disabled: false };
 }
 
 // createThinkRouter moved to ./think-router (2026-10-04) — re-exported for existing importers.
@@ -2545,15 +2636,18 @@ async function runModelTurnUntraced(
     firstByteCtl.signal.addEventListener('abort', () => { try { abort.abort(); } catch { /* ignore */ } }, { once: true });
   }
 
-  const postTurn = (body: any) => axios.post(provider.url, body, {
-    // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
-    // header — "Bearer undefined" can trip servers that do check auth.
-    headers: { ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}), 'Content-Type': 'application/json' },
-    // Stall mode: the wait for the headers is a stall too (no token yet) — never shorter than today's bound.
-    timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
-    responseType: 'stream',
-    signal: abort.signal,
-  });
+  const postTurn = (body: any) => {
+    assertSovereignProviderAllowed(provider, 'runModelTurn');
+    return axios.post(provider.url, body, {
+      // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
+      // header — "Bearer undefined" can trip servers that do check auth.
+      headers: { ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}), 'Content-Type': 'application/json' },
+      // Stall mode: the wait for the headers is a stall too (no token yet) — never shorter than today's bound.
+      timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
+      responseType: 'stream',
+      signal: abort.signal,
+    });
+  };
 
   let response;
   try {
@@ -3016,6 +3110,22 @@ async function runModelTurnUntraced(
     // retransmitting gateway must not fire a mutating call twice. Logged so the
     // drop is observable, never silent.
     let toolAccDuplicates = 0;
+    // Ticket 9bb2a74f: the runaway tool-call argument guard state. `lastToolArgRepCheck`
+    // throttles the repetition probe to one pass per TOOL_ARG_REPEAT_CHECK_EVERY_CHARS of
+    // accumulated argument bytes; `toolArgLimitsNow` is read ONCE per turn (env knobs are
+    // turn-scoped, not fragment-scoped). The durable guard row goes through the same
+    // dynamic import as every other metric write in this file (loop-metrics.service pulls
+    // config/database — it must not load at module import).
+    let lastToolArgRepCheck = 0;
+    const toolArgLimitsNow = toolArgLimits();
+    const recordToolArgGuardCut = (slot: number, tool: string, reason: 'repetition' | 'ceiling', ceiling: number, argsChars: number, fragments: number) => {
+      void import('../platform/loop-metrics.service')
+        .then((lm) => lm.recordLoopMetric({
+          kind: lm.LOOP_METRIC_KINDS.TOOL_ARG_RUNAWAY_GUARD,
+          meta: { seam: 'tool_arg_runaway_guard', state: 'cut', slot, tool: tool || null, reason, ...(reason === 'ceiling' ? { ceiling } : {}), argsChars, fragments, model: provider.model },
+        }))
+        .catch(() => { /* telemetry never breaks a turn */ });
+    };
 
     // Route GLM's leading <think>…</think> (streamed inside content) to `reasoning`.
     const thinkRouter = createThinkRouter(provider.model, {
@@ -3504,6 +3614,56 @@ async function runModelTurnUntraced(
                 // not re-count here or every byte lands twice and droppedBytes
                 // reads negative.
                 toolAcc[idx].args = appendArgumentsFragment(toolAcc[idx].args, tc.function.arguments);
+                // Ticket 9bb2a74f — the ARGUMENT-side runaway guard. The
+                // stall watchdog counts THIS delta as liveness and
+                // looksReasoningLoop reads `reasoning` only, so a degenerating
+                // stream (5.35 MB / 68 149 fragments of malformed update_plan
+                // JSON, 63 min) hung the worker with no countermove. Two
+                // probes, both UNCONDITIONAL (not stallMs-gated — coding turns
+                // carry no streamStallMs and the incident class is token-live):
+                //   REPETITION: the reasoning detector mirrored onto this
+                //     slot's accumulated args, throttled like reasoningLooping;
+                //   CEILING: a hard byte cap on the slot's args — tool-aware
+                //     (update_plan's small schema gets 128 KB, anything else
+                //     2 MB, both env-tunable / killable).
+                // On a trip the stream is destroyed and the turn ends
+                // finishReason:'repetition' — the agent loop's EXISTING bounded
+                // nudge-and-retry lane (agent.ts) — so the garbage payload is
+                // never recorded or dispatched and the worker is never wedged.
+                if (!toolArgLimitsNow.disabled) {
+                  const slotArgs = toolAcc[idx].args;
+                  const ceiling = toolArgCeilingFor(toolAcc[idx].name, toolArgLimitsNow.general, toolArgLimitsNow.small);
+                  const overCeiling = slotArgs.length > ceiling;
+                  // The REPETITION probe runs ONLY on small-schema metadata tools.
+                  // Rationale, from the a63a0c1f suite's live payload: CONTENT tools
+                  // (update_canvas / write_file / apply_patch …) legitimately carry
+                  // bulk text whose repetition is legal (padding runs, divider lines,
+                  // identical fixture rows) — cutting one mid-stream is exactly defect
+                  // 2 of a63a0c1f. They are bounded by the hard general ceiling (2 MB)
+                  // instead. Metadata tools (update_plan) have schema-bounded payloads
+                  // where byte-identical repetition IS degenerate by construction.
+                  // Throttle mirrors reasoningLooping(): the watermark advances whenever
+                  // a probe RUNS (not only when it fires).
+                  const repetitionEligible = !!toolAcc[idx].name && TOOL_ARG_SMALL_TOOLS.has(toolAcc[idx].name);
+                  const probeDue = repetitionEligible && slotArgs.length - lastToolArgRepCheck >= TOOL_ARG_REPEAT_CHECK_EVERY_CHARS;
+                  if (probeDue) lastToolArgRepCheck = slotArgs.length;
+                  const repeating = probeDue && looksToolArgLoop(slotArgs);
+                  if (overCeiling || repeating) {
+                    finishReason = 'repetition';
+                    logger.warn(`tool-call stream [${provider.model}]: RUNAWAY-ARG-GUARD cut the stream — slot ${idx} (${toolAcc[idx].name || '(unnamed)'}): ${repeating ? `argument repetition (${slotArgs.length} chars accumulated, tail unit repeating ${TOOL_ARG_REPEAT_MIN_OCCURRENCES}×)` : `argument ceiling exceeded (${slotArgs.length} > ${ceiling} bytes)`} (ticket 9bb2a74f; TOOL_ARG_RUNAWAY_GUARD_DISABLED=1 restores the unguarded path). Cut at fragment ${deltaArgFragments} of the turn.`, { source: 'run-model-turn', model: provider.model });
+                    recordToolArgGuardCut(idx, toolAcc[idx].name, repeating ? 'repetition' : 'ceiling', ceiling, slotArgs.length, deltaArgFragments);
+                    // Same turn end as the reasoning-loop twin: destroy + finish()
+                    // resolves the turn with finishReason 'repetition' — the agent
+                    // loop's bounded nudge-and-retry lane (agent.ts) drops the
+                    // garbage tool calls WITHOUT dispatching or recording them and
+                    // re-requests the turn. A reject here would instead land in the
+                    // generic model-error lane (no nudge, and an untagged turn-failure
+                    // warn the log-signal sweep would file as a framework fault).
+                    try { stream.destroy(); } catch { /* already closing */ }
+                    finish();
+                    return;
+                  }
+                }
               }
             }
           }

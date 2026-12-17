@@ -38,6 +38,7 @@ import {
   buildSectionAwareChunkContext,
 } from './memory/doc-outline.service';
 import { filterCrossProjectEnabledIds } from './memory/memory-access';
+import { assertSovereignUrlAllowed, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
 
 // SOTA calibrated cross-project RAG relevance gates (No-Answer Gate + Score-Cliff Autocut):
 // Prevent unrelated plain/cross-project KB chunks from leaking into chats when
@@ -129,6 +130,7 @@ function toFallbackRetrievedChunk(candidate: any): RetrievedChunk {
 
 // Alibaba DashScope — RAG embeddings (text-embedding-v4) + rerank (gte-rerank), open-source only
 const DASHSCOPE_API_KEY = process.env.DASHSCOPE_API_KEY;
+const activeDashscopeKey = (): string | undefined => (sovereignStrictMode() ? undefined : DASHSCOPE_API_KEY);
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -404,8 +406,10 @@ export async function embedTexts(
   // exact fix (assign the Embeddings seat or set DASHSCOPE_API_KEY) so
   // callers, logs and document.status rows say "not configured", never
   // "Request failed with status code 401".
-  if (!DASHSCOPE_API_KEY) {
-    throw new Error('no embeddings backend configured on this instance — set DASHSCOPE_API_KEY or assign a custom endpoint to the Embeddings seat (Account → Admin → Endpoints → Model roles)');
+  if (!activeDashscopeKey()) {
+    throw new Error(sovereignStrictMode()
+      ? sovereignStrictRefusalMessage('embeddings', `built-in DashScope ${DASHSCOPE_EMBEDDING_MODEL}`)
+      : 'no embeddings backend configured on this instance — set DASHSCOPE_API_KEY or assign a custom endpoint to the Embeddings seat (Account → Admin → Endpoints → Model roles)');
   }
   const spec = `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`;
   const t0 = Date.now();
@@ -576,7 +580,7 @@ export async function embedTextsForSpec(
   if (spec === `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`) {
     const { resolveRegistryModel } = await import('./model-endpoints/model-endpoints.service');
     void resolveRegistryModel;
-    if (DASHSCOPE_API_KEY) {
+    if (activeDashscopeKey()) {
       const pinnedAttempts: RagAttempt[] = [];
       const rolled = (a: EmbedAttemptNote) => {
         pinnedAttempts.push({ spec, ok: a.ok, ms: a.ms, errorKind: a.errorKind, status: a.status, leg: a.leg, callId: a.callId, callIdEcho: a.callIdEcho, abort: a.abort, bucket });
@@ -675,11 +679,14 @@ async function embedTextsCustom(
       onAttempt?.({ ok: false, ms: 0, batch: b, chars, errorKind: 'timeout', abort: 'caller_timeout' });
       throw err;
     }
-    const post = (withDims: boolean, budgetMs: number, callId: string) => axios.post(target.url, {
-      input: batch,
-      model: target.model,
-      ...(withDims ? { dimensions: EMBEDDING_DIMS } : {}),
-    }, { headers: { ...headers, [LITELLM_CALL_ID_HEADER]: callId }, timeout: budgetMs });
+    const post = (withDims: boolean, budgetMs: number, callId: string) => {
+      assertSovereignUrlAllowed(target.url, 'rag.embedTextsCustom');
+      return axios.post(target.url, {
+        input: batch,
+        model: target.model,
+        ...(withDims ? { dimensions: EMBEDDING_DIMS } : {}),
+      }, { headers: { ...headers, [LITELLM_CALL_ID_HEADER]: callId }, timeout: budgetMs });
+    };
     // ATTEMPT-LEVEL BOUND: the call's remaining budget caps the attempt, but so
     // does EMBED_ATTEMPT_TIMEOUT_MS — a hung request must not be allowed to eat
     // a whole 30 s call budget. One bounded retry follows a timeout only (the
@@ -809,6 +816,8 @@ async function embedTextsDashscope(
       const callId = randomUUID();
       const a0 = Date.now();
       try {
+        assertSovereignUrlAllowed(DASHSCOPE_EMBEDDING_URL, 'rag.embedTextsDashscope');
+        const dsKey = activeDashscopeKey();
         response = await axios.post(
           DASHSCOPE_EMBEDDING_URL,
           {
@@ -818,7 +827,7 @@ async function embedTextsDashscope(
           },
           {
             headers: {
-              'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
+              'Authorization': `Bearer ${dsKey}`,
               'Content-Type': 'application/json',
               [LITELLM_CALL_ID_HEADER]: callId,
             },
@@ -894,7 +903,7 @@ async function embedTextsDashscope(
  * memory-embed-backfill gate).
  */
 export async function embeddingsBackendConfigured(): Promise<boolean> {
-  if (DASHSCOPE_API_KEY) return true;
+  if (activeDashscopeKey()) return true;
   try {
     return !!(await roleEndpointTarget('embeddings', '/embeddings'));
   } catch {
@@ -2001,9 +2010,12 @@ export function ladderRungBudgets(budgetMs: number, rungs: number): number[] {
   return [first, ...Array.from({ length: rungs - 1 }, (_, i) => base + (i < spare ? 1 : 0))];
 }
 
-const dashscopeRerankTarget = (): RagTarget | null => DASHSCOPE_API_KEY
-  ? { url: DASHSCOPE_RERANK_URL, model: DASHSCOPE_RERANK_MODEL, apiKey: DASHSCOPE_API_KEY, spec: `dashscope:${DASHSCOPE_RERANK_MODEL}`, matryoshka: false }
-  : null;
+const dashscopeRerankTarget = (): RagTarget | null => {
+  const dsKey = activeDashscopeKey();
+  return dsKey
+    ? { url: DASHSCOPE_RERANK_URL, model: DASHSCOPE_RERANK_MODEL, apiKey: dsKey, spec: `dashscope:${DASHSCOPE_RERANK_MODEL}`, matryoshka: false }
+    : null;
+};
 
 /**
  * True when SOME reranker can run: the instance's `rerank` role override, or
@@ -2011,7 +2023,7 @@ const dashscopeRerankTarget = (): RagTarget | null => DASHSCOPE_API_KEY
  * Edge box with a custom reranker (and no DASHSCOPE_API_KEY) still reranks.
  */
 async function rerankAvailable(): Promise<boolean> {
-  if (DASHSCOPE_API_KEY) return true;
+  if (activeDashscopeKey()) return true;
   return !!(await roleEndpointTarget('rerank', '/rerank'));
 }
 

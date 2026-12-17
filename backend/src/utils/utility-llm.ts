@@ -30,11 +30,13 @@
 import axios from 'axios';
 import logger from '../utils/logger';
 import { telemetryActive, traceModelCall, type ModelCallMeta } from './telemetry/telemetry';
+import { assertSovereignUrlAllowed, sovereignStrictMode } from '../modules/crossmodel/platform/sovereign-strict';
 
 // ── Primary: DeepSeek V4.1 Flash (direct API) ────────────────────────────────
 
 const DEEPSEEK_API_KEY  = process.env.DEEPSEEK_API_KEY;
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/chat/completions';
+const activeDeepseekKey = (): string | undefined => (sovereignStrictMode() ? undefined : DEEPSEEK_API_KEY);
 
 // ── Schema-constrained output latch (owner gap audit #11, 2026-11-18) ────────
 // A provider leg that 400s on `response_format` (an OpenAI-compatible server
@@ -74,6 +76,7 @@ const DEEPSEEK_UTILITY_MODEL = 'deepseek-flash';
 const DASHSCOPE_API_KEY  = process.env.DASHSCOPE_API_KEY;
 const DASHSCOPE_BASE_URL = 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions';
 const DASHSCOPE_FALLBACK_MODEL = process.env.DASHSCOPE_UTILITY_MODEL || 'qwen3.6-27b';
+const activeDashscopeKey = (): string | undefined => (sovereignStrictMode() ? undefined : DASHSCOPE_API_KEY);
 
 // ── DeepSeek billing/auth latch (rollout watch 2026-09-14, 19:07Z) ─────────
 // DeepSeek answered HTTP 402 "Insufficient Balance" on every utility call —
@@ -239,11 +242,13 @@ let lastBalanceLowTicketAt = 0;
 export function __resetDeepseekBalanceProbeForTests(): void { lastBalanceLowTicketAt = 0; }
 
 export async function probeDeepSeekBalance(): Promise<string> {
-  if (!DEEPSEEK_API_KEY) return 'skipped: no DEEPSEEK_API_KEY';
+  if (sovereignStrictMode()) return 'skipped: SOVEREIGN_STRICT_MODE=1';
+  const dsKey = activeDeepseekKey();
+  if (!dsKey) return 'skipped: no DEEPSEEK_API_KEY';
   let res;
   try {
     res = await axios.get(DEEPSEEK_BALANCE_URL, {
-      headers: { Authorization: `Bearer ${DEEPSEEK_API_KEY}` },
+      headers: { Authorization: `Bearer ${dsKey}` },
       timeout: 10_000,
       validateStatus: () => true, // status handled explicitly below
     });
@@ -404,8 +409,8 @@ export function utilityLLMHealthSnapshot(): UtilityLLMHealth {
   const dualStreak = consecutiveDualFailures;
   const dsLatched = deepseekBillingLatched();
   const ovLatched = utilityOverrideLatched();
-  const dsKey = Boolean(DEEPSEEK_API_KEY);
-  const dqKey = Boolean(DASHSCOPE_API_KEY);
+  const dsKey = Boolean(activeDeepseekKey());
+  const dqKey = Boolean(activeDashscopeKey());
   const parts: string[] = [];
   parts.push(`dual-provider failure streak ${dualStreak} (consecutive utilityChat calls where every leg failed)`);
   parts.push(`DeepSeek leg ${dsLatched ? 'LATCHED OFF (billing/auth 401/402/403 — see the PROVIDER BILLING OUTAGE ticket)' : dsKey ? 'active' : 'unconfigured (DEEPSEEK_API_KEY not set)'}`);
@@ -552,9 +557,13 @@ export async function utilityLLM(
   const temperature = options?.temperature ?? 0.3;
   const timeout = options?.timeout || 20000;
 
-  if (!DEEPSEEK_API_KEY) {
-    throw new Error('DEEPSEEK_API_KEY not set — utility LLM unavailable');
+  const dsKey = activeDeepseekKey();
+  if (!dsKey) {
+    throw new Error(sovereignStrictMode()
+      ? 'SOVEREIGN_STRICT_MODE=1 — built-in DeepSeek utility LLM disabled'
+      : 'DEEPSEEK_API_KEY not set — utility LLM unavailable');
   }
+  assertSovereignUrlAllowed(DEEPSEEK_BASE_URL, 'utilityLLM');
 
   let response: any;
   const rf = responseFormatExtra('deepseek', options);
@@ -586,7 +595,7 @@ export async function utilityLLM(
       ...(rf ?? {}),
     }, {
       headers: {
-        Authorization: `Bearer ${DEEPSEEK_API_KEY}`,
+        Authorization: `Bearer ${dsKey}`,
         'Content-Type': 'application/json',
       },
       timeout,
@@ -604,7 +613,7 @@ export async function utilityLLM(
           model, messages, max_tokens: maxTokens, temperature, stream: false,
           thinking: { type: options?.thinking ? 'enabled' : 'disabled' },
           ...(options?.thinking && utilityThinkingEffort() ? { reasoning_effort: utilityThinkingEffort() } : {}),
-        }, { headers: { Authorization: `Bearer ${DEEPSEEK_API_KEY}`, 'Content-Type': 'application/json' }, timeout });
+        }, { headers: { Authorization: `Bearer ${dsKey}`, 'Content-Type': 'application/json' }, timeout });
       } catch (err2: any) {
         throw new Error(`DeepSeek ${model} HTTP ${err2.response?.status || 'N/A'}: ${err2.response?.data?.error?.message || err2.response?.data?.message || err2.message}`);
       }
@@ -796,7 +805,7 @@ async function utilityChatUntraced(
         // override burned the caller's entire deadline before the built-in chain
         // ever ran, so the designed failover doubled worst-case latency instead
         // of rescuing it.
-        const resp = await postNonStreamingCompletion(p, payload, { timeout: utilityOverrideLegTimeout(options?.timeout || 20000, { hasBuiltInChain: Boolean(DEEPSEEK_API_KEY || DASHSCOPE_API_KEY) }) });
+        const resp = await postNonStreamingCompletion(p, payload, { timeout: utilityOverrideLegTimeout(options?.timeout || 20000, { hasBuiltInChain: Boolean(activeDeepseekKey() || activeDashscopeKey()) }) });
         const choice = resp.data?.choices?.[0];
         const answer = extractNonStreamingAnswer(choice);
         // contentOnly callers never accept reasoning as the answer; others keep
@@ -837,13 +846,18 @@ async function utilityChatUntraced(
   // them so an operator reads the failure shape without grepping logs.
   let lastDeepseekError = '';
   let lastCustomFallbackError = '';
-  let lastDashscopeError = DASHSCOPE_API_KEY ? '' : 'DashScope: DASHSCOPE_API_KEY not set (fallback unavailable)';
+  const dsKeyNow = activeDeepseekKey();
+  const dqKeyNow = activeDashscopeKey();
+  let lastDashscopeError = dqKeyNow
+    ? ''
+    : (sovereignStrictMode() ? 'DashScope: disabled by SOVEREIGN_STRICT_MODE=1' : 'DashScope: DASHSCOPE_API_KEY not set (fallback unavailable)');
   // Up to 2 extra DeepSeek attempts on model-not-found when retryNotFound is set.
   // Short backoff (1.5s, 3s) — the maintenance window is typically 30-60s and this
   // runs off the user's critical path. Non-not-found errors break out immediately.
   const maxNotFoundRetries = options?.retryNotFound ? 2 : 0;
-  const skipPrimary = deepseekBillingLatched();
-  if (skipPrimary) lastDeepseekError = `DeepSeek ${DEEPSEEK_UTILITY_MODEL}: skipped — billing/auth latch active (recent HTTP 402/401/403)`;
+  const skipPrimary = deepseekBillingLatched() || sovereignStrictMode();
+  if (sovereignStrictMode()) lastDeepseekError = `DeepSeek ${DEEPSEEK_UTILITY_MODEL}: disabled by SOVEREIGN_STRICT_MODE=1`;
+  else if (skipPrimary) lastDeepseekError = `DeepSeek ${DEEPSEEK_UTILITY_MODEL}: skipped — billing/auth latch active (recent HTTP 402/401/403)`;
   for (let attempt = 0; !skipPrimary && attempt <= maxNotFoundRetries; attempt++) {
     try {
       const result = await utilityLLM(
@@ -982,7 +996,8 @@ async function utilityChatUntraced(
     logger.warn(`utilityChat: utility_fallback leg failed (${err?.response?.status || err?.message}) — falling back to the DashScope safety net`);
   }
 
-  if (DASHSCOPE_API_KEY) {
+  if (dqKeyNow) {
+    assertSovereignUrlAllowed(DASHSCOPE_BASE_URL, 'utilityChat.dashscope');
     // 2026-07-13: honor retryNotFound on the DashScope fallback too. Previously the
     // retry-on-404 backoff only guarded the PRIMARY (DeepSeek) call — if the daily
     // ~6am UTC provider-maintenance window happened to hit DashScope (or its
@@ -1006,7 +1021,7 @@ async function utilityChatUntraced(
           // thinking on DashScope is stream-only; see the option doc).
           enable_thinking: false,
         }, {
-          headers: { Authorization: `Bearer ${DASHSCOPE_API_KEY}`, 'Content-Type': 'application/json' },
+          headers: { Authorization: `Bearer ${dqKeyNow}`, 'Content-Type': 'application/json' },
           timeout: (options?.timeout || 15000),
         });
         const fbMsg = fbResult.data?.choices?.[0]?.message ?? {};
@@ -1053,7 +1068,7 @@ async function utilityChatUntraced(
   // Total failure — every leg failed (or was unconfigured) on this call.
   noteUtilityChatTotalFailure(
     `timeout=${options?.timeout ?? 'default'} contentOnly=${!!options?.contentOnly} retryNotFound=${!!options?.retryNotFound} maxTokens=${options?.maxTokens ?? 'default'} thinking=${!!options?.thinking}`,
-    [lastDeepseekError || (DEEPSEEK_API_KEY ? 'DeepSeek: no error recorded' : 'DeepSeek: DEEPSEEK_API_KEY not set'), lastCustomFallbackError, lastDashscopeError].filter(Boolean),
+    [lastDeepseekError || (dsKeyNow ? 'DeepSeek: no error recorded' : 'DeepSeek: DEEPSEEK_API_KEY not set'), lastCustomFallbackError, lastDashscopeError].filter(Boolean),
   );
   return '';
 }
@@ -1134,7 +1149,7 @@ function refreshUtilityOverrideLatch(): void {
  */
 export function isUtilityLLMAvailable(): boolean {
   refreshUtilityOverrideLatch();
-  return Boolean(DEEPSEEK_API_KEY || DASHSCOPE_API_KEY || utilityOverrideLatch);
+  return Boolean(activeDeepseekKey() || activeDashscopeKey() || utilityOverrideLatch);
 }
 
 /**
@@ -1151,7 +1166,7 @@ export function isUtilityLLMAvailable(): boolean {
  * reclassify a configured instance as unconfigured on a transient read).
  */
 export async function utilityChainUnconfigured(): Promise<boolean> {
-  if (DEEPSEEK_API_KEY || DASHSCOPE_API_KEY) return false;
+  if (activeDeepseekKey() || activeDashscopeKey()) return false;
   refreshUtilityOverrideLatch();
   if (utilityOverrideLatch) return false;
   try {

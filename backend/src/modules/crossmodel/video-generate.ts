@@ -91,6 +91,7 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
+import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './platform/sovereign-strict';
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1';
 const ZAI_BASE_URL = 'https://api.z.ai/api/paas/v4';
@@ -446,7 +447,7 @@ async function seatChainSpecs(): Promise<{ specs: string[]; explicitSeat: boolea
     const v = String(s || '').trim();
     if (v && !prefix.includes(v)) prefix.push(v);
   }
-  const tail = VIDEO_BUILT_IN_CHAIN.filter(s => !prefix.includes(s));
+  const tail = sovereignStrictMode() ? [] : VIDEO_BUILT_IN_CHAIN.filter(s => !prefix.includes(s));
   return { specs: [...prefix, ...tail], explicitSeat, prefixCount: prefix.length };
 }
 
@@ -469,7 +470,11 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
   }
   const builtIn = VIDEO_BUILT_INS[spec];
   if (builtIn) {
-    const apiKey = (process.env[builtIn.envKey] || '').trim();
+    if (sovereignStrictMode()) {
+      skipped.push(`${spec} blocked by SOVEREIGN_STRICT_MODE=1`);
+      return null;
+    }
+    const apiKey = (externalProviderEnvKey(builtIn.envKey) || '').trim();
     if (!apiKey) { skipped.push(`${spec} needs ${builtIn.envKey}`); return null; }
     return {
       spec, model: spec, provider: builtIn.provider, apiKey, animate: builtIn.animate, sizes: builtIn.sizes,
@@ -506,6 +511,11 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
     if (reg.video !== true) {
       logger.warn(`video-generate: "${spec}" is registered but not flagged [video] — skipping this leg`);
       skipped.push(`"${spec}" is not flagged [video]`);
+      return null;
+    }
+    const videosBase = reg.videosUrl ?? reg.baseUrl;
+    if (sovereignStrictMode() && isExternalThirdPartyVendorUrl(videosBase)) {
+      skipped.push(`"${spec}" blocked by SOVEREIGN_STRICT_MODE=1 (external vendor host)`);
       return null;
     }
     const perModelMs = reg.videoTimeoutMs && reg.videoTimeoutMs > 0 ? reg.videoTimeoutMs : undefined;

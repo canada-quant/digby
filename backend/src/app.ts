@@ -47,6 +47,7 @@ import canvasRoutes from './modules/crossmodel/canvas.routes';
 import cappedCheckoutRoutes from './modules/crossmodel/commerce/capped-checkout.routes';
 import taskBoardRoutes from './modules/crossmodel/task-board/task-board.routes';
 import homePanelsRoutes from './modules/crossmodel/home-panels/home-panels.routes';
+import { sovereignStrictMode } from './modules/crossmodel/platform/sovereign-strict';
 import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/crossmodel/push-triggers/event-watch.routes';
 import { userMcpOAuthAuthedRoutes, userMcpOAuthOpenRoutes } from './modules/crossmodel/user-mcp/user-mcp.routes';
 import codingRoutes from './modules/crossmodel/coding/coding.routes';
@@ -269,6 +270,7 @@ const healthPayload = (health: Awaited<ReturnType<typeof buildHealthResponse>>) 
   redis: health.redis,
   uptime: health.uptime,
   inflightRuns: health.inflightRuns,
+  ...(sovereignStrictMode() ? { sovereignStrict: true } : {}),
   ...(isProdInstance() ? {} : { revision: health.revision, apiPrefixes: API_PREFIXES }),
 });
 

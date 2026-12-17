@@ -46,7 +46,7 @@ import { assertUserMcpUrl, McpUrlError, redactMcpUrl } from './url-guard';
 import { connectMcp, probeMcpServer, McpClientError, toMcpClientError, type McpConnection, type McpProbeResult, type McpServerTarget, type McpTransportPref } from './mcp-client';
 import {
   type CachedMcpTool, type DoctrineServer, type McpErrorClassLite, type McpHealthStatus,
-  buildUserMcpDoctrine, callTimeoutMs, exposedToolNames, filterAllowedUserMcpTools, formatCallContent, functionSchemaFor,
+  buildUserMcpDoctrine, callTimeoutMs, exposedToolNames, filterAllowedUserMcpTools, formatCallContent, frameUntrustedMcpOutput, functionSchemaFor,
   maxServersPerUser, maxToolsPerServer, maxToolsTotal, nextHealth, offersTools, probeTimeoutMs,
   scrubSecrets, toCachedTool, uniqueSlug, userMcpDisabled,
 } from './user-mcp-tools';
@@ -58,8 +58,9 @@ import {
 } from './user-mcp.store';
 import { templateById, materializeLocalArgs, LOCAL_PLACEHOLDER_RE, type McpServerTemplate } from './user-mcp-templates';
 import { automationProvider, bridgeCachedTool, normalizeNodeRedPrefix, resolveBridgeEndpoint, type AutomationProviderId } from './automation-bridge';
-import { validateArgs } from './json-schema-lite';
+import { stripNonNullableOptionalNulls, validateArgs } from './json-schema-lite';
 import { airgapMode, downloadsAtRuntime } from '../connectors/airgap';
+import { detectSoftToolError } from '../coding/tool-error-detect';
 
 // ── View models ──────────────────────────────────────────────────────────────
 
@@ -969,7 +970,8 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       });
     }
     const secrets = [sec.authValue, sec.url];
-    const callArgs = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
+    const rawCallArgs = args && typeof args === 'object' && !Array.isArray(args) ? args as Record<string, unknown> : {};
+    const callArgs = stripNonNullableOptionalNulls(tool.inputSchema, rawCallArgs);
     // AGT-7: a bridged flow runs real automation — its arguments are checked
     // against the flow's own input schema BEFORE anything reaches the tool.
     if (s.bridge) {
@@ -1021,12 +1023,13 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       // The server answered: transport-healthy whatever the tool said.
       void recordCallOutcome(s, true);
       const body = scrubSecrets(formatCallContent(result), secrets);
-      if (result.isError) {
+      const softErr = !result.isError ? detectSoftToolError(body) : null;
+      if (result.isError || softErr?.isSoftError) {
         telemetry(false, 'tool_error');
-        return `[MCP · ${s.name} · ${tool.name} — the TOOL reported an error]\n${body}`;
+        return frameUntrustedMcpOutput(body, { serverName: s.name, toolName: tool.name, kind: 'tool_error' });
       }
       telemetry(true, null);
-      return `[MCP · ${s.name} · ${tool.name}]\n${body}`;
+      return frameUntrustedMcpOutput(body, { serverName: s.name, toolName: tool.name, kind: 'result' });
     } catch (err) {
       const e = err instanceof McpClientError ? err : toMcpClientError(err);
       conns.delete(s.id);
@@ -1034,7 +1037,7 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       if (e.kind === 'rpc') {
         void recordCallOutcome(s, true);
         telemetry(false, 'rpc');
-        return `[MCP · ${s.name} · ${tool.name} — the server rejected the call]\n${scrubSecrets(e.message, secrets)}`;
+        return frameUntrustedMcpOutput(scrubSecrets(e.message, secrets), { serverName: s.name, toolName: tool.name, kind: 'rpc_error' });
       }
       runFailures.set(s.id, (runFailures.get(s.id) ?? 0) + 1);
       void recordCallOutcome(s, false, scrubSecrets(e.message, secrets), e.kind as McpErrorClassLite);

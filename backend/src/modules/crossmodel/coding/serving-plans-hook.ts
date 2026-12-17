@@ -25,6 +25,8 @@
  * admin touches the panel.
  */
 
+import { sovereignStrictMode } from '../platform/sovereign-strict';
+
 export interface ServingPlanProviderRef {
   apiKey?: string;
   envKey?: string;
@@ -162,6 +164,7 @@ function impl(): ServingPlansHooks {
 /** The resolution seam: re-key a built-in provider per the ladder, or return
  *  it unchanged when the ladder is dark/unregistered/failed. Never throws. */
 export async function servingPlanApply<T extends ServingPlanProviderRef>(p: T): Promise<T> {
+  if (sovereignStrictMode()) return p;
   try {
     return await impl().applyToProvider(p);
   } catch {
@@ -172,6 +175,7 @@ export async function servingPlanApply<T extends ServingPlanProviderRef>(p: T): 
 /** The agent flip lane: the SAME provider re-keyed to the other leg, or null
  *  when the ladder does not apply (then the existing fallback lanes stand). */
 export async function servingPlanRetry<T extends ServingPlanProviderRef>(p: T, failure: ServingPlanFailureReport): Promise<T | null> {
+  if (sovereignStrictMode()) return null;
   try {
     return await impl().retryProvider(p, failure);
   } catch {
@@ -317,6 +321,7 @@ export async function servingPlanRegistryDirectLeg(
   spec: string | undefined | null,
   opts?: { localHoldUntil?: number | null },
 ): Promise<PlanRowDirectLegRef | null> {
+  if (sovereignStrictMode()) return null;
   if (!spec || !spec.includes(':')) return null;
   if (servingPlanRowDirectLatched(spec)) return null;
   try {

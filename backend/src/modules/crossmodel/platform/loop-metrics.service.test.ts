@@ -542,6 +542,10 @@ describe('LOOP_METRIC_KINDS', () => {
       // resume is measurable in prod instead of only a container log line.
       WEB_SERP_RESUME: 'web_serp_resume',
       TOOL_BATCH_CAP: 'tool_batch_cap',
+      // ONE row per runaway tool-call argument guard CUT in runModelTurn —
+      // meta { seam, state:'cut', slot, tool, reason:'repetition'|'ceiling',
+      // argsChars, fragments, model }.
+      TOOL_ARG_RUNAWAY_GUARD: 'tool_arg_runaway_guard',
       // ticket efdb3d31 (2026-10-29): OBSERVE-ONLY finalize-seam diagnosis for
       // the "Unexpected end of JSON input" drop class.
       TOOL_CALL_FINALIZE: 'tool_call_finalize',
