@@ -107,8 +107,8 @@ done
 # Failures count (401); from the 4th the account cools down 2^(n-4) s, so the
 # next attempt is refused (429). A store that errored would FAIL OPEN: no 429.
 [ -n "$locked" ] && [ "$locked" -ge 4 ] || fail "no lockout after repeated failures (the store failed open?): $(body)"
-grep -q 'Too many failed login attempts' /tmp/$n.body || fail "lockout message: $(body)"
-wait_s=$(body | sed -n 's/.*Try again in \([0-9]*\) seconds.*/\1/p'); wait_s=${wait_s:-1}
+grep -Eq 'Too many failed (login|sign-in) attempts' /tmp/$n.body || fail "lockout message: $(body)"
+wait_s=$(body | sed -n 's/.*Try again in \([0-9]*\) seconds\?.*/\1/p'); wait_s=${wait_s:-1}
 r2=$(limit_left wrong-x)
 [ -n "$r1" ] && [ -n "$r2" ] && [ "$r2" -lt "$r1" ] || fail "the auth rate limiter does not count ($r1 -> $r2)"
 sleep $((wait_s + 2)) # the cooldown key's TTL expires
