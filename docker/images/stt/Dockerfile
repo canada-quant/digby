@@ -35,6 +35,9 @@ ARG PY_EXPORT_IMAGE=python:3.12-slim-bookworm
 ARG PARAKEET_REPO=https://github.com/achetronic/parakeet.git
 ARG PARAKEET_COMMIT=ad88abbf50d3b5a14b140663d41e82ffcd782d5a
 ARG ONNXRUNTIME_VERSION=1.25.1
+# Pin PyTorch to 2.15.0: PyTorch 2.16+ removed torch.jit.script, which NeMo ASR export imports.
+ARG TORCH_VERSION=2.15.0
+ARG TORCHAUDIO_VERSION=2.11.1
 ARG SILERO_VAD_VERSION=v6.2.1
 ARG SILERO_VAD_SHA256=1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3
 # 3D-Speaker CAM++ zh/en "common advanced" speaker embedding (Apache-2.0,
@@ -61,12 +64,14 @@ FROM ${PY_EXPORT_IMAGE} AS models
 ARG SILERO_VAD_VERSION
 ARG SILERO_VAD_SHA256
 ARG ONNXRUNTIME_VERSION
+ARG TORCH_VERSION
+ARG TORCHAUDIO_VERSION
 COPY --from=src /src/export/asr /export/asr
 RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
     apt-get update; apt-get install -y --no-install-recommends ca-certificates curl build-essential; \
     if [ -s /run/secrets/extra_ca ]; then cp /run/secrets/extra_ca /usr/local/share/ca-certificates/digby-build-extra.crt; update-ca-certificates; export PIP_CERT=/etc/ssl/certs/ca-certificates.crt REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt; fi; \
     python -m venv /venv; \
-    /venv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch torchaudio; \
+    /venv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==${TORCH_VERSION}" "torchaudio==${TORCHAUDIO_VERSION}"; \
     /venv/bin/pip install --no-cache-dir -r /export/asr/requirements.txt; \
     /venv/bin/python /export/asr/export.py --out /out/asr --device cpu; \
     mkdir -p /models/asr/int8 /models/vad; \
