@@ -136,7 +136,7 @@ export function SchedulesTab() {
                   {s.kind === 'recurring' && s.projectedDailyFirings != null && (
                     <span
                       className={`text-[10px] ${s.projectedDailyFirings >= 48 ? 'font-medium text-warn-ink' : 'text-muted-foreground'}`}
-                      title={`Cadence math (ticket 2694a581): ~${s.projectedDailyFirings} firings/day — the default schedule cap is 48/day per chat (a per-chat grant may raise it). One-shot schedules and hook wakes share that counter.`}
+                      title={`Cadence math: ~${s.projectedDailyFirings} firings/day — the default schedule cap is 48/day per chat (a per-chat grant may raise it). One-shot schedules and hook wakes share that counter.`}
                     >
                       ≈{s.projectedDailyFirings}/day{s.projectedDailyFirings >= 48 ? ' ⚠' : ''}
                     </span>
@@ -144,7 +144,7 @@ export function SchedulesTab() {
                   {s.kind === 'recurring' && s.clockDriftMinutes != null && s.clockDriftMinutes !== 0 && (
                     <span
                       className="text-[10px] font-medium text-warn-ink"
-                      title={`Clock drift (ticket 903249e5): this ${Math.round((s.intervalSec ?? 0) / 60)}-min cadence is not day-aligned — each firing lands ${Math.abs(s.clockDriftMinutes)} min ${s.clockDriftMinutes < 0 ? 'EARLIER' : 'LATER'} than the last, so the firing time marches around the clock (a "daily" digest will NOT stay at one time of day). For a fixed time of day, use a whole-day cadence (1440 min).${s.projectedNextFirings?.length ? ` Projected next firings: ${s.projectedNextFirings.join(' · ')}.` : ''}`}
+                      title={`Clock drift: this ${Math.round((s.intervalSec ?? 0) / 60)}-min cadence is not day-aligned — each firing lands ${Math.abs(s.clockDriftMinutes)} min ${s.clockDriftMinutes < 0 ? 'EARLIER' : 'LATER'} than the last, so the firing time marches around the clock (a "daily" digest will NOT stay at one time of day). For a fixed time of day, use a whole-day cadence (1440 min).${s.projectedNextFirings?.length ? ` Projected next firings: ${s.projectedNextFirings.join(' · ')}.` : ''}`}
                     >
                       ⚠ drift {s.clockDriftMinutes > 0 ? '+' : ''}{s.clockDriftMinutes}m/firing
                     </span>

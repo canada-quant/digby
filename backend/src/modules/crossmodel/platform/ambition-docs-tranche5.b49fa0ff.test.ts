@@ -157,8 +157,8 @@ describe('ambition map tranche 5 · C4 — DEPTH doc "Choosing a default depth" 
     expect(DEPTH).toContain('that is the only depth control');
     // Ticket c99b404a (2026-10-27): the Account → Advanced TAB was removed
     // outright — the section records the removal instead of pointing at it.
-    expect(DEPTH).toContain('was removed outright on');
-    expect(DEPTH).toContain('ticket c99b404a');
+    expect(DEPTH).toContain('was removed outright on 27 October 2026');
+    expect(DEPTH).not.toMatch(/ticket [0-9a-f]{8}/i);
   });
 
   it('the doc carries the live "no depth setting" copy, cross-anchored to the platform-identity constant', () => {

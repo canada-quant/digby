@@ -171,7 +171,7 @@ const ALLOWLIST = [
     source: 'docs/DEPTH_AND_DIG_DEEPER.md',
     slug: 'depth',
     category: 'Using Digby',
-    description: 'How deep Digby thinks per message: the Checked / Updated pill, "Dig deeper", and why there is no depth setting (the old Advanced tab was removed 2026-10-27, ticket c99b404a).',
+    description: 'How deep Digby thinks per message: the Checked / Updated pill, "Dig deeper", and why there is no depth setting.',
   },
   {
     source: 'docs/INLINE_CHARTS.md',

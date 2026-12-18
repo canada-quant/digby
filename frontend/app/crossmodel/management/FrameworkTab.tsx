@@ -245,11 +245,17 @@ export function boardGoalNeedsAttention(goal: FrameworkBoardGoal): boolean {
   return goal.status === 'blocked' || goal.blockedCount > 0;
 }
 
-const BACKLOG = {
-  repo: 'example-org/crossmodel',
-  path: 'docs/FRAMEWORK_BACKLOG.md',
-  url: 'https://github.com/example-org/crossmodel/blob/main/docs/FRAMEWORK_BACKLOG.md',
-};
+const BACKLOG_PATH = 'docs/FRAMEWORK_BACKLOG.md';
+
+/** Derive a safe GitHub backlog link from the live Framework workspace repoUrl (never a hardcoded placeholder slug). */
+export function resolveFrameworkBacklogUrl(repoUrl: string | null | undefined, defaultBranch?: string | null): string | null {
+  const raw = String(repoUrl ?? '').trim();
+  if (!raw) return null;
+  const m = raw.match(/^(?:https?:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/i);
+  if (!m) return null;
+  const branch = String(defaultBranch || 'main').trim() || 'main';
+  return `https://github.com/${m[1]}/blob/${encodeURIComponent(branch)}/${BACKLOG_PATH}`;
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -268,13 +274,27 @@ interface SurfaceProps {
   snapshot: FrameworkSnapshot | null;
   loading: boolean;
   error: string | null;
+  configuredRepo?: string | null;
+  busyProvision?: boolean;
+  onProvisionFrameworkProject?: () => void;
   onOpenChat: (chatId: string) => void;
   onRetry: () => void;
   onSyncWorkspace: () => void;
   onProvisionWorkspace: () => void;
 }
 
-export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry, onSyncWorkspace, onProvisionWorkspace }: SurfaceProps) {
+export function FrameworkSurface({
+  snapshot,
+  loading,
+  error,
+  configuredRepo,
+  busyProvision,
+  onProvisionFrameworkProject,
+  onOpenChat,
+  onRetry,
+  onSyncWorkspace,
+  onProvisionWorkspace,
+}: SurfaceProps) {
   if (loading) {
     return (
       <div className="flex items-center justify-center py-16 text-muted-foreground" aria-busy="true">
@@ -303,18 +323,43 @@ export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry
           <Bot className="mx-auto mb-3 size-8 text-muted-foreground" />
           <p className="text-sm font-medium">No framework project on this instance</p>
           <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-            The framework surface appears here once this instance runs with its own repo configured
-            ({BACKLOG.repo}). User projects are unaffected.
+            {configuredRepo ? (
+              <>
+                This instance is configured for <code className="rounded bg-muted px-1">{configuredRepo}</code>, but no
+                Framework project row exists yet. Provision it in one click to enable the Framework surface and Smart Sync.
+                User projects are unaffected.
+              </>
+            ) : (
+              <>
+                The framework surface appears here once this instance runs with its own repository configured via{' '}
+                <code className="rounded bg-muted px-1">SELF_REPO</code> (or{' '}
+                <code className="rounded bg-muted px-1">GITHUB_REPO_SLUG</code>). User projects are unaffected.
+              </>
+            )}
           </p>
-          <Button variant="outline" size="sm" className="mt-4" onClick={onRetry}>
-            <RefreshCw className="mr-2 size-4" /> Retry
-          </Button>
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {configuredRepo && onProvisionFrameworkProject ? (
+              <Button
+                size="sm"
+                onClick={onProvisionFrameworkProject}
+                disabled={busyProvision}
+                data-testid="provision-framework-project-button"
+              >
+                <Sparkles className="mr-2 size-4" />
+                {busyProvision ? 'Provisioning…' : 'Provision Framework project'}
+              </Button>
+            ) : null}
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              <RefreshCw className="mr-2 size-4" /> Retry
+            </Button>
+          </div>
         </CardContent>
       </Card>
     );
   }
 
   const { project, sessions, goals, workspace } = snapshot;
+  const backlogUrl = resolveFrameworkBacklogUrl(workspace?.repoUrl, workspace?.defaultBranch);
   const activeSessions = sessions.filter((s) => s.status === 'running' || s.status === 'scheduled');
   const todosOpen = goals.reduce((acc, g) => acc + (g.todosTotal - g.todosDone), 0);
   const goalsBlocked = goals.filter((g) => g.status === 'blocked' || g.blockedCount > 0).length;
@@ -350,13 +395,15 @@ export function FrameworkSurface({ snapshot, loading, error, onOpenChat, onRetry
                 </Button>
               </span>
             )}
-            <span className="inline-flex items-center gap-1">
-              <FileCode2 className="size-3.5" />
-              <a href={BACKLOG.url} target="_blank" rel="noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">
-                Backlog — {BACKLOG.path}
-              </a>
-              <ExternalLink className="size-3" />
-            </span>
+            {backlogUrl ? (
+              <span className="inline-flex items-center gap-1">
+                <FileCode2 className="size-3.5" />
+                <a href={backlogUrl} target="_blank" rel="noreferrer" className="underline decoration-dotted underline-offset-2 hover:text-foreground">
+                  Backlog — {BACKLOG_PATH}
+                </a>
+                <ExternalLink className="size-3" />
+              </span>
+            ) : null}
             {workspace?.provisioned && (
               <Button variant="outline" size="sm" className="h-7" onClick={onSyncWorkspace}>
                 <RefreshCw className="mr-1.5 size-3.5" /> Sync knowledge
@@ -525,6 +572,7 @@ export interface DeployCardViewProps {
   busyDeploy: boolean;
   busySmartSync: boolean;
   busyMerge: boolean;
+  busyProvision?: boolean;
   confirmingDeploy: boolean;
   confirmingMerge: boolean;
   autoMerge: boolean;
@@ -536,6 +584,7 @@ export interface DeployCardViewProps {
   onRefreshUpstream: () => void;
   onSmartSync: () => void;
   onMergeAndDeploy: () => void;
+  onProvisionFrameworkProject?: () => void;
   onOpenChat: (chatId: string) => void;
 }
 
@@ -546,6 +595,7 @@ export function DeployCardView({
   busyDeploy,
   busySmartSync,
   busyMerge,
+  busyProvision,
   confirmingDeploy,
   confirmingMerge,
   autoMerge,
@@ -557,10 +607,16 @@ export function DeployCardView({
   onRefreshUpstream,
   onSmartSync,
   onMergeAndDeploy,
+  onProvisionFrameworkProject,
   onOpenChat,
 }: DeployCardViewProps) {
   const st = deployState?.status;
   const running = deployState?.running;
+  const runningShort = running?.revision ? running.revision.slice(0, 8) : null;
+  const statusShort = st?.revision ? st.revision.slice(0, 8) : null;
+  const externallyUpdated = Boolean(
+    runningShort && statusShort && runningShort.toLowerCase() !== statusShort.toLowerCase(),
+  );
   const isForkMode = running?.mode === 'fork' || upstream?.deployDefaultMode === 'fork' || upstream?.targets.isFork === true;
   const deploying = busyDeploy || !!deployState?.pending;
   const sync = upstream?.sync;
@@ -620,7 +676,9 @@ export function DeployCardView({
           ) : null}
           <p className="text-muted-foreground">
             {st
-              ? `Last deploy: ${new Date(st.at).toLocaleString()} — ${st.result}${st.reason ? `: ${st.reason}` : ''} (mode ${st.mode}, tag ${st.tag}${st.revision ? `, revision ${st.revision.slice(0, 8)}` : ''})`
+              ? externallyUpdated
+                ? `Last in-app deploy: ${new Date(st.at).toLocaleString()} — ${st.result}${st.reason ? `: ${st.reason}` : ''} (mode ${st.mode}, tag ${st.tag}, revision ${statusShort}; newer build ${runningShort} deployed externally)`
+                : `Last deploy: ${new Date(st.at).toLocaleString()} — ${st.result}${st.reason ? `: ${st.reason}` : ''} (mode ${st.mode}, tag ${st.tag}${statusShort ? `, revision ${statusShort}` : ''})`
               : 'No deploy recorded yet.'}
             {deployState?.pending ? ' A deploy request is queued and will start shortly.' : ''}
           </p>
@@ -800,7 +858,25 @@ export function DeployCardView({
                 </Button>
               </div>
             ) : upstream.smartSyncUnavailableReason ? (
-              <p className="text-[11px] text-muted-foreground">{upstream.smartSyncUnavailableReason}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <p className="text-[11px] text-muted-foreground">{upstream.smartSyncUnavailableReason}</p>
+                {!upstream.frameworkProjectId &&
+                upstream.targets.isFork &&
+                upstream.targets.forkRepo &&
+                onProvisionFrameworkProject ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={onProvisionFrameworkProject}
+                    disabled={busyProvision}
+                    data-testid="deploy-provision-framework-button"
+                  >
+                    <Sparkles className="mr-1.5 size-3.5" />
+                    {busyProvision ? 'Provisioning…' : 'Provision Framework project'}
+                  </Button>
+                ) : null}
+              </div>
             ) : null}
           </div>
         ) : null}
@@ -839,7 +915,19 @@ export function DeployCardView({
   );
 }
 
-function DeployCard({ onOpenChat }: { onOpenChat: (chatId: string) => void }) {
+function DeployCard({
+  onOpenChat,
+  onConfiguredRepo,
+  busyProvision,
+  onProvisionFrameworkProject,
+  refreshSignal,
+}: {
+  onOpenChat: (chatId: string) => void;
+  onConfiguredRepo?: (repo: string | null) => void;
+  busyProvision?: boolean;
+  onProvisionFrameworkProject?: () => void;
+  refreshSignal?: number;
+}) {
   const [state, setState] = useState<{ enabled: boolean; pending: boolean; status: DeployStatus | null; running?: RunningBuild } | null>(null);
   const [upstream, setUpstream] = useState<UpstreamSyncStatus | null>(null);
   const [upstreamLoading, setUpstreamLoading] = useState(false);
@@ -864,18 +952,27 @@ function DeployCard({ onOpenChat }: { onOpenChat: (chatId: string) => void }) {
     setUpstreamLoading(true);
     try {
       const next = await deployApi.upstreamStatus(refresh);
-      if (next) setUpstream(next);
+      if (next) {
+        setUpstream(next);
+        onConfiguredRepo?.(next.targets.forkRepo ?? null);
+      }
     } catch {
       /* optional upstream panel degrades quietly when offline/older backend */
     } finally {
       setUpstreamLoading(false);
     }
-  }, []);
+  }, [onConfiguredRepo]);
 
   useEffect(() => {
     void loadDeploy();
     void loadUpstream(false);
   }, [loadDeploy, loadUpstream]);
+
+  useEffect(() => {
+    if (refreshSignal && refreshSignal > 0) {
+      void loadUpstream(true);
+    }
+  }, [refreshSignal, loadUpstream]);
 
   const activeSyncPhase = upstream?.sync?.phase;
   useEffect(() => {
@@ -967,6 +1064,7 @@ function DeployCard({ onOpenChat }: { onOpenChat: (chatId: string) => void }) {
       busyDeploy={busyDeploy}
       busySmartSync={busySmartSync}
       busyMerge={busyMerge}
+      busyProvision={busyProvision}
       confirmingDeploy={confirmingDeploy}
       confirmingMerge={confirmingMerge}
       autoMerge={autoMerge}
@@ -978,6 +1076,7 @@ function DeployCard({ onOpenChat }: { onOpenChat: (chatId: string) => void }) {
       onRefreshUpstream={() => void loadUpstream(true)}
       onSmartSync={() => void startSmartSync()}
       onMergeAndDeploy={() => void mergeAndDeploy()}
+      onProvisionFrameworkProject={onProvisionFrameworkProject}
       onOpenChat={onOpenChat}
     />
   );
@@ -988,6 +1087,9 @@ export function FrameworkTab() {
   const [snap, setSnap] = useState<FrameworkSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [configuredRepo, setConfiguredRepo] = useState<string | null>(null);
+  const [busyProvision, setBusyProvision] = useState(false);
+  const [deployRefreshSignal, setDeployRefreshSignal] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -1075,13 +1177,37 @@ export function FrameworkTab() {
     }
   }, [snap?.project, load]);
 
+  const provisionFrameworkProject = useCallback(async () => {
+    if (typeof deployApi.provisionFrameworkProject !== 'function') return;
+    setBusyProvision(true);
+    try {
+      const r = await deployApi.provisionFrameworkProject();
+      toast.success(r?.created ? 'Framework project provisioned' : 'Framework project ready');
+      setDeployRefreshSignal((n) => n + 1);
+      await load();
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || 'Failed to provision Framework project');
+    } finally {
+      setBusyProvision(false);
+    }
+  }, [load]);
+
   return (
     <div className="space-y-4">
-      <DeployCard onOpenChat={openChat} />
+      <DeployCard
+        onOpenChat={openChat}
+        onConfiguredRepo={setConfiguredRepo}
+        busyProvision={busyProvision}
+        onProvisionFrameworkProject={() => void provisionFrameworkProject()}
+        refreshSignal={deployRefreshSignal}
+      />
       <FrameworkSurface
         snapshot={snap}
         loading={loading}
         error={error}
+        configuredRepo={configuredRepo}
+        busyProvision={busyProvision}
+        onProvisionFrameworkProject={() => void provisionFrameworkProject()}
         onOpenChat={openChat}
         onRetry={() => void load()}
         onSyncWorkspace={() => void syncWorkspace()}

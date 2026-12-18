@@ -452,8 +452,7 @@ Boundaries, stated honestly:
   requirements as the auto-update timer); without one it fails with a clear
   reason instead of a silent no-op.
 - On a **non-production instance** (`DIGBY_INSTANCE=selfhost|edge|…`, which
-  the shipped unit arms) the deploy script enforces an isolation boundary
-  (ticket c75b5f34) keyed on the **resolved registry**: pulling this repo's
+  the shipped unit arms) the deploy script enforces an isolation boundary keyed on the **resolved registry**: pulling this repo's
   own published channel proceeds (that is the button's purpose); a registry
   that resolves to the cloud production repo refuses. Point
   `DIGBY_IMAGE_REGISTRY` at your instance's own registry to deploy a fork.

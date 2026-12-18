@@ -3526,4 +3526,18 @@ export const deployApi = {
     const response = await apiClient.post('/crossmodel/admin/deploy/smart-sync/merge', opts);
     return response.data?.data;
   },
+  /** Admin-only: idempotently create or repair the instance's Framework project from SELF_REPO / GITHUB_REPO_SLUG. */
+  provisionFrameworkProject: async (): Promise<{
+    created: boolean;
+    project: {
+      id: string;
+      name: string;
+      repoUrl: string | null;
+      repoProvider: string | null;
+      defaultBranch: string;
+    };
+  }> => {
+    const response = await apiClient.post('/crossmodel/admin/deploy/provision-framework-project', {});
+    return response.data?.data;
+  },
 };
