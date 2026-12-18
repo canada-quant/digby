@@ -37,6 +37,7 @@ import { storeGet, storePut } from '../memory/context-store';
 import { resolveRegistryModel } from './model-endpoints.service';
 import { isMaxCompletionTokensRejection } from './frontier-providers';
 import { truncateMatryoshka } from './matryoshka';
+import { externalProviderEnvKey, sovereignStrictMode, sovereignStrictRefusalMessage } from '../platform/sovereign-strict';
 import { runToolSchemasIfLoaded } from '../coding/run-tools-registry';
 import { frontierSeatsAllowed, frontierSeatsRefuse } from './provider-class';
 import { sovereignRoleDefault } from './sovereign-plan';
@@ -792,7 +793,10 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
       // the delegating lane runs, which the lane's own pre-flight already vets.
       if (ROLE_BY_KEY[key]?.followsSession) return { reason: null };
       if (key === 'utility') {
-        return (process.env.DEEPSEEK_API_KEY || process.env.DASHSCOPE_API_KEY)
+        if (sovereignStrictMode()) {
+          return { reason: sovereignStrictRefusalMessage('utility seat', 'built-in DeepSeek/DashScope chain') };
+        }
+        return (externalProviderEnvKey('DEEPSEEK_API_KEY') || externalProviderEnvKey('DASHSCOPE_API_KEY'))
           ? { reason: null }
           : { reason: 'the built-in utility chain needs DEEPSEEK_API_KEY or DASHSCOPE_API_KEY — neither is set on this instance', missingEnvKey: 'DEEPSEEK_API_KEY or DASHSCOPE_API_KEY' };
       }
@@ -801,21 +805,36 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
         // DashScope qwen3-asr-flash (needs DASHSCOPE_API_KEY). Keyless only
         // when NEITHER leg can serve. (OpenAI whisper-1 left the chain on
         // 2026-09-22 — no frontier models anywhere.)
-        return (process.env.STT_BASE_URL || process.env.DASHSCOPE_API_KEY)
+        if (process.env.STT_BASE_URL) return { reason: null };
+        if (sovereignStrictMode()) {
+          return { reason: sovereignStrictRefusalMessage('ASR seat', 'set STT_BASE_URL or assign a sovereign endpoint') };
+        }
+        return externalProviderEnvKey('DASHSCOPE_API_KEY')
           ? { reason: null }
           : { reason: 'the built-in ASR chain needs STT_BASE_URL (self-hosted STT) or DASHSCOPE_API_KEY (qwen3-asr-flash) — neither is set on this instance', missingEnvKey: 'STT_BASE_URL or DASHSCOPE_API_KEY' };
       }
       // embeddings / rerank / tts built-in defaults run on DashScope.
-      return process.env.DASHSCOPE_API_KEY
+      if (sovereignStrictMode()) {
+        return { reason: sovereignStrictRefusalMessage(`${key} seat`, 'built-in DashScope default') };
+      }
+      return externalProviderEnvKey('DASHSCOPE_API_KEY')
         ? { reason: null }
         : { reason: 'the built-in default needs DASHSCOPE_API_KEY, which is not set on this instance', missingEnvKey: 'DASHSCOPE_API_KEY' };
     }
-    if (NON_CHAT_ROLES.has(key)) return { reason: null }; // custom specs: resolvability is the `resolves` flag; keyless is legitimate
+    if (NON_CHAT_ROLES.has(key)) {
+      if (sovereignStrictMode() && effective.includes(':')) {
+        const reg = await resolveRegistryModel(effective).catch(() => null);
+        if (!reg) return { reason: sovereignStrictRefusalMessage(`${key} seat`, `"${effective}" does not resolve to a sovereign endpoint`) };
+      }
+      return { reason: null }; // custom specs: resolvability is the `resolves` flag; keyless is legitimate
+    }
     if (key === 'decision') {
       // Built-ins name their env key; registry specs are vetted by `resolves`.
       const { decisionSpecEnvKey } = await import('../platform/decision-gate');
       const envKey = decisionSpecEnvKey(effective);
-      if (!envKey || process.env[envKey]) return { reason: null };
+      if (!envKey) return { reason: null };
+      if (sovereignStrictMode()) return { reason: sovereignStrictRefusalMessage('decision seat', `"${effective}"`) };
+      if (externalProviderEnvKey(envKey)) return { reason: null };
       return { reason: `its backend "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
     }
     if (IMAGE_ROLES.has(key)) {
@@ -824,7 +843,9 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
       // coding-model would normalize an unknown id to glm-5.3.
       const { imageSpecEnvKey } = await import('../image-generate');
       const envKey = imageSpecEnvKey(effective);
-      if (!envKey || process.env[envKey]) return { reason: null };
+      if (!envKey) return { reason: null };
+      if (sovereignStrictMode()) return { reason: sovereignStrictRefusalMessage('image seat', `"${effective}"`) };
+      if (externalProviderEnvKey(envKey)) return { reason: null };
       return { reason: `its model "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
     }
     if (VIDEO_ROLES.has(key)) {
@@ -833,7 +854,9 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
       // coding-model would normalize an unknown id to glm-5.3.
       const { videoSpecEnvKey } = await import('../video-generate');
       const envKey = videoSpecEnvKey(effective);
-      if (!envKey || process.env[envKey]) return { reason: null };
+      if (!envKey) return { reason: null };
+      if (sovereignStrictMode()) return { reason: sovereignStrictRefusalMessage('video seat', `"${effective}"`) };
+      if (externalProviderEnvKey(envKey)) return { reason: null };
       return { reason: `its model "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
     }
     const { seatServability } = await import('../coding/coding-model');
@@ -986,7 +1009,7 @@ export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
     id,
     provider: m.provider === 'zai' ? 'Z.AI (api.z.ai) — images' : 'Alibaba DashScope intl — images',
     envKey: m.envKey,
-    present: !!process.env[m.envKey],
+    present: !!externalProviderEnvKey(m.envKey),
     supportsVision: false,
     mustStream: false,
     params: [
@@ -1019,7 +1042,7 @@ export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
       id,
       provider: p.label,
       envKey: p.envKey || '',
-      present: p.envKey ? !!process.env[p.envKey] : true,
+      present: p.envKey ? !!externalProviderEnvKey(p.envKey) : true,
       supportsVision: p.supportsVision === true,
       mustStream: MUST_STREAM_BUILT_INS.has(id),
       params: bits.join('; '),
@@ -1032,7 +1055,7 @@ export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
     id,
     provider: m.provider === 'zai' ? 'Z.AI (api.z.ai) — video' : 'Alibaba DashScope intl — video',
     envKey: m.envKey,
-    present: !!process.env[m.envKey],
+    present: !!externalProviderEnvKey(m.envKey),
     supportsVision: false,
     mustStream: false,
     params: [
@@ -1178,7 +1201,7 @@ export function listProviderKeyStatus(): ProviderKeyStatus[] {
     // The row names the env var the instance actually runs on (a gateway-only
     // self-host must not read "BRIGHTDATA_API_TOKEN ✓ set").
     ? { ...d, envKey: ws.mode === 'gateway' && ws.configured ? 'MCP_DIGBY_TOKEN' : 'BRIGHTDATA_API_TOKEN', present: ws.configured }
-    : { ...d, present: !!process.env[d.envKey] });
+    : { ...d, present: !!externalProviderEnvKey(d.envKey) });
 }
 
 /**
@@ -1618,8 +1641,10 @@ async function nonChatTarget(
 ): Promise<{ url: string; model: string; apiKey?: string | null; matryoshka: boolean }> {
   if (!spec) {
     if (!builtin) throw new AppError(400, 'This role has no built-in default to test — assign a custom endpoint model.');
-    if (!process.env.DASHSCOPE_API_KEY) throw new AppError(400, 'The built-in default needs DASHSCOPE_API_KEY, which is not set on this instance — assign a custom endpoint instead.');
-    return { url: builtin.url, model: builtin.model, apiKey: process.env.DASHSCOPE_API_KEY, matryoshka: false };
+    if (sovereignStrictMode()) throw new AppError(400, sovereignStrictRefusalMessage('role probe', builtin.model));
+    const dsKey = externalProviderEnvKey('DASHSCOPE_API_KEY');
+    if (!dsKey) throw new AppError(400, 'The built-in default needs DASHSCOPE_API_KEY, which is not set on this instance — assign a custom endpoint instead.');
+    return { url: builtin.url, model: builtin.model, apiKey: dsKey, matryoshka: false };
   }
   const reg = await resolveRegistryModel(spec).catch(() => null);
   if (!reg) throw new AppError(400, `"${spec}" does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
@@ -1766,7 +1791,7 @@ async function probeAsr(spec: string): Promise<ModelRoleTestResult> {
   const t0 = Date.now();
   const sttBaseUrl = (process.env.STT_BASE_URL || '').trim().replace(/\/+$/, '');
   const sttModel = (process.env.STT_MODEL || 'whisper-1').trim();
-  const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
+  const dashscopeKey = (externalProviderEnvKey('DASHSCOPE_API_KEY') || '').trim();
   const target = spec
     || (sttBaseUrl
       ? `built-in ASR chain (self-hosted ${sttBaseUrl}, model ${sttModel})`
@@ -1828,8 +1853,10 @@ async function probeTts(spec: string): Promise<ModelRoleTestResult> {
   let apiKey: string | null | undefined;
   try {
     if (!spec) {
-      if (!process.env.DASHSCOPE_API_KEY) throw new AppError(400, 'The built-in text-to-speech default needs DASHSCOPE_API_KEY, which is not set on this instance — assign a custom endpoint model instead.');
-      apiKey = process.env.DASHSCOPE_API_KEY;
+      if (sovereignStrictMode()) throw new AppError(400, sovereignStrictRefusalMessage('TTS probe', 'built-in DashScope qwen3-tts-flash'));
+      const dsKey = externalProviderEnvKey('DASHSCOPE_API_KEY');
+      if (!dsKey) throw new AppError(400, 'The built-in text-to-speech default needs DASHSCOPE_API_KEY, which is not set on this instance — assign a custom endpoint model instead.');
+      apiKey = dsKey;
       const { textToSpeech } = await import('../speech');
       const spoken = await textToSpeech('Digby connection test.');
       return { ok: spoken.audio.length > 0, target, latencyMs: Date.now() - t0, detail: `${spoken.model} OK — ${spoken.audio.length.toLocaleString()} bytes of ${spoken.mimeType} (voice ${spoken.voice})` };
@@ -2286,7 +2313,10 @@ async function testModelRoleInner(roleKeyIn: string, candidate?: string, opts?: 
   let spec = value || await roleDefaultModelForRun(roleKey, overrides);
   let target = value || `built-in default (${spec || 'chain'})`;
   if (roleKey === 'utility' && !spec) {
-    spec = process.env.DEEPSEEK_API_KEY ? 'deepseek-flash' : 'qwen3.6-27b';
+    if (sovereignStrictMode()) {
+      throw new AppError(400, sovereignStrictRefusalMessage('utility probe', 'built-in chain'));
+    }
+    spec = externalProviderEnvKey('DEEPSEEK_API_KEY') ? 'deepseek-flash' : 'qwen3.6-27b';
     target = `built-in chain (${spec})`;
   }
   // A follow-session worker seat's '' = "the delegating lane's own model" —

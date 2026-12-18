@@ -181,6 +181,7 @@ services:
       # Point the loop at YOUR fork to let this instance self-improve:
       #   GITHUB_REPO_SLUG=you/digby-fork   (or SELF_REPO for self-merge)
       - DIGBY_INSTANCE=selfhost
+      - SOVEREIGN_STRICT_MODE=${SOVEREIGN_STRICT_MODE:-}
       - GITHUB_REPO_SLUG=${GITHUB_REPO_SLUG:-}
       - SELF_REPO=${SELF_REPO:-}
       - INFRA_WATCH_REPO=${INFRA_WATCH_REPO:-}
@@ -420,6 +421,9 @@ services:
       - SKILLS_LIBRARY_DISABLED=${SKILLS_LIBRARY_DISABLED:-}
       - SKILL_PROPOSALS_DISABLED=${SKILL_PROPOSALS_DISABLED:-}
       - WORKER_CLAIM_DRAIN_GUARD_DISABLED=${WORKER_CLAIM_DRAIN_GUARD_DISABLED:-}
+      - TOOL_ARG_RUNAWAY_GUARD_DISABLED=${TOOL_ARG_RUNAWAY_GUARD_DISABLED:-}
+      - TOOL_ARG_MAX_BYTES=${TOOL_ARG_MAX_BYTES:-}
+      - TOOL_ARG_SMALL_MAX_BYTES=${TOOL_ARG_SMALL_MAX_BYTES:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
       - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;
@@ -668,6 +672,7 @@ services:
       # self-hosted instance's autonomous loop targets ITS OWN repo — the
       # production repo is never a fallback, and resolving it hard-fails.
       - DIGBY_INSTANCE=selfhost
+      - SOVEREIGN_STRICT_MODE=${SOVEREIGN_STRICT_MODE:-}
       - GITHUB_REPO_SLUG=${GITHUB_REPO_SLUG:-}
       - SELF_REPO=${SELF_REPO:-}
       - INFRA_WATCH_REPO=${INFRA_WATCH_REPO:-}
@@ -845,6 +850,9 @@ services:
       - SKILLS_LIBRARY_DISABLED=${SKILLS_LIBRARY_DISABLED:-}
       - SKILL_PROPOSALS_DISABLED=${SKILL_PROPOSALS_DISABLED:-}
       - WORKER_CLAIM_DRAIN_GUARD_DISABLED=${WORKER_CLAIM_DRAIN_GUARD_DISABLED:-}
+      - TOOL_ARG_RUNAWAY_GUARD_DISABLED=${TOOL_ARG_RUNAWAY_GUARD_DISABLED:-}
+      - TOOL_ARG_MAX_BYTES=${TOOL_ARG_MAX_BYTES:-}
+      - TOOL_ARG_SMALL_MAX_BYTES=${TOOL_ARG_SMALL_MAX_BYTES:-}
       - GOOGLE_MCP_API_KEY=${GOOGLE_MCP_API_KEY:-}
       - GOOGLE_MCP_URL=${GOOGLE_MCP_URL:-http://mcp-connectors:8000/google/mcp}
       # Microsoft 365 / Graph (AGT-3) — direct Graph calls, no MCP container;

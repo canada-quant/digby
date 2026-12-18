@@ -34,6 +34,7 @@ import { shouldPushRunFinished } from './run-finished-push';
 import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/finish-run';
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
 import { dispatchOnlyTurnTools } from './dispatch-turn';
+import { sovereignStrictMode } from '../platform/sovereign-strict';
 import { bindTelemetryRunSession, bindTracePrivacy, chatRunTelemetryIdDisabled, currentTelemetryRunId, currentTraceScope, runWithTelemetryRun } from '../../../utils/run-telemetry-context';
 import { traceRun } from '../../../utils/telemetry/telemetry';
 import { unbackedDispatchClaimIds, inventedReceiptIds, unbackedClaimNotice, unbackedFreshnessClaim, unbackedFreshnessNotice, unbackedFreshnessRetryDisabled, unbackedActionClaims, unbackedActionNotice, unbackedActionRetryDisabled, filterHonestReferences, residualUnbackedClaims, rewriteUnbackedClaims, unbackedClaimRewriteDisabled, noActionToolNote, noActionToolNoteDisabled, stripNoActionToolNote, actedSinceTurn, NO_ACTION_TOOL_NOTE, unbackedMachineWakeDisabled, toolNounCitedIds, inventedToolNounIds, unbackedCredentialClaims, citedOwnReceiptIds, groundFollowThroughCitations, followThroughIdGroundingDisabled, inventedReceiptSpans, receiptTripleGroundingDisabled, receiptTripleEnforceDisabled, receiptToolMismatches, tripleAggregateLogLevel, artifactAttributionMismatches } from './unbacked-claim';
@@ -3525,6 +3526,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       if (visionSeatOverride && visionSeatOverride !== orchestratorModel
         && (await modelSupportsVisionForRun(visionSeatOverride, runUserId))
         && !(await seatUnservableReason(visionSeatOverride, runUserId).catch(() => 'probe failed'))) return visionSeatOverride;
+      if (sovereignStrictMode()) return null;
       if (process.env.MOONSHOT_API_KEY) return VISION_ORCHESTRATOR_MODEL;
       return null;
     })();

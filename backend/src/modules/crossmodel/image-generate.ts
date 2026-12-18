@@ -76,6 +76,7 @@
 import axios from 'axios';
 import logger from '../../utils/logger';
 import { sniffMime } from './coding/chat-images';
+import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './platform/sovereign-strict';
 
 /** Same native route speech.ts uses for TTS — duplicated literal on purpose (both modules are leaves). */
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
@@ -457,7 +458,8 @@ async function seatChainSpecs(): Promise<string[]> {
     logger.warn(`image-generate: seat config unreadable (${err?.message || err}) — using the built-in default ${IMAGE_DEFAULT_MODEL}`);
   }
   const out: string[] = [];
-  for (const s of [effective, fallback, ...IMAGE_BUILT_IN_CHAIN]) {
+  const strict = sovereignStrictMode();
+  for (const s of [effective, fallback, ...(strict ? [] : IMAGE_BUILT_IN_CHAIN)]) {
     const v = String(s || '').trim();
     if (v && !out.includes(v)) out.push(v);
   }
@@ -471,7 +473,11 @@ async function seatChainSpecs(): Promise<string[]> {
 async function legForSpec(spec: string, skipped: string[], probe = false): Promise<ImageLeg | null> {
   const builtIn = IMAGE_BUILT_INS[spec];
   if (builtIn) {
-    const apiKey = (process.env[builtIn.envKey] || '').trim();
+    if (sovereignStrictMode()) {
+      skipped.push(`${spec} blocked by SOVEREIGN_STRICT_MODE=1`);
+      return null;
+    }
+    const apiKey = (externalProviderEnvKey(builtIn.envKey) || '').trim();
     if (!apiKey) { skipped.push(`${spec} needs ${builtIn.envKey}`); return null; }
     return {
       spec, model: spec, provider: builtIn.provider, apiKey, edits: builtIn.edits, sizes: builtIn.sizes,
@@ -505,6 +511,11 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
     if (reg.image !== true) {
       logger.warn(`image-generate: "${spec}" is registered but not flagged [image] — skipping this leg`);
       skipped.push(`"${spec}" is not flagged [image]`);
+      return null;
+    }
+    const imagesBase = reg.imagesUrl ?? reg.baseUrl;
+    if (sovereignStrictMode() && isExternalThirdPartyVendorUrl(imagesBase)) {
+      skipped.push(`"${spec}" blocked by SOVEREIGN_STRICT_MODE=1 (external vendor host)`);
       return null;
     }
     return {

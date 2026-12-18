@@ -22,6 +22,7 @@
  */
 
 import type { ProviderClass as VendorProviderClass } from '../coding/provider-limits';
+import { sovereignStrictMode } from '../platform/sovereign-strict';
 
 export const FRONTIER_API_KEY_ENV_KEYS = [
   'OPENAI_API_KEY',
@@ -103,11 +104,12 @@ export function isFrontierApiKeyEnv(value: unknown): value is FrontierApiKeyEnvK
   return typeof value === 'string' && ENV_KEY_SET.has(value);
 }
 
-/** Read an allowlisted frontier env key from `env`, trimmed; null when unset or not allowlisted. */
+/** Read an allowlisted frontier env key from `env`, trimmed; null when unset, not allowlisted, or blocked by SOVEREIGN_STRICT_MODE=1. */
 export function resolveFrontierEnvKey(
   envKey: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
+  if (sovereignStrictMode(env)) return null;
   if (!isFrontierApiKeyEnv(envKey)) return null;
   const raw = String(env[envKey] ?? '').trim();
   return raw || null;

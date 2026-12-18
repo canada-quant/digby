@@ -1024,13 +1024,14 @@ export const decisionBackendsApi = {
 export const modelRolesApi = {
   /** Roles + which provider .env keys are set on this instance (providerKeys
    *  is absent on pre-2026-09-05 backends — callers default it to []). */
-  list: async (): Promise<{ roles: ModelRole[]; providerKeys: ProviderKeyStatus[]; builtIns: BuiltInModelInfo[]; chains: FixedChain[] }> => {
+  list: async (): Promise<{ roles: ModelRole[]; providerKeys: ProviderKeyStatus[]; builtIns: BuiltInModelInfo[]; chains: FixedChain[]; sovereignStrictMode?: boolean }> => {
     const response = await apiClient.get('/crossmodel/admin/model-roles');
     return {
       roles: response.data.data.roles,
       providerKeys: response.data.data.providerKeys ?? [],
       builtIns: response.data.data.builtIns ?? [],
       chains: response.data.data.chains ?? [],
+      ...(response.data.data.governance?.sovereignStrictMode === true ? { sovereignStrictMode: true } : {}),
     };
   },
 

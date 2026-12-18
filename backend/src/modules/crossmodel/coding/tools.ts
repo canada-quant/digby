@@ -286,6 +286,13 @@ export interface ToolContext {
    */
   workspaceExposure?: () => 'dev_container' | 'whole_volume' | 'user_subtree' | null;
   /**
+   * Harness-only authority flag: true ONLY when this tool call is executing
+   * staged arguments from a `PendingConfirmation` row that the owner just
+   * explicitly confirmed (model `confirmationId` re-call post-consume or REST
+   * confirm endpoint). Never populated from model arguments.
+   */
+  ownerConfirmed?: boolean;
+  /**
    * The NAMES of the credential env vars injected into this session's shell
    * (ticket aa6b6da2): run_command's credential-name near-miss guard uses them
    * to flag a MISSPELLED name — which reads as empty and is indistinguishable

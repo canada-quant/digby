@@ -102,3 +102,225 @@ export function validateArgs(schema: unknown, value: unknown): ArgCheck {
   }
   return errors.length ? { ok: false, errors } : { ok: true };
 }
+
+const MAX_REF_HOPS = 8;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/** Resolve a local JSON Pointer (`#/$defs/...` or `#/definitions/...`) within `root`. Pure. */
+function resolveSchemaRef(schema: unknown, root: unknown): Record<string, unknown> | null {
+  let cur: unknown = schema;
+  for (let hop = 0; hop < MAX_REF_HOPS; hop++) {
+    if (!isPlainObject(cur)) return null;
+    const ref = cur.$ref;
+    if (typeof ref !== 'string' || !ref.startsWith('#/')) return cur;
+    if (!isPlainObject(root)) return cur;
+    const segments = ref
+      .slice(2)
+      .split('/')
+      .map((seg) => seg.replace(/~1/g, '/').replace(/~0/g, '~'));
+    let target: unknown = root;
+    for (const seg of segments) {
+      if (!isPlainObject(target) || !Object.prototype.hasOwnProperty.call(target, seg)) {
+        return cur;
+      }
+      target = target[seg];
+    }
+    if (!isPlainObject(target) || target === cur) return cur;
+    cur = target;
+  }
+  return isPlainObject(cur) ? cur : null;
+}
+
+/**
+ * Pure: true when `rawSchema` permits JSON `null` (or imposes no type/enum/
+ * structure constraint at all). Conservative: any unknown or unconstrained
+ * schema returns `true` so callers never strip values they do not understand.
+ */
+function schemaAllowsNull(rawSchema: unknown, root: unknown, depth: number): boolean {
+  if (depth > MAX_DEPTH) return true;
+  const s = resolveSchemaRef(rawSchema, root);
+  if (!s) return true;
+  if (s.nullable === true) return true;
+  if (s.const !== undefined) return s.const === null;
+  if (Array.isArray(s.enum)) return s.enum.includes(null);
+
+  if (s.type !== undefined) {
+    const types = (Array.isArray(s.type) ? s.type : [s.type]).filter((t): t is string => typeof t === 'string');
+    if (types.length > 0) return types.includes('null');
+  }
+  if (Array.isArray(s.anyOf) && s.anyOf.length > 0) {
+    return s.anyOf.some((branch) => schemaAllowsNull(branch, root, depth + 1));
+  }
+  if (Array.isArray(s.oneOf) && s.oneOf.length > 0) {
+    return s.oneOf.some((branch) => schemaAllowsNull(branch, root, depth + 1));
+  }
+  if (Array.isArray(s.allOf) && s.allOf.length > 0) {
+    return s.allOf.every((branch) => schemaAllowsNull(branch, root, depth + 1));
+  }
+  if (isPlainObject(s.properties) || isPlainObject(s.items)) return false;
+  return true;
+}
+
+interface ExtractedObjectSchema {
+  properties: Record<string, unknown>;
+  required: Set<string>;
+  additionalProperties: Record<string, unknown> | null;
+}
+
+function isObjectBranch(rawSchema: unknown, root: unknown): boolean {
+  const s = resolveSchemaRef(rawSchema, root);
+  if (!s) return false;
+  if (s.type === 'object' || (Array.isArray(s.type) && s.type.includes('object'))) return true;
+  return isPlainObject(s.properties) || Array.isArray(s.allOf);
+}
+
+function extractObjectSchema(rawSchema: unknown, root: unknown, depth: number): ExtractedObjectSchema | null {
+  if (depth > MAX_DEPTH) return null;
+  const s = resolveSchemaRef(rawSchema, root);
+  if (!s) return null;
+
+  const properties: Record<string, unknown> = {};
+  const required = new Set<string>();
+  let additionalProperties: Record<string, unknown> | null = null;
+  let foundAny = false;
+
+  const mergeOne = (sub: Record<string, unknown>) => {
+    if (isPlainObject(sub.properties)) {
+      foundAny = true;
+      for (const [k, v] of Object.entries(sub.properties)) {
+        properties[k] = v;
+      }
+    }
+    if (Array.isArray(sub.required)) {
+      for (const k of sub.required) {
+        if (typeof k === 'string') required.add(k);
+      }
+    }
+    if (isPlainObject(sub.additionalProperties)) {
+      foundAny = true;
+      additionalProperties = sub.additionalProperties;
+    }
+  };
+
+  mergeOne(s);
+
+  if (Array.isArray(s.allOf)) {
+    for (const branch of s.allOf) {
+      const sub = extractObjectSchema(branch, root, depth + 1);
+      if (sub) {
+        foundAny = true;
+        Object.assign(properties, sub.properties);
+        for (const k of sub.required) required.add(k);
+        if (sub.additionalProperties) additionalProperties = sub.additionalProperties;
+      }
+    }
+  }
+
+  // Common Pydantic Optional[NestedModel] shape: `anyOf: [{ $ref: ... }, { type: 'null' }]`.
+  // Recurse only when there is a single unambiguous object branch.
+  if (!foundAny) {
+    const union = Array.isArray(s.anyOf) ? s.anyOf : Array.isArray(s.oneOf) ? s.oneOf : null;
+    if (union) {
+      const objBranches = union.filter((b) => isObjectBranch(b, root));
+      if (objBranches.length === 1) {
+        return extractObjectSchema(objBranches[0], root, depth + 1);
+      }
+    }
+  }
+
+  return foundAny ? { properties, required, additionalProperties } : null;
+}
+
+function extractArrayItemsSchema(rawSchema: unknown, root: unknown, depth: number): unknown | null {
+  if (depth > MAX_DEPTH) return null;
+  const s = resolveSchemaRef(rawSchema, root);
+  if (!s) return null;
+  if (isPlainObject(s.items)) return s.items;
+  const union = Array.isArray(s.anyOf) ? s.anyOf : Array.isArray(s.oneOf) ? s.oneOf : null;
+  if (union) {
+    const arrBranches = union
+      .map((b) => resolveSchemaRef(b, root))
+      .filter((b): b is Record<string, unknown> => Boolean(b && isPlainObject(b.items)));
+    if (arrBranches.length === 1) return arrBranches[0].items;
+  }
+  return null;
+}
+
+function sanitizeValue(value: unknown, rawSchema: unknown, root: unknown, depth: number): unknown {
+  if (depth > MAX_DEPTH) return value;
+  if (Array.isArray(value)) {
+    const itemsSchema = extractArrayItemsSchema(rawSchema, root, depth);
+    if (!itemsSchema) return value;
+    let changed = false;
+    const out = value.map((item) => {
+      if (isPlainObject(item) || Array.isArray(item)) {
+        const next = sanitizeValue(item, itemsSchema, root, depth + 1);
+        if (next !== item) changed = true;
+        return next;
+      }
+      return item;
+    });
+    return changed ? out : value;
+  }
+  if (!isPlainObject(value)) return value;
+
+  const objSchema = extractObjectSchema(rawSchema, root, depth);
+  if (!objSchema) return value;
+
+  let changed = false;
+  const out: Record<string, unknown> = {};
+  for (const [key, v] of Object.entries(value)) {
+    const propSchema = Object.prototype.hasOwnProperty.call(objSchema.properties, key)
+      ? objSchema.properties[key]
+      : objSchema.additionalProperties ?? undefined;
+    if (v === null) {
+      if (
+        !objSchema.required.has(key) &&
+        propSchema !== undefined &&
+        !schemaAllowsNull(propSchema, root, depth + 1)
+      ) {
+        changed = true;
+        continue;
+      }
+      out[key] = v;
+    } else if (propSchema !== undefined && (isPlainObject(v) || Array.isArray(v))) {
+      const next = sanitizeValue(v, propSchema, root, depth + 1);
+      if (next !== v) changed = true;
+      out[key] = next;
+    } else {
+      out[key] = v;
+    }
+  }
+  return changed ? out : value;
+}
+
+/**
+ * Wave B145: Recursively strip explicit `null` values from OPTIONAL,
+ * NON-NULLABLE properties declared in a JSON Schema before dispatching a tool
+ * call to a strict MCP / Pydantic server (e.g. `payload.body.attachmentId: null`
+ * when `attachmentId` has `{ type: "string" }` and is not in `required`).
+ *
+ * Strictly preserves:
+ *   - `required` keys (so real missing/type validation errors remain truthful),
+ *   - nullable schemas (`type: ["string", "null"]`, `nullable: true`,
+ *     `anyOf`/`oneOf` with `type: "null"`, `enum` containing `null`),
+ *   - unknown or unconstrained `{}` properties, and
+ *   - all non-null values.
+ *
+ * Pure, non-mutating, bounded depth, never throws.
+ */
+export function stripNonNullableOptionalNulls(
+  schema: unknown,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isPlainObject(args) || !isPlainObject(schema)) return args;
+  try {
+    const cleaned = sanitizeValue(args, schema, schema, 0);
+    return isPlainObject(cleaned) ? cleaned : args;
+  } catch {
+    return args;
+  }
+}

@@ -18,9 +18,12 @@ import { traceToolCall } from '../../../utils/telemetry/telemetry';
 import { resolveLivePermissionMode } from './live-permission-mode';
 import { ToolCache, TOOL_DEFINITIONS, inlineGeneratedPath } from '../tool-executor';
 import { stripToolCallMarkup, looksLikeAttemptedToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures, hasAsciiXmlToolCall } from '../sanitize-model-output';
+import { detectSoftToolError } from './tool-error-detect';
+import { ToolLoopHygieneTracker } from './tool-loop-hygiene';
 import {
   CODING_TOOL_SCHEMA,
   executeCodingTool,
+  MUTATING_TOOLS,
   ToolContext,
   PermissionMode,
   recordAnswerKeyBlock,
@@ -112,7 +115,14 @@ import { EditDiagnosticsTracker, withLanguageServerDiagnostics } from './edit-di
 import { acquireLspSession, lspDisabled } from './lsp/session';
 import { createLspSpawner, lspKillInsideScript, LSP_RUNNER_BUNDLED_TSSERVER } from './lsp/transport';
 import { ChatImage, toImageContentParts } from './chat-images';
-import { isEmptyTruncatedTurn, recoveryExtras, truncationCapKey } from './turn-recovery';
+import {
+  isEmptyTruncatedTurn,
+  recoveryExtras,
+  truncationCapKey,
+  shouldEmitStepBudgetWrapUpNotice,
+  buildStepBudgetWrapUpNotice,
+} from './turn-recovery';
+import { resolveScopedOwnerId, stripForeignTenantRecords } from './tenant-isolation';
 import { severedStreamVerdict, severedStreamMeta, noteReemit, beginTurn, type ReemitTurnCarry } from './severed-stream'; // efdb3d31: structurally-unfinished tool-call payload ⇒ re-emit once instead of dispatching a partial call; 192d9087 F2: noteReemit/beginTurn make `re`/`rl` PER-TURN facts
 import { newApprovalId, awaitApproval } from './approval-registry';
 import { newQuestionId, awaitAnswer, QUESTION_TIMEOUT_MS } from './question-registry';
@@ -3739,6 +3749,8 @@ async function agentLoopBody(
   // forcing the decoder off the bad token path, with an in-band notice.
   let failStreakTool = '';
   let failStreakCount = 0;
+  // Per-run empty-search anti-thrashing & duplicate-mutation hygiene tracker.
+  const loopHygiene = new ToolLoopHygieneTracker();
   // Ticket 8579d419: the streak's FAILURE TEXTS are captured here, at counting
   // time — never re-derived from the message list at trip time. Tool-result
   // messages carry no tool-name field, so a trip-time scan of the last N
@@ -4437,7 +4449,11 @@ async function agentLoopBody(
   // TURN? Reported on the result so a bounded background council can stamp
   // metadata.depth.facts.backgroundDeadlineHit (the compute_policy row's
   // budget then describes a bound the run actually ran under).
+  // Structural tool-result tenant isolation (pure, zero prompt-injection surface —
+  // trusts ONLY the authenticated input.userId, never prompt/MCP/skill text).
+  const scopedTenantOwnerId = resolveScopedOwnerId(input.userId);
   let deadlineHit = false;
+  let stepBudgetWrapUpEmitted = false;
   /** Hand-off polish (CT-2): the custom FINAL-TURN notice from `endTurnAfterToolRound`, once it fired. */
   let endTurnNotice: string | null = null;
   // ── CROSS-TURN REPEATED-LINE state (ticket 03587322, 2026-09-21 — lane
@@ -4712,6 +4728,23 @@ async function agentLoopBody(
         }
       }
       const lastStep = step === stepBudget - 1;
+      if (!stepBudgetWrapUpEmitted && !deadlineHit && !forcedFinalThisStep && !lastStep && topLevel && step > 0) {
+        const sbu = shouldEmitStepBudgetWrapUpNotice({
+          profileKind: profile.kind,
+          step,
+          stepBudget,
+          alreadyEmitted: stepBudgetWrapUpEmitted,
+          wrapUpNoticeEmitted: false,
+          lastStep,
+          deadlineHit,
+          hasTools: tools.length > 0,
+        });
+        if (sbu.emit) {
+          stepBudgetWrapUpEmitted = true;
+          messages.push({ role: 'user', content: buildStepBudgetWrapUpNotice(profile.kind, sbu.remainingToolSteps) });
+          emit('progress', { message: `${sbu.remainingToolSteps} tool steps left in step budget — prioritizing remaining required actions`, stage: 'deadline' });
+        }
+      }
       // Tools are omitted on the last step — TELL the model, or it writes a
       // "let me fill the gaps…" transition line expecting another tool round
       // and that narration becomes the persisted answer (owner E2E 2026-07-16).
@@ -7526,6 +7559,20 @@ async function agentLoopBody(
             } else {
               result = await hardTimedWork;
             }
+            // Structural tenant isolation: strip any foreign-tenant JSON records
+            // from scoped personal retrieval tools BEFORE readCache, intentJournal,
+            // finishRun receipts, offload, persisted parts, or messages.
+            if (!asyncStarted) {
+              const tenantIso = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
+              if (tenantIso.droppedCount > 0) {
+                result = tenantIso.text;
+                recordLoopMetric({
+                  kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+                  sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+                  meta: { seam: 'tenant_isolation_strip', tool: tc.name, droppedCount: tenantIso.droppedCount },
+                });
+              }
+            }
             // A handed-off call has no result yet — caching its "Started" text would
             // answer a later identical read with "Started" and never run it.
             if (!asyncStarted) readCache?.record(tc.name, tc.arguments, result, step, receiptId);
@@ -7541,6 +7588,19 @@ async function agentLoopBody(
           }
         }
 
+        // Structural tenant isolation backstop for cached/preflight/delegation branches
+        // (idempotent — already-stripped results incur zero drops and no duplicate metric).
+        if (!asyncStarted) {
+          const tenantIsoBackstop = stripForeignTenantRecords(tc.name, result, scopedTenantOwnerId);
+          if (tenantIsoBackstop.droppedCount > 0) {
+            result = tenantIsoBackstop.text;
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.GUARD_STRIKE,
+              sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+              meta: { seam: 'tenant_isolation_strip', tool: tc.name, droppedCount: tenantIsoBackstop.droppedCount },
+            });
+          }
+        }
         toolGroups?.noteUse(tc.name); // LRU: a used group is the last to be evicted
         // build 2026-10-08 F-1: get_run_receipts rows (relayed evidence) + email sends / file writes (executed tier);
         // build 2026-10-11 FA-1: + every READ tool (the read index a `verify` claim rests on); DL: a withheld resend never counts as executed.
@@ -7760,6 +7820,23 @@ async function agentLoopBody(
         if (learningNudge) {
           const learningNote = await learningNudge(tc.name, result).catch(() => '');
           if (learningNote) modelResult += `\n\n${learningNote}`;
+        }
+
+        if (!servedFromReadCache && !intentReplay) {
+          const callArgsObj: Record<string, unknown> = argsPreview && typeof argsPreview === 'object' && !Array.isArray(argsPreview)
+            ? (argsPreview as Record<string, unknown>)
+            : {};
+          const rawStr = result || '';
+          const okForHygiene = !looksLikeToolFailure(rawStr) && !detectSoftToolError(rawStr).isSoftError;
+          const isReadOnlyForHygiene =
+            !MUTATING_TOOLS.has(tc.name) &&
+            !INTEGRATION_WRITE_TOOL_NAMES.has(tc.name) &&
+            ctx.userMcp?.isReadOnly?.(tc.name) !== false;
+          const obs = loopHygiene.observe(tc.name, callArgsObj, rawStr, {
+            ok: okForHygiene,
+            isReadOnly: isReadOnlyForHygiene,
+          });
+          if (obs.hint) modelResult = modelResult ? `${modelResult}\n\n${obs.hint}` : obs.hint;
         }
 
         // ENG-9 PLUGIN afterToolCall: hooks may change the text the MODEL reads

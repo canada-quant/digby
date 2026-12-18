@@ -36,6 +36,7 @@ import {
 import { postNonStreamingCompletion, stripLeadingThink, isCustomEndpoint } from './coding/helper-completion';
 import { isProviderPlanWindowQuota } from './coding/provider-quota';
 import { servingPlanNoteFailure, servingPlanNoteRegistryQuota } from './coding/serving-plans-hook';
+import { isExternalThirdPartyVendorUrl, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
 
 export interface ResolvedSeat {
   role: string;
@@ -81,7 +82,7 @@ export async function resolveVisionSeat(
   const candidates: Array<{ spec: string; via: string }> = [];
   const fbSpec = await resolveRoleFallbackForRun(role);
   if (fbSpec && fbSpec !== seat.spec) candidates.push({ spec: fbSpec, via: 'the seat\'s custom fallback' });
-  if (seat.spec !== builtInDefault) candidates.push({ spec: builtInDefault, via: 'the seat\'s built-in default' });
+  if (!sovereignStrictMode() && seat.spec !== builtInDefault) candidates.push({ spec: builtInDefault, via: 'the seat\'s built-in default' });
   for (const c of candidates) {
     let provider: ProviderConfig;
     try {
@@ -150,14 +151,16 @@ export async function seatProviderChain(role: string, builtInDefault: string, op
       if (!skipIfTextOnly(p, 'seat custom fallback')) chain.push(p);
     } catch { /* unresolvable fallback — skipped */ }
   }
-  if (seat.spec !== builtInDefault) {
+  if (!sovereignStrictMode() && seat.spec !== builtInDefault) {
     try {
       const p = await resolveProviderForRun(builtInDefault, opts?.userId);
       if (!skipIfTextOnly(p, `built-in default (${builtInDefault})`)) chain.push(p);
     } catch { /* built-in always resolves */ }
   }
+  const strict = sovereignStrictMode();
   const seen = new Set<string>();
   return chain.filter(p => {
+    if (strict && (!isCustomEndpoint(p) || isExternalThirdPartyVendorUrl(p.url))) return false;
     const k = `${p.url}::${p.model}`;
     if (seen.has(k)) return false;
     seen.add(k);
@@ -317,8 +320,11 @@ export async function seatCallWithChain<T>(
   }
 }
 
-/** A provider that cannot be called at all on this instance (keyless built-in). */
+/** A provider that cannot be called at all on this instance (keyless built-in or strict-mode external vendor). */
 export function providerKeyMissing(p: ProviderConfig): string | null {
+  if (sovereignStrictMode() && (!isCustomEndpoint(p) || isExternalThirdPartyVendorUrl(p.url))) {
+    return sovereignStrictRefusalMessage('seat', `${p.model} (${p.label})`);
+  }
   if (p.apiKey || isCustomEndpoint(p)) return null;
   return p.envKey
     ? `${p.model} needs the ${p.envKey} environment variable (${p.label}), which is not set on this instance`

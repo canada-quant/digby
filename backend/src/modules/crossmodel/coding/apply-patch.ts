@@ -94,8 +94,8 @@ export function parseApplyPatchArgs(args: unknown): ApplyPatchParse {
   const topPath = readEditPath(a);
   if (edits === undefined && topPath.trim()) {
     if (a.hunks !== undefined) edits = [{ path: topPath, hunks: a.hunks }];
-    else if (a.old_string !== undefined || a.old !== undefined) {
-      edits = [{ path: topPath, hunks: [{ old_string: a.old_string, new_string: a.new_string, old: a.old, new: a.new, replace_all: a.replace_all, replaceAll: a.replaceAll }] }];
+    else if (a.old_string !== undefined || a.oldString !== undefined || a.old !== undefined) {
+      edits = [{ path: topPath, hunks: [{ old_string: a.old_string, new_string: a.new_string, oldString: a.oldString, newString: a.newString, old: a.old, new: a.new, replace_all: a.replace_all, replaceAll: a.replaceAll }] }];
     }
   }
   if (!Array.isArray(edits) || edits.length === 0) {
@@ -113,8 +113,8 @@ export function parseApplyPatchArgs(args: unknown): ApplyPatchParse {
     const where = p.trim() ? p : `edits[${fi}]`;
     if (!p.trim()) errors.push(`edits[${fi}]: path is missing or empty — give the file's worktree-relative path`);
     let hunksRaw = maybeJsonArray(e.hunks);
-    if (hunksRaw === undefined && (e.old_string !== undefined || e.old !== undefined)) {
-      hunksRaw = [{ old_string: e.old_string, new_string: e.new_string, old: e.old, new: e.new, replace_all: e.replace_all, replaceAll: e.replaceAll }];
+    if (hunksRaw === undefined && (e.old_string !== undefined || e.oldString !== undefined || e.old !== undefined)) {
+      hunksRaw = [{ old_string: e.old_string, new_string: e.new_string, oldString: e.oldString, newString: e.newString, old: e.old, new: e.new, replace_all: e.replace_all, replaceAll: e.replaceAll }];
     }
     if (!Array.isArray(hunksRaw) || hunksRaw.length === 0) {
       errors.push(`${where}: hunks must be a non-empty array of { old_string, new_string }`);
@@ -124,8 +124,8 @@ export function parseApplyPatchArgs(args: unknown): ApplyPatchParse {
     const hunks: PatchHunk[] = [];
     hunksRaw.forEach((hr, hi) => {
       const h = (hr && typeof hr === 'object' ? hr : {}) as Record<string, unknown>;
-      const o = h.old_string !== undefined ? h.old_string : h.old;
-      const n = h.new_string !== undefined ? h.new_string : h.new;
+      const o = h.old_string !== undefined ? h.old_string : h.oldString !== undefined ? h.oldString : h.old;
+      const n = h.new_string !== undefined ? h.new_string : h.newString !== undefined ? h.newString : h.new;
       const replaceAll = h.replace_all === true || h.replaceAll === true;
       const label = `${where} ${hunkLabel(hi, hunksRaw.length)}`;
       if (typeof o !== 'string') { errors.push(`${label}: old_string is missing`); return; }

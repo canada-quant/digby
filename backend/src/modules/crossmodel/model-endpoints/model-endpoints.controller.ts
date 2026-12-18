@@ -17,6 +17,7 @@ import * as decisionRollout from '../platform/decision-gate-rollout';
 import { decisionSpendByPurpose24h } from '../platform/decision-gate-spend';
 import { verifyEndpointModel } from './endpoint-verifier';
 import { frontierSeatsAllowed } from './provider-class';
+import { sovereignStrictMode } from '../platform/sovereign-strict';
 import logger from '../../../utils/logger';
 
 /** Integration seam (b) (2026-09-26): the decision-modes GET / PUT judge admission
@@ -206,7 +207,12 @@ class ModelEndpointsController {
         // Seat governance (audit E3, 2026-09-27): frontierSeatsAllowed is true
         // by default (observe-only); false = FRONTIER_SEATS_REFUSE=1 is set on
         // this instance and the save path refuses frontier-class specs.
-        governance: { frontierSeatsAllowed: frontierSeatsAllowed() },
+        // Wave B94: sovereignStrictMode is attached only when SOVEREIGN_STRICT_MODE=1
+        // so the default payload stays byte-identical when off.
+        governance: {
+          frontierSeatsAllowed: frontierSeatsAllowed(),
+          ...(sovereignStrictMode() ? { sovereignStrictMode: true } : {}),
+        },
       } });
     } catch (error) {
       next(error);

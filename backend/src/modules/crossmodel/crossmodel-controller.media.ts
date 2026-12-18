@@ -18,6 +18,7 @@ import { isGhostChatRow } from './chat-agent/ghost-runtime';
 // the next rung, the early SSE header flush switch and the UX beacon endpoint.
 import { uxBeaconDisabled } from './chat-agent/compute-policy-wiring';
 import { GUEST_SESSION_ID_RE, SESSION_COOKIE } from './crossmodel-controller.shared';
+import { externalProviderEnvKey } from './platform/sovereign-strict';
 
 // ── Speech in a ghost chat (2026-11-19, docs/GHOST_MODE.md) ──────────────────
 // MODULE-LEVEL for the same reason as applyQueueControl: the speech handlers
@@ -291,7 +292,7 @@ export class CrossModelMediaHandlers {
         text,
         voice,
         // ghost: the first leg only, self-hosted only, no fallback (speech.ts re-checks on its own resolution).
-        { dashscopeKey: process.env.DASHSCOPE_API_KEY || '', ...(ghost ? { ghost: true } : {}) },
+        { dashscopeKey: externalProviderEnvKey('DASHSCOPE_API_KEY') || '', ...(ghost ? { ghost: true } : {}) },
         (part, total) => {
           if (clientGone) return;
           write({ type: 'chunk', index: part.index, total, mimeType: part.mimeType, audio: part.audio.toString('base64') });

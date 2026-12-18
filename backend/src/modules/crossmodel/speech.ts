@@ -48,6 +48,7 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
+import { assertSovereignUrlAllowed, externalProviderEnvKey, sovereignStrictMode } from './platform/sovereign-strict';
 import { isSelfHostedModelHost } from '../../config/model-profile';
 
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
@@ -142,7 +143,7 @@ function sttBaseUrlFromEnv(): string {
  * fail-open; an unreadable seat reads as the built-in chain).
  */
 export async function ghostSpeechPosture(kind: SpeechKind): Promise<SpeechSeatPosture> {
-  const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
+  const dashscopeKey = (externalProviderEnvKey('DASHSCOPE_API_KEY') || '').trim();
   if (kind === 'asr') {
     return asrSeatPosture(await resolveNonChatRole('asr', '/audio/transcriptions'), sttBaseUrlFromEnv(), dashscopeKey);
   }
@@ -172,6 +173,7 @@ async function postTranscription(
   filename: string,
   mimeType: string,
 ): Promise<string> {
+  assertSovereignUrlAllowed(url, 'speech.transcribeAudio');
   const FormData = require('form-data');
   const form = new FormData();
   form.append('file', audioBuffer, { filename, contentType: mimeType });
@@ -206,6 +208,7 @@ function asrDataUriMime(mimeType: string, filename: string): string {
  *  the message content string. Formats verified live: wav, mp3, webm/opus,
  *  ogg/opus, m4a. ≤5 min / 10 MB per request. */
 async function transcribeWithDashScope(audioBuffer: Buffer, filename: string, mimeType: string, apiKey: string): Promise<string> {
+  assertSovereignUrlAllowed(DASHSCOPE_COMPAT_CHAT_URL, 'speech.transcribeWithDashScope');
   const dataUri = `data:${asrDataUriMime(mimeType, filename)};base64,${audioBuffer.toString('base64')}`;
   const response = await axios.post(DASHSCOPE_COMPAT_CHAT_URL, {
     model: DASHSCOPE_ASR_MODEL,
@@ -229,7 +232,7 @@ export function builtInAsrChain(): string[] {
   const legs: string[] = [];
   const sttBaseUrl = (process.env.STT_BASE_URL || '').trim();
   if (sttBaseUrl) legs.push(`self-hosted STT ${sttBaseUrl} (model ${(process.env.STT_MODEL || 'whisper-1').trim()})`);
-  if (process.env.DASHSCOPE_API_KEY) legs.push(`DashScope ${DASHSCOPE_ASR_MODEL}`);
+  if (externalProviderEnvKey('DASHSCOPE_API_KEY')) legs.push(`DashScope ${DASHSCOPE_ASR_MODEL}`);
   return legs;
 }
 
@@ -253,7 +256,7 @@ type AsrLeg =
  */
 async function runAsrChain<T>(opts: TranscribeOpts | undefined, run: (leg: AsrLeg) => Promise<T>): Promise<T> {
   const sttBaseUrl = opts?.onlyDashScope ? '' : sttBaseUrlFromEnv();
-  const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
+  const dashscopeKey = (externalProviderEnvKey('DASHSCOPE_API_KEY') || '').trim();
   const hasBuiltInLeg = !!sttBaseUrl || !!dashscopeKey;
   // Ghost: no fallback at all — the first leg answers or its error surfaces.
   const noFallback = !!opts?.ghost;
@@ -524,7 +527,7 @@ export interface SpeechCapabilities {
  */
 export async function speechCapabilities(): Promise<SpeechCapabilities> {
   try {
-    const dashscopeKey = (process.env.DASHSCOPE_API_KEY || '').trim();
+    const dashscopeKey = (externalProviderEnvKey('DASHSCOPE_API_KEY') || '').trim();
     const sttBaseUrl = sttBaseUrlFromEnv();
     const override = await resolveNonChatRole('asr', '/audio/transcriptions');
     const posture = asrSeatPosture(override, sttBaseUrl, dashscopeKey);
@@ -544,7 +547,7 @@ export async function speechCapabilities(): Promise<SpeechCapabilities> {
 
 /** True when SOME leg of speech-to-text can run here (gates the youtube_pipe slow path). */
 export async function sttConfigured(): Promise<boolean> {
-  if ((process.env.STT_BASE_URL || '').trim() || (process.env.DASHSCOPE_API_KEY || '').trim()) return true;
+  if ((process.env.STT_BASE_URL || '').trim() || (externalProviderEnvKey('DASHSCOPE_API_KEY') || '').trim()) return true;
   return !!(await resolveNonChatRole('asr', '/audio/transcriptions'));
 }
 
@@ -611,6 +614,7 @@ export function concatWav(parts: Buffer[]): Buffer {
 
 /** One qwen3-tts-flash request → WAV bytes (the API returns a short-lived URL). */
 async function synthesizeChunkWithDashScope(text: string, voice: string, apiKey: string): Promise<Buffer> {
+  assertSovereignUrlAllowed(DASHSCOPE_MULTIMODAL_URL, 'speech.synthesizeChunkWithDashScope');
   const response = await axios.post(DASHSCOPE_MULTIMODAL_URL, {
     model: DASHSCOPE_TTS_MODEL,
     input: { text, voice, language_type: 'Auto' }, // Auto = detect; also Chinese/English/German/…
@@ -663,11 +667,12 @@ export async function synthesizeSpeechProgressively(
 ): Promise<{ delivered: number; model: string; voice: string; mimeType: string }> {
   const input = text.slice(0, 4096);
   const override = await resolveNonChatRole('tts', '/audio/speech');
-  const dashscopeKey = (opts.dashscopeKey || '').trim();
+  const dashscopeKey = sovereignStrictMode() ? '' : (opts.dashscopeKey || '').trim();
   // Ghost gate on the SAME resolution the legs below run on (see the header).
   if (opts.ghost && !ttsSeatPosture(override, dashscopeKey).selfHosted) throw new GhostSpeechRefusedError('tts');
   if (override) {
     try {
+      assertSovereignUrlAllowed(override.url, 'speech.textToSpeech');
       const response = await axios.post(override.url, {
         model: override.model,
         input,
@@ -734,7 +739,7 @@ export async function textToSpeech(text: string, voice?: string, opts?: { ghost?
   const { model, voice: usedVoice, mimeType } = await synthesizeSpeechProgressively(
     text,
     voice,
-    { dashscopeKey: process.env.DASHSCOPE_API_KEY || '', ...(opts?.ghost ? { ghost: true } : {}), ...(opts?.format ? { format: opts.format } : {}) },
+    { dashscopeKey: externalProviderEnvKey('DASHSCOPE_API_KEY') || '', ...(opts?.ghost ? { ghost: true } : {}), ...(opts?.format ? { format: opts.format } : {}) },
     (part) => { parts[part.index] = part.audio; },
   );
   const filled = parts.filter((p): p is Buffer => !!p);

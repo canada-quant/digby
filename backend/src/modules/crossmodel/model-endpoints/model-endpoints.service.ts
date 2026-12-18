@@ -38,6 +38,7 @@ import axios from 'axios';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
+import { isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../platform/sovereign-strict';
 import { encryptValue, decryptValue } from '../coding/credentials.service';
 import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderClass } from '../coding/provider-limits';
 // Two DIFFERENT classes share the word (wave/final merge 2026-09-27): the VENDOR
@@ -1356,7 +1357,8 @@ export function parseRegistrySpec(spec: string): { label: string; modelId: strin
 export async function resolveRegistryModel(spec: string, userId?: string): Promise<RegistryModelResolution | null> {
   const parsed = parseRegistrySpec(spec);
   if (!parsed) return null;
-  const cacheKey = `${spec}::${userId || ''}`;
+  const strict = sovereignStrictMode();
+  const cacheKey = `${spec}::${userId || ''}::${strict ? 'strict' : 'std'}`;
   const hit = registryCache.get(cacheKey);
   if (hit && hit.expiresAt > Date.now()) return hit.resolution;
 
@@ -1378,6 +1380,11 @@ export async function resolveRegistryModel(spec: string, userId?: string): Promi
     // "no longer resolves" path (seat resolves:false + built-in fallback,
     // catalog servable:false, verify 400), exactly like a deleted model.
     if (row && entry && entry.unservable === true) {
+      registryCache.set(cacheKey, { resolution: null, expiresAt: Date.now() + REGISTRY_CACHE_TTL_MS });
+      return null;
+    }
+    if (row && entry && strict && isExternalThirdPartyVendorUrl(row.baseUrl)) {
+      logger.warn(`model-endpoints: "${spec}" (${row.baseUrl}) blocked by SOVEREIGN_STRICT_MODE=1 — external third-party vendor host is unresolvable in sovereign strict mode`);
       registryCache.set(cacheKey, { resolution: null, expiresAt: Date.now() + REGISTRY_CACHE_TTL_MS });
       return null;
     }

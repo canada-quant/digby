@@ -3231,7 +3231,35 @@ async function gateConsequentialPlatformTool(
     // it — and it then SHORT-CIRCUITS out of the gate, so it never reaches the
     // mode-inferred limbs below. Both conjuncts fail closed: no row / unreadable
     // row / any error → stage a card, exactly as before the ruling.
-    if (EXPLICIT_GRANT_ONLY_TOOLS.has(name)) {
+    // Project Supervisor cross-project scope boundary: a Project Supervisor's
+    // pre-granted autonomy covers its OWN project (plus peer send_chat_message
+    // coordination to other Project Supervisors and Fleet Supervisor), never
+    // unilateral control/schedule mutations on other projects or Fleet.
+    // Machine turns refuse cleanly with a peer-coordination hint; human turns
+    // skip every autonomy waiver and stage an explicit [Cross-project] card.
+    let crossProjectScope: { callerProjectName: string | null; targetProjectName: string | null; callerProjectId: string; targetProjectId: string | null } | null = null;
+    {
+      const autonomyMod: any = await import('./autonomy.service');
+      if (typeof autonomyMod.checkProjectSupervisorScope === 'function') {
+        const psScope: any = await Promise.resolve(
+          autonomyMod.checkProjectSupervisorScope({ callerChatId: ctx.sessionId, userId: ctx.userId, tool: name, args }),
+        ).catch(() => ({ allowed: true }));
+        if (psScope && psScope.allowed === false) {
+          if (!isHumanTurn(ctx)) {
+            const refused = typeof autonomyMod.formatProjectSupervisorScopeRefusal === 'function'
+              ? autonomyMod.formatProjectSupervisorScopeRefusal(name, psScope)
+              : JSON.stringify({ ok: false, tool: name, reason: 'cross_project_supervisor_scope', message: psScope.reason });
+            void logPlatformTools('info', `platform-tools: ${name} refused by project-supervisor scope on machine turn (chat ${ctx.sessionId}, target=${psScope.targetLabel})`);
+            return { denied: refused };
+          }
+          crossProjectScope = psScope;
+        }
+      }
+    }
+    const forceCard = crossProjectScope !== null;
+    if (forceCard) {
+      // Cross-project scope: requires the owner's card — no autonomy waiver is consulted (and none audits).
+    } else if (EXPLICIT_GRANT_ONLY_TOOLS.has(name)) {
       const autonomyMod: any = await import('./autonomy.service');
       const row: any = await Promise.resolve((autonomyMod.getChatAutonomy as any)?.(ctx.sessionId) ?? null).catch(() => null);
       // source must be 'manual' — the only provenance a HUMAN typed (the
@@ -3460,7 +3488,9 @@ async function gateConsequentialPlatformTool(
           let hint = '';
           if (typeof autonomyMod.resolveScheduleForCaller === 'function') {
             const r = await Promise.resolve(autonomyMod.resolveScheduleForCaller(ctx.userId, ctx.sessionId, raw, name)).catch(() => null);
-            if (r?.kind === 'substituted') {
+            if (r?.kind === 'substituted' && forceCard) {
+              args = { ...args, id: r.id, _substitutedFrom: shown };
+            } else if (r?.kind === 'substituted') {
               void logPlatformTools('info', `platform-tools: ${name} id ${JSON.stringify(shown)} did not resolve — applied to this chat's only enabled machine schedule ${String(r.id).slice(0, 8)} (chat ${ctx.sessionId})`);
               try {
                 if (typeof autonomyMod.auditAutonomousExecution === 'function') {
@@ -3473,8 +3503,10 @@ async function gateConsequentialPlatformTool(
               hint = ` ${autonomyMod.describeCallerSchedules(r.candidates)}`;
             }
           }
-          void logPlatformTools('info', `platform-tools: ${name} for unknown schedule ${JSON.stringify(shown)} refused at staging (no card; chat ${ctx.sessionId})`);
-          return { denied: `Tool ${name} failed: no schedule with id "${shown}" exists for this owner (an id is the full id from list_schedules / schedule_get / schedule_message, or a unique prefix of at least 8 characters). Copy a real id from list_schedules — never invent, truncate below 8 characters, or placeholder an id. No confirmation card was staged — nothing is waiting on the owner.${hint}` };
+          if (!(forceCard && args?._substitutedFrom === shown)) {
+            void logPlatformTools('info', `platform-tools: ${name} for unknown schedule ${JSON.stringify(shown)} refused at staging (no card; chat ${ctx.sessionId})`);
+            return { denied: `Tool ${name} failed: no schedule with id "${shown}" exists for this owner (an id is the full id from list_schedules / schedule_get / schedule_message, or a unique prefix of at least 8 characters). Copy a real id from list_schedules — never invent, truncate below 8 characters, or placeholder an id. No confirmation card was staged — nothing is waiting on the owner.${hint}` };
+          }
         }
       }
     }
@@ -3542,7 +3574,7 @@ async function gateConsequentialPlatformTool(
     // and this path's own switch (WORK_TOOLS_NO_CARD_DISABLED) was retired in
     // RSW-1 — a card that a human turn's own message has already authorized
     // always executes.
-    if (isWorkTool(name) && isFreshHumanAsk(ctx)) {
+    if (isWorkTool(name) && isFreshHumanAsk(ctx) && !forceCard) {
       const inScope = await workToolInScope(name, args, ctx, async () => {
         const rows = await platform.listSchedules({ userId: ctx.userId });
         return rows.map((r) => ({ id: r.id, sessionId: r.sessionId }));
@@ -3570,10 +3602,15 @@ async function gateConsequentialPlatformTool(
     // are never-auto-approvable, so the resolver cannot even say allow). It
     // executes through the direct path (MODEL-authored provenance, idempotent
     // per ask).
-    if (rules.userAllow && !NEVER_AUTONOMOUS_TOOLS.has(name) && !EXPLICIT_GRANT_ONLY_TOOLS.has(name) && isFreshHumanAsk(ctx)
+    if (!forceCard && rules.userAllow && !NEVER_AUTONOMOUS_TOOLS.has(name) && !EXPLICIT_GRANT_ONLY_TOOLS.has(name) && isFreshHumanAsk(ctx)
       && (!CREDENTIAL_WORK_TOOLS.has(name) || repoUrlBoundToTurn(args, ctx.userTurnText))) {
       void logPlatformTools('info', `platform-tools: ${name} executed under the person's Allow rule — no card (chat ${ctx.sessionId}) args=${redactedArgsForLog(name, args)}`);
       return { denied: null, execArgs: args, direct: 'work_tool' };
+    }
+    if (crossProjectScope) {
+      const fromLabel = crossProjectScope.callerProjectName || `project ${crossProjectScope.callerProjectId.slice(0, 8)}`;
+      const toLabel = crossProjectScope.targetProjectName || (crossProjectScope.targetProjectId ? `project ${crossProjectScope.targetProjectId.slice(0, 8)}` : 'another project');
+      summary = `[Cross-project: ${fromLabel} → ${toLabel}] ${summary}`;
     }
     const reg = await registerPendingConfirmation({
       sessionId: ctx.sessionId, userId: ctx.userId, tool: name, args, summary,
@@ -3742,6 +3779,7 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
   }
   const ruleAsks = !!ruled && ruled.decision === 'ask' && ruled.source !== 'builtin';
   let workToolDirect = false;
+  let ownerConfirmed = false;
   if (CONSEQUENTIAL_PLATFORM_TOOLS.has(name)) {
     const gate = await gateConsequentialPlatformTool(ctx, name, args, {
       userAllow: !!ruled && ruled.decision === 'allow' && ruled.source === 'user_rule',
@@ -3759,6 +3797,7 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
     // confirm-then-swap channel does not exist).
     args = gate.execArgs;
     workToolDirect = gate.direct === 'work_tool';
+    if (reCallId) ownerConfirmed = true;
   } else if (RULE_GOVERNED_DIRECT_PLATFORM_TOOLS.has(name)) {
     // Built-in: executes directly (send_email_as_digby). A rule-staged card's
     // confirmed re-call executes the STAGED args; a rule that asks stages one.
@@ -3766,11 +3805,13 @@ export async function executePlatformTool(ctx: ToolContext, name: string, args: 
       const c = await consumeRuleConfirmation(ctx, name, reCallId);
       if (!c.ok) return JSON.stringify({ ok: false, tool: name, reason: 'confirmation_refused', message: c.message });
       args = c.args;
+      ownerConfirmed = true;
     } else if (ruled && ruled.decision === 'ask') {
       return stageRuleConfirmation(ctx, name, args, summarizeRuleGovernedCall(name, args), ruled.triggeredBy);
     }
   }
-  if (!workToolDirect) return executeConfirmedPlatformTool(ctx, name, args);
+  const execCtx = ownerConfirmed ? { ...ctx, ownerConfirmed: true } : ctx;
+  if (!workToolDirect) return executeConfirmedPlatformTool(execCtx, name, args);
   return executeWorkToolDirect(ctx, name, args);
 }
 
@@ -4016,6 +4057,24 @@ async function chatNotFoundRecovery(userId: string, given: string, toolName: str
  * executing a staged action the owner just clicked "Confirm" on (the consumed
  * DB row IS the confirmation; ownership is re-checked there per request).
  */
+/** Direct-mutator fence for Project Supervisors targeting outside their own project. */
+async function guardProjectSupervisorDirectMutation(ctx: ToolContext, tool: string, args: any): Promise<string | null> {
+  if (ctx.ownerConfirmed === true) return null;
+  if (!ctx.sessionId || !ctx.userId) return null;
+  const autonomyMod: any = await import('./autonomy.service');
+  if (typeof autonomyMod.checkProjectSupervisorScope !== 'function') return null;
+  const verdict: any = await Promise.resolve(
+    autonomyMod.checkProjectSupervisorScope({ callerChatId: ctx.sessionId, userId: ctx.userId, tool, args }),
+  ).catch(() => ({ allowed: true }));
+  if (verdict && verdict.allowed === false) {
+    void logPlatformTools('info', `platform-tools: direct ${tool} refused by project-supervisor scope (chat ${ctx.sessionId}, target=${verdict.targetLabel})`);
+    return typeof autonomyMod.formatProjectSupervisorScopeRefusal === 'function'
+      ? autonomyMod.formatProjectSupervisorScopeRefusal(tool, verdict)
+      : JSON.stringify({ ok: false, tool, reason: 'cross_project_supervisor_scope', message: verdict.reason });
+  }
+  return null;
+}
+
 export async function executeConfirmedPlatformTool(ctx: ToolContext, name: string, args: any): Promise<string> {
   // Control tools (capability gap audit P0, 2026-09-24) — their executors live in control-tools.ts.
   if (isControlTool(name)) return executeControlTool(ctx as any, name, args, { platform });
@@ -5168,6 +5227,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'archive_chat': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'archive_chat', args);
+      if (psRefusal) return psRefusal;
       // archived-target-retire review (2026-10-20): the archiving session is the
       // ACTOR — when it inherits the lane's unassigned todos, they ride this
       // result instead of a todo_wake about its own archive (a second turn).
@@ -5299,6 +5360,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'update_project': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'update_project', args);
+      if (psRefusal) return psRefusal;
       const p = await platform.updateProject({
         userId,
         projectId: String(args?.projectId || ''),
@@ -5330,6 +5393,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'delete_project': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'delete_project', args);
+      if (psRefusal) return psRefusal;
       await platform.deleteProject({ userId, projectId: String(args?.projectId || '') });
       return `Deleted project ${args?.projectId} (its plain chats were ungrouped, not deleted).`;
     }
@@ -6149,6 +6214,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'hook_subscribe': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'hook_subscribe', args);
+      if (psRefusal) return psRefusal;
       // Omitted/empty sourceChatId = owner-scope WILDCARD (every chat the user
       // owns emits to the target — the fleet-supervisor pattern).
       const sourceChatId = String(args?.sourceChatId || '').trim();
@@ -6210,6 +6277,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'hook_update': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'hook_update', args);
+      if (psRefusal) return psRefusal;
       // In-place hook edit (ticket c4135a9f): unsubscribe+resubscribe loses the
       // hook id, its lastFiredAt debounce anchor, and any pending outbox rows.
       const hookId = String(args?.hookId || '');
@@ -6241,6 +6310,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'hook_unsubscribe': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'hook_unsubscribe', args);
+      if (psRefusal) return psRefusal;
       const hookId = String(args?.hookId || '');
       if (!hookId) return 'hook_unsubscribe requires hookId.';
       const { unsubscribeHook } = await import('./hooks.service');
@@ -6267,6 +6338,8 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
     }
 
     case 'unsubscribe_drive_watch': {
+      const psRefusal = await guardProjectSupervisorDirectMutation(ctx, 'unsubscribe_drive_watch', args);
+      if (psRefusal) return psRefusal;
       const watchId = String(args?.watchId || '');
       if (!watchId) return 'unsubscribe_drive_watch requires watchId.';
       const { removeDriveWatch } = await import('../google/drive-watch.service');

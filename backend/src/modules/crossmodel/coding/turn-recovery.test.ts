@@ -5,7 +5,14 @@
  * "the model answered nothing" (the glm-5.3 supervisor-seat failure).
  */
 
-import { isEmptyTruncatedTurn, recoveryExtras, truncationCapKey, TRUNCATION_RECOVERY_MIN_MAX_TOKENS } from './turn-recovery';
+import {
+  isEmptyTruncatedTurn,
+  recoveryExtras,
+  truncationCapKey,
+  TRUNCATION_RECOVERY_MIN_MAX_TOKENS,
+  shouldEmitStepBudgetWrapUpNotice,
+  buildStepBudgetWrapUpNotice,
+} from './turn-recovery';
 
 // The live kimi-k3 seat shape (coding-model.ts resolveProvider('kimi-k3'):
 // extra + omitParams), mirrored here so this file stays pure — importing
@@ -82,6 +89,47 @@ describe('recoveryExtras', () => {
       // Kimi K3's documented max_completion_tokens ceiling (platform.kimi.ai, 2026-09-13) — the raise must stay inside it.
       expect(payload.max_completion_tokens).toBeLessThanOrEqual(1_048_576);
       expect(kimi.extra.max_completion_tokens).toBe(65536); // pure — the resolved config is untouched
+    });
+  });
+
+  describe('shouldEmitStepBudgetWrapUpNotice / buildStepBudgetWrapUpNotice', () => {
+    it('fires once near stepBudget ceiling on >=10-step chat & coding runs', () => {
+      const base60 = {
+        profileKind: 'chat',
+        step: 54,
+        stepBudget: 60,
+        alreadyEmitted: false,
+        wrapUpNoticeEmitted: false,
+        lastStep: false,
+        deadlineHit: false,
+        hasTools: true,
+      };
+      expect(shouldEmitStepBudgetWrapUpNotice(base60)).toEqual({ emit: true, remainingToolSteps: 5 });
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, step: 53 })).toEqual({ emit: false, remainingToolSteps: 6 });
+
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, stepBudget: 20, step: 15 }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, stepBudget: 20, step: 16 })).toEqual({ emit: true, remainingToolSteps: 3 });
+
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, profileKind: 'coding', stepBudget: 200, step: 193 }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, profileKind: 'coding', stepBudget: 200, step: 194 })).toEqual({ emit: true, remainingToolSteps: 5 });
+
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, stepBudget: 9, step: 6 }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, step: 0 }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, lastStep: true, step: 59 }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, alreadyEmitted: true }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, wrapUpNoticeEmitted: true }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, deadlineHit: true }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, hasTools: false }).emit).toBe(false);
+      expect(shouldEmitStepBudgetWrapUpNotice({ ...base60, profileKind: 'utility' }).emit).toBe(false);
+
+      const chatNotice = buildStepBudgetWrapUpNotice('chat', 5);
+      expect(chatNotice).toContain('[HARNESS STEP BUDGET');
+      expect(chatNotice).toContain('Only 5 tool-calling steps remain');
+      expect(chatNotice).toContain('Stop redundant read/search/pagination loops');
+
+      const codingNotice = buildStepBudgetWrapUpNotice('coding', 1);
+      expect(codingNotice).toContain('Only 1 tool-calling step remains');
+      expect(codingNotice).toContain('write, verify, and finalize your requested deliverables');
     });
   });
 });
