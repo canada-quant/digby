@@ -445,18 +445,18 @@ export function extractSyncedUpstreamShas(
     const norm = String(raw ?? '').trim().toLowerCase();
     if (!/^[0-9a-f]{7,40}$/.test(norm) || seen.has(norm)) return;
     if (reverted.some((r) => shaMatchesPrefix(norm, r))) return;
+    if (found.some((f) => shaMatchesPrefix(f, norm))) return;
     seen.add(norm);
     found.push(norm);
   };
 
-  if (Array.isArray(extraSyncedShas)) {
-    for (const s of extraSyncedShas) add(s);
-  }
-
   const repoSlug = upstreamRepo ? normalizeGithubRepoTarget(upstreamRepo) : null;
   if (repoSlug) {
     const re = new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegExp(repoSlug)}@([0-9a-f]{7,40})\\b`, 'gi');
-    // forkCommits are ordered newest → oldest.
+    // forkCommits are ordered newest → oldest. Scan fork history BEFORE
+    // merging extraSyncedShas so a newer Revert commit masks both older sync
+    // commits AND stale stored-record watermarks (while a still-newer re-sync
+    // commit above the Revert wins).
     for (const c of forkCommits) {
       const msg = String(c?.commit?.message ?? '');
       if (!msg) continue;
@@ -475,6 +475,12 @@ export function extractSyncedUpstreamShas(
         }
       }
     }
+  }
+
+  // Merge stored-record watermarks ONLY after fork Revert commits are indexed
+  // so reverting a squash-merged sync never stays masked by an old record.
+  if (Array.isArray(extraSyncedShas)) {
+    for (const s of extraSyncedShas) add(s);
   }
 
   return found;
@@ -1366,19 +1372,6 @@ export async function getUpstreamSyncStatus(opts: {
     readUpstreamSyncRecord(),
     readDeployStatus(),
   ]);
-  const extraSyncedShas =
-    storedRecord?.mergeCommitSha &&
-    storedRecord.upstreamHeadSha &&
-    storedRecord.upstreamRepo === targets.upstreamRepo
-      ? [storedRecord.upstreamHeadSha]
-      : undefined;
-  const comparison = await fetchUpstreamComparison({
-    targets,
-    token,
-    runningRevision: running.revision,
-    refresh: opts.refresh,
-    extraSyncedShas,
-  });
 
   let record = storedRecord;
   let sessionStatus: string | null = null;
@@ -1452,6 +1445,22 @@ export async function getUpstreamSyncStatus(opts: {
     }
   }
 
+  // Derive extraSyncedShas AFTER reconciling PR state so the first poll that
+  // observes a merged Smart Sync PR immediately reflects the fresh watermark.
+  const extraSyncedShas =
+    record?.mergeCommitSha &&
+    record.upstreamHeadSha &&
+    record.upstreamRepo === targets.upstreamRepo
+      ? [record.upstreamHeadSha]
+      : undefined;
+  const comparison = await fetchUpstreamComparison({
+    targets,
+    token,
+    runningRevision: running.revision,
+    refresh: opts.refresh,
+    extraSyncedShas,
+  });
+
   let isPending = false;
   try {
     const { deployPending } = await import('./deploy.service');
@@ -1505,11 +1514,7 @@ export async function getUpstreamSyncStatus(opts: {
 
 // ── Provision Framework Project (1-click admin setup) ────────────────────────
 
-export async function provisionFrameworkProject(opts: {
-  callerUserId: string;
-  callerEmail?: string;
-  env?: NodeJS.ProcessEnv;
-}): Promise<{
+type ProvisionFrameworkResult = {
   created: boolean;
   project: {
     id: string;
@@ -1518,7 +1523,15 @@ export async function provisionFrameworkProject(opts: {
     repoProvider: string | null;
     defaultBranch: string;
   };
-}> {
+};
+
+const provisionInFlightByRepo = new Map<string, Promise<ProvisionFrameworkResult>>();
+
+export async function provisionFrameworkProject(opts: {
+  callerUserId: string;
+  callerEmail?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<ProvisionFrameworkResult> {
   const env = opts.env ?? process.env;
   const targets = resolveUpstreamSyncTargets(env);
   if (targets.blockedReason) {
@@ -1531,64 +1544,82 @@ export async function provisionFrameworkProject(opts: {
     );
   }
 
-  const expectedRepoUrl = `https://github.com/${targets.forkRepo}`;
-  const existing = await resolveFrameworkProject();
-  if (existing) {
-    if (!existing.repoUrl || !existing.repoProvider || existing.repoProvider === 'blank') {
-      const updated = await prisma.crossModelProject.update({
-        where: { id: existing.id },
-        data: {
-          repoUrl: existing.repoUrl || expectedRepoUrl,
-          repoProvider: existing.repoProvider && existing.repoProvider !== 'blank' ? existing.repoProvider : 'github',
-          defaultBranch: existing.defaultBranch || targets.forkBranch,
-        },
-        select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
-      });
-      __resetFrameworkProjectIdCache();
-      __resetUpstreamSyncCache();
-      return { created: false, project: updated };
-    }
-    const full = await prisma.crossModelProject.findUnique({
-      where: { id: existing.id },
-      select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
-    });
-    return {
-      created: false,
-      project: full ?? {
-        id: existing.id,
-        name: targets.forkRepo.split('/')[1] || 'Framework',
-        repoUrl: existing.repoUrl,
-        repoProvider: existing.repoProvider,
-        defaultBranch: existing.defaultBranch,
-      },
-    };
+  const key = targets.forkRepo.toLowerCase();
+  const inFlight = provisionInFlightByRepo.get(key);
+  if (inFlight) {
+    const res = await inFlight;
+    return { created: false, project: res.project };
   }
 
-  const id = crypto.randomUUID();
-  const repoName = targets.forkRepo.split('/')[1] || targets.forkRepo;
-  const created = await prisma.crossModelProject.create({
-    data: {
-      id,
-      userId: opts.callerUserId,
-      name: repoName,
-      description: `Platform framework project for ${targets.forkRepo}.`,
-      repoUrl: expectedRepoUrl,
-      repoProvider: 'github',
-      defaultBranch: targets.forkBranch,
-      isPublic: false,
-      supervised: true,
-      parentId: null,
-      depth: 0,
-      path: `/${id}`,
-    },
-    select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
-  });
-  __resetFrameworkProjectIdCache();
-  __resetUpstreamSyncCache();
-  logger.info(
-    `upstream-sync: provisioned Framework project ${created.id.slice(0, 8)} (${targets.forkRepo}@${targets.forkBranch}) by ${opts.callerEmail || opts.callerUserId}`,
-  );
-  return { created: true, project: created };
+  const work = (async (): Promise<ProvisionFrameworkResult> => {
+    const expectedRepoUrl = `https://github.com/${targets.forkRepo}`;
+    const existing = await resolveFrameworkProject();
+    if (existing) {
+      if (!existing.repoUrl || !existing.repoProvider || existing.repoProvider === 'blank') {
+        const updated = await prisma.crossModelProject.update({
+          where: { id: existing.id },
+          data: {
+            repoUrl: existing.repoUrl || expectedRepoUrl,
+            repoProvider: existing.repoProvider && existing.repoProvider !== 'blank' ? existing.repoProvider : 'github',
+            defaultBranch: existing.defaultBranch || targets.forkBranch,
+          },
+          select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
+        });
+        __resetFrameworkProjectIdCache();
+        __resetUpstreamSyncCache();
+        return { created: false, project: updated };
+      }
+      const full = await prisma.crossModelProject.findUnique({
+        where: { id: existing.id },
+        select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
+      });
+      return {
+        created: false,
+        project: full ?? {
+          id: existing.id,
+          name: targets.forkRepo!.split('/')[1] || 'Framework',
+          repoUrl: existing.repoUrl,
+          repoProvider: existing.repoProvider,
+          defaultBranch: existing.defaultBranch,
+        },
+      };
+    }
+
+    const id = crypto.randomUUID();
+    const repoName = targets.forkRepo!.split('/')[1] || targets.forkRepo!;
+    const created = await prisma.crossModelProject.create({
+      data: {
+        id,
+        userId: opts.callerUserId,
+        name: repoName,
+        description: `Platform framework project for ${targets.forkRepo}.`,
+        repoUrl: expectedRepoUrl,
+        repoProvider: 'github',
+        defaultBranch: targets.forkBranch,
+        isPublic: false,
+        supervised: true,
+        parentId: null,
+        depth: 0,
+        path: `/${id}`,
+      },
+      select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
+    });
+    __resetFrameworkProjectIdCache();
+    __resetUpstreamSyncCache();
+    logger.info(
+      `upstream-sync: provisioned Framework project ${created.id.slice(0, 8)} (${targets.forkRepo}@${targets.forkBranch}) by ${opts.callerEmail || opts.callerUserId}`,
+    );
+    return { created: true, project: created };
+  })();
+
+  provisionInFlightByRepo.set(key, work);
+  try {
+    return await work;
+  } finally {
+    if (provisionInFlightByRepo.get(key) === work) {
+      provisionInFlightByRepo.delete(key);
+    }
+  }
 }
 
 // ── Launch Smart Sync Session ────────────────────────────────────────────────

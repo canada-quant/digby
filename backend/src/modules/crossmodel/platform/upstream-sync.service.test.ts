@@ -280,7 +280,7 @@ describe('findMergeBaseFromCommitLists (standalone mirror-fork fallback)', () =>
     expect(behindTwo.aheadCommits.map((c) => c.shortSha)).toEqual(['aaaa1111', 'bbbb2222']);
   });
 
-  it('ignores reverted squash-sync watermarks unless a newer commit re-synced them', () => {
+  it('ignores reverted squash-sync watermarks — including stored-record extras — unless a newer commit re-synced them', () => {
     const revertedFork = [
       {
         sha: 'deadbeef00000001',
@@ -296,6 +296,27 @@ describe('findMergeBaseFromCommitLists (standalone mirror-fork fallback)', () =>
       },
     ];
     expect(extractSyncedUpstreamShas(revertedFork, 'canada-quant/digby')).toEqual(['d0ce6e82']);
+    // Stored-record extra for the reverted SHA MUST ALSO be masked (review finding).
+    expect(
+      extractSyncedUpstreamShas(revertedFork, 'canada-quant/digby', ['fbfe906311111111222222223333333344444444']),
+    ).toEqual(['d0ce6e82']);
+
+    // A still-newer re-sync commit above the Revert wins over the Revert.
+    const resyncedFork = [
+      {
+        sha: 'cafe123400000000',
+        commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@fbfe9063 (#130)' },
+      },
+      ...revertedFork,
+    ];
+    expect(
+      extractSyncedUpstreamShas(resyncedFork, 'canada-quant/digby', ['fbfe906311111111']),
+    ).toEqual(['fbfe9063', 'd0ce6e82']);
+
+    // When NOT reverted, a stored-record extra still applies even if the fork commit title lacked the watermark.
+    expect(
+      extractSyncedUpstreamShas([{ sha: '11112222', commit: { message: 'custom merge title' } }], 'canada-quant/digby', ['fbfe9063']),
+    ).toEqual(['fbfe9063']);
   });
 });
 
@@ -498,6 +519,53 @@ describe('fetchUpstreamComparison', () => {
     expect(res.aheadCommits).toEqual([]);
     expect(res.impact.impactAreas).toEqual([]);
   });
+
+  it('reconciles a truncated cross-repo /compare (>250 commits) via recent upstream/fork commits when squash-synced', async () => {
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/releases/latest')) return { data: null } as any;
+      if (url.includes('/repos/operator/digby-fork/compare/')) {
+        return {
+          data: {
+            ahead_by: 320,
+            behind_by: 12,
+            base_commit: { sha: 'a9f1612900000000' },
+            merge_base_commit: { sha: '0000000100000000' },
+            commits: [{ sha: '0000000200000000', commit: { message: 'old commit' } }],
+            files: [],
+          },
+        } as any;
+      }
+      if (url === 'https://api.github.com/repos/operator/digby-fork/commits') {
+        return {
+          data: [
+            {
+              sha: 'a9f1612900000000',
+              parents: [{ sha: '142926cd00000000' }],
+              commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@fbfe9063 (#128)' },
+            },
+          ],
+        } as any;
+      }
+      if (url === 'https://api.github.com/repos/canada-quant/digby/commits') {
+        return {
+          data: [
+            { sha: 'fbfe906300000000', commit: { message: 'feat: sovereign strict' } },
+            { sha: '2ce19dce00000000', commit: { message: 'feat: checkers' } },
+          ],
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const targets = resolveUpstreamSyncTargets({ DIGBY_INSTANCE: 'selfhost', SELF_REPO: 'operator/digby-fork' } as any);
+    const res = await fetchUpstreamComparison({ targets, token: null, runningRevision: 'a9f1612900000000', refresh: true });
+
+    expect(res.error).toBeNull();
+    expect(res.commitsAhead).toBe(0);
+    expect(res.truncated).toBe(false);
+    expect(res.mergeBaseSha).toBe('fbfe906300000000');
+    expect(res.aheadCommits).toEqual([]);
+  });
 });
 
 describe('provisionFrameworkProject (1-click self-host setup)', () => {
@@ -563,6 +631,35 @@ describe('provisionFrameworkProject (1-click self-host setup)', () => {
     expect(res.created).toBe(false);
     expect(res.project.id).toBe('proj-fw-1');
     expect(mockPrisma.crossModelProject.create).not.toHaveBeenCalled();
+  });
+
+  it('serializes concurrent double-click provisioning so only one Framework row is ever created', async () => {
+    mockResolveFrameworkProjectId.mockResolvedValue({ ok: true, id: null });
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    mockPrisma.crossModelProject.create.mockImplementation(async ({ data }: any) => {
+      await createGate;
+      return {
+        id: data.id,
+        name: data.name,
+        repoUrl: data.repoUrl,
+        repoProvider: data.repoProvider,
+        defaultBranch: data.defaultBranch,
+      };
+    });
+
+    const env = { DIGBY_INSTANCE: 'selfhost', SELF_REPO: 'operator/digby-fork', DIGBY_BRANCH: 'main' } as any;
+    const p1 = provisionFrameworkProject({ callerUserId: 'u-admin', env });
+    const p2 = provisionFrameworkProject({ callerUserId: 'u-admin', env });
+    releaseCreate();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(mockPrisma.crossModelProject.create).toHaveBeenCalledTimes(1);
+    expect(r1.created).toBe(true);
+    expect(r2.created).toBe(false);
+    expect(r2.project.id).toBe(r1.project.id);
   });
 
   it('rejects missing SELF_REPO with 409 and PROD_REPO on non-prod with 403', async () => {
