@@ -31,7 +31,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { storeGet, storePut } from '../memory/context-store';
 import { getValidToken } from '../github/token-manager';
-import { resolveFrameworkProjectId } from './framework-admin';
+import { __resetFrameworkProjectIdCache, resolveFrameworkProjectId } from './framework-admin';
 import {
   assertRepoTargetAllowed,
   instanceKind,
@@ -413,15 +413,87 @@ export interface GithubCommitNode {
   author?: { login?: string } | null;
 }
 
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function shaMatchesPrefix(fullSha: string, candidate: string): boolean {
+  const full = String(fullSha ?? '').trim().toLowerCase();
+  const cand = String(candidate ?? '').trim().toLowerCase();
+  if (!full || !cand || cand.length < 7) return false;
+  if (!/^[0-9a-f]{7,64}$/.test(cand) || !/^[0-9a-f]{7,64}$/.test(full)) return false;
+  return full === cand || full.startsWith(cand) || cand.startsWith(full);
+}
+
 /**
- * Fallback merge-base finder for standalone mirror forks that are not linked
- * in GitHub's fork network (where cross-repo `/compare/main...upstream:main`
- * returns 404). Inspects both fork commit SHAs AND their parent SHAs so merge
- * commits (e.g. `git merge upstream/main`) match immediately.
+ * Extract upstream commit SHAs referenced by squash-merged sync commits on a
+ * fork (e.g. `chore(sync): smart upstream sync from canada-quant/digby@fbfe9063`).
+ * Forks enforcing squash merges lose the second git parent edge, so commit
+ * messages carry the synced upstream SHA watermark. Tracks newer `Revert`
+ * commits so reverting a sync does not mask upstream commits as already present.
+ */
+export function extractSyncedUpstreamShas(
+  forkCommits: GithubCommitNode[],
+  upstreamRepo?: string | null,
+  extraSyncedShas?: readonly (string | null | undefined)[],
+): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const reverted: string[] = [];
+
+  const add = (raw: string | null | undefined) => {
+    const norm = String(raw ?? '').trim().toLowerCase();
+    if (!/^[0-9a-f]{7,40}$/.test(norm) || seen.has(norm)) return;
+    if (reverted.some((r) => shaMatchesPrefix(norm, r))) return;
+    seen.add(norm);
+    found.push(norm);
+  };
+
+  if (Array.isArray(extraSyncedShas)) {
+    for (const s of extraSyncedShas) add(s);
+  }
+
+  const repoSlug = upstreamRepo ? normalizeGithubRepoTarget(upstreamRepo) : null;
+  if (repoSlug) {
+    const re = new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegExp(repoSlug)}@([0-9a-f]{7,40})\\b`, 'gi');
+    // forkCommits are ordered newest → oldest.
+    for (const c of forkCommits) {
+      const msg = String(c?.commit?.message ?? '');
+      if (!msg) continue;
+      const firstLine = msg.split('\n')[0].trim();
+      const isRevert = /^revert\b/i.test(firstLine);
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(msg)) !== null) {
+        const sha = m[1].toLowerCase();
+        if (isRevert) {
+          if (!found.some((f) => shaMatchesPrefix(f, sha))) {
+            reverted.push(sha);
+          }
+        } else {
+          add(sha);
+        }
+      }
+    }
+  }
+
+  return found;
+}
+
+/**
+ * Fallback merge-base finder for standalone mirror forks (where cross-repo
+ * `/compare/main...upstream:main` returns 404) and squash-merged forks.
+ * Inspects fork commit SHAs, parent SHAs (for `git merge upstream/main`), AND
+ * squash-sync watermarks (`<upstreamRepo>@<sha>` in fork commit messages or
+ * stored merged sync records).
  */
 export function findMergeBaseFromCommitLists(
   upstreamCommits: GithubCommitNode[],
   forkCommits: GithubCommitNode[],
+  options?: {
+    upstreamRepo?: string | null;
+    extraSyncedShas?: readonly (string | null | undefined)[];
+  },
 ): {
   mergeBaseSha: string | null;
   commitsAhead: number;
@@ -437,6 +509,11 @@ export function findMergeBaseFromCommitLists(
       }
     }
   }
+  const syncedWatermarks = extractSyncedUpstreamShas(
+    forkCommits,
+    options?.upstreamRepo,
+    options?.extraSyncedShas,
+  );
 
   const toSummary = (c: GithubCommitNode): UpstreamCommitSummary => ({
     sha: c.sha,
@@ -448,7 +525,10 @@ export function findMergeBaseFromCommitLists(
 
   for (let i = 0; i < upstreamCommits.length; i++) {
     const sha = String(upstreamCommits[i].sha || '').toLowerCase();
-    if (sha && forkShas.has(sha)) {
+    const matched =
+      Boolean(sha) &&
+      (forkShas.has(sha) || syncedWatermarks.some((w) => shaMatchesPrefix(sha, w)));
+    if (matched) {
       return {
         mergeBaseSha: upstreamCommits[i].sha,
         commitsAhead: i,
@@ -646,7 +726,7 @@ export function buildSmartUpstreamSyncPrompt(args: {
           ? '6. **Review-first mode (auto-merge held — high-risk migrations/compose/deploy/guardrail files detected):**'
           : '6. **Review-first mode (auto-merge OFF):**',
         '   - Do **NOT** merge the PR yourself. Leave the PR open on `' + forkRepo + '` targeting `' + forkBranch + '`.',
-        '   - Report the PR URL, conflict resolutions, config compatibility verdict, and test results so the operator can review and click **Merge & deploy** from `Manager → Framework → Deployment`.',
+        '   - Report the PR URL, conflict resolutions, config compatibility verdict, and test results so the operator can review and click **Merge & deploy** from `Admin → Framework → Deployment`.',
       ].join('\n');
 
   return [
@@ -841,9 +921,15 @@ export async function fetchUpstreamComparison(args: {
   token: string | null;
   runningRevision: string | null;
   refresh?: boolean;
+  extraSyncedShas?: readonly (string | null | undefined)[];
 }): Promise<UpstreamComparison> {
-  const { targets, token, runningRevision, refresh } = args;
-  const cacheKey = `${targets.forkRepo || 'none'}:${targets.forkBranch}|${targets.upstreamRepo}:${targets.upstreamBranch}|${runningRevision || 'none'}`;
+  const { targets, token, runningRevision, refresh, extraSyncedShas } = args;
+  const extraKey = (extraSyncedShas ?? [])
+    .filter((s): s is string => typeof s === 'string' && s.trim().length >= 7)
+    .map((s) => s.trim().toLowerCase().slice(0, 12))
+    .sort()
+    .join(',');
+  const cacheKey = `${targets.forkRepo || 'none'}:${targets.forkBranch}|${targets.upstreamRepo}:${targets.upstreamBranch}|${runningRevision || 'none'}|${extraKey}`;
   const now = Date.now();
   if (!refresh) {
     const hit = compareCache.get(cacheKey);
@@ -874,8 +960,18 @@ export async function fetchUpstreamComparison(args: {
     const [upstreamOwner] = targets.upstreamRepo.split('/');
 
     // Case 1: Fork deployment — try fast cross-repo compare first (GitHub fork network),
-    // then fall back to commit/parent merge-base detection for standalone mirror forks.
+    // then reconcile squash-merged sync watermarks (since squash merges have no second
+    // git parent), or fall back to commit/parent/watermark merge-base detection for
+    // standalone mirror forks.
     if (targets.isFork && targets.forkRepo) {
+      const toSummary = (c: GithubCommitNode): UpstreamCommitSummary => ({
+        sha: c.sha,
+        shortSha: c.sha.slice(0, 8),
+        message: String(c.commit?.message || '').split('\n')[0].trim(),
+        date: c.commit?.author?.date ?? c.commit?.committer?.date ?? null,
+        author: c.author?.login ?? c.commit?.author?.name ?? null,
+      });
+
       try {
         const spec = `${encodeURIComponent(targets.forkBranch)}...${encodeURIComponent(upstreamOwner)}:${encodeURIComponent(targets.upstreamBranch)}`;
         const resp = await axios.get(`https://api.github.com/repos/${targets.forkRepo}/compare/${spec}`, {
@@ -884,34 +980,123 @@ export async function fetchUpstreamComparison(args: {
         });
         const d = resp.data;
         const commits: GithubCommitNode[] = Array.isArray(d?.commits) ? d.commits : [];
-        const aheadCommits: UpstreamCommitSummary[] = commits
+        let aheadCommits: UpstreamCommitSummary[] = commits
           .slice(-MAX_AHEAD_COMMITS_REPORTED)
           .reverse()
-          .map((c) => ({
-            sha: c.sha,
-            shortSha: c.sha.slice(0, 8),
-            message: String(c.commit?.message || '').split('\n')[0].trim(),
-            date: c.commit?.author?.date ?? c.commit?.committer?.date ?? null,
-            author: c.author?.login ?? c.commit?.author?.name ?? null,
-          }));
+          .map(toSummary);
         const files = Array.isArray(d?.files) ? d.files : [];
-        const totalAhead = Number(d?.ahead_by ?? commits.length ?? 0);
+        let totalAhead = Number(d?.ahead_by ?? commits.length ?? 0);
         // m2: GitHub compare caps commits at 250 and files at 300.
-        const isTruncated =
+        let isTruncated =
           commits.length >= GITHUB_COMPARE_MAX_COMMITS ||
           files.length >= GITHUB_COMPARE_MAX_FILES ||
           totalAhead > commits.length;
+        let upstreamHeadSha: string | null = commits.length
+          ? commits[commits.length - 1].sha
+          : (d?.base_commit?.sha ?? null);
+        let mergeBaseSha: string | null = d?.merge_base_commit?.sha ?? null;
+        let impact: UpstreamImpactSummary = analyzeUpstreamImpact(files);
+
+        // Squash-merge reconciliation: when GitHub reports commits ahead because
+        // the fork merges sync PRs with `squash` (losing the 2nd parent edge),
+        // check recent fork commit messages + stored merged sync records for
+        // `<upstreamRepo>@<sha>` watermarks.
+        if (totalAhead > 0) {
+          let forkCommits: GithubCommitNode[] = [];
+          try {
+            const forkResp = await axios.get(`https://api.github.com/repos/${targets.forkRepo}/commits`, {
+              headers,
+              params: { sha: targets.forkBranch, per_page: 30 },
+              timeout: 8000,
+            });
+            if (Array.isArray(forkResp.data)) forkCommits = forkResp.data;
+          } catch {
+            /* best-effort squash watermark lookup */
+          }
+          const watermarks = extractSyncedUpstreamShas(forkCommits, targets.upstreamRepo, extraSyncedShas);
+          if (watermarks.length > 0) {
+            if (isTruncated) {
+              try {
+                const upResp = await axios.get(`https://api.github.com/repos/${targets.upstreamRepo}/commits`, {
+                  headers,
+                  params: { sha: targets.upstreamBranch, per_page: 30 },
+                  timeout: 8000,
+                });
+                const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
+                if (upCommits.length > 0) {
+                  const mb = findMergeBaseFromCommitLists(upCommits, forkCommits, {
+                    upstreamRepo: targets.upstreamRepo,
+                    extraSyncedShas,
+                  });
+                  if (mb.mergeBaseSha) {
+                    upstreamHeadSha = upCommits[0].sha;
+                    mergeBaseSha = mb.mergeBaseSha;
+                    totalAhead = mb.commitsAhead;
+                    isTruncated = mb.truncated;
+                    aheadCommits = mb.aheadCommits;
+                    impact = emptyImpact();
+                    if (totalAhead > 0 && upstreamHeadSha) {
+                      try {
+                        const cmp = await axios.get(
+                          `https://api.github.com/repos/${targets.upstreamRepo}/compare/${encodeURIComponent(mergeBaseSha)}...${encodeURIComponent(upstreamHeadSha)}`,
+                          { headers, timeout: 12000 },
+                        );
+                        impact = analyzeUpstreamImpact(Array.isArray(cmp.data?.files) ? cmp.data.files : []);
+                      } catch {
+                        /* best-effort impact */
+                      }
+                    }
+                  }
+                }
+              } catch {
+                /* keep compare result */
+              }
+            } else if (commits.length > 0) {
+              // commits is oldest → newest; find newest squash-synced upstream commit.
+              let matchedIdx = -1;
+              for (let j = commits.length - 1; j >= 0; j--) {
+                if (watermarks.some((w) => shaMatchesPrefix(commits[j].sha, w))) {
+                  matchedIdx = j;
+                  break;
+                }
+              }
+              if (matchedIdx >= 0) {
+                const remaining = commits.slice(matchedIdx + 1);
+                mergeBaseSha = commits[matchedIdx].sha;
+                totalAhead = remaining.length;
+                isTruncated = false;
+                aheadCommits = remaining
+                  .slice(-MAX_AHEAD_COMMITS_REPORTED)
+                  .reverse()
+                  .map(toSummary);
+                impact = emptyImpact();
+                if (totalAhead > 0 && upstreamHeadSha) {
+                  try {
+                    const cmp = await axios.get(
+                      `https://api.github.com/repos/${targets.upstreamRepo}/compare/${encodeURIComponent(mergeBaseSha)}...${encodeURIComponent(upstreamHeadSha)}`,
+                      { headers, timeout: 12000 },
+                    );
+                    impact = analyzeUpstreamImpact(Array.isArray(cmp.data?.files) ? cmp.data.files : []);
+                  } catch {
+                    /* best-effort impact */
+                  }
+                }
+              }
+            }
+          }
+        }
+
         const result: UpstreamComparison = {
           checkedAt,
-          upstreamHeadSha: commits.length ? commits[commits.length - 1].sha : (d?.base_commit?.sha ?? null),
+          upstreamHeadSha,
           forkHeadSha: d?.base_commit?.sha ?? null,
-          mergeBaseSha: d?.merge_base_commit?.sha ?? null,
+          mergeBaseSha,
           commitsAhead: totalAhead,
           commitsBehind: typeof d?.behind_by === 'number' ? d.behind_by : null,
           truncated: isTruncated,
           aheadCommits,
           latestRelease: await latestReleasePromise,
-          impact: analyzeUpstreamImpact(files),
+          impact,
           error: null,
         };
         compareCache.set(cacheKey, { at: now, value: result });
@@ -936,7 +1121,10 @@ export async function fetchUpstreamComparison(args: {
         ]);
         const upCommits: GithubCommitNode[] = Array.isArray(upResp.data) ? upResp.data : [];
         const forkCommits: GithubCommitNode[] = Array.isArray(forkResp.data) ? forkResp.data : [];
-        const mb = findMergeBaseFromCommitLists(upCommits, forkCommits);
+        const mb = findMergeBaseFromCommitLists(upCommits, forkCommits, {
+          upstreamRepo: targets.upstreamRepo,
+          extraSyncedShas,
+        });
         const upstreamHeadSha = upCommits[0]?.sha ?? null;
         const forkHeadSha = forkCommits[0]?.sha ?? null;
 
@@ -1174,16 +1362,23 @@ export async function getUpstreamSyncStatus(opts: {
   const token = await resolveGithubToken(opts.callerUserId, fwProject);
   const running = readRunningBuild(env);
 
-  const [comparison, storedRecord, deployStatus] = await Promise.all([
-    fetchUpstreamComparison({
-      targets,
-      token,
-      runningRevision: running.revision,
-      refresh: opts.refresh,
-    }),
+  const [storedRecord, deployStatus] = await Promise.all([
     readUpstreamSyncRecord(),
     readDeployStatus(),
   ]);
+  const extraSyncedShas =
+    storedRecord?.mergeCommitSha &&
+    storedRecord.upstreamHeadSha &&
+    storedRecord.upstreamRepo === targets.upstreamRepo
+      ? [storedRecord.upstreamHeadSha]
+      : undefined;
+  const comparison = await fetchUpstreamComparison({
+    targets,
+    token,
+    runningRevision: running.revision,
+    refresh: opts.refresh,
+    extraSyncedShas,
+  });
 
   let record = storedRecord;
   let sessionStatus: string | null = null;
@@ -1306,6 +1501,94 @@ export async function getUpstreamSyncStatus(opts: {
     deployDefaultMode: deployDefaultMode(env),
     runningRevision: running.revision,
   };
+}
+
+// ── Provision Framework Project (1-click admin setup) ────────────────────────
+
+export async function provisionFrameworkProject(opts: {
+  callerUserId: string;
+  callerEmail?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{
+  created: boolean;
+  project: {
+    id: string;
+    name: string;
+    repoUrl: string | null;
+    repoProvider: string | null;
+    defaultBranch: string;
+  };
+}> {
+  const env = opts.env ?? process.env;
+  const targets = resolveUpstreamSyncTargets(env);
+  if (targets.blockedReason) {
+    throw Object.assign(new Error(targets.blockedReason), { status: 403 });
+  }
+  if (!targets.forkRepo) {
+    throw Object.assign(
+      new Error('Configure SELF_REPO (or GITHUB_REPO_SLUG) in .env before provisioning the Framework project.'),
+      { status: 409 },
+    );
+  }
+
+  const expectedRepoUrl = `https://github.com/${targets.forkRepo}`;
+  const existing = await resolveFrameworkProject();
+  if (existing) {
+    if (!existing.repoUrl || !existing.repoProvider || existing.repoProvider === 'blank') {
+      const updated = await prisma.crossModelProject.update({
+        where: { id: existing.id },
+        data: {
+          repoUrl: existing.repoUrl || expectedRepoUrl,
+          repoProvider: existing.repoProvider && existing.repoProvider !== 'blank' ? existing.repoProvider : 'github',
+          defaultBranch: existing.defaultBranch || targets.forkBranch,
+        },
+        select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
+      });
+      __resetFrameworkProjectIdCache();
+      __resetUpstreamSyncCache();
+      return { created: false, project: updated };
+    }
+    const full = await prisma.crossModelProject.findUnique({
+      where: { id: existing.id },
+      select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
+    });
+    return {
+      created: false,
+      project: full ?? {
+        id: existing.id,
+        name: targets.forkRepo.split('/')[1] || 'Framework',
+        repoUrl: existing.repoUrl,
+        repoProvider: existing.repoProvider,
+        defaultBranch: existing.defaultBranch,
+      },
+    };
+  }
+
+  const id = crypto.randomUUID();
+  const repoName = targets.forkRepo.split('/')[1] || targets.forkRepo;
+  const created = await prisma.crossModelProject.create({
+    data: {
+      id,
+      userId: opts.callerUserId,
+      name: repoName,
+      description: `Platform framework project for ${targets.forkRepo}.`,
+      repoUrl: expectedRepoUrl,
+      repoProvider: 'github',
+      defaultBranch: targets.forkBranch,
+      isPublic: false,
+      supervised: true,
+      parentId: null,
+      depth: 0,
+      path: `/${id}`,
+    },
+    select: { id: true, name: true, repoUrl: true, repoProvider: true, defaultBranch: true },
+  });
+  __resetFrameworkProjectIdCache();
+  __resetUpstreamSyncCache();
+  logger.info(
+    `upstream-sync: provisioned Framework project ${created.id.slice(0, 8)} (${targets.forkRepo}@${targets.forkBranch}) by ${opts.callerEmail || opts.callerUserId}`,
+  );
+  return { created: true, project: created };
 }
 
 // ── Launch Smart Sync Session ────────────────────────────────────────────────

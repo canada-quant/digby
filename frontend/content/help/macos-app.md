@@ -61,7 +61,7 @@ web UI shows the `.pkg` flow when **not** running inside the desktop shell.
 
 ## Permissions & DigbyHelper
 
-**The app's own microphone entitlement (0.1.13+, ticket 61823826).** The app is
+**The app's own microphone entitlement (0.1.13+).** The app is
 signed with the hardened runtime (notarization requires it), and under the
 hardened runtime **microphone capture is additionally gated by the
 `com.apple.security.device.audio-input` entitlement** — `macos-app/Digby.entitlements`.
@@ -156,7 +156,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
   previously denied; denial alerts deep-link the exact sub-pane — ticket
   8b13ec2b; the two `Info.plist` usage strings; this native path replaces
   the WKWebView `getUserMedia` route, which cannot record in this shell —
-  ticket 00504a77).
+  ).
 - **The composer mic button dictates through the same native recorder**
   (2026-10-20, one composer UI for chats and coding sessions): tap the mic in
   any chat or coding session to start, tap again to stop — the transcript is
@@ -164,7 +164,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
   web app posts `{type:'voice', event:'dictate'}` over the `digby` bridge and
   the shell advertises it with `__digbyDesktop.canDictate`; an older app shows
   a hint naming ⇧⌘Space instead).
-- **Long dictation is segmented** (0.1.14, ticket 9255c3f0): the recognizer
+- **Long dictation is segmented** (0.1.14): the recognizer
   session seals and rotates every 45 s (handing each fresh task a short
   audio-overlap ring so no word is lost or doubled at the seam), so a long
   dictation is no longer truncated to its last few words — and a mid-utterance
@@ -190,7 +190,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
 - Loads `https://digby.ai/`; stays logged in (persistent data store).
 - **File pickers work in-app** (v0.1.9): clicking an attachment/paperclip button
   opens a native open panel. macOS WKWebView has no default one — the shell
-  implements `WKUIDelegate.runOpenPanelWith` (ticket 8a25754c); before 0.1.9 the
+  implements `WKUIDelegate.runOpenPanelWith`; before 0.1.9 the
   click was silently dropped (drag-and-drop still worked).
 - Requires **macOS 12+** (native in-app downloads via `WKDownloadDelegate` need 11.3+).
 - `digby.ai`, Google, GitHub and Apple hosts stay in-app (so sign-in works); other
@@ -218,10 +218,9 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
   the iMessage card). That bundled copy (0.6.3 in the served 0.1.10 DMG) predates
   self-update and can never catch up. The app's one-click "Set up on this Mac"
   installs that copy **only when no self-managed agent exists** — with one present
-  (label `com.digby.agent`) it refuses and explains instead of clobbering (ticket
-  405927c9), and agent ≥ 0.9.2 retires the old bundled/.pkg jobs automatically.
+  (label `com.digby.agent`) it refuses and explains instead of clobbering, and agent ≥ 0.9.2 retires the old bundled/.pkg jobs automatically.
   That refusal alert points at the one-line command on the iMessage card, and since
-  ticket 0afda0af the card renders it **inside the desktop app too** (it used to be
+   the card renders it **inside the desktop app too** (it used to be
   gated to browser-only, so an app user was sent to a command that never appeared).
   That card command installs the current release with a FRESH pairing code — use it
   when this Mac is paired to the wrong Digby account, after clearing the stale
@@ -233,7 +232,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
   | bash -s -- --update-only`. It keeps the existing pairing, stops the app-bundled
   helper, and installs the current release at
   `~/Library/Application Support/Digby/imessage-agent`, which then keeps itself
-  updated (ticket 31fd8440).
+  updated.
 - **Native shell changes** (this file, menus, download handling) need a new build. The
   app self-checks `https://digby.ai/desktop-latest.json` on launch (and via
   **Check for Updates…** in the app menu); if it advertises a newer version it offers

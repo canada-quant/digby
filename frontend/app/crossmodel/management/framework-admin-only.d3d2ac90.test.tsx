@@ -75,6 +75,7 @@ vi.mock('@/lib/api/crossmodel', () => ({
     upstreamStatus: record('deployApi.upstreamStatus', null),
     smartSync: record('deployApi.smartSync', {}),
     mergeSmartSync: record('deployApi.mergeSmartSync', {}),
+    provisionFrameworkProject: record('deployApi.provisionFrameworkProject', {}),
   },
 }));
 vi.mock('@/lib/api/fleet', () => ({

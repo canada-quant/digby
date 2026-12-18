@@ -18,6 +18,7 @@ import {
   getUpstreamSync,
   postDeploy,
   postMergeSmartSync,
+  postProvisionFrameworkProject,
   postSmartUpstreamSync,
 } from './platform/deploy.controller';
 import { getViewMode, putViewMode } from './view/view-mode.controller';
@@ -807,6 +808,13 @@ router.post('/admin/deploy/smart-sync', postSmartUpstreamSync);
  * immediately queues a fork deploy when deployment is enabled (admin only).
  */
 router.post('/admin/deploy/smart-sync/merge', postMergeSmartSync);
+/**
+ * POST /api/crossmodel/admin/deploy/provision-framework-project
+ * Idempotently creates or repairs the instance's Framework project row from
+ * SELF_REPO / GITHUB_REPO_SLUG so Smart Sync and the Framework surface work
+ * in one click on fresh or wiped self-hosted instances (admin only).
+ */
+router.post('/admin/deploy/provision-framework-project', postProvisionFrameworkProject);
 
 /**
  * GET /api/crossmodel/admin/users

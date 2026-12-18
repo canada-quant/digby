@@ -19,13 +19,12 @@ ask about (or the message you send) ever leave the machine.
 ## Which component is which (naming)
 
 Three separately-versioned Digby pieces can live on one Mac — the permission panes
-name the **binary**, so this is the map from component → binary → pane entry
-(ticket 933e6ca4):
+name the **binary**, so this is the map from component → binary → pane entry:
 
 | Component | What it is | Binary macOS asks about | Updates via |
 | --- | --- | --- | --- |
 | **Digby desktop app** | The window you chat in (`Digby.app`, v0.1.x) | `Digby` (its own app sandbox — not in the FDA/Screen Recording lists for the agent) | The app's own updater (`digby.ai/desktop-latest.json`) |
-| **Bundled helper** (`DigbyHelper`) | The agent copy inside `Digby.app/Contents/Resources` — installed by the app's one-click "Set up iMessage on this Mac" (which now refuses when a self-managed agent exists, ticket 405927c9) | `DigbyHelper` | Nothing (frozen at the app's build) — retired automatically by agent ≥ 0.9.1 |
+| **Bundled helper** (`DigbyHelper`) | The agent copy inside `Digby.app/Contents/Resources` — installed by the app's one-click "Set up iMessage on this Mac" (which now refuses when a self-managed agent exists) | `DigbyHelper` | Nothing (frozen at the app's build) — retired automatically by agent ≥ 0.9.1 |
 | **`.pkg` install** (`DigbyAgent`) | The signed installer's copy at `/Library/Digby/imessage-agent` | `DigbyAgent` (a second, separate TCC entry from the self-managed one) | Nothing (root-owned, no bundled npm) — retired automatically by agent ≥ 0.9.2; the fresh .pkg also yields to a self-managed install |
 | **Digby agent** (`DigbyAgent`) | The self-managed background agent this repo builds (label `com.digby.agent`) | `DigbyAgent` | Itself (self-update, `digby.ai/digby-imessage-agent.tar.gz`) |
 
@@ -37,7 +36,7 @@ share one token; the last poller wins the Mac's reported version — ticket
 `/Library/Digby` but is inert (its LaunchAgent is gone); remove it any time
 with `sudo rm -rf /Library/Digby`.
 
-**What is actually RUNNING (ticket c6e91d19):** every install tree on disk only
+**What is actually RUNNING:** every install tree on disk only
 proves what was *downloaded*. The running agent (≥ 0.9.3) stamps
 `~/.config/digby-agent/running-agent.json` — `{version, pid, entry}` — first
 thing in its run loop, and the idle loop re-runs the bundled-helper retire
@@ -49,7 +48,7 @@ service never comes up — the update command can no longer "complete" while the
 Mac keeps polling an old helper. 0.9.4 hardens the check itself (the stamp is
 dropped before the load and its pid must be alive, so a dead process's stale
 stamp can never verify; paths with apostrophes and symlinked invocations work).
-0.9.5 (ticket 21c68e74) then fixed the RUNTIME under the service: the
+0.9.5 then fixed the RUNTIME under the service: the
 installer had been copying the Homebrew `node` binary verbatim as DigbyAgent —
 a keg-coupled build that `brew upgrade`/`brew cleanup` strands with
 `dyld: Library not loaded: @rpath/libnode.NN.dylib` (the 2026-10-23 incident:
@@ -57,11 +56,11 @@ the Mac silently read offline and every computer_task dispatch failed). The
 installer now installs the official nodejs.org build of the same version when
 your Node is keg-coupled, and the agent self-heals an existing coupled runtime
 on its first idle poll (sha-verified + selftested before the swap).
-0.9.6 fixes the owner-presence self-trip (ticket 81105154): the run's own
+0.9.6 fixes the owner-presence self-trip: the run's own
 synthetic input no longer reads as "human input N s ago" — the HID reading is
 attributed at the moment it was taken while the reported idle is measured at
 the report clock, so unattended machine runs no longer self-latch camera-only.
-0.9.7 (ticket e2915963) closes the silent-permission-loss loop that self-update
+0.9.7 closes the silent-permission-loss loop that self-update
 swap opened: the runtime heal never swaps a byte-identical binary (the grants
 survive — install.sh's `cmp -s` idiom carried into the agent-side swap), a REAL
 swap stamps `runtime-swap.json` so its successor attributes the cause, and the
@@ -76,7 +75,7 @@ one-click owner action, but it is now ASKED FOR the moment it is needed, not
 discovered hours later at task time.
 Quick check on any Mac:
 
-0.9.8 (ticket 30787bc4) closes the every-minute permission-dialog loop the
+0.9.8 closes the every-minute permission-dialog loop the
 0.9.7 story left behind: the permission-status path re-probed Screen Recording
 with a REAL `screencapture` on every 15 s TTL, so a TCC-orphaned (self-updated)
 binary re-raised the native "DigbyAgent would like to record this computer's
@@ -97,7 +96,7 @@ launchctl list | grep -i digby                 # com.digby.agent should be the o
 Accessibility, Full Disk Access and Calendars (EventKit) are tied to the exact
 file; a new binary is a new app to macOS, and the panes may keep showing a
 stale entry for the old one while the new binary's captures come back
-solid-black. Since 0.9.9 (ticket c44b19e9) the agent self-heals this: after
+solid-black. Since 0.9.9 the agent self-heals this: after
 every self-update + relaunch it runs ONE non-requesting permission preflight
 (authorization-status queries only — it never re-raises a consent dialog), and
 a runtime watchdog classifies call-time TCC denials (calendar-denied, the
@@ -108,8 +107,7 @@ grant with its System Settings pane and the instruction to quit + relaunch
 helper: follow the card, remove any stale entry, re-add the binary the
 installer reveals, then quit and relaunch Digby.
 
-**The Calendars TCC row belongs to the agent binary, not the Digby app**
-(ticket daf8706a). macOS attributes the EventKit request to whichever process
+**The Calendars TCC row belongs to the agent binary, not the Digby app**. macOS attributes the EventKit request to whichever process
 asks — the launchd `DigbyAgent` (or the app-bundled `DigbyHelper`), never the
 "Digby" app shell. If a Calendar read reports denied or never-requested, the
 agent's own unavailable payload now names the exact client binary; enabling
@@ -310,7 +308,7 @@ set.
   (adhoc-signed) module is REFUSED at dlopen: install.sh then carries a signed
   module from a sibling `agent-*` tree (same dep version) and FAILS LOUDLY if
   none loads. A `better-sqlite3` version bump requires a Team-signed module
-  shipped with the release tarball — see `docs/IMESSAGE_AGENT.md` (ticket 0e4c9601).
+  shipped with the release tarball — see `docs/IMESSAGE_AGENT.md`.
 
 ## License
 

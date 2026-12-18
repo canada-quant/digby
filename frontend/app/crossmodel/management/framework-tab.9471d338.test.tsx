@@ -178,21 +178,44 @@ describe('FrameworkSurface — rendered states', () => {
     expect(html).toContain('Retry');
   });
 
-  it('no framework project on the instance → honest empty state naming the repo, not an error', () => {
-    const html = renderSurface({ snapshot: baseSnapshot({ project: null, sessions: [], goals: [], workspace: null, digestGeneratedAt: null }) });
-    expect(html).toContain('No framework project on this instance');
-    expect(html).toContain('example-org/crossmodel');
-    expect(html).toContain('User projects are unaffected');
+  it('no framework project on the instance → honest empty state without hardcoded placeholder repo, plus 1-click provision when configured', () => {
+    const emptyHtml = renderSurface({ snapshot: baseSnapshot({ project: null, sessions: [], goals: [], workspace: null, digestGeneratedAt: null }) });
+    expect(emptyHtml).toContain('No framework project on this instance');
+    expect(emptyHtml).toContain('SELF_REPO');
+    expect(emptyHtml).not.toContain('example-org/crossmodel');
+    expect(emptyHtml).toContain('User projects are unaffected');
+
+    const withRepoHtml = renderToStaticMarkup(
+      createElement(FrameworkSurface, {
+        snapshot: baseSnapshot({ project: null, sessions: [], goals: [], workspace: null, digestGeneratedAt: null }),
+        loading: false,
+        error: null,
+        configuredRepo: 'operator/digby-fork',
+        onProvisionFrameworkProject: () => {},
+        onOpenChat: () => {},
+        onRetry: () => {},
+        onSyncWorkspace: () => {},
+        onProvisionWorkspace: () => {},
+      }),
+    );
+    expect(withRepoHtml).toContain('operator/digby-fork');
+    expect(withRepoHtml).toContain('Provision Framework project');
+    expect(withRepoHtml).toContain('data-testid="provision-framework-project-button"');
   });
 
-  it('the loaded surface shows the project, its repo + branch, and the backlog pointer', () => {
-    const html = renderSurface();
+  it('the loaded surface shows the project, its repo + branch, and derives the backlog pointer from workspace repoUrl', () => {
+    const html = renderSurface({
+      snapshot: baseSnapshot({
+        workspace: { provider: 'github', repoUrl: 'https://github.com/operator/digby-fork', defaultBranch: 'main', provisioned: true, workspaceAt: '2026-10-01T00:00:00.000Z', knowledgeBranch: 'digby/knowledge' },
+      }),
+    });
     expect(html).toContain('crossmodel');
     expect(html).toContain('Platform surface');
-    expect(html).toContain('https://github.com/example-org/crossmodel');
+    expect(html).toContain('https://github.com/operator/digby-fork');
     expect(html).toContain('main');
     expect(html).toContain('docs/FRAMEWORK_BACKLOG.md');
-    expect(html).toContain('https://github.com/example-org/crossmodel/blob/main/docs/FRAMEWORK_BACKLOG.md');
+    expect(html).toContain('https://github.com/operator/digby-fork/blob/main/docs/FRAMEWORK_BACKLOG.md');
+    expect(html).not.toContain('example-org/crossmodel');
   });
 
   it('the goal board renders tracked goals with todos + blocked count + ETA', () => {

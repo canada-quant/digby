@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 const mockPrisma: any = {
-  crossModelProject: { findUnique: jest.fn() },
+  crossModelProject: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
   chatCodingState: { findUnique: jest.fn() },
   agentRun: { findFirst: jest.fn() },
 };
@@ -10,6 +10,7 @@ const mockStoreGet = jest.fn();
 const mockStorePut = jest.fn();
 const mockGetValidToken = jest.fn();
 const mockResolveFrameworkProjectId = jest.fn();
+const mockResetFrameworkProjectIdCache = jest.fn();
 const mockStartCodingSession = jest.fn();
 const mockRequestDeploy = jest.fn();
 const mockReadDeployStatus = jest.fn();
@@ -29,6 +30,7 @@ jest.mock('../github/token-manager', () => ({
 }));
 jest.mock('./framework-admin', () => ({
   resolveFrameworkProjectId: (...args: any[]) => mockResolveFrameworkProjectId(...args),
+  __resetFrameworkProjectIdCache: (...args: any[]) => mockResetFrameworkProjectIdCache(...args),
 }));
 jest.mock('./platform.service', () => ({
   startCodingSession: (...args: any[]) => mockStartCodingSession(...args),
@@ -51,11 +53,13 @@ import {
   buildSmartUpstreamSyncPrompt,
   collectActiveEnvKeyInventory,
   deriveSmartSyncPhase,
+  extractSyncedUpstreamShas,
   fetchUpstreamComparison,
   findMergeBaseFromCommitLists,
   getUpstreamSyncStatus,
   hasHighRiskAutoMergeBlock,
   mergeSmartSyncPrAndDeploy,
+  provisionFrameworkProject,
   quoteUntrustedMetadata,
   REQUIRED_SMART_SYNC_CHECKS,
   resolveUpstreamSyncTargets,
@@ -64,7 +68,7 @@ import {
   __resetUpstreamSyncCache,
   type UpstreamSyncRecord,
 } from './upstream-sync.service';
-import { getUpstreamSync, postMergeSmartSync, postSmartUpstreamSync } from './deploy.controller';
+import { getUpstreamSync, postMergeSmartSync, postProvisionFrameworkProject, postSmartUpstreamSync } from './deploy.controller';
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -238,6 +242,61 @@ describe('findMergeBaseFromCommitLists (standalone mirror-fork fallback)', () =>
     expect(res.commitsAhead).toBe(2);
     expect(res.truncated).toBe(true);
   });
+
+  it('recognizes squash-merged sync watermarks in fork commit messages (0 ahead at HEAD, exact count when newer upstream commits arrive)', () => {
+    const upstream = [
+      { sha: 'fbfe906311111111222222223333333344444444', commit: { message: 'feat(security): Wave (#201)' } },
+      { sha: '2ce19dce11111111222222223333333344444444', commit: { message: 'feat(chat): checkers (#200)' } },
+      { sha: 'd0ce6e8211111111222222223333333344444444', commit: { message: 'feat(proactive): opt-in (#198)' } },
+    ];
+    const forkAtHead = [
+      {
+        sha: 'a9f1612911111111',
+        parents: [{ sha: '142926cd11111111' }],
+        commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@fbfe9063 (#199, #200, #201) (#128)' },
+      },
+      {
+        sha: 'e3ad183e11111111',
+        parents: [{ sha: 'cd6fd0ea11111111' }],
+        commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@d0ce6e82 (#122)' },
+      },
+    ];
+    const upToDate = findMergeBaseFromCommitLists(upstream, forkAtHead, { upstreamRepo: 'canada-quant/digby' });
+    expect(upToDate.commitsAhead).toBe(0);
+    expect(upToDate.truncated).toBe(false);
+    expect(upToDate.mergeBaseSha).toBe('fbfe906311111111222222223333333344444444');
+    expect(upToDate.aheadCommits).toEqual([]);
+
+    // When two newer upstream commits land after the squash sync:
+    const upstreamAdvanced = [
+      { sha: 'aaaa111100000000', commit: { message: 'fix: new commit 2' } },
+      { sha: 'bbbb222200000000', commit: { message: 'fix: new commit 1' } },
+      ...upstream,
+    ];
+    const behindTwo = findMergeBaseFromCommitLists(upstreamAdvanced, forkAtHead, { upstreamRepo: 'canada-quant/digby' });
+    expect(behindTwo.commitsAhead).toBe(2);
+    expect(behindTwo.truncated).toBe(false);
+    expect(behindTwo.mergeBaseSha).toBe('fbfe906311111111222222223333333344444444');
+    expect(behindTwo.aheadCommits.map((c) => c.shortSha)).toEqual(['aaaa1111', 'bbbb2222']);
+  });
+
+  it('ignores reverted squash-sync watermarks unless a newer commit re-synced them', () => {
+    const revertedFork = [
+      {
+        sha: 'deadbeef00000001',
+        commit: { message: 'Revert "chore(sync): smart upstream sync from canada-quant/digby@fbfe9063 (#128)"' },
+      },
+      {
+        sha: 'a9f1612900000000',
+        commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@fbfe9063 (#128)' },
+      },
+      {
+        sha: 'e3ad183e00000000',
+        commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@d0ce6e82 (#122)' },
+      },
+    ];
+    expect(extractSyncedUpstreamShas(revertedFork, 'canada-quant/digby')).toEqual(['d0ce6e82']);
+  });
 });
 
 describe('secret-safe config inventory & Smart Sync prompt', () => {
@@ -395,6 +454,128 @@ describe('fetchUpstreamComparison', () => {
     expect(res.latestRelease?.tagName).toBe('v1.1.0');
     expect(res.impact.impactAreas).toEqual(['env-config', 'compose']);
     expect(res.impact.riskLevel).toBe('high');
+  });
+
+  it('reconciles cross-repo /compare to 0 ahead when the fork squash-merged upstream HEAD', async () => {
+    mockedAxios.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/releases/latest')) return { data: null } as any;
+      if (url.includes('/repos/operator/digby-fork/compare/')) {
+        return {
+          data: {
+            ahead_by: 2,
+            behind_by: 1,
+            base_commit: { sha: 'a9f1612900000000' },
+            merge_base_commit: { sha: '0000111100000000' },
+            commits: [
+              { sha: '2ce19dce00000000', commit: { message: 'feat: checkers' } },
+              { sha: 'fbfe906300000000', commit: { message: 'feat: sovereign strict' } },
+            ],
+            files: [{ filename: 'selfhost.env.example' }],
+          },
+        } as any;
+      }
+      if (url === 'https://api.github.com/repos/operator/digby-fork/commits') {
+        return {
+          data: [
+            {
+              sha: 'a9f1612900000000',
+              parents: [{ sha: '142926cd00000000' }],
+              commit: { message: 'chore(sync): smart upstream sync from canada-quant/digby@fbfe9063 (#128)' },
+            },
+          ],
+        } as any;
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+
+    const targets = resolveUpstreamSyncTargets({ DIGBY_INSTANCE: 'selfhost', SELF_REPO: 'operator/digby-fork' } as any);
+    const res = await fetchUpstreamComparison({ targets, token: null, runningRevision: 'a9f1612900000000', refresh: true });
+
+    expect(res.error).toBeNull();
+    expect(res.commitsAhead).toBe(0);
+    expect(res.truncated).toBe(false);
+    expect(res.mergeBaseSha).toBe('fbfe906300000000');
+    expect(res.aheadCommits).toEqual([]);
+    expect(res.impact.impactAreas).toEqual([]);
+  });
+});
+
+describe('provisionFrameworkProject (1-click self-host setup)', () => {
+  it('creates the Framework project from SELF_REPO with materialized root path and clears caches', async () => {
+    mockResolveFrameworkProjectId.mockResolvedValue({ ok: true, id: null });
+    mockPrisma.crossModelProject.create.mockImplementation(async ({ data }: any) => ({
+      id: data.id,
+      name: data.name,
+      repoUrl: data.repoUrl,
+      repoProvider: data.repoProvider,
+      defaultBranch: data.defaultBranch,
+    }));
+
+    const res = await provisionFrameworkProject({
+      callerUserId: 'u-admin',
+      callerEmail: 'admin@example.com',
+      env: { DIGBY_INSTANCE: 'selfhost', SELF_REPO: 'operator/digby-fork', DIGBY_BRANCH: 'main' } as any,
+    });
+
+    expect(res.created).toBe(true);
+    expect(res.project).toMatchObject({
+      name: 'digby-fork',
+      repoUrl: 'https://github.com/operator/digby-fork',
+      repoProvider: 'github',
+      defaultBranch: 'main',
+    });
+    expect(mockPrisma.crossModelProject.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          userId: 'u-admin',
+          repoUrl: 'https://github.com/operator/digby-fork',
+          repoProvider: 'github',
+          defaultBranch: 'main',
+          isPublic: false,
+          supervised: true,
+          parentId: null,
+          depth: 0,
+        }),
+      }),
+    );
+    const createdData = mockPrisma.crossModelProject.create.mock.calls[0][0].data;
+    expect(createdData.path).toBe(`/${createdData.id}`);
+    expect(mockResetFrameworkProjectIdCache).toHaveBeenCalled();
+  });
+
+  it('returns idempotently when the Framework project already exists', async () => {
+    mockResolveFrameworkProjectId.mockResolvedValue({ ok: true, id: 'proj-fw-1' });
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({
+      id: 'proj-fw-1',
+      userId: 'u-admin',
+      name: 'digby-fork',
+      repoUrl: 'https://github.com/operator/digby-fork',
+      repoProvider: 'github',
+      defaultBranch: 'main',
+      githubLabel: null,
+    });
+
+    const res = await provisionFrameworkProject({
+      callerUserId: 'u-admin',
+      env: { DIGBY_INSTANCE: 'selfhost', SELF_REPO: 'operator/digby-fork' } as any,
+    });
+
+    expect(res.created).toBe(false);
+    expect(res.project.id).toBe('proj-fw-1');
+    expect(mockPrisma.crossModelProject.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects missing SELF_REPO with 409 and PROD_REPO on non-prod with 403', async () => {
+    await expect(
+      provisionFrameworkProject({ callerUserId: 'u-admin', env: { DIGBY_INSTANCE: 'selfhost' } as any }),
+    ).rejects.toMatchObject({ status: 409 });
+
+    await expect(
+      provisionFrameworkProject({
+        callerUserId: 'u-admin',
+        env: { DIGBY_INSTANCE: 'selfhost', SELF_REPO: 'example-org/crossmodel' } as any,
+      }),
+    ).rejects.toMatchObject({ status: 403 });
   });
 });
 
@@ -936,5 +1117,9 @@ describe('deploy.controller admin-only enforcement on smart-sync routes', () => 
     const r3 = mockRes();
     await postMergeSmartSync(nonAdminReq, r3);
     expect(r3.statusCode).toBe(403);
+
+    const r4 = mockRes();
+    await postProvisionFrameworkProject(nonAdminReq, r4);
+    expect(r4.statusCode).toBe(403);
   });
 });

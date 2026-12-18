@@ -246,4 +246,39 @@ describe('DeployCardView — Smart Upstream Sync & fork-aware Deployment card', 
     expect(html).toContain('Squash-merge PR #60');
     expect(html).toContain('Yes, merge &amp; deploy');
   });
+
+  it('reconciles a stale Last deploy line when a newer build was deployed externally', () => {
+    const html = renderCard({
+      deployState: {
+        enabled: true,
+        pending: false,
+        status: {
+          at: '2026-12-10T12:22:09.000Z',
+          mode: 'fork',
+          tag: 'keep',
+          result: 'success',
+          revision: '07ca904311111111',
+        },
+        running: { revision: 'a9f1612966bd393152782260ee25b3a22be7ab99', mode: 'fork' },
+      },
+    });
+    expect(html).toContain('Running now:');
+    expect(html).toContain('a9f16129');
+    expect(html).toContain('Last in-app deploy:');
+    expect(html).toContain('07ca9043');
+    expect(html).toContain('newer build a9f16129 deployed externally');
+  });
+
+  it('offers a 1-click Provision Framework project button when the fork has no Framework project yet', () => {
+    const html = renderCard({
+      upstream: baseUpstream({
+        canSmartSync: false,
+        frameworkProjectId: null,
+        smartSyncUnavailableReason: 'No Framework project found for this fork — provision the Framework project first.',
+      }),
+      onProvisionFrameworkProject: () => {},
+    });
+    expect(html).toContain('data-testid="deploy-provision-framework-button"');
+    expect(html).toContain('Provision Framework project');
+  });
 });

@@ -10,6 +10,7 @@ import {
 import {
   getUpstreamSyncStatus,
   mergeSmartSyncPrAndDeploy,
+  provisionFrameworkProject,
   startSmartUpstreamSync,
 } from './upstream-sync.service';
 
@@ -101,6 +102,30 @@ export async function postSmartUpstreamSync(req: Request, res: Response) {
     return res.status(status).json({
       error: e?.message || 'Failed to start Smart Sync',
       ...(e?.sessionId ? { sessionId: e.sessionId } : {}),
+    });
+  }
+}
+
+/**
+ * POST /admin/deploy/provision-framework-project — admin-only: idempotently
+ * creates (or repairs) the instance's Framework project row pointing at its
+ * configured SELF_REPO / GITHUB_REPO_SLUG so the Framework tab and Smart Sync
+ * work in one click on fresh or wiped self-hosted instances.
+ */
+export async function postProvisionFrameworkProject(req: Request, res: Response) {
+  const user = (req as any).user;
+  if (!isAdminViewer(user)) {
+    return res.status(403).json({ error: 'Forbidden: admin access required' });
+  }
+  try {
+    const data = await provisionFrameworkProject({
+      callerUserId: String(user?.id || ''),
+      callerEmail: String(user?.email || user?.id || ''),
+    });
+    return res.status(data.created ? 201 : 200).json({ success: true, data });
+  } catch (e: any) {
+    return res.status(e?.statusCode || e?.status || 500).json({
+      error: e?.message || 'Failed to provision Framework project',
     });
   }
 }

@@ -194,7 +194,7 @@ There is no depth setting. Digby picks the shape per message (the compute
 policy above), and **Dig deeper** under any answer takes it further —
 that is the only depth control. The old **Account → Advanced** tab —
 itself nothing but one read-only line since roster 2026-10-06 —
-was removed outright on 27 October 2026 (ticket c99b404a).
+was removed outright on 27 October 2026.
 
 The API still accepts every mode alias (stored rows, mobile, REST, schedules),
 and an administrator can set a Digby to route every message on Auto
@@ -226,8 +226,7 @@ turn them back on in its own Settings.
   now saves the account-wide preference for you — Digby flips the
   **Account → Appearance** toggle itself (`set_preferences`,
   `followUpSuggestionsEnabled`), and it applies to your existing chats
-  immediately. You can flip it back the same way or in Settings (ticket
-  dc5961ff).
+  immediately. You can flip it back the same way or in Settings.
 
 Turning suggestions off does **not** remove the **Dig deeper** control — that
 is the depth control, a separate surface.

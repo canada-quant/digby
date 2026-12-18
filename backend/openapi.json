@@ -9396,6 +9396,31 @@
         "description": "immediately queues a fork deploy when deployment is enabled (admin only).\nAdmin-only (role enforced in the controller)."
       }
     },
+    "/api/crossmodel/admin/deploy/provision-framework-project": {
+      "post": {
+        "summary": "Idempotently creates or repairs the instance's Framework project row from",
+        "tags": [
+          "crossmodel"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "SELF_REPO / GITHUB_REPO_SLUG so Smart Sync and the Framework surface work\nin one click on fresh or wiped self-hosted instances (admin only).\nAdmin-only (role enforced in the controller)."
+      }
+    },
     "/api/crossmodel/admin/users": {
       "get": {
         "summary": "Returns all users with role, status, chat count, message count, last active (admin only).",
