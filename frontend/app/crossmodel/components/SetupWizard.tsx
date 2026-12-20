@@ -298,6 +298,7 @@ export function SetupWizard({
     setSelectedFrontierId(null);
     setEndpointLabel(preset.defaultEndpointLabel);
     setBaseUrl(preset.defaultBaseUrl);
+    setApiKey('');
     setDetectCapabilities(preset.defaultDetectCapabilities);
     setProbeError(null);
     setProbeDetail(null);
@@ -311,6 +312,7 @@ export function SetupWizard({
     setSelectedFrontierId(chip.frontierProvider ?? null);
     setEndpointLabel(chip.endpointLabel);
     setBaseUrl(chip.baseUrl);
+    setApiKey('');
     setProbeError(null);
     setProbeDetail(null);
   }, []);
@@ -406,27 +408,26 @@ export function SetupWizard({
   const handleAddManualModel = useCallback(() => {
     const id = manualModelInput.trim();
     if (!id) return;
+    const next = selectedModelIds.includes(id) ? selectedModelIds : [...selectedModelIds, id];
+    const slug = slugifyEndpointLabel(endpointLabel, activePreset.defaultEndpointLabel);
+    const existingRow = existingEndpoints.find((e) => e.id === selectedExistingId);
     setDiscoveredIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-    setSelectedModelIds((prev) => {
-      const next = prev.includes(id) ? prev : [...prev, id];
-      const slug = slugifyEndpointLabel(endpointLabel, activePreset.defaultEndpointLabel);
-      rebuildAutoSeats(slug, next);
-      return next;
-    });
+    setSelectedModelIds(next);
+    rebuildAutoSeats(slug, next, existingRow?.models ?? []);
     setManualModelInput('');
-  }, [activePreset.defaultEndpointLabel, endpointLabel, manualModelInput, rebuildAutoSeats]);
+  }, [activePreset.defaultEndpointLabel, endpointLabel, existingEndpoints, manualModelInput, rebuildAutoSeats, selectedExistingId, selectedModelIds]);
 
   const toggleSelectedModel = useCallback(
     (id: string) => {
-      setSelectedModelIds((prev) => {
-        const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
-        const slug = slugifyEndpointLabel(endpointLabel, activePreset.defaultEndpointLabel);
-        const existingRow = existingEndpoints.find((e) => e.id === selectedExistingId);
-        rebuildAutoSeats(slug, next, existingRow?.models ?? []);
-        return next;
-      });
+      const next = selectedModelIds.includes(id)
+        ? selectedModelIds.filter((x) => x !== id)
+        : [...selectedModelIds, id];
+      const slug = slugifyEndpointLabel(endpointLabel, activePreset.defaultEndpointLabel);
+      const existingRow = existingEndpoints.find((e) => e.id === selectedExistingId);
+      setSelectedModelIds(next);
+      rebuildAutoSeats(slug, next, existingRow?.models ?? []);
     },
-    [activePreset.defaultEndpointLabel, endpointLabel, existingEndpoints, rebuildAutoSeats, selectedExistingId],
+    [activePreset.defaultEndpointLabel, endpointLabel, existingEndpoints, rebuildAutoSeats, selectedExistingId, selectedModelIds],
   );
 
   // Build candidate specs for Step 3 dropdowns
@@ -460,6 +461,18 @@ export function SetupWizard({
   );
 
   const handleSeatChange = useCallback((seatKey: string, nextSpec: string) => {
+    const updatedKeys: string[] = [seatKey];
+    if (nextSpec) {
+      if (seatKey === 'vision_describe') {
+        updatedKeys.push('pdf_ocr', 'browser_agent', 'computer_vision', 'grounding');
+      } else if (seatKey === 'chat_orchestrator') {
+        updatedKeys.push('supervisor', 'project_supervisor');
+      } else if (seatKey === 'coding_default') {
+        updatedKeys.push('coding_architect');
+      } else if (seatKey === 'utility') {
+        updatedKeys.push('coding_helper');
+      }
+    }
     setRolesMap((prev) => {
       const next = { ...prev };
       if (!nextSpec) delete next[seatKey];
@@ -483,6 +496,21 @@ export function SetupWizard({
       }
       return next;
     });
+    if (nextSpec) {
+      // Backend rejects any fallback equal to its seat's effective model (400):
+      // drop colliding fallbacks across both the edited seat and its mirrors.
+      setFallbacksMap((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const k of updatedKeys) {
+          if (next[k] === nextSpec) {
+            delete next[k];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
     if (seatKey === 'double_checker' && nextSpec) {
       setCheckerPool((prev) => {
         const rest = prev.filter((s) => s !== nextSpec);
@@ -606,12 +634,19 @@ export function SetupWizard({
             : target?.settings;
 
         if (target) {
+          // Merge selected entries into existing endpoint models so running the
+          // wizard over an existing endpoint never silently drops unselected rows.
+          const selectedById = new Map(selectedModelEntries.map((m) => [m.id, m]));
+          const mergedModels = [
+            ...(target.models ?? []).map((existing) => selectedById.get(existing.id) ?? existing),
+            ...selectedModelEntries.filter((m) => !(target.models ?? []).some((e) => e.id === m.id)),
+          ];
           savedEndpoint = await modelEndpointsApi.update(target.id, {
             label: normalizedSlug,
             baseUrl: baseUrl.trim(),
             providerShape,
             ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-            models: selectedModelEntries,
+            models: mergedModels,
             ...(settingsPatch ? { settings: settingsPatch } : {}),
             enabled: true,
           });
@@ -657,22 +692,39 @@ export function SetupWizard({
       }
       const activeFallbacks: Record<string, string> = {};
       for (const [k, v] of Object.entries(fallbacksMap)) {
-        if (v && v.trim()) activeFallbacks[k] = v.trim();
+        const trimmed = v?.trim();
+        if (trimmed && trimmed !== activeRoles[k]) activeFallbacks[k] = trimmed;
       }
       if (Object.keys(activeRoles).length > 0) {
         await modelRolesApi.update(activeRoles, activeFallbacks);
       }
+      let acceptedCheckerCount = 0;
+      let checkerPoolWarning: string | null = null;
       if (checkerPool.length > 0) {
         try {
-          await autoPoolsApi.update({ checker: checkerPool });
-        } catch {
-          // Non-fatal on older backends
+          const savedPools = await autoPoolsApi.update({ checker: checkerPool });
+          acceptedCheckerCount = Array.isArray(savedPools?.config?.pools?.checker)
+            ? savedPools.config.pools.checker.length
+            : checkerPool.length;
+        } catch (err: any) {
+          const apiMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message;
+          checkerPoolWarning = typeof apiMsg === 'string' && apiMsg.trim()
+            ? apiMsg.trim()
+            : 'checker pool rejected by server';
         }
       }
-      updateTask('roles', {
-        status: 'done',
-        detail: `${Object.keys(activeRoles).length} seat${Object.keys(activeRoles).length === 1 ? '' : 's'} assigned${checkerPool.length ? ` · ${checkerPool.length} checker model(s)` : ''}.`,
-      });
+      const seatCount = Object.keys(activeRoles).length;
+      if (checkerPoolWarning) {
+        updateTask('roles', {
+          status: 'warn',
+          detail: `${seatCount} seat${seatCount === 1 ? '' : 's'} assigned · checker pool skipped (${checkerPoolWarning}).`,
+        });
+      } else {
+        updateTask('roles', {
+          status: 'done',
+          detail: `${seatCount} seat${seatCount === 1 ? '' : 's'} assigned${acceptedCheckerCount ? ` · ${acceptedCheckerCount} checker model(s)` : ''}.`,
+        });
+      }
 
       // 4. Apply seats to existing workspace sessions
       if (applyToSessions) {
