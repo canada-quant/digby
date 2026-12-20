@@ -29,7 +29,6 @@ import logger from '../../../utils/logger';
 import { storeDelete, storeGet, storePut, storeListNamespace } from './context-store';
 import { filterCrossProjectEnabledIds } from './memory-access';
 import { stripPgUnsafe } from './text-utils';
-import { sanitizeUserFactLine } from './user-facts-sanitize';
 import { redactInboundSecrets } from '../platform/secret-scan';
 import {
   broadcastMemoryCacheInvalidation,
@@ -137,9 +136,9 @@ export function normalizeLearningKey(raw: string): string {
   return slug;
 }
 
-/** Neutralize line breaks, markdown fences, NUL/lone surrogates, and bidi/Unicode-tag smuggling. */
+/** Neutralize line breaks, markdown fences, NUL bytes, and trailing lone UTF-16 surrogates. */
 export function sanitizeLearningText(raw: string, maxChars: number): string {
-  const cleaned = sanitizeUserFactLine(raw)
+  const cleaned = stripPgUnsafe(String(raw || ''))
     .replace(/```+/g, "'")
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
