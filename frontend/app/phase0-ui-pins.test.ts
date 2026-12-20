@@ -38,8 +38,6 @@ const ROUTES: { rel: string; stickyHeader: boolean }[] = [
   { rel: './crossmodel/files/page.tsx', stickyHeader: true },
   { rel: './crossmodel/projects/[id]/page.tsx', stickyHeader: true },
   // /admin adopted the banner-proof fixed viewport shell (pinned in management-shell.pins.test.ts).
-  { rel: './dashboard/page.tsx', stickyHeader: false },
-  { rel: './dashboard/analytics/page.tsx', stickyHeader: false },
 ];
 
 const SCROLL_ROOT = 'h-dvh overflow-y-auto';

@@ -65,9 +65,12 @@ function PresenceDot({ online, lastSeenAt }: { online: boolean; lastSeenAt: stri
 export function ConnectedInstancesSection({
   activeInstanceId,
   activeChatId,
+  hideWhenEmpty = false,
 }: {
   activeInstanceId?: string;
   activeChatId?: string;
+  /** Suppress the empty section in the main chat rail so unpaired self-hosted instances stay clutter-free. */
+  hideWhenEmpty?: boolean;
 }) {
   const router = useRouter();
   const [instances, setInstances] = useState<ConnectedInstance[]>([]);
@@ -282,6 +285,10 @@ export function ConnectedInstancesSection({
       ? 'Expired'
       : `Expires in ${Math.floor(expiresInMs / 60000)}:${String(Math.floor((expiresInMs % 60000) / 1000)).padStart(2, '0')}`
     : '';
+
+  if (hideWhenEmpty && !loading && !loadError && instances.length === 0 && !pairOpen && !redeemPending) {
+    return null;
+  }
 
   return (
     <div>
