@@ -38,11 +38,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
     'chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run',
   ] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -144,13 +144,13 @@ jest.mock('../../../config/database', () => ({
     },
   },
 }));
-jest.mock('../../crossmodel/google/crypto', () => ({
+jest.mock('../google/crypto', () => ({
   __esModule: true,
   decryptWith: (val: string) => `dec:${val}`,
 }));
 
 import { ensureGithubRepoForBlank } from './tools';
-import { getValidToken } from '../../crossmodel/github/token-manager';
+import { getValidToken } from '../github/token-manager';
 
 const SESSION_ID = 'aaaa1111-bbbb-cccc-dddd-eeeeffff0000';
 const SUFFIX = SESSION_ID.slice(0, 8); // 'aaaa1111'

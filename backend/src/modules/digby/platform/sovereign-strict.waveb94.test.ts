@@ -48,7 +48,7 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => undefined),
@@ -85,10 +85,10 @@ import {
   servingPlanRegistryDirectLeg,
   servingPlanRetry,
 } from '../coding/serving-plans-hook';
-import { providerKeyMissing, seatProviderChain } from '../../crossmodel/seat-call';
+import { providerKeyMissing, seatProviderChain } from '../seat-call';
 import { pickLeadFallback } from '../coding/helper-seat';
-import { resolveFrontierEnvKey } from '../../crossmodel/model-endpoints/frontier-providers';
-import { builtInAsrChain, sttConfigured, synthesizeSpeechProgressively, transcribeAudio } from '../../crossmodel/speech';
+import { resolveFrontierEnvKey } from '../model-endpoints/frontier-providers';
+import { builtInAsrChain, sttConfigured, synthesizeSpeechProgressively, transcribeAudio } from '../speech';
 
 const ENV_KEYS = [
   SOVEREIGN_STRICT_ENV,
@@ -356,8 +356,8 @@ describe('Wave B94 — zero external vendor egress across coding, helper, servin
 
   it('blocks built-in image, video, and decision-gate external vendor legs with zero HTTP calls', async () => {
     process.env[SOVEREIGN_STRICT_ENV] = '1';
-    const { generateImage } = await import('../../crossmodel/image-generate');
-    const { generateVideo } = await import('../../crossmodel/video-generate');
+    const { generateImage } = await import('../image-generate');
+    const { generateVideo } = await import('../video-generate');
     const { probeDecisionSpec } = await import('./decision-gate');
 
     await expect(generateImage({ prompt: 'a minimalist mountain sunrise landscape' })).rejects.toThrow(/SOVEREIGN_STRICT_MODE=1|not configured/i);
@@ -388,7 +388,7 @@ describe('Wave B94 — zero external vendor egress across coding, helper, servin
   });
 
   it('blocks external vendor registry endpoints while resolving sovereign custom endpoints, and gates RAG DashScope embeddings', async () => {
-    const { clearRegistryModelCache, resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+    const { clearRegistryModelCache, resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
     clearRegistryModelCache();
     mockEndpointFindFirst.mockImplementation(async (args: any) => {
       const label = args?.where?.label;
@@ -434,7 +434,7 @@ describe('Wave B94 — zero external vendor egress across coding, helper, servin
     await jest.isolateModulesAsync(async () => {
       process.env.DASHSCOPE_API_KEY = 'sk-loaded-rag-dashscope';
       process.env[SOVEREIGN_STRICT_ENV] = '1';
-      const rag = await import('../../crossmodel/rag.service');
+      const rag = await import('../rag.service');
       expect(await rag.embeddingsBackendConfigured()).toBe(false);
       await expect(rag.embedTexts(['hello sovereign world'])).rejects.toThrow(/SOVEREIGN_STRICT_MODE=1/);
       expect(mockAxiosPost).not.toHaveBeenCalled();

@@ -3,7 +3,7 @@
  * Pure functions — no mocks needed.
  */
 import { routeMessageHeuristic, detectCodeIntent } from './auto-router';
-import { normalizePatienceMode } from '../../crossmodel/types';
+import { normalizePatienceMode } from '../types';
 
 describe('normalizePatienceMode (P4 aliases)', () => {
   it('aliases retired modes at the intake boundary', () => {

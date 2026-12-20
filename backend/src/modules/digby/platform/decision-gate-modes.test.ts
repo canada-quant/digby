@@ -8,7 +8,7 @@
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockStorePut = jest.fn(async (..._a: any[]): Promise<void> => undefined);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));

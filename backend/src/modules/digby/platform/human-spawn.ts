@@ -95,7 +95,7 @@ export function resolveSpawnPermissionMode(input: {
 export async function markPermissionModeExplicit(userId: string, mode: string, via: string): Promise<void> {
   if (!userId || !PERMISSION_MODE_VALUES.has(String(mode))) return;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const record: PermissionModeExplicitRecord = { mode: String(mode), at: new Date().toISOString(), via: String(via || 'settings') };
     await store.storePut(CODING_PREFS_STORE_NS(userId), PERMISSION_MODE_EXPLICIT_KEY, record as unknown as Record<string, unknown>);
   } catch { /* the marker is a courtesy — a store hiccup never fails a preference write */ }
@@ -110,7 +110,7 @@ export async function markPermissionModeExplicit(userId: string, mode: string, v
 export async function isPermissionModeExplicit(userId: string, currentMode: string | null | undefined): Promise<boolean> {
   if (!userId || !currentMode) return false;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const rec = await store.storeGet<PermissionModeExplicitRecord>(CODING_PREFS_STORE_NS(userId), PERMISSION_MODE_EXPLICIT_KEY);
     return !!rec && typeof rec === 'object' && rec.mode === currentMode;
   } catch {

@@ -1,7 +1,7 @@
 /**
  * PROMPT MIGRATE — re-scaffold every stored supervisor prompt onto the layered
  * composition (prompt-layers.ts, 2026-09-27). The helper an admin action
- * (POST /api/crossmodel/admin/prompts/rescaffold) or a one-shot job calls; the
+ * (POST /api/digby/admin/prompts/rescaffold) or a one-shot job calls; the
  * per-wake path is ensureProjectSupervisor / healSupervisorStockPrompt, which
  * re-scaffold ONE lane when its stored text differs from the composed one.
  *
@@ -16,7 +16,7 @@
  * change.
  *
  * Import discipline: DYNAMIC imports of both supervisor services (they import
- * autonomy.service → crossmodel.service at module scope).
+ * autonomy.service → digby.service at module scope).
  */
 
 import prisma from '../../../config/database';

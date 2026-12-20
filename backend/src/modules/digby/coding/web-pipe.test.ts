@@ -1,22 +1,22 @@
 /** web_pipe — deterministic search→scrape→embed→digest pipeline. */
 import { runWebPipe, isTextLikeUrl, looksLikeJsShell, JS_SHELL_NOTE, nextSameHostGap, topLinks, WEB_PIPE_SERP_RESUME_BUDGET_MS, htmlToText, looksLikeHtmlBody, directFetchBlockedReason, isPrivateAddress, directFetchResolveBlockedReason, HTML_DIRECT_NOTE, HTML_CHALLENGE_NOTE } from './web-pipe';
-import { callMcpTool, extractPdfTextFromUrl } from '../../crossmodel/mcp-search';
-import { clearSerpRedirectCache } from '../../crossmodel/serp-redirects';
+import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
+import { clearSerpRedirectCache } from '../serp-redirects';
 import { storeFindings } from './coding-retrieval.service';
 import axios from 'axios';
 
-jest.mock('../../crossmodel/mcp-search', () => ({ callMcpTool: jest.fn(), extractPdfTextFromUrl: jest.fn() }));
+jest.mock('../mcp-search', () => ({ callMcpTool: jest.fn(), extractPdfTextFromUrl: jest.fn() }));
 jest.mock('./coding-retrieval.service', () => ({ storeFindings: jest.fn().mockResolvedValue(7) }));
 // model-roles seam (qwenSummarize resolves the coding_helper seat): unset →
 // built-in SUMMARY_MODEL, behavior identical. The real module pulls config/env.
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
 // Helper-seat health fallback (owner 2026-09-14): a custom coding_helper seat
 // resolves through the registry; the fallback records seat_fallback telemetry.
 const CQL_REG = {
   url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg',
   model: 'qwen3-4b', label: 'exampleorg', supportsVision: false, coding: true, thinkingOff: false,
 };
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async (spec: string) => (spec === 'exampleorg:qwen3-4b' ? CQL_REG : null)),
 }));
@@ -32,7 +32,7 @@ jest.mock('node:dns', () => ({
 }));
 jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), log: jest.fn() }));
 
-import { resolveRoleModel } from '../../crossmodel/model-endpoints/model-roles.service';
+import { resolveRoleModel } from '../model-endpoints/model-roles.service';
 import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests } from './helper-completion';
 const mockResolveRoleModel = resolveRoleModel as jest.Mock;
 
@@ -1320,7 +1320,7 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
     const opts = mockGet.mock.calls[0][1];
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const sf = require('../../crossmodel/safe-fetch');
+    const sf = require('../safe-fetch');
     expect(opts.httpAgent).toBe(sf.guardedHttpAgent);
     expect(opts.httpsAgent).toBe(sf.guardedHttpsAgent);
     expect(opts.maxRedirects).toBe(3);
@@ -1331,7 +1331,7 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
 
   test('shared guard: web_pipe and the PDF path enforce ONE implementation', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const sf = require('../../crossmodel/safe-fetch');
+    const sf = require('../safe-fetch');
     expect(directFetchBlockedReason).toBe(sf.safeFetchBlockedReason);
     expect(isPrivateAddress).toBe(sf.isPrivateAddress);
     expect(directFetchResolveBlockedReason).toBe(sf.safeFetchResolveBlockedReason);

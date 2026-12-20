@@ -34,16 +34,16 @@ jest.mock('./loop-metrics.service', () => ({
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   recordLoopMetrics: (...a: any[]) => mockRecordLoopMetrics(...a),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleModel: jest.fn(async () => 'jev'),
   resolveRoleFallback: jest.fn(async () => ''),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   resolveRegistryModel: jest.fn(async () => null),
 }));
 // The store-backed mode row — mocked so no prisma boots here.
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: jest.fn(async () => undefined),
 }));

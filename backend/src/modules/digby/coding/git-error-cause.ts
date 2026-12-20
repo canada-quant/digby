@@ -2,7 +2,7 @@
  * Git error shaping for the coding-workspace provisioning path.
  *
  * LIVES IN A LEAF MODULE ON PURPOSE (ticket 42d94f76 review): ten platform
- * suites do a PARTIAL `jest.mock('./workspace.service', …)` listing
+ * suites do a PARTIAL `jest.mock('../coding/workspace.service', …)` listing
  * only the exports they need. A helper consumed on the provisioning FAILURE
  * path that lived in workspace.service.ts was therefore `undefined` in those
  * mocks, and an ordinary failing-provisioning assertion became a

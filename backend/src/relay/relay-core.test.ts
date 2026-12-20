@@ -18,7 +18,7 @@ jest.mock('../config/env', () => ({ env: { NODE_ENV: 'test', JWT_SECRET: 'x'.rep
 jest.mock('../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../config/redis', () => ({ __esModule: true, default: {} }));
 jest.mock('../utils/jwt', () => ({ verifyAccessToken: jest.fn() }));
-jest.mock('../modules/crossmodel/instances/instances.service', () => ({
+jest.mock('../modules/digby/instances/instances.service', () => ({
   resolveInstanceByToken: jest.fn(),
   PRESENCE_KEY_PREFIX: 'inst:presence:',
 }));
@@ -27,7 +27,7 @@ import {
   RelayCore, InstanceConnection, MAX_STREAMS_PER_INSTANCE, FORWARD_HEADER,
   TUNNEL_PATH, TUNNEL_PATHS, isTunnelPath, PROXY_PATH_RE, MESSAGES_PATH_RE,
 } from './relay-core';
-import { API_PREFIXES, CANONICAL_API_PREFIX, ALIAS_API_PREFIX } from '../api-prefixes';
+import { API_PREFIXES, CANONICAL_API_PREFIX } from '../api-prefixes';
 
 const INSTANCE = { id: 'inst-1', ownerUserId: 'admin-1', name: 'home-lab', status: 'pending', protocolVersion: 1 };
 
@@ -263,10 +263,10 @@ describe('handleProxyRequest auth + failure shapes', () => {
 
   it('401 with no token and with an invalid token', async () => {
     const res1 = new FakeRes();
-    await proxy(new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats'), res1);
+    await proxy(new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats'), res1);
     expect(res1.statusCode).toBe(401);
 
-    const req2 = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats');
+    const req2 = new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats');
     req2.headers.authorization = 'Bearer garbage';
     const res2 = new FakeRes();
     await proxy(req2, res2);
@@ -276,7 +276,7 @@ describe('handleProxyRequest auth + failure shapes', () => {
   it('accepts the cm_access cookie as well as Bearer', async () => {
     const sock = new FakeSocket();
     core.attachConnection(INSTANCE, sock as any);
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats');
     req.headers.cookie = 'cm_access=good-admin; other=1';
     const res = new FakeRes();
     await proxy(req, res);
@@ -284,7 +284,7 @@ describe('handleProxyRequest auth + failure shapes', () => {
   });
 
   it('403 for a non-admin caller', async () => {
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req.headers.authorization = 'Bearer good-user';
     const res = new FakeRes();
     await proxy(req, res);
@@ -293,14 +293,14 @@ describe('handleProxyRequest auth + failure shapes', () => {
   });
 
   it('404 for an unknown instance and for a foreign owner (no enumeration)', async () => {
-    const req1 = new FakeReq('/api/crossmodel/instances/nope/proxy/x');
+    const req1 = new FakeReq('/api/digby/instances/nope/proxy/x');
     req1.headers.authorization = 'Bearer good-admin';
     const res1 = new FakeRes();
     await proxy(req1, res1);
     expect(res1.statusCode).toBe(404);
 
     deps.rows[0].ownerUserId = 'someone-else';
-    const req2 = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req2 = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req2.headers.authorization = 'Bearer good-admin';
     const res2 = new FakeRes();
     await proxy(req2, res2);
@@ -308,7 +308,7 @@ describe('handleProxyRequest auth + failure shapes', () => {
   });
 
   it('502 when the instance is offline', async () => {
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     await proxy(req, res);
@@ -319,7 +319,7 @@ describe('handleProxyRequest auth + failure shapes', () => {
   it('413 when the request body exceeds 1 MB', async () => {
     const sock = new FakeSocket();
     core.attachConnection(INSTANCE, sock as any);
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     const p = core.handleProxyRequest(req as any, res as any);
@@ -336,7 +336,7 @@ describe('handleProxyRequest streaming', () => {
     const conn = core.attachConnection(INSTANCE, sock as any);
     await flush();
 
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/stream?chatId=c1');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/digby/stream?chatId=c1');
     req.headers.authorization = 'Bearer good-admin';
     req.headers['x-custom'] = 'kept';
     const res = new FakeRes();
@@ -349,7 +349,7 @@ describe('handleProxyRequest streaming', () => {
     expect(open).toMatchObject({
       streamId: 'inst-1:1',
       method: 'GET',
-      path: '/crossmodel/stream?chatId=c1',
+      path: '/digby/stream?chatId=c1',
     });
     expect(open.headers['x-custom']).toBe('kept');
 
@@ -372,7 +372,7 @@ describe('handleProxyRequest streaming', () => {
   it('a POST body travels base64 in the open frame', async () => {
     const sock = new FakeSocket();
     core.attachConnection(INSTANCE, sock as any);
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats');
     req.method = 'POST';
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
@@ -391,7 +391,7 @@ describe('handleProxyRequest streaming', () => {
     for (let i = 0; i < MAX_STREAMS_PER_INSTANCE; i++) {
       conn.openStream(new FakeRes() as any, 'GET', '/x', {}, Buffer.alloc(0));
     }
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     const p = core.handleProxyRequest(req as any, res as any);
@@ -404,7 +404,7 @@ describe('handleProxyRequest streaming', () => {
   it('edge error frame → 502 with the message when the head is not committed', async () => {
     const sock = new FakeSocket();
     const conn = core.attachConnection(INSTANCE, sock as any);
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     const p = core.handleProxyRequest(req as any, res as any);
@@ -420,7 +420,7 @@ describe('handleProxyRequest streaming', () => {
   it('tunnel drop mid-stream fails the pending response', async () => {
     const sock = new FakeSocket();
     core.attachConnection(INSTANCE, sock as any);
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/x');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/x');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     const p = core.handleProxyRequest(req as any, res as any);
@@ -436,7 +436,7 @@ describe('handleProxyRequest streaming', () => {
 });
 
 describe('handleMessagesRequest (Phase 5 cloud→edge messaging)', () => {
-  const URL = '/api/crossmodel/instances/inst-1/chats/chat-9/messages';
+  const URL = '/api/digby/instances/inst-1/chats/chat-9/messages';
   const post = async (body: any, over: { token?: string; method?: string; url?: string } = {}) => {
     const req = new FakeReq(over.url || URL);
     req.method = over.method || 'POST';
@@ -462,7 +462,7 @@ describe('handleMessagesRequest (Phase 5 cloud→edge messaging)', () => {
   });
 
   it('404 for an unknown instance and for a foreign owner (no enumeration)', async () => {
-    expect((await post({ message: 'hi' }, { token: 'good-admin', url: '/api/crossmodel/instances/nope/chats/chat-9/messages' })).statusCode).toBe(404);
+    expect((await post({ message: 'hi' }, { token: 'good-admin', url: '/api/digby/instances/nope/chats/chat-9/messages' })).statusCode).toBe(404);
     deps.rows[0].ownerUserId = 'someone-else';
     expect((await post({ message: 'hi' }, { token: 'good-admin' })).statusCode).toBe(404);
   });
@@ -492,7 +492,7 @@ describe('handleMessagesRequest (Phase 5 cloud→edge messaging)', () => {
     core.attachConnection(INSTANCE, sock as any);
     const res = await post({ message: 'hello edge', sourceLabel: 'cloud "home"', depth: 2 }, { token: 'good-admin' });
     const open = sock.frames().find((f) => f.type === 'open');
-    expect(open).toMatchObject({ streamId: 'inst-1:1', method: 'POST', path: '/crossmodel/cloud-link/receive' });
+    expect(open).toMatchObject({ streamId: 'inst-1:1', method: 'POST', path: '/digby/cloud-link/receive' });
     // Only content-type is forwarded — the edge tunnel client injects the
     // local JWT + x-cloud-relay itself and strips any incoming auth headers.
     expect(open.headers).toEqual({ 'content-type': 'application/json' });
@@ -572,7 +572,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
     // Pretend the peer relay owns the socket.
     await peerDeps.redis.setEx('inst:socket:inst-1', 90, PEER_ADDR);
 
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     const p = peerCore.handleProxyRequest(req as any, res as any);
@@ -582,7 +582,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
     await flush();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe(`http://${PEER_ADDR}/api/crossmodel/instances/inst-1/proxy/crossmodel/chats`);
+    expect(calls[0].url).toBe(`http://${PEER_ADDR}/api/digby/instances/inst-1/proxy/digby/chats`);
     expect(calls[0].opts.headers[FORWARD_HEADER]).toBe('1');
     expect(calls[0].opts.headers.authorization).toBe('Bearer good-admin'); // peer re-auths the caller
     expect(res.statusCode).toBe(200);
@@ -596,7 +596,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
     const peerCore = new RelayCore(peerDeps);
     await peerDeps.redis.setEx('inst:socket:inst-1', 90, PEER_ADDR);
 
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats');
     req.headers.authorization = 'Bearer good-admin';
     req.headers[FORWARD_HEADER] = '1';
     const res = new FakeRes();
@@ -616,7 +616,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
     const selfCore = new RelayCore(selfDeps);
     await selfDeps.redis.setEx('inst:socket:inst-1', 90, MY_ADDR); // my own advertise addr
 
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/proxy/crossmodel/chats');
+    const req = new FakeReq('/api/digby/instances/inst-1/proxy/digby/chats');
     req.headers.authorization = 'Bearer good-admin';
     const res = new FakeRes();
     const p = selfCore.handleProxyRequest(req as any, res as any);
@@ -634,7 +634,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
     const peerCore = new RelayCore(peerDeps);
     await peerDeps.redis.setEx('inst:socket:inst-1', 90, PEER_ADDR);
 
-    const req = new FakeReq('/api/crossmodel/instances/inst-1/chats/chat-9/messages');
+    const req = new FakeReq('/api/digby/instances/inst-1/chats/chat-9/messages');
     req.method = 'POST';
     req.headers.authorization = 'Bearer good-admin';
     req.headers['content-type'] = 'application/json';
@@ -648,7 +648,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
     await flush();
 
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe(`http://${PEER_ADDR}/api/crossmodel/instances/inst-1/chats/chat-9/messages`);
+    expect(calls[0].url).toBe(`http://${PEER_ADDR}/api/digby/instances/inst-1/chats/chat-9/messages`);
     expect(calls[0].opts.method).toBe('POST');
     expect(Buffer.from(calls[0].body).toString()).toBe(payload.toString());
     expect(calls[0].opts.headers['content-length']).toBe(String(payload.length));
@@ -658,7 +658,7 @@ describe('peer forwarding (multi-box prod: relay per box, socket in one)', () =>
 
 /**
  * RELAY PREFIX ALIASING — leg (b) phase 1, relay leg
- * (docs/LEG_B_CROSSMODEL_RENAME_PLAN.md §3, "Known phase-1 gap").
+ * (derived from api-prefixes.ts).
  *
  * The backend serves every router under both prefixes; the relay is a separate
  * process and originally matched the literal old one, so
@@ -673,10 +673,9 @@ describe('relay prefix aliasing (both API prefixes served)', () => {
       expect(isTunnelPath(`${prefix}/instances/tunnel`)).toBe(true);
     }
     // The canonical path is unchanged — emitted URLs and the edge client still
-    // dial /api/crossmodel, which is what makes this additive.
+    // dial /api/digby, which is what makes this additive.
     expect(TUNNEL_PATH).toBe(`${CANONICAL_API_PREFIX}/instances/tunnel`);
-    expect(TUNNEL_PATH).toBe('/api/crossmodel/instances/tunnel');
-    expect(ALIAS_API_PREFIX).toBe('/api/digby');
+    expect(TUNNEL_PATH).toBe('/api/digby/instances/tunnel');
   });
 
   it('rejects near-miss tunnel paths (no prefix-smuggling, no suffix)', () => {
@@ -685,7 +684,7 @@ describe('relay prefix aliasing (both API prefixes served)', () => {
       '/api/other/instances/tunnel',             // unknown prefix
       '/api/digby/instances/tunnel/extra',       // trailing segment
       '/api/digbyx/instances/tunnel',            // prefix is not a plain prefix
-      '/api/crossmodel/instances/tunnelX',
+      '/api/digby/instances/tunnelX',
     ]) {
       expect(isTunnelPath(bad)).toBe(false);
     }
@@ -693,10 +692,10 @@ describe('relay prefix aliasing (both API prefixes served)', () => {
 
   it('PROXY_PATH_RE matches both prefixes and captures the same groups', () => {
     for (const prefix of API_PREFIXES) {
-      const m = PROXY_PATH_RE.exec(`${prefix}/instances/inst-1/proxy/crossmodel/chats`);
+      const m = PROXY_PATH_RE.exec(`${prefix}/instances/inst-1/proxy/digby/chats`);
       expect(m).not.toBeNull();
       expect(m![1]).toBe('inst-1');
-      expect(m![2]).toBe('/crossmodel/chats');
+      expect(m![2]).toBe('/digby/chats');
     }
     // A bare /proxy with no edge path is still valid (group 2 absent).
     const bare = PROXY_PATH_RE.exec('/api/digby/instances/inst-1/proxy');

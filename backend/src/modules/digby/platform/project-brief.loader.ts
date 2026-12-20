@@ -42,7 +42,7 @@
  */
 
 import prisma from '../../../config/database';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../memory/context-store';
 import { getEffectiveSystemPrompt, getMergedProjectStoreState } from './folder-inheritance';
 import { type ProjectBrief, type ProjectBriefBudget, type ProjectBriefEnvironment, BRIEF_CAPS, minimalProjectBrief } from './project-brief.model';
 import { ownerDirectiveFanoutDisabled, ownerProvenanceStrictDisabled } from './owner-authority-switches';

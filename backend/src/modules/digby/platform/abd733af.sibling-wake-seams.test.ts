@@ -101,11 +101,11 @@ import { runPremiseCheckOnce, PREMISE_DRIFT_DEDUPE_SEC, PREMISE_CONFLICT_DEDUPE_
 
 // ── 1a. follow-through ───────────────────────────────────────────────────────
 
-import { sweepFollowThrough, OWNER_ASK_DEDUPE_SEC } from '../../crossmodel/fleet/follow-through.service';
+import { sweepFollowThrough, OWNER_ASK_DEDUPE_SEC } from '../fleet/follow-through.service';
 
 // ── 2a + 3. infra-watch ──────────────────────────────────────────────────────
 
-import { deliver, ENQUEUE_FAIL_ROW_DEDUPE_SEC } from '../../crossmodel/fleet/infra-watch.service';
+import { deliver, ENQUEUE_FAIL_ROW_DEDUPE_SEC } from '../fleet/infra-watch.service';
 
 // ── shared fixtures ──────────────────────────────────────────────────────────
 

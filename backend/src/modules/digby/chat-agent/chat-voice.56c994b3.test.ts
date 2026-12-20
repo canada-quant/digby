@@ -91,11 +91,11 @@ jest.mock('../coding/agent', () => ({
   runCodingAgent: jest.fn(async () => ({ finalText: 'A'.repeat(200) })),
   runChatWorker: jest.fn(async () => ({ finalText: '' })),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   describeImageWithVision: jest.fn(async () => 'a described image'),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
 }));
@@ -108,11 +108,11 @@ jest.mock('../platform/loop-metrics.service', () => ({
     TURN_CONTINUATION: 'turn_continuation',
   },
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../context.service', () => ({
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));
 jest.mock('../platform/hooks.service', () => ({

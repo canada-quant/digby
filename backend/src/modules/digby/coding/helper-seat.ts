@@ -43,7 +43,7 @@ import {
 } from './coding-model';
 import { HelperEmptyAnswerError, NonStreamingAnswer, isCustomEndpoint, runHelperCompletion } from './helper-completion';
 import { seatInvalidRequestLatch } from './seat-invalid-request';
-import type { ModelRoleKey } from '../../crossmodel/model-endpoints/model-roles.service';
+import type { ModelRoleKey } from '../model-endpoints/model-roles.service';
 import { isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../platform/sovereign-strict';
 
 export const HELPER_SEAT_ROLE = 'coding_helper' as const;

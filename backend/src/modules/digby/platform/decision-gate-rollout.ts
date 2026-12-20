@@ -301,7 +301,7 @@ export function normalizeRolloutState(stored: unknown): RolloutState {
 
 export async function readRolloutState(): Promise<RolloutState> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     return normalizeRolloutState(await storeGet<unknown>(ROLLOUT_STORE_NS, ROLLOUT_STORE_KEY));
   } catch (err: any) {
     logger.warn(`${ROLLOUT_JOB_ID}: state read failed (${err?.message}) — empty state`);
@@ -310,7 +310,7 @@ export async function readRolloutState(): Promise<RolloutState> {
 }
 
 export async function writeRolloutState(state: RolloutState): Promise<void> {
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut(ROLLOUT_STORE_NS, ROLLOUT_STORE_KEY, { ...state, actions: state.actions.slice(0, ROLLOUT_ACTIONS_KEEP) } as unknown as Record<string, unknown>);
   stateCache = { state, expiresAt: Date.now() + STATE_CACHE_TTL_MS };
 }
@@ -609,7 +609,7 @@ export interface RolloutRunOptions {
  *  annotates the re-ask instead of refusing it; an unchanged re-ask (no demote since the ruling) is still refused. */
 async function fileOwnerAsk(purpose: string, tier: RolloutTier, why: string, now: Date, lastDemotedAt?: string): Promise<{ questionId: string } | null> {
   try {
-    const [{ adminFleetSupervisors }, { flagOwnerQuestion }] = await Promise.all([import('../../crossmodel/fleet/infra-watch.service'), import('./owner-questions')]);
+    const [{ adminFleetSupervisors }, { flagOwnerQuestion }] = await Promise.all([import('../fleet/infra-watch.service'), import('./owner-questions')]);
     const targets = await adminFleetSupervisors();
     if (!targets.length) return null;
     const row = DECISION_ROLE_REGISTRY[purpose as StorablePurpose];
@@ -640,7 +640,7 @@ async function fileOwnerAsk(purpose: string, tier: RolloutTier, why: string, now
  */
 async function fileRePoseTicket(r: LifecycleRetirement, now: Date): Promise<string | null> {
   try {
-    const { fileFeedbackTicket } = await import('../../crossmodel/feedback/feedback.service');
+    const { fileFeedbackTicket } = await import('../feedback/feedback.service');
     const spec = DECISION_ROLE_REGISTRY[r.purpose as StorablePurpose];
     const label = DECISION_PURPOSES.find(p => p.purpose === r.purpose)?.label ?? r.purpose;
     const res = await fileFeedbackTicket({

@@ -13,7 +13,7 @@
  */
 
 const mockAnswerImageQuestion: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   answerImageQuestion: (...a: any[]) => mockAnswerImageQuestion(...a),
 }));

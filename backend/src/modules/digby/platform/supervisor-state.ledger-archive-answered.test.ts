@@ -29,7 +29,7 @@ jest.mock('./loop-metrics.service', () => ({
 }));
 // The memory mirror is dynamically imported by upsertDoc — keep it inert here
 // (supervisorStateMemRows is exercised directly below, against the real module).
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memDeleteRefs: jest.fn(async () => 0),
   memListRefs: jest.fn(async () => []),

@@ -36,7 +36,7 @@ let failPut = false;
 let likeWildcards = false;
 const likeRe = (prefix: string) => new RegExp('^' + prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/_/g, '.').replace(/%/g, '.*'));
 const ns = (n: string[]) => n.join(':');
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: async (n: string[], k: string) => cs.get(ns(n))?.get(k)?.value ?? null,
   storePut: async (n: string[], k: string, v: any) => {
@@ -416,7 +416,7 @@ describe('oldest closed rows go first — by archive time, not by write order', 
 
 describe('the cold namespace is one of the chat-scoped namespaces a chat / account deletion clears', () => {
   it('coldArchiveNamespace(chatId) ∈ chatScopedStorePaths([chatId])', () => {
-    const actual = jest.requireActual('../../crossmodel/memory/context-store') as typeof import('../../crossmodel/memory/context-store');
+    const actual = jest.requireActual('../memory/context-store') as typeof import('../memory/context-store');
     expect(actual.chatScopedStorePaths(['c-9'])).toContain(coldArchiveNamespace('c-9').join(':'));
     expect(actual.chatScopedStorePaths(['c-9'])).toContain('c-9:thread');
   });

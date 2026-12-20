@@ -69,7 +69,7 @@ UUIDs and would inflate breadth for anyone).
 guest containment set, but **no production caller passes one**. This is
 deliberate, and it is a **gap, not an oversight**:
 
-- `crossmodel.controller.ts` resolves a guest session id as
+- `digby.controller.ts` resolves a guest session id as
   `?sessionId query || registered body || cookie || randomUUID()` — the **cookie
   is last**, so it is consulted only when the attacker-nameable channels are both
   absent. A caller cannot honestly attest "cookie possession" for a value the

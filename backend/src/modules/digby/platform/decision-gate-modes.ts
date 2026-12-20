@@ -344,7 +344,7 @@ export async function refreshDecisionModes(): Promise<StoredDecisionModes> {
   inFlight = (async () => {
     let modes: StoredDecisionModes = cache?.modes ?? {};
     try {
-      const { storeGet } = await import('../../crossmodel/memory/context-store');
+      const { storeGet } = await import('../memory/context-store');
       modes = normalizeStoredDecisionModes(await storeGet<StoredRow>(STORE_NS, STORE_KEY));
       // E12 act-period window: a purpose whose effective mode moved (a flip on
       // any box, a demotion, a cleared row) starts its window over. Only a
@@ -469,7 +469,7 @@ export function normalizeStoredReadiness(stored: unknown): StoredReadiness {
 /** Fresh store read of the readiness row (fail-open to {}). */
 export async function readDecisionReadiness(): Promise<StoredReadiness> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     return normalizeStoredReadiness(await storeGet<unknown>(STORE_NS, READINESS_KEY));
   } catch (err: any) {
     logger.warn(`decision-gate-modes: readiness read failed (${err?.message}) — treating every purpose as not ready`);
@@ -731,7 +731,7 @@ export function noteActBandOutcome(purpose: DecisionPurpose, agreed: boolean, de
 export async function autoDemoteDecisionMode(purpose: Exclude<DecisionPurpose, 'probe'>, breachIn: Pick<ActBandBreach, 'n' | 'precision'> & Partial<ActBandBreach>): Promise<'demoted' | 'observed' | 'skipped'> {
   try {
     const now = Date.now();
-    const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+    const { storeGet, storePut } = await import('../memory/context-store');
     let existing: StoredDecisionModes = {};
     try { existing = normalizeStoredDecisionModes(await storeGet<StoredRow>(STORE_NS, STORE_KEY)); } catch { existing = {}; }
     const gateOff = onFlag(process.env.DECISION_GATE_DISABLED);
@@ -899,7 +899,7 @@ export async function updateDecisionModes(patch: Record<string, unknown>, userId
       }
     }
   }
-  const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = await import('../memory/context-store');
   let existing: StoredDecisionModes = {};
   try { existing = normalizeStoredDecisionModes(await storeGet<StoredRow>(STORE_NS, STORE_KEY)); } catch { existing = {}; }
   const moved: Array<[Exclude<DecisionPurpose, 'probe'>, string]> = [];

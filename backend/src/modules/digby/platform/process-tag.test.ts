@@ -88,7 +88,7 @@ describe('rag_* metric rows carry proc first (truncation budget)', () => {
     // config/database → config/env, which process.exit(1)s in a keyless jest env.
     // This still fails if the budget is raised/removed without revisiting the
     // "proc goes first" rule.
-    const src = require('fs').readFileSync(require.resolve('../../crossmodel/fleet/fleet-telemetry'), 'utf8');
+    const src = require('fs').readFileSync(require.resolve('../fleet/fleet-telemetry'), 'utf8');
     const m = /export const TELEMETRY_META_CHARS = (\d+);/.exec(src);
     expect(m).not.toBeNull();
     expect(Number(m![1])).toBe(240);

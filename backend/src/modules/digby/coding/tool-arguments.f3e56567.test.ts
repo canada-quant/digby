@@ -59,7 +59,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { TOOL_CALL_FINALIZE: 'tool_call_finalize' },
 }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({ resolveRegistryModel: jest.fn() }));
+jest.mock('../model-endpoints/model-endpoints.service', () => ({ resolveRegistryModel: jest.fn() }));
 
 import axios from 'axios';
 import { runModelTurn, __resetReasoningEffortLatchForTests, type ProviderConfig } from './coding-model';

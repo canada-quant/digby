@@ -17,7 +17,7 @@ Scope: Phase 3 Enterprise Edge ↔ digby.ai pairing (todo `257adaa4`). The pairi
 | Property | Value |
 |---|---|
 | Direction | Edge **dials out** to the cloud (WSS). No inbound port, no port-forward. NAT/CGNAT-safe. |
-| Cloud endpoint | `<cloudUrl>/api/crossmodel/instances/tunnel` (also served as `/api/digby/instances/tunnel`) |
+| Cloud endpoint | `<cloudUrl>/api/digby/instances/tunnel` (also served as `/api/digby/instances/tunnel`) |
 | Edge credential | `dgi_<48 hex>` tunnel token, presented as `Authorization: Bearer …` on the tunnel upgrade |
 | Cloud storage of it | **sha256 hash only** (`connected_instances.tokenHash`, `@unique`). The plaintext is returned exactly once, at redemption. |
 | Edge storage of it | AES-256-GCM at rest in the singleton `cloud_link` row |

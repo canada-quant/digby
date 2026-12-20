@@ -52,7 +52,7 @@ jest.mock('../coding/schedule.service', () => ({
   armOwnerAnswerRetrySchedule: (...a: any[]) => mockArmRetry(...a),
 }));
 
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: jest.fn(async () => true),

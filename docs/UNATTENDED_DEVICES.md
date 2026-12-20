@@ -254,7 +254,7 @@ digby-win-agent unattended disable
 > **These commands ship in the current Windows installer, but a given PC only has them once that
 > installer has been run on it — and the two platforms differ.** The macOS CLI ships: the served
 > `digby-imessage-agent.tar.gz` carries whichever version `AGENT_RELEASE.version` names in
-> `backend/src/modules/crossmodel/imessage/agent-release.ts` — read that pin, never a remembered
+> `backend/src/modules/digby/imessage/agent-release.ts` — read that pin, never a remembered
 > number (a stale sentence here fooled a reader once already) — and it contains `remote-access`.
 > On Windows, the `unattended` / `remote-access` subcommands landed on `main` on 2026-10-28
 > (commit `e2a38281e9`) and are present in the published **agent 0.9.2** build, which the
@@ -372,7 +372,7 @@ frontmost app. An OS-level refusal reads exactly like a stuck agent, so the lane
 > cheap test is **one `type` into a focused text field**: typing that lands proves the keyboard works.
 
 Every device row therefore also carries a **typed pre-login capability**
-(`backend/src/modules/crossmodel/imessage/prelogin-capability.ts`):
+(`backend/src/modules/digby/imessage/prelogin-capability.ts`):
 
 ```json
 "prelogin": {
@@ -440,7 +440,7 @@ Both rendered as the same words, so a lane either banks a fabricated command out
 device that was merely gated for the duration of one owner session.
 
 The envelope therefore carries a **separate, per-RUN verdict**
-(`backend/src/modules/crossmodel/computer-agent/input-verdict.ts`), composed from the only two exits
+(`backend/src/modules/digby/computer-agent/input-verdict.ts`), composed from the only two exits
 an input action has — dispatched to the device, or refused by the gate:
 
 ```json
@@ -545,7 +545,7 @@ until a locked Mac is actually driven end-to-end.
 
 ### 5.2a The (d) helper — what landed, and what is deliberately still a Mac-side build
 
-`backend/src/modules/crossmodel/imessage/prelogin-helper.ts` is the operator surface for option (d).
+`backend/src/modules/digby/imessage/prelogin-helper.ts` is the operator surface for option (d).
 It is a **pure leaf** (it imports nothing) so every decision is unit-testable without a Mac, and the
 exec seam is injected exactly like `remote-access.ts`.
 
@@ -622,10 +622,10 @@ and both operator surfaces need no Windows-specific branch. The blocker a Window
 |---|---|
 | `imessage-agent/test/unattended.2026-10-28.test.mjs` (23) | fdesetup/defaults/pmset/pwpolicy/console parsers against real output shapes; the verdict (FileVault first, drift only when auto-login vanished, unknown ≠ blocker); `kcpassword` encoding vs Apple's XOR key; `enable` refuses on FileVault/no-sudo **having touched nothing**; `disable` restores captured values |
 | `windows-agent/test/win-unattended.2026-10-28.test.mjs` (32) | manage-bde/DG/reg/powercfg/net accounts/dsregcmd/quser parsers; the verdict (every hard blocker outranks every setting); auto-logon needs **all three** of AutoAdminLogon + DefaultUserName + the LSA secret; the LSA script uses `LsaStorePrivateData` and **never** a plaintext `DefaultPassword` value; the password appears in exactly one place — a stdin slot; the kill switch nulls the secret |
-| `backend/src/modules/crossmodel/imessage/unattended-verdict.2026-10-28.test.ts` (18) | token normalization + dropping, absent-never-clobbers, first-reason ranking, never-ready-on-unknown, and a **wire-parity pin**: every token both agents emit must exist in the backend vocabulary (a drift here would silently show a stranded device as ready) |
-| `backend/src/modules/crossmodel/imessage/prelogin-capability.2026-10-28.test.ts` (13) | the typed pre-login capability (§5.1): `status` is a self-describing string not a boolean; `blockedNow` fires ONLY on a positive `locked` report (silence never refuses); garbage never throws; `locked` is reported regardless of the preset opt-in; only the live lock state blocks (FileVault does not); both agents really emit `locked` from their own console probe; and all four carriers (device rows, driver selection ×3 paths, loop gate before the use-lock, tool-result header) actually read the module |
-| `backend/src/modules/crossmodel/imessage/prelogin-credential-model.c468f922.test.ts` | the owner's ruling as DATA (§5.2): `PRELOGIN_CREDENTIAL_POLICY.storesOsPassword` is `false`; the capability wire shape is exactly `status`/`blockedNow`/`reason` (no slot a credential could ride in on); no shipped reason string asks for a password; and `prelogin-capability.ts` is structurally a pure leaf |
-| `backend/src/modules/crossmodel/imessage/prelogin-helper.c468f922.test.ts` | the (d) helper (§5.2a): the daemon is a **system** LaunchDaemon in its own root tree; the advert vocabulary is closed and cannot carry a secret; unknown never reads as ready; **a credential-custody blocker can never read as ready** (the owner's rejected option (a) fails closed); the plist carries no credential key; the revoke is **bootout-then-rm** with a read-back verification and a positive check for surviving credential artifacts; and `prelogin_input` composes from the verdict while keeping its exact three-key shape |
+| `backend/src/modules/digby/imessage/unattended-verdict.2026-10-28.test.ts` (18) | token normalization + dropping, absent-never-clobbers, first-reason ranking, never-ready-on-unknown, and a **wire-parity pin**: every token both agents emit must exist in the backend vocabulary (a drift here would silently show a stranded device as ready) |
+| `backend/src/modules/digby/imessage/prelogin-capability.2026-10-28.test.ts` (13) | the typed pre-login capability (§5.1): `status` is a self-describing string not a boolean; `blockedNow` fires ONLY on a positive `locked` report (silence never refuses); garbage never throws; `locked` is reported regardless of the preset opt-in; only the live lock state blocks (FileVault does not); both agents really emit `locked` from their own console probe; and all four carriers (device rows, driver selection ×3 paths, loop gate before the use-lock, tool-result header) actually read the module |
+| `backend/src/modules/digby/imessage/prelogin-credential-model.c468f922.test.ts` | the owner's ruling as DATA (§5.2): `PRELOGIN_CREDENTIAL_POLICY.storesOsPassword` is `false`; the capability wire shape is exactly `status`/`blockedNow`/`reason` (no slot a credential could ride in on); no shipped reason string asks for a password; and `prelogin-capability.ts` is structurally a pure leaf |
+| `backend/src/modules/digby/imessage/prelogin-helper.c468f922.test.ts` | the (d) helper (§5.2a): the daemon is a **system** LaunchDaemon in its own root tree; the advert vocabulary is closed and cannot carry a secret; unknown never reads as ready; **a credential-custody blocker can never read as ready** (the owner's rejected option (a) fails closed); the plist carries no credential key; the revoke is **bootout-then-rm** with a read-back verification and a positive check for surviving credential artifacts; and `prelogin_input` composes from the verdict while keeping its exact three-key shape |
 | `backend/src/modules/digby/platform/account-tools.test.ts` | `unattendedReady` rides every device row; a never-advertised row is an honest `ready:false` |
 
 ## 7. Manual verification (the parts that genuinely need a real machine)
@@ -1020,7 +1020,7 @@ decoration — collapsing it is what made the previous build lie in two directio
 > points at the update **and says why** (the honest `off` had not shipped), `>=0.9.22` prints the
 > read-only `remote-access status` command to run on the device, Windows says plainly that no release
 > reports it, and an unreadable version accuses nobody. The classifier is
-> `remoteUnavailableCause()` in `frontend/app/crossmodel/account/IMessageCard.tsx`, pinned by
+> `remoteUnavailableCause()` in `frontend/app/digby/account/IMessageCard.tsx`, pinned by
 > `__tests__/IMessageCard.remote-unavailable.c735df85.test.tsx`.
 
 > **macOS `unavailable` got materially narrower in 0.9.22 (ticket e530220e).** A stock Mac has never

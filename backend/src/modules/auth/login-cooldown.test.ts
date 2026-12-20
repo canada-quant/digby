@@ -41,7 +41,7 @@ jest.mock('../../utils/jwt', () => ({
   verifyRefreshToken: jest.fn(),
   verifyAccessToken: jest.fn(),
 }));
-jest.mock('../crossmodel/context.service', () => ({ __esModule: true, default: {} }));
+jest.mock('../digby/context.service', () => ({ __esModule: true, default: {} }));
 // error-handler pulls config/env → process.exit without env vars (CI is env-less).
 jest.mock('../../config/env', () => ({ __esModule: true, env: {} }));
 

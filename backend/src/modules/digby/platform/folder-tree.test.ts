@@ -47,17 +47,17 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-// crossmodel.service's model integrations (never called in these tests).
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
+// digby.service's model integrations (never called in these tests).
+jest.mock('../integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
 
 // Store reads (folder-inheritance merges them) — controllable per test.
 const mockStoreGet = jest.fn(async (..._args: any[]) => null as any);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false })),
   setProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -89,8 +89,8 @@ jest.mock('../coding/coding-retrieval.service', () => ({
 jest.mock('../coding/scaffolding.service', () => ({ __esModule: true, scaffoldProjectDocs: jest.fn(async () => {}), ensureProjectDocs: jest.fn(async () => ({ scaffold: {}, refresh: {} })) }));
 jest.mock('../coding/coding-memory.service', () => ({ __esModule: true, inheritSessionMemory: jest.fn(async () => {}) }));
 jest.mock('../coding/verify.service', () => ({ __esModule: true, readDigbyConfig: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memClear: jest.fn(async () => {}),

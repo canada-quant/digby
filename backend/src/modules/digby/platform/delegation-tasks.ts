@@ -64,7 +64,7 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from './loop-metrics.service';
-import { isClosedTicketStatus } from '../../crossmodel/feedback/ticket-status';
+import { isClosedTicketStatus } from '../feedback/ticket-status';
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 

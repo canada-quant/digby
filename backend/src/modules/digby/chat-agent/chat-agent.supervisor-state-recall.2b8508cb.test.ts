@@ -88,8 +88,8 @@ jest.mock('../coding/deliverable-handoff', () => ({
   ...jest.requireActual('../coding/deliverable-handoff'),
   latestDeliverableHandoff: (...a: any[]) => mockLatestHandoff(...a),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({ searchWithBrightData: jest.fn(async () => ''), SEARCH_UNAVAILABLE_NOTE: '[search unavailable]' }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../mcp-search', () => ({ searchWithBrightData: jest.fn(async () => ''), SEARCH_UNAVAILABLE_NOTE: '[search unavailable]' }));
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 const mockDecide: jest.Mock = jest.fn();
 jest.mock('../platform/decision-gate', () => ({
   __esModule: true,
@@ -129,10 +129,10 @@ const mockApplyClaimsBlockLane: jest.Mock = jest.fn((opts: any): any => ({
 jest.mock('../coding/run-evidence-guard', () => ({ __esModule: true, applyClaimsBlockLane: (...a: any[]) => mockApplyClaimsBlockLane(...a) }));
 
 const mockGenerateOwnerBriefing = jest.fn(async (..._a: any[]): Promise<boolean> => true);
-jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({ __esModule: true, OWNER_BRIEFING_KIND: 'owner_briefing', generateOwnerBriefing: (...a: any[]) => mockGenerateOwnerBriefing(...a) }));
+jest.mock('../fleet/owner-briefing.service', () => ({ __esModule: true, OWNER_BRIEFING_KIND: 'owner_briefing', generateOwnerBriefing: (...a: any[]) => mockGenerateOwnerBriefing(...a) }));
 
 const mockDescribeImage = jest.fn(async (..._a: any[]) => 'a described image');
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: (...a: any[]) => mockDescribeImage(...a),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',

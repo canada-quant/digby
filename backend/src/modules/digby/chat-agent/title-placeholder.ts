@@ -1,6 +1,6 @@
 // ─── Chat placeholder title — ONE canonical definition ─────────────────────
 // The frontend pre-seeds a brand-new chat's sidebar title from the first
-// message (frontend/app/crossmodel/page.tsx — auto-create chat block), and the
+// message (frontend/app/digby/page.tsx — auto-create chat block), and the
 // backend stale-title repair must recognize that EXACT shape to give a chat
 // its second chance (ticket 26385762). Previously the two ends matched only by
 // two accidents: the frontend used slice(0,60)+'…' UNTRIMMED while the backend

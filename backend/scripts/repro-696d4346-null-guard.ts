@@ -4,7 +4,7 @@
  * PrismaPg driver adapter + Postgres).
  *
  * WHY THIS EXISTS: the fix (commit fd2433249b, `equals: Prisma.AnyNull`) and
- * its comment in feedback.service.ts / crossmodel.controller.ts claim the OLD
+ * its comment in feedback.service.ts / digby.controller.ts claim the OLD
  * shape `OR [{ context: { equals: {} } }, { context: { equals: null } }]`
  * matched NEITHER arm for a SQL-NULL context row — every held-ticket
  * escalation stamp on a never-touched ticket failed as context_conflict, so

@@ -16,7 +16,7 @@
  * machine-triggered ToolContext).
  */
 
-import { designedAlarmOfMetric } from '../../crossmodel/feedback/acceptance-metric-defaults';
+import { designedAlarmOfMetric } from '../feedback/acceptance-metric-defaults';
 import { createPendingConfirmationTable } from './pending-confirmations.testkit';
 import { createOwnerQuestionTable } from './owner-questions.testkit';
 
@@ -61,7 +61,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -112,9 +112,9 @@ const fb = {
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
-jest.mock('../../crossmodel/fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
+jest.mock('../fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
 
 const supState = { isSupervisorChat: jest.fn(async () => false), applyStateUpdate: jest.fn() };
 jest.mock('./supervisor-state.service', () => ({ __esModule: true, ...supState }));
@@ -122,14 +122,14 @@ jest.mock('./supervisor-state.service', () => ({ __esModule: true, ...supState }
 const closureEvidence = {
   verifyMachineCloseEvidence: jest.fn(async (): Promise<any> => ({ ok: true, auditNote: '[machine-close evidence: commit abc123def4567890abc123def4567890abcd1234]', verified: ['commitSha'] })),
 };
-jest.mock('../../crossmodel/feedback/closure-evidence', () => ({ __esModule: true, ...closureEvidence }));
+jest.mock('../feedback/closure-evidence', () => ({ __esModule: true, ...closureEvidence }));
 
 // fix-state — the merged ∧ deployed proof seam (dynamically imported by the gate).
 const fixState = {
   parseClosureEvidenceNote: jest.fn(() => ({ commitSha: 'abc123def4567890abc123def4567890abcd1234' })),
   resolveFixStateFromEvidence: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/fix-state', () => ({ __esModule: true, ...fixState }));
+jest.mock('../feedback/fix-state', () => ({ __esModule: true, ...fixState }));
 
 const autonomySvc = {
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message'] as const,
@@ -145,7 +145,7 @@ const uploadCtl = {
   loadAttachment: jest.fn(async (): Promise<any> => null),
   combineAttachments: jest.fn((atts: any[]) => atts[0]),
 };
-jest.mock('../../crossmodel/upload.controller', () => ({ __esModule: true, ...uploadCtl }));
+jest.mock('../upload.controller', () => ({ __esModule: true, ...uploadCtl }));
 
 import { executePlatformTool } from './platform-tools';
 import type { ToolContext } from '../coding/tools';

@@ -27,7 +27,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/token-manager', () => ({
+jest.mock('../github/token-manager', () => ({
   __esModule: true,
   getValidToken: jest.fn(async () => null),
 }));

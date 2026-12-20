@@ -41,7 +41,7 @@ import { parseExpectedAnswerType, credentialLifted, answerLooksLikeCredential, r
 import { detectOwnerCardPayloadGaps } from './owner-card-gaps';
 import { detectSpeclessConsoleAsk, OWNER_CONSOLE_ASK_DETECT_DISABLED_ENV } from './console-ask';
 import { ownerDirectiveFanoutDisabled, ownerProvenanceStrictDisabled, ownerDismissRailsDisabled, ownerQuestionPayloadClassDisabled, ownerQuestionTriageEarlyReleaseDisabled } from './owner-authority-switches';
-import { notifyWebPushLazy } from '../../crossmodel/push/web-push-notify';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 export { detectOwnerCardPayloadGaps };
 
 type Prisma = typeof import('../../../config/database').default;
@@ -2853,7 +2853,7 @@ async function notifyOwnerOfNewFlag(input: {
   // text never leaves for a third-party push relay.
   notifyWebPushLazy(input.userId, { kind: 'question', chatId: input.chatId ?? null });
   try {
-    const { isConfigured, sendMessage } = await import('../../crossmodel/telegram/telegram.service');
+    const { isConfigured, sendMessage } = await import('../telegram/telegram.service');
     if (!isConfigured()) return;
     const prisma = await db();
     const link = await prisma.telegramLink.findUnique({ where: { userId: input.userId } });
@@ -2997,7 +2997,7 @@ export async function repushOwnerQuestionReminder(question: OwnerQuestionView, w
     const key = `oq:repush:${question.id}:${day}`;
     const claimed = await redis.set(key, '1', { NX: true, EX: 26 * 60 * 60 }).catch(() => null);
     if (claimed !== 'OK') return false;
-    const { isConfigured, sendMessage } = await import('../../crossmodel/telegram/telegram.service');
+    const { isConfigured, sendMessage } = await import('../telegram/telegram.service');
     if (!isConfigured()) return false;
     const prisma = await db();
     const link = await prisma.telegramLink.findUnique({ where: { userId: question.userId } });
@@ -3153,7 +3153,7 @@ export async function applyDefaultAnswerWithReason(
     // Confirmation DM — the owner must LEARN a default was applied on their
     // behalf (best-effort like every push in this module).
     try {
-      const { isConfigured, sendMessage } = await import('../../crossmodel/telegram/telegram.service');
+      const { isConfigured, sendMessage } = await import('../telegram/telegram.service');
       if (isConfigured()) {
         const link = await prisma.telegramLink.findUnique({ where: { userId: question.userId } });
         if (link) {

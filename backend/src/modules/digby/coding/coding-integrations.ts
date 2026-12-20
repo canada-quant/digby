@@ -17,20 +17,20 @@
  * layer has (integration tools bypass the platform gates; see agent.ts).
  */
 
-import * as github from '../../crossmodel/github/github-mcp';
-import * as google from '../../crossmodel/google/google-mcp';
-import * as slack from '../../crossmodel/slack/slack-mcp';
-import * as discord from '../../crossmodel/discord/discord-mcp';
-import * as asana from '../../crossmodel/asana/asana-mcp';
-import * as x from '../../crossmodel/x/x-mcp';
-import * as xero from '../../crossmodel/xero/xero-mcp';
-import * as plaid from '../../crossmodel/plaid/plaid-mcp';
-import { selectAgent, agentDisplayName } from '../../crossmodel/imessage/imessage.service';
-import { agentBroker, IMESSAGE_READ_DISPATCH_TIMEOUT_MS } from '../../crossmodel/imessage/agent-link';
-import { agentPlatform, hasCapability } from '../../crossmodel/imessage/agent-capabilities';
+import * as github from '../github/github-mcp';
+import * as google from '../google/google-mcp';
+import * as slack from '../slack/slack-mcp';
+import * as discord from '../discord/discord-mcp';
+import * as asana from '../asana/asana-mcp';
+import * as x from '../x/x-mcp';
+import * as xero from '../xero/xero-mcp';
+import * as plaid from '../plaid/plaid-mcp';
+import { selectAgent, agentDisplayName } from '../imessage/imessage.service';
+import { agentBroker, IMESSAGE_READ_DISPATCH_TIMEOUT_MS } from '../imessage/agent-link';
+import { agentPlatform, hasCapability } from '../imessage/agent-capabilities';
 // The owner's daily iMessage send budget — a leaf shared with the inbound reply path (B1 port).
-import { imessageSendSlot } from '../../crossmodel/imessage/imessage-send-cap';
-import { readAppleCalendar, appleCalendarStateLine, appleCalendarDeviceTag } from '../../crossmodel/calendar/apple-calendar';
+import { imessageSendSlot } from '../imessage/imessage-send-cap';
+import { readAppleCalendar, appleCalendarStateLine, appleCalendarDeviceTag } from '../calendar/apple-calendar';
 import logger from '../../../utils/logger';
 // The single saveTo:'file' predicate — shared with the replay-safety /
 // write-ack guards so the executor's dispatch and tool-call-leak's
@@ -288,12 +288,12 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: `NOT SENT: a machine-triggered run may not ${what} on the user's behalf. It needs a human-attended turn where the user asked for it — ${instead} and say so.` }, null, 1);
     }
     try {
-      const ms = await import('../../crossmodel/microsoft/microsoft-graph');
+      const ms = await import('../microsoft/microsoft-graph');
       if (!isWrite) return await ms.runMicrosoftRead(userId, name, args);
       const r = await ms.runMicrosoftWrite(userId, name, args);
       if (r.ok) {
         if (name === 'outlook_create_draft') {
-          void import('../../crossmodel/memory/writing-style-calibration')
+          void import('../memory/writing-style-calibration')
             .then((m) => m.recordStagedDraftBaseline({
               userId,
               draftId: typeof r.ids?.draftId === 'string' ? r.ids.draftId : null,
@@ -303,7 +303,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
             }))
             .catch(() => undefined);
         } else if (name === 'outlook_send_mail') {
-          void import('../../crossmodel/memory/writing-style-calibration')
+          void import('../memory/writing-style-calibration')
             .then((m) => m.calibrateStyleFromDraftEditOrSend({
               userId,
               draftId: args?.draftId ? S(args.draftId) : null,
@@ -353,7 +353,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           const trimmed = String(r.text ?? '').trim();
           const draftId = /\bdraftId ([A-Za-z0-9_-]{3,})/.exec(r.text)?.[1]
             ?? (/^[A-Za-z0-9_-]{3,}$/.test(trimmed) ? trimmed : null);
-          void import('../../crossmodel/memory/writing-style-calibration')
+          void import('../memory/writing-style-calibration')
             .then((m) => m.recordStagedDraftBaseline({
               userId,
               draftId,
@@ -365,7 +365,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         } else if (name === 'gmail_manage_draft') {
           const action = S(params.action).trim().toLowerCase();
           if ((action === 'update' || action === 'send') && S(params.body).trim()) {
-            void import('../../crossmodel/memory/writing-style-calibration')
+            void import('../memory/writing-style-calibration')
               .then((m) => m.calibrateStyleFromDraftEditOrSend({
                 userId,
                 draftId: S(params.draftId),
@@ -376,7 +376,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
               .catch(() => undefined);
           }
         } else if (name === 'gmail_send_email') {
-          void import('../../crossmodel/memory/writing-style-calibration')
+          void import('../memory/writing-style-calibration')
             .then((m) => m.calibrateStyleFromDraftEditOrSend({
               userId,
               draftId: params.draftId ? S(params.draftId) : null,
@@ -401,7 +401,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
   // fa956f09: when the read path's health row exists, its recorded reason
   // rides along so the agent knows WHY the read failed and can say so.
   const xReadFailed = async (): Promise<string> => {
-    const { getReadHealth } = await import('../../crossmodel/integration-health');
+    const { getReadHealth } = await import('../integration-health');
     const health = await getReadHealth('x');
     // Self-host setup hardening (2026-10-20): no X_MCP_API_KEY = the x-mcp
     // connector is not wired on this instance — a configuration fact, never a
@@ -501,7 +501,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // sentinel (ungrouped chats) is guarded inside the callee. Fires in
         // BOTH render modes — saveTo reuses this same raw fetch.
         if (raw.ok && raw.envelope && ctx.projectId && ctx.projectId !== 'chat' && S(args.filename).trim() && !gmailAutoIngestDisabled()) {
-          import('../../crossmodel/gmail-knowledge.service')
+          import('../gmail-knowledge.service')
             .then((m) => m.autoIngestGmailAttachmentIfEnabled({
               projectId: String(ctx.projectId), userId,
               messageId: S(args.messageId), filename: S(args.filename).trim(),

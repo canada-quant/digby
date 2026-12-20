@@ -42,7 +42,7 @@ import {
 import * as struckNoteRepeatLeaf from './struck-note-repeat';
 import { classifySupervisorNote, SUPERVISOR_NOOP_NOTE_RE, SUPERVISOR_ACTION_NOTE_RE } from '../platform/supervisor.service';
 import { UNVERIFIED_FOOTNOTE_HEADER } from '../platform/unverified-claims';
-import { redactGuardChrome } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChrome } from '../guard-chrome-redact';
 
 const ANNOTATION_HEADER = '[ACTION VERIFIER — OBSERVE-ONLY ANNOTATION]';
 

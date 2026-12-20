@@ -1,7 +1,7 @@
 # digby-mcp — the Digby platform as MCP tools
 
 > Phase P6 of `DIGBY_PLATFORM_UNIFICATION_PLAN.md`: the platform REST API
-> (`/api/crossmodel/platform`, see **[DIGBY_PLATFORM_API.md](./DIGBY_PLATFORM_API.md)**)
+> (`/api/digby/platform`, see **[DIGBY_PLATFORM_API.md](./DIGBY_PLATFORM_API.md)**)
 > exposed as MCP tools so any MCP-capable client/agent can drive Digby **as a
 > specific user** — list and manage chats, folders, and schedules, send
 > messages, start coding sessions — with that user's permissions.
@@ -24,7 +24,7 @@ How it flows:
 1. Client connects with the credential — `Authorization: Bearer <token>`
    header (HTTP transport) or `DIGBY_USER_TOKEN` env (stdio transport).
 2. digby-mcp forwards it **verbatim** as `Authorization: Bearer <token>` to
-   `${DIGBY_API_URL:-http://localhost:4000}/api/crossmodel/platform/*`.
+   `${DIGBY_API_URL:-http://localhost:4000}/api/digby/platform/*`.
 3. The backend validates the JWT *or* resolves the agent token, enforces its
    scopes (`requireScope`), then applies normal owner/member scoping — and
    audits every mutation (`Activity`, resource `platform`).
@@ -281,7 +281,7 @@ clients):
   "mcpServers": {
     "digby": {
       "command": "node",
-      "args": ["/path/to/crossmodel/digby-mcp/dist/server.js", "--stdio"],
+      "args": ["/path/to/digby/digby-mcp/dist/server.js", "--stdio"],
       "env": {
         "DIGBY_USER_TOKEN": "dgt_paste_your_agent_token_here",
         "DIGBY_API_URL": "https://digby.ai"
@@ -305,7 +305,7 @@ HTTP flavor (clients that speak StreamableHTTP):
 ```
 
 Mint the token first: **Account → Developer → Agent tokens** (or
-`POST /api/crossmodel/platform/tokens` with your JWT). Give it only the scopes
+`POST /api/digby/platform/tokens` with your JWT). Give it only the scopes
 the client actually needs — e.g. `chats:read` + `chats:write` for a chat
 assistant; add `code:run` only for clients that should start coding sessions.
 

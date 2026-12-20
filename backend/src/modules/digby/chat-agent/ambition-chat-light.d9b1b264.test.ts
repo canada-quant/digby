@@ -34,7 +34,7 @@ import { followUpsInstruction, FOLLOWUPS_CHAR_BUDGET } from './capability-doctri
 // entry plus the split-out files, read in their original order.
 const SERVICE_SOURCE = ['chat-turn-helpers.ts', 'chat-queue-drain.ts', 'chat-agent-run-args.ts', 'chat-doctrine.ts', 'chat-agent.service.ts']
   .map((f) => readFileSync(join(__dirname, f), 'utf8')).join('\n');
-const CHIPS_SOURCE = readFileSync(join(__dirname, '..', '..', 'crossmodel', 'suggested-questions.service.ts'), 'utf8');
+const CHIPS_SOURCE = readFileSync(join(__dirname, '..', 'suggested-questions.service.ts'), 'utf8');
 
 // ── The three map drop-ins, VERBATIM (map §2 A3/A4/A5) ────────────────────────
 

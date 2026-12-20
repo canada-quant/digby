@@ -44,7 +44,7 @@ describe('home Today card never vanishes while the calendar is connected', () =>
     // reconnect contract is unchanged; only its HOME file is. These pins follow
     // the code rather than being loosened — a regression in the verdict still
     // fails here.
-    const halve = src('../../../backend/src/modules/crossmodel/calendar/home-calendar.ts');
+    const halve = src('../../../backend/src/modules/digby/calendar/home-calendar.ts');
     expect(halve).toContain('googleMcp.resolveGoogleAccount(userId)');
     expect(halve).toContain("return { connected: true, events: [], error: 'reconnect' };");
   });
@@ -57,11 +57,11 @@ describe('home Today card never vanishes while the calendar is connected', () =>
     // calendar/home-calendar.ts (unbound-handler fix). The honest-read contract
     // below is asserted against the file that now owns it; the merged ENDPOINT
     // assertions still target the controller, where that merge still lives.
-    const halve = src('../../../backend/src/modules/crossmodel/calendar/home-calendar.ts');
+    const halve = src('../../../backend/src/modules/digby/calendar/home-calendar.ts');
     expect(halve).toContain("return { connected: true, events: [], error: 'unavailable'");
     expect(halve).toContain("return { connected, events: [], ...(connected ? { error: 'unavailable' } : {}) };");
-    // SEC-10 (2026-11-20): getCalendarEventsForHome moved (a pure move) to crossmodel-controller.home.ts.
-    const ctrl = src('../../../backend/src/modules/crossmodel/crossmodel-controller.home.ts');
+    // SEC-10 (2026-11-20): getCalendarEventsForHome moved (a pure move) to digby-controller.home.ts.
+    const ctrl = src('../../../backend/src/modules/digby/digby-controller.home.ts');
     // The merged endpoint must still carry the Google error through to the
     // client (`data.error`) instead of swallowing it while merging sources.
     expect(ctrl).toContain('if (google?.error) data.error = google.error;');

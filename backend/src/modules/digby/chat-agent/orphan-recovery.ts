@@ -109,7 +109,7 @@ import logger from '../../../utils/logger';
 import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { isChatBusyStrict } from './chat-busy';
 import { peekOldest } from './message-queue.service';
-import { storedModeToPreset } from '../../crossmodel/types';
+import { storedModeToPreset } from '../types';
 import {
   DEPLOY_INTERRUPT_ORIGIN,
   DEPLOY_REQUEUE_KEY,

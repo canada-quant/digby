@@ -53,8 +53,8 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: [],
   isLoopMetricKind: jest.fn(() => false),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memSearch: jest.fn(async () => []),

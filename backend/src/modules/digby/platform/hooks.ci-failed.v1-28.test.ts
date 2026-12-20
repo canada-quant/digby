@@ -64,7 +64,7 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: {} }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: {} }));
 jest.mock('../coding/schedule.service', () => ({
   __esModule: true,
   fireScheduleTarget: jest.fn(),

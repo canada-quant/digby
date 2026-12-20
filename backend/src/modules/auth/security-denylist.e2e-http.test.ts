@@ -11,7 +11,7 @@
  *    correctly — but it calls `matchProbe`/`isDenied` as plain functions.
  *  • `security-denylist.mount-order.test.ts` proves the guards are mounted in
  *    the right place — as SOURCE-TEXT assertions on `app.ts`.
- *  • `crossmodel.controller.security-denylist.test.ts` proves the admin
+ *  • `digby.controller.security-denylist.test.ts` proves the admin
  *    endpoints authorize and audit — with the service mocked.
  *
  * So nothing asserted the one property the feature is FOR: that an admin's ban
@@ -342,10 +342,10 @@ describe('the ALB health surface stays reachable for a banned client', () => {
 // ── 6b. THE 2026-11-09 COVERAGE REGRESSION ──────────────────────────────────
 //
 // The guard used to be mounted via `mountApi(app, '', denylistIpGuard)`, which
-// reaches only /api/crossmodel and /api/digby. Every router mounted directly
+// reaches only /api/digby. Every router mounted directly
 // under /api — /api/auth/*, /api/users, /api/dashboard, /api/ai-chats — was
 // therefore NOT covered by an IP ban. Confirmed live in production: with
-// 203.0.113.7 banned, /api/crossmodel/models returned 403 while
+// 203.0.113.7 banned, /api/digby/models returned 403 while
 // /api/auth/login still returned 400 (its own validation) and /api/users still
 // returned 401 (the auth gate). Goal requirement 4 names signup and login
 // explicitly, so an un-bannable login is the single most important surface to

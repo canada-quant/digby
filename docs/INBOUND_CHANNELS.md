@@ -145,7 +145,7 @@ separate from the per-person Slack connection that reads your own workspace.
        bot: [app_mentions:read, chat:write, im:history, im:read, im:write]
    settings:
      event_subscriptions:
-       request_url: https://digby.example.com/api/crossmodel/inbound/slack/events
+       request_url: https://digby.example.com/api/digby/inbound/slack/events
        bot_events: [app_mention, message.im]
      socket_mode_enabled: false
    ```
@@ -180,7 +180,7 @@ settings:
     bot_events: [message.channels, message.groups]
   interactivity:
     is_enabled: true
-    request_url: https://digby.example.com/api/crossmodel/inbound/slack/interactivity
+    request_url: https://digby.example.com/api/digby/inbound/slack/interactivity
 ```
 
 The two `history` scopes and events let an agent follow its threads and watch a channel;
@@ -211,11 +211,11 @@ Setup:
 1. In the Developer Portal → your application → General Information, copy the
    **Public Key** into `DISCORD_PUBLIC_KEY`. Restart.
 2. Set **Interactions Endpoint URL** to
-   `https://digby.example.com/api/crossmodel/inbound/discord/interactions`.
+   `https://digby.example.com/api/digby/inbound/discord/interactions`.
    Discord verifies the URL with a signed PING (Digby answers PONG) and with a
    badly signed request (Digby answers `401`).
 3. Register the commands once with the bot token. The JSON is
-   `DISCORD_COMMANDS` in `backend/src/modules/crossmodel/inbound/channels/discord.ts`.
+   `DISCORD_COMMANDS` in `backend/src/modules/digby/inbound/channels/discord.ts`.
 
    ```sh
    curl -X PUT "https://discord.com/api/v10/applications/<APPLICATION_ID>/commands" \
@@ -251,7 +251,7 @@ WhatsApp uses the Meta WhatsApp Cloud API.
    - `WHATSAPP_APP_SECRET`: from App settings → Basic.
    - `WHATSAPP_VERIFY_TOKEN`: any string you invent.
 2. Restart, then go to WhatsApp → Configuration → Webhook:
-   - Callback URL: `https://digby.example.com/api/crossmodel/inbound/whatsapp/webhook`
+   - Callback URL: `https://digby.example.com/api/digby/inbound/whatsapp/webhook`
    - Verify token: the same `WHATSAPP_VERIFY_TOKEN`.
 
    Meta's `hub.challenge` handshake is answered automatically. Subscribe the
@@ -273,7 +273,7 @@ Behaviour:
 
 ## Email
 
-`POST /api/crossmodel/inbound/email` accepts **one raw RFC 822 message** as the
+`POST /api/digby/inbound/email` accepts **one raw RFC 822 message** as the
 request body. Use `Content-Type: message/rfc822`. Your mail relay signs the
 exact bytes it posts:
 
@@ -322,7 +322,7 @@ TMP=$(mktemp); trap 'rm -f "$TMP"' EXIT
 cat > "$TMP"
 TS=$(date +%s)
 SIG=$( { printf '%s.' "$TS"; cat "$TMP"; } | openssl dgst -sha256 -hmac "$INBOUND_EMAIL_SECRET" -hex | sed 's/^.*= //')
-curl -fsS -X POST "https://digby.example.com/api/crossmodel/inbound/email" \
+curl -fsS -X POST "https://digby.example.com/api/digby/inbound/email" \
   -H 'Content-Type: message/rfc822' -H "X-Digby-Timestamp: $TS" -H "X-Digby-Signature: v1=$SIG" \
   --data-binary @"$TMP" > /dev/null || exit 75   # EX_TEMPFAIL: the MTA retries
 ```

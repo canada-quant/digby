@@ -201,7 +201,7 @@ describe('failed-login seam — the deploy-healthcheck probe is never an attack 
 
 describe('failed-login seam — only failed LOGINS feed it', () => {
   it('feeds NOTHING for a 401 on a non-login route', async () => {
-    const req: any = { method: 'GET', url: '/api/crossmodel/chats', originalUrl: '/api/crossmodel/chats', ip: '203.0.113.9' };
+    const req: any = { method: 'GET', url: '/api/digby/chats', originalUrl: '/api/digby/chats', ip: '203.0.113.9' };
     const res: any = {};
     res.status = jest.fn().mockReturnValue(res);
     res.json = jest.fn().mockReturnValue(res);

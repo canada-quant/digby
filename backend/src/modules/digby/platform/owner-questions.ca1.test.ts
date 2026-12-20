@@ -40,7 +40,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => false,
   sendMessage: jest.fn(),

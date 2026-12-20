@@ -41,16 +41,16 @@ const TOOL_GROUPS = read('backend/src/modules/digby/coding/tool-groups.ts');
 const AGENT = read('backend/src/modules/digby/coding/agent.ts');
 const PROVIDER_LIMITS = read('backend/src/modules/digby/coding/provider-limits.ts');
 const DOCTRINE = read('backend/src/modules/digby/chat-agent/capability-doctrine.ts');
-const ROUTES = read('backend/src/modules/crossmodel/crossmodel.routes.ts');
-// SEC-10 (2026-11-20): the controller's handlers moved (pure moves) to the sibling crossmodel-controller.<area>.ts
+const ROUTES = read('backend/src/modules/digby/digby.routes.ts');
+// SEC-10 (2026-11-20): the controller's handlers moved (pure moves) to the sibling digby-controller.<area>.ts
 // handler-group files — the controller source is the entry plus every one of them.
-const CONTROLLER = ['crossmodel.controller.ts', ...readdirSync(join(repoRoot, 'backend/src/modules/crossmodel')).filter((f) => /^crossmodel-controller\..+\.ts$/.test(f) && !f.endsWith('.test.ts'))]
-  .map((f) => read(`backend/src/modules/crossmodel/${f}`)).join('\n');
+const CONTROLLER = ['digby.controller.ts', ...readdirSync(join(repoRoot, 'backend/src/modules/digby')).filter((f) => /^crossmodel-controller\..+\.ts$/.test(f) && !f.endsWith('.test.ts'))]
+  .map((f) => read(`backend/src/modules/digby/${f}`)).join('\n');
 const WORKER = read('backend/src/worker.ts');
 const SCHEMA = read('backend/prisma/schema.prisma');
 const ACCOUNT_PAGE = read('frontend/app/digby/account/page.tsx');
 const FE_API = read('frontend/lib/api/digby.ts');
-const SUGGESTED = read('backend/src/modules/crossmodel/suggested-questions.service.ts');
+const SUGGESTED = read('backend/src/modules/digby/suggested-questions.service.ts');
 const BACKFILL = read('backend/src/scripts/backfill-user-space.ts');
 
 const FEED_TOOLS = ['create_feed', 'list_feeds', 'set_feed', 'refresh_feed', 'delete_feed'];
@@ -87,7 +87,7 @@ describe('feeds retirement (43c24152) — the tool surface', () => {
   });
 
   it('the feed.service module is deleted', () => {
-    expect(existsSync(join(repoRoot, 'backend/src/modules/crossmodel/feed.service.ts'))).toBe(false);
+    expect(existsSync(join(repoRoot, 'backend/src/modules/digby/feed.service.ts'))).toBe(false);
   });
 
   it('the doctrine routes topic-digest asks to schedule_message, never create_feed', () => {

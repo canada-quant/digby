@@ -62,7 +62,7 @@ jest.mock('../../../config/database', () => ({
 }));
 
 import { findUngroundedIdArgs, groundingHaystack } from './tool-preflight';
-import { verifyMachineCloseEvidence } from '../../crossmodel/feedback/closure-evidence';
+import { verifyMachineCloseEvidence } from '../feedback/closure-evidence';
 
 // ── The incident's exact emitted ids (each ticket files its texts newest first).
 const DOC_ID_1 = 'placeholder'; // b515ad74, update_document call 1

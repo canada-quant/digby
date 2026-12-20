@@ -64,8 +64,8 @@
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { MEMORY_TOOL_NAMES } from '../platform/memory-tools';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS, TRIAGE_TOOL_GROUP } from './tool-scope';
-import { SKILL_TOOL_NAMES } from '../../crossmodel/skills/skill-tool-names';
-import { isPluginToolName } from '../../crossmodel/plugins/plugin-tool-names';
+import { SKILL_TOOL_NAMES } from '../skills/skill-tool-names';
+import { isPluginToolName } from '../plugins/plugin-tool-names';
 
 // ── Gateway tools ────────────────────────────────────────────────────────────
 

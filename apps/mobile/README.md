@@ -101,7 +101,7 @@ notification. "Show my approvals" opens the Inbox.
   **approvals** (staged actions, ask-mode tool approvals), **finished
   hand-offs** (a run in an agent's conversation finished); plus account-wide
   **finished chat runs**. **Quiet hours** (device time zone) silence all of them.
-- **Server-side filtering:** `backend/src/modules/crossmodel/push/mobile-push.ts`
+- **Server-side filtering:** `backend/src/modules/digby/push/mobile-push.ts`
   decides before anything is sent (table `mobile_push_prefs`, migration
   `20261121240000_mobile_push_prefs`; `GET/PUT /api/digby/push/mobile/prefs`).
 - **Payloads:** a fixed title and counts by default — never message, question

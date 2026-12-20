@@ -4,7 +4,7 @@
  * move); schedule.service.ts re-exports the public ones.
  */
 
-import { storedModeToPreset } from '../../crossmodel/types';
+import { storedModeToPreset } from '../types';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
@@ -377,7 +377,7 @@ export async function fireScheduleTarget(s: {
     // pass pipeline, never a free-form turn (the pause and archived gates above
     // already ran). null = not a proactive firing; anything else is final.
     if ((chat as any).namedAgentId) {
-      const { proactiveScheduleDispatch } = await import('../../crossmodel/named-agents/proactive/proactive-schedule');
+      const { proactiveScheduleDispatch } = await import('../named-agents/proactive/proactive-schedule');
       const proactive = await proactiveScheduleDispatch({ id: s.id, sessionId: s.sessionId, prompt: scheduleRow?.prompt ?? s.prompt });
       if (proactive) return proactive;
     }

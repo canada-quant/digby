@@ -79,7 +79,7 @@ async function recordTurnOrgTokens(sessionId: string, snap: ReturnType<UsageAccu
   // `orgForUser` is the exported wrapper over ensurePersonalOrgForUser — importing
   // the underlying helper by name here was a bug (it is org.service's export, not
   // org-quota's, and an `as any` hid the runtime undefined).
-  const { orgForUser, recordOrgTokens } = await import('../../crossmodel/org/org-quota.service');
+  const { orgForUser, recordOrgTokens } = await import('../org/org-quota.service');
   const org = await orgForUser(userId);
   for (const agent of snap.agents) {
     if (!agent.model) continue;

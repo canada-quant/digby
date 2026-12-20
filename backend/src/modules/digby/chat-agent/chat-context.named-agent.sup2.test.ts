@@ -30,11 +30,11 @@ const mockPrisma: any = {
   chatFile: { findMany: jest.fn() },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: jest.fn(async () => []),
   retrieveDocumentChunks: jest.fn(async () => []),
@@ -46,11 +46,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(async () => []),
   memSearch: jest.fn(),
 }));
@@ -65,7 +65,7 @@ jest.mock('../platform/supervisor-state-memory', () => ({
 }));
 
 import { buildChatQueryContext } from './chat-context';
-import { getEnrichedContext } from '../../crossmodel/langgraph/memory.graph';
+import { getEnrichedContext } from '../langgraph/memory.graph';
 
 const USER_MEMORY = '- diet: vegetarian\n- timezone: Europe/London\n[RELATED PAST CONVERSATIONS — background reference from the user\'s earlier chats]\n• "Boat repairs" — impeller';
 

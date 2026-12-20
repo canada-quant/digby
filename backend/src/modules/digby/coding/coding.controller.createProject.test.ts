@@ -37,7 +37,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 }));
 
 jest.mock('../platform/platform.service', () => ({}));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
+jest.mock('../github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
 jest.mock('./workspace.service', () => ({
   removeWorktree: jest.fn(), removeSessionEnv: jest.fn(), git: jest.fn(), worktreePath: jest.fn(),
 }));
@@ -65,7 +65,7 @@ jest.mock('./schedule.service', () => ({ getScheduleHealth: jest.fn() }));
 jest.mock('./credentials.service', () => ({
   listCredentials: jest.fn(), upsertCredential: jest.fn(), deleteCredential: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: jest.fn() }));
+jest.mock('../memory/context-store', () => ({ storeGet: jest.fn() }));
 jest.mock('./container.service', () => ({ stopSessionContainer: jest.fn(), removeSandboxHome: jest.fn() }));
 jest.mock('axios', () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
 

@@ -54,7 +54,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis
 const mockAutoOnly: jest.Mock = jest.fn(async () => false);
 const mockAllowance: jest.Mock = jest.fn(async () => ({ allowed: true }));
 const mockReserve: jest.Mock = jest.fn(async () => ({ allowed: true, used: 1, limit: 5, remaining: 4 }));
-jest.mock('../../crossmodel/rate-limit.service', () => ({
+jest.mock('../rate-limit.service', () => ({
   getPatienceAutoOnly: (...a: any[]) => mockAutoOnly(...a),
   deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
   reserveDeepResearchQuota: (...a: any[]) => mockReserve(...a),
@@ -88,14 +88,14 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-// crossmodel.service's model integrations (never called in these tests).
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
+// digby.service's model integrations (never called in these tests).
+jest.mock('../integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
 
 // Edge custom-endpoint registry (dynamically imported by coding-data.service's
 // resolveStampedCodingModel). Default: no match → built-in fallback; the Edge
 // stamping tests below opt into a coding-capable resolution per-test.
 const mockResolveRegistryModel = jest.fn(async (_spec?: string, _userId?: string): Promise<any> => null);
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...a),
 }));
@@ -112,7 +112,7 @@ jest.mock('../coding/spend-cap.service', () => ({
 
 // plan.service / memory.graph chains (Store + env).
 const mockStoreDeleteChatScoped: jest.Mock = jest.fn(async (..._a: any[]) => 0);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -120,7 +120,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
   storeGetMany: jest.fn(async () => new Map()),
   storeDeleteChatScoped: (...a: any[]) => mockStoreDeleteChatScoped(...a),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false })),
   setProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -158,7 +158,7 @@ jest.mock('../coding/coding-stream.controller', () => ({
 // message-queue.test.ts (the real module's chain reaches config/redis →
 // config/env, process.exit at import). Default: nothing resolves.
 const mockLoadAttachment = jest.fn(async (..._args: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
 }));
 
@@ -209,9 +209,9 @@ jest.mock('./archived-target-retire', () => ({
   unassignTodosForArchivedLane: (...a: any[]) => mockUnassignTodosForArchivedLane(...a),
 }));
 
-// User Space auto-filing (P3 §3) — crossModelService.createChat reaches this
+// User Space auto-filing (P3 §3) — digbyService.createChat reaches this
 // via DYNAMIC import. Default null (no space): the filing wiring itself is
-// pinned in crossmodel.service.test.ts; these tests target platform.service.
+// pinned in digby.service.test.ts; these tests target platform.service.
 const mockEnsureUserSpace = jest.fn(async (..._args: any[]): Promise<any> => null);
 jest.mock('./user-space.service', () => ({
   __esModule: true,
@@ -264,16 +264,16 @@ jest.mock('../coding/coding-retrieval.service', () => ({
 jest.mock('../coding/scaffolding.service', () => ({ __esModule: true, scaffoldProjectDocs: jest.fn(async () => {}), ensureProjectDocs: jest.fn(async () => ({ scaffold: {}, refresh: {} })) }));
 jest.mock('../coding/coding-memory.service', () => ({ __esModule: true, inheritSessionMemory: jest.fn(async () => {}) }));
 jest.mock('../coding/verify.service', () => ({ __esModule: true, readDigbyConfig: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 const mockMemClear: jest.Mock = jest.fn(async (..._a: any[]) => {});
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memClear: (...a: any[]) => mockMemClear(...a),
 }));
 
 import * as platform from './platform.service';
-import crossModelService from '../../crossmodel/crossmodel.service';
+import digbyService from '../digby.service';
 import { startLiveRun, endLiveRun } from '../coding/live-runs';
 import { MIN_INTERVAL_SEC } from '../coding/schedule.service';
 // TICKET d3d2ac90: the framework-admin role memo is process-wide; this suite
@@ -598,7 +598,7 @@ describe('convertChatToCoding', () => {
   });
 
   it('a chat whose satellite is already attached returns the EXISTING session (idempotent — no move, no re-create)', async () => {
-    const updateSpy = jest.spyOn(crossModelService, 'updateChat');
+    const updateSpy = jest.spyOn(digbyService, 'updateChat');
     // getSessionForUser reads the satellite via crossModelChat.findUnique
     // include:codingState — the fixture carries it on the chat object.
     const SATELLITE = { ...NEW_STATE, status: 'ready', worktreePath: '/wt/chat-1', projectId: 'proj-1', project: WS1 };
@@ -612,7 +612,7 @@ describe('convertChatToCoding', () => {
   });
 
   it('plain chat + projectId: moves into the workspace folder FIRST, then attaches the satellite under the post-move projectId', async () => {
-    const updateSpy = jest.spyOn(crossModelService, 'updateChat');
+    const updateSpy = jest.spyOn(digbyService, 'updateChat');
     mockChatAccess(CHAT, null); // chat starts in proj-1
     // Destination authorization (getProjectAccess → findUnique) and workspace
     // resolution (getCodingProjectForUser → findFirst) both read proj-2.
@@ -645,7 +645,7 @@ describe('convertChatToCoding', () => {
   });
 
   it('no projectId: attaches under the chat\'s CURRENT folder — no move', async () => {
-    const updateSpy = jest.spyOn(crossModelService, 'updateChat');
+    const updateSpy = jest.spyOn(digbyService, 'updateChat');
     mockChatAccess(CHAT, null); // chat already in proj-1, a workspace folder
     mockPrisma.crossModelProject.findFirst.mockResolvedValue(WS1);
     mockPrisma.userPreferences.findUnique.mockResolvedValue(null);
@@ -832,7 +832,7 @@ describe('archiveChat', () => {
 });
 
 describe('archiveChat — CASCADE to idle children (lane lifecycle C2, 2026-10-21)', () => {
-  const store = jest.requireMock('../../crossmodel/memory/context-store');
+  const store = jest.requireMock('../memory/context-store');
   type C = {
     id: string; parent?: string; status?: string | null; supervisor?: boolean; schedules?: number; liveRun?: boolean; openTodo?: boolean; recentRun?: boolean; recentMsg?: boolean; humanMsg?: boolean; archivedAt?: Date | null; ownerQuestion?: boolean; confirmation?: boolean;
     // second review fixer: the root rules a machine archive applies to each child
@@ -2534,8 +2534,8 @@ describe('listChats (P6 two-tier filters)', () => {
   };
   const pageOf = (chats: any[]) => ({ chats, pagination: { page: 1, limit: chats.length || 1, total: chats.length, pages: 1 } });
 
-  it('DB-level filters pass through to crossModelService; every row is annotated with running', async () => {
-    const spy = jest.spyOn(crossModelService, 'listChats').mockResolvedValue(pageOf([rowB]) as any);
+  it('DB-level filters pass through to digbyService; every row is annotated with running', async () => {
+    const spy = jest.spyOn(digbyService, 'listChats').mockResolvedValue(pageOf([rowB]) as any);
     startLiveRun(`chat:${rowB.id}`); // chatRunKey is mocked to `chat:${id}` in this suite
     try {
       const r = await platform.listChats({ userId: OWNER, q: 'bet', projectId: 'p1', mode: 'single_thinking' });
@@ -2548,7 +2548,7 @@ describe('listChats (P6 two-tier filters)', () => {
   });
 
   it('derived running filter reads the live-run registry and paginates AFTER filtering', async () => {
-    const spy = jest.spyOn(crossModelService, 'listChats').mockResolvedValue(pageOf([rowA, rowB]) as any);
+    const spy = jest.spyOn(digbyService, 'listChats').mockResolvedValue(pageOf([rowA, rowB]) as any);
     startLiveRun(rowA.id); // the isRunActive(id) branch (coding sessions key on the bare id)
     try {
       const running = await platform.listChats({ userId: OWNER, running: true });
@@ -2564,7 +2564,7 @@ describe('listChats (P6 two-tier filters)', () => {
   });
 
   it('derived codeCapable and coding-status filters compose; an empty match paginates clean', async () => {
-    const spy = jest.spyOn(crossModelService, 'listChats').mockResolvedValue(pageOf([rowA, rowB]) as any);
+    const spy = jest.spyOn(digbyService, 'listChats').mockResolvedValue(pageOf([rowA, rowB]) as any);
     mockPrisma.chatCodingState.findMany.mockResolvedValue([{ id: rowA.id, status: 'ready' }]);
     try {
       const capable = await platform.listChats({ userId: OWNER, codeCapable: true });
@@ -2578,14 +2578,14 @@ describe('listChats (P6 two-tier filters)', () => {
       spy.mockRestore();
     }
   });
-it('SUPERVISION SCOPE (03d14b78) — excludeProjectIds is PROJECTED into the payload crossModelService.listChats actually receives', async () => {
+it('SUPERVISION SCOPE (03d14b78) — excludeProjectIds is PROJECTED into the payload digbyService.listChats actually receives', async () => {
     // The defect this pins (PR #2495 review finding 1): excludeProjectIds was
     // declared on ListChatsFilters but NOT projected into the `dbFilters`
-    // literal, which is the ONLY filter object crossModelService.listChats ever
+    // literal, which is the ONLY filter object digbyService.listChats ever
     // sees. The field was silently dropped and the Fleet scope filter became a
     // no-op — invisible to a suite that mocks platform.service itself. This test
-    // spies on the REAL crossModelService.listChats and asserts the 4th arg.
-    const spy = jest.spyOn(crossModelService, 'listChats').mockResolvedValue(pageOf([rowB]) as any);
+    // spies on the REAL digbyService.listChats and asserts the 4th arg.
+    const spy = jest.spyOn(digbyService, 'listChats').mockResolvedValue(pageOf([rowB]) as any);
     try {
       await platform.listChats({ userId: OWNER, excludeProjectIds: ['p-opted-out', 'p-also-out'] });
       expect(spy).toHaveBeenCalledWith(OWNER, 1, 20, { excludeProjectIds: ['p-opted-out', 'p-also-out'] });
@@ -2601,7 +2601,7 @@ it('SUPERVISION SCOPE (03d14b78) — excludeProjectIds is PROJECTED into the pay
     // The non-Fleet contract: every existing caller (REST, sidebar polls,
     // ordinary chats, project supervisors) passes no scope argument, and must
     // observe exactly today's filter object.
-    const spy = jest.spyOn(crossModelService, 'listChats').mockResolvedValue(pageOf([rowB]) as any);
+    const spy = jest.spyOn(digbyService, 'listChats').mockResolvedValue(pageOf([rowB]) as any);
     try {
       await platform.listChats({ userId: OWNER, q: 'bet', projectId: 'p1', mode: 'single_thinking' });
       expect(spy).toHaveBeenCalledWith(OWNER, 1, 20, { q: 'bet', projectId: 'p1', mode: 'single_thinking' });
@@ -2613,7 +2613,7 @@ it('SUPERVISION SCOPE (03d14b78) — excludeProjectIds is PROJECTED into the pay
   });
 });
 
-describe('listChats attention annotation (real crossModelService.listChats)', () => {
+describe('listChats attention annotation (real digbyService.listChats)', () => {
   const chatRow = {
     id: 'c-x', title: 'X', mode: 'thinking', projectId: null, userId: OWNER,
     createdAt: new Date('2026-07-30T10:00:00Z'), updatedAt: new Date('2026-07-30T11:00:00Z'),
@@ -2717,7 +2717,7 @@ describe('getChatMessages (P6 transcript harvest)', () => {
     // sharing the cursor's millisecond with a SMALLER id must land in the older
     // page, not no page — a createdAt-only `lt` filter stranded it between pages.
     // "Older" = createdAt < c OR (createdAt = c AND id < c.id), mirroring the
-    // createdAt desc, id desc sort (same precedent as crossmodel.service.getChatById).
+    // createdAt desc, id desc sort (same precedent as digby.service.getChatById).
     expect(mockPrisma.crossModelMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: {
         chatId: CHAT.id,
@@ -3413,7 +3413,7 @@ describe('startCodingSession', () => {
     });
 
     it("a preference the user set THEMSELVES (marker present) is honoured: 'ask' stays 'ask', source user-pref", async () => {
-      const { storeGet } = jest.requireMock('../../crossmodel/memory/context-store');
+      const { storeGet } = jest.requireMock('../memory/context-store');
       storeGet.mockImplementationOnce(async (ns: string[], key: string) => (key === 'permissionModeExplicit' && ns.join('/') === `user/${OWNER}/coding-prefs` ? { mode: 'ask', at: 'x', via: 'settings' } : null));
       seed({ codingPermissionMode: 'ask' }, 'ask');
       const s = await platform.startCodingSession({ userId: OWNER, projectId: 'proj-1', title: 'Deck', humanSpawn: { userTurnAt: AT } });
@@ -3441,7 +3441,7 @@ describe('startCodingSession', () => {
   // it themselves — the context-store marker ['user',<id>,'coding-prefs']/codingModelExplicit
   // names the current value (coding/seat-governance.ts). These Edge pins mark it.
   const markCodingModelExplicit = (model: string) => {
-    const { storeGet } = jest.requireMock('../../crossmodel/memory/context-store');
+    const { storeGet } = jest.requireMock('../memory/context-store');
     storeGet.mockImplementation(async (ns: string[], key: string) => (key === 'codingModelExplicit' && ns.join('/') === `user/${OWNER}/coding-prefs` ? { model, at: 'x', via: 'settings' } : null));
   };
 
@@ -4334,7 +4334,7 @@ describe('framework surface guards (ticket 9471d338)', () => {
 
   it('moveChat refuses filing a user chat INTO the framework project (early, before destination authz)', async () => {
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ id: FW, repoUrl: 'example-org/crossmodel' });
-    const updateSpy = jest.spyOn(crossModelService, 'updateChat');
+    const updateSpy = jest.spyOn(digbyService, 'updateChat');
     await expect(platform.moveChat({ userId: OWNER, chatId: 'chat-1', projectId: FW }))
       .rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('filed under') });
     expect(updateSpy).not.toHaveBeenCalled();

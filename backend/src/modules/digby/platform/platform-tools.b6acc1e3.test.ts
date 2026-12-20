@@ -39,7 +39,7 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: async () => {},
@@ -51,7 +51,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -103,7 +103,7 @@ const svc = {
 jest.mock('./platform.service', () => ({ __esModule: true, ...svc }));
 
 // FEEDBACK_TYPES is read at MODULE SCOPE by the tool schema — mirror it.
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -112,8 +112,8 @@ jest.mock('../../crossmodel/feedback/feedback.service', () => ({
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(),
 }));
-jest.mock('../../crossmodel/fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
-jest.mock('../../crossmodel/feedback/closure-evidence', () => ({
+jest.mock('../fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
+jest.mock('../feedback/closure-evidence', () => ({
   __esModule: true,
   verifyMachineCloseEvidence: jest.fn(async () => ({ ok: true, auditNote: '[machine-close evidence: test]', verified: ['commitSha'] })),
 }));
@@ -126,7 +126,7 @@ jest.mock('./autonomy.service', () => ({
   setChatAutonomy: jest.fn(),
   auditAutonomousExecution: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   __esModule: true,
   loadAttachment: jest.fn(async () => null),
   combineAttachments: jest.fn((atts: any[]) => atts[0]),

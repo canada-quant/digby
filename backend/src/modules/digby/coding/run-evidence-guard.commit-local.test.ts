@@ -32,7 +32,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockGetValidToken: jest.Mock = jest.fn(async () => 'tok');
-jest.mock('../../crossmodel/github/token-manager', () => ({
+jest.mock('../github/token-manager', () => ({
   __esModule: true,
   getValidToken: (...a: any[]) => mockGetValidToken(...a),
 }));

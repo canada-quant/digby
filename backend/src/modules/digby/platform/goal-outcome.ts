@@ -329,7 +329,7 @@ export function outcomeCloseStillLive(record: GoalOutcomeCloseRecord | null | un
 /** Write the close record (upsert). Never throws. */
 export async function recordGoalOutcomeClose(goalId: string, record: GoalOutcomeCloseRecord): Promise<boolean> {
   try {
-    const { storePut } = await import('../../crossmodel/memory/context-store');
+    const { storePut } = await import('../memory/context-store');
     await storePut(goalOutcomeStoreNs(goalId), GOAL_OUTCOME_STORE_KEY, record as unknown as Record<string, unknown>);
     return true;
   } catch {
@@ -340,7 +340,7 @@ export async function recordGoalOutcomeClose(goalId: string, record: GoalOutcome
 /** Read the close record (null when absent / unreadable). Never throws. */
 export async function readGoalOutcomeClose(goalId: string): Promise<GoalOutcomeCloseRecord | null> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const v = await storeGet<GoalOutcomeCloseRecord>(goalOutcomeStoreNs(goalId), GOAL_OUTCOME_STORE_KEY);
     return v && typeof v === 'object' ? v : null;
   } catch {

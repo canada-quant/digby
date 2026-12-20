@@ -119,7 +119,7 @@ export type StoppedScheduleFileResult =
  * leaf, so this module's dynamic-import discipline holds). Re-exported for
  * the existing importers.
  */
-import { CLOSED_TICKET_STATUSES } from '../../crossmodel/feedback/ticket-status';
+import { CLOSED_TICKET_STATUSES } from '../feedback/ticket-status';
 export { CLOSED_TICKET_STATUSES };
 const TICKET_REF_RE = /\bticket\s+([0-9a-f]{8})\b/gi;
 

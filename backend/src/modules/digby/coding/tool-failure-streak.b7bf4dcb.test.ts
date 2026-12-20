@@ -44,11 +44,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -84,7 +84,7 @@ jest.mock('./self-merge.service', () => ({
   defaultGithubApi: () => ({ put: jest.fn(), get: jest.fn(), delete: jest.fn() }),
 }));
 jest.mock('../platform/owner-questions', () => ({ __esModule: true, flagOwnerQuestion: jest.fn(async (): Promise<any> => ({ kind: 'created' })) }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memClear: jest.fn(async () => {}),
@@ -311,13 +311,13 @@ describe('tool-failure-streak family 2 (b7bf4dcb lead) — per-member attributio
 
   // ── 2fe7261c (verify) — not a framework defect, not reproducible ────────
   it('2fe7261c: a genuine "Verify FAILED at typecheck" still counts — the framework reporting a real red is CORRECT', () => {
-    const red = 'Verify FAILED at "typecheck": ✗ typecheck (exit 1)\n--- typecheck output tail ---\nsrc/modules/crossmodel/brightdata-direct.test.ts(12,7): error TS2451: Cannot redeclare block-scoped variable \'mockPost\'.';
+    const red = 'Verify FAILED at "typecheck": ✗ typecheck (exit 1)\n--- typecheck output tail ---\nsrc/modules/digby/brightdata-direct.test.ts(12,7): error TS2451: Cannot redeclare block-scoped variable \'mockPost\'.';
     expect(looksLikeToolFailure(red)).toBe(true);
     expect(isExecTransportFailure(red)).toBe(false);
   });
 
   it('2fe7261c: the cited file is CLEAN on the tracked tree — one mockPost declaration (the streak was the lane\'s own tree)', () => {
-    const p = path.join(ROOT, 'backend/src/modules/crossmodel/brightdata-direct.test.ts');
+    const p = path.join(ROOT, 'backend/src/modules/digby/brightdata-direct.test.ts');
     const src = fs.readFileSync(p, 'utf8');
     const decls = src.split('\n').filter((l) => /^\s*(?:const|let|var)\s+mockPost\b/.test(l));
     expect(decls).toHaveLength(1);

@@ -25,7 +25,7 @@
  *                      route in that router.
  *
  * One level of router.use('<sub>', otherRouter) indirection is followed by
- * plain recursion (crossmodel-open.routes.ts mounts the integration
+ * plain recursion (digby-open.routes.ts mounts the integration
  * sub-routers; those mount nothing further).
  *
  * Comments are blanked out (length-preserving) before call matching so prose
@@ -65,7 +65,7 @@ import { instancePublicUrl } from '../digby/platform/instance-setup';
 
 export interface ScannedOperation {
   method: 'get' | 'post' | 'put' | 'patch' | 'delete';
-  /** OpenAPI-form full path, e.g. /api/crossmodel/chats/{id} */
+  /** OpenAPI-form full path, e.g. /api/digby/chats/{id} */
   path: string;
   pathParams: string[];
   summary: string;
@@ -684,7 +684,7 @@ function tagForFile(file: string, backendRoot: string): string {
 /**
  * Express mount-path semantics: middleware mounted with app.use(mountPath, …)
  * runs for every request whose path IS mountPath or lies beneath it — so a
- * guard at /api/crossmodel covers /api/crossmodel/push/register too.
+ * guard at /api/digby covers /api/digby/push/register too.
  */
 function pathCovers(mountPath: string, fullPath: string): boolean {
   const mount = mountPath.replace(/\/+$/, '');
@@ -696,7 +696,7 @@ function pathCovers(mountPath: string, fullPath: string): boolean {
  *   router was mounted. Each route is checked against them by its full path
  *   (pathCovers), never by comparing the router's own mount prefix, so
  *   mountApi(app, '/push', pushRoutes) after mountApi(app, '', authenticate)
- *   is guarded exactly like mountApi(app, '', crossmodelRoutes).
+ *   is guarded exactly like mountApi(app, '', digbyRoutes).
  */
 function scanRouteFile(
   ctx: ScanCtx,
@@ -809,7 +809,7 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
   // contract). The check is Express's mount-path match (pathCovers), NOT
   // equality with the router's own mount prefix: mountApi(app, '/push',
   // pushRoutes) after mountApi(app, '', authenticate) serves
-  // /api/crossmodel/push/* behind the guard. (Comparing prefixes for equality
+  // /api/digby/push/* behind the guard. (Comparing prefixes for equality
   // once documented the whole push + reports routers as public.)
   //
   // Leg (b) phase 1: app.ts now mounts through `mountApi(app, '<sub>', …)`
@@ -818,7 +818,7 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
   //     app.use('<prefix>', <firstArg>, …)
   //     mountApi(app, '<subPath>', <firstArg>, …)   — subPath '' for the prefix root
   // The mountApi form is documented against the CANONICAL prefix only
-  // (/api/crossmodel): the alias serves byte-identical routes, so emitting both
+  // (/api/digby): the alias serves byte-identical routes, so emitting both
   // would duplicate every entry in the spec for no information. That also keeps
   // this scanner's output identical to the committed openapi.json.
   //
@@ -827,7 +827,7 @@ export function scanBackendRoutes(backendRoot: string): ScannedOperation[] {
   // limiter for the router and silently dropped the whole SCIM API, so every
   // handler argument is classified: an imported Router is scanned, anything
   // else is middleware for the routers that follow it in the same mount.
-  const documentedPrefix = '/api/crossmodel';
+  const documentedPrefix = '/api/digby';
   const guards: string[] = [];
   const callRe = /\b(mountApi|app\.use|app\.(?:get|post|put|patch|delete))\s*\(/g;
   let cm: RegExpExecArray | null;

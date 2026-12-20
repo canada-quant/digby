@@ -26,7 +26,7 @@ jest.mock('./model-evidence', () => ({ evidenceFrom: () => null, loadModelEviden
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 const mockStoreGet: jest.Mock = jest.fn(async () => null);
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
 
 import {
   laneDepthConfigFrom, laneFeatureActs, laneDepthAccessFrom, laneDepthFor, laneDepthConfig, __resetLaneDepthConfigForTests,

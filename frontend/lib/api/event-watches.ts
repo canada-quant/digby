@@ -2,7 +2,7 @@
  * Real-Time Push Event Triggers API (`/api/digby/event-watches/*`).
  *
  * Typed client for Gmail Pub/Sub, Google Calendar, and Microsoft Graph push
- * watch channels backed by `backend/src/modules/crossmodel/push-triggers/event-watch.routes.ts`.
+ * watch channels backed by `backend/src/modules/digby/push-triggers/event-watch.routes.ts`.
  * Verification secrets are never returned by list/renew endpoints.
  */
 

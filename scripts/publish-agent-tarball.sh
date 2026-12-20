@@ -16,7 +16,7 @@
 #
 # What it changes (git add these together — never one without the other):
 #   frontend/public/digby-imessage-agent.tar.gz       the artifact agents download
-#   backend/src/modules/crossmodel/imessage/agent-release.ts   the manifest (version+sha256)
+#   backend/src/modules/digby/imessage/agent-release.ts   the manifest (version+sha256)
 #   imessage-agent/src/config.ts                      AGENT_VERSION (must equal the manifest)
 #   imessage-agent/package.json                       version (must equal the manifest)
 #
@@ -25,7 +25,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 AGENT="$ROOT/imessage-agent"
 TARBALL="$ROOT/frontend/public/digby-imessage-agent.tar.gz"
-MANIFEST="$ROOT/backend/src/modules/crossmodel/imessage/agent-release.ts"
+MANIFEST="$ROOT/backend/src/modules/digby/imessage/agent-release.ts"
 
 cd "$AGENT"
 
@@ -139,5 +139,5 @@ echo ""
 echo "✓ Published agent $VERSION (tarball + manifest, verified consistent)."
 echo "  Review + commit TOGETHER:"
 echo "    git add frontend/public/digby-imessage-agent.tar.gz \\"
-echo "        backend/src/modules/crossmodel/imessage/agent-release.ts \\"
+echo "        backend/src/modules/digby/imessage/agent-release.ts \\"
 echo "        imessage-agent/src/config.ts imessage-agent/package.json"

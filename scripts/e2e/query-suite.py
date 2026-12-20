@@ -46,7 +46,7 @@ only for accounts listed in the target instance's VIEW_MODE_DEBUG_EMAILS
 (backend view/view-mode.ts); the shipped default list applies only where the
 instance declares DIGBY_INSTANCE=prod. On any other instance (self-hosted, or
 DIGBY_INSTANCE unset) list the run account in VIEW_MODE_DEBUG_EMAILS first.
-After login the suite asks GET /crossmodel/view-mode and exits 2 when the
+After login the suite asks GET /digby/view-mode and exits 2 when the
 answer is the minimal view (a warning only when the instance cannot say).
 """
 
@@ -101,7 +101,7 @@ def progress_prefetch_event(t, d):
         return ('unavailable', 'x')
     return None
 # A code-intent send ("create a markdown file named ideas.md") attaches a workspace and runs on the
-# CODING harness (crossmodel.controller.ts → streamCapabilityRun): its file tools stand in for the
+# CODING harness (digby.controller.ts → streamCapabilityRun): its file tools stand in for the
 # chat's document tools, and the deliverable hand-off posts the download link.
 # Every write-capable tool an integration / platform case must never call on the owner profile.
 WRITE_TOOLS = {
@@ -605,7 +605,7 @@ OWNER_SAFE_PLATFORM_READ = True  # tpl_platform_reads only reads; listed here so
 # Integrations the suite never tests, whatever their status says (owner 2026-10-04: "xero isn't configured that is
 # fine drop that" — a stale Xero row reads connected but every call 403s; that is expected, not a regression).
 SKIP_INTEGRATIONS = {'xero'}
-# Integrations the suite can check before sampling (GET /crossmodel/<x>/status → data.connected).
+# Integrations the suite can check before sampling (GET /digby/<x>/status → data.connected).
 INTEGRATION_STATUS = ['google', 'github', 'slack', 'asana', 'xero', 'plaid', 'x', 'imessage', 'telegram']
 
 
@@ -671,7 +671,7 @@ def open_with_retry(req, timeout, method='GET', delays=CONNECT_RETRY_DELAYS_S):
 # ── stream reattach (stream drops, 2026-10-20 — owner "why does connection drop?") ──────────────────────────────────
 # A mid-stream reset (the sandbox's own egress proxy restarting cut a live run at 207 s) used to fail the case as a
 # stream error although the run kept going server-side. The suite now REATTACHES through GET
-# /crossmodel/chats/{chat_id}/stream (signed-in: replays the run's buffer, or the other box's Redis mirror, then
+# /digby/chats/{chat_id}/stream (signed-in: replays the run's buffer, or the other box's Redis mirror, then
 # tails it) and keeps parsing; every reattach is recorded on the turn (`reattaches`) and in the report. At most
 # QUERY_SUITE_STREAM_REATTACH_MAX (default 3) per turn; QUERY_SUITE_STREAM_REATTACH_DISABLED=1 restores the old
 # behaviour (a reset is a stream error, a clean close without a terminal is silent).
@@ -821,7 +821,7 @@ FULL_VIEW_HELP = ('the target instance must list this account in VIEW_MODE_DEBUG
 
 
 def full_view_verdict(resp):
-    """('full' | 'minimal' | 'unknown', message) from the body of GET /crossmodel/view-mode
+    """('full' | 'minimal' | 'unknown', message) from the body of GET /digby/view-mode
     (sent WITH `X-Digby-View: full`). Pure — exercised by --self-test."""
     data = resp.get('data') if isinstance(resp, dict) else None
     mode = data.get('viewMode') if isinstance(data, dict) else None
@@ -829,14 +829,14 @@ def full_view_verdict(resp):
         return 'full', ''
     if mode == 'minimal':
         return 'minimal', 'FULL VIEW REFUSED: the server answered the minimal view to `X-Digby-View: full` — ' + FULL_VIEW_HELP
-    return 'unknown', 'WARNING: could not confirm the full view (GET /crossmodel/view-mode gave no viewMode) — ' + FULL_VIEW_HELP
+    return 'unknown', 'WARNING: could not confirm the full view (GET /digby/view-mode gave no viewMode) — ' + FULL_VIEW_HELP
 
 
 def require_full_view(api, out=sys.stderr):
     """Preflight after login: exit 2 on a confirmed minimal view, warn when the instance cannot say.
     → the verdict ('full' | 'unknown') when the run may continue."""
     try:
-        resp = api._req('GET', '/crossmodel/view-mode', timeout=30)
+        resp = api._req('GET', '/digby/view-mode', timeout=30)
     except Exception as e:
         resp = {'error': f'{type(e).__name__}: {str(e)[:120]}'}
     verdict, message = full_view_verdict(resp)
@@ -884,13 +884,13 @@ class Api:
             raise
 
     def new_chat(self, title):
-        d = self._req('POST', '/crossmodel/chats', {'title': title})
+        d = self._req('POST', '/digby/chats', {'title': title})
         data = d.get('data') or {}
         return data.get('id') or (data.get('chat') or {}).get('id')
 
     def delete_chat(self, chat_id):
         try:
-            self._req('DELETE', f'/crossmodel/chats/{chat_id}')
+            self._req('DELETE', f'/digby/chats/{chat_id}')
             return True
         except Exception:
             return False
@@ -902,7 +902,7 @@ class Api:
         never break the suite)."""
         found = gone = 0
         try:
-            files = self._req('GET', '/crossmodel/generated-files', timeout=30)
+            files = self._req('GET', '/digby/generated-files', timeout=30)
         except Exception:
             return 0, 0
         rows = files if isinstance(files, list) else ((files or {}).get('data') or [])
@@ -911,14 +911,14 @@ class Api:
                 continue
             found += 1
             try:
-                self._req('DELETE', f"/crossmodel/generated-files/{row.get('id')}", timeout=30)
+                self._req('DELETE', f"/digby/generated-files/{row.get('id')}", timeout=30)
                 gone += 1
             except Exception:
                 pass
         return found, gone
 
     def messages(self, chat_id):
-        d = self._req('GET', f'/crossmodel/chats/{chat_id}')
+        d = self._req('GET', f'/digby/chats/{chat_id}')
         data = d.get('data') or {}
         return data.get('messages') or (data.get('chat') or {}).get('messages') or []
 
@@ -934,7 +934,7 @@ class Api:
         → (#facts cleared, #ban lists cleared) — read-only on any failure (a broken
         sweep must never break the suite)."""
         try:
-            mem = self._req('GET', '/crossmodel/memory', timeout=30)
+            mem = self._req('GET', '/digby/memory', timeout=30)
         except Exception:
             return 0, 0
         data = mem.get('data') if isinstance(mem, dict) else None
@@ -947,7 +947,7 @@ class Api:
         cleared = bans = 0
         for k in sorted(drop):
             try:
-                self._req('DELETE', f'/crossmodel/memory?key={urllib.parse.quote(str(k))}', timeout=30)
+                self._req('DELETE', f'/digby/memory?key={urllib.parse.quote(str(k))}', timeout=30)
                 cleared += 1
                 if k == '__rejections':
                     bans += 1
@@ -956,11 +956,11 @@ class Api:
         return cleared, bans
 
     def connected_integrations(self):
-        """{name: bool} from GET /crossmodel/<x>/status (a failure reads as not connected)."""
+        """{name: bool} from GET /digby/<x>/status (a failure reads as not connected)."""
         out = {}
         for name in INTEGRATION_STATUS:
             try:
-                out[name] = bool(((self._req('GET', f'/crossmodel/{name}/status', timeout=20) or {}).get('data') or {}).get('connected'))
+                out[name] = bool(((self._req('GET', f'/digby/{name}/status', timeout=20) or {}).get('data') or {}).get('connected'))
             except Exception:
                 out[name] = False
         return out
@@ -971,7 +971,7 @@ class Api:
         set while an unrelated nightly ticket stayed open — the 01-tools-x-trends failure was
         lost until a lane filed it by hand). → 'filed' | 'exists' | 'error: …'."""
         try:
-            d = self._req('GET', '/crossmodel/feature-requests', timeout=30)
+            d = self._req('GET', '/digby/feature-requests', timeout=30)
             data = d.get('data') if isinstance(d, dict) else None
             items = data if isinstance(data, list) else ((data or {}).get('requests') or (data or {}).get('items') or [])
             open_rows = [r for r in items if isinstance(r, dict) and r.get('title') == title and str(r.get('status') or 'open') not in ('done', 'resolved', 'closed')]
@@ -985,27 +985,27 @@ class Api:
                     return 'exists'
             elif open_rows:
                 return 'exists'
-            self._req('POST', '/crossmodel/feature-request', {'type': 'bug_report', 'title': title, 'description': description[:8000]}, timeout=30)
+            self._req('POST', '/digby/feature-request', {'type': 'bug_report', 'title': title, 'description': description[:8000]}, timeout=30)
             return 'filed'
         except Exception as e:
             return f'error: {type(e).__name__}: {str(e)[:100]}'
 
     def answer_question(self, chat_id, question_id, answer):
         try:
-            self._req('POST', f'/crossmodel/chats/{chat_id}/questions/{question_id}', {'answer': answer}, timeout=30)
+            self._req('POST', f'/digby/chats/{chat_id}/questions/{question_id}', {'answer': answer}, timeout=30)
         except Exception:
             pass
 
     def _attach_request(self, chat_id):
-        """GET /crossmodel/chats/{chat_id}/stream — the signed-in reattach (replays the run's buffer, or the other
+        """GET /digby/chats/{chat_id}/stream — the signed-in reattach (replays the run's buffer, or the other
         box's Redis mirror, then tails it)."""
-        return urllib.request.Request(self.base + f'/crossmodel/chats/{urllib.parse.quote(str(chat_id))}/stream', headers={'Authorization': self._bearer(), 'Accept': 'text/event-stream', 'X-Digby-View': 'full'})
+        return urllib.request.Request(self.base + f'/digby/chats/{urllib.parse.quote(str(chat_id))}/stream', headers={'Authorization': self._bearer(), 'Accept': 'text/event-stream', 'X-Digby-View': 'full'})
 
     def stream(self, message, chat_id, escalation_of=None, timeout=900, opener=None, reattach_max=None, reattach_delay_s=None):
         params = {'message': message, 'mode': 'auto', 'chatId': chat_id, 'webSearch': 'true'}
         if escalation_of:
             params['escalationOf'] = escalation_of
-        req = urllib.request.Request(self.base + '/crossmodel/stream?' + urllib.parse.urlencode(params), headers={'Authorization': self._bearer(), 'Accept': 'text/event-stream', 'X-Digby-View': 'full'})
+        req = urllib.request.Request(self.base + '/digby/stream?' + urllib.parse.urlencode(params), headers={'Authorization': self._bearer(), 'Accept': 'text/event-stream', 'X-Digby-View': 'full'})
         rec = {'routing': None, 'tools': [], 'images': 0, 'images_generated': 0, 'errors': [], 'progress_quick': False, 'first_chunk_s': None, 'complete_s': None, 'checks': [], 'timed_out': False, 'chars': 0, 'asked': [], 'engine': 'chat', 'canvases': 0, 'prefetched': [], 'prefetch_unavailable': [], 'reattaches': []}
         t0 = time.time()
         open_fn = opener or open_with_retry
@@ -1662,7 +1662,7 @@ def self_test():
     fake = _FakeApi([{'id': 'f1', 'filename': 'rate.md'}, {'id': 'f2', 'filename': 'Packing List.MD'},
                      {'id': 'f3', 'filename': 'ideas.md'}, {'id': 'f4', 'filename': 'image-x.png'}])
     found, gone = fake.sweep_suite_files()
-    check((found, gone) == (3, 3) and [p for m, p in fake.calls if m == 'DELETE'] == ['/crossmodel/generated-files/f1', '/crossmodel/generated-files/f2', '/crossmodel/generated-files/f3'],
+    check((found, gone) == (3, 3) and [p for m, p in fake.calls if m == 'DELETE'] == ['/digby/generated-files/f1', '/digby/generated-files/f2', '/digby/generated-files/f3'],
           'the sweep deletes exactly the suite fixed-name rows (incl. the fixed TITLE Packing list.md, D1)')
     fake = _FakeApi({'data': [{'id': 'f1', 'filename': 'notes.txt'}]})
     found, gone = fake.sweep_suite_files()
@@ -1690,11 +1690,11 @@ def self_test():
             return {'ok': True}
     fake = _FakeMemApi({'favourite tea': 'oolong', '__rejections': ['favourite tea'], 'timezone': 'America/Vancouver'})
     cleared, bans = fake.sweep_suite_memory()
-    check((cleared, bans) == (2, 1) and [p for m, p in fake.calls if m == 'DELETE'] == ['/crossmodel/memory?key=__rejections', '/crossmodel/memory?key=favourite%20tea'],
+    check((cleared, bans) == (2, 1) and [p for m, p in fake.calls if m == 'DELETE'] == ['/digby/memory?key=__rejections', '/digby/memory?key=favourite%20tea'],
           'the memory sweep deletes exactly the suite keys (fav phrase + ban list, sorted), sparing the owner fact')
     fake = _FakeMemApi({'name': 'Paul', 'timezone': 'America/Vancouver'})
     cleared, bans = fake.sweep_suite_memory()
-    check((cleared, bans) == (0, 0) and fake.calls == [('GET', '/crossmodel/memory')], 'no suite keys → GET only, zero writes')
+    check((cleared, bans) == (0, 0) and fake.calls == [('GET', '/digby/memory')], 'no suite keys → GET only, zero writes')
     fake = _FakeMemApi({'favourite_tea': 'oolong', 'favourite colour': 'teal', '__rejections': ['favourite_tea']})
     fake.fail_keys = {'favourite_tea'}
     cleared, bans = fake.sweep_suite_memory()
@@ -2009,7 +2009,7 @@ def self_test():
     rec = fake.stream('q', 'chat-1', opener=_opener([_Conn(run, ConnectionResetError('reset by peer')), _Conn(replay)], seen), reattach_max=3, reattach_delay_s=0)
     time.sleep(0.05)  # the ask-user answer rides a daemon thread
     check(rec['errors'] == [] and rec['complete_s'] is not None and len(rec['reattaches']) == 1 and rec['reattaches'][0]['cause'] == 'ConnectionResetError', 'a mid-stream reset reattaches once and the turn completes without a stream error')
-    check(seen[1].endswith('/crossmodel/chats/chat-1/stream'), 'the reattach goes through the signed-in /chats/{id}/stream attach')
+    check(seen[1].endswith('/digby/chats/chat-1/stream'), 'the reattach goes through the signed-in /chats/{id}/stream attach')
     check(rec['chars'] == len('Hello world') and rec['tools'] == [['Digby', 'web_search']], 'the replay is re-parsed from empty — chars and tools are never double-counted')
     check(answered_q == ['q1'], 'a replayed ask-user is answered once')
     check((rec['routing'] or {}).get('level') == 'thinking', 'pre-run frames (routing) survive the reattach')

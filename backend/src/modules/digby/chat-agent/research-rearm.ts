@@ -338,7 +338,7 @@ export async function defaultResearchRearmDeps(): Promise<ResearchRearmDeps> {
       await cr.settleContinuationCard(entry.childChatId, stashOf(entry), 'failed', tc.RESEARCH_FAILED_LINE);
       await rc.closeOpenResearch(entry.childChatId); // belt and braces — a mirror that could not run must not leave it listed
       // Nothing was delivered — the research slot the send reserved goes back (best-effort).
-      void import('../../crossmodel/rate-limit.service').then((m) => m.refundDeepResearchQuota(entry.userId)).catch(() => {});
+      void import('../rate-limit.service').then((m) => m.refundDeepResearchQuota(entry.userId)).catch(() => {});
     },
     drain: (chatId, userId) => {
       void import('./chat-agent.service').then((m) => m.drainChatQueue(chatId, userId)).catch(() => {});
@@ -405,7 +405,7 @@ async function defaultResearchBackfillDeps(): Promise<ResearchBackfillDeps> {
   const prisma = (await import('../../../config/database')).default;
   const redis: any = (await import('../../../config/redis')).default;
   const rc = await import('./research-child');
-  const store = await import('../../crossmodel/memory/context-store');
+  const store = await import('../memory/context-store');
   return {
     now: () => new Date(),
     claim: async () => {

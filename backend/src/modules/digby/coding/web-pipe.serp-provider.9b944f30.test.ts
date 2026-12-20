@@ -34,16 +34,16 @@ import {
   serpProviderErrorDetail,
   serpBackendFailedSummary,
   serpCarriesOrganic,
-} from '../../crossmodel/serp-provider-guard';
-import { callMcpTool } from '../../crossmodel/mcp-search';
+} from '../serp-provider-guard';
+import { callMcpTool } from '../mcp-search';
 import { storeFindings } from './coding-retrieval.service';
 import axios from 'axios';
 
-jest.mock('../../crossmodel/mcp-search', () => ({ callMcpTool: jest.fn(), extractPdfTextFromUrl: jest.fn() }));
+jest.mock('../mcp-search', () => ({ callMcpTool: jest.fn(), extractPdfTextFromUrl: jest.fn() }));
 jest.mock('./coding-retrieval.service', () => ({ storeFindings: jest.fn().mockResolvedValue(7) }));
 // model-roles seam (qwenSummarize resolves the coding_helper seat): unset →
 // built-in SUMMARY_MODEL, behavior identical (same idiom as web-pipe.test.ts).
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
 jest.mock('axios');
 jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn() }));
 

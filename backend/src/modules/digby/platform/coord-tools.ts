@@ -90,7 +90,7 @@ async function resolveChat(platform: any, ctx: Ctx, raw: string): Promise<string
   return typeof platform?.resolveOwnedChatIdPrefix === 'function' ? platform.resolveOwnedChatIdPrefix(ctx.userId, raw).catch(() => raw) : raw;
 }
 async function chatReadable(chatId: string, userId: string): Promise<boolean> {
-  const cm: any = (await import('../../crossmodel/crossmodel.service')).default;
+  const cm: any = (await import('../digby.service')).default;
   const access = await cm.getChatAccess(chatId, userId).catch(() => ({ access: 'none', exists: false }));
   return !!access && access.access !== 'none';
 }
@@ -143,7 +143,7 @@ export async function executeCoordTool(ctx: Ctx, name: CoordToolName, args: any,
       return out({ ok: true, tool: name, ids: { chatId: chat.id }, title: chat.title ?? null, supervisorManaged: managed, instructions: managed ? null : text, chars: text ? text.length : 0, message: managed ? `Chat ${short(chat.id)} is a supervisor chat — its prompt is platform-managed and cannot be edited.` : text ? `Chat ${short(chat.id)} carries ${text.length} chars of standing instructions.` : `Chat ${short(chat.id)} has no standing instructions.` });
     }
     case 'list_github_repos': {
-      const { getAllValidTokens } = await import('../../crossmodel/github/token-manager');
+      const { getAllValidTokens } = await import('../github/token-manager');
       const accounts = await getAllValidTokens(userId).catch(() => [] as Array<{ token: string; label: string; username?: string }>);
       if (!accounts.length) return out({ ok: true, tool: name, connected: false, repos: [], message: 'No GitHub account is connected — the user links one under Account → Integrations; import_repo also accepts any public https git URL without one.' });
       const axios = (await import('axios')).default;
@@ -234,7 +234,7 @@ export async function executeCoordTool(ctx: Ctx, name: CoordToolName, args: any,
       const sources = ['content', 'fileId', 'documentId', 'worktreePath'].filter((k) => typeof args?.[k] === 'string' && args[k].length > 0);
       if (sources.length !== 1) return out({ ok: false, tool: name, reason: 'invalid', message: 'Pass exactly ONE of content, fileId, documentId or worktreePath.' });
       const { randomUUID } = await import('crypto');
-      const up: any = await import('../../crossmodel/upload.controller');
+      const up: any = await import('../upload.controller');
       let attachment: any;
       let bytes = 0;
       if (sources[0] === 'content') {
@@ -332,7 +332,7 @@ export async function executeCoordTool(ctx: Ctx, name: CoordToolName, args: any,
       }
       try {
         await svc.configureWorkspace(targetProjectId, userId, { repoUrl, provider, defaultBranch, githubLabel });
-        const { getValidToken } = await import('../../crossmodel/github/token-manager');
+        const { getValidToken } = await import('../github/token-manager');
         await svc.ensureProvisioned(targetProjectId, () => getValidToken(userId, githubLabel || undefined));
         const ws = await svc.getWorkspace(targetProjectId);
         return out({ ok: true, tool: name, ids: { projectId: targetProjectId }, workspace: ws, message: `Project ${short(targetProjectId)} is now ${ws?.provider ?? provider ?? 'local'}-backed${ws?.repoUrl ? ` (${ws.repoUrl})` : ''} and provisioned — start_coding_session {projectId} runs against it.` });

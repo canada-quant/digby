@@ -34,7 +34,7 @@
  * no retry for that call (fail-safe); it can never cause a false trigger.
  */
 
-import { looksLikeAttemptedToolCall } from '../../crossmodel/sanitize-model-output';
+import { looksLikeAttemptedToolCall } from '../sanitize-model-output';
 import { PLATFORM_TOOL_NAMES, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { INTEGRATION_TOOL_NAMES } from '../coding/integration-tool-schema';
 

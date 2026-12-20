@@ -23,7 +23,7 @@ import {
   exportProjectBundle,
   importProjectBundle,
   type ImportOptions,
-} from '../modules/crossmodel/migration/project-bundle.service';
+} from '../modules/digby/migration/project-bundle.service';
 
 function usage(): void {
   console.error(

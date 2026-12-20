@@ -10,20 +10,20 @@ jest.mock('./loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { DECISION_GATE: 'decision_gate' },
   recordLoopMetric: jest.fn(),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleModel: jest.fn(async () => 'jev'),
   resolveRoleFallback: jest.fn(async () => ''),
 }));
 // 2026-09-26: registry decision backends (a self-hosted Laya / JevK5 / a logprobs
 // server) resolve through model-endpoints.service — mocked so no prisma boots.
 const mockResolveRegistryModel = jest.fn(async (..._a: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...a),
 }));
 // The store-backed mode row (WI-S) — decision-gate-modes.ts reads it through
 // context-store; mocked so no prisma boots here.
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: jest.fn(async () => undefined),
 }));

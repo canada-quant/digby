@@ -39,12 +39,12 @@ const mockPrisma: any = {
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() },
 }));
 const mockBuildCrossProjectBlock = jest.fn(() => '');
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: jest.fn(async () => []),
   buildContextBlock: jest.fn(() => ''),
@@ -55,11 +55,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(),
   memSearch: jest.fn(), // ungated — must never be reached from chat-context
 }));
@@ -76,8 +76,8 @@ import {
   buildChatQueryContext,
   type ProjectLearningsHit,
 } from './chat-context';
-import { memSearch, memSearchProjectsBlended, type MemBlendedHit } from '../../crossmodel/memory/unified-memory.service';
-import { getEnrichedContext } from '../../crossmodel/langgraph/memory.graph';
+import { memSearch, memSearchProjectsBlended, type MemBlendedHit } from '../memory/unified-memory.service';
+import { getEnrichedContext } from '../langgraph/memory.graph';
 
 const mockGated = memSearchProjectsBlended as jest.Mock;
 const mockUngated = memSearch as jest.Mock;
@@ -262,7 +262,7 @@ describe('buildChatQueryContext — fleet learnings wiring (ticket a6ba3fda)', (
     });
     const { getRagScopeFolderIds } = jest.requireMock('../platform/folder-inheritance');
     (getRagScopeFolderIds as jest.Mock).mockResolvedValue(['R', 'P']);
-    const { getProjectSettings } = jest.requireMock('../../crossmodel/langgraph/memory.graph');
+    const { getProjectSettings } = jest.requireMock('../langgraph/memory.graph');
     (getProjectSettings as jest.Mock).mockResolvedValue({ crossProjectMemory: false });
     await run(true);
     // ONE gated read — the project-learnings one, with the project chain as primaries.
@@ -287,7 +287,7 @@ describe('buildChatQueryContext — no-project global RAG embeds retrievalMessag
       userId: 'alice', chatId: 'chat-supervisor', message: composed, retrievalMessage: original,
       mode: 'thinking', modelSet: 'open_source', machineWake: true, isSupervisorChat: true,
     });
-    const { retrieveGlobalChunks } = jest.requireMock('../../crossmodel/rag.service');
+    const { retrieveGlobalChunks } = jest.requireMock('../rag.service');
     expect((retrieveGlobalChunks as jest.Mock).mock.calls[0][0]).toBe(original);
     // The fleet-learnings leg embeds the pre-preamble text too.
     expect(mockGated.mock.calls[0][2]).toBe(original);
@@ -300,7 +300,7 @@ describe('buildChatQueryContext — no-project global RAG embeds retrievalMessag
       userId: 'alice', chatId: 'chat-plain', message: 'what do I know about pnpm?',
       mode: 'thinking', modelSet: 'open_source',
     });
-    const { retrieveGlobalChunks } = jest.requireMock('../../crossmodel/rag.service');
+    const { retrieveGlobalChunks } = jest.requireMock('../rag.service');
     expect((retrieveGlobalChunks as jest.Mock).mock.calls[0][0]).toBe('what do I know about pnpm?');
   });
 });

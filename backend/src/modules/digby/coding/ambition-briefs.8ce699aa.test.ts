@@ -40,13 +40,13 @@ jest.mock('../../../config/redis', () => ({
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
   redisSubscriber: { subscribe: jest.fn(), on: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 
@@ -57,8 +57,8 @@ jest.mock('../platform/loop-metrics.service', () => ({
   recordRunSpend: jest.fn(),
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike', PROVIDER_REJECTED: 'provider_rejected', SEAT_FALLBACK: 'seat_fallback', PROVIDER_COOLDOWN: 'provider_cooldown', TOOL_LIST_TRIMMED: 'tool_list_trimmed', TOOL_GROUPS: 'tool_groups' },
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => {
-  const actual = jest.requireActual('../../crossmodel/feedback/feedback.service');
+jest.mock('../feedback/feedback.service', () => {
+  const actual = jest.requireActual('../feedback/feedback.service');
   return { ...actual, fileFeedbackTicket: jest.fn(async () => ({ id: 'ticket-1' })) };
 });
 jest.mock('./run-journal.service', () => ({
@@ -78,7 +78,7 @@ jest.mock('./session-credentials', () => ({
   credentialEnvNote: jest.fn(() => ''),
 }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),

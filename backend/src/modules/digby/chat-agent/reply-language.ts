@@ -7,7 +7,7 @@
  * (the default) and "never chosen" add nothing, so an English user's prompt is
  * byte-identical to before.
  */
-import type { UiLocale } from '../../crossmodel/ui-locale';
+import type { UiLocale } from '../ui-locale';
 
 export const FRENCH_REPLY_LINE =
   "The user's interface language is Canadian French (fr-CA): reply in French unless the user writes in another language.";

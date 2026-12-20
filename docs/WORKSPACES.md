@@ -329,22 +329,22 @@ Every admin route needs `role === 'ADMIN'`.
 
 | Method | Route | Purpose |
 |---|---|---|
-| GET | `/api/crossmodel/admin/workspace-targets` | targets (secret flags only), defaults, the daemon's runtimes |
-| POST | `/api/crossmodel/admin/workspace-targets` | create a target |
-| PUT | `/api/crossmodel/admin/workspace-targets/:id` | update a target |
-| DELETE | `/api/crossmodel/admin/workspace-targets/:id` | delete a target |
-| POST | `/api/crossmodel/admin/workspace-targets/:id/test` | test the connection (no session checkout is created) |
-| POST | `/api/crossmodel/admin/workspace-targets/:id/host-key/scan` | body `{ paste? }`: scan the SSH host key, or read a pasted one; it stays pending |
-| POST | `/api/crossmodel/admin/workspace-targets/:id/host-key/confirm` | body `{ fingerprint }`: pin the pending key with that fingerprint |
-| PUT | `/api/crossmodel/admin/workspace-settings` | body `{ defaultTargetId?, untrustedNetworkOff?, dockerRuntime? }` |
+| GET | `/api/digby/admin/workspace-targets` | targets (secret flags only), defaults, the daemon's runtimes |
+| POST | `/api/digby/admin/workspace-targets` | create a target |
+| PUT | `/api/digby/admin/workspace-targets/:id` | update a target |
+| DELETE | `/api/digby/admin/workspace-targets/:id` | delete a target |
+| POST | `/api/digby/admin/workspace-targets/:id/test` | test the connection (no session checkout is created) |
+| POST | `/api/digby/admin/workspace-targets/:id/host-key/scan` | body `{ paste? }`: scan the SSH host key, or read a pasted one; it stays pending |
+| POST | `/api/digby/admin/workspace-targets/:id/host-key/confirm` | body `{ fingerprint }`: pin the pending key with that fingerprint |
+| PUT | `/api/digby/admin/workspace-settings` | body `{ defaultTargetId?, untrustedNetworkOff?, dockerRuntime? }` |
 
 The session owner can use these routes. A project admin can also use the folder routes.
 
 | Method | Route | Purpose |
 |---|---|---|
-| GET | `/api/crossmodel/coding/workspace-targets` | the targets a session or folder can pick |
-| GET, PUT | `/api/crossmodel/coding/sessions/:id/workspace` | body `{ targetId?, networkMode? }`; null means inherit |
-| GET, PUT | `/api/crossmodel/coding/projects/:id/workspace` | the same, for a folder |
+| GET | `/api/digby/coding/workspace-targets` | the targets a session or folder can pick |
+| GET, PUT | `/api/digby/coding/sessions/:id/workspace` | body `{ targetId?, networkMode? }`; null means inherit |
+| GET, PUT | `/api/digby/coding/projects/:id/workspace` | the same, for a folder |
 
 ## The runner protocol (digby-runner/1)
 

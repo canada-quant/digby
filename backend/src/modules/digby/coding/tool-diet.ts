@@ -180,7 +180,7 @@ export async function toolDietConfig(): Promise<ToolDietConfig> {
   if (configCache && configCache.expiresAt > Date.now()) return configCache.cfg;
   let cfg: ToolDietConfig;
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     cfg = toolDietConfigFrom(await storeGet<Record<string, unknown>>(TOOL_DIET_CONFIG_NS, TOOL_DIET_CONFIG_KEY));
   } catch {
     cfg = toolDietConfigFrom(null);

@@ -239,10 +239,10 @@ sent. Calls and texts also respect the account's usage limit (the lifetime spend
    token also signs Twilio's webhooks.
 2. For each number (Phone Numbers → Manage → Active numbers):
    - **Messaging → A message comes in**: Webhook, `POST`,
-     `https://digby.example.com/api/crossmodel/telephony/webhooks/twilio/sms`
+     `https://digby.example.com/api/digby/telephony/webhooks/twilio/sms`
    - **Voice → A call comes in**: Webhook, `POST`,
-     `https://digby.example.com/api/crossmodel/telephony/webhooks/twilio/voice`
-   - **Voice → Call status changes**: `https://digby.example.com/api/crossmodel/telephony/webhooks/twilio/status`
+     `https://digby.example.com/api/digby/telephony/webhooks/twilio/voice`
+   - **Voice → Call status changes**: `https://digby.example.com/api/digby/telephony/webhooks/twilio/status`
 3. Set `TELEPHONY_PROVIDER=twilio`, `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`.
 
 Twilio's default opt-out handling (STOP / START / HELP) stays on; Digby records the opt-out too.
@@ -252,7 +252,7 @@ Twilio's default opt-out handling (STOP / START / HELP) stays on; Digby records 
 1. In the Mission Control Portal, create an **API key** and copy the **public key** (Keys & Credentials →
    Public Key).
 2. Create a **Call Control application** with the webhook URL
-   `https://digby.example.com/api/crossmodel/telephony/webhooks/telnyx` (API v2), and note its id.
+   `https://digby.example.com/api/digby/telephony/webhooks/telnyx` (API v2), and note its id.
 3. Create (or edit) a **Messaging profile** with the same webhook URL.
 4. Assign your numbers to the application and the profile.
 5. Set `TELEPHONY_PROVIDER=telnyx`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_CONNECTION_ID` (the Call
@@ -300,7 +300,7 @@ webhook and media paths publicly over HTTPS.
 
 **Behind the self-host Caddy entrypoint** nothing extra is needed: the webhooks and the media WebSocket are
 under `/api/`, which Caddy already sends to the backend, and Caddy proxies WebSocket upgrades as is. Behind
-another proxy, make sure it forwards WebSocket upgrades on `/api/crossmodel/telephony/media/` and keeps
+another proxy, make sure it forwards WebSocket upgrades on `/api/digby/telephony/media/` and keeps
 long-lived connections open (a call lasts up to 10 minutes).
 
 ### Admin → Phone
@@ -317,7 +317,7 @@ long-lived connections open (a call lasts up to 10 minutes).
 
 ### Adding a SIP trunk later
 
-Everything carrier-specific is behind one interface (`backend/src/modules/crossmodel/telephony/providers/types.ts`):
+Everything carrier-specific is behind one interface (`backend/src/modules/digby/telephony/providers/types.ts`):
 verify and parse webhooks, answer a call, send a text, place / end / redirect a call, look a number up, fetch
 and delete a recording, and the media-stream framing. A SIP-trunk adapter implements the same interface: its
 webhooks come from the SIP gateway (or a small sidecar bridging SIP/RTP to the same WebSocket framing: the
@@ -340,7 +340,7 @@ to `TELEPHONY_PROVIDER_IDS`; nothing else changes.
 
 ## How it works
 
-This section is for operators and developers. The code is in `backend/src/modules/crossmodel/telephony/`.
+This section is for operators and developers. The code is in `backend/src/modules/digby/telephony/`.
 
 **Webhooks** (`telephony-webhooks.ts`) are public by session and gated by signature. The raw body is read
 before `express.json` (256 KB max). Twilio: `X-Twilio-Signature` is HMAC-SHA1 over the full URL plus the
@@ -396,7 +396,7 @@ but carriers filter), and Telnyx's `autoresponse_type` field (handled when prese
 
 ## API
 
-All routes are under `/api/crossmodel` and need a signed-in adult account (child accounts get `403`).
+All routes are under `/api/digby` and need a signed-in adult account (child accounts get `403`).
 Owner routes answer `404` for another account's agent or call. In air-gap mode every route but
 `GET /telephony/me` answers `404`.
 

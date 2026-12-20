@@ -119,7 +119,7 @@ async function audit(
       logger.info(`ldap: ${action} for ${userId} — no default org, no ledger to write`);
       return;
     }
-    const { recordAuditEvent } = await import('../../crossmodel/org/audit-log');
+    const { recordAuditEvent } = await import('../../digby/org/audit-log');
     await recordAuditEvent({
       organizationId: membership.organizationId,
       action,
@@ -264,7 +264,7 @@ async function resolveAccount(
   }
 
   try {
-    const { ensurePersonalOrg } = await import('../../crossmodel/org/org.service');
+    const { ensurePersonalOrg } = await import('../../digby/org/org.service');
     await ensurePersonalOrg(created.id, created.email, created.firstName);
   } catch (err: any) {
     logger.warn(`ldap: personal org creation failed for ${created.id} (send path will self-heal): ${err?.message ?? err}`);

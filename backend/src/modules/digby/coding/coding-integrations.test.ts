@@ -29,14 +29,14 @@ jest.mock('../../../config/redis', () => ({
   default: { set: jest.fn(), get: jest.fn(), del: jest.fn(), publish: jest.fn() },
 }));
 
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   searchCode: jest.fn(),
   getFileContents: jest.fn(),
   listIssues: jest.fn(),
   getIssue: jest.fn(),
   listPullRequests: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   resolveGoogleAccount: jest.fn(),
   getGmailMessages: jest.fn(),
   getGmailMessage: jest.fn(),
@@ -57,42 +57,42 @@ jest.mock('../../crossmodel/google/google-mcp', () => ({
 // 99145890 auto-ingest hook: the dynamic import() inside the gmail_get_attachment
 // case resolves through this mock — pinning that the hook calls the GATED
 // autoIngestGmailAttachmentIfEnabled (review F2), never ingestGmailAttachment.
-jest.mock('../../crossmodel/gmail-knowledge.service', () => ({
+jest.mock('../gmail-knowledge.service', () => ({
   ingestGmailAttachment: jest.fn(),
   autoIngestGmailAttachmentIfEnabled: jest.fn().mockResolvedValue(undefined),
 }));
-jest.mock('../../crossmodel/slack/slack-mcp', () => ({
+jest.mock('../slack/slack-mcp', () => ({
   searchMessages: jest.fn(),
   listChannels: jest.fn(),
   getChannelHistory: jest.fn(),
 }));
-jest.mock('../../crossmodel/asana/asana-mcp', () => ({
+jest.mock('../asana/asana-mcp', () => ({
   searchTasks: jest.fn(),
   listMyTasks: jest.fn(),
   listProjects: jest.fn(),
 }));
-jest.mock('../../crossmodel/x/x-mcp', () => ({
+jest.mock('../x/x-mcp', () => ({
   search: jest.fn(),
   getUserProfile: jest.fn(),
   getTrends: jest.fn(),
 }));
-jest.mock('../../crossmodel/xero/xero-mcp', () => ({
+jest.mock('../xero/xero-mcp', () => ({
   getOrganisation: jest.fn(),
   getContacts: jest.fn(),
   getInvoices: jest.fn(),
 }));
-jest.mock('../../crossmodel/plaid/plaid-mcp', () => ({
+jest.mock('../plaid/plaid-mcp', () => ({
   getAccounts: jest.fn(),
   getBalances: jest.fn(),
   getTransactions: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({
+jest.mock('../imessage/imessage.service', () => ({
   selectAgent: jest.fn(),
   listAgents: jest.fn(async () => []),
   agentDisplayName: (a: any) => (a?.label || a?.deviceName || 'Mac'),
   isOnline: (lastSeenAt: any) => !!lastSeenAt && Date.now() - new Date(lastSeenAt).getTime() < 45_000,
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
   IMESSAGE_READ_DISPATCH_TIMEOUT_MS: 30_000, // the 2026-10-22 Mac-wedge budget (IMSG-1)
 }));
@@ -104,15 +104,15 @@ import { CHAT_ORCH_TOOLS, WEB_TOOL_NAMES } from './agent';
 import { CODING_TOOL_SCHEMA } from './tools';
 import { ROLE_TOOLS } from './roles';
 import { WORKER_TOOL_CAPABILITIES } from './roles/role-schema';
-import { TOOL_DEFINITIONS } from '../../crossmodel/tool-executor';
+import { TOOL_DEFINITIONS } from '../tool-executor';
 import { isGmailAttachmentSaveCall } from '../chat-agent/tool-call-leak';
-import * as google from '../../crossmodel/google/google-mcp';
-import * as slack from '../../crossmodel/slack/slack-mcp';
-import * as x from '../../crossmodel/x/x-mcp';
-import * as xero from '../../crossmodel/xero/xero-mcp';
-import * as plaid from '../../crossmodel/plaid/plaid-mcp';
-import { selectAgent, listAgents } from '../../crossmodel/imessage/imessage.service';
-import { agentBroker } from '../../crossmodel/imessage/agent-link';
+import * as google from '../google/google-mcp';
+import * as slack from '../slack/slack-mcp';
+import * as x from '../x/x-mcp';
+import * as xero from '../xero/xero-mcp';
+import * as plaid from '../plaid/plaid-mcp';
+import { selectAgent, listAgents } from '../imessage/imessage.service';
+import { agentBroker } from '../imessage/agent-link';
 
 const U = 'u1';
 const asMock = (f: unknown) => f as jest.Mock;
@@ -220,7 +220,7 @@ describe('executeIntegrationTool', () => {
   // fs-code-knowledge (2026-10-22): github_search_code pointed at github_get_file_contents,
   // which was never exposed — the read-only file read now dispatches to github-mcp.
   it('github_get_file_contents → github.getFileContents (owner/repo/path/ref; leading slash and .git trimmed; capped)', async () => {
-    const gh = jest.requireMock('../../crossmodel/github/github-mcp');
+    const gh = jest.requireMock('../github/github-mcp');
     gh.getFileContents.mockResolvedValue('[GitHub File: o/r/src/a.ts]\nbody');
     await expect(executeIntegrationTool(U, 'github_get_file_contents', { owner: 'o', repo: 'r.git', path: '/src/a.ts', ref: 'main' })).resolves.toContain('body');
     expect(gh.getFileContents).toHaveBeenCalledWith(U, 'o', 'r', 'src/a.ts', 'main');
@@ -238,7 +238,7 @@ describe('executeIntegrationTool', () => {
   // must say it is not proof of absence — GitHub answers 404 for a repo / branch
   // the token cannot see as well as for a missing path.
   it('github_get_file_contents: a GitHub 404 carries the NOT-proof-of-absence line (parent dir named); a real file does not', async () => {
-    const gh = jest.requireMock('../../crossmodel/github/github-mcp');
+    const gh = jest.requireMock('../github/github-mcp');
     gh.getFileContents.mockResolvedValue('[GitHub File: o/r/frontend/app/ghost.tsx]\nError getting file frontend/app/ghost.tsx: Not Found - https://docs.github.com/rest/repos/contents#get-repository-content');
     const out = await executeIntegrationTool(U, 'github_get_file_contents', { owner: 'o', repo: 'r', path: 'frontend/app/ghost.tsx' });
     expect(out).toContain('Error getting file frontend/app/ghost.tsx: Not Found');
@@ -369,7 +369,7 @@ describe('executeIntegrationTool', () => {
   });
 
   it('99145890 auto-ingest hook (review F1/F2/F5): fires the GATED autoIngestGmailAttachmentIfEnabled — only for envelope answers, with a real project, a filename and the setting not killed; never the ungated ingestGmailAttachment', async () => {
-    const gmailKnowledge = jest.requireMock('../../crossmodel/gmail-knowledge.service');
+    const gmailKnowledge = jest.requireMock('../gmail-knowledge.service');
     asMock(google.fetchGmailAttachmentRaw).mockResolvedValue({ ok: true, result: 'env-json', envelope: true });
     asMock(google.gmailAttachmentTextFromRaw).mockResolvedValue('rendered');
 

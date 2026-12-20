@@ -85,12 +85,12 @@ jest.mock('../coding/agent', () => ({
   runCodingAgent: jest.fn(async () => ({ finalText: 'A'.repeat(500) })),
   runChatWorker: jest.fn(async () => ({ finalText: '' })),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   __esModule: true,
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: jest.fn(async (..._a: any[]) => 'a described image'),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
@@ -100,12 +100,12 @@ jest.mock('../platform/loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { CHAT_SEARCH_USAGE: 'chat_search_usage', CHAT_PLATFORM_USAGE: 'chat_platform_usage', CHAT_PHANTOM_WEB_CLAIM: 'chat_phantom_web_claim' },
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));

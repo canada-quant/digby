@@ -88,10 +88,10 @@ TOKEN=$(json data.accessToken); [ -n "$TOKEN" ] || fail 'no access token'
 grep -q '"role":"ADMIN"' /tmp/$n.body || fail "the configured admin email is not ADMIN: $(body)"
 echo 'auth: first admin registered, logged in, role ADMIN'
 
-[ "$(api GET /api/crossmodel/instance/setup -H "authorization: Bearer $TOKEN")" = 200 ] || fail "setup: $(body)"
+[ "$(api GET /api/digby/instance/setup -H "authorization: Bearer $TOKEN")" = 200 ] || fail "setup: $(body)"
 grep -q '"key":"digby_lite"' /tmp/$n.body || fail 'setup checklist has no Digby Lite row'
 grep -Eq '"key":"coding_sandbox","label":"[^"]*","group":"coding","state":"off"' /tmp/$n.body || fail "coding sandbox is not off: $(body | head -c 600)"
-[ "$(api POST /api/crossmodel/coding/projects -H "authorization: Bearer $TOKEN" -d '{"name":"x","repoUrl":"https://example.com/x.git"}')" = 503 ] || fail "coding import did not answer 503: $(body)"
+[ "$(api POST /api/digby/coding/projects -H "authorization: Bearer $TOKEN" -d '{"name":"x","repoUrl":"https://example.com/x.git"}')" = 503 ] || fail "coding import did not answer 503: $(body)"
 [ "$(json code)" = LITE_UNAVAILABLE ] || fail "coding refusal: $(body)"
 echo 'ui: setup checklist reports Lite, coding answers 503 LITE_UNAVAILABLE'
 

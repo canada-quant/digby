@@ -34,12 +34,12 @@ const mockPrisma: any = {
   user: { findMany: jest.fn(async () => []) },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() },
 }));
 const mockRetrieveGlobal = jest.fn(async () => [{ content: 'OWNER KB CHUNK', projectName: 'Taxes' }]);
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: (...a: any[]) => (mockRetrieveGlobal as any)(...a),
   retrieveDocumentChunks: jest.fn(async () => []),
@@ -51,11 +51,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(async () => []),
   memSearch: jest.fn(),
 }));
@@ -67,12 +67,12 @@ jest.mock('../platform/loop-metrics.service', () => ({
 jest.mock('../platform/supervisor-state-memory', () => ({ __esModule: true, buildSupervisorStateRecallBlock: jest.fn(async () => '') }));
 jest.mock('../platform/fleet-notice', () => ({ fleetNoticeBlockFor: jest.fn(async () => '[FLEET NOTICE] owner-only ops note') }));
 const mockLocale = jest.fn(async (id: string | null) => (id === 'ana' ? 'fr-CA' : 'en-CA'));
-jest.mock('../../crossmodel/ui-locale', () => ({ loadUserUiLocale: (id: string | null) => mockLocale(id) }));
+jest.mock('../ui-locale', () => ({ loadUserUiLocale: (id: string | null) => mockLocale(id) }));
 
 import { buildChatQueryContext } from './chat-context';
-import { getEnrichedContext } from '../../crossmodel/langgraph/memory.graph';
-import type { SharedTurn } from '../../crossmodel/shared-chats/shared-turn';
-import { sharedToolPolicyFor } from '../../crossmodel/shared-chats/shared-tools';
+import { getEnrichedContext } from '../langgraph/memory.graph';
+import type { SharedTurn } from '../shared-chats/shared-turn';
+import { sharedToolPolicyFor } from '../shared-chats/shared-tools';
 
 const OWNER_MEMORY = '- diet: vegetarian\n- timezone: Europe/London\n[RELATED PAST CONVERSATIONS — background reference from the user\'s earlier chats]\n• "Boat repairs" — impeller';
 

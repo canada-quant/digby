@@ -61,7 +61,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     constructor(public statusCode: number, public message: string) { super(message); Object.setPrototypeOf(this, AppError.prototype); }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
 
 const mockFire: jest.Mock = jest.fn(async () => ({ started: true }));
 jest.mock('../coding/schedule.service', () => ({
@@ -101,7 +101,7 @@ jest.mock('./decision-gate', () => ({
 }));
 
 const mockStore = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, v: any) => { mockStore.set(`${ns.join('/')}::${key}`, v); }),

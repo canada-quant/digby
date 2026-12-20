@@ -83,7 +83,7 @@ jest.mock('./platform.service', () =>
     get: (t, k) => (k in (t as any) ? (t as any)[k] : jest.fn(async () => null)),
   }),
 );
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   // Read at MODULE SCOPE by the tool schema — mirror the real constant.
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
@@ -95,7 +95,7 @@ jest.mock('../../crossmodel/feedback/feedback.service', () => ({
 }));
 // Dynamic-import boundaries on some registry paths — mocked so the suite
 // stays hermetic (never reached by these tests).
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: async () => {},

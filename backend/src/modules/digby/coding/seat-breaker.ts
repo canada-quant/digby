@@ -51,7 +51,7 @@
  * memory/context-store.
  */
 
-import { storeGet, storePut, storeListNamespace } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut, storeListNamespace } from '../memory/context-store';
 
 export const SEAT_BREAKER_THRESHOLD_DEFAULT = 3;
 export const SEAT_BREAKER_QUARANTINE_MS_DEFAULT = 15 * 60_000;

@@ -31,8 +31,8 @@ import {
   BUNDLE_TABLES,
   DENYLIST_REASONS,
   findDenylistedKeys,
-} from '../modules/crossmodel/migration/project-bundle.tables';
-import { validateBundle } from '../modules/crossmodel/migration/project-bundle.validation';
+} from '../modules/digby/migration/project-bundle.tables';
+import { validateBundle } from '../modules/digby/migration/project-bundle.validation';
 
 const OWNER = 'drill-user-owner';
 const MEMBER = 'drill-user-member';
@@ -757,7 +757,7 @@ async function seedAccounts(url: string): Promise<void> {
 async function reembed(targetUrl: string, projectId: string): Promise<void> {
   // config/database reads DATABASE_URL at import time, so the caller sets it.
   const { reembedProjectChunks } = await import(
-    '../modules/crossmodel/migration/project-chunk-reembed.service'
+    '../modules/digby/migration/project-chunk-reembed.service'
   );
 
   const before = await withClient(targetUrl, async (c) => {

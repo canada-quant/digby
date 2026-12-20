@@ -57,10 +57,10 @@ describe('app.ts — the denylist guards are mounted, and in the only order that
   it('mounts denylistIpGuard on the BARE /api root (it is not merely imported)', () => {
     // 2026-11-09 COVERAGE DEFECT this pin now forbids: the guard used to be
     // mounted via `mountApi(app, '', denylistIpGuard)`, which expands to
-    // /api/crossmodel + /api/digby ONLY. Every router mounted directly under
+    // /api/digby ONLY. Every router mounted directly under
     // /api (`/api/auth/*`, `/api/users`, `/api/dashboard`, `/api/ai-chats`)
     // therefore had NO ip-ban coverage — proven live in production, where a
-    // banned 203.0.113.7 got 403 on /api/crossmodel/models but still got 400 on
+    // banned 203.0.113.7 got 403 on /api/digby/models but still got 400 on
     // /api/auth/login. Goal requirement 4 names signup and login explicitly.
     expect(at("app.use('/api', denylistIpGuard)")).toBeGreaterThan(-1);
     // …and it must NOT be mounted through mountApi again (prefix-scoped).
@@ -77,7 +77,7 @@ describe('app.ts — the denylist guards are mounted, and in the only order that
     // that import as "mounted above the guard". (It did — first draft of this
     // file failed on exactly that.)
     const ipGuard = at("app.use('/api', denylistIpGuard)");
-    const openRoutes = at("mountApi(app, '', crossmodelOpenRoutes)");
+    const openRoutes = at("mountApi(app, '', digbyOpenRoutes)");
     expect(ipGuard).toBeLessThan(openRoutes);
   });
 
@@ -111,7 +111,7 @@ describe('app.ts — the denylist guards are mounted, and in the only order that
   it('the IDENTITY guard runs BEFORE the authed crossmodel router', () => {
     // Otherwise an account/email ban would be enforced only after the account's
     // own traffic had already reached the product surface.
-    expect(at("mountApi(app, '', denylistIdentityGuard)")).toBeLessThan(at("mountApi(app, '', crossmodelRoutes)"));
+    expect(at("mountApi(app, '', denylistIdentityGuard)")).toBeLessThan(at("mountApi(app, '', digbyRoutes)"));
   });
 
   it('the two guards run in the documented order (IP first, then identity)', () => {
@@ -124,11 +124,11 @@ describe('app.ts — the ip guard is mounted on the BARE /api root, not a prefix
     // THIS ASSERTION IS THE 2026-11-09 REGRESSION. It used to read
     // `expect(appSrc).toContain("mountApi(app, '', denylistIpGuard)")` under the
     // heading "mounts at the bare API root" — but `mountApi` is NOT the bare API
-    // root: it expands to /api/crossmodel and /api/digby only (api-prefixes.ts).
+    // root: it expands to /api/digby only (api-prefixes.ts).
     // So the pin asserted the exact opposite of its own name and passed while
     // /api/auth/login, /api/users, /api/dashboard and /api/ai-chats had no
     // ip-ban coverage at all. Verified live in production: a banned 203.0.113.7
-    // got 403 on /api/crossmodel/models but still got 400 on /api/auth/login.
+    // got 403 on /api/digby/models but still got 400 on /api/auth/login.
     // The guard must be on `app.use('/api', …)`, which the raw auth/users
     // routers also sit under.
     expect(appSrc).toContain("app.use('/api', denylistIpGuard)");
@@ -146,7 +146,7 @@ describe('app.ts — no open router is mounted above the ip guard', () => {
     // The open routers documented in the mount-order contract. Each is a
     // potential ban bypass if it is ever hoisted above the guard.
     for (const openRouter of [
-      'crossmodelOpenRoutes',
+      'digbyOpenRoutes',
       'orgSsoOpenRoutes',
       'brandingPackPublicRoutes',
       'instancesOpenRoutes',

@@ -24,7 +24,7 @@
  */
 
 import { execFile } from 'child_process';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../memory/context-store';
 import { parseClaimsBlock, refNamesSha, type ParsedClaimsBlock } from './claims-block';
 
 export function unpushedCommitsNoteDisabled(): boolean {

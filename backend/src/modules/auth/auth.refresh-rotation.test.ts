@@ -46,7 +46,7 @@ jest.mock('../../utils/jwt', () => ({
   generateRefreshToken: jest.fn(),
   verifyRefreshToken: jest.fn(),
 }));
-jest.mock('../crossmodel/context.service', () => ({
+jest.mock('../digby/context.service', () => ({
   __esModule: true,
   default: {},
 }));

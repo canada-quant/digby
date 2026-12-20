@@ -466,7 +466,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
   it('C21 teams.bot values map to exactly the SUP-3 env names; the app secret only ever from a Secret', () => {
     const names = ['TEAMS_BOT_APP_ID', 'TEAMS_BOT_APP_SECRET', 'TEAMS_BOT_TENANT_ID'];
     expect(helperNames('digby.teamsBotEnv').sort()).toEqual([...names].sort());
-    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'channel-agents', 'channel-config.ts'));
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'digby', 'channel-agents', 'channel-config.ts'));
     const doc = read(path.join(REPO_ROOT, 'docs', 'TEAMS_BOT.md'));
     for (const n of names) {
       expect(cfg).toContain(`env.${n}`);
@@ -489,7 +489,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
   it('C22 meetings values map to exactly the SUP-4 env names', () => {
     const names = ['MEETINGS_DISABLED', 'MEETINGS_AUDIO_FALLBACK_ENABLED', 'MEETINGS_TRANSCRIPT_RETENTION_DAYS'];
     expect(helperNames('digby.meetingsEnv').sort()).toEqual([...names].sort());
-    const limits = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'meetings', 'meeting-limits.ts'));
+    const limits = read(path.join(BACKEND_DIR, 'src', 'modules', 'digby', 'meetings', 'meeting-limits.ts'));
     const doc = read(path.join(REPO_ROOT, 'docs', 'MEETINGS.md'));
     for (const n of names) {
       expect(limits).toContain(`env.${n}`);
@@ -539,7 +539,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
       'TELNYX_API_KEY', 'TELNYX_PUBLIC_KEY', 'TELNYX_CONNECTION_ID', 'TELNYX_MESSAGING_PROFILE_ID',
     ];
     expect(helperNames('digby.telephonyEnv').sort()).toEqual([...names].sort());
-    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'telephony', 'telephony-config.ts'));
+    const cfg = read(path.join(BACKEND_DIR, 'src', 'modules', 'digby', 'telephony', 'telephony-config.ts'));
     const doc = read(path.join(REPO_ROOT, 'docs', 'TELEPHONY.md'));
     for (const n of names) {
       expect({ n, inConfig: cfg.includes(n) }).toEqual({ n, inConfig: true });
@@ -580,7 +580,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
     expect(helperNames('digby.airgapEnv')).toEqual(['DIGBY_AIRGAP']);
     expect(read(HELPER)).toMatch(/name: DIGBY_AIRGAP\s*\n\s*value: "1"/);
     // connectors/airgap.ts is the one runtime flag, and "1" is a value it accepts.
-    const flag = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'connectors', 'airgap.ts'));
+    const flag = read(path.join(BACKEND_DIR, 'src', 'modules', 'digby', 'connectors', 'airgap.ts'));
     expect(flag).toContain('env.DIGBY_AIRGAP');
     expect(flag).toContain("v === '1'");
     expect(composeForwards('DIGBY_AIRGAP')).toBe(2); // compose: backend + worker
@@ -596,7 +596,7 @@ describe('charts/digby 1.1.0 — what the first live-cluster run found', () => {
   it('C25 skillRegistry values map to the ENG-20 env names; the signing key only ever from a mounted Secret', () => {
     const names = ['DIGBY_SKILL_REGISTRY_SIGNING_KEY_FILE', 'DIGBY_SKILL_REGISTRY_TRUSTED_KEYS'];
     expect(helperNames('digby.skillRegistryEnv').sort()).toEqual([...names].sort());
-    const keys = read(path.join(BACKEND_DIR, 'src', 'modules', 'crossmodel', 'skills', 'registry-keys.ts'));
+    const keys = read(path.join(BACKEND_DIR, 'src', 'modules', 'digby', 'skills', 'registry-keys.ts'));
     const doc = read(path.join(REPO_ROOT, 'docs', 'SELF_HOST.md'));
     for (const n of names) {
       expect({ n, inKeys: keys.includes(`'${n}'`) }).toEqual({ n, inKeys: true });

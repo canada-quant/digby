@@ -31,7 +31,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { PROVIDER_REJECTED: 'provider_rejected' },
 }));
 const mockResolveRegistryModel: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...a),
 }));

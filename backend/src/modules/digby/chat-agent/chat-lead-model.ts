@@ -20,7 +20,7 @@
  * CHAT-3 (the composer's model picker) adds the instance's MODEL POLICY on top
  * of the pick set, in ONE place (chatLeadPolicyRefusal) read by all three
  * consumers — the write gate (PUT /chats/:id + the set_chat_mode tool, via
- * crossmodel.service updateChat → 400), the picker's option list
+ * digby.service updateChat → 400), the picker's option list
  * (listChatLeadOptions → GET /chats/:id/lead-model) and the run path
  * (chatLeadRunRefusal → a named SeatUnservableError, never a silent fallback):
  *   · MODEL_PROFILE=sovereign (config/model-profile.ts): a built-in id is a
@@ -40,7 +40,7 @@
  */
 
 import { isSovereignProfile, assertEgressAllowed, SovereignEgressRefusedError } from '../../../config/model-profile';
-import { frontierSeatsRefuse } from '../../crossmodel/model-endpoints/provider-class';
+import { frontierSeatsRefuse } from '../model-endpoints/provider-class';
 
 const LEGACY_ALIASES: Record<string, string> = {
   'kimi-k2.6': 'kimi-k3',
@@ -113,7 +113,7 @@ export function chatLeadPolicyRefusal(
 /**
  * Validate a lead-model pick against the Digby seat's pick set AND the
  * instance's model policy. `ok` carries the canonical spec to store. Dynamic
- * imports keep this leaf import-light (crossmodel.service loads it on every
+ * imports keep this leaf import-light (digby.service loads it on every
  * update). Fails CLOSED on a registry error (this is a write gate).
  */
 export async function validateChatLeadPick(pick: string | null | undefined, userId?: string): Promise<ChatLeadVerdict> {
@@ -123,7 +123,7 @@ export async function validateChatLeadPick(pick: string | null | undefined, user
   if (aliased.includes(':')) {
     let reg: (RegistryPolicyFacts & { coding?: boolean }) | null = null;
     try {
-      const { resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+      const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
       reg = await resolveRegistryModel(aliased, userId);
     } catch {
       return { ok: false, reason: 'not_offered' };
@@ -134,7 +134,7 @@ export async function validateChatLeadPick(pick: string | null | undefined, user
   }
   let offered = false;
   try {
-    const { builtInOptionsFor } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { builtInOptionsFor } = await import('../model-endpoints/model-roles.service');
     offered = builtInOptionsFor('chat_orchestrator').includes(aliased);
   } catch {
     return { ok: false, reason: 'not_offered' };
@@ -160,7 +160,7 @@ export async function resolveChatLeadPick(pick: string | null | undefined, userI
 export async function chatLeadBuiltInOptions(): Promise<string[]> {
   if (isSovereignProfile()) return [];
   try {
-    const { builtInOptionsFor } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { builtInOptionsFor } = await import('../model-endpoints/model-roles.service');
     return builtInOptionsFor('chat_orchestrator');
   } catch {
     return ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b'];
@@ -189,7 +189,7 @@ export interface ChatLeadOption {
 export async function listChatLeadOptions(userId?: string): Promise<ChatLeadOption[]> {
   let cards: Array<{ spec: string; name: string; source: 'builtin' | 'registry'; vision: boolean; servable: boolean }> = [];
   try {
-    const { listChatModelCatalog } = await import('../../crossmodel/model-endpoints/model-catalog');
+    const { listChatModelCatalog } = await import('../model-endpoints/model-catalog');
     cards = await listChatModelCatalog();
   } catch {
     return [];
@@ -209,7 +209,7 @@ export async function listChatLeadOptions(userId?: string): Promise<ChatLeadOpti
 /** What an unpinned chat's lead resolves to right now (the "Default" hint), or null. */
 export async function chatLeadSeatModel(): Promise<string | null> {
   try {
-    const { resolveRoleModel } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel } = await import('../model-endpoints/model-roles.service');
     return (await resolveRoleModel('chat_orchestrator')) || null;
   } catch {
     return null;
@@ -228,7 +228,7 @@ export async function chatLeadRunRefusal(spec: string, userId?: string): Promise
   if (!spec.includes(':')) return chatLeadPolicyRefusal(spec, null)?.message ?? null;
   let reg: RegistryPolicyFacts | null = null;
   try {
-    const { resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+    const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
     reg = await resolveRegistryModel(spec, userId);
   } catch {
     return null;

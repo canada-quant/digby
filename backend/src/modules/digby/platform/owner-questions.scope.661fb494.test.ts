@@ -93,7 +93,7 @@ jest.mock('../coding/schedule.service', () => ({
 }));
 
 const mockTelegramSendMessage: jest.Mock = jest.fn(async () => true);
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: (...a: any[]) => mockTelegramSendMessage(...a),
@@ -124,7 +124,7 @@ jest.mock('./loop-metrics.service', () => ({
 }));
 
 // The prompt builders (supervisor.service / project-supervisor.service)
-// statically pull autonomy.service → error-handler + crossmodel.service —
+// statically pull autonomy.service → error-handler + digby.service —
 // mock those boundaries (env.ts would process.exit the jest worker).
 jest.mock('../../../middleware/error-handler', () => ({
   __esModule: true,
@@ -135,7 +135,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn() },
 }));

@@ -212,7 +212,7 @@ describe('authenticate', () => {
     expect(res.cookie).not.toHaveBeenCalled();
   });
 
-  // Regression (2026-07-23 prod 502s): every /api/crossmodel router that opens
+  // Regression (2026-07-23 prod 502s): every /api/digby router that opens
   // with router.use(authenticate) re-runs this middleware while a request falls
   // through to a later router — /coding/* passes 8 of them. res.cookie()
   // appends, so the response accumulated 8 duplicate ~400-byte cm_access

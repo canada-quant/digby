@@ -23,13 +23,13 @@ jest.mock('../../../middleware/error-handler', () => ({
 jest.mock('../platform/folder-tree-ops', () => ({ __esModule: true, relocateFolderChildren: jest.fn() }));
 
 const mockGetProjectSettings = jest.fn(async (): Promise<any> => ({ crossProjectMemory: false }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: (...a: any[]) => mockGetProjectSettings(...(a as [])),
 }));
 
 const mockResolveRegistryModel = jest.fn(async (): Promise<any> => null);
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...(a as [])),
 }));
@@ -44,7 +44,7 @@ jest.mock('./coding-model', () => ({
 // marker in the context store (coding/seat-governance.ts). The store mock answers
 // the marker lookup; `markExplicit` makes the CURRENT stored value a deliberate pick.
 const explicitMarker: { model: string | null } = { model: null };
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (_ns: string[], key: string) => (key === 'codingModelExplicit' && explicitMarker.model ? { model: explicitMarker.model, at: 'x', via: 'settings' } : null)),
   storePut: jest.fn(async () => {}),

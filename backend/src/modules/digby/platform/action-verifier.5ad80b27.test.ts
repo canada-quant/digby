@@ -83,12 +83,12 @@ const LEDGER_DETAIL = 're-ran the Gmail sweep on all four accounts, and updated 
  */
 const INCIDENT_NOTE = `## Sweep status — ledger updated
 
-Re-ran the Gmail sweep on all four accounts, and updated the todo ledger with the results from the directory parse. The compiled list is saved as a file: [allin-targets.md](/api/crossmodel/generated-files/${FILE_ID}/download) — also on your Files page. Meeting booking did not start this run; nothing else is claimed.`;
+Re-ran the Gmail sweep on all four accounts, and updated the todo ledger with the results from the directory parse. The compiled list is saved as a file: [allin-targets.md](/api/digby/generated-files/${FILE_ID}/download) — also on your Files page. Meeting booking did not start this run; nothing else is claimed.`;
 
 /** The run's parts: create_document's RESULT carries the file id (it mints NO receipt). */
 const INCIDENT_PARTS = [
   { type: 'tool_call', name: 'create_document', args: { filename: 'allin-targets.md', content: '…' } },
-  { type: 'tool_result', name: 'create_document', result: `{"ok":true,"file":{"id":"${FILE_ID}","filename":"allin-targets.md","download":"/api/crossmodel/generated-files/${FILE_ID}/download"}}` },
+  { type: 'tool_result', name: 'create_document', result: `{"ok":true,"file":{"id":"${FILE_ID}","filename":"allin-targets.md","download":"/api/digby/generated-files/${FILE_ID}/download"}}` },
 ] as any[];
 
 /** The run's real receipt shape: todo_update executed (todoId 0a7f2a5e…), nothing dispatch-kind. */

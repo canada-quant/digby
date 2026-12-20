@@ -22,7 +22,7 @@ const adminOnly = (req: any, res: any, next: any) => {
 };
 
 // Routes — ALL admin-only (this is the admin user-management module; a normal
-// user edits their OWN profile via /crossmodel profile endpoints, never here).
+// user edits their OWN profile via /digby profile endpoints, never here).
 // PUT /:id accepts `role` + `email`, so leaving it non-admin was a privilege-
 // escalation + account-takeover hole (2026-07-21 pre-launch audit). Every read
 // also exposes all users' PII, so list/get are admin-only too.

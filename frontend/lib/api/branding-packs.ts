@@ -2,7 +2,7 @@
  * Branding-pack admin API (todo 61dc8aaf, Phase 2 Cloud).
  *
  * Mirrors the backend surface in
- * `backend/src/modules/crossmodel/branding/branding-pack.routes.ts`:
+ * `backend/src/modules/digby/branding/branding-pack.routes.ts`:
  *
  *   GET    /digby/admin/branding/packs            list + slots/limits
  *   POST   /digby/admin/branding/packs            create (multipart)

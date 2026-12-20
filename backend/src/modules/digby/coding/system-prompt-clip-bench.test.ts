@@ -44,7 +44,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn() },
 }));
@@ -56,13 +56,13 @@ jest.mock('../../../utils/utility-llm', () => ({
   __esModule: true,
   utilityChat: jest.fn(async () => 'RECAP: explored the repo, edited a.ts, ran tests (green).'),
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 jest.mock('./coding-model', () => {
@@ -80,7 +80,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   noteSeatFallback: jest.fn(),
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike', PROVIDER_REJECTED: 'provider_rejected' },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => undefined),
@@ -102,7 +102,7 @@ jest.mock('./session-credentials', () => ({
   credentialEnvNote: jest.fn(() => ''),
 }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),

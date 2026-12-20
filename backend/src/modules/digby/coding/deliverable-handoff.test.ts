@@ -308,14 +308,14 @@ describe('deliverable shapes (pure)', () => {
     const msg = buildResultMessage({
       sessionTitle: 'DGX B300 deck', sessionId: SESSION, runId: RUN, summary: 'Done.', targetIsParent: true, skippedTooLarge: 1, truncated: 2,
       artifacts: [
-        { name: 'deck/a.pdf', bytes: 1536, url: '/api/crossmodel/files/f1/download', kind: 'file' },
+        { name: 'deck/a.pdf', bytes: 1536, url: '/api/digby/files/f1/download', kind: 'file' },
         { name: 'PR #12', bytes: 0, url: 'https://github.com/o/r/pull/12', kind: 'pr' },
         { name: 'Outline', bytes: 40, url: 'canvas:c1', kind: 'canvas' },
       ],
     });
     expect(msg).toContain('**Result: DGX B300 deck**');
     expect(msg).toContain('Done.');
-    expect(msg).toContain('- [deck/a.pdf](/api/crossmodel/files/f1/download) (1.5 KB)');
+    expect(msg).toContain('- [deck/a.pdf](/api/digby/files/f1/download) (1.5 KB)');
     expect(msg).toContain('- [PR #12](https://github.com/o/r/pull/12)');
     expect(msg).toContain('- Canvas "Outline"');
     expect(msg).toContain('1 file over the size cap');
@@ -410,11 +410,11 @@ describe('runDeliverableHandoff — the DGX deck replay (named)', () => {
     expect(msg.chatId).toBe(PARENT);
     expect(msg.content).toContain('**Result: DGX B300 deck**');
     expect(msg.content).toContain('Built the DGX B300 deck: 12 slides');
-    const links = msg.content.match(/\]\(\/api\/crossmodel\/files\/[^)]+\/download\)/g) ?? [];
+    const links = msg.content.match(/\]\(\/api\/digby\/files\/[^)]+\/download\)/g) ?? [];
     expect(links).toHaveLength(3);
-    expect(msg.content).toContain('[deck/accelerator-dgx-b300-deck.pdf](/api/crossmodel/files/');
-    expect(msg.content).toContain('[deck/accelerator-dgx-b300-deck.pptx](/api/crossmodel/files/');
-    expect(msg.content).toContain('[deck/slides.html](/api/crossmodel/files/');
+    expect(msg.content).toContain('[deck/accelerator-dgx-b300-deck.pdf](/api/digby/files/');
+    expect(msg.content).toContain('[deck/accelerator-dgx-b300-deck.pptx](/api/digby/files/');
+    expect(msg.content).toContain('[deck/slides.html](/api/digby/files/');
     expect(msg.content).toContain('- [PR #12](https://github.com/o/r/pull/12)');
     expect(msg.content).not.toContain('package.json');
     expect(msg.content).not.toContain('old-report');
@@ -433,7 +433,7 @@ describe('runDeliverableHandoff — the DGX deck replay (named)', () => {
       resultMessageId: 'msg-1',
     });
     expect(payload.artifacts).toHaveLength(4);
-    expect(payload.artifacts[0]).toEqual({ name: 'deck/accelerator-dgx-b300-deck.pdf', bytes: PDF.length, url: expect.stringMatching(/^\/api\/crossmodel\/files\/.+\/download$/), kind: 'file' });
+    expect(payload.artifacts[0]).toEqual({ name: 'deck/accelerator-dgx-b300-deck.pdf', bytes: PDF.length, url: expect.stringMatching(/^\/api\/digby\/files\/.+\/download$/), kind: 'file' });
     expect(payload.artifacts[3]).toEqual({ name: 'PR #12', bytes: 0, url: 'https://github.com/o/r/pull/12', kind: 'pr' });
     expect(w.cards).toHaveLength(1);
 
@@ -538,7 +538,7 @@ describe('runDeliverableHandoff — the DGX deck replay (named)', () => {
     const cont = await runDeliverableHandoff(input({ triggerKind: 'schedule', runId: 'run-cont-1111-2222-333333333333' }), w.deps);
     expect(cont).toMatchObject({ posted: true, targetChatId: PARENT, files: 3 });
     expect(w.messages).toHaveLength(1);
-    expect(w.messages[0].content).toContain('[deck/accelerator-dgx-b300-deck.pdf](/api/crossmodel/files/');
+    expect(w.messages[0].content).toContain('[deck/accelerator-dgx-b300-deck.pdf](/api/digby/files/');
     expect(w.metrics[0].meta.trigger).toBe('schedule');
     const hook = await runDeliverableHandoff(input({ triggerKind: 'hook', runId: 'run-hook-1111-2222-333333333333' }), w.deps);
     expect(hook.posted).toBe(true);
@@ -773,8 +773,8 @@ describe('hand-off polish — content dedupe + the per-chat budget (audit CT-1: 
     expect(w.files).toHaveLength(3);
     expect(r.artifacts.map((a) => a.name)).toEqual(['results/judged_scores.json', 'results/publication_dates.json']);
     const row = w.messages.at(-1)!;
-    expect(row.content).toMatch(/- \[results\/publication_dates\.json\]\(\/api\/crossmodel\/files\/file-2\/download\) \([\d.]+ (?:B|KB)\) — unchanged since the last hand-off/);
-    expect(row.content).toMatch(/- \[results\/judged_scores\.json\]\(\/api\/crossmodel\/files\/file-3\/download\) \([\d.]+ (?:B|KB)\)\n/);
+    expect(row.content).toMatch(/- \[results\/publication_dates\.json\]\(\/api\/digby\/files\/file-2\/download\) \([\d.]+ (?:B|KB)\) — unchanged since the last hand-off/);
+    expect(row.content).toMatch(/- \[results\/judged_scores\.json\]\(\/api\/digby\/files\/file-3\/download\) \([\d.]+ (?:B|KB)\)\n/);
     expect(row.content).not.toMatch(/judged_scores\.json\].*unchanged/);
     expect(w.ledgers.get(SESSION)!.files['results/judged_scores.json']).toMatchObject({ sha1: contentSha1(JSON_B), runId: 'run-hour-2' });
     expect(w.ledgers.get(SESSION)!.files['results/publication_dates.json'].runId).toBe(RUN);
@@ -842,12 +842,12 @@ describe('hand-off polish — the Result row leads with the artifacts, the summa
   });
 
   it('buildResultMessage: the Deliverables list comes FIRST, the summary after it', () => {
-    const artifacts = [{ name: 'digby-cohesive-deck.pdf', bytes: 3775, url: '/api/crossmodel/files/f1/download', kind: 'file' as const }];
+    const artifacts = [{ name: 'digby-cohesive-deck.pdf', bytes: 3775, url: '/api/digby/files/f1/download', kind: 'file' as const }];
     const row = buildResultMessage({ sessionTitle: '3-slide 16:9 PDF deck', sessionId: SESSION, runId: RUN, summary: 'Done — deck built.', artifacts, targetIsParent: true });
     const lines = row.split('\n');
     expect(lines[0]).toBe('**Result: 3-slide 16:9 PDF deck**');
     expect(lines[2]).toBe('**Deliverables**');
-    expect(lines[3]).toBe('- [digby-cohesive-deck.pdf](/api/crossmodel/files/f1/download) (3.7 KB)');
+    expect(lines[3]).toBe('- [digby-cohesive-deck.pdf](/api/digby/files/f1/download) (3.7 KB)');
     expect(lines[5]).toBe('Done — deck built.');
     expect(row.indexOf('**Deliverables**')).toBeLessThan(row.indexOf('Done — deck built.'));
   });

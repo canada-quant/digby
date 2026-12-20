@@ -247,7 +247,7 @@ for the session id `meeting:<meeting id>`:
 
 `/v1/action` refuses a `meeting:` session id.
 
-**The backend** (`backend/src/modules/crossmodel/meetings/`). A meeting is a `meetings` row with its
+**The backend** (`backend/src/modules/digby/meetings/`). A meeting is a `meetings` row with its
 transcript in `meeting_transcript_lines` and the agent's settings in `named_agent_meeting_settings`
 (not `named_agents.channelBindings`). A **pump** polls the events, applies them in one transaction
 guarded on the event cursor, writes transcript checkpoints into the meeting conversation (a chat with
@@ -263,7 +263,7 @@ SUP-2 runtime loads the agent for a run.
 
 ## API
 
-All routes are under `/api/crossmodel`, need a signed-in adult account, and are owner-only: a meeting
+All routes are under `/api/digby`, need a signed-in adult account, and are owner-only: a meeting
 or agent you don't own answers `404`. Child accounts get `403` on every route.
 
 | Method | Path | Description |

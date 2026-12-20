@@ -52,7 +52,7 @@ describe('recentGhostTurns (the SEC-6 read)', () => {
   });
 
   it('the window is the transcript window a run’s prompt is built from (context.service HISTORY_FETCH_LIMIT)', () => {
-    const src = readFileSync(path.join(__dirname, '..', '..', 'crossmodel', 'context.service.ts'), 'utf8');
+    const src = readFileSync(path.join(__dirname, '..', 'context.service.ts'), 'utf8');
     expect(src).toContain(`export const HISTORY_FETCH_LIMIT = ${GHOST_STAMP_WINDOW};`);
   });
 });

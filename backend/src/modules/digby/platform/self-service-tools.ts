@@ -54,7 +54,7 @@ async function audit(userId: string, action: string, metadata: Record<string, un
 }
 const isAnon = (ctx: Ctx) => !!ctx.anonymous || !ctx.userId || String(ctx.userId).startsWith('anon');
 async function chatReadable(chatId: string, userId: string): Promise<boolean> {
-  const cm: any = (await import('../../crossmodel/crossmodel.service')).default;
+  const cm: any = (await import('../digby.service')).default;
   const { chatReadAccessGranted } = await import('../chat-agent/chat-gate');
   const r = await cm.getChatAccess(chatId, userId).catch(() => ({ access: 'none', exists: false }));
   return chatReadAccessGranted({ userId, access: r.access, exists: r.exists });
@@ -82,9 +82,9 @@ export async function executeSelfServiceTool(ctx: Ctx, name: SelfServiceToolName
   switch (name) {
     case 'consolidate_memory': {
       if (!ctx.userTurnAt) return out({ ok: false, tool: name, reason: 'no_user_turn', message: 'Memory consolidation runs only from a live user request — a scheduled/automatic run may not rewrite account memory.' });
-      const contextService: any = (await import('../../crossmodel/context.service')).default;
-      const cm: any = (await import('../../crossmodel/crossmodel.service')).default;
-      const moonshot: any = (await import('../../crossmodel/integrations/moonshot.integration')).default;
+      const contextService: any = (await import('../context.service')).default;
+      const cm: any = (await import('../digby.service')).default;
+      const moonshot: any = (await import('../integrations/moonshot.integration')).default;
       const currentFacts = await contextService.getUserMemory(userId);
       const recent = await cm.listChats(userId, 1, 10);
       const titles: string[] = (recent?.chats ?? []).map((c: any) => c.title);
@@ -97,14 +97,14 @@ export async function executeSelfServiceTool(ctx: Ctx, name: SelfServiceToolName
     }
     case 'rebuild_memory': {
       if (!ctx.userTurnAt) return out({ ok: false, tool: name, reason: 'no_user_turn', message: 'A memory rebuild starts only from a live user request.' });
-      const { startUserMemoryRebuild } = await import('../../crossmodel/langgraph/memory.graph');
+      const { startUserMemoryRebuild } = await import('../langgraph/memory.graph');
       const r = await startUserMemoryRebuild(userId);
       if (!r.started) return out({ ok: false, tool: name, reason: r.reason ?? 'refused', message: r.reason === 'already_running' ? 'A rebuild is already running — memory_rebuild_status shows progress.' : 'No past conversations to rebuild from yet.' });
       await audit(userId, 'memory.rebuild', { via: 'tool', chatId: ctx.sessionId, total: r.total });
       return out({ ok: true, tool: name, started: true, total: r.total, message: `Rebuilding memory from ${r.total} past exchange(s) in the background — memory_rebuild_status reports progress.` });
     }
     case 'memory_rebuild_status': {
-      const { getUserMemoryRebuildStatus } = await import('../../crossmodel/langgraph/memory.graph');
+      const { getUserMemoryRebuildStatus } = await import('../langgraph/memory.graph');
       const s = await getUserMemoryRebuildStatus(userId);
       return out({ ok: true, tool: name, ...s, message: s.running ? `Rebuild running: ${s.status?.processed ?? 0}/${s.status?.total ?? 0} exchanges processed.` : s.status ? `Last rebuild finished ${s.status.finishedAt}: ${s.status.factsBefore} → ${s.status.factsAfter ?? '?'} facts${s.status.error ? ` (error: ${s.status.error})` : ''}.` : `No rebuild on record; ${s.facts} facts today.` });
     }
@@ -140,7 +140,7 @@ export async function executeSelfServiceTool(ctx: Ctx, name: SelfServiceToolName
       if (!file || !(await chatReadable(file.chatId, userId))) return out({ ok: false, tool: name, ids: { chatFileId }, reason: 'not_found', message: 'No chat upload you can read matches that id.' });
       const mime = String(file.mimeType || '').split(';')[0].trim().toLowerCase();
       const buffer = Buffer.from(file.data);
-      const tx: any = await import('../../crossmodel/text-extract');
+      const tx: any = await import('../text-extract');
       let text: string;
       try {
         if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml') text = tx.extractPlainText(buffer);

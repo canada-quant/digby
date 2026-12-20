@@ -27,7 +27,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 const mockUtilityChat = jest.fn(async (..._a: any[]) => '');
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: (...a: any[]) => (mockUtilityChat as any)(...a) }));
 const mockFileFeedbackTicket = jest.fn(async (..._a: any[]) => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a) }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a) }));
 jest.mock('./supervisor-state.service', () => ({
   __esModule: true,
   appendVerifierRefutation: jest.fn(async () => {}),
@@ -39,7 +39,7 @@ import {
   gateLlmClaimShapes, guardMachineWakeFinalAnswer, renderObserveOnlyAnnotation, ACTION_GUARD_ANNOTATION_HEADER,
   REDACTED_CLAIM_LINE, ownerNoteNoEditDisabled, claimShapeGateDisabled,
 } from './action-verifier';
-import { redactGuardChrome } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChrome } from '../guard-chrome-redact';
 
 const CHAT = '41bd202a-7152-437e-bf4b-a097981692b1'; // Schooltime project supervisor
 const USER = '83e4fbf9-e18c-42f1-9bf7-7a99caf9d9c4';

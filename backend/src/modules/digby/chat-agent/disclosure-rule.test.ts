@@ -5,7 +5,7 @@
  * unified framework").
  */
 import { ADMIN_DISCLOSURE_NOTE, CODING_DISCLOSURE_RULE, DISCLOSURE_RULE_BLOCK, KID_DISCLOSURE_LINE, disclosureSectionFor } from './disclosure-rule';
-import { buildKidSystemPrompt } from '../../crossmodel/integrations/qwen-kid.integration';
+import { buildKidSystemPrompt } from '../integrations/qwen-kid.integration';
 
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 

@@ -42,7 +42,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
     TOOL_ARG_RUNAWAY_GUARD: 'tool_arg_runaway_guard',
   },
 }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({ resolveRegistryModel: jest.fn() }));
+jest.mock('../model-endpoints/model-endpoints.service', () => ({ resolveRegistryModel: jest.fn() }));
 
 import axios from 'axios';
 import logger from '../../../utils/logger';

@@ -180,14 +180,14 @@ describe('f95e1e30 (2) — detection: the flag is derived, value-free, owner-onl
     expect(annotateCredentialPaste(row, { ownerViewer: true })).toBe(metadata);
   });
 
-  // Review coverage hole: the two READ SEAMS (crossmodel.service.ts,
+  // Review coverage hole: the two READ SEAMS (digby.service.ts,
 // coding.controller.ts) gate the flag on the caller owning the chat. Nothing
 // pinned that — the `ownerOnly` gate could have been deleted with every value
 // test still green. Pin the WIRING at both seams.
   it('the READ SEAMS gate the flag on the caller owning the chat', () => {
     const fs = require('node:fs');
     const path = require('node:path');
-    const svc = fs.readFileSync(path.resolve(__dirname, '../../crossmodel/crossmodel.service.ts'), 'utf8');
+    const svc = fs.readFileSync(path.resolve(__dirname, '../digby.service.ts'), 'utf8');
     const ctl = fs.readFileSync(path.resolve(__dirname, '../coding/coding.controller.ts'), 'utf8');
     // Plain transcript: both getChatById branches gate on owner access.
     expect(svc).toContain("if (access === 'owner') messages = messages.map(annotateMessageCredentialPaste);");

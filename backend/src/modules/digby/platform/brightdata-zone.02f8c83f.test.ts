@@ -579,7 +579,7 @@ describe('8. a stale zone rejection never outlives the fix', () => {
 describe('6. direct tier — a 200-with-empty-body zone rejection is NEVER "no results"', () => {
   const loadDirect = () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    return require('../../crossmodel/brightdata-direct');
+    return require('../brightdata-direct');
   };
 
   beforeEach(() => {
@@ -643,7 +643,7 @@ describe('6. direct tier — a 200-with-empty-body zone rejection is NEVER "no r
     // Read the leaf through the SAME (post-resetModules) module graph the tier
     // loaded, so this asserts the real wiring rather than a stale copy.
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { lastZoneFailure: freshLastZoneFailure } = require('./search-config-state');
+    const { lastZoneFailure: freshLastZoneFailure } = require('../platform/search-config-state');
     expect(freshLastZoneFailure()).toMatchObject({ zone: 'web_unlocker1', code: ZONE_NOT_FOUND_CODE });
   });
 
@@ -660,7 +660,7 @@ describe('6. direct tier — a 200-with-empty-body zone rejection is NEVER "no r
 
     expect(onMiss.mock.calls[0][0].class).toBe('upstream_client_10030');
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { lastZoneFailure: freshLastZoneFailure } = require('./search-config-state');
+    const { lastZoneFailure: freshLastZoneFailure } = require('../platform/search-config-state');
     expect(freshLastZoneFailure()).toBeNull(); // not a zone problem — never recorded as one
   });
 

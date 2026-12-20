@@ -19,6 +19,8 @@ useDefault = true
 description = "Reviewed placeholders: test fixtures proving the redaction code works."
 paths = [
   # Backend test suites that deliberately contain fake credentials as inputs.
+  # Match `(?:crossmodel|digby)` so `gitleaks --all` continues covering pre-rename
+  # history commits alongside the renamed `modules/digby/` files at HEAD.
   '''^backend/src/modules/(?:crossmodel|digby)/platform/secret-scan\.test\.ts$''',
   '''^backend/src/modules/(?:crossmodel|digby)/platform/secret-handoff-tools\.test\.ts$''',
   '''^backend/src/modules/(?:crossmodel|digby)/platform/secret-vault-advisories\.[0-9a-f]+\.test\.ts$''',

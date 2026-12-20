@@ -58,7 +58,7 @@ import {
   buildOpenOwnerAsksBlock, buildOpenOwnerAsksWake, renderOpenOwnerAsksBlock, hasSupervisorReplyAfter, findSupervisorReplyAfter,
   rewakeForUnansweredOwnerAsk, renderOwnerAskRewakePrompt, OPEN_OWNER_ASKS_HEADER, OPEN_OWNER_ASKS_MAX_ROWS, OWNER_ASK_REWAKE_KEY,
 } from './owner-asks';
-import { isSupervisorReplyRow, hasFinalizeStamp, isOwnerOrigin } from '../../crossmodel/fleet/supervisor-reply-row';
+import { isSupervisorReplyRow, hasFinalizeStamp, isOwnerOrigin } from '../fleet/supervisor-reply-row';
 import { EMPTY_RUN_FALLBACK_NOTE } from '../coding/harness-error-notes';
 
 const NOW = new Date('2026-09-27T16:00:00Z');

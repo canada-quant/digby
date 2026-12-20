@@ -9,7 +9,7 @@
  * until the heartbeat zombie guard noticed the missing row on its next
  * 2.5-minute beat.
  *
- * The fix, delete side: every delete path (crossmodel.service deleteChat,
+ * The fix, delete side: every delete path (digby.service deleteChat,
  * platform.service deleteProject, coding.controller deleteProject,
  * coding-data deleteCodingProjectData / deleteCodingChatData) calls this guard
  * BEFORE its rows go. It asks each live executor to stop at its next step

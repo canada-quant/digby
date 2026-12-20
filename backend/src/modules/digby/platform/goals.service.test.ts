@@ -73,7 +73,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 }));
 
 // folder-inheritance (real, for the access mirror) pulls context-store — mock it.
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),

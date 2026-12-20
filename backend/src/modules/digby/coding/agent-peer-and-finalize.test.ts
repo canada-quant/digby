@@ -33,13 +33,13 @@ jest.mock('../../../config/redis', () => ({
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
   redisSubscriber: { subscribe: jest.fn(), on: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 jest.mock('../platform/loop-metrics.service', () => ({
@@ -49,7 +49,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   noteSeatFallback: jest.fn(),
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike' },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => undefined),
@@ -66,8 +66,8 @@ jest.mock('./chat-python-sandbox', () => ({
   ...jest.requireActual('./chat-python-sandbox'),
   chatPythonSandboxAvailable: jest.fn(async () => true),
 }));
-jest.mock('../../crossmodel/work-sync/work-sync-config', () => ({
-  ...jest.requireActual('../../crossmodel/work-sync/work-sync-config'),
+jest.mock('../work-sync/work-sync-config', () => ({
+  ...jest.requireActual('../work-sync/work-sync-config'),
   workSyncAvailable: jest.fn(() => true),
 }));
 
@@ -88,9 +88,9 @@ jest.mock('./coding-model', () => {
   };
 });
 
-import { codeInterpreterOffer } from '../../crossmodel/code-interpreter';
-import { notesToolsOffered } from '../../crossmodel/notes/note-tools';
-import { workFilesToolOffered } from '../../crossmodel/work-sync/work-files-tool';
+import { codeInterpreterOffer } from '../code-interpreter';
+import { notesToolsOffered } from '../notes/note-tools';
+import { workFilesToolOffered } from '../work-sync/work-files-tool';
 import { runChatPeer, runCodingAgent } from './agent';
 import { chatProfile } from './agent-profiles';
 

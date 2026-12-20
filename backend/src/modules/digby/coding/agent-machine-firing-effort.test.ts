@@ -59,7 +59,7 @@ jest.mock('./datetime-context', () => ({
   buildCodingClockNote: jest.fn(() => ''),
   buildChatWakeClockNote: jest.fn(() => ""),
 }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => 'tok') }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => 'tok') }));
 jest.mock('./container.service', () => ({
   __esModule: true,
   ensureSessionContainer: jest.fn(async () => null),
@@ -110,7 +110,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 
 // verify-state's real module (kept for the kill-switch reader) imports the
 // context store — stub it so nothing reaches Prisma.
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -147,41 +147,41 @@ jest.mock('./reflection', () => ({
   consultCrossCheckerOnStreak: jest.fn(async () => null),
   fileStreakInvestigation: jest.fn(async () => undefined),
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
-  ...(jest.requireActual('../../crossmodel/feedback/feedback.service')),
+  ...(jest.requireActual('../feedback/feedback.service')),
   fileFeedbackTicket: jest.fn(async () => ({})),
 }));
 
 // Integration wrapper modules pulled in transitively via tools → platform-tools
 // (same base set as agent-verify-reflection.test.ts — they must never load for real).
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   resolveGoogleAccount: jest.fn(), getGmailMessages: jest.fn(), getGmailMessage: jest.fn(),
   getGmailAttachment: jest.fn(), getCalendarEvents: jest.fn(), listDriveFiles: jest.fn(),
   getDocContent: jest.fn(), getSheetData: jest.fn(),
 }));
-jest.mock('../../crossmodel/slack/slack-mcp', () => ({
+jest.mock('../slack/slack-mcp', () => ({
   searchMessages: jest.fn(), listChannels: jest.fn(), getChannelHistory: jest.fn(),
 }));
-jest.mock('../../crossmodel/asana/asana-mcp', () => ({
+jest.mock('../asana/asana-mcp', () => ({
   searchTasks: jest.fn(), listMyTasks: jest.fn(), listProjects: jest.fn(),
 }));
-jest.mock('../../crossmodel/x/x-mcp', () => ({
+jest.mock('../x/x-mcp', () => ({
   search: jest.fn(), getUserProfile: jest.fn(), getTrends: jest.fn(),
 }));
-jest.mock('../../crossmodel/xero/xero-mcp', () => ({
+jest.mock('../xero/xero-mcp', () => ({
   getOrganisation: jest.fn(), getContacts: jest.fn(), getInvoices: jest.fn(),
 }));
-jest.mock('../../crossmodel/plaid/plaid-mcp', () => ({
+jest.mock('../plaid/plaid-mcp', () => ({
   getAccounts: jest.fn(), getBalances: jest.fn(), getTransactions: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({
+jest.mock('../imessage/imessage.service', () => ({
   getPrimaryAgent: jest.fn(), isOnline: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 

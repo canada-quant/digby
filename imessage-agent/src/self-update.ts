@@ -3,7 +3,7 @@
  * updated automatically": three Macs sat on 0.6.3 below the 0.7.0 floor for
  * days after 0.7.3 shipped because NOTHING told an old agent a release existed).
  *
- * Contract with the backend (backend/src/modules/crossmodel/imessage/
+ * Contract with the backend (backend/src/modules/digby/imessage/
  * agent-release.ts): every poll (and pair) response may carry an additive
  * `update` block { version, url, sha256, notes? } — present ONLY when this
  * agent is strictly older than the release. This module decides whether to

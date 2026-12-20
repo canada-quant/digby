@@ -19,17 +19,17 @@ jest.mock('../../../utils/logger', () => ({
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), setEx: jest.fn(), del: jest.fn() } }));
 // Heavy leaf deps of chat-context.ts (imported at module load via
 // datetime-context.ts) — mocked so the import never reaches config/env.
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(),
   retrieveCrossProjectChunks: jest.fn(),
   buildContextBlock: jest.fn(),
   buildCrossProjectBlock: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));

@@ -137,11 +137,11 @@ The card links back to Account → Approvals so you can change the rule.
 
 ## For developers
 
-The API is `GET`/`POST /api/crossmodel/action-rules` and
-`GET`/`PATCH`/`DELETE /api/crossmodel/action-rules/:id`, scoped to the signed-in
+The API is `GET`/`POST /api/digby/action-rules` and
+`GET`/`PATCH`/`DELETE /api/digby/action-rules/:id`, scoped to the signed-in
 user (child accounts get 403). An instance admin sets the instance policy as
 the system setting `action_rules_policy`, a JSON value such as
 `{"allowRules": false, "floors": {"email_send": "ask"}}`, through
-`PUT /api/crossmodel/admin/settings/action_rules_policy`. A change takes effect
+`PUT /api/digby/admin/settings/action_rules_policy`. A change takes effect
 within a minute. Unknown categories and values other than `ask` or `handoff`
 in `floors` are ignored, so a typo never loosens anything.

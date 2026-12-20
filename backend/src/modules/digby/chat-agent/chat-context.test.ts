@@ -44,17 +44,17 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 
 // Heavy leaf deps — mocked so the import never reaches config/env. The functions
 // under test don't call them, but chat-context.ts imports them at module load.
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(),
   retrieveCrossProjectChunks: jest.fn(),
   buildContextBlock: jest.fn(),
   buildCrossProjectBlock: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));
@@ -80,7 +80,7 @@ import {
 import {
   INTEGRATION_STATUS_CACHE_KEY,
   INTEGRATION_STATUS_CACHE_TTL,
-} from '../../crossmodel/langgraph/integration-status-cache';
+} from '../langgraph/integration-status-cache';
 import { listShellCredentialNames } from '../coding/credentials.service';
 import logger from '../../../utils/logger';
 

@@ -149,7 +149,7 @@ export function parseAgentSendHeader(content: string | null | undefined): AgentS
 
 /**
  * Machine STAMP origins for rows of ANY role — byte-parity with the backend's
- * noise set (backend/src/modules/crossmodel/fleet/fleet.service.ts
+ * noise set (backend/src/modules/digby/fleet/fleet.service.ts
  * MACHINE_ORIGINS, :125): the set the fleet thread's retro-classifier uses to
  * mark noise rows, assistant rows included. Deliberately NARROWER than
  * SYSTEM_ORIGINS: an 'attention-watchdog'/'orphan-recovery'/'heartbeat' stamp
@@ -428,7 +428,7 @@ const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.tr
 
 /**
  * Byte-parity with the backend's TIMING_MAX_LANES
- * (backend/src/modules/crossmodel/fleet/project-status.service.ts): the
+ * (backend/src/modules/digby/fleet/project-status.service.ts): the
  * timing strip lists at most this many lanes, running ones first. A lane list
  * SHORTER than this is complete. If the backend cap changes, this MUST change
  * with it or the older-row lane reconciliation in normalizeProjectStatus

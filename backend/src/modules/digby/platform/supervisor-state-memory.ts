@@ -34,7 +34,7 @@ import { createHash } from 'crypto';
 import logger from '../../../utils/logger';
 import type { SupervisorDirective, SupervisorStateDoc } from './supervisor-state.service';
 import type { KpiView } from './kpi-of-record';
-import { memClear, memDeleteRefs, memListRefs, memReplaceRef, memSearch, memStore, type MemHit, type MemItem, type MemScope } from '../../crossmodel/memory/unified-memory.service';
+import { memClear, memDeleteRefs, memListRefs, memReplaceRef, memSearch, memStore, type MemHit, type MemItem, type MemScope } from '../memory/unified-memory.service';
 
 /** digby_memory source tag for embedded supervisor-state rows. */
 export const SUPERVISOR_STATE_MEM_SOURCE = 'supervisor_state';

@@ -390,7 +390,7 @@ export function checkCommandWorkspaceScopeLegacy(command: string, scope: Workspa
 // string handed to a LOCAL shell (bash/sh … -c, `bash <<EOF`, eval, a "$(…)"
 // command substitution) is still read as shell; interpreter CODE (python -c,
 // `python3 - <<PY`, node -e …) is judged for absolute workspace paths and
-// path-shaped string literals ('..', '../../crossmodel/x') against the simulated cwd; any
+// path-shaped string literals ('..', '../x') against the simulated cwd; any
 // other DATA (cat / tee bodies, commit messages, a runner script's arguments)
 // is judged for absolute references under the workspace root only.
 // Kill switch WORKSPACE_GUARD_DATA_AWARE_DISABLED=1 (read per call) restores

@@ -50,7 +50,7 @@ jest.mock('./supervisor.service', () => ({
 
 const mockLatestStatus: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockHourly: jest.Mock = jest.fn(() => true);
-jest.mock('../../crossmodel/fleet/project-status.service', () => ({
+jest.mock('../fleet/project-status.service', () => ({
   __esModule: true,
   getLatestProjectStatus: (...a: any[]) => mockLatestStatus(...a),
   projectStatusHourlyEnabled: () => mockHourly(),

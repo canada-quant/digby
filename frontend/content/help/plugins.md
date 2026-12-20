@@ -235,8 +235,8 @@ for child accounts):
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/crossmodel/admin/plugins` | A fresh scan of the directory and each plugin's status, hooks and tools. |
-| PUT | `/api/crossmodel/admin/plugins/:name` | Body `{ "enabled": true }` or `{ "enabled": false }`. `404` unknown plugin, `400` invalid or failing to load, `409` plugins are off on this server. |
+| GET | `/api/digby/admin/plugins` | A fresh scan of the directory and each plugin's status, hooks and tools. |
+| PUT | `/api/digby/admin/plugins/:name` | Body `{ "enabled": true }` or `{ "enabled": false }`. `404` unknown plugin, `400` invalid or failing to load, `409` plugins are off on this server. |
 
 The enable list is stored in the instance context store (no database migration).
 

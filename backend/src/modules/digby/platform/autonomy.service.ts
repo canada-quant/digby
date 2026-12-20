@@ -50,7 +50,7 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
-import crossModelService from '../../crossmodel/crossmodel.service';
+import digbyService from '../digby.service';
 import { isFullChatIdShape, nearMatchChatId, NEAR_MATCH_PREFIX_CHARS } from './chat-id-near-match';
 
 /**
@@ -162,7 +162,7 @@ export function describeCallerSchedules(candidates: CallerScheduleCandidate[]): 
  * 8-char idiom ("cec340f2", "daee2916") — the scope checks below looked the
  * target up with findUnique on that prefix, got null, and telemetered
  * 'foreign_owner' (17 refusals from 9 lanes in one day, ALL same-owner). The
- * executor did NOT resolve it either (crossmodel.service getChatById is an
+ * executor did NOT resolve it either (digby.service getChatById is an
  * exact lookup) — the same change added platform.service
  * resolveOwnedChatIdPrefix in front of sendChatMessage / scheduleChatRun
  * (platform-tools.ts) so the gate and the tool agree on the very id the tool
@@ -392,7 +392,7 @@ export async function setChatAutonomy(opts: {
   if (!chatId) throw new AppError(400, 'chatId is required');
 
   // Owner-only (mirrors platform.service.scheduleChatRun's access check).
-  const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
+  const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists) throw new AppError(404, 'Chat not found');
   if (access !== 'owner') {
     throw new AppError(access === 'none' ? 404 : 403,

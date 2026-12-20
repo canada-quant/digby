@@ -36,7 +36,7 @@ const mockArchiveChat: jest.Mock = jest.fn(async () => ({ id: 's1', archived: tr
 jest.mock('../platform/platform.service', () => ({ archiveChat: (...a: any[]) => mockArchiveChat(...a) }));
 const mockRememberLaneRestore: jest.Mock = jest.fn(async () => {});
 jest.mock('../platform/lane-family-facts', () => ({ __esModule: true, ...jest.requireActual('../platform/lane-family-facts'), rememberLaneRestore: (...a: any[]) => mockRememberLaneRestore(...a) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
+jest.mock('../github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
 jest.mock('./workspace.service', () => ({
   removeWorktree: jest.fn(async () => {}), removeSessionEnv: jest.fn(async () => {}), git: jest.fn(), worktreePath: jest.fn(),
 }));
@@ -72,7 +72,7 @@ jest.mock('../platform/archived-target-retire', () => ({
 jest.mock('./credentials.service', () => ({
   listCredentials: jest.fn(), upsertCredential: jest.fn(), deleteCredential: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: jest.fn() }));
+jest.mock('../memory/context-store', () => ({ storeGet: jest.fn() }));
 const mockStopSessionContainer: jest.Mock = jest.fn(async () => {});
 jest.mock('./container.service', () => ({ stopSessionContainer: (...a: any[]) => mockStopSessionContainer(...a), removeSandboxHome: jest.fn(async () => {}) }));
 jest.mock('./worktree-snapshot.service', () => ({ __esModule: true, deleteWorktreeSnapshot: jest.fn(async () => {}) }));

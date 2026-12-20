@@ -60,7 +60,7 @@ describe('the footnote header is the W1-4 annotation header (guard-chrome-redact
   it('matches action-verifier ACTION_GUARD_ANNOTATION_HEADER and is listed in guard-chrome-redact TRAILING_NOTE_HEADERS', () => {
     const av = fs.readFileSync(path.join(__dirname, 'action-verifier.ts'), 'utf8');
     expect(av).toContain(`export const ACTION_GUARD_ANNOTATION_HEADER = '${UNVERIFIED_FOOTNOTE_HEADER}';`);
-    const redact = fs.readFileSync(path.join(__dirname, '..', '..', 'crossmodel', 'guard-chrome-redact.ts'), 'utf8');
+    const redact = fs.readFileSync(path.join(__dirname, '..', 'guard-chrome-redact.ts'), 'utf8');
     expect(redact).toContain(`'${UNVERIFIED_FOOTNOTE_HEADER}',`);
   });
 });

@@ -33,7 +33,7 @@ jest.mock('../../../utils/logger', () => ({
 // In-memory context store (the digest queue + the per-question economy marker).
 const mockStore = new Map<string, { value: any; createdAt: Date }>();
 const mockStoreKey = (ns: string[], key: string) => `${ns.join(':')}|${key}`;
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: async (ns: string[], key: string) => mockStore.get(mockStoreKey(ns, key))?.value ?? null,
   storeGetMany: async (ns: string[], keys: string[]) => {
@@ -61,7 +61,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 }));
 
 const mockTelegramSendMessage: jest.Mock = jest.fn(async () => true);
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: (...a: any[]) => mockTelegramSendMessage(...a),
@@ -82,7 +82,7 @@ jest.mock('./supervisor-state.service', () => ({ __esModule: true, appendAnswere
 jest.mock('./goals.service', () => ({ __esModule: true, unblockOwnerGatedItems: async () => ({ todos: 0, goals: 0 }) }));
 
 const mockNotify = jest.fn(async (_userId: string, _event: unknown) => ({ sent: 1, pruned: 0, failed: 0 }));
-jest.mock('../../crossmodel/push/web-push.service', () => ({ __esModule: true, notifyWebPush: (u: string, e: unknown) => mockNotify(u, e) }));
+jest.mock('../push/web-push.service', () => ({ __esModule: true, notifyWebPush: (u: string, e: unknown) => mockNotify(u, e) }));
 
 import { flagOwnerQuestion, surfaceTriagedOwnerQuestions } from './owner-questions';
 

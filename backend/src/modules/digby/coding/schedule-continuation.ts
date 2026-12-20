@@ -347,7 +347,7 @@ export async function appendTerminalStopNotice(prompt: string, label: string): P
   try {
     const refs = extractTicketRefs(prompt);
     if (!refs.length) return prompt;
-    const { getFeedbackTicketById } = await import('../../crossmodel/feedback/feedback.service');
+    const { getFeedbackTicketById } = await import('../feedback/feedback.service');
     const closedRefs: ClosedTicketRef[] = [];
     const seenTicketIds = new Set<string>();
     for (const ref of refs) {

@@ -95,14 +95,14 @@ describe('supervisor chat → the platform repository project index', () => {
       isSupervisorChat: jest.fn(async () => true),
       listRepoProjects: jest.fn(async () => projects),
       readState: jest.fn(async (id: string) => states[id] ?? null),
-      search: jest.fn(async () => [{ ref: 'frontend/app/crossmodel/GhostToggle.tsx', content: 'export function GhostToggle()' }]),
+      search: jest.fn(async () => [{ ref: 'frontend/app/digby/GhostToggle.tsx', content: 'export function GhostToggle()' }]),
     });
     const r = await runCodeSemanticSearch(chatCaller(), 'composer ghost toggle', d, { freshness: true });
     expect(d.search).toHaveBeenCalledWith('p-plat-main', 'composer ghost toggle', 8);
     expect(r).toMatchObject({ hits: 1, scope: 'platform', searchedProjectId: 'p-plat-main' });
     expect(r.text).toContain('searched the platform repository\'s code index — project "crossmodel"');
     expect(r.text).toContain('index of digby/session-1234@1a2b3c4, synced 2h ago');
-    expect(r.text).toContain('[1] frontend/app/crossmodel/GhostToggle.tsx');
+    expect(r.text).toContain('[1] frontend/app/digby/GhostToggle.tsx');
   });
 
   it('a platform project with no index state answers platform_unindexed (nothing searched)', async () => {

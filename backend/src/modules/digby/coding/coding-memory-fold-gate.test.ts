@@ -16,7 +16,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 
 const mockStoreGet: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockStorePut: jest.Mock = jest.fn(async (..._a: any[]): Promise<void> => {});
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
@@ -33,13 +33,13 @@ jest.mock('../../../config/database', () => ({
     runJournalEntry: { create: (...a: any[]) => mockJournalCreate(...a), findMany: jest.fn(async () => []) },
   },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({ __esModule: true, embedTexts: jest.fn(), rerankTexts: jest.fn() }));
+jest.mock('../rag.service', () => ({ __esModule: true, embedTexts: jest.fn(), rerankTexts: jest.fn() }));
 jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { MEMORY_SHRUNK: 'memory_shrunk', DECISION_GATE: 'decision_gate' },
 }));
-jest.mock('../../crossmodel/memory/memory-audit', () => ({
+jest.mock('../memory/memory-audit', () => ({
   // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
   // keeps these suites off the real module's import graph.
   noExtractionLegServed: (m: any) => !m?.leg,

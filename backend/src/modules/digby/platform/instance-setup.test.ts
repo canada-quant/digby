@@ -74,8 +74,8 @@ describe('instance URL helpers', () => {
     expect(instancePublicUrl({} as NodeJS.ProcessEnv)).toBeNull();
   });
   it('oauthRedirectUri derives the callback from the public URL', () => {
-    expect(oauthRedirectUri('google', SELFHOST)).toBe('https://digby.example.test/api/crossmodel/google/callback');
-    expect(oauthRedirectUri('github', PROD)).toBe('https://digby.ai/api/crossmodel/github/callback');
+    expect(oauthRedirectUri('google', SELFHOST)).toBe('https://digby.example.test/api/digby/google/callback');
+    expect(oauthRedirectUri('github', PROD)).toBe('https://digby.ai/api/digby/github/callback');
     expect(oauthRedirectUri('x', {} as NodeJS.ProcessEnv)).toBeNull();
   });
   it('instanceSiteLabel is the host users know, digby.ai when unknown', () => {
@@ -96,8 +96,8 @@ describe('computeInstanceSetup — integrations', () => {
     const none = feature(SELFHOST, 'google');
     expect(none).toMatchObject({ state: 'missing', configured: false });
     expect(none.missing).toEqual(expect.arrayContaining(['GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET', 'GOOGLE_TOKEN_ENCRYPTION_KEY', 'GOOGLE_MCP_API_KEY']));
-    expect(none.redirectUri).toBe('https://digby.example.test/api/crossmodel/google/callback');
-    expect(none.hint).toContain('Callback URL to register: https://digby.example.test/api/crossmodel/google/callback');
+    expect(none.redirectUri).toBe('https://digby.example.test/api/digby/google/callback');
+    expect(none.hint).toContain('Callback URL to register: https://digby.example.test/api/digby/google/callback');
   });
   it('GitHub: the pasted-token path needs only the encryption key (partial, configured), an OAuth app makes it ready', () => {
     const pat = feature({ ...SELFHOST, GITHUB_TOKEN_ENCRYPTION_KEY: 'k', GITHUB_MCP_API_KEY: 'm' }, 'github');
@@ -114,7 +114,7 @@ describe('computeInstanceSetup — integrations', () => {
     expect(feature({ ...SELFHOST, MS_GRAPH_CLIENT_ID: 'test-client-id' }, 'microsoft')).toMatchObject({ configured: false, missing: ['GOOGLE_TOKEN_ENCRYPTION_KEY'] });
     const f = feature({ ...SELFHOST, MS_GRAPH_CLIENT_ID: 'test-client-id', GOOGLE_TOKEN_ENCRYPTION_KEY: 'k' }, 'microsoft');
     expect(f).toMatchObject({ configured: true, state: 'ready', oauth: true });
-    expect(String(f.redirectUri)).toMatch(/\/api\/crossmodel\/microsoft\/callback$/);
+    expect(String(f.redirectUri)).toMatch(/\/api\/digby\/microsoft\/callback$/);
     expect(feature({ ...SELFHOST, MS_GRAPH_CLIENT_ID: 'x', GOOGLE_TOKEN_ENCRYPTION_KEY: 'k', MS_GRAPH_REDIRECT_URI: 'https://custom.example/ms' }, 'microsoft').redirectUri).toBe('https://custom.example/ms');
   });
   it('a redirect-URI override is used verbatim', () => {
@@ -182,19 +182,19 @@ describe('computeInstanceSetup — instance, web, messaging, coding', () => {
   it('Telegram needs the three vars and an https URL; the note carries the webhook command for THIS instance', () => {
     const tg = feature({ ...SELFHOST, TELEGRAM_BOT_TOKEN: 'a', TELEGRAM_BOT_USERNAME: 'b', TELEGRAM_WEBHOOK_SECRET: 'c' }, 'telegram');
     expect(tg.state).toBe('ready');
-    expect(tg.note).toContain('url=https://digby.example.test/api/crossmodel/telegram/webhook');
+    expect(tg.note).toContain('url=https://digby.example.test/api/digby/telegram/webhook');
     expect(feature({ ...SELFHOST, SELFHOST_PUBLIC_URL: 'http://lan:8080', COOKIE_SECURE: 'false', TELEGRAM_BOT_TOKEN: 'a', TELEGRAM_BOT_USERNAME: 'b', TELEGRAM_WEBHOOK_SECRET: 'c' }, 'telegram').state).toBe('partial');
     expect(feature(SELFHOST, 'telegram').missing).toEqual(['TELEGRAM_BOT_TOKEN', 'TELEGRAM_BOT_USERNAME', 'TELEGRAM_WEBHOOK_SECRET']);
   });
   it('telegram is only READY once the webhook probe says it is registered; unprobed keeps the pre-probe row', () => {
     const bot = { ...SELFHOST, TELEGRAM_BOT_TOKEN: 'a', TELEGRAM_BOT_USERNAME: 'b', TELEGRAM_WEBHOOK_SECRET: 'c' };
     expect(feature(bot, 'telegram').state).toBe('ready'); // not probed (production path)
-    expect(feature(bot, 'telegram', { telegramWebhook: { registered: true, url: 'https://digby.example.test/api/crossmodel/telegram/webhook' } })).toMatchObject({ state: 'ready', configured: true });
+    expect(feature(bot, 'telegram', { telegramWebhook: { registered: true, url: 'https://digby.example.test/api/digby/telegram/webhook' } })).toMatchObject({ state: 'ready', configured: true });
     const unregistered = feature(bot, 'telegram', { telegramWebhook: { registered: false, url: null } });
     expect(unregistered.state).toBe('partial');
     expect(unregistered.configured).toBe(true);
     expect(unregistered.summary).toMatch(/register the webhook once/);
-    expect(feature(bot, 'telegram', { telegramWebhook: { registered: false, url: 'https://digby.ai/api/crossmodel/telegram/webhook' } }).summary).toContain('currently points at https://digby.ai/api/crossmodel/telegram/webhook');
+    expect(feature(bot, 'telegram', { telegramWebhook: { registered: false, url: 'https://digby.ai/api/digby/telegram/webhook' } }).summary).toContain('currently points at https://digby.ai/api/digby/telegram/webhook');
     expect(feature(bot, 'telegram', { telegramWebhook: null }).state).toBe('partial');
     expect(feature(bot, 'telegram', { telegramWebhook: null }).summary).toMatch(/could not verify/);
     expect(feature(bot, 'telegram').note).toContain('getWebhookInfo');
@@ -313,7 +313,7 @@ describe('redactSetupForViewer', () => {
     // model ids and the registered webhook are admin-only facts
     const rich = redactSetupForViewer(computeInstanceSetup(
       { ...SELFHOST, TELEGRAM_BOT_TOKEN: 'a', TELEGRAM_BOT_USERNAME: 'b', TELEGRAM_WEBHOOK_SECRET: 'c' },
-      { seats: [{ key: 'chat_orchestrator', persona: 'Digby', effective: 'exampleorg-litellm:api-anthropic-claude-fable-5-1', servable: true }], telegramWebhook: { registered: false, url: 'https://digby.ai/api/crossmodel/telegram/webhook' } },
+      { seats: [{ key: 'chat_orchestrator', persona: 'Digby', effective: 'exampleorg-litellm:api-anthropic-claude-fable-5-1', servable: true }], telegramWebhook: { registered: false, url: 'https://digby.ai/api/digby/telegram/webhook' } },
     ));
     expect(JSON.stringify(rich)).not.toMatch(/exampleorg-litellm|kimi-k3|points at/);
     // the viewer keeps the OAuth fact (the GitHub card picks the token path from it)

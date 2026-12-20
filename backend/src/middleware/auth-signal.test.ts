@@ -171,7 +171,7 @@ describe('baseline-IP retune (FO retune, 2026-10-14 — ALB AZ nodes are the acc
     await flush();
     expect(mockedLogger.error).not.toHaveBeenCalled();
 
-    const sample = { path: '/api/crossmodel/news', method: 'GET' };
+    const sample = { path: '/api/digby/news', method: 'GET' };
     mockGet.mockResolvedValueOnce(JSON.stringify(sample));
     mockIncr.mockResolvedValue(300);
     recordInvalidTokenSignal(BASELINE_IP, 'error-handler', sample);
@@ -182,7 +182,7 @@ describe('baseline-IP retune (FO retune, 2026-10-14 — ALB AZ nodes are the acc
     expect(line).toContain('ip=10.0.0.12');
     expect(line).toContain('(baseline-IP tripwire)');
     expect(line).toContain('caller='); // the caller render survives the retune
-    expect(line).toContain('/api/crossmodel/news');
+    expect(line).toContain('/api/digby/news');
     // The caller-sample STORE also ran exactly as today (monitoring loses nothing).
     expect(mockSet).toHaveBeenCalledWith('auth:invalid_token:10.0.0.12:sample', JSON.stringify(sample), { EX: 3600 });
   });

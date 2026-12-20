@@ -76,7 +76,7 @@ import { scheduleArmOwnerAuthored } from '../coding/schedule-provenance';
 import { ledgerToolMachineTriggered } from './goal-outcome';
 import * as platform from './platform.service';
 import { clipAtBoundary, reportClipV2Disabled } from '../coding/report-clip';
-import * as feedback from '../../crossmodel/feedback/feedback.service';
+import * as feedback from '../feedback/feedback.service';
 import { PLATFORM_TOOL_NAMES } from './platform-tool-names';
 // Ticket a8d6e514: progressNote storage cap (2,000; 200 under PROGRESS_NOTE_LONG_DISABLED) + the todo_list display clamp. Pure leaf.
 import { progressNoteMax, progressNoteForDisplay, progressNoteClipNotice, PROGRESS_NOTE_DISPLAY_MAX } from './progress-note';
@@ -135,7 +135,7 @@ import { SELF_SERVICE_TOOL_SCHEMA, executeSelfServiceTool, isSelfServiceTool } f
 import { platformModeWithAutoEnum } from './platform.validation';
 import { registerPendingConfirmation, consumePendingConfirmation, CONFIRMATION_TTL_MS } from './pending-confirmations';
 // SUP-1: the user's approval rules around the confirmation gate (leaf-light; the prisma service is dynamic inside).
-import { evaluateActionRules, stageRuleConfirmation, consumeRuleConfirmation, buildHandoffEnvelope, summarizeRuleGovernedCall, RULE_GOVERNED_DIRECT_PLATFORM_TOOLS, type RuleEvaluation } from '../../crossmodel/action-rules/action-gate';
+import { evaluateActionRules, stageRuleConfirmation, consumeRuleConfirmation, buildHandoffEnvelope, summarizeRuleGovernedCall, RULE_GOVERNED_DIRECT_PLATFORM_TOOLS, type RuleEvaluation } from '../action-rules/action-gate';
 // Account tools (2026-09-08): as import-light as this module — type-only +
 // platform.service (already static here) + the names leaf; every heavy dep is a
 // dynamic import inside its handlers. Safe to import statically.
@@ -147,7 +147,7 @@ import { clipStagedPayloadPreview } from './confirmation-summary';
 // Type-only imports (erased at compile time — NOT part of the runtime import
 // graph, so they cannot pull config/redis → config/env into jest workers; the
 // runtime modules below them load via DYNAMIC import inside the handler).
-import type { Attachment } from '../../crossmodel/upload.controller';
+import type { Attachment } from '../upload.controller';
 import type { AgentAttachment } from '../chat-agent/chat-gate';
 import { modelToolName, supervisorOnlyRefusal, stateReadFailedRefusal } from '../coding/tool-scope';
 import { readLiveWorkerSlots, describeLiveWorkerSlots, machineClaimableSlots } from '../coding/worker-slots';
@@ -717,7 +717,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
             type: 'array',
             items: { type: 'string' },
             maxItems: 8,
-            description: "Staged upload ids (/api/crossmodel/upload; each lives ~15 min): images ride as vision inputs (plain chat) or worktree files (coding chat); documents/PDFs arrive as extracted text. Max 8. Expired or foreign ids are reported in the result, never silently dropped.",
+            description: "Staged upload ids (/api/digby/upload; each lives ~15 min): images ride as vision inputs (plain chat) or worktree files (coding chat); documents/PDFs arrive as extracted text. Max 8. Expired or foreign ids are reported in the result, never silently dropped.",
           },
           confirmationId: { type: 'string', description: 'Omit on the first call; after needsConfirmation, re-call with ONLY this id once the user confirms in a NEW message.' },
         },
@@ -2897,7 +2897,7 @@ async function resolveSendChatUploads(userId: string, uploadIds: string[]): Prom
   /** Resolved rows for the post-accept durable persist (fire-and-forget). */
   loadedForPersist: Array<{ id: string; attachment: Attachment }>;
 }> {
-  const { loadAttachment, combineAttachments } = await import('../../crossmodel/upload.controller');
+  const { loadAttachment, combineAttachments } = await import('../upload.controller');
   const { mapAttachmentForAgent } = await import('../chat-agent/chat-gate');
   const loaded = await Promise.all(uploadIds.map(async (id) => ({ id, attachment: await loadAttachment(id) })));
   const usable = loaded.filter((l): l is { id: string; attachment: Attachment } =>
@@ -3692,7 +3692,7 @@ async function gateConsequentialPlatformTool(
  * passed assigneeChatId "null" on all 5 calls, each failing
  * "assigneeChatId: chat not found" (requireAssignableChat looked up a chat
  * literally id'd "null"). Same artifact class as context.service.ts:305 /
- * crossmodel.controller.ts:943 ("treat the LITERAL strings 'undefined'/'null'
+ * digby.controller.ts:943 ("treat the LITERAL strings 'undefined'/'null'
  * as missing"). Returns the trimmed string when it is a real id, '' when the
  * arg is the stringified-null/undefined/blank/non-string artifact (callers
  * treat '' as "not provided" — the todo is simply created unassigned).
@@ -3844,7 +3844,7 @@ async function executeWorkToolDirect(ctx: ToolContext, name: string, args: any):
   let claimed = false;
   if (dedupe) {
     try {
-      store = await import('../../crossmodel/memory/context-store') as any;
+      store = await import('../memory/context-store') as any;
       const at = new Date().toISOString();
       claimed = await store!.storeCreate(ns, key, { at, tool: name });
       if (!claimed) {
@@ -4424,7 +4424,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
         if (!Array.isArray(rawIds)
           || rawIds.length > 8
           || rawIds.some((x) => typeof x !== 'string' || x.length === 0 || x.length > 64)) {
-          return 'Invalid uploadIds — expected an array of at most 8 staged upload id strings (each 1-64 chars) from /api/crossmodel/upload. Nothing was sent.';
+          return 'Invalid uploadIds — expected an array of at most 8 staged upload id strings (each 1-64 chars) from /api/digby/upload. Nothing was sent.';
         }
         uploadIds = rawIds as string[];
       }
@@ -4480,7 +4480,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // of the same staged ids are no-ops.
       if (uploads?.loadedForPersist.length) {
         const loaded = uploads.loadedForPersist;
-        void import('../../crossmodel/chat-files.service')
+        void import('../chat-files.service')
           // Review 2026-09-15: the RESOLVED id — chat_files.chatId is an FK to
           // crossmodel_chats.id, so the raw 8-char prefix would P2003 (swallowed
           // as a warn) and leave the durable ChatFile row unwritten.
@@ -5168,7 +5168,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       const permissionSource = (s as any).permissionSource ?? (args?.permissionMode ? 'spawn-param' : 'default');
       // First-party visitor analytics (owner 2026-10-07): a HUMAN-turn spawn is the user starting a coding session
       // (machine / supervisor spawns are not a funnel step). User-keyed (no request here). Fire-and-forget.
-      if (humanSpawn) void import('../../crossmodel/visitors/visitor.service').then((m) => m.recordServerVisitEvent({ type: 'coding_session_started', userId, props: { via: 'chat' } })).catch(() => {});
+      if (humanSpawn) void import('../visitors/visitor.service').then((m) => m.recordServerVisitEvent({ type: 'coding_session_started', userId, props: { via: 'chat' } })).catch(() => {});
       void recordPlatformLoopMetric('SPAWN_PERMISSION', {
         sessionId: parentChatId ?? ctx.sessionId,
         meta: {
@@ -6324,7 +6324,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       const folderId = String(args?.folderId || '').trim();
       if (!targetChatId) return 'subscribe_drive_watch requires targetChatId.';
       if (!folderId) return 'subscribe_drive_watch requires folderId (the Drive folder id — the last path segment of the folder URL).';
-      const { createDriveWatch } = await import('../../crossmodel/google/drive-watch.service');
+      const { createDriveWatch } = await import('../google/drive-watch.service');
       const label = args?.label !== undefined && args?.label !== null ? String(args.label).trim() : '';
       const promptTemplate = args?.promptTemplate !== undefined && args?.promptTemplate !== null ? String(args.promptTemplate) : '';
       const w = await createDriveWatch({
@@ -6342,7 +6342,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       if (psRefusal) return psRefusal;
       const watchId = String(args?.watchId || '');
       if (!watchId) return 'unsubscribe_drive_watch requires watchId.';
-      const { removeDriveWatch } = await import('../../crossmodel/google/drive-watch.service');
+      const { removeDriveWatch } = await import('../google/drive-watch.service');
       const ok = await removeDriveWatch(userId, watchId);
       return ok ? `Removed Drive watch ${watchId}.` : `No such Drive watch "${watchId}" (already removed?).`;
     }
@@ -6404,7 +6404,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // an unreadable slug stamps nothing, which is precisely the fail-open
       // contract (no family ⇒ the ticket dispatches exactly as before).
       {
-        const { normalizeDefectFamily } = await import('../../crossmodel/feedback/ticket-family');
+        const { normalizeDefectFamily } = await import('../feedback/ticket-family');
         const famSlug = normalizeDefectFamily((args as Record<string, unknown> | undefined)?.defectFamily);
         if (famSlug) context.defectFamily = famSlug;
       }
@@ -6433,7 +6433,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       const FIX_CLASS_TYPES = ['bug_report', 'mishap', 'enhancement'];
       const metricArg = (args as Record<string, unknown> | undefined)?.acceptanceMetric;
       if (metricArg !== undefined && metricArg !== null) {
-        const { validateAcceptanceMetric } = await import('../../crossmodel/feedback/ticket-metric');
+        const { validateAcceptanceMetric } = await import('../feedback/ticket-metric');
         const verdict = validateAcceptanceMetric(metricArg);
         if (!verdict.ok) {
           return `Feedback NOT filed (invalid acceptanceMetric — fix it and retry): ${verdict.message} The metric is DATA the post-deploy verifier re-runs after your fix deploys (e.g. {probe:'app_error_log_count', params:{level:'error', messagePattern:'P2025'}, operator:'<=', target:0, windowHours:24}) — never code.`;
@@ -6447,7 +6447,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
         // Every lane filing goes through this branch, so this is the ONE place
         // the hatch has to be stamped for hand-authored metrics to stay
         // enforceable.
-        const { HAND_AUTHORED_METRIC_SOURCE } = await import('../../crossmodel/feedback/acceptance-metric-defaults');
+        const { HAND_AUTHORED_METRIC_SOURCE } = await import('../feedback/acceptance-metric-defaults');
         context.acceptanceMetricSource = HAND_AUTHORED_METRIC_SOURCE;
       } else if (FIX_CLASS_TYPES.includes(String(args?.type || ''))) {
         context.acceptanceMetricMissing = true;
@@ -7202,7 +7202,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
             }
           }
           if (!bound) {
-            const { verifyMachineCloseEvidence } = await import('../../crossmodel/feedback/closure-evidence');
+            const { verifyMachineCloseEvidence } = await import('../feedback/closure-evidence');
             const verdict = await verifyMachineCloseEvidence({ ticketId: self.ticket!.id as string, evidence: args?.evidence, forClose: false });
             if (!verdict.ok) {
               void recordPlatformLoopMetric('GUARD_STRIKE', {
@@ -7221,7 +7221,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
         if (selfDispatchedTo) {
           return JSON.stringify({ ok: false, tool: modelToolName('update_feedback'), reason: 'dispatched_elsewhere', ticketId, message: `Ticket ${String(self.ticket!.id).slice(0, 8)} is dispatched to a lane (${selfDispatchedTo.slice(0, 8)}) — dependencies gate tickets that are NOT on a lane. Wait for the lane to finish (or close/stall), then gate it.` }, null, 1);
         }
-        const { setTicketDependencies } = await import('../../crossmodel/feedback/ticket-priority');
+        const { setTicketDependencies } = await import('../feedback/ticket-priority');
         const verdict = await setTicketDependencies(
           String(self.ticket!.id),
           Array.isArray(args.dependsOnTicketIds) ? args.dependsOnTicketIds : null,
@@ -7440,7 +7440,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
           && (filerVerdict.reason === 'dispatched_elsewhere' || filerVerdict.reason === 'harness_filed' || filerVerdict.reason === 'supervisor_filer')
           ? filerVerdict.reason : null;
         if (status === 'done' || !dispatchBound) {
-          const { verifyMachineCloseEvidence } = await import('../../crossmodel/feedback/closure-evidence');
+          const { verifyMachineCloseEvidence } = await import('../feedback/closure-evidence');
           const verdict = await verifyMachineCloseEvidence({
             ticketId, evidence: args?.evidence,
             ...(status === 'done' ? {} : { forClose: false }),
@@ -7548,14 +7548,14 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
           const row = await Promise.resolve(feedback.getFeedbackTicketById(ticketId)).catch(() => null);
           if (row && row.ok) {
             const rowCtx = (row.ticket?.context as Record<string, unknown> | null) ?? null;
-            const { readAcceptanceMetric } = await import('../../crossmodel/feedback/ticket-metric');
+            const { readAcceptanceMetric } = await import('../feedback/ticket-metric');
             const metric = readAcceptanceMetric(rowCtx);
             if (metric) {
               // METRIC-CARRYING ticket: the verifier owns the terminal
               // transition. Redirect to 'awaiting_verification' with the
               // evidence block (already appended above) intact, and stamp the
               // verification handoff. The lane's close SUCCEEDS — into limbo.
-              const { parseClosureEvidenceNote } = await import('../../crossmodel/feedback/fix-state');
+              const { parseClosureEvidenceNote } = await import('../feedback/fix-state');
               const note = parseClosureEvidenceNote(adminNote ?? row.ticket?.adminNote ?? null);
               redirectContext = {
                 ...(rowCtx ?? {}),
@@ -7580,10 +7580,10 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
               // deployed), never deployed_verified, never reopened on it.
               let baselineNote = '';
               try {
-                const tm = await import('../../crossmodel/feedback/ticket-metric');
+                const tm = await import('../feedback/ticket-metric');
                 if (!tm.acceptanceBaselineGateDisabled()) {
                   const verification = redirectContext.verification as Record<string, unknown>;
-                  const { classifyFamilyClose, noteNamesShippedFix } = await import('../../crossmodel/feedback/ticket-family');
+                  const { classifyFamilyClose, noteNamesShippedFix } = await import('../feedback/ticket-family');
                   const closeClass = classifyFamilyClose({ status: 'done', adminNote, context: rowCtx });
                   const createdAtRaw = (row.ticket as { createdAt?: unknown }).createdAt;
                   const filedAt = createdAtRaw ? new Date(createdAtRaw as string | Date) : null;
@@ -7618,7 +7618,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
               // liveness proof. fixLive=false — including "cannot prove"
               // (no token, stale telemetry, deploy in flight) — REFUSES the
               // close: that is the ticket's whole point.
-              const { parseClosureEvidenceNote, resolveFixStateFromEvidence } = await import('../../crossmodel/feedback/fix-state');
+              const { parseClosureEvidenceNote, resolveFixStateFromEvidence } = await import('../feedback/fix-state');
               const note = parseClosureEvidenceNote(adminNote ?? row.ticket?.adminNote ?? null);
               const fixState = await resolveFixStateFromEvidence(
                 { id: row.ticket.id, userId: (row.ticket as { userId?: string | null }).userId ?? null },
@@ -7872,7 +7872,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
           return JSON.stringify({ ok: false, kind, executed: false, dryRun: false, refused: `infra_action kind '${kind}' is restricted to admin users and supervisor chats — it acts on the shared docker host / box, not your own dev container. A disk alert is handled by the Fleet Supervisor; from a lane, report the reading instead.` });
         }
       }
-      const { runInfraAction } = await import('../../crossmodel/fleet/infra-actions.service');
+      const { runInfraAction } = await import('../fleet/infra-actions.service');
       const receipt = await runInfraAction({
         kind: kind as any,
         userId: ctx.userId,
@@ -7976,7 +7976,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       if (!(await feedback.isAdminUser(userId))) {
         const requestedView = String(args?.view ?? '').trim();
         // Tolerates partial fleet-telemetry mocks (older suites) — the two original own-account views stay the floor.
-        const ownViews: ReadonlySet<string> = (await import('../../crossmodel/fleet/fleet-telemetry') as any).OWN_ACCOUNT_VIEWS ?? new Set(['collab', 'cards']);
+        const ownViews: ReadonlySet<string> = (await import('../fleet/fleet-telemetry') as any).OWN_ACCOUNT_VIEWS ?? new Set(['collab', 'cards']);
         const supervisorScopedView = ownViews.has(requestedView);
         // T5 #35 (2026-09-24): view 'deploy' with an EXPLICIT repo reads only
         // through the caller's own connected GitHub account (no box picture) —
@@ -7995,7 +7995,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
         }
         // Supervisor seat + own-account-scoped view → fall through to the assembly.
       }
-      const { fleetTelemetry } = await import('../../crossmodel/fleet/fleet-telemetry');
+      const { fleetTelemetry } = await import('../fleet/fleet-telemetry');
       const out = await fleetTelemetry(args ?? {}, { userId, role: (await feedback.isAdminUser(userId)) ? 'ADMIN' : 'USER' });
       return JSON.stringify(out, null, 1);
     }
@@ -8017,7 +8017,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       // falls back to the shared Redis cache (kept warm by the gate/PR paths)
       // when the caller has no token. Never holds anything — read-only.
       try {
-        const { getValidToken } = await import('../../crossmodel/github/token-manager');
+        const { getValidToken } = await import('../github/token-manager');
         const { ownRepoSlug, defaultGithubApi } = await import('../coding/self-merge.service');
         const { getActiveBatchTrains, readCachedBatchTrains } = await import('../coding/batch-train.service');
         const { discoveryApiFromGithub } = await import('../coding/batch-train');
@@ -8072,7 +8072,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       const isAdmin = await feedback.isAdminUser(userId);
       let reason: string | undefined;
       if (isAdmin) {
-        const { dispatchTaskToLane } = await import('../../crossmodel/feedback/ticket-dispatch.service');
+        const { dispatchTaskToLane } = await import('../feedback/ticket-dispatch.service');
         const r = await dispatchTaskToLane({
           sourceLabel: 'dispatch_platform_task',
           title,
@@ -8146,7 +8146,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       if (reason === 'ticket_lane') {
         // Fresh ticket lanes (2026-10-06): the task is a ticket ON PURPOSE — the
         // dispatcher gives it its own dedicated lane (never the standing loop lane).
-        const { ticketLaneConcurrency } = await import('../../crossmodel/feedback/ticket-dispatch.service');
+        const { ticketLaneConcurrency } = await import('../feedback/ticket-dispatch.service');
         return toolResultEnvelope('dispatch_platform_task', { filedTicketId: filed.ticket.id },
           `Filed as feedback ticket ${filed.ticket.id}: platform tasks run in DEDICATED ticket lanes — one fresh coding session per ticket, at most ${ticketLaneConcurrency()} at once — and the ticket's adminNote names its lane once it starts (read it with get_feedback). Do not follow up on it in this run.`, ctx.receiptId);
       }
@@ -8223,7 +8223,7 @@ export async function executeConfirmedPlatformTool(ctx: ToolContext, name: strin
       try {
         const { default: axios } = await import('axios');
         const resp = await axios.post(
-          `http://127.0.0.1:${relayPort}/api/crossmodel/instances/${instanceId}/chats/${chatId}/messages`,
+          `http://127.0.0.1:${relayPort}/api/digby/instances/${instanceId}/chats/${chatId}/messages`,
           { message, sourceLabel, depth },
           { headers: { Authorization: `Bearer ${token}` }, timeout: 10_000 },
         );

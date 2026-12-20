@@ -13,7 +13,7 @@ const mockDeleteMany = jest.fn(async (..._a: any[]): Promise<{ count: number }> 
 jest.mock('../../../config/database', () => ({ __esModule: true, default: { loopMetric: { findMany: (...a: any[]) => mockFindMany(...a), deleteMany: (...a: any[]) => mockDeleteMany(...a) } } }));
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockStorePut = jest.fn(async (..._a: any[]): Promise<void> => undefined);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));

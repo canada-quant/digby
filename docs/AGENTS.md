@@ -633,7 +633,7 @@ excludes (`team_agent`) every run in a chat of an agent from its `firstPublished
 
 ## API
 
-All routes are under `/api/crossmodel` and need a signed-in adult account. They are owner-only unless the
+All routes are under `/api/digby` and need a signed-in adult account. They are owner-only unless the
 agent is a team agent, in which case each route admits the roles listed in [Roles](#roles). An agent you
 can't use answers `404`, exactly like one that does not exist; one you can see but whose action your role
 does not allow answers `403`. Child accounts get `403` on every route.
@@ -688,6 +688,6 @@ does not allow answers `403`. Child accounts get `403` on every route.
 role, the team, the owner's name and your capabilities) and `teamNotices` (agents unpublished because their
 owner left, for their managers). A published agent you own carries the same `team` block.
 
-The provider webhooks (no session, verified by the provider) are `POST /api/crossmodel/inbound/slack/events`
-(AGT-2's, shared), `POST /api/crossmodel/inbound/slack/interactivity` (offer buttons, the same signing
-secret) and `POST /api/crossmodel/inbound/teams/messages` (Bot Framework JWT).
+The provider webhooks (no session, verified by the provider) are `POST /api/digby/inbound/slack/events`
+(AGT-2's, shared), `POST /api/digby/inbound/slack/interactivity` (offer buttons, the same signing
+secret) and `POST /api/digby/inbound/teams/messages` (Bot Framework JWT).

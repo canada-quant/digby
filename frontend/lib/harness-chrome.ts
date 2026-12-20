@@ -24,7 +24,7 @@
  * peeled section is returned verbatim, one click away. Display-layer only —
  * nothing here changes what is stored or sent to any model.
  *
- * Discipline (mirrors backend/src/modules/crossmodel/guard-chrome-redact.ts,
+ * Discipline (mirrors backend/src/modules/digby/guard-chrome-redact.ts,
  * the model-context redactor for the same shapes):
  *  - only TRAILING blocks qualify — a quoted "[HARNESS EVIDENCE GUARD]" mid-
  *    answer followed by real prose stops the walk and stays in the body;

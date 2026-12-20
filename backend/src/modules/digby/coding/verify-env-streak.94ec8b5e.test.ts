@@ -62,9 +62,9 @@ beforeEach(() => {
 
 /** Leg 1 — the ticket's literal code red: exit 2, real TS2339 diagnostics. */
 const TS2339_RED = [
-  'src/modules/crossmodel/imessage/agent-release.4e75cdea.test.ts(207,16): error TS2339: Property \'body\' does not exist on type \'Response<any, Record<string, any>>\'.',
-  'src/modules/crossmodel/imessage/agent-release.4e75cdea.test.ts(208,16): error TS2339: Property \'body\' does not exist on type \'Response<any, Record<string, any>>\'.',
-  'src/modules/crossmodel/imessage/agent-release.4e75cdea.test.ts(219,16): error TS2339: Propert',
+  'src/modules/digby/imessage/agent-release.4e75cdea.test.ts(207,16): error TS2339: Property \'body\' does not exist on type \'Response<any, Record<string, any>>\'.',
+  'src/modules/digby/imessage/agent-release.4e75cdea.test.ts(208,16): error TS2339: Property \'body\' does not exist on type \'Response<any, Record<string, any>>\'.',
+  'src/modules/digby/imessage/agent-release.4e75cdea.test.ts(219,16): error TS2339: Propert',
 ].join('\n');
 
 describe('verify mixed-streak replay (ticket 94ec8b5e — one code red + two environmental deaths, same tool)', () => {
@@ -130,7 +130,7 @@ describe('verify mixed-streak replay (ticket 94ec8b5e — one code red + two env
   it('ROOT-CAUSE pin: the merged main helper this mishap red-flagged is `: any`-typed (agent-release.4e75cdea.test.ts fakeRes) and main typechecks — the red was a pre-merge draft, never merged code', async () => {
     const fs = await import('fs');
     const path = await import('path');
-    const file = path.resolve(__dirname, '../../crossmodel/imessage/agent-release.4e75cdea.test.ts');
+    const file = path.resolve(__dirname, '../imessage/agent-release.4e75cdea.test.ts');
     expect(fs.existsSync(file)).toBe(true);                                     // shipped as PR #1366 (squash eb0914a55)
     const src = fs.readFileSync(file, 'utf8');
     expect(src).toMatch(/function fakeRes\(\): any \{/);                        // the `any` the draft lacked

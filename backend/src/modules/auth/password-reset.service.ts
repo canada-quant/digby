@@ -37,7 +37,7 @@ import { AppError } from '../../middleware/app-error';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 import { clearLoginFailures, loginCooldownKeys } from './login-cooldown';
 import { isDenied } from './security-denylist.service';
-import { isConfigured as isDigbyEmailConfigured, sendDigbyEmail } from '../crossmodel/email/digby-email.service';
+import { isConfigured as isDigbyEmailConfigured, sendDigbyEmail } from '../digby/email/digby-email.service';
 import { instancePublicUrl } from '../digby/platform/instance-setup';
 
 /** How long a password reset link stays valid (1 hour). */

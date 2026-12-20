@@ -24,8 +24,8 @@ import { relocateFolderChildren } from '../platform/folder-tree-ops';
 // admin-only — a session read must not disclose the platform's transcripts,
 // plan, diff or topology to a regular user.
 import { frameworkChatHiddenForUser } from '../platform/framework-admin';
-import { pgSafeDeep } from '../../crossmodel/memory/text-utils';
-import { storeDeleteChatScoped, type StoreDeleteClient } from '../../crossmodel/memory/context-store';
+import { pgSafeDeep } from '../memory/text-utils';
+import { storeDeleteChatScoped, type StoreDeleteClient } from '../memory/context-store';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { notePermissionMode } from './live-permission-mode';
 import { cancelActiveRunsBeforeChatDelete } from './run-delete-guard';
@@ -870,7 +870,7 @@ export async function resolveOneCodingPick(pick: string | null | undefined, user
   // Digby Edge (Phase 2): a stored '<label>:<modelId>' survives while it still
   // resolves to an enabled, coding-capable custom endpoint model.
   if (aliased.includes(':')) {
-    const { resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+    const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
     if ((await resolveRegistryModel(aliased, userId).catch(() => null))?.coding) return aliased;
   }
   return null;
@@ -880,7 +880,7 @@ export async function resolveOneCodingPick(pick: string | null | undefined, user
  *  a settings hiccup must never block session creation or a run. */
 export async function projectCodingModel(projectId: string): Promise<string | null> {
   try {
-    const { getProjectSettings } = await import('../../crossmodel/langgraph/memory.graph');
+    const { getProjectSettings } = await import('../langgraph/memory.graph');
     return (await getProjectSettings(projectId)).codingModel || null;
   } catch {
     return null;
@@ -895,7 +895,7 @@ export async function projectCodingModel(projectId: string): Promise<string | nu
  *  Fail-open null. */
 export async function projectCodingModelSource(projectId: string): Promise<'user' | 'machine' | null> {
   try {
-    const { getProjectSettings } = await import('../../crossmodel/langgraph/memory.graph');
+    const { getProjectSettings } = await import('../langgraph/memory.graph');
     const s = await getProjectSettings(projectId);
     return s.codingModelSource === 'user' || s.codingModelSource === 'machine' ? s.codingModelSource : null;
   } catch {
@@ -1164,7 +1164,7 @@ export interface CodingTranscriptPage {
  * Paged session-view transcript (session-open perf, 2026-08-31): the newest
  * `limit` rows — optionally older than the `before` cursor — chronological
  * within the page. Same compound (createdAt, id) cursor contract as the
- * plain-chat paging (crossmodel.service.getChatById): createdAt is ms-precision,
+ * plain-chat paging (digby.service.getChatById): createdAt is ms-precision,
  * so ties are possible and a plain `createdAt < c` filter would strand a tied
  * row between pages — "older" = createdAt < c OR (createdAt = c AND id < c.id).
  */
@@ -1208,7 +1208,7 @@ export function stripInlineImageData(chatId: string, messages: Array<{ id: strin
     if (!Array.isArray(m.parts)) continue;
     m.parts = (m.parts as any[]).map((p, i) =>
       p && p.type === 'image' && typeof p.data === 'string' && p.data.length > 0
-        ? { ...p, data: undefined, url: `/api/crossmodel/coding/sessions/${chatId}/messages/${m.id}/image/${i}` }
+        ? { ...p, data: undefined, url: `/api/digby/coding/sessions/${chatId}/messages/${m.id}/image/${i}` }
         : p);
   }
 }

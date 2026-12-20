@@ -5,8 +5,8 @@
  * whatever the switch says. The chat-lane wiring (the re-run, when the line applies) is pinned in
  * chat-agent.service.test.ts; the grounding gate in action-verifier.production-state.2026-09-27.test.ts.
  */
-import { redactGuardChrome } from '../../crossmodel/guard-chrome-redact';
-import { parseFollowUps, stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
+import { redactGuardChrome } from '../guard-chrome-redact';
+import { parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
 import { NO_ACTION_TOOL_NOTE, stripNoActionToolNote, insertNoActionToolNote } from './no-action-note';
 import {
   UNREAD_STATE_NOTE, OWNER_STATE_READ_RETRY_DISABLED_ENV, ownerStateReadRetryDisabled, stripUnreadStateNote, hasUnreadStateNote,

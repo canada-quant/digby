@@ -62,7 +62,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatById: jest.fn(async () => ({ ...TARGET })) },
 }));

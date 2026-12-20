@@ -50,7 +50,7 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 const mockTelegramSend = jest.fn(async (..._a: any[]) => true);
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: (...a: any[]) => mockTelegramSend(...a),

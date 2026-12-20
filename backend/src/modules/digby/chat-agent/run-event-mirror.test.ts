@@ -116,7 +116,7 @@ describe('producer — mirrorChatRunEvent / clearRunEventMirror', () => {
   });
 
   it('a generated image event is mirrored url-only (the base64 is stripped — the bytes live in generated_files); screenshots keep their bytes (2026-09-24 review)', async () => {
-    const url = '/api/crossmodel/generated-files/f1/inline';
+    const url = '/api/digby/generated-files/f1/inline';
     mirrorChatRunEvent('c1', 'runA', { type: 'image', data: { mediaType: 'image/png', data: 'AAAA', name: 'Generated · "fox"', source: 'generated', url, fileId: 'f1', prompt: 'a fox' }, seq: 1 });
     mirrorChatRunEvent('c1', 'runA', { type: 'image', data: { mediaType: 'image/png', data: 'BBBB', name: 'Final page', source: 'browser', pageUrl: 'https://x' }, seq: 2 });
     await flush();

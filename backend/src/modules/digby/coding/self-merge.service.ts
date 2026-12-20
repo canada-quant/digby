@@ -1448,17 +1448,17 @@ export interface AttemptRecord {
 const attemptKey = (repo: string, pullNumber: number) => `pr:${repo.toLowerCase()}#${pullNumber}`;
 
 export async function readAttempt(chatId: string, repo: string, pullNumber: number): Promise<AttemptRecord> {
-  const { storeGet } = await import('../../crossmodel/memory/context-store');
+  const { storeGet } = await import('../memory/context-store');
   return (await storeGet<AttemptRecord>([chatId, 'selfmerge'], attemptKey(repo, pullNumber)).catch(() => null)) ?? {};
 }
 
 export async function writeAttempt(chatId: string, repo: string, pullNumber: number, rec: AttemptRecord): Promise<void> {
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut([chatId, 'selfmerge'], attemptKey(repo, pullNumber), { ...rec });
 }
 
 export async function clearAttempt(chatId: string, repo: string, pullNumber: number): Promise<void> {
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut([chatId, 'selfmerge'], attemptKey(repo, pullNumber), {});
 }
 
@@ -1478,7 +1478,7 @@ export function nothingChanged(prev: AttemptRecord, headShaNow: string | null, f
 export async function recordMergeLearning(projectId: string | null, line: string): Promise<void> {
   if (!projectId) return;
   try {
-    const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+    const { storeGet, storePut } = await import('../memory/context-store');
     const cur = (await storeGet<{ lines?: string[] }>([projectId, 'selfmerge'], 'learnings').catch(() => null)) ?? {};
     const lines = Array.isArray(cur.lines) ? cur.lines : [];
     const stamped = `${new Date().toISOString().slice(0, 16)}Z ${line}`.slice(0, 300);
@@ -1489,7 +1489,7 @@ export async function recordMergeLearning(projectId: string | null, line: string
 export async function readMergeLearnings(projectId: string | null): Promise<string[]> {
   if (!projectId) return [];
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const cur = await storeGet<{ lines?: string[] }>([projectId, 'selfmerge'], 'learnings');
     return Array.isArray(cur?.lines) ? cur!.lines! : [];
   } catch { return []; }

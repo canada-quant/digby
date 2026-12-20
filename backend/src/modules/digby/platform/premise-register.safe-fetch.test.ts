@@ -54,7 +54,7 @@ jest.mock('axios', () => {
 import { Readable } from 'node:stream';
 import { fetchPremiseSource, PREMISE_FETCH_MAX_BYTES } from './premise-register';
 import { evaluateDeltaGate } from '../coding/delta-gate.service';
-import { REFUSED_TARGET_MARKER, guardedHttpsAgent } from '../../crossmodel/safe-fetch';
+import { REFUSED_TARGET_MARKER, guardedHttpsAgent } from '../safe-fetch';
 
 const PUBLIC = [{ address: '93.184.216.34', family: 4 }];
 const PROXY_VARS = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];

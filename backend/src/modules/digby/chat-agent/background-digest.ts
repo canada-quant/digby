@@ -14,7 +14,7 @@
  * each digest (TaskCard persist + SSE emit, or live subagent_progress).
  */
 
-import { leaksArchitecture, scrubStatusLine } from '../../crossmodel/view/disclosure-scrub';
+import { leaksArchitecture, scrubStatusLine } from '../view/disclosure-scrub';
 
 /** First digest fires once at least this much time has passed AND real activity arrived. */
 export const BACKGROUND_DIGEST_FIRST_MS = 10_000;

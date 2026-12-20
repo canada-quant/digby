@@ -266,7 +266,7 @@ export async function computeSweepSnapshot(opts: SweepSnapshotOpts): Promise<Swe
   let projectStatus: SweepSnapshot['projectStatus'] = null;
   if (projectScoped) {
     try {
-      const { getLatestProjectStatus } = await import('../../crossmodel/fleet/project-status.service');
+      const { getLatestProjectStatus } = await import('../fleet/project-status.service');
       const card = await getLatestProjectStatus(chat.projectId as string);
       if (card?.status) {
         // 2026-09-29 change-only cards: no "no change" stub is written any
@@ -274,7 +274,7 @@ export async function computeSweepSnapshot(opts: SweepSnapshotOpts): Promise<Swe
         // the decision state keeps the stub's meaning (unchanged + quietChecks
         // = whole hours since) and its input distribution does not shift.
         const ageMs = card.generatedAt ? now.getTime() - Date.parse(card.generatedAt) : NaN;
-        const statusMod: any = await import('../../crossmodel/fleet/project-status.service');
+        const statusMod: any = await import('../fleet/project-status.service');
         const changeOnly = typeof statusMod.projectStatusHourlyEnabled === 'function' && !statusMod.projectStatusHourlyEnabled();
         const synthQuiet = changeOnly && card.unchanged !== true && Number.isFinite(ageMs) && ageMs >= 60 * 60 * 1000;
         projectStatus = {

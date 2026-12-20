@@ -7,10 +7,10 @@
  *
  *   1. platform.service.ts sendChatMessage  — capability → code-intent
  *      heuristic → workspace-attach-gate → attach. Correct.
- *   2. crossmodel.controller.ts streamQuery — same shape, same guards. Correct,
+ *   2. digby.controller.ts streamQuery — same shape, same guards. Correct,
  *      but a second copy of every guard (owner / supervisor / escalation /
  *      kid / uploads).
- *   3. crossmodel.controller.ts streamChatRun's `?message=` back-compat start
+ *   3. digby.controller.ts streamChatRun's `?message=` back-compat start
  *      — `if (codeCapable) streamCapabilityRun(...)`. NO gate, NO code-intent
  *      heuristic, NO supervisor guard. Since `codeCapable` includes the
  *      folder-chain leg and every chat is auto-filed into a capable user-space
@@ -160,7 +160,7 @@ export async function resolveSendProfile(input: ResolveSendProfileInput): Promis
   const { shouldAttachWorkspace } = await import('./workspace-attach-gate');
   // The gate's call shape is a PINNED CONTRACT at BOTH seams, and they differ:
   // the controller's send passes `segment`, the platform send does not
-  // (crossmodel.controller.attach-gate.test.ts:156 and
+  // (digby.controller.attach-gate.test.ts:156 and
   // platform.service.test.ts:1987 assert the exact object). So `hasUploads`
   // always rides and `segment` rides only when the caller passes one — each
   // seam keeps its own pinned shape, byte for byte.

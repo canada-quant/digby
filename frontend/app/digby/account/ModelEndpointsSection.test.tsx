@@ -490,7 +490,7 @@ describe('11. ticket 521417cc — the [edits] chip (native /images/edits capabil
     // The chip is an assertion ABOUT the backend, like [calibrated]; detection
     // has no probe for /images/edits and must not normalize the field away.
     expect(SECTION).toContain("{ key: 'edits', label: 'edits', on: m.edits === true");
-    const DETECT = readSrc('../../../../backend/src/modules/crossmodel/model-endpoints/capability-detect.ts');
+    const DETECT = readSrc('../../../../backend/src/modules/digby/model-endpoints/capability-detect.ts');
     const flagFields = DETECT.match(/const FLAG_FIELDS = \[[^\]]*\]/);
     expect(flagFields).not.toBeNull();
     expect(flagFields![0]).not.toContain('edits');

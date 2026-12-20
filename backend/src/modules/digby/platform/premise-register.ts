@@ -53,7 +53,7 @@ import {
   type PremiseValueStamp,
 } from './kpi-of-record';
 import { TARGET_PREMISE_KEY_RE, targetBound } from './goal-done-suspect';
-import { guardedFetch } from '../../crossmodel/safe-fetch';
+import { guardedFetch } from '../safe-fetch';
 
 const SOURCE = 'premise-register';
 

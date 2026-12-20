@@ -2027,7 +2027,7 @@ export interface FeatureRequestCounts {
   done: number;
   resolved: number;
   // 6665fff6 lifecycle states (the backend counts endpoint emits these keys —
-  // crossmodel.controller.ts folds byStatus groups through normalizeTicketStatus).
+  // digby.controller.ts folds byStatus groups through normalizeTicketStatus).
   awaiting_verification?: number;
   deployed_verified?: number;
   reopened?: number;

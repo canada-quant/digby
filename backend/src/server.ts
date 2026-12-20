@@ -4,7 +4,7 @@ import { env } from './config/env';
 import { connectRedis } from './config/redis';
 import prisma from './config/database';
 import logger from './utils/logger';
-import { cleanupStaleTmpFiles } from './modules/crossmodel/upload.controller';
+import { cleanupStaleTmpFiles } from './modules/digby/upload.controller';
 import { startCodingScheduleSweeper } from './modules/digby/coding/schedule.service';
 import { startChatOrphanSweeper, drainDeployRequeue } from './modules/digby/chat-agent/orphan-recovery';
 import { startOwnerGateSweeper } from './modules/digby/platform/owner-gate-sweeper';
@@ -42,7 +42,7 @@ const startServer = async () => {
     // failure leaves the seats visibly unresolved in the admin panel, and the
     // vendor keys are already stripped, so nothing falls back to a hosted API.
     try {
-      const { ensureSovereignEndpoints } = await import('./modules/crossmodel/model-endpoints/sovereign-endpoint');
+      const { ensureSovereignEndpoints } = await import('./modules/digby/model-endpoints/sovereign-endpoint');
       await ensureSovereignEndpoints();
     } catch (err: any) {
       logger.warn(`model-profile: sovereign endpoint registration skipped (${err?.message ?? err})`);
@@ -58,7 +58,7 @@ const startServer = async () => {
     // reporter); the attention watchdog raises [INFRA ALERT] wakes from them.
     // Kill-switch INFRA_WATCH_DISABLED=1 (read inside).
     try {
-      const { startBoxHealthReporter } = await import('./modules/crossmodel/fleet/infra-watch.service');
+      const { startBoxHealthReporter } = await import('./modules/digby/fleet/infra-watch.service');
       startBoxHealthReporter('web');
     } catch (err: any) {
       // Isolation boundary (ticket c75b5f34, review F12): the boot hard-fail
@@ -183,9 +183,9 @@ const startServer = async () => {
       logger.info(`📚 API Documentation: http://localhost:${PORT}/api-docs`);
       logger.info(`Environment: ${env.NODE_ENV}`);
     });
-    // SUP-7 telephony: the provider media WebSocket (/api/{crossmodel,digby}/telephony/media/*) for live calls.
+    // SUP-7 telephony: the provider media WebSocket (/api/digby/telephony/media/*) for live calls.
     // Only that path is handled; it refuses the upgrade unless a provider is set up (TELEPHONY_PROVIDER).
-    import('./modules/crossmodel/telephony/media-server')
+    import('./modules/digby/telephony/media-server')
       .then((m) => m.attachTelephonyMediaServer(httpServer))
       .catch((err) => logger.warn(`telephony media server did not attach: ${err?.message || err}`));
 

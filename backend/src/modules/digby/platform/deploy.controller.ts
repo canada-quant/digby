@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { isAdminViewer } from '../../crossmodel/view/view-mode';
+import { isAdminViewer } from '../view/view-mode';
 import {
   deployEnabled,
   deployPending,

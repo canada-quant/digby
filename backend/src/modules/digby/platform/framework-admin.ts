@@ -47,7 +47,7 @@
 
 import prisma from '../../../config/database';
 
-import { isAdminViewer } from '../../crossmodel/view/view-mode';
+import { isAdminViewer } from '../view/view-mode';
 import {
   frameworkProjectSurfaceDisabled,
   instanceOwnRepoSlugSoft,

@@ -1,6 +1,6 @@
 /**
  * Digby Code routes — all auth-required, adult-only (coding is an adult surface).
- * Authenticated by the app-level /api/crossmodel guard in app.ts — deliberately
+ * Authenticated by the app-level /api/digby guard in app.ts — deliberately
  * NO router.use(authenticate) here (see the ordering contract in app.ts).
  * The SSE run endpoint (query-token auth) lives in coding-public.routes.ts.
  */
@@ -30,7 +30,7 @@ router.post('/coding/questions/:questionId', streamController.postQuestion.bind(
 // Start a run — the message rides the POST BODY (header-auth), so long prompts /
 // pasted logs don't hit the URL-length limit of the EventSource query string. The
 // client then opens the SSE stream in attach mode to watch it.
-// P5-B: the CANONICAL mount is POST /chats/:id/run (crossmodel.routes.ts) —
+// P5-B: the CANONICAL mount is POST /chats/:id/run (digby.routes.ts) —
 // this path stays as a working compat alias.
 router.post('/coding/sessions/:id/run', streamController.startRun.bind(streamController));
 

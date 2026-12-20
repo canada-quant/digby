@@ -14,7 +14,7 @@
  *              carries metadata.depth.decision; ALSO the revision_material
  *              label when the row's pill reads 'updated' and the gate's
  *              decision was persisted (metadata.check.verdict.decision).
- *              Called from POST /api/crossmodel/feedback after the row is saved.
+ *              Called from POST /api/digby/feedback after the row is saved.
  *
  * Both are fire-and-forget: `void` at the call site, every branch inside a
  * try/catch, never on the request path's critical section, never a throw.

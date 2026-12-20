@@ -25,9 +25,9 @@ import {
   PLAYBOOK_HEADING, OFFERS_HEADING, PROACTIVE_OFFERS_OPTOUT_KEY, QUIET_RUN_REPLY,
   PLAYBOOK_CHAR_BUDGET, OFFERS_CHAR_BUDGET, FOLLOWUPS_CHAR_BUDGET,
 } from './capability-doctrine';
-import { parseFollowUps } from '../../crossmodel/langgraph/pipeline-utils';
+import { parseFollowUps } from '../langgraph/pipeline-utils';
 // memory-relevance.ts is an import-free leaf too — safe to pull in here.
-import { ALWAYS_INJECT_FACT_KEYS } from '../../crossmodel/memory-relevance';
+import { ALWAYS_INJECT_FACT_KEYS } from '../memory-relevance';
 
 const CHAT_ID = '0f3c2a1b-1111-2222-3333-444455556666';
 const PROJECT_ID = '9e8d7c6b-1111-2222-3333-444455556666';

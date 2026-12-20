@@ -26,14 +26,14 @@ const mockPrisma: any = {
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: {
     loadChatContext: jest.fn(async () => ({ conversationHistory: [], userMemoryBlock: '' })),
     loadSessionContext: jest.fn(async () => ({ conversationHistory: [] })),
   },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: jest.fn(async () => []),
   buildContextBlock: jest.fn(() => ''),
@@ -44,11 +44,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(async () => []),
   memSearch: jest.fn(),
 }));
@@ -63,9 +63,9 @@ jest.mock('../platform/supervisor-state-memory', () => ({
 }));
 
 import { FRENCH_REPLY_LINE, replyLanguageLine } from './reply-language';
-import { isSupportedUiLocale, loadUserUiLocale } from '../../crossmodel/ui-locale';
+import { isSupportedUiLocale, loadUserUiLocale } from '../ui-locale';
 import { buildChatQueryContext, SHARED_AI_RULES } from './chat-context';
-import { getEnrichedContext } from '../../crossmodel/langgraph/memory.graph';
+import { getEnrichedContext } from '../langgraph/memory.graph';
 
 const mockEnriched = getEnrichedContext as jest.Mock;
 

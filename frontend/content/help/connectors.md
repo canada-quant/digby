@@ -45,7 +45,7 @@ not look like an app name is dropped: an email address, a URL, a long run of
 digits, or a sentence. The same person asking for the same app counts once a
 day. **Nothing leaves the instance.** An admin sees the ranked **Most
 requested** list at the bottom of the catalogue (`GET
-/api/crossmodel/connectors/demand`, admins only). Use it to decide which
+/api/digby/connectors/demand`, admins only). Use it to decide which
 connector or bridge flow to add next.
 
 ## One-click MCP servers
@@ -194,22 +194,22 @@ and on a search that finds nothing.
 
 | Piece | Where |
 | --- | --- |
-| Catalogue (built-ins, templates, bridges, no-connector apps, status) | `backend/src/modules/crossmodel/connectors/connector-catalog.ts` |
+| Catalogue (built-ins, templates, bridges, no-connector apps, status) | `backend/src/modules/digby/connectors/connector-catalog.ts` |
 | Demand log | `connectors/connector-demand.ts` (context-store namespace `connector-demand`) |
 | Fallback setting | `connectors/connector-prefs.ts` (context-store namespace `connector-prefs`) |
 | Routing note and decision | `connectors/connector-fallback.ts`, wired in `chat-agent/chat-context.ts` next to the integration status block |
 | Air-gap flag | `connectors/airgap.ts` |
 | Templates | `user-mcp/user-mcp-templates.ts` |
-| UI | `frontend/app/crossmodel/account/ConnectorCatalogSection.tsx`, i18n namespace `connectors` |
+| UI | `frontend/app/digby/account/ConnectorCatalogSection.tsx`, i18n namespace `connectors` |
 
 API, all scoped to the signed-in user and refused for child accounts:
 
-- `GET /api/crossmodel/connectors/catalog`
-- `POST /api/crossmodel/connectors/demand` with `{ kind: 'search_miss' | 'request', app }`
-- `GET /api/crossmodel/connectors/demand` (admins only)
-- `GET` and `PUT /api/crossmodel/connectors/preferences` with `{ fallback: 'off' | 'ask' | 'allow' }`
+- `GET /api/digby/connectors/catalog`
+- `POST /api/digby/connectors/demand` with `{ kind: 'search_miss' | 'request', app }`
+- `GET /api/digby/connectors/demand` (admins only)
+- `GET` and `PUT /api/digby/connectors/preferences` with `{ fallback: 'off' | 'ask' | 'allow' }`
 
-`GET /api/crossmodel/mcp-servers/templates` serves the templates for this
+`GET /api/digby/mcp-servers/templates` serves the templates for this
 instance, filtered in air-gap mode, plus the automation-bridge providers.
 
 Tests: `connectors/*.agt7.test.ts` and `user-mcp/user-mcp-templates.test.ts`.

@@ -2,7 +2,7 @@
  * CHAT-10 — the chat code interpreter's result text, parsed for the "Ran Python"
  * card (app/digby/components/python-run-card.tsx).
  *
- * The backend's run_python result (backend/src/modules/crossmodel/code-interpreter.ts
+ * The backend's run_python result (backend/src/modules/digby/code-interpreter.ts
  * formatRunPythonResult) is written for the model AND laid out as a contract this
  * parser reads: a status header line, then "Saved files" lines, "Not saved"
  * lines, then a `--- stdout (…) ---` and a `--- stderr (…) ---` section (stderr

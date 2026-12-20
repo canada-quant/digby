@@ -41,7 +41,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -87,7 +87,7 @@ const fb = {
   isAdminUser: jest.fn(async () => true),
   getFeedbackTicketById: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 jest.mock('../../../middleware/error-handler', () => ({
   __esModule: true,
   AppError: class AppError extends Error {
@@ -97,7 +97,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));

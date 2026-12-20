@@ -199,7 +199,7 @@ describe('refusal mapping (ea04454c) — failures are named, not swallowed', () 
   /**
    * Every code the backend can actually send must have its OWN message here
    * (ticket ffbf1315). QUEUE_BLOCKED_BY_OTHER was added to the controller
-   * (crossmodel.controller.ts, the 'blocked' refusal — another person's waiting
+   * (digby.controller.ts, the 'blocked' refusal — another person's waiting
    * row is in the way) but never to this mapper, so that real, actionable
    * refusal fell through to the generic "Could not update the queue —
    * refreshing it now."

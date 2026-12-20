@@ -42,7 +42,7 @@
  * no-op). The callers own the kill switch: MARKDOWN_WALL_REPAIR_DISABLED=1
  * (backend persist) / NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED=1 (renderer).
  *
- * KEEP IN SYNC with backend/src/modules/crossmodel/wall-of-text.ts (byte-identical below the header).
+ * KEEP IN SYNC with backend/src/modules/digby/wall-of-text.ts (byte-identical below the header).
  */
 
 /** Shorter text is left alone — a short line is never a "wall". */

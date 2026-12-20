@@ -255,7 +255,7 @@ describe('adversarial review 5c89ad52 — N1: no manufactured empty cells in the
   // (the repair itself is in markdown-normalize; its oracle lives here so the
   // lint module's tests carry the review's break-attempt record)
   it('N1 shape: a 1-cell last piece against a 2-cell anchor is NOT repaired (no "| c ||")', () => {
-    const { normalizeAssistantMarkdown } = require('../../crossmodel/markdown-normalize');
+    const { normalizeAssistantMarkdown } = require('../markdown-normalize');
     // 2-cell anchor; pieces: ['| a |', '| c |'] — the second carries 1 cell,
     // NOT 2: with framing-pipe semantics the length gate must fail
     const input = '| A | B |\n|---|---|\n\n| a | b | | c |';

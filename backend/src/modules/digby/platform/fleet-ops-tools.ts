@@ -217,7 +217,7 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
   switch (name) {
     case 'list_instances': {
       if (!(await deps.isAdmin(userId))) return 'list_instances is restricted to admin users — paired Digby Edge instances are an admin surface.';
-      const svc: any = await import('../../crossmodel/instances/instances.service');
+      const svc: any = await import('../instances/instances.service');
       const rows = await svc.listInstances(userId, { includeRevoked: false });
       const instances = (rows as any[]).map((r) => ({ id: r.id, name: r.name, status: r.status, online: !!r.online, lastSeenAt: r.lastSeenAt ?? null, protocolVersion: r.protocolVersion ?? null }));
       return out({ ok: true, tool: name, count: instances.length, instances, message: instances.length ? `${instances.length} paired instance(s); ${instances.filter((i) => i.online).length} online. send_to_instance takes the id.` : 'No paired Digby Edge instances on this account.' });
@@ -226,7 +226,7 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
     case 'unack_digest_item': {
       const key = String(args?.key || '').trim();
       if (!key) return out({ ok: false, tool: name, reason: 'invalid', message: 'key is required (get_fleet_telemetry view digests → attentionItems[].key).' });
-      const fleet: any = await import('../../crossmodel/fleet/fleet.service');
+      const fleet: any = await import('../fleet/fleet.service');
       try {
         if (name === 'ack_digest_item') {
           const r = await fleet.ackDigestItem(userId, { key, ...(args?.snoozeHours !== undefined && args?.snoozeHours !== null ? { snoozeHours: Number(args.snoozeHours) } : {}) });
@@ -304,7 +304,7 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
       const raw = String(args?.chatId || '').trim() || ctx.sessionId;
       const chat = await resolveOwnedChat(platform, ctx, raw);
       if (!chat) return out({ ok: false, tool: name, reason: 'not_found', message: 'No chat you own matches that id (webhooks are owner-only).' });
-      const wh: any = await import('../../crossmodel/webhook.service');
+      const wh: any = await import('../webhook.service');
       const existing = await wh.getWebhook(chat.id);
       const rotate = args?.rotate === true;
       if (existing && !rotate) return out({ ok: false, tool: name, ids: { chatId: chat.id }, reason: 'exists', tokenPrefix: existing.tokenPrefix ?? null, message: `Chat ${short(chat.id)} already has a webhook (${existing.tokenPrefix ?? '?'}…) — pass rotate:true to mint a new token (the old one stops working).` });
@@ -332,7 +332,7 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
         return out({ ok: false, tool: name, reason: 'undeliverable', ids: { chatId: chat.id }, message: `Refused: minting now would produce a token nobody can retrieve (it is shown once and only its hash is stored). Either re-stage with envKey (the token is stored encrypted and every coding session shell gets it as $ENVKEY) or have the owner confirm the card in the app. Nothing was minted.` });
       }
       const { record, plaintextToken } = await wh.createOrRotateWebhook({ chatId: chat.id, ...(label !== null ? { label } : {}) });
-      const webhookUrl = `/api/crossmodel/webhooks/${chat.id}/fire`;
+      const webhookUrl = `/api/digby/webhooks/${chat.id}/fire`;
       if (envKey) {
         try {
           await creds.upsertCredential(ctx.userId, 'custom', envKey, plaintextToken);
@@ -366,10 +366,10 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
       const raw = String(args?.chatId || '').trim() || ctx.sessionId;
       const chat = await resolveOwnedChat(platform, ctx, raw);
       if (!chat) return out({ ok: false, tool: name, reason: 'not_found', message: 'No chat you own matches that id (webhooks are owner-only).' });
-      const wh: any = await import('../../crossmodel/webhook.service');
+      const wh: any = await import('../webhook.service');
       if (name === 'get_chat_webhook') {
         const row = await wh.getWebhook(chat.id);
-        const webhookUrl = `/api/crossmodel/webhooks/${chat.id}/fire`;
+        const webhookUrl = `/api/digby/webhooks/${chat.id}/fire`;
         if (!row) return out({ ok: true, tool: name, ids: { chatId: chat.id }, exists: false, webhookUrl, message: `Chat ${short(chat.id)} has no inbound webhook — the owner mints one in the chat's webhook settings (the token shows once there).` });
         return out({ ok: true, tool: name, ids: { chatId: chat.id }, exists: true, isActive: !!row.isActive, label: row.label ?? null, tokenPrefix: row.tokenPrefix ?? null, webhookUrl, lastUsedAt: row.lastUsedAt ?? null, createdAt: row.createdAt ?? null, message: `Chat ${short(chat.id)} has an ${row.isActive ? 'active' : 'inactive'} webhook (${row.tokenPrefix ?? '?'}…) — POST ${webhookUrl} with the bearer token wakes it.` });
       }
@@ -383,7 +383,7 @@ export async function executeFleetOpsTool(ctx: Ctx, name: FleetOpsToolName, args
       if (!role) return out({ ok: false, tool: name, reason: 'invalid', message: 'role is required (get_model_roles lists the seat keys).' });
       const candidate = typeof args?.candidate === 'string' && args.candidate.trim() ? args.candidate.trim() : undefined;
       const fallback = args?.fallback === true;
-      const svc: any = await import('../../crossmodel/model-endpoints/model-roles.service');
+      const svc: any = await import('../model-endpoints/model-roles.service');
       // Ticket 7a078b4d (2026-09-28): the [INFRA ALERT — decision backend]
       // playbook told the Fleet Supervisor to "check with the Model roles Test
       // button" — a UI control — and its natural tool translation

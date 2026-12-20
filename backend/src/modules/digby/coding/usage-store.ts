@@ -7,7 +7,7 @@
  * live view merges the in-flight run on the fly without persisting.
  */
 
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../memory/context-store';
 import { RunUsage, AgentUsageRow } from './cost';
 
 const NS = (sessionId: string) => [sessionId, 'coding-usage'];

@@ -176,7 +176,7 @@ jest.mock('../chat-agent/chat-agent.service', () => ({
 }));
 
 // The terminal-stop resolver seam — no closed-ticket refs in these prompts.
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   getFeedbackTicketById: jest.fn(async (..._a: any[]): Promise<any> => null),
 }));

@@ -376,7 +376,7 @@ async function loadFresh(): Promise<EvidenceSnapshot> {
   let recent: ProdLatency | null = null;
   const v2 = !modelEvidenceV2Disabled();
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const v = await storeGet<BenchScorecard>(MODEL_BENCH_NS, MODEL_BENCH_KEY);
     bench = v && typeof v === 'object' && v.models && typeof v.models === 'object' ? v : null;
   } catch { /* no bench yet */ }

@@ -10,7 +10,7 @@ const mockRecordLoopMetric = jest.fn();
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, LOOP_METRIC_KINDS: { DECISION_GATE: 'decision_gate' }, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
 const mockStore = new Map<string, any>();
 const mockStorePut = jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join('/')}|${key}`, value); });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join('/')}|${key}`) ?? null),
   storePut: (...a: any[]) => mockStorePut(...(a as [string[], string, any])),

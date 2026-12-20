@@ -23,10 +23,10 @@
  */
 
 import logger from '../../../utils/logger';
-import { getValidToken as githubToken } from '../../crossmodel/github/token-manager';
-import { getValidToken as googleToken } from '../../crossmodel/google/token-manager';
-import { getValidToken as slackToken } from '../../crossmodel/slack/token-manager';
-import { getValidToken as asanaToken } from '../../crossmodel/asana/token-manager';
+import { getValidToken as githubToken } from '../github/token-manager';
+import { getValidToken as googleToken } from '../google/token-manager';
+import { getValidToken as slackToken } from '../slack/token-manager';
+import { getValidToken as asanaToken } from '../asana/token-manager';
 import { getCredentialEnv } from './credentials.service';
 import {
   credentialProxySwitchOn, decideProxyEnv, buildProxyEnv, countRawPlatformCreds, recordCredentialProxyMetric,

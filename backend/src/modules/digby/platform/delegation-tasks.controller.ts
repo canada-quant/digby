@@ -3,13 +3,13 @@
  * (build 2026-10-08 D; architecture.md items B + C). Read-only — nothing here
  * writes a task or an intent.
  *
- *   GET /api/crossmodel/admin/delegation-tasks
+ *   GET /api/digby/admin/delegation-tasks
  *       ?kind=session|message_ask|ticket|background_worker|schedule_firing|continuation
  *       ?state=submitted|working|input_required|completed|failed|canceled|open  ?stale=1
  *       ?chatId=<parent or child chat id>  ?hours=72  ?limit=50
  *     → { summary (7 d by kind × state, open, stale, duplicate keys), tasks (compact),
  *         toolIntents (24 h journal summary), lastReconcile, lastIntentDaily }
- *   GET /api/crossmodel/admin/delegation-tasks/:id  (full id or a unique ≥ 8-char prefix)
+ *   GET /api/digby/admin/delegation-tasks/:id  (full id or a unique ≥ 8-char prefix)
  *     → { task } with its lifecycle events + artifact refs
  *
  * Admin only — the same posture as /admin/job-health and /admin/loop-metrics.
@@ -18,7 +18,7 @@
 import { Request, Response } from 'express';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { isAdminViewer } from '../../crossmodel/view/view-mode';
+import { isAdminViewer } from '../view/view-mode';
 import { LOOP_METRIC_KINDS } from './loop-metrics.service';
 import {
   getDelegationTask, isTerminalDelegationState, listDelegationTasks, summarizeDelegationTasks,

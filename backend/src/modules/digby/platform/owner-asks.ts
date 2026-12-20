@@ -33,7 +33,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { isSupervisorReplyRow } from '../../crossmodel/fleet/supervisor-reply-row';
+import { isSupervisorReplyRow } from '../fleet/supervisor-reply-row';
 import { listOpenOwnerAsks, closeAskOnReply, type OpenOwnerAsk } from './supervisor-state.service';
 
 const SOURCE = 'owner-asks';

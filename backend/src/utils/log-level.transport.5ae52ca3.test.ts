@@ -28,7 +28,7 @@ jest.mock('../config/database', () => ({
 import Transport from 'winston-transport';
 import logger, { buildErrorLogContext } from './logger';
 import { logExternal, logHandled } from './log-level';
-import { isNonFaultLogRow } from '../modules/crossmodel/fleet/log-signal-sweep.service';
+import { isNonFaultLogRow } from '../modules/digby/fleet/log-signal-sweep.service';
 
 class Capture extends Transport {
   captured: any = null;

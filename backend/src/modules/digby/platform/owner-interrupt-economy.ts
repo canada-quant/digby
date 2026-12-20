@@ -642,7 +642,7 @@ export interface ReversibleArmedEntry {
  *  has its marker). Returns false on any failure (never throws). */
 export async function writeEconomyMarker(questionId: string, marker: OwnerQuestionEconomyMarker): Promise<boolean> {
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const at = marker.at ?? new Date(Date.now()).toISOString();
     await store.storePut(ECONOMY_MARKER_NS, questionId, { ...marker, at } as any);
     if (marker.reversible === true) {
@@ -658,7 +658,7 @@ export async function writeEconomyMarker(questionId: string, marker: OwnerQuesti
 /** Read the per-question marker. Null when absent; THROWS on a read failure so
  *  a caller can fail toward delivery (an unknown urgency is sent at once). */
 export async function readEconomyMarker(questionId: string): Promise<OwnerQuestionEconomyMarker | null> {
-  const store = await import('../../crossmodel/memory/context-store');
+  const store = await import('../memory/context-store');
   return (await store.storeGet<OwnerQuestionEconomyMarker>(ECONOMY_MARKER_NS, questionId)) ?? null;
 }
 
@@ -702,7 +702,7 @@ export async function queueOwnerDigestEntry(input: { userId: string; questionId:
       anchorAt: new Date(Number.isFinite(anchorMs) ? anchorMs : Date.now()).toISOString(),
       queuedAt: new Date(Date.now()).toISOString(),
     };
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     await store.storePut(DIGEST_QUEUE_NS, `${input.questionId}:${input.kind}`, entry as any);
     return true;
   } catch {
@@ -900,7 +900,7 @@ export async function sweepReversibleDefaults(opts: { now?: Date } = {}): Promis
   if (ownerQuestionReversibleDefaultDisabled()) return 0;
   let applied = 0;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const listed = await store.storeListNamespace<ReversibleArmedEntry>(REVERSIBLE_ARMED_NS, { limit: REVERSIBLE_ARMED_SCAN_LIMIT });
     if (!listed.length) return 0;
     const prisma = await loadDb();
@@ -977,7 +977,7 @@ export async function sweepOwnerDecisionDigest(opts: { now?: Date } = {}): Promi
   const now = opts.now ?? new Date(Date.now());
   const out = { owners: 0, sent: 0, dropped: 0 };
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const flush = ownerDecisionDigestDisabled();
     // Stale claims (a crash between DM and clear) are released after an hour:
     // a duplicate digest beats a stranded one.
@@ -1032,7 +1032,7 @@ export async function sweepOwnerDecisionDigest(opts: { now?: Date } = {}): Promi
           out.dropped += items.length;
           continue;
         }
-        const tg = await import('../../crossmodel/telegram/telegram.service');
+        const tg = await import('../telegram/telegram.service');
         const link = tg.isConfigured() ? await prisma.telegramLink.findUnique({ where: { userId } }) : null;
         if (!link) {
           // No push channel: the Inbox is the only surface (today's behaviour

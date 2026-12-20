@@ -5638,7 +5638,7 @@ async function filePhantomTicket(opts: {
     : citationOnly
     ? `${who} cited evidence id(s) that DO NOT EXIST — existence-checked against crossmodel message / coding_schedule / chat rows (an existing row exonerates; these exist nowhere, so the ids were invented from memory rather than observed in a tool result). The note fabricated EVIDENCE, not an action.`
     : `${who} claimed actions its tool log never executed.`;
-  const { fileFeedbackTicket } = await import('../../crossmodel/feedback/feedback.service');
+  const { fileFeedbackTicket } = await import('../feedback/feedback.service');
   await fileFeedbackTicket({
     userId,
     type: 'mishap',
@@ -7756,7 +7756,7 @@ async function guardMachineWakeFinalAnswerInner(input: PhantomClaimAuditInput, c
             quoted,
             '--- END STRUCK NOTE ---',
           ].join('\n\n');
-      const { fileFeedbackTicket } = await import('../../crossmodel/feedback/feedback.service');
+      const { fileFeedbackTicket } = await import('../feedback/feedback.service');
       // Reject-back pre-pass (ba65163d / aac649ba): deferConsequences defers
       // the ticket — the seam re-orchestrates ONCE with rejectBackNotice in
       // context; a still-convicted retry is re-guarded with the flag OFF and

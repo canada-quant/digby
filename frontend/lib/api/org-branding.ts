@@ -1,7 +1,7 @@
 /**
  * Per-organization WHITE-LABEL client (Phase 3 Enterprise, todo 9a19e00a).
  *
- * Mirrors `backend/src/modules/crossmodel/org/org-branding.routes.ts`:
+ * Mirrors `backend/src/modules/digby/org/org-branding.routes.ts`:
  *
  *   GET    /digby/orgs/:orgId/branding                          list + active id
  *   GET    /digby/orgs/:orgId/branding/active                   active only

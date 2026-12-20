@@ -100,14 +100,14 @@ beforeAll(async () => {
     if (id) req.user = { id, userId: id, role: id === ADMIN ? 'ADMIN' : 'USER', isChild: req.header('x-test-child') === '1' };
     next();
   });
-  app.use('/api/crossmodel', router);
+  app.use('/api/digby', router);
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof ZodError) return res.status(400).json({ error: 'Validation error' });
     return res.status(500).json({ error: 'Internal' });
   });
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.once('listening', () => r()));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel`;
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/digby`;
 });
 afterAll(async () => { await new Promise<void>((r) => server.close(() => r())); });
 beforeEach(() => {

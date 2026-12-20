@@ -40,11 +40,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -84,7 +84,7 @@ jest.mock('../platform/owner-questions', () => ({ __esModule: true, flagOwnerQue
 // learnings-index.service imports the memory layer, which reaches
 // prisma → config/database → config/env, whose parseEnv() process.exit(1)s
 // without DATABASE_URL. The same pair of no-op stubs every platform suite uses.
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memClear: jest.fn(async () => {}),
@@ -160,14 +160,14 @@ beforeAll(async () => {
   const git = async (...args: string[]) => execFileAsync('git', args, { cwd: WT });
   await git('init', '-q', '.');
   await fs.mkdir(path.join(WT, 'backend/src/modules/digby/chat-agent'), { recursive: true });
-  await fs.mkdir(path.join(WT, 'backend/src/modules/crossmodel/fleet'), { recursive: true });
+  await fs.mkdir(path.join(WT, 'backend/src/modules/digby/fleet'), { recursive: true });
   await fs.writeFile(
     path.join(WT, 'backend/src/modules/digby/chat-agent/chat-agent.service.ts'),
     `export async function startDetachedChatRun() { return drainChatQueue(); }\n` +
     `export async function drainChatQueue() { return 'ok'; }\n`,
   );
   await fs.writeFile(
-    path.join(WT, 'backend/src/modules/crossmodel/fleet/infra-watch.service.ts'),
+    path.join(WT, 'backend/src/modules/digby/fleet/infra-watch.service.ts'),
     `import { logger } from '../../../utils/logger';\nexport const infraWatch = true;\n`,
   );
   await git('add', '.');
@@ -183,8 +183,8 @@ describe('tool-failure-streak family — an infra death is named infra and never
   const MEMBER_CALLS: Array<{ pattern: string; path: string }> = [
     { pattern: 'startDetachedChatRun', path: 'backend/src/modules/digby/chat-agent/chat-agent.service.ts' },
     { pattern: 'drainChatQueue', path: 'backend/src/modules/digby/chat-agent/chat-agent.service.ts' },
-    { pattern: '^import .* from', path: 'backend/src/modules/crossmodel/fleet/infra-watch.service.ts' },
-    { pattern: '^import', path: 'backend/src/modules/crossmodel/fleet/infra-watch.service.ts' },
+    { pattern: '^import .* from', path: 'backend/src/modules/digby/fleet/infra-watch.service.ts' },
+    { pattern: '^import', path: 'backend/src/modules/digby/fleet/infra-watch.service.ts' },
   ];
 
   it('REPLAY: the members\' own recorded calls SUCCEED today — the pattern/scope was never the defect', async () => {

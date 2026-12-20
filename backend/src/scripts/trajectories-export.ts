@@ -16,13 +16,13 @@
 
 import fs from 'fs';
 import zlib from 'zlib';
-import { RUN_KINDS, validateTrajectoryLine, type RunKind, type TrajectoryLine } from '../modules/crossmodel/training/trajectory-schema';
-import { buildTrajectory, type RunSource } from '../modules/crossmodel/training/trajectory-builder';
+import { RUN_KINDS, validateTrajectoryLine, type RunKind, type TrajectoryLine } from '../modules/digby/training/trajectory-schema';
+import { buildTrajectory, type RunSource } from '../modules/digby/training/trajectory-builder';
 import {
   addExcluded, addLine, buildOptionsFrom, matchesFilters, newStats, writeTrajectories,
   type ExportFilters, type ExportStats,
-} from '../modules/crossmodel/training/trajectory-export';
-import { normalizeTrainingConfig, TRAINING_CONFIG_KEY, TRAINING_STORE_NS, USER_TRAINING_KEY, userTrainingNs, type TrainingDataConfig } from '../modules/crossmodel/training/trajectory-settings';
+} from '../modules/digby/training/trajectory-export';
+import { normalizeTrainingConfig, TRAINING_CONFIG_KEY, TRAINING_STORE_NS, USER_TRAINING_KEY, userTrainingNs, type TrainingDataConfig } from '../modules/digby/training/trajectory-settings';
 
 export interface CliArgs {
   since: Date | null;

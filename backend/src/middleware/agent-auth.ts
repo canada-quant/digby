@@ -1,6 +1,6 @@
 /**
  * Platform unification (P3) — agent-token authentication for the external
- * platform REST API (/api/crossmodel/platform).
+ * platform REST API (/api/digby/platform).
  *
  * `authenticatePlatform` accepts EITHER caller type:
  *   1. User JWT (the existing `authenticate` logic) → req.user as today and

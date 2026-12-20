@@ -75,7 +75,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   default: { asyncHandler: (fn: any) => fn },
   sendError: jest.fn(),
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   sendCrossModelMessage: jest.fn(async () => ({})),
   getCodingSessionByChatId: jest.fn(async () => null),

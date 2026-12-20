@@ -18,7 +18,7 @@ jest.mock('../config/env', () => ({ env: { NODE_ENV: 'test', JWT_SECRET: 'x'.rep
 jest.mock('../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../config/redis', () => ({ __esModule: true, default: { isOpen: true } }));
 jest.mock('../utils/jwt', () => ({ verifyAccessToken: jest.fn() }));
-jest.mock('../modules/crossmodel/instances/instances.service', () => ({
+jest.mock('../modules/digby/instances/instances.service', () => ({
   resolveInstanceByToken: jest.fn(),
   PRESENCE_KEY_PREFIX: 'inst:presence:',
 }));
@@ -91,7 +91,7 @@ describe('proxy round-trip through a real tunnel', () => {
       const frame = JSON.parse(raw.toString());
       if (frame.type !== 'open') return;
       const { streamId } = frame;
-      expect(frame.path).toBe('/crossmodel/stream?chatId=c1');
+      expect(frame.path).toBe('/digby/stream?chatId=c1');
       edge.send(JSON.stringify({ v: 1, type: 'head', streamId, status: 200, headers: { 'content-type': 'text/event-stream' } }));
       edge.send(JSON.stringify({ v: 1, type: 'data', streamId, chunk: Buffer.from('data: one\n\n').toString('base64') }));
       edge.send(JSON.stringify({ v: 1, type: 'data', streamId, chunk: Buffer.from('data: two\n\n').toString('base64') }));
@@ -101,7 +101,7 @@ describe('proxy round-trip through a real tunnel', () => {
     const { status, contentType, body } = await new Promise<any>((resolve, reject) => {
       const req = http.request({
         host: '127.0.0.1', port,
-        path: '/api/crossmodel/instances/inst-1/proxy/crossmodel/stream?chatId=c1',
+        path: '/api/digby/instances/inst-1/proxy/digby/stream?chatId=c1',
         headers: { authorization: 'Bearer good-admin' },
       }, (res) => {
         const chunks: Buffer[] = [];
@@ -128,7 +128,7 @@ describe('proxy round-trip through a real tunnel', () => {
     const status = await new Promise<number>((resolve) => {
       http.get({
         host: '127.0.0.1', port,
-        path: '/api/crossmodel/instances/inst-1/proxy/crossmodel/chats',
+        path: '/api/digby/instances/inst-1/proxy/digby/chats',
       }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode || 0)); });
     });
     expect(status).toBe(401);
@@ -166,7 +166,7 @@ describe('tunnel upgrade under the aliased prefix', () => {
     await new Promise(r => setImmediate(r));
   });
 
-  it('still serves the canonical /api/crossmodel path (nothing was removed)', async () => {
+  it('still serves the canonical /api/digby path (nothing was removed)', async () => {
     const ws = connect(TUNNEL_PATH);
     await new Promise<void>((r, reject) => { ws.on('open', r); ws.on('error', reject); });
     ws.close();

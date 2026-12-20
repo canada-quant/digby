@@ -18,7 +18,7 @@
  * still never reach the model as its own words).
  */
 import { stripHarnessLine, hasHarnessLine, insertHarnessLine, endsInsideOpenFence, stripNoActionToolNote } from './no-action-note';
-import { parseFollowUps, stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
+import { parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
 
 /** The one honest line a supervisor owner answer carries when it still states live status no read of the turn grounds. */
 export const UNREAD_STATE_NOTE = 'Harness check: this answer states live status that was not read in this turn — treat it as unverified.';

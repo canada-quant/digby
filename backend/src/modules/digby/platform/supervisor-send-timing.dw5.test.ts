@@ -49,7 +49,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis
 const mockAutoOnly: jest.Mock = jest.fn(async () => false);
 const mockAllowance: jest.Mock = jest.fn(async () => ({ allowed: true }));
 const mockReserve: jest.Mock = jest.fn(async () => ({ allowed: true, used: 1, limit: 5, remaining: 4 }));
-jest.mock('../../crossmodel/rate-limit.service', () => ({
+jest.mock('../rate-limit.service', () => ({
   getPatienceAutoOnly: (...a: any[]) => mockAutoOnly(...a),
   deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
   reserveDeepResearchQuota: (...a: any[]) => mockReserve(...a),
@@ -65,9 +65,9 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
+jest.mock('../integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
 const mockResolveRegistryModel = jest.fn(async (_spec?: string, _userId?: string): Promise<any> => null);
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...a),
 }));
@@ -76,12 +76,12 @@ jest.mock('../coding/spend-cap.service', () => ({
   ...jest.requireActual('../coding/spend-cap.service'),
   trailingProjectSpend24h: jest.fn(async () => ({ usd: 0, runs: 0 })),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false })),
   setProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -108,7 +108,7 @@ jest.mock('../coding/coding-stream.controller', () => ({
 }));
 
 const mockLoadAttachment = jest.fn(async (..._args: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   __esModule: true,
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
 }));
@@ -176,8 +176,8 @@ jest.mock('../coding/coding-retrieval.service', () => ({
 jest.mock('../coding/scaffolding.service', () => ({ __esModule: true, scaffoldProjectDocs: jest.fn(async () => {}), ensureProjectDocs: jest.fn(async () => ({ scaffold: {}, refresh: {} })) }));
 jest.mock('../coding/coding-memory.service', () => ({ __esModule: true, inheritSessionMemory: jest.fn(async () => {}) }));
 jest.mock('../coding/verify.service', () => ({ __esModule: true, readDigbyConfig: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memClear: jest.fn(async () => {}),

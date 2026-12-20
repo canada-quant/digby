@@ -33,7 +33,7 @@ const mockPrisma: any = {
   ownerQuestion: { findMany: jest.fn(async (): Promise<any[]> => []) },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
 jest.mock('./folder-inheritance', () => ({ __esModule: true, getEffectiveSystemPrompt: jest.fn(async () => ''), getMergedProjectStoreState: jest.fn(async () => ({})) }));
 
 const docs: Record<string, any> = {};

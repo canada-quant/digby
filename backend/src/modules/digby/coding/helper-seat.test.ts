@@ -18,7 +18,7 @@ jest.mock('../../../utils/logger', () => ({
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 
 const mockResolveRoleModel = jest.fn(async (_k: string): Promise<string> => '');
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   __esModule: true,
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...(a as [string])),
 }));
@@ -28,7 +28,7 @@ const REG = {
   model: 'qwen3-4b', label: 'exampleorg', supportsVision: false, coding: true, thinkingOff: false,
 };
 const mockResolveRegistryModel = jest.fn(async (spec: string) => (spec === 'exampleorg:qwen3-4b' ? REG : null));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...(a as [string])),
 }));

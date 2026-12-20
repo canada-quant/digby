@@ -120,7 +120,7 @@ export function isHumanTurn(ctx: { userTurnAt?: Date | null; machineTriggered?: 
 /**
  * A FRESH human ask: a human turn that is not a Dig-deeper rung. An
  * escalation re-runs the ORIGINAL user message as a human turn with a NEW
- * anchor (crossmodel.controller escalation path; the deploy requeue re-fires
+ * anchor (digby.controller escalation path; the deploy requeue re-fires
  * it the same way), so a work tool the first run already executed would run
  * a second time with no click — the rung falls through to the card instead.
  */

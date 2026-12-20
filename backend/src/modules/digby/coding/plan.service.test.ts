@@ -16,7 +16,7 @@ jest.mock('../../../utils/logger', () => ({
 
 // In-memory context store.
 const store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => store.get([...ns, key].join('|')) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, v: any) => { store.set([...ns, key].join('|'), v); }),

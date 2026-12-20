@@ -9,7 +9,7 @@
  * mishap with two failure texts — byte-identical (newest first):
  *   `Tool read_file failed: ENOENT: no such file or directory, open
  *    '/app/coding-workspaces/worktrees/b811d9f7-9b95-4d59-bab0-4738303421a1/
- *    backend/src/modules/crossmodel/imessage.controller.ts'`
+ *    backend/src/modules/digby/imessage.controller.ts'`
  * Call args of the two failing calls (newest first): {start_line:470,
  * end_line:520} and {start_line:155, end_line:210} — two RANGED reads of the
  * SAME nonexistent flat path.
@@ -18,10 +18,10 @@
  *  1. HALLUCINATED-PATH class — the same class as 14739e76
  *     (agent-derail-break.14739e76.test.ts), NOT stale-worktree:
  *     `git log --all --oneline --
- *     backend/src/modules/crossmodel/imessage.controller.ts` is EMPTY — no
+ *     backend/src/modules/digby/imessage.controller.ts` is EMPTY — no
  *     ref ever carried the flat path. The controller has always lived one
  *     level deeper, in the module dir:
- *     backend/src/modules/crossmodel/imessage/imessage.controller.ts
+ *     backend/src/modules/digby/imessage/imessage.controller.ts
  *     (export class IMessageController at :141, 524 lines — the incident's
  *     own ranges 155–210 and 470–520 BOTH land inside the real file, so the
  *     lane held a correct CONTENT model on a wrong PATH model: it guessed
@@ -78,11 +78,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -90,7 +90,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 // The learnings-index.service boundary mock (unified-memory.service →
 // prisma/rag) — carried forward verbatim from the 14739e76 set: that suite
 // imports the same module for looksLikeToolFailure, and this one does too.
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memSearch: jest.fn(async () => []),
@@ -169,9 +169,9 @@ import * as path from 'path';
 // ── The incident's path (worktree-relative, exactly as the lane's read_file
 //    calls carried it — a FLAT guess that collapses away the imessage/ module
 //    dir) and the REAL file it should have read ─────────────────────────────
-const HALLUCINATED_FLAT = 'backend/src/modules/crossmodel/imessage.controller.ts'; // both filed texts
-const REAL_CONTROLLER = 'backend/src/modules/crossmodel/imessage/imessage.controller.ts';
-const REAL_DIR = 'backend/src/modules/crossmodel/imessage'; // exists (holds the controller + agent-capabilities.ts)
+const HALLUCINATED_FLAT = 'backend/src/modules/digby/imessage.controller.ts'; // both filed texts
+const REAL_CONTROLLER = 'backend/src/modules/digby/imessage/imessage.controller.ts';
+const REAL_DIR = 'backend/src/modules/digby/imessage'; // exists (holds the controller + agent-capabilities.ts)
 
 let REPO = '';
 

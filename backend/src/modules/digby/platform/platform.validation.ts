@@ -1,11 +1,11 @@
 /**
  * Platform unification (P3) — zod schemas for the external platform REST API
- * (/api/crossmodel/platform). Conventions match crossmodel.validation.ts
+ * (/api/digby/platform). Conventions match digby.validation.ts
  * ({ body | query | params } objects consumed by middleware/validate).
  */
 
 import { z } from 'zod';
-import { PATIENCE_MODES } from '../../crossmodel/types';
+import { PATIENCE_MODES } from '../types';
 import { AGENT_TOKEN_SCOPES } from '../../../middleware/agent-auth';
 import { UUID_SHAPE, uuidString } from '../../../utils/zod-uuid';
 

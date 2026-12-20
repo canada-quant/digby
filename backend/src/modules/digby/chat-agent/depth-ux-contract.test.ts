@@ -19,7 +19,7 @@ import * as path from 'path';
 import {
   CHECK_STATES, PROGRESS_KEYS, ETA_TEXT, keyedProgress, depthChipFor, checkStateForLateOutcome, depthMetadataFor, escalationPlan, attachGuestStateChips,
 } from './compute-policy-wiring';
-import { streamQuerySchema } from '../../crossmodel/crossmodel.validation';
+import { streamQuerySchema } from '../digby.validation';
 import { presetPlan } from '../platform/compute-policy-gate';
 import { depthBudgetFor } from '../platform/depth-budget';
 

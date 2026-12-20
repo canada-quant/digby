@@ -115,11 +115,11 @@ jest.mock('../coding/deliverable-handoff', () => ({
   ...jest.requireActual('../coding/deliverable-handoff'),
   latestDeliverableHandoff: (...a: any[]) => mockLatestHandoff(...a),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 const mockDecide: jest.Mock = jest.fn();
 jest.mock('../platform/decision-gate', () => ({
   __esModule: true,
@@ -132,7 +132,7 @@ jest.mock('./checker-route-gate', () => ({
   ...jest.requireActual('./checker-route-gate'),
   recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
 }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
@@ -146,7 +146,7 @@ const mockGenerateFollowUps: jest.Mock = jest.fn(async () => [
   'What moved on the Schooltime goal since the last sweep?',
   'Check the lane board again tomorrow morning',
 ]);
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: {
     generateTitle: jest.fn(async () => 'A Generated Title'),
@@ -193,14 +193,14 @@ jest.mock('../coding/run-evidence-guard', () => ({
 }));
 
 const mockGenerateOwnerBriefing = jest.fn(async (..._a: any[]): Promise<boolean> => true);
-jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
+jest.mock('../fleet/owner-briefing.service', () => ({
   __esModule: true,
   OWNER_BRIEFING_KIND: 'owner_briefing',
   generateOwnerBriefing: (...a: any[]) => mockGenerateOwnerBriefing(...a),
 }));
 
 const mockDescribeImage = jest.fn(async (..._a: any[]) => 'a described image');
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: (...a: any[]) => mockDescribeImage(...a),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',

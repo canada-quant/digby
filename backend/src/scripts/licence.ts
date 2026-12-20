@@ -41,7 +41,7 @@ import {
   signLicenceToken,
   verifyLicenceToken,
   resolveLicencePublicKeyKeyPem,
-} from '../modules/crossmodel/org/licence.token';
+} from '../modules/digby/org/licence.token';
 
 const REPO_ROOT = resolve(__dirname, '..', '..', '..');
 

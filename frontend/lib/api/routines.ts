@@ -6,7 +6,7 @@
  *   - Account → Routines schedule manager (`RoutinesSection.tsx`)
  *   - Shareable starter routine install pages (`/try` and `/try/[slug]`)
  *
- * Backend routes (mounted under both `/api/digby` and `/api/digby`, behind
+ * Backend routes (mounted under `/api/digby`, behind
  * app-level `authenticate` + `rejectChild`):
  *   GET    /digby/jobs          → { jobs, schedules }
  *   POST   /digby/jobs/preview  → { valid, error?, cronHuman, timezone, nextRuns, safetySummary }

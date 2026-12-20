@@ -39,7 +39,7 @@
  * Pure: the caller loads the evidence (model-evidence.ts) and decides whether the pick ACTS (shadow / act mode).
  */
 
-import { specIsFrontier } from '../../crossmodel/model-endpoints/provider-class';
+import { specIsFrontier } from '../model-endpoints/provider-class';
 import { autoPickFrontierEnabled } from './roster-policy';
 import type { TaskKind } from './task-kind';
 

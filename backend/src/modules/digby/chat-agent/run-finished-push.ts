@@ -26,7 +26,7 @@
  */
 
 import { isHarnessErrorNote } from '../coding/harness-error-notes';
-import { isNoopOnlyReply } from '../../crossmodel/fleet/supervisor-reply-row';
+import { isNoopOnlyReply } from '../fleet/supervisor-reply-row';
 
 /**
  * Quiet / no-op standalone replies from watches or scheduled checks that should

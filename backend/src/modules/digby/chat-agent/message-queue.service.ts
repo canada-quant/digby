@@ -122,7 +122,7 @@ export async function enqueueChatMessage(args: {
     // row lands in Postgres so a concurrent drainer never sees expiring blobs
     // and never races ahead of the origin-stash write below. Best-effort: a
     // Redis hiccup leaves the default TTL and the drain annotates expiry.
-    const { attachmentKey } = await import('../../crossmodel/upload.controller');
+    const { attachmentKey } = await import('../upload.controller');
     await Promise.all(
       args.uploadIds.map((id) => redisClient.expire(attachmentKey(id), ORIGIN_STASH_TTL_SEC).catch(() => 0)),
     );
@@ -740,7 +740,7 @@ export async function __clearDrainAttemptsForTests(ids: string[]): Promise<void>
  */
 export async function consumePendingUploads(uploadIds: string[]): Promise<void> {
   if (!uploadIds.length) return;
-  const { attachmentKey } = await import('../../crossmodel/upload.controller');
+  const { attachmentKey } = await import('../upload.controller');
   await Promise.all(uploadIds.map((id) => redisClient.del(attachmentKey(id)).catch(() => 0)));
 }
 

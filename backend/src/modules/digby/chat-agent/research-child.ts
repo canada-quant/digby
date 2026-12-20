@@ -37,7 +37,7 @@ import { randomUUID } from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
-import { storeCreate, storeDelete, storeGet, storeListNamespace, storePut } from '../../crossmodel/memory/context-store';
+import { storeCreate, storeDelete, storeGet, storeListNamespace, storePut } from '../memory/context-store';
 import { buildTaskEvent, emitTaskEvent, persistTaskCard, type TaskEvent } from './task-events';
 import { CONTINUATION_RESULT_KIND, RESEARCH_FAILED_LINE, continuationCardCopy } from './turn-continuation';
 import { scrubContinuationReplyIds } from './chat-voice';

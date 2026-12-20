@@ -1,5 +1,5 @@
 /**
- * ENG-11 / SEC-9 — workspace targets. Behind the app-level /api/crossmodel
+ * ENG-11 / SEC-9 — workspace targets. Behind the app-level /api/digby
  * authenticate guard (no router.use(authenticate) here — see the ordering
  * contract in app.ts) and rejectChild on every route.
  *

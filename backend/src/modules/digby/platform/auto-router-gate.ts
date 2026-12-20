@@ -37,7 +37,7 @@
  */
 
 import logger from '../../../utils/logger';
-import type { RoutableLevel } from '../../crossmodel/types';
+import type { RoutableLevel } from '../types';
 import { routeMessageHeuristic, type AutoRouteDecision, type AutoRouteInput, type HeuristicReasonKey } from './auto-router';
 import {
   decide, decisionMode, decisionOptionThreshold, decisionThreshold, recordDecisionOutcome,

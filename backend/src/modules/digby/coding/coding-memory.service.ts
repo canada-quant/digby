@@ -22,14 +22,14 @@
  */
 
 import prisma from '../../../config/database';
-import { recordExtractionOutcome, parseModelJson, extractionDetailOf, noExtractionLegServed } from '../../crossmodel/memory/memory-audit';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { recordExtractionOutcome, parseModelJson, extractionDetailOf, noExtractionLegServed } from '../memory/memory-audit';
+import { storeGet, storePut } from '../memory/context-store';
 import { utilityChat } from '../../../utils/utility-llm';
 import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { trackBackground } from '../../../utils/background-tasks';
 import { parseLearningsDoc, normalizeEntry } from './learnings-index.service';
-import { isMetaChatterCodingNote } from '../../crossmodel/memory/unified-context-bridge';
+import { isMetaChatterCodingNote } from '../memory/unified-context-bridge';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 // N3 (2026-09-25): decision-gate purpose `coding_memory_fold` — one prefill of
 // per-leg nouls before the legs; shadow by default (labels only), act skips a
@@ -41,7 +41,7 @@ import { codingMemoryFoldGateWaitsFirst, consultCodingMemoryFoldGate, labelCodin
 import {
   renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, memoryStateOpsEnabled, maxOpsAnswerChars,
   type OpsSpec, type StateOps,
-} from '../../crossmodel/memory/state-ops';
+} from '../memory/state-ops';
 // The near-dup clustering + LLM merge shared by the file dream (dreamLearnings) and the scheduled index
 // dream (learnings-dream.ts runLearningsDreamCycle) — one implementation so the two cannot drift.
 import { LEARNINGS_DREAM_MAX_DROP_RATIO, nearDuplicateClusters, mergeLearningGroups } from './learnings-dream';

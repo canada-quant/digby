@@ -59,7 +59,7 @@ overwrite an existing one. It prints the matching public key.
 Two ways, in order of preference:
 
 1. **Bake it into the release build** — replace `BUILT_IN_LICENCE_PUBLIC_KEY` in
-   `backend/src/modules/crossmodel/org/licence.token.ts`. This is what a shipped
+   `backend/src/modules/digby/org/licence.token.ts`. This is what a shipped
    Enterprise release should do.
 2. **Set `DIGBY_LICENCE_PUBLIC_KEY`** (PEM, `\n`-escaped is accepted). Use this to
    let a company that licenses Digby internally be **its own** authority, or to
@@ -183,7 +183,7 @@ verify on the instance with `preview` before installing.
 ## 4. Installing
 
 ```http
-PUT /api/crossmodel/orgs/:orgId/licence
+PUT /api/digby/orgs/:orgId/licence
 { "token": "DGL1.…" }
 ```
 
@@ -198,7 +198,7 @@ contract for — so a bad token is rejected and the existing row is left untouch
 ### Preview first
 
 ```http
-POST /api/crossmodel/orgs/:orgId/licence/preview
+POST /api/digby/orgs/:orgId/licence/preview
 { "token": "DGL1.…" }
 ```
 
@@ -221,7 +221,7 @@ route ever returns the token** — it is written once and never echoed.
 ### Removing
 
 ```http
-DELETE /api/crossmodel/orgs/:orgId/licence
+DELETE /api/digby/orgs/:orgId/licence
 ```
 
 Returns the tenant to the complete unlicensed product. Exists because a licence
@@ -315,7 +315,7 @@ none:
    grace period where old and new both verify.
 3. **A customer-facing licence UI exists, but it does not issue.** Since
    2026-11-08 there is a real panel at **Account → Admin → Licence**
-   (`frontend/app/crossmodel/account/LicenceSection.tsx`, mounted from
+   (`frontend/app/digby/account/LicenceSection.tsx`, mounted from
    `AdminTab.tsx`). Test coverage is asymmetric and worth stating precisely: the
    **licensed** branch has a real-DOM render test
    (`LicenceSection.licensed.test.tsx`), while the **unlicensed** branch is

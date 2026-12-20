@@ -22,17 +22,17 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { embedTexts, rerankTexts, retrieveChunks } from '../../crossmodel/rag.service';
-import type { RetrievedChunk } from '../../crossmodel/rag.service';
+import { embedTexts, rerankTexts, retrieveChunks } from '../rag.service';
+import type { RetrievedChunk } from '../rag.service';
 import {
   memStore, memSearch, memSearchForUser, memClear, memInventory, MemScope, MemHit,
   memSearchArchive, memSearchArchiveForUser, MemArchivedHit,
   rrfFuse, ageDecayFactor, worthEmbedding,
   memRecentRows, memRecentRowsForUser, MemRawRow,
-} from '../../crossmodel/memory/unified-memory.service';
-import { ARCHIVE_SEARCH_TIMEOUT_MS, ARCHIVED_LABEL } from '../../crossmodel/memory/memory-archive';
-import { pickRawRecall, sameRunRawRecallDisabled, sameRunWindowMinutes, RAW_RECALL_LABEL } from '../../crossmodel/memory/same-run-recall';
-import { authorizedProjectScopeIds, ownsAllProjects } from '../../crossmodel/memory/memory-access';
+} from '../memory/unified-memory.service';
+import { ARCHIVE_SEARCH_TIMEOUT_MS, ARCHIVED_LABEL } from '../memory/memory-archive';
+import { pickRawRecall, sameRunRawRecallDisabled, sameRunWindowMinutes, RAW_RECALL_LABEL } from '../memory/same-run-recall';
+import { authorizedProjectScopeIds, ownsAllProjects } from '../memory/memory-access';
 import { getRagScopeFolderIds } from '../platform/folder-inheritance';
 import { redactInboundSecrets } from '../platform/secret-scan';
 
@@ -421,7 +421,7 @@ async function searchKnowledgeBase(query: string, projectId: string, ragScopeIds
     // heavy (context.service) — dynamic import, same idiom as coding-data.service.
     let crossProjectMemory = true; // the default-on setting; an explicit false isolates
     try {
-      const { getProjectSettings } = await import('../../crossmodel/langgraph/memory.graph');
+      const { getProjectSettings } = await import('../langgraph/memory.graph');
       crossProjectMemory = (await getProjectSettings(projectId)).crossProjectMemory !== false;
     } catch { /* unreadable settings → default ON, like getProjectSettings itself */ }
     // Blend the caller's OTHER projects only when they own this one (EOD review

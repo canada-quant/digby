@@ -23,7 +23,7 @@
  *      - CANVASES it created on the session chat (rows since the run start);
  *   2. copies the files into the TARGET chat as durable chat uploads (the
  *      existing ChatFile path — `persistChatUploads`, so the transcript renders
- *      `[name](/api/crossmodel/files/<id>/download)` as the file card the UI
+ *      `[name](/api/digby/files/<id>/download)` as the file card the UI
  *      already knows), copies canvases onto the target chat, and
  *   3. posts ONE result message on the target chat: the child's final summary
  *      head + the artifacts list with links, stamped `metadata.kind =
@@ -124,7 +124,7 @@ import logger from '../../../utils/logger';
 import type { ToolReceipt } from './run-receipts';
 import type { TaskArtifact, TaskEventPayload } from '../chat-agent/task-events';
 import { taskIdForSession } from '../chat-agent/task-ids';
-import type { LoadedUpload } from '../../crossmodel/chat-files.service';
+import type { LoadedUpload } from '../chat-files.service';
 import { sniffMime } from './chat-images';
 import { isDeniedSecretPath, isSecretBasename } from './secret-path-guard';
 
@@ -384,7 +384,7 @@ export function deliverableContentUploadId(rel: string, sha1: string): string {
 }
 
 export function chatFileDownloadUrl(fileId: string): string {
-  return `/api/crossmodel/files/${fileId}/download`;
+  return `/api/digby/files/${fileId}/download`;
 }
 
 export function formatBytes(n: number): string {
@@ -1156,7 +1156,7 @@ export function defaultHandoffDeps(): HandoffDeps {
       });
     },
     async persistFiles(targetChatId, userId, loaded) {
-      const m = await import('../../crossmodel/chat-files.service');
+      const m = await import('../chat-files.service');
       await m.persistChatUploads({ chatId: targetChatId, userId, loaded });
     },
     async findChatFiles(targetChatId, uploadIds) {
@@ -1186,15 +1186,15 @@ export function defaultHandoffDeps(): HandoffDeps {
       return { id: row.id };
     },
     async claim(sessionId, runId) {
-      const store = await import('../../crossmodel/memory/context-store');
+      const store = await import('../memory/context-store');
       return store.storeCreate([HANDOFF_STORE_NS, sessionId], runId, { claimedAt: new Date().toISOString() });
     },
     async releaseClaim(sessionId, runId) {
-      const store = await import('../../crossmodel/memory/context-store');
+      const store = await import('../memory/context-store');
       await store.storeDelete([HANDOFF_STORE_NS, sessionId], runId);
     },
     async saveRecord(sessionId, record) {
-      const store = await import('../../crossmodel/memory/context-store');
+      const store = await import('../memory/context-store');
       const value = record as unknown as Record<string, unknown>;
       await store.storePut([HANDOFF_STORE_NS, sessionId], record.runId, value);
       await store.storePut([HANDOFF_STORE_NS, sessionId], HANDOFF_LATEST_KEY, value);
@@ -1210,12 +1210,12 @@ export function defaultHandoffDeps(): HandoffDeps {
       void import('../platform/loop-metrics.service').then((m) => m.recordLoopMetric(input)).catch(() => {});
     },
     async loadLedger(targetChatId) {
-      const store = await import('../../crossmodel/memory/context-store');
+      const store = await import('../memory/context-store');
       const rec = await store.storeGet<HandoffLedger>([HANDOFF_STORE_NS, targetChatId], HANDOFF_LEDGER_KEY);
       return rec && typeof rec === 'object' && rec.files && typeof rec.files === 'object' ? rec : null;
     },
     async saveLedger(targetChatId, ledger) {
-      const store = await import('../../crossmodel/memory/context-store');
+      const store = await import('../memory/context-store');
       await store.storePut([HANDOFF_STORE_NS, targetChatId], HANDOFF_LEDGER_KEY, ledger as unknown as Record<string, unknown>);
     },
     async listHandoffFiles(targetChatId) {
@@ -1267,7 +1267,7 @@ export async function runDeliverableHandoffSafe(input: HandoffInput, deps?: Hand
 /** The newest hand-off record for a session (the status card's Result line). Never throws. */
 export async function latestDeliverableHandoff(sessionId: string): Promise<HandoffRecord | null> {
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const rec = await store.storeGet<HandoffRecord>([HANDOFF_STORE_NS, sessionId], HANDOFF_LATEST_KEY);
     return rec && typeof rec === 'object' && typeof rec.runId === 'string' ? rec : null;
   } catch {

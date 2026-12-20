@@ -18,7 +18,7 @@ import type { ScheduleView } from './schedule-core';
 /**
  * The chat's daily firing cap: its ChatAutonomy.scheduleCap (owner-granted via
  * set_chat_autonomy) when a row exists, else the default 48. autonomy.service is
- * loaded via dynamic import (its chain pulls in crossmodel.service →
+ * loaded via dynamic import (its chain pulls in digby.service →
  * platform.service → THIS module — a static import would cycle); a lookup
  * failure falls back to the default (fail-safe, never wedges).
  */

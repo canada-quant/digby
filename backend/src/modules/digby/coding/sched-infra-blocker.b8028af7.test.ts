@@ -111,7 +111,7 @@ jest.mock('../chat-agent/chat-agent.service', () => ({
 // The terminal-stop resolver seam — default null (no closed-ticket refs), so
 // only the infra-blocker annotation is under test.
 const mockResolve = jest.fn(async (..._a: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   getFeedbackTicketById: (...a: any[]) => mockResolve(...a),
 }));

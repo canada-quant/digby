@@ -374,7 +374,7 @@ export async function sweepWatchedResources(opts?: { now?: Date }): Promise<numb
 async function notifyOwnerOfResource(userId: string, text: string): Promise<void> {
   let pushed = false;
   try {
-    const { isConfigured, sendMessage } = await import('../../crossmodel/telegram/telegram.service');
+    const { isConfigured, sendMessage } = await import('../telegram/telegram.service');
     if (isConfigured()) {
       const link = await prisma.telegramLink.findUnique({ where: { userId } });
       if (link) pushed = !!(await sendMessage(link.chatId, text));

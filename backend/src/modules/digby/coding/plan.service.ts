@@ -18,7 +18,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import logger from '../../../utils/logger';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../memory/context-store';
 
 export type PlanStepStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
 

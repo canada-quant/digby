@@ -194,7 +194,7 @@ function fmtMb(bytes: number): string {
 
 function defaultAnswerer(): ImageAnswerer {
   // Lazy: the seat runtime (coding-model, model roles) loads only on a call.
-  const { answerImageQuestion } = require('../../crossmodel/image-describe') as typeof import('../../crossmodel/image-describe');
+  const { answerImageQuestion } = require('../image-describe') as typeof import('../image-describe');
   return (buffer, mime, filename, question, opts) => answerImageQuestion(buffer, mime, filename, question, opts);
 }
 

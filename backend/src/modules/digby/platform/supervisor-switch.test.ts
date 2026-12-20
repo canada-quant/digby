@@ -308,10 +308,10 @@ describe('pins', () => {
       expect(src).not.toMatch(/systemSetting\.(upsert|update|create|delete)/);
     }
     // The ONE writer is the admin REST route.
-    const controller = fs.readFileSync(path.join(dir, '..', '..', 'crossmodel', 'crossmodel.controller.ts'), 'utf8');
+    const controller = fs.readFileSync(path.join(dir, '..', 'digby.controller.ts'), 'utf8');
     expect(controller).toContain('isSupervisorSwitchKey(key)');
     expect(controller).toContain('setSupervisorSwitch(key, parsed');
-    const routes = fs.readFileSync(path.join(dir, '..', '..', 'crossmodel', 'crossmodel.routes.ts'), 'utf8');
+    const routes = fs.readFileSync(path.join(dir, '..', 'digby.routes.ts'), 'utf8');
     expect(routes).toContain("router.get('/admin/settings/supervisors', controller.getAdminSupervisorSettings);");
   });
 });

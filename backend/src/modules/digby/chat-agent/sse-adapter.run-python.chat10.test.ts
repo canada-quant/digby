@@ -6,7 +6,7 @@
  * a Sources chip, and the status line speaks plain English.
  */
 import { ChatAgentSSEAdapter, liveToolArgs, liveToolResult, LIVE_PYTHON_CODE_CAP, LIVE_PYTHON_RESULT_CAP } from './sse-adapter';
-import { minimalEvent } from '../../crossmodel/view/minimal-view';
+import { minimalEvent } from '../view/minimal-view';
 
 function adapter() {
   const events: Array<{ type: string; data: any }> = [];

@@ -15,12 +15,12 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async () => null),
 }));
@@ -41,9 +41,9 @@ jest.mock('../coding/coding-model', () => ({
   resolveProviderForRun: jest.fn(async () => { throw new Error('not under test'); }),
   seatServability: jest.fn(async () => ({ reason: null })),
 }));
-jest.mock('./loop-metrics.service', () => ({
+jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('./loop-metrics.service'),
+  ...jest.requireActual('../platform/loop-metrics.service'),
   countSeatFallbacksByRole: jest.fn(async () => ({})),
   recordLoopMetric: jest.fn(),
 }));
@@ -51,9 +51,9 @@ jest.mock('../../../middleware/error-handler', () => ({
   __esModule: true,
   AppError: class AppError extends Error { constructor(public statusCode: number, public message: string, public isOperational = true) { super(message); } },
 }));
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/model-endpoints/model-roles.service'),
+  ...jest.requireActual('../model-endpoints/model-roles.service'),
   testModelRole: jest.fn(async (..._a: any[]): Promise<any> => ({
     ok: true,
     target: 'built-in default (deepseek-flash)',
@@ -63,7 +63,7 @@ jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
 }));
 
 import { executeFleetOpsTool, FLEET_OPS_TOOL_SCHEMA } from './fleet-ops-tools';
-import * as rolesSvc from '../../crossmodel/model-endpoints/model-roles.service';
+import * as rolesSvc from '../model-endpoints/model-roles.service';
 
 const ctx = { sessionId: 'sup-1', userId: 'admin-1' };
 const deps = { platform: null, isAdmin: async (_u: string) => true };

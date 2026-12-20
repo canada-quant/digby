@@ -35,7 +35,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
 
 const mockRecordLoopMetric = jest.fn();
 jest.mock('./loop-metrics.service', () => ({

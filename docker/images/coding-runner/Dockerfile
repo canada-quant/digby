@@ -17,7 +17,7 @@
 #     bundled TypeScript, and pyright-langserver), sha512-pinned npm tarballs —
 #     node:20 has none, and on it the lsp_* tools answer "not available".
 #   - a data-analysis set for the chat code interpreter (run_python —
-#     backend/src/modules/crossmodel/code-interpreter.ts, which runs this image
+#     backend/src/modules/digby/code-interpreter.ts, which runs this image
 #     with no network): numpy, pandas, matplotlib, openpyxl and pyarrow, every
 #     wheel sha256-pinned in data-requirements.txt and installed with
 #     `pip --require-hashes` in a build stage (pip never reaches this image).

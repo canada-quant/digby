@@ -8,7 +8,7 @@
  * the streak breaker both worked as designed.
  *
  * THE INCIDENT: session 22784bba (lane for ticket 0ef6794e) was authoring the
- * NEW leaf backend/src/modules/crossmodel/fleet/log-signal-adjudication.ts
+ * NEW leaf backend/src/modules/digby/fleet/log-signal-adjudication.ts
  * inside its own worktree. Three edit_file calls (run ef24a8be) missed with
  * saturation-delta hints:
  *   · nearest match is 100% similar at lines 113–148 but line 113 differs at
@@ -51,7 +51,7 @@
  *
  * FIXTURE SOURCING (independent-review round 2026-10-26, findings F1/F2): the
  * incident-class fixture is built FROM THE LEAF ITSELF — read at runtime from
- * backend/src/modules/crossmodel/fleet/log-signal-adjudication.ts (on
+ * backend/src/modules/digby/fleet/log-signal-adjudication.ts (on
  * origin/main since PR #1980) — so byte-fidelity is structural. The first cut
  * hand-typed "verbatim" constants and one drifted (';' pushed inside the
  * regex literal: '\\b;/' vs the file's '\\b/;') with nothing asserting it.
@@ -101,12 +101,12 @@ jest.mock('../../../config/redis', () => ({
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
   redisSubscriber: { subscribe: jest.fn(), on: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => 0),
   memSearch: jest.fn(async () => []),
@@ -130,7 +130,7 @@ import { looksLikeToolFailure } from './learnings-index.service';
 // structural — the incident-class fixture is BUILT from these, never
 // hand-typed). Predicates are col-0 openers/constants, unique against the
 // module docstring's prose mentions of the same shapes. ────────────────────
-const LEAF_PATH = path.join(__dirname, '../../crossmodel/fleet/log-signal-adjudication.ts');
+const LEAF_PATH = path.join(__dirname, '../fleet/log-signal-adjudication.ts');
 const LEAF_LINES = fs.readFileSync(LEAF_PATH, 'utf8').split('\n');
 const leafLine = (pred: (l: string) => boolean): string => {
   const i = LEAF_LINES.findIndex(pred);
@@ -178,13 +178,13 @@ const CUR2_LINES = CUR2.split('\n');
 
 // The ticket's three failure texts, VERBATIM (… and – are the hint's own).
 const INCIDENT_TEXTS = [
-  'old_string not found in backend/src/modules/crossmodel/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: nearest match is 100% similar at lines 115–147 but line 115 differs at col 1: file \'const MACHINE_CLOSE_BLOCK_RE = /\\[machine-clo…\' vs yours \'/** A repo-relative path token inside an evid…\' — copy the file\'s line 115 byte-exactly]',
-  'old_string not found in backend/src/modules/crossmodel/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: nearest match is 100% similar at lines 115–148 but line 115 differs at col 1: file \'const MACHINE_CLOSE_BLOCK_RE = /\\[machine-clo…\' vs yours \'/** A repo-relative path token inside an evid…\' — copy the file\'s line 115 byte-exactly]',
-  'old_string not found in backend/src/modules/crossmodel/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: nearest match is 100% similar at lines 113–148 but line 113 differs at col 1: file \'\' vs yours \'/** A machine-close evidence block (closure-e…\' — copy the file\'s line 113 byte-exactly]',
+  'old_string not found in backend/src/modules/digby/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: nearest match is 100% similar at lines 115–147 but line 115 differs at col 1: file \'const MACHINE_CLOSE_BLOCK_RE = /\\[machine-clo…\' vs yours \'/** A repo-relative path token inside an evid…\' — copy the file\'s line 115 byte-exactly]',
+  'old_string not found in backend/src/modules/digby/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: nearest match is 100% similar at lines 115–148 but line 115 differs at col 1: file \'const MACHINE_CLOSE_BLOCK_RE = /\\[machine-clo…\' vs yours \'/** A repo-relative path token inside an evid…\' — copy the file\'s line 115 byte-exactly]',
+  'old_string not found in backend/src/modules/digby/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: nearest match is 100% similar at lines 113–148 but line 113 differs at col 1: file \'\' vs yours \'/** A machine-close evidence block (closure-e…\' — copy the file\'s line 113 byte-exactly]',
 ];
 
 const ENVELOPE = (hint: string) =>
-  `old_string not found in backend/src/modules/crossmodel/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: ${hint}]`;
+  `old_string not found in backend/src/modules/digby/fleet/log-signal-adjudication.ts. Read the file and match exactly. [edit_file hint: ${hint}]`;
 
 // The (e) hint's full output shape (edit-file-hint.ts:176).
 const E_RE = /nearest match is (\d+)% similar at lines (\d+)–(\d+) but line (\d+) differs at col (\d+): file '([^']*)' vs yours '([^']*)' — copy the file's line \d+ byte-exactly/;

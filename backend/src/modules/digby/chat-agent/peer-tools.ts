@@ -19,7 +19,7 @@
 
 import { INTEGRATION_TOOL_NAMES, INTEGRATION_WRITE_TOOL_NAMES } from '../coding/integration-tool-schema';
 import { PLATFORM_MUTATING_TOOLS, PLATFORM_READ_TOOLS } from '../platform/platform-tool-names';
-import { WORK_FILES_TOOL_NAMES } from '../../crossmodel/work-sync/work-files-tool-schema';
+import { WORK_FILES_TOOL_NAMES } from '../work-sync/work-files-tool-schema';
 
 /** Note tools a peer may call (read-only; writes stay with the lead). */
 export const CHAT_PEER_NOTE_READ_TOOLS: ReadonlySet<string> = new Set(['list_notes', 'read_note']);

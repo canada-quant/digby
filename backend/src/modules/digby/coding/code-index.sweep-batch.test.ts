@@ -29,7 +29,7 @@
  * rows are faked statefully (ref → rows) as in code-index.cap.test.ts.
  */
 const storeMap = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => storeMap.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { storeMap.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); }),
@@ -38,7 +38,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 const mockRows = new Map<string, { rows: number; at: number }>();
 const mockArchive = new Map<string, number>();
 const mockClock = { t: 0 };
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async (_scope: any, _src: string, ref: string, items: any[]) => {
     if (!items.length) { mockRows.delete(ref); mockArchive.delete(ref); return 0; }
@@ -89,7 +89,7 @@ import { execFileSync } from 'child_process';
 import { syncCodeIndex, readCodeIndexState, resetCodeIndexStateCache } from './code-index.service';
 import { renderCodeIndexFreshness } from './code-search';
 
-const um = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const um = jest.requireMock('../memory/unified-memory.service');
 const embedCalls = () => (um.memReplaceRef as jest.Mock).mock.calls.filter(c => Array.isArray(c[3]) && c[3].length > 0).map(c => c[2] as string);
 const perFileDeletes = () => (um.memReplaceRef as jest.Mock).mock.calls.filter(c => Array.isArray(c[3]) && c[3].length === 0).map(c => c[2] as string);
 const stateOf = (p: string) => storeMap.get(`${p}/code-index::state`);

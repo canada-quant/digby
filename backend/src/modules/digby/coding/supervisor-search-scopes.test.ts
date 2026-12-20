@@ -17,29 +17,29 @@ jest.mock('../../../config/database', () => ({
   default: { projectDocument: { count: (...a: any[]) => mockProjectDocumentCount(...a) } },
 }));
 const mockRerankTexts: jest.Mock = jest.fn(async (): Promise<any> => null);
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   __esModule: true,
   embedTexts: jest.fn(),
   rerankTexts: (...a: any[]) => mockRerankTexts(...a),
   retrieveChunks: jest.fn(async () => []),
 }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/memory/unified-memory.service'),
+  ...jest.requireActual('../memory/unified-memory.service'),
   memSearch: jest.fn(async () => []),
   memSearchForUser: jest.fn(async () => []),
   memSearchArchive: jest.fn(async () => []),
   memSearchArchiveForUser: jest.fn(async () => []),
 }));
 const mockAuthorizedProjectScopeIds: jest.Mock = jest.fn(async (_u: string, ids: string[]) => ids);
-jest.mock('../../crossmodel/memory/memory-access', () => ({
+jest.mock('../memory/memory-access', () => ({
   __esModule: true,
   authorizedProjectScopeIds: (...a: any[]) => mockAuthorizedProjectScopeIds(...a),
   ownsAllProjects: jest.fn(async () => true),
 }));
 jest.mock('../platform/folder-inheritance', () => ({ __esModule: true, getRagScopeFolderIds: jest.fn(async (id: string) => [id]) }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ __esModule: true, getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })) }));
+jest.mock('../langgraph/memory.graph', () => ({ __esModule: true, getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })) }));
 
 import {
   planSearchMemoryScopes,
@@ -49,7 +49,7 @@ import {
 } from './supervisor-search-scopes';
 import { searchMemory, CONVERSATION_SOURCE, conversationHitToFinding } from './coding-retrieval.service';
 
-const { memSearch, memSearchForUser, memSearchArchiveForUser } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memSearch, memSearchForUser, memSearchArchiveForUser } = jest.requireMock('../memory/unified-memory.service');
 
 const FS_CHAT = 'fs-chat-1';
 const OWNER = 'owner-1';

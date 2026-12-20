@@ -94,7 +94,7 @@ jest.mock('./signup-guard', () => ({
 }));
 
 const mockEnsurePersonalOrg = jest.fn(async () => undefined);
-jest.mock('../crossmodel/org/org.service', () => ({
+jest.mock('../digby/org/org.service', () => ({
   ensurePersonalOrg: (...a: any[]) => (mockEnsurePersonalOrg as any)(...a),
 }));
 
@@ -119,26 +119,26 @@ jest.mock('../../utils/jwt', () => ({
   verifyRefreshToken: jest.fn(),
 }));
 
-jest.mock('../crossmodel/visitors/visitor.service', () => ({
+jest.mock('../digby/visitors/visitor.service', () => ({
   cookieTouch: jest.fn(),
   FIRST_TOUCH_COOKIE: 'dg_ft',
   LAST_TOUCH_COOKIE: 'dg_lt',
   recordAuthVisit: jest.fn(async () => undefined),
 }));
 
-jest.mock('../crossmodel/context.service', () => ({
+jest.mock('../digby/context.service', () => ({
   __esModule: true,
   default: { migrateSessionToChat: jest.fn(async () => undefined) },
 }));
 
-jest.mock('../crossmodel/google/crypto', () => ({
+jest.mock('../digby/google/crypto', () => ({
   __esModule: true,
   encrypt: (s: string) => `enc:${s}`,
   decrypt: (s: string) => s,
   EncryptionKeyError: class EncryptionKeyError extends Error {},
 }));
-jest.mock('../crossmodel/google/google-mcp', () => ({ sendGmailEmail: jest.fn() }));
-jest.mock('../crossmodel/langgraph/integration-status-cache', () => ({
+jest.mock('../digby/google/google-mcp', () => ({ sendGmailEmail: jest.fn() }));
+jest.mock('../digby/langgraph/integration-status-cache', () => ({
   invalidateIntegrationStatusCache: jest.fn(async () => undefined),
 }));
 
@@ -157,7 +157,7 @@ import {
 } from './google-signin';
 import authService from './auth.service';
 import authController from './auth.controller';
-import googleOAuthController from '../crossmodel/google/google-oauth.controller';
+import googleOAuthController from '../digby/google/google-oauth.controller';
 
 function makeMockRes() {
   const headers: Record<string, any> = {};
@@ -257,7 +257,7 @@ describe('Google Sign-In state signing, verification, and redirect safety', () =
 
   it('requests ONLY openid email profile scopes and reuses the registered callback URI', () => {
     const cfg = getGoogleSigninConfig();
-    expect(cfg.redirectUri).toBe('https://digby.ai/api/crossmodel/google/callback');
+    expect(cfg.redirectUri).toBe('https://digby.ai/api/digby/google/callback');
     const url = new URL(buildGoogleSigninAuthUrl({
       clientId: cfg.clientId,
       redirectUri: cfg.redirectUri,
@@ -266,7 +266,7 @@ describe('Google Sign-In state signing, verification, and redirect safety', () =
     expect(url.origin).toBe('https://accounts.google.com');
     expect(url.searchParams.get('scope')).toBe(GOOGLE_SIGNIN_SCOPES);
     expect(url.searchParams.get('scope')).toBe('openid email profile');
-    expect(url.searchParams.get('redirect_uri')).toBe('https://digby.ai/api/crossmodel/google/callback');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://digby.ai/api/digby/google/callback');
   });
 
   it('Redis nonce store uses setEx and atomic del returning 1 vs 0', async () => {

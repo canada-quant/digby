@@ -13,7 +13,7 @@
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockStorePut = jest.fn(async (..._a: any[]): Promise<void> => undefined);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
@@ -31,7 +31,7 @@ const mockResolveRoleFallback = jest.fn(async (..._a: any[]): Promise<string> =>
 const mockAssertDecisionSpecAssignable = jest.fn(async (spec: string): Promise<void> => {
   if (spec === 'kimi-k3' || spec === 'nope:model') throw new FakeAppError(400, `"${spec}" is not offered for the "Decision gate" seat.`);
 });
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...a),
   resolveRoleFallback: (...a: any[]) => mockResolveRoleFallback(...a),
   assertDecisionSpecAssignable: (...a: any[]) => mockAssertDecisionSpecAssignable(...(a as [string])),
@@ -45,7 +45,7 @@ const mockListEndpoints = jest.fn(async (): Promise<any[]> => [
   { id: 'e3', label: 'old', providerShape: 'systemone', baseUrl: 'http://old/v1', enabled: false, models: [{ id: 'x' }] },
 ]);
 const mockResolveRegistryModel = jest.fn(async (spec: string): Promise<any> => (spec === 'laya:multilingual' ? null : { label: spec.split(':')[0], model: spec.split(':')[1] }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   listEndpoints: (...a: any[]) => mockListEndpoints(...(a as [])),
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...(a as [string])),
   // Ticket 2df5ed65: the candidates builder reads each model's kind through the

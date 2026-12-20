@@ -296,7 +296,7 @@ test('21c68e74: the self-update tree is the authority the heal reuses (naming + 
   // NOT gate any updater out: every Mac on ≤0.9.4 must be able to take
   // 0.9.5 and heal its runtime, so the backend manifest pin (updated with
   // the publish step) keeps the 0.8.2 floor.
-  const manifest = readFileSync(join(pkgRoot, '..', 'backend', 'src', 'modules', 'crossmodel', 'imessage', 'agent-release.ts'), 'utf8');
+  const manifest = readFileSync(join(pkgRoot, '..', 'backend', 'src', 'modules', 'digby', 'imessage', 'agent-release.ts'), 'utf8');
   assert.match(manifest, /minUpdaterVersion: '0\.8\.2'/);
 });
 

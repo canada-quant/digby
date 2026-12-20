@@ -36,7 +36,7 @@
  *
  * Pure leaf: no DB, no logger, no clock. Deterministic and idempotent.
  */
-import { stripToolCallMarkup, stripAsciiXmlToolCalls } from '../../crossmodel/sanitize-model-output';
+import { stripToolCallMarkup, stripAsciiXmlToolCalls } from '../sanitize-model-output';
 
 /** One strip that fired — the telemetry shape (`stripped` rows on the finalize metric). */
 export interface ScaffoldingStrip {

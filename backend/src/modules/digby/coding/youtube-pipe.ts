@@ -35,15 +35,15 @@ import * as os from 'os';
 import * as path from 'path';
 import axios from 'axios';
 import logger from '../../../utils/logger';
-import { callMcpTool } from '../../crossmodel/mcp-search';
+import { callMcpTool } from '../mcp-search';
 import { webSearchStatus } from '../platform/instance-setup';
 // serp-provider-guard is a PURE leaf (zero imports) — safe under the
 // partial-factory jest.mock contract on ../mcp-search ({ callMcpTool } only).
-import { serpProviderErrorDetail, isAltProviderError, altProviderFailureText, type SerpProviderError } from '../../crossmodel/serp-provider-guard';
-import { unwrapSerpJsonText, unwrapSerpLinks } from '../../crossmodel/serp-redirects';
+import { serpProviderErrorDetail, isAltProviderError, altProviderFailureText, type SerpProviderError } from '../serp-provider-guard';
+import { unwrapSerpJsonText, unwrapSerpLinks } from '../serp-redirects';
 import { storeFindings } from './coding-retrieval.service';
 import { runHelperSeatCompletion } from './helper-seat';
-import * as speech from '../../crossmodel/speech';
+import * as speech from '../speech';
 // Ticket 987774fa: the shared route-failure wording + escalation ladder. PURE
 // leaf (zero imports), so this adds no load-order risk to the pipe.
 import { YOUTUBE_ROUTE_FAILURE_CLAUSE, YOUTUBE_ESCALATION_LADDER } from './youtube-retrieval';
@@ -207,7 +207,7 @@ function getInnertube(): Promise<InnertubeClient> {
 async function sttConfigured(): Promise<boolean> {
   if ((process.env.STT_BASE_URL || '').trim()) return true;
   try {
-    const { resolveRoleModel } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel } = await import('../model-endpoints/model-roles.service');
     return !!(await resolveRoleModel('asr'));
   } catch {
     return false;

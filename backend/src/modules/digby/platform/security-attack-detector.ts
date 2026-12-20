@@ -352,7 +352,7 @@ export function securitySignalMaySelfContain(signal: SecurityAttackSignal): bool
  * a person the attacker named.
  *
  * "Proven" is the whole gate and lives in the CALLER: a guest session id can
- * arrive in a query string or a request body (`crossmodel.controller.ts` accepts
+ * arrive in a query string or a request body (`digby.controller.ts` accepts
  * `?sessionId=` and a body `sessionId`), so an id the caller merely READ OFF THE
  * REQUEST is attacker-nameable and must never be contained. Only an id the
  * caller established by cookie possession may be. The service requires that

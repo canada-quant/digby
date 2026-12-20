@@ -128,7 +128,7 @@ describe('2737f88d — a lead seat HTTP 502 moves THIS TURN to the built-in (des
 
 // ── 73fc96b4 ─────────────────────────────────────────────────────────────────
 describe('73fc96b4 — BrightData direct transient retry line is bounded, designed observability', () => {
-  const src = read('modules/crossmodel/brightdata-direct.ts');
+  const src = read('modules/digby/brightdata-direct.ts');
 
   it('the retry warn names the attempt out of a BOUNDED maximum', () => {
     expect(src).toContain('BrightData direct: transient ${err.response?.status || err.code || err.message}');
@@ -178,7 +178,7 @@ describe('a6d1576d — a provider content-inspection 400 is a real, diagnosable 
 
 // ── ca062c3f ─────────────────────────────────────────────────────────────────
 describe('ca062c3f — unified-memory embed failure is designed graceful degradation', () => {
-  const src = read('modules/crossmodel/memory/unified-memory.service.ts');
+  const src = read('modules/digby/memory/unified-memory.service.ts');
 
   it('the store DEGRADES to keyword-only instead of failing the call', () => {
     expect(src).toContain('row(s) stored keyword-only');
@@ -205,7 +205,7 @@ describe('ca062c3f — unified-memory embed failure is designed graceful degrada
   });
 
   it('a timeout is named as a timeout cause (the shape the swept rows carry)', () => {
-    const leaf = read('modules/crossmodel/memory/embed-failure.ts');
+    const leaf = read('modules/digby/memory/embed-failure.ts');
     expect(leaf).toContain("/\\btimeout\\b/i.test(message)");
     expect(leaf).toContain("kind = 'timeout'");
     // The cause key distinguishes it from other failure kinds.

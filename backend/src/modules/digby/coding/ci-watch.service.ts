@@ -812,7 +812,7 @@ export interface CiWatchStore {
 }
 
 async function defaultStore(): Promise<CiWatchStore> {
-  const cs = await import('../../crossmodel/memory/context-store');
+  const cs = await import('../memory/context-store');
   return {
     getMany: <T>(keys: string[]) => cs.storeGetMany<T>(CI_WATCH_NS, keys),
     put: (key, value) => cs.storePut(CI_WATCH_NS, key, value),
@@ -974,7 +974,7 @@ class CiWatchPass {
     this.loadReceipts = deps.loadReceipts ?? loadCandidateReceipts;
     this.loadRunOrigins = deps.loadRunOrigins ?? loadRunOriginsDefault;
     this.loadLane = deps.loadLane ?? loadLaneDefault;
-    this.getToken = deps.getToken ?? (async (userId, label) => (await import('../../crossmodel/github/token-manager')).getValidToken(userId, label || undefined));
+    this.getToken = deps.getToken ?? (async (userId, label) => (await import('../github/token-manager')).getValidToken(userId, label || undefined));
     this.fetchCi = deps.fetchCiStatus ?? (async (t, o, r, s) => (await import('./ci-status')).fetchCiStatus(t, o, r, s));
     this.fetchPr = deps.fetchPullHead ?? fetchPullHead;
     this.fetchHead = deps.fetchBranchHead ?? fetchBranchHead;

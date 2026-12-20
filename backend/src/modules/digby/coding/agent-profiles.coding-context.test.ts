@@ -29,7 +29,7 @@ import {
   registryContextWindowFields, resolveProvider,
 } from './coding-model';
 import { compactionTriggerChars } from './compaction';
-import { contextWindowSourceOf } from '../../crossmodel/model-endpoints/model-endpoints.service';
+import { contextWindowSourceOf } from '../model-endpoints/model-endpoints.service';
 
 const PROFILE = CODING_PROFILE.contextCharBudget; // 90_000 — the "~22k tokens" constant
 const ORCH_SCHEMA_CHARS = 230_000; // the orchestrator's offered tool schema (measured ~230.7k chars, 2026-11-19)

@@ -28,7 +28,7 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }))
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 const mockAutoOnly: jest.Mock = jest.fn(async () => false);
 const mockAllowance: jest.Mock = jest.fn(async () => ({ allowed: true }));
-jest.mock('../../crossmodel/rate-limit.service', () => ({
+jest.mock('../rate-limit.service', () => ({
   getPatienceAutoOnly: (...a: any[]) => mockAutoOnly(...a),
   deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
 }));

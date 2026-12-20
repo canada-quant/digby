@@ -58,7 +58,7 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: async () => {},
@@ -70,7 +70,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 // In-memory context store: the dedupe claim (storeCreate is create-only).
 const mockStore = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join('/')}::${key}`, value); }),
@@ -149,7 +149,7 @@ jest.mock('./directive-conflict', () => ({
   checkScheduleDirectiveConflict: (...a: any[]) => mockDirectiveConflict(...(a as [])),
 }));
 
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -158,8 +158,8 @@ jest.mock('../../crossmodel/feedback/feedback.service', () => ({
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(),
 }));
-jest.mock('../../crossmodel/fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
-jest.mock('../../crossmodel/feedback/closure-evidence', () => ({
+jest.mock('../fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
+jest.mock('../feedback/closure-evidence', () => ({
   __esModule: true,
   verifyMachineCloseEvidence: jest.fn(async () => ({ ok: true, auditNote: '[machine-close evidence: test]', verified: ['commitSha'] })),
 }));
@@ -173,7 +173,7 @@ jest.mock('./autonomy.service', () => ({
   setChatAutonomy: jest.fn(),
   auditAutonomousExecution: (...a: any[]) => mockAudit(...(a as [])),
 }));
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   __esModule: true,
   loadAttachment: jest.fn(async () => null),
   combineAttachments: jest.fn((atts: any[]) => atts[0]),
@@ -439,7 +439,7 @@ describe('idempotency per ask (review fixer): a repeat on the SAME anchor replay
   });
 
   it('a store failure is fail-open — the ask executes rather than wedging on the dedupe claim', async () => {
-    const store = jest.requireMock('../../crossmodel/memory/context-store');
+    const store = jest.requireMock('../memory/context-store');
     store.storeCreate.mockRejectedValueOnce(new Error('db down'));
     const out = JSON.parse(await executePlatformTool(humanCtx(), 'start_coding_session', args));
     expect(out).toMatchObject({ ok: true, ids: { sessionId: 'sess-9' } });

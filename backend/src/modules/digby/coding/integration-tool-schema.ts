@@ -457,7 +457,7 @@ if (!connectorWriteToolsDisabled()) INTEGRATION_TOOL_SCHEMA.push(...(CONNECTOR_W
 // detection, approval-rule categories) whether or not the instance offers them.
 import {
   MICROSOFT_TOOL_SPECS, MICROSOFT_WRITE_TOOL_NAMES as MS_WRITE_NAMES, HUMAN_TURN_MICROSOFT_WRITES as MS_HUMAN_WRITES, adminMicrosoftFeatures,
-} from '../../crossmodel/microsoft/microsoft-scopes';
+} from '../microsoft/microsoft-scopes';
 /** True when this instance offers the Microsoft 365 tools at all (the client id is set). */
 export function microsoftGraphToolsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return !!String(env.MS_GRAPH_CLIENT_ID ?? '').trim();

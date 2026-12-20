@@ -62,7 +62,7 @@ collector as `service.name = digby-worker`.
 
 | Span | Kind | Attributes |
 |---|---|---|
-| `GET /api/crossmodel/chats/:id` | SERVER | `http.request.method`, `http.route`, `http.response.status_code`, `enduser.id` (hashed). The span is named after the **route template**, never the raw path, so chat ids, query strings and e-mails do not appear in span names. |
+| `GET /api/digby/chats/:id` | SERVER | `http.request.method`, `http.route`, `http.response.status_code`, `enduser.id` (hashed). The span is named after the **route template**, never the raw path, so chat ids, query strings and e-mails do not appear in span names. |
 | `chat.turn` / `coding.run` | INTERNAL | `digby.run.kind`, `digby.run.id`, `session.id`, `enduser.id` (hashed), `digby.run.outcome` |
 | `chat <model>` | CLIENT | GenAI semantic conventions: `gen_ai.operation.name`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons`. Digby adds `digby.gen_ai.seat` (lead, cross_checker, coder, utility, …), `digby.gen_ai.cost_usd`, `digby.gen_ai.latency_ms`, `digby.gen_ai.usage_estimated` and `error.type`. |
 | `execute_tool <name>` | INTERNAL | `gen_ai.tool.name`, `digby.tool.outcome` (ok, error, denied), `digby.tool.duration_ms`. Tool arguments and results are never exported. Tools from user-added MCP servers are reported as `mcp`, because their server names are chosen by users. |

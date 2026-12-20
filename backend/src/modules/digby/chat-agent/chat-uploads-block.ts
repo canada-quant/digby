@@ -60,15 +60,15 @@ export function buildChatUploadsBlock(rows: ChatUploadBrief[]): string {
     const size = formatSize(r.sizeBytes);
     const meta = [r.mimeType || 'file', size].filter(Boolean).join(' · ');
     if (isInlineEmbeddableImage(r.mimeType)) {
-      return `- ${r.filename} (${meta}) — embed inline: ![${r.filename}](/api/crossmodel/files/${r.id}/inline)`;
+      return `- ${r.filename} (${meta}) — embed inline: ![${r.filename}](/api/digby/files/${r.id}/inline)`;
     }
     // Audio (ticket 6c050917): a bare inline-route LINK (not ![]) — the
     // markdown anchor renderer routes exactly this shape to the inline
     // AudioFilePlayer, play/pause + scrubber, no download needed.
     if (isInlineEmbeddableAudio(r.mimeType)) {
-      return `- ${r.filename} (${meta}) — play inline: [${r.filename}](/api/crossmodel/files/${r.id}/inline)`;
+      return `- ${r.filename} (${meta}) — play inline: [${r.filename}](/api/digby/files/${r.id}/inline)`;
     }
-    return `- ${r.filename} (${meta}) — link: [${r.filename}](/api/crossmodel/files/${r.id}/download)`;
+    return `- ${r.filename} (${meta}) — link: [${r.filename}](/api/digby/files/${r.id}/download)`;
   });
   const overflow = rows.length - listed.length;
   if (overflow > 0) {

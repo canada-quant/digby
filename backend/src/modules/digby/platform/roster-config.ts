@@ -54,7 +54,7 @@ export async function rosterConfig(): Promise<RosterConfig> {
   if (cache && cache.expiresAt > Date.now()) return cache.config;
   let config: RosterConfig = DEFAULT_ROSTER_CONFIG;
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     config = parseRosterConfig(await storeGet<Record<string, unknown>>(ROSTER_CONFIG_NS, ROSTER_CONFIG_KEY));
   } catch {
     config = DEFAULT_ROSTER_CONFIG;

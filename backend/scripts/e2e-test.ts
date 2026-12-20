@@ -34,7 +34,7 @@ async function runTests() {
 
   for (const modelSet of ['open_source', 'frontier']) {
     console.log(`\n=== Testing Model Set: ${modelSet} ===`);
-    await client.put('/crossmodel/preferences', { modelSet });
+    await client.put('/digby/preferences', { modelSet });
     
     for (const mode of ['fast', 'thinking']) {
       console.log(`\n--- Mode: ${mode} ---`);
@@ -43,7 +43,7 @@ async function runTests() {
         console.log(`\nAsking ${question.name} Question: "${question.q}" (webSearch: ${question.webSearch})`);
         
         try {
-          const url = `${API_URL}/crossmodel/stream?message=${encodeURIComponent(question.q)}&mode=${mode}&webSearch=${question.webSearch}&testBypass=true`;
+          const url = `${API_URL}/digby/stream?message=${encodeURIComponent(question.q)}&mode=${mode}&webSearch=${question.webSearch}&testBypass=true`;
           const response = await axios.get(url, {
             headers: { 
               Authorization: `Bearer ${token}`

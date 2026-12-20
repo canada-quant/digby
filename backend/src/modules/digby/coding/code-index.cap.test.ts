@@ -18,7 +18,7 @@
  * sees exactly what the sync wrote.
  */
 const storeMap = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => storeMap.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { storeMap.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); }),
@@ -35,7 +35,7 @@ const mockWorth = (content: string): boolean => {
   if (t.length < 25) return false;
   return /[\/\\]|\berror\b|Error|https?:|[a-zA-Z_]+\(|[a-zA-Z0-9_]+\.[a-zA-Z]{2,4}\b|\d{2,}|`|_/.test(t);
 };
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async (_scope: any, _src: string, ref: string, items: any[]) => {
     if (!items.length) { mockRows.delete(ref); mockArchive.delete(ref); return 0; }
@@ -86,7 +86,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { syncCodeIndex, planCodeIndexCapEviction, resetCodeIndexStateCache } from './code-index.service';
 
-const um = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const um = jest.requireMock('../memory/unified-memory.service');
 
 async function mkTree(files: Record<string, string>): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-index-cap-'));

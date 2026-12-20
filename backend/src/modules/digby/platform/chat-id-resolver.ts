@@ -8,7 +8,7 @@
  * "assigneeChatId: chat not found" was a supervisor passing the
  * fleet-standard 8-char prefix its own board prints, while goalId / todoId /
  * projectId / dependsOnTodoIds all resolve that idiom in the SAME call —
- * but platform.service pulls crossmodel.service + the coding data graph,
+ * but platform.service pulls digby.service + the coding data graph,
  * and goals.service must not pay that import at module scope. So the
  * resolver moved here (leaf: prisma + chat-id-near-match + id-ref only)
  * and platform.service re-exports it verbatim — one implementation, two

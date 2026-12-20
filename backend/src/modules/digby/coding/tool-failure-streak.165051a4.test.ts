@@ -64,18 +64,18 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
 }));
 // learnings-index.service imports unified-memory.service for its nudger path
 // (never exercised here — looksLikeToolFailure is a pure regex test).
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memSearch: jest.fn(async () => []),
@@ -93,7 +93,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(async () => {}),
 }));
 
-import { buildUserMcpDoctrine } from '../../crossmodel/user-mcp/user-mcp-tools';
+import { buildUserMcpDoctrine } from '../user-mcp/user-mcp-tools';
 import { ToolGroupSession, CORE_TOOL_NAMES } from './tool-groups';
 import { looksLikeToolFailure } from './learnings-index.service';
 

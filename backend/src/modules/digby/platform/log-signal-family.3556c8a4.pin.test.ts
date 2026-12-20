@@ -46,7 +46,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: {} }));
 
-import { isNonFaultLogRow } from '../../crossmodel/fleet/log-signal-sweep.service';
+import { isNonFaultLogRow } from '../fleet/log-signal-sweep.service';
 
 const read = (rel: string): string => fs.readFileSync(path.join(__dirname, rel), 'utf8').replace(/\r\n/g, '\n');
 

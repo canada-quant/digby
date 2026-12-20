@@ -2,7 +2,7 @@
  * roster 2026-10-06 D-1 / D-2: the store-backed switches for the session roster + the lead's call_in tool.
  */
 const mockStoreGet: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
 
 import { parseRosterConfig, rosterConfig, DEFAULT_ROSTER_CONFIG, ROSTER_CONFIG_NS, ROSTER_CONFIG_KEY, __resetRosterConfigForTests } from './roster-config';
 

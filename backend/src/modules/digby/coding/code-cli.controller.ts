@@ -1,6 +1,6 @@
 /**
  * ENG-12 — the Digby CLI's HTTP surface (`digby code`, `digby sessions`,
- * `digby status`). Mounted at /api/crossmodel/platform/code (code-cli.routes.ts),
+ * `digby status`). Mounted at /api/digby/platform/code (code-cli.routes.ts),
  * so it authenticates like the rest of the platform API: a user JWT or a scoped
  * `dgt_` agent token (middleware/agent-auth.ts), `code:run` required, child
  * accounts refused. Every session-scoped handler is OWNER-ONLY.
@@ -92,7 +92,7 @@ async function ownedSession(id: string, userId: string) {
 
 /** The per-checkout folder for a local session: reused by fingerprint, else a new plain folder. */
 async function resolveLocalFolder(userId: string, local: z.infer<typeof createSchema>['local'] & object): Promise<string> {
-  const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = await import('../memory/context-store');
   const key = `${userId}:${local.fingerprint}`;
   const known = await storeGet<{ projectId?: string }>(CLIENT_CHECKOUT_STORE_NS, key).catch(() => null);
   if (known?.projectId) {

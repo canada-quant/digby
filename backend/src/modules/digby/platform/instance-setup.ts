@@ -91,7 +91,7 @@ export interface TelegramWebhookProbe {
 
 /** The webhook URL Telegram must call for THIS instance (what the setWebhook note registers). */
 export function telegramWebhookUrl(publicUrl: string | null): string | null {
-  return publicUrl ? `${publicUrl}/api/crossmodel/telegram/webhook` : null;
+  return publicUrl ? `${publicUrl}/api/digby/telegram/webhook` : null;
 }
 
 export interface InstanceSetup {
@@ -154,7 +154,7 @@ export function instancePublicUrl(env: NodeJS.ProcessEnv = process.env): string 
 /** The OAuth callback URL this instance expects for a provider. */
 export function oauthRedirectUri(provider: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const base = instancePublicUrl(env);
-  return base ? `${base}/api/crossmodel/${provider}/callback` : null;
+  return base ? `${base}/api/digby/${provider}/callback` : null;
 }
 
 export type WebSearchMode = 'direct' | 'store' | 'gateway' | 'provider' | 'none';

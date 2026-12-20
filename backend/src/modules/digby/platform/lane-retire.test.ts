@@ -128,7 +128,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: { LANE_RETIRED: 'lane_retired' } }));
 jest.mock('./decision-gate', () => ({ __esModule: true, decide: jest.fn(), decisionMode: jest.fn(() => 'shadow'), decisionThreshold: (_p: string, f: number) => f, stashDecision: jest.fn() }));
 jest.mock('./platform.service', () => ({ __esModule: true, archiveChat: (...a: any[]) => (mockArchiveChat as any)(...a) }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storePut: jest.fn(async (ns: string[], key: string, value: unknown) => { store.set(`${ns.join(':')}|${key}`, value); }),
   storeGetMany: jest.fn(async (ns: string[], keys: string[]) => {

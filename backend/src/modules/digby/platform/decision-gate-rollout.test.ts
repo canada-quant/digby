@@ -29,7 +29,7 @@ jest.mock('../../../config/database', () => ({
 }));
 const store = new Map<string, any>();
 const mockStorePut: jest.Mock = jest.fn(async (ns: string[], key: string, value: any) => { store.set(`${ns.join('/')}/${key}`, value); });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: async (ns: string[], key: string) => store.get(`${ns.join('/')}/${key}`) ?? null,
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
@@ -57,9 +57,9 @@ jest.mock('./decision-gate-readiness', () => ({
 }));
 const mockFlag = jest.fn();
 jest.mock('./owner-questions', () => ({ __esModule: true, flagOwnerQuestion: (...a: any[]) => mockFlag(...a) }));
-jest.mock('../../crossmodel/fleet/infra-watch.service', () => ({ __esModule: true, adminFleetSupervisors: async () => [{ id: 'fleet-chat-1', userId: 'admin-1' }] }));
+jest.mock('../fleet/infra-watch.service', () => ({ __esModule: true, adminFleetSupervisors: async () => [{ id: 'fleet-chat-1', userId: 'admin-1' }] }));
 const mockFileTicket = jest.fn();
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, fileFeedbackTicket: (...a: any[]) => mockFileTicket(...a) }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, fileFeedbackTicket: (...a: any[]) => mockFileTicket(...a) }));
 
 import {
   ROLLOUT_STORE_KEY, ROLLOUT_STORE_NS, ROLLOUT_SETTING_KEY, ROLLOUT_METRIC_KIND, ROLLOUT_ACTOR,

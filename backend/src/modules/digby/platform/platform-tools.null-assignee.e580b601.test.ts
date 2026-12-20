@@ -15,7 +15,7 @@
  * 3-streak breaker tripped a mishap ticket. The model recovered by re-issuing
  * without the arg (16:26:47 todo_create ok), but the artifact class is
  * framework-absorbable: same normalization as context.service.ts:305 /
- * crossmodel.controller.ts:943 ("treat the LITERAL strings
+ * digby.controller.ts:943 ("treat the LITERAL strings
  * 'undefined'/'null' as missing").
  *
  * Pinned behavior:
@@ -35,7 +35,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -70,7 +70,7 @@ jest.mock('./platform.service', () => ({
   __esModule: true,
   startCodingSession: jest.fn(async (opts: any) => ({ id: 'child-1', projectId: opts.projectId, title: opts.title ?? 'child', branch: 'digby/session-child-1', baseBranch: 'main', model: 'glm-5.3', modelSource: null })),
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -89,8 +89,8 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-// crossmodel.service pulls the model-integration/env chains — mock the boundary.
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+// digby.service pulls the model-integration/env chains — mock the boundary.
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));

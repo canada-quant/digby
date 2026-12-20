@@ -54,7 +54,7 @@ import {
 } from './research-child';
 import { buildTaskEvent, RESEARCH_CHILD_TASK_ID_PREFIX } from './task-events';
 import { RESEARCH_DONE_NOTE, RESEARCH_FAILED_LINE, RESEARCH_RUNNING_NOTE, RESEARCH_TASK_TITLE } from './turn-continuation';
-import { RESEARCH_CHILD_STORE_KIND as STORE_KIND_IN_STORE, CHAT_SCOPED_STORE_KINDS } from '../../crossmodel/memory/context-store';
+import { RESEARCH_CHILD_STORE_KIND as STORE_KIND_IN_STORE, CHAT_SCOPED_STORE_KINDS } from '../memory/context-store';
 
 const PARENT = 'c0ffee12-1111-4111-8111-00000000000a';
 const CHILD = 'c0ffee12-1111-4111-8111-00000000000b';

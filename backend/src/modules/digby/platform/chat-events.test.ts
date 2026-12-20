@@ -170,8 +170,8 @@ jest.mock('./chat-events', () => {
 });
 
 import * as platformService from './platform.service';
-import crossModelService from '../../crossmodel/crossmodel.service';
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+import digbyService from '../digby.service';
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: {
     createChat: jest.fn(async () => ({ id: 'chat-0001-aaaa', title: 'T' })),

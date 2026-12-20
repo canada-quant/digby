@@ -13,7 +13,7 @@ jest.mock('../../../utils/logger', () => ({
 
 // run-evidence-guard (the extractor) imports the GitHub token manager, whose
 // chain reaches config/env → process.exit in a keyless test env — stub it.
-jest.mock('../../crossmodel/github/token-manager', () => ({
+jest.mock('../github/token-manager', () => ({
   __esModule: true,
   getValidToken: jest.fn(async () => 'tok'),
 }));

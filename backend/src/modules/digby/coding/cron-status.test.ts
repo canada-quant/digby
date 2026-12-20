@@ -1,5 +1,5 @@
 /**
- * Phase 3 — GET /api/crossmodel/coding/cron-status (supervision endpoint).
+ * Phase 3 — GET /api/digby/coding/cron-status (supervision endpoint).
  *
  * Drives the REAL middleware chain (authenticate, from utils/jwt mocked) in
  * front of the REAL coding.routes → coding.controller over real HTTP (the
@@ -65,8 +65,8 @@ beforeAll(async () => {
   const app: Express = express();
   app.use(express.json());
   app.use(cookieParser());
-  app.use('/api/crossmodel', authenticate); // the single app-level guard (app.ts posture)
-  app.use('/api/crossmodel', codingRoutes);
+  app.use('/api/digby', authenticate); // the single app-level guard (app.ts posture)
+  app.use('/api/digby', codingRoutes);
   server = app.listen(0, '127.0.0.1'); // explicit host: the fetch targets 127.0.0.1 (port-0 wildcard binds can collide across jest workers)
   await new Promise<void>((resolve) => server.on('listening', resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -89,9 +89,9 @@ beforeEach(() => {
   });
 });
 
-describe('GET /api/crossmodel/coding/cron-status', () => {
+describe('GET /api/digby/coding/cron-status', () => {
   it('401s without a token (the app-level guard)', async () => {
-    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`);
+    const res = await fetch(`${base}/api/digby/coding/cron-status`);
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: 'No token provided' });
     expect(mockPrisma.cronJob.findMany).not.toHaveBeenCalled();
@@ -111,7 +111,7 @@ describe('GET /api/crossmodel/coding/cron-status', () => {
       .mockResolvedValueOnce(3)  // failed last 24h
       .mockResolvedValueOnce(7); // completed last 24h
 
-    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+    const res = await fetch(`${base}/api/digby/coding/cron-status`, {
       headers: { authorization: 'Bearer good-token' },
     });
     expect(res.status).toBe(200);
@@ -135,7 +135,7 @@ describe('GET /api/crossmodel/coding/cron-status', () => {
     mockPrisma.agentRun.groupBy.mockResolvedValue([]);
     mockPrisma.agentRun.count.mockResolvedValue(0);
 
-    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+    const res = await fetch(`${base}/api/digby/coding/cron-status`, {
       headers: { authorization: 'Bearer good-token' },
     });
     expect(res.status).toBe(200);
@@ -152,7 +152,7 @@ describe('GET /api/crossmodel/coding/cron-status', () => {
   // bookkeeping (job inventory + global queue depth) with no owner-scoping of
   // its own, so it is the sharpest probe of the gate.
   it('d3d2ac90: 403s a signed-in USER before a single jobs/queue row is read', async () => {
-    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+    const res = await fetch(`${base}/api/digby/coding/cron-status`, {
       headers: { authorization: 'Bearer user-token' },
     });
     expect(res.status).toBe(403);
@@ -166,7 +166,7 @@ describe('GET /api/crossmodel/coding/cron-status', () => {
   });
 
   it('d3d2ac90: 403s a CHILD account with no framework data (router child gate)', async () => {
-    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+    const res = await fetch(`${base}/api/digby/coding/cron-status`, {
       headers: { authorization: 'Bearer child-token' },
     });
     expect(res.status).toBe(403);
@@ -182,7 +182,7 @@ describe('GET /api/crossmodel/coding/cron-status', () => {
     mockPrisma.cronJob.findMany.mockResolvedValue([]);
     mockPrisma.agentRun.groupBy.mockResolvedValue([]);
     mockPrisma.agentRun.count.mockResolvedValue(0);
-    const res = await fetch(`${base}/api/crossmodel/coding/cron-status`, {
+    const res = await fetch(`${base}/api/digby/coding/cron-status`, {
       headers: { authorization: 'Bearer good-token' },
     });
     expect(res.status).toBe(200);

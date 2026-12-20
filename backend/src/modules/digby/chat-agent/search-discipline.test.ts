@@ -97,14 +97,14 @@ jest.mock('../coding/agent', () => ({
 }));
 // The chat lane must never call this again (kid path + agent tools still do —
 // both outside this module). Mocked so any regression is a hard assert.
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
 // Shared vision hop — text-only peer image parity is pinned in its own suite
 // (chat-agent.service.test.ts); here it just must not fire without images.
 const mockDescribeImage = jest.fn(async (..._a: any[]) => 'a described image');
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: (...a: any[]) => mockDescribeImage(...a),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
@@ -115,12 +115,12 @@ jest.mock('../platform/loop-metrics.service', () => ({
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { CHAT_SEARCH_USAGE: 'chat_search_usage', CHAT_PLATFORM_USAGE: 'chat_platform_usage', CHAT_PHANTOM_WEB_CLAIM: 'chat_phantom_web_claim' },
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));
@@ -151,7 +151,7 @@ jest.mock('./chat-context', () => ({
 
 import { startDetachedChatRun, countWebToolCalls, countPlatformToolCalls, platformToolNamesCalled } from './chat-agent.service';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
-import { searchWithBrightData } from '../../crossmodel/mcp-search';
+import { searchWithBrightData } from '../mcp-search';
 import { isRunActive, subscribeRun } from '../coding/live-runs';
 import { CROSS_CHECK_SOFT_MS } from '../coding/agent-profiles';
 

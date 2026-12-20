@@ -6,7 +6,7 @@
  * in-memory cache (the rate-limit.service `patience_auto_only` shape):
  *   - `fleet_supervisor_enabled`    (env FLEET_SUPERVISOR_ENABLED,    default ON)
  *   - `project_supervisors_enabled` (env PROJECT_SUPERVISORS_ENABLED, default ON)
- * Flipped LIVE by `PUT /api/crossmodel/admin/settings/<key>` (admin-only;
+ * Flipped LIVE by `PUT /api/digby/admin/settings/<key>` (admin-only;
  * cache invalidated on the same box, every other box converges within 60 s).
  *
  * SEMANTICS WHILE OFF — deterministic and FAIL-OPEN (the switch can only

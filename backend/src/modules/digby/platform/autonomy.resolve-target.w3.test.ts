@@ -31,7 +31,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 jest.mock('./loop-metrics.service', () => ({ recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: new Proxy({}, { get: (_t, k) => String(k).toLowerCase() }) }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
 
 import { resolveChatTarget } from './autonomy.service';
 

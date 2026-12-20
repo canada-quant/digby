@@ -18,7 +18,7 @@ describe('buildChatUploadsBlock (ticket 6e15a4c8)', () => {
   it('images get the /inline embed syntax with the exact route the renderer recognizes', () => {
     const out = buildChatUploadsBlock([img('abc-123', 'sunset.png')]);
     expect(out).toContain("THIS CHAT'S UPLOADS");
-    expect(out).toContain('![sunset.png](/api/crossmodel/files/abc-123/inline)');
+    expect(out).toContain('![sunset.png](/api/digby/files/abc-123/inline)');
     expect(out).toContain('image/jpeg · 1.1 MB');
     // relevance guard rides the block itself
     expect(out).toContain('directly relevant');
@@ -31,11 +31,11 @@ describe('buildChatUploadsBlock (ticket 6e15a4c8)', () => {
       { id: 'p1', filename: 'report.pdf', mimeType: 'application/pdf', sizeBytes: 240_000 },
       { id: 't1', filename: 'notes.txt', mimeType: 'text/plain', sizeBytes: null },
     ]);
-    expect(out).toContain('[icon.svg](/api/crossmodel/files/s1/download)');
+    expect(out).toContain('[icon.svg](/api/digby/files/s1/download)');
     expect(out).not.toContain('files/s1/inline');
-    expect(out).toContain('[report.pdf](/api/crossmodel/files/p1/download)');
+    expect(out).toContain('[report.pdf](/api/digby/files/p1/download)');
     expect(out).toContain('application/pdf · 234 KB');
-    expect(out).toContain('[notes.txt](/api/crossmodel/files/t1/download)');
+    expect(out).toContain('[notes.txt](/api/digby/files/t1/download)');
   });
 
   it('audio uploads get the play-inline LINK form (ticket 6c050917 — the anchor renderer routes it to the audio player)', () => {
@@ -45,8 +45,8 @@ describe('buildChatUploadsBlock (ticket 6e15a4c8)', () => {
     ]);
     // Bare inline-route link (NOT the ![] image form): the markdown anchor
     // renderer routes exactly this shape to AudioFilePlayer.
-    expect(out).toContain('play inline: [kokoro_af_heart_all4.wav](/api/crossmodel/files/w1/inline)');
-    expect(out).toContain('[phonon-31m-en_Easton_all4.wav](/api/crossmodel/files/w2/inline)');
+    expect(out).toContain('play inline: [kokoro_af_heart_all4.wav](/api/digby/files/w1/inline)');
+    expect(out).toContain('[phonon-31m-en_Easton_all4.wav](/api/digby/files/w2/inline)');
     // NOT the download link, NOT the image embed.
     expect(out).not.toContain('files/w1/download');
     expect(out).not.toContain('![kokoro');
@@ -57,7 +57,7 @@ describe('buildChatUploadsBlock (ticket 6e15a4c8)', () => {
     const out = buildChatUploadsBlock([
       { id: 'z1', filename: 'archive.zip', mimeType: 'application/zip', sizeBytes: 2048 },
     ]);
-    expect(out).toContain('[archive.zip](/api/crossmodel/files/z1/download)');
+    expect(out).toContain('[archive.zip](/api/digby/files/z1/download)');
     expect(out).not.toContain('files/z1/inline');
   });
 
@@ -65,7 +65,7 @@ describe('buildChatUploadsBlock (ticket 6e15a4c8)', () => {
     const out = buildChatUploadsBlock([
       { id: 'm1', filename: 'voice.mp3', mimeType: 'AUDIO/MPEG; charset=utf-8', sizeBytes: 2048 },
     ]);
-    expect(out).toContain('[voice.mp3](/api/crossmodel/files/m1/inline)');
+    expect(out).toContain('[voice.mp3](/api/digby/files/m1/inline)');
   });
 
   it('caps the list and notes the overflow', () => {
@@ -83,6 +83,6 @@ describe('buildChatUploadsBlock (ticket 6e15a4c8)', () => {
       { id: 'b', filename: 'mystery', mimeType: null, sizeBytes: null },
     ]);
     expect(out).toContain('image/gif · 512 B');
-    expect(out).toContain('- mystery (file) — link: [mystery](/api/crossmodel/files/b/download)');
+    expect(out).toContain('- mystery (file) — link: [mystery](/api/digby/files/b/download)');
   });
 });

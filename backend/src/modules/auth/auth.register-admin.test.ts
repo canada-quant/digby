@@ -108,21 +108,21 @@ jest.mock('../../utils/jwt', () => ({
 jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
 // error-handler pulls config/env → process.exit without env vars (CI is env-less).
 jest.mock('../../config/env', () => ({ __esModule: true, env: {} }));
-jest.mock('../crossmodel/org/org.service', () => ({
+jest.mock('../digby/org/org.service', () => ({
   __esModule: true,
   ensurePersonalOrg: jest.fn(async () => undefined),
 }));
-jest.mock('../crossmodel/org/terms.service', () => ({
+jest.mock('../digby/org/terms.service', () => ({
   __esModule: true,
   evaluateTermsAcceptance: jest.fn(async () => ({ allowed: true, recorded: false })),
   recordTermsAcceptance: jest.fn(async () => undefined),
 }));
-jest.mock('../crossmodel/org/email-verification.service', () => ({
+jest.mock('../digby/org/email-verification.service', () => ({
   __esModule: true,
   issueEmailVerification: jest.fn(async () => ({ mailed: false })),
   resendEmailVerification: jest.fn(),
 }));
-jest.mock('../crossmodel/memory/context-store', () => ({
+jest.mock('../digby/memory/context-store', () => ({
   __esModule: true,
   storeDeleteChatScoped: jest.fn(async () => undefined),
 }));

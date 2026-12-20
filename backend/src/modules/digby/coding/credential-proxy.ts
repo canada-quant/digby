@@ -47,7 +47,7 @@
  * key, or the proxy's own /health not answering from this process ⇒ today's
  * direct injection for that run, one telemetry row saying why.
  *
- * Base URL: FRONTEND_URL's first entry + /api/crossmodel/coding/cred-proxy
+ * Base URL: FRONTEND_URL's first entry + /api/digby/coding/cred-proxy
  * (prod nginx routes /api/* to the backend; sandboxes reach it over the
  * internet like any other HTTPS host). No new env var.
  */
@@ -62,7 +62,7 @@ export const CAP_HEADER = 'x-digby-cap';
 /** Set by the gh forwarder (build 2026-10-11 ISO-GH) so a row can say the request came from gh. Never forwarded upstream. */
 export const CLIENT_HEADER = 'x-digby-client';
 export const PROXY_ROUTE_PREFIX = '/coding/cred-proxy';
-const PROXY_PUBLIC_PATH = `/api/crossmodel${PROXY_ROUTE_PREFIX}`;
+const PROXY_PUBLIC_PATH = `/api/digby${PROXY_ROUTE_PREFIX}`;
 /** Capability lifetime — a run's credential env is gathered once per run (p90 run ≈ 200 min). */
 export const CAP_TTL_MS = 12 * 3600 * 1000;
 const CAP_PREFIX = 'dcp1';
@@ -81,7 +81,7 @@ export function credentialProxySwitchOn(env: NodeJS.ProcessEnv = process.env): b
   return userSwitchSetting(CREDENTIAL_PROXY_ENV, env).mode !== 'off';
 }
 
-/** `https://<host>/api/crossmodel/coding/cred-proxy` from FRONTEND_URL[0], or null (not https / unset). Pure. */
+/** `https://<host>/api/digby/coding/cred-proxy` from FRONTEND_URL[0], or null (not https / unset). Pure. */
 export function credentialProxyBaseUrl(env: NodeJS.ProcessEnv = process.env): string | null {
   const first = String(env.FRONTEND_URL ?? '').split(',')[0].trim();
   if (!first) return null;
@@ -241,10 +241,10 @@ async function defaultLoadSession(sessionId: string): Promise<{ userId: string; 
 }
 
 async function defaultTokenFor(provider: ProxyProvider, userId: string, githubLabel: string | null): Promise<string | null> {
-  if (provider === 'github') return (await import('../../crossmodel/github/token-manager')).getValidToken(userId, githubLabel || undefined);
-  if (provider === 'google') return (await import('../../crossmodel/google/token-manager')).getValidToken(userId);
-  if (provider === 'slack') return (await import('../../crossmodel/slack/token-manager')).getValidToken(userId);
-  return (await import('../../crossmodel/asana/token-manager')).getValidToken(userId);
+  if (provider === 'github') return (await import('../github/token-manager')).getValidToken(userId, githubLabel || undefined);
+  if (provider === 'google') return (await import('../google/token-manager')).getValidToken(userId);
+  if (provider === 'slack') return (await import('../slack/token-manager')).getValidToken(userId);
+  return (await import('../asana/token-manager')).getValidToken(userId);
 }
 
 const defaultDeps = (): ProxyDeps => ({
@@ -637,7 +637,7 @@ exec "$r" "$@"
 /**
  * The git shim gh sees. gh resolves the repository from `git remote -v`, and
  * git prints remote URLs AFTER url.insteadOf — in proxy mode that is
- * https://<digby>/api/crossmodel/coding/cred-proxy/git/github.com/<o>/<r>,
+ * https://<digby>/api/digby/coding/cred-proxy/git/github.com/<o>/<r>,
  * which gh cannot parse ("none of the git remotes … point to a known GitHub
  * host"). That one listing runs without the env-injected git config; every
  * other command (gh pr checkout's fetch, gh pr create's push) keeps it.

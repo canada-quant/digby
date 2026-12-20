@@ -74,7 +74,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 }));
 
 const mockGetChatAccess = jest.fn();
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
@@ -110,7 +110,7 @@ jest.mock('./loop-metrics.service', () => ({
 
 // The hand-off record probe (context store) + the hand-off module's switches.
 const records = new Map<string, Record<string, unknown>>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => records.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async () => {}),

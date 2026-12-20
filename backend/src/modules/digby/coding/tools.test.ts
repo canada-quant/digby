@@ -10,7 +10,7 @@ jest.mock('../../../utils/logger', () => ({
 
 // view_image (2026-10-01): the Image reader seat — the executor-routing test below.
 const mockAnswerImageQuestion: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   answerImageQuestion: (...a: any[]) => mockAnswerImageQuestion(...a),
 }));
@@ -40,13 +40,13 @@ jest.mock('../../../middleware/agent-auth', () => ({
 // config/env (the same process.exit landmine). FEEDBACK_TYPES is read at MODULE
 // SCOPE (spread into the file_feedback/list_feedback schema enums), so the mock
 // must carry the real 6-value array — a bare mock crashes differently.
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env; mock the
 // store so importing tools doesn't trigger env validation (process.exit) in tests.
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -200,7 +200,7 @@ jest.mock('./run-idempotency', () => ({
 import { resolveInside, MUTATING_TOOLS, executeCodingTool, ToolContext, CODING_TOOL_SCHEMA, describePrDiff } from './tools';
 import { createSchedule as mockedCreateSchedule } from './schedule.service';
 import { execOnHost } from './workspace/local';
-import { storePut as mockedStorePut, storeGet as mockedStoreGet } from '../../crossmodel/memory/context-store';
+import { storePut as mockedStorePut, storeGet as mockedStoreGet } from '../memory/context-store';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs/promises';
 import * as os from 'os';

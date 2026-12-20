@@ -30,16 +30,16 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { projectDocument: { count: jest.fn(async () => 0) } },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   __esModule: true,
   embedTexts: jest.fn(),
   rerankTexts: jest.fn(async () => null),
   retrieveChunks: jest.fn(async () => []),
 }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/memory/unified-memory.service'),
+  ...jest.requireActual('../memory/unified-memory.service'),
   memSearch: jest.fn(async () => []),
   memSearchForUser: jest.fn(async () => []),
   memSearchArchive: jest.fn(async () => []),
@@ -47,13 +47,13 @@ jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
   memRecentRows: jest.fn(async () => []),
   memRecentRowsForUser: jest.fn(async () => []),
 }));
-jest.mock('../../crossmodel/memory/memory-access', () => ({
+jest.mock('../memory/memory-access', () => ({
   __esModule: true,
   authorizedProjectScopeIds: jest.fn(async (_u: string, ids: string[]) => ids),
   ownsAllProjects: jest.fn(async () => true),
 }));
 jest.mock('../platform/folder-inheritance', () => ({ __esModule: true, getRagScopeFolderIds: jest.fn(async (id: string) => [id]) }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ __esModule: true, getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })) }));
+jest.mock('../langgraph/memory.graph', () => ({ __esModule: true, getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })) }));
 jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true,
   ...jest.requireActual('../platform/loop-metrics.service'),
@@ -61,10 +61,10 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 
 import { searchMemory } from './coding-retrieval.service';
-import { RAW_RECALL_LABEL, pickRawRecall, overlapRatio, recallTokens } from '../../crossmodel/memory/same-run-recall';
+import { RAW_RECALL_LABEL, pickRawRecall, overlapRatio, recallTokens } from '../memory/same-run-recall';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
 
-const { memSearch, memSearchForUser, memRecentRows, memRecentRowsForUser } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memSearch, memSearchForUser, memRecentRows, memRecentRowsForUser } = jest.requireMock('../memory/unified-memory.service');
 
 const QUERY = 'Polk County 281 arrested human trafficking bust';
 

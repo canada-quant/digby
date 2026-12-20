@@ -48,8 +48,8 @@ describe('pure parsers (moved from capability-detect — still re-exported there
   });
   it('capability-detect re-exports the same functions', () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const src = require('fs').readFileSync(require('path').join(__dirname, '../../crossmodel/model-endpoints/capability-detect.ts'), 'utf8');
-    expect(src).toContain("export { litellmModelInfoUrls, litellmMaxInputTokens } from '../../digby/coding/gateway-model-info';");
+    const src = require('fs').readFileSync(require('path').join(__dirname, '../model-endpoints/capability-detect.ts'), 'utf8');
+    expect(src).toContain("export { litellmModelInfoUrls, litellmMaxInputTokens } from '../coding/gateway-model-info';");
   });
 });
 

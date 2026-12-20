@@ -197,7 +197,7 @@ export interface CheckpointIo {
 
 export function contextStoreIo(chatId: string): CheckpointIo {
   const ns = [chatId, RUN_CHECKPOINT_STORE_KIND];
-  const store = () => import('../../crossmodel/memory/context-store');
+  const store = () => import('../memory/context-store');
   return {
     get: async (key) => (await store()).storeGet<unknown>(ns, key),
     put: async (key, value) => { await (await store()).storePut(ns, key, value); },

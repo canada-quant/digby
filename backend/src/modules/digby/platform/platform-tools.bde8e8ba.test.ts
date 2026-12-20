@@ -42,7 +42,7 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: async () => {},
@@ -54,7 +54,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -143,12 +143,12 @@ const fb = {
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 const closureEvidence = {
   verifyMachineCloseEvidence: jest.fn(async (): Promise<any> => ({ ok: true, auditNote: '[machine-close evidence: test]', verified: ['commitSha'] })),
 };
-jest.mock('../../crossmodel/feedback/closure-evidence', () => ({ __esModule: true, ...closureEvidence }));
+jest.mock('../feedback/closure-evidence', () => ({ __esModule: true, ...closureEvidence }));
 
 const autonomySvc = {
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule'] as const,
@@ -164,7 +164,7 @@ const uploadCtl = {
   loadAttachment: jest.fn(async (): Promise<any> => null),
   combineAttachments: jest.fn((atts: any[]) => atts[0]),
 };
-jest.mock('../../crossmodel/upload.controller', () => ({ __esModule: true, ...uploadCtl }));
+jest.mock('../upload.controller', () => ({ __esModule: true, ...uploadCtl }));
 
 import { executePlatformTool } from './platform-tools';
 import type { CodingSessionTarget } from './platform.service';

@@ -31,7 +31,7 @@ jest.mock('../../../utils/logger', () => ({
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
 // fleet-telemetry → infra-watch → config/redis → env (exits the suite without this mock)
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn() } }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -108,7 +108,7 @@ const fb = {
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(), listFeedbackTickets: jest.fn(), updateFeedbackTicket: jest.fn(), isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // A stored MANUAL grant covering the five control tools — the gate executes
 // directly (the supervisor-seat shape). Tests that want the machine gate to
@@ -175,12 +175,12 @@ const rolesSvc = {
   normalizeRoleKey: jest.fn((k: string) => (['supervisor', 'utility', 'coding_default'].includes(k) ? k : null)),
   updateModelRoles: jest.fn(async (_p: any, _u: any, o: any) => [{ key: 'supervisor', model: 'kimi-k3', servable: true, fallback: o?.fallbacks?.supervisor || null }]),
 };
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, ...rolesSvc }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, ...rolesSvc }));
 const cmSvc = {
   getChatAccess: jest.fn(async (id: string) => (id === 'c-own' || id === 'shared-1' ? { access: id === 'c-own' ? 'owner' : 'read', exists: true } : { access: 'none', exists: false })),
   searchChatsAndMessages: jest.fn(async () => ({ results: [{ chatId: 'c-own', chatTitle: 'A', snippet: 'hit', messageRole: 'assistant', matchedAt: 'x', projectId: 'proj-1' }, { chatId: 'p-own', chatTitle: 'B', snippet: 'hit2', messageRole: null, matchedAt: 'y', projectId: null }] })),
 };
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: cmSvc }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: cmSvc }));
 // pending-confirmations stays REAL here (backed by the testkit table on dbMock) so the
 // consequential gate's staging is observable via pendingConfirmationCount().
 
@@ -198,7 +198,7 @@ const wt = {
 };
 jest.mock('../coding/worktree-files', () => ({ __esModule: true, ...wt }));
 const up = { saveAttachment: jest.fn(async () => {}) };
-jest.mock('../../crossmodel/upload.controller', () => ({ __esModule: true, ...up }));
+jest.mock('../upload.controller', () => ({ __esModule: true, ...up }));
 const ws = {
   validateRepoUrl: jest.fn((u: string) => (/^https:\/\//.test(u) && !/127\.0\.0\.1|localhost/.test(u) ? null : 'Only https git URLs are supported')),
   configureWorkspace: jest.fn(async (projectId: string) => (projectId === 'proj-1' ? { provider: 'github' } : (() => { throw Object.assign(new Error('Project not found'), { status: 404 }); })())),
@@ -208,7 +208,7 @@ const ws = {
 };
 jest.mock('../coding/project-workspace.service', () => ({ __esModule: true, ...ws }));
 const tokens = { getValidToken: jest.fn(async () => 'ghp_x'), getAllValidTokens: jest.fn(async (): Promise<any[]> => []) };
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, ...tokens }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, ...tokens }));
 const projects: Record<string, any> = { 'proj-1': { id: 'proj-1', name: 'P', repoProvider: 'github' }, 'proj-2': { id: 'proj-2', name: 'Q', repoProvider: null } };
 (dbMock as any).crossModelProject = { findFirst: jest.fn(async ({ where }: any) => (projects[where.id] && (!where.userId || where.userId === 'u1') ? projects[where.id] : null)) };
 (dbMock as any).generatedFile = { findFirst: jest.fn(async ({ where }: any) => (where.id === 'gf-1' && where.userId === 'u1' ? { id: 'gf-1', filename: 'r.csv', mimeType: 'text/csv', size: 5, data: Buffer.from('a,b\n1').toString('base64'), textContent: 'a,b\n1' } : null)) };
@@ -224,14 +224,14 @@ jest.mock('../coding/coding-data.service', () => ({ __esModule: true, ...codingD
 
 // ── T4 boundaries ───────────────────────────────────────────────────────────
 const ingest = { extractTextFromBuffer: jest.fn(async (b: Buffer) => b.toString('utf8')), processDocument: jest.fn(async () => {}) };
-jest.mock('../../crossmodel/ingestion.service', () => ({ __esModule: true, ...ingest }));
-jest.mock('../../crossmodel/documents.controller', () => ({ __esModule: true, describeImageForKnowledgeBase: jest.fn(async () => 'an image of a cat') }));
+jest.mock('../ingestion.service', () => ({ __esModule: true, ...ingest }));
+jest.mock('../documents.controller', () => ({ __esModule: true, describeImageForKnowledgeBase: jest.fn(async () => 'an image of a cat') }));
 const upCtl = { saveAttachment: jest.fn(async () => {}), loadAttachment: jest.fn(async (id: string) => (id === 'up-1' ? { type: 'document', filename: 'notes.txt', mimeType: 'text/plain', base64: Buffer.from('hello world notes').toString('base64'), extractedText: 'hello world notes', ownerUserId: 'u1' } : id === 'up-foreign' ? { type: 'document', filename: 'x', base64: 'eA==', ownerUserId: 'u2' } : null)) };
-jest.mock('../../crossmodel/upload.controller', () => ({ __esModule: true, ...upCtl }));
+jest.mock('../upload.controller', () => ({ __esModule: true, ...upCtl }));
 const redisMock = { incr: jest.fn(async () => 1), decr: jest.fn(async () => 0), expire: jest.fn(async () => 1), get: jest.fn(), set: jest.fn() };
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: redisMock }));
 const instSvc = { listInstances: jest.fn(async () => [{ id: 'inst-1', name: 'edge-a', status: 'active', online: true, lastSeenAt: 'x', protocolVersion: 1 }]) };
-jest.mock('../../crossmodel/instances/instances.service', () => ({ __esModule: true, ...instSvc }));
+jest.mock('../instances/instances.service', () => ({ __esModule: true, ...instSvc }));
 const fleetSvc = {
   ackDigestItem: jest.fn(async (_u: string, i: any) => ({ success: true, key: i.key, snoozeUntil: i.snoozeHours ? '2026-09-25T00:00:00.000Z' : null })),
   unackDigestItem: jest.fn(async () => ({ success: true })),
@@ -240,14 +240,14 @@ const fleetSvc = {
   getFleetLog: jest.fn(async () => ({ messages: [], hasMore: false })),
   getProjectDigests: jest.fn(async () => ({ digests: [] })),
 };
-jest.mock('../../crossmodel/fleet/fleet.service', () => ({ __esModule: true, ...fleetSvc }));
+jest.mock('../fleet/fleet.service', () => ({ __esModule: true, ...fleetSvc }));
 const sessionDiff = { sessionDiffForUser: jest.fn(async (id: string) => (id === 'c-own' ? { branch: 'digby/x', status: ' M a.ts\n?? b.ts\n', diffStat: ' a.ts | 2 +-\n', source: 'disk' } : id === 'shared-1' ? { branch: 'main', status: '', diffStat: '', source: 'unavailable' } : null)) };
 jest.mock('../coding/session-diff', () => ({ __esModule: true, ...sessionDiff }));
 const webhookSvc = { getWebhook: jest.fn(async (chatId: string) => (chatId === 'c-own' ? { chatId, isActive: true, label: 'ci', tokenPrefix: 'dgw_ab12cd34', lastUsedAt: null, createdAt: 'x' } : null)), revokeWebhook: jest.fn(async (chatId: string) => chatId === 'c-own') };
-jest.mock('../../crossmodel/webhook.service', () => ({ __esModule: true, ...webhookSvc }));
+jest.mock('../webhook.service', () => ({ __esModule: true, ...webhookSvc }));
 const infra = { runInfraAction: jest.fn(async (r: any) => ({ ok: true, kind: r.kind, dryRun: true, executed: false })) };
-jest.mock('../../crossmodel/fleet/infra-actions.service', () => ({ __esModule: true, ...infra }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async (spec: string) => (spec === 'lab:qwen' ? { coding: true } : null)) }));
+jest.mock('../fleet/infra-actions.service', () => ({ __esModule: true, ...infra }));
+jest.mock('../model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async (spec: string) => (spec === 'lab:qwen' ? { coding: true } : null)) }));
 
 const projRows: Record<string, any> = { 'proj-1': { id: 'proj-1', name: 'P' } };
 (dbMock as any).crossModelProject = { findFirst: jest.fn(async ({ where }: any) => (projRows[where.id] && (!where.userId || where.userId === 'u1') ? projRows[where.id] : null)) };
@@ -284,13 +284,13 @@ chats['sup-1'] = { id: 'sup-1', userId: 'u1', title: 'Supervisor lane' };
 
 // ── T5 boundaries ───────────────────────────────────────────────────────────
 const ctxSvc = { getUserMemory: jest.fn(async () => ({ name: 'Paul', likes: 'coffee' })), updateMemoryFact: jest.fn(async () => {}) };
-jest.mock('../../crossmodel/context.service', () => ({ __esModule: true, default: ctxSvc }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({ __esModule: true, default: { consolidateMemory: jest.fn(async () => ({ Name: 'Paul C', likes: 'espresso' })) } }));
+jest.mock('../context.service', () => ({ __esModule: true, default: ctxSvc }));
+jest.mock('../integrations/moonshot.integration', () => ({ __esModule: true, default: { consolidateMemory: jest.fn(async () => ({ Name: 'Paul C', likes: 'espresso' })) } }));
 (cmSvc as any).listChats = jest.fn(async () => ({ chats: [{ title: 'A' }, { title: 'B' }] }));
 const memGraph = { startUserMemoryRebuild: jest.fn(async () => ({ started: true, total: 12 })), getUserMemoryRebuildStatus: jest.fn(async () => ({ status: { startedAt: 'x', finishedAt: null, total: 12, processed: 4, factsBefore: 2, factsAfter: null }, running: true, facts: 2 })) };
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ __esModule: true, ...memGraph }));
+jest.mock('../langgraph/memory.graph', () => ({ __esModule: true, ...memGraph }));
 jest.mock('../chat-agent/chat-gate', () => ({ __esModule: true, chatReadAccessGranted: ({ access, exists }: any) => exists && access !== 'none' }));
-jest.mock('../../crossmodel/text-extract', () => ({ __esModule: true, extractPlainText: (b: Buffer) => b.toString('utf8'), extractPdfUploadText: async () => 'pdf text', extractDocxText: async () => 'docx', extractXlsxText: async () => 'a,b' }));
+jest.mock('../text-extract', () => ({ __esModule: true, extractPlainText: (b: Buffer) => b.toString('utf8'), extractPdfUploadText: async () => 'pdf text', extractDocxText: async () => 'docx', extractXlsxText: async () => 'a,b' }));
 (dbMock as any).generatedFile.findFirst = jest.fn(async ({ where }: any) => (where.id === 'gf-1' && where.userId === 'u1' ? { id: 'gf-1', filename: 'r.csv', size: 9 } : null));
 (dbMock as any).generatedFile.delete = jest.fn(async () => ({}));
 const chatFiles: Record<string, any> = {
@@ -313,7 +313,7 @@ const projRows2: Record<string, any> = { 'proj-1': { id: 'proj-1', name: 'P', us
   update: jest.fn(async ({ data }: any) => ({ id: 't-1', status: data.status })),
 };
 const telemetry = { fleetTelemetry: jest.fn(async (a: any) => ({ ok: true, view: a.view, repo: a.repo })), OWN_ACCOUNT_VIEWS: new Set(['collab', 'cards', 'overview', 'pulse', 'log', 'digests']), TELEMETRY_VIEWS: ['deploy'] };
-jest.mock('../../crossmodel/fleet/fleet-telemetry', () => ({ __esModule: true, ...telemetry }));
+jest.mock('../fleet/fleet-telemetry', () => ({ __esModule: true, ...telemetry }));
 
 import { PLATFORM_TOOL_SCHEMA, PLATFORM_MUTATING_TOOLS, PLATFORM_READ_TOOLS, executePlatformTool } from './platform-tools';
 import { MUTATING_TOOLS, ASK_ONLY_TOOLS, ToolContext } from '../coding/tools';

@@ -102,7 +102,7 @@ Every step has `i` (its position), an optional `at` timestamp, and
 it). It is kept as a negative example; drop it for supervised fine-tuning.
 
 The assistant step uses the same fields as an eval recording's turns
-(`backend/src/modules/crossmodel/evals/trajectory/types.ts`), so an exported
+(`backend/src/modules/digby/evals/trajectory/types.ts`), so an exported
 run can be frozen into a trajectory-eval case (`toRecordedTurns`).
 
 ### Reward labels
@@ -210,15 +210,15 @@ download from the list.
 
 | | |
 |---|---|
-| `GET /api/crossmodel/admin/training-data` | settings, the consent picture, capture state, recent exports |
-| `PUT /api/crossmodel/admin/training-data/config` | the settings |
-| `POST /api/crossmodel/admin/training-data/exports` | start an export: `{ since, until?, kinds?, minReward?, hasChecks?, model?, role?, limit? }` (202; poll the record) |
-| `GET /api/crossmodel/admin/training-data/exports[/:id]` | the export records with their stats |
-| `GET /api/crossmodel/admin/training-data/exports/:id/download` | the `.jsonl.gz` file |
-| `DELETE /api/crossmodel/admin/training-data/exports/:id` | delete an export |
-| `GET /api/crossmodel/admin/training-data/stream?since=…&kinds=coding,chat&gzip=1` | JSONL streamed as it is built, no file (at most 10,000 lines) |
-| `POST /api/crossmodel/admin/training-data/stats` | the preview: counts, exclusions, label coverage |
-| `GET` / `PUT /api/crossmodel/training-data/me` | a person's own choice: `{ choice: "in" \| "out" \| null }` |
+| `GET /api/digby/admin/training-data` | settings, the consent picture, capture state, recent exports |
+| `PUT /api/digby/admin/training-data/config` | the settings |
+| `POST /api/digby/admin/training-data/exports` | start an export: `{ since, until?, kinds?, minReward?, hasChecks?, model?, role?, limit? }` (202; poll the record) |
+| `GET /api/digby/admin/training-data/exports[/:id]` | the export records with their stats |
+| `GET /api/digby/admin/training-data/exports/:id/download` | the `.jsonl.gz` file |
+| `DELETE /api/digby/admin/training-data/exports/:id` | delete an export |
+| `GET /api/digby/admin/training-data/stream?since=…&kinds=coding,chat&gzip=1` | JSONL streamed as it is built, no file (at most 10,000 lines) |
+| `POST /api/digby/admin/training-data/stats` | the preview: counts, exclusions, label coverage |
+| `GET` / `PUT /api/digby/training-data/me` | a person's own choice: `{ choice: "in" \| "out" \| null }` |
 
 Child accounts are refused on every route.
 
@@ -314,6 +314,6 @@ thumbs down.
 ```
 
 The machine-readable schema is the zod definition in
-`backend/src/modules/crossmodel/training/trajectory-schema.ts`
+`backend/src/modules/digby/training/trajectory-schema.ts`
 (`TRAJECTORY_LINE_SCHEMA`); every exported line is validated against it in
 the test suite.

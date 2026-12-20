@@ -7,7 +7,7 @@ jest.mock('./decision-gate', () => ({
   decisionOptionThreshold: (_p: string, _o: string, fallback: number) => fallback,
   stashDecision: () => null,
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: async () => null }));
+jest.mock('../memory/context-store', () => ({ storeGet: async () => null }));
 import { decideTurnPlan, turnPlanMetadata } from './turn-plan';
 import type { EvidenceSnapshot } from './model-evidence';
 

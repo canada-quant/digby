@@ -24,7 +24,7 @@ ENV NEXT_PUBLIC_CLIENT_ERROR_REPORT_DISABLED=$NEXT_PUBLIC_CLIENT_ERROR_REPORT_DI
 ARG NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED=
 ENV NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED=$NEXT_PUBLIC_MARKDOWN_WALL_REPAIR_DISABLED
 # Stream drops (2026-10-20): '1' = a guest's dropped answer is "send again" (no reconnect through
-# /session/:id/stream, app/crossmodel/guest-reconnect.ts); no window 'online' resync; no stream_drop /
+# /session/:id/stream, app/digby/guest-reconnect.ts); no window 'online' resync; no stream_drop /
 # stream_resume beacons (lib/stream-drop-beacon.ts).
 ARG NEXT_PUBLIC_GUEST_STREAM_RECONNECT_DISABLED=
 ENV NEXT_PUBLIC_GUEST_STREAM_RECONNECT_DISABLED=$NEXT_PUBLIC_GUEST_STREAM_RECONNECT_DISABLED

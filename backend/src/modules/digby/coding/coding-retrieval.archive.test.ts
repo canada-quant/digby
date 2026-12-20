@@ -10,38 +10,38 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { projectDocument: { count: jest.fn(async () => 0) } },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   __esModule: true,
   embedTexts: jest.fn(),
   rerankTexts: jest.fn(async () => null),
   retrieveChunks: jest.fn(async () => []),
 }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/memory/unified-memory.service'),
+  ...jest.requireActual('../memory/unified-memory.service'),
   memSearch: jest.fn(async () => []),
   memSearchForUser: jest.fn(async () => []),
   memSearchArchive: jest.fn(async () => []),
   memSearchArchiveForUser: jest.fn(async () => []),
 }));
 // A short cold-leg budget so the timeout pin runs fast.
-jest.mock('../../crossmodel/memory/memory-archive', () => ({
+jest.mock('../memory/memory-archive', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/memory/memory-archive'),
+  ...jest.requireActual('../memory/memory-archive'),
   ARCHIVE_SEARCH_TIMEOUT_MS: 30,
 }));
-jest.mock('../../crossmodel/memory/memory-access', () => ({
+jest.mock('../memory/memory-access', () => ({
   __esModule: true,
   authorizedProjectScopeIds: jest.fn(async (_u: string, ids: string[]) => ids),
   ownsAllProjects: jest.fn(async () => true),
 }));
 jest.mock('../platform/folder-inheritance', () => ({ __esModule: true, getRagScopeFolderIds: jest.fn(async (id: string) => [id]) }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ __esModule: true, getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })) }));
+jest.mock('../langgraph/memory.graph', () => ({ __esModule: true, getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })) }));
 
 import { searchMemory } from './coding-retrieval.service';
 
-const { memSearch, memSearchForUser, memSearchArchive, memSearchArchiveForUser } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memSearch, memSearchForUser, memSearchArchive, memSearchArchiveForUser } = jest.requireMock('../memory/unified-memory.service');
 
 const hot = (n: number) => Array.from({ length: n }, (_, i) => ({
   ref: `hot-${i}`, title: '', source: 'orchestrator', content: `hot finding ${i}`, scopeType: 'session', scopeId: 's1', createdAt: '2026-10-19',

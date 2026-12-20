@@ -207,7 +207,7 @@ export function areaOf(file: string): string {
   if (parts[0] === 'frontend') return 'frontend';
   // backend/src/…
   const rest = parts.slice(2);
-  if (rest[0] === 'modules' && (rest[1] === 'crossmodel' || rest[1] === 'digby')) return rest.length > 3 ? rest[2] : rest[1];
+  if (rest[0] === 'modules' && rest[1] === 'crossmodel') return rest.length > 3 ? rest[2] : 'crossmodel';
   if (rest[0] === 'modules') return rest[1];
   return rest.length > 1 ? rest[0] : rest[0].replace(/\.ts$/, '');
 }

@@ -1,6 +1,6 @@
 /**
  * Admin worker-role definitions (ENG-8). ADMIN-only (each handler checks), behind
- * the app-level /api/crossmodel authenticate guard (no router.use(authenticate)
+ * the app-level /api/digby authenticate guard (no router.use(authenticate)
  * here — see the ordering contract in app.ts) and rejectChild.
  *
  *   GET    /admin/coding-roles                   — effective roles + shipped built-ins + tool catalog + posture ceiling

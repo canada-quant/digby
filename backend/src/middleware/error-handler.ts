@@ -7,7 +7,7 @@ import { buildInvalidTokenSample, recordInvalidTokenSignal } from './auth-signal
 import { isRegisterAttempt, recordRegistrationBlocked } from './registration-signal';
 import { peelClientIp } from './client-ip';
 import { env } from '../config/env';
-import { EncryptionKeyError } from '../modules/crossmodel/google/crypto';
+import { EncryptionKeyError } from '../modules/digby/google/crypto';
 
 // The hops-anchored client-IP derivation moved to its own leaf (client-ip.ts,
 // todo ead881f4) so the JWT spike-sample path (auth-signal.ts) can share it —

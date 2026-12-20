@@ -41,15 +41,15 @@ jest.mock('./loop-metrics.service', () => ({
 }));
 /** The Decision gate seat (round 4: 'deepseek-flash' gives the chain [DeepSeek readout, TypeSafe Jev]). */
 let mockSeat = 'jev';
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   resolveRoleModel: jest.fn(async () => mockSeat),
   resolveRoleFallback: jest.fn(async () => ''),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   resolveRegistryModel: jest.fn(async () => null),
 }));
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<any> => null);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: jest.fn(async () => undefined),
 }));

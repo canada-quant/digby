@@ -158,7 +158,7 @@ export function latchSeatContentFilter(
   // The store module resolves lazily so this leaf imports nothing at load.
   void (async () => {
     try {
-      const { storePut } = await import('../../crossmodel/memory/context-store');
+      const { storePut } = await import('../memory/context-store');
       await storePut(STORE_NS, key, entry as unknown as Record<string, unknown>, { ttlMs: SEAT_CONTENT_FILTER_ROW_TTL_MS });
     } catch { /* fail-open */ }
   })();
@@ -223,7 +223,7 @@ export async function seatContentFilterLatchConsult(
   try {
     // Lazy: the store module resolves only on an actual cross-process miss —
     // importing this leaf never pulls the DB env chain.
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const e = normalizeLatchEntry(await storeGet(STORE_NS, key));
     if (!e || e.until <= now) return null;
     latches.set(key, e); // rehydrate the process-local cache
@@ -251,7 +251,7 @@ export function clearSeatContentFilterLatch(role: string | undefined | null, cha
   if (key.endsWith('::')) return;
   void (async () => {
     try {
-      const { storePut } = await import('../../crossmodel/memory/context-store');
+      const { storePut } = await import('../memory/context-store');
       await storePut(STORE_NS, key, { clearedAt: Date.now() } as unknown as Record<string, unknown>, { ttlMs: SEAT_CONTENT_FILTER_ROW_TTL_MS });
     } catch { /* fail-open */ }
   })();

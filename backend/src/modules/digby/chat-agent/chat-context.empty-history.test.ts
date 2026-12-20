@@ -28,11 +28,11 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 const mockLoadChatContext = jest.fn();
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: (...a: any[]) => mockLoadChatContext(...a), loadSessionContext: jest.fn() },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: jest.fn(async () => []),
   buildContextBlock: jest.fn(() => ''),
@@ -43,11 +43,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(async () => ['P']),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false })),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(async () => []),
   memSearch: jest.fn(),
 }));
@@ -58,7 +58,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 
 import { buildChatQueryContext } from './chat-context';
-import { getEnrichedContext } from '../../crossmodel/langgraph/memory.graph';
+import { getEnrichedContext } from '../langgraph/memory.graph';
 import logger from '../../../utils/logger';
 
 const mockEnriched = getEnrichedContext as jest.Mock;

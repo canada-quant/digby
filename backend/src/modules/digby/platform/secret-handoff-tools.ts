@@ -729,7 +729,7 @@ export async function executeSecretHandoffTool(ctx: Ctx, name: SecretHandoffTool
         }
         if (stored.length) {
           try {
-            const { invalidateIntegrationStatusCache } = await import('../../crossmodel/langgraph/integration-status-cache');
+            const { invalidateIntegrationStatusCache } = await import('../langgraph/integration-status-cache');
             await invalidateIntegrationStatusCache(ctx.userId);
           } catch { /* cache hygiene never fails the store */ }
         }
@@ -843,7 +843,7 @@ export async function executeSecretHandoffTool(ctx: Ctx, name: SecretHandoffTool
   // credential NAMES — drop its Redis copy so the just-stored key is visible to
   // the very next chat turn instead of after the 5-min TTL.
   try {
-    const { invalidateIntegrationStatusCache } = await import('../../crossmodel/langgraph/integration-status-cache');
+    const { invalidateIntegrationStatusCache } = await import('../langgraph/integration-status-cache');
     await invalidateIntegrationStatusCache(ctx.userId);
   } catch { /* cache hygiene never fails the store */ }
   const injectedKey = String(summary?.injectedKey ?? (label ? `${envKey}_${label}` : envKey));

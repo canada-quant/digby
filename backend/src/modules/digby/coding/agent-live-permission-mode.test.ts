@@ -46,8 +46,8 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({ searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn() }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
+jest.mock('../github/github-mcp', () => ({ searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn() }));
+jest.mock('../imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
 
 const mockRunModelTurn: jest.Mock = jest.fn();
 jest.mock('./coding-model', () => {
@@ -60,7 +60,7 @@ jest.mock('./tools', () => {
   return { ...actual, executeCodingTool: (...a: any[]) => mockExecuteCodingTool(...a) };
 });
 const _store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, JSON.parse(JSON.stringify(value))); }),
@@ -81,7 +81,7 @@ jest.mock('./scaffolding.service', () => ({
 jest.mock('./container.service', () => ({ __esModule: true, ensureSessionContainer: jest.fn(async () => false), execInContainer: jest.fn(), isContainerMode: jest.fn(() => false) }));
 jest.mock('./session-credentials', () => ({ __esModule: true, gatherSessionCredentialEnv: jest.fn(async () => ({})), credentialEnvNote: jest.fn(() => '') }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn(), buildCodeMatchesBlock: jest.fn(async () => '') }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),
@@ -99,13 +99,13 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike', GOAL_CONTINUE: 'goal_continue', NO_PROGRESS_BRAKE: 'no_progress_brake', CONTEXT_BUDGET: 'context_budget' },
 }));
 jest.mock('./plan.service', () => ({ __esModule: true, ...(jest.requireActual('./plan.service')), getPlan: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/skills/user-skills.service', () => ({
+jest.mock('../skills/user-skills.service', () => ({
   __esModule: true,
   userSkillIndexForRun: jest.fn(async () => ({ isChild: false, skills: [] })),
   userSkillBodyForRun: jest.fn(async () => null),
 }));
 jest.mock('./approval-registry', () => ({ __esModule: true, newApprovalId: () => 'approval-1', awaitApproval: jest.fn(async () => 'deny') }));
-jest.mock('../../crossmodel/confirm-pending', () => ({ __esModule: true, publishConfirmPending: jest.fn(async () => {}), clearConfirmPending: jest.fn(async () => {}) }));
+jest.mock('../confirm-pending', () => ({ __esModule: true, publishConfirmPending: jest.fn(async () => {}), clearConfirmPending: jest.fn(async () => {}) }));
 const mockSyncAutonomy: jest.Mock = jest.fn(async () => 'noop');
 jest.mock('../platform/autonomy.service', () => ({
   __esModule: true,

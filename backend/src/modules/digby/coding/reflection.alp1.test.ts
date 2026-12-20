@@ -40,7 +40,7 @@ jest.mock('../../../config/redis', () => ({
 // The attach arm is exercised elsewhere; here it must simply decline so the
 // plain create path runs (the path every trip with no structural class takes —
 // which is exactly the d8395cca shape: a plain 'failure' streak).
-jest.mock('../../crossmodel/feedback/adjudicated-class-attach', () => ({
+jest.mock('../feedback/adjudicated-class-attach', () => ({
   __esModule: true,
   bumpAdjudicatedClassSighting: jest.fn(async () => null),
 }));
