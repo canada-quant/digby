@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { toast } from 'sonner';
-import { Wrench, RefreshCw, Loader2, Copy, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
+import { Wrench, RefreshCw, Loader2, Copy, ExternalLink, ChevronDown, ChevronRight, Sparkles, ArrowUpRight } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { LoadErrorState } from '@/components/ui/load-error-state';
@@ -27,6 +27,7 @@ import { instanceSetupApi, type InstanceSetup, type InstanceSetupFeature } from 
 import { groupFeatures, setupHeadline, stateTone, STATE_LABELS, SELF_HOST_HELP, type StateTone } from '@/lib/instance-setup';
 import { googleAdsTagDisabled } from '@/lib/google-ads';
 import { metaPixelDisabled } from '@/lib/meta-pixel';
+import SetupWizard from '@/app/crossmodel/components/SetupWizard';
 
 const TONE_VARIANT: Record<StateTone, 'success' | 'warning' | 'destructive' | 'secondary'> = {
   ok: 'success', warn: 'warning', bad: 'destructive', muted: 'secondary',
@@ -143,6 +144,7 @@ export function SetupSection() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [showReady, setShowReady] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -176,7 +178,59 @@ export function SetupSection() {
   const readyCount = allFeatures.filter((f) => f.state === 'ready').length;
 
   return (
-    <div className="rounded-lg border bg-card p-5 space-y-4" data-testid="setup-section">
+    <div className="space-y-4">
+      {admin && (
+        wizardOpen ? (
+          <SetupWizard
+            mode="embedded"
+            initialSetup={setup}
+            onProvisioned={(fresh) => {
+              if (fresh) setSetup(fresh);
+              else void load();
+            }}
+            onClose={() => setWizardOpen(false)}
+          />
+        ) : (
+          <div
+            data-testid="setup-wizard-launcher"
+            className="rounded-xl border border-line bg-raised p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink">
+                <Sparkles className="size-4" aria-hidden />
+              </div>
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-ink">Interactive Setup Wizard</h3>
+                  {setup.summary.missingRequired.length > 0 && (
+                    <Badge variant="destructive" className="text-[10px]">
+                      Action needed
+                    </Badge>
+                  )}
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Choose a quick-setup preset, auto-discover models, assign seats, configure web search, and run a live
+                  verification pass — all from the browser.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button size="sm" onClick={() => setWizardOpen(true)} data-testid="setup-open-wizard-inline" className="gap-1.5 text-xs">
+                <Sparkles className="size-3.5" aria-hidden />
+                Launch Wizard
+              </Button>
+              <Button variant="outline" size="sm" asChild className="gap-1 text-xs">
+                <NextLink href="/setup" data-testid="setup-open-wizard-page">
+                  Full Screen
+                  <ArrowUpRight className="size-3.5" aria-hidden />
+                </NextLink>
+              </Button>
+            </div>
+          </div>
+        )
+      )}
+
+      <div className="rounded-lg border bg-card p-5 space-y-4" data-testid="setup-section">
       <div className="flex flex-wrap items-center gap-2">
         <Wrench className="size-4 text-brand-accent" />
         <h3 className="text-sm font-semibold">Setup</h3>
@@ -214,6 +268,7 @@ export function SetupSection() {
           {g.features.map((f) => <FeatureRow key={f.key} f={f} admin={admin} />)}
         </div>
       ))}
+      </div>
     </div>
   );
 }
