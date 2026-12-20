@@ -308,7 +308,7 @@ async function errorForStatus(r: RawResponse, deadline: number, opts: { sessionS
     const oauth = /resource_metadata|bearer/i.test(www) && s === 401;
     const msg = s === 401
       ? (oauth
-        ? 'HTTP 401 — the server wants a sign-in token. Paste a personal access token / API key in the auth field if this server accepts one, or use Connect with OAuth.'
+        ? 'HTTP 401 — the server wants a sign-in token. Paste a personal access token / API key in the auth field if this server accepts one (OAuth sign-in is not supported yet).'
         : 'HTTP 401 — the server rejected the credentials (missing or wrong token).')
       : 'HTTP 403 — the token was accepted but lacks permission for this server.';
     return new McpClientError('auth', excerpt ? `${msg} Server said: ${excerpt}` : msg, s, { oauth });
