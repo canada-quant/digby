@@ -31,6 +31,7 @@ import {
   type HomeVisibilityState,
 } from '@/lib/home-visibility';
 import OnboardingWizard from './components/OnboardingWizard';
+import SetupPromptBanner from './components/SetupPromptBanner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from 'sonner';
 import {
@@ -5088,6 +5089,13 @@ export default function CrossModelPage() {
                 }}
                 onOpenChat={openChatById}
               />
+            )}
+
+            {/* ── Self-hosted first-run admin Setup Wizard prompt ── */}
+            {user && !isKid && !currentChatId && (
+              <div className="w-full px-4 sm:px-6">
+                <SetupPromptBanner setup={instanceSetup} />
+              </div>
             )}
 
             {/* ── First-session 60-second onboarding card (Phase 2B / G11) ── */}
