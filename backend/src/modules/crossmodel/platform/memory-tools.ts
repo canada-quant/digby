@@ -110,13 +110,16 @@ export const MEMORY_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'get_document_outline',
-      description: 'Inspect the hierarchical Table of Contents (headings, breadcrumb section paths, character ranges, and per-section summaries) of a Knowledge Base document. Use to navigate long PDFs, contracts, or specs before pulling specific chunks. Read-only, access-checked, never gated.',
+      description: 'Inspect the hierarchical Table of Contents (headings, breadcrumb section paths, and per-section summaries) of a Knowledge Base document, OR pass `sectionIndex` to read that specific section\'s verbatim chunks directly (PageIndex-style vectorless tree navigation — works with or without embeddings). Read-only, access-checked, never gated.',
       parameters: {
         type: 'object',
         properties: {
           documentId: { type: 'string', description: 'Knowledge Base document id (from the Memory Manifest or list_knowledge_documents).' },
           documentName: { type: 'string', description: 'Optional document name substring if documentId is unknown (searches current project).' },
           projectId: { type: 'string', description: 'Optional project id when looking up by documentName (defaults to this chat\'s project).' },
+          sectionIndex: { type: 'number', description: 'Optional 0-based section index from the outline to pull that section\'s verbatim chunks directly.' },
+          chunkOffset: { type: 'number', description: 'Optional pagination offset within the selected section\'s chunks (default 0).' },
+          maxChunks: { type: 'number', description: 'Optional max chunks to return when reading a section (default 8, max 20).' },
         },
       },
     },
@@ -415,18 +418,24 @@ export async function executeMemoryTool(
         }
       }
 
-      const { getDocumentOutline, extractDocumentSections } = await import('../memory/doc-outline.service');
+      const { getDocumentOutline, extractDocumentSections, selectChunksForDocumentSection } = await import('../memory/doc-outline.service');
       let outline = await getDocumentOutline(doc.id);
+      let loadedChunks: Array<{ chunkIndex: number; content: string; metadata?: Record<string, unknown> | null }> | null = null;
 
       // Graceful fallback for documents ingested before Phase 3: synthesize section headings from stored chunks
       if (!outline) {
-        const chunks = await prisma.projectChunk.findMany({
+        const rawChunks = await prisma.projectChunk.findMany({
           where: { documentId: doc.id },
           orderBy: { chunkIndex: 'asc' },
-          take: 60,
-          select: { content: true, metadata: true },
+          take: 200,
+          select: { chunkIndex: true, content: true, metadata: true },
         }).catch(() => []);
-        const combined = chunks.map((c: any) => String(c.content || '')).join('\n\n');
+        loadedChunks = (rawChunks as any[]).map((c, idx) => ({
+          chunkIndex: typeof c.chunkIndex === 'number' ? c.chunkIndex : idx,
+          content: String(c.content || ''),
+          metadata: (c.metadata && typeof c.metadata === 'object' ? c.metadata : null) as Record<string, unknown> | null,
+        }));
+        const combined = loadedChunks.map((c) => c.content).join('\n\n');
         const sections = extractDocumentSections(combined, doc.name);
         outline = {
           documentId: doc.id,
@@ -436,6 +445,74 @@ export async function executeMemoryTool(
           sections,
           createdAt: new Date().toISOString(),
         };
+      }
+
+      // PageIndex-style vectorless section drill-down: when `sectionIndex` is
+      // supplied, return that section's verbatim chunks directly (bounded).
+      const hasSectionIndex = args?.sectionIndex !== undefined && args?.sectionIndex !== null && args?.sectionIndex !== '';
+      if (hasSectionIndex) {
+        const sectionIndex = Number(args.sectionIndex);
+        if (!Number.isInteger(sectionIndex) || sectionIndex < 0 || sectionIndex >= outline.sections.length) {
+          return j({
+            ok: false,
+            tool: name,
+            reason: 'invalid',
+            message: `sectionIndex ${String(args.sectionIndex)} out of range (document has ${outline.sections.length} section(s), 0..${Math.max(0, outline.sections.length - 1)}).`,
+          });
+        }
+        const targetSection = outline.sections[sectionIndex];
+        if (!loadedChunks) {
+          const rawChunks = await prisma.projectChunk.findMany({
+            where: { documentId: doc.id },
+            orderBy: { chunkIndex: 'asc' },
+            take: 500,
+            select: { chunkIndex: true, content: true, metadata: true },
+          }).catch(() => []);
+          loadedChunks = (rawChunks as any[]).map((c, idx) => ({
+            chunkIndex: typeof c.chunkIndex === 'number' ? c.chunkIndex : idx,
+            content: String(c.content || ''),
+            metadata: (c.metadata && typeof c.metadata === 'object' ? c.metadata : null) as Record<string, unknown> | null,
+          }));
+        }
+        const sectionChunks = selectChunksForDocumentSection(loadedChunks, targetSection);
+        const chunkOffset = Math.max(0, Math.min(500, Math.floor(Number(args?.chunkOffset) || 0)));
+        const maxChunks = Math.max(1, Math.min(20, Math.floor(Number(args?.maxChunks) || 8)));
+        const MAX_SECTION_CHARS = 24_000;
+        const selected: Array<{ chunkIndex: number; page?: number; section?: string; content: string }> = [];
+        let charTotal = 0;
+        for (const c of sectionChunks.slice(chunkOffset, chunkOffset + maxChunks)) {
+          const remaining = MAX_SECTION_CHARS - charTotal;
+          if (remaining <= 0) break;
+          const content = c.content.length > remaining ? `${c.content.slice(0, remaining)}…` : c.content;
+          charTotal += content.length;
+          const page = typeof c.metadata?.page === 'number' ? c.metadata.page : undefined;
+          const section = typeof c.metadata?.section === 'string' ? c.metadata.section : targetSection.path;
+          selected.push({ chunkIndex: c.chunkIndex, ...(page !== undefined ? { page } : {}), section, content });
+        }
+        const nextChunkOffset = chunkOffset + selected.length;
+        const hasMore = nextChunkOffset < sectionChunks.length;
+        return j({
+          ok: true,
+          tool: name,
+          documentId: doc.id,
+          fileName: doc.name,
+          section: {
+            index: targetSection.index,
+            level: targetSection.level,
+            title: targetSection.title,
+            path: targetSection.path,
+            summary: targetSection.summary,
+          },
+          totalSectionChunks: sectionChunks.length,
+          chunkOffset,
+          returnedChunks: selected.length,
+          hasMore,
+          ...(hasMore ? { nextChunkOffset } : {}),
+          chunks: selected,
+          message: selected.length
+            ? `Returned ${selected.length} of ${sectionChunks.length} chunk(s) for section "${targetSection.path}".${hasMore ? ` Pass chunkOffset=${nextChunkOffset} to read more.` : ''}`
+            : `Section "${targetSection.path}" has no stored chunks yet.`,
+        });
       }
 
       return j({
@@ -453,6 +530,7 @@ export async function executeMemoryTool(
           path: s.path,
           summary: s.summary,
         })),
+        message: 'Pass sectionIndex to get_document_outline to read any section\'s verbatim chunks directly.',
       });
     }
   }

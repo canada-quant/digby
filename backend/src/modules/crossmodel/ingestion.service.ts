@@ -21,6 +21,7 @@ import {
   chunkText,
   addContextToChunks,
   embedTexts,
+  embeddingsBackendConfigured,
   storeChunks,
   type EmbeddingProvider,
 } from './rag.service';
@@ -438,19 +439,42 @@ export async function processDocument(documentId: string, rawText?: string): Pro
     logger.info(`Adding context to chunks for document ${documentId}...`);
     const contextualizedChunks = await addContextToChunks(rawTextToProcess, rawChunks, doc.name);
 
-    // Step 3: Embed all chunks. RAG is open-source-only — always Qwen text-embedding-v4
-    // (DashScope), 1536-dim, for both model sets.
+    // Step 3 & 4: Embed all chunks when an embeddings backend is configured.
+    // Zero-embedding self-hosted fallback: when no embeddings model or DashScope
+    // key is configured on this instance, skip vector embedding cleanly and store
+    // chunks with `embedding = NULL` so Postgres GIN full-text search, section
+    // outlines (`get_document_outline`), and `read_document` work out-of-the-box.
+    // Configured overrides that fail to resolve or mismatch dimensions STILL fail
+    // closed (preventing mixed vector spaces).
     const embeddingProvider: EmbeddingProvider = 'dashscope';
-
-    // Step 4: Embed all chunks in bounded groups with transient retry + backoff
-    // (Wave-6 P1B) so transient 429 / ECONNRESET / timeout blips recover cleanly
-    // instead of permanently erroring the uploaded document.
-    logger.info(`Embedding ${contextualizedChunks.length} chunks with Qwen text-embedding-v4 (DashScope)...`);
     const chunkTexts = contextualizedChunks.map(c => c.content);
-    const embeddings = await embedChunksForIngestion(chunkTexts, embeddingProvider);
+    const hasEmbeddings = typeof embeddingsBackendConfigured === 'function'
+      ? await embeddingsBackendConfigured()
+      : true;
+    let embeddings: Array<number[] | null>;
+    if (!hasEmbeddings) {
+      logger.info(
+        `No embeddings backend configured — ingesting document ${documentId} (${contextualizedChunks.length} chunks) in full-text search mode`
+      );
+      embeddings = contextualizedChunks.map(() => null);
+    } else {
+      logger.info(`Embedding ${contextualizedChunks.length} chunks...`);
+      try {
+        embeddings = await embedChunksForIngestion(chunkTexts, embeddingProvider);
+      } catch (embedErr: any) {
+        if (/no embeddings backend configured/i.test(String(embedErr?.message ?? ''))) {
+          logger.info(
+            `Embeddings backend unconfigured during ingestion — falling back to full-text search mode for document ${documentId}`
+          );
+          embeddings = contextualizedChunks.map(() => null);
+        } else {
+          throw embedErr;
+        }
+      }
+    }
 
-    // Step 5: Store in pgvector
-    logger.info(`Storing chunks in pgvector...`);
+    // Step 5: Store in project_chunks (pgvector + GIN FTS)
+    logger.info(`Storing ${contextualizedChunks.length} chunks in project_chunks...`);
     await storeChunks(
       documentId,
       doc.projectId,

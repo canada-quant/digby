@@ -302,3 +302,63 @@ export async function getDocumentOutline(documentId: string): Promise<DocumentOu
     return null;
   }
 }
+
+export interface DocumentChunkRecord {
+  chunkIndex: number;
+  content: string;
+  metadata?: Record<string, unknown> | null;
+}
+
+/**
+ * PageIndex-style vectorless section chunk selection: given a document's ordered
+ * stored chunks and a target outline section, returns the verbatim chunks
+ * belonging to that section without requiring embeddings.
+ *
+ * Resolution ladder:
+ *  1. Exact `metadata.sectionIndex === section.index` tag (written by `chunkText`)
+ *  2. Exact `metadata.section === section.path` breadcrumb tag
+ *  3. Legacy fallback (documents ingested before section metadata): matches
+ *     chunks whose cumulative character span overlaps `[section.startChar, section.endChar]`
+ *     or whose content contains the section heading title.
+ *
+ * Pure & exported for unit tests.
+ */
+export function selectChunksForDocumentSection<T extends DocumentChunkRecord>(
+  chunks: ReadonlyArray<T>,
+  section: DocumentSection,
+): T[] {
+  if (!chunks.length) return [];
+  const ordered = [...chunks].sort((a, b) => a.chunkIndex - b.chunkIndex);
+
+  const byIndex = ordered.filter(
+    (c) => typeof c.metadata?.sectionIndex === 'number' && c.metadata.sectionIndex === section.index,
+  );
+  if (byIndex.length > 0) return byIndex;
+
+  if (section.path) {
+    const byPath = ordered.filter(
+      (c) => typeof c.metadata?.section === 'string' && c.metadata.section === section.path,
+    );
+    if (byPath.length > 0) return byPath;
+  }
+
+  // Legacy fallback: match cumulative chunk spans against [startChar, endChar]
+  const spanMatches: T[] = [];
+  let cursor = 0;
+  for (const c of ordered) {
+    const len = String(c.content ?? '').length;
+    const start = cursor;
+    const end = cursor + len;
+    cursor = end + 2; // mirrors `join('\n\n')` used when synthesizing legacy outlines
+    if (end > section.startChar && start < section.endChar) {
+      spanMatches.push(c);
+    }
+  }
+  if (spanMatches.length > 0) return spanMatches;
+
+  const needle = section.title.trim().toLowerCase();
+  if (needle.length >= 3) {
+    return ordered.filter((c) => String(c.content ?? '').toLowerCase().includes(needle));
+  }
+  return [];
+}
