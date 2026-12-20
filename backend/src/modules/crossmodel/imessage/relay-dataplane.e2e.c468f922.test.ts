@@ -710,7 +710,7 @@ describe('SOURCE PINS — the properties no runtime assertion can make', () => {
     ['Windows', WIN_API, WIN_INDEX],
   ])('%s agent has a REAL relay dial-out channel, wired into its poll loop', (_os, apiSrc, indexSrc) => {
     // (1) the client actually calls the live routes
-    expect(apiSrc).toMatch(/\/crossmodel\/imessage\/agent\/relay\/frames/);
+    expect(apiSrc).toMatch(/\/digby\/imessage\/agent\/relay\/frames/);
     expect(apiSrc).toMatch(/export async function fetchRelayFrames\(/);
     expect(apiSrc).toMatch(/export async function postRelayFrame\(/);
 

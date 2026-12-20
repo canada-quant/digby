@@ -28,7 +28,7 @@
 import type { Branding, BrandingAssets } from './index';
 import { PACK_SLOTS, type PackManifest, type PackSlot } from './pack';
 
-/** The payload of `GET /api/crossmodel/branding/me`. */
+/** The payload of `GET /api/digby/branding/me`. */
 export interface ActiveOrgBranding {
   revisionId: string;
   manifest: PackManifest;
@@ -45,7 +45,7 @@ export interface ActiveOrgBranding {
  * with, so a client cannot even attempt a cross-tenant asset read.
  */
 export function orgBrandingAssetUrl(slot: PackSlot): string {
-  return `/api/crossmodel/branding/me/asset/${encodeURIComponent(slot)}`;
+  return `/api/digby/branding/me/asset/${encodeURIComponent(slot)}`;
 }
 
 /**

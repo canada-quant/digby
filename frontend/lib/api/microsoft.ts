@@ -1,5 +1,5 @@
 /**
- * Microsoft 365 integration API (AGT-3) — `/api/crossmodel/microsoft/*`.
+ * Microsoft 365 integration API (AGT-3) — `/api/digby/microsoft/*`.
  * One connection per user. The status payload never carries a token: the
  * account, the granted delegated scopes and the per-feature state (admin
  * allowed · granted · switched off by the user) that drive the toggles.
@@ -45,16 +45,16 @@ export interface MicrosoftFeatureUpdate {
 
 export const microsoftApi = {
   getStatus: async (): Promise<MicrosoftStatus> => {
-    const response = await apiClient.get('/crossmodel/microsoft/status');
+    const response = await apiClient.get('/digby/microsoft/status');
     return response.data.data;
   },
   /** Switch one feature group on or off. `needsConsent` = the scopes were never granted — re-run the connect flow. */
   setFeature: async (feature: MicrosoftFeatureId, enabled: boolean): Promise<MicrosoftFeatureUpdate> => {
-    const response = await apiClient.patch('/crossmodel/microsoft/features', { feature, enabled });
+    const response = await apiClient.patch('/digby/microsoft/features', { feature, enabled });
     return response.data.data;
   },
   disconnect: async (): Promise<string> => {
-    const response = await apiClient.delete('/crossmodel/microsoft/disconnect');
+    const response = await apiClient.delete('/digby/microsoft/disconnect');
     return String(response.data?.message ?? 'Microsoft 365 disconnected');
   },
 };
@@ -68,7 +68,7 @@ export function microsoftConnectUrl(apiBase: string, token: string | null, featu
   const q = new URLSearchParams();
   if (token) q.set('token', token);
   if (features && features.length) q.set('features', features.join(','));
-  return `${apiBase.replace(/\/+$/, '')}/crossmodel/microsoft/auth?${q.toString()}`;
+  return `${apiBase.replace(/\/+$/, '')}/digby/microsoft/auth?${q.toString()}`;
 }
 
 /** The ?microsoft=error&reason=… redirect → toast copy. */

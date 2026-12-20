@@ -1,10 +1,10 @@
 /**
  * Saved prompts (CHAT-9) — API client for the caller's personal prompt library.
  *
- *   GET    /crossmodel/prompts       → { prompts, limit }
- *   POST   /crossmodel/prompts       → the saved prompt (201)
- *   PATCH  /crossmodel/prompts/:id   → the updated prompt
- *   DELETE /crossmodel/prompts/:id
+ *   GET    /digby/prompts       → { prompts, limit }
+ *   POST   /digby/prompts       → the saved prompt (201)
+ *   PATCH  /digby/prompts/:id   → the updated prompt
+ *   DELETE /digby/prompts/:id
  *
  * Every route is scoped to the signed-in user server-side; child accounts get
  * 403. Errors: 400 (bounds / the 200-prompt cap), 404 (not yours or gone),
@@ -37,22 +37,22 @@ export interface SavedPromptList {
 
 export const promptsApi = {
   list: async (): Promise<SavedPromptList> => {
-    const response = await apiClient.get('/crossmodel/prompts');
+    const response = await apiClient.get('/digby/prompts');
     return response.data.data;
   },
 
   create: async (input: SavedPromptInput): Promise<SavedPrompt> => {
-    const response = await apiClient.post('/crossmodel/prompts', input);
+    const response = await apiClient.post('/digby/prompts', input);
     return response.data.data;
   },
 
   update: async (id: string, patch: Partial<SavedPromptInput>): Promise<SavedPrompt> => {
-    const response = await apiClient.patch(`/crossmodel/prompts/${encodeURIComponent(id)}`, patch);
+    const response = await apiClient.patch(`/digby/prompts/${encodeURIComponent(id)}`, patch);
     return response.data.data;
   },
 
   remove: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/prompts/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/prompts/${encodeURIComponent(id)}`);
   },
 };
 

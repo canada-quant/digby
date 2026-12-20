@@ -6,14 +6,14 @@
  *   - Account → Routines schedule manager (`RoutinesSection.tsx`)
  *   - Shareable starter routine install pages (`/try` and `/try/[slug]`)
  *
- * Backend routes (mounted under both `/api/digby` and `/api/crossmodel`, behind
+ * Backend routes (mounted under both `/api/digby` and `/api/digby`, behind
  * app-level `authenticate` + `rejectChild`):
- *   GET    /crossmodel/jobs          → { jobs, schedules }
- *   POST   /crossmodel/jobs/preview  → { valid, error?, cronHuman, timezone, nextRuns, safetySummary }
- *   POST   /crossmodel/jobs          → { job, schedule } (201; auto-creates a chat if chatId is omitted)
- *   PATCH  /crossmodel/jobs/:id      → { job, schedule, warning? }
- *   DELETE /crossmodel/jobs/:id      → { cancelled: true }
- *   POST   /crossmodel/jobs/:id/run  → { job, schedule, started, queued, steered }
+ *   GET    /digby/jobs          → { jobs, schedules }
+ *   POST   /digby/jobs/preview  → { valid, error?, cronHuman, timezone, nextRuns, safetySummary }
+ *   POST   /digby/jobs          → { job, schedule } (201; auto-creates a chat if chatId is omitted)
+ *   PATCH  /digby/jobs/:id      → { job, schedule, warning? }
+ *   DELETE /digby/jobs/:id      → { cancelled: true }
+ *   POST   /digby/jobs/:id/run  → { job, schedule, started, queued, steered }
  */
 
 import apiClient from '../api-client';
@@ -399,7 +399,7 @@ function buildLocalSafetySummary(prompt: string): string {
 
 /**
  * Pure client-side fallback preview for offline/error resilience (mirrors
- * POST /api/crossmodel/jobs/preview). Enforces the 15-minute minimum cadence
+ * POST /api/digby/jobs/preview). Enforces the 15-minute minimum cadence
  * and projects the next 3 ISO timestamps in the requested IANA timezone.
  */
 export function buildLocalFallbackPreview(
@@ -582,31 +582,31 @@ export function routineApiErrorMessage(err: unknown, fallback: string): string {
 
 export const routinesApi = {
   list: async (): Promise<RoutineJob[]> => {
-    const res = await apiClient.get('/crossmodel/jobs');
+    const res = await apiClient.get('/digby/jobs');
     return (res.data?.data?.jobs ?? res.data?.data?.schedules ?? []) as RoutineJob[];
   },
 
   preview: async (input: RoutinePreviewRequest): Promise<RoutinePreviewResult> => {
-    const res = await apiClient.post('/crossmodel/jobs/preview', input);
+    const res = await apiClient.post('/digby/jobs/preview', input);
     return res.data.data as RoutinePreviewResult;
   },
 
   create: async (input: CreateRoutineInput): Promise<RoutineJob> => {
-    const res = await apiClient.post('/crossmodel/jobs', input);
+    const res = await apiClient.post('/digby/jobs', input);
     return (res.data?.data?.job ?? res.data?.data?.schedule) as RoutineJob;
   },
 
   update: async (id: string, patch: UpdateRoutineInput): Promise<RoutineJob> => {
-    const res = await apiClient.patch(`/crossmodel/jobs/${encodeURIComponent(id)}`, patch);
+    const res = await apiClient.patch(`/digby/jobs/${encodeURIComponent(id)}`, patch);
     return (res.data?.data?.job ?? res.data?.data?.schedule) as RoutineJob;
   },
 
   remove: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/jobs/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/jobs/${encodeURIComponent(id)}`);
   },
 
   runNow: async (id: string): Promise<RunRoutineNowResult> => {
-    const res = await apiClient.post(`/crossmodel/jobs/${encodeURIComponent(id)}/run`);
+    const res = await apiClient.post(`/digby/jobs/${encodeURIComponent(id)}/run`);
     return res.data.data as RunRoutineNowResult;
   },
 };

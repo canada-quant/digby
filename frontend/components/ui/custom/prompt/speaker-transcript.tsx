@@ -18,7 +18,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, Pencil } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import type { SpeakerSegment, SpeakersUnavailableReason } from '@/lib/api/crossmodel';
+import type { SpeakerSegment, SpeakersUnavailableReason } from '@/lib/api/digby';
 
 /** Static class sets per speaker colour token (static strings so Tailwind
  *  generates them). S9 and beyond cycle through the eight. */

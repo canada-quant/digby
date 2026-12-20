@@ -35,7 +35,7 @@ export async function loginCommand(cmd: { url?: string; token?: string; json: bo
   if (token === '-') token = (await readAllStdin(io)).trim();
   if (!token) {
     if (!interactive) { render.error('--token is required without a terminal (use --token - to read it from stdin)'); return EXIT.usage; }
-    render.line(`Create an agent token with the ${render.paint('bold', 'code:run')} scope at ${url}/crossmodel/account?tab=developer`);
+    render.line(`Create an agent token with the ${render.paint('bold', 'code:run')} scope at ${url}/account?tab=developer`);
     token = await askHidden(io, 'Agent token (dgt_…): ');
   }
   if (!token) { render.error('a token is required'); return EXIT.usage; }

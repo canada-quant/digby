@@ -49,7 +49,7 @@ export interface ObservabilityStatus {
 
 export const observabilityApi = {
   async status(): Promise<ObservabilityStatus> {
-    const res = await apiClient.get('/crossmodel/admin/observability/status');
+    const res = await apiClient.get('/digby/admin/observability/status');
     return res.data as ObservabilityStatus;
   },
 };

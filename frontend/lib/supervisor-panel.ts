@@ -4,7 +4,7 @@
  * build out a special sidebar specifically for project supervisors? and then also a special sidebar for the fleet
  * supervisor"). A Fleet Supervisor chat (isSupervisor) gets the Fleet panel; a project supervisor chat
  * (isProjectSupervisor + its projectId) gets that project's panel — first in the side panel and opened by default.
- * Every other chat is unchanged. Rendering: app/crossmodel/components/supervisor-panel/*.
+ * Every other chat is unchanged. Rendering: app/digby/components/supervisor-panel/*.
  */
 
 export type SupervisorPanelKind = 'project' | 'fleet';

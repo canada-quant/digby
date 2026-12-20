@@ -34,7 +34,7 @@ describe('news service retirement', () => {
   });
 
   it('web home screen no longer renders or polls the dedicated news service', () => {
-    const webPage = read('frontend/app/crossmodel/page.tsx');
+    const webPage = read('frontend/app/digby/page.tsx');
     expect(webPage).not.toContain('newsApi');
     expect(webPage).not.toContain('news-polling');
     expect(webPage).not.toContain("tHome('dailyBriefing')");

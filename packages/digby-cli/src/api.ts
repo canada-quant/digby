@@ -1,5 +1,5 @@
 /**
- * The Digby CLI API client — /api/crossmodel/platform/code on the instance
+ * The Digby CLI API client — /api/digby/platform/code on the instance
  * (backend coding/code-cli.routes.ts). Node's global fetch, Bearer agent token,
  * no dependencies. The run stream is read as Server-Sent Events.
  */
@@ -70,7 +70,7 @@ export class DigbyApi {
   private readonly fetchImpl: FetchLike;
 
   constructor(readonly url: string, private readonly token: string, fetchImpl?: FetchLike) {
-    this.base = `${url.replace(/\/+$/, '')}/api/crossmodel/platform/code`;
+    this.base = `${url.replace(/\/+$/, '')}/api/digby/platform/code`;
     this.fetchImpl = fetchImpl ?? ((i, init) => fetch(i, init));
   }
 

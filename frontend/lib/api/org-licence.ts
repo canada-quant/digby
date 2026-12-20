@@ -3,11 +3,11 @@
  *
  * Mirrors `backend/src/modules/crossmodel/org/licence.routes.ts`:
  *
- *   GET    /crossmodel/orgs/:orgId/licence                     summary (licence:read)
- *   GET    /crossmodel/orgs/:orgId/licence/entitlements        held vs known (licence:read)
- *   POST   /crossmodel/orgs/:orgId/licence/preview             verify, do NOT install (licence:manage)
- *   PUT    /crossmodel/orgs/:orgId/licence                     install / replace (licence:manage)
- *   DELETE /crossmodel/orgs/:orgId/licence                     uninstall (licence:manage)
+ *   GET    /digby/orgs/:orgId/licence                     summary (licence:read)
+ *   GET    /digby/orgs/:orgId/licence/entitlements        held vs known (licence:read)
+ *   POST   /digby/orgs/:orgId/licence/preview             verify, do NOT install (licence:manage)
+ *   PUT    /digby/orgs/:orgId/licence                     install / replace (licence:manage)
+ *   DELETE /digby/orgs/:orgId/licence                     uninstall (licence:manage)
  *
  * TWO RULES FROM THE SERVER THAT THIS CLIENT MUST NOT "IMPROVE":
  *
@@ -145,7 +145,7 @@ export const orgLicenceApi = {
    *  normal 200, never an error. */
   async get(orgId: string): Promise<LicenceSummary> {
     try {
-      const { data } = await apiClient.get(`/crossmodel/orgs/${orgId}/licence`);
+      const { data } = await apiClient.get(`/digby/orgs/${orgId}/licence`);
       return data.data;
     } catch (e) {
       fail(e, 'Could not read the licence for this workspace.');
@@ -156,7 +156,7 @@ export const orgLicenceApi = {
    *  admin needs when a feature is refused. */
   async entitlements(orgId: string): Promise<LicenceEntitlementsView> {
     try {
-      const { data } = await apiClient.get(`/crossmodel/orgs/${orgId}/licence/entitlements`);
+      const { data } = await apiClient.get(`/digby/orgs/${orgId}/licence/entitlements`);
       return data.data;
     } catch (e) {
       fail(e, 'Could not read the licence entitlements for this workspace.');
@@ -167,7 +167,7 @@ export const orgLicenceApi = {
    *  (only a denial is audited). */
   async preview(orgId: string, token: string): Promise<LicencePreview> {
     try {
-      const { data } = await apiClient.post(`/crossmodel/orgs/${orgId}/licence/preview`, { token });
+      const { data } = await apiClient.post(`/digby/orgs/${orgId}/licence/preview`, { token });
       return data.data;
     } catch (e) {
       fail(e, 'Could not verify that licence token.');
@@ -180,7 +180,7 @@ export const orgLicenceApi = {
    *  valid contract for. */
   async install(orgId: string, token: string): Promise<LicenceSummary> {
     try {
-      const { data } = await apiClient.put(`/crossmodel/orgs/${orgId}/licence`, { token });
+      const { data } = await apiClient.put(`/digby/orgs/${orgId}/licence`, { token });
       return data.data;
     } catch (e) {
       fail(e, 'Could not install that licence.');
@@ -190,7 +190,7 @@ export const orgLicenceApi = {
   /** Uninstall, returning the tenant to the complete unlicensed product. */
   async remove(orgId: string): Promise<LicenceSummary> {
     try {
-      const { data } = await apiClient.delete(`/crossmodel/orgs/${orgId}/licence`);
+      const { data } = await apiClient.delete(`/digby/orgs/${orgId}/licence`);
       return data.data;
     } catch (e) {
       fail(e, 'Could not uninstall the licence.');

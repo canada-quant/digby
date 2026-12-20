@@ -19,7 +19,7 @@ describe('linkifyEntityRefs', () => {
     expect(linkifyEntityRefs('session fbb5c9ca-1111-4111-8111-111111111111')).toBe('session fbb5c9ca-1111-4111-8111-111111111111');
     expect(linkifyEntityRefs('todo_create 536d5d52')).toBe('todo_create 536d5d52');
     expect(linkifyEntityRefs('record `session d1fe1498` proved')).toBe('record `session d1fe1498` proved');
-    expect(linkifyEntityRefs('[session fbb5c9ca](/crossmodel?chatId=x)')).toBe('[session fbb5c9ca](/crossmodel?chatId=x)');
+    expect(linkifyEntityRefs('[session fbb5c9ca](/digby?chatId=x)')).toBe('[session fbb5c9ca](/digby?chatId=x)');
     const once = linkifyEntityRefs('session fbb5c9ca');
     expect(linkifyEntityRefs(once)).toBe(once);
   });
@@ -28,7 +28,7 @@ describe('linkifyEntityRefs', () => {
     expect(parseEntityRefHref('#ref:todo:536d5d52')).toEqual({ kind: 'todo', id: '536d5d52' });
     expect(parseEntityRefHref('#ref:user:536d5d52')).toBeNull();
     expect(parseEntityRefHref('https://x')).toBeNull();
-    expect(chatIdFromDeepLink('/crossmodel?chatId=FBB5C9CA-1111-4111-8111-111111111111')).toBe('fbb5c9ca-1111-4111-8111-111111111111');
-    expect(chatIdFromDeepLink('/crossmodel/projects/x')).toBeNull();
+    expect(chatIdFromDeepLink('/digby?chatId=FBB5C9CA-1111-4111-8111-111111111111')).toBe('fbb5c9ca-1111-4111-8111-111111111111');
+    expect(chatIdFromDeepLink('/digby/projects/x')).toBeNull();
   });
 });

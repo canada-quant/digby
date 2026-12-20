@@ -1,6 +1,6 @@
 /**
  * Model endpoints API — Digby Edge (Phase 2) custom model endpoint registry
- * (`/api/crossmodel/admin/model-endpoints/*`). ADMIN-only server-side (403 for
+ * (`/api/digby/admin/model-endpoints/*`). ADMIN-only server-side (403 for
  * non-admins). API keys are write-only: responses carry `hasApiKey`, never the
  * key. A registry model is addressed as `<label>:<modelId>` (coding model
  * picker, Account → Coding).
@@ -387,12 +387,12 @@ export interface EndpointModelVerifyResult {
 
 export const modelEndpointsApi = {
   list: async (): Promise<ModelEndpoint[]> => {
-    const response = await apiClient.get('/crossmodel/admin/model-endpoints');
+    const response = await apiClient.get('/digby/admin/model-endpoints');
     return response.data.data.endpoints;
   },
 
   create: async (input: ModelEndpointInput): Promise<ModelEndpoint> => {
-    const response = await apiClient.post('/crossmodel/admin/model-endpoints', {
+    const response = await apiClient.post('/digby/admin/model-endpoints', {
       ...input,
       providerShape: input.providerShape ?? 'openai_chat',
     });
@@ -400,16 +400,16 @@ export const modelEndpointsApi = {
   },
 
   update: async (id: string, patch: Partial<ModelEndpointInput>): Promise<ModelEndpoint> => {
-    const response = await apiClient.patch(`/crossmodel/admin/model-endpoints/${id}`, patch);
+    const response = await apiClient.patch(`/digby/admin/model-endpoints/${id}`, patch);
     return response.data.data.endpoint;
   },
 
   remove: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/admin/model-endpoints/${id}`);
+    await apiClient.delete(`/digby/admin/model-endpoints/${id}`);
   },
 
   test: async (id: string): Promise<EndpointTestResult> => {
-    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/${id}/test`);
+    const response = await apiClient.post(`/digby/admin/model-endpoints/${id}/test`);
     return response.data.data;
   },
 
@@ -423,7 +423,7 @@ export const modelEndpointsApi = {
    * unchanged }.
    */
   refresh: async (id: string): Promise<ModelEndpoint & { sync: EndpointModelsSyncDiff }> => {
-    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/${id}/refresh`);
+    const response = await apiClient.post(`/digby/admin/model-endpoints/${id}/refresh`);
     return response.data.data;
   },
 
@@ -432,7 +432,7 @@ export const modelEndpointsApi = {
    *  key-scrubbed. Proves a served model parses before it is seated as a
    *  fallback. */
   verify: async (id: string, modelId: string): Promise<EndpointModelVerifyResult> => {
-    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/${id}/verify`, { modelId });
+    const response = await apiClient.post(`/digby/admin/model-endpoints/${id}/verify`, { modelId });
     return response.data.data;
   },
 
@@ -443,13 +443,13 @@ export const modelEndpointsApi = {
    * an explicit apiKey always wins.
    */
   probe: async (input: { baseUrl: string; apiKey?: string; apiKeyEnv?: FrontierApiKeyEnvKey; endpointId?: string }): Promise<EndpointTestResult> => {
-    const response = await apiClient.post('/crossmodel/admin/model-endpoints/probe', input);
+    const response = await apiClient.post('/digby/admin/model-endpoints/probe', input);
     return response.data.data;
   },
 
   /** Status of the 4 frontier API providers (OpenAI, Anthropic, Google Gemini, xAI). */
   listFrontierProviders: async (): Promise<FrontierProviderView[]> => {
-    const response = await apiClient.get('/crossmodel/admin/model-endpoints/frontier-providers');
+    const response = await apiClient.get('/digby/admin/model-endpoints/frontier-providers');
     return response.data.data.providers;
   },
 
@@ -458,7 +458,7 @@ export const modelEndpointsApi = {
     provider: FrontierProviderId,
     body?: { models?: string[]; label?: string },
   ): Promise<RegisterFrontierProviderResult> => {
-    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/frontier-providers/${provider}/register`, body ?? {});
+    const response = await apiClient.post(`/digby/admin/model-endpoints/frontier-providers/${provider}/register`, body ?? {});
     return response.data.data;
   },
 
@@ -472,7 +472,7 @@ export const modelEndpointsApi = {
    * model's entry after the run.
    */
   detect: async (id: string, capabilities?: string[]): Promise<DetectEndpointResult> => {
-    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/${id}/detect`, capabilities?.length ? { capabilities } : {}, {
+    const response = await apiClient.post(`/digby/admin/model-endpoints/${id}/detect`, capabilities?.length ? { capabilities } : {}, {
       // Independent-review F-1 (2026-10-10): detect's DELIVERY is a buffered
       // JSON POST — by the same ALB idle-timeout premise that streamed the
       // seat Test (60 s, live-verified), a raised client timeout buys nothing
@@ -492,7 +492,7 @@ export const modelEndpointsApi = {
 
   /** Detect capabilities for ONE model of a saved endpoint (same suite, same persistence). */
   detectModel: async (id: string, modelId: string, capabilities?: string[]): Promise<DetectEndpointResult> => {
-    const response = await apiClient.post(`/crossmodel/admin/model-endpoints/${id}/detect/${encodeURIComponent(modelId)}`, capabilities?.length ? { capabilities } : {}, {
+    const response = await apiClient.post(`/digby/admin/model-endpoints/${id}/detect/${encodeURIComponent(modelId)}`, capabilities?.length ? { capabilities } : {}, {
       // Independent-review F-1: same delivery-bound rationale as detect().
       timeout: Math.max(API_TIMEOUT_MS, ROLE_TEST_CUSTOM_WAIT_MS),
     });
@@ -697,18 +697,18 @@ export interface DecisionModeConfig {
  *  redeploy. GET /admin/model-roles/decision-modes; PUT { modes }. */
 export const decisionGateApi = {
   listModes: async (): Promise<DecisionModeConfig> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/decision-modes');
+    const response = await apiClient.get('/digby/admin/model-roles/decision-modes');
     return response.data.data;
   },
   /** { <purpose>: 'off' | 'shadow' | 'act' | '' } — '' clears the stored mode (env/default applies again). */
   updateModes: async (modes: Record<string, string>): Promise<DecisionModeConfig> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles/decision-modes', { modes });
+    const response = await apiClient.put('/digby/admin/model-roles/decision-modes', { modes });
     return response.data.data;
   },
   /** The latest flip-readiness stamp per purpose (E1 2026-09-25) — written by
    *  `npm run decision-gate:fit -- --stamp`; `purposes` null = never stamped. */
   readiness: async (): Promise<DecisionReadinessView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/decision-readiness');
+    const response = await apiClient.get('/digby/admin/model-roles/decision-readiness');
     return response.data.data;
   },
   /** The decision-role REGISTRY (rollout self-governance, 2026-09-27): every
@@ -716,17 +716,17 @@ export const decisionGateApi = {
    *  the harness label, bars, caps and kill switches — joined with the live
    *  modes and the rollout automaton's view. */
   registry: async (): Promise<DecisionRegistryView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/decision-registry');
+    const response = await apiClient.get('/digby/admin/model-roles/decision-registry');
     return response.data.data;
   },
   /** The rollout automaton's switch (SystemSetting decision_gate_auto_rollout) + ledger. */
   rollout: async (): Promise<DecisionRolloutView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/decision-rollout');
+    const response = await apiClient.get('/digby/admin/model-roles/decision-rollout');
     return response.data.data;
   },
   /** Flip the automaton on / off (idempotent, audited with the admin's identity). */
   setRollout: async (enabled: boolean): Promise<DecisionRolloutView> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles/decision-rollout', { enabled });
+    const response = await apiClient.put('/digby/admin/model-roles/decision-rollout', { enabled });
     return response.data.data;
   },
 };
@@ -1012,11 +1012,11 @@ export interface DecisionBackendsPatch {
  *  `coerceBackendsView`) or re-GET rather than trust the shape. */
 export const decisionBackendsApi = {
   get: async (): Promise<DecisionBackendsView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/decision-backends');
+    const response = await apiClient.get('/digby/admin/model-roles/decision-backends');
     return response.data.data;
   },
   update: async (patch: DecisionBackendsPatch): Promise<Partial<DecisionBackendsView> | null | undefined> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles/decision-backends', patch);
+    const response = await apiClient.put('/digby/admin/model-roles/decision-backends', patch);
     return response.data?.data;
   },
 };
@@ -1025,7 +1025,7 @@ export const modelRolesApi = {
   /** Roles + which provider .env keys are set on this instance (providerKeys
    *  is absent on pre-2026-09-05 backends — callers default it to []). */
   list: async (): Promise<{ roles: ModelRole[]; providerKeys: ProviderKeyStatus[]; builtIns: BuiltInModelInfo[]; chains: FixedChain[]; sovereignStrictMode?: boolean }> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles');
+    const response = await apiClient.get('/digby/admin/model-roles');
     return {
       roles: response.data.data.roles,
       providerKeys: response.data.data.providerKeys ?? [],
@@ -1039,7 +1039,7 @@ export const modelRolesApi = {
    *  default) and/or fallbacks { <roleKey>: '<model spec>' | '' } ('' clears
    *  the custom fallback back to Digby's built-in behaviour). */
   update: async (roles: Record<string, string>, fallbacks: Record<string, string> = {}): Promise<ModelRole[]> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles', {
+    const response = await apiClient.put('/digby/admin/model-roles', {
       ...(Object.keys(roles).length ? { roles } : {}),
       ...(Object.keys(fallbacks).length ? { fallbacks } : {}),
     });
@@ -1052,7 +1052,7 @@ export const modelRolesApi = {
    * sees the line). Empty array when the backend sent none.
    */
   updateWithWarnings: async (roles: Record<string, string>, fallbacks: Record<string, string> = {}): Promise<{ roles: ModelRole[]; warnings: string[] }> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles', {
+    const response = await apiClient.put('/digby/admin/model-roles', {
       ...(Object.keys(roles).length ? { roles } : {}),
       ...(Object.keys(fallbacks).length ? { fallbacks } : {}),
     });
@@ -1068,7 +1068,7 @@ export const modelRolesApi = {
    * fallback slot instead of the seat itself.
    */
   test: async (role: string, model?: string, opts?: { fallback?: boolean }): Promise<ModelRoleTestResult> => {
-    const response = await apiClient.post('/crossmodel/admin/model-roles/test', {
+    const response = await apiClient.post('/digby/admin/model-roles/test', {
       role,
       ...(model === undefined ? {} : { model }),
       ...(opts?.fallback ? { fallback: true } : {}),
@@ -1085,7 +1085,7 @@ export const modelRolesApi = {
 
   /**
    * Ticket 61d33af9 (2026-10-10): the STREAMING Test — POST
-   * /crossmodel/admin/model-roles/test/stream as SSE. The image seat's probe
+   * /digby/admin/model-roles/test/stream as SSE. The image seat's probe
    * runs up to 180 s (real self-hosted image backends take ~118 s at the
    * OpenAI Images default shape), which outlives both the instance axios
    * timeout and every proxy idle window on the way (ALB 60 s); the backend
@@ -1106,7 +1106,7 @@ export const modelRolesApi = {
     // { withCredentials } round-trip api-client.ts uses) before failing.
     const openStream = async (tokenOverride?: string): Promise<Response> => {
       const token = tokenOverride ?? (typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null);
-      return fetch('/api/crossmodel/admin/model-roles/test/stream', {
+      return fetch('/api/digby/admin/model-roles/test/stream', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1181,7 +1181,7 @@ export const modelRolesApi = {
    * lists the explicit picks left alone. dryRun true (the preview) writes nothing.
    */
   applySeats: async (dryRun: boolean): Promise<SeatApplyReport> => {
-    const response = await apiClient.post('/crossmodel/admin/model-roles/apply-seats', { dryRun });
+    const response = await apiClient.post('/digby/admin/model-roles/apply-seats', { dryRun });
     return response.data.data;
   },
 };
@@ -1284,24 +1284,24 @@ export function isReflectionCouncilView(v: unknown): v is ReflectionCouncilView 
 
 export const reflectionCouncilApi = {
   get: async (): Promise<ReflectionCouncilView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/reflection-council');
+    const response = await apiClient.get('/digby/admin/model-roles/reflection-council');
     return response.data.data;
   },
   /** REPLACES the default list; [] = the provider-diversity default. */
   update: async (models: string[]): Promise<Pick<ReflectionCouncilView, 'config' | 'candidates' | 'defaults' | 'source' | 'dropped'>> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles/reflection-council', { models });
+    const response = await apiClient.put('/digby/admin/model-roles/reflection-council', { models });
     return response.data.data;
   },
 };
 
 export const autoPoolsApi = {
   get: async (): Promise<AutoPoolsView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/auto-pools');
+    const response = await apiClient.get('/digby/admin/model-roles/auto-pools');
     return response.data.data;
   },
   /** Each listed role REPLACES that pool; [] or null = follow its seats again. */
   update: async (pools: Partial<Record<AutoPoolRole, string[] | null>>): Promise<{ config: AutoPoolsView['config']; effective: AutoPoolsView['effective'] }> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles/auto-pools', { pools });
+    const response = await apiClient.put('/digby/admin/model-roles/auto-pools', { pools });
     return response.data.data;
   },
 };
@@ -1356,7 +1356,7 @@ export function isGhostEndpointView(v: unknown): v is GhostEndpointView {
 
 export const ghostEndpointApi = {
   get: async (): Promise<GhostEndpointView> => {
-    const response = await apiClient.get('/crossmodel/admin/model-roles/ghost-endpoint');
+    const response = await apiClient.get('/digby/admin/model-roles/ghost-endpoint');
     // Both the flat contract body and the backend's { config, effective } wrap
     // (review D1) — ghostEndpointViewFrom unwraps either; null throws here so
     // the caller's catch treats it as "older backend" and hides the panel.
@@ -1373,7 +1373,7 @@ export const ghostEndpointApi = {
    * (unresolvable spec, non-chat model, not servable) — callers surface that text.
    */
   update: async (patch: { spec: string | null; enabled?: boolean }): Promise<GhostEndpointView> => {
-    const response = await apiClient.put('/crossmodel/admin/model-roles/ghost-endpoint', patch);
+    const response = await apiClient.put('/digby/admin/model-roles/ghost-endpoint', patch);
     const view = ghostEndpointViewFrom(response.data?.data);
     if (!view) throw new Error('unexpected ghost-endpoint view');
     return view;
@@ -1480,18 +1480,18 @@ export interface ServingPlansSaveProvider {
 
 export const servingPlansApi = {
   get: async (): Promise<ServingPlansView> => {
-    const response = await apiClient.get('/crossmodel/admin/serving-plans');
+    const response = await apiClient.get('/digby/admin/serving-plans');
     return response.data.data;
   },
   /** Patch save: only the providers SENT are touched; keys write-only
    *  (a non-empty string replaces, clear*Key removes, omitted keeps). */
   update: async (patch: { enabled?: boolean; providers?: ServingPlansSaveProvider[] }): Promise<ServingPlansView> => {
-    const response = await apiClient.put('/crossmodel/admin/serving-plans', patch);
+    const response = await apiClient.put('/digby/admin/serving-plans', patch);
     return response.data.data.view ?? response.data.data;
   },
   /** Live-probe one stored leg key against the provider's own /models route. */
   test: async (envKey: string, leg: 'plan' | 'direct'): Promise<{ ok: boolean; leg: string; status?: number; error?: string; latencyMs?: number; url?: string; note?: string; models?: string[]; quota?: ServingPlanQuotaObservation; suggestBaseUrl?: { name: string; url: string } }> => {
-    const response = await apiClient.post(`/crossmodel/admin/serving-plans/${encodeURIComponent(envKey)}/test`, { leg });
+    const response = await apiClient.post(`/digby/admin/serving-plans/${encodeURIComponent(envKey)}/test`, { leg });
     return response.data.data;
   },
   /** Ticket 626cb6fc: one-click bridge — write the plan endpoint (base URL +
@@ -1502,19 +1502,19 @@ export const servingPlansApi = {
    * `sync` = the reconcile diff when an existing row was updated from a
    * listing; `catalogError` = why the live catalog fetch was skipped/failed. */
   register: async (envKey: string, models?: string[]): Promise<{ ok: boolean; label?: string; baseUrl?: string; specs?: string[]; models?: string[]; updated?: boolean; sync?: { added: string[]; retired: string[]; unretired: string[] }; catalogError?: string; error?: string; suggestBaseUrl?: { name: string; url: string } }> => {
-    const response = await apiClient.post(`/crossmodel/admin/serving-plans/${encodeURIComponent(envKey)}/register`, models?.length ? { models } : {});
+    const response = await apiClient.post(`/digby/admin/serving-plans/${encodeURIComponent(envKey)}/register`, models?.length ? { models } : {});
     return response.data.data;
   },
   /** Put a provider back on its plan key now (a flip to direct otherwise stands until the UTC day rolls). */
   resetLeg: async (envKey: string): Promise<ServingPlansView> => {
-    const response = await apiClient.post(`/crossmodel/admin/serving-plans/${encodeURIComponent(envKey)}/reset-leg`);
+    const response = await apiClient.post(`/digby/admin/serving-plans/${encodeURIComponent(envKey)}/reset-leg`);
     return response.data.data.view ?? response.data.data;
   },
   /** Ticket ec60ea61: every provider's persisted plan-catalog snapshot +
    *  its drift against the registry row Register created (missing / stale
    *  ids) — the "is this plan list stale?" surface. */
   catalogs: async (): Promise<ServingPlansCatalogsView> => {
-    const response = await apiClient.get('/crossmodel/admin/serving-plans/catalog');
+    const response = await apiClient.get('/digby/admin/serving-plans/catalog');
     return response.data.data;
   },
 };

@@ -2,18 +2,18 @@
  * Workspace targets (ENG-11) + network-off (SEC-9) — API client.
  *
  * Admin (403 for everyone else):
- *   GET    /crossmodel/admin/workspace-targets                      → targets + defaults + this server's docker runtimes
- *   POST   /crossmodel/admin/workspace-targets                      → create
- *   PUT    /crossmodel/admin/workspace-targets/:id                  → update (secrets: omitted = kept, null = cleared)
- *   DELETE /crossmodel/admin/workspace-targets/:id
- *   POST   /crossmodel/admin/workspace-targets/:id/test             → test the connection
- *   POST   /crossmodel/admin/workspace-targets/:id/host-key/scan    → { paste? } → pending fingerprints
- *   POST   /crossmodel/admin/workspace-targets/:id/host-key/confirm → { fingerprint }
- *   PUT    /crossmodel/admin/workspace-settings                     → { defaultTargetId?, untrustedNetworkOff?, dockerRuntime? }
+ *   GET    /digby/admin/workspace-targets                      → targets + defaults + this server's docker runtimes
+ *   POST   /digby/admin/workspace-targets                      → create
+ *   PUT    /digby/admin/workspace-targets/:id                  → update (secrets: omitted = kept, null = cleared)
+ *   DELETE /digby/admin/workspace-targets/:id
+ *   POST   /digby/admin/workspace-targets/:id/test             → test the connection
+ *   POST   /digby/admin/workspace-targets/:id/host-key/scan    → { paste? } → pending fingerprints
+ *   POST   /digby/admin/workspace-targets/:id/host-key/confirm → { fingerprint }
+ *   PUT    /digby/admin/workspace-settings                     → { defaultTargetId?, untrustedNetworkOff?, dockerRuntime? }
  * Session / folder pick (the owner):
- *   GET    /crossmodel/coding/workspace-targets
- *   GET|PUT /crossmodel/coding/sessions/:id/workspace
- *   GET|PUT /crossmodel/coding/projects/:id/workspace
+ *   GET    /digby/coding/workspace-targets
+ *   GET|PUT /digby/coding/sessions/:id/workspace
+ *   GET|PUT /digby/coding/projects/:id/workspace
  *
  * No response ever carries a credential: `secrets` is a map of field → "is set".
  */
@@ -104,23 +104,23 @@ const data = <T,>(r: { data?: { data?: T } }): T => {
 };
 
 export const workspacesApi = {
-  adminList: async (): Promise<WorkspaceAdminView> => data(await apiClient.get('/crossmodel/admin/workspace-targets')),
-  create: async (input: WorkspaceTargetInput): Promise<WorkspaceTarget> => data(await apiClient.post('/crossmodel/admin/workspace-targets', input)),
-  update: async (id: string, input: WorkspaceTargetInput): Promise<WorkspaceTarget> => data(await apiClient.put(`/crossmodel/admin/workspace-targets/${encodeURIComponent(id)}`, input)),
-  remove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/admin/workspace-targets/${encodeURIComponent(id)}`); },
-  test: async (id: string): Promise<TargetTestResult> => data(await apiClient.post(`/crossmodel/admin/workspace-targets/${encodeURIComponent(id)}/test`)),
+  adminList: async (): Promise<WorkspaceAdminView> => data(await apiClient.get('/digby/admin/workspace-targets')),
+  create: async (input: WorkspaceTargetInput): Promise<WorkspaceTarget> => data(await apiClient.post('/digby/admin/workspace-targets', input)),
+  update: async (id: string, input: WorkspaceTargetInput): Promise<WorkspaceTarget> => data(await apiClient.put(`/digby/admin/workspace-targets/${encodeURIComponent(id)}`, input)),
+  remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/admin/workspace-targets/${encodeURIComponent(id)}`); },
+  test: async (id: string): Promise<TargetTestResult> => data(await apiClient.post(`/digby/admin/workspace-targets/${encodeURIComponent(id)}/test`)),
   scanHostKey: async (id: string, paste?: string): Promise<WorkspaceTarget> =>
-    data(await apiClient.post(`/crossmodel/admin/workspace-targets/${encodeURIComponent(id)}/host-key/scan`, paste !== undefined ? { paste } : {})),
+    data(await apiClient.post(`/digby/admin/workspace-targets/${encodeURIComponent(id)}/host-key/scan`, paste !== undefined ? { paste } : {})),
   confirmHostKey: async (id: string, fingerprint: string): Promise<WorkspaceTarget> =>
-    data(await apiClient.post(`/crossmodel/admin/workspace-targets/${encodeURIComponent(id)}/host-key/confirm`, { fingerprint })),
-  saveSettings: async (patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings> => data(await apiClient.put('/crossmodel/admin/workspace-settings', patch)),
-  options: async (): Promise<WorkspaceTargetOption[]> => data(await apiClient.get('/crossmodel/coding/workspace-targets')),
-  session: async (id: string): Promise<SessionWorkspaceView> => data(await apiClient.get(`/crossmodel/coding/sessions/${encodeURIComponent(id)}/workspace`)),
+    data(await apiClient.post(`/digby/admin/workspace-targets/${encodeURIComponent(id)}/host-key/confirm`, { fingerprint })),
+  saveSettings: async (patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings> => data(await apiClient.put('/digby/admin/workspace-settings', patch)),
+  options: async (): Promise<WorkspaceTargetOption[]> => data(await apiClient.get('/digby/coding/workspace-targets')),
+  session: async (id: string): Promise<SessionWorkspaceView> => data(await apiClient.get(`/digby/coding/sessions/${encodeURIComponent(id)}/workspace`)),
   setSession: async (id: string, patch: { targetId?: string | null; networkMode?: NetworkMode | null }): Promise<SessionWorkspaceView> =>
-    data(await apiClient.put(`/crossmodel/coding/sessions/${encodeURIComponent(id)}/workspace`, patch)),
-  project: async (id: string): Promise<ProjectWorkspaceView> => data(await apiClient.get(`/crossmodel/coding/projects/${encodeURIComponent(id)}/workspace`)),
+    data(await apiClient.put(`/digby/coding/sessions/${encodeURIComponent(id)}/workspace`, patch)),
+  project: async (id: string): Promise<ProjectWorkspaceView> => data(await apiClient.get(`/digby/coding/projects/${encodeURIComponent(id)}/workspace`)),
   setProject: async (id: string, patch: { targetId?: string | null; networkMode?: NetworkMode | null }): Promise<ProjectWorkspaceView> =>
-    data(await apiClient.put(`/crossmodel/coding/projects/${encodeURIComponent(id)}/workspace`, patch)),
+    data(await apiClient.put(`/digby/coding/projects/${encodeURIComponent(id)}/workspace`, patch)),
 };
 
 export const KIND_LABEL: Record<WorkspaceKind, string> = {

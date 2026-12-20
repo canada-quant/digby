@@ -4,7 +4,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { replayedRunStart } from './run-clock';
 
-const view = readFileSync(fileURLToPath(new URL('../app/crossmodel/components/CodeSessionView.tsx', import.meta.url)), 'utf8');
+const view = readFileSync(fileURLToPath(new URL('../app/digby/components/CodeSessionView.tsx', import.meta.url)), 'utf8');
 
 describe('run-clock', () => {
   it('a replayed frame\'s server ts is the run start; absent, unreadable or future ts is ignored', () => {

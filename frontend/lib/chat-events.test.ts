@@ -17,24 +17,24 @@ const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const HOOK = readSrc('./chat-events.ts');
-const PAGE = readSrc('../app/crossmodel/page.tsx');
+const PAGE = readSrc('../app/digby/page.tsx');
 
 describe('chat-events pure helpers', () => {
   it('chatEventsUrl puts the token in the query string (EventSource cannot set headers)', () => {
     expect(chatEventsUrl('http://localhost:4000/api', 'tok-1')).toBe(
-      'http://localhost:4000/api/crossmodel/chats/events?token=tok-1',
+      'http://localhost:4000/api/digby/chats/events?token=tok-1',
     );
   });
 
   it('chatEventsUrl omits the query entirely for an empty token', () => {
     expect(chatEventsUrl('http://localhost:4000/api', '')).toBe(
-      'http://localhost:4000/api/crossmodel/chats/events',
+      'http://localhost:4000/api/digby/chats/events',
     );
   });
 });
 
 describe('chat-events hook wiring [chat-events.ts]', () => {
-  it('subscribes via EventSource to /crossmodel/chats/events with ?token=', () => {
+  it('subscribes via EventSource to /digby/chats/events with ?token=', () => {
     expect(HOOK).toContain("new EventSource(chatEventsUrl(apiBase, liveToken))");
   });
 

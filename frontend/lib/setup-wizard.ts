@@ -7,7 +7,7 @@
  * rule can be exhaustively unit-tested without DOM boilerplate.
  */
 
-import type { InstanceSetup, WebSearchProviderId } from '@/lib/api/crossmodel';
+import type { InstanceSetup, WebSearchProviderId } from '@/lib/api/digby';
 import {
   heuristicModelKind,
   type EndpointModel,
@@ -629,26 +629,26 @@ export function buildOptionalEnvSnippet(
   for (const id of selectedExtras) {
     if (id === 'google') {
       lines.push('# Google Workspace OAuth');
-      lines.push(`# Callback URL: ${cleanOrigin}/api/crossmodel/google/callback`);
+      lines.push(`# Callback URL: ${cleanOrigin}/api/digby/google/callback`);
       lines.push('GOOGLE_CLIENT_ID=<your-google-client-id>');
       lines.push('GOOGLE_CLIENT_SECRET=<your-google-client-secret>');
       lines.push('');
     } else if (id === 'github') {
       lines.push('# GitHub OAuth (Coding & Repositories)');
-      lines.push(`# Callback URL: ${cleanOrigin}/api/crossmodel/github/callback`);
+      lines.push(`# Callback URL: ${cleanOrigin}/api/digby/github/callback`);
       lines.push('GITHUB_CLIENT_ID=<your-github-client-id>');
       lines.push('GITHUB_CLIENT_SECRET=<your-github-client-secret>');
       lines.push('GITHUB_TOKEN_ENCRYPTION_KEY=<64-char-hex-key>');
       lines.push('');
     } else if (id === 'microsoft') {
       lines.push('# Microsoft 365 OAuth');
-      lines.push(`# Callback URL: ${cleanOrigin}/api/crossmodel/microsoft/callback`);
+      lines.push(`# Callback URL: ${cleanOrigin}/api/digby/microsoft/callback`);
       lines.push('MICROSOFT_CLIENT_ID=<your-microsoft-client-id>');
       lines.push('MICROSOFT_CLIENT_SECRET=<your-microsoft-client-secret>');
       lines.push('');
     } else if (id === 'telegram') {
       lines.push('# Telegram Bot Bridge');
-      lines.push(`# Webhook URL: ${cleanOrigin}/api/crossmodel/telegram/webhook`);
+      lines.push(`# Webhook URL: ${cleanOrigin}/api/digby/telegram/webhook`);
       lines.push('TELEGRAM_BOT_TOKEN=<token-from-BotFather>');
       lines.push('TELEGRAM_BOT_USERNAME=<your_bot_username>');
       lines.push('TELEGRAM_WEBHOOK_SECRET=<random-secret>');

@@ -40,7 +40,7 @@ export const PLATFORM = 'windows' as const;
 /** What this build ships. iMessage is macOS-only — never advertised here. */
 export const CAPABILITIES = ['browser', 'computer'] as const;
 
-/** Pair-body advert (POST /crossmodel/imessage/pair/complete). */
+/** Pair-body advert (POST /digby/imessage/pair/complete). */
 export function pairAdvertisement() {
   return {
     platform: PLATFORM,
@@ -48,7 +48,7 @@ export function pairAdvertisement() {
   };
 }
 
-/** Poll-query advert (GET /crossmodel/imessage/agent/poll?...). */
+/** Poll-query advert (GET /digby/imessage/agent/poll?...). */
 export function pollAdvertisementQuery(): string {
   return `version=${encodeURIComponent(AGENT_VERSION)}&platform=${PLATFORM}&capabilities=${CAPABILITIES.join(',')}`;
 }

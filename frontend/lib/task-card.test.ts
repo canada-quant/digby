@@ -14,7 +14,7 @@ import {
   tasksOfMessage, type TaskEventPayload,
 } from './task-card';
 import { upsertTaskPartParts } from './transcript-parts';
-import { makeLegacyNormalizer, mapPlainMessages } from '@/app/crossmodel/plain-session';
+import { makeLegacyNormalizer, mapPlainMessages } from '@/app/digby/plain-session';
 import type { MessagePart } from './api/coding';
 
 const CHAT = 'chat-1';

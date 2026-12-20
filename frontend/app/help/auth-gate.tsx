@@ -2,7 +2,7 @@
 
 /**
  * AuthGate — the /help pages use the same client auth guard as the rest of the
- * app (no middleware here; cf. /crossmodel/profile): check the Bearer token
+ * app (no middleware here; cf. /digby/profile): check the Bearer token
  * after mount, bounce to /login with a redirect back on failure, spinner
  * meanwhile.
  */

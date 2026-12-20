@@ -15,17 +15,17 @@ const FRONTEND_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'utf8');
 
 const TAB_SITES = [
-  'app/crossmodel/account/page.tsx',
-  'app/crossmodel/management/page.tsx',
-  'app/crossmodel/projects/[id]/page.tsx',
-  'app/crossmodel/account/AdminTab.tsx',
+  'app/digby/account/page.tsx',
+  'app/digby/management/page.tsx',
+  'app/digby/projects/[id]/page.tsx',
+  'app/digby/account/AdminTab.tsx',
 ];
 
 const BACK_SITES = [
-  'app/crossmodel/account/page.tsx',
-  'app/crossmodel/management/page.tsx',
-  'app/crossmodel/projects/[id]/page.tsx',
-  'app/crossmodel/files/page.tsx',
+  'app/digby/account/page.tsx',
+  'app/digby/management/page.tsx',
+  'app/digby/projects/[id]/page.tsx',
+  'app/digby/files/page.tsx',
   'app/help/help-index.tsx',
   'app/help/help-doc.tsx',
   'app/login/page.tsx',
@@ -106,7 +106,7 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
   });
 
   it('FloatingChrome pills grow to 44px on coarse pointers (overflow no longer clips hit slop)', () => {
-    const src = read('app/crossmodel/components/FloatingChrome.tsx');
+    const src = read('app/digby/components/FloatingChrome.tsx');
     expect(src).toContain('[@media(pointer:coarse)]:size-11');
     expect(src).not.toMatch(/PILL\} fixed left-3 z-\(--z-raised\) overflow-hidden/);
   });
@@ -114,14 +114,14 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
   it('guest + authed sidebar close buttons are named and coarse-floored', () => {
     // Digby Frontier (2026-10-06): both rails share RailBrandRow's collapse
     // button — named "Close sidebar" with the coarse-pointer 44px floor.
-    const guest = read('app/crossmodel/components/GuestSidebar.tsx');
+    const guest = read('app/digby/components/GuestSidebar.tsx');
     expect(guest).toContain('<RailBrandRow onCollapse={onClose} />');
-    const parts = read('app/crossmodel/components/rail-parts.tsx');
+    const parts = read('app/digby/components/rail-parts.tsx');
     expect(parts).toContain("collapseLabelProp ?? t('closeSidebar')"); // SEC-8: en-CA "Close sidebar"
     expect(enCA.nav.closeSidebar).toBe('Close sidebar');
     expect(parts).toContain('aria-label={collapseLabel}');
     expect(parts).toContain('[@media(pointer:coarse)]:min-h-11');
-    const page = read('app/crossmodel/page.tsx');
+    const page = read('app/digby/page.tsx');
     expect(page).toContain('<RailBrandRow onCollapse={() => setSidebarOpen(false)} />');
     // The mic label leads with the unsupported-with-reason branch — it still names its states.
     expect(page).toContain("aria-label={!voiceInputSupported ? tComposer('voiceInputUnsupported') : isTranscribing ? tComposer('transcribing')");

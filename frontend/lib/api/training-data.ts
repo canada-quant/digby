@@ -115,31 +115,31 @@ function authHeaders(): Record<string, string> {
 
 export const trainingDataApi = {
   async overview(): Promise<TrainingDataOverview> {
-    const res = await apiClient.get('/crossmodel/admin/training-data');
+    const res = await apiClient.get('/digby/admin/training-data');
     return res.data.data as TrainingDataOverview;
   },
   async saveConfig(patch: ConfigPatch): Promise<TrainingDataConfig> {
-    const res = await apiClient.put('/crossmodel/admin/training-data/config', patch);
+    const res = await apiClient.put('/digby/admin/training-data/config', patch);
     return res.data.data as TrainingDataConfig;
   },
   async startExport(req: ExportRequest): Promise<ExportRecord> {
-    const res = await apiClient.post('/crossmodel/admin/training-data/exports', req);
+    const res = await apiClient.post('/digby/admin/training-data/exports', req);
     return res.data.data as ExportRecord;
   },
   async listExports(): Promise<ExportRecord[]> {
-    const res = await apiClient.get('/crossmodel/admin/training-data/exports');
+    const res = await apiClient.get('/digby/admin/training-data/exports');
     return res.data.data as ExportRecord[];
   },
   async deleteExport(id: string): Promise<void> {
-    await apiClient.delete(`/crossmodel/admin/training-data/exports/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/admin/training-data/exports/${encodeURIComponent(id)}`);
   },
   async preview(req: ExportRequest): Promise<{ stats: ExportStats; limit: number }> {
-    const res = await apiClient.post('/crossmodel/admin/training-data/stats', req);
+    const res = await apiClient.post('/digby/admin/training-data/stats', req);
     return res.data.data as { stats: ExportStats; limit: number };
   },
   /** Download one finished export (raw fetch: the bytes are a Blob, like the chat export). */
   async download(id: string, fetchImpl: typeof fetch = fetch): Promise<void> {
-    const res = await fetchImpl(`${apiBase()}/crossmodel/admin/training-data/exports/${encodeURIComponent(id)}/download`, { headers: authHeaders() });
+    const res = await fetchImpl(`${apiBase()}/digby/admin/training-data/exports/${encodeURIComponent(id)}/download`, { headers: authHeaders() });
     if (!res.ok) {
       let message = 'Download failed.';
       try { const body = await res.json(); if (typeof body?.error === 'string') message = body.error; } catch { /* non-JSON */ }
@@ -149,11 +149,11 @@ export const trainingDataApi = {
     saveBlob(blob, filenameFromDisposition(res.headers.get('content-disposition')) ?? `digby-trajectories-${id}.jsonl.gz`);
   },
   async mine(): Promise<MyTrainingData> {
-    const res = await apiClient.get('/crossmodel/training-data/me');
+    const res = await apiClient.get('/digby/training-data/me');
     return res.data.data as MyTrainingData;
   },
   async setMine(choice: 'in' | 'out' | null): Promise<MyTrainingData> {
-    const res = await apiClient.put('/crossmodel/training-data/me', { choice });
+    const res = await apiClient.put('/digby/training-data/me', { choice });
     return res.data.data as MyTrainingData;
   },
 };

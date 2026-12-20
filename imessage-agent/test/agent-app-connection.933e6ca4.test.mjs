@@ -480,7 +480,7 @@ test('933e6ca4: the served bootstrap installer warns about TCC + binary replacem
 });
 
 test('933e6ca4: the frontend hint distinguishes app vs agent (wiring pins)', () => {
-  const card = read('../frontend/app/crossmodel/account/IMessageCard.tsx');
+  const card = read('../frontend/app/digby/account/IMessageCard.tsx');
   assert.match(card, /Mac agent update available/);
   // Whitespace-tolerant: the source wraps the sentence across lines.
   assert.match(card, /not the Digby desktop\s*\n\s*app/);

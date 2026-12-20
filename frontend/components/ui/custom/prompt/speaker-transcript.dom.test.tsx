@@ -21,8 +21,8 @@ import { readFileSync } from 'fs';
 import path from 'path';
 
 const api = vi.hoisted(() => ({ transcribeDetailed: vi.fn() }));
-vi.mock('@/lib/api/crossmodel', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('@/lib/api/crossmodel')>();
+vi.mock('@/lib/api/digby', async (importOriginal) => {
+  const orig = await importOriginal<typeof import('@/lib/api/digby')>();
   return { ...orig, voiceApi: { ...orig.voiceApi, transcribeDetailed: api.transcribeDetailed } };
 });
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }));
@@ -38,7 +38,7 @@ import {
   speakersUnavailableText,
 } from './speaker-transcript';
 import { RecordingTranscript } from './file-link-card';
-import type { SpeakerSegment } from '@/lib/api/crossmodel';
+import type { SpeakerSegment } from '@/lib/api/digby';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -247,15 +247,15 @@ describe('source pins', () => {
   const read = (rel: string) => readFileSync(path.resolve(__dirname, rel), 'utf8');
 
   it('the chat view hands its chat scope to both attachment chip rows', () => {
-    const view = read('../../../../app/crossmodel/components/CodeSessionView.tsx');
+    const view = read('../../../../app/digby/components/CodeSessionView.tsx');
     expect(view).toMatch(/const attachmentSpeechScope = useMemo\(/);
     expect(view.match(/speechScope=\{attachmentSpeechScope\}/g)).toHaveLength(2);
     expect(read('./transcript-attachment-chips.tsx')).toContain('speechScope={speechScope}');
   });
 
   it('live dictation and hands-free stay single-speaker (no diarize on their transcribe calls)', () => {
-    const handsFree = read('../../../../app/crossmodel/components/use-hands-free.ts');
-    const composer = read('../../../../app/crossmodel/components/use-voice-composer.ts');
+    const handsFree = read('../../../../app/digby/components/use-hands-free.ts');
+    const composer = read('../../../../app/digby/components/use-voice-composer.ts');
     expect(handsFree).toMatch(/transcribeRecording\(seg\.blob, seg\.mimeType, recordingFilename\(seg\.mimeType\), \{ chatId: [^}]*\}\)/);
     expect(handsFree).not.toMatch(/diarize/);
     expect(composer).toMatch(/await transcribeRecording\(blob, mimeType, undefined, \{ chatId: scope\.chatId, ghost: ghostAtStart \|\| scope\.ghost \}\)/);

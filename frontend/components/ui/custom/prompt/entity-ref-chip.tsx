@@ -3,7 +3,7 @@
 /**
  * One clickable reference in an answer — "session fbb5c9ca", "goal 534c37aa", "todo …", "receipt …"
  * (lib/entity-refs.ts makes the links). On click it asks the server where the id lives
- * (GET /api/crossmodel/refs/:kind/:id, owner-scoped) and opens it: a chat in place when the chat view published
+ * (GET /api/digby/refs/:kind/:id, owner-scoped) and opens it: a chat in place when the chat view published
  * ChatOpenContext, otherwise by navigating; a goal (or an unassigned todo) opens its project page. Hovering
  * resolves it once so the tooltip can name it. A miss says so in a toast and stays put.
  */
@@ -29,7 +29,7 @@ export function resolveEntityRef(kind: EntityRefKind, id: string): Promise<Resol
   const key = `${kind}:${id}`;
   let p = cache.get(key);
   if (!p) {
-    p = apiClient.get(`/crossmodel/refs/${kind}/${id}`)
+    p = apiClient.get(`/digby/refs/${kind}/${id}`)
       .then(r => (r.data?.data ?? null) as ResolvedRef | null)
       .catch(() => { cache.delete(key); return null; });
     cache.set(key, p);

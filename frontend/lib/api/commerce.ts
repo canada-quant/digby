@@ -1,12 +1,12 @@
 /**
  * Phase 5C — Capped Agentic Checkout Policy & Tokenization API client.
  *
- *   GET  /crossmodel/commerce/policy              → policy, daily spend, railConfigured
- *   PUT  /crossmodel/commerce/policy              → save caps & merchant allowlist
- *   GET  /crossmodel/commerce/requests            → list authorization requests
- *   POST /crossmodel/commerce/requests            → stage pending checkout request
- *   POST /crossmodel/commerce/requests/:id/approve → 1-tap owner approval (single-use token)
- *   POST /crossmodel/commerce/requests/:id/deny    → 1-tap owner denial
+ *   GET  /digby/commerce/policy              → policy, daily spend, railConfigured
+ *   PUT  /digby/commerce/policy              → save caps & merchant allowlist
+ *   GET  /digby/commerce/requests            → list authorization requests
+ *   POST /digby/commerce/requests            → stage pending checkout request
+ *   POST /digby/commerce/requests/:id/approve → 1-tap owner approval (single-use token)
+ *   POST /digby/commerce/requests/:id/deny    → 1-tap owner denial
  *
  * Raw PAN / CVV are never returned by any route.
  */
@@ -87,7 +87,7 @@ export interface CreateCheckoutRequestInput {
 }
 
 const enc = encodeURIComponent;
-const base = '/crossmodel/commerce';
+const base = '/digby/commerce';
 
 export const commerceApi = {
   getPolicy: async (): Promise<CappedCheckoutPolicyView> => {

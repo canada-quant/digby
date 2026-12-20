@@ -8,7 +8,7 @@
  * view coercion that keeps a short PUT body from unmounting the section, and
  * the stripped-field detector behind the Endpoints dialog's warning. No DOM:
  * the section itself is pinned at source level in
- * app/crossmodel/account/ModelRolesSection.test.tsx.
+ * app/digby/account/ModelRolesSection.test.tsx.
  */
 
 import { describe, expect, it } from 'vitest';

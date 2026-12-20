@@ -9,7 +9,7 @@
  * 2. The sidebar chat row renders the title through splitSessionTitle
  *    (goal bold, step muted) instead of the raw string.
  * 3. The API client exposes projectsApi.sessions against
- *    /crossmodel/projects/:id/sessions with the ProjectSessionRow shape.
+ *    /digby/projects/:id/sessions with the ProjectSessionRow shape.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
@@ -18,7 +18,7 @@ import { fileURLToPath } from 'url';
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 describe('Sessions tab on the project page', () => {
-  const src = read('./crossmodel/projects/[id]/page.tsx');
+  const src = read('./digby/projects/[id]/page.tsx');
   it("adds the 'sessions' tab and loads rows through projectsApi.sessions on first open (+ the archived toggle)", () => {
     expect(src).toMatch(/type Tab = 'chats' \| 'sessions' \| 'files'/);
     expect(src).toContain("{ id: 'sessions' as const, label: sessions ? `Sessions (${sessions.length})` : 'Sessions' }");
@@ -39,7 +39,7 @@ describe('Sessions tab on the project page', () => {
 
 describe('sidebar title halves', () => {
   it('the chat row splits the title (goal bold, step muted) via the shared helper', () => {
-    const src = read('./crossmodel/page.tsx');
+    const src = read('./digby/page.tsx');
     expect(src).toContain("import { splitSessionTitle } from '@/lib/session-title';");
     expect(src).toContain('data-session-title');
     expect(src).toMatch(/const h = splitSessionTitle\(chat\.title\); return h\.step \? <><span className="font-medium">\{h\.goal\}<\/span><span className="text-ink-3"> · \{h\.step\}<\/span><\/> : chat\.title;/);
@@ -47,10 +47,10 @@ describe('sidebar title halves', () => {
 });
 
 describe('API client', () => {
-  it('projectsApi.sessions hits /crossmodel/projects/:id/sessions and types the row', () => {
-    const src = read('../lib/api/crossmodel.ts');
+  it('projectsApi.sessions hits /digby/projects/:id/sessions and types the row', () => {
+    const src = read('../lib/api/digby.ts');
     expect(src).toContain('export interface ProjectSessionRow {');
     expect(src).toContain("status: 'running' | 'scheduled' | 'idle' | 'archived';");
-    expect(src).toContain('apiClient.get(`/crossmodel/projects/${id}/sessions`, { params: opts.archived ? { archived: \'1\' } : {} })');
+    expect(src).toContain('apiClient.get(`/digby/projects/${id}/sessions`, { params: opts.archived ? { archived: \'1\' } : {} })');
   });
 });

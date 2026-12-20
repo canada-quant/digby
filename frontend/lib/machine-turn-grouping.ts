@@ -71,6 +71,7 @@
  * never filter.
  */
 
+import { API_PREFIX_PATH_SOURCE } from '@/lib/api-prefix';
 import {
   classifySystemRow,
   isMachineStampOrigin,
@@ -223,7 +224,7 @@ export interface MachineTurnGroup<T> {
   ownerAskReply?: boolean;
   /** Ticket 390b6767: true when ANY row in the group carries a deliverable
    *  inline image — markdown image/link syntax pointing at an inline byte
-   *  route (`![alt](/api/crossmodel/files/<uuid>/inline)` or the bare-link
+   *  route (`![alt](/api/digby/files/<uuid>/inline)` or the bare-link
    *  form the markdown layer promotes the same way), an image attachment
    *  chip with a fileId, or an image part. Callers mount the group EXPANDED
    *  and mark the pill with an image chip: a delivered image is content the
@@ -266,9 +267,9 @@ function isSummaryIneligible(content: string | null | undefined): boolean {
 /**
  * Ticket 390b6767: does this row's content reference a DELIVERABLE inline
  * image the markdown layer renders as an embed? Two shapes:
- *   - `![alt](/api/crossmodel/files/<uuid>/inline)` — the markdown image the
+ *   - `![alt](/api/digby/files/<uuid>/inline)` — the markdown image the
  *     delivery note carries (AuthedFileImage's route);
- *   - `[text](/api/crossmodel/files/<uuid>/inline)` — the BARE inline-route
+ *   - `[text](/api/digby/files/<uuid>/inline)` — the BARE inline-route
  *     link the markdown anchor renderer promotes to an image embed (the
  *     c6e8edda bare-link promotion — same delivered image, link form).
  * Both key on the UUID form (the 8-char display prefix never matches a real
@@ -279,10 +280,10 @@ function isSummaryIneligible(content: string | null | undefined): boolean {
  */
 const INLINE_IMG_UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const INLINE_IMAGE_MD_RE = new RegExp(
-  `!\\[[^\\]]*\\]\\(/api/crossmodel/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
+  `!\\[[^\\]]*\\]\\(${API_PREFIX_PATH_SOURCE}/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
 );
 const INLINE_LINK_MD_RE = new RegExp(
-  `\\[[^\\]]+\\]\\(/api/crossmodel/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
+  `\\[[^\\]]+\\]\\(${API_PREFIX_PATH_SOURCE}/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
 );
 
 export function rowCarriesInlineImage(

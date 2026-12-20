@@ -11,7 +11,7 @@ import {
   slugifyEndpointLabel,
   WIZARD_STEPS,
 } from './setup-wizard';
-import type { InstanceSetup } from './api/crossmodel';
+import type { InstanceSetup } from './api/digby';
 
 describe('setup-wizard pure engine', () => {
   it('ships 5 distinct deployment presets and 6 ordered wizard steps', () => {
@@ -96,9 +96,9 @@ describe('setup-wizard pure engine', () => {
   it('generates clean placeholder .env snippets with exact callback URLs and zero real secrets', () => {
     expect(buildOptionalEnvSnippet([], 'https://digby.acme.ca')).toBe('');
     const snippet = buildOptionalEnvSnippet(['google', 'telegram', 'tls_domain'], 'https://digby.acme.ca/');
-    expect(snippet).toContain('https://digby.acme.ca/api/crossmodel/google/callback');
+    expect(snippet).toContain('https://digby.acme.ca/api/digby/google/callback');
     expect(snippet).toContain('GOOGLE_CLIENT_ID=<your-google-client-id>');
-    expect(snippet).toContain('https://digby.acme.ca/api/crossmodel/telegram/webhook');
+    expect(snippet).toContain('https://digby.acme.ca/api/digby/telegram/webhook');
     expect(snippet).toContain('SELFHOST_PUBLIC_URL=https://digby.acme.ca');
     expect(snippet).toContain('COOKIE_SECURE=true');
   });

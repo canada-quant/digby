@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- Digby Windows shell (W2) — a WebView2 host wrapping https://digby.ai/crossmodel.
+  <!-- Digby Windows shell (W2) — a WebView2 host wrapping https://digby.ai/.
        The Windows port of macos-app/Sources/Digby/main.swift. Self-contained
        single-file publish for win-x64; the only dependency is Microsoft.Web.WebView2
        (the WebView2 runtime itself ships with Windows 10/11 via Edge). -->

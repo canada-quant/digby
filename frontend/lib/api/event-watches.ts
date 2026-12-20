@@ -1,5 +1,5 @@
 /**
- * Real-Time Push Event Triggers API (`/api/crossmodel/event-watches/*`).
+ * Real-Time Push Event Triggers API (`/api/digby/event-watches/*`).
  *
  * Typed client for Gmail Pub/Sub, Google Calendar, and Microsoft Graph push
  * watch channels backed by `backend/src/modules/crossmodel/push-triggers/event-watch.routes.ts`.
@@ -61,25 +61,25 @@ export function eventWatchApiErrorMessage(err: unknown, fallback: string): strin
 
 export const eventWatchesApi = {
   list: async (): Promise<EventWatch[]> => {
-    const res = await apiClient.get('/crossmodel/event-watches');
+    const res = await apiClient.get('/digby/event-watches');
     return (res.data?.data?.watches ?? []) as EventWatch[];
   },
 
   register: async (input: RegisterEventWatchInput): Promise<RegisterEventWatchResult> => {
-    const res = await apiClient.post('/crossmodel/event-watches', input);
+    const res = await apiClient.post('/digby/event-watches', input);
     return res.data.data as RegisterEventWatchResult;
   },
 
   renew: async (provider: EventWatchProvider, channelId: string): Promise<EventWatch> => {
     const res = await apiClient.post(
-      `/crossmodel/event-watches/${encodeURIComponent(provider)}/${encodeURIComponent(channelId)}/renew`,
+      `/digby/event-watches/${encodeURIComponent(provider)}/${encodeURIComponent(channelId)}/renew`,
     );
     return res.data.data.watch as EventWatch;
   },
 
   remove: async (provider: EventWatchProvider, channelId: string): Promise<void> => {
     await apiClient.delete(
-      `/crossmodel/event-watches/${encodeURIComponent(provider)}/${encodeURIComponent(channelId)}`,
+      `/digby/event-watches/${encodeURIComponent(provider)}/${encodeURIComponent(channelId)}`,
     );
   },
 };

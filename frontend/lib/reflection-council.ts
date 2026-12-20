@@ -1,7 +1,7 @@
 /**
  * Reflection council editor helpers (F2, owner 2026-10-06 late) — pure, so the
  * option / diff / badge rules are tested without rendering
- * (app/crossmodel/account/ReflectionCouncilPanel.tsx renders them).
+ * (app/digby/account/ReflectionCouncilPanel.tsx renders them).
  */
 import type { FrontierCouncilModel } from '@/lib/api/model-endpoints';
 

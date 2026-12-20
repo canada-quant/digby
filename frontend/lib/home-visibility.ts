@@ -3,7 +3,7 @@
 /**
  * Client cache + same-tab/cross-tab sync for Home screen panel visibility
  * (`homeTaskBoardVisible`, `homeLivePanelsVisible`), mirroring the server
- * preferences exposed on `GET / PUT /api/crossmodel/preferences`.
+ * preferences exposed on `GET / PUT /api/digby/preferences`.
  *
  * Caching in `localStorage` prevents a flash of hidden panels on initial paint
  * before `preferencesApi.get()` resolves; server values always reconcile on load.

@@ -8,7 +8,7 @@
  * mutate chat rows server-side — archive, spawn, rename, move — and the
  * sidebar only learned about it on a 15 s / 60 s delta poll (or a manual page
  * refresh for archives, which the delta feed could not see at all). This hook
- * keeps ONE EventSource open to GET /api/crossmodel/chats/events and calls
+ * keeps ONE EventSource open to GET /api/digby/chats/events and calls
  * onNotice for every chat-list invalidation the server pushes, so page.tsx
  * can kick the existing delta poll (refreshChatChanges) IMMEDIATELY.
  *
@@ -58,7 +58,7 @@ export interface ChatListNotice {
  *  the same fallback the run-attach stream uses). Exported for tests. */
 export function chatEventsUrl(apiBase: string, token: string): string {
   const params = new URLSearchParams(token ? { token } : {});
-  return `${apiBase}/crossmodel/chats/events${params.toString() ? `?${params.toString()}` : ''}`;
+  return `${apiBase}/digby/chats/events${params.toString() ? `?${params.toString()}` : ''}`;
 }
 
 /**

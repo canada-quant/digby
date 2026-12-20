@@ -5,13 +5,13 @@
  * (ticket 57ef1b9f PR3).
  *
  * The agent renders two file-route shapes verbatim into message markdown:
- *   - Generated docs (create_document): /api/crossmodel/generated-files/<uuid>/download
+ *   - Generated docs (create_document): /api/digby/generated-files/<uuid>/download
  *       (backend tool-executor.ts downloadPath — "render as-is")
  *   - Generated images (generate_image, 2026-09-24):
- *                                       /api/crossmodel/generated-files/<uuid>/inline
+ *                                       /api/digby/generated-files/<uuid>/inline
  *       (image/* only — the persisted transcript part's lazy `url`; a model
  *       that embeds it anyway gets the authed image, not a broken <img>)
- *   - Persisted uploads (PR1):          /api/crossmodel/files/<uuid>/(download|inline)
+ *   - Persisted uploads (PR1):          /api/digby/files/<uuid>/(download|inline)
  *       (Bearer-only byte routes — a bare <a href> navigation would 401)
  *
  * MarkdownContent's anchor/img renderers call parseFileLinkHref: a recognized
@@ -46,8 +46,9 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { chatFilesApi, filesApi, type DetailedTranscription, type SpeechScope } from '@/lib/api/crossmodel';
-import { isGhostSpeechRefusal, transcribeRecording } from '@/app/crossmodel/components/use-voice-composer';
+import { API_PREFIX_PATH_SOURCE } from '@/lib/api-prefix';
+import { chatFilesApi, filesApi, type DetailedTranscription, type SpeechScope } from '@/lib/api/digby';
+import { isGhostSpeechRefusal, transcribeRecording } from '@/app/digby/components/use-voice-composer';
 import { GHOST_SPEECH_REASON } from '@/lib/ghost-mode';
 import { ImageLightbox } from './image-lightbox';
 import { SpeakerTranscript, speakerNamesStorageKey, speakersUnavailableText } from './speaker-transcript';
@@ -70,8 +71,8 @@ export type AuthedImageTarget =
   | { kind: 'generated'; id: string; route: 'inline' };
 
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
-const GENERATED_PATH_RE = new RegExp(`^/api/crossmodel/generated-files/(${UUID})/(download|inline)/?$`);
-const CHAT_FILE_PATH_RE = new RegExp(`^/api/crossmodel/files/(${UUID})/(download|inline)/?$`);
+const GENERATED_PATH_RE = new RegExp(`^${API_PREFIX_PATH_SOURCE}/generated-files/(${UUID})/(download|inline)/?$`);
+const CHAT_FILE_PATH_RE = new RegExp(`^${API_PREFIX_PATH_SOURCE}/files/(${UUID})/(download|inline)/?$`);
 
 /**
  * Narrow a recognized file link to an authed-image target, or null when the
@@ -218,12 +219,12 @@ export function rewriteFileSchemeLinks(markdown: string): string {
       return seg.text
         .replace(
           FILE_SCHEME_INLINE_RE,
-          (_match, id: string) => `](/api/crossmodel/generated-files/${id}/download)`,
+          (_match, id: string) => `](/api/digby/generated-files/${id}/download)`,
         )
         .replace(
           FILE_SCHEME_REFDEF_RE,
           (_match, prefix: string, id: string, title?: string) =>
-            `${prefix}/api/crossmodel/generated-files/${id}/download${title ?? ''}`,
+            `${prefix}/api/digby/generated-files/${id}/download${title ?? ''}`,
         );
     })
     .join('');
@@ -747,7 +748,7 @@ export function imageActionsFor(
 
 /**
  * Inline embed for a markdown image whose src is a chat-file byte route
- * (`![photo](/api/crossmodel/files/<uuid>/inline)`). The route is
+ * (`![photo](/api/digby/files/<uuid>/inline)`). The route is
  * Bearer-only, so the bytes are fetched with auth and re-served from an
  * object URL — but ONLY when the fetched blob's mime essence is a
  * non-scripting image (B1: html/svg never blob-render). Anything else (http

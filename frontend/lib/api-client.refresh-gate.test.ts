@@ -48,7 +48,7 @@ const storage = {
 };
 
 function unauthorized(): { config: Record<string, unknown>; response: { status: number } } {
-  return { config: { url: '/crossmodel/projects/p1/usage', headers: {} }, response: { status: 401 } };
+  return { config: { url: '/digby/projects/p1/usage', headers: {} }, response: { status: 401 } };
 }
 
 describe('api-client dead-session refresh gate (f129)', () => {

@@ -6,7 +6,7 @@ import { brandingFromEnv } from '@/lib/branding';
  * The PWA manifest for a REBRANDED instance (Phase 1, todo d2d32b57).
  *
  * The shipped identity keeps the static `public/manifest.json` untouched (its
- * P7 identity pins — id `'/crossmodel'`, light theme colours, icon size
+ * P7 identity pins — id `'/digby'`, light theme colours, icon size
  * checks — still read that file, and the installed-app id must never move).
  * A rebranded instance links THIS route instead (app/layout.tsx picks it when
  * `branding.isDefault === false`), which applies the operator's name, icons

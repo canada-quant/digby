@@ -1,5 +1,5 @@
 /**
- * Jobs API client (G04 / Phase 1A `/api/crossmodel/jobs`).
+ * Jobs API client (G04 / Phase 1A `/api/digby/jobs`).
  *
  * Thin wrapper around Digby's first-class recurring/clock-time job endpoints
  * backed by the schedules service.
@@ -33,16 +33,16 @@ export interface JobRecord {
 
 export const jobsApi = {
   async list(): Promise<JobRecord[]> {
-    const response = await apiClient.get('/crossmodel/jobs');
+    const response = await apiClient.get('/digby/jobs');
     return response.data?.data?.jobs ?? response.data?.data ?? [];
   },
 
   async create(input: CreateJobInput): Promise<JobRecord> {
-    const response = await apiClient.post('/crossmodel/jobs', input);
+    const response = await apiClient.post('/digby/jobs', input);
     return response.data?.data?.job ?? response.data?.data?.schedule ?? response.data?.data;
   },
 
   async runNow(id: string): Promise<void> {
-    await apiClient.post(`/crossmodel/jobs/${encodeURIComponent(id)}/run`);
+    await apiClient.post(`/digby/jobs/${encodeURIComponent(id)}/run`);
   },
 };

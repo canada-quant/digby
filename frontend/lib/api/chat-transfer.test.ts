@@ -46,7 +46,7 @@ describe('fetchChatExport', () => {
     const { blob, filename } = await fetchChatExport('chat-1', 'md', fetchImpl as unknown as typeof fetch);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toMatch(/\/crossmodel\/chats\/chat-1\/export\?format=md$/);
+    expect(url).toMatch(/\/digby\/chats\/chat-1\/export\?format=md$/);
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-123');
     expect(filename).toBe('title-2026-11-19.md');
     expect(await blob.text()).toBe('# Title\n');
@@ -85,7 +85,7 @@ describe('importChatsFile', () => {
     const result = await importChatsFile(file, fetchImpl as unknown as typeof fetch);
     expect(result).toEqual(RESULT);
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toMatch(/\/crossmodel\/chats\/import$/);
+    expect(url).toMatch(/\/digby\/chats\/import$/);
     expect(init.method).toBe('POST');
     expect(init.body).toBeInstanceOf(FormData);
     const sent = (init.body as FormData).get('file') as File;

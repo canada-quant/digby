@@ -1,6 +1,6 @@
 /**
  * CHAT-10 — the chat code interpreter's result text, parsed for the "Ran Python"
- * card (app/crossmodel/components/python-run-card.tsx).
+ * card (app/digby/components/python-run-card.tsx).
  *
  * The backend's run_python result (backend/src/modules/crossmodel/code-interpreter.ts
  * formatRunPythonResult) is written for the model AND laid out as a contract this
@@ -52,7 +52,7 @@ const HEADERS: ReadonlyArray<[PythonRunStatus, RegExp]> = [
   ['timeout', /^Python timed out — stopped after (\d+) s/],
   ['killed', /^Python was stopped — exit code (\d+|unknown) · ([\d.]+ s)/],
 ];
-const FILE_RE = /^- (.+) \(([a-z0-9]+), ([\d.]+ (?:B|KB|MB))(, shown inline)?\) · File id (\S+) · (\/api\/crossmodel\/generated-files\/\S+\/download)$/;
+const FILE_RE = /^- (.+) \(([a-z0-9]+), ([\d.]+ (?:B|KB|MB))(, shown inline)?\) · File id (\S+) · (\/api\/digby\/generated-files\/\S+\/download)$/;
 const SKIPPED_RE = /^Not saved: (.+?) — (.+)$/;
 const SECTION_RE = /^--- (stdout|stderr) \((empty|([\d,]+) chars(; capped at [\d,]+)?)\) ---$/;
 /** The agent loop's display-slice marker (coding/agent.ts DISPLAY_RESULT_CAP). */

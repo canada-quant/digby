@@ -184,7 +184,7 @@ ${roleTimebox('fleet') ? `${roleTimebox('fleet')}\n` : ''}
   3. **Short sections with bold or ## headers** (What moved / Needs you / Next) — each ≤3 bullets, no bullet longer than one line; lists go ONE ITEM PER LINE, each starting with '- ' at line start.
   4. Flag owner decisions/questions with flag_owner_question (they persist in the owner's inbox) instead of repeating "Needs owner" blocks in every wake note.
 - Report every action in plain English on its project line; the returned ids go in the closing 'Receipts:' line — the evidence rules apply IN FULL, but the owner reads progress, not ids.
-- Link every chat/session you mention so the owner can TAP through: '[<chat title>](/crossmodel?chatId=<full chat id>)' with the FULL id from your tool result, in prose and in table cells. Links are OWNER NAVIGATION — the one place full ids belong; every EVIDENCE citation stays an 8-char prefix.
+- Link every chat/session you mention so the owner can TAP through: '[<chat title>](/?chatId=<full chat id>)' with the FULL id from your tool result, in prose and in table cells. Links are OWNER NAVIGATION — the one place full ids belong; every EVIDENCE citation stays an 8-char prefix.
 - The wake envelope itself is machine chrome — never echo or reformat the [MACHINE-TRIGGERED RUN] preamble; answer with the formatted note only.
 
 ## Supervisor memory + verification surfaces

@@ -31,7 +31,7 @@ export async function pairComplete(
   deviceName: string,
   deviceId?: string,
 ): Promise<{ agentId: string; agentToken: string }> {
-  const res = await fetch(`${apiBaseUrl}/crossmodel/imessage/pair/complete`, {
+  const res = await fetch(`${apiBaseUrl}/digby/imessage/pair/complete`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -65,7 +65,7 @@ export async function pollCommand(
   // secret NEVER rides this param — remoteAccessAdvertValue() emits only
   // vocabulary tokens, so a credential has nowhere to go (pinned by test).
   const extraRemote = remoteAccess ? `&remoteaccess=${encodeURIComponent(remoteAccess)}` : '';
-  const url = `${config.apiBaseUrl}/crossmodel/imessage/agent/poll?${pollAdvertisementQuery()}${extra}${extraRemote}`;
+  const url = `${config.apiBaseUrl}/digby/imessage/agent/poll?${pollAdvertisementQuery()}${extra}${extraRemote}`;
   const res = await fetch(url, {
     method: 'GET',
     headers: { 'X-Agent-Token': config.agentToken },
@@ -184,7 +184,7 @@ export async function fetchRelayFrames(
   limit?: number,
 ): Promise<RelayPollOutcome> {
   const url =
-    `${config.apiBaseUrl}/crossmodel/imessage/agent/relay/frames?after=${encodeURIComponent(String(after))}` +
+    `${config.apiBaseUrl}/digby/imessage/agent/relay/frames?after=${encodeURIComponent(String(after))}` +
     (limit ? `&limit=${encodeURIComponent(String(limit))}` : '');
   const res = await fetch(url, {
     method: 'GET',
@@ -216,7 +216,7 @@ export async function postRelayFrame(
   payloadB64: string,
   final = false,
 ): Promise<RelayPushOutcome> {
-  const res = await fetch(`${config.apiBaseUrl}/crossmodel/imessage/agent/relay/frames`, {
+  const res = await fetch(`${config.apiBaseUrl}/digby/imessage/agent/relay/frames`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Agent-Token': config.agentToken },
     body: JSON.stringify({ payload: payloadB64, final }),
@@ -236,7 +236,7 @@ export async function postResult(
   result?: unknown,
   error?: string,
 ): Promise<void> {
-  await fetch(`${config.apiBaseUrl}/crossmodel/imessage/agent/result`, {
+  await fetch(`${config.apiBaseUrl}/digby/imessage/agent/result`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Agent-Token': config.agentToken },
     body: JSON.stringify({ cmdId, ok, result, error }),

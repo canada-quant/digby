@@ -7,7 +7,7 @@
  * A folder with no coding lanes (plain conversations only) yields null so the
  * sidebar shows nothing extra there.
  */
-import type { ProjectSessionRow } from './api/crossmodel';
+import type { ProjectSessionRow } from './api/digby';
 import { receiptAgeLabel } from './session-title';
 
 export interface FolderSessionSummary {

@@ -19,7 +19,7 @@ import { fileURLToPath } from 'url';
 const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const PROJECT_PAGE = read('./crossmodel/projects/[id]/page.tsx');
+const PROJECT_PAGE = read('./digby/projects/[id]/page.tsx');
 const CHAT_CONTEXT = read('../../backend/src/modules/crossmodel/chat-agent/chat-context.ts');
 const CODING_RETRIEVAL = read('../../backend/src/modules/crossmodel/coding/coding-retrieval.service.ts');
 

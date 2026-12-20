@@ -2,7 +2,7 @@
  * digby-mcp — platform API layer.
  *
  * Thin REST wrappers over the Digby platform API
- * (`${DIGBY_API_URL}/api/crossmodel/platform`, see docs/DIGBY_PLATFORM_API.md).
+ * (`${DIGBY_API_URL}/api/digby/platform`, see docs/DIGBY_PLATFORM_API.md).
  *
  * AUTH: per-user pass-through. Every function takes the caller's `authorization`
  * value ("Bearer <dgt_…>", or a session JWT — accepted upstream, but a scoped
@@ -16,7 +16,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 
-const BASE_URL = `${process.env.DIGBY_API_URL || 'http://localhost:4000'}/api/crossmodel/platform`;
+const BASE_URL = `${process.env.DIGBY_API_URL || 'http://localhost:4000'}/api/digby/platform`;
 
 function client(authorization: string): AxiosInstance {
   return axios.create({

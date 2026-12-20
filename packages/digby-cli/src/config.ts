@@ -138,7 +138,7 @@ export function normalizeUrl(input: string): string {
   } catch {
     throw new Error(`"${input}" is not a valid URL`);
   }
-  const pathname = u.pathname.replace(/\/+$/, '').replace(/\/api(\/crossmodel(\/platform(\/code)?)?)?$/, '');
+  const pathname = u.pathname.replace(/\/+$/, '').replace(/\/api(\/digby(\/platform(\/code)?)?)?$/, '');
   return `${u.protocol}//${u.host}${pathname}`;
 }
 

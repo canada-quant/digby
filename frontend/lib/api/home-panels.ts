@@ -3,11 +3,11 @@
  *
  * Kept in its own module (leaving lib/api/digby.ts untouched).
  *
- *   GET    /crossmodel/home-panels              → HomePanel[]
- *   POST   /crossmodel/home-panels              → HomePanel
- *   DELETE /crossmodel/home-panels/:id          → { deleted: true; id: string }
- *   POST   /crossmodel/home-panels/:id/refresh  → HomePanel
- *   POST   /crossmodel/home-panels/compile-demo → CompiledBrowserDemoSkill
+ *   GET    /digby/home-panels              → HomePanel[]
+ *   POST   /digby/home-panels              → HomePanel
+ *   DELETE /digby/home-panels/:id          → { deleted: true; id: string }
+ *   POST   /digby/home-panels/:id/refresh  → HomePanel
+ *   POST   /digby/home-panels/compile-demo → CompiledBrowserDemoSkill
  */
 
 import apiClient from '../api-client';
@@ -78,27 +78,27 @@ export const MAX_HOME_PANELS = 6;
 
 export const homePanelsApi = {
   list: async (opts?: { signal?: AbortSignal }): Promise<HomePanel[]> => {
-    const res = await apiClient.get('/crossmodel/home-panels', { signal: opts?.signal });
+    const res = await apiClient.get('/digby/home-panels', { signal: opts?.signal });
     return Array.isArray(res.data?.data?.panels) ? res.data.data.panels : [];
   },
 
   pin: async (body: PinHomePanelInput): Promise<HomePanel> => {
-    const res = await apiClient.post('/crossmodel/home-panels', body);
+    const res = await apiClient.post('/digby/home-panels', body);
     return res.data.data.panel;
   },
 
   unpin: async (panelId: string): Promise<{ deleted: true; id: string }> => {
-    const res = await apiClient.delete(`/crossmodel/home-panels/${encodeURIComponent(panelId)}`);
+    const res = await apiClient.delete(`/digby/home-panels/${encodeURIComponent(panelId)}`);
     return res.data.data;
   },
 
   refresh: async (panelId: string): Promise<HomePanel> => {
-    const res = await apiClient.post(`/crossmodel/home-panels/${encodeURIComponent(panelId)}/refresh`);
+    const res = await apiClient.post(`/digby/home-panels/${encodeURIComponent(panelId)}/refresh`);
     return res.data.data.panel;
   },
 
   compileDemo: async (body: CompileBrowserDemoInput): Promise<CompiledBrowserDemoSkill> => {
-    const res = await apiClient.post('/crossmodel/home-panels/compile-demo', body);
+    const res = await apiClient.post('/digby/home-panels/compile-demo', body);
     return res.data.data;
   },
 };

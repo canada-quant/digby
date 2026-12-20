@@ -798,7 +798,7 @@ describe('ensureFleetSupervisor — stock-prompt heal', () => {
     expect(p).toContain('ONE ITEM PER LINE');
     // b8e1b0a3: sessions/chats must be TAP-THROUGH links with the full id.
     expect(p).toContain('Link every chat/session you mention');
-    expect(p).toContain('/crossmodel?chatId=');
+    expect(p).toContain('/?chatId=');
     const sweep = buildFleetSweepPrompt();
     expect(sweep).toContain('Status note format');
     expect(sweep).not.toContain('one-paragraph');

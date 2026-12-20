@@ -20,7 +20,7 @@ const DRY = process.argv.includes('--dry');
 const ROOTS = ['app', 'components/ui/custom'];
 const EXCLUDE = [
   'app/dev-accordion-harness', // dev-only harness, explicitly out of scope
-  'app/crossmodel/components/canvas-meta.ts', // categorical type palette (doc=blue, code=emerald, html=orange, mermaid=violet) — NOT brand/success semantics
+  'app/digby/components/canvas-meta.ts', // categorical type palette (doc=blue, code=emerald, html=orange, mermaid=violet) — NOT brand/success semantics
   'scripts/', // this script + analysis tooling
 ];
 // Test files pin exact source strings; they are updated by hand in lockstep.
@@ -84,7 +84,7 @@ const RULES = [
   [/violet-100(?![\w.])/g, 'REWRITE:brand-muted'],
   // violet-50 → brand-soft: ChatComposer's bare bg-violet-50/10 drag halo has
   // NO dark override (theme-agnostic 10% haze) — allowlisted, skipped here.
-  [/violet-50(?![\w.])/g, 'REWRITE:brand-soft', { skip: ['app/crossmodel/components/ChatComposer.tsx'] }],
+  [/violet-50(?![\w.])/g, 'REWRITE:brand-soft', { skip: ['app/digby/components/ChatComposer.tsx'] }],
 
   // ── non-adjacent green success pairs (VERIFIED 2026-09-07: every remaining
   //    `text-green-700`, `bg-green-100`, `dark:text-green-400` and

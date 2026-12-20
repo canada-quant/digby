@@ -5,7 +5,7 @@
  *
  * lib/localize-utc-times.ts already rewrites machine-authored message bodies, but harness-written TITLES ("… · idle
  * since 17:39Z"), "Message from …" lines, task cards, panels, tooltips and toasts are rendered in ~60 places. Rather
- * than thread the helper through each one, the app mounts ONE watcher (app/crossmodel/UtcClockLocalizer.tsx) that
+ * than thread the helper through each one, the app mounts ONE watcher (app/digby/UtcClockLocalizer.tsx) that
  * rewrites zoned clocks in rendered text nodes and `title` tooltips as they appear, using the same rules as
  * localizeUtcTimes ("17:39Z" → "1:39 PM" in Toronto). Presentation-only — stored text, inputs, textareas, editable
  * regions and code (<code>, <pre>) are never touched, and a node is rewritten only when its text changes, so React's

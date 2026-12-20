@@ -4,7 +4,7 @@
  * backend end to end:
  *
  *   1. Logs in (POST /api/auth/login) and mints a full-scope agent token
- *      (POST /api/crossmodel/platform/tokens) — the same credential a user
+ *      (POST /api/digby/platform/tokens) — the same credential a user
  *      would create in Account → Developer.
  *   2. STDIO: spawns `node dist/server.js --stdio` with DIGBY_USER_TOKEN and
  *      runs initialize → tools/list → tools/call list_chats → tools/call
@@ -131,7 +131,7 @@ async function main() {
   check(login.status === 200 && !!jwt, `login ${EMAIL} → HTTP ${login.status}`);
   if (!jwt) throw new Error('no JWT — cannot continue');
 
-  const mint = await rest('POST', `${API}/api/crossmodel/platform/tokens`, jwt, {
+  const mint = await rest('POST', `${API}/api/digby/platform/tokens`, jwt, {
     name: `digby-mcp smoke ${Date.now()}`,
     scopes: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'],
   });
@@ -208,7 +208,7 @@ async function main() {
 
   // 4. cleanup ──────────────────────────────────────────────────────────────
   if (tokenId) {
-    const revoke = await rest('DELETE', `${API}/api/crossmodel/platform/tokens/${tokenId}`, jwt);
+    const revoke = await rest('DELETE', `${API}/api/digby/platform/tokens/${tokenId}`, jwt);
     check(revoke.status === 200, 'smoke agent token revoked');
   }
 

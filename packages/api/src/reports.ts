@@ -40,10 +40,10 @@ export interface ReportContentArgs {
 
 export function fetchReports(client: DigbyApiClient) {
   return {
-    /** POST /api/crossmodel/reports — file a content report. */
+    /** POST /api/digby/reports — file a content report. */
     async report(args: ReportContentArgs): Promise<{ reportId: string }> {
       const res = await client.request<ApiEnvelope<{ reportId: string }>>(
-        '/api/crossmodel/reports',
+        '/api/digby/reports',
         { method: 'POST', body: args }
       );
       return res.data;

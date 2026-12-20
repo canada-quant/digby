@@ -1,7 +1,7 @@
 /**
  * Auto pools editor helpers (dynamic roster phase 1, 2026-10-03) — pure, so
  * the draft / diff / option rules are tested without rendering
- * (app/crossmodel/account/AutoPoolsPanel.tsx renders them).
+ * (app/digby/account/AutoPoolsPanel.tsx renders them).
  */
 import type { AutoPoolRole, AutoPoolsView, CatalogModelCard } from '@/lib/api/model-endpoints';
 

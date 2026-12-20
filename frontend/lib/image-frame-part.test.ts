@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { imagePartFromFrame } from './image-frame-part';
 
 const FILE_ID = '11111111-2222-3333-4444-555555555555';
-const INLINE = `/api/crossmodel/generated-files/${FILE_ID}/inline`;
+const INLINE = `/api/digby/generated-files/${FILE_ID}/inline`;
 
 describe('imagePartFromFrame', () => {
   it('a live generated frame keeps data AND url / fileId / prompt (the Download / Open row renders live)', () => {

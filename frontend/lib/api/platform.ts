@@ -1,5 +1,5 @@
 import apiClient from '../api-client';
-import type { CrossModelChat } from './crossmodel';
+import type { DigbyChat } from './digby';
 
 /**
  * Platform unification (P3) — external platform API + scoped agent tokens.
@@ -33,20 +33,20 @@ export interface MintedAgentToken extends Omit<AgentTokenSummary, 'lastUsedAt' |
 
 export const agentTokensApi = {
   list: async (): Promise<AgentTokenSummary[]> => {
-    const r = await apiClient.get('/crossmodel/platform/tokens');
+    const r = await apiClient.get('/digby/platform/tokens');
     return r.data.tokens;
   },
   mint: async (body: { name: string; scopes: AgentTokenScope[]; expiresAt?: string }): Promise<MintedAgentToken> => {
-    const r = await apiClient.post('/crossmodel/platform/tokens', body);
+    const r = await apiClient.post('/digby/platform/tokens', body);
     return r.data;
   },
   revoke: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/platform/tokens/${id}`);
+    await apiClient.delete(`/digby/platform/tokens/${id}`);
   },
 };
 
 // ── Digby Code CLI (ENG-12) ───────────────────────────────────────────────────
-// The CLI's own API (/crossmodel/platform/code) also accepts the account
+// The CLI's own API (/digby/platform/code) also accepts the account
 // session; Account → Developer reads the recent terminal sessions from it.
 
 export interface CliSessionSummary {
@@ -61,7 +61,7 @@ export interface CliSessionSummary {
 
 export const codeCliApi = {
   listSessions: async (q: { local?: boolean; limit?: number } = {}): Promise<CliSessionSummary[]> => {
-    const r = await apiClient.get('/crossmodel/platform/code/sessions', {
+    const r = await apiClient.get('/digby/platform/code/sessions', {
       params: { ...(q.local ? { local: '1' } : {}), ...(q.limit ? { limit: q.limit } : {}) },
     });
     return r.data.sessions;
@@ -227,7 +227,7 @@ export const fleetApi = {
    * id/title pair the dashboards need for id→title lookups).
    */
   listChats: async (opts?: { signal?: AbortSignal }): Promise<FleetChatRef[]> => {
-    const r = await apiClient.get('/crossmodel/platform/chats', { params: { limit: 50 }, signal: opts?.signal });
+    const r = await apiClient.get('/digby/platform/chats', { params: { limit: 50 }, signal: opts?.signal });
     const rows = Array.isArray(r.data?.chats) ? r.data.chats : [];
     return rows.map((c: { id: string; title?: string | null }) => ({ id: c.id, title: c.title ?? '' }));
   },
@@ -236,7 +236,7 @@ export const fleetApi = {
    * the lane picks it up on its next turn). 202 Accepted — nothing to return.
    */
   nudgeChat: async (chatId: string, content: string): Promise<void> => {
-    await apiClient.post(`/crossmodel/platform/chats/${chatId}/messages`, { content });
+    await apiClient.post(`/digby/platform/chats/${chatId}/messages`, { content });
   },
 
   // ── Goals ──
@@ -244,7 +244,7 @@ export const fleetApi = {
   // every owned project, with rows tagged `projectName` (backend already
   // treats the param as optional — this only widens the client signature).
   listGoals: async (projectId?: string, opts?: { includeDescendants?: boolean; status?: FleetGoalStatus; signal?: AbortSignal }): Promise<FleetGoal[]> => {
-    const r = await apiClient.get('/crossmodel/platform/goals', {
+    const r = await apiClient.get('/digby/platform/goals', {
       params: {
         ...(projectId ? { projectId } : {}),
         ...(opts?.includeDescendants ? { includeDescendants: 'true' } : {}),
@@ -255,74 +255,74 @@ export const fleetApi = {
     return r.data.goals || [];
   },
   createGoal: async (body: { projectId: string; title: string; description?: string; dependsOnGoalIds?: string[] }): Promise<FleetGoal> => {
-    const r = await apiClient.post('/crossmodel/platform/goals', body);
+    const r = await apiClient.post('/digby/platform/goals', body);
     return r.data;
   },
   updateGoal: async (id: string, body: {
     title?: string; description?: string; status?: FleetGoalStatus; blockedReason?: string;
     dependsOnGoalIds?: string[]; force?: boolean;
   }): Promise<FleetGoal> => {
-    const r = await apiClient.patch(`/crossmodel/platform/goals/${id}`, body);
+    const r = await apiClient.patch(`/digby/platform/goals/${id}`, body);
     return r.data;
   },
 
   // ── Todos (exactly one of goalId|projectId — server-enforced) ──
   listTodos: async (filter: { goalId: string } | { projectId: string }): Promise<FleetTodo[]> => {
-    const r = await apiClient.get('/crossmodel/platform/todos', { params: filter });
+    const r = await apiClient.get('/digby/platform/todos', { params: filter });
     return r.data.todos || [];
   },
   createTodo: async (body: { goalId: string; title: string; assigneeChatId?: string; dependsOnTodoIds?: string[] }): Promise<FleetTodo> => {
-    const r = await apiClient.post('/crossmodel/platform/todos', body);
+    const r = await apiClient.post('/digby/platform/todos', body);
     return r.data;
   },
   updateTodo: async (id: string, body: {
     title?: string; status?: FleetTodoStatus; blockedReason?: string;
     assigneeChatId?: string | null; dependsOnTodoIds?: string[]; force?: boolean;
   }): Promise<FleetTodo> => {
-    const r = await apiClient.patch(`/crossmodel/platform/todos/${id}`, body);
+    const r = await apiClient.patch(`/digby/platform/todos/${id}`, body);
     return r.data;
   },
 
   // ── Hooks ──
   listHooks: async (filter?: { sourceChatId?: string; targetChatId?: string }): Promise<FleetHook[]> => {
-    const r = await apiClient.get('/crossmodel/platform/hooks', { params: filter });
+    const r = await apiClient.get('/digby/platform/hooks', { params: filter });
     return r.data.hooks || [];
   },
   createHook: async (body: {
     sourceChatId: string; targetChatId: string; eventTypes: FleetHookEventType[];
     promptTemplate?: string; debounceSec?: number;
   }): Promise<FleetHook> => {
-    const r = await apiClient.post('/crossmodel/platform/hooks', body);
+    const r = await apiClient.post('/digby/platform/hooks', body);
     return r.data;
   },
   deleteHook: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/platform/hooks/${id}`);
+    await apiClient.delete(`/digby/platform/hooks/${id}`);
   },
 
   // ── Autonomy (GET 404s when no grant exists) ──
   getAutonomy: async (chatId: string): Promise<FleetAutonomyGrant> => {
-    const r = await apiClient.get(`/crossmodel/platform/chats/${chatId}/autonomy`);
+    const r = await apiClient.get(`/digby/platform/chats/${chatId}/autonomy`);
     return r.data;
   },
   /** Empty allowedTools revokes the grant. */
   putAutonomy: async (chatId: string, body: { allowedTools: FleetAutonomyTool[]; scheduleCap?: number }): Promise<FleetAutonomyPutResult> => {
-    const r = await apiClient.put(`/crossmodel/platform/chats/${chatId}/autonomy`, body);
+    const r = await apiClient.put(`/digby/platform/chats/${chatId}/autonomy`, body);
     return r.data;
   },
 
   // ── Fleet Supervisor (global) ──
   /** Idempotently create+return the caller's ONE global "Fleet Supervisor" chat (full autonomy pre-granted server-side, wildcard-hooked to every chat). No body. */
-  ensureSupervisor: async (): Promise<CrossModelChat> => {
-    const r = await apiClient.post('/crossmodel/platform/supervisor/ensure');
+  ensureSupervisor: async (): Promise<DigbyChat> => {
+    const r = await apiClient.post('/digby/platform/supervisor/ensure');
     return r.data;
   },
 
   // ── Schedules (the user's scheduled runs across every chat, with cap state) ──
   listSchedules: async (): Promise<FleetSchedule[]> => {
-    const r = await apiClient.get('/crossmodel/platform/schedules');
+    const r = await apiClient.get('/digby/platform/schedules');
     return r.data.schedules || [];
   },
   cancelSchedule: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/platform/schedules/${id}`);
+    await apiClient.delete(`/digby/platform/schedules/${id}`);
   },
 };

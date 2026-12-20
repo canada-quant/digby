@@ -4,11 +4,11 @@
  * Mirrors the backend surface in
  * `backend/src/modules/crossmodel/branding/branding-pack.routes.ts`:
  *
- *   GET    /crossmodel/admin/branding/packs            list + slots/limits
- *   POST   /crossmodel/admin/branding/packs            create (multipart)
- *   POST   /crossmodel/admin/branding/packs/:id/activate
- *   POST   /crossmodel/admin/branding/packs/rollback   back to shipped Digby
- *   DELETE /crossmodel/admin/branding/packs/:id
+ *   GET    /digby/admin/branding/packs            list + slots/limits
+ *   POST   /digby/admin/branding/packs            create (multipart)
+ *   POST   /digby/admin/branding/packs/:id/activate
+ *   POST   /digby/admin/branding/packs/rollback   back to shipped Digby
+ *   DELETE /digby/admin/branding/packs/:id
  *
  * The CREATE call is raw `fetch` + `FormData` rather than `apiClient`, for the
  * same reason `uploadToProject` is: `apiClient` is an axios instance created with
@@ -93,7 +93,7 @@ export function missingForActivation(slots: string[]): string[] {
 
 /** The public URL of one asset of an ACTIVE pack — what the preview shows. */
 export function packAssetUrl(packId: string, slot: string): string {
-  return `/api/crossmodel/branding/pack/${encodeURIComponent(packId)}/asset/${encodeURIComponent(slot)}`;
+  return `/api/digby/branding/pack/${encodeURIComponent(packId)}/asset/${encodeURIComponent(slot)}`;
 }
 
 function apiBase(): string {
@@ -106,7 +106,7 @@ function authToken(): string | null {
 
 export const brandingPacksApi = {
   list: async (): Promise<BrandingPacksList> => {
-    const res = await apiClient.get('/crossmodel/admin/branding/packs');
+    const res = await apiClient.get('/digby/admin/branding/packs');
     return res.data.data;
   },
 
@@ -128,7 +128,7 @@ export const brandingPacksApi = {
       if (file) form.append(slot, file);
     }
     const token = authToken();
-    const res = await fetch(`${apiBase()}/crossmodel/admin/branding/packs`, {
+    const res = await fetch(`${apiBase()}/digby/admin/branding/packs`, {
       method: 'POST',
       // NO Content-Type — the browser must set the multipart boundary.
       headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -146,17 +146,17 @@ export const brandingPacksApi = {
   },
 
   activate: async (packId: string): Promise<BrandingPack> => {
-    const res = await apiClient.post(`/crossmodel/admin/branding/packs/${encodeURIComponent(packId)}/activate`);
+    const res = await apiClient.post(`/digby/admin/branding/packs/${encodeURIComponent(packId)}/activate`);
     return res.data.data.pack;
   },
 
   rollback: async (): Promise<{ rolledBack: number }> => {
-    const res = await apiClient.post('/crossmodel/admin/branding/packs/rollback');
+    const res = await apiClient.post('/digby/admin/branding/packs/rollback');
     return res.data.data;
   },
 
   remove: async (packId: string): Promise<{ deleted: boolean }> => {
-    const res = await apiClient.delete(`/crossmodel/admin/branding/packs/${encodeURIComponent(packId)}`);
+    const res = await apiClient.delete(`/digby/admin/branding/packs/${encodeURIComponent(packId)}`);
     return res.data.data;
   },
 };

@@ -6,7 +6,7 @@
  * "todos 536d5d52, 23014278, 63a8404a", "receipt b3649334". A bare 8-hex token is ambiguous (git shas look the
  * same — lib/session-links.ts stays full-UUID only), so this pass links an id ONLY when a noun names what it is:
  * the noun stays prose, each id after it becomes `[id](#ref:<kind>:<id>)`, which markdown-content renders as an
- * EntityRefChip. On click the chip asks the server where that id lives (GET /api/crossmodel/refs/:kind/:id —
+ * EntityRefChip. On click the chip asks the server where that id lives (GET /api/digby/refs/:kind/:id —
  * owner-scoped, backend entity-refs.ts) and opens it. Code spans, links and raw HTML are never rewritten
  * (protectedRanges — the renderer's own parser, shared with session-links).
  *
@@ -64,9 +64,9 @@ export function parseEntityRefHref(href: unknown): { kind: EntityRefKind; id: st
   return m ? { kind: m[1] as EntityRefKind, id: m[2] } : null;
 }
 
-/** A full chat deep link (/?chatId=<uuid>, or the legacy /crossmodel?chatId=<uuid>) → the uuid, or null. */
+/** A full chat deep link (/?chatId=<uuid>, /digby?chatId=<uuid>, or legacy /crossmodel?chatId=<uuid>) → the uuid, or null. */
 export function chatIdFromDeepLink(href: unknown): string | null {
   if (typeof href !== 'string') return null;
-  const m = /^\/(?:crossmodel)?\?chatId=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(href);
+  const m = /^\/(?:digby|crossmodel)?\?chatId=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(href);
   return m ? m[1].toLowerCase() : null;
 }

@@ -32,17 +32,17 @@ import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
-import ChatComposer, { type ChatComposerProps } from './crossmodel/components/ChatComposer';
+import ChatComposer, { type ChatComposerProps } from './digby/components/ChatComposer';
 
 const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const GLOBALS = read('./globals.css');
-const PAGE = read('./crossmodel/page.tsx');
-const VIEW = read('./crossmodel/components/CodeSessionView.tsx');
-const CHROME = read('./crossmodel/components/FloatingChrome.tsx');
-const NAV = read('./crossmodel/components/MessageNavigator.tsx');
-const CODING_TAB = read('./crossmodel/account/CodingTab.tsx');
+const PAGE = read('./digby/page.tsx');
+const VIEW = read('./digby/components/CodeSessionView.tsx');
+const CHROME = read('./digby/components/FloatingChrome.tsx');
+const NAV = read('./digby/components/MessageNavigator.tsx');
+const CODING_TAB = read('./digby/account/CodingTab.tsx');
 
 const MEASURE = 'max-w-(--measure-chat)';
 
@@ -94,14 +94,14 @@ describe('P2.2 — touch idiom (opacity-60 md:opacity-0 md:group-hover:opacity-1
   it('the converted sites carry the idiom (spot checks)', () => {
     const IDIOM = 'opacity-60 md:opacity-0 md:group-hover:opacity-100';
     for (const rel of [
-      './crossmodel/files/page.tsx',
-      './crossmodel/projects/[id]/page.tsx',
-      './crossmodel/components/ConnectedInstancesSection.tsx',
-      './crossmodel/components/ChatFilesSection.tsx',
-      './crossmodel/profile/page.tsx',
-      './crossmodel/components/code-transcript.tsx',
-      './crossmodel/account/FeedbackTab.tsx',
-      './crossmodel/components/GuestSidebar.tsx', // the original idiom source
+      './digby/files/page.tsx',
+      './digby/projects/[id]/page.tsx',
+      './digby/components/ConnectedInstancesSection.tsx',
+      './digby/components/ChatFilesSection.tsx',
+      './digby/profile/page.tsx',
+      './digby/components/code-transcript.tsx',
+      './digby/account/FeedbackTab.tsx',
+      './digby/components/GuestSidebar.tsx', // the original idiom source
     ]) {
       expect(read(rel), rel).toContain(IDIOM);
     }
@@ -126,14 +126,14 @@ describe('P2.2 — MessageNavigator touch targets', () => {
 // ── Item 3: one mobile convention (md:) ──────────────────────────────────────
 describe('P2.3 — show/hide-on-mobile rides md:', () => {
   it('the audited mobile/desktop switch sites use md (spot checks)', () => {
-    expect(read('./crossmodel/management/SupervisorChatTab.tsx')).toContain('shadow-md md:hidden');
+    expect(read('./digby/management/SupervisorChatTab.tsx')).toContain('shadow-md md:hidden');
     // User-row under-bubble stamps moved right-2 → right-10 (ticket 57542e64:
     // the copy button owns right-2 on the same line); still md-gated.
     expect(VIEW).toContain('hidden md:block absolute top-full right-10');
     expect(VIEW).toContain('md:hidden absolute top-full right-10');
     // PartTime's desktop variant (owner 2026-09-17: in-flow caption, no corner overlay).
-    expect(read('./crossmodel/components/code-transcript.tsx')).toContain('hidden md:block text-[10px] leading-3');
-    const feedback = read('./crossmodel/account/FeedbackTab.tsx');
+    expect(read('./digby/components/code-transcript.tsx')).toContain('hidden md:block text-[10px] leading-3');
+    const feedback = read('./digby/account/FeedbackTab.tsx');
     expect(feedback).toContain('flex gap-2 md:hidden');
     expect(feedback).toContain('hidden md:flex md:flex-col');
     expect(feedback).not.toContain('sm:hidden');
@@ -221,7 +221,7 @@ describe('P2.6 — the chat header is in-flow (Digby Frontier replaced the float
 // ── Item 7: model label normalization ────────────────────────────────────────
 describe('P2.7 — legacy model ids display-normalized through the ONE helper', () => {
   it('the workspace block (side panel Settings tab since 2026-10-06) reads through displayModelId', () => {
-    const SETTINGS = read('./crossmodel/components/SessionSettingsSection.tsx');
+    const SETTINGS = read('./digby/components/SessionSettingsSection.tsx');
     expect(SETTINGS).toContain('displayModelId(coding.model)');
     expect(SETTINGS).toContain("from '@/lib/model-alias'");
     expect(CHROME).not.toContain('displayModelId');

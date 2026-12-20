@@ -1,8 +1,8 @@
 /**
  * Chat export / import client (CHAT-5).
  *
- *   GET  /crossmodel/chats/:id/export?format=md|json — owner-only download
- *   POST /crossmodel/chats/import (multipart "file")  — Digby JSON, ChatGPT or
+ *   GET  /digby/chats/:id/export?format=md|json — owner-only download
+ *   POST /digby/chats/import (multipart "file")  — Digby JSON, ChatGPT or
  *        Claude conversations.json → new chats for the caller
  *
  * Both ride the raw fetch + Bearer pattern of the other byte routes
@@ -82,7 +82,7 @@ export async function fetchChatExport(
   fetchImpl: FetchImpl = fetch,
 ): Promise<{ blob: Blob; filename: string }> {
   const res = await fetchImpl(
-    `${apiBase()}/crossmodel/chats/${encodeURIComponent(chatId)}/export?format=${format}`,
+    `${apiBase()}/digby/chats/${encodeURIComponent(chatId)}/export?format=${format}`,
     { headers: authHeaders() },
   );
   if (!res.ok) throw new Error(await errorMessage(res, 'Export failed.'));
@@ -121,7 +121,7 @@ export async function importChatsFile(
   const form = new FormData();
   form.append('file', file, file.name || 'conversations.json');
   // DO NOT set Content-Type — the browser adds the multipart boundary multer needs.
-  const res = await fetchImpl(`${apiBase()}/crossmodel/chats/import`, {
+  const res = await fetchImpl(`${apiBase()}/digby/chats/import`, {
     method: 'POST',
     headers: authHeaders(),
     body: form,

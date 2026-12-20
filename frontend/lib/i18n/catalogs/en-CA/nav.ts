@@ -125,7 +125,7 @@ const nav = {
   guestSaveTitle: 'Sign up to save your history',
   guestSaveBody: 'Guest chats are saved only in this browser — create a free account to keep them across devices.',
 
-  // Public shared-chat page title (server metadata — app/crossmodel/shared/layout.tsx)
+  // Public shared-chat page title (server metadata — app/digby/shared/layout.tsx)
   sharedConversationTitle: 'Shared conversation · {brand}',
 
   // Shell banner + footer

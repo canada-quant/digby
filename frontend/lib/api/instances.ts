@@ -2,14 +2,14 @@
  * Connected instances API — Digby Edge (Phase 4) cloud-side browser + edge-side
  * cloud link.
  *
- * CLOUD side (`/api/crossmodel/instances/*`): ADMIN-only server-side (403 for
+ * CLOUD side (`/api/digby/instances/*`): ADMIN-only server-side (403 for
  * non-admins). The tunnel proxy
- *   ALL /api/crossmodel/instances/:instanceId/proxy/<path>
+ *   ALL /api/digby/instances/:instanceId/proxy/<path>
  * forwards to the paired edge instance's own `/api/<path>` as the edge admin —
  * responses stream (SSE works through it). An offline edge answers
  * 502 `{ error: 'instance offline' }`.
  *
- * EDGE side (`/api/crossmodel/cloud-link/*`): the SAME Next.js codebase running
+ * EDGE side (`/api/digby/cloud-link/*`): the SAME Next.js codebase running
  * as an edge instance manages its singleton link TO a cloud. The dgi_ tunnel
  * token is write-only — responses carry state/connected, never the token.
  *
@@ -20,7 +20,7 @@
  */
 
 import apiClient from '../api-client';
-import type { CrossModelChat, CrossModelChatDetail } from './crossmodel';
+import type { DigbyChat, DigbyChatDetail } from './digby';
 
 export interface ConnectedInstance {
   id: string;
@@ -70,7 +70,7 @@ export function instanceErrorMessage(err: unknown, fallback: string): string {
 }
 
 const proxyPrefix = (instanceId: string) =>
-  `/crossmodel/instances/${instanceId}/proxy`;
+  `/digby/instances/${instanceId}/proxy`;
 
 /** Default transcript page requested from remote edge instances (matches backend CHAT_TRANSCRIPT_PAGE_DEFAULT). */
 const EDGE_CHAT_TRANSCRIPT_PAGE_DEFAULT = 200;
@@ -79,13 +79,13 @@ export const instancesApi = {
   // ── Cloud side: pairing management ──────────────────────────────────────────
 
   list: async (opts?: { signal?: AbortSignal }): Promise<ConnectedInstance[]> => {
-    const response = await apiClient.get('/crossmodel/instances', { signal: opts?.signal });
+    const response = await apiClient.get('/digby/instances', { signal: opts?.signal });
     return response.data.data.instances;
   },
 
   /** Mint a 10-min single-use pairing code (shown ONCE — never re-readable). */
   startPairing: async (): Promise<PairingCode> => {
-    const response = await apiClient.post('/crossmodel/instances/pair/start');
+    const response = await apiClient.post('/digby/instances/pair/start');
     return response.data.data;
   },
 
@@ -95,27 +95,27 @@ export const instancesApi = {
    * by dialing the tunnel; poll list() until it appears (or the code lapses).
    */
   redeemPairing: async (code: string): Promise<{ pending: true; expiresAt: string }> => {
-    const response = await apiClient.post('/crossmodel/instances/pair/redeem', { code });
+    const response = await apiClient.post('/digby/instances/pair/redeem', { code });
     return response.data.data;
   },
 
   revoke: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/instances/${id}`);
+    await apiClient.delete(`/digby/instances/${id}`);
   },
 
   // ── Cloud side: through the tunnel proxy (edge's own REST API) ──────────────
 
-  /** The edge instance's chat list (GET /api/crossmodel/chats on the edge). */
-  listEdgeChats: async (instanceId: string, limit = 50): Promise<CrossModelChat[]> => {
-    const response = await apiClient.get(`${proxyPrefix(instanceId)}/crossmodel/chats`, {
+  /** The edge instance's chat list (GET /api/digby/chats on the edge). */
+  listEdgeChats: async (instanceId: string, limit = 50): Promise<DigbyChat[]> => {
+    const response = await apiClient.get(`${proxyPrefix(instanceId)}/digby/chats`, {
       params: { limit },
     });
     return response.data.data.chats;
   },
 
-  /** One edge chat plus its transcript (bounded default page, matching crossModelApi.getChat). */
-  getEdgeChat: async (instanceId: string, chatId: string): Promise<CrossModelChatDetail> => {
-    const response = await apiClient.get(`${proxyPrefix(instanceId)}/crossmodel/chats/${chatId}`, {
+  /** One edge chat plus its transcript (bounded default page, matching digbyApi.getChat). */
+  getEdgeChat: async (instanceId: string, chatId: string): Promise<DigbyChatDetail> => {
+    const response = await apiClient.get(`${proxyPrefix(instanceId)}/digby/chats/${chatId}`, {
       params: { messageLimit: EDGE_CHAT_TRANSCRIPT_PAGE_DEFAULT },
     });
     return response.data.data;
@@ -123,21 +123,21 @@ export const instancesApi = {
 
   /**
    * Delete a chat ON THE EDGE — the proxy forwards DELETE to the edge's own
-   * DELETE /api/crossmodel/chats/:id. An offline edge answers 502.
+   * DELETE /api/digby/chats/:id. An offline edge answers 502.
    */
   deleteEdgeChat: async (instanceId: string, chatId: string): Promise<void> => {
-    await apiClient.delete(`${proxyPrefix(instanceId)}/crossmodel/chats/${chatId}`);
+    await apiClient.delete(`${proxyPrefix(instanceId)}/digby/chats/${chatId}`);
   },
 
   /**
    * Send a message into an edge chat. Uses the edge's platform messages
-   * endpoint (POST /api/crossmodel/platform/chats/:id/messages { content }) —
+   * endpoint (POST /api/digby/platform/chats/:id/messages { content }) —
    * a 202 detached agent turn: idle chat starts a run, busy chat queues.
    * Attach to the run via edgeChatStreamUrl afterwards.
    */
   sendEdgeMessage: async (instanceId: string, chatId: string, content: string): Promise<EdgeSendResult> => {
     const response = await apiClient.post(
-      `${proxyPrefix(instanceId)}/crossmodel/platform/chats/${chatId}/messages`,
+      `${proxyPrefix(instanceId)}/digby/platform/chats/${chatId}/messages`,
       { content },
     );
     return response.data;
@@ -145,26 +145,26 @@ export const instancesApi = {
 
   /**
    * SSE attach URL for an edge chat's active run — the edge's unified
-   * GET /api/crossmodel/chats/:id/stream, tunneled. No token query param: a
+   * GET /api/digby/chats/:id/stream, tunneled. No token query param: a
    * same-origin EventSource sends the httpOnly cm_access cookie automatically
    * (the relay accepts it). Emits the same `{type, data}` JSON events as the
    * main chat stream ('chunk' / 'progress' / 'complete' / 'error' / …).
    */
   edgeChatStreamUrl: (instanceId: string, chatId: string): string => {
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
-    return `${apiBase}/crossmodel/instances/${instanceId}/proxy/crossmodel/chats/${chatId}/stream`;
+    return `${apiBase}/digby/instances/${instanceId}/proxy/digby/chats/${chatId}/stream`;
   },
 
   // ── Edge side: this instance's link TO a cloud ──────────────────────────────
 
   getCloudLink: async (opts?: { signal?: AbortSignal }): Promise<CloudLinkStatus> => {
-    const response = await apiClient.get('/crossmodel/cloud-link', { signal: opts?.signal });
+    const response = await apiClient.get('/digby/cloud-link', { signal: opts?.signal });
     return response.data.data;
   },
 
   /** Redeem a cloud pairing code + start the tunnel (replaces any existing link). */
   pairCloud: async (input: { cloudUrl: string; pairingCode: string; instanceName?: string }): Promise<CloudLinkStatus> => {
-    const response = await apiClient.post('/crossmodel/cloud-link/pair', input);
+    const response = await apiClient.post('/digby/cloud-link/pair', input);
     return response.data.data;
   },
 
@@ -175,12 +175,12 @@ export const instancesApi = {
    * the tunnel lands. The link row shows state 'pending' while waiting.
    */
   startCloudPairCode: async (input: { cloudUrl: string; instanceName?: string }): Promise<PairingCode> => {
-    const response = await apiClient.post('/crossmodel/cloud-link/code/start', input);
+    const response = await apiClient.post('/digby/cloud-link/code/start', input);
     return response.data.data;
   },
 
   unlinkCloud: async (): Promise<CloudLinkStatus> => {
-    const response = await apiClient.post('/crossmodel/cloud-link/unlink');
+    const response = await apiClient.post('/digby/cloud-link/unlink');
     return response.data.data;
   },
 };

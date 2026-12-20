@@ -1,5 +1,5 @@
-export const API_PREFIX_SEGMENT = 'crossmodel';
-export const LEGACY_API_PREFIX_SEGMENT = 'digby';
+export const API_PREFIX_SEGMENT = 'digby';
+export const LEGACY_API_PREFIX_SEGMENT = 'crossmodel';
 export const API_PREFIX_SEGMENTS = [API_PREFIX_SEGMENT, LEGACY_API_PREFIX_SEGMENT] as const;
 export const API_PREFIX_PATH = `/api/${API_PREFIX_SEGMENT}`;
 export const API_PREFIX_PATH_SOURCE = `/api/(?:${API_PREFIX_SEGMENTS.join('|')})`;

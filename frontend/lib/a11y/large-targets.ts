@@ -15,7 +15,7 @@
  * an already-open page follows a toggle immediately; cross-tab sync rides the
  * browser's storage event (see A11yTargetsBoot).
  *
- * Server half: GET / PUT /api/crossmodel/preferences
+ * Server half: GET / PUT /api/digby/preferences
  * { a11yLargeTargetsEnabled } and the agent set_preferences tool (an in-chat
  * "make the buttons bigger" persists it — a live user turn is required
  * server-side, a machine wake may not flip it).

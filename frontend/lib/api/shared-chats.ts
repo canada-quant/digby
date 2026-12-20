@@ -67,38 +67,38 @@ const enc = encodeURIComponent;
 
 export const sharedChatsApi = {
   people: async (chatId: string): Promise<ChatPeople> => {
-    const r = await apiClient.get(`/crossmodel/chats/${enc(chatId)}/people`);
+    const r = await apiClient.get(`/digby/chats/${enc(chatId)}/people`);
     return r.data.data as ChatPeople;
   },
   invite: async (chatId: string, identifier: string, role: SharedChatRole): Promise<ChatMember> => {
-    const r = await apiClient.post(`/crossmodel/chats/${enc(chatId)}/people`, { identifier, role });
+    const r = await apiClient.post(`/digby/chats/${enc(chatId)}/people`, { identifier, role });
     return r.data.data as ChatMember;
   },
   setRole: async (chatId: string, userId: string, role: SharedChatRole): Promise<void> => {
-    await apiClient.patch(`/crossmodel/chats/${enc(chatId)}/people/${enc(userId)}`, { role });
+    await apiClient.patch(`/digby/chats/${enc(chatId)}/people/${enc(userId)}`, { role });
   },
   remove: async (chatId: string, userId: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/chats/${enc(chatId)}/people/${enc(userId)}`);
+    await apiClient.delete(`/digby/chats/${enc(chatId)}/people/${enc(userId)}`);
   },
   setParticipantsUseOwnerTools: async (chatId: string, value: boolean): Promise<void> => {
-    await apiClient.put(`/crossmodel/chats/${enc(chatId)}/share-settings`, { participantsUseOwnerTools: value });
+    await apiClient.put(`/digby/chats/${enc(chatId)}/share-settings`, { participantsUseOwnerTools: value });
   },
   sharedWithMe: async (): Promise<{ invites: SharedChatItem[]; chats: SharedChatItem[] }> => {
-    const r = await apiClient.get('/crossmodel/shared-chats');
+    const r = await apiClient.get('/digby/shared-chats');
     return r.data.data as { invites: SharedChatItem[]; chats: SharedChatItem[] };
   },
   accept: async (chatId: string): Promise<{ role: SharedChatRole }> => {
-    const r = await apiClient.post(`/crossmodel/shared-chats/${enc(chatId)}/accept`);
+    const r = await apiClient.post(`/digby/shared-chats/${enc(chatId)}/accept`);
     return r.data.data as { role: SharedChatRole };
   },
   decline: async (chatId: string): Promise<void> => {
-    await apiClient.post(`/crossmodel/shared-chats/${enc(chatId)}/decline`);
+    await apiClient.post(`/digby/shared-chats/${enc(chatId)}/decline`);
   },
   leave: async (chatId: string): Promise<void> => {
-    await apiClient.post(`/crossmodel/shared-chats/${enc(chatId)}/leave`);
+    await apiClient.post(`/digby/shared-chats/${enc(chatId)}/leave`);
   },
   presence: async (chatId: string, typing?: boolean): Promise<PresenceViewer[]> => {
-    const r = await apiClient.post(`/crossmodel/chats/${enc(chatId)}/presence`, typing === undefined ? {} : { typing });
+    const r = await apiClient.post(`/digby/chats/${enc(chatId)}/presence`, typing === undefined ? {} : { typing });
     return (r.data?.data?.viewers ?? []) as PresenceViewer[];
   },
 };

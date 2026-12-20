@@ -1,5 +1,5 @@
 /**
- * User-added MCP servers API (ticket e294f9a4) — `/api/crossmodel/mcp-servers/*`.
+ * User-added MCP servers API (ticket e294f9a4) — `/api/digby/mcp-servers/*`.
  * Every route is the caller's OWN servers. Tokens and secret-bearing URLs are
  * write-only: responses carry `hasAuth` / `authPreview` ("••••abcd") and a
  * masked `url`, never the secret. Mirrors backend user-mcp.service.ts views.
@@ -160,20 +160,20 @@ export interface McpServerInput {
 export interface McpTemplatesInfo { templates: McpServerTemplate[]; bridges: AutomationProvider[]; airgap: boolean }
 
 export const mcpServersApi = {
-  list: async (): Promise<McpServer[]> => (await apiClient.get('/crossmodel/mcp-servers')).data.data.servers,
-  templates: async (): Promise<McpServerTemplate[]> => (await apiClient.get('/crossmodel/mcp-servers/templates')).data.data.templates,
+  list: async (): Promise<McpServer[]> => (await apiClient.get('/digby/mcp-servers')).data.data.servers,
+  templates: async (): Promise<McpServerTemplate[]> => (await apiClient.get('/digby/mcp-servers/templates')).data.data.templates,
   /** AGT-7: the templates plus the automation-bridge providers and the air-gap flag. */
   templatesInfo: async (): Promise<McpTemplatesInfo> => {
-    const d = (await apiClient.get('/crossmodel/mcp-servers/templates')).data.data;
+    const d = (await apiClient.get('/digby/mcp-servers/templates')).data.data;
     return { templates: d.templates ?? [], bridges: d.bridges ?? [], airgap: !!d.airgap };
   },
   create: async (input: McpServerInput): Promise<{ server: McpServer; probe: McpProbe | null }> =>
-    (await apiClient.post('/crossmodel/mcp-servers', input)).data.data,
+    (await apiClient.post('/digby/mcp-servers', input)).data.data,
   testDraft: async (input: Pick<McpServerInput, 'url' | 'transport' | 'authHeader' | 'authValue' | 'templateId' | 'placeholders' | 'env' | 'command' | 'args' | 'bridge'>): Promise<McpProbe> =>
-    (await apiClient.post('/crossmodel/mcp-servers/test', input)).data.data.probe,
+    (await apiClient.post('/digby/mcp-servers/test', input)).data.data.probe,
   update: async (id: string, patch: McpServerInput): Promise<{ server: McpServer; probe: McpProbe | null }> =>
-    (await apiClient.patch(`/crossmodel/mcp-servers/${id}`, patch)).data.data,
+    (await apiClient.patch(`/digby/mcp-servers/${id}`, patch)).data.data,
   test: async (id: string): Promise<{ server: McpServer; probe: McpProbe }> =>
-    (await apiClient.post(`/crossmodel/mcp-servers/${id}/test`)).data.data,
-  remove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/mcp-servers/${id}`); },
+    (await apiClient.post(`/digby/mcp-servers/${id}/test`)).data.data,
+  remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/mcp-servers/${id}`); },
 };

@@ -16,7 +16,7 @@ import {
   ESCALATE_LABEL, PROGRESS_KEY_TEXT, countSpentEscalations, escalationChipFor, parseCheckState, parseChips,
 } from './depth-ux';
 import { MACHINE_STAMP_ORIGINS } from './machine-wake';
-import { buildPlainMeta, buildPlainStreamUrl, makeLegacyNormalizer, mapPlainMessages, plainRevisionPending } from '@/app/crossmodel/plain-session';
+import { buildPlainMeta, buildPlainStreamUrl, makeLegacyNormalizer, mapPlainMessages, plainRevisionPending } from '@/app/digby/plain-session';
 
 const MSG = '11111111-1111-4111-8111-111111111111';
 const { sse, request, assistantMetadata, userMetadata, pollWhile, machineOrigins } = contract;

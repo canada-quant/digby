@@ -1,12 +1,12 @@
 /**
- * instance-setup — pure helpers over GET /api/crossmodel/instance/setup
+ * instance-setup — pure helpers over GET /api/digby/instance/setup
  * (self-host setup hardening, 2026-10-20). React-free so the Admin → Setup
  * checklist, the Integrations / Feeds tabs and their source-pin tests share
  * one vocabulary: which feature is dark on THIS instance, what to tell a user
  * vs an admin, and where the help lives.
  */
 
-import type { InstanceSetup, InstanceSetupFeature, InstanceSetupGroup, InstanceSetupState } from '@/lib/api/crossmodel';
+import type { InstanceSetup, InstanceSetupFeature, InstanceSetupGroup, InstanceSetupState } from '@/lib/api/digby';
 
 export const SELF_HOST_HELP = '/help/self-host';
 

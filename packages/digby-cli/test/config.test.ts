@@ -70,7 +70,7 @@ describe('credentials', () => {
   it('normalizes instance URLs and masks tokens', () => {
     expect(normalizeUrl('digby.example.com')).toBe('https://digby.example.com');
     expect(normalizeUrl('http://localhost:4000/')).toBe('http://localhost:4000');
-    expect(normalizeUrl('https://d.example/api/crossmodel/platform/code')).toBe('https://d.example');
+    expect(normalizeUrl('https://d.example/api/digby/platform/code')).toBe('https://d.example');
     expect(normalizeUrl('https://d.example/sub/path/')).toBe('https://d.example/sub/path');
     expect(() => normalizeUrl('  ')).toThrow();
     expect(maskToken('dgt_abcdefghijklmnopqrstuvwxyz')).toBe('dgt_abcd…wxyz');

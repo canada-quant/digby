@@ -25,25 +25,25 @@ export interface WebPushSubscriptionBody {
 
 export const webPushApi = {
   getConfig: async (): Promise<WebPushConfig> => {
-    const response = await apiClient.get('/crossmodel/push/web/config');
+    const response = await apiClient.get('/digby/push/web/config');
     return response.data.data;
   },
   listDevices: async (): Promise<WebPushDevice[]> => {
-    const response = await apiClient.get('/crossmodel/push/web/subscriptions');
+    const response = await apiClient.get('/digby/push/web/subscriptions');
     return response.data.data;
   },
   subscribe: async (body: WebPushSubscriptionBody): Promise<{ id: string }> => {
-    const response = await apiClient.post('/crossmodel/push/web/subscriptions', body);
+    const response = await apiClient.post('/digby/push/web/subscriptions', body);
     return response.data.data;
   },
   unsubscribe: async (endpoint: string): Promise<void> => {
-    await apiClient.post('/crossmodel/push/web/subscriptions/remove', { endpoint });
+    await apiClient.post('/digby/push/web/subscriptions/remove', { endpoint });
   },
   removeDevice: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/push/web/subscriptions/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/push/web/subscriptions/${encodeURIComponent(id)}`);
   },
   sendTest: async (): Promise<{ sent: number; pruned: number; failed: number }> => {
-    const response = await apiClient.post('/crossmodel/push/web/test');
+    const response = await apiClient.post('/digby/push/web/test');
     return response.data.data;
   },
 };

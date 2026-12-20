@@ -84,7 +84,9 @@ describe('ad-free & marketing-free gate — no ad-tech or marketing site may re-
       'lib/site/cities.ts',
       'lib/site/pricing.ts',
       'lib/site/seo.ts',
-      'app/crossmodel/components/ThinkingAd.tsx',
+      'app/crossmodel',
+      'lib/api/crossmodel.ts',
+      'app/digby/components/ThinkingAd.tsx',
     ]) {
       expect(existsSync(join(FRONTEND_ROOT, rel)), `${rel} should remain removed`).toBe(false);
     }

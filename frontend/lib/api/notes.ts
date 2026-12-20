@@ -1,19 +1,19 @@
 /**
  * Notes (CHAT-15) — API client.
  *
- *   GET    /crossmodel/notes                                  → { notes, folders, tags, total, limits }  (q, folder, tag, pinned, archived, limit)
- *   POST   /crossmodel/notes                                  → the new note (201)
- *   GET    /crossmodel/notes/:id                              → one note (body + attached chats)
- *   PUT    /crossmodel/notes/:id                              → the saved note — a stale content save is a 409 { code: 'note_conflict', current }
- *   DELETE /crossmodel/notes/:id
- *   GET    /crossmodel/notes/:id/revisions                    → { current, revisions }
- *   GET    /crossmodel/notes/:id/revisions/:revisionId        → one revision + the version before it
- *   POST   /crossmodel/notes/:id/revisions/:revisionId/restore → the note (restored as a new revision)
- *   POST   /crossmodel/notes/:id/undo                         → the note (one of Digby's edits undone)
- *   GET    /crossmodel/chats/:id/notes                        → { role, notes, max }  (role 'reader' = a member of a shared chat)
- *   GET    /crossmodel/chats/:id/notes/:noteId                → one attached note (read-only for members)
- *   POST   /crossmodel/chats/:id/notes                        → { role, notes, max }  ({ noteId })
- *   DELETE /crossmodel/chats/:id/notes/:noteId                → { role, notes, max }
+ *   GET    /digby/notes                                  → { notes, folders, tags, total, limits }  (q, folder, tag, pinned, archived, limit)
+ *   POST   /digby/notes                                  → the new note (201)
+ *   GET    /digby/notes/:id                              → one note (body + attached chats)
+ *   PUT    /digby/notes/:id                              → the saved note — a stale content save is a 409 { code: 'note_conflict', current }
+ *   DELETE /digby/notes/:id
+ *   GET    /digby/notes/:id/revisions                    → { current, revisions }
+ *   GET    /digby/notes/:id/revisions/:revisionId        → one revision + the version before it
+ *   POST   /digby/notes/:id/revisions/:revisionId/restore → the note (restored as a new revision)
+ *   POST   /digby/notes/:id/undo                         → the note (one of Digby's edits undone)
+ *   GET    /digby/chats/:id/notes                        → { role, notes, max }  (role 'reader' = a member of a shared chat)
+ *   GET    /digby/chats/:id/notes/:noteId                → one attached note (read-only for members)
+ *   POST   /digby/chats/:id/notes                        → { role, notes, max }  ({ noteId })
+ *   DELETE /digby/chats/:id/notes/:noteId                → { role, notes, max }
  *
  * Every route is owner-only server-side, and refused for Digby Kids accounts.
  */
@@ -127,34 +127,34 @@ export const notesApi = {
     if (params.archived) qs.set('archived', 'true');
     if (params.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs}` : '';
-    return (await apiClient.get(`/crossmodel/notes${suffix}`)).data.data;
+    return (await apiClient.get(`/digby/notes${suffix}`)).data.data;
   },
 
-  create: async (input: NoteInput): Promise<NoteDetail> => (await apiClient.post('/crossmodel/notes', input)).data.data,
+  create: async (input: NoteInput): Promise<NoteDetail> => (await apiClient.post('/digby/notes', input)).data.data,
 
-  get: async (id: string): Promise<NoteDetail> => (await apiClient.get(`/crossmodel/notes/${enc(id)}`)).data.data,
+  get: async (id: string): Promise<NoteDetail> => (await apiClient.get(`/digby/notes/${enc(id)}`)).data.data,
 
-  update: async (id: string, patch: NoteUpdate): Promise<NoteDetail> => (await apiClient.put(`/crossmodel/notes/${enc(id)}`, patch)).data.data,
+  update: async (id: string, patch: NoteUpdate): Promise<NoteDetail> => (await apiClient.put(`/digby/notes/${enc(id)}`, patch)).data.data,
 
-  remove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/notes/${enc(id)}`); },
+  remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/notes/${enc(id)}`); },
 
   revisions: async (id: string): Promise<{ current: number; revisions: NoteRevisionSummary[] }> =>
-    (await apiClient.get(`/crossmodel/notes/${enc(id)}/revisions`)).data.data,
+    (await apiClient.get(`/digby/notes/${enc(id)}/revisions`)).data.data,
 
   revision: async (id: string, revisionId: string): Promise<NoteRevisionDetail> =>
-    (await apiClient.get(`/crossmodel/notes/${enc(id)}/revisions/${enc(revisionId)}`)).data.data,
+    (await apiClient.get(`/digby/notes/${enc(id)}/revisions/${enc(revisionId)}`)).data.data,
 
   restore: async (id: string, revisionId: string, expectedVersion?: number): Promise<NoteDetail> =>
-    (await apiClient.post(`/crossmodel/notes/${enc(id)}/revisions/${enc(revisionId)}/restore`, expectedVersion ? { expectedVersion } : {})).data.data,
+    (await apiClient.post(`/digby/notes/${enc(id)}/revisions/${enc(revisionId)}/restore`, expectedVersion ? { expectedVersion } : {})).data.data,
 
-  undo: async (id: string, version: number): Promise<NoteDetail> => (await apiClient.post(`/crossmodel/notes/${enc(id)}/undo`, { version })).data.data,
+  undo: async (id: string, version: number): Promise<NoteDetail> => (await apiClient.post(`/digby/notes/${enc(id)}/undo`, { version })).data.data,
 
-  chatNotes: async (chatId: string): Promise<ChatNotesList> => (await apiClient.get(`/crossmodel/chats/${enc(chatId)}/notes`)).data.data,
+  chatNotes: async (chatId: string): Promise<ChatNotesList> => (await apiClient.get(`/digby/chats/${enc(chatId)}/notes`)).data.data,
 
   /** One note attached to a chat — readable by the chat's owner and, read-only, by a member of the owner's shared chat. */
-  chatNote: async (chatId: string, noteId: string): Promise<NoteDetail> => (await apiClient.get(`/crossmodel/chats/${enc(chatId)}/notes/${enc(noteId)}`)).data.data,
+  chatNote: async (chatId: string, noteId: string): Promise<NoteDetail> => (await apiClient.get(`/digby/chats/${enc(chatId)}/notes/${enc(noteId)}`)).data.data,
 
-  attach: async (chatId: string, noteId: string): Promise<ChatNotesList> => (await apiClient.post(`/crossmodel/chats/${enc(chatId)}/notes`, { noteId })).data.data,
+  attach: async (chatId: string, noteId: string): Promise<ChatNotesList> => (await apiClient.post(`/digby/chats/${enc(chatId)}/notes`, { noteId })).data.data,
 
-  detach: async (chatId: string, noteId: string): Promise<ChatNotesList> => (await apiClient.delete(`/crossmodel/chats/${enc(chatId)}/notes/${enc(noteId)}`)).data.data,
+  detach: async (chatId: string, noteId: string): Promise<ChatNotesList> => (await apiClient.delete(`/digby/chats/${enc(chatId)}/notes/${enc(noteId)}`)).data.data,
 };

@@ -206,7 +206,7 @@ describe('the wiring — every degrade-forever surface consults the gate first',
   });
 
   it('the suggested-questions poll chain stops on unconfigured (no ~140s poll of a dead pipeline)', () => {
-    const src = read('../../../../frontend/app/crossmodel/page.tsx');
+    const src = read('../../../../frontend/app/digby/page.tsx');
     const stop = src.indexOf('if (data.unconfigured) return;');
     expect(stop).toBeGreaterThan(-1);
     // And it sits before the pending re-poll arm.

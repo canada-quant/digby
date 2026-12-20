@@ -15,9 +15,9 @@ import NextLink from 'next/link';
 import { ArrowLeft, Loader2, ShieldAlert } from 'lucide-react';
 import { authApi, type User } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
-import { instanceSetupApi, type InstanceSetup } from '@/lib/api/crossmodel';
+import { instanceSetupApi, type InstanceSetup } from '@/lib/api/digby';
 import { Button } from '@/components/ui/button';
-import SetupWizard from '@/app/crossmodel/components/SetupWizard';
+import SetupWizard from '@/app/digby/components/SetupWizard';
 
 export default function SetupPage() {
   const router = useRouter();
@@ -57,7 +57,7 @@ export default function SetupPage() {
       <header className="border-b border-line bg-raised/80 backdrop-blur-sm">
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-4 sm:px-6">
           <NextLink
-            href="/crossmodel"
+            href="/digby"
             className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight text-ink hover:opacity-85"
           >
             <span>Digby</span>
@@ -67,7 +67,7 @@ export default function SetupPage() {
           </NextLink>
 
           <Button variant="ghost" size="sm" asChild className="gap-1.5 text-xs text-ink-2">
-            <NextLink href="/crossmodel">
+            <NextLink href="/digby">
               <ArrowLeft className="size-3.5" aria-hidden />
               Back to Digby
             </NextLink>
@@ -93,7 +93,7 @@ export default function SetupPage() {
             </p>
             <div className="pt-2">
               <Button asChild>
-                <NextLink href="/crossmodel">Return to Digby</NextLink>
+                <NextLink href="/digby">Return to Digby</NextLink>
               </Button>
             </div>
           </div>
