@@ -1260,30 +1260,11 @@ export function AdminTab({
       {/* SETTINGS */}
       {section === 'settings' && (
         <div className="space-y-6">
-          {/* Debug mode — this admin's full view vs the minimal view users see (owner 2026-10-16) */}
-          <DebugModeSection />
+          {/* Core everyday instance settings */}
+          <WebSearchSection />
 
           {/* Supervisors — the fleet / project supervisor OFF switches (owner 2026-09-26) */}
           <SupervisorsSection />
-          <WebSearchSection />
-
-          {/* Depth policy — the always-Auto switch patience_auto_only (audit 2026-09-26) */}
-          <PatienceAutoOnlySection />
-
-          {/* Worker roles — the coding agent's delegated worker definitions: overrides + custom roles (ENG-8) */}
-          <CodingRolesSection />
-
-          {/* Plugins — the instance plugins in the server's plugin directory: hooks + tools, enable / disable (ENG-9) */}
-          <PluginsSection />
-
-          {/* Skill registry — publish signed skills, import signed bundles (no network), the trusted keys, scan findings with override, revoke (ENG-20) */}
-          <SkillRegistrySection />
-
-          {/* Workspaces — where coding runs execute: Docker / SSH / Kubernetes / remote runner targets, network-off, sandbox runtime (ENG-11, SEC-9) */}
-          <WorkspacesSection />
-
-          {/* Training data — export finished runs as training trajectories to this server's disk (ENG-17) */}
-          <TrainingDataSection />
 
           {/* Deep Research Daily Limit */}
           <div className="rounded-lg border bg-card p-5 space-y-4">
@@ -1311,25 +1292,63 @@ export function AdminTab({
             )}
           </div>
 
-          {/* All Settings */}
-          <div className="rounded-lg border bg-card p-5 space-y-4">
-            <div className="flex items-center gap-2">
-              <Settings className="size-4 text-muted-foreground" />
-              <h3 className="text-sm font-semibold">All System Settings</h3>
-            </div>
-            {Object.keys(settings).length === 0 ? (
-              <p className="text-xs text-muted-foreground">No settings configured.</p>
-            ) : (
-              <div className="space-y-2">
-                {Object.entries(settings).map(([key, value]) => (
-                  <div key={key} className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2">
-                    <code className="text-xs font-mono text-muted-foreground">{key}</code>
-                    <span className="text-sm font-medium">{value}</span>
-                  </div>
-                ))}
+          {/* Progressive disclosure: advanced / developer / internal system panels stay collapsed by default */}
+          <details
+            className="rounded-xl border bg-card/60"
+            data-testid="admin-advanced-settings"
+          >
+            <summary className="cursor-pointer select-none px-5 py-4 flex items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-sm font-semibold">Advanced &amp; developer settings</div>
+                <p className="text-xs text-muted-foreground">
+                  Debug view, routing policy, coding worker roles, plugins, skill registry, execution workspaces, training exports, and raw system keys.
+                </p>
               </div>
-            )}
-          </div>
+              <Badge variant="outline" className="text-[10px] shrink-0 font-normal">8 panels</Badge>
+            </summary>
+            <div className="px-5 pb-5 pt-2 space-y-6 border-t">
+              {/* Debug mode — this admin's full view vs the minimal view users see (owner 2026-10-16) */}
+              <DebugModeSection />
+
+              {/* Depth policy — the always-Auto switch patience_auto_only (audit 2026-09-26) */}
+              <PatienceAutoOnlySection />
+
+              {/* Worker roles — the coding agent's delegated worker definitions: overrides + custom roles (ENG-8) */}
+              <CodingRolesSection />
+
+              {/* Plugins — the instance plugins in the server's plugin directory: hooks + tools, enable / disable (ENG-9) */}
+              <PluginsSection />
+
+              {/* Skill registry — publish signed skills, import signed bundles (no network), the trusted keys, scan findings with override, revoke (ENG-20) */}
+              <SkillRegistrySection />
+
+              {/* Workspaces — where coding runs execute: Docker / SSH / Kubernetes / remote runner targets, network-off, sandbox runtime (ENG-11, SEC-9) */}
+              <WorkspacesSection />
+
+              {/* Training data — export finished runs as training trajectories to this server's disk (ENG-17) */}
+              <TrainingDataSection />
+
+              {/* All Settings */}
+              <div className="rounded-lg border bg-card p-5 space-y-4">
+                <div className="flex items-center gap-2">
+                  <Settings className="size-4 text-muted-foreground" />
+                  <h3 className="text-sm font-semibold">All System Settings</h3>
+                </div>
+                {Object.keys(settings).length === 0 ? (
+                  <p className="text-xs text-muted-foreground">No settings configured.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {Object.entries(settings).map(([key, value]) => (
+                      <div key={key} className="flex items-center justify-between rounded-md bg-muted/40 px-3 py-2">
+                        <code className="text-xs font-mono text-muted-foreground">{key}</code>
+                        <span className="text-sm font-medium">{value}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </details>
         </div>
       )}
     </div>

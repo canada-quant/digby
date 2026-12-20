@@ -227,10 +227,11 @@ export default function AccountPage() {
       .filter((group) => group.items.length > 0);
   }, [visibleTabs, t]);
 
-  // SUP-7 (SUP-7): ask the backend once whether this instance is air-gapped;
-  // a failure just leaves the tab in place (the tab itself explains when phone is off).
+  // SUP-7: hide Phone when telephony is off or air-gapped (unless the user deep-linked ?tab=phone).
   useEffect(() => {
-    telephonyApi.me().then((m) => setPhoneHidden(m.state === 'airgap')).catch(() => undefined);
+    telephonyApi.me()
+      .then((m) => setPhoneHidden(m.state === 'airgap' || m.state === 'off'))
+      .catch(() => undefined);
   }, []);
 
   const activeGroup = findGroupForItem(navGroups, activeTab);
