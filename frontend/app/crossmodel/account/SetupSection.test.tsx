@@ -40,9 +40,8 @@ describe('SetupSection', () => {
     // Admin-only detail: a plain user sees the state + summary only.
     expect(SECTION).toContain('const hasDetail = admin && (');
   });
-  it('adds the build-time browser-tag row on a self-host from the NEXT_PUBLIC switches', () => {
+  it('reports the ad-free browser-tag posture on a self-host', () => {
     expect(SECTION).toContain('browserTagsFeature(setup.instance.selfHosted)');
-    expect(SECTION).toContain('NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED');
-    expect(SECTION).toContain('NEXT_PUBLIC_META_PIXEL_DISABLED');
+    expect(SECTION).toContain('No third-party ad or tracking scripts exist in this build.');
   });
 });

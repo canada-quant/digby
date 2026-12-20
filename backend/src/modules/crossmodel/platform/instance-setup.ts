@@ -580,7 +580,7 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
       help: HELP_ANCHORS.quickStart,
       missing: [],
       present: capiOn ? ['META_CAPI_ACCESS_TOKEN'] : [],
-      hint: capiOn ? 'Unset META_CAPI_ACCESS_TOKEN or set META_CAPI_DISABLED=1. The browser tags are build-time flags (NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED / NEXT_PUBLIC_META_PIXEL_DISABLED), off by default in the self-host compose.' : undefined,
+      hint: capiOn ? 'Unset META_CAPI_ACCESS_TOKEN or set META_CAPI_DISABLED=1. No third-party browser ad or analytics tags exist in this build.' : undefined,
     });
   }
 

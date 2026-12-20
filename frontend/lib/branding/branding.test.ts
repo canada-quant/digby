@@ -226,8 +226,9 @@ describe('branding manifest route — operator values on the shipped base', () =
 describe('branding — the surfaces are wired to the core (no re-hardcoding)', () => {
   const surfaces: [string, string][] = [
     ['app/layout.tsx', 'brandingFromEnv'],
-    ['lib/site/seo.ts', 'brandingFromEnv'],
-    ['app/(site)/_components/SiteChrome.tsx', 'brandingFromEnv'],
+    ['app/crossmodel/layout.tsx', 'brandingFromEnv'],
+    ['app/privacy/page.tsx', 'brandingFromEnv'],
+    ['app/terms/page.tsx', 'brandingFromEnv'],
     ['app/crossmodel/shared/layout.tsx', 'brandingFromEnv'],
     ['app/login/page.tsx', 'useBranding'],
     ['app/error.tsx', 'useBranding'],

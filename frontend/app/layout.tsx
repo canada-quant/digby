@@ -6,13 +6,9 @@ import { Providers } from './providers';
 import { BrandingProvider } from './branding/BrandingProvider';
 import { PWAInstallPrompt } from '../src/components/PWAInstallPrompt';
 import { UpdateNotification } from '../src/components/UpdateNotification';
-import { GoogleAdsTag } from './GoogleAdsTag';
-import { VisitorAnalytics } from './VisitorAnalytics';
 import { ClientErrorReporter } from './ClientErrorReporter';
-import { MetaPixel } from './MetaPixel';
-import { brandingFromEnv } from '@/lib/branding';
-import { SITE_URL } from '@/lib/site/content';
-import { isOriginlessSelfHost } from '@/lib/site/seo';
+import { brandingFromEnv, resolveSiteUrl } from '@/lib/branding';
+import { isOriginlessSelfHost } from '@/lib/site/origin';
 
 // Digby Frontier type system (2026-10-06 redesign): Geist is the UI sans,
 // Newsreader the serif for headings + assistant answers, Geist Mono for model
@@ -74,14 +70,9 @@ const MANIFEST_HREF = branding.isDefault ? '/manifest.json' : '/branding/manifes
 // this file's og:image) is byte-identical; leaf segments that set their own
 // openGraph still replace this wholesale.
 const ORIGINLESS = isOriginlessSelfHost();
+const SITE_URL = resolveSiteUrl();
 
 export const metadata: Metadata = {
-  // metadataBase: every relative canonical / Open Graph URL resolves on THIS
-  // instance's own origin (2026-10-14 SEO pass — lib/site/seo.ts). L2 decoupling
-  // (todo 3c01f38c): was a hardcoded digby.ai literal, which made a self-host's
-  // social cards and canonicals point at production — relative OG images
-  // (lib/site/seo.ts OG_IMAGE) resolve against this base, so a shared link from
-  // a self-host rendered OUR card, residency line included. Unset ⇒ identical.
   metadataBase: new URL(SITE_URL),
   title: { default: branding.title, template: '%s' },
   description: branding.description,
@@ -187,20 +178,10 @@ export default function RootLayout({
           <PWAInstallPrompt />
         </BrandingProvider>
         <UpdateNotification />
-        {/* The site's ONE Google tag (GA4 G-NK7XPHC7FE + Google Ads AW-16512038948 and its Page view / Sign-up
-            conversions) — every page, never a Digby Kids session (app/GoogleAdsTag.tsx, lib/google-ads.ts). */}
-        <GoogleAdsTag />
-        {/* First-party visitor analytics (owner 2026-10-07): visitor id + first / last-touch traffic source + page views
-            → Account → Admin → Users & traffic. Same Digby Kids exclusion as the Google tag (lib/visitor-analytics.ts). */}
-        <VisitorAnalytics />
-        {/* Client UI error capture (ticket d4e643a5, owner on 81b229e1: "you should;d be capturing all these ui errors
-            somewhere and auto filing tickets"): installs window.onerror + unhandledrejection → POST /client-error →
-            app_error_logs (source 'client-error') → the EXISTING hourly log-signal-sweep auto-files the ticket.
+        {/* Client UI error capture: installs window.onerror + unhandledrejection → POST /client-error.
             User text and credential shapes are scrubbed in the tab (lib/client-error-reporter.ts) and again on the
             server. NEXT_PUBLIC_CLIENT_ERROR_REPORT_DISABLED=1 turns it off at build time. Renders nothing. */}
         <ClientErrorReporter />
-        {/* The site's ONE Meta Pixel (4660227547545860) — same never-for-Digby-Kids rule (app/MetaPixel.tsx). */}
-        <MetaPixel />
         <script
           dangerouslySetInnerHTML={{
             __html: `

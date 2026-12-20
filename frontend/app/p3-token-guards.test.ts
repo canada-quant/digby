@@ -43,7 +43,6 @@ describe('P3.1 — raw violet-*/emerald-* utilities are banned in app/** (allowl
     const violations: string[] = [];
     for (const abs of walk(join(FRONTEND_ROOT, 'app'))) {
       const rel = abs.slice(FRONTEND_ROOT.length).replace(/\\/g, '/');
-      if (rel.startsWith('app/dev-accordion-harness/')) continue; // dev-only harness
       if (/\.test\.(t|j)sx?$/.test(rel)) continue; // tests pin their own strings
       const src = readFileSync(abs, 'utf8');
       for (const m of src.match(UTIL) ?? []) {

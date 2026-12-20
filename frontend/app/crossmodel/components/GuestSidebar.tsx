@@ -21,7 +21,6 @@ import AppRail from '@/components/ui/custom/app-rail';
 import { Empty, EmptyDescription, EmptyHeader } from '@/components/ui/empty';
 import { RailBrandRow, RailActionRow, RailSectionLabel, railRowClass } from './rail-parts';
 import type { GuestSessionRecord } from '../guest-sessions';
-import { trackVisitEvent } from '@/lib/visitor-analytics';
 import { useFormat, useT } from '@/lib/i18n/client';
 
 export interface GuestSidebarProps {
@@ -109,7 +108,6 @@ export default function GuestSidebar({ open, onClose, sessions, activeId, onSele
               </Link>
               <Link
                 href="/login?signup=true"
-                onClick={() => trackVisitEvent('signup_cta', { where: 'guest_sidebar' }, { flush: true })}
                 className="flex-1 inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-send text-send-ink hover:opacity-90 text-[13px] font-medium px-3 transition"
               >
                 <UserPlus className="size-3.5 shrink-0" />

@@ -16,9 +16,6 @@ import { BrandLogo } from '@/components/ui/custom/BrandLogo';
 import { useBranding } from '@/app/branding/BrandingProvider';
 import { PasswordToggle } from '@/components/ui/password-toggle';
 import { Checkbox } from '@/components/ui/checkbox';
-import { reportGoogleAdsSignup } from '@/lib/google-ads';
-import { trackVisitEvent } from '@/lib/visitor-analytics';
-import { currentFbc, newMetaEventId, reportMetaSignup } from '@/lib/meta-pixel';
 import { useT } from '@/lib/i18n/client';
 import { LanguageSwitch } from '@/components/i18n/LanguageSwitch';
 import type { MessageKey } from '@/lib/i18n/translate';
@@ -93,9 +90,6 @@ function LoginContent() {
    */
   const [acceptedTerms, setAcceptedTerms] = useState(false);
 
-  // First-party visitor analytics (owner 2026-10-07): which auth form the visitor saw — a funnel step.
-  useEffect(() => { trackVisitEvent(tab === 'signup' ? 'signup_view' : 'login_view'); }, [tab]);
-
   // Redirect back to /crossmodel after success (or wherever they came from).
   // SECURITY (ticket e7be64e7 review, D6): `redirect` is attacker-supplied via
   // the query string and `router.push()` would happily follow an absolute or
@@ -111,8 +105,6 @@ function LoginContent() {
     setIsLoading(true);
     try {
       await authApi.login({ email: loginEmail.trim(), password: loginPassword.trim() });
-      // Visitor analytics: the client copy of the login step (the server records it authoritatively too).
-      trackVisitEvent('login', undefined, { flush: true });
       toast.success(t('welcomeBackToast'));
       router.push(redirectTo);
     } catch (error: any) {
@@ -135,7 +127,6 @@ function LoginContent() {
       // The password is sent exactly as typed — a directory password may begin
       // or end with a space, so it is NOT trimmed like the email form's.
       await authApi.ldapLogin({ username: directoryUsername.trim(), password: directoryPassword });
-      trackVisitEvent('login', undefined, { flush: true });
       toast.success(t('welcomeBackToast'));
       router.push(redirectTo);
     } catch (error: any) {
@@ -179,25 +170,15 @@ function LoginContent() {
       const firstName = nameParts[0] || undefined;
       const lastName = nameParts.slice(1).join(' ') || undefined;
 
-      // One Meta event id for the browser pixel AND the server's Conversions API event (deduplicated by Meta).
-      const metaEventId = newMetaEventId();
       await authApi.register({
         email: signupEmail.trim(),
         password: signupPassword.trim(),
         firstName,
         lastName,
-        metaEventId,
-        metaFbc: currentFbc(),
         // Recorded as evidence against the new user by terms.service. Sent as
         // `true` only because the guard above refused every other path through.
         acceptedTerms: true,
       });
-      // Google Ads sign-up conversion (owner 2026-10-04, lib/google-ads.ts) — never blocks or breaks the sign-up.
-      reportGoogleAdsSignup();
-      // Visitor analytics: the client copy of signup_complete (one row per account — deduped with the server's).
-      trackVisitEvent('signup_complete', undefined, { flush: true });
-      // Meta Pixel CompleteRegistration (owner 2026-10-07, lib/meta-pixel.ts) — never blocks or breaks the sign-up.
-      reportMetaSignup(metaEventId);
       toast.success(t('accountCreatedToast', { brand: branding.name }));
       router.push(redirectTo);
     } catch (error: any) {

@@ -25,8 +25,6 @@ import { Button } from '@/components/ui/button';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { instanceSetupApi, type InstanceSetup, type InstanceSetupFeature } from '@/lib/api/crossmodel';
 import { groupFeatures, setupHeadline, stateTone, STATE_LABELS, SELF_HOST_HELP, type StateTone } from '@/lib/instance-setup';
-import { googleAdsTagDisabled } from '@/lib/google-ads';
-import { metaPixelDisabled } from '@/lib/meta-pixel';
 import SetupWizard from '@/app/crossmodel/components/SetupWizard';
 
 const TONE_VARIANT: Record<StateTone, 'success' | 'warning' | 'destructive' | 'secondary'> = {
@@ -43,29 +41,21 @@ function copy(text: string, what: string) {
 }
 
 /**
- * Build-time browser flags the SERVER cannot see: on a self-host the production
- * Google Ads / GA4 / Meta Pixel tags must be off (the compose build args default
- * them off since 2026-10-20); this row makes a stale image visible.
+ * Self-hosted builds ship with no third-party ad or analytics tags compiled in.
  */
 export function browserTagsFeature(selfHosted: boolean): InstanceSetupFeature | null {
   if (!selfHosted) return null;
-  const adsOff = googleAdsTagDisabled();
-  const pixelOff = metaPixelDisabled();
-  const ok = adsOff && pixelOff;
   return {
     key: 'browser_tags',
     label: 'Browser analytics tags',
     group: 'instance',
-    state: ok ? 'ready' : 'partial',
-    configured: ok,
+    state: 'ready',
+    configured: true,
     required: false,
-    summary: ok
-      ? 'No production ad or analytics tags are compiled into this build.'
-      : `This build still carries Digby's production ${[!adsOff && 'Google Ads / GA4 tag', !pixelOff && 'Meta Pixel'].filter(Boolean).join(' and ')} — page views report to Digby's accounts.`,
+    summary: 'No third-party ad or tracking scripts exist in this build.',
     help: `${SELF_HOST_HELP}#quick-start`,
-    missing: [!adsOff && 'NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED', !pixelOff && 'NEXT_PUBLIC_META_PIXEL_DISABLED'].filter((x): x is string => !!x),
+    missing: [],
     present: [],
-    hint: ok ? undefined : 'Rebuild the frontend with the build args NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED=1 and NEXT_PUBLIC_META_PIXEL_DISABLED=1 (docker-compose.selfhost.yml defaults them on): docker compose -f docker-compose.selfhost.yml up -d --build frontend.',
   };
 }
 

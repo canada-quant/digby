@@ -63,7 +63,7 @@ import {
 import { usePolling } from '@/lib/use-polling';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { macAgentInstallCommand, macAgentUpdateCommand } from '@/lib/instance-setup';
-import { detectPlatform } from '@/app/(site)/_components/PlatformCta';
+import { detectPlatform } from '@/lib/platform';
 
 // Served directly from digby.ai (frontend public/). The one-line installer pulls
 // the agent tarball, builds, pairs, and sets up the background service.

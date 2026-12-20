@@ -26,9 +26,7 @@ import { join } from 'node:path';
 const readSrc = (rel: string) => readFileSync(join(__dirname, rel), 'utf8');
 
 const PAGE = readSrc('./page.tsx');
-// The public marketing routes live in the (site) route GROUP — its parenthesised
-// name is not part of the URL, so /terms is served from app/(site)/terms/page.tsx.
-const TERMS = readSrc('../(site)/terms/page.tsx');
+const TERMS = readSrc('../terms/page.tsx');
 const AUTH = readSrc('../../lib/auth.ts');
 
 describe('signup terms acceptance [login/page.tsx]', () => {

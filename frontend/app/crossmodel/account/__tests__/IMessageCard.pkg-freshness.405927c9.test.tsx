@@ -26,7 +26,7 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 import { pkgStampIsFresh } from '../IMessageCard';
-import { detectPlatform } from '@/app/(site)/_components/PlatformCta';
+import { detectPlatform } from '@/lib/platform';
 
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');

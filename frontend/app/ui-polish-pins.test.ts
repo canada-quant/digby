@@ -97,13 +97,12 @@ describe('UI polish — auth + coarse-pointer follow-up (live QA 2026-09-14)', (
     expect(src).toContain('[@media(pointer:coarse)]:min-h-11');
   });
 
-  it('legal pages live in the public site shell (its header + breadcrumbs lead back to the chat)', () => {
-    // Moved from /crossmodel/{terms,privacy} 2026-10-14 — the back control is
-    // the site header's logo / "Start chatting" + the breadcrumb trail.
-    for (const rel of ['app/(site)/terms/page.tsx', 'app/(site)/privacy/page.tsx']) {
-      expect(read(rel)).toContain('<Breadcrumbs trail={trail} />');
+  it('legal pages provide a sticky back-to-app header', () => {
+    for (const rel of ['app/terms/page.tsx', 'app/privacy/page.tsx']) {
+      const src = read(rel);
+      expect(src).toContain('href="/"');
+      expect(src).toContain('sticky top-0');
     }
-    expect(read('app/(site)/_components/SiteShell.tsx')).toContain('<SiteHeader');
   });
 
   it('FloatingChrome pills grow to 44px on coarse pointers (overflow no longer clips hit slop)', () => {

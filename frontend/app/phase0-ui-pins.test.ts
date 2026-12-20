@@ -29,9 +29,8 @@ const read = (rel: string) =>
 /** Every route the audit found unreachable below the fold. `stickyHeader`
  *  routes must keep the header INSIDE the scroll container to keep sticking. */
 const ROUTES: { rel: string; stickyHeader: boolean }[] = [
-  // Legal pages moved into the public site shell (2026-10-14): the shell's
-  // layout owns the scroll root, SiteChrome's header is the sticky one.
-  { rel: './(site)/layout.tsx', stickyHeader: false },
+  { rel: './privacy/page.tsx', stickyHeader: true },
+  { rel: './terms/page.tsx', stickyHeader: true },
   { rel: './crossmodel/shared/chat/[token]/page.tsx', stickyHeader: true },
   { rel: './crossmodel/shared/project/[token]/page.tsx', stickyHeader: true },
   { rel: './help/help-doc.tsx', stickyHeader: true },
@@ -72,22 +71,6 @@ describe('Phase 0 — routes must own their scroll (html/body scroll is disabled
       }
     });
   }
-});
-
-describe('Phase 0 — public site shell keeps its sticky header inside the scroll root', () => {
-  it('the layout owns the h-dvh scroll root; every page renders <SiteShell> (sticky header) inside it', () => {
-    // 2026-10-16 redesign: the chrome moved from the layout into <SiteShell>
-    // (rendered by each page, so it can follow the page's language). The
-    // layout's div is still the ONE scroll container the header sticks in.
-    const layout = read('./(site)/layout.tsx');
-    expect(layout).toContain(SCROLL_ROOT);
-    expect(layout).toContain('data-site-scroll');
-    expect(read('./(site)/_components/SiteShell.tsx')).toContain('<SiteHeader');
-    expect(read('./(site)/_components/SiteChrome.tsx')).toContain('sticky top-0');
-    for (const page of ['./(site)/[slug]/page.tsx', './(site)/learn/page.tsx', './(site)/learn/[slug]/page.tsx', './(site)/privacy/page.tsx', './(site)/terms/page.tsx']) {
-      expect(read(page), page).toContain('<SiteShell');
-    }
-  });
 });
 
 describe('Phase 0 — next.config.ts pins', () => {
