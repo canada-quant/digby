@@ -51,7 +51,7 @@ jest.mock('./pdf-extract', () => ({
 }));
 
 const mockMetric = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockMetric(...a),
   LOOP_METRIC_KINDS: { WEB_FETCH_PATH: 'web_fetch_path' },
@@ -113,14 +113,14 @@ describe('warn attribution (FO firing 50 — app_error_logs context)', () => {
     });
 
     it('action-verifier.ts: EVERY warn span carries source: action-verifier (27 sites)', () => {
-      const spans = warnSpans('platform/action-verifier.ts');
+      const spans = warnSpans('../digby/platform/action-verifier.ts');
       expect(spans.length).toBeGreaterThanOrEqual(27);
       const bare = spans.filter((s) => !s.includes("source: 'action-verifier'"));
       expect(bare).toEqual([]);
     });
 
     it('coding-model.ts: the 400-fingerprint warn stamps { model, source }', () => {
-      const span = warnSpans('coding/coding-model.ts').find((s) => s.includes('runModelTurn 400 fingerprint'));
+      const span = warnSpans('../digby/coding/coding-model.ts').find((s) => s.includes('runModelTurn 400 fingerprint'));
       expect(span).toBeTruthy();
       expect(span).toContain("source: 'run-model-turn'");
       expect(span).toContain('model:');
@@ -133,20 +133,20 @@ describe('warn attribution (FO firing 50 — app_error_logs context)', () => {
     // 5 in coding-model.ts. Both files are now FULLY stamped (whole-file
     // source-shape, per this test's doctrine).
     it('chat-agent.service.ts: EVERY warn span carries a source stamp (~60 sites)', () => {
-      const spans = warnSpans('chat-agent/chat-agent.service.ts');
+      const spans = warnSpans('../digby/chat-agent/chat-agent.service.ts');
       expect(spans.length).toBeGreaterThanOrEqual(60);
       const bare = spans.filter((s) => !s.includes('source:'));
       expect(bare).toEqual([]); // names the offender(s) on failure
     });
 
     it('chat-agent.service.ts: the machine-wake reject-back warn (the audited class) stamps chat-agent', () => {
-      const span = warnSpans('chat-agent/chat-agent.service.ts').find((s) => s.includes('note struck pre-delivery'));
+      const span = warnSpans('../digby/chat-agent/chat-agent.service.ts').find((s) => s.includes('note struck pre-delivery'));
       expect(span).toBeTruthy();
       expect(span).toContain("source: 'chat-agent'");
     });
 
     it('coding-model.ts: EVERY warn span carries a source stamp (6 sites)', () => {
-      const spans = warnSpans('coding/coding-model.ts');
+      const spans = warnSpans('../digby/coding/coding-model.ts');
       expect(spans.length).toBeGreaterThanOrEqual(6);
       const bare = spans.filter((s) => !s.includes('source:'));
       expect(bare).toEqual([]);
@@ -161,11 +161,11 @@ describe('warn attribution (FO firing 50 — app_error_logs context)', () => {
       // logClass:'handled'); the message text is unchanged so greps and the
       // audit pins still match it. The occurrences stay measurable as
       // loop_metrics provider_rejected rows (meta.lane 'output_budget').
-      const src = fs.readFileSync(path.join(__dirname, 'coding/coding-model.ts'), 'utf8');
+      const src = fs.readFileSync(path.join(__dirname, '../digby/coding/coding-model.ts'), 'utf8');
       expect(src).toContain('logHandled(`runModelTurn: ${provider.model} (${provider.label}) rejected ${capKey}');
       expect(src).not.toContain('logger.warn(`runModelTurn: ${provider.model} (${provider.label}) rejected ${capKey}');
       // The five remaining warn sites in this file all stay stamped.
-      const spans = warnSpans('coding/coding-model.ts');
+      const spans = warnSpans('../digby/coding/coding-model.ts');
       expect(spans.length).toBeGreaterThanOrEqual(5);
       expect(spans.filter((s) => !s.includes('source:'))).toEqual([]);
     });
@@ -183,7 +183,7 @@ describe('warn attribution (FO firing 50 — app_error_logs context)', () => {
     });
 
     it('coding/tools.ts: the tool-failed catch stamps { sessionId, runId, userId, source, tool }', () => {
-      const span = warnSpans('coding/tools.ts').find((s) => s.includes('coding tool ${name} failed'));
+      const span = warnSpans('../digby/coding/tools.ts').find((s) => s.includes('coding tool ${name} failed'));
       expect(span).toBeTruthy();
       expect(span).toContain("source: 'coding-tool'");
       expect(span).toContain('sessionId');
@@ -193,7 +193,7 @@ describe('warn attribution (FO firing 50 — app_error_logs context)', () => {
     });
 
     it('platform.service.ts: the startCodingSession resolution warn stamps { userId, projectId, source }', () => {
-      const span = warnSpans('platform/platform.service.ts').find((s) => s.includes('startCodingSession target resolution failed'));
+      const span = warnSpans('../digby/platform/platform.service.ts').find((s) => s.includes('startCodingSession target resolution failed'));
       expect(span).toBeTruthy();
       expect(span).toContain("source: 'platform-start-coding-session'");
       expect(span).toContain('userId');
@@ -206,7 +206,7 @@ describe('warn attribution (FO firing 50 — app_error_logs context)', () => {
     // app_error_logs context null (4 rows, the whole unattributed:4 class).
     // Whole file stamped in the same firing, same doctrine as f55/f58 above.
     it('helper-seat.ts: EVERY warn span carries a source stamp (3 sites)', () => {
-      const spans = warnSpans('coding/helper-seat.ts');
+      const spans = warnSpans('../digby/coding/helper-seat.ts');
       expect(spans.length).toBeGreaterThanOrEqual(3);
       const bare = spans.filter((s) => !s.includes("source: 'helper-seat'"));
       expect(bare).toEqual([]); // names the offender(s) on failure

@@ -42,14 +42,14 @@ function tryRequire<T = any>(path: string): T | null {
 /** The role's stored chat prompt (the supervisor scaffold), built by today's code. */
 function roleStoredPrompt(c: TrajectoryCase, sources: string[]): string {
   if (c.role === 'fleet_supervisor') {
-    const m = tryRequire<any>('../../platform/supervisor.service');
+    const m = tryRequire<any>('../../../digby/platform/supervisor.service');
     try {
       const p = m?.buildFleetSupervisorPrompt?.();
       if (p) { sources.push('fleet_supervisor_prompt'); return p; }
     } catch { /* fall through */ }
   }
   if (c.role === 'project_supervisor') {
-    const m = tryRequire<any>('../../platform/project-supervisor.service');
+    const m = tryRequire<any>('../../../digby/platform/project-supervisor.service');
     try {
       const p = m?.buildProjectSupervisorPrompt?.({
         projectName: c.input.projectName || 'Project',
@@ -69,7 +69,7 @@ export function buildTrialPrompt(c: TrajectoryCase): BuiltPrompt {
   const machine = c.trigger === 'machine_wake';
   const chatId = c.input.chatId || `eval-${c.id}`;
 
-  const ctxMod = tryRequire<any>('../../chat-agent/chat-context');
+  const ctxMod = tryRequire<any>('../../../digby/chat-agent/chat-context');
   const stored = roleStoredPrompt(c, sources);
   const systemContext = [
     frozenDateBlock(c.input.now, c.input.timezone),
@@ -81,13 +81,13 @@ export function buildTrialPrompt(c: TrajectoryCase): BuiltPrompt {
   if (ctxMod?.DIGBY_PLATFORM_IDENTITY) sources.push('platform_identity');
 
   if (c.role === 'checker') {
-    const scope = tryRequire<any>('../../chat-agent/cross-check-scope');
+    const scope = tryRequire<any>('../../../digby/chat-agent/cross-check-scope');
     const rule = (() => { try { return scope?.crossCheckVerifySilenceRule?.() ?? ''; } catch { return ''; } })();
     if (rule) sources.push('verify_silence_rule');
     return { doctrine: [rule, systemContext].filter(Boolean).join('\n\n'), sources };
   }
 
-  const chatAgent = tryRequire<any>('../../chat-agent/chat-agent.service');
+  const chatAgent = tryRequire<any>('../../../digby/chat-agent/chat-agent.service');
   if (typeof chatAgent?.chatDoctrine === 'function') {
     try {
       const doctrine = chatAgent.chatDoctrine({
@@ -106,7 +106,7 @@ export function buildTrialPrompt(c: TrajectoryCase): BuiltPrompt {
       return { doctrine, sources };
     } catch { /* fall through to the leaf playbook */ }
   }
-  const leaf = tryRequire<any>('../../chat-agent/capability-doctrine');
+  const leaf = tryRequire<any>('../../../digby/chat-agent/capability-doctrine');
   let playbook = '';
   try {
     playbook = leaf?.platformPlaybookBlock?.({ chatId, chatTitle: c.input.chatTitle ?? null, projectId: c.input.projectId ?? null, isSupervisor, hasUser }) ?? '';

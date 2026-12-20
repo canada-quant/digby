@@ -29,7 +29,7 @@ jest.mock('../../config/database', () => ({
   },
 }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null), persistChatUploads: jest.fn(async () => {}) }));
@@ -39,7 +39,7 @@ jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: jes
 jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn(async () => []) }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
 const mockDecideChatGate = jest.fn();
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: (...a: any[]) => mockDecideChatGate(...a),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(() => true),
@@ -62,31 +62,31 @@ jest.mock('./rate-limit.service', () => ({
   deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
   PATIENCE_AUTO_ONLY_KEY: 'patience_auto_only',
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ hasWorkspaceState: false, codeCapable: false })) }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
-jest.mock('./coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ hasWorkspaceState: false, codeCapable: false })) }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
+jest.mock('../digby/coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
 const mockRecordMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
-  ...jest.requireActual('./platform/loop-metrics.service'),
+jest.mock('../digby/platform/loop-metrics.service', () => ({
+  ...jest.requireActual('../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordMetric(...a),
 }));
 const mockRoute: jest.Mock = jest.fn();
-jest.mock('./platform/auto-router-gate', () => ({
-  ...jest.requireActual('./platform/auto-router-gate'),
+jest.mock('../digby/platform/auto-router-gate', () => ({
+  ...jest.requireActual('../digby/platform/auto-router-gate'),
   shadowAutoRouteAgainst: jest.fn(async () => {}),
   routeMessageAuto: (...a: any[]) => mockRoute(...a),
 }));
 const mockStartDetachedChatRun: jest.Mock = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
   preemptMachineRunForUserMessage: jest.fn(async () => ({ preempted: false, freed: false })),
   nudgeQueueDrainSoon: jest.fn(),
 }));
 jest.mock('./message-as-answer', () => ({ resolveParkedQuestionWithOwnerText: jest.fn(async () => ({ resolved: false })) }));
-jest.mock('./coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
-jest.mock('./chat-agent/compute-policy-labels', () => ({
+jest.mock('../digby/coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
+jest.mock('../digby/chat-agent/compute-policy-labels', () => ({
   __esModule: true,
   labelComputePolicyEscalated: jest.fn(() => 'escalated'),
   labelRevisionMaterialFromMetadata: jest.fn(() => false),
@@ -94,7 +94,7 @@ jest.mock('./chat-agent/compute-policy-labels', () => ({
   factsFromDepthMetadata: (meta: any) => (meta?.depth?.facts ?? null),
 }));
 const mockRouteResearch: jest.Mock = jest.fn();
-jest.mock('./platform/lane-depth', () => ({ __esModule: true, routeResearchLane: (...a: any[]) => mockRouteResearch(...a) }));
+jest.mock('../digby/platform/lane-depth', () => ({ __esModule: true, routeResearchLane: (...a: any[]) => mockRouteResearch(...a) }));
 
 import controller from './crossmodel.controller';
 

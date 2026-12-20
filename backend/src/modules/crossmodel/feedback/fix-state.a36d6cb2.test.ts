@@ -5,7 +5,7 @@
  *
  * THE MISHAP, AS MECHANICALLY REPRODUCED (evidence read 2026-11-13T11:21Z on
  * ticket 7397c36b): the fix squash cfbe8fba WAS main head and CI-green, and its
- * whole diff was `src/modules/crossmodel/platform/owner-questions.*.test.ts`.
+ * whole diff was `src/modules/digby/platform/owner-questions.*.test.ts`.
  * The machine `done` close was refused verbatim: "no box runs the fix sha
  * cfbe8fba, main head (cfbe8fba) or a descendant of the fix; boxes report
  * 05e6e034, 05e6e034, 6c24e3ba, …". That refusal could never be satisfied:
@@ -50,9 +50,9 @@ const FIX = 'cfbe8fba00000000000000000000000000000000';
 const BOX_OLD = '05e6e034';
 /** The incident's actual diff: one owner-questions test file. */
 const TEST_ONLY_FILES = [
-  { filename: 'backend/src/modules/crossmodel/platform/owner-questions.7397c36b.test.ts' },
+  { filename: 'backend/src/modules/digby/platform/owner-questions.7397c36b.test.ts' },
 ];
-const BACKEND_SOURCE_FILE = [{ filename: 'backend/src/modules/crossmodel/platform/owner-questions.ts' }];
+const BACKEND_SOURCE_FILE = [{ filename: 'backend/src/modules/digby/platform/owner-questions.ts' }];
 
 /** box_health rows: the fleet's real shape in the incident — every box on an OLD sha. */
 const oldBoxRows = () => [{ createdAt: new Date(), meta: { host: 'box-a', process: 'worker', sha: BOX_OLD } }];

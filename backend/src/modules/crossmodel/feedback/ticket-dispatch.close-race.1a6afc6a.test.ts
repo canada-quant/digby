@@ -137,13 +137,13 @@ const mockArchiveChat = jest.fn(async ({ chatId }: any) => {
   if (c) c.archivedAt = new Date();
   return { id: chatId, archived: true };
 });
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   sendChatMessage: jest.fn(async () => ({ queued: true })),
   archiveChat: (o: any) => mockArchiveChat(o),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (row: any) => { metricRows.push(row); },
   LOOP_METRIC_KINDS: { TICKET_DISPATCH_CLOSE_RACE: 'ticket_dispatch_close_race', TICKET_FAMILY_ROUTING: 'ticket_family_routing' },

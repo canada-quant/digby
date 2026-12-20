@@ -26,7 +26,7 @@ jest.mock('../../config/database', () => ({
 }));
 jest.mock('../../utils/logger', () => ({ __esModule: true, default: { warn: jest.fn(), info: jest.fn(), debug: jest.fn() } }));
 const mockRecordMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({ ...jest.requireActual('./platform/loop-metrics.service'), recordLoopMetric: (...a: any[]) => mockRecordMetric(...a) }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ ...jest.requireActual('../digby/platform/loop-metrics.service'), recordLoopMetric: (...a: any[]) => mockRecordMetric(...a) }));
 
 import {
   getPatienceAutoOnly, invalidatePatienceAutoOnlyCache, patienceAutoOnlyBootDefault, PATIENCE_AUTO_ONLY_KEY, PATIENCE_AUTO_ONLY_BY_KEY,
@@ -34,7 +34,7 @@ import {
   checkAnonDeepResearchQuota, reserveAnonDeepResearchQuota, deepResearchAllowance, invalidateLimitCache,
   PATIENCE_SWITCH_METRIC_KIND, parsePatienceSwitchValue,
 } from './rate-limit.service';
-import { LOOP_METRIC_KINDS } from './platform/loop-metrics.service';
+import { LOOP_METRIC_KINDS } from '../digby/platform/loop-metrics.service';
 
 const today = () => new Date().toISOString().slice(0, 10);
 

@@ -46,7 +46,7 @@ import {
   RAG_QUERY_MAX_CHARS,
   RAG_CHUNK_RENDER_CAP,
 } from '../rag.service';
-import { enrichTruncationContinuation } from '../chat-agent/chat-context';
+import { enrichTruncationContinuation } from '../../digby/chat-agent/chat-context';
 
 describe('Wave 3: parseModelJson & repairModelJson (prod DeepSeek finish=stop shapes)', () => {
   it('repairs set-style bare string inside confirmedFacts map without colon separator', () => {

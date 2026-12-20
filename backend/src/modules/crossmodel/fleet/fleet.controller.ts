@@ -71,7 +71,7 @@ class FleetController {
   /** GET /fleet/usage — account-wide spend + tokens per project for the Fleet Supervisor side panel (platform/usage-rollup.ts). */
   async getUsage(req: AuthRequest, res: Response, next: NextFunction) {
     try {
-      const { fleetUsage, supervisorUsageDisabled } = await import('../platform/usage-rollup');
+      const { fleetUsage, supervisorUsageDisabled } = await import('../../digby/platform/usage-rollup');
       if (supervisorUsageDisabled()) { res.status(404).json({ error: 'Not found' }); return; }
       // Minimal view (2026-10-16): no cost or token figures for this viewer — the panel hides itself on a 404.
       if ((await resolveViewModeForRequest(req as any)) === 'minimal') { res.status(404).json({ error: 'Not found' }); return; }

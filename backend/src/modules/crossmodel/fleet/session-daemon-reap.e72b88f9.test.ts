@@ -32,7 +32,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...args: any[]) => mockRecordLoopMetric(...args),
   LOOP_METRIC_KINDS: { INFRA_ACTION: 'infra_action', VERIFY_ENV_RED: 'verify_env_red' },
@@ -60,9 +60,9 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 const mockIsDockerAvailable = jest.fn(async () => true);
-jest.mock('../coding/container.service', () => ({ __esModule: true, isDockerAvailable: (...a: any[]) => (mockIsDockerAvailable as any)(...a) }));
-jest.mock('../coding/workspace.service', () => ({ __esModule: true, CODING_WORKSPACE_ROOT: '/app/coding-workspaces' }));
-jest.mock('../coding/credentials.service', () => ({ __esModule: true, getCredentialValueDecrypted: jest.fn(async () => null) }));
+jest.mock('../../digby/coding/container.service', () => ({ __esModule: true, isDockerAvailable: (...a: any[]) => (mockIsDockerAvailable as any)(...a) }));
+jest.mock('../../digby/coding/workspace.service', () => ({ __esModule: true, CODING_WORKSPACE_ROOT: '/app/coding-workspaces' }));
+jest.mock('../../digby/coding/credentials.service', () => ({ __esModule: true, getCredentialValueDecrypted: jest.fn(async () => null) }));
 
 let statfsBlocks = (200 * 1024 ** 3) / 4096;
 let statfsBfree = (24 * 1024 ** 3) / 4096;

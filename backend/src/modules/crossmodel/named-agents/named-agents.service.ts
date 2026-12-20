@@ -364,7 +364,7 @@ async function toDetail(row: Row, scope: Scope, access: TeamAccess = OWNER_ACCES
 
 /** Validate an admin's model pick against the instance's policy (sovereign, frontier refusal, the seat's pick set). */
 async function validatedModel(model: string, userId: string): Promise<string> {
-  const { validateChatLeadPick } = await import('../chat-agent/chat-lead-model');
+  const { validateChatLeadPick } = await import('../../digby/chat-agent/chat-lead-model');
   const verdict = await validateChatLeadPick(model, userId);
   if (!verdict.ok) {
     throw new AppError(400, verdict.message || `"${model}" is not a model this instance offers. Pick one from the list, or clear it to use the instance default.`);
@@ -484,7 +484,7 @@ export async function getNamedAgent(viewer: NamedAgentViewer, id: string): Promi
 export async function namedAgentMeta(viewer: NamedAgentViewer) {
   const scope = await scopeFor(viewer);
   const models = scope.admin
-    ? await import('../chat-agent/chat-lead-model').then((m) => m.listChatLeadOptions(scope.userId)).catch(() => [])
+    ? await import('../../digby/chat-agent/chat-lead-model').then((m) => m.listChatLeadOptions(scope.userId)).catch(() => [])
     : null;
   return {
     limits: NAMED_AGENT_LIMITS,

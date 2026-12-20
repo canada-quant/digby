@@ -23,8 +23,8 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/app-error';
 import crossModelService from '../crossmodel.service';
-import { ensureUserSpace } from '../platform/user-space.service';
-import { publishChatListEvent } from '../platform/chat-events';
+import { ensureUserSpace } from '../../digby/platform/user-space.service';
+import { publishChatListEvent } from '../../digby/platform/chat-events';
 import {
   assignMessageTimes,
   parseChatImportText,

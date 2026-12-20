@@ -59,7 +59,7 @@ function releaseIngestionSlot(): void {
 // Cohere Command-A for document synthesis (replaces Llama-3.3-70B on Fireworks).
 import { utilityChat } from '../../utils/utility-llm';
 import { scrapeUrlWithBrightData } from './mcp-search';
-import { webSearchStatus, webSearchProblemSuffix } from './platform/instance-setup';
+import { webSearchStatus, webSearchProblemSuffix } from '../digby/platform/instance-setup';
 
 // ── Text Extraction ────────────────────────────────────────────────────────────
 
@@ -505,7 +505,7 @@ export async function processDocument(documentId: string, rawText?: string): Pro
       const projectId = doc.projectId;
       void (async () => {
         try {
-          const { commitKnowledgeFile } = await import('./coding/project-workspace.service');
+          const { commitKnowledgeFile } = await import('../digby/coding/project-workspace.service');
           await commitKnowledgeFile(projectId, {
             name: doc.name, mimeType: doc.mimeType, sourceUrl: (doc as any).sourceUrl,
             text: rawTextToProcess,

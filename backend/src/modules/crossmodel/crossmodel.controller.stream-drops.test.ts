@@ -34,7 +34,7 @@ jest.mock('../../config/database', () => ({
   },
 }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {} }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null) }));
@@ -43,7 +43,7 @@ jest.mock('./langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }))
 jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: jest.fn(), generateKidStatus: jest.fn() }));
 jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: jest.fn(() => ({ action: 'agent' })),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(), chatReadAccessGranted: jest.fn(), streamAccessDeniedError: jest.fn(),
@@ -58,11 +58,11 @@ jest.mock('./rate-limit.service', () => ({
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
   getPatienceAutoOnly: jest.fn(async () => false),
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
-jest.mock('./coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
-jest.mock('./chat-agent/guest-session-run', () => ({ isGuestSessionRunActive: jest.fn(async () => false) }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
+jest.mock('../digby/coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
+jest.mock('../digby/chat-agent/guest-session-run', () => ({ isGuestSessionRunActive: jest.fn(async () => false) }));
 jest.mock('./stream-registration', () => ({
   ...jest.requireActual('./stream-registration'),
   storeRegistration: jest.fn(async () => {}), consumeRegistration: jest.fn(async () => null),
@@ -70,7 +70,7 @@ jest.mock('./stream-registration', () => ({
 }));
 
 const mockStartDetachedChatRun = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
 }));
@@ -79,7 +79,7 @@ jest.mock('./chat-agent/chat-agent.service', () => ({
 // terminal. 'agent-key' (the pre-start busy check) is idle; the started run is active.
 let emitToViewer: ((e: any) => void) | null = null;
 const mockIsRunActive = jest.fn((k: string) => k === 'run-key-1');
-jest.mock('./coding/live-runs', () => ({
+jest.mock('../digby/coding/live-runs', () => ({
   isRunActive: (k: string) => mockIsRunActive(k),
   subscribeRun: jest.fn((_k: string, emit: (e: any) => void) => { emitToViewer = emit; return () => { emitToViewer = null; }; }),
 }));
@@ -91,13 +91,13 @@ jest.mock('./attachment-resolution', () => ({
   attachmentDropAnnotation: jest.fn(() => ''),
 }));
 const mockRecordMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
-  ...jest.requireActual('./platform/loop-metrics.service'),
+jest.mock('../digby/platform/loop-metrics.service', () => ({
+  ...jest.requireActual('../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordMetric(...a),
 }));
 
 import controller from './crossmodel.controller';
-import { __resetStreamMetricThrottle } from './chat-agent/stream-drops';
+import { __resetStreamMetricThrottle } from '../digby/chat-agent/stream-drops';
 
 const SID = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
 

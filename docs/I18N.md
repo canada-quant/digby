@@ -49,7 +49,7 @@ you. That way the chat agent knows to answer in French.
 | `GET/PUT /api/crossmodel/preferences` | `locale` is read and written with the other preferences. Anything other than `en-CA` or `fr-CA` is refused with a 400. |
 | `digby_locale` cookie | One year, `SameSite=Lax`. Read by the server render. |
 | `<html lang>` | Follows the active language. |
-| Chat system prompt | For `fr-CA`, one line: reply in French unless the user writes in another language (`backend/src/modules/crossmodel/chat-agent/reply-language.ts`). |
+| Chat system prompt | For `fr-CA`, one line: reply in French unless the user writes in another language (`backend/src/modules/digby/chat-agent/reply-language.ts`). |
 
 ## How it is built (for developers)
 
@@ -192,7 +192,7 @@ layout passes an explicit list.
 | Interpolation, plurals, `useT` and `Intl` formatting | `lib/i18n/translate.test.tsx` |
 | The pickers save the preference; the provider syncs it and sets `<html lang>` | `app/crossmodel/account/LanguageSection.test.tsx` |
 | The API accepts only supported locales | `backend/src/modules/crossmodel/crossmodel.controller.preferences-locale.sec8.test.ts` |
-| The system-prompt language line | `backend/src/modules/crossmodel/chat-agent/reply-language.sec8.test.ts` |
+| The system-prompt language line | `backend/src/modules/digby/chat-agent/reply-language.sec8.test.ts` |
 
 **The pseudo-locale (`en-XA`)** turns every catalog string into accented,
 lengthened, bracketed text: "New chat" becomes « ⟦Ñéŵ çĥåţ ···⟧ ». English that

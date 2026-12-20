@@ -50,7 +50,7 @@
 
 import { plain, parseProgressFraction, plural } from './project-status.service';
 import type { ProjectStatus, ProjectTiming } from './project-status.service';
-import { progressNoteLead } from '../platform/progress-note';
+import { progressNoteLead } from '../../digby/platform/progress-note';
 
 /** "Since the last update" bullets kept (newest-first by kind priority). */
 export const PROJECT_UPDATE_MAX_CHANGES = 6;

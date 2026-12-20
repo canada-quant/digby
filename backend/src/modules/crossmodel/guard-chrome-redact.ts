@@ -38,9 +38,9 @@
  */
 
 // The supervisor harness appendix shape (pure leaf; its only import is the import-free executed-actions parser).
-import { isHarnessAppendixBlock, supervisorHarnessReceiptsDisabled } from './platform/harness-receipts';
-import { stripNoActionToolNote } from './chat-agent/no-action-note';
-import { stripUnreadStateNote } from './chat-agent/unread-state-note';
+import { isHarnessAppendixBlock, supervisorHarnessReceiptsDisabled } from '../digby/platform/harness-receipts';
+import { stripNoActionToolNote } from '../digby/chat-agent/no-action-note';
+import { stripUnreadStateNote } from '../digby/chat-agent/unread-state-note';
 
 // ── Detection patterns ─────────────────────────────────────────────────────
 

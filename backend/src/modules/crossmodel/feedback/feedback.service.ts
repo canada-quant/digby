@@ -69,8 +69,8 @@ import { DESCRIPTION_MAX, fitBumpedDescription } from './sighting-fit';
 export { fitBumpedDescription } from './sighting-fit';
 import { extractFeedbackImages, splitPackedDescription } from './feedback-images';
 import { resolveTicketFixState, type TicketFixState } from './fix-state';
-import { modelToolName } from '../coding/tool-scope';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { modelToolName } from '../../digby/coding/tool-scope';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 import { harnessSubjectRedactDisabled, isHarnessTicketContext, shapeOnlyDescription } from './harness-ticket';
 import { findIncidentTwin, incidentTwinDedupeDisabled } from './incident-twin';
 // fffacaee: the infra-alert stable-key leaf (pure extractors — no env-validating
@@ -1861,7 +1861,7 @@ export async function getFeedbackTicketById(id: string): Promise<GetFeedbackResu
   // audit 2026-10-08 W3-3: the shared heal tier — a ≥8-char suffix / prefix+suffix splice. Same scope as the
   // prefix tier above (authorization stays the caller's job — the tool layer gates on admin / ownership).
   try {
-    const { healIdRef } = await import('../platform/id-ref');
+    const { healIdRef } = await import('../../digby/platform/id-ref');
     const healed = await healIdRef(key, {
       byPrefix: async (prefix, take) => ((await prisma.userFeatureRequest.findMany({ where: { id: { startsWith: prefix } }, select: { id: true }, take })) ?? []).map((r: any) => r.id),
       bySuffix: async (suffix, take) => ((await prisma.userFeatureRequest.findMany({ where: { id: { endsWith: suffix } }, select: { id: true }, take })) ?? []).map((r: any) => r.id),

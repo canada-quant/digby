@@ -34,7 +34,7 @@
 
 import logger from '../../../utils/logger';
 import { selectBrowserDriver, selectLocalFallbackDriver, freshLocalBrowserStatus, BrowserDriverSelection } from './router';
-import { webSearchMissingOnInstance } from '../platform/instance-setup';
+import { webSearchMissingOnInstance } from '../../digby/platform/instance-setup';
 import { glmChat, GlmMessage, stripThink } from './glm-client';
 import {
   BrowserAction,

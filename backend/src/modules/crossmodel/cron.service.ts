@@ -103,7 +103,7 @@ export async function retireOrphanCronJobs(knownIds: ReadonlyArray<string>, opts
     await prisma.cronJob.deleteMany({ where: { id: { in: ids }, nextRunAt: { lt: cutoff } } });
     logger.info(`cron: retired ${ids.length} orphaned job row(s) no worker serves (overdue > ${Math.round((opts?.staleMs ?? CRON_ORPHAN_STALE_MS) / 86_400_000)} d): ${ids.join(', ')}`);
     try {
-      const m = await import('./platform/loop-metrics.service');
+      const m = await import('../digby/platform/loop-metrics.service');
       m.recordLoopMetric({
         kind: 'cron_orphan_retired',
         value: ids.length,

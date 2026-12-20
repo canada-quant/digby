@@ -74,7 +74,7 @@ import {
   buildMemoryTocBlock,
   __clearMemoryTocCacheForTests,
 } from './memory-toc.service';
-import { executeMemoryTool, MEMORY_TOOL_NAMES } from '../platform/memory-tools';
+import { executeMemoryTool, MEMORY_TOOL_NAMES } from '../../digby/platform/memory-tools';
 
 beforeEach(() => {
   jest.clearAllMocks();

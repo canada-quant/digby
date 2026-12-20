@@ -20,7 +20,7 @@
  * Pure leaf: the apply-patch planner and the limits. No env, no prisma.
  */
 
-import { planFilePatch, type AppliedHunk, type PatchHunk } from '../coding/apply-patch';
+import { planFilePatch, type AppliedHunk, type PatchHunk } from '../../digby/coding/apply-patch';
 import { NOTE_LIMITS } from './note-limits';
 
 export interface NoteEditInput {

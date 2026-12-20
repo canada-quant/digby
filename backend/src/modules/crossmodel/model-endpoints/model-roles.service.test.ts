@@ -60,7 +60,7 @@ jest.mock('../../../config/database', () => ({
   default: { userPreferences: { findUnique: (...a: any[]) => mockPrefFindUnique(...a) } },
 }));
 const mockResolveOneCodingPick = jest.fn();
-jest.mock('../coding/coding-data.service', () => ({
+jest.mock('../../digby/coding/coding-data.service', () => ({
   __esModule: true,
   resolveOneCodingPick: (...a: any[]) => mockResolveOneCodingPick(...a),
 }));
@@ -70,12 +70,12 @@ jest.mock('../coding/coding-data.service', () => ({
 // module (default: everything servable — tests override per case).
 const mockResolveProviderForRun = jest.fn();
 const mockSeatServability = jest.fn(async (..._a: any[]): Promise<{ reason: string | null; missingEnvKey?: string }> => ({ reason: null }));
-jest.mock('../coding/coding-model', () => ({
+jest.mock('../../digby/coding/coding-model', () => ({
   __esModule: true,
   // Pure helpers stay REAL: helper-completion (the non-streaming probe path)
   // needs isDeepSeekBuiltInProvider / DEEPSEEK_THINKING_OFF_EXTRA /
   // THINKING_OFF_EXTRA to shape the payload exactly as at runtime.
-  ...jest.requireActual('../coding/coding-model'),
+  ...jest.requireActual('../../digby/coding/coding-model'),
   resolveProviderForRun: (...a: any[]) => mockResolveProviderForRun(...a),
   seatServability: (...a: any[]) => mockSeatServability(...(a as [])),
 }));
@@ -87,7 +87,7 @@ const mockCountSeatFallbacks = jest.fn(async (..._a: any[]): Promise<Record<stri
 // writes ONE `seat_governance` row per governed attempt through this export —
 // the mock must carry it or the write is silently skipped in every test.
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   countSeatFallbacksByRole: (...a: any[]) => mockCountSeatFallbacks(...a),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
@@ -212,7 +212,7 @@ describe('role definitions (drift guard)', () => {
       ['deepseek-flash', 'glm-5.3', 'kimi-k2.6', 'kimi-k3', 'qwen3.6-27b', 'glm-5.3-flash', 'qwen3.6-flash'].sort(),
     );
     // …and coding-model's own list agrees (the run path resolves every seat id).
-    const { BUILT_IN_CODING_MODEL_IDS } = jest.requireActual('../coding/coding-model');
+    const { BUILT_IN_CODING_MODEL_IDS } = jest.requireActual('../../digby/coding/coding-model');
     expect([...BUILT_IN_CODING_MODEL_IDS].sort()).toEqual([...BUILT_IN_MODEL_IDS].sort());
   });
 
@@ -1621,7 +1621,7 @@ describe('assertDecisionSpecAssignable + effectivePrimarySpec (plan D/F, 2026-09
   });
 
   it('effectivePrimarySpec: the per-purpose primary from the backends row wins over the seat; no row / unknown purpose / store failure → the seat model', async () => {
-    const { clearDecisionBackendsConfigCache } = require('../platform/decision-gate-backends') as typeof import('../platform/decision-gate-backends');
+    const { clearDecisionBackendsConfigCache } = require('../../digby/platform/decision-gate-backends') as typeof import('../../digby/platform/decision-gate-backends');
     try {
       mockStoreGet.mockImplementation(async (_ns: string[], key: string) => {
         if (key === 'config') return { roles: { decision: 'deepseek-flash' } };

@@ -17,9 +17,9 @@ import { FAKE_ACCESS_TOKEN } from './__fixtures__/graph-fixtures';
 function loadSchema(env: Record<string, string | undefined>) {
   const saved: Record<string, string | undefined> = {};
   for (const k of Object.keys(env)) { saved[k] = process.env[k]; if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
-  let mod: typeof import('../coding/integration-tool-schema') | undefined;
+  let mod: typeof import('../../digby/coding/integration-tool-schema') | undefined;
   try {
-    jest.isolateModules(() => { mod = require('../coding/integration-tool-schema'); });
+    jest.isolateModules(() => { mod = require('../../digby/coding/integration-tool-schema'); });
   } finally {
     for (const k of Object.keys(saved)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
   }

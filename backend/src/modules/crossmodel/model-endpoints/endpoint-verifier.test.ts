@@ -63,7 +63,7 @@ jest.mock('../../../config/database', () => ({
 }));
 
 const mockResolveOneCodingPick = jest.fn();
-jest.mock('../coding/coding-data.service', () => ({
+jest.mock('../../digby/coding/coding-data.service', () => ({
   __esModule: true,
   resolveOneCodingPick: (...a: any[]) => mockResolveOneCodingPick(...a),
 }));
@@ -73,15 +73,15 @@ jest.mock('../coding/coding-data.service', () => ({
 // stay REAL; only the run-path resolution + servability are stubbed.
 const mockResolveProviderForRun = jest.fn();
 const mockSeatServability = jest.fn(async (..._a: any[]): Promise<{ reason: string | null; missingEnvKey?: string }> => ({ reason: null }));
-jest.mock('../coding/coding-model', () => ({
+jest.mock('../../digby/coding/coding-model', () => ({
   __esModule: true,
-  ...jest.requireActual('../coding/coding-model'),
+  ...jest.requireActual('../../digby/coding/coding-model'),
   resolveProviderForRun: (...a: any[]) => mockResolveProviderForRun(...a),
   seatServability: (...a: any[]) => mockSeatServability(...(a as [])),
 }));
 
 const mockCountSeatFallbacks = jest.fn(async (..._a: any[]): Promise<Record<string, number>> => ({}));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   countSeatFallbacksByRole: (...a: any[]) => mockCountSeatFallbacks(...a),
 }));
@@ -93,7 +93,7 @@ const mockProbeSystemOne = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: 
 // Review 3c18284e (condition 6): the runtime's LEARNED typed-decision latch, mirrored locally —
 // the verifier consults isTypedDecisionSpec + the latch arm of registryDecisionTransport.
 const mockLatchedTypedDecisionSpecs = new Set<string>();
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a),
   // Ticket 2df5ed65: verifyEndpointModel resolves the transport through the

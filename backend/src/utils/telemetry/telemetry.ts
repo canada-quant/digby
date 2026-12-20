@@ -30,7 +30,7 @@
  *     hashed unless OTEL_EXPORT_USER_IDS=true.
  */
 import os from 'os';
-import { turnCostUsd } from '../../modules/crossmodel/coding/cost';
+import { turnCostUsd } from '../../modules/digby/coding/cost';
 import { isSovereignProfile } from '../../config/model-profile';
 import { currentTraceScope, resolveTracePrivacy, runWithTraceScope, type TraceScope } from '../run-telemetry-context';
 import { destinationRefusal, EXPORT_LIMITS, readLangfuseConfig, readOtlpConfig, type EnvLike, type LangfuseConfig, type OtlpConfig } from './config';

@@ -37,13 +37,13 @@ jest.mock('../../../config/redis', () => ({
   },
 }));
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: jest.fn(async () => '') }));
-jest.mock('../platform/supervisor-state.service', () => ({ __esModule: true, getFleetLivenessSnapshot: jest.fn(async () => null) }));
+jest.mock('../../digby/platform/supervisor-state.service', () => ({ __esModule: true, getFleetLivenessSnapshot: jest.fn(async () => null) }));
 
 const AUDIT_LINE = 'Live-chat audit (last 24 h): 106 human turns · Quick lane 2';
 const mockAuditLine: jest.Mock = jest.fn(async () => AUDIT_LINE);
-jest.mock('../platform/live-chat-audit', () => ({ __esModule: true, liveChatAuditBriefingLine: (...a: any[]) => mockAuditLine(...a) }));
+jest.mock('../../digby/platform/live-chat-audit', () => ({ __esModule: true, liveChatAuditBriefingLine: (...a: any[]) => mockAuditLine(...a) }));
 const ROLLOUT_LINE = 'Decision gate (auto-rollout ON): 2 purposes moved to act';
-jest.mock('../platform/decision-gate-rollout', () => ({ __esModule: true, rolloutBriefingLine: jest.fn(async () => ROLLOUT_LINE) }));
+jest.mock('../../digby/platform/decision-gate-rollout', () => ({ __esModule: true, rolloutBriefingLine: jest.fn(async () => ROLLOUT_LINE) }));
 
 import { generateOwnerBriefing, FLEET_HEAD_AUDIT_FRESH_MS, scrubMachineArtifacts, scrubIdHusks } from './owner-briefing.service';
 

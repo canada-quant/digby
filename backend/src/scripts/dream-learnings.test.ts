@@ -13,7 +13,7 @@ import os from 'os';
 import path from 'path';
 
 const mockDreamLearnings: jest.Mock = jest.fn();
-jest.mock('../modules/crossmodel/coding/coding-memory.service', () => ({
+jest.mock('../modules/digby/coding/coding-memory.service', () => ({
   __esModule: true,
   dreamLearnings: (...a: any[]) => mockDreamLearnings(...a),
 }));

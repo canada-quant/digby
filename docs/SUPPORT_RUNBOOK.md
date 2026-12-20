@@ -65,7 +65,7 @@ git -C /opt/digby rev-parse HEAD    # DIGBY_REPO_DIR if moved
 ```
 
 `revision` is reported by `backend/src/app.ts` from `buildRevision()`
-(`backend/src/modules/crossmodel/platform/build-revision.ts`).
+(`backend/src/modules/digby/platform/build-revision.ts`).
 
 **Interpreting a disagreement — this is the part that misleads support:**
 

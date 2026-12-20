@@ -3,25 +3,25 @@ import { randomBytes } from 'crypto';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { AppError } from '../../middleware/error-handler';
-import * as platformService from './platform/platform.service';
+import * as platformService from '../digby/platform/platform.service';
 import { getProjectSettings } from './langgraph/memory.graph';
 import { normalizePatienceMode } from './types';
 import { getLatestProjectStatus } from './fleet/project-status.service';
 import { resolveViewModeForRequest } from './view/view-mode';
-import { displayParentNestingDisabled } from './platform/display-parent';
-import { isFrameworkProject, frameworkProjectRefusal } from './platform/platform.service';
+import { displayParentNestingDisabled } from '../digby/platform/display-parent';
+import { isFrameworkProject, frameworkProjectRefusal } from '../digby/platform/platform.service';
 // TICKET d3d2ac90 (owner directive 2026-11-09): the Framework surface is
 // ADMIN-ONLY. These are GENERIC project routes — they keep serving every
 // ordinary user's own projects untouched — so the gate is ROW-level: resolve
 // the row, and if it is the platform's framework project refuse a non-admin
 // instead of serializing it. Server-side is the boundary; the Management tab
 // hiding the label is only the UI half.
-import { frameworkRowRefused, isFrameworkAdmin, FRAMEWORK_ADMIN_REFUSAL_BODY } from './platform/framework-admin';
+import { frameworkRowRefused, isFrameworkAdmin, FRAMEWORK_ADMIN_REFUSAL_BODY } from '../digby/platform/framework-admin';
 // TICKET dca83b85: the framework identity ALSO comes from the pure leaf here —
 // getProject reads it on the RESPONSE shape below, and the platform.service
 // barrel can be mocked away in controller suites (the leaf cannot).
-import { isFrameworkProjectRow, instanceOwnRepoSlugSoft } from './platform/framework-project';
-import { publicBaseUrl } from './platform/instance-identity';
+import { isFrameworkProjectRow, instanceOwnRepoSlugSoft } from '../digby/platform/framework-project';
+import { publicBaseUrl } from '../digby/platform/instance-identity';
 
 /**
  * Helper: check if the user owns the project or is a member
@@ -158,7 +158,7 @@ export async function getProjectSessions(req: Request, res: Response) {
     if (!result) return res.status(404).json({ error: 'Project not found' });
     // TICKET d3d2ac90: framework lanes are admin-only — refusal BEFORE any read.
     if (refuseFrameworkRow(req, result.project)) return sendFrameworkRefusal(res);
-    const { listProjectSessions } = await import('./platform/project-sessions');
+    const { listProjectSessions } = await import('../digby/platform/project-sessions');
     const includeArchived = String(req.query.archived ?? '') === '1' || String(req.query.archived ?? '') === 'true';
     // The index is OWNER-scoped (lanes belong to the project owner's account) — a member reads the owner's rows.
     const ownerId = (result.project as any).userId ?? userId;
@@ -184,7 +184,7 @@ export async function getProjectSessions(req: Request, res: Response) {
 // /sessions (any member; the owner's rows).
 export async function getProjectUsage(req: Request, res: Response) {
   try {
-    const { projectUsage, supervisorUsageDisabled } = await import('./platform/usage-rollup');
+    const { projectUsage, supervisorUsageDisabled } = await import('../digby/platform/usage-rollup');
     if (supervisorUsageDisabled()) return res.status(404).json({ error: 'Not found' });
     // Minimal view (2026-10-16): no cost or token figures for this viewer — the panel hides itself on a 404.
     if ((await resolveViewModeForRequest(req as any)) === 'minimal') return res.status(404).json({ error: 'Not found' });
@@ -255,7 +255,7 @@ export async function getProject(req: Request, res: Response) {
     // for the whole list plus ONE memoized folder-chain lookup, and the same
     // predicate every other surface uses. This block used to restate that
     // predicate inline; a copy is how the fleet view drifted.
-    const { getChatCapabilities } = await import('./coding/coding-data.service');
+    const { getChatCapabilities } = await import('../digby/coding/coding-data.service');
     const capabilities = await getChatCapabilities(projectChats.map((c) => ({ id: c.id, projectId: id })))
       .catch(() => new Map());
     const chats = projectChats.map((chat) => {
@@ -729,7 +729,7 @@ export async function createProjectChat(req: Request, res: Response) {
     // 3217e287): a chat created in an opted-OUT project must not scaffold the
     // fleet-supervisor framework — mirrors the wildcard emission gate.
     if (result.project.supervised !== false) {
-      void import('./platform/supervisor.service')
+      void import('../digby/platform/supervisor.service')
         .then((sup) => sup.ensureFleetSupervisor(userId))
         .catch((err: any) => logger.warn(`fleet supervisor ensure failed (chat ${chat.id.slice(0, 8)}): ${err?.message}`));
     }
@@ -765,7 +765,7 @@ export async function getProjectWorkspace(req: Request, res: Response) {
     // TICKET d3d2ac90: the framework workspace (repo URL, branch, mirror path)
     // is an admin-only internal — no framework metadata in a user response.
     if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
-    const { getWorkspace } = await import('./coding/project-workspace.service');
+    const { getWorkspace } = await import('../digby/coding/project-workspace.service');
     const ws = await getWorkspace(id);
     res.json({ success: true, data: ws });
   } catch (err: any) {
@@ -800,7 +800,7 @@ export async function configureProjectWorkspace(req: Request, res: Response) {
     });
     if (!project) return res.status(404).json({ error: 'Project not found' });
     if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
-    const svc = await import('./coding/project-workspace.service');
+    const svc = await import('../digby/coding/project-workspace.service');
     const ws = await svc.configureWorkspace(id, userId, {
       repoUrl: typeof repoUrl === 'string' && repoUrl ? repoUrl : undefined,
       provider: ['github', 'git', 'local'].includes(provider) ? provider : undefined,
@@ -829,7 +829,7 @@ export async function syncProjectWorkspace(req: Request, res: Response) {
     // TICKET d3d2ac90: syncing the framework workspace commits platform knowledge
     // — admin-only, same boundary as the tab that offers the button.
     if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
-    const { syncKnowledgeToRepo } = await import('./coding/project-workspace.service');
+    const { syncKnowledgeToRepo } = await import('../digby/coding/project-workspace.service');
     const result = await syncKnowledgeToRepo(id);
     res.json({ success: true, data: result });
   } catch (err: any) {

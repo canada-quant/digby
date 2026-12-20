@@ -27,16 +27,16 @@ export type {
   AgentRunResult,
   MessagePart,
   ModelErrorKind,
-} from '../modules/crossmodel/coding/agent';
-export { runCodingAgent, FINAL_TURN_NOTICE, CHECKPOINT_TURN_NOTICE } from '../modules/crossmodel/coding/agent';
+} from '../modules/digby/coding/agent';
+export { runCodingAgent, FINAL_TURN_NOTICE, CHECKPOINT_TURN_NOTICE } from '../modules/digby/coding/agent';
 
 // The role contract + the loader (gap audit #2 — custom agents from files).
-export type { RoleDef, CodingRole } from '../modules/crossmodel/coding/roles';
-export { ROLES, type CodingRole as BuiltinCodingRole } from '../modules/crossmodel/coding/roles';
+export type { RoleDef, CodingRole } from '../modules/digby/coding/roles';
+export { ROLES, type CodingRole as BuiltinCodingRole } from '../modules/digby/coding/roles';
 export { loadCustomAgentRoles, clearCustomAgentRolesCache, type CustomAgentRole } from './roles-loader';
 
 // The tool contract.
-export type { ToolContext } from '../modules/crossmodel/coding/tools';
+export type { ToolContext } from '../modules/digby/coding/tools';
 
 // The read-only classification (gap audit #3 — parallel dispatch).
-export { isReadOnlyToolName } from '../modules/crossmodel/coding/run-read-cache';
+export { isReadOnlyToolName } from '../modules/digby/coding/run-read-cache';

@@ -38,9 +38,9 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   getProjectAccess: jest.fn(async () => null),
 }));
@@ -68,8 +68,8 @@ jest.mock('./browser-agent/session-browser-client', () => ({
 }));
 
 import { ToolCache } from './tool-executor';
-import { isWriteAckToolName, firedReplayUnsafeTool } from './chat-agent/tool-call-leak';
-import { isWriteToolName } from './chat-agent/unbacked-claim';
+import { isWriteAckToolName, firedReplayUnsafeTool } from '../digby/chat-agent/tool-call-leak';
+import { isWriteToolName } from '../digby/chat-agent/unbacked-claim';
 
 const SIGN_IN_MSG = 'Document tools need a signed-in account. Ask the user to sign in, then try again.';
 

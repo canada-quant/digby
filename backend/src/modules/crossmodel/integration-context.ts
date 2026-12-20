@@ -14,7 +14,7 @@
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 // Status copy: Digby's voice (chat-agent/status-voice.ts, 2026-10-04).
-import { STATUS } from './chat-agent/status-voice';
+import { STATUS } from '../digby/chat-agent/status-voice';
 
 export interface IntegrationContextResult {
   /** Combined integration data block for the system prompt (undefined when nothing matched). */

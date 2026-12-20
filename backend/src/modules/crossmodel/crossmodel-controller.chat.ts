@@ -5,9 +5,9 @@
 
 import { Request, Response, NextFunction } from 'express';
 import crossModelService from './crossmodel.service';
-import * as platformService from './platform/platform.service';
-import { subscribeChatEvents } from './platform/chat-events';
-import { openSSEStream } from './coding/live-runs';
+import * as platformService from '../digby/platform/platform.service';
+import { subscribeChatEvents } from '../digby/platform/chat-events';
+import { openSSEStream } from '../digby/coding/live-runs';
 // isAdminViewer = ONE admin predicate: ADMIN role, or the owner e-mail on PRODUCTION only — the inline
 // `email !== 'example-user@example.com'` checks made that address a super-admin on any open-registration
 // self-host (self-host setup hardening 2026-10-20).
@@ -25,7 +25,7 @@ import {
 import prisma from '../../config/database';
 import { isSupportedUiLocale, SUPPORTED_UI_LOCALES } from './ui-locale';
 import { updateContextAsync } from './langgraph/memory.graph';
-import { humanizeCron, projectCronOccurrences, validateCronExpr, validateTimezone } from './coding/cron-next';
+import { humanizeCron, projectCronOccurrences, validateCronExpr, validateTimezone } from '../digby/coding/cron-next';
 
 export class CrossModelChatHandlers {
   // ── User Preferences (model set) ──────────────────────────────────────────
@@ -42,7 +42,7 @@ export class CrossModelChatHandlers {
       // made THEMSELVES (context-store marker), and what does the Workspace default
       // seat resolve to right now — Account → Coding renders "Following the admin
       // seat (<model>)" when there is no explicit pick. Fail-open on both.
-      const governance = await import('./coding/seat-governance').catch(() => null);
+      const governance = await import('../digby/coding/seat-governance').catch(() => null);
       const [codingModelExplicit, codingSeatModel] = governance
         ? await Promise.all([
           governance.isCodingModelExplicit(userId, prefs?.codingModel).catch(() => false),
@@ -177,13 +177,13 @@ export class CrossModelChatHandlers {
       // so a human-turn spawn honours a non-auto choice — a stored pre-flip
       // 'ask' default that was never chosen does not cripple the user's ask.
       if (codingPermissionMode !== undefined) {
-        void import('./platform/human-spawn').then((m) => m.markPermissionModeExplicit(userId, codingPermissionMode, 'settings')).catch(() => {});
+        void import('../digby/platform/human-spawn').then((m) => m.markPermissionModeExplicit(userId, codingPermissionMode, 'settings')).catch(() => {});
       }
       // Seats govern sessions (2026-09-28): a coding model saved here is an EXPLICIT pick
       // (the marker names the stored value); '' / the schema default clears the marker so
       // the admin's Workspace default seat governs the user's sessions again.
       if (codingModel !== undefined) {
-        await import('./coding/seat-governance').then((m) => m.markCodingModelExplicit(userId, codingModel, 'settings')).catch(() => {});
+        await import('../digby/coding/seat-governance').then((m) => m.markCodingModelExplicit(userId, codingModel, 'settings')).catch(() => {});
       }
 
       // Refresh the Redis modelSet cache when it changed (see 2026-06-20 note).
@@ -562,7 +562,7 @@ export class CrossModelChatHandlers {
       if (!exists || access === 'none') return res.status(404).json({ error: 'Chat not found' });
       // Dynamic import: schedule.service pulls config/redis — the same lazy
       // boundary the other coding-module touches in this controller use.
-      const { listSchedules } = await import('./coding/schedule.service');
+      const { listSchedules } = await import('../digby/coding/schedule.service');
       return res.json({ success: true, data: { schedules: await listSchedules(chatId) } });
     } catch (error) {
       return next(error);
@@ -630,7 +630,7 @@ export class CrossModelChatHandlers {
       });
       // P5-B: the FE branches on the coding CAPABILITY (CodeSessionView vs
       // chat view) — expose it on the DTO (single chat → direct lookup).
-      const { getChatCapability } = await import('./coding/coding-data.service');
+      const { getChatCapability } = await import('../digby/coding/coding-data.service');
       const cap = await getChatCapability(chat).catch(() => null);
 
       // Minimal view (2026-10-16, view/minimal-view.ts): machinery never leaves the server for this viewer.

@@ -185,7 +185,7 @@ describe('the wiring — every degrade-forever surface consults the gate first',
   });
 
   it('F2 (review 2026-10-27): the vision upgrade consults the vision_describe seat only via an OVERRIDE — never the effective default', () => {
-    const src = read('./chat-agent/chat-agent.service.ts');
+    const src = read('../digby/chat-agent/chat-agent.service.ts');
     // The seat read is override-only (roleOverrideForRun), NOT the effective
     // model (resolveRoleModelForRun would return the built-in glm-5.3-flash on
     // every untouched instance and displace the kimi-k3 whole-turn upgrade).
@@ -201,7 +201,7 @@ describe('the wiring — every degrade-forever surface consults the gate first',
     expect(overrideGuard).toBeGreaterThan(fallbackLeg);
     expect(builtInLeg).toBeGreaterThan(overrideGuard);
     // coding-model exports the override-only helper and documents why.
-    const codingModel = read('./coding/coding-model.ts');
+    const codingModel = read('../digby/coding/coding-model.ts');
     expect(codingModel).toContain('export async function roleOverrideForRun');
   });
 

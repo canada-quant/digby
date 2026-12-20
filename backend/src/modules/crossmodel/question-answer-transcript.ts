@@ -43,7 +43,7 @@
 
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
-import { sanitizePgJson, sanitizePgText } from './chat-agent/pg-sanitize';
+import { sanitizePgJson, sanitizePgText } from '../digby/chat-agent/pg-sanitize';
 
 /** metadata.kind marker for a persisted Q&A answer row (role 'user'). */
 export const QUESTION_ANSWER_ROW_KIND = 'question_answer';

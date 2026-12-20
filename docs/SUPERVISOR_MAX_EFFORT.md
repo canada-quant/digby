@@ -3,7 +3,7 @@
 > Owner ask 2026-11-09 (fleet scope): *"Fleet Supervisor and Project Supervisor must
 > ALWAYS use the maximum reasoning effort supported by whichever model is selected for
 > those roles, including fallbacks. No decision-model or A/B path may reduce them."*
-> Canonical code: `backend/src/modules/crossmodel/coding/supervisor-max-effort.ts`
+> Canonical code: `backend/src/modules/digby/coding/supervisor-max-effort.ts`
 > (tests: `supervisor-max-effort.test.ts`; probe contract:
 > `model-endpoints/model-roles.probe-shape.test.ts`).
 

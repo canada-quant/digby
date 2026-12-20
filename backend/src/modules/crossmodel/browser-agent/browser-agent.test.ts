@@ -58,8 +58,8 @@ jest.mock('./router', () => ({
 // boundaries document-tools.test.ts does so requiring it stays hermetic.
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
-jest.mock('../coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('../coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 // Module marker — without any import/export this file would be a global script
 // and its top-level consts could collide with other script-style tests (TS2451).

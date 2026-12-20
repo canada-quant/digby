@@ -91,11 +91,11 @@ import { createHash } from 'crypto';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
-import { modelToolName } from '../coding/tool-scope';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
+import { modelToolName } from '../../digby/coding/tool-scope';
 // Supervisor OFF switch (owner 2026-09-26): a switched-off supervisor is
 // neither nudged nor auto-filed for — the sweep drops it like a paused lane.
-import { getFleetSupervisorEnabled, getProjectSupervisorsEnabled, recordSupervisorSwitchSkip } from '../platform/supervisor-switch';
+import { getFleetSupervisorEnabled, getProjectSupervisorsEnabled, recordSupervisorSwitchSkip } from '../../digby/platform/supervisor-switch';
 
 const SOURCE = 'follow-through';
 
@@ -719,8 +719,8 @@ export function renderOwnerAskTwinEscalation(projectLabel: string, pair: Answere
  * when the wake did not land).
  */
 async function sweepAnsweredAskTwins(sup: SupervisorRow, now: Date, deps: FollowThroughDeps, counters: { askTwinNudges: number; askTwinEscalations: number }): Promise<void> {
-  const list = deps.listAnsweredAsksWithOpenTwin ?? (async (chatId: string, opts: { maxAgeMs: number; now: Date }) => (await import('../platform/supervisor-state.service')).listAnsweredAsksWithOpenTwin(chatId, opts));
-  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+  const list = deps.listAnsweredAsksWithOpenTwin ?? (async (chatId: string, opts: { maxAgeMs: number; now: Date }) => (await import('../../digby/platform/supervisor-state.service')).listAnsweredAsksWithOpenTwin(chatId, opts));
+  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
   const projectMeta = sup.projectId ? { projectId: sup.projectId } : {};
   let pairs: AnsweredAskTwinLike[] = [];
   try { pairs = await list(sup.id, { maxAgeMs: OWNER_ASK_LOOKBACK_MS, now }); } catch { return; }
@@ -767,9 +767,9 @@ async function sweepAnsweredAskTwins(sup: SupervisorRow, now: Date, deps: Follow
  * note cursor. Never throws.
  */
 async function sweepOwnerAsks(sup: SupervisorRow, now: Date, deps: FollowThroughDeps, counters: { askNudges: number; askEscalations: number }): Promise<void> {
-  const list = deps.listOpenOwnerAsks ?? (async (chatId, opts) => (await import('../platform/supervisor-state.service')).listOpenOwnerAsks(chatId, opts));
-  const replied = deps.hasSupervisorReplyAfter ?? (async (chatId, at) => (await import('../platform/owner-asks')).hasSupervisorReplyAfter(chatId, at));
-  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+  const list = deps.listOpenOwnerAsks ?? (async (chatId, opts) => (await import('../../digby/platform/supervisor-state.service')).listOpenOwnerAsks(chatId, opts));
+  const replied = deps.hasSupervisorReplyAfter ?? (async (chatId, at) => (await import('../../digby/platform/owner-asks')).hasSupervisorReplyAfter(chatId, at));
+  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
   const projectMeta = sup.projectId ? { projectId: sup.projectId } : {};
   let asks: OpenOwnerAskLike[] = [];
   try { asks = await list(sup.id, { maxAgeMs: OWNER_ASK_LOOKBACK_MS, now }); } catch { return; }
@@ -1016,8 +1016,8 @@ async function sweepSupervisor(sup: SupervisorRow, now: Date, deps: FollowThroug
   }
   const due = notes.filter((n) => n.createdAt.getTime() > cursorMs && n.createdAt.getTime() <= graceCut).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   if (!due.length) return;
-  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
-  const flag = deps.flagOwnerQuestion ?? (async (i) => (await import('../platform/owner-questions')).flagOwnerQuestion(i));
+  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
+  const flag = deps.flagOwnerQuestion ?? (async (i) => (await import('../../digby/platform/owner-questions')).flagOwnerQuestion(i));
   const projectMeta = sup.projectId ? { projectId: sup.projectId } : {};
 
   for (const note of due) {

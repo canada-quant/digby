@@ -20,7 +20,7 @@ jest.mock('../cron.service', () => ({ __esModule: true, CRON_LEASE_MS: 60_000 })
 
 const mockRepoMirrorPath = jest.fn((projectId: string) => `/definitely/missing/${projectId}`);
 const mockGit = jest.fn(async (..._a: any[]): Promise<any> => ({ stdout: '', stderr: '' }));
-jest.mock('../coding/workspace.service', () => ({
+jest.mock('../../digby/coding/workspace.service', () => ({
   __esModule: true,
   repoMirrorPath: (...a: any[]) => mockRepoMirrorPath(...(a as [string])),
   git: (...a: any[]) => mockGit(...a),

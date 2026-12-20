@@ -33,7 +33,7 @@ import { storeGet, storePut } from '../memory/context-store';
 import { catalogBySpec, listChatModelCatalog, type ModelCard } from './model-catalog';
 import type { ModelRoleKey } from './model-roles.service';
 import { specIsFrontier } from './provider-class';
-import { autoPickFrontierEnabled } from '../platform/roster-policy';
+import { autoPickFrontierEnabled } from '../../digby/platform/roster-policy';
 
 export type PoolRole = 'quick' | 'lead' | 'checker' | 'colleague';
 export const POOL_ROLES: readonly PoolRole[] = ['quick', 'lead', 'checker', 'colleague'];

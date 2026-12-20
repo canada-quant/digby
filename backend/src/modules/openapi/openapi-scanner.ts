@@ -39,7 +39,7 @@
  *     a file-header route-table line (the model-endpoints/cloud-link/instances
  *     convention); else the handler identifier camelCase-split into words;
  *     else the first meaningful leading comment line.
- *   - tags:    the module directory name (modules/crossmodel/coding → "coding").
+ *   - tags:    the module directory name (modules/digby/coding → "coding").
  *   - security: inferred from middleware names in the route's ARGUMENT LIST
  *     (inline handler bodies are blanked first, so `auth: keys.auth` inside a
  *     handler is not the `auth` middleware) (authenticate → user JWT via
@@ -60,8 +60,8 @@
 
 import fs from 'fs';
 import path from 'path';
-import { isProdInstance } from '../crossmodel/platform/instance-targets';
-import { instancePublicUrl } from '../crossmodel/platform/instance-setup';
+import { isProdInstance } from '../digby/platform/instance-targets';
+import { instancePublicUrl } from '../digby/platform/instance-setup';
 
 export interface ScannedOperation {
   method: 'get' | 'post' | 'put' | 'patch' | 'delete';

@@ -71,7 +71,7 @@ process.env.GOOGLE_MCP_API_KEY = 'test-key';
 const gm = require('./google-mcp') as typeof import('./google-mcp');
 // integration-tool-schema is dependency-free by design (roles.ts and tests import
 // it without the env-dependent wrapper chain) — import the real module.
-const { INTEGRATION_TOOL_SCHEMA } = require('../coding/integration-tool-schema') as typeof import('../coding/integration-tool-schema');
+const { INTEGRATION_TOOL_SCHEMA } = require('../../digby/coding/integration-tool-schema') as typeof import('../../digby/coding/integration-tool-schema');
 
 /** The three-account shape of the filed incident (Zozo / CQL / Sunday Market). */
 const ACCOUNTS = [

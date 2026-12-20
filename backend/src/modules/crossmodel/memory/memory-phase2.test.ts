@@ -41,7 +41,7 @@ const prismaMock: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: prismaMock }));
 
 const mockMergedProjectState = jest.fn(async () => null as any);
-jest.mock('../platform/folder-inheritance', () => ({
+jest.mock('../../digby/platform/folder-inheritance', () => ({
   __esModule: true,
   getMergedProjectStoreState: (...a: any[]) => (mockMergedProjectState as any)(...a),
 }));
@@ -73,8 +73,8 @@ import {
   clearUnifiedBridgeCache,
 } from './unified-context-bridge';
 import { referencesPastConversation, searchPastChats } from './episodic.service';
-import { executeMemoryTool, MEMORY_TOOL_SCHEMA, MEMORY_TOOL_NAMES } from '../platform/memory-tools';
-import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
+import { executeMemoryTool, MEMORY_TOOL_SCHEMA, MEMORY_TOOL_NAMES } from '../../digby/platform/memory-tools';
+import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../../digby/platform/platform-tool-names';
 
 beforeEach(() => {
   jest.clearAllMocks();

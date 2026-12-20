@@ -73,7 +73,7 @@ export class CrossModelFeedbackHandlers {
       // (+ revision_material when the pill read 'updated'). Off the response
       // path — fire-and-forget, never a throw.
       if (linkedMessageId && (type === 'thumbs_up' || type === 'thumbs_down')) {
-        void import('./chat-agent/compute-policy-label-hooks')
+        void import('../digby/chat-agent/compute-policy-label-hooks')
           .then((m) => m.labelThumbsForMessage({ messageId: linkedMessageId, chatId, type, reason: reason ?? null, sessionId: chatId }))
           .catch(() => {});
       }

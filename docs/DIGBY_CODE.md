@@ -321,7 +321,7 @@ itself); the refusal also covers `delegate_parallel` legs.
 ### Worker roles (definitions, admin overrides)
 
 Each worker role is a **definition**: the nine built-ins are checked in as
-`backend/src/modules/crossmodel/coding/roles/builtin-roles.json` and validated
+`backend/src/modules/digby/coding/roles/builtin-roles.json` and validated
 at load by `roles/role-schema.ts` (zod). An invalid built-in fails boot and every
 test that imports `roles.ts`. `roles.parity.test.ts` pins the built-ins to the
 values that were hard-coded before ENG-8; a deliberate change to a built-in
@@ -649,7 +649,7 @@ across files.
 ### Language server
 
 The coding agent asks a real language server about code (ENG-13,
-`backend/src/modules/crossmodel/coding/lsp/`) instead of only searching text and
+`backend/src/modules/digby/coding/lsp/`) instead of only searching text and
 running lint / typecheck after edits.
 
 | Tool | Mutating | What it returns |
@@ -873,7 +873,7 @@ with a `[sessionId, 'your-namespace']` key; no migration needed.
 
 ## Testing
 
-Jest (ts-jest). Coding suite: `npx jest src/modules/crossmodel/coding` (from
+Jest (ts-jest). Coding suite: `npx jest src/modules/digby/coding` (from
 `backend/`). Notable specs: `roles.test.ts` (tool policies), `roles/roles.parity.test.ts`
 (built-ins identical to the pre-ENG-8 values), `roles/role-schema.test.ts` +
 `roles/coding-roles.routes.test.ts` (definition schema, ceiling, overrides),
@@ -896,7 +896,7 @@ and `../../../utils/utility-llm`.
 ## File map
 
 ```
-backend/src/modules/crossmodel/coding/
+backend/src/modules/digby/coding/
   agent.ts                    orchestrator + worker loop, delegate(_parallel), compaction hook
   roles.ts                    worker-role facade (ROLES / ROLE_TOOLS / roster)
   roles/builtin-roles.json    the nine built-in worker role definitions

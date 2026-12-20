@@ -50,8 +50,8 @@ import redisClient from '../../config/redis';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { utilityChat } from '../../utils/utility-llm';
-import { buildDateTimeBlock } from './chat-agent/datetime-block';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from './platform/loop-metrics.service';
+import { buildDateTimeBlock } from '../digby/chat-agent/datetime-block';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../digby/platform/loop-metrics.service';
 
 // ── Redis Keys ──
 const QUESTIONS_CACHE_KEY = (userId: string) => `user:suggested-questions:${userId}`;

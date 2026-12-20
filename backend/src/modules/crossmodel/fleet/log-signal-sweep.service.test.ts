@@ -128,7 +128,7 @@ jest.mock('../feedback/ticket-dispatch.service', () => ({
 // pass row's meta — capped:true / dayCap — is assertable without the real
 // buffer/flush. infra-watch.service imports LOOP_METRIC_KINDS from the same
 // module, so the mock re-exports a minimal registry with the kinds the sweep uses.
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { LOG_SIGNAL_SWEEP: 'log_signal_sweep', INFRA_ALERT: 'infra_alert' },
@@ -162,7 +162,7 @@ import {
   logSignalQuietTarget,
   type LogSignalRow,
 } from './log-signal-sweep.service';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 
 const NOW = new Date('2026-10-16T18:00:00.000Z');
 const H = 3_600_000;
@@ -1525,7 +1525,7 @@ describe('per-fingerprint adjudication suppression (0ef6794e)', () => {
   const ROW_MSG = (i: number) => `${SIGNAL_MSG}: run ${i} chat_3f2a71c0-1b2c-4d3e-9f00-aabbccddee0${i}`;
   const TITLE = logSignalTicketTitle(normalizeLogMessage(ROW_MSG(0)));
   const PREFIX = 'fc1fd22f';
-  const PIN = 'backend/src/modules/crossmodel/platform/action-verifier.log-signal-fc1fd22f.test.ts';
+  const PIN = 'backend/src/modules/digby/platform/action-verifier.log-signal-fc1fd22f.test.ts';
 
   /** The standing row's context — fc1fd22f's live shape (count 19, baseline 19, one absorbed sighting). */
   const adjudicatedCtx = (over: Record<string, unknown> = {}) => ({

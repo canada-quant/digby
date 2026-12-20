@@ -28,7 +28,7 @@
 
 import crypto from 'crypto';
 import prisma from '../../config/database';
-import { publicBaseUrl } from './platform/instance-identity';
+import { publicBaseUrl } from '../digby/platform/instance-identity';
 
 export const WEBHOOK_TOKEN_PREFIX = 'dgw_';
 /**

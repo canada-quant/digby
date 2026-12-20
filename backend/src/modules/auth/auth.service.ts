@@ -10,7 +10,7 @@ import {
 import { reserveSignupQuota, refundSignupQuota } from './signup-guard';
 import { isDenied } from './security-denylist.service';
 import { recordRegistrationAttempt, recordRegistrationBlocked } from '../../middleware/registration-signal';
-import { reservedSignupDomains } from '../crossmodel/platform/instance-identity';
+import { reservedSignupDomains } from '../digby/platform/instance-identity';
 import { hashPassword, comparePassword } from '../../utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../utils/jwt';
 import { AppError } from '../../middleware/error-handler';
@@ -25,7 +25,7 @@ import {
   selfhostAdminEmailFor,
   selfhostAdminCandidateFor,
   selfhostAdminBootstrapMode,
-} from '../crossmodel/platform/instance-setup';
+} from '../digby/platform/instance-setup';
 import logger from '../../utils/logger';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 // Prisma-only leaf (the store table): chat-keyed rows of the account's chats (2026-10-23).
@@ -90,9 +90,9 @@ function logAdminBootstrap(input: {
   // A counter next to the log line: the log is a human surface, this is the one
   // that answers "how often does a stranger bootstrap an instance?" without a
   // log dive.
-  void import('../crossmodel/platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then(async ({ recordLoopMetric }) => {
-      const { LOOP_METRIC_KINDS } = await import('../crossmodel/platform/loop-metric-kinds');
+      const { LOOP_METRIC_KINDS } = await import('../digby/platform/loop-metric-kinds');
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.SELFHOST_ADMIN_BOOTSTRAP,
         meta: {
@@ -861,7 +861,7 @@ export class AuthService {
 
     // One loop_metrics row (the auth_login_failed pattern). The dynamic import
     // keeps this service import-light; it never throws.
-    void import('../crossmodel/platform/loop-metrics.service')
+    void import('../digby/platform/loop-metrics.service')
       .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
         kind: LOOP_METRIC_KINDS.AUTH_PASSWORD_CHANGED,
         meta: { userIdHash, refreshTokensRevoked, accessCutoff: accessTokensCutOff },

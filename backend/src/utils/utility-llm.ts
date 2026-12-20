@@ -30,7 +30,7 @@
 import axios from 'axios';
 import logger from '../utils/logger';
 import { telemetryActive, traceModelCall, type ModelCallMeta } from './telemetry/telemetry';
-import { assertSovereignUrlAllowed, sovereignStrictMode } from '../modules/crossmodel/platform/sovereign-strict';
+import { assertSovereignUrlAllowed, sovereignStrictMode } from '../modules/digby/platform/sovereign-strict';
 
 // ── Primary: DeepSeek V4.1 Flash (direct API) ────────────────────────────────
 
@@ -180,7 +180,7 @@ function latchUtilityOverrideOff(status: number | undefined, msg: string): void 
   const streak = utilityOverrideStreak;
   utilityOverrideLatchUntil = Date.now() + backoffMs;
   logger.warn(`utilityChat: utility role override unreachable (${status || msg.slice(0, 120)}); skipping the override for ${backoffMs / 60000} min (streak ${streak}) — the built-in chain serves utility calls directly. Check the custom utility endpoint (Account → Admin → Endpoints → Model roles).`, { source: 'utility-override' });
-  void import('../modules/crossmodel/platform/loop-metrics.service')
+  void import('../modules/digby/platform/loop-metrics.service')
     .then((m) => m.recordLoopMetric({
       kind: m.LOOP_METRIC_KINDS.UTILITY_OVERRIDE_LATCH,
       meta: { backoffMin: backoffMs / 60000, streak, ...(typeof status === 'number' ? { status } : {}), ...(msg ? { error: msg.slice(0, 160) } : {}) },
@@ -448,7 +448,7 @@ export function utilityLLMHealthSnapshot(): UtilityLLMHealth {
 function noteUtilityChatTotalFailure(callerContext: string, lastErrors: string[] = []): void {
   consecutiveDualFailures += 1;
   const streak = consecutiveDualFailures;
-  void import('../modules/crossmodel/platform/loop-metrics.service')
+  void import('../modules/digby/platform/loop-metrics.service')
     .then((m) => m.noteUtilityLlmFailure({ streak, callerContext, lastErrors }))
     .catch(() => { /* telemetry is best-effort */ });
   const now = Date.now();
@@ -772,7 +772,7 @@ async function utilityChatUntraced(
     const { resolveRoleModel } = await import('../modules/crossmodel/model-endpoints/model-roles.service');
     const spec = await resolveRoleModel('utility');
     if (spec) {
-      const { resolveProviderForRun } = await import('../modules/crossmodel/coding/coding-model');
+      const { resolveProviderForRun } = await import('../modules/digby/coding/coding-model');
       const p = await resolveProviderForRun(spec);
       // A colon spec that silently fell back to built-ins would double-call the
       // chain below — only use the override when it actually resolved.
@@ -798,7 +798,7 @@ async function utilityChatUntraced(
         // directive to custom endpoints (tried once, latched off on a 4xx) and
         // strips closed AND unclosed <think> blocks — a default-thinking custom
         // Qwen used to hand titles/follow-ups raw reasoning or nothing at all.
-        const { postNonStreamingCompletion, extractNonStreamingAnswer } = await import('../modules/crossmodel/coding/helper-completion');
+        const { postNonStreamingCompletion, extractNonStreamingAnswer } = await import('../modules/digby/coding/helper-completion');
         // Ticket 3769b1b3 (family lane 88351f83): the override leg gets only a
         // SHARE of the caller's deadline, never all of it — see
         // utilityOverrideLegTimeout. Inheriting the full budget meant a slow
@@ -950,7 +950,7 @@ async function utilityChatUntraced(
       // stored before that gate. Straight to the safety net.
       logger.info(`utilityChat: utility_fallback (${fbSpec}) is a built-in chain leg — skipping to the DashScope safety net`);
     } else if (fbSpec) {
-      const { resolveProviderForRun } = await import('../modules/crossmodel/coding/coding-model');
+      const { resolveProviderForRun } = await import('../modules/digby/coding/coding-model');
       const p = await resolveProviderForRun(fbSpec);
       // Same guard as the override leg: a colon spec that silently fell back
       // to built-ins would double-call the chain — skip it.
@@ -963,7 +963,7 @@ async function utilityChatUntraced(
           temperature: options?.temperature ?? 0.3,
         };
         for (const k of p.omitParams ?? []) delete payload[k];
-        const { postNonStreamingCompletion, extractNonStreamingAnswer } = await import('../modules/crossmodel/coding/helper-completion');
+        const { postNonStreamingCompletion, extractNonStreamingAnswer } = await import('../modules/digby/coding/helper-completion');
         const resp = await postNonStreamingCompletion(p, payload, { timeout: options?.timeout || 20000 });
         const choice = resp.data?.choices?.[0];
         const answer = extractNonStreamingAnswer(choice);

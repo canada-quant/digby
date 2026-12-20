@@ -20,7 +20,7 @@
  */
 import crypto from 'crypto';
 import { redactUrlCredentials } from '../redact-credentials';
-import { redactInboundSecrets } from '../../modules/crossmodel/platform/secret-scan';
+import { redactInboundSecrets } from '../../modules/digby/platform/secret-scan';
 import type { TracePrivacy } from '../run-telemetry-context';
 
 export type AttrValue = string | number | boolean | Array<string | number | boolean>;

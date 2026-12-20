@@ -14,8 +14,8 @@ const src = (rel: string) => readFileSync(join(__dirname, '..', rel), 'utf8');
 
 describe('AGT-2 wiring', () => {
   it('the chat-agent finalize hands inbound runs to the reply path, beside the run_completed hook, never on a cancelled machine wake', () => {
-    const s = src('chat-agent/chat-agent.service.ts');
-    const hook = s.indexOf("import('../inbound/inbound-reply')");
+    const s = src('../digby/chat-agent/chat-agent.service.ts');
+    const hook = s.indexOf("import('../../crossmodel/inbound/inbound-reply')");
     expect(hook).toBeGreaterThan(-1);
     const block = s.lastIndexOf('if (chatId && !cancelledMachineWake) {', hook);
     expect(block).toBeGreaterThan(-1);

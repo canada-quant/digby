@@ -43,12 +43,12 @@ jest.mock('./fleet/infra-watch.service', () => ({
   adminFleetSupervisors: jest.fn(async () => []),
   deliver: jest.fn(),
 }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { LOG_SIGNAL_SWEEP: 'log_signal_sweep', INFRA_ALERT: 'infra_alert' },
 }));
-jest.mock('./platform/secret-scan', () => ({ __esModule: true, redactSecrets: (s: string) => s }));
+jest.mock('../digby/platform/secret-scan', () => ({ __esModule: true, redactSecrets: (s: string) => s }));
 jest.mock('./fleet/day-filing-budget', () => ({ __esModule: true, reserveDayFilingSlot: jest.fn(async () => true) }));
 
 import axios from 'axios';
@@ -147,7 +147,7 @@ describe('log-signal family 5ae52ca3 — designed-degradation taxonomy at the em
   });
 
   test('6d4cebff — sanitizeMessages repair is logHandled (info): the warn+ transport never persists it', async () => {
-    const { sanitizeMessages } = require('./coding/coding-model');
+    const { sanitizeMessages } = require('../digby/coding/coding-model');
     sanitizeMessages([
       { role: 'user', content: 'q' },
       { role: 'assistant', content: '' },
@@ -166,7 +166,7 @@ describe('log-signal family 5ae52ca3 — designed-degradation taxonomy at the em
     // The agent's catch (agent.ts turn-failure site) tags ONLY the status-less
     // exact-'aborted' message. The predicate is imported from the leaf the
     // agent itself uses (review F5: a local re-implementation could drift).
-    const { isStatuslessTransportAbort } = require('./coding/turn-failure-classification');
+    const { isStatuslessTransportAbort } = require('../digby/coding/turn-failure-classification');
     const { normalizeLogMessage } = require('./fleet/log-signal-sweep.service');
     // The pinned signature (f184): the status-less premature gateway close.
     expect(isStatuslessTransportAbort({ message: 'aborted' })).toBe(true);
@@ -188,7 +188,7 @@ describe('log-signal family 5ae52ca3 — designed-degradation taxonomy at the em
     // 'external' would HIDE a real owner-action-needed class, so the site is
     // left untagged on purpose — pinned here so a future pass cannot silently
     // widen the tags over it.
-    expect(typeof require('./platform/credential-gate').credentialLifted).toBe('function');
+    expect(typeof require('../digby/platform/credential-gate').credentialLifted).toBe('function');
     expect(isNonFaultLogRow({ context: { source: 'credential-gate' } })).toBe(false);
   });
 
@@ -243,7 +243,7 @@ describe('log-signal family 5ae52ca3 — designed-degradation taxonomy at the em
     // retries, and the UNTAGGED warns keep sweep-filing the owner-side
     // gateway failure (all coding seats route through llm.example.test). Pin the
     // predicate's refusal on the exact prod shapes:
-    const { isStatuslessTransportAbort } = require('./coding/turn-failure-classification');
+    const { isStatuslessTransportAbort } = require('../digby/coding/turn-failure-classification');
     // The ticket's raw shapes (502 + body, 524 + body) — both UNTAGGED:
     expect(isStatuslessTransportAbort({ message: 'Request failed with status code 502', status: 502, bodyText: '{"type":"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-502/","title":"Error 502: Bad gateway"}' })).toBe(false);
     expect(isStatuslessTransportAbort({ message: 'Request failed with status code 524', status: 524, bodyText: '{"title":"Error 524: A Timeout Occurred"}' })).toBe(false);

@@ -86,7 +86,7 @@ jest.mock('../computer-agent/vision-client', () => ({
   __esModule: true,
   visionConfigured: async () => false,
 }));
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: async () => null,
   decisionMode: () => 'off',

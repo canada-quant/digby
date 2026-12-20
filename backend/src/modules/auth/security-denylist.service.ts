@@ -339,7 +339,7 @@ async function loadSnapshot(): Promise<Snapshot | null> {
 /** Best-effort metric — imported lazily so this leaf never drags the metrics graph into a test. */
 async function recordLookupFailure(): Promise<void> {
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../crossmodel/platform/loop-metrics.service');
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../digby/platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.SECURITY_DENYLIST_LOOKUP_FAILED as any, meta: {} as any } as any);
   } catch {
     /* the warn above is the durable signal; a metric import failure is not worth a throw */

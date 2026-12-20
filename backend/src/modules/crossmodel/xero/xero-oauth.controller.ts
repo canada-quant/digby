@@ -19,7 +19,7 @@ import redisClient from '../../../config/redis';
 import { encrypt, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import logger from '../../../utils/logger';
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 
 // ── OAuth configuration ────────────────────────────────────────────────────────
 

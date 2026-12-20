@@ -36,7 +36,7 @@
  */
 
 import logger from '../../utils/logger';
-import { ProviderConfig } from './coding/coding-model';
+import { ProviderConfig } from '../digby/coding/coding-model';
 import { imageUrlPart, providerKeyMissing, seatCompletion, seatProviderChain, warnSeatFailure } from './seat-call';
 
 export const PDF_OCR_ROLE = 'pdf_ocr';

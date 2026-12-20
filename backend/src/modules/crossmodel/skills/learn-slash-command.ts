@@ -15,7 +15,7 @@
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
 import { PROCEDURAL_LIMITS, sanitizeLearningText } from '../memory/procedural-learnings.service';
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 import {
   SKILL_ROI_LIMITS,
   captureLearnSkill,

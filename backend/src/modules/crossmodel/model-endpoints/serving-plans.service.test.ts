@@ -35,7 +35,7 @@
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-at-least-32-characters-long!!';
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('../../../config/env', () => ({ env: { NODE_ENV: 'test' } }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(() => Promise.resolve()),
 }));
 
@@ -82,7 +82,7 @@ import {
   reprobeBuiltInPlanLeg,
   PLAN_PROVIDER_ENV_KEYS,
 } from './serving-plans.service';
-import { encryptValue, decryptValue } from '../coding/credentials.service';
+import { encryptValue, decryptValue } from '../../digby/coding/credentials.service';
 
 const ENV_KEY = 'ZAI_API_KEY';
 const provider = (apiKey = 'env-key-original') => ({ apiKey, envKey: ENV_KEY, label: 'Z.AI (GLM)', url: 'https://api.z.ai/api/paas/v4/chat/completions', model: 'glm-5.3' }) as any;
@@ -602,7 +602,7 @@ describe('14.5. the shared plan-quota latch (fed575f9): planRegistryQuotaHoldUnt
 // one fell through to another model and the leg never flipped.
 describe('15. the retry lane reads the FAILED PROVIDER, not a per-provider side-map', () => {
   const ZAI_1310 = 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2999-11-19 02:33:09';
-  const { recordLoopMetric } = jest.requireMock('../platform/loop-metrics.service') as { recordLoopMetric: jest.Mock };
+  const { recordLoopMetric } = jest.requireMock('../../digby/platform/loop-metrics.service') as { recordLoopMetric: jest.Mock };
   beforeEach(() => { clearRetrySkipNotes(); recordLoopMetric.mockClear(); });
 
   it('DISCRIMINATOR: another resolution of the same provider landing on direct no longer blocks the flip', async () => {
@@ -653,7 +653,7 @@ describe('15. the retry lane reads the FAILED PROVIDER, not a per-provider side-
 // even after Z.AI's rolling 5h window reset. Mirror reprobePlanRow's 30-min
 // background re-probe so rolling intra-day windows revert automatically.
 describe('16. built-in ladder 30-min auto-reprobe (intra-day recovery)', () => {
-  const { recordLoopMetric } = jest.requireMock('../platform/loop-metrics.service') as { recordLoopMetric: jest.Mock };
+  const { recordLoopMetric } = jest.requireMock('../../digby/platform/loop-metrics.service') as { recordLoopMetric: jest.Mock };
   const origFetch = global.fetch;
 
   const flushMicrotasks = async () => {

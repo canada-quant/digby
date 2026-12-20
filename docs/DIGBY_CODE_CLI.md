@@ -139,7 +139,7 @@ The paired Mac / Windows agent already "dials home", and its broker shape is reu
 - With the CLI, the person is present: approvals, Ctrl-C and "disconnect means stop" all fall out of the terminal session.
 - It does not exist on Linux, where many checkouts live.
 
-The server adapter (`backend/src/modules/crossmodel/coding/client-workspace.ts`) keeps the transport thin and isolated, so a device target can be added behind the same surface later if there is a need.
+The server adapter (`backend/src/modules/digby/coding/client-workspace.ts`) keeps the transport thin and isolated, so a device target can be added behind the same surface later if there is a need.
 
 ## Publishing
 

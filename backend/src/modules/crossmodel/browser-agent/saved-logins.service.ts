@@ -29,7 +29,7 @@ async function db(): Promise<Prisma> {
   return _db;
 }
 async function crypto() {
-  return import('../coding/credentials.service');
+  return import('../../digby/coding/credentials.service');
 }
 
 export interface SavedLoginDto {

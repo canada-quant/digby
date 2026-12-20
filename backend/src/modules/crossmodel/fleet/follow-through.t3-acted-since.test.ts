@@ -29,10 +29,10 @@ const mockRedis: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn() }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn() }));
 
 import { sweepFollowThrough, idRefsIn } from './follow-through.service';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 
 const mockMetric = recordLoopMetric as jest.Mock;
 const NOW = new Date('2026-10-06T01:12:00Z');

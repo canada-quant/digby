@@ -49,7 +49,7 @@ jest.mock('../../../config/redis', () => ({
 // The lane-send seam (dynamic import inside the dispatch service).
 const mockSendChatMessage: jest.Mock = jest.fn(async () => ({ queued: true, chatId: 'lane-1' }));
 const mockStartCodingSession: jest.Mock = jest.fn(async () => ({ id: 'batch-sess-1' }));
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   sendChatMessage: (...a: any[]) => mockSendChatMessage(...a),
   startCodingSession: (...a: any[]) => mockStartCodingSession(...a),

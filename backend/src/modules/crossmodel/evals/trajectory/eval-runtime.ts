@@ -99,7 +99,7 @@ export function protocolSideCall(messages: any[]): string | null {
   const last = Array.isArray(messages) ? messages[messages.length - 1] : null;
   if (!last || last.role !== 'user' || typeof last.content !== 'string') return null;
   try {
-    const { FINISH_RUN_NUDGE } = require('../../coding/finish-run');
+    const { FINISH_RUN_NUDGE } = require('../../../digby/coding/finish-run');
     if (FINISH_RUN_NUDGE && last.content === FINISH_RUN_NUDGE) return 'finish_run_nudge';
   } catch { /* module absent — no protocol call */ }
   return null;

@@ -17,9 +17,9 @@ const mockService = {
 };
 jest.mock('./model-endpoints.service', () => mockService);
 jest.mock('./model-roles.service', () => ({}));
-jest.mock('../platform/decision-gate-modes', () => ({}));
-jest.mock('../platform/decision-gate-readiness', () => ({}));
-jest.mock('../platform/decision-gate-backends', () => ({}));
+jest.mock('../../digby/platform/decision-gate-modes', () => ({}));
+jest.mock('../../digby/platform/decision-gate-readiness', () => ({}));
+jest.mock('../../digby/platform/decision-gate-backends', () => ({}));
 jest.mock('./endpoint-verifier', () => ({ __esModule: true, verifyEndpointModel: jest.fn() }));
 
 const mockDetect = jest.fn(async (..._a: any[]): Promise<any> => ({ endpointId: 'e1', label: 'exampleorg-litellm', detectedAt: 't', models: [] }));

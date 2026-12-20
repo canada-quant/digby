@@ -38,9 +38,9 @@ const mockPrisma: any = {
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: jest.fn(),
 }));
 

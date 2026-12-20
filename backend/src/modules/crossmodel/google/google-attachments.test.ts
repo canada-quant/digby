@@ -15,7 +15,7 @@ const mockPost = jest.fn();
 jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: any[]) => mockPost(...a) } }));
 jest.mock('../pdf-extract', () => ({ __esModule: true, extractPdfText: jest.fn() }));
 jest.mock('mammoth', () => ({ __esModule: true, extractRawText: jest.fn() }));
-jest.mock('../coding/view-image', () => ({ __esModule: true, detectImageMime: jest.fn() }));
+jest.mock('../../digby/coding/view-image', () => ({ __esModule: true, detectImageMime: jest.fn() }));
 const mockScopeRow = jest.fn();
 const mockGeneratedFileFindFirst = jest.fn();
 const mockChatFileFindFirst = jest.fn();

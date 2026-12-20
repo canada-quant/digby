@@ -27,8 +27,8 @@ import { randomUUID } from 'crypto';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { readConfirmPendingForChats } from './confirm-pending';
-import { extractReceipt, ToolReceipt, WEB_PROBE_RECEIPT_TOOLS_SET } from './coding/run-receipts';
-import { recordRunReceiptAsync } from './coding/run-receipts.service';
+import { extractReceipt, ToolReceipt, WEB_PROBE_RECEIPT_TOOLS_SET } from '../digby/coding/run-receipts';
+import { recordRunReceiptAsync } from '../digby/coding/run-receipts.service';
 import { buildApprovalPreview, extractExternalReceipt, type ApprovalPreview, type ExternalReceipt } from './action-rules/approval-preview';
 import {
   getPendingConfirmation,
@@ -37,13 +37,13 @@ import {
   recordConfirmationResult,
   resolveConfirmationIfMoot,
   resolvePendingConfirmation,
-} from './platform/pending-confirmations';
+} from '../digby/platform/pending-confirmations';
 import {
   answerOwnerQuestion,
   dismissOwnerQuestion,
   listOpenOwnerQuestionsForUser,
   resolveOwnerQuestionsForChatAnswer,
-} from './platform/owner-questions';
+} from '../digby/platform/owner-questions';
 import { persistQuestionAnswerRow } from './question-answer-transcript';
 
 /** One sidebar-poll entry — the Redis presence shape (question|approval), the
@@ -262,7 +262,7 @@ export async function confirmPendingConfirmationForOwner(
     // G09: bounded live read-back audit for supported external writes (Calendar, Gmail draft, Asana task).
     // Strictly read-only, 4s timeout, fail-soft — never blocks or breaks confirmation.
     try {
-      const { isAuditableExternalWriteTool, auditExternalWriteRecord } = await import('./chat-agent/external-record-audit');
+      const { isAuditableExternalWriteTool, auditExternalWriteRecord } = await import('../digby/chat-agent/external-record-audit');
       if (isAuditableExternalWriteTool(row.tool)) {
         const audit = await auditExternalWriteRecord({
           userId,
@@ -310,7 +310,7 @@ export async function confirmPendingConfirmationForOwner(
     // continuation round on this chat so it cannot race with or contradict
     // the action the owner just approved. Best-effort, never blocks confirm.
     if (row.chatId) {
-      await import('./chat-agent/message-queue.service')
+      await import('../digby/chat-agent/message-queue.service')
         .then((m) => m.cancelPendingContinuationsForChat(row.chatId))
         .catch(() => {});
     }
@@ -359,9 +359,9 @@ async function executeConfirmedCard(
     const { executeConfirmedNoteTool } = await import('./notes/note-tools');
     return executeConfirmedNoteTool(userId, row.chatId, row.tool, row.args);
   }
-  const { isIntegrationTool } = await import('./coding/integration-tool-schema');
+  const { isIntegrationTool } = await import('../digby/coding/integration-tool-schema');
   if (isIntegrationTool(row.tool)) {
-    const { executeIntegrationTool } = await import('./coding/coding-integrations');
+    const { executeIntegrationTool } = await import('../digby/coding/coding-integrations');
     return executeIntegrationTool(userId, row.tool, row.args, { userTurnAt: new Date(), sessionId: row.chatId });
   }
   const { isUserMcpToolName } = await import('./user-mcp/user-mcp-tools');
@@ -378,7 +378,7 @@ async function executeConfirmedCard(
     if (!plugins?.tools || !plugins.tools.names.has(row.tool)) throw new Error(`${row.tool} is no longer offered by an enabled instance plugin`);
     return plugins.tools.execute(row.tool, row.args);
   }
-  const { executeConfirmedPlatformTool } = await import('./platform/platform-tools');
+  const { executeConfirmedPlatformTool } = await import('../digby/platform/platform-tools');
   return executeConfirmedPlatformTool(
     { userId, sessionId: row.chatId, userTurnAt: new Date(), ownerBrowser: opts.ownerBrowser !== false, ownerConfirmed: true } as any,
     row.tool,
@@ -411,7 +411,7 @@ class ConfirmationsController {
       } catch { /* best-effort — the resolve below is authoritative */ }
       // Lazy import — the coding module graph is heavy + cycle-prone (the same
       // dynamic-import pattern crossmodel.controller/crossmodel.routes use).
-      const { questionSession, resolveAnswer } = await import('./coding/question-registry');
+      const { questionSession, resolveAnswer } = await import('../digby/coding/question-registry');
       // The registry keys the wait on the run's sessionId — for a chat run that
       // IS the chat id (chat-agent runSessionId). Fast path: the run lives in
       // THIS process — resolve directly.
@@ -436,8 +436,8 @@ class ConfirmationsController {
       // Redis pending key the run's awaitAnswer published, then RPUSH the
       // resolution mailbox that the run's heartbeat drains. Ownership was
       // already proven by the chat lookup above; the pending key must agree.
-      const { getQuestionPendingSession, publishQuestionResolution } = await import('./coding/session-run-lock');
-      const { markDurableResolved, loadDurablePending, currentIdForFingerprint } = await import('./coding/pending-durable');
+      const { getQuestionPendingSession, publishQuestionResolution } = await import('../digby/coding/session-run-lock');
+      const { markDurableResolved, loadDurablePending, currentIdForFingerprint } = await import('../digby/coding/pending-durable');
       const pendingSession = await getQuestionPendingSession(questionId);
       if (pendingSession !== chatId) {
         // Phase 4 durable fallback (ticket 56c994b3, user_repair_friction —
@@ -588,7 +588,7 @@ class ConfirmationsController {
       // answer endpoint, where matchAnswerToOption stamps chosenOption.
       // Tolerant seam: suites partially mock owner-questions, so a missing
       // parseStoredOptions degrades to "no options", never a 500.
-      const oqMod = await import('./platform/owner-questions').catch(() => null as any);
+      const oqMod = await import('../digby/platform/owner-questions').catch(() => null as any);
       const parseOptions: (raw: unknown) => Array<{ id: string; label: string; consequence?: string; resolves?: boolean; requiresText?: boolean }> =
         typeof oqMod?.parseStoredOptions === 'function' ? oqMod.parseStoredOptions : () => [];
       // Cost-of-delay + default-answer lines (P7 S2b) — same tolerant seam.
@@ -597,7 +597,7 @@ class ConfirmationsController {
       // Ticket 26786762: delivered-credential previews (masked, owner-scoped)
       // so the card can render a Reveal/Copy affordance per secret. Tolerant
       // seam — a missing module or table hides the affordance, never errors.
-      const oqSecrets: any = await import('./platform/owner-question-secrets').catch(() => null as any);
+      const oqSecrets: any = await import('../digby/platform/owner-question-secrets').catch(() => null as any);
       const secretPreviewsFor = async (q: any): Promise<Array<{ ordinal: number; label: string; preview: string }>> => {
         if (!oqSecrets || typeof oqSecrets.listQuestionSecretPreviews !== 'function') return [];
         try { return await oqSecrets.listQuestionSecretPreviews(prisma, userId, q.id); } catch { return []; }
@@ -816,7 +816,7 @@ class ConfirmationsController {
       const id = String(req.params.id || '');
       const ordinal = parseInt(String(req.params.ordinal || ''), 10);
       if (!Number.isFinite(ordinal) || ordinal < 1) return res.status(400).json({ error: 'Bad ordinal' });
-      const oqSecrets: any = await import('./platform/owner-question-secrets').catch(() => null as any);
+      const oqSecrets: any = await import('../digby/platform/owner-question-secrets').catch(() => null as any);
       if (!oqSecrets || typeof oqSecrets.revealQuestionSecret !== 'function') {
         return res.status(404).json({ error: 'Not found' });
       }

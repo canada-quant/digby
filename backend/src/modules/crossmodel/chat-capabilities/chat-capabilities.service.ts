@@ -576,7 +576,7 @@ async function pauseBackground(ctx: Ctx): Promise<void> {
   }
   const rows = await prisma.chatSchedule.findMany({ where: { sessionId: ctx.chat.id, userId: ctx.userId, enabled: true }, select: { id: true }, take: 50 }) as Array<{ id: string }>;
   if (!rows.length) throw new AppError(409, 'Nothing is running in the background for this chat.');
-  const platform = await import('../platform/platform.service');
+  const platform = await import('../../digby/platform/platform.service');
   const paused: string[] = [];
   for (const r of rows) {
     try {
@@ -599,7 +599,7 @@ async function resumeBackground(ctx: Ctx): Promise<void> {
   const state = await readState(ctx.chat.id);
   const ids = state.pausedScheduleIds ?? [];
   if (ids.length) {
-    const platform = await import('../platform/platform.service');
+    const platform = await import('../../digby/platform/platform.service');
     for (const id of ids) {
       // A schedule removed meanwhile (or one that ran out) stays as it is.
       await platform.setChatScheduleEnabled({ userId: ctx.userId, chatId: ctx.chat.id, scheduleId: id, enabled: true })

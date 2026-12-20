@@ -30,7 +30,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/app-error';
 import { sendDigbyEmail } from '../email/digby-email.service';
-import { instancePublicUrl } from '../platform/instance-setup';
+import { instancePublicUrl } from '../../digby/platform/instance-setup';
 
 /** How long a verification link stays usable. */
 export const VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;

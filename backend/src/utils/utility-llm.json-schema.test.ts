@@ -38,9 +38,9 @@ jest.mock('../modules/crossmodel/model-endpoints/model-roles.service', () => ({
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...(a as [])),
   resolveRoleFallback: (key: string) => mockResolveRoleModel(key === 'utility' ? 'utility_fallback' : key),
 }));
-jest.mock('../modules/crossmodel/coding/coding-model', () => ({
+jest.mock('../modules/digby/coding/coding-model', () => ({
   __esModule: true,
-  ...jest.requireActual('../modules/crossmodel/coding/coding-model'),
+  ...jest.requireActual('../modules/digby/coding/coding-model'),
   resolveProviderForRun: jest.fn(),
 }));
 

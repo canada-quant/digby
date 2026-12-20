@@ -31,7 +31,7 @@
  */
 
 import { assistantGroupForTool, normalizeAssistantToolGroups, ASSISTANT_TOOL_GROUPS } from '../../assistants/assistant-tools';
-import { INTEGRATION_WRITE_TOOL_NAMES, isIntegrationTool } from '../../coding/integration-tool-schema';
+import { INTEGRATION_WRITE_TOOL_NAMES, isIntegrationTool } from '../../../digby/coding/integration-tool-schema';
 import { evaluateActionRules, summarizeRuleGovernedCall } from '../../action-rules/action-gate';
 import {
   BOT_APPS, BOT_TOOLS, IDENTITY_APPS, OWNER_MODE_UNAVAILABLE, isIdentityApp, normalizeAppIdentities,
@@ -162,12 +162,12 @@ export interface TeamIdentityDeps {
 
 export const defaultTeamIdentityDeps: TeamIdentityDeps = {
   async executeAs(userId, tool, args, ctx) {
-    const { executeIntegrationTool } = await import('../../coding/coding-integrations');
+    const { executeIntegrationTool } = await import('../../../digby/coding/coding-integrations');
     // No userTurnAt: a read on the owner's account is not the owner's turn (sends would refuse anyway).
     return executeIntegrationTool(userId, tool, args, { sessionId: ctx.sessionId });
   },
   async stage(input) {
-    const { registerPendingConfirmation } = await import('../../platform/pending-confirmations');
+    const { registerPendingConfirmation } = await import('../../../digby/platform/pending-confirmations');
     const r = await registerPendingConfirmation(input);
     return { confirmationId: r.confirmationId, expiresAt: r.expiresAt };
   },

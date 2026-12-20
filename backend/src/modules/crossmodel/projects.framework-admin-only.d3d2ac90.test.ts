@@ -49,7 +49,7 @@ jest.mock('../../config/redis', () => ({
 // The instance's own-repo resolution reads DIGBY_INSTANCE / SELF_REPO; stub the
 // pure resolution (same contract as the real leaf) so identity is deterministic
 // in the test sandbox: a row matching SELF_REPO IS the framework row.
-jest.mock('./platform/instance-targets', () => ({
+jest.mock('../digby/platform/instance-targets', () => ({
   __esModule: true,
   isProdInstance: () => false,
   PROD_REPO: 'example-org/crossmodel',
@@ -81,8 +81,8 @@ jest.mock('./view/view-mode', () => {
 });
 
 // Module-boundary mocks for everything the handlers reach beyond the gate.
-jest.mock('./platform/platform.service', () => {
-  const actual = jest.requireActual('./platform/platform.service');
+jest.mock('../digby/platform/platform.service', () => {
+  const actual = jest.requireActual('../digby/platform/platform.service');
   return {
     __esModule: true,
     ...actual,
@@ -94,7 +94,7 @@ jest.mock('./langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false, codingModel: null })),
 }));
-jest.mock('./platform/folder-inheritance', () => ({
+jest.mock('../digby/platform/folder-inheritance', () => ({
   __esModule: true,
   getNearestWorkspaceFolder: jest.fn(async () => null),
 }));
@@ -102,7 +102,7 @@ jest.mock('./fleet/project-status.service', () => ({
   __esModule: true,
   getLatestProjectStatus: jest.fn(async () => null),
 }));
-jest.mock('./platform/project-sessions', () => ({
+jest.mock('../digby/platform/project-sessions', () => ({
   __esModule: true,
   listProjectSessions: jest.fn(async () => ({ sessions: [] })),
 }));
@@ -262,7 +262,7 @@ describe('d3d2ac90 — ordinary users keep their own project routes (no regressi
   });
 
   it('GET /projects (folder tree) passes the caller\'s admin flag through', async () => {
-    const platformService: any = await import('./platform/platform.service');
+    const platformService: any = await import('../digby/platform/platform.service');
     const { listProjects } = await import('./projects.controller');
     const r = res();
     await listProjects({ user: USER, query: {} } as any, r);

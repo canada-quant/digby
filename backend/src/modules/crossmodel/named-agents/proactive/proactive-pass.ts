@@ -162,7 +162,7 @@ async function withContentWithheld<T>(fn: () => Promise<T>): Promise<T> {
 async function allowedAgentModel(spec: string | null, ownerId: string): Promise<string | null> {
   if (!spec) return null;
   try {
-    const { validateChatLeadPick, chatLeadRunRefusal } = await import('../../chat-agent/chat-lead-model');
+    const { validateChatLeadPick, chatLeadRunRefusal } = await import('../../../digby/chat-agent/chat-lead-model');
     const v = await validateChatLeadPick(spec, ownerId);
     if (!v.ok) return null;
     return (await chatLeadRunRefusal(v.spec, ownerId)) ? null : v.spec;
@@ -175,9 +175,9 @@ async function allowedAgentModel(spec: string | null, ownerId: string): Promise<
 async function recordPassSpend(chatId: string, p: { model: string; spec?: string }, promptChars: number, answerChars: number, trigger: PassTrigger): Promise<void> {
   try {
     const [{ estimateTurnUsage, turnCostUsd }, { recordRunSpend }, { spendModelKey }] = await Promise.all([
-      import('../../coding/cost'),
-      import('../../platform/loop-metrics.service'),
-      import('../../coding/coding-model'),
+      import('../../../digby/coding/cost'),
+      import('../../../digby/platform/loop-metrics.service'),
+      import('../../../digby/coding/coding-model'),
     ]);
     const usage = estimateTurnUsage(promptChars, answerChars);
     const costUsd = turnCostUsd(p.model, usage);
@@ -195,7 +195,7 @@ async function recordPassSpend(chatId: string, p: { model: string; spec?: string
 /** Production model: the agent's model, else the Digby lead seat's chain, first answer wins. */
 export const defaultScanModel: ScanModel = async (messages, ctx) => {
   const seat = await import('../../seat-call');
-  const { resolveProviderForRun } = await import('../../coding/coding-model');
+  const { resolveProviderForRun } = await import('../../../digby/coding/coding-model');
   const chain: any[] = [];
   const agentSpec = await allowedAgentModel(ctx.agentModel, ctx.ownerId);
   if (agentSpec) {

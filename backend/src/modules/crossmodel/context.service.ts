@@ -34,9 +34,9 @@ import { filterFactsByRelevance } from './memory-relevance';
 import { syncUserFactRows, deleteAllFactRows } from './memory/user-facts.service';
 import { recordMemoryMutation, countVisibleFacts, MemoryMutationSource } from './memory/memory-audit';
 import { recordFactVersions, purgeAllFactVersions } from './memory/fact-versions';
-import { getActivePendingForSession } from './platform/pending-confirmations';
+import { getActivePendingForSession } from '../digby/platform/pending-confirmations';
 import { redactGuardChromeMessage } from './guard-chrome-redact';
-import { EMPTY_RUN_FALLBACK_NOTE } from './coding/harness-error-notes';
+import { EMPTY_RUN_FALLBACK_NOTE } from '../digby/coding/harness-error-notes';
 import { canReadProjectMemory } from './memory/memory-access';
 import { stripPgUnsafe, pgSafeDeep } from './memory/text-utils';
 
@@ -900,7 +900,7 @@ return an empty object {}. Example: {"name": "Paul", "location": "Vancouver, Can
       // new user's hidden user-space project. Best-effort — ensureUserSpace
       // never throws; a null result leaves the chat unfiled (the migration
       // itself must not fail over a user-space hiccup).
-      const { ensureUserSpace } = await import('./platform/user-space.service');
+      const { ensureUserSpace } = await import('../digby/platform/user-space.service');
       const userSpace = await ensureUserSpace(userId);
       const baseTime = new Date();
       // Wave-10 P1: wrap chat creation + message insertion in one DB transaction so

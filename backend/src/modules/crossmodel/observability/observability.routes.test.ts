@@ -10,7 +10,7 @@
  * isAdminViewer with only its env-dependent instance check stubbed (the
  * org-admin.routes.test.ts idiom); a bare express app + listen(0).
  */
-jest.mock('../platform/instance-targets', () => ({
+jest.mock('../../digby/platform/instance-targets', () => ({
   __esModule: true,
   isProdInstance: () => false, // self-host posture: the ADMIN role is the only authority
 }));

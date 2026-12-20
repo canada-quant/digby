@@ -44,8 +44,8 @@ import { ContextService } from './context.service';
 import {
   CONFIRMATION_TTL_MS,
   registerPendingConfirmation,
-} from './platform/pending-confirmations';
-import { createPendingConfirmationTable } from './platform/pending-confirmations.testkit';
+} from '../digby/platform/pending-confirmations';
+import { createPendingConfirmationTable } from '../digby/platform/pending-confirmations.testkit';
 
 const mockConfirmations = createPendingConfirmationTable();
 

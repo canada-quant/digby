@@ -19,7 +19,7 @@ import { isNonDeployingChange } from './deploy-inputs';
 describe('fleet-telemetry non-deploying delta classification', () => {
   it('marks backend test-only delta as expected + nonDeploying:true', () => {
     const v = classifyWorkerLag([
-      { filename: 'backend/src/modules/crossmodel/platform/sample.test.ts' },
+      { filename: 'backend/src/modules/digby/platform/sample.test.ts' },
     ]);
     expect(v.kind).toBe('expected');
     expect(v.nonDeploying).toBe(true);
@@ -53,7 +53,7 @@ describe('fleet-telemetry non-deploying delta classification', () => {
   });
 
   it('readDeployPicture reports "Effectively current with main head" when all off-head boxes have nonDeploying deltas', () => {
-    const v = classifyWorkerLag([{ filename: 'backend/src/modules/crossmodel/platform/foo.test.ts' }]);
+    const v = classifyWorkerLag([{ filename: 'backend/src/modules/digby/platform/foo.test.ts' }]);
     const pic = readDeployPicture(
       { sha: '33334444' },
       [{ id: 1001, sha: '33334444', title: 'test-only commit', status: 'completed', conclusion: 'success', createdAt: '2026-11-23T22:51:47Z', updatedAt: '2026-11-23T23:07:48Z', url: 'https://example.com/runs/1001' }],

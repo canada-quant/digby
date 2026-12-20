@@ -316,7 +316,7 @@ describe('seam pins (executor passthrough + schema)', () => {
   const read = (rel: string) => require('fs').readFileSync(require('path').join(__dirname, rel), 'utf8');
 
   it('coding-integrations passes limit/offset through with != null (limit:0 must survive — truthiness checks killed count-only)', () => {
-    const src = read('../coding/coding-integrations.ts');
+    const src = read('../../digby/coding/coding-integrations.ts');
     const line = src.split('\n').find((l: string) => l.includes("case 'plaid_get_transactions'"));
     expect(line).toBeDefined();
     expect(line).toContain('args.days != null ? Number(args.days) : undefined');
@@ -328,7 +328,7 @@ describe('seam pins (executor passthrough + schema)', () => {
   });
 
   it('the tool schema advertises offset, limit and the count-only escape hatch', () => {
-    const src = read('../coding/integration-tool-schema.ts');
+    const src = read('../../digby/coding/integration-tool-schema.ts');
     const block = src.slice(src.indexOf("'plaid_get_transactions'"), src.indexOf("'plaid_get_transactions'") + 1200);
     expect(block).toContain('offset');
     expect(block).toContain('limit');

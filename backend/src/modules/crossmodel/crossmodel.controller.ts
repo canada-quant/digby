@@ -32,7 +32,7 @@ import {
 } from './rate-limit.service';
 // Supervisor OFF switch (owner 2026-09-26): the two admin-only SystemSettings
 // ride the generic PUT /admin/settings/:key with validation + audit + telemetry.
-import { getSupervisorSwitchState, isSupervisorSwitchKey, parseSwitchValue, setSupervisorSwitch } from './platform/supervisor-switch';
+import { getSupervisorSwitchState, isSupervisorSwitchKey, parseSwitchValue, setSupervisorSwitch } from '../digby/platform/supervisor-switch';
 
 // The interface of the same name below types the handler groups that mixinHandlerGroups copies onto this
 // prototype at module load (it throws on a duplicate method), so the declaration merge is intentional.
@@ -105,7 +105,7 @@ export class CrossModelController {
       // Rollout self-governance (2026-09-27): the automaton's switch read through
       // the generic path drops its 60 s cache too (PUT /admin/model-roles/decision-rollout is the audited path).
       if (key === 'decision_gate_auto_rollout') {
-        try { (await import('./platform/decision-gate-rollout')).invalidateRolloutSettingCache(); } catch { /* fail-open */ }
+        try { (await import('../digby/platform/decision-gate-rollout')).invalidateRolloutSettingCache(); } catch { /* fail-open */ }
       }
 
       // The generic path names the admin too (audit 2026-09-26: the 20:35Z

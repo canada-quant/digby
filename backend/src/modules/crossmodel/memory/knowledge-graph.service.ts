@@ -18,7 +18,7 @@
 import * as crypto from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 import { ownedProjectIds } from './memory-access';
 import { guardCreateIndexSql, guardCreateTableSql, PG_INDEX_EXISTS_SQL } from './ddl-guard';
 import { sanitizeUserFactLine } from './user-facts-sanitize';

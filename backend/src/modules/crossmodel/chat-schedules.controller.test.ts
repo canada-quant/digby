@@ -33,7 +33,7 @@ jest.mock('./crossmodel.service', () => ({
 
 // The ONE live data seam — dynamically imported by the handler.
 const mockListSchedules: jest.Mock = jest.fn();
-jest.mock('./coding/schedule.service', () => ({
+jest.mock('../digby/coding/schedule.service', () => ({
   __esModule: true,
   listSchedules: (...a: any[]) => mockListSchedules(...a),
 }));
@@ -43,12 +43,12 @@ jest.mock('./coding/schedule.service', () => ({
 // semantics live (and are pinned) in platform.service / schedule.service.
 const mockCancelChatSchedule: jest.Mock = jest.fn();
 const mockSetChatScheduleEnabled: jest.Mock = jest.fn();
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   cancelChatSchedule: (...a: any[]) => mockCancelChatSchedule(...a),
   setChatScheduleEnabled: (...a: any[]) => mockSetChatScheduleEnabled(...a),
 }));
-jest.mock('./platform/auto-router', () => ({ __esModule: true, routeMessageHeuristic: jest.fn() }));
+jest.mock('../digby/platform/auto-router', () => ({ __esModule: true, routeMessageHeuristic: jest.fn() }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn() }));
@@ -61,7 +61,7 @@ jest.mock('./integrations/qwen-kid.integration', () => ({
 }));
 jest.mock('./mcp-search', () => ({ __esModule: true, searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ __esModule: true, runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   __esModule: true,
   decideChatGate: jest.fn(),
   mapAttachmentForAgent: jest.fn(),

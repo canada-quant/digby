@@ -96,7 +96,7 @@ jest.mock('../microsoft/microsoft-graph', () => ({
   runMicrosoftWrite: (...args: unknown[]) => mockRunMicrosoftWrite(...args),
   runMicrosoftRead: jest.fn(),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { GOOGLE_WRITE_TOOL: 'google_write_tool' },
 }));
@@ -111,7 +111,7 @@ import {
   normalizeDraftSubject,
   recordStagedDraftBaseline,
 } from './writing-style-calibration';
-import { executeIntegrationTool } from '../coding/coding-integrations';
+import { executeIntegrationTool } from '../../digby/coding/coding-integrations';
 
 const ALICE = 'aaaaaaaa-0000-4000-8000-000000000001';
 

@@ -32,7 +32,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: unknown[]) => (mockResolveRegistryModel as any)(...a),
 }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { RAG_EMBED_CALL: 'rag_embed_call', RAG_RERANK_CALL: 'rag_rerank_call' },

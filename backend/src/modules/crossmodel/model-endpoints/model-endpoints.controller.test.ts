@@ -35,13 +35,13 @@ const mockDecisionModes = {
   getDecisionModeConfig: jest.fn(async () => ({ purposes: [], gateDisabled: false })),
   updateDecisionModes: jest.fn(async () => ({ purposes: [], gateDisabled: false })),
 };
-jest.mock('../platform/decision-gate-modes', () => mockDecisionModes);
+jest.mock('../../digby/platform/decision-gate-modes', () => mockDecisionModes);
 
 // Flip-readiness stamp (E1, 2026-09-25) — read-only, same admin gate.
 const mockDecisionReadiness = {
   getDecisionReadinessView: jest.fn(async () => ({ purposes: null, stampedAt: null, bars: { minLabels: 200 }, stampDisabled: false, howTo: 'x' })),
 };
-jest.mock('../platform/decision-gate-readiness', () => mockDecisionReadiness);
+jest.mock('../../digby/platform/decision-gate-readiness', () => mockDecisionReadiness);
 
 // DOI-17 (2026-09-28): the readiness GET composes the answering process's
 // 401/403 auth-latch view from the gate core; mocked like its siblings (the
@@ -57,7 +57,7 @@ const mockDecisionGate = {
   clearTypedDecisionLatch: jest.fn(),
   clearDecisionBackendCache: jest.fn(),
 };
-jest.mock('../platform/decision-gate', () => mockDecisionGate);
+jest.mock('../../digby/platform/decision-gate', () => mockDecisionGate);
 
 // Per-purpose primary + challenger backends (open-weight decision-model plan
 // C/F, 2026-09-26) — same admin gate; the module boots loop-metrics/env lazily,
@@ -69,7 +69,7 @@ const mockDecisionBackends = {
   // Integration seam (b): the controller hands this to the modes GET / PUT as `primarySpecFor`.
   resolveEffectivePrimarySpec: jest.fn(async (_purpose: string) => 'jev'),
 };
-jest.mock('../platform/decision-gate-backends', () => mockDecisionBackends);
+jest.mock('../../digby/platform/decision-gate-backends', () => mockDecisionBackends);
 
 // The verify handler's parse battery (2026-09-15). MUST be mocked: the real
 // module eagerly imports model-roles.service's UNBOUNDED graph (error-handler
@@ -96,7 +96,7 @@ jest.mock('./auto-pools.service', () => mockAutoPools);
 const mockCatalog = { listChatModelCatalog: jest.fn(async () => [{ spec: 'exampleorg:tt-qwen3.8-27b' }]) };
 jest.mock('./model-catalog', () => mockCatalog);
 // roster 2026-10-06 C-1: the GET carries the auto-pick policy.
-jest.mock('../platform/roster-policy', () => ({ __esModule: true, autoPickPolicy: jest.fn(async () => 'all') }));
+jest.mock('../../digby/platform/roster-policy', () => ({ __esModule: true, autoPickPolicy: jest.fn(async () => 'all') }));
 // F2 (2026-10-06 late): the reflection council's frontier list + default — same admin gate; loaded lazily.
 const councilView = { config: { models: ['exampleorg:api-xai-grok-5'] }, candidates: [{ spec: 'exampleorg:api-xai-grok-5', family: 'grok', tier: 'standard', priceIn: null, priceOut: null }], defaults: ['exampleorg:api-xai-grok-5'], source: 'admin', dropped: [] };
 const mockCouncil = {

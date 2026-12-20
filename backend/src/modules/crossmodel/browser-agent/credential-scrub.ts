@@ -23,7 +23,7 @@
  * LEAF: imports only the secret-scan leaf (no config/env, no prisma).
  */
 
-import { redactSecrets } from '../platform/secret-scan';
+import { redactSecrets } from '../../digby/platform/secret-scan';
 
 /** What replaces a known credential value. */
 export const CREDENTIAL_MASK = '[credential]';

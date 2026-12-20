@@ -41,7 +41,7 @@ import jwt from 'jsonwebtoken';
 import prisma from '../config/database';
 import { env } from '../config/env';
 import logger from '../utils/logger';
-import { decryptValue, encryptValue } from '../modules/crossmodel/coding/credentials.service';
+import { decryptValue, encryptValue } from '../modules/digby/coding/credentials.service';
 import { TUNNEL_PATH } from '../relay/relay-core';
 
 const PING_INTERVAL_MS = 30_000;

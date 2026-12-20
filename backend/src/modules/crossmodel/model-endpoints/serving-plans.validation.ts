@@ -11,7 +11,7 @@ import { z } from 'zod';
 // would drag credentials.service → config/database → config/env into the
 // light-mocked validation suites, and config/env process.exit(1)s a Jest
 // worker. The leaf is the single source of truth for the env-key set.
-import { PLAN_PROVIDER_ENV_KEYS } from '../coding/serving-plans-hook';
+import { PLAN_PROVIDER_ENV_KEYS } from '../../digby/coding/serving-plans-hook';
 
 const envKeyEnum = z.enum(PLAN_PROVIDER_ENV_KEYS as [string, ...string[]]);
 

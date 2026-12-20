@@ -22,7 +22,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: require('./shared-chats.testkit').fakeDb }));
 jest.mock('../../../config/env', () => ({ __esModule: true, env: { NODE_ENV: 'test' } }));
-jest.mock('../platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('../context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('../integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('../upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn() }));
@@ -37,18 +37,18 @@ jest.mock('../rate-limit.service', () => ({
   checkDeepResearchQuota: jest.fn(), reserveDeepResearchQuota: jest.fn(), getDeepResearchDailyLimit: jest.fn(),
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
 }));
-jest.mock('../coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ codeCapable: false, hasWorkspaceState: false, workspaceReady: false })) }));
-jest.mock('../chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('../chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
-jest.mock('../coding/schedule.service', () => ({ listSchedules: jest.fn(async () => []) }));
-jest.mock('../chat-agent/queue-controls', () => ({ listUserQueue: jest.fn(async () => []) }));
-jest.mock('../platform/chat-events', () => ({ publishChatListEvent: jest.fn() }));
+jest.mock('../../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ codeCapable: false, hasWorkspaceState: false, workspaceReady: false })) }));
+jest.mock('../../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../../digby/chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
+jest.mock('../../digby/coding/schedule.service', () => ({ listSchedules: jest.fn(async () => []) }));
+jest.mock('../../digby/chat-agent/queue-controls', () => ({ listUserQueue: jest.fn(async () => []) }));
+jest.mock('../../digby/platform/chat-events', () => ({ publishChatListEvent: jest.fn() }));
 jest.mock('../push/web-push-notify', () => ({ notifyWebPushLazy: jest.fn() }));
 
 import crossModelService from '../crossmodel.service';
 import controller from '../crossmodel.controller';
-import { startLiveRun, endLiveRun } from '../coding/live-runs';
-import { chatRunKey } from '../chat-agent/chat-agent.service';
+import { startLiveRun, endLiveRun } from '../../digby/coding/live-runs';
+import { chatRunKey } from '../../digby/chat-agent/chat-agent.service';
 import { removeChatMember } from './chat-members.service';
 import { createOrReactivateChatShareLink } from '../sharing.service';
 import { __resetChatRoomForTests, __setChatRoomDepsForTests, localMemberConnectionCount } from './chat-room';

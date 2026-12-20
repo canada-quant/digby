@@ -32,11 +32,11 @@ import {
   resolveRoleModelForRun,
   resolveRoleFallbackForRun,
   seatServability,
-} from './coding/coding-model';
-import { postNonStreamingCompletion, stripLeadingThink, isCustomEndpoint } from './coding/helper-completion';
-import { isProviderPlanWindowQuota } from './coding/provider-quota';
-import { servingPlanNoteFailure, servingPlanNoteRegistryQuota } from './coding/serving-plans-hook';
-import { isExternalThirdPartyVendorUrl, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
+} from '../digby/coding/coding-model';
+import { postNonStreamingCompletion, stripLeadingThink, isCustomEndpoint } from '../digby/coding/helper-completion';
+import { isProviderPlanWindowQuota } from '../digby/coding/provider-quota';
+import { servingPlanNoteFailure, servingPlanNoteRegistryQuota } from '../digby/coding/serving-plans-hook';
+import { isExternalThirdPartyVendorUrl, sovereignStrictMode, sovereignStrictRefusalMessage } from '../digby/platform/sovereign-strict';
 
 export interface ResolvedSeat {
   role: string;
@@ -305,7 +305,7 @@ export async function seatCallWithChain<T>(
       logger.warn(`${seat.role} seat: ${from.model} (${from.label}) failed — ${describeSeatError(last)} — trying ${p.model} (${p.label})`, { source: 'seat-call' });
       try {
         const value = await call(p);
-        void import('./platform/loop-metrics.service')
+        void import('../digby/platform/loop-metrics.service')
           .then(m => m.noteSeatFallback({ role: seat.role, from: seat.spec, to: p.spec ?? p.model, reason: reason.slice(0, 200), status: 'recovered', caller: opts?.caller ?? seat.role, ...(typeof first?.response?.status === 'number' ? { httpStatus: first.response.status } : {}) }))
           .catch(() => { /* telemetry only */ });
         return { value, provider: p, movedFrom: { model: seat.provider.model, label: seat.provider.label, reason } };

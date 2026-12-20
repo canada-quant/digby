@@ -38,7 +38,7 @@ import { extractPdfText } from './pdf-extract';
 // touching any partial-factory mock contract on this module (module-mock rule).
 import { serpProviderErrorDetail, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
 import { unwrapSerpJsonText } from './serp-redirects';
-import { isProdInstance } from './platform/instance-targets';
+import { isProdInstance } from '../digby/platform/instance-targets';
 // Shared guarded-fetch leaf: the untrusted PDF retrieval path must never be a
 // bare axios.get. A pure leaf (node builtins + axios only), so this module's
 // partial-mock contract stays intact and coding/web-pipe.ts shares the same
@@ -521,7 +521,7 @@ export function adaptiveHedgePlan(toolName: string, baseHedgeMs: number, shared?
 }
 
 function recordWebFetchPath(toolName: string, meta: Record<string, unknown>, ms: number): void {
-  void import('./platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then((m) => m.recordLoopMetric({ kind: 'web_fetch_path', value: ms, meta: { tool: toolName, ...meta } }))
     .catch(() => {});
 }
@@ -571,7 +571,7 @@ function ladderMeta(directMiss?: DirectMissInfo): Record<string, unknown> {
  * its noise floor — is byte-for-byte unchanged.
  */
 function recordSerpResume(toolName: string, meta: Record<string, unknown>, ms: number): void {
-  void import('./platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then((m) => m.recordLoopMetric({ kind: 'web_serp_resume', value: Math.round(ms), meta: { tool: toolName, ...meta } }))
     .catch(() => {});
 }
@@ -704,7 +704,7 @@ async function noteSearchConfiguredState(): Promise<void> {
       // tiers own their failures) and never claims "not configured".
       let anyBackendArmed = true;
       try {
-        const providerConfig = await import('./platform/search-provider-config');
+        const providerConfig = await import('../digby/platform/search-provider-config');
         const { resolveSearchCredentials } = providerConfig;
         // CHAT-6: which provider search_engine routes to. Its own try: a
         // resolver that is missing/failing (a partial mock, an old build)
@@ -743,7 +743,7 @@ async function noteSearchConfiguredState(): Promise<void> {
         // Resolution itself failed (dynamic import / resolver explosion) —
         // keep anyBackendArmed true; the tiers own their failures.
       }
-      const { recordSearchConfigState } = await import('./platform/search-config-state');
+      const { recordSearchConfigState } = await import('../digby/platform/search-config-state');
       recordSearchConfigState({ at: Date.now(), anyBackendArmed });
     })().finally(() => { _searchConfigInFlight = null; });
   }
@@ -811,7 +811,7 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
       // leaf must not claim "no Bright Data key" for a search it answers (a
       // provider failure reaches the surfaces through onSerpProviderError).
       // Scrape calls keep the Bright Data-only verdict the pre-flight wrote.
-      const { recordSearchConfigState } = await import('./platform/search-config-state');
+      const { recordSearchConfigState } = await import('../digby/platform/search-config-state');
       recordSearchConfigState({ at: Date.now(), anyBackendArmed: true });
       const { runAltProviderSerp } = await import('./search-providers');
       return runAltProviderSerp(

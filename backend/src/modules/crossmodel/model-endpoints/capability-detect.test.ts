@@ -49,7 +49,7 @@ jest.mock('./model-roles.service', () => ({
 }));
 
 const mockProbeSystemOne = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: false, target: 't', latencyMs: 2, error: 'not a typed-decision model' }));
-jest.mock('../platform/decision-gate', () => ({ __esModule: true, probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a) }));
+jest.mock('../../digby/platform/decision-gate', () => ({ __esModule: true, probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a) }));
 
 const mockProbeImage = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: true, latencyMs: 3, detail: '64×64 png in 3 ms' }));
 // 61d33af9: the module surface gained imageProbeTimeoutMs (the 180 s env-clamped

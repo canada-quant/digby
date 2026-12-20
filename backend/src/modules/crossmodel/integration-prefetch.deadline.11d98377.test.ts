@@ -18,7 +18,7 @@ import { buildIntegrationContextBounded, INTEGRATION_PREFETCH_DEADLINE_MS } from
 // tests mock (chat-events.endpoint.test.ts does the same).
 jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../utils/logger', () => ({ __esModule: true, default: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } }));
-jest.mock('./chat-agent/status-voice', () => ({ __esModule: true, STATUS: { integration: {} } }));
+jest.mock('../digby/chat-agent/status-voice', () => ({ __esModule: true, STATUS: { integration: {} } }));
 
 describe('integration prefetch deadline (11d98377)', () => {
   const REAL_MS = Number(process.env.INTEGRATION_PREFETCH_DEADLINE_MS ?? 45_000);

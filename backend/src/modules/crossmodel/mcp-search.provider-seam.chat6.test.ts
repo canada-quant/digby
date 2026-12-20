@@ -33,14 +33,14 @@ jest.mock('./brightdata-direct', () => ({
   directBrightDataAvailable: () => true,
 }));
 
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { WEB_FETCH_PATH: 'web_fetch_path' },
 }));
 
 const mockResolveActive = jest.fn();
-jest.mock('./platform/search-provider-config', () => ({
+jest.mock('../digby/platform/search-provider-config', () => ({
   __esModule: true,
   resolveSearchCredentials: async () => null,
   resolveActiveSearchProvider: (...a: any[]) => mockResolveActive(...a),
@@ -80,7 +80,7 @@ describe('callMcpTool search_engine — CHAT-6 provider seam', () => {
     expect(parsed.organic).toEqual([{ rank: 1, title: 'S1', link: 'https://s1.example/', description: 'snippet one' }]);
     // the pure leaf the agent-facing surfaces read says a backend IS armed
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    expect(require('./platform/search-config-state').lastSearchConfigState()?.anyBackendArmed).toBe(true);
+    expect(require('../digby/platform/search-config-state').lastSearchConfigState()?.anyBackendArmed).toBe(true);
   });
 
   it('active Brave / Kagi route to their own endpoints with their own auth headers', async () => {

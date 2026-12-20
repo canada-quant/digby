@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import { uuidString } from '../../../utils/zod-uuid';
-import { RERUN_CONTENT_MAX_CHARS } from '../chat-agent/chat-rerun';
+import { RERUN_CONTENT_MAX_CHARS } from '../../digby/chat-agent/chat-rerun';
 import { regenerateMessage, editMessage, branchFromMessage } from './message-actions.controller';
 
 const params = z.object({

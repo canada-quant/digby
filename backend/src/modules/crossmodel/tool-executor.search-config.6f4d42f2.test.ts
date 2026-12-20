@@ -43,8 +43,8 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 jest.mock('./browser-agent/glm-client', () => ({
   __esModule: true,
   glmChat: jest.fn(),
@@ -63,7 +63,7 @@ jest.mock('./browser-agent/router', () => ({
 }));
 
 import { ToolCache } from './tool-executor';
-import { recordSearchConfigState, __resetSearchConfigStateForTest, SEARCH_NOT_CONFIGURED_MSG } from './platform/search-config-state';
+import { recordSearchConfigState, __resetSearchConfigStateForTest, SEARCH_NOT_CONFIGURED_MSG } from '../digby/platform/search-config-state';
 
 /** Minimal ToolCache drive: execute one tool call and return the rendered text. */
 async function runTool(toolName: string, args: Record<string, any>): Promise<string> {

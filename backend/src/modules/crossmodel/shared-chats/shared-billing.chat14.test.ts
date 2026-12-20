@@ -17,12 +17,12 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 const mockPrisma: any = { crossModelChat: { findUnique: jest.fn(async () => ({ userId: 'olivia' })) } };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 const mockRecordRunSpend = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({ recordRunSpend: (...a: any[]) => mockRecordRunSpend(...a) }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ recordRunSpend: (...a: any[]) => mockRecordRunSpend(...a) }));
 const mockOrgFor = jest.fn(async (userId: string) => ({ id: `org-of-${userId}` }));
 const mockRecordOrgTokens = jest.fn(async () => undefined);
 jest.mock('../org/org-quota.service', () => ({ orgForUser: (u: string) => mockOrgFor(u), recordOrgTokens: (...a: any[]) => (mockRecordOrgTokens as any)(...a) }));
 
-import { createTurnUsageLedger } from '../chat-agent/turn-spend';
+import { createTurnUsageLedger } from '../../digby/chat-agent/turn-spend';
 import { resolveSpendSql } from '../visitors/visitor-analytics.service';
 import { chatFileToolsFor } from './chat-file-tools';
 

@@ -83,10 +83,10 @@ import fs from 'fs';
 import path from 'path';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { modelToolName } from '../coding/tool-scope';
+import { modelToolName } from '../../digby/coding/tool-scope';
 // Instance isolation boundary (ticket c75b5f34) — import-free leaf (pure
 // functions + one Error subclass), so this module's static graph is unchanged.
-import { resolveInstanceRepoTarget, IsolationBoundaryError } from '../platform/instance-targets';
+import { resolveInstanceRepoTarget, IsolationBoundaryError } from '../../digby/platform/instance-targets';
 // Ticket 36b8c979 — the liveness-probe leaf (import-free, Node URL/dns only):
 // the close gate validates + serializes the probe the lane cites; the
 // done-bar's deployed leg (fix-state.ts) re-fetches it server-side.

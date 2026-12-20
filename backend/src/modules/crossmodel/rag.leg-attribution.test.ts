@@ -51,7 +51,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async () => null),
 }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { RAG_RERANK_CALL: 'rag_rerank_call', RAG_EMBED_CALL: 'rag_embed_call' },
@@ -60,7 +60,7 @@ jest.mock('./platform/loop-metrics.service', () => ({
 import axios from 'axios';
 import { getModelRoleOverrides } from './model-endpoints/model-roles.service';
 import { resolveRegistryModel } from './model-endpoints/model-endpoints.service';
-import { recordLoopMetric } from './platform/loop-metrics.service';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
 
 const mockedAxios = axios as unknown as { post: jest.Mock };
 const mockedOverrides = getModelRoleOverrides as unknown as jest.Mock;

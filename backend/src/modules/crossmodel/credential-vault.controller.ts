@@ -32,7 +32,7 @@
 import { Request, Response } from 'express';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
-import { vaultPastedCredential, credentialPasteFlag, isOwnerTypedRow, DEFAULT_PASTE_BASE } from './platform/credential-paste';
+import { vaultPastedCredential, credentialPasteFlag, isOwnerTypedRow, DEFAULT_PASTE_BASE } from '../digby/platform/credential-paste';
 
 /** Env key compaction: an `envKey` query hint is a BASE name, never a full
  *  value carrier. Upper-snaked and length-capped so a caller cannot smuggle a

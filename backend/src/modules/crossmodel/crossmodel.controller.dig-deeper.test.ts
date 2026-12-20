@@ -35,7 +35,7 @@ jest.mock('../../config/database', () => ({
   },
 }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null), persistChatUploads: jest.fn(async () => {}) }));
@@ -45,7 +45,7 @@ jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: jes
 jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn(async () => []) }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
 const mockDecideChatGate = jest.fn();
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: (...a: any[]) => mockDecideChatGate(...a),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(() => true),
@@ -68,24 +68,24 @@ jest.mock('./rate-limit.service', () => ({
   deepResearchAllowance: (...a: any[]) => mockAllowance(...a),
   PATIENCE_AUTO_ONLY_KEY: 'patience_auto_only',
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ hasWorkspaceState: false, codeCapable: false })) }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
-jest.mock('./coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ hasWorkspaceState: false, codeCapable: false })) }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
+jest.mock('../digby/coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
 const mockRecordMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
-  ...jest.requireActual('./platform/loop-metrics.service'),
+jest.mock('../digby/platform/loop-metrics.service', () => ({
+  ...jest.requireActual('../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordMetric(...a),
 }));
 const mockShadow: jest.Mock = jest.fn(async () => {});
 const mockRoute: jest.Mock = jest.fn();
-jest.mock('./platform/auto-router-gate', () => ({
-  ...jest.requireActual('./platform/auto-router-gate'),
+jest.mock('../digby/platform/auto-router-gate', () => ({
+  ...jest.requireActual('../digby/platform/auto-router-gate'),
   shadowAutoRouteAgainst: (...a: any[]) => mockShadow(...a),
   routeMessageAuto: (...a: any[]) => mockRoute(...a),
 }));
 const mockStartDetachedChatRun: jest.Mock = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
   // the busy branch: a user turn never preempts a user run; nothing to nudge
@@ -93,10 +93,10 @@ jest.mock('./chat-agent/chat-agent.service', () => ({
   nudgeQueueDrainSoon: jest.fn(),
 }));
 jest.mock('./message-as-answer', () => ({ resolveParkedQuestionWithOwnerText: jest.fn(async () => ({ resolved: false })) }));
-jest.mock('./coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
+jest.mock('../digby/coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
 const mockLabelEscalated: jest.Mock = jest.fn(() => 'escalated');
 const mockLabelRevisionFromMeta: jest.Mock = jest.fn(() => false);
-jest.mock('./chat-agent/compute-policy-labels', () => ({
+jest.mock('../digby/chat-agent/compute-policy-labels', () => ({
   __esModule: true,
   labelComputePolicyEscalated: (...a: any[]) => mockLabelEscalated(...a),
   // cp/labels: a tap on an 'updated' row also labels revision_material; the facts ride from metadata.depth.facts.
@@ -107,7 +107,7 @@ jest.mock('./chat-agent/compute-policy-labels', () => ({
 }));
 
 import controller from './crossmodel.controller';
-import * as chatGateMock from './chat-agent/chat-gate';
+import * as chatGateMock from '../digby/chat-agent/chat-gate';
 import { streamQuerySchema, uxBeaconSchema } from './crossmodel.validation';
 
 const CHAT = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
@@ -359,7 +359,7 @@ describe('Dig deeper — escalationOf', () => {
 
   it('a BUSY chat refuses the tap (ESCALATION_BUSY) instead of queueing the original question as a plain re-ask', async () => {
     mockFindMessage.mockResolvedValue(assistantRow({ mode: 'single_thinking' }));
-    const { isChatBusy } = jest.requireMock('./chat-agent/chat-busy');
+    const { isChatBusy } = jest.requireMock('../digby/chat-agent/chat-busy');
     (isChatBusy as jest.Mock).mockResolvedValueOnce(true);
     const res = mkRes();
     await controller.streamQuery(mkReq({ user: { id: 'u1' }, query: { message: 'x', mode: 'thinking', chatId: CHAT, escalationOf: MSG } }), res, jest.fn());

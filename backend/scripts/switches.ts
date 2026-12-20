@@ -1,7 +1,7 @@
 /**
  * `npm run switches:check` / `npm run switches:sync` / `npm run switches:report` — build
  * 2026-10-08 S-1. The CLI over the switch registry
- * (src/modules/crossmodel/platform/switch-registry.ts) and the scanner (scripts/switch-scan.ts).
+ * (src/modules/digby/platform/switch-registry.ts) and the scanner (scripts/switch-scan.ts).
  *
  *   check  — print every registry violation (the same checks the CI test runs); exit 1 on any.
  *   sync   — rewrite the SWITCHES block: add a row for every switch the code reads that has
@@ -19,9 +19,9 @@ import { scanRepo, areaFor, repoRoot } from './switch-scan';
 import {
   SWITCHES, SWITCH_COUNT_LEDGER, RELEASE_LIFETIME_DAYS, NF_INERT, NF_INERT_OPT_IN, NF_PENDING_FORWARD, NF_EDGE_ONLY, NF_BENCH_ONLY,
   addDays, defaultKindFor, expiringSoon, staleForwards, switchRegistrySummary, switchRegistryViolations, type SwitchSpec,
-} from '../src/modules/crossmodel/platform/switch-registry';
+} from '../src/modules/digby/platform/switch-registry';
 
-export const REGISTRY_FILE = path.join(repoRoot(), 'backend', 'src', 'modules', 'crossmodel', 'platform', 'switch-registry.ts');
+export const REGISTRY_FILE = path.join(repoRoot(), 'backend', 'src', 'modules', 'digby', 'platform', 'switch-registry.ts');
 
 export function todayIso(env: NodeJS.ProcessEnv = process.env): string {
   const o = (env.SWITCH_REGISTRY_TODAY || '').trim();

@@ -5,14 +5,14 @@ import { connectRedis } from './config/redis';
 import prisma from './config/database';
 import logger from './utils/logger';
 import { cleanupStaleTmpFiles } from './modules/crossmodel/upload.controller';
-import { startCodingScheduleSweeper } from './modules/crossmodel/coding/schedule.service';
-import { startChatOrphanSweeper, drainDeployRequeue } from './modules/crossmodel/chat-agent/orphan-recovery';
-import { startOwnerGateSweeper } from './modules/crossmodel/platform/owner-gate-sweeper';
-import { startFirstPromptRecoverySweeper } from './modules/crossmodel/platform/first-prompt-recovery';
-import { sweepOrphanedRunningSessions } from './modules/crossmodel/coding/coding-data.service';
-import { reconcileOrphanedRuns } from './modules/crossmodel/coding/run-state';
+import { startCodingScheduleSweeper } from './modules/digby/coding/schedule.service';
+import { startChatOrphanSweeper, drainDeployRequeue } from './modules/digby/chat-agent/orphan-recovery';
+import { startOwnerGateSweeper } from './modules/digby/platform/owner-gate-sweeper';
+import { startFirstPromptRecoverySweeper } from './modules/digby/platform/first-prompt-recovery';
+import { sweepOrphanedRunningSessions } from './modules/digby/coding/coding-data.service';
+import { reconcileOrphanedRuns } from './modules/digby/coding/run-state';
 import { startCloudLinkTunnelIfLinked } from './cloud-link/tunnel-client';
-import { installCanaryWarnSink } from './modules/crossmodel/platform/canary-user-ids';
+import { installCanaryWarnSink } from './modules/digby/platform/canary-user-ids';
 import { startTelemetry, stopTelemetry } from './utils/telemetry/boot';
 
 // PR #20 review B1: platform/canary-user-ids.ts is a LEAF by contract — it must not import
@@ -99,7 +99,7 @@ const startServer = async () => {
     // it reaps the chat Python sandboxes — every 5 minutes, removing those idle
     // 30 min, past their max age, stopped, or whose chat is gone. Blue/green
     // safe (a remove is idempotent); a no-op unless CODING_CONTAINER_MODE=1.
-    import('./modules/crossmodel/coding/chat-python-sandbox')
+    import('./modules/digby/coding/chat-python-sandbox')
       .then((m) => m.startChatPythonReaper())
       .catch((err) => logger.warn(`chat python sandbox reaper did not start: ${err?.message || err}`));
 
@@ -114,7 +114,7 @@ const startServer = async () => {
     // Self-host setup hardening (2026-10-20): keep the instance-setup leaf's
     // admin-store web-search note fresh (a process with BRIGHTDATA_API_TOKEN
     // never polls — production is untouched).
-    import('./modules/crossmodel/platform/search-provider-config')
+    import('./modules/digby/platform/search-provider-config')
       .then((m) => m.startWebSearchStorePrimer())
       .catch((err) => logger.warn(`web-search store primer did not start: ${err?.message || err}`));
 
@@ -158,8 +158,8 @@ const startServer = async () => {
     // heuristic (store 'act' read as the env default 'shadow'). Bounded 1.5 s,
     // fail-open to the env chain.
     {
-      const { primeDecisionModesOnce } = await import('./modules/crossmodel/platform/decision-gate');
-      const { refreshDecisionBackends } = await import('./modules/crossmodel/platform/decision-gate-backends');
+      const { primeDecisionModesOnce } = await import('./modules/digby/platform/decision-gate');
+      const { refreshDecisionBackends } = await import('./modules/digby/platform/decision-gate-backends');
       await Promise.allSettled([primeDecisionModesOnce(), Promise.race([refreshDecisionBackends(), new Promise(res => setTimeout(res, 1500).unref())])]);
     }
 
@@ -179,7 +179,7 @@ const startServer = async () => {
       logger.info(`🚀 Server running on port ${PORT}`);
       // Warm the per-turn model-pick evidence (2026-10-05) so the first human turns after a deploy still get a pick
       // (platform/model-evidence.ts — cached 10 min per process). Fire-and-forget; never blocks or fails the boot.
-      void import('./modules/crossmodel/platform/model-evidence').then((m) => m.loadModelEvidence()).catch(() => {});
+      void import('./modules/digby/platform/model-evidence').then((m) => m.loadModelEvidence()).catch(() => {});
       logger.info(`📚 API Documentation: http://localhost:${PORT}/api-docs`);
       logger.info(`Environment: ${env.NODE_ENV}`);
     });
@@ -216,8 +216,8 @@ const startServer = async () => {
       // 'interrupted') so no client polls a revision this process can no longer write.
       const ritual = Promise.race([
         Promise.all([
-          import('./modules/crossmodel/chat-agent/shutdown-interrupt').then((m) => m.interruptActiveChatRunsForShutdown('deploy')),
-          import('./modules/crossmodel/chat-agent/late-crosscheck').then((m) => m.abandonPendingLateCrossChecks('deploy')),
+          import('./modules/digby/chat-agent/shutdown-interrupt').then((m) => m.interruptActiveChatRunsForShutdown('deploy')),
+          import('./modules/digby/chat-agent/late-crosscheck').then((m) => m.abandonPendingLateCrossChecks('deploy')),
           liteWorker?.stop(), // Lite: stop claiming cron jobs (no coding runs to interrupt)
         ]).then(() => undefined),
         new Promise<void>((resolve) => setTimeout(resolve, 8_000)),

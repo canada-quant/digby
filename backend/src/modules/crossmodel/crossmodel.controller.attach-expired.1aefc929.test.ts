@@ -39,7 +39,7 @@ jest.mock('./crossmodel.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 
@@ -58,7 +58,7 @@ jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
 
 const mockDecideChatGate = jest.fn();
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: (...a: any[]) => mockDecideChatGate(...a),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(() => true),
@@ -73,33 +73,33 @@ jest.mock('./rate-limit.service', () => ({
   checkDeepResearchQuota: jest.fn(), reserveDeepResearchQuota: jest.fn(), getDeepResearchDailyLimit: jest.fn(),
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
 
 const mockIsChatBusy = jest.fn(async (..._a: any[]) => false);
-jest.mock('./chat-agent/chat-busy', () => ({
+jest.mock('../digby/chat-agent/chat-busy', () => ({
   isChatBusy: (...a: any[]) => mockIsChatBusy(...a),
 }));
-jest.mock('./chat-agent/run-event-mirror', () => ({
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({
   attachRemoteChatRun: jest.fn(),
   replayFinishedRemoteRun: jest.fn(async () => false),
 }));
-jest.mock('./coding/coding-stream.controller', () => ({
+jest.mock('../digby/coding/coding-stream.controller', () => ({
   __esModule: true,
   default: { streamRun: jest.fn() },
 }));
 
 const mockStartDetachedChatRun = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   preemptMachineRunForUserMessage: jest.fn(async () => ({ preempted: false, freed: false })),
   nudgeQueueDrainSoon: jest.fn(),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
 }));
 const mockEnqueueChatMessage = jest.fn(async (..._a: any[]) => ({ id: 'p1', position: 1 }));
-jest.mock('./chat-agent/message-queue.service', () => ({
+jest.mock('../digby/chat-agent/message-queue.service', () => ({
   enqueueChatMessage: (...a: any[]) => mockEnqueueChatMessage(...a),
 }));
-jest.mock('./coding/live-runs', () => ({
+jest.mock('../digby/coding/live-runs', () => ({
   isRunActive: jest.fn(() => false),
   // Returns a real unsubscribe fn — a falsey non-null return makes the
   // controller's `unsubChat?.()` throw "unsubChat is not a function" (the

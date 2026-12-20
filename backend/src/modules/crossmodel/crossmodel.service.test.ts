@@ -73,7 +73,7 @@ const mockValidateChatLeadPick = jest.fn(async (pick: string, userId?: string): 
 const mockChatLeadBuiltInOptions = jest.fn(async (): Promise<string[]> => ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b']);
 const mockListChatLeadOptions = jest.fn(async (_userId?: string): Promise<any[]> => []);
 const mockChatLeadSeatModel = jest.fn(async (): Promise<string | null> => 'kimi-k3');
-jest.mock('./chat-agent/chat-lead-model', () => ({
+jest.mock('../digby/chat-agent/chat-lead-model', () => ({
   __esModule: true,
   resolveChatLeadPick: (...a: any[]) => mockResolveChatLeadPick(...(a as [string, string?])),
   validateChatLeadPick: (...a: any[]) => mockValidateChatLeadPick(...(a as [string, string?])),
@@ -85,7 +85,7 @@ jest.mock('./chat-agent/chat-lead-model', () => ({
 // The fleet boundary — the createChat wiring reaches it via DYNAMIC import,
 // which jest.mock intercepts.
 const mockEnsure = jest.fn();
-jest.mock('./platform/supervisor.service', () => ({
+jest.mock('../digby/platform/supervisor.service', () => ({
   __esModule: true,
   ensureFleetSupervisor: (...a: any[]) => mockEnsure(...a),
 }));
@@ -93,7 +93,7 @@ jest.mock('./platform/supervisor.service', () => ({
 // The User Space boundary (P3 §3 auto-filing) — createChat (null projectId)
 // and updateChat (plain-chat null move) reach it via DYNAMIC import.
 const mockEnsureUserSpace = jest.fn();
-jest.mock('./platform/user-space.service', () => ({
+jest.mock('../digby/platform/user-space.service', () => ({
   __esModule: true,
   ensureUserSpace: (...a: any[]) => mockEnsureUserSpace(...a),
 }));
@@ -102,7 +102,7 @@ jest.mock('./platform/user-space.service', () => ({
 // getProjectAccess via DYNAMIC import (cycle avoidance), which jest.mock
 // intercepts too.
 const mockGetProjectAccess = jest.fn();
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   getProjectAccess: (...a: any[]) => mockGetProjectAccess(...a),
 }));
@@ -111,13 +111,13 @@ jest.mock('./platform/platform.service', () => ({
 // the real modules pull the coding/agent graphs (config/redis → config/env →
 // process.exit at import), so the seams are mocked per .digby/notes/learnings.md.
 const mockGetChatCapability = jest.fn();
-jest.mock('./coding/coding-data.service', () => ({
+jest.mock('../digby/coding/coding-data.service', () => ({
   __esModule: true,
   getChatCapability: (...a: any[]) => mockGetChatCapability(...a),
 }));
 const mockGetBusyChatIds = jest.fn();
 const mockIsChatBusy = jest.fn(async (..._a: any[]): Promise<boolean> => false);
-jest.mock('./chat-agent/chat-busy', () => ({
+jest.mock('../digby/chat-agent/chat-busy', () => ({
   __esModule: true,
   getBusyChatIds: (...a: any[]) => mockGetBusyChatIds(...a),
   // Ticket 5060c3d2: getChatById carries the SAME cross-process busy truth on
@@ -126,7 +126,7 @@ jest.mock('./chat-agent/chat-busy', () => ({
   isChatBusy: (...a: any[]) => mockIsChatBusy(...a),
 }));
 const mockGetPendingAttentionMap = jest.fn();
-jest.mock('./coding/session-run-lock', () => ({
+jest.mock('../digby/coding/session-run-lock', () => ({
   __esModule: true,
   getPendingAttentionMap: (...a: any[]) => mockGetPendingAttentionMap(...a),
 }));
@@ -150,7 +150,7 @@ jest.mock('./memory/context-store', () => ({
 
 // CHAT-10: deleteChat removes the chat's code-interpreter sandbox (dynamic import).
 const mockRemoveChatPythonSandbox = jest.fn(async (..._args: any[]) => true);
-jest.mock('./coding/chat-python-sandbox', () => ({
+jest.mock('../digby/coding/chat-python-sandbox', () => ({
   __esModule: true,
   removeChatPythonSandbox: (...a: any[]) => mockRemoveChatPythonSandbox(...a),
 }));
@@ -158,26 +158,26 @@ jest.mock('./coding/chat-python-sandbox', () => ({
 // deleteChat on a CODING chat: the live-run guard + the runtime cleanup are
 // dynamic imports (the real modules pull docker / git / redis graphs).
 const mockCancelActiveRunsBeforeChatDelete: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => ({ activeRuns: 0, settled: true }));
-jest.mock('./coding/run-delete-guard', () => ({
+jest.mock('../digby/coding/run-delete-guard', () => ({
   __esModule: true,
   cancelActiveRunsBeforeChatDelete: (...a: any[]) => mockCancelActiveRunsBeforeChatDelete(...a),
 }));
 const mockStopSessionContainer: jest.Mock = jest.fn(async (..._a: any[]) => {});
-jest.mock('./coding/container.service', () => ({
+jest.mock('../digby/coding/container.service', () => ({
   __esModule: true,
   stopSessionContainer: (...a: any[]) => mockStopSessionContainer(...a),
   removeSandboxHome: jest.fn(async () => {}),
 }));
-jest.mock('./coding/workspace.service', () => ({
+jest.mock('../digby/coding/workspace.service', () => ({
   __esModule: true,
   removeWorktree: jest.fn(async () => {}),
   removeSessionEnv: jest.fn(async () => {}),
 }));
-jest.mock('./coding/coding-retrieval.service', () => ({ __esModule: true, clearSessionMemory: jest.fn(async () => {}) }));
-jest.mock('./coding/worktree-snapshot.service', () => ({ __esModule: true, deleteWorktreeSnapshot: jest.fn(async () => {}) }));
+jest.mock('../digby/coding/coding-retrieval.service', () => ({ __esModule: true, clearSessionMemory: jest.fn(async () => {}) }));
+jest.mock('../digby/coding/worktree-snapshot.service', () => ({ __esModule: true, deleteWorktreeSnapshot: jest.fn(async () => {}) }));
 
 import crossModelService from './crossmodel.service';
-import { __resetFrameworkAdminCache } from './platform/framework-admin';
+import { __resetFrameworkAdminCache } from '../digby/platform/framework-admin';
 
 /** Flush the fire-and-forget dynamic-import chain (microtasks + a macrotask). */
 async function flushSideEffects(): Promise<void> {

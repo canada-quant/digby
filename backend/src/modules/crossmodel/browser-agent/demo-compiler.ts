@@ -25,7 +25,7 @@
  * keyless Jest suites with zero DB/Redis/env dependencies.
  */
 
-import { redactSecrets, SECRET_PATTERNS } from '../platform/secret-scan';
+import { redactSecrets, SECRET_PATTERNS } from '../../digby/platform/secret-scan';
 import { SKILL_LIMITS, utf8Bytes } from '../skills/skill-md';
 
 // ── Public types ─────────────────────────────────────────────────────────────

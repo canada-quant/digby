@@ -24,7 +24,7 @@
  * — the same helper and key Xero and Plaid already use.
  */
 
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 
 export const GRAPH_BASE_URL = 'https://graph.microsoft.com/v1.0';
 export const GRAPH_ORIGIN = 'https://graph.microsoft.com';

@@ -51,11 +51,11 @@ jest.mock('../memory/memory-audit', () => ({
 }));
 jest.mock('../memory/episodic.service', () => ({ buildEpisodicBlock: jest.fn() }));
 jest.mock('../memory-relevance', () => ({ filterFactsByRelevance: jest.fn(), isTextRelevantToMessage: jest.fn() }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 // The memory_extract decision gate: OFF (the fleet default for this test) unless a test sets act.
 const mockDecide: jest.Mock = jest.fn();
 const mockMode: jest.Mock = jest.fn(() => 'off');
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: (...a: any[]) => mockDecide(...a),
   decisionMode: (...a: any[]) => mockMode(...a),

@@ -17,7 +17,7 @@ import { randomUUID } from 'crypto';
 import { NextFunction, Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import { normalizePatienceMode, AUTO_MODE } from '../types';
-import { normalizeModeSource } from '../platform/auto-router-gate';
+import { normalizeModeSource } from '../../digby/platform/auto-router-gate';
 import {
   registrationIdentity,
   reserveRegistrationSlot,
@@ -26,7 +26,7 @@ import {
   type StreamQueryRegistration,
 } from '../stream-registration';
 import { prepareChatRerun, branchChatFromMessage } from './message-actions.service';
-import type { ChatRerunKind } from '../chat-agent/chat-rerun';
+import type { ChatRerunKind } from '../../digby/chat-agent/chat-rerun';
 
 async function mintRerunToken(req: AuthRequest, res: Response, next: NextFunction, kind: ChatRerunKind) {
   try {

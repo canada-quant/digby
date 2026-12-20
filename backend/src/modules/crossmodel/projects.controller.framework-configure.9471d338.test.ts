@@ -41,11 +41,11 @@ const mockSvc = {
   ensureProvisioned: jest.fn(async () => undefined),
   getWorkspace: jest.fn(async () => ({ repoUrl: 'example-org/crossmodel', provider: 'github', provisioned: true })),
 };
-jest.mock('./coding/project-workspace.service', () => ({ __esModule: true, ...mockSvc }));
+jest.mock('../digby/coding/project-workspace.service', () => ({ __esModule: true, ...mockSvc }));
 
 // Heavy barrels the controller imports at module scope (same stubs the sibling
 // framework-guard suite uses, so this pins the controller and nothing else).
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   isFrameworkProject: (row: any) => row?.repoUrl === 'example-org/crossmodel',
   frameworkProjectRefusal: (action: string) => `The Digby Framework project is a platform surface and cannot be ${action}ed like a user project (manage it from Manager → Framework).`,
@@ -54,7 +54,7 @@ jest.mock('./langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false, codingModel: null })),
 }));
-jest.mock('./platform/folder-inheritance', () => ({
+jest.mock('../digby/platform/folder-inheritance', () => ({
   __esModule: true,
   getNearestWorkspaceFolder: jest.fn(async () => null),
 }));

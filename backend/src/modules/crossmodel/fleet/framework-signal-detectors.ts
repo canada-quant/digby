@@ -17,8 +17,8 @@
  * renderer cleaning" because no renderer was ever supposed to consume it.
  */
 
-import { detectOwnerCardPayloadGaps } from '../platform/owner-card-gaps';
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { detectOwnerCardPayloadGaps } from '../../digby/platform/owner-card-gaps';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 
 export type MarkerReason = 'unclosed' | 'no valid to' | 'no renderer';
 

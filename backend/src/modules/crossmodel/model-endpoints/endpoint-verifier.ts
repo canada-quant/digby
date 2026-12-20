@@ -181,8 +181,8 @@ async function probeChatStreamParse(spec: string): Promise<EndpointModelVerifySh
   const t0 = Date.now();
   let apiKey: string | undefined;
   try {
-    const { resolveProviderForRun } = await import('../coding/coding-model');
-    const { stripLeadingThink } = await import('../coding/helper-completion');
+    const { resolveProviderForRun } = await import('../../digby/coding/coding-model');
+    const { stripLeadingThink } = await import('../../digby/coding/helper-completion');
     const provider = await resolveProviderForRun(spec);
     // A colon spec that silently fell back to built-ins is a config error the
     // verifier must SURFACE, not mask (that silent fallback IS the Edge 401 bug).
@@ -261,7 +261,7 @@ export async function verifyEndpointModel(spec: string): Promise<EndpointModelVe
   if (!reg) {
     throw new AppError(400, `"${spec}" does not resolve — check the endpoint label, model id, and that the endpoint is enabled.`);
   }
-  const { isTypedDecisionSpec } = await import('../platform/decision-gate');
+  const { isTypedDecisionSpec } = await import('../../digby/platform/decision-gate');
   if (reg.providerShape === 'systemone' || reg.providerShape === 'systemone_chat' || reg.decision === 'systemone_chat' || reg.kind === 'decision'
     // Review 3c18284e (condition 6): a spec THIS process learned is typed-decision (guard
     // 400 on its logit leg) verifies over its own transport too — an unflagged spec drew
@@ -282,10 +282,10 @@ export async function verifyEndpointModel(spec: string): Promise<EndpointModelVe
     // LEARNED is typed-decision (guard 400 on its logit leg) verifies over the chat
     // transport even when no flag/kind says so; before the latch existed an unflagged
     // spec drew the 4-probe chat battery and "verified" broken while healthy.
-    const { registryDecisionTransport } = await import('../platform/decision-gate');
+    const { registryDecisionTransport } = await import('../../digby/platform/decision-gate');
     const transport = registryDecisionTransport(reg, spec) ?? 'chat' as const;
     logger.info(`endpoint-verifier: verifying "${spec}" (${reg.providerShape === 'systemone' ? 'systemone' : 'systemone_chat'} decision probe)`);
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
+    const { probeSystemOneServer } = await import('../../digby/platform/decision-gate');
     const r = await probeSystemOneServer({ baseUrl: reg.baseUrl, apiKey: reg.apiKey, model: reg.model, transport }).catch((err: any) => ({
       ok: false, target: spec, latencyMs: 0, error: scrubError(err, reg.apiKey),
     }));

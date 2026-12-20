@@ -83,7 +83,7 @@ then answers "language server not available" and the run carries on.
 
 The coding runner is also the image of the chat code interpreter: the
 `run_python` chat tool runs Python in a per-chat sandbox started from it
-(`backend/src/modules/crossmodel/coding/chat-python-sandbox.ts`; user guide:
+(`backend/src/modules/digby/coding/chat-python-sandbox.ts`; user guide:
 `docs/CODE_INTERPRETER.md`). For it, the image carries a data-analysis set on
 Debian's Python 3.11: **numpy, pandas, matplotlib, openpyxl and pyarrow**, and
 the packages they depend on.

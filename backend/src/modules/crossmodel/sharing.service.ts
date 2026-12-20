@@ -19,7 +19,7 @@
 
 import { randomBytes } from 'crypto';
 import prisma from '../../config/database';
-import { publicBaseUrl } from './platform/instance-identity';
+import { publicBaseUrl } from '../digby/platform/instance-identity';
 
 /** The public share page URL for a token — the same host rule the controller always used. */
 export function shareUrlForToken(shareToken: string): string {

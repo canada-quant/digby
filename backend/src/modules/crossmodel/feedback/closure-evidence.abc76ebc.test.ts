@@ -92,7 +92,7 @@ const STREAK_TICKET = 'afc10e95-cf22-4c45-ad22-e7b1e81a439e';
 const SIBLING_TICKET = '6fd4663a-db0d-4c42-a0d2-9b66c12f096c';
 const BENCH_ACCOUNT = 'f4350445-1111-4222-8333-444455556666'; // the suite's synthetic filer — NO GitHub token
 const LANE_HOME_OWNER = '83e4fbf9-e18c-42f1-9bf7-7a99caf9d9c4'; // the platform operator
-const REPLAY_REL = 'backend/src/modules/crossmodel/chat-agent/first-word-note.abc76ebc-sim.test.ts';
+const REPLAY_REL = 'backend/src/modules/digby/chat-agent/first-word-note.abc76ebc-sim.test.ts';
 const SIBLING_REL = 'backend/src/modules/crossmodel/langgraph/memory.banned-topics-carveout.abc76ebc-sim.test.ts';
 
 let root: string;
@@ -148,7 +148,7 @@ const fetchReturning = (status: number, body?: any) =>
 describe('ticket abc76ebc — DEFECT A: the origin/main tolerance lane rides a token the nightly-suite filer never had', () => {
   it('REPLAY (refusal #1, 18:35:39Z): bench-account ticket, stale local copy, owner tokenless — the lane-home owner\'s token now verifies the close (was: lane dead → replay_test_unciting)', async () => {
     // The pre-merge copy of the replay test exists locally WITHOUT the citation.
-    fs.mkdirSync(path.join(root, 'backend/src/modules/crossmodel/chat-agent'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'backend/src/modules/digby/chat-agent'), { recursive: true });
     fs.writeFileSync(
       path.join(root, REPLAY_REL),
       "describe('firstWordNote (ticket 4f7263e4)', () => { it('older copy — no bench citation', () => {}); });",

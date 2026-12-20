@@ -33,7 +33,7 @@ jest.mock('../../config/database', () => ({
   default: { user: { findUnique: jest.fn() }, crossModelChat: { findUnique: jest.fn() }, crossModelMessage: { findMany: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn() } },
 }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null), persistChatUploads: jest.fn(async () => {}) }));
@@ -42,7 +42,7 @@ jest.mock('./langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }))
 jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: jest.fn(async () => {}), generateKidStatus: jest.fn(async () => '') }));
 jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn(async () => []) }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: jest.fn(),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(() => true),

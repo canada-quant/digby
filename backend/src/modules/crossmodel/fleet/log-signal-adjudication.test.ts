@@ -55,7 +55,7 @@ const originMainPin = (prefix: string, path: string) =>
 const FP = 'action-verifier: dropped <n> llm-extracted note claim(s) with no verbatim support';
 const title = `log-signal: ${FP}`;
 const PREFIX = 'fc1fd22f';
-const PIN_PATH = 'backend/src/modules/crossmodel/platform/action-verifier.log-signal-fc1fd22f.test.ts';
+const PIN_PATH = 'backend/src/modules/digby/platform/action-verifier.log-signal-fc1fd22f.test.ts';
 
 /** A row shaped like the live fc1fd22f member the ticket cites (occurrences 2 while OPEN, close 10-26, baseline 19). */
 type RowCtx = Record<string, unknown>;

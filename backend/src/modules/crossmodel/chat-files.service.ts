@@ -28,7 +28,7 @@
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import type { Attachment } from './upload.controller';
-import { sniffMime, sniffAudioMime } from './coding/chat-images';
+import { sniffMime, sniffAudioMime } from '../digby/coding/chat-images';
 
 /** Above this many DECODED bytes a file is not persisted (logged + skipped). */
 export const CHAT_FILE_MAX_BYTES = 25 * 1024 * 1024; // 25 MB

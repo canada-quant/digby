@@ -26,7 +26,7 @@
  */
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 import { adminFleetSupervisors, deliver } from './infra-watch.service';
 
 const SOURCE = 'product-watch';
@@ -100,7 +100,7 @@ export async function sweepProductWatch(deps: ProductWatchDeps = {}): Promise<{ 
   const counters = { alerts: 0 };
   if (productWatchDisabled()) return counters;
   const now = deps.now ?? new Date();
-  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
   try {
     const targets = await adminFleetSupervisors();
     if (!targets.length) return counters;

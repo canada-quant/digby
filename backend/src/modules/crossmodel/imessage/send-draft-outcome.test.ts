@@ -19,12 +19,12 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 const mockRecord = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
-  ...(jest.requireActual('../platform/decision-gate')),
+  ...(jest.requireActual('../../digby/platform/decision-gate')),
   recordDecisionOutcome: (...a: any[]) => mockRecord(...a),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   LOOP_METRIC_KINDS: { DECISION_GATE: 'decision_gate' },
   recordLoopMetric: jest.fn(),

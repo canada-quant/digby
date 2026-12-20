@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import multer from 'multer';
 import { extractTextFromBuffer, processDocument } from './ingestion.service';
-import { webSearchMissingOnInstance } from './platform/instance-setup';
+import { webSearchMissingOnInstance } from '../digby/platform/instance-setup';
 import { describeImageWithVision } from './image-describe';
 import logger from '../../utils/logger';
 import prisma from '../../config/database';

@@ -44,16 +44,16 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/coding-retrieval.service', () => ({ storeFindings: jest.fn().mockResolvedValue(0) }));
+jest.mock('../digby/coding/coding-retrieval.service', () => ({ storeFindings: jest.fn().mockResolvedValue(0) }));
 jest.mock('./model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
 jest.mock('./model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async () => null) }));
-jest.mock('./platform/loop-metrics.service', () => ({ __esModule: true, noteSeatFallback: jest.fn() }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ __esModule: true, noteSeatFallback: jest.fn() }));
 jest.mock('./speech', () => ({ __esModule: true, transcribeAudio: jest.fn(), textToSpeech: jest.fn(), sttConfigured: jest.fn() }));
 jest.mock('axios');
 
 import { callMcpTool } from './mcp-search';
 import { ToolCache } from './tool-executor';
-import { runYoutubePipe } from './coding/youtube-pipe';
+import { runYoutubePipe } from '../digby/coding/youtube-pipe';
 import {
   YOUTUBE_ESCALATION_DISABLED_ENV,
   YOUTUBE_ESCALATION_LADDER,
@@ -61,7 +61,7 @@ import {
   YOUTUBE_ROUTE_FAILURE_CLAUSE,
   youtubeRetrievalNote,
   youtubeVideoFailedLabel,
-} from './coding/youtube-retrieval';
+} from '../digby/coding/youtube-retrieval';
 
 const mockMcp = callMcpTool as jest.Mock;
 const INCIDENT_URL = 'https://www.youtube.com/live/z5JRXQ8D5ng';
@@ -163,7 +163,7 @@ describe('C. the per-video label never asserts absence about the video (987774fa
   it('both tool-result consumers render THAT label through ONE switch-aware helper (no drift)', () => {
     const fs = require('fs');
     const path = require('path');
-    for (const file of ['coding/tools.ts', 'tool-executor.ts']) {
+    for (const file of ['../digby/coding/tools.ts', 'tool-executor.ts']) {
       const src = fs.readFileSync(path.join(__dirname, file), 'utf8');
       // Both surfaces must call the helper, not retype a string.
       expect(src).toContain('youtubeVideoFailedLabel(');
@@ -197,7 +197,7 @@ describe('D. a device-blocked escalation degrades honestly (987774fa)', () => {
     const path = require('path');
     const availability = fs.readFileSync(path.join(__dirname, 'computer-agent', 'availability.ts'), 'utf8');
     expect(availability).toContain('offline — your paired Mac is');
-    const ladderSrc = fs.readFileSync(path.join(__dirname, 'coding', 'youtube-retrieval.ts'), 'utf8');
+    const ladderSrc = fs.readFileSync(path.join(__dirname, '..', 'digby', 'coding', 'youtube-retrieval.ts'), 'utf8');
     expect(ladderSrc).toContain('an UNAVAILABLE result names the device blocker');
     expect(ladderSrc).toContain('a BUSY banner names the holder');
   });

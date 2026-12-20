@@ -77,9 +77,9 @@ jest.mock('../feedback/ticket-dispatch.service', () => ({
   releaseTicketDispatchClaim: jest.fn(async () => undefined),
 }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
@@ -120,7 +120,7 @@ import { fileFeedbackTicket } from '../feedback/feedback.service';
 // ticket 0eb101ff — the replay pin exercises the sweep's own exemption predicate
 // directly, so a cause-'stall' label without the confirming measurement cannot
 // quietly start counting (or quietly stop).
-import { isStallExemptAllFailedRow } from '../platform/decision-gate-stall';
+import { isStallExemptAllFailedRow } from '../../digby/platform/decision-gate-stall';
 import * as fsp from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
@@ -856,7 +856,7 @@ describe('sweepInfraWatch — delivery + dedupe over the admin fleet supervisor'
 // (a still-true alert fires the moment the switch is back on) and records one
 // supervisor_switch skip per target naming the alert kind.
 import { deliver } from './infra-watch.service';
-import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTests } from '../platform/supervisor-switch';
+import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTests } from '../../digby/platform/supervisor-switch';
 
 describe('supervisor OFF switch × deliver()', () => {
   const targets = [{ id: 'fleet-sup-1', userId: 'owner-1' }, { id: 'fleet-sup-2', userId: 'owner-2' }];

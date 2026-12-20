@@ -35,7 +35,7 @@ import { Request, Response, NextFunction } from 'express';
 import express from 'express';
 import logger from '../../../utils/logger';
 import { hashedClientKey } from '../../../middleware/rate-limit-paths';
-import { redactSecrets } from '../platform/secret-scan';
+import { redactSecrets } from '../../digby/platform/secret-scan';
 import { sanitizeClientError, type RawClientErrorInput } from './client-error-sanitize';
 import { admitClientErrorReport, clientErrorIngestDisabled } from './client-error-throttle';
 

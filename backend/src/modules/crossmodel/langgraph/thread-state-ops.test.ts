@@ -42,12 +42,12 @@ jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/decision-gate', () => ({
   decide: jest.fn(async () => null), decisionMode: () => 'off', decisionThreshold: () => 0.8, recordDecisionOutcome: jest.fn(),
 }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { MEMORY_EXTRACTION: 'memory_extraction', USER_MEMORY_MUTATION: 'user_memory_mutation' },

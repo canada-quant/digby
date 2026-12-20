@@ -20,7 +20,7 @@ different failure modes and they are not interchangeable:
   affected *request* fails (or degrades) with a named, actionable message.
 
 **No model seat is ever a hard boot failure.** The lead model is `required: true`
-in the setup checklist (`backend/src/modules/crossmodel/platform/instance-setup.ts:299`)
+in the setup checklist (`backend/src/modules/digby/platform/instance-setup.ts:299`)
 — meaning "chat cannot answer without it" — but that is a per-turn error, not a
 boot check. An instance with no provider key **boots fine and serves the UI**; it
 fails each chat turn with a message naming the seat and the fix

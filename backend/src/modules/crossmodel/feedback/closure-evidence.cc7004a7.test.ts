@@ -69,7 +69,7 @@ const OWNER = 'user-83e4fbf9';
 // temp REPLAY_TEST_ROOT truly simulates the stale instance; the FILE exists
 // there (pre-existing) but WITHOUT the citation — exactly ast-tools.test.ts
 // on the serving boxes between 18:14Z and the wave-35901047857 sync.
-const REPLAY_REL = 'backend/src/modules/crossmodel/coding/stale-cite-sim.cc7004a7.test.ts';
+const REPLAY_REL = 'backend/src/modules/digby/coding/stale-cite-sim.cc7004a7.test.ts';
 
 let root: string;
 const ENV = { ...process.env };

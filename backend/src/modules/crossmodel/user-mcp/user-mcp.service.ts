@@ -41,7 +41,7 @@
 import { randomUUID } from 'crypto';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 import { assertUserMcpUrl, McpUrlError, redactMcpUrl } from './url-guard';
 import { connectMcp, probeMcpServer, McpClientError, toMcpClientError, type McpConnection, type McpProbeResult, type McpServerTarget, type McpTransportPref } from './mcp-client';
 import {
@@ -60,7 +60,7 @@ import { templateById, materializeLocalArgs, LOCAL_PLACEHOLDER_RE, type McpServe
 import { automationProvider, bridgeCachedTool, normalizeNodeRedPrefix, resolveBridgeEndpoint, type AutomationProviderId } from './automation-bridge';
 import { stripNonNullableOptionalNulls, validateArgs } from './json-schema-lite';
 import { airgapMode, downloadsAtRuntime } from '../connectors/airgap';
-import { detectSoftToolError } from '../coding/tool-error-detect';
+import { detectSoftToolError } from '../../digby/coding/tool-error-detect';
 
 // ── View models ──────────────────────────────────────────────────────────────
 

@@ -161,7 +161,7 @@ target` (`:299`, attacker evidence) and `unresolved host (resolver unavailable)`
 
 The invariant: **the production gateway URL is a PROD-ONLY default.**
 `isProdInstance` is `DIGBY_INSTANCE` unset/empty/`prod`
-(`backend/src/modules/crossmodel/platform/instance-targets.ts:53-55`).
+(`backend/src/modules/digby/platform/instance-targets.ts:53-55`).
 
 - `x-mcp/src/brightdata-client.ts:58-61` —
   `resolveBrightdataMcpUrl`: an explicit `BRIGHTDATA_MCP_URL` always wins;

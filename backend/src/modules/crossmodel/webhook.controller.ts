@@ -73,7 +73,7 @@ export async function fireWebhook(req: Request, res: Response) {
       return res.status(400).json({ error: `mode must be one of: ${[...WEBHOOK_MODES].join(', ')}` });
     }
 
-    const { sendChatMessage } = await import('./platform/platform.service');
+    const { sendChatMessage } = await import('../digby/platform/platform.service');
     const result: any = await sendChatMessage({
       // The webhook's authority IS the chat — post as the owner, like the
       // scheduler does (fireScheduleTarget resolves userId from the chat row).

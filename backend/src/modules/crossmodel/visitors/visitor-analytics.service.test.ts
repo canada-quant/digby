@@ -17,7 +17,7 @@ import {
   resolveRange, spendSplit, likeEscape, resolveSpendSql, SqlParams, USER_SORTS, redactTouch, DECISION_GATE_SPEND_SESSION,
   visitEventsRetentionDays, ROLLUP_SENTINEL_KIND, RETENTION_BATCH,
 } from './visitor-analytics.service';
-import { DECISION_GATE_SYNTHETIC_SESSION } from '../platform/decision-gate-pricing';
+import { DECISION_GATE_SYNTHETIC_SESSION } from '../../digby/platform/decision-gate-pricing';
 
 const NOW = new Date('2026-10-07T12:00:00.000Z');
 const DAY = 86_400_000;

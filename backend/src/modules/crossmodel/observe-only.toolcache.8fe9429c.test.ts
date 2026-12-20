@@ -48,8 +48,8 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 // The sub-session runners are the mocked seams — the executor's own flag
 // threading is the code under test, so mock the run functions and inspect the
@@ -66,7 +66,7 @@ jest.mock('./computer-agent', () => ({
 }));
 
 import { ToolCache, TOOL_DEFINITIONS } from './tool-executor';
-import { ROLE_TOOLS } from './coding/roles';
+import { ROLE_TOOLS } from '../digby/coding/roles';
 
 const TASK = 'look at the Mac screen and report what Terminal shows';
 
@@ -146,7 +146,7 @@ describe('8fe9429c — the agentLoop role-scoped marking (source pin)', () => {
   const fs = require('fs');
   const path = require('path');
   const agentSrc = fs.readFileSync(
-    path.join(__dirname, 'coding', 'agent.ts'),
+    path.join(__dirname, '..', 'digby', 'coding', 'agent.ts'),
     'utf8',
   );
 
@@ -160,7 +160,7 @@ describe('8fe9429c — the agentLoop role-scoped marking (source pin)', () => {
   });
 
   it('there is exactly ONE non-test ToolCache construction in the coding module (the guarded seam)', () => {
-    const codingDir = path.join(__dirname, 'coding');
+    const codingDir = path.join(__dirname, '..', 'digby', 'coding');
     const files = fs.readdirSync(codingDir).filter((f: string) => f.endsWith('.ts') && !f.includes('.test.'));
     const offenders: string[] = [];
     for (const f of files) {

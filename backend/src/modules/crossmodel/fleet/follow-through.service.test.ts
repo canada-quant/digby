@@ -36,7 +36,7 @@ const mockRecordLoopMetric = jest.fn();
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -736,14 +736,14 @@ describe('wiring pins (source-level)', () => {
   it('the worker runs the premise re-check on its OWN hourly cron slot, not inside the project digest', () => {
     const src = read('../../../worker.ts');
     expect(src).toContain("{ id: 'premise-check', intervalSec: 3600 }");
-    expect(src).toContain("const { runPremiseCheckOnce } = await import('./modules/crossmodel/platform/premise-register');");
+    expect(src).toContain("const { runPremiseCheckOnce } = await import('./modules/digby/platform/premise-register');");
     const digest = src.slice(src.indexOf("'project-digest': async () => {"), src.indexOf("'premise-check': async () => {"));
     expect(digest).not.toContain('runPremiseCheckOnce');
   });
   it('both supervisor prompts carry the premise + follow-through doctrine', () => {
     // build 2026-10-08 S-2: the doctrine rides the layered role profiles (role-profiles.ts) — the
     // dated pre-layering builders in the supervisor services were deleted.
-    const roles = read('../platform/role-profiles.ts');
+    const roles = read('../../digby/platform/role-profiles.ts');
     expect(roles).toContain('- PREMISES: a NUMBER a goal rests on');
     expect(roles).toContain('- FOLLOW-THROUGH: a diagnosis is not an action');
     expect(roles).toContain('IN THE SAME SENTENCE');
@@ -755,7 +755,7 @@ describe('wiring pins (source-level)', () => {
 // A switched-off tier is dropped from the sweep like a paused project lane:
 // no note reads, no nudge, no auto-filing — one supervisor_switch skip row per
 // dropped lane (source 'follow-through'). The other tier is unaffected.
-import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTests } from '../platform/supervisor-switch';
+import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTests } from '../../digby/platform/supervisor-switch';
 
 describe('supervisor OFF switch × sweepFollowThrough', () => {
   const wake = jest.fn(async () => ({ ok: true }));

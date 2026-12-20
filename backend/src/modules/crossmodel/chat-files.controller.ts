@@ -17,10 +17,10 @@ import { AuthRequest } from '../../middleware/auth';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import crossModelService from './crossmodel.service';
-import { chatReadAccessGranted } from './chat-agent/chat-gate';
+import { chatReadAccessGranted } from '../digby/chat-agent/chat-gate';
 // Leaf module (no imports) — the magic-byte sniffer the stagedMime fix
 // (2ab2ab99b) also builds on. Import-light: chat-images is dependency-free.
-import { sniffMime, sniffAudioMime } from './coding/chat-images';
+import { sniffMime, sniffAudioMime } from '../digby/coding/chat-images';
 import {
   extractDocxText,
   extractPptxText,

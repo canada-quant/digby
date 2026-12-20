@@ -24,7 +24,7 @@ jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrism
 
 const mockQuestionSession: jest.Mock = jest.fn();
 const mockResolveAnswer: jest.Mock = jest.fn();
-jest.mock('./coding/question-registry', () => ({
+jest.mock('../digby/coding/question-registry', () => ({
   questionSession: (...a: any[]) => mockQuestionSession(...a),
   resolveAnswer: (...a: any[]) => mockResolveAnswer(...a),
 }));
@@ -38,7 +38,7 @@ jest.mock('./confirm-pending', () => ({
 // pending key + resolution mailbox from the coding module.
 const mockGetPendingSession: jest.Mock = jest.fn(async () => null);
 const mockPublishResolution: jest.Mock = jest.fn(async () => undefined);
-jest.mock('./coding/session-run-lock', () => ({
+jest.mock('../digby/coding/session-run-lock', () => ({
   getQuestionPendingSession: (...a: any[]) => mockGetPendingSession(...a),
   publishQuestionResolution: (...a: any[]) => mockPublishResolution(...a),
 }));
@@ -52,7 +52,7 @@ const mockListExpired: jest.Mock = jest.fn(async () => []);
 const mockResolvePending: jest.Mock = jest.fn();
 const mockRecordResult: jest.Mock = jest.fn();
 const mockResolveIfMoot: jest.Mock = jest.fn(async () => null); // 3ce5f6d0: default never-moot
-jest.mock('./platform/pending-confirmations', () => ({
+jest.mock('../digby/platform/pending-confirmations', () => ({
   getPendingConfirmation: (...a: any[]) => mockGetPending(...a),
   listPendingConfirmationsForUser: (...a: any[]) => mockListPending(...a),
   listRecentlyExpiredConfirmationsForUser: (...a: any[]) => mockListExpired(...a),
@@ -67,33 +67,33 @@ const mockListOwnerQuestions: jest.Mock = jest.fn(async () => []);
 const mockAnswerOwnerQuestion: jest.Mock = jest.fn(async () => 'ok');
 const mockDismissOwnerQuestion: jest.Mock = jest.fn(async () => 'ok');
 const mockResolveOwnerQuestions: jest.Mock = jest.fn(async () => ({ resolved: 0, ids: [] }));
-jest.mock('./platform/owner-questions', () => ({
+jest.mock('../digby/platform/owner-questions', () => ({
   listOpenOwnerQuestionsForUser: (...a: any[]) => mockListOwnerQuestions(...a),
   answerOwnerQuestion: (...a: any[]) => mockAnswerOwnerQuestion(...a),
   dismissOwnerQuestion: (...a: any[]) => mockDismissOwnerQuestion(...a),
   resolveOwnerQuestionsForChatAnswer: (...a: any[]) => mockResolveOwnerQuestions(...a),
   // N3 typed options: the REAL tolerant parser (pure — its module's only
   // static import is node:crypto).
-  parseStoredOptions: jest.requireActual('./platform/owner-questions').parseStoredOptions,
+  parseStoredOptions: jest.requireActual('../digby/platform/owner-questions').parseStoredOptions,
 }));
 
 const mockExecConfirmed: jest.Mock = jest.fn();
-jest.mock('./platform/platform-tools', () => ({
+jest.mock('../digby/platform/platform-tools', () => ({
   executeConfirmedPlatformTool: (...a: any[]) => mockExecConfirmed(...a),
 }));
 
 // The receipt writer (review 2026-09-25): the card path mints the execution's
 // run_tool_receipts row. extractReceipt stays REAL (dependency-free leaf).
 const mockRecordReceipt: jest.Mock = jest.fn();
-jest.mock('./coding/run-receipts.service', () => ({
+jest.mock('../digby/coding/run-receipts.service', () => ({
   recordRunReceiptAsync: (...a: any[]) => mockRecordReceipt(...a),
 }));
-jest.mock('./coding/pending-durable', () => ({
+jest.mock('../digby/coding/pending-durable', () => ({
   markDurableResolved: jest.fn(async () => undefined),
   loadDurablePending: jest.fn(async () => null),
   currentIdForFingerprint: jest.fn(async () => null),
 }));
-jest.mock('./chat-agent/message-queue.service', () => ({
+jest.mock('../digby/chat-agent/message-queue.service', () => ({
   cancelPendingContinuationsForChat: jest.fn(async () => 0),
 }));
 

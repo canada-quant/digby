@@ -26,7 +26,7 @@
  * tests.
  */
 
-import { redactSecrets } from '../platform/secret-scan';
+import { redactSecrets } from '../../digby/platform/secret-scan';
 import { parseModelJson } from '../memory/model-json';
 import type { ActionDescriptor } from './custom-rules';
 import { categoryDef } from './action-categories';

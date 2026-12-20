@@ -44,7 +44,7 @@ jest.mock('../langgraph/integration-status-cache', () => ({
 }));
 
 const mockRunner: jest.Mock = jest.fn(async () => 'run-group-1');
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   createChat: async ({ userId, title }: { userId: string; title: string }) => {
     const prisma = require('../../../config/database').default;
@@ -86,7 +86,7 @@ import {
 import { frameInboundMessage, inboundRefOf, parseInboundFrame } from './frame';
 import { isTeammateFramedMessage } from '../channel-agents/channel-frame';
 import { assistantAllowsTool } from '../assistants/assistant-tools';
-import { machineWakePreamble } from '../chat-agent/machine-wake';
+import { machineWakePreamble } from '../../digby/chat-agent/machine-wake';
 import { isPrivateInboundOwnerMessage } from './owner-steering';
 import { parseAgentInbound } from './channels/imessage';
 import { parseWhatsAppWebhook } from './channels/whatsapp';

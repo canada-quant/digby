@@ -565,7 +565,7 @@ describe('C1 smoke [42aeabf3] queued messages carry attachments (design §3 C1.2
   });
 
   it('backend drain-side resolve-on-drain coverage EXISTS (cited — no new test added)', () => {
-    // backend/src/modules/crossmodel/chat-agent/message-queue.test.ts already
+    // backend/src/modules/digby/chat-agent/message-queue.test.ts already
     // covers drainChatQueue resolving staged uploadIds like an immediate send:
     //   - L350 'queued attachments (ac65d51e): the drain resolves staged ids
     //     into the run — documentText + chip metadata'
@@ -573,7 +573,7 @@ describe('C1 smoke [42aeabf3] queued messages carry attachments (design §3 C1.2
     //     drained message — never a silent drop'
     // Per the matrix this row CITES the coverage instead of adding a backend
     // test; the readFileSync below is a tripwire so the citation can't rot.
-    const backendMqTest = readSrc('../../../backend/src/modules/crossmodel/chat-agent/message-queue.test.ts');
+    const backendMqTest = readSrc('../../../backend/src/modules/digby/chat-agent/message-queue.test.ts');
     expect(backendMqTest).toContain('the drain resolves staged ids into the run');
     expect(backendMqTest).toContain('an expired blob annotates the drained message');
   });

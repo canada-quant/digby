@@ -179,7 +179,7 @@ export async function submitCredentialsHandler(req: AuthRequest, res: Response, 
       const m = REDEEM_STATUS[won.reason];
       return res.status(m.status).json({ error: m.error });
     }
-    const { encryptValue } = await import('../coding/credentials.service');
+    const { encryptValue } = await import('../../digby/coding/credentials.service');
     const payloadEnc = encryptValue(JSON.stringify({ values: parsed.values }));
     await postRunControl(runId, { kind: 'credentials', requestId, payloadEnc, save });
     logger.info(`browser agent: sign-in form ${requestId} answered for run ${runId} (${peek.request.fields.length} field(s), save ${save ? 'yes' : 'no'})`);

@@ -33,8 +33,8 @@ import {
 } from './agent-capabilities';
 
 const here = __dirname;
-const schemaSrc = readFileSync(join(here, '..', 'coding', 'integration-tool-schema.ts'), 'utf8');
-const integrationsSrc = readFileSync(join(here, '..', 'coding', 'coding-integrations.ts'), 'utf8');
+const schemaSrc = readFileSync(join(here, '..', '..', 'digby', 'coding', 'integration-tool-schema.ts'), 'utf8');
+const integrationsSrc = readFileSync(join(here, '..', '..', 'digby', 'coding', 'coding-integrations.ts'), 'utf8');
 const controllerSrc = readFileSync(join(here, 'imessage.controller.ts'), 'utf8');
 const serviceSrc = readFileSync(join(here, 'imessage.service.ts'), 'utf8');
 

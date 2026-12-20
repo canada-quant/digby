@@ -105,7 +105,7 @@ import {
   isProdInstance,
   isProdRepoTarget,
   instanceKind,
-} from '../platform/instance-targets';
+} from '../../digby/platform/instance-targets';
 // Ticket 36b8c979 — the liveness-probe leaf (import-free of the app; Node
 // URL/dns only): the deployed leg's THIRD path re-fetches the recorded probe
 // server-side.
@@ -317,7 +317,7 @@ type MergeVerdict = 'merged' | 'not_merged' | 'unverifiable';
  *
  * THE STRANDING IT REPAIRS (reproduced 2026-11-13T11:21Z on ticket 7397c36b):
  * that ticket's fix squash cfbe8fba was CI-green and WAS main head, and its
- * diff was `src/modules/crossmodel/platform/owner-questions.*.test.ts` only.
+ * diff was `src/modules/digby/platform/owner-questions.*.test.ts` only.
  * The machine `done` close was refused with "no box runs the fix sha cfbe8fba,
  * main head (cfbe8fba) or a descendant of the fix; boxes report 05e6e034,
  * …" — a refusal that is UNSATISFIABLE BY CONSTRUCTION: a test file is

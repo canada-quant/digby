@@ -19,7 +19,7 @@ import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { actualToKey, outcomeLabelEntersFit, type DecisionGateRow } from '../modules/crossmodel/platform/decision-gate-fit';
+import { actualToKey, outcomeLabelEntersFit, type DecisionGateRow } from '../modules/digby/platform/decision-gate-fit';
 
 export interface ExportArgs { days: number; purpose: string | null; limit: number; unlabelled: boolean }
 

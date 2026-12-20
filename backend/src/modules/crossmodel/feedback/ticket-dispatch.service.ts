@@ -91,7 +91,7 @@ import { Prisma } from '@prisma/client';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { killSwitchOn } from '../../../utils/kill-switch';
-import { withModelToolNames } from '../coding/tool-scope';
+import { withModelToolNames } from '../../digby/coding/tool-scope';
 import {
   IMAGE_DELIMITER,
   extractFeedbackImages,
@@ -146,9 +146,9 @@ import {
   type ClassFix,
   type FamilyPrecision,
 } from './ticket-family';
-import { recordDelegationTask, noteTicketLaneClosed, noteTicketDispatchExhausted } from '../platform/delegation-tasks'; // build 2026-10-08 D-1
+import { recordDelegationTask, noteTicketLaneClosed, noteTicketDispatchExhausted } from '../../digby/platform/delegation-tasks'; // build 2026-10-08 D-1
 // Lane lifecycle second review fixer (2026-10-21): the house rules the drain's own lane retirements honour (a prisma + context-store leaf).
-import { readAllLaneKeepReasons, readRestoreAuditChats, LANE_KEEP_REASONS, type LaneKeepReason, type RestoreAuditCache } from '../platform/lane-family-facts';
+import { readAllLaneKeepReasons, readRestoreAuditChats, LANE_KEEP_REASONS, type LaneKeepReason, type RestoreAuditCache } from '../../digby/platform/lane-family-facts';
 
 const SOURCE = 'ticket-dispatch';
 
@@ -267,7 +267,7 @@ async function sendToLane(laneId: string, content: string): Promise<boolean> {
   // module is imported from crossmodel.controller (HTTP layer) AND from
   // platform-tools.ts (in-loop) — a static edge would risk a module-init cycle
   // through platform.service's own dynamic importers.
-  const { sendChatMessage } = await import('../platform/platform.service');
+  const { sendChatMessage } = await import('../../digby/platform/platform.service');
   const attempt = () => sendChatMessage({
     userId: chat.userId,
     chatId: laneId,
@@ -1090,7 +1090,7 @@ async function laneParkDurationMs(runIds: string[], now: number, env: NodeJS.Pro
  *  bf656696 archive-stuck notice). kind is 'idle' | 'cap'. Never throws. */
 async function noticeLaneSlotReleased(laneId: string, ticketId: string, kind: 'idle' | 'cap', detail: string): Promise<void> {
   try {
-    const { emitHookEventSafe } = await import('../platform/hooks.service');
+    const { emitHookEventSafe } = await import('../../digby/platform/hooks.service');
     await emitHookEventSafe(
       laneId,
       'attention_needed',
@@ -2227,7 +2227,7 @@ async function noticeLaneArchiveStuck(laneId: string, ticketId: string, awaiting
   try {
     const claimed = await redisClient.set(LANE_ARCHIVE_NOTICE_KEY(laneId), '1', { NX: true, EX: LANE_ARCHIVE_STUCK_TTL_SEC });
     if (claimed !== 'OK') return;
-    const { emitHookEventSafe } = await import('../platform/hooks.service');
+    const { emitHookEventSafe } = await import('../../digby/platform/hooks.service');
     await emitHookEventSafe(
       laneId,
       'attention_needed',
@@ -2308,7 +2308,7 @@ async function archiveTicketLane(sessionId: string, stats?: LaneArchiveStats, op
       // in a constrained env) must not skip the archive attempt itself — the
       // pre-fix archive still runs, and the 30-min stuck backstop covers it.
       try {
-        const { pauseSchedulesForLaneArchive } = await import('../coding/schedule.service');
+        const { pauseSchedulesForLaneArchive } = await import('../../digby/coding/schedule.service');
         // Second review fixer (2026-10-21): a lane the drain retires on its OWN
         // judgment (retirePause — the previous-lane sweep, an awaiting / out-of-
         // window row's lane) pauses as the session archive does: the rows are
@@ -2337,7 +2337,7 @@ async function archiveTicketLane(sessionId: string, stats?: LaneArchiveStats, op
       try {
         const sat: { status?: string | null } | null = await prisma.chatCodingState.findUnique({ where: { id: sessionId }, select: { status: true } });
         if (sat?.status === 'running') {
-          const { healOrphanedRunningSession } = await import('../coding/coding-data.service');
+          const { healOrphanedRunningSession } = await import('../../digby/coding/coding-data.service');
           const verdict = await healOrphanedRunningSession(sessionId);
           if (verdict === 'healed') {
             if (stats) stats.healedRunning++;
@@ -2350,7 +2350,7 @@ async function archiveTicketLane(sessionId: string, stats?: LaneArchiveStats, op
         logger.warn(`ticket-dispatch: running-satellite check skipped for lane ${sessionId.slice(0, 8)} (archive still attempted): ${healErr?.message ?? healErr}`, { source: SOURCE });
       }
     }
-    const { archiveChat } = await import('../platform/platform.service');
+    const { archiveChat } = await import('../../digby/platform/platform.service');
     // Third review (2026-10-22): the drain's ONE cascade budget (stats.cascadeBudget,
     // set only while the gaps switch is off) bounds the children every archive
     // of this drain takes; without it the call is the pre-fix one byte-for-byte.
@@ -2804,7 +2804,7 @@ export async function approveTicketForLane(o: { ticketId: string; adminUserId: s
       },
     }).catch((err: any) => logger.warn(`ticket-dispatch: approval audit write failed for ${id.slice(0, 8)}: ${err?.message ?? err}`, { source: SOURCE }));
     try {
-      const { recordLoopMetric } = await import('../platform/loop-metrics.service');
+      const { recordLoopMetric } = await import('../../digby/platform/loop-metrics.service');
       recordLoopMetric({ kind: 'ticket_dispatch_approval', meta: { ticketId: id, approved, wasApproved, source: row.source, type: row.type } });
     } catch { /* telemetry never blocks */ }
     logger.info(`ticket-dispatch: ticket ${id.slice(0, 8)} ${approved ? 'APPROVED' : 'approval revoked'} for a ticket lane by admin ${String(o.adminUserId).slice(0, 8)}`, { source: SOURCE });
@@ -3213,7 +3213,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
         logger.info(`ticket-dispatch: lane ${lane.slice(0, 8)} idle-parked (sleep/poll only) — slot surrendered (d34f1d6a)`, { source: SOURCE });
         await noticeLaneSlotReleased(lane, t.id, 'idle', `Ticket lane ${lane.slice(0, 8)} has been running only sleep/poll commands for over ${Math.round(idleSurrenderMs() / 60_000)} minutes, so its ticket-lane slot was surrendered to the queue (ticket ${t.id.slice(0, 8)} stays in progress; the lane keeps running and can finish when its wait resolves). If the lane is genuinely blocked, steer it to close out its ticket.`);
         try {
-          const { recordLoopMetric } = await import('../platform/loop-metrics.service');
+          const { recordLoopMetric } = await import('../../digby/platform/loop-metrics.service');
           recordLoopMetric({ kind: 'ticket_lane_slot_release', meta: { reason: 'idle', laneId: lane, ticketId: t.id, heldMs: rel.heldMs, parkMs: rel.parkMs ?? rel.heldMs, windowMs: idleSurrenderMs() } });
         } catch { /* telemetry never blocks the drain */ }
       } else {
@@ -3225,7 +3225,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
         logger.warn(`ticket-dispatch: lane ${lane.slice(0, 8)} (ticket ${t.id.slice(0, 8)}) held its slot ${Math.round(rel.heldMs / 3600_000)} h — past the hard cap, slot force-released + supervisor noticed (d34f1d6a)`, { source: SOURCE });
         await noticeLaneSlotReleased(lane, t.id, 'cap', `Ticket lane ${lane.slice(0, 8)} held a ticket-lane slot for over ${Math.round(slotCapMs() / 3600_000)} h (ticket ${t.id.slice(0, 8)}), so the slot was force-released and counted free for the queue; the lane itself keeps running and its ticket stays in progress until it closes (the supervisor can steer it to wrap up or stop it).`);
         try {
-          const { recordLoopMetric } = await import('../platform/loop-metrics.service');
+          const { recordLoopMetric } = await import('../../digby/platform/loop-metrics.service');
           recordLoopMetric({ kind: 'ticket_lane_slot_release', meta: { reason: 'cap', laneId: lane, ticketId: t.id, heldMs: rel.heldMs, capMs: slotCapMs() } });
         } catch { /* telemetry never blocks the drain */ }
       }
@@ -4208,7 +4208,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
       } else if (closedIds.length) {
         logger.warn(`ticket-dispatch: pre-spawn re-read — ticket(s) ${closedIds.join(', ')} closed since the scan; spawn skipped, claims released (1a6afc6a)`, { source: SOURCE });
         try {
-          const { recordLoopMetric } = await import('../platform/loop-metrics.service');
+          const { recordLoopMetric } = await import('../../digby/platform/loop-metrics.service');
           recordLoopMetric({ kind: 'ticket_dispatch_close_race', value: 1, meta: { phase: 'pre_spawn', laneFor: t.id, blocked: closedIds, family: family ?? null, members: members.map((m) => m.id) } });
         } catch { /* telemetry never blocks the drain */ }
       }
@@ -4231,7 +4231,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
       ? null
       : await ticketRouteProject(home, ctxOf(t));
     try {
-      const { startCodingSession } = await import('../platform/platform.service');
+      const { startCodingSession } = await import('../../digby/platform/platform.service');
       const s = await startCodingSession({
         userId: home.userId,
         projectId: computedRoutedHome?.projectId ?? home.projectId,
@@ -4462,7 +4462,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
   // day-held rows writes no note and no row — drains run on every filing).
   if ((routingOn && (absorbedIds.size || dayHeldNoted || noisySpawns.length || recheckRiding)) || familyUnqueued) {
     try {
-      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../../digby/platform/loop-metrics.service');
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.TICKET_FAMILY_ROUTING,
         value: absorbedIds.size + familyDayHeld.length + noisySpawns.length,
@@ -4660,7 +4660,7 @@ async function trySpawnBatchSession(laneId: string, batch: DispatchableTicket[])
     const busyCount = new Set(live.map((r: { sessionId: string }) => r.sessionId)).size
       + sessions.filter((s: { status: string }) => s.status === 'provisioning').length;
     if (busyCount >= BATCH_SESSION_CONCURRENCY) return null;
-    const { startCodingSession } = await import('../platform/platform.service');
+    const { startCodingSession } = await import('../../digby/platform/platform.service');
     const s = await startCodingSession({
       userId: lane.userId,
       projectId: lane.projectId,

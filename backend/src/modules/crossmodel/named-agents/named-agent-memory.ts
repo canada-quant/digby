@@ -29,7 +29,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { scanTextForSecrets } from '../platform/secret-scan';
+import { scanTextForSecrets } from '../../digby/platform/secret-scan';
 import { NAMED_AGENT_LIMITS } from './named-agent-limits';
 
 export interface NamedAgentMemoryDto {

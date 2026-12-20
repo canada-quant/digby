@@ -21,8 +21,8 @@ const mockPrisma: any = {
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(async () => null), webToolsDegraded: jest.fn(() => false) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 jest.mock('./browser-agent/glm-client', () => ({ __esModule: true, glmChat: jest.fn(), glmConfigured: jest.fn(async () => true), stripThink: (s: string) => s }));
 jest.mock('./browser-agent/router', () => ({ __esModule: true, selectBrowserDriver: jest.fn(), selectLocalFallbackDriver: jest.fn() }));
 

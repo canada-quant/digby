@@ -73,7 +73,7 @@ const mockedAxios = axios as jest.Mocked<typeof axios>;
 // Laya follow-up (2026-09-26): the decision probe the systemone / systemone_chat connectivity check runs through the
 // decision gate's own client (dynamic import) — mocked so no loop-metrics / config boots here.
 const mockProbeSystemOne = jest.fn(async (..._a: any[]): Promise<any> => ({ ok: true, target: 't', latencyMs: 3, detail: 'probe ok' }));
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   probeSystemOneServer: (...a: any[]) => mockProbeSystemOne(...a),
 }));

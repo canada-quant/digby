@@ -27,7 +27,7 @@
 // config/database → config/env) and its shadow-mode seat lookup
 // (model-roles.service → middleware/error-handler → config/env) both
 // process.exit(1) without env vars. Gate behaviour: *.decision-gate.test.ts.
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: jest.fn(async () => null),
   decisionMode: () => 'off',
@@ -80,7 +80,7 @@ jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 
 import logger from '../../../utils/logger';
 import { guardThreadSummaryGrounding, THREAD_SUMMARY_GROUNDING_RULES } from './thread-grounding';

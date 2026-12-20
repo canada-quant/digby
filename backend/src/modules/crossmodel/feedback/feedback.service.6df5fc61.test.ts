@@ -41,7 +41,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   asyncHandler: (fn: any) => fn,
   sendError: jest.fn(),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
 }));

@@ -20,7 +20,7 @@
  *    a rule-store failure degrades to the built-in decision.
  */
 
-import { createPendingConfirmationTable } from '../platform/pending-confirmations.testkit';
+import { createPendingConfirmationTable } from '../../digby/platform/pending-confirmations.testkit';
 
 const mockConfirmations = createPendingConfirmationTable();
 jest.mock('../../../config/database', () => ({ __esModule: true, default: { pendingConfirmation: mockConfirmations.api } }));
@@ -38,7 +38,7 @@ import {
 } from './action-gate';
 import type { PolicyRule } from './action-policy';
 import { TOOL_CATEGORY, categoryDef } from './action-categories';
-import { GOOGLE_WRITE_TOOL_NAMES, CONNECTOR_WRITE_TOOL_NAMES } from '../coding/integration-tool-schema';
+import { GOOGLE_WRITE_TOOL_NAMES, CONNECTOR_WRITE_TOOL_NAMES } from '../../digby/coding/integration-tool-schema';
 
 const T0 = new Date('2026-11-19T10:00:00Z');
 const human = (over: any = {}) => ({ userId: 'u1', sessionId: 'chat-1', userTurnAt: T0, ...over });

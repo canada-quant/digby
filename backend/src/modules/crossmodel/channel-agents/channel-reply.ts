@@ -137,7 +137,7 @@ export async function deliverTeammateReply(args: {
  */
 async function stageHeldReply(input: { ownerId: string; chatId: string; target: TeammateReplyTarget; text: string; triggeredBy?: string; place: string; agentName: string }): Promise<void> {
   try {
-    const { registerPendingConfirmation } = await import('../platform/pending-confirmations');
+    const { registerPendingConfirmation } = await import('../../digby/platform/pending-confirmations');
     const preview = input.text.replace(/\s+/g, ' ').slice(0, 600);
     await registerPendingConfirmation({
       sessionId: input.chatId,
