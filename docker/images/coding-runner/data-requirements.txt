@@ -1,5 +1,5 @@
 # The data-analysis set for the chat code interpreter (run_python —
-# backend/src/modules/crossmodel/code-interpreter.ts): numpy, pandas,
+# backend/src/modules/digby/code-interpreter.ts): numpy, pandas,
 # matplotlib, openpyxl and pyarrow, plus every package they depend on. Nothing
 # else is installed: the Dockerfile's `pydata` build stage runs
 #   pip install --require-hashes --only-binary=:all: --no-deps -r data-requirements.txt

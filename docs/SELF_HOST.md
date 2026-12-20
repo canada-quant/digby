@@ -799,7 +799,7 @@ configuration (names and booleans — never a value) and groups it:
 
 Each row carries the exact env names to set, a one-line how-to, the callback
 URL to register at the provider and a link to the section of this guide. The
-same endpoint (`GET /api/crossmodel/instance/setup`) feeds the Integrations tab,
+same endpoint (`GET /api/digby/instance/setup`) feeds the Integrations tab,
 the home headlines card and the "How Digby answered" pill, so a
 missing key reads the same everywhere. Production digby.ai has every key set
 and shows no such notices.
@@ -1005,7 +1005,7 @@ in `.env`.
 Beyond env keys, admins can register any OpenAI-compatible server (Ollama,
 vLLM, LM Studio, OpenRouter, …) as a custom model endpoint — no env vars or
 restart needed: **Account → Admin → Endpoints** (REST
-`/api/crossmodel/admin/model-endpoints/*`). The dialog auto-discovers the
+`/api/digby/admin/model-endpoints/*`). The dialog auto-discovers the
 server's model list; registered models are addressable as
 `<label>:<modelId>` in coding sessions.
 
@@ -1032,7 +1032,7 @@ preset-3 council chair), the Triple Checker (the preset-3 research council),
 The Helper fast tier, the
 background utility model, the RAG **embeddings**/**reranker**, and
 **speech-to-text (ASR)** — can be pointed at a built-in model or any
-registered endpoint model (REST `/api/crossmodel/admin/model-roles`). This is
+registered endpoint model (REST `/api/digby/admin/model-roles`). This is
 how a self-hosted box with NO cloud provider keys runs the core chat, coding,
 and RAG experience on its own servers. Each role has a live **Test** button
 that exercises the real call shape (a streamed chat completion to first token;
@@ -1497,22 +1497,12 @@ bounces back with the reason instead of a 500. Each integration needs its own
 OAuth app created at the provider's console:
 
 1. Create the OAuth app; set its callback/redirect URL to
-   `<SELFHOST_PUBLIC_URL>/api/crossmodel/<provider>/callback`
-   (e.g. `…/api/crossmodel/google/callback`). The backend derives exactly that
+   `<SELFHOST_PUBLIC_URL>/api/digby/<provider>/callback`
+   (e.g. `…/api/digby/google/callback`). The backend derives exactly that
    URL from `SELFHOST_PUBLIC_URL`; set `*_OAUTH_REDIRECT_URI` only when the
    callback you registered lives on a different host.
-
-   **Both `/api/crossmodel/*` and `/api/digby/*` are served** (the additive
-   dual-route window of the `crossmodel` → `digby` rename, phase 1). A callback
-   registered as `<SELFHOST_PUBLIC_URL>/api/digby/<provider>/callback` works
-   identically — both prefixes reach the same handler. Use whichever you
-   register in the console: the backend emits the `…/api/crossmodel/…` form by
-   default (that literal is what the provider must already have registered), so
-   the **simplest** setup is to keep registering the `crossmodel` URL. The
-   `digby` form exists so you can move consoles at your own pace, or never.
    `GET /api/health` on a non-production instance reports
-   `apiPrefixes: ["/api/crossmodel","/api/digby"]` — if you see both, the
-   overlap is live.
+   `apiPrefixes: ["/api/digby"]`.
 2. Put the client id/secret in `.env`.
 3. Generate the token-encryption key (`openssl rand -hex 32`) and the shared
    backend↔MCP secret (`<PROVIDER>_MCP_API_KEY`). **Xero and Plaid** encrypt
@@ -1523,7 +1513,7 @@ OAuth app created at the provider's console:
 
 **Microsoft 365** (Outlook mail and calendar, Teams, OneDrive, SharePoint) is
 configured the same way but needs no MCP container or profile: register an app
-in Microsoft Entra ID with the callback `<SELFHOST_PUBLIC_URL>/api/crossmodel/microsoft/callback`,
+in Microsoft Entra ID with the callback `<SELFHOST_PUBLIC_URL>/api/digby/microsoft/callback`,
 then set `MS_GRAPH_CLIENT_ID` (plus `MS_GRAPH_CLIENT_SECRET` and, for a
 single-tenant app, `MS_GRAPH_TENANT`). Its tokens are encrypted with
 `GOOGLE_TOKEN_ENCRYPTION_KEY`. Scopes, admin consent and per-feature switches:
@@ -1564,7 +1554,7 @@ DM / group-DM message reads need — `im:read` / `mpim:read` alone only LIST
 those conversations. Connections made before they were requested must be
 reconnected once: Slack grants are additive, so re-authorizing appends the new
 scopes without dropping the old ones. After a successful connect,
-`GET /api/crossmodel/slack/status` reports `missingScopes` — an empty array
+`GET /api/digby/slack/status` reports `missingScopes` — an empty array
 means DM reads work.
 
 **Telegram** needs a real TLS public URL (Telegram calls your webhook), so it
@@ -1576,7 +1566,7 @@ Telegram has it registered):
 
 ```bash
 curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-  -d url=<SELFHOST_PUBLIC_URL>/api/crossmodel/telegram/webhook \
+  -d url=<SELFHOST_PUBLIC_URL>/api/digby/telegram/webhook \
   -d secret_token=<TELEGRAM_WEBHOOK_SECRET>
 # check: url = your webhook, last_error_message empty
 curl "https://api.telegram.org/bot<TOKEN>/getWebhookInfo"
@@ -1653,7 +1643,7 @@ secret file), then add the numbers you own there in **Account → Admin → Phon
 provider can reach; calls need this Digby on a public **https** address (`TELEPHONY_PUBLIC_URL`, default
 `SELFHOST_PUBLIC_URL`), because the live call audio is a `wss://` WebSocket. The bundled Caddy entrypoint
 already forwards the webhooks and the WebSocket (`/api/*`, upgrades included); a proxy of your own must pass
-WebSocket upgrades on `/api/crossmodel/telephony/media/` and keep them open for up to 10 minutes. An
+WebSocket upgrades on `/api/digby/telephony/media/` and keep them open for up to 10 minutes. An
 air-gapped install (`DIGBY_AIRGAP=1`) has no phone features. The provider setup, the webhook URLs, the
 consent and CRTC notes, costs and caps are in [TELEPHONY.md](TELEPHONY.md).
 
@@ -2237,22 +2227,22 @@ The cloud stores none of this instance's data; it proxies API/SSE requests
 down the tunnel to this instance's own REST API.
 
 - On the CLOUD (an instance with the relay running, e.g. this stack): an ADMIN
-  mints a 10-min pairing code via `POST /api/crossmodel/instances/pair/start`.
+  mints a 10-min pairing code via `POST /api/digby/instances/pair/start`.
 - On THIS (edge) instance: an ADMIN redeems it via
-  `POST /api/crossmodel/cloud-link/pair` with `{ cloudUrl, pairingCode }`.
+  `POST /api/digby/cloud-link/pair` with `{ cloudUrl, pairingCode }`.
   The returned `dgi_` tunnel token is stored AES-256-GCM (`cloud_link` row,
   singleton) and the backend holds the tunnel to
-  `<cloudUrl>/api/crossmodel/instances/tunnel` from then on.
-- Management: `GET /api/crossmodel/cloud-link` (status), `POST
-  /api/crossmodel/cloud-link/unlink`; cloud side: `GET/DELETE
-  /api/crossmodel/instances[/:id]` (list/revoke, owner-scoped).
+  `<cloudUrl>/api/digby/instances/tunnel` from then on.
+- Management: `GET /api/digby/cloud-link` (status), `POST
+  /api/digby/cloud-link/unlink`; cloud side: `GET/DELETE
+  /api/digby/instances[/:id]` (list/revoke, owner-scoped).
 - **Tenant attribution + entitlement sync (Phase 3 Enterprise).** A newly paired
   instance is bound to the pairing admin's **default organization**, and can read
   its own identity, that tenant, and the tenant's live licence entitlements from
   the cloud with its tunnel token:
 
   ```bash
-  curl -s "$CLOUD/api/crossmodel/instances/self" \
+  curl -s "$CLOUD/api/digby/instances/self" \
     -H "Authorization: Bearer $DGI_TOKEN"
   ```
 
@@ -2261,23 +2251,23 @@ down the tunnel to this instance's own REST API.
   `entitlements.{state,source,held,known,missing}`. A tenant with **no licence
   row** is `source:"unlicensed"` with every entitlement held: no row still means
   nothing is gated, so a self-hosted edge stays complete. The same token revokes
-  the pairing with `DELETE /api/crossmodel/instances/self`.
+  the pairing with `DELETE /api/digby/instances/self`.
   Fresh installs need `backend/prisma migrate deploy` for the column.
 - Set `CLOUD_LINK_DISABLED=1` in `.env` to keep the tunnel client off even
   when paired. Caddy routes the tunnel + proxy paths to the `relay` service
   (deploy/selfhost/Caddyfile).
 
 Device activation (the inverse flow — the EDGE mints the code): an ADMIN on
-THIS instance calls `POST /api/crossmodel/cloud-link/code/start` with the
+THIS instance calls `POST /api/digby/cloud-link/code/start` with the
 cloud URL; the edge then dials the cloud with that code until an ADMIN on the
-cloud redeems it via `POST /api/crossmodel/instances/pair/redeem` — pairing
+cloud redeems it via `POST /api/digby/instances/pair/redeem` — pairing
 completes on the same socket, no copy of a `dgi_` token needed. Walkthrough:
 `docs/DIGBY_EDGE_TESTING.md` §3b.
 
 **Tenant attribution + entitlement sync:** a newly paired instance is bound to the
 pairing admin's default organization and can read its own identity, that tenant
 and the tenant's live licence entitlements with its tunnel token
-(`GET /api/crossmodel/instances/self`). The full contract — what an edge may call,
+(`GET /api/digby/instances/self`). The full contract — what an edge may call,
 what it may never do, and which features actually require pairing — is
 `docs/DIGBY_EDGE_CONNECTED_FEATURES.md`.
 

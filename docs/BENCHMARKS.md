@@ -12,7 +12,7 @@ load the real downloads: on 2026-11-20, `bench validate` found Terminal-Bench 2.
 [record the baseline](#record-the-glm-53--kimi-k3-baseline). Results stay on your instance;
 nothing in the harness publishes them.
 
-Code: `backend/src/modules/crossmodel/evals/bench/`. Tests: `npx jest src/modules/crossmodel/evals/bench`.
+Code: `backend/src/modules/digby/evals/bench/`. Tests: `npx jest src/modules/digby/evals/bench`.
 
 ## What a run does
 

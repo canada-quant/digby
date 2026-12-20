@@ -285,12 +285,12 @@ test('30d3c366: the backend parses the new tokens instead of dropping the whole 
   // parseRegrantParam returns NULL for any unknown token — so a backend
   // without `im`/`ae` would discard the ENTIRE episode, not just those keys.
   const backendSrc = readFileSync(join(pkgRoot, '..', 'backend', 'src', 'modules',
-    'crossmodel', 'imessage', 'agent-tcc-regrant.ts'), 'utf8');
+    'digby', 'imessage', 'agent-tcc-regrant.ts'), 'utf8');
   assert.match(backendSrc, /export const REGRANT_KEYS = \['ax', 'sr', 'fda', 'cal', 'im', 'ae'\]/,
     'backend key vocabulary matches the agent');
   assert.match(backendSrc, /im: 'input-monitoring'/);
   assert.match(backendSrc, /ae: 'automation'/);
   const controllerSrc = readFileSync(join(pkgRoot, '..', 'backend', 'src', 'modules',
-    'crossmodel', 'imessage', 'imessage.controller.ts'), 'utf8');
+    'digby', 'imessage', 'imessage.controller.ts'), 'utf8');
   assert.match(controllerSrc, /'input-monitoring', 'automation'/, 'the pane dispatch gate accepts both');
 });

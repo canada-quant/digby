@@ -214,7 +214,7 @@ test('v0.7.3 backend surfaced copy: no-calendar-account renders sign-in copy, no
   // INVARIANT is unchanged: a no-calendar-account read surfaces sign-in copy,
   // never the raw {events:null} shape the model could read as "nothing on".
   const policySrc = readFileSync(
-    join(src, '..', '..', 'backend', 'src', 'modules', 'crossmodel', 'calendar', 'apple-calendar.ts'),
+    join(src, '..', '..', 'backend', 'src', 'modules', 'digby', 'calendar', 'apple-calendar.ts'),
     'utf8',
   );
   assert.match(policySrc, /case 'no-calendar-account':/, 'the state has its own copy arm');
@@ -227,7 +227,7 @@ test('v0.7.3 backend surfaced copy: no-calendar-account renders sign-in copy, no
   // And the tool still routes through the shared policy rather than telling
   // its own story.
   const backendSrc = readFileSync(
-    join(src, '..', '..', 'backend', 'src', 'modules', 'crossmodel', 'coding', 'coding-integrations.ts'),
+    join(src, '..', '..', 'backend', 'src', 'modules', 'digby', 'coding', 'coding-integrations.ts'),
     'utf8',
   );
   assert.match(backendSrc, /readAppleCalendar\(userId/, 'the tool uses the shared Apple read');

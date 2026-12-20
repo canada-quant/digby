@@ -5,7 +5,7 @@
 The agent itself (the model, the plan, the memory, the guards) always runs on your Digby server. In local mode, only the **workspace operations** come to your machine: run a command, read, write or list a file, glob, grep, and a small set of git commands. The CLI runs each one inside your checkout and sends the result back.
 
 - Package: `@digby/cli` (`packages/digby-cli` in this repo). Node 20 or newer, no runtime dependencies.
-- Server API: `/api/crossmodel/platform/code/*` (see [Platform API](DIGBY_PLATFORM_API.md#digby-code-cli)).
+- Server API: `/api/digby/platform/code/*` (see [Platform API](DIGBY_PLATFORM_API.md#digby-code-cli)).
 
 ## Install
 
@@ -139,7 +139,7 @@ The paired Mac / Windows agent already "dials home", and its broker shape is reu
 - With the CLI, the person is present: approvals, Ctrl-C and "disconnect means stop" all fall out of the terminal session.
 - It does not exist on Linux, where many checkouts live.
 
-The server adapter (`backend/src/modules/crossmodel/coding/client-workspace.ts`) keeps the transport thin and isolated, so a device target can be added behind the same surface later if there is a need.
+The server adapter (`backend/src/modules/digby/coding/client-workspace.ts`) keeps the transport thin and isolated, so a device target can be added behind the same surface later if there is a need.
 
 ## Publishing
 

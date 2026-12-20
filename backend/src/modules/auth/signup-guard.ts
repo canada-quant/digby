@@ -33,7 +33,7 @@
  */
 import redisClient from '../../config/redis';
 import logger from '../../utils/logger';
-import { hashIp, normalizeIpForHash } from '../crossmodel/visitors/ip-hash';
+import { hashIp, normalizeIpForHash } from '../digby/visitors/ip-hash';
 import { peelClientIp } from '../../middleware/client-ip';
 import type { RegistrationRequestContext } from '../../middleware/registration-signal';
 

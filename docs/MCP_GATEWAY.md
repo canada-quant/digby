@@ -238,7 +238,7 @@ loopback binding (prod) decide that, and both are tested.
 | `mcp-connectors/` | the unified connector host (`Dockerfile`, `src/host.ts`, `src/server.ts`, `smoke.sh`) |
 | `github-mcp/`, `google-mcp/`, `slack-mcp/`, `asana-mcp/`, `discord-mcp/`, `x-mcp/` | connector packages compiled into `mcp-connectors` (internal) |
 | `digby-mcp/` | hosted platform API re-export (own profile; loopback in prod) |
-| `backend/src/modules/crossmodel/mcp-session.ts` | the backend's gateway client (sessions, re-init on `404`) |
+| `backend/src/modules/digby/mcp-session.ts` | the backend's gateway client (sessions, re-init on `404`) |
 | `backend/scripts/mcp-surface.test.ts` | the listener/auth regression suite |
 | `scripts/mcp/probe-public-mcp-surface.sh` | the anonymous denial probe |
 

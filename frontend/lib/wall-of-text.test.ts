@@ -3,7 +3,7 @@
  * answer whose newlines ALL arrived as spaces renders as a real document the
  * first time (owner: "one big block of text… then double checker fixes it but
  * should show correct the first time"). Mirrors
- * backend/src/modules/crossmodel/wall-of-text.test.ts — keep in sync.
+ * backend/src/modules/digby/wall-of-text.test.ts — keep in sync.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-20T08:53:01.448Z",
+  "generatedAt": "2026-12-20T19:41:42.853Z",
   "docs": [
     {
       "slug": "self-host",
@@ -546,8 +546,8 @@
         },
         {
           "depth": 3,
-          "text": "Backend (backend/src/modules/crossmodel/imessage/)",
-          "id": "backend-backendsrcmodulescrossmodelimessage"
+          "text": "Backend (backend/src/modules/digby/imessage/)",
+          "id": "backend-backendsrcmodulesdigbyimessage"
         },
         {
           "depth": 3,
@@ -953,7 +953,7 @@
     },
     {
       "slug": "api-reference",
-      "title": "CrossModel — Backend API Reference",
+      "title": "Digby — Backend API Reference",
       "description": "Backend REST API reference: authentication, chats, messages, and core endpoints.",
       "category": "Platform & Integrations",
       "source": "docs/api-reference.md",
@@ -971,8 +971,8 @@
         },
         {
           "depth": 2,
-          "text": "CrossModel Chat",
-          "id": "crossmodel-chat"
+          "text": "Digby Chat",
+          "id": "digby-chat"
         },
         {
           "depth": 3,
@@ -1066,8 +1066,8 @@
         },
         {
           "depth": 3,
-          "text": "Digby Code CLI (/crossmodel/platform/code)",
-          "id": "digby-code-cli-crossmodelplatformcode"
+          "text": "Digby Code CLI (/digby/platform/code)",
+          "id": "digby-code-cli-digbyplatformcode"
         },
         {
           "depth": 3,

@@ -103,8 +103,8 @@ limit, and their organization's model usage.
 | Piece | Where |
 |---|---|
 | Tables | `chat_members` (who, role, pending / active) and `chat_share_settings` (the owner's connected-apps toggle). Migration `20261121150000_chat_members`. |
-| People API | `GET/POST /api/crossmodel/chats/:id/people`, `PATCH/DELETE /chats/:id/people/:userId`, `PUT /chats/:id/share-settings` (owner only); `GET /shared-chats`, `POST /shared-chats/:chatId/accept|decline|leave`. |
-| Access | `crossmodel.service getChatAccess`: an active member reads a chat like a project viewer, so every chat route and the run stream enforce membership in one place. A participant's send is let through by the stream route's own member check. |
-| Live room | `GET /api/crossmodel/chats/:id/live` (SSE) and `POST /chats/:id/presence` (heartbeat every 15 s; presence expires after 35 s, typing after 7 s). The room carries hints only — the client re-reads the chat and attaches to the run's existing stream. Fan-out is in-process plus a Redis channel (`digby:chat-room`); Digby Lite uses the in-process store. |
+| People API | `GET/POST /api/digby/chats/:id/people`, `PATCH/DELETE /chats/:id/people/:userId`, `PUT /chats/:id/share-settings` (owner only); `GET /shared-chats`, `POST /shared-chats/:chatId/accept|decline|leave`. |
+| Access | `digby.service getChatAccess`: an active member reads a chat like a project viewer, so every chat route and the run stream enforce membership in one place. A participant's send is let through by the stream route's own member check. |
+| Live room | `GET /api/digby/chats/:id/live` (SSE) and `POST /chats/:id/presence` (heartbeat every 15 s; presence expires after 35 s, typing after 7 s). The room carries hints only — the client re-reads the chat and attaches to the run's existing stream. Fan-out is in-process plus a Redis channel (`digby:chat-room`); Digby Lite uses the in-process store. |
 | Participant runs | `shared-chats/shared-turn.ts` (who started the run), `shared-tools.ts` (the shared-safe allowlist, enforced in `coding/agent.ts` at the tool list and at execution), `chat-file-tools.ts` (chat-scoped file reading). |
 | Usage | `loop_metrics.meta.billUserId` on the run's spend row; read by the spend attribution and the org token meters. |

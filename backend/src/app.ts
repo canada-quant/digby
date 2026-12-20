@@ -16,81 +16,81 @@ import usersRoutes from './modules/users/users.routes';
 import dashboardRoutes from './modules/dashboard/dashboard.routes';
 import aiChatRoutes from './modules/ai-chat/ai-chat.routes';
 import analyticsRoutes from './modules/analytics/analytics.routes';
-import crossmodelRoutes from './modules/crossmodel/crossmodel.routes';
-import crossmodelOpenRoutes from './modules/crossmodel/crossmodel-open.routes';
-import publicShareRoutes from './modules/crossmodel/public-share.routes';
-import projectsRoutes from './modules/crossmodel/projects.routes';
-import childrenRoutes from './modules/crossmodel/children.routes';
-import sharingRoutes from './modules/crossmodel/sharing.routes';
-import documentsRoutes from './modules/crossmodel/documents.routes';
-import generatedFilesRoutes from './modules/crossmodel/generated-files.routes';
-import chatFilesRoutes from './modules/crossmodel/chat-files.routes';
-import chatTransferRoutes from './modules/crossmodel/chat-transfer/chat-transfer.routes';
-import messageActionsRoutes from './modules/crossmodel/message-actions/message-actions.routes';
-import promptTemplateRoutes from './modules/crossmodel/prompts/prompt-templates.routes';
-import userSkillRoutes from './modules/crossmodel/skills/user-skills.routes';
-import skillRegistryRoutes from './modules/crossmodel/skills/skill-registry.routes';
-import actionRuleRoutes from './modules/crossmodel/action-rules/action-rules.routes';
-import browserAgentRoutes from './modules/crossmodel/browser-agent/browser-agent.routes';
-import assistantRoutes from './modules/crossmodel/assistants/assistants.routes';
-import chatCapabilityRoutes from './modules/crossmodel/chat-capabilities/chat-capabilities.routes';
-import namedAgentRoutes from './modules/crossmodel/named-agents/named-agents.routes';
-import meetingRoutes from './modules/crossmodel/meetings/meetings.routes';
-import { sharedChatsRoutes, sharedChatsOpenRoutes } from './modules/crossmodel/shared-chats/shared-chats.routes';
-import noteRoutes from './modules/crossmodel/notes/notes.routes';
-import telephonyRoutes from './modules/crossmodel/telephony/telephony.routes';
-import telephonyWebhookRoutes from './modules/crossmodel/telephony/telephony-webhooks.routes';
-import { TELEPHONY_WEBHOOK_PATH_RE, telephonyRawBody } from './modules/crossmodel/telephony/telephony-webhooks';
-import workSyncRoutes from './modules/crossmodel/work-sync/work-sync.routes';
-import generatedFilesPublicRoutes from './modules/crossmodel/generated-files-public.routes';
-import canvasRoutes from './modules/crossmodel/canvas.routes';
-import cappedCheckoutRoutes from './modules/crossmodel/commerce/capped-checkout.routes';
-import taskBoardRoutes from './modules/crossmodel/task-board/task-board.routes';
-import homePanelsRoutes from './modules/crossmodel/home-panels/home-panels.routes';
-import { sovereignStrictMode } from './modules/crossmodel/platform/sovereign-strict';
-import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/crossmodel/push-triggers/event-watch.routes';
-import { userMcpOAuthAuthedRoutes, userMcpOAuthOpenRoutes } from './modules/crossmodel/user-mcp/user-mcp.routes';
-import codingRoutes from './modules/crossmodel/coding/coding.routes';
-import codingRolesRoutes from './modules/crossmodel/coding/roles/coding-roles.routes';
-import pluginRoutes from './modules/crossmodel/plugins/plugins.routes';
-import workspaceTargetRoutes from './modules/crossmodel/coding/workspace/workspace-targets.routes';
-import codingPublicRoutes from './modules/crossmodel/coding/coding-public.routes';
-import platformRoutes from './modules/crossmodel/platform/platform.routes';
-import fleetRoutes from './modules/crossmodel/fleet/fleet.routes';
-import modelEndpointsRoutes from './modules/crossmodel/model-endpoints/model-endpoints.routes';
-import memoryStudioRoutes from './modules/crossmodel/memory/memory-studio.routes';
-import { listActiveRunIds } from './modules/crossmodel/coding/live-runs';
-import { buildRevision } from './modules/crossmodel/platform/build-revision';
-import { isProdInstance } from './modules/crossmodel/platform/instance-targets';
+import digbyRoutes from './modules/digby/digby.routes';
+import digbyOpenRoutes from './modules/digby/digby-open.routes';
+import publicShareRoutes from './modules/digby/public-share.routes';
+import projectsRoutes from './modules/digby/projects.routes';
+import childrenRoutes from './modules/digby/children.routes';
+import sharingRoutes from './modules/digby/sharing.routes';
+import documentsRoutes from './modules/digby/documents.routes';
+import generatedFilesRoutes from './modules/digby/generated-files.routes';
+import chatFilesRoutes from './modules/digby/chat-files.routes';
+import chatTransferRoutes from './modules/digby/chat-transfer/chat-transfer.routes';
+import messageActionsRoutes from './modules/digby/message-actions/message-actions.routes';
+import promptTemplateRoutes from './modules/digby/prompts/prompt-templates.routes';
+import userSkillRoutes from './modules/digby/skills/user-skills.routes';
+import skillRegistryRoutes from './modules/digby/skills/skill-registry.routes';
+import actionRuleRoutes from './modules/digby/action-rules/action-rules.routes';
+import browserAgentRoutes from './modules/digby/browser-agent/browser-agent.routes';
+import assistantRoutes from './modules/digby/assistants/assistants.routes';
+import chatCapabilityRoutes from './modules/digby/chat-capabilities/chat-capabilities.routes';
+import namedAgentRoutes from './modules/digby/named-agents/named-agents.routes';
+import meetingRoutes from './modules/digby/meetings/meetings.routes';
+import { sharedChatsRoutes, sharedChatsOpenRoutes } from './modules/digby/shared-chats/shared-chats.routes';
+import noteRoutes from './modules/digby/notes/notes.routes';
+import telephonyRoutes from './modules/digby/telephony/telephony.routes';
+import telephonyWebhookRoutes from './modules/digby/telephony/telephony-webhooks.routes';
+import { TELEPHONY_WEBHOOK_PATH_RE, telephonyRawBody } from './modules/digby/telephony/telephony-webhooks';
+import workSyncRoutes from './modules/digby/work-sync/work-sync.routes';
+import generatedFilesPublicRoutes from './modules/digby/generated-files-public.routes';
+import canvasRoutes from './modules/digby/canvas.routes';
+import cappedCheckoutRoutes from './modules/digby/commerce/capped-checkout.routes';
+import taskBoardRoutes from './modules/digby/task-board/task-board.routes';
+import homePanelsRoutes from './modules/digby/home-panels/home-panels.routes';
+import { sovereignStrictMode } from './modules/digby/platform/sovereign-strict';
+import { eventWatchAuthedRoutes, eventWatchWebhookRoutes } from './modules/digby/push-triggers/event-watch.routes';
+import { userMcpOAuthAuthedRoutes, userMcpOAuthOpenRoutes } from './modules/digby/user-mcp/user-mcp.routes';
+import codingRoutes from './modules/digby/coding/coding.routes';
+import codingRolesRoutes from './modules/digby/coding/roles/coding-roles.routes';
+import pluginRoutes from './modules/digby/plugins/plugins.routes';
+import workspaceTargetRoutes from './modules/digby/coding/workspace/workspace-targets.routes';
+import codingPublicRoutes from './modules/digby/coding/coding-public.routes';
+import platformRoutes from './modules/digby/platform/platform.routes';
+import fleetRoutes from './modules/digby/fleet/fleet.routes';
+import modelEndpointsRoutes from './modules/digby/model-endpoints/model-endpoints.routes';
+import memoryStudioRoutes from './modules/digby/memory/memory-studio.routes';
+import { listActiveRunIds } from './modules/digby/coding/live-runs';
+import { buildRevision } from './modules/digby/platform/build-revision';
+import { isProdInstance } from './modules/digby/platform/instance-targets';
 import logger from './utils/logger';
-import { isRetiring, markRetiring, retiringSinceIso } from './modules/crossmodel/coding/retiring';
-import { buildDrainStatus } from './modules/crossmodel/chat-agent/drain-status';
-import instancesRoutes, { instancesOpenRoutes } from './modules/crossmodel/instances/instances.routes';
-import cloudLinkRoutes from './modules/crossmodel/cloud-link/cloud-link.routes';
-import { webhookAuthedRoutes } from './modules/crossmodel/webhook.routes';
-import { pushRoutes } from './modules/crossmodel/push/push.routes';
-import { reportsRoutes } from './modules/crossmodel/reports/reports.routes';
-import { WEBHOOK_FIRE_PATH_RE, webhookFireLimiterKey } from './modules/crossmodel/webhook.service';
-import { inboundRawBody } from './modules/crossmodel/inbound/raw-body';
-import { INBOUND_WEBHOOK_PATH_RE } from './modules/crossmodel/inbound/webhook-paths';
-import { CLOUD_LINK_RECEIVE_PATH_RE, cloudLinkReceiveLimiterKey } from './modules/crossmodel/cloud-link/cloud-link.service';
-import { INSTANCE_PAIR_PATH_RE } from './modules/crossmodel/instances/instances.service';
-import { visitorAdminRoutes } from './modules/crossmodel/visitors/visitor.routes';
-import { observabilityAdminRoutes } from './modules/crossmodel/observability/observability.routes';
-import trainingDataRoutes from './modules/crossmodel/training/training-data.routes';
-import { orgAdminRoutes } from './modules/crossmodel/org/org-admin.routes';
-import { orgMembersRoutes } from './modules/crossmodel/org/org-members.routes';
-import { orgSsoRoutes } from './modules/crossmodel/org/org-sso.routes';
-import { orgSsoOpenRoutes } from './modules/crossmodel/org/org-sso-open.routes';
-import { scimRoutes } from './modules/crossmodel/org/scim.routes';
-import { scimTokenRoutes } from './modules/crossmodel/org/scim-tokens.routes';
-import { auditRoutes } from './modules/crossmodel/org/audit.routes';
-import { auditSinkRoutes } from './modules/crossmodel/org/audit-sink.routes';
-import { licenceRoutes } from './modules/crossmodel/org/licence.routes';
-import { orgBrandingRoutes } from './modules/crossmodel/org/org-branding.routes';
-import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/crossmodel/branding/branding-pack.routes';
-import { clientIpForHash } from './modules/crossmodel/visitors/visitor.service';
-import { hashIp } from './modules/crossmodel/visitors/ip-hash';
+import { isRetiring, markRetiring, retiringSinceIso } from './modules/digby/coding/retiring';
+import { buildDrainStatus } from './modules/digby/chat-agent/drain-status';
+import instancesRoutes, { instancesOpenRoutes } from './modules/digby/instances/instances.routes';
+import cloudLinkRoutes from './modules/digby/cloud-link/cloud-link.routes';
+import { webhookAuthedRoutes } from './modules/digby/webhook.routes';
+import { pushRoutes } from './modules/digby/push/push.routes';
+import { reportsRoutes } from './modules/digby/reports/reports.routes';
+import { WEBHOOK_FIRE_PATH_RE, webhookFireLimiterKey } from './modules/digby/webhook.service';
+import { inboundRawBody } from './modules/digby/inbound/raw-body';
+import { INBOUND_WEBHOOK_PATH_RE } from './modules/digby/inbound/webhook-paths';
+import { CLOUD_LINK_RECEIVE_PATH_RE, cloudLinkReceiveLimiterKey } from './modules/digby/cloud-link/cloud-link.service';
+import { INSTANCE_PAIR_PATH_RE } from './modules/digby/instances/instances.service';
+import { visitorAdminRoutes } from './modules/digby/visitors/visitor.routes';
+import { observabilityAdminRoutes } from './modules/digby/observability/observability.routes';
+import trainingDataRoutes from './modules/digby/training/training-data.routes';
+import { orgAdminRoutes } from './modules/digby/org/org-admin.routes';
+import { orgMembersRoutes } from './modules/digby/org/org-members.routes';
+import { orgSsoRoutes } from './modules/digby/org/org-sso.routes';
+import { orgSsoOpenRoutes } from './modules/digby/org/org-sso-open.routes';
+import { scimRoutes } from './modules/digby/org/scim.routes';
+import { scimTokenRoutes } from './modules/digby/org/scim-tokens.routes';
+import { auditRoutes } from './modules/digby/org/audit.routes';
+import { auditSinkRoutes } from './modules/digby/org/audit-sink.routes';
+import { licenceRoutes } from './modules/digby/org/licence.routes';
+import { orgBrandingRoutes } from './modules/digby/org/org-branding.routes';
+import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/digby/branding/branding-pack.routes';
+import { clientIpForHash } from './modules/digby/visitors/visitor.service';
+import { hashIp } from './modules/digby/visitors/ip-hash';
 import { streamLimiterSkip, uploadLimiterSkip, guestStreamAttachLimiterSkip, guestStreamAttachLimiterKey, authLimiterKey } from './middleware/rate-limit-paths';
 import { API_PREFIXES, mountApi } from './api-prefixes';
 import { env } from './config/env';
@@ -161,18 +161,18 @@ app.use(cookieParser());
 // guest sessions).
 //
 // MOUNTED ON THE BARE `/api` ROOT, DELIBERATELY — NOT via `mountApi`.
-// `mountApi(app, '', X)` mounts X at `/api/crossmodel` and `/api/digby` only
+// `mountApi(app, '', X)` mounts X under `/api/digby` only
 // (api-prefixes.ts). The guard was originally mounted that way, which left
 // `/api/auth/login`, `/api/auth/register`, `/api/auth/change-password`,
 // `/api/users`, `/api/dashboard` and `/api/ai-chats` — every router mounted
 // directly under `/api` rather than through `mountApi` — completely uncovered
 // by an IP ban. Proven live on 2026-11-09 against production: with
-// 203.0.113.7 banned, `/api/crossmodel/models` answered 403 while
+// 203.0.113.7 banned, `/api/digby/models` answered 403 while
 // `/api/auth/login` still answered 400 and `/api/users` still answered 401.
 // Goal requirement 4 names signup and login explicitly, so this was a real
 // coverage hole, not a cosmetic one. The `/api` root is not one of the two
 // rename prefixes, so mounting here does not reintroduce prefix divergence;
-// api-prefixes.test.ts still forbids any raw `/api/crossmodel` or
+// api-prefixes.test.ts still forbids any raw `/api/digby` or
 // `/api/digby` mount.
 //
 // Safe in front of everything, by construction: it only ever DENIES, it never
@@ -185,7 +185,7 @@ app.use('/api', denylistIpGuard);
 /**
  * Cache safety for the API (hardening, 2026-11-18).
  *
- * Measured on the live instance: `GET /api/crossmodel/chats` and
+ * Measured on the live instance: `GET /api/digby/chats` and
  * `GET /api/auth/me` returned a 200 with NO `Cache-Control` at all. Without an
  * explicit directive both browsers and shared proxies may apply HEURISTIC
  * freshness, so a per-user JSON body (chat list, account record) can be served
@@ -195,7 +195,7 @@ app.use('/api', denylistIpGuard);
  *
  * Default every /api response to `no-store`. A route that deliberately wants
  * caching sets its own header in the handler, which runs AFTER this middleware
- * and therefore wins (e.g. GET /api/crossmodel/branding/me sends
+ * and therefore wins (e.g. GET /api/digby/branding/me sends
  * `private, max-age=60, must-revalidate` — verified live to survive this).
  */
 app.use('/api', apiNoStore);
@@ -574,13 +574,10 @@ const clientErrorGlobalRateLimit = rateLimit({
 });
 mountApi(app, '', clientErrorClientRateLimit, clientErrorGlobalRateLimit);
 
-// ── /api/crossmodel mount order — the ordering contract ──────────────────────
-// Every mount below goes through `mountApi` (api-prefixes.ts), which mounts the
-// SAME stack at /api/crossmodel AND /api/digby — the additive dual-serve window
-// of the leg (b) rename (docs/LEG_B_CROSSMODEL_RENAME_PLAN.md §3). Never write
-// `app.use('/api/crossmodel', …)` here again: a router mounted on one prefix and
-// not the other is a silent 404 for the other URL shape, and the structural test
-// in api-prefixes.test.ts fails on exactly that.
+// ── /api/digby mount order — the ordering contract ──────────────────────
+// Every mount below goes through `mountApi` (api-prefixes.ts), which keeps the
+// `/api/digby` prefix and mount order centrally defined and enforced by
+// `api-prefixes.test.ts`. Never write raw `app.use('/api/digby', …)` here.
 //
 // ONE app-level authenticate guard verifies each request exactly once. It
 // replaced the per-router `router.use(authenticate)` that re-verified the JWT
@@ -608,10 +605,10 @@ mountApi(app, '', generatedFilesPublicRoutes); // generated-file download (query
 // BEFORE /api/auth, so by the time control reaches this line every request has
 // already been through the ip/cidr check exactly once. Do NOT mount the guard
 // again here: a second mount under `mountApi` would only cover the
-// /api/{crossmodel,digby} prefixes (leaving the auth/users routers uncovered,
+// `/api/digby` prefix (leaving the auth/users routers uncovered,
 // which was the 2026-11-09 defect) and would double the lookup on the prefixes
 // it did cover. `security-denylist.mount-order.test.ts` pins this shape.
-mountApi(app, '', crossmodelOpenRoutes); // stream/upload/feedback/OAuth/webhooks — open posture
+mountApi(app, '', digbyOpenRoutes); // stream/upload/feedback/OAuth/webhooks — open posture
 mountApi(app, '', sharedChatsOpenRoutes); // CHAT-14 — a shared chat's live room (SSE, ?token=); the handler self-checks 401 / 403 kid / 404 no access
 mountApi(app, '', eventWatchWebhookRoutes); // real-time push event watch webhooks; verified by channel token/state
 mountApi(app, '', userMcpOAuthOpenRoutes); // MCP OAuth 2.1 callback; HMAC-signed single-use state + PKCE S256
@@ -657,7 +654,7 @@ mountApi(app, '', authenticate); // ── THE single guard ──
 // sits immediately after the guard and before every authed router. It does not
 // repeat the ip/cidr check — denylistIpGuard already ran for this request.
 mountApi(app, '', denylistIdentityGuard);
-mountApi(app, '', crossmodelRoutes);
+mountApi(app, '', digbyRoutes);
 mountApi(app, '', childrenRoutes); // Digby Kids — parent manages child sub-accounts
 // CHAT-11 — assistants (build / share / org gallery / start a chat); every query
 // scoped by ownership or share. Mounted BEFORE projectsRoutes on purpose: that
@@ -707,8 +704,8 @@ mountApi(app, '', instancesRoutes); // Digby Edge Phase 3 — cloud-side instanc
 mountApi(app, '', cloudLinkRoutes); // Digby Edge Phase 3 — edge-side cloud link (ADMIN)
 mountApi(app, '/push', pushRoutes); // mobile push-token registration (M1) — behind the guard; rejectChild (Digby Kids never push)
 mountApi(app, '/reports', reportsRoutes); // content reports (M2-prep 1.2/1.4) — behind the guard; rejectChild; GET+review are admin-gated
-mountApi(app, '', webhookAuthedRoutes); // per-chat webhook token lifecycle (owner-only); the OPEN fire router lives in crossmodel-open.routes.ts
-mountApi(app, '', visitorAdminRoutes); // first-party visitor analytics — Account → Admin → Users & traffic (admin-gated per handler); the OPEN POST /visit-events lives in crossmodel-open.routes.ts
+mountApi(app, '', webhookAuthedRoutes); // per-chat webhook token lifecycle (owner-only); the OPEN fire router lives in digby-open.routes.ts
+mountApi(app, '', visitorAdminRoutes); // first-party visitor analytics — Account → Admin → Users & traffic (admin-gated per handler); the OPEN POST /visit-events lives in digby-open.routes.ts
 mountApi(app, '', observabilityAdminRoutes); // SEC-6 — telemetry export status (OTLP / Langfuse), read-only; Account → Admin → Jobs (admin-gated per handler)
 mountApi(app, '', trainingDataRoutes); // ENG-17 — training trajectories: admin export / stream / stats to LOCAL storage + each person's opt-in (rejectChild; admin-gated per handler)
 mountApi(app, '', orgAdminRoutes); // Phase 2 Cloud — tenant abuse kill switch + free-tier daily limit (admin-gated per handler)

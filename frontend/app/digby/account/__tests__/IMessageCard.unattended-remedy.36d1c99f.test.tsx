@@ -66,7 +66,7 @@ const decodeHtml = (html: string): string =>
 
 const CARD = readSrc('../IMessageCard.tsx');
 const BACKEND = readSrc(
-  '../../../../../backend/src/modules/crossmodel/imessage/unattended-verdict.ts',
+  '../../../../../backend/src/modules/digby/imessage/unattended-verdict.ts',
 );
 
 const baseAgent = (over: Partial<IMessageAgentInfo> = {}): IMessageAgentInfo => ({

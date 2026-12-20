@@ -79,7 +79,7 @@ afterAll(async () => {
 describe('routing (the Caddyfile: /api/* → backend, everything else → frontend)', () => {
   it('liteRouteFor', () => {
     expect(liteRouteFor('/api/health')).toBe('backend');
-    expect(liteRouteFor('/api/crossmodel/chats?x=1')).toBe('backend');
+    expect(liteRouteFor('/api/digby/chats?x=1')).toBe('backend');
     expect(liteRouteFor('/api')).toBe('frontend'); // Caddy's /api/* does not match /api
     expect(liteRouteFor('/apiary')).toBe('frontend');
     expect(liteRouteFor('/')).toBe('frontend');

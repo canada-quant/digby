@@ -3,7 +3,7 @@
  *
  * Started from the web backend boot (server.ts) when this instance has a
  * cloud_link row with state='linked' AND CLOUD_LINK_DISABLED is unset. Dials
- * OUT to the cloud's relay (<cloudUrl>/api/crossmodel/instances/tunnel,
+ * OUT to the cloud's relay (<cloudUrl>/api/digby/instances/tunnel,
  * http→ws / https→wss) with the decrypted `dgi_` token and holds the
  * connection — the cloud then proxies API/SSE requests down to this
  * instance's own REST API. No inbound connectivity to the edge is ever
@@ -41,7 +41,7 @@ import jwt from 'jsonwebtoken';
 import prisma from '../config/database';
 import { env } from '../config/env';
 import logger from '../utils/logger';
-import { decryptValue, encryptValue } from '../modules/crossmodel/coding/credentials.service';
+import { decryptValue, encryptValue } from '../modules/digby/coding/credentials.service';
 import { TUNNEL_PATH } from '../relay/relay-core';
 
 const PING_INTERVAL_MS = 30_000;

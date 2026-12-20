@@ -30,7 +30,7 @@
  *     hashed unless OTEL_EXPORT_USER_IDS=true.
  */
 import os from 'os';
-import { turnCostUsd } from '../../modules/crossmodel/coding/cost';
+import { turnCostUsd } from '../../modules/digby/coding/cost';
 import { isSovereignProfile } from '../../config/model-profile';
 import { currentTraceScope, resolveTracePrivacy, runWithTraceScope, type TraceScope } from '../run-telemetry-context';
 import { destinationRefusal, EXPORT_LIMITS, readLangfuseConfig, readOtlpConfig, type EnvLike, type LangfuseConfig, type OtlpConfig } from './config';
@@ -544,7 +544,7 @@ function emitToolCall(toolName: string, outcome: string, error: string | null, s
 
 export interface HttpRequestRecord {
   method: string;
-  /** The ROUTE TEMPLATE ('/api/crossmodel/chats/:id') — never the raw path. Null when no route matched. */
+  /** The ROUTE TEMPLATE ('/api/digby/chats/:id') — never the raw path. Null when no route matched. */
   route: string | null;
   status: number;
   startMs: number;

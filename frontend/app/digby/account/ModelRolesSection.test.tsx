@@ -410,15 +410,15 @@ describe('ModelRolesSection — decision backends: per-purpose primary + challen
   });
 
   it('the live model-map chain text names every decision-backends switch, and every switch it names is READ by backend code (integration 2026-09-26: the core + challengers branches are both in backend/src)', () => {
-    const ROLES_SERVICE = readSrc('../../../../backend/src/modules/crossmodel/model-endpoints/model-roles.service.ts');
+    const ROLES_SERVICE = readSrc('../../../../backend/src/modules/digby/model-endpoints/model-roles.service.ts');
     const chain = ROLES_SERVICE.slice(ROLES_SERVICE.indexOf("key: 'decision_chain'"), ROLES_SERVICE.indexOf("key: 'decision_chain'") + 8000);
     const envKeys = chain.slice(chain.indexOf('envKeys: ['), chain.indexOf(']', chain.indexOf('envKeys: [')));
     // Readers: platform/decision-gate-backends.ts (per-purpose primary + challengers), platform/decision-gate.ts
     // (systemone noul criteria, stored temps, calibrated-only), platform/decision-gate-readiness.ts (temps autofit).
     const readers = [
-      readSrc('../../../../backend/src/modules/crossmodel/platform/decision-gate-backends.ts'),
-      readSrc('../../../../backend/src/modules/crossmodel/platform/decision-gate.ts'),
-      readSrc('../../../../backend/src/modules/crossmodel/platform/decision-gate-readiness.ts'),
+      readSrc('../../../../backend/src/modules/digby/platform/decision-gate-backends.ts'),
+      readSrc('../../../../backend/src/modules/digby/platform/decision-gate.ts'),
+      readSrc('../../../../backend/src/modules/digby/platform/decision-gate-readiness.ts'),
     ].join('\n');
     for (const k of [
       'DECISION_GATE_CHALLENGER_MAX', 'DECISION_GATE_CHALLENGER_GRACE_MS',
@@ -465,9 +465,9 @@ describe('Laya via LiteLLM — the [typed decisions] model flag + the systemone_
   });
 
   it('the backend registers the flag on the model entry (validation + service whitelist) and the decision gate resolves it to the chat transport', () => {
-    const VALIDATION = readSrc('../../../../backend/src/modules/crossmodel/model-endpoints/model-endpoints.validation.ts');
-    const SERVICE = readSrc('../../../../backend/src/modules/crossmodel/model-endpoints/model-endpoints.service.ts');
-    const GATE = readSrc('../../../../backend/src/modules/crossmodel/platform/decision-gate.ts');
+    const VALIDATION = readSrc('../../../../backend/src/modules/digby/model-endpoints/model-endpoints.validation.ts');
+    const SERVICE = readSrc('../../../../backend/src/modules/digby/model-endpoints/model-endpoints.service.ts');
+    const GATE = readSrc('../../../../backend/src/modules/digby/platform/decision-gate.ts');
     expect(VALIDATION).toContain("decision: z.enum(['systemone_chat']).optional(),");
     expect(SERVICE).toContain("if (m.decision === PROVIDER_SHAPE_SYSTEMONE_CHAT) entry.decision = PROVIDER_SHAPE_SYSTEMONE_CHAT;");
     expect(GATE).toContain("if (reg.providerShape === PROVIDER_SHAPE_SYSTEMONE_CHAT || reg.decision === PROVIDER_SHAPE_SYSTEMONE_CHAT) return 'chat';");

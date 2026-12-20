@@ -45,7 +45,7 @@ Live at: **[digby.ai](https://digby.ai)**
 
 ### Supervisors, Fleet & Async Workflows
 - **🛰️ Fleet & Project Supervisors** — A steerable **Fleet Supervisor** watches all your chats and sessions via wildcard event hooks and periodic sweeps, while **Project Supervisors** oversee individual projects — spawning child coding lanes, triaging tickets, and coordinating work in parallel
-- **📥 Async Q&A, Approvals & Management Dashboard** — Runs that need human input raise inline question/confirmation cards or park decisions in a persistent **Management** inbox (`/crossmodel/management`) with browser push notifications ([`docs/APPROVALS.md`](docs/APPROVALS.md)); agents can also coordinate directly via agent-to-agent messaging
+- **📥 Async Q&A, Approvals & Management Dashboard** — Runs that need human input raise inline question/confirmation cards or park decisions in a persistent **Management** inbox (`/digby/management`) with browser push notifications ([`docs/APPROVALS.md`](docs/APPROVALS.md)); agents can also coordinate directly via agent-to-agent messaging
 - **🧮 Typed Decision Gate** — Internal harness judgments (routing depth, wake gating, verification checks) can be backed by a dedicated **Decision gate** seat with readiness checks and automatic fail-open to deterministic rules
 - **🔁 Feedback → Shipped Code** — Users and agents file deduplicated bug reports and feature requests into a shared triage queue that supervisors can dispatch to coding sessions
 
@@ -65,7 +65,7 @@ Live at: **[digby.ai](https://digby.ai)**
 
 ## 🎛️ Model-Agnostic Architecture (25 Configurable Seats)
 
-Digby never hard-wires a model to a feature. Every inference call in the platform goes through a **named seat** in a single registry (`backend/src/modules/crossmodel/model-endpoints/model-roles.service.ts`), editable live in **Account → Admin → Endpoints → Model roles** without rebuilding or restarting.
+Digby never hard-wires a model to a feature. Every inference call in the platform goes through a **named seat** in a single registry (`backend/src/modules/digby/model-endpoints/model-roles.service.ts`), editable live in **Account → Admin → Endpoints → Model roles** without rebuilding or restarting.
 
 | Domain | Seats | Purpose |
 |---|---|---|
@@ -184,13 +184,13 @@ SELFHOST_ADMIN_EMAIL=admin@example.com
 
 ## 🎮 How to Use
 
-1. **Open** Digby AI at `http://localhost:8080` (redirects to `/crossmodel`) and sign in — open **Account → Admin → Setup** to check readiness and configure endpoints under **Account → Admin → Endpoints → Model roles**
+1. **Open** Digby AI at `http://localhost:8080` and sign in — open **Account → Admin → Setup** to check readiness and configure endpoints under **Account → Admin → Endpoints → Model roles**
 2. **Complete the profile interview** (optional) — Digby learns your background and adapts its companion voice
 3. **Depth is automatic** — Digby picks the shape per message (fast direct answer, independently cross-checked, or multi-seat research council); tap **Dig deeper** under an answer to go further
 4. **Watch answers stream live** — The lead streams immediately; when cross-checking runs, the independent verdict arrives behind it as **Checked ✓**, **Updated**, or **Checker disagrees**
 5. **Inspect "How Digby answered"** under any reply for timing, web-search usage, and sources (admins also see per-seat attribution)
 6. **Work with Canvas, Uploads & Templates** — Create side-panel Canvas artifacts, drag-and-drop documents/images, or start specialized workflows from **Templates** and **Projects**
-7. **Launch coding & supervisor workflows** — Convert a chat to a coding session or spawn child coding sessions from any chat, and monitor active runs, schedules, questions, and approvals in **Management** (`/crossmodel/management`)
+7. **Launch coding & supervisor workflows** — Convert a chat to a coding session or spawn child coding sessions from any chat, and monitor active runs, schedules, questions, and approvals in **Management** (`/management`)
 8. **Connect integrations & devices** — Configure Google Workspace, Microsoft 365, GitHub, Slack, Asana, MCP servers, or desktop/mobile clients in **Account → Integrations**
 9. **Submit feedback** — Use **Account → Feedback** to file bug reports or feature requests into the triage queue
 
@@ -256,7 +256,7 @@ CI gates & independent review → merge
 
 ## 🔌 API & Platform
 
-The backend serves the full REST and SSE API under **`/api/crossmodel`** (canonical) and **`/api/digby`** (served additively with identical handlers).
+The backend serves the full REST and SSE API under **`/api/digby`**.
 
 - **Live OpenAPI spec:** `GET /api/openapi.json` (interactive Swagger UI at `/api/docs`)
 - **Typed client package:** [`packages/api/`](packages/api/README.md) (`@digby/api`)
@@ -266,11 +266,11 @@ The backend serves the full REST and SSE API under **`/api/crossmodel`** (canoni
 
 ```bash
 # Direct SSE query
-GET /api/crossmodel/stream?message=Hello&mode=auto&webSearch=true
+GET /api/digby/stream?message=Hello&mode=auto&webSearch=true
 
 # Pre-register large payloads (> 1.5 KB)
-POST /api/crossmodel/stream/register   # -> { streamToken }
-GET  /api/crossmodel/stream?streamToken=<token>
+POST /api/digby/stream/register   # -> { streamToken }
+GET  /api/digby/stream?streamToken=<token>
 ```
 
 | Parameter | Values / Type | Description |
@@ -286,12 +286,12 @@ GET  /api/crossmodel/stream?streamToken=<token>
 
 | Area | Endpoints |
 |---|---|
-| **Streaming & Runs** | `GET /api/crossmodel/stream`, `POST /api/crossmodel/stream/register`, `GET /api/crossmodel/chats/:id/stream`, `POST /api/crossmodel/agent/stop`, `POST /api/crossmodel/chats/:id/steer` |
-| **Chats, Projects & Memory** | `GET/POST /api/crossmodel/chats`, `/api/crossmodel/projects`, `/api/crossmodel/memory`, `/api/crossmodel/canvases`, `/api/crossmodel/notes` |
-| **Files & Media** | `POST /api/crossmodel/upload`, `POST /api/crossmodel/transcribe`, `POST /api/crossmodel/tts`, `POST /api/crossmodel/images/generate`, `POST /api/crossmodel/videos/generate` |
-| **Approvals & Async Q&A** | `GET /api/crossmodel/confirmations/pending`, `POST /api/crossmodel/chats/:id/approvals/:approvalId`, `POST /api/crossmodel/chats/:chatId/questions/:questionId` |
-| **Integrations & MCP** | `/api/crossmodel/connectors`, `/api/crossmodel/mcp-servers`, `/api/crossmodel/google/*`, `/api/crossmodel/microsoft/*`, `/api/crossmodel/github/*`, `/api/crossmodel/slack/*`, `/api/crossmodel/webhooks/*` |
-| **Admin & Models** | `/api/crossmodel/instance/setup`, `/api/crossmodel/admin/model-endpoints`, `/api/crossmodel/admin/model-roles`, `/api/crossmodel/admin/feature-requests`, `/api/health` |
+| **Streaming & Runs** | `GET /api/digby/stream`, `POST /api/digby/stream/register`, `GET /api/digby/chats/:id/stream`, `POST /api/digby/agent/stop`, `POST /api/digby/chats/:id/steer` |
+| **Chats, Projects & Memory** | `GET/POST /api/digby/chats`, `/api/digby/projects`, `/api/digby/memory`, `/api/digby/canvases`, `/api/digby/notes` |
+| **Files & Media** | `POST /api/digby/upload`, `POST /api/digby/transcribe`, `POST /api/digby/tts`, `POST /api/digby/images/generate`, `POST /api/digby/videos/generate` |
+| **Approvals & Async Q&A** | `GET /api/digby/confirmations/pending`, `POST /api/digby/chats/:id/approvals/:approvalId`, `POST /api/digby/chats/:chatId/questions/:questionId` |
+| **Integrations & MCP** | `/api/digby/connectors`, `/api/digby/mcp-servers`, `/api/digby/google/*`, `/api/digby/microsoft/*`, `/api/digby/github/*`, `/api/digby/slack/*`, `/api/digby/webhooks/*` |
+| **Admin & Models** | `/api/digby/instance/setup`, `/api/digby/admin/model-endpoints`, `/api/digby/admin/model-roles`, `/api/digby/admin/feature-requests`, `/api/health` |
 
 ---
 
@@ -307,10 +307,10 @@ digby/
 │       └── modules/
 │           ├── auth/                # JWT rotation, SAML 2.0, OIDC, SCIM 2.0, LDAP/AD
 │           ├── openapi/             # Generated OpenAPI spec & Swagger UI
-│           └── crossmodel/          # Core chat, coding, fleet, supervisors, 25 model seats,
+│           └── digby/               # Core chat, coding, fleet, supervisors, 25 model seats,
 │                                    #   memory/RAG, connectors, voice, media, approvals, orgs
 ├── frontend/
-│   ├── app/crossmodel/              # Web & PWA UI (chat, projects, management, account, admin, notes, files, phone)
+│   ├── app/digby/              # Web & PWA UI (chat, projects, management, account, admin, notes, files, phone)
 │   └── public/                      # PWA manifest, service worker (sw.js), static assets
 ├── apps/mobile/                     # iOS & Android native app (Expo / React Native)
 ├── macos-app/                       # Native Swift/WKWebView macOS app + Sparkle 2 updates
@@ -384,12 +384,12 @@ cd frontend && npm test && npm run lint
 
 # Live API health & streaming smoke check
 curl -fsS http://localhost:8080/api/health
-curl -N "http://127.0.0.1:4000/api/crossmodel/stream?message=Hello&mode=auto&webSearch=false"
+curl -N "http://127.0.0.1:4000/api/digby/stream?message=Hello&mode=auto&webSearch=false"
 ```
 
 - **Backend won't start:** Confirm `JWT_SECRET`, `JWT_REFRESH_SECRET`, and Postgres settings in `.env` (no inline `#` comments after `=`), then check `docker compose -f docker-compose.selfhost.yml logs migrate backend --tail=50`.
 - **Chat says no model configured (or hosted API refused):** Under the default `MODEL_PROFILE=sovereign`, set `SOVEREIGN_BASE_URL` + `SOVEREIGN_CHAT_MODEL` or register your own OpenAI-compatible server in **Account → Admin → Endpoints**; to use hosted provider keys from `selfhost.env.example`, set `MODEL_PROFILE=hosted`.
-- **OAuth callback fails:** Verify the redirect URI registered in your provider console matches `<SELFHOST_PUBLIC_URL>/api/crossmodel/<provider>/callback` and that `--profile mcp` (`digby-mcp-connectors`) is running when using MCP connectors.
+- **OAuth callback fails:** Verify the redirect URI registered in your provider console matches `<SELFHOST_PUBLIC_URL>/api/digby/<provider>/callback` and that `--profile mcp` (`digby-mcp-connectors`) is running when using MCP connectors.
 - **More diagnostics:** Check **Account → Admin → Setup** and [`docs/SELF_HOST.md`](docs/SELF_HOST.md#troubleshooting).
 
 ---

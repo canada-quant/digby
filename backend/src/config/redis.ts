@@ -2,7 +2,7 @@ import { createClient } from 'redis';
 import type { RedisClientType } from 'redis';
 import { env } from './env';
 import logger from '../utils/logger';
-import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/crossmodel/platform/spawn-claim-store';
+import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/digby/platform/spawn-claim-store';
 import { resolveRedisMode } from './redis-mode';
 import { createMemoryRedisClient } from './redis-memory';
 

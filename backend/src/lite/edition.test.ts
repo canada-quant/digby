@@ -3,7 +3,7 @@
  * this edition leaves out (so those rows read "off", not broken), and the
  * container-backed coding surface answers 503 with why. All inert outside Lite.
  */
-import { computeInstanceSetup } from '../modules/crossmodel/platform/instance-setup';
+import { computeInstanceSetup } from '../modules/digby/platform/instance-setup';
 import { isDigbyLite, LITE_CODING_UNAVAILABLE, LITE_HELP, rejectInLite } from './edition';
 
 const LITE_ENV = { DIGBY_INSTANCE: 'selfhost', DIGBY_LITE: '1', SELFHOST_PUBLIC_URL: 'http://localhost:8080', NODE_ENV: 'production', COOKIE_SECURE: 'false' } as NodeJS.ProcessEnv;

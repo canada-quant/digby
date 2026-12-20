@@ -225,7 +225,7 @@ jobs:
             exit 1
           fi
           pack_code=$(curl -sS -o pack.json -w '%{http_code}' \
-            http://localhost:8080/api/crossmodel/branding/pack || true)
+            http://localhost:8080/api/digby/branding/pack || true)
           echo "  branding pack endpoint: HTTP $pack_code"
           # A 404 is acceptable ONLY if the page assertion above held — the
           # endpoint is newer than the env-arg path, and asserting both as hard
@@ -330,7 +330,7 @@ jobs:
       - name: M2 — register the endpoint and assign the lead seat
         run: |
           set -eu
-          base="http://localhost:8080/api/crossmodel"
+          base="http://localhost:8080/api/digby"
           # providerShape 'openai_chat' is the documented 4th path of SELF_HOST.md
           # § Model providers: any OpenAI-compatible server. Nothing test-only.
           code=$(curl -sS -o ep.json -w '%{http_code}' -X POST \
@@ -384,7 +384,7 @@ jobs:
       - name: M3 — a successful first chat
         run: |
           set -eu
-          base="http://localhost:8080/api/crossmodel"
+          base="http://localhost:8080/api/digby"
           code=$(curl -sS -o chat.json -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $SMOKE_TOKEN" -H 'Content-Type: application/json' \
             -d '{"title":"Clean-room smoke","mode":"single_thinking"}' \
@@ -400,12 +400,12 @@ jobs:
           # a hung run fails the job instead of burning the 75-minute budget.
           #
           # CALL THE SEND ENDPOINT, NOT THE ATTACH ONE. Sending a chat message is
-          # GET /stream?message=&chatId=  (streamQuery, crossmodel-open.routes.ts:86
+          # GET /stream?message=&chatId=  (streamQuery, digby-open.routes.ts:86
           # — the same URL the web client's buildPlainStreamUrl produces).
           # GET /chats/:id/stream is the run-ATTACH endpoint (streamChatRun, :334)
           # and deliberately answers 400 when the chat has no run to attach to:
           #   "This endpoint attaches to runs — send chat messages via
-          #    POST /api/crossmodel/stream"
+          #    POST /api/digby/stream"
           # Calling attach here reported a perfectly working chat as a broken one,
           # and the advice in that 400 names a method the send path does not use.
           curl -sS -N --max-time 300 \
@@ -422,7 +422,7 @@ jobs:
           # the marker in TWO deltas — 'CLEANROOM' then '_STUB_OK' (slice(0,9) +
           # slice(9), see M1) — precisely to prove the answer really STREAMS, and
           # the controller writes ONE SSE frame per delta
-          # (crossmodel.controller.ts sendEvent('chunk', { content: delta })).
+          # (digby.controller.ts sendEvent('chunk', { content: delta })).
           # So the marker NEVER appears contiguously in stream.txt: grepping the
           # raw stream reports a perfectly working chat as broken. Rebuild the
           # answer from the frames first. (Fourth instance of one defect class in

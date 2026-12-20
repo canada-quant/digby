@@ -1,7 +1,7 @@
 /**
  * Switch scanner — build 2026-10-08 S-1 (simplify.md §4 stage 0). The ONE place that answers
  * "which env switches does the code read, and which does prod's compose deliver?" for the
- * switch registry's CI checks (src/modules/crossmodel/platform/switch-registry.ts) and the
+ * switch registry's CI checks (src/modules/digby/platform/switch-registry.ts) and the
  * `npm run switches:*` CLI (scripts/switches.ts).
  *
  * A SWITCH is an env name ending _DISABLED / _ENABLED / _ENFORCE (simplify.md §1.1's
@@ -89,7 +89,7 @@ export function switchNamesInSource(fileName: string, text: string): string[] {
 export type SwitchReads = Map<string, string[]>;
 
 /** The registry itself names every switch — it is the list, not a reader. */
-export const SCAN_EXCLUDE = new Set(['backend/src/modules/crossmodel/platform/switch-registry.ts']);
+export const SCAN_EXCLUDE = new Set(['backend/src/modules/digby/platform/switch-registry.ts']);
 
 function scanFiles(root: string, files: string[], keep: (name: string) => boolean): SwitchReads {
   const reads: SwitchReads = new Map();

@@ -51,8 +51,8 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import {
   ACT_POLICIES, READINESS_BARS,
   type DecisionGateRow, type ReadinessEntry, type ReadinessRow,
-} from '../modules/crossmodel/platform/decision-gate-fit';
-import { buildReadinessArtifacts, type FitReportEntry, type ReadinessStamp } from '../modules/crossmodel/platform/decision-gate-readiness';
+} from '../modules/digby/platform/decision-gate-fit';
+import { buildReadinessArtifacts, type FitReportEntry, type ReadinessStamp } from '../modules/digby/platform/decision-gate-readiness';
 
 export type { FitReportEntry };
 
@@ -174,10 +174,10 @@ async function main(): Promise<void> {
       printReport(report, args, rows.length);
     }
     if (args.stamp) {
-      const { writeReadinessStamp } = await import('../modules/crossmodel/platform/decision-gate-readiness');
+      const { writeReadinessStamp } = await import('../modules/digby/platform/decision-gate-readiness');
       if (args.purpose) {
         // A single-purpose run must not erase the other purposes' verdicts.
-        const { readReadinessStamp } = await import('../modules/crossmodel/platform/decision-gate-readiness');
+        const { readReadinessStamp } = await import('../modules/digby/platform/decision-gate-readiness');
         const existing = (await readReadinessStamp()) ?? {};
         await writeReadinessStamp({ ...existing, ...readiness.stamp });
       } else {

@@ -13,7 +13,7 @@
  */
 
 import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
-import { reconcileCodingUnify } from '../modules/crossmodel/coding/coding-data.service';
+import { reconcileCodingUnify } from '../modules/digby/coding/coding-data.service';
 import prisma from '../config/database';
 
 async function main() {

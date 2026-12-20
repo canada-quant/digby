@@ -40,7 +40,7 @@ docker ps --format '{{.Names}}' | sort
 - `digby-backend` / `digby-frontend` / `digby-postgres` → self-hosted; continue.
 
 **`rollback.sh` in the repo root applies ONLY to the hosted blue-green stack.**
-It flips nginx between colours using `/opt/crossmodel/.active-color`. On a
+It flips nginx between colours using `/opt/digby/.active-color`. On a
 self-hosted box it will exit 1 (`No .active-color file found`) — that is correct
 behaviour, not a broken tool. Do not try to make it work there.
 
@@ -65,7 +65,7 @@ git -C /opt/digby rev-parse HEAD    # DIGBY_REPO_DIR if moved
 ```
 
 `revision` is reported by `backend/src/app.ts` from `buildRevision()`
-(`backend/src/modules/crossmodel/platform/build-revision.ts`).
+(`backend/src/modules/digby/platform/build-revision.ts`).
 
 **Interpreting a disagreement — this is the part that misleads support:**
 
@@ -130,7 +130,7 @@ Without the migrate log an upgrade ticket is not diagnosable.
 | Redirect to wrong host | `SELFHOST_PUBLIC_URL` stale — frontend bakes `NEXT_PUBLIC_API_URL` at build time | `.env` vs address bar | fix `.env`, then **rebuild** `--build`, a restart is not enough |
 | Everyone is a plain member, no admin surfaces | no account promoted — promotion is **fail-closed by default** (2026-11-11) | `docker exec digby-postgres psql -U admin -d admin_db -c "select email,role from users;"` | set `SELFHOST_ADMIN_EMAIL` to the operator's address and re-sign-in **while no usable admin exists**, or promote by hand (§ below). The first registered user is **not** an admin unless `SELFHOST_ADMIN_FIRST_SIGNUP=1` was set before signup. A deactivated/deleted admin does not block recovery |
 | "not set up on this instance" on Integrations | feature keys unset | `Account → Admin → Setup` lists missing env names | install the keys; it is a config state, not an error |
-| An abusive IP / account / guest must be blocked | — | `GET /api/crossmodel/admin/security/denylist` (admin) | `POST` the same path with `{subjectType, subjectValue, reason, permanent}`. Subjects: `account`, `guest`, `email`, `ip`, `cidr`. A temporary ban needs `expiresAt`; `permanent:true` means forever. Lift with `DELETE …/:id` — a **soft** revoke that keeps the row (who lifted it, when, why) as history. Takes effect at once on the process that wrote it, within 5 s elsewhere |
+| An abusive IP / account / guest must be blocked | — | `GET /api/digby/admin/security/denylist` (admin) | `POST` the same path with `{subjectType, subjectValue, reason, permanent}`. Subjects: `account`, `guest`, `email`, `ip`, `cidr`. A temporary ban needs `expiresAt`; `permanent:true` means forever. Lift with `DELETE …/:id` — a **soft** revoke that keeps the row (who lifted it, when, why) as history. Takes effect at once on the process that wrote it, within 5 s elsewhere |
 
 `Account → Admin → Setup` is the fastest triage surface on any self-hosted
 instance: it names every unconfigured feature **and the env var still missing**,
@@ -439,7 +439,7 @@ account off" control, so the database can answer **who** locked an account,
 
 > **Honest scope, stated up front:** the deactivation path **writes** these
 > columns, but as of 2026-11-09 **nothing reads them for the admin UI** —
-> `getAdminUsers` (`crossmodel.controller.ts`, the `/admin/users` list) selects
+> `getAdminUsers` (`digby.controller.ts`, the `/admin/users` list) selects
 > `isActive` and never the three provenance columns, and there is no provenance
 > display in the admin tab. So today this is a **database-level audit trail**,
 > queryable in SQL, not a list column an operator will see on screen. Do not
@@ -631,7 +631,7 @@ shape-checked UUID), so no guest can be auto-contained today.
 Full procedure: `docs/ENTERPRISE_LICENSING.md`. What support must know:
 
 **An instance with no licence is a complete product.** `resolveLicence`
-(`backend/src/modules/crossmodel/org/licence.service.ts`) returns `NO_LICENCE`
+(`backend/src/modules/digby/org/licence.service.ts`) returns `NO_LICENCE`
 for a tenant with no row: **every entitlement allowed, unlimited seats, nothing
 gated.** So "the customer has no licence" is *never* an explanation for a
 feature being unavailable — look at configuration instead. Getting this backwards
@@ -671,8 +671,8 @@ but unwired, and refusing nothing):
 ### Reading a customer's licence state (support needs `licence:read`)
 
 ```http
-GET /api/crossmodel/orgs/:orgId/licence
-GET /api/crossmodel/orgs/:orgId/licence/entitlements
+GET /api/digby/orgs/:orgId/licence
+GET /api/digby/orgs/:orgId/licence/entitlements
 ```
 
 `licence:read` is held by **OWNER, ADMIN and BILLING** — seats and support terms
@@ -683,9 +683,9 @@ binds the company commercially. A support engineer should not hold it; walk the
 customer's owner through it:
 
 ```http
-PUT    /api/crossmodel/orgs/:orgId/licence          { "token": "DGL1.…" }
-POST   /api/crossmodel/orgs/:orgId/licence/preview  { "token": "DGL1.…" }   # writes nothing
-DELETE /api/crossmodel/orgs/:orgId/licence
+PUT    /api/digby/orgs/:orgId/licence          { "token": "DGL1.…" }
+POST   /api/digby/orgs/:orgId/licence/preview  { "token": "DGL1.…" }   # writes nothing
+DELETE /api/digby/orgs/:orgId/licence
 ```
 
 Always `preview` first — `tenantMismatch: true` names the tenant the token was
@@ -699,7 +699,7 @@ leaves the existing licence untouched.
 >
 > **A customer-facing licence UI DOES exist — do not repeat the older claim
 > that it does not.** It is **Account → Admin → Licence**
-> (`frontend/app/crossmodel/account/LicenceSection.tsx`, mounted at
+> (`frontend/app/digby/account/LicenceSection.tsx`, mounted at
 > `AdminTab.tsx`, `section === 'licence'`). Coverage is asymmetric: the
 > **licensed** branch has a real-DOM render test
 > (`LicenceSection.licensed.test.tsx`); the **unlicensed** branch is pinned by a
@@ -1026,7 +1026,7 @@ schema-safe *from that cutover*. That was checked, not assumed.
    **Licence** now renders the licence and support terms, the held-vs-known
    entitlement list, verify-then-install, and uninstall (with confirmation).
    Client `frontend/lib/api/org-licence.ts`, panel
-   `frontend/app/crossmodel/account/LicenceSection.tsx`, tests in
+   `frontend/app/digby/account/LicenceSection.tsx`, tests in
    `LicenceSection.test.tsx`. It reads `GET /orgs/:orgId/licence`, the
    `/entitlements` view, and writes only through the documented
    preview → install → delete routes. Note the deliberate display rule: an

@@ -35,7 +35,7 @@ import {
   GUEST_STREAM_ATTACH_PATH_RE, STREAM_LIMIT_PATH_RE, UPLOAD_LIMIT_PATH_RE,
   authLimiterKey, guestStreamAttachLimiterKey, guestStreamAttachLimiterSkip, hashedClientKey, streamLimiterSkip, uploadLimiterSkip,
 } from './rate-limit-paths';
-import { hashIp } from '../modules/crossmodel/visitors/ip-hash';
+import { hashIp } from '../modules/digby/visitors/ip-hash';
 
 const SID = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
 const ENV = ['QUOTA_TRUSTED_PROXY_HOPS', 'RATE_LIMIT_PATH_NORMALIZE_DISABLED'];
@@ -125,12 +125,12 @@ describe('over a real express app', () => {
   beforeAll(async () => {
     const app = express();
     app.set('trust proxy', 1); // as app.ts — req.ip is then the LAST hop (the ALB node in prod)
-    app.use('/api/crossmodel', rateLimit({
+    app.use('/api/digby', rateLimit({
       windowMs: 60_000, max: 2, standardHeaders: true, legacyHeaders: false,
       keyGenerator: (req) => guestStreamAttachLimiterKey(req as any),
       skip: guestStreamAttachLimiterSkip,
     }));
-    app.use('/api/crossmodel', rateLimit({ windowMs: 60_000, max: 2, standardHeaders: true, legacyHeaders: false, skip: streamLimiterSkip }));
+    app.use('/api/digby', rateLimit({ windowMs: 60_000, max: 2, standardHeaders: true, legacyHeaders: false, skip: streamLimiterSkip }));
     // The auth limiter as app.ts mounts it (keyGenerator = authLimiterKey).
     const authLimit = rateLimit({ windowMs: 60_000, max: 2, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => authLimiterKey(req as any) });
     app.use('/api/auth/login', authLimit);
@@ -138,9 +138,9 @@ describe('over a real express app', () => {
     const router = express.Router();
     router.get('/session/:sessionId/stream', (_req, res) => { res.json({ ok: true }); });
     router.get('/stream', (_req, res) => { res.json({ ok: true }); });
-    app.use('/api/crossmodel', router);
+    app.use('/api/digby', router);
     await new Promise<void>((resolve) => { server = app.listen(0, () => resolve()); });
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel`;
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/digby`;
   });
   afterAll(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
 
@@ -167,7 +167,7 @@ describe('over a real express app', () => {
 
   it('login: one client draining its bucket behind a shared proxy hop never locks out another client on the same hop', async () => {
     process.env.QUOTA_TRUSTED_PROXY_HOPS = '2';
-    const loginUrl = base.replace(/\/api\/crossmodel$/, '/api/auth/login');
+    const loginUrl = base.replace(/\/api\/digby$/, '/api/auth/login');
     const post = (xff: string) => fetch(loginUrl, { method: 'POST', headers: { 'x-forwarded-for': xff } }).then((r) => r.status);
     const proxy = '10.0.0.77';
     const attacker = `203.0.113.66, ${proxy}`;
@@ -200,12 +200,12 @@ describe('app.ts wires these matchers — static tripwire', () => {
     expect(appSource).toContain('keyGenerator: (req) => guestStreamAttachLimiterKey(req as any),');
     // Leg (b) phase 1: mounts go through mountApi (api-prefixes.ts), which places
     // the SAME limiter instances under EVERY prefix — so asserting the literal
-    // `app.use('/api/crossmodel', …)` form would now fail on a correct tree.
+    // `app.use('/api/digby', …)` form would now fail on a correct tree.
     // The intent is preserved: these two limiters are still wired at the API
     // prefix, and (api-prefixes.test.ts) the limiter identity is shared so the
     // alias cannot double the budget.
     expect(appSource).toContain('mountApi(app, \'\', guestStreamAttachClientRateLimit, guestStreamAttachGlobalRateLimit);');
-    // The "no raw app.use('/api/crossmodel')" invariant is asserted in
+    // The "no raw app.use('/api/digby')" invariant is asserted in
     // api-prefixes.test.ts, which strips comments first — app.ts's ordering
     // contract deliberately QUOTES that forbidden form, so a raw scan here
     // would flag the warning itself.

@@ -23,26 +23,26 @@ jest.mock('./config/database', () => ({ __esModule: true, default: { $connect: j
 jest.mock('./config/redis', () => ({ __esModule: true, default: {}, connectRedis: jest.fn() }));
 
 const mockClaimNextRun: jest.Mock = jest.fn();
-jest.mock('./modules/crossmodel/coding/run-claim', () => ({
+jest.mock('./modules/digby/coding/run-claim', () => ({
   claimNextRun: (...args: any[]) => mockClaimNextRun(...args),
 }));
 
 const mockExecuteClaimedRun: jest.Mock = jest.fn();
-jest.mock('./modules/crossmodel/coding/run-executor', () => ({
+jest.mock('./modules/digby/coding/run-executor', () => ({
   executeClaimedRun: (...args: any[]) => mockExecuteClaimedRun(...args),
 }));
 
 // Overnight forensics fix 4: a harness exception from executeClaimedRun is
 // stashed on the row as the attempt's terminal cause (run-state seam).
 const mockRecordAttemptError: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/coding/run-state', () => ({
+jest.mock('./modules/digby/coding/run-state', () => ({
   recordAttemptError: (...args: any[]) => mockRecordAttemptError(...args),
 }));
 
 const mockCancelRun: jest.Mock = jest.fn();
 const mockMarkShutdown: jest.Mock = jest.fn();
 const mockRequestDrainYield: jest.Mock = jest.fn();
-jest.mock('./modules/crossmodel/coding/live-runs', () => ({
+jest.mock('./modules/digby/coding/live-runs', () => ({
   cancelRun: (...args: any[]) => mockCancelRun(...args),
   markRunShutdownInterrupted: (...args: any[]) => mockMarkShutdown(...args),
   requestDrainYield: (...args: any[]) => mockRequestDrainYield(...args),
@@ -53,7 +53,7 @@ const mockRegisterCronJob: jest.Mock = jest.fn(async () => {});
 const mockCronLoopStop: jest.Mock = jest.fn();
 const mockStartCronLoop: jest.Mock = jest.fn(() => ({ stop: mockCronLoopStop }));
 const mockRetireOrphanCronJobs: jest.Mock = jest.fn(async () => []);
-jest.mock('./modules/crossmodel/cron.service', () => ({
+jest.mock('./modules/digby/cron.service', () => ({
   registerCronJob: (...args: any[]) => mockRegisterCronJob(...args),
   startCronLoop: (...args: any[]) => mockStartCronLoop(...args),
   retireOrphanCronJobs: (...args: any[]) => mockRetireOrphanCronJobs(...args),
@@ -65,24 +65,24 @@ jest.mock('./modules/crossmodel/cron.service', () => ({
 // topic-feeds subsystem, ticket 43c24152, 2026-10-20.)
 
 const mockDreamCycle: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/memory-maintenance.service', () => ({
+jest.mock('./modules/digby/memory-maintenance.service', () => ({
   runDreamCycle: (...args: any[]) => mockDreamCycle(...args),
 }));
 
 const mockProjectDigest: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/fleet/project-digest.service', () => ({
+jest.mock('./modules/digby/fleet/project-digest.service', () => ({
   runProjectDigestOnce: (...args: any[]) => mockProjectDigest(...args),
 }));
 
 const mockIsContainerMode: jest.Mock = jest.fn(() => false);
 const mockReapContainers: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/coding/container.service', () => ({
+jest.mock('./modules/digby/coding/container.service', () => ({
   isContainerMode: (...args: any[]) => mockIsContainerMode(...args),
   reapIdleContainers: (...args: any[]) => mockReapContainers(...args),
 }));
 
 const mockWorktreeReap: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/coding/project-workspace.service', () => ({
+jest.mock('./modules/digby/coding/project-workspace.service', () => ({
   runWorktreeReapOnce: (...args: any[]) => mockWorktreeReap(...args),
   // worker.ts CRON_JOBS calls this at module load. 3600 is the adaptive
   // default; WORKTREE_DISK_ADAPTIVE_DISABLED=1 restores 21600 in the real
@@ -91,28 +91,28 @@ jest.mock('./modules/crossmodel/coding/project-workspace.service', () => ({
 }));
 
 const mockAgentRunReaper: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/coding/run-reaper', () => ({
+jest.mock('./modules/digby/coding/run-reaper', () => ({
   runAgentRunReaper: (...args: any[]) => mockAgentRunReaper(...args),
 }));
 
 // Nightly strike adjudication (remediation P8 N6b) — lazy-imported by its
 // handler; mocked so the dispatch + kill-switch tests stay boundary-only.
 const mockStrikeAdjudication: jest.Mock = jest.fn(async () => 'ok');
-jest.mock('./modules/crossmodel/fleet/strike-adjudication.service', () => ({
+jest.mock('./modules/digby/fleet/strike-adjudication.service', () => ({
   runStrikeAdjudicationOnce: (...args: any[]) => mockStrikeAdjudication(...args),
 }));
 
 // Hourly per-project idle-chat auto-archiver (ticket bb86cee8) — lazy-imported
 // by its handler; mocked so the dispatch + kill-switch tests stay boundary-only.
 const mockIdleChatArchiver: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/idle-chat-archiver', () => ({
+jest.mock('./modules/digby/idle-chat-archiver', () => ({
   runIdleChatArchiverOnce: (...args: any[]) => mockIdleChatArchiver(...args),
 }));
 
 // Hourly project supervisor status cards (owner ask 2026-09-14) — statically
 // imported by worker.ts; mocked so dispatch + kill-switch tests stay boundary-only.
 const mockProjectStatus: jest.Mock = jest.fn(async () => {});
-jest.mock('./modules/crossmodel/fleet/project-status.service', () => ({
+jest.mock('./modules/digby/fleet/project-status.service', () => ({
   runProjectStatusOnce: (...args: any[]) => mockProjectStatus(...args),
 }));
 
@@ -120,13 +120,13 @@ jest.mock('./modules/crossmodel/fleet/project-status.service', () => ({
 // — statically imported by worker.ts; mocked so dispatch + kill-switch tests
 // stay boundary-only.
 const mockBranchJanitor: jest.Mock = jest.fn(async () => 'repos 0, scanned 0, deleted 0, kept 0');
-jest.mock('./modules/crossmodel/fleet/branch-janitor.service', () => ({
+jest.mock('./modules/digby/fleet/branch-janitor.service', () => ({
   runBranchJanitorOnce: (...args: any[]) => mockBranchJanitor(...args),
 }));
 // Ticket 8a66441e (2026-10-16): the hourly app_error_logs fingerprint sweep —
 // statically imported by worker.ts; mocked so dispatch + kill-switch tests stay boundary-only.
 const mockLogSignalSweep: jest.Mock = jest.fn(async () => 'rows 0, fingerprints 0, signals 0, tickets filed 0 bumped 0, alert no');
-jest.mock('./modules/crossmodel/fleet/log-signal-sweep.service', () => ({
+jest.mock('./modules/digby/fleet/log-signal-sweep.service', () => ({
   runLogSignalSweepOnce: (...args: any[]) => mockLogSignalSweep(...args),
   LOG_SIGNAL_SWEEP_DISABLED_ENV: 'LOG_SIGNAL_SWEEP_DISABLED',
 }));
@@ -138,38 +138,38 @@ jest.mock('./utils/utility-llm', () => ({
 // by its handler; mocked so the dispatch + kill-switch tests stay boundary-only.
 const mockDecisionGateReadiness: jest.Mock = jest.fn(async () => 'rows 0, purposes 17, ready 0, stamped, 14 d window, 3 ms');
 const mockDecisionGateRollout: jest.Mock = jest.fn(async () => 'flipped 0, refused 0, asked 0, parked 0, inconsistencies 0, evaluated 21, 2 ms');
-jest.mock('./modules/crossmodel/platform/decision-gate-rollout', () => ({
-  ...jest.requireActual('./modules/crossmodel/platform/decision-gate-rollout'),
+jest.mock('./modules/digby/platform/decision-gate-rollout', () => ({
+  ...jest.requireActual('./modules/digby/platform/decision-gate-rollout'),
   runDecisionGateRolloutOnce: (...args: any[]) => mockDecisionGateRollout(...args),
 }));
-jest.mock('./modules/crossmodel/platform/decision-gate-readiness.job', () => ({
+jest.mock('./modules/digby/platform/decision-gate-readiness.job', () => ({
   runDecisionGateReadinessOnce: (...args: any[]) => mockDecisionGateReadiness(...args),
 }));
 // User-added MCP servers health sweep (ticket e294f9a4) — lazy-imported by its handler.
 // First-party visitor analytics maintenance (owner 2026-10-07) — lazy-imported by its handler; boundary-only.
 const mockVisitorAnalyticsMaintenance: jest.Mock = jest.fn(async () => 'retention: -0 events, -0 visitors; rollup: 2 day(s), 3 row(s)');
-jest.mock('./modules/crossmodel/visitors/visitor-analytics.service', () => ({
+jest.mock('./modules/digby/visitors/visitor-analytics.service', () => ({
   runVisitorAnalyticsMaintenanceOnce: (...args: any[]) => mockVisitorAnalyticsMaintenance(...args),
 }));
 // build 2026-10-08 D: the delegation ledger reconcile — lazy-imported by its handler; boundary-only.
 const mockDelegationReconcile: jest.Mock = jest.fn(async () => 'ledger 0 checked, 100% agree, missingParent 0, missingRows 0, stale 0; intents 0, executed twice 0, orphan pending 0');
-jest.mock('./modules/crossmodel/platform/delegation-tasks-reconcile', () => ({
-  ...jest.requireActual('./modules/crossmodel/platform/delegation-tasks-reconcile'),
+jest.mock('./modules/digby/platform/delegation-tasks-reconcile', () => ({
+  ...jest.requireActual('./modules/digby/platform/delegation-tasks-reconcile'),
   runDelegationReconcileOnce: (...args: any[]) => mockDelegationReconcile(...args),
 }));
 const mockUserMcpHealthSweep: jest.Mock = jest.fn(async () => 'servers 2, checked 1, healthy 1, degraded 0, unhealthy 0, recovered 1, 40 ms');
-jest.mock('./modules/crossmodel/user-mcp/user-mcp.service', () => ({
+jest.mock('./modules/digby/user-mcp/user-mcp.service', () => ({
   runUserMcpHealthSweepOnce: (...args: any[]) => mockUserMcpHealthSweep(...args),
 }));
 const mockFrameworkSignalSweep: jest.Mock = jest.fn(async () => 'sweep: scanned 0/0/0/0, found 0, deduped 0, filed 0, capped 0');
-jest.mock('./modules/crossmodel/fleet/framework-signal-sweep', () => ({
+jest.mock('./modules/digby/fleet/framework-signal-sweep', () => ({
   runFrameworkSignalSweepOnce: (...args: any[]) => mockFrameworkSignalSweep(...args),
 }));
 // 2026-10-20: the live worker-slot registry publisher (coding/worker-slots.ts) startWorker arms — mocked so the
 // suite's shutdown-timing pins never ride a Redis call; the leaf's own behaviour is pinned in worker-slots.test.ts.
 const mockStopSlotPublisher: jest.Mock = jest.fn();
 const mockStartWorkerSlotPublisher: jest.Mock = jest.fn(() => (...a: any[]) => mockStopSlotPublisher(...a));
-jest.mock('./modules/crossmodel/coding/worker-slots', () => ({
+jest.mock('./modules/digby/coding/worker-slots', () => ({
   startWorkerSlotPublisher: (...args: any[]) => mockStartWorkerSlotPublisher(...args),
 }));
 const mockExistsSync: jest.Mock = jest.fn(() => false);
@@ -190,10 +190,10 @@ import {
   startWorker,
   VOLUME_BOUND_CRON_JOBS,
 } from './worker';
-import { finishWorkerShutdown } from './modules/crossmodel/coding/worker-shutdown';
+import { finishWorkerShutdown } from './modules/digby/coding/worker-shutdown';
 import { trackBackground, __resetBackgroundTasksForTest } from './utils/background-tasks';
-import { recordRunSpend, recordLoopMetric, flushLoopMetrics } from './modules/crossmodel/platform/loop-metrics.service';
-import type { ClaimedRun } from './modules/crossmodel/coding/run-claim';
+import { recordRunSpend, recordLoopMetric, flushLoopMetrics } from './modules/digby/platform/loop-metrics.service';
+import type { ClaimedRun } from './modules/digby/coding/run-claim';
 import logger from './utils/logger';
 
 const mockLoggerInfo = logger.info as jest.Mock;

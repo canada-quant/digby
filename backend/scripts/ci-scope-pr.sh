@@ -93,7 +93,7 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || ROOT=""
 # --testPathIgnorePatterns in ci.yml (pinned there by
 # scripts/deploy/integration-e2e-suites.test.sh and here by
 # scripts/deploy/ci-scoping.test.sh).
-IGNORE_PATTERNS=('/node_modules/' '/src/relay/relay.integration.test.ts$' '/src/modules/crossmodel/cohesive.e2e.test.ts$' '/src/modules/crossmodel/integrations/moonshot.integration.test.ts$' '/src/modules/crossmodel/platform/fleet-supervisor.e2e.test.ts$')
+IGNORE_PATTERNS=('/node_modules/' '/src/relay/relay.integration.test.ts$' '/src/modules/digby/cohesive.e2e.test.ts$' '/src/modules/digby/integrations/moonshot.integration.test.ts$' '/src/modules/digby/platform/fleet-supervisor.e2e.test.ts$')
 
 full_suite() {  # $1 = reason
   echo "CI_SCOPE_FULL: $1 — running the full 4-shard suite"
@@ -102,7 +102,7 @@ full_suite() {  # $1 = reason
   # there and exit 1 WITHOUT running the fallback. $ROOT is resolved once at
   # the top and never unset; the empty-ROOT arm keeps the original behavior.
   if [ -n "$ROOT" ]; then cd "$ROOT/backend" || exit 1; else cd backend || exit 1; fi
-  exec npx jest --maxWorkers=2 --testPathIgnorePatterns '/node_modules/' '/src/relay/relay.integration.test.ts$' '/src/modules/crossmodel/cohesive.e2e.test.ts$' '/src/modules/crossmodel/integrations/moonshot.integration.test.ts$' '/src/modules/crossmodel/platform/fleet-supervisor.e2e.test.ts$' --shard="${SHARD_INDEX:-1}/${SHARD_TOTAL:-4}"
+  exec npx jest --maxWorkers=2 --testPathIgnorePatterns '/node_modules/' '/src/relay/relay.integration.test.ts$' '/src/modules/digby/cohesive.e2e.test.ts$' '/src/modules/digby/integrations/moonshot.integration.test.ts$' '/src/modules/digby/platform/fleet-supervisor.e2e.test.ts$' --shard="${SHARD_INDEX:-1}/${SHARD_TOTAL:-4}"
 }
 
 # ── 1. kill switch ──────────────────────────────────────────────────────────

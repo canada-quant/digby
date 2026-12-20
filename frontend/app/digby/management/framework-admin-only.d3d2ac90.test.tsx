@@ -15,8 +15,8 @@
  * hence jsdom + createRoot/act rather than static markup.
  *
  * The backend half lives in
- * backend/src/modules/crossmodel/platform/framework-admin.d3d2ac90.test.ts and
- * backend/src/modules/crossmodel/projects.framework-admin-only.d3d2ac90.test.ts
+ * backend/src/modules/digby/platform/framework-admin.d3d2ac90.test.ts and
+ * backend/src/modules/digby/projects.framework-admin-only.d3d2ac90.test.ts
  * — the UI never decides whether the data is protected, only what is shown.
  */
 

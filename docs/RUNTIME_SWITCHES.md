@@ -2,7 +2,7 @@
 
 This reference documents optional runtime rollback flags read by the backend for serving-plan routing, seat resilience, web-pipe batching, quick-lane tuning, video generation, and worker drain safety. Operators do not need to set any of these in `selfhost.env` during normal operation; all default to enabled (`0`/unset).
 
-> **Compose forwarding status (PR #183 review, finding 2):** none of the flags below are forwarded by any shipped `docker-compose*.yml` — every shipped compose is an explicit env allowlist with no `env_file:`, so a name a compose does not list never reaches a container. Setting any of these in `selfhost.env` therefore has **no effect** on the shipped stacks until the composes forward them. Each flag is registered in [`switch-registry.ts`](../backend/src/modules/crossmodel/platform/switch-registry.ts) with a `notForwarded` marker saying exactly this; forwarding the selfhost stack composes (`docker-compose.selfhost.yml` / `.published.yml` / airgap) is the tracked follow-up and is deliberately outside the review follow-up itself (compose files are a security-sensitive path there).
+> **Compose forwarding status (PR #183 review, finding 2):** none of the flags below are forwarded by any shipped `docker-compose*.yml` — every shipped compose is an explicit env allowlist with no `env_file:`, so a name a compose does not list never reaches a container. Setting any of these in `selfhost.env` therefore has **no effect** on the shipped stacks until the composes forward them. Each flag is registered in [`switch-registry.ts`](../backend/src/modules/digby/platform/switch-registry.ts) with a `notForwarded` marker saying exactly this; forwarding the selfhost stack composes (`docker-compose.selfhost.yml` / `.published.yml` / airgap) is the tracked follow-up and is deliberately outside the review follow-up itself (compose files are a security-sensitive path there).
 
 | Environment variable | Subsystem | Effect when set to `1` |
 | --- | --- | --- |
@@ -34,4 +34,4 @@ The review of PR #183 noted this file omits still-live rollback switches in subs
 - `MARKDOWN_WALL_REPAIR_DISABLED` (plus its `NEXT_PUBLIC_` frontend twin) — the markdown wall-of-text repair pass.
 - `RUN_READ_CACHE_DISABLED` — the tool-result run-read cache.
 
-The full live set is [`switch-registry.ts`](../backend/src/modules/crossmodel/platform/switch-registry.ts); `npm run switches:check` (from `backend/`) reports the registry state. (These three have live readers but their registry rows sit in the expired backlog — the preservation tranche owns that disposition.)
+The full live set is [`switch-registry.ts`](../backend/src/modules/digby/platform/switch-registry.ts); `npm run switches:check` (from `backend/`) reports the registry state. (These three have live readers but their registry rows sit in the expired backlog — the preservation tranche owns that disposition.)

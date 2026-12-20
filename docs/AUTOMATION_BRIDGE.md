@@ -147,14 +147,14 @@ disappear in Digby on their own.
 
 | Piece | Where |
 | --- | --- |
-| Providers, endpoint resolution, read-only by declaration, the Node-RED adapter | `backend/src/modules/crossmodel/user-mcp/automation-bridge.ts` |
-| Argument validation (a small JSON Schema subset) | `backend/src/modules/crossmodel/user-mcp/json-schema-lite.ts` |
+| Providers, endpoint resolution, read-only by declaration, the Node-RED adapter | `backend/src/modules/digby/user-mcp/automation-bridge.ts` |
+| Argument validation (a small JSON Schema subset) | `backend/src/modules/digby/user-mcp/json-schema-lite.ts` |
 | Guarded HTTP for REST adapters (URL guard, DNS re-check, no redirects) | `guardedHttpRequest` in `user-mcp/mcp-client.ts` |
 | Storage, the probe, the run executor | `user-mcp/user-mcp.service.ts`, `user-mcp/user-mcp.store.ts` |
-| Setup dialog | `frontend/app/crossmodel/account/AutomationBridgeDialog.tsx` |
+| Setup dialog | `frontend/app/digby/account/AutomationBridgeDialog.tsx` |
 
 A bridge is a user-MCP server with a `bridge` field. The API is the MCP-server
-API: `POST /api/crossmodel/mcp-servers` with
+API: `POST /api/digby/mcp-servers` with
 `{ name, bridge: { provider, baseUrl, path?, prefix? }, authValue }`. Its flows
 are exposed as `mcp_<server>_<flow>`.
 

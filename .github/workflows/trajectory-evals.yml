@@ -12,7 +12,7 @@
 # workflow on your own fork, provision the credential AND set
 #   vars.TRAJECTORY_EVALS_ENABLED = 1
 # Trajectory evals (build 2026-10-08 E; simplify.md step 3 — "the safety net that makes every future guard
-# retirement safe"). Frozen REAL incidents (backend/src/modules/crossmodel/evals/trajectory/cases) run through the
+# retirement safe"). Frozen REAL incidents (backend/src/modules/digby/evals/trajectory/cases) run through the
 # REAL agent loop with mutating tools captured, never executed, and are graded on OUTCOMES (a claimed send has a send,
 # an id was seen, a dismissed question is not re-raised …), never on the path.
 #

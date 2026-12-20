@@ -61,7 +61,7 @@ describe('config/redis.ts picks the client by env', () => {
     expect(warn).not.toHaveBeenCalled(); // Lite: single process by construction
 
     // The cross-box spawn dedupe registered by config/redis.ts runs on it (SET NX EX + WATCH/MULTI reclaim).
-    const { activeSpawnClaimStore } = await import('../modules/crossmodel/platform/spawn-claim-store');
+    const { activeSpawnClaimStore } = await import('../modules/digby/platform/spawn-claim-store');
     const store = activeSpawnClaimStore()!;
     expect(await store.claim('spawn:k', 'v1', 60)).toBe(true);
     expect(await store.claim('spawn:k', 'v2', 60)).toBe(false);

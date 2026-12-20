@@ -2,7 +2,7 @@
 #
 # digby-coding-runner — the coding-session sandbox, built by Digby (no
 # third-party application image). Drop-in for node:20, the default
-# CODING_RUNNER_IMAGE (backend/src/modules/crossmodel/coding/container.service.ts)
+# CODING_RUNNER_IMAGE (backend/src/modules/digby/coding/container.service.ts)
 # and, through it, the shared dev container's image (dev-container.service.ts):
 #   - Debian 12 (bookworm), like node:20;
 #   - the same packages node:20 adds to Debian (its buildpack-deps:bookworm
@@ -17,7 +17,7 @@
 #     bundled TypeScript, and pyright-langserver), sha512-pinned npm tarballs —
 #     node:20 has none, and on it the lsp_* tools answer "not available".
 #   - a data-analysis set for the chat code interpreter (run_python —
-#     backend/src/modules/crossmodel/code-interpreter.ts, which runs this image
+#     backend/src/modules/digby/code-interpreter.ts, which runs this image
 #     with no network): numpy, pandas, matplotlib, openpyxl and pyarrow, every
 #     wheel sha256-pinned in data-requirements.txt and installed with
 #     `pip --require-hashes` in a build stage (pip never reaches this image).
@@ -107,7 +107,7 @@ RUN --mount=type=secret,id=extra_ca,required=false set -eux; \
     node --version; npm --version; yarn --version
 
 # Language servers for the coding agent's lsp_* tools (ENG-13,
-# backend/src/modules/crossmodel/coding/lsp/): typescript-language-server, the
+# backend/src/modules/digby/coding/lsp/): typescript-language-server, the
 # TypeScript it drives when a repository has no node_modules/typescript of its
 # own, and pyright. npm registry tarballs, sha512-pinned like yarn above (the
 # registry's dist.integrity, base64 → hex). None of the three has a runtime

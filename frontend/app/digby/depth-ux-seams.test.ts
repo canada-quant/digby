@@ -44,7 +44,7 @@ describe('escalationRefusalPlan — the controller refusal codes, nothing else',
     for (const code of ESCALATION_REFUSAL_TERMINAL) {
       expect(escalationRefusalPlan({ message: 'no more', code })).toEqual({ code, removeEcho: true, restoreChip: false, message: 'no more' });
     }
-    // the exact code the controller's busy branch sends (crossmodel.controller.ts queueBusyMessage)
+    // the exact code the controller's busy branch sends (digby.controller.ts queueBusyMessage)
     expect(escalationRefusalPlan({ message: 'Digby is still working in this chat — tap Dig deeper again when it finishes.', code: 'ESCALATION_BUSY' })?.restoreChip).toBe(true);
   });
 

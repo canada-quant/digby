@@ -54,7 +54,7 @@ const MAX_POLL_SECONDS = 300;
 
 /**
  * Normalise a handle: emails lowercased; phone numbers to digits (leading +
- * kept). '' for anything else. MIRRORS backend/src/modules/crossmodel/inbound/
+ * kept). '' for anything else. MIRRORS backend/src/modules/digby/inbound/
  * handles.ts normalizeHandle — keep the two in step.
  */
 export function normalizeHandle(raw: string): string {

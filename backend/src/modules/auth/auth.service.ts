@@ -10,7 +10,7 @@ import {
 import { reserveSignupQuota, refundSignupQuota } from './signup-guard';
 import { isDenied } from './security-denylist.service';
 import { recordRegistrationAttempt, recordRegistrationBlocked } from '../../middleware/registration-signal';
-import { reservedSignupDomains } from '../crossmodel/platform/instance-identity';
+import { reservedSignupDomains } from '../digby/platform/instance-identity';
 import { hashPassword, comparePassword } from '../../utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../utils/jwt';
 import { AppError } from '../../middleware/error-handler';
@@ -25,17 +25,17 @@ import {
   selfhostAdminEmailFor,
   selfhostAdminCandidateFor,
   selfhostAdminBootstrapMode,
-} from '../crossmodel/platform/instance-setup';
+} from '../digby/platform/instance-setup';
 import logger from '../../utils/logger';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 // Prisma-only leaf (the store table): chat-keyed rows of the account's chats (2026-10-23).
-import { storeDeleteChatScoped, type StoreDeleteClient } from '../crossmodel/memory/context-store';
+import { storeDeleteChatScoped, type StoreDeleteClient } from '../digby/memory/context-store';
 // Phase 2 Cloud: the auto-created personal org (todo ea95fa0b leg 1 item 2).
-import { ensurePersonalOrg } from '../crossmodel/org/org.service';
+import { ensurePersonalOrg } from '../digby/org/org.service';
 // Phase 2 Cloud: email verification on self-serve signup (leg 1 item 1).
-import { issueEmailVerification, resendEmailVerification } from '../crossmodel/org/email-verification.service';
+import { issueEmailVerification, resendEmailVerification } from '../digby/org/email-verification.service';
 // Phase 2 Cloud: ToS/AUP acceptance at signup (leg 1 item 5).
-import { evaluateTermsAcceptance, recordTermsAcceptance } from '../crossmodel/org/terms.service';
+import { evaluateTermsAcceptance, recordTermsAcceptance } from '../digby/org/terms.service';
 
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -90,9 +90,9 @@ function logAdminBootstrap(input: {
   // A counter next to the log line: the log is a human surface, this is the one
   // that answers "how often does a stranger bootstrap an instance?" without a
   // log dive.
-  void import('../crossmodel/platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then(async ({ recordLoopMetric }) => {
-      const { LOOP_METRIC_KINDS } = await import('../crossmodel/platform/loop-metric-kinds');
+      const { LOOP_METRIC_KINDS } = await import('../digby/platform/loop-metric-kinds');
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.SELFHOST_ADMIN_BOOTSTRAP,
         meta: {
@@ -154,7 +154,7 @@ export const ACCOUNT_PURGE_TX_OPTIONS = Object.freeze({ maxWait: 10_000, timeout
 /**
  * Hard-delete a user AND the rows the FK cascade cannot reach — the ONE
  * cleanup both delete paths share (review 2026-10-23: the admin hard delete,
- * crossmodel.controller adminDeleteUser, was a bare `prisma.user.delete`, so
+ * digby.controller adminDeleteUser, was a bare `prisma.user.delete`, so
  * it left user_memory_facts, the user's context-store namespace, the
  * chat-keyed store rows — thread summaries and the supervisor ledger's cold
  * archive of closed owner directives — and the supervisor chats' memory
@@ -225,14 +225,14 @@ export async function purgeUserAccount(userId: string): Promise<void> {
 
   // AGT-8: work-sync sources, items, ACLs and chunks cascade with the user;
   // the cached source principals (Redis, short TTL) go now. Best-effort.
-  await import('../crossmodel/work-sync/work-sync.service').then((m) => m.purgeForAccountDeletion(userId)).catch(() => {});
+  await import('../digby/work-sync/work-sync.service').then((m) => m.purgeForAccountDeletion(userId)).catch(() => {});
 
   // The supervisor ledger's memory mirror lives in the chat scope of
   // digby_memory (FK-less, outside Prisma's schema): cleared after the
   // commit, best-effort — a failure never un-deletes the account.
   if (supervisorChatIds.length) {
     try {
-      const { memClear } = await import('../crossmodel/memory/unified-memory.service');
+      const { memClear } = await import('../digby/memory/unified-memory.service');
       for (const id of supervisorChatIds) await memClear({ type: 'chat', id }).catch(() => {});
     } catch (err: any) {
       logger.warn(`purgeUserAccount: supervisor chat-scope memory cleanup failed: ${err?.message ?? err}`);
@@ -241,13 +241,13 @@ export async function purgeUserAccount(userId: string): Promise<void> {
 
   // FK-less Knowledge Graph, procedural learnings, writing style, project
   // context-store rows, and document outlines cleanup (post-commit, best-effort).
-  await import('../crossmodel/memory/knowledge-graph.service')
+  await import('../digby/memory/knowledge-graph.service')
     .then((m) => m.clearUserGraph(userId))
     .catch((err: any) => {
       logger.warn(`purgeUserAccount: knowledge-graph cleanup failed: ${err?.message ?? err}`);
     });
   try {
-    const { storeDeleteNamespaces } = await import('../crossmodel/memory/context-store');
+    const { storeDeleteNamespaces } = await import('../digby/memory/context-store');
     const extraNamespaces: string[][] = [
       ['procedural-learnings', 'user', userId],
       ['writing-style', 'user', userId],
@@ -861,7 +861,7 @@ export class AuthService {
 
     // One loop_metrics row (the auth_login_failed pattern). The dynamic import
     // keeps this service import-light; it never throws.
-    void import('../crossmodel/platform/loop-metrics.service')
+    void import('../digby/platform/loop-metrics.service')
       .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
         kind: LOOP_METRIC_KINDS.AUTH_PASSWORD_CHANGED,
         meta: { userIdHash, refreshTokensRevoked, accessCutoff: accessTokensCutOff },

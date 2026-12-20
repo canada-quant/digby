@@ -179,7 +179,7 @@ read those notes anyway).
 
 ## API
 
-All routes are under `/api/crossmodel`, need a signed-in adult account, and are owner-only (except that
+All routes are under `/api/digby`, need a signed-in adult account, and are owner-only (except that
 a member of a shared chat reads its attached notes): a note or chat you can't reach answers `404`. Child
 accounts get `403` on every route.
 

@@ -5,7 +5,7 @@
  * Machine-triggered wakes (schedule firings, hook wakes, webhook fires) persist
  * as USER-role rows whose content begins with the literal WAKE_PREFIX below
  * (baked by the backend's machineWakePreamble() —
- * backend/src/modules/crossmodel/chat-agent/machine-wake.ts). The preamble +
+ * backend/src/modules/digby/chat-agent/machine-wake.ts). The preamble +
  * [FRESHNESS CONTRACT + optional [SUPERVISOR STATE block + payload are all in
  * the ONE persisted content string, so hook/schedule-heavy chats fill with
  * 100+-line envelopes that bury the real conversation.
@@ -29,7 +29,7 @@
 
 /**
  * Byte-identical with the start of the backend preamble
- * (backend/src/modules/crossmodel/chat-agent/machine-wake.ts
+ * (backend/src/modules/digby/chat-agent/machine-wake.ts
  * machineWakePreamble()). If the backend preamble's first line ever changes,
  * this MUST change with it or machine rows silently revert to full bubbles.
  */
@@ -101,7 +101,7 @@ const SYSTEM_ORIGINS = ['machine', 'attention-watchdog', 'orphan-recovery', 'hea
 
 /**
  * Position-0 literal of the agent-send provenance header (hardening review
- * 2026-09-14 — backend/src/modules/crossmodel/platform/agent-send-header.ts
+ * 2026-09-14 — backend/src/modules/digby/platform/agent-send-header.ts
  * AGENT_SEND_PREFIX): '[AGENT-SENT MESSAGE — from chat "<title>" (<id8>),
  * another Digby agent, NOT the owner. …]'. Byte-identical with the backend
  * literal — a USER row starting with it is an inter-agent relay even when
@@ -149,7 +149,7 @@ export function parseAgentSendHeader(content: string | null | undefined): AgentS
 
 /**
  * Machine STAMP origins for rows of ANY role — byte-parity with the backend's
- * noise set (backend/src/modules/crossmodel/fleet/fleet.service.ts
+ * noise set (backend/src/modules/digby/fleet/fleet.service.ts
  * MACHINE_ORIGINS, :125): the set the fleet thread's retro-classifier uses to
  * mark noise rows, assistant rows included. Deliberately NARROWER than
  * SYSTEM_ORIGINS: an 'attention-watchdog'/'orphan-recovery'/'heartbeat' stamp
@@ -428,7 +428,7 @@ const asStr = (v: unknown): string | undefined => (typeof v === 'string' && v.tr
 
 /**
  * Byte-parity with the backend's TIMING_MAX_LANES
- * (backend/src/modules/crossmodel/fleet/project-status.service.ts): the
+ * (backend/src/modules/digby/fleet/project-status.service.ts): the
  * timing strip lists at most this many lanes, running ones first. A lane list
  * SHORTER than this is complete. If the backend cap changes, this MUST change
  * with it or the older-row lane reconciliation in normalizeProjectStatus

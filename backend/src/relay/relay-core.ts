@@ -49,36 +49,22 @@ import logger from '../utils/logger';
 import { verifyAccessToken, TokenPayload } from '../utils/jwt';
 import {
   resolveInstanceByToken, mintInstanceFromPairClaim, PRESENCE_KEY_PREFIX,
-} from '../modules/crossmodel/instances/instances.service';
+} from '../modules/digby/instances/instances.service';
 // The ONE prefix source shared with the Express backend (see RELAY PREFIX
 // ALIASING below). Type-only import there, so no runtime coupling.
 import { API_PREFIXES, CANONICAL_API_PREFIX } from '../api-prefixes';
 
 /**
- * RELAY PREFIX ALIASING — leg (b) phase 1, relay leg (docs/LEG_B_CROSSMODEL_RENAME_PLAN.md §3).
+ * RELAY API PREFIX DERIVATION (`api-prefixes.ts`).
  *
- * The Express backend serves every router under BOTH `/api/crossmodel` and
- * `/api/digby` via `API_PREFIXES`/`mountApi` (api-prefixes.ts). The relay is a
- * SEPARATE process (same image, `node dist/relay.js`) that owns three path
- * families, so it never saw that alias: it matched the literal old prefix and
- * the `/api/digby/instances/` families (tunnel, per-instance proxy, and
- * cloud→edge chat messages) fell through to the backend, which does not serve
- * them. That gap is what these constants close.
- *
- * WHY DERIVED AND NOT A SECOND LITERAL LIST: a hand-maintained copy of the
- * prefixes here would be free to drift from api-prefixes.ts — the exact
- * silent-divergence failure the backend module was written to prevent. Both
- * processes now read the ONE source, so adding or retiring a prefix is a
- * one-line change. api-prefixes.ts imports only a TYPE from express (erased at
- * compile), so importing it adds no runtime dependency to the relay process.
- *
- * The old prefix stays CANONICAL: `TUNNEL_PATH` still points at it, the edge
- * tunnel client (cloud-link/tunnel-client.ts) keeps dialling it, and every
- * emitted URL is unchanged. This is an additive serve, exactly like the backend
- * leg — nothing is renamed or removed.
+ * Both the Express backend and the relay process (`node dist/relay.js`) derive
+ * their URL prefixes from the single source in `api-prefixes.ts`, preventing
+ * silent path drift between the two processes. `api-prefixes.ts` imports only
+ * types from Express (erased at compile time), so importing it adds no runtime
+ * dependency to the relay process.
  */
 const escapeForRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** `(?:/api/crossmodel|/api/digby)` — alternation built from the single source. */
+/** Alternation of all served API prefixes (currently `/api/digby`). */
 const PREFIX_ALT = API_PREFIXES.map(escapeForRegex).join('|');
 
 /** The canonical tunnel URL — what an edge dials out to, and the phase-1 default. */
@@ -544,7 +530,7 @@ export class RelayCore {
   }
 
   /**
-   * HTTP proxy: /api/crossmodel/instances/:instanceId/proxy/<path> → down the
+   * HTTP proxy: /api/digby/instances/:instanceId/proxy/<path> → down the
    * tunnel. Caller must be an ADMIN JWT (Bearer or cm_access cookie) who OWNS
    * the instance row: bad/absent token → 401, non-admin → 403, unknown or
    * foreign instance → 404 (no cross-owner enumeration), offline → 502.
@@ -603,7 +589,7 @@ export class RelayCore {
 
   /**
    * Cloud→edge messaging (Phase 5): POST
-   * /api/crossmodel/instances/:instanceId/chats/:chatId/messages with
+   * /api/digby/instances/:instanceId/chats/:chatId/messages with
    * { message, sourceLabel?, depth? }. Same caller auth as the proxy (ADMIN
    * JWT/cookie + ownership; uniform 404 on foreign/unknown), then forwards
    * down the tunnel as an open frame to POST /crossmodel/cloud-link/receive
@@ -671,7 +657,7 @@ export class RelayCore {
         ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
         ...(input.depth !== undefined ? { depth: input.depth } : {}),
       }));
-      const streamId = conn.openStream(res, 'POST', '/crossmodel/cloud-link/receive', {
+      const streamId = conn.openStream(res, 'POST', '/digby/cloud-link/receive', {
         'content-type': 'application/json',
       }, edgeBody);
       if (!streamId) return json(503, { error: 'Too many concurrent streams for this instance' });

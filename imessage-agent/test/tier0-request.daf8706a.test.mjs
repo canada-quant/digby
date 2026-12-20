@@ -58,7 +58,7 @@ const calendarSrc = read('calendar.ts');
 const requestSrc = read('calendar-request.ts');
 const indexSrc = read('index.ts');
 const backendSrc = readFileSync(
-  join(src, '..', '..', 'backend', 'src', 'modules', 'crossmodel', 'coding', 'coding-integrations.ts'),
+  join(src, '..', '..', 'backend', 'src', 'modules', 'digby', 'coding', 'coding-integrations.ts'),
   'utf8',
 );
 const pkg = JSON.parse(readFileSync(join(src, '..', 'package.json'), 'utf8'));
@@ -168,7 +168,7 @@ test('daf8706a: the backend branches on calendar-never-requested and names the c
   // asserted "A one-time consent dialog was just triggered" for a read that
   // only proves nobody had asked yet. Three Macs never showed that dialog.
   const policySrc = readFileSync(
-    join(src, '..', '..', 'backend', 'src', 'modules', 'crossmodel', 'calendar', 'apple-calendar.ts'),
+    join(src, '..', '..', 'backend', 'src', 'modules', 'digby', 'calendar', 'apple-calendar.ts'),
     'utf8',
   );
   const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');

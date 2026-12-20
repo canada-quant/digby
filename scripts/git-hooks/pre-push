@@ -16,7 +16,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
-B="$ROOT/backend/src/modules/crossmodel/integrations"
+B="$ROOT/backend/src/modules/digby/integrations"
 U="$ROOT/backend/src/utils"
 
 # file | canonical model-ID substring that MUST be present

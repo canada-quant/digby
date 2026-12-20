@@ -13,7 +13,7 @@ import {
   ambientTelemetryRunId, bindTelemetryRunSession, chatRunTelemetryIdDisabled, currentTelemetryRunId, runWithTelemetryRun,
 } from './run-telemetry-context';
 import { stampTelemetryRun } from './logger';
-import { flushLoopMetrics, recordLoopMetric } from '../modules/crossmodel/platform/loop-metrics.service';
+import { flushLoopMetrics, recordLoopMetric } from '../modules/digby/platform/loop-metrics.service';
 
 beforeEach(() => {
   delete process.env.CHAT_RUN_TELEMETRY_ID_DISABLED;

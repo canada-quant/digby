@@ -48,8 +48,8 @@ import { createHash } from 'crypto';
 import prisma from '../../config/database';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 import logger from '../../utils/logger';
-import { isProdInstance } from '../crossmodel/platform/instance-targets';
-import { isAdminViewer } from '../crossmodel/view/view-mode';
+import { isProdInstance } from '../digby/platform/instance-targets';
+import { isAdminViewer } from '../digby/view/view-mode';
 
 /** The owner account is an admin on production regardless of its `Role` (view-mode.ts isAdminViewer). */
 const OWNER_EMAIL = 'example-user@example.com';
@@ -205,7 +205,7 @@ export async function cancelUserRuns(userId: string): Promise<number> {
     const chats = await prisma.crossModelChat.findMany({ where: { userId }, select: { id: true } });
     if (!chats.length) return 0;
     const owned = new Set(chats.map((c) => c.id));
-    const { listActiveRunDetails, cancelRun } = await import('../crossmodel/coding/live-runs');
+    const { listActiveRunDetails, cancelRun } = await import('../digby/coding/live-runs');
     const live = listActiveRunDetails();
     let cancelled = 0;
     for (const run of live) {
@@ -218,7 +218,7 @@ export async function cancelUserRuns(userId: string): Promise<number> {
       // in-memory flag on THIS process is not enough when blue-green has the
       // run on the other colour.
       try {
-        const { requestRunCancel } = await import('../crossmodel/coding/session-run-lock');
+        const { requestRunCancel } = await import('../digby/coding/session-run-lock');
         await requestRunCancel(key, { runId: null, actorChatId: null });
       } catch { /* Redis unavailable — the in-memory flag still stops this process's run */ }
     }
@@ -515,7 +515,7 @@ export function hashId(id: string): string {
 
 /** One loop_metrics row; the dynamic import keeps this module import-light and it never throws. */
 function recordLoopMetricSafe(kind: string, meta: Record<string, unknown>): void {
-  void import('../crossmodel/platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric }) => recordLoopMetric({ kind: kind as any, meta: meta as any }))
     .catch(() => undefined);
 }

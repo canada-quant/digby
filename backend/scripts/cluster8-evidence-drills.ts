@@ -34,27 +34,27 @@ import {
   HOOK_SOURCE_POLICY_MAX_IGNORE_AGE_MIN,
   type HookSourcePolicyRow,
   type SuppressionLaterLabel,
-} from '../src/modules/crossmodel/platform/hook-source-policy';
+} from '../src/modules/digby/platform/hook-source-policy';
 
 import {
   planThreadPassthrough,
   threadPassthroughMetricMeta,
   type ThreadPassthroughDecision,
-} from '../src/modules/crossmodel/platform/hook-thread-passthrough';
+} from '../src/modules/digby/platform/hook-thread-passthrough';
 
 import {
   ASYNC_TOOL_AFTER_MS,
   planAsyncToolCall,
   asyncToolStartedText,
-} from '../src/modules/crossmodel/platform/async-tool-calls';
+} from '../src/modules/digby/platform/async-tool-calls';
 
 import {
   AsyncToolRegistry,
   formatAsyncToolResult,
   type AsyncToolDone,
-} from '../src/modules/crossmodel/platform/async-tool-registry';
+} from '../src/modules/digby/platform/async-tool-registry';
 
-import { resolveSendProfile } from '../src/modules/crossmodel/platform/send-profile';
+import { resolveSendProfile } from '../src/modules/digby/platform/send-profile';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Harness plumbing
@@ -1318,7 +1318,7 @@ async function drillCombined(): Promise<void> {
       let src = '';
       try {
         src = require('fs').readFileSync(
-          require('path').join(__dirname, '../src/modules/crossmodel/platform/hooks.service.ts'), 'utf8');
+          require('path').join(__dirname, '../src/modules/digby/platform/hooks.service.ts'), 'utf8');
       } catch (e) {
         src = '';
       }
@@ -1350,7 +1350,7 @@ async function drillCombined(): Promise<void> {
       const read = (rel: string): string => {
         try { return fsp.readFileSync(pth.join(__dirname, rel), 'utf8'); } catch { return ''; }
       };
-      const hooksSrc = read('../src/modules/crossmodel/platform/hooks.service.ts');
+      const hooksSrc = read('../src/modules/digby/platform/hooks.service.ts');
       const rtSrc = read('../../scripts/framework-audit/probe-saa12-real-thread.js');
       const decSrc = read('../../scripts/framework-audit/probe-pending-wake-decisive.js');
 

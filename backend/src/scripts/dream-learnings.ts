@@ -69,7 +69,7 @@ export async function runDreamLearnings(
   }
 
   seedInertEnvDefaults();
-  const { dreamLearnings } = await import('../modules/crossmodel/coding/coding-memory.service');
+  const { dreamLearnings } = await import('../modules/digby/coding/coding-memory.service');
   const result = await dreamLearnings(markdown);
 
   if (result.guardTripped) {

@@ -27,8 +27,8 @@ const readSrc = (rel: string): string =>
 
 const CHAT_EVENTS_FE = readSrc('../../lib/chat-events.ts');
 const PAGE = readSrc('./page.tsx');
-const CHAT_EVENTS_BE = readSrc('../../../backend/src/modules/crossmodel/platform/chat-events.ts');
-const PLATFORM_SERVICE = readSrc('../../../backend/src/modules/crossmodel/platform/platform.service.ts');
+const CHAT_EVENTS_BE = readSrc('../../../backend/src/modules/digby/platform/chat-events.ts');
+const PLATFORM_SERVICE = readSrc('../../../backend/src/modules/digby/platform/platform.service.ts');
 
 describe('Cross-tab folder rename/archive/delete (review round 2, defect 2)', () => {
   it('backend: the notice kind union carries the project.* kinds, with projectId', () => {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Generates the SYNTHETIC dark-terminal test fixture
- *   backend/src/modules/crossmodel/computer-agent/__fixtures__/dark-terminal-synthetic.jpg
+ *   backend/src/modules/digby/computer-agent/__fixtures__/dark-terminal-synthetic.jpg
  *
  * WHY SYNTHETIC: the cu-diag 2026-09-25 incident frame (runs fa6eb1b1 /
  * f19b0636) was a real full-screen capture of the owner's dark Terminal —
@@ -42,7 +42,7 @@ const QUALITY = 60;
 const OUT = path.resolve(
   __dirname,
   '..',
-  'src/modules/crossmodel/computer-agent/__fixtures__/dark-terminal-synthetic.jpg',
+  'src/modules/digby/computer-agent/__fixtures__/dark-terminal-synthetic.jpg',
 );
 
 // Palette (r, g, b). The background luma (8.2) stays under the harness diff

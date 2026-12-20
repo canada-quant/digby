@@ -33,14 +33,14 @@ jest.mock('./logger', () => ({
 // utility-llm.test.ts pattern; the real module pulls config/env, which
 // process.exit(1)s in jest).
 const mockResolveRoleModel = jest.fn<Promise<string>, any[]>(async () => '');
-jest.mock('../modules/crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../modules/digby/model-endpoints/model-roles.service', () => ({
   __esModule: true,
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...(a as [])),
   resolveRoleFallback: (key: string) => mockResolveRoleModel(key === 'utility' ? 'utility_fallback' : key),
 }));
-jest.mock('../modules/crossmodel/coding/coding-model', () => ({
+jest.mock('../modules/digby/coding/coding-model', () => ({
   __esModule: true,
-  ...jest.requireActual('../modules/crossmodel/coding/coding-model'),
+  ...jest.requireActual('../modules/digby/coding/coding-model'),
   resolveProviderForRun: jest.fn(),
 }));
 
@@ -48,7 +48,7 @@ import axios from 'axios';
 import {
   utilityChat, isResponseFormatRejection, jsonSchemaLatchedFor, latchJsonSchemaOff, __resetJsonSchemaLatchForTests,
 } from './utility-llm';
-import { opsJsonSchema, type OpsSpec } from '../modules/crossmodel/memory/state-ops';
+import { opsJsonSchema, type OpsSpec } from '../modules/digby/memory/state-ops';
 
 const mockPost = axios.post as jest.Mock;
 

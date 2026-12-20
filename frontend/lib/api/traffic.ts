@@ -1,6 +1,6 @@
 /**
  * Account → Admin → Users & traffic — API client (owner 2026-10-07). Admin-only reads of the first-party visitor
- * analytics (backend/src/modules/crossmodel/visitors/visitor-analytics.service.ts). Never a raw IP: `ipHash` is the
+ * analytics (backend/src/modules/digby/visitors/visitor-analytics.service.ts). Never a raw IP: `ipHash` is the
  * first 8 chars of an HMAC hash.
  */
 import apiClient from '../api-client';

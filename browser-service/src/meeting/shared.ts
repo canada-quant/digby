@@ -3,7 +3,7 @@
  *
  * MIRRORED, BYTE FOR BYTE:
  *   browser-service/src/meeting/shared.ts
- *   backend/src/modules/crossmodel/meetings/meeting-shared.ts
+ *   backend/src/modules/digby/meetings/meeting-shared.ts
  * The browser service builds from its own directory (its Docker context has no
  * backend), so the file is copied rather than imported. Backend jest pins the
  * two copies identical (meeting-shared.parity.test.ts) and covers this logic

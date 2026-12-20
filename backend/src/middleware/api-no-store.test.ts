@@ -1,7 +1,7 @@
 /**
  * The API must never be heuristically cached (hardening, 2026-11-18).
  *
- * Measured on the live instance before this: `GET /api/crossmodel/chats` and
+ * Measured on the live instance before this: `GET /api/digby/chats` and
  * `GET /api/auth/me` returned 200 with NO `Cache-Control`. Without an explicit
  * directive, browsers and shared proxies may reuse the response — per-user
  * JSON, so that means stale-after-logout and cross-user behind a proxy that

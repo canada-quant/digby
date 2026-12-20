@@ -67,7 +67,7 @@ echo "▶ Signing identity: $APP_HASH"
 # dying on a raw set -e error.
 AGENT_TREE_VERSION="$(node -p "require('$ROOT/imessage-agent/package.json').version" 2>/dev/null || echo "")"
 [[ -n "$AGENT_TREE_VERSION" ]] || { echo "✗ could not read the tree's agent version from $ROOT/imessage-agent/package.json — is node on PATH?" >&2; exit 1; }
-MANIFEST_VERSION="$(sed -n "s/.*version: '\([0-9.]*\)'.*/\1/p" "$ROOT/backend/src/modules/crossmodel/imessage/agent-release.ts" | head -1)"
+MANIFEST_VERSION="$(sed -n "s/.*version: '\([0-9.]*\)'.*/\1/p" "$ROOT/backend/src/modules/digby/imessage/agent-release.ts" | head -1)"
 [[ -n "$MANIFEST_VERSION" ]] || { echo "✗ could not read the release manifest version — the staleness guard cannot run." >&2; exit 1; }
 if [[ "$MANIFEST_VERSION" != "$AGENT_TREE_VERSION" ]]; then
   echo "✗ Bundled agent is stale: tree agent $AGENT_TREE_VERSION ≠ release manifest" >&2

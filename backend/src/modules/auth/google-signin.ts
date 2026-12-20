@@ -2,7 +2,7 @@
  * Sign in with Google — zero-console-edit callback reuse.
  *
  * Production's Google Cloud OAuth client already registers
- * `https://digby.ai/api/crossmodel/google/callback` as its Authorized Redirect
+ * `https://digby.ai/api/digby/google/callback` as its Authorized Redirect
  * URI. Sign in with Google reuses that EXACT callback URI by encoding a short-
  * lived, HMAC-SHA256-signed, single-use OAuth `state` token prefixed with
  * `gsi.` carrying `{ flow: 'signin', nonce, redirect, iat, exp }`.
@@ -20,7 +20,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { EXTERNAL_API_PREFIX } from '../../api-prefixes';
-import { publicBaseUrl } from '../crossmodel/platform/instance-identity';
+import { publicBaseUrl } from '../digby/platform/instance-identity';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';

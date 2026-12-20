@@ -46,11 +46,11 @@ jest.mock('../../utils/jwt', () => ({
   generateRefreshToken: jest.fn(),
   verifyRefreshToken: jest.fn(),
 }));
-jest.mock('../crossmodel/context.service', () => ({
+jest.mock('../digby/context.service', () => ({
   __esModule: true,
   default: {},
 }));
-jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { AUTH_PASSWORD_CHANGED: 'auth_password_changed' },

@@ -35,9 +35,9 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import type { RoleDef, CodingRole } from '../modules/crossmodel/coding/roles';
-import { ROLES, ROLE_TOOLS } from '../modules/crossmodel/coding/roles';
-import { TOOL_GROUPS } from '../modules/crossmodel/coding/roles/role-schema';
+import type { RoleDef, CodingRole } from '../modules/digby/coding/roles';
+import { ROLES, ROLE_TOOLS } from '../modules/digby/coding/roles';
+import { TOOL_GROUPS } from '../modules/digby/coding/roles/role-schema';
 
 export interface CustomAgentRole {
   role: string;

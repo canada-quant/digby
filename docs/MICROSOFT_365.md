@@ -38,8 +38,8 @@ tool is offered to the agent, and nothing is fetched.
    A malformed `MS_GRAPH_TENANT` turns the integration off rather than
    silently accepting every tenant.
 4. **Redirect URI**: platform **Web**, value
-   `<your public URL>/api/crossmodel/microsoft/callback`, for example
-   `https://digby.example.com/api/crossmodel/microsoft/callback`. Digby derives
+   `<your public URL>/api/digby/microsoft/callback`, for example
+   `https://digby.example.com/api/digby/microsoft/callback`. Digby derives
    the same value from `SELFHOST_PUBLIC_URL` / `FRONTEND_URL`; set
    `MS_GRAPH_REDIRECT_URI` only if the registered callback host differs.
    Account → Admin → Setup shows the exact URL to register.

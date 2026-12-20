@@ -45,7 +45,7 @@ jest.mock('../../utils/logger', () => ({
   default: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 // The metric is emitted lazily from a failure path; keep the graph out of the test.
-jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   LOOP_METRIC_KINDS: { SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed' },
   recordLoopMetric: jest.fn(),
@@ -94,7 +94,7 @@ function mockReq(over: any = {}) {
   return {
     method: 'GET',
     path: '/chats',
-    originalUrl: '/api/crossmodel/chats',
+    originalUrl: '/api/digby/chats',
     headers: {},
     socket: {},
     ...over,
@@ -426,7 +426,7 @@ describe('never a subject', () => {
 describe('account / email / guest subjects', () => {
   it('refuses a banned account after authentication', async () => {
     db.securityDenylist.findMany.mockResolvedValue([entry({ subjectType: 'account', subjectValue: 'user-fixture-1' })]);
-    const req: any = { user: { id: 'user-fixture-1', email: 'guest@example.com' }, method: 'GET', originalUrl: '/api/crossmodel/chats', headers: {} };
+    const req: any = { user: { id: 'user-fixture-1', email: 'guest@example.com' }, method: 'GET', originalUrl: '/api/digby/chats', headers: {} };
     const res = mockRes();
     const next = jest.fn();
     await denylistIdentityGuard(req, res, next);

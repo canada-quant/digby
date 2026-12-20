@@ -1405,7 +1405,7 @@ function unattendedStateLabel(v: { state?: string; enabled: boolean }): string {
 
 /** Where the macOS agent's CLI shim actually lives (ticket 36d1c99f). Mirrors
  *  `MAC_AGENT_CLI_PATH` in the backend leaf
- *  (backend/src/modules/crossmodel/imessage/unattended-verdict.ts).
+ *  (backend/src/modules/digby/imessage/unattended-verdict.ts).
  *
  *  A stock install does NOT put `digby-agent` on `PATH` — the installer writes
  *  the shim under Application Support and nothing adds it to the user's `PATH`.
@@ -1419,7 +1419,7 @@ export const MAC_AGENT_CLI_PATH = '$HOME/Library/Application Support/Digby/bin/d
 /** The Windows agent's CLI, as the exact invocation a stock install can run —
  *  the Windows mirror of the story above. Mirrors `WIN_AGENT_NODE_EXE` /
  *  `WIN_AGENT_CLI_JS` in the backend leaf
- *  (backend/src/modules/crossmodel/imessage/unattended-verdict.ts).
+ *  (backend/src/modules/digby/imessage/unattended-verdict.ts).
  *
  *  Older Windows installers shipped NO digby-win-agent shim and added nothing
  *  to PATH, so the bare name this card used to print answered "is not
@@ -1437,7 +1437,7 @@ export const WIN_AGENT_CLI_JS = '$env:LOCALAPPDATA\\Programs\\Digby\\agent\\dist
 export const WIN_AGENT_CLI = `& "${WIN_AGENT_NODE_EXE}" "${WIN_AGENT_CLI_JS}"`;
 
 /** The exact preset command per platform (mirrors `unattendedEnableCmd` in
- *  backend/src/modules/crossmodel/imessage/unattended-verdict.ts — that one
+ *  backend/src/modules/digby/imessage/unattended-verdict.ts — that one
  *  formats the reason text, this one renders the card line). */
 export function unattendedEnableCmd(platform: string | null | undefined): string {
   return platform === 'windows'

@@ -5,12 +5,12 @@ import { requestPasswordReset, resetPasswordWithToken } from './password-reset.s
 import { googleSigninConfigured, getGoogleSigninConfig, createGoogleSigninState, buildGoogleSigninAuthUrl } from './google-signin';
 import { AuthRequest } from '../../middleware/auth';
 import { ACCESS_COOKIE, cookieSecure, issueAccessCookie } from './auth-cookie';
-import contextService from '../crossmodel/context.service';
+import contextService from '../digby/context.service';
 import logger from '../../utils/logger';
 import { chooseFbc, eventSourceUrlFrom, resolveMetaEventId, sendMetaCompleteRegistration } from './meta-capi';
-import { cookieTouch, FIRST_TOUCH_COOKIE, LAST_TOUCH_COOKIE, recordAuthVisit } from '../crossmodel/visitors/visitor.service';
+import { cookieTouch, FIRST_TOUCH_COOKIE, LAST_TOUCH_COOKIE, recordAuthVisit } from '../digby/visitors/visitor.service';
 // Phase 2 Cloud: email verification surfaces (todo ea95fa0b leg 1 item 1).
-import { consumeEmailVerification, resendEmailVerification } from '../crossmodel/org/email-verification.service';
+import { consumeEmailVerification, resendEmailVerification } from '../digby/org/email-verification.service';
 // Roadmap SEC-7: directory (LDAP / Active Directory) sign-in.
 import { ldapLogin, ldapStatus } from './ldap/ldap-login.service';
 

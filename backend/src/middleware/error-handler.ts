@@ -7,7 +7,7 @@ import { buildInvalidTokenSample, recordInvalidTokenSignal } from './auth-signal
 import { isRegisterAttempt, recordRegistrationBlocked } from './registration-signal';
 import { peelClientIp } from './client-ip';
 import { env } from '../config/env';
-import { EncryptionKeyError } from '../modules/crossmodel/google/crypto';
+import { EncryptionKeyError } from '../modules/digby/google/crypto';
 
 // The hops-anchored client-IP derivation moved to its own leaf (client-ip.ts,
 // todo ead881f4) so the JWT spike-sample path (auth-signal.ts) can share it —
@@ -80,7 +80,7 @@ export function loginFailureMeta(req: Request): { ip: string | undefined; emailH
  *  4a8fcbde); see PROBE_EMAIL_HASH. */
 function recordLoginFailure(meta: { ip: string | undefined; emailHash: string | undefined; clientIp?: string | undefined }): void {
   if (meta.emailHash === PROBE_EMAIL_HASH) return;
-  void import('../modules/crossmodel/platform/loop-metrics.service')
+  void import('../modules/digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.AUTH_LOGIN_FAILED,
       meta: {
@@ -100,7 +100,7 @@ function recordLoginFailure(meta: { ip: string | undefined; emailHash: string | 
   // NO actorUserId: a failed login has no verified identity, so the detector may
   // MEASURE and ALERT this signal but can never auto-contain anyone from it (an
   // attacker could forge it against any address). See the detector's header.
-  void import('../modules/crossmodel/platform/security-incident.service')
+  void import('../modules/digby/platform/security-incident.service')
     .then(({ observeSecurityAttackSignal }) => observeSecurityAttackSignal({
       signal: 'account_enumeration',
       targetKey: meta.emailHash ?? 'unknown-target',

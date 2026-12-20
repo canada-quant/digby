@@ -4,7 +4,7 @@ import { AppError } from '../../middleware/error-handler';
 import { CreateUserInput, UpdateUserInput, ListUsersQuery } from './users.validation';
 // Phase 2 Cloud: the auto-created personal org (todo ea95fa0b leg 1 item 2)
 // and the logger its failure path reports through.
-import { ensurePersonalOrg } from '../crossmodel/org/org.service';
+import { ensurePersonalOrg } from '../digby/org/org.service';
 import logger from '../../utils/logger';
 
 export class UsersService {

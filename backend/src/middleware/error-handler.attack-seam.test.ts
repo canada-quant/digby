@@ -41,7 +41,7 @@ jest.mock('./auth-signal', () => ({
   buildInvalidTokenSample: jest.fn(() => ({})),
   INVALID_TOKEN_SPIKE_THRESHOLD: 30,
 }));
-jest.mock('../modules/crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../modules/digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { AUTH_LOGIN_FAILED: 'auth_login_failed' },
@@ -49,7 +49,7 @@ jest.mock('../modules/crossmodel/platform/loop-metrics.service', () => ({
 
 // The seam under test: error-handler reaches the detector via dynamic import().
 const mockObserve: jest.Mock = jest.fn();
-jest.mock('../modules/crossmodel/platform/security-incident.service', () => ({
+jest.mock('../modules/digby/platform/security-incident.service', () => ({
   __esModule: true,
   observeSecurityAttackSignal: (...a: any[]) => mockObserve(...a),
 }));
@@ -201,7 +201,7 @@ describe('failed-login seam — the deploy-healthcheck probe is never an attack 
 
 describe('failed-login seam — only failed LOGINS feed it', () => {
   it('feeds NOTHING for a 401 on a non-login route', async () => {
-    const req: any = { method: 'GET', url: '/api/crossmodel/chats', originalUrl: '/api/crossmodel/chats', ip: '203.0.113.9' };
+    const req: any = { method: 'GET', url: '/api/digby/chats', originalUrl: '/api/digby/chats', ip: '203.0.113.9' };
     const res: any = {};
     res.status = jest.fn().mockReturnValue(res);
     res.json = jest.fn().mockReturnValue(res);

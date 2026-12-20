@@ -21,14 +21,14 @@
  *   session/cancel  → POST /agent/stop (the run's own cancel)
  *
  * Config (env):
- *   DIGBY_ACP_URL    the Digby crossmodel API base (default http://127.0.0.1:4000/api/crossmodel)
+ *   DIGBY_ACP_URL    the Digby crossmodel API base (default http://127.0.0.1:4000/api/digby)
  *   DIGBY_ACP_TOKEN  a Digby bearer token (REQUIRED — the adapter acts as that user)
  *
  * Zero dependencies: node's global fetch + readline. Run:
  *   DIGBY_ACP_TOKEN=… node backend/scripts/acp-server.mjs
  */
 
-const BASE = (process.env.DIGBY_ACP_URL || 'http://127.0.0.1:4000/api/crossmodel').replace(/\/$/, '');
+const BASE = (process.env.DIGBY_ACP_URL || 'http://127.0.0.1:4000/api/digby').replace(/\/$/, '');
 const TOKEN = process.env.DIGBY_ACP_TOKEN || '';
 const ACP_PROTOCOL_VERSION = 1;
 

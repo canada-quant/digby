@@ -6,7 +6,7 @@
  * spawned from crossmodel-project parents sit in foreign projects (tt-rd,
  * spark-cluster, CanLaw, Workspace) — all pre-dating the 2026-09-22 home-
  * project pin, which deliberately did no backfill. `move_chat` cannot fix
- * them: crossmodel.service.updateChat refuses to move a CODING chat into
+ * them: digby.service.updateChat refuses to move a CODING chat into
  * another WORKSPACE project ("would re-key its repo"), which is exactly the
  * move these archived / idle rows need. This script is the owner-run admin
  * path: the same two rows updateChat moves together, with the refusal lifted

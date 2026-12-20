@@ -1,7 +1,7 @@
 /**
  * The inbox (SUP-1 approvals + "needs you") — what the mobile Inbox shows.
  *
- * Backend: backend/src/modules/crossmodel/confirmations.controller.ts.
+ * Backend: backend/src/modules/digby/confirmations.controller.ts.
  *   GET  /api/digby/confirmations/pending          { pending: InboxEntry[] }
  *   POST /api/digby/confirmations/:id/confirm      execute the STORED action (server-side args)
  *   POST /api/digby/confirmations/:id/cancel       discard it
