@@ -764,10 +764,18 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
   await noteSearchConfiguredState();
   if (toolName === 'scrape_as_markdown') {
     const url = String(args.url || '');
+    // ticket 3d4a0774: whether the direct PDF fetch for THIS url already ran and
+    // failed inside this call. A >20 MiB PDF fails safeFetchBuffer's
+    // maxContentLength (20971520) — the incident's last log line before the V8
+    // heap fatal — and the scrape tier then returns the raw `%PDF-` body, which
+    // used to call extractPdfTextFromUrl(url) a SECOND time: another 20 MiB
+    // download of a URL we already know we cannot fetch, right at the heap cap.
+    let pdfFetchFailed = false;
     // PDF target by URL — extract text instead of scraping bytes.
     if (isPdfUrl(url)) {
       const pdfText = await extractPdfTextFromUrl(url);
       if (pdfText) return pdfText;
+      pdfFetchFailed = true;
       // not actually a PDF, or fetch/extraction failed — try the normal scrape
     }
     const result = await routeMcpTool(toolName, args, timeoutMsOverride);
@@ -775,6 +783,17 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
     // real bytes and extract; the utf8-mangled scrape body is unrecoverable.
     if (typeof result === 'string' && looksLikePdfBody(result)) {
       logger.info(`Digby Web Search: scrape of "${url.slice(0, 60)}" returned raw PDF bytes — extracting text instead`);
+      // ticket 3d4a0774: the direct fetch for this same URL already failed in
+      // this call — do NOT pay for a second identical download/extraction. One
+      // attempt is the bound; `null` is the documented answer for a PDF we
+      // could not read (raw PDF bytes are never useful).
+      if (pdfFetchFailed) {
+        logger.warn(
+          `Digby Web Search: scrape of "${url.slice(0, 60)}" returned raw PDF bytes but the direct PDF fetch for this URL already failed in this call — skipping the retry (ticket 3d4a0774)`,
+          { source: 'web-search' },
+        );
+        return null;
+      }
       return extractPdfTextFromUrl(url); // null on failure — raw PDF bytes are never useful
     }
     return result;

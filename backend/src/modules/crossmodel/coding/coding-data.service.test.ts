@@ -212,6 +212,21 @@ describe('createCodingChat', () => {
     );
   });
 
+  // Ticket 43ef7d53: the satellite branch must be the unique per-session
+  // branch AT CREATION — never the creation-time placeholder 'pending' (a
+  // literal branch named pending in the mirror collides across sessions:
+  // "fatal: 'pending' is already used by worktree").
+  it('writes digby/session-<id8> as the branch in the creation transaction, never pending', async () => {
+    jest.clearAllMocks();
+    const sid = '583e3bf9-7edb-4783-9da9-8ad43ef71a3c';
+    mockPrisma.crossModelChat.create.mockResolvedValue({ ...CHAT, id: sid });
+    mockPrisma.chatCodingState.create.mockResolvedValue({ ...STATE, id: sid, branch: 'digby/session-583e3bf9' });
+    await createCodingChat({ projectId: 'p1', userId: 'u1', title: 'T', permissionMode: 'ask', model: 'glm-5.2' });
+    const createdData = (mockPrisma.chatCodingState.create as jest.Mock).mock.calls[0][0].data;
+    expect(createdData.branch).toBe('digby/session-583e3bf9');
+    expect(createdData.branch).not.toBe('pending');
+  });
+
   // Agent-mode auto-grant (owner 2026-09-07): a session CREATED in Auto
   // materializes its Autonomy grant immediately; other modes never do.
   it("a session created with permissionMode 'auto' syncs the auto-grant for the new chat id", async () => {

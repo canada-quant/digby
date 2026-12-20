@@ -51,6 +51,9 @@ import { placeNewWorktree, placeNewMirror, recordIsolationMetric } from './works
 // that already import this module.
 import { leadWithGitCause } from './git-error-cause';
 export { leadWithGitCause };
+// Ticket 43ef7d53: session branch naming + creation-time placeholder
+// normalization — the ONE place that decides which ref may reach git.
+import { sessionBranchName, resolveSessionBranch, isPlaceholderSessionBranch } from './session-branch';
 
 const execFileAsync = promisify(execFile);
 
@@ -861,6 +864,9 @@ export async function ensureWorktree(
   token?: string | null,
   startRef?: string | null,
 ): Promise<string> {
+  // Ticket 43ef7d53: a session row can still carry the creation-time
+  // placeholder branch 'pending' (or an empty value) — never hand it to git.
+  branch = resolveSessionBranch(sessionId, branch);
   const mirror = await ensureRepoMirror(projectId, repoUrl, token);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
@@ -1044,6 +1050,8 @@ export async function ensureBlankWorktree(
   branch: string,
   sourceWorktree?: string | null,
 ): Promise<string> {
+  // Ticket 43ef7d53: never hand the creation-time placeholder to git.
+  branch = resolveSessionBranch(sessionId, branch);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
   if (await pathExists(wt)) {
@@ -1388,6 +1396,11 @@ export async function reattachWorktree(
   token?: string | null,
   restore?: WorktreeGitSnapshot | null,
 ): Promise<string> {
+  // Ticket 43ef7d53: no ref may ever be the creation-time placeholder. A
+  // literal 'pending' branch already checked out by another session's worktree
+  // is exactly the collision this resolves (git worktree add <wt> pending →
+  // "'pending' is already used by worktree").
+  branch = resolveSessionBranch(sessionId, branch);
   const mirror = await ensureRepoMirror(projectId, repoUrl, token);
   await fs.mkdir(WORKTREES_DIR, { recursive: true });
   let wt = worktreePath(sessionId);
@@ -1432,7 +1445,7 @@ export async function reattachWorktree(
     // branch) when it still exists in the mirror; the session branch is the
     // fallback.
     let target = branch;
-    if (restore?.branch && restore.branch !== branch) {
+    if (restore?.branch && restore.branch !== branch && !isPlaceholderSessionBranch(restore.branch)) {
       const hasRestore = await git(['rev-parse', '--verify', restore.branch], mirror).then(() => true).catch(() => false);
       if (hasRestore) target = restore.branch;
     }
@@ -1505,9 +1518,29 @@ export async function removeWorktree(projectId: string, sessionId: string): Prom
   }
 }
 
-/** A short, filesystem/branch-safe session slug for branch names. */
-export function sessionBranchName(sessionId: string): string {
-  return `digby/session-${sessionId.slice(0, 8)}`;
+// Session branch naming + creation-time placeholder normalization live in
+// session-branch.ts (ticket 43ef7d53); re-exported here for existing importers.
+export { sessionBranchName, resolveSessionBranch, isPlaceholderSessionBranch };
+
+/**
+ * Ticket 43ef7d53: a legacy session's existing worktree may be checked out on
+ * the literal placeholder branch ('pending'). Rename it in place to the
+ * resolved session branch so branch metadata (push, PR head) stays coherent.
+ * Best-effort — returns true only when a rename actually happened.
+ */
+export async function renamePlaceholderWorktreeBranch(sessionId: string, wt: string): Promise<boolean> {
+  try {
+    const cur = (await git(['symbolic-ref', '--short', 'HEAD'], wt)).stdout.trim();
+    if (!isPlaceholderSessionBranch(cur)) return false;
+    const target = sessionBranchName(sessionId);
+    if (!/^[A-Za-z0-9._/-]+$/.test(target) || target.includes('..') || target.startsWith('-') || target.endsWith('/')) return false;
+    await git(['branch', '-m', target], wt);
+    logger.info(`coding workspace: renamed placeholder branch '${cur}' → ${target} for session ${sessionId}`);
+    return true;
+  } catch (err: any) {
+    logger.warn(`coding workspace: placeholder branch rename failed for session ${sessionId}: ${err?.message ?? String(err)}`);
+    return false;
+  }
 }
 
 // ── Volume ownership + on-disk census (Review 2026-09-13 issue 8) ────────────
