@@ -31,7 +31,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
 }));
 
 import axios from 'axios';
-import { resolveProvider } from './coding/coding-model';
+import { resolveProvider } from '../digby/coding/coding-model';
 import { seatCompletion, seatProviderChain, imageUrlPart, providerKeyMissing, resolveSeat, redactKeyMaterial, seatFailureReport } from './seat-call';
 
 const mockedPost = axios.post as jest.Mock;

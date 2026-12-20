@@ -129,7 +129,7 @@ import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { adminFleetSupervisors, deliver } from './infra-watch.service';
 import type { FleetSupervisorRow } from './infra-watch.service';
-import { LOOP_METRIC_KINDS, recordLoopMetric } from '../platform/loop-metrics.service';
+import { LOOP_METRIC_KINDS, recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 import { reserveDayFilingSlot } from './day-filing-budget';
 // Per-fingerprint adjudication suppression (ticket 0ef6794e): the evidence
 // gate that stops the sweep re-filing a fingerprint whose class TWO
@@ -147,7 +147,7 @@ import { logSignalAdjudicatedSuppressionDisabled, logSignalDesignedAlarmFilingDi
 // key an error line happened to quote would ride the fingerprint, the
 // description's raw excerpt and the INFRA ALERT wake verbatim. secret-scan
 // is an import-free leaf — safe here (no env-validating chain).
-import { redactSecrets } from '../platform/secret-scan';
+import { redactSecrets } from '../../digby/platform/secret-scan';
 // Import-free leaf (ticket 6665fff6): the peek (via feedback.service's
 // wouldExactTitleDedupBump) and the insert path both dynamically import
 // feedback.service at use time, so nothing here drags its env-validating
@@ -1297,7 +1297,7 @@ export async function runLogSignalSweepOnce(deps: LogSignalSweepDeps = {}): Prom
       try {
         const targets = await adminFleetSupervisors();
         if (targets.length) {
-          const wake = deps.enqueueDirectWake ?? (async (o: Parameters<NonNullable<LogSignalSweepDeps['enqueueDirectWake']>>[0]) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+          const wake = deps.enqueueDirectWake ?? (async (o: Parameters<NonNullable<LogSignalSweepDeps['enqueueDirectWake']>>[0]) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
           const day = now.toISOString().slice(0, 10);
           counters.alerts = await deliver(targets, `${SOURCE}:alert:${day}`, LOG_SIGNAL_ALERT_DEDUPE_SEC, renderLogSignalAlert(signals, tickets, now), { kind: 'log_signal', signals: signals.length, top: signals.slice(0, 3).map((s) => ({ fingerprint: redactSweepSignal(s.fingerprint).slice(0, 90), rule: s.rule, count: s.count })), tickets: tickets.map((t) => ({ fingerprintHash: t.fingerprintHash, ticketId: t.ticketId, filed: t.filed })) }, wake, LOOP_METRIC_KINDS.LOG_SIGNAL_SWEEP);
         }

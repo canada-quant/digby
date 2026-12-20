@@ -33,9 +33,9 @@ jest.mock('./telegram.service', () => ({
 // only static import is node:crypto).
 const mockListOpen: jest.Mock = jest.fn(async (): Promise<any[]> => []);
 const mockAnswer: jest.Mock = jest.fn(async () => 'ok' as const);
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/owner-questions'),
+  ...jest.requireActual('../../digby/platform/owner-questions'),
   listOpenOwnerQuestionsForUser: (...a: any[]) => mockListOpen(...a),
   answerOwnerQuestion: (...a: any[]) => mockAnswer(...a),
 }));

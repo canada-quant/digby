@@ -57,7 +57,7 @@ async function db(): Promise<Prisma> {
   return _db;
 }
 async function pending() {
-  return import('../platform/pending-confirmations');
+  return import('../../digby/platform/pending-confirmations');
 }
 
 /** The card's one-line question. Pure. */

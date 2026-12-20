@@ -34,7 +34,7 @@ const mockRegister = jest.fn(async (input: any) => ({
   expiresInMinutes: 10_080,
   expiresAt: 0,
 }));
-jest.mock('../platform/pending-confirmations', () => ({
+jest.mock('../../digby/platform/pending-confirmations', () => ({
   registerPendingConfirmation: (...a: unknown[]) => mockRegister(...(a as [any])),
   consumePendingConfirmation: jest.fn(),
   CONFIRMATION_TTL_MS: 7 * 86_400_000,

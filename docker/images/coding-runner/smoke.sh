@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for digby-coding-runner. Usage: smoke.sh <image> [legacy-image]
 # Drop-in for node:20 as CODING_RUNNER_IMAGE (the harness:
-# backend/src/modules/crossmodel/coding/container.service.ts, agent.ts,
+# backend/src/modules/digby/coding/container.service.ts, agent.ts,
 # process.service.ts, tools.ts, dev-container.service.ts):
 #  1. SUPERSET of the image it replaces (node:20): every package it installs and
 #     every command on its PATH is present; same Node major; root by default
@@ -23,7 +23,7 @@
 #     (so the TypeScript server must find the bundled TypeScript). node:20 has
 #     no language servers, so this part is specific to this image.
 #  4. CHAT CODE INTERPRETER: a container created the way run_python creates one
-#     (backend/src/modules/crossmodel/coding/chat-python-sandbox.ts
+#     (backend/src/modules/digby/coding/chat-python-sandbox.ts
 #     chatPythonCreateArgs: no network, uid 1001, read-only root, tmpfs /work
 #     and /tmp, 2 GB / 1 CPU / 256 pids, no capabilities), the program on stdin
 #     under `timeout` exactly as the tool runs it: numpy, pandas, matplotlib

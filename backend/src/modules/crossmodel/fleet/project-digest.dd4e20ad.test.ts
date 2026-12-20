@@ -61,20 +61,20 @@ const mockRedis: any = {
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
 const mockRepushOwnerQuestionReminder: jest.Mock = jest.fn(async () => true);
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/owner-questions'),
+  ...jest.requireActual('../../digby/platform/owner-questions'),
   repushOwnerQuestionReminder: (...a: any[]) => mockRepushOwnerQuestionReminder(...a),
 }));
 
 const mockNoteUnbackedOwnerWaitClaim: jest.Mock = jest.fn(async () => ({ woken: [] }));
-jest.mock('../platform/goals.service', () => ({
+jest.mock('../../digby/platform/goals.service', () => ({
   __esModule: true,
   noteUnbackedOwnerWaitClaim: (...a: any[]) => mockNoteUnbackedOwnerWaitClaim(...a),
 }));
@@ -95,21 +95,21 @@ jest.mock('./fleet.service', () => ({
 }));
 
 const mockMaybeFileStoppedScheduleDecision: jest.Mock = jest.fn(async (): Promise<any> => ({ filed: true, questionId: 'oq_1' }));
-jest.mock('../coding/stopped-schedule-alert', () => ({
+jest.mock('../../digby/coding/stopped-schedule-alert', () => ({
   __esModule: true,
-  ...jest.requireActual('../coding/stopped-schedule-alert'),
+  ...jest.requireActual('../../digby/coding/stopped-schedule-alert'),
   maybeFileStoppedScheduleDecision: (...a: any[]) => mockMaybeFileStoppedScheduleDecision(...a),
 }));
 
 const mockGetSessionAttention: jest.Mock = jest.fn(async (): Promise<any> => ({ approvals: [], questions: [] }));
-jest.mock('../coding/session-run-lock', () => ({
+jest.mock('../../digby/coding/session-run-lock', () => ({
   __esModule: true,
   getSessionAttention: (...a: any[]) => mockGetSessionAttention(...a),
 }));
 
 import { runProjectDigestOnce, supervisorSaysLine } from './project-digest.service';
-import { isHarnessErrorNote, EMPTY_RUN_FALLBACK_NOTE } from '../coding/harness-error-notes';
-import { modelErrorTerminalNote } from '../coding/compaction';
+import { isHarnessErrorNote, EMPTY_RUN_FALLBACK_NOTE } from '../../digby/coding/harness-error-notes';
+import { modelErrorTerminalNote } from '../../digby/coding/compaction';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const OWNER = 'u-owner';

@@ -12,7 +12,7 @@
  * Imports only the loop-metric-kinds leaf (+ a type).
  */
 
-import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
+import { LOOP_METRIC_KINDS } from '../../digby/platform/loop-metric-kinds';
 import type { AcceptanceMetric } from './ticket-metric';
 
 /** Kill switch for the whole baseline gate (regex-intent refusal included). Read at CALL time. */

@@ -28,11 +28,11 @@
 
 // coding-model is loaded LAZILY (listChatModelCatalog): it pulls the env-validated
 // provider config, and admin controllers import this module at load time.
-import type { ProviderConfig } from '../coding/coding-model';
-import { PRICES } from '../coding/cost';
+import type { ProviderConfig } from '../../digby/coding/coding-model';
+import { PRICES } from '../../digby/coding/cost';
 import type { EndpointModelEntry, ModelEndpointSummary } from './model-endpoints.service';
 import { entrySupportsVision } from './frontier-providers';
-import { DEFAULT_AUTO_PICK_POLICY, type AutoPickPolicy } from '../platform/roster-policy';
+import { DEFAULT_AUTO_PICK_POLICY, type AutoPickPolicy } from '../../digby/platform/roster-policy';
 
 export type ModelTier = 'fast' | 'standard' | 'strong';
 
@@ -224,13 +224,13 @@ export function registryCard(ep: Pick<ModelEndpointSummary, 'label' | 'settings'
  * Never throws: a registry read failure returns the built-ins alone.
  */
 export async function listChatModelCatalog(opts?: { planHolds?: boolean }): Promise<ModelCard[]> {
-  const { BUILT_IN_CODING_MODEL_IDS, resolveProvider, registryContextChars } = await import('../coding/coding-model');
+  const { BUILT_IN_CODING_MODEL_IDS, resolveProvider, registryContextChars } = await import('../../digby/coding/coding-model');
   const cards: ModelCard[] = BUILT_IN_CODING_MODEL_IDS.map((id) => builtInCard(id, resolveProvider(id)));
   try {
     const { listEndpoints, isChatCapableEntry } = await import('./model-endpoints.service');
     // The EFFECTIVE auto-pick policy decides `autoEligible` on every registry card — 'open_only' unless the env opt-in
     // AUTO_PICK_FRONTIER_ENABLED=1 (owner 2026-10-06 late); a policy read failure serves 'open_only' (never throws).
-    const { autoPickPolicy } = await import('../platform/roster-policy');
+    const { autoPickPolicy } = await import('../../digby/platform/roster-policy');
     const policy = await autoPickPolicy().catch(() => DEFAULT_AUTO_PICK_POLICY);
     for (const ep of await listEndpoints()) {
       if (!ep.enabled) continue;
@@ -243,7 +243,7 @@ export async function listChatModelCatalog(opts?: { planHolds?: boolean }): Prom
       const specs = cards.filter((c) => c.source === 'registry').map((c) => c.spec);
       if (specs.length) {
         // Through the LEAF hook: a process that never loaded the serving-plans service reads "none held".
-        const { servingPlanRowsHeldWithoutLeg } = await import('../coding/serving-plans-hook');
+        const { servingPlanRowsHeldWithoutLeg } = await import('../../digby/coding/serving-plans-hook');
         const held = await servingPlanRowsHeldWithoutLeg(specs);
         for (const c of cards) {
           const until = held.get(c.spec);

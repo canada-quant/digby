@@ -38,7 +38,7 @@ import { recordPasswordChangeCutoff } from './password-change-cutoff';
 import { clearLoginFailures, loginCooldownKeys } from './login-cooldown';
 import { isDenied } from './security-denylist.service';
 import { isConfigured as isDigbyEmailConfigured, sendDigbyEmail } from '../crossmodel/email/digby-email.service';
-import { instancePublicUrl } from '../crossmodel/platform/instance-setup';
+import { instancePublicUrl } from '../digby/platform/instance-setup';
 
 /** How long a password reset link stays valid (1 hour). */
 export const PASSWORD_RESET_TTL_MS = 60 * 60 * 1000;
@@ -308,7 +308,7 @@ export async function resetPasswordWithToken(
   }
 
   // Telemetry: reuses AUTH_PASSWORD_CHANGED with via='password_reset' and hashed user id only.
-  void import('../crossmodel/platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.AUTH_PASSWORD_CHANGED,
       meta: { userIdHash, refreshTokensRevoked, accessCutoff: accessTokensCutOff, via: 'password_reset' },

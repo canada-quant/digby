@@ -11,14 +11,14 @@ import { Request, Response } from 'express';
 import { isAdminViewer } from './view/view-mode';
 import {
   queryLoopMetrics, queryLoopMetricOutcomes, queryLoopMetricPayloadSizes, summarizeLoopMetrics,
-} from './platform/loop-metrics.service';
-import { turnCostUsd, resolvePrice } from './coding/cost';
+} from '../digby/platform/loop-metrics.service';
+import { turnCostUsd, resolvePrice } from '../digby/coding/cost';
 import logger from '../../utils/logger';
 import prisma from '../../config/database';
-import { decisionSpendSummary } from './platform/decision-gate-spend';
+import { decisionSpendSummary } from '../digby/platform/decision-gate-spend';
 import {
   decisionPriceFor, decisionCallUsd, DECISION_SPEND_PROFILE, DECISION_GATE_SYNTHETIC_SESSION,
-} from './platform/decision-gate-pricing';
+} from '../digby/platform/decision-gate-pricing';
 import { getDeepResearchDailyLimit, getAllDeepResearchUsageToday } from './rate-limit.service';
 
 export class CrossModelAdminMetricsHandlers {
@@ -200,8 +200,8 @@ export class CrossModelAdminMetricsHandlers {
       if (String(process.env.SPEND_MODEL_KEY_NORMALIZE_DISABLED ?? '').trim() !== '1') {
         try {
           const eps = await (prisma as any).modelEndpoint?.findMany?.({ select: { label: true, enabled: true, models: true } });
-          const { bareToSpecMap } = await import('./platform/spend-model-keys');
-          const { PRICES } = await import('./coding/cost');
+          const { bareToSpecMap } = await import('../digby/platform/spend-model-keys');
+          const { PRICES } = await import('../digby/coding/cost');
           bareToSpec = bareToSpecMap(Array.isArray(eps) ? eps : [], (id) => Object.prototype.hasOwnProperty.call(PRICES, id));
         } catch { bareToSpec = new Map(); }
       }

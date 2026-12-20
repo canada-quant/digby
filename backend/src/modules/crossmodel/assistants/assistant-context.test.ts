@@ -43,7 +43,7 @@ jest.mock('../rag.service', () => ({
     [`═══ PROJECT: ${name} ═══`, ...(prompt ? ['[Custom Instructions]', prompt] : []), ...chunks.map((c, i) => `[${i + 1}] ${c.documentName}: ${c.content}`), '═══════════════════════'].join('\n'),
   buildCrossProjectBlock: jest.fn(() => ''),
 }));
-jest.mock('../platform/folder-inheritance', () => ({
+jest.mock('../../digby/platform/folder-inheritance', () => ({
   foldersInheritanceOn: () => true,
   getEffectiveSystemPrompt: jest.fn(async () => 'FOLDER RULES'),
   getRagScopeFolderIds: jest.fn(async () => ['P']),
@@ -53,13 +53,13 @@ jest.mock('../langgraph/memory.graph', () => ({
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false })),
 }));
 jest.mock('../memory/unified-memory.service', () => ({ memSearchProjectsBlended: jest.fn(async () => []), memSearch: jest.fn() }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { MEMORY_SEARCH_TIMING: 'memory_search_timing' },
 }));
 
-import { buildChatQueryContext } from '../chat-agent/chat-context';
+import { buildChatQueryContext } from '../../digby/chat-agent/chat-context';
 
 const ASSISTANT = {
   name: 'Tax helper', instructions: 'Cite the section number.', knowledgeDocumentIds: ['doc-1', 'doc-2'],

@@ -86,7 +86,7 @@ import { ZodError } from 'zod';
 import logger from '../../../utils/logger';
 import router from './browser-agent.routes';
 import { AppError } from '../../../middleware/app-error';
-import { decryptValue } from '../coding/credentials.service';
+import { decryptValue } from '../../digby/coding/credentials.service';
 import {
   __setControlStoreForTests, getTakeover, memoryControlStore, mintCredentialRequest, putBrowserRun, putTakeover, takeRunControl,
 } from './run-control';

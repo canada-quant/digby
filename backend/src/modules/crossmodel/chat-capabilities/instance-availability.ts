@@ -10,7 +10,7 @@
  * non-admin never receives it.
  */
 
-import { computeInstanceSetup } from '../platform/instance-setup';
+import { computeInstanceSetup } from '../../digby/platform/instance-setup';
 import { meetingsAvailability } from '../meetings/meeting-limits';
 import { namedAgentsDisabled } from '../named-agents/named-agent-limits';
 

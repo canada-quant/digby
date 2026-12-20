@@ -14,10 +14,10 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: je
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { CHAT_ORCH_TOOLS, runToolSchemasForProbe } from '../coding/agent';
+import { CHAT_ORCH_TOOLS, runToolSchemasForProbe } from '../../digby/coding/agent';
 import { NOTE_TOOL_NAMES } from './note-tool-schemas';
-import { CHAT_LEAK_TOOL_NAMES, firedReplayUnsafeTool } from '../chat-agent/tool-call-leak';
-import { isWriteToolName } from '../chat-agent/unbacked-claim';
+import { CHAT_LEAK_TOOL_NAMES, firedReplayUnsafeTool } from '../../digby/chat-agent/tool-call-leak';
+import { isWriteToolName } from '../../digby/chat-agent/unbacked-claim';
 import { sharedPolicyAllowsTool, sharedToolPolicyFor } from '../shared-chats/shared-tools';
 
 const names = (kind: 'chat' | 'coding') => new Set(runToolSchemasForProbe({ kind, supervisorTools: true, allowSubagents: true }).map((t: any) => t.function.name));
@@ -49,8 +49,8 @@ describe('note tools in the run registry', () => {
   });
 
   it('the agent routes a note call to the notes executor and filters the tools per run', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'coding', 'agent.ts'), 'utf8');
-    expect(src).toMatch(/if \(isNoteToolName\(tc\.name\)\) \{\s*const \{ executeNoteTool \} = await import\('\.\.\/notes\/note-tools'\);/);
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'digby', 'coding', 'agent.ts'), 'utf8');
+    expect(src).toMatch(/if \(isNoteToolName\(tc\.name\)\) \{\s*const \{ executeNoteTool \} = await import\('\.\.\/\.\.\/crossmodel\/notes\/note-tools'\);/);
     expect(src).toContain('offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });');
   });
 });

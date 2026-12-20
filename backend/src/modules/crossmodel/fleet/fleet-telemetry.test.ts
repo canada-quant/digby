@@ -31,9 +31,9 @@ const mockPayloads: jest.Mock = jest.fn(async () => []);
 // Ticket b5f4d5e2: the per-leg attribution aggregate. Mocked because it is a
 // raw GROUP BY — the real one must never run against the fake prisma here.
 const mockLegs: jest.Mock = jest.fn(async () => []);
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   queryLoopMetrics: (...a: any[]) => mockQuery(...a),
   queryLoopMetricOutcomes: (...a: any[]) => mockOutcomes(...a),
   queryLoopMetricPayloadSizes: (...a: any[]) => mockPayloads(...a),
@@ -804,7 +804,7 @@ describe('classifyWorkerLag (2026-10-07 — the live box-c case that falsified t
     const v = classifyWorkerLag([
       { filename: '.digby/notes/learnings.md' },
       { filename: 'AGENTS.md' },
-      { filename: 'backend/src/modules/crossmodel/coding/journal-recurrence.f94.pin.test.ts' },
+      { filename: 'backend/src/modules/digby/coding/journal-recurrence.f94.pin.test.ts' },
       { filename: 'frontend/app/account/FeedbackTab.tsx' },
       { filename: 'frontend/lib/sw-version.ts' },
       { filename: 'memory-bank/crossmodel-activeContext.md' },
@@ -823,9 +823,9 @@ describe('classifyWorkerLag (2026-10-07 — the live box-c case that falsified t
 
   it('a REAL lag read while the head\'s deploy wave is still running is the mid-wave window, NOT a failed step (live 2026-10-09: all 4 boxes accused mid-run)', () => {
     const files = [
-      { filename: 'backend/src/modules/crossmodel/coding/schedule.service.ts' },
-      { filename: 'backend/src/modules/crossmodel/coding/schedule-delivery-rung.2c7cee17.test.ts' },
-      { filename: 'backend/src/modules/crossmodel/platform/switch-registry.ts' },
+      { filename: 'backend/src/modules/digby/coding/schedule.service.ts' },
+      { filename: 'backend/src/modules/digby/coding/schedule-delivery-rung.2c7cee17.test.ts' },
+      { filename: 'backend/src/modules/digby/platform/switch-registry.ts' },
       { filename: 'docker-compose.app.yml' },
     ];
     const midWave = classifyWorkerLag(files, { headDeployInFlight: true });
@@ -839,7 +839,7 @@ describe('classifyWorkerLag (2026-10-07 — the live box-c case that falsified t
     // The delta is still named either way — kind 'real' is unchanged so the
     // rollup seams keyed on kind are untouched (the *.test.ts is hash-excluded,
     // so the named inputs are the three real ones).
-    expect(midWave.reason).toContain('worker inputs DID change (backend/src/modules/crossmodel/coding/schedule.service.ts, backend/src/modules/crossmodel/platform/switch-registry.ts, docker-compose.app.yml)');
+    expect(midWave.reason).toContain('worker inputs DID change (backend/src/modules/digby/coding/schedule.service.ts, backend/src/modules/digby/platform/switch-registry.ts, docker-compose.app.yml)');
     // And the exact same files with NO run in flight keep the old accusation.
     const settled = classifyWorkerLag(files);
     expect(settled.kind).toBe('real');
@@ -853,15 +853,15 @@ describe('classifyWorkerLag (2026-10-07 — the live box-c case that falsified t
     // min_interval=1800s" — 44 min later the old verdict read lag REAL and cost
     // a dispatch round.
     const files = [
-      { filename: 'backend/src/modules/crossmodel/platform/owner-questions.ts' },
-      { filename: 'backend/src/modules/crossmodel/platform/secret-scan.ts' },
+      { filename: 'backend/src/modules/digby/platform/owner-questions.ts' },
+      { filename: 'backend/src/modules/digby/platform/secret-scan.ts' },
     ];
     const deferred = classifyWorkerLag(files, { headWaveAgeMs: 44 * 60 * 1000 });
     expect(deferred.kind).toBe('unknown');
     expect(deferred.reason).toContain('presumptively the benign window-defer');
     expect(deferred.reason).toContain('worker-rollout-window: deferred');
     expect(deferred.reason).toContain('WARNING: coding-worker deploy failed');
-    expect(deferred.reason).toContain('worker inputs DID change (backend/src/modules/crossmodel/platform/owner-questions.ts, backend/src/modules/crossmodel/platform/secret-scan.ts)');
+    expect(deferred.reason).toContain('worker inputs DID change (backend/src/modules/digby/platform/owner-questions.ts, backend/src/modules/digby/platform/secret-scan.ts)');
     // Past the 2h self-heal bound the failed-or-skipped verdict returns…
     const stale = classifyWorkerLag(files, { headWaveAgeMs: 3 * 3600 * 1000 });
     expect(stale.kind).toBe('real');
@@ -904,7 +904,7 @@ describe('view deploy — worker-lag verdicts (fetchCompare seam)', () => {
     mockPrisma.loopMetric.findMany.mockResolvedValue(HEALTH_ROWS);
     const compare: jest.Mock = jest.fn(async (_t: string, base: string) =>
       base === 'b6fb4ad5'
-        ? [{ filename: 'backend/src/modules/crossmodel/coding/journal-recurrence.f94.pin.test.ts' }, { filename: 'frontend/lib/sw-version.ts' }]
+        ? [{ filename: 'backend/src/modules/digby/coding/journal-recurrence.f94.pin.test.ts' }, { filename: 'frontend/lib/sw-version.ts' }]
         : null);
     const out: any = await fleetTelemetry({ view: 'deploy' }, {
       userId: 'owner', now: NOW,
@@ -916,7 +916,7 @@ describe('view deploy — worker-lag verdicts (fetchCompare seam)', () => {
     expect(compare).toHaveBeenCalledTimes(1);
     expect(compare).toHaveBeenCalledWith('tok', 'b6fb4ad5', '834efb4e');
     expect(out.workerLag).toEqual([
-      expect.objectContaining({ box: 'box-c/worker', kind: 'expected', changed: ['backend/src/modules/crossmodel/coding/journal-recurrence.f94.pin.test.ts', 'frontend/lib/sw-version.ts'] }),
+      expect.objectContaining({ box: 'box-c/worker', kind: 'expected', changed: ['backend/src/modules/digby/coding/journal-recurrence.f94.pin.test.ts', 'frontend/lib/sw-version.ts'] }),
     ]);
     expect(out.reading).toContain('box-c/worker: lag EXPECTED — the un-rolled delta is a backend test-only or docs-only wave');
 
@@ -942,13 +942,13 @@ describe('view deploy — worker-lag verdicts (fetchCompare seam)', () => {
         // The in-flight wave FOR the head — boxes lag it because it is running.
         { id: 1, head_sha: '834efb4e0000000000000000000000000000ffff', status: 'in_progress', conclusion: null, created_at: '', updated_at: '', html_url: '' },
       ] as any[],
-      fetchCompare: async () => [{ filename: 'backend/src/modules/crossmodel/coding/schedule.service.ts' }, { filename: 'docker-compose.app.yml' }],
+      fetchCompare: async () => [{ filename: 'backend/src/modules/digby/coding/schedule.service.ts' }, { filename: 'docker-compose.app.yml' }],
     });
     expect(out.inFlight).toBe(true);
     expect(out.workerLag[0].kind).toBe('real');
     expect(out.workerLag[0].reason).toContain('STILL RUNNING');
     expect(out.workerLag[0].reason).toContain('normal mid-wave window, not a deploy failure');
-    expect(out.reading).toContain('box-c/worker: lag REAL — worker inputs DID change (backend/src/modules/crossmodel/coding/schedule.service.ts, docker-compose.app.yml) — but the deploy wave for the current main head is STILL RUNNING');
+    expect(out.reading).toContain('box-c/worker: lag REAL — worker inputs DID change (backend/src/modules/digby/coding/schedule.service.ts, docker-compose.app.yml) — but the deploy wave for the current main head is STILL RUNNING');
     // The false accusation must not appear anywhere in the mid-wave reading.
     expect(out.reading).not.toContain('failed or was skipped');
   });
@@ -963,7 +963,7 @@ describe('view deploy — worker-lag verdicts (fetchCompare seam)', () => {
         // Wave DONE for the head, boxes never picked it up — the real defect case.
         { id: 1, head_sha: '834efb4e0000000000000000000000000000ffff', status: 'completed', conclusion: 'success', created_at: '', updated_at: '', html_url: '' },
       ] as any[],
-      fetchCompare: async () => [{ filename: 'backend/src/modules/crossmodel/coding/schedule.service.ts' }, { filename: 'docker-compose.app.yml' }],
+      fetchCompare: async () => [{ filename: 'backend/src/modules/digby/coding/schedule.service.ts' }, { filename: 'docker-compose.app.yml' }],
     });
     expect(out.inFlight).toBe(false);
     expect(out.workerLag[0].kind).toBe('real');

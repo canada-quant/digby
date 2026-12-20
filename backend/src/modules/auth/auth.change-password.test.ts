@@ -55,7 +55,7 @@ jest.mock('../crossmodel/context.service', () => ({
   __esModule: true,
   default: {},
 }));
-jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { AUTH_PASSWORD_CHANGED: 'auth_password_changed' },
@@ -79,7 +79,7 @@ import {
   CUTOFF_TTL_SECONDS,
   __resetPasswordChangeCutoffForTest,
 } from './password-change-cutoff';
-import { recordLoopMetric } from '../crossmodel/platform/loop-metrics.service';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
 
 const mockedPrisma = prisma as unknown as {
   user: { findUnique: jest.Mock; update: jest.Mock };

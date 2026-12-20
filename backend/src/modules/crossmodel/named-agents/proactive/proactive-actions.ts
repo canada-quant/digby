@@ -94,12 +94,12 @@ export interface ProactiveActionDeps {
 
 export const defaultActionDeps: ProactiveActionDeps = {
   async executeTool(userId, tool, args, ctx) {
-    const { executeIntegrationTool } = await import('../../coding/coding-integrations');
+    const { executeIntegrationTool } = await import('../../../digby/coding/coding-integrations');
     // No userTurnAt + machineTriggered: a machine run. The executor refuses every send (and every Microsoft write) on such a run anyway.
     return executeIntegrationTool(userId, tool, args, { sessionId: ctx.sessionId, machineTriggered: true });
   },
   async flagQuestion(input) {
-    const { flagOwnerQuestion } = await import('../../platform/owner-questions');
+    const { flagOwnerQuestion } = await import('../../../digby/platform/owner-questions');
     return flagOwnerQuestion(input as any) as any;
   },
 };

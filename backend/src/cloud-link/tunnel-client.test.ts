@@ -79,7 +79,7 @@ jest.mock('../config/database', () => ({
 }));
 
 import { CloudLinkTunnel } from './tunnel-client';
-import { encryptValue } from '../modules/crossmodel/coding/credentials.service';
+import { encryptValue } from '../modules/digby/coding/credentials.service';
 
 const TUNNEL_TOKEN = `dgi_${'a'.repeat(48)}`;
 

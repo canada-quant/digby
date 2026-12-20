@@ -106,7 +106,7 @@ accordingly: expand/contract the schema so the old and new code overlap.
 
 1. **`CODING_RUNNER_IMAGE` is not self-contained.** The coding runner image
    (`node:20` by default) is pulled at **runtime by the first coding session**,
-   not at install — see `backend/src/modules/crossmodel/coding/container.service.ts`.
+   not at install — see `backend/src/modules/digby/coding/container.service.ts`.
    An install can look perfectly healthy and then reach Docker Hub the first time
    somebody starts a coding session. Either set `CODING_RUNNER_IMAGE` in `.env`
    to a ref you have loaded, or disable coding container mode. This is a known

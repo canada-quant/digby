@@ -24,7 +24,7 @@ import { EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import { getReadHealth } from '../integration-health';
 import logger from '../../../utils/logger';
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 
 const X_AUTH_URL    = 'https://x.com/i/oauth2/authorize';
 const X_TOKEN_URL   = 'https://api.x.com/2/oauth2/token';

@@ -15,7 +15,7 @@
  * Leaf module (loop-metrics + logger only) so memory.graph, the dream and
  * context.service can all import it without a cycle. Never throws.
  */
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 import { stripPgUnsafe } from './text-utils';
 import logger from '../../../utils/logger';
 

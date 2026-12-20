@@ -35,9 +35,9 @@ jest.mock('./deploy-health', () => ({
   ...jest.requireActual('./deploy-health'),
   probeDeployHealth: jest.fn(async () => ({ status: 'healthy', checkedAt: '2026-10-31T04:00:00.000Z', frontendCode: 200, backendCode: 200, baseUrl: 'https://digby.ai', cached: false })),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   queryLoopMetrics: jest.fn(async () => []),
   summarizeLoopMetrics: jest.fn(async () => []),
   recordLoopMetric: jest.fn(),

@@ -59,10 +59,10 @@ jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
-  ...jest.requireActual('../platform/loop-metrics.service'),
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 

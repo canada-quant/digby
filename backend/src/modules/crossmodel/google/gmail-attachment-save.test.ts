@@ -22,7 +22,7 @@ jest.mock('./token-manager', () => ({ __esModule: true, getAllValidTokens: (...a
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('../pdf-extract', () => ({ __esModule: true, extractPdfText: jest.fn() }));
 jest.mock('mammoth', () => ({ __esModule: true, extractRawText: jest.fn() }));
-jest.mock('../coding/view-image', () => ({ __esModule: true, detectImageMime: jest.fn() }));
+jest.mock('../../digby/coding/view-image', () => ({ __esModule: true, detectImageMime: jest.fn() }));
 // The generated-file SEAM (tool-executor): quota guard + owner-contained
 // insert. Mocked here so this suite pins the WIRING (args + ordering); the
 // guards' own behavior is pinned in tool-executor's suites.

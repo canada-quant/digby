@@ -21,8 +21,8 @@
  * Pure leaf: imports only the tool-name leaves. coding/agent.ts imports it.
  */
 
-import { groupForTool } from '../coding/tool-groups';
-import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
+import { groupForTool } from '../../digby/coding/tool-groups';
+import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../../digby/platform/platform-tool-names';
 
 export type AssistantToolGroupId =
   | 'web'

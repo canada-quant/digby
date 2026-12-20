@@ -36,7 +36,7 @@ const mockGet: jest.Mock = jest.fn(async () => null);
 // (deliberately, to keep the auth path import-light), so the mock has to be
 // registered for the same module specifier the middleware uses.
 const mockObserve: jest.Mock = jest.fn();
-jest.mock('../modules/crossmodel/platform/security-incident.service', () => ({
+jest.mock('../modules/digby/platform/security-incident.service', () => ({
   __esModule: true,
   observeSecurityAttackSignal: (...a: any[]) => mockObserve(...a),
 }));

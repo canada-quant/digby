@@ -29,8 +29,8 @@ import { HostedBrowserDriver } from './hosted-driver';
 import { BROWSER_SERVICE_ENABLED, sessionBrowserAvailable } from './session-browser-client';
 import { glmChat, glmConfigured, stripThink } from './glm-client';
 import { BrowserDriver } from './types';
-import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../platform/decision-gate';
-import type { DecideResult } from '../platform/decision-gate';
+import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../../digby/platform/decision-gate';
+import type { DecideResult } from '../../digby/platform/decision-gate';
 
 /** Minimum agent version that ships the local Playwright browser (legacy Mac gate). */
 const MIN_LOCAL_BROWSER_VERSION = [0, 2, 0];

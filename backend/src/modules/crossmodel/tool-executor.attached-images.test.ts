@@ -18,8 +18,8 @@ jest.mock('../../utils/logger', () => ({
 jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(), webToolsDegraded: () => false }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 const mockBrowser = jest.fn();
 const mockComputer = jest.fn();

@@ -43,11 +43,11 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { userPreferences: { findUnique: jest.fn(async () => null) } },
 }));
-jest.mock('../coding/coding-data.service', () => ({ __esModule: true, resolveOneCodingPick: jest.fn(async () => null) }));
+jest.mock('../../digby/coding/coding-data.service', () => ({ __esModule: true, resolveOneCodingPick: jest.fn(async () => null) }));
 const mockResolveProviderForRun = jest.fn();
-jest.mock('../coding/coding-model', () => ({
+jest.mock('../../digby/coding/coding-model', () => ({
   __esModule: true,
-  ...jest.requireActual('../coding/coding-model'),
+  ...jest.requireActual('../../digby/coding/coding-model'),
   resolveProviderForRun: (...a: any[]) => mockResolveProviderForRun(...a),
   seatServability: jest.fn(async () => ({ reason: null })),
 }));

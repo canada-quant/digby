@@ -29,7 +29,7 @@ import {
   setProceduralLearningStatus,
   upsertProceduralLearning,
 } from '../memory/procedural-learnings.service';
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 import { scanSkill, type ScanVerdict } from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto } from './skill-scan-records';
 import { deleteUserSkill } from './user-skills.service';

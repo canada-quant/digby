@@ -69,7 +69,7 @@ jest.mock('../../../config/database', () => ({
 }));
 const mockPrefFindUnique = jest.fn();
 const mockResolveOneCodingPick = jest.fn();
-jest.mock('../coding/coding-data.service', () => ({
+jest.mock('../../digby/coding/coding-data.service', () => ({
   __esModule: true,
   resolveOneCodingPick: (...a: any[]) => mockResolveOneCodingPick(...a),
 }));
@@ -91,7 +91,7 @@ import {
   imageProbeTimeoutMs,
 } from '../image-generate';
 import { testModelRole, testModelRoleStream, IMAGE_PROBE_HARD_CAP_GRACE_MS } from './model-roles.service';
-import { TEST_MODEL_ROLE_CAP_MS } from '../platform/fleet-ops-tools';
+import { TEST_MODEL_ROLE_CAP_MS } from '../../digby/platform/fleet-ops-tools';
 
 const REG_IMAGE = { id: 'r1', coding: false, model: 'qwen-image-2.1', label: 'exampleorg-litellm', baseUrl: 'http://10.0.0.5:4001/v1', image: true as const, apiKey: 'sk-reg' };
 
@@ -255,12 +255,12 @@ describe('ticket 61d33af9 — the stream handler (controller testRoleStream, the
 
   // The controller's static import surface, mocked like the detect test.
   jest.mock('./model-endpoints.service', () => ({ getEndpoint: jest.fn() }));
-  jest.mock('../platform/decision-gate-modes', () => ({}));
-  jest.mock('../platform/decision-gate-readiness', () => ({}));
-  jest.mock('../platform/decision-gate-backends', () => ({}));
-  jest.mock('../platform/decision-gate-registry', () => ({}));
-  jest.mock('../platform/decision-gate-rollout', () => ({}));
-  jest.mock('../platform/decision-gate-spend', () => ({ decisionSpendByPurpose24h: jest.fn() }));
+  jest.mock('../../digby/platform/decision-gate-modes', () => ({}));
+  jest.mock('../../digby/platform/decision-gate-readiness', () => ({}));
+  jest.mock('../../digby/platform/decision-gate-backends', () => ({}));
+  jest.mock('../../digby/platform/decision-gate-registry', () => ({}));
+  jest.mock('../../digby/platform/decision-gate-rollout', () => ({}));
+  jest.mock('../../digby/platform/decision-gate-spend', () => ({ decisionSpendByPurpose24h: jest.fn() }));
   jest.mock('./endpoint-verifier', () => ({ __esModule: true, verifyEndpointModel: jest.fn() }));
   const streamController = require('./model-endpoints.controller').default;
 

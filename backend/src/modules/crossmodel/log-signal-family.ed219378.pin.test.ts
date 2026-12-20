@@ -86,7 +86,7 @@ jest.mock('../../utils/logger', () => ({
 // convention) — jest still resolves it, dragging config/database → config/env
 // into this suite, so it is mocked exactly as the sibling verify suites do.
 const mockRecordLoopMetric = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: {
@@ -99,8 +99,8 @@ jest.mock('./platform/loop-metrics.service', () => ({
 }));
 
 import { normalizeLogMessage } from './fleet/log-signal-sweep.service';
-import { runVerifyChain, type VerifyChainEntry } from './coding/verify.service';
-import { SESSION_BG_MARKER } from './coding/session-bg';
+import { runVerifyChain, type VerifyChainEntry } from '../digby/coding/verify.service';
+import { SESSION_BG_MARKER } from '../digby/coding/session-bg';
 
 const logger = require('../../utils/logger').default;
 

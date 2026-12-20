@@ -70,7 +70,7 @@ export async function resolveParkedQuestionWithOwnerText(input: {
     //    'expired' (a preempt cancels the machine run right after this in the
     //    chat lane — the answer must survive it).
     try {
-      const { markDurableResolved } = await import('./coding/pending-durable');
+      const { markDurableResolved } = await import('../digby/coding/pending-durable');
       await markDurableResolved('question', entry.id, 'answered', answer);
     } catch { /* the live-wait resolve below still lands the answer */ }
 
@@ -79,14 +79,14 @@ export async function resolveParkedQuestionWithOwnerText(input: {
     //    owning process drains (run-executor cancelPoll / chat-agent heartbeat).
     let via: 'local' | 'mailbox' | null = null;
     try {
-      const { questionSession, resolveAnswer } = await import('./coding/question-registry');
+      const { questionSession, resolveAnswer } = await import('../digby/coding/question-registry');
       if (questionSession(entry.id) === input.chatId) {
         if (resolveAnswer(entry.id, answer)) via = 'local';
       }
     } catch { /* fall through to the mailbox */ }
     if (!via) {
       try {
-        const { publishQuestionResolution } = await import('./coding/session-run-lock');
+        const { publishQuestionResolution } = await import('../digby/coding/session-run-lock');
         await publishQuestionResolution(input.chatId, entry.id, answer);
         via = 'mailbox';
       } catch { via = null; }
@@ -97,7 +97,7 @@ export async function resolveParkedQuestionWithOwnerText(input: {
     //    992c8374 machinery — which, ticket 356d21bb, also unblocks every
     //    todo/goal gated on them through goals.service's choke point).
     try {
-      const { resolveOwnerQuestionsForChatAnswer } = await import('./platform/owner-questions');
+      const { resolveOwnerQuestionsForChatAnswer } = await import('../digby/platform/owner-questions');
       await resolveOwnerQuestionsForChatAnswer({
         chatId: input.chatId, userId: input.userId, askedQuestion: entry.question, answer,
       });

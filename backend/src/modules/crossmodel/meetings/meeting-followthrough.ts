@@ -36,7 +36,7 @@ import {
 import { normalizeAssistantToolGroups } from '../assistants/assistant-tools';
 import { PROACTIVE_LIMITS, type ProactiveProvider } from '../named-agents/proactive/proactive-limits';
 import { addressesIn, sourceAvailability } from '../named-agents/proactive/proactive-sources';
-import { redactOutboundSecrets } from '../platform/secret-scan';
+import { redactOutboundSecrets } from '../../digby/platform/secret-scan';
 import { ownerFirstName } from './meeting-answer';
 import { itemKey, type ActionItem } from './meeting-extract';
 import { MEETING_PLATFORM_LABEL, type MeetingPlatform } from './meeting-shared';
@@ -547,14 +547,14 @@ const defaultFollowThroughDeps: Required<MeetingFollowThroughDeps> = {
     // Hard defense-in-depth: unattended meeting follow-through NEVER executes a send tool
     // and NEVER creates external Asana tasks unattended.
     if (tool === 'gmail_create_draft') {
-      const { executeIntegrationTool } = await import('../coding/coding-integrations');
+      const { executeIntegrationTool } = await import('../../digby/coding/coding-integrations');
       return executeIntegrationTool(userId, tool, args, { sessionId: ctx.sessionId, machineTriggered: true });
     }
     if (tool === 'asana_create_task') {
       if (ctx.machineTriggered !== false || !ctx.userTurnAt) {
         return JSON.stringify({ ok: false, tool, reason: 'unattended_draft_only_guard' });
       }
-      const { executeIntegrationTool } = await import('../coding/coding-integrations');
+      const { executeIntegrationTool } = await import('../../digby/coding/coding-integrations');
       return executeIntegrationTool(userId, tool, args, {
         sessionId: ctx.sessionId,
         userTurnAt: ctx.userTurnAt,

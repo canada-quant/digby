@@ -36,7 +36,7 @@ jest.mock('./crossmodel.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({
@@ -52,7 +52,7 @@ jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
 
 const mockDecideChatGate = jest.fn();
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: (...a: any[]) => mockDecideChatGate(...a),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(() => true),
@@ -71,17 +71,17 @@ jest.mock('./rate-limit.service', () => ({
   refundDeepResearchQuota: (...a: any[]) => mockRefund(...a),
   queuedCouncilQuotaDisabled: () => process.env.QUEUED_COUNCIL_QUOTA_DISABLED === '1',
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
 
 const mockIsChatBusy = jest.fn(async (..._a: any[]) => false);
-jest.mock('./chat-agent/chat-busy', () => ({
+jest.mock('../digby/chat-agent/chat-busy', () => ({
   isChatBusy: (...a: any[]) => mockIsChatBusy(...a),
 }));
-jest.mock('./chat-agent/run-event-mirror', () => ({
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({
   attachRemoteChatRun: jest.fn(),
   replayFinishedRemoteRun: jest.fn(async () => false),
 }));
-jest.mock('./coding/coding-stream.controller', () => ({
+jest.mock('../digby/coding/coding-stream.controller', () => ({
   __esModule: true,
   default: { streamRun: jest.fn() },
 }));
@@ -89,17 +89,17 @@ jest.mock('./coding/coding-stream.controller', () => ({
 const mockStartDetachedChatRun = jest.fn();
 const mockPreemptMachineRun = jest.fn(async (..._a: any[]): Promise<{ preempted: boolean; freed: boolean }> => ({ preempted: false, freed: false }));
 const mockNudgeQueueDrainSoon = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   preemptMachineRunForUserMessage: (...a: any[]) => mockPreemptMachineRun(...a),
   nudgeQueueDrainSoon: (...a: any[]) => mockNudgeQueueDrainSoon(...a),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
 }));
 const mockEnqueueChatMessage = jest.fn(async (..._a: any[]) => ({ id: 'p1', position: 1 }));
-jest.mock('./chat-agent/message-queue.service', () => ({
+jest.mock('../digby/chat-agent/message-queue.service', () => ({
   enqueueChatMessage: (...a: any[]) => mockEnqueueChatMessage(...a),
 }));
-jest.mock('./coding/live-runs', () => ({
+jest.mock('../digby/coding/live-runs', () => ({
   isRunActive: jest.fn(() => false),
   subscribeRun: jest.fn(() => false),
 }));
@@ -191,7 +191,7 @@ describe('streamQuery — F1 preemption + F2 queue wiring (incident 2026-09-04)'
   });
 
   it('anonymous busy session (no chatId): no preemption, no queue — the legacy busy error stands', async () => {
-    const { isRunActive } = jest.requireMock('./coding/live-runs');
+    const { isRunActive } = jest.requireMock('../digby/coding/live-runs');
     (isRunActive as jest.Mock).mockReturnValueOnce(true); // session-key busy path
     const res = mkRes();
     await controller.streamQuery(mkReq({

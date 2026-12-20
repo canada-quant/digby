@@ -13,7 +13,7 @@
  *
  * The same report is produced AUTOMATICALLY every DECISION_GATE_READINESS_
  * INTERVAL_MIN by the worker's `decision-gate-readiness` cron job
- * (backend/src/modules/crossmodel/platform/decision-gate-readiness.job.ts) —
+ * (backend/src/modules/digby/platform/decision-gate-readiness.job.ts) —
  * this CLI is the on-demand view.
  *
  *   npx tsx scripts/decision-gate-fit-temperature.ts [--days=14] [--purpose=wake_triage] [--min=50] [--json] [--stamp]

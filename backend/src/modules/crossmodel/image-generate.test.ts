@@ -72,7 +72,7 @@ import {
   imageCallBudgetMs, IMAGE_CALL_BUDGET_MAX_MS, imageCustomTimeoutMs, IMAGE_CUSTOM_TIMEOUT_MAX_MS,
   describeImageSubstitution, probeSizeScale, probeChainRepresentativeness,
 } from './image-generate';
-import { sniffMime } from './coding/chat-images';
+import { sniffMime } from '../digby/coding/chat-images';
 
 const mockedPost = axios.post as jest.Mock;
 const mockedGet = axios.get as jest.Mock;

@@ -34,8 +34,8 @@ jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: (...
 const mockGetChatAccess: jest.Mock = jest.fn(async () => ({ access: 'owner', exists: true }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) } }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(async () => null), webToolsDegraded: jest.fn(() => false) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 /** A minimal ISO-BMFF header the real sniffer reads as video/mp4. */
 const MP4 = (() => { const b = Buffer.alloc(48, 9); b.writeUInt32BE(48, 0); b.write('ftyp', 4, 'ascii'); b.write('isom', 8, 'ascii'); return b; })();
@@ -71,7 +71,7 @@ const mockRedis = {
 };
 jest.mock('../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 
-jest.mock('./platform/rate-slots', () => ({
+jest.mock('../digby/platform/rate-slots', () => ({
   __esModule: true,
   HOUR_KEY_TTL: 2 * 3600,
   DAY_KEY_TTL: 2 * 86_400,
@@ -95,7 +95,7 @@ jest.mock('./platform/rate-slots', () => ({
 }), { virtual: true });
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { VIDEO_GENERATION: 'video_generation', IMAGE_GENERATION: 'image_generation' },

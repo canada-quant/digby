@@ -76,11 +76,11 @@ jest.mock('./memory-access', () => ({
   filterCrossProjectEnabledIds: (...a: any[]) => mockFilterCrossProjectEnabledIds(...a),
   canUseCrossProjectMemory: (...a: any[]) => mockCanUseCrossProjectMemory(...a),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { USER_MEMORY_MUTATION: 'user_memory_mutation', MEMORY_EXTRACTION: 'memory_extraction' },
 }));
-jest.mock('../platform/secret-scan', () => ({
+jest.mock('../../digby/platform/secret-scan', () => ({
   redactInboundSecrets: (s: string) => s,
   redactSecrets: (s: string) => s,
 }));
@@ -97,7 +97,7 @@ jest.mock('../../../utils/utility-llm', () => ({ utilityChat: jest.fn() }));
 jest.mock('../feedback/feedback.service', () => ({ __esModule: true, isAdminUser: jest.fn(async () => false) }));
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 
-import { executeMemoryTool } from '../platform/memory-tools';
+import { executeMemoryTool } from '../../digby/platform/memory-tools';
 import {
   upsertProceduralLearning,
   listProceduralLearnings,
@@ -111,7 +111,7 @@ import { answerGroundingFromParts, ungroundedSpecifics } from './answer-groundin
 import { clampProfileText } from './profile-guard';
 import { pickRawRecall } from './same-run-recall';
 import { recordMemoryMutation, extractionDetailOf } from './memory-audit';
-import { recallChainLine, planRecallChain, recallChainMetricMeta } from '../platform/chain-of-recall';
+import { recallChainLine, planRecallChain, recallChainMetricMeta } from '../../digby/platform/chain-of-recall';
 import { boundRagQuery } from '../rag.service';
 
 const hasLoneSurrogate = (s: string): boolean => {

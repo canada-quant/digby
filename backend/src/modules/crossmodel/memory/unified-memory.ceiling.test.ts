@@ -18,7 +18,7 @@ jest.mock('../rag.service', () => ({
   rerankTexts: jest.fn(async () => []),
 }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { MEMORY_SCOPE_EVICTED: 'memory_scope_evicted', MEMORY_STORE_DEDUPED: 'memory_store_deduped' },
@@ -26,7 +26,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
 import prisma from '../../../config/database';
-import { ROLES } from '../coding/roles';
+import { ROLES } from '../../digby/coding/roles';
 import {
   applyStoreCap, memStore, sessionCeilingKeepOrderSql, refetchableRowSql, REFETCHABLE_SESSION_SOURCES,
   MEMORY_CEILING_FRESH_HOURS, MEM_HIT_KEEP_DAYS_DEFAULT, SESSION_SCOPE_HARD_CAP_DEFAULT,

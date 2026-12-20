@@ -39,10 +39,10 @@ jest.mock('../tool-executor', () => ({
 // jest.mock factories may only reference out-of-scope vars with that prefix.)
 const mockGhostProvider: any = { url: 'https://ghost.example/v1/chat/completions', model: 'abliterated-llama-70b', apiKey: 'k', label: 'homelab (custom endpoint)', extra: {}, omitParams: [] };
 const mockGhostPost: jest.Mock = jest.fn(async (..._args: any[]) => ({ data: { choices: [{ message: { content: 'A Ghost Endpoint Title' }, finish_reason: 'stop' }] } }));
-jest.mock('../coding/coding-model', () => ({
+jest.mock('../../digby/coding/coding-model', () => ({
   resolveProviderForRun: jest.fn(async () => mockGhostProvider),
 }));
-jest.mock('../coding/helper-completion', () => ({
+jest.mock('../../digby/coding/helper-completion', () => ({
   postNonStreamingCompletion: (p: any, payload: any) => mockGhostPost(p, payload),
   extractNonStreamingAnswer: (choice: any) => {
     const raw = String(choice?.message?.content ?? '');
@@ -139,7 +139,7 @@ describe('generateGhostTitle (ticket de60115d) — never a cloud title', () => {
   });
 
   it('a spec that resolves to a BUILT-IN provider is refused → local fallback (never a cloud model)', async () => {
-    const { resolveProviderForRun } = require('../coding/coding-model');
+    const { resolveProviderForRun } = require('../../digby/coding/coding-model');
     const resolve = resolveProviderForRun as jest.Mock;
     resolve.mockImplementationOnce(async () => ({ ...mockGhostProvider, label: 'Kimi (built-in)' }));
     const title = await moonshotIntegration.generateGhostTitle('Another question about bread baking', '', 'homelab:abliterated-llama-70b');

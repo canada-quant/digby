@@ -77,7 +77,7 @@ const defaults: TelephonyOps = {
 
   async queueRun({ ownerId, chatId, content }) {
     try {
-      const platform = await import('../platform/platform.service');
+      const platform = await import('../../digby/platform/platform.service');
       const res: any = await platform.sendChatMessage({ userId: ownerId, chatId, content, origin: { kind: 'webhook' }, delivery: 'queue' } as any);
       return res?.delivery === 'started' ? 'started' : 'queued';
     } catch (err: any) {
@@ -88,7 +88,7 @@ const defaults: TelephonyOps = {
 
   async flagInbox({ ownerId, chatId, question, context, options }) {
     try {
-      const { flagOwnerQuestion } = await import('../platform/owner-questions');
+      const { flagOwnerQuestion } = await import('../../digby/platform/owner-questions');
       const r: any = await flagOwnerQuestion({
         chatId, userId: ownerId, question: question.slice(0, 300), context: context.slice(0, 1_800),
         ...(options && options.length >= 2 ? { options } : { optionalAsk: true }),

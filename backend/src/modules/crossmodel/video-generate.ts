@@ -91,7 +91,7 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
-import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './platform/sovereign-strict';
+import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../digby/platform/sovereign-strict';
 
 const DASHSCOPE_BASE = 'https://dashscope-intl.aliyuncs.com/api/v1';
 const ZAI_BASE_URL = 'https://api.z.ai/api/paas/v4';
@@ -494,7 +494,7 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
   try {
     // 2026-11-25: a plan row whose plan is known spent is skipped (the next
     // leg of the chain serves) instead of paying a refused call first.
-    const { nonChatPlanRowHeldUntil } = await import('./coding/serving-plans-hook');
+    const { nonChatPlanRowHeldUntil } = await import('../digby/coding/serving-plans-hook');
     const heldUntil = await nonChatPlanRowHeldUntil(spec);
     if (heldUntil) {
       logger.info(`video-generate: "${spec}" — its plan's quota is spent until ${new Date(heldUntil).toISOString()} — skipping this leg`);

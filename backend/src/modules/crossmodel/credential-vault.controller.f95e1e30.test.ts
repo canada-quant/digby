@@ -20,7 +20,7 @@
  * credential to a secret scanner.
  */
 const mockMetrics: any[] = [];
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (m: any) => mockMetrics.push(m),
   LOOP_METRIC_KINDS: {},
@@ -69,7 +69,7 @@ jest.mock('../../config/database', () => ({
 }));
 
 import credentialVaultController from './credential-vault.controller';
-import { decryptValue } from './coding/credentials.service';
+import { decryptValue } from '../digby/coding/credentials.service';
 
 const OWNER = 'u1';
 const STRANGER = 'u2';

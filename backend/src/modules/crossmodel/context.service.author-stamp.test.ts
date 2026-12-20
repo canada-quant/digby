@@ -55,7 +55,7 @@ jest.mock('../../utils/logger', () => ({
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn(), get: jest.fn() } }));
 jest.mock('./memory-relevance', () => ({ filterFactsByRelevance: jest.fn(() => []) }));
 jest.mock('./memory/user-facts.service', () => ({ syncUserFactRows: jest.fn(), deleteAllFactRows: jest.fn() }));
-jest.mock('./platform/pending-confirmations', () => ({ getActivePendingForSession: jest.fn(() => null) }));
+jest.mock('../digby/platform/pending-confirmations', () => ({ getActivePendingForSession: jest.fn(() => null) }));
 
 import contextService from './context.service';
 

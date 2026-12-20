@@ -1,5 +1,5 @@
 /**
- * Live-view mirror of backend/src/modules/crossmodel/coding/transcript-parts.ts
+ * Live-view mirror of backend/src/modules/digby/coding/transcript-parts.ts
  * (owner transcript 2026-09-08): what a `draft_discarded` / `guard_marker`
  * stream event does to the parts array must match the executor's persisted
  * partial byte-for-byte, or the transcript reads one way live and another

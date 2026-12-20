@@ -31,7 +31,7 @@ const repoRoot = join(here, '../../..');
 const read = (rel: string): string => readFileSync(join(repoRoot, rel), 'utf8');
 
 const ACCOUNT_PAGE = read('frontend/app/digby/account/page.tsx');
-const CHAT_CONTEXT = read('backend/src/modules/crossmodel/chat-agent/chat-context.ts');
+const CHAT_CONTEXT = read('backend/src/modules/digby/chat-agent/chat-context.ts');
 
 const ADVANCED_MARKERS = ['AdvancedTab', "id: 'advanced'", "'advanced'", 'SlidersHorizontal'];
 

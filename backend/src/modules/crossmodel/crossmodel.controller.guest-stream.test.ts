@@ -27,7 +27,7 @@ jest.mock('../../utils/logger', () => ({
 jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
 jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {} }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn() }));
@@ -37,7 +37,7 @@ jest.mock('./view/view-mode', () => ({ resolveViewMode: jest.fn(async () => 'ful
 jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: jest.fn(), generateKidStatus: jest.fn() }));
 jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: jest.fn(), mapAttachmentForAgent: jest.fn(),
   chatWriteAccessGranted: jest.fn(), chatReadAccessGranted: jest.fn(), streamAccessDeniedError: jest.fn(),
 }));
@@ -47,26 +47,26 @@ jest.mock('./rate-limit.service', () => ({
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
 }));
 const mockGuestRunActive = jest.fn(async (..._a: any[]) => false);
-jest.mock('./chat-agent/guest-session-run', () => ({
-  ...jest.requireActual('./chat-agent/guest-session-run'),
+jest.mock('../digby/chat-agent/guest-session-run', () => ({
+  ...jest.requireActual('../digby/chat-agent/guest-session-run'),
   isGuestSessionRunActive: (...a: any[]) => mockGuestRunActive(...a),
 }));
 const mockAttachRemoteChatRun = jest.fn();
 const mockReplayFinishedRemoteRun = jest.fn(async (..._a: any[]) => false);
-jest.mock('./chat-agent/run-event-mirror', () => ({
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({
   guestMirrorId: (sid: string) => `session:${sid}`,
   attachRemoteChatRun: (...a: any[]) => mockAttachRemoteChatRun(...a),
   replayFinishedRemoteRun: (...a: any[]) => mockReplayFinishedRemoteRun(...a),
 }));
 const mockRecordMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
-  ...jest.requireActual('./platform/loop-metrics.service'),
+jest.mock('../digby/platform/loop-metrics.service', () => ({
+  ...jest.requireActual('../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordMetric(...a),
 }));
 
 import controller from './crossmodel.controller';
-import { startLiveRun, pushRunEvent, endLiveRun } from './coding/live-runs';
-import { __resetStreamMetricThrottle } from './chat-agent/stream-drops';
+import { startLiveRun, pushRunEvent, endLiveRun } from '../digby/coding/live-runs';
+import { __resetStreamMetricThrottle } from '../digby/chat-agent/stream-drops';
 
 const SID_A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const SID_B = 'bbbbbbbb-2222-4222-8222-222222222222';

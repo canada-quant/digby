@@ -16,7 +16,7 @@
  */
 
 import { createHash } from 'crypto';
-import { shouldPushRunFinished } from '../chat-agent/run-finished-push';
+import { shouldPushRunFinished } from '../../digby/chat-agent/run-finished-push';
 import { isQuietTime, safeTimeZone } from '../named-agents/proactive/proactive-clock';
 import {
   DEFAULT_PROACTIVE_SETTINGS,
@@ -24,7 +24,7 @@ import {
   PROACTIVE_LIMITS,
   type ProactiveSettings,
 } from '../named-agents/proactive/proactive-limits';
-import { redactOutboundSecrets } from '../platform/secret-scan';
+import { redactOutboundSecrets } from '../../digby/platform/secret-scan';
 import { notifyMobilePushLazy } from '../push/mobile-push';
 import { notifyWebPushLazy } from '../push/web-push-notify';
 import type { CalendarMeeting, CalendarRead } from './meeting-calendar';

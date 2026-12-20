@@ -37,7 +37,7 @@
  *   - Kill switch: MEMORY_SCOPE_EVICTED_METRIC_SAMPLE_EVERY (default 10; set
  *     1 on the box env = byte-identical full fidelity, every row lands).
  */
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 
 export const MEMORY_SCOPE_EVICTED_SAMPLE_EVERY = 10;
 /** >= this many rows deleted in ONE sweep = a mass eviction (scope surgery:

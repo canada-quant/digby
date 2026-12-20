@@ -17,7 +17,7 @@
 
 import { createHash } from 'crypto';
 import { storeDelete, storeGet, storeListNamespace, storePut } from './context-store';
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 import { stripPgUnsafe } from './text-utils';
 import {
   broadcastMemoryCacheInvalidation,

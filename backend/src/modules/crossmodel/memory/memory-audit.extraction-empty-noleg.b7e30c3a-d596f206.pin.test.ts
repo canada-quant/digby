@@ -41,7 +41,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { MEMORY_EXTRACTION: 'memory_extraction', USER_MEMORY_MUTATION: 'user_memory_mutation' },
@@ -141,13 +141,13 @@ describe('b7e30c3a + d596f206 — every emitting site passes the flag', () => {
   });
 
   it('coding-memory.service.ts whole-object fold (d596f206) threads noLegServed', () => {
-    const src = read('../coding/coding-memory.service.ts');
+    const src = read('../../digby/coding/coding-memory.service.ts');
     expect(src).toContain("foldOutcome === 'empty' && noExtractionLegServed(foldMeta) ? { noLegServed: true } : {}");
   });
 
   it('coding-memory.service.ts ops fold (d596f206) threads noLegServed — the DEFAULT path', () => {
     // memoryStateOpsEnabled() defaults ON, so this is the leg actually serving.
-    const src = read('../coding/coding-memory.service.ts');
+    const src = read('../../digby/coding/coding-memory.service.ts');
     expect(src).toContain("o === 'empty' && noExtractionLegServed(foldMeta) ? { noLegServed: true } : {}");
   });
 

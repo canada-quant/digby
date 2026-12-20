@@ -9,7 +9,7 @@ jest.mock('../../../config/database', () => ({
   default: { $executeRawUnsafe: jest.fn(async () => 0), $queryRawUnsafe: jest.fn(async () => []) },
 }));
 jest.mock('../rag.service', () => ({ __esModule: true, embedTexts: jest.fn(async () => []), rerankTexts: jest.fn(async () => []) }));
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: {} }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: {} }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
 import prisma from '../../../config/database';

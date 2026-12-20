@@ -13,7 +13,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockAdjudicateStrike: jest.Mock = jest.fn(async () => true);
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   adjudicateStrike: (...a: any[]) => mockAdjudicateStrike(...a),
 }));

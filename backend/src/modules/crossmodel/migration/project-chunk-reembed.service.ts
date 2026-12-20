@@ -206,7 +206,7 @@ export async function reembedProjectChunks(opts: ReembedOptions = {}): Promise<R
   ).slice(0, 200);
   if (rows.length > 0 || (remainingNull ?? 0) > 0) logger.info(summary);
 
-  void import('../platform/loop-metrics.service')
+  void import('../../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.PROJECT_CHUNK_REEMBED,
       value: embedded,

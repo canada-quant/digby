@@ -5,7 +5,7 @@
  * 2026-09-17T05:00Z).
  *
  * THE STREAK: the lane closing ticket ce9ee48d had merged its replay test
- * (backend/src/modules/crossmodel/chat-agent/cross-check-artifact-grounding.
+ * (backend/src/modules/digby/chat-agent/cross-check-artifact-grounding.
  * ce9ee48d.test.ts — commit da32c1721, PR #826 squash df84038d3,
  * 2026-09-17T04:43:01Z) and tried to evidence-close ~17 minutes later, before
  * the deploy synced the instance checkout. The then-current gate verified
@@ -58,7 +58,7 @@ const CE_TICKET_ID = 'ce9ee48d-c48a-4fff-8704-39303d0a483e';
 const OWNER = 'user-83e4fbf9';
 // The EXACT replayTestPath the lane supplied at 05:00Z (verbatim from the
 // failure texts). Present in this checkout — used by test 2's local-lane pin.
-const STREAK_REL = 'backend/src/modules/crossmodel/chat-agent/cross-check-artifact-grounding.ce9ee48d.test.ts';
+const STREAK_REL = 'backend/src/modules/digby/chat-agent/cross-check-artifact-grounding.ce9ee48d.test.ts';
 // A FICTIONAL path so the temp REPLAY_TEST_ROOT truly simulates the stale
 // instance (a real worktree path would resolve locally via the backend-dir
 // root and defeat the simulation — same discipline as the 012d3aa2 replay).

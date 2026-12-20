@@ -151,7 +151,7 @@ export async function getValidToken(userId: string, label?: string): Promise<str
             `falling back to first-connected account "${logSafeLabel(row.label || 'Personal')}" (${logSafeLabel(row.username)}). ` +
             `Re-pin the project label or reconnect with the original label to silence this.`
           );
-          void import('../platform/loop-metrics.service')
+          void import('../../digby/platform/loop-metrics.service')
             .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
               kind: LOOP_METRIC_KINDS.GITHUB_LABEL_FALLBACK,
               meta: { pinnedLabel: label, fallbackLabel: row.label ?? null, fallbackUsername: row.username ?? null, userId, warnMs },

@@ -79,15 +79,15 @@ jest.mock('../../google/google-mcp', () => ({ __esModule: true, isGoogleMcpConfi
 jest.mock('../../imessage/agent-link', () => ({ agentBroker: { dispatch: async () => ({ ok: false }) } }));
 
 // ── the provider call ────────────────────────────────────────────────────────
-jest.mock('../../coding/coding-model', () => {
-  const actual = jest.requireActual('../../coding/coding-model');
+jest.mock('../../../digby/coding/coding-model', () => {
+  const actual = jest.requireActual('../../../digby/coding/coding-model');
   const rt = require('./eval-runtime');
   return { ...actual, runModelTurn: (...a: any[]) => rt.evalRunModelTurn(actual.runModelTurn, a) };
 });
 
 // ── the three tool executors ────────────────────────────────────────────────
-jest.mock('../../coding/tools', () => {
-  const actual = jest.requireActual('../../coding/tools');
+jest.mock('../../../digby/coding/tools', () => {
+  const actual = jest.requireActual('../../../digby/coding/tools');
   const rt = require('./eval-runtime');
   return {
     ...actual,
@@ -110,8 +110,8 @@ jest.mock('../../tool-executor', () => {
   return { ...actual, ToolCache: EvalToolCache };
 });
 
-jest.mock('../../coding/coding-integrations', () => {
-  const actual = jest.requireActual('../../coding/coding-integrations');
+jest.mock('../../../digby/coding/coding-integrations', () => {
+  const actual = jest.requireActual('../../../digby/coding/coding-integrations');
   const rt = require('./eval-runtime');
   return {
     ...actual,
@@ -152,8 +152,8 @@ jest.mock('../../model-endpoints/model-roles.service', () => {
 });
 
 // ── sinks + side services the loop touches ──────────────────────────────────
-jest.mock('../../platform/loop-metrics.service', () => {
-  const actual = jest.requireActual('../../platform/loop-metrics.service');
+jest.mock('../../../digby/platform/loop-metrics.service', () => {
+  const actual = jest.requireActual('../../../digby/platform/loop-metrics.service');
   const rt = require('./eval-runtime');
   const capture = (row: any) => { const t = rt.currentTrial(); if (t && row) t.metrics.push({ kind: row.kind, meta: row.meta }); };
   return {
@@ -185,8 +185,8 @@ jest.mock('../../memory/context-store', () => {
   };
 });
 
-jest.mock('../../coding/datetime-context', () => {
-  const actual = jest.requireActual('../../coding/datetime-context');
+jest.mock('../../../digby/coding/datetime-context', () => {
+  const actual = jest.requireActual('../../../digby/coding/datetime-context');
   const rt = require('./eval-runtime');
   const nowIso = () => (rt.currentTrial()?.now ?? new Date()).toISOString();
   return {
@@ -200,40 +200,40 @@ jest.mock('../../coding/datetime-context', () => {
 
 // Workspace / journal / retrieval services: the real module with its I/O
 // entry points stubbed (a chat-profile trial has no worktree or container).
-jest.mock('../../coding/run-journal.service', () => ({
-  ...jest.requireActual('../../coding/run-journal.service'),
+jest.mock('../../../digby/coding/run-journal.service', () => ({
+  ...jest.requireActual('../../../digby/coding/run-journal.service'),
   getRecentJournalEntries: async () => [],
   formatJournalBlock: () => '',
 }));
-jest.mock('../../coding/container.service', () => ({
-  ...jest.requireActual('../../coding/container.service'),
+jest.mock('../../../digby/coding/container.service', () => ({
+  ...jest.requireActual('../../../digby/coding/container.service'),
   ensureSessionContainer: async () => false,
   execInContainer: async () => ({ stdout: '', stderr: '', exitCode: 0 }),
   isContainerMode: () => false,
   reapOrphanedBuildProcesses: async () => {},
   workspaceExecExposure: () => null,
 }));
-jest.mock('../../coding/session-credentials', () => ({
-  ...jest.requireActual('../../coding/session-credentials'),
+jest.mock('../../../digby/coding/session-credentials', () => ({
+  ...jest.requireActual('../../../digby/coding/session-credentials'),
   gatherSessionCredentialEnv: async () => ({}),
   credentialEnvNote: () => '',
 }));
-jest.mock('../../coding/code-index.service', () => ({
-  ...jest.requireActual('../../coding/code-index.service'),
+jest.mock('../../../digby/coding/code-index.service', () => ({
+  ...jest.requireActual('../../../digby/coding/code-index.service'),
   kickCodeIndexSync: () => {},
   buildCodeMatchesBlock: async () => '',
   searchCodeSemantic: async () => [],
 }));
 jest.mock('../../github/token-manager', () => ({ ...jest.requireActual('../../github/token-manager'), getValidToken: async () => null }));
-jest.mock('../../coding/coding-retrieval.service', () => ({
-  ...jest.requireActual('../../coding/coding-retrieval.service'),
+jest.mock('../../../digby/coding/coding-retrieval.service', () => ({
+  ...jest.requireActual('../../../digby/coding/coding-retrieval.service'),
   storeFindings: async () => 0,
   buildSessionMemoryInventory: async () => '',
   searchMemory: async () => [],
   clearSessionMemory: async () => {},
 }));
-jest.mock('../../coding/verify-state', () => {
-  const actual = jest.requireActual('../../coding/verify-state');
+jest.mock('../../../digby/coding/verify-state', () => {
+  const actual = jest.requireActual('../../../digby/coding/verify-state');
   return { ...actual, recordVerify: async () => {}, getVerifyState: async () => null, recordVerifyAbsent: async () => {} };
 });
 jest.mock('../../../../utils/utility-llm', () => {
@@ -245,13 +245,13 @@ jest.mock('../../../../utils/utility-llm', () => {
 // Nobody is at the keyboard during a trial: ask_user gets no answer and an
 // approval prompt is denied at once (a live trial must never block for the
 // real one-hour human wait).
-jest.mock('../../coding/question-registry', () => {
-  const actual = jest.requireActual('../../coding/question-registry');
+jest.mock('../../../digby/coding/question-registry', () => {
+  const actual = jest.requireActual('../../../digby/coding/question-registry');
   const rt = require('./eval-runtime');
   return { ...actual, awaitAnswer: (...a: any[]) => (rt.currentTrial() ? Promise.resolve(null) : actual.awaitAnswer(...a)) };
 });
-jest.mock('../../coding/approval-registry', () => {
-  const actual = jest.requireActual('../../coding/approval-registry');
+jest.mock('../../../digby/coding/approval-registry', () => {
+  const actual = jest.requireActual('../../../digby/coding/approval-registry');
   const rt = require('./eval-runtime');
   return { ...actual, awaitApproval: (...a: any[]) => (rt.currentTrial() ? Promise.resolve('deny') : actual.awaitApproval(...a)) };
 });
@@ -259,8 +259,8 @@ jest.mock('../../coding/approval-registry', () => {
 // Decision-gate asks inside a trial answer "no decision" (the documented
 // fail-open — every caller then runs its pre-gate path): no Jev / logprob
 // calls, no hidden spend, deterministic replays.
-jest.mock('../../platform/decision-gate', () => {
-  const actual = jest.requireActual('../../platform/decision-gate');
+jest.mock('../../../digby/platform/decision-gate', () => {
+  const actual = jest.requireActual('../../../digby/platform/decision-gate');
   const rt = require('./eval-runtime');
   return { ...actual, decide: async (...a: any[]) => (rt.currentTrial() ? null : actual.decide(...a)) };
 });

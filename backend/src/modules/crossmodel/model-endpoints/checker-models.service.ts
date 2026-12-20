@@ -18,8 +18,8 @@
  * generation, fuzzy handle resolution) is unit-tested without I/O.
  */
 
-import { shortModelName } from '../chat-agent/team-note';
-import { frontierBlockedFromPick } from '../platform/model-pick';
+import { shortModelName } from '../../digby/chat-agent/team-note';
+import { frontierBlockedFromPick } from '../../digby/platform/model-pick';
 import { catalogBySpec, listChatModelCatalog, modelFamily, modelTier, type ModelCard, type ModelTier } from './model-catalog';
 
 export const CHECKER_MODELS_MAX = 6;

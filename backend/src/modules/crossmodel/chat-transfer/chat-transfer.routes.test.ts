@@ -50,9 +50,9 @@ jest.mock('../crossmodel.service', () => ({
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
 const mockEnsureUserSpace = jest.fn();
-jest.mock('../platform/user-space.service', () => ({ ensureUserSpace: (...a: any[]) => mockEnsureUserSpace(...a) }));
+jest.mock('../../digby/platform/user-space.service', () => ({ ensureUserSpace: (...a: any[]) => mockEnsureUserSpace(...a) }));
 const mockPublish = jest.fn();
-jest.mock('../platform/chat-events', () => ({ publishChatListEvent: (...a: any[]) => mockPublish(...a) }));
+jest.mock('../../digby/platform/chat-events', () => ({ publishChatListEvent: (...a: any[]) => mockPublish(...a) }));
 
 import express, { Express, NextFunction, Request, Response } from 'express';
 import { Server } from 'http';

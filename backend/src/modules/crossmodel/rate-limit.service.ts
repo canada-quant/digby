@@ -10,7 +10,7 @@ import redisClient from '../../config/redis';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 // Leaf (database + logger only) — the patience switch flip writes ONE telemetry row.
-import { recordLoopMetric } from './platform/loop-metrics.service';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
 
 // ── In-memory cache for the daily limit setting ──────────────────────────────
 

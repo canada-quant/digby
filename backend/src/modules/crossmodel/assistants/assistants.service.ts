@@ -165,7 +165,7 @@ async function adultScope(viewer: AssistantViewer): Promise<AssistantScope> {
 
 /** Validate an admin's model pick against the instance's policy and the seat's pick set. */
 async function validatedModel(model: string, userId: string): Promise<string> {
-  const { validateChatLeadPick } = await import('../chat-agent/chat-lead-model');
+  const { validateChatLeadPick } = await import('../../digby/chat-agent/chat-lead-model');
   const verdict = await validateChatLeadPick(model, userId);
   if (!verdict.ok) {
     throw new AppError(400, verdict.message || `"${model}" is not a model this instance offers for chats. Pick one from the list, or clear it to use the instance default.`);
@@ -272,7 +272,7 @@ export async function builderMeta(viewer: AssistantViewer) {
     }),
     activeWorkspaces(scope.userId),
     scope.admin
-      ? import('../chat-agent/chat-lead-model').then((m) => m.listChatLeadOptions(scope.userId)).catch(() => [])
+      ? import('../../digby/chat-agent/chat-lead-model').then((m) => m.listChatLeadOptions(scope.userId)).catch(() => [])
       : Promise.resolve(null),
   ]);
   return {

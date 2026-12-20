@@ -16,7 +16,7 @@
  *  - no agent (or an unreadable agent row) = the owner's rules exactly.
  */
 
-import { createPendingConfirmationTable } from '../platform/pending-confirmations.testkit';
+import { createPendingConfirmationTable } from '../../digby/platform/pending-confirmations.testkit';
 
 const mockConfirmations = createPendingConfirmationTable();
 jest.mock('../../../config/database', () => ({ __esModule: true, default: { pendingConfirmation: mockConfirmations.api } }));

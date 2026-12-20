@@ -25,7 +25,7 @@ jest.mock("../seat-call", () => ({
   seatUnservableReasonFor: async () => null,
   warnSeatFailure: jest.fn(),
 }));
-jest.mock("../coding/coding-model", () => ({
+jest.mock("../../digby/coding/coding-model", () => ({
   __esModule: true,
   roleOverrideForRun: jest.fn(async () => ""),
 }));
@@ -33,7 +33,7 @@ jest.mock("../coding/coding-model", () => ({
 import { groundingSeatRole, groundingSeatConfigured, groundingChat, GROUNDING_ROLE, GROUNDING_BUDGET_MS, __resetComputerVisionTimeoutLatchForTests } from "./vision-client";
 import { parseGroundingAnswer, groundTarget, groundingInput, SELECT_TARGET_TOOL, GROUNDING_INSTRUCTIONS, groundingProbeImage } from "./grounding";
 import { buildElementSet, normalizeAxElements } from "./elements";
-import { roleOverrideForRun } from "../coding/coding-model";
+import { roleOverrideForRun } from "../../digby/coding/coding-model";
 
 const mockOverride = roleOverrideForRun as jest.Mock;
 

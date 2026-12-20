@@ -19,7 +19,7 @@
  *
  * Grammar (owner screenshot 2026-09-18 — a manifest STILL rendering as a raw
  * "CLAIMS" code block): the manifest is located the way the backend's
- * canonical parser locates it (backend/src/modules/crossmodel/coding/
+ * canonical parser locates it (backend/src/modules/digby/coding/
  * claims-block.ts — every ```claims fence in the text, LAST one wins), not
  * only when it is the very last thing in the text. The 2026-09-13 split was
  * trailing-only, so two real shapes slipped through and rendered raw:

@@ -38,7 +38,7 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { linkedUserKind } from '../telegram/telegram.controller';
-import { instancePublicUrl } from '../platform/instance-setup';
+import { instancePublicUrl } from '../../digby/platform/instance-setup';
 import { frameInboundMessage } from './frame';
 import { evaluateGroupParticipation, isGroupPrivacyChannel } from './group-privacy';
 import { CHANNEL_LABEL, type InboundMessage, type InboundOutcome } from './inbound.types';
@@ -136,7 +136,7 @@ export async function resolveThreadChat(userId: string, msg: InboundMessage): Pr
       }
     }
     // A new chat: never ghost (createChat's default), filed like any chat the user creates.
-    const { createChat } = await import('../platform/platform.service');
+    const { createChat } = await import('../../digby/platform/platform.service');
     const chat = await createChat({ userId, title: threadTitle(msg) });
     await prisma.inboundThread.upsert({
       where,
@@ -423,7 +423,7 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
   await setStatus(inboundId, { status: 'queued', userId, chatId });
   let delivery: 'started' | 'queued' | 'coding' = 'started';
   try {
-    const { sendChatMessage } = await import('../platform/platform.service');
+    const { sendChatMessage } = await import('../../digby/platform/platform.service');
     const result: any = await sendChatMessage({ userId, chatId, content, origin: { kind: 'webhook' } });
     delivery = result?.profile === 'coding' || result?.delivery === 'steer' ? 'coding' : typeof result?.position === 'number' ? 'queued' : 'started';
   } catch (err: any) {

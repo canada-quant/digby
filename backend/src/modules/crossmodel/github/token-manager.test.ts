@@ -41,7 +41,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { warn, error, info: jest.fn() },
 }));
 jest.mock('../google/crypto', () => ({ decryptWith }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric,
   LOOP_METRIC_KINDS: { GITHUB_LABEL_FALLBACK: 'github_label_fallback' },

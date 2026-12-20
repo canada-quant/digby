@@ -68,7 +68,7 @@ jest.mock('../rag.service', () => ({
   isEmbeddingConfigured: jest.fn(() => false),
 }));
 
-jest.mock('../coding/coding-memory.service', () => ({
+jest.mock('../../digby/coding/coding-memory.service', () => ({
   dreamCodingProjects: jest.fn(async () => 0),
 }));
 

@@ -23,7 +23,7 @@ const root = (rel: string) => readFileSync(join(__dirname, '..', '..', '..', rel
 
 describe('SUP-7 wiring', () => {
   it('chat-agent: phone-safe narrowing, the own-line context, the tools, the reply hook', () => {
-    const s = src('chat-agent/chat-agent.service.ts');
+    const s = src('../digby/chat-agent/chat-agent.service.ts');
     const meeting = s.indexOf("s.applyMeetingSafety(a, chatId)");
     const phone = s.indexOf("s.applyPhoneSafety(a, chatId, message)");
     expect(meeting).toBeGreaterThan(-1);
@@ -53,6 +53,6 @@ describe('SUP-7 wiring', () => {
   it('no telephony kill-switch env was introduced (the provider name is the switch)', () => {
     const cfg = src('telephony/telephony-config.ts');
     expect(cfg).not.toMatch(/TELEPHONY_[A-Z_]*DISABLED/);
-    expect(src('platform/switch-registry.ts')).not.toContain('TELEPHONY');
+    expect(src('../digby/platform/switch-registry.ts')).not.toContain('TELEPHONY');
   });
 });

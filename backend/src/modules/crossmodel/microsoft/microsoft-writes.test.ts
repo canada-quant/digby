@@ -24,14 +24,14 @@ const mockRunWrite = jest.fn();
 const mockRunRead = jest.fn();
 jest.mock('./microsoft-graph', () => ({ runMicrosoftWrite: (...a: any[]) => mockRunWrite(...a), runMicrosoftRead: (...a: any[]) => mockRunRead(...a) }));
 const mockConfirm = { rows: [] as any[] };
-jest.mock('../platform/pending-confirmations', () => ({
+jest.mock('../../digby/platform/pending-confirmations', () => ({
   CONFIRMATION_TTL_MS: 7 * 86_400_000,
   registerPendingConfirmation: jest.fn(async (input: any) => { const id = `conf-${mockConfirm.rows.length + 1}`; mockConfirm.rows.push({ id, ...input }); return { id, ok: true }; }),
   consumePendingConfirmation: jest.fn(async () => ({ ok: false, reason: 'unknown' })),
 }));
 
-import { executeIntegrationTool } from '../coding/coding-integrations';
-import { INTEGRATION_WRITE_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, HUMAN_TURN_MICROSOFT_WRITES } from '../coding/integration-tool-schema';
+import { executeIntegrationTool } from '../../digby/coding/coding-integrations';
+import { INTEGRATION_WRITE_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, HUMAN_TURN_MICROSOFT_WRITES } from '../../digby/coding/integration-tool-schema';
 import { categorizeTool, NEVER_AUTO_APPROVABLE_CATEGORIES, TOOL_CATEGORY } from '../action-rules/action-categories';
 import { integrationBuiltin, gateIntegrationWrite, buildHandoffEnvelope, __setActionGateDepsForTests, summarizeRuleGovernedCall } from '../action-rules/action-gate';
 import { describeAction } from '../action-rules/custom-rules';

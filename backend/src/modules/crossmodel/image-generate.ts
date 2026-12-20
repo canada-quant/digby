@@ -75,8 +75,8 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
-import { sniffMime } from './coding/chat-images';
-import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from './platform/sovereign-strict';
+import { sniffMime } from '../digby/coding/chat-images';
+import { externalProviderEnvKey, isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../digby/platform/sovereign-strict';
 
 /** Same native route speech.ts uses for TTS — duplicated literal on purpose (both modules are leaves). */
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
@@ -494,7 +494,7 @@ async function legForSpec(spec: string, skipped: string[], probe = false): Promi
   try {
     // 2026-11-25: a plan row whose plan is known spent is skipped (the next
     // leg of the chain serves) instead of paying a refused call first.
-    const { nonChatPlanRowHeldUntil } = await import('./coding/serving-plans-hook');
+    const { nonChatPlanRowHeldUntil } = await import('../digby/coding/serving-plans-hook');
     const heldUntil = await nonChatPlanRowHeldUntil(spec);
     if (heldUntil) {
       logger.info(`image-generate: "${spec}" — its plan's quota is spent until ${new Date(heldUntil).toISOString()} — skipping this leg`);

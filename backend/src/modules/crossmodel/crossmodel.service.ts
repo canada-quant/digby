@@ -5,12 +5,12 @@ import { Message, PatienceMode, normalizePatienceMode } from './types';
 import { getArchiveHiddenProjectIds, chatArchiveExclusion } from './archive-scope';
 import { CHAT_LIST_ANCESTOR_HOPS, missingParentIds, spliceAncestors } from './chat-list-lineage';
 import { chatListLeanDisabled, leanChatRows } from './chat-list-heads';
-import { displayParentNestingDisabled } from './platform/display-parent';
-import { annotateCredentialPaste } from './platform/credential-paste';
+import { displayParentNestingDisabled } from '../digby/platform/display-parent';
+import { annotateCredentialPaste } from '../digby/platform/credential-paste';
 // TICKET d3d2ac90 (owner directive 2026-11-09): framework-project lanes are
 // ADMIN-ONLY — resolved once here so every chat read/write path that funnels
 // through getChatAccess inherits the boundary instead of each route re-deciding.
-import { frameworkChatHiddenForUser, frameworkProjectIdSoft, isFrameworkAdminUser } from './platform/framework-admin';
+import { frameworkChatHiddenForUser, frameworkProjectIdSoft, isFrameworkAdminUser } from '../digby/platform/framework-admin';
 // CHAT-14: live shared conversations — the member leg of getChatAccess and the chat GET's `shared` field.
 import { memberChatAccess, sharedChatSummary } from './shared-chats/chat-members.service';
 import { CHAT_TRANSCRIPT_PAGE_DEFAULT } from './crossmodel.validation';
@@ -98,7 +98,7 @@ export class CrossModelService {
     if (!filingProjectId) {
       // Dynamic import, same discipline as the supervisor.service edge below
       // (platform modules sit upstream of this service).
-      const { ensureUserSpace } = await import('./platform/user-space.service');
+      const { ensureUserSpace } = await import('../digby/platform/user-space.service');
       filingProjectId = (await ensureUserSpace(userId))?.id ?? null;
     }
     const chat = await prisma.crossModelChat.create({
@@ -151,7 +151,7 @@ export class CrossModelService {
     // and the user-space auto-file (supervised=true by construction) still
     // trigger — mirrors the wildcard emission gate (hooks.service emitHooks).
     if (filingProject?.supervised !== false) {
-      void import('./platform/supervisor.service')
+      void import('../digby/platform/supervisor.service')
         .then((sup) => sup.ensureFleetSupervisor(userId))
         .catch((err: any) => logger.warn(`fleet supervisor ensure failed (chat ${chat.id.slice(0, 8)}): ${err?.message}`));
     }
@@ -208,7 +208,7 @@ export class CrossModelService {
       // getProjectAccess: ancestor owner → 'owner'; else the strongest member
       // row anywhere on the chain wins.
       if (process.env.FOLDERS_INHERITANCE !== 'off') {
-        const { getAncestorChain } = await import('./platform/folder-inheritance');
+        const { getAncestorChain } = await import('../digby/platform/folder-inheritance');
         const chain = await getAncestorChain(chat.projectId);
         const ancestors = chain.slice(0, -1); // root…parent (leaf = the chat's own folder)
         if (ancestors.some((f) => f.userId === userId)) {
@@ -462,7 +462,7 @@ export class CrossModelService {
     // — THE ROUTING RULE); codeCapable only gates the attach triggers. ONE
     // batched satellite query for the whole page feeds getChatCapability's
     // preloadedState path — no per-chat satellite N+1.
-    const { getChatCapability } = await import('./coding/coding-data.service');
+    const { getChatCapability } = await import('../digby/coding/coding-data.service');
     const states: Array<{ id: string; worktreePath: string | null }> = await (prisma as any).chatCodingState
       .findMany({
         where: { id: { in: chats.map(c => c.id) } },
@@ -481,8 +481,8 @@ export class CrossModelService {
     // runs execute in the WORKER process). `awaitingInput` comes from the
     // Redis pending approval/question keys (value = sessionId). All best-effort:
     // a Redis/DB hiccup degrades to false, never a 500 on the chat list.
-    const { getBusyChatIds } = await import('./chat-agent/chat-busy');
-    const { getPendingAttentionMap } = await import('./coding/session-run-lock');
+    const { getBusyChatIds } = await import('../digby/chat-agent/chat-busy');
+    const { getPendingAttentionMap } = await import('../digby/coding/session-run-lock');
     const pageIds = chatsWithCapability.map((c) => c.id);
     const [busyIds, attentionMap, scheduledRows] = await Promise.all([
       getBusyChatIds(pageIds).catch(() => new Set<string>()),
@@ -806,7 +806,7 @@ export class CrossModelService {
       // fresh tab during a run rendered a settled chat with no spinner and
       // no answer, i.e. looked dead. Best-effort like every liveness read:
       // a Redis/DB hiccup degrades to false, never a 500.
-      const { isChatBusy } = await import('./chat-agent/chat-busy');
+      const { isChatBusy } = await import('../digby/chat-agent/chat-busy');
       const running = await isChatBusy(chatId).catch(() => false);
       // CHAT-14: additive — present only when the chat has members.
       const shared = await sharedChatSummary(chatId, userId, access === 'owner');
@@ -888,7 +888,7 @@ export class CrossModelService {
     // Ticket 5060c3d2: same busy truth as the legacy branch above — this is
     // the shape the unified view actually uses (messageLimit is always set),
     // so omitting it here would leave the mid-run revert exactly as broken.
-    const { isChatBusy: isChatBusyPaged } = await import('./chat-agent/chat-busy');
+    const { isChatBusy: isChatBusyPaged } = await import('../digby/chat-agent/chat-busy');
     const running = await isChatBusyPaged(chatId).catch(() => false);
     // CHAT-14: additive — present only when the chat has members.
     const shared = await sharedChatSummary(chatId, userId, access === 'owner');
@@ -957,7 +957,7 @@ export class CrossModelService {
     // Python or container mode is off. (A ghost chat's Python OUTPUTS go after
     // the row delete below.)
     try {
-      const { removeChatPythonSandbox } = await import('./coding/chat-python-sandbox');
+      const { removeChatPythonSandbox } = await import('../digby/coding/chat-python-sandbox');
       await removeChatPythonSandbox(chatId);
     } catch { /* best-effort — never block the delete */ }
 
@@ -973,14 +973,14 @@ export class CrossModelService {
       // calling tools. Ask it to stop FIRST (bounded, best-effort — the delete
       // proceeds whatever happens).
       try {
-        const { cancelActiveRunsBeforeChatDelete } = await import('./coding/run-delete-guard');
+        const { cancelActiveRunsBeforeChatDelete } = await import('../digby/coding/run-delete-guard');
         await cancelActiveRunsBeforeChatDelete([chatId]);
       } catch { /* best-effort — never block the delete */ }
       try {
-        const { stopSessionContainer, removeSandboxHome } = await import('./coding/container.service');
-        const { removeWorktree, removeSessionEnv } = await import('./coding/workspace.service');
-        const { clearSessionMemory } = await import('./coding/coding-retrieval.service');
-        const { deleteWorktreeSnapshot } = await import('./coding/worktree-snapshot.service');
+        const { stopSessionContainer, removeSandboxHome } = await import('../digby/coding/container.service');
+        const { removeWorktree, removeSessionEnv } = await import('../digby/coding/workspace.service');
+        const { clearSessionMemory } = await import('../digby/coding/coding-retrieval.service');
+        const { deleteWorktreeSnapshot } = await import('../digby/coding/worktree-snapshot.service');
         await stopSessionContainer(chatId).catch(() => {});
         await removeSandboxHome(chatId).catch(() => {}); // durable HOME (e267b760) too
         await removeWorktree(codingState.projectId, chatId).catch(() => {});
@@ -1068,7 +1068,7 @@ export class CrossModelService {
     if (chat.isSupervisor || chat.isProjectSupervisor) return { available: false, reason: 'supervisor' };
     const codingState = await (prisma as any).chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } });
     if (codingState) return { available: false, reason: 'coding_session' };
-    const { listChatLeadOptions, chatLeadSeatModel } = await import('./chat-agent/chat-lead-model');
+    const { listChatLeadOptions, chatLeadSeatModel } = await import('../digby/chat-agent/chat-lead-model');
     const [options, seat] = await Promise.all([listChatLeadOptions(userId), chatLeadSeatModel()]);
     const current = typeof chat.leadModel === 'string' && chat.leadModel.trim() ? chat.leadModel.trim() : null;
     return { available: true, current, seat, ghostMode: chat.ghostMode === true, options };
@@ -1117,7 +1117,7 @@ export class CrossModelService {
       if (!raw) {
         data = { ...data, leadModel: null };
       } else {
-        const { validateChatLeadPick, chatLeadBuiltInOptions } = await import('./chat-agent/chat-lead-model');
+        const { validateChatLeadPick, chatLeadBuiltInOptions } = await import('../digby/chat-agent/chat-lead-model');
         const verdict = await validateChatLeadPick(raw, userId);
         if (!verdict.ok) {
           if (verdict.message) throw new AppError(400, verdict.message);
@@ -1218,7 +1218,7 @@ export class CrossModelService {
     // Renames of framework chats stay allowed (titles are chat state; the
     // project-row leaf guards own the project itself).
     if (data.projectId !== undefined) {
-      const { instanceOwnRepoSlugSoft, isFrameworkProjectRow, frameworkGuardMessage } = await import('./platform/framework-project');
+      const { instanceOwnRepoSlugSoft, isFrameworkProjectRow, frameworkGuardMessage } = await import('../digby/platform/framework-project');
       const ownRepo = instanceOwnRepoSlugSoft();
       const currentProject = existingChat.projectId
         ? await prisma.crossModelProject.findUnique({ where: { id: existingChat.projectId }, select: { repoUrl: true } })
@@ -1259,7 +1259,7 @@ export class CrossModelService {
       // supervisor.service import in createChat).
       let targetProject: { id: string; repoProvider: string | null } | null = null;
       if (data.projectId !== null) {
-        const { getProjectAccess } = await import('./platform/platform.service');
+        const { getProjectAccess } = await import('../digby/platform/platform.service');
         const targetAccess = await getProjectAccess(data.projectId, userId);
         if (!targetAccess || targetAccess.role === 'viewer') {
           throw new AppError(404, 'Project not found or insufficient permissions');
@@ -1292,7 +1292,7 @@ export class CrossModelService {
         // user-space hiccup (null) falls back to the legacy disconnect rather
         // than failing the move. Coding chats never reach here — the null-400
         // above fired first; the supervisor refusal fired earlier still.
-        const { ensureUserSpace } = await import('./platform/user-space.service');
+        const { ensureUserSpace } = await import('../digby/platform/user-space.service');
         const userSpace = await ensureUserSpace(userId);
         if (userSpace) data = { ...data, projectId: userSpace.id };
       }

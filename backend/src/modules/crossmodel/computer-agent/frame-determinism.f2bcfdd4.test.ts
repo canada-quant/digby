@@ -69,7 +69,7 @@ describe('f2bcfdd4 A. STALE TEXT — a live-screen observation is NEVER served f
 
 describe('f2bcfdd4 B. NO REPORT — computer_task runs BLOCKING, never handed off', () => {
   it('it is not in the async-eligible class, and the set is closed', async () => {
-    const mod = await import('../platform/async-tool-calls');
+    const mod = await import('../../digby/platform/async-tool-calls');
     expect([...mod.ASYNC_TOOL_ELIGIBLE_CLASSES]).not.toContain('computer_task');
     expect(mod.isAsyncToolEligibleClass('computer_task')).toBe(false);
     // The other long-capable classes keep their hand-off.
@@ -79,7 +79,7 @@ describe('f2bcfdd4 B. NO REPORT — computer_task runs BLOCKING, never handed of
   });
 
   it('planAsyncToolCall reports not_in_class, so the loop can never park it behind an att_ stub', async () => {
-    const mod = await import('../platform/async-tool-calls');
+    const mod = await import('../../digby/platform/async-tool-calls');
     // Even in `apply` mode — the strictest setting — the call is never handed
     // off. Pre-fix this returned eligible:true and the lane held only the
     // "started — still running after 60s" stub when the run ended.

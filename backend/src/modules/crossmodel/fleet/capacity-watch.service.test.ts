@@ -65,9 +65,9 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
@@ -89,7 +89,7 @@ import {
   queueLiveFreshMs,
 } from './capacity-watch.service';
 import { sweepInfraWatch } from './infra-watch.service';
-import { renderFleetBoardBlock } from '../platform/board-digest.service';
+import { renderFleetBoardBlock } from '../../digby/platform/board-digest.service';
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void): void {
   const saved: Record<string, string | undefined> = {};

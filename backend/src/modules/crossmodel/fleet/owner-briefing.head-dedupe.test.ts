@@ -32,8 +32,8 @@ jest.mock('../../../config/redis', () => ({
   default: { set: (...a: any[]) => mockRedisSet(...a), get: (...a: any[]) => mockRedisGet(...a) },
 }));
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: jest.fn(async () => '') }));
-jest.mock('../platform/supervisor-state.service', () => ({ __esModule: true, getFleetLivenessSnapshot: jest.fn(async () => null) }));
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, listActiveSeatLatches: jest.fn(async () => []), recordLoopMetric: jest.fn(async () => undefined) }));
+jest.mock('../../digby/platform/supervisor-state.service', () => ({ __esModule: true, getFleetLivenessSnapshot: jest.fn(async () => null) }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, listActiveSeatLatches: jest.fn(async () => []), recordLoopMetric: jest.fn(async () => undefined) }));
 
 // The prod lines of the complaint (shortened).
 const ROLLOUT = 'Decision gate (auto-rollout ON): set off by the registry lifecycle this week: self_audit (past its review date with the bar unmet), wake_triage (non-converging — 357 errors in 1280 labels; re-pose ticket 14c26769).';
@@ -41,9 +41,9 @@ const AUDIT = 'Live-chat audit (last 24 h): 13 human turns · replay agreement 1
 const mockRolloutLine: jest.Mock = jest.fn(async (): Promise<string | null> => ROLLOUT);
 const mockAuditLine: jest.Mock = jest.fn(async (): Promise<string | null> => AUDIT);
 const mockRefusalLine: jest.Mock = jest.fn(async (): Promise<string | null> => null);
-jest.mock('../platform/decision-gate-rollout', () => ({ __esModule: true, rolloutBriefingLine: (...a: any[]) => mockRolloutLine(...a) }));
-jest.mock('../platform/live-chat-audit', () => ({ __esModule: true, liveChatAuditBriefingLine: (...a: any[]) => mockAuditLine(...a) }));
-jest.mock('../coding/renew-refusal-surface', () => ({ __esModule: true, renewRefusalLine: (...a: any[]) => mockRefusalLine(...a) }));
+jest.mock('../../digby/platform/decision-gate-rollout', () => ({ __esModule: true, rolloutBriefingLine: (...a: any[]) => mockRolloutLine(...a) }));
+jest.mock('../../digby/platform/live-chat-audit', () => ({ __esModule: true, liveChatAuditBriefingLine: (...a: any[]) => mockAuditLine(...a) }));
+jest.mock('../../digby/coding/renew-refusal-surface', () => ({ __esModule: true, renewRefusalLine: (...a: any[]) => mockRefusalLine(...a) }));
 
 import { generateOwnerBriefing, briefingLockKey, NOTHING_NEW_LINE } from './owner-briefing.service';
 import logger from '../../../utils/logger';

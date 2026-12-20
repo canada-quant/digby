@@ -34,7 +34,7 @@
  */
 
 // ── Boundary mocks (same pattern as attention-watchdog.service.test.ts) ──────
-jest.mock('../platform/supervisor.service', () => ({
+jest.mock('../../digby/platform/supervisor.service', () => ({
   __esModule: true,
   healSupervisorWildcardHook: jest.fn(async () => undefined),
   healSupervisorStockPrompt: jest.fn(async () => false),
@@ -46,7 +46,7 @@ jest.mock('../platform/supervisor.service', () => ({
     return 'supervisor_note';
   }),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
 }));
@@ -54,7 +54,7 @@ jest.mock('./containment-ladder.service', () => ({
   __esModule: true,
   sweepContainmentLadder: jest.fn(async () => 0),
 }));
-jest.mock('../platform/goals.service', () => ({
+jest.mock('../../digby/platform/goals.service', () => ({
   __esModule: true,
   noteUnbackedOwnerWaitClaim: jest.fn(async () => ({ woken: [] })),
 }));
@@ -68,7 +68,7 @@ jest.mock('../../../utils/utility-llm', () => ({
   __esModule: true,
   utilityChat: jest.fn(async () => 'RECAP: n/a'),
 }));
-jest.mock('../coding/coding-retrieval.service', () => ({
+jest.mock('../../digby/coding/coding-retrieval.service', () => ({
   __esModule: true,
   storeFindings: jest.fn(async () => 1),
 }));
@@ -98,15 +98,15 @@ const mockRedis: any = {
 };
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 
-jest.mock('../coding/datetime-context', () => ({
+jest.mock('../../digby/coding/datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'America/Vancouver'),
 }));
 
 import { runAttentionWatchdogOnce, STUCK_NUDGE_TEXT } from './attention-watchdog.service';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
-import { isHarnessErrorNote, EMPTY_RUN_FALLBACK_NOTE } from '../coding/harness-error-notes';
-import { modelErrorTerminalNote } from '../coding/compaction';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
+import { isHarnessErrorNote, EMPTY_RUN_FALLBACK_NOTE } from '../../digby/coding/harness-error-notes';
+import { modelErrorTerminalNote } from '../../digby/coding/compaction';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const OWNER = 'u-owner';

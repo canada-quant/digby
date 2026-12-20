@@ -10,8 +10,8 @@ import {
   nextHealth, normalizeInputSchema, offersTools, readOnlyByName, sanitizeMcpMetadataText, scrubSecrets, slugForServerName, textMentionsUserMcpServer,
   toCachedTool, uniqueSlug, type HealthCounters,
 } from './user-mcp-tools';
-import { groupForTool, hintGroupsForText } from '../coding/tool-groups';
-import { toolTrimTier } from '../coding/provider-limits';
+import { groupForTool, hintGroupsForText } from '../../digby/coding/tool-groups';
+import { toolTrimTier } from '../../digby/coding/provider-limits';
 
 describe('naming', () => {
   it('slugs are lowercase alphanumerics, ≤ 12, never empty, unique per user', () => {

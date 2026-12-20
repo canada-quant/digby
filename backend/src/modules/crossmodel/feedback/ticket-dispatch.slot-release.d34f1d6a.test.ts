@@ -60,13 +60,13 @@ function matchesWhere(r: Row, where: any): boolean {
 }
 
 const mockEmitHookEvent = jest.fn(async (..._args: any[]) => {});
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: (...a: any[]) => mockEmitHookEvent(...(a as [])),
 }));
 
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...(a as [])),
 }));
@@ -166,7 +166,7 @@ jest.mock('../../../config/redis', () => ({
 
 let spawnSeq = 0;
 const mockStartCodingSession = jest.fn(async (_opts: any) => ({ id: `${String(++spawnSeq).padStart(8, 'p')}-lane-session` }));
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   sendChatMessage: jest.fn(async () => ({ queued: true })),

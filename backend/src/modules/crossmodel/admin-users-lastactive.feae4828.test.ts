@@ -54,7 +54,7 @@ jest.mock('../../config/redis', () => ({ __esModule: true, default: {} }));
 
 // Load-bearing controller imports get load-time stand-ins (see header).
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {} }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true, default: {} }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./feedback/feedback.service', () => ({ FEEDBACK_TYPES: ['bug_report', 'feature_request', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] }));
 jest.mock('./langgraph/memory.graph', () => ({ updateContextAsync: () => Promise.resolve() }));
 jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: () => null, generateKidStatus: () => 'ok' }));

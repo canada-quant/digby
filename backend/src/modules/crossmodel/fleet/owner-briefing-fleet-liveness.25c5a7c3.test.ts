@@ -46,7 +46,7 @@ jest.mock('../../../utils/utility-llm', () => ({
   utilityChat: (...a: any[]) => mockUtilityChat(...a),
 }));
 const mockLiveness: jest.Mock = jest.fn(async () => null);
-jest.mock('../platform/supervisor-state.service', () => ({
+jest.mock('../../digby/platform/supervisor-state.service', () => ({
   __esModule: true,
   getFleetLivenessSnapshot: (...a: any[]) => mockLiveness(...a),
 }));

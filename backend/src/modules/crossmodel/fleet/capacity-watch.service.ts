@@ -46,7 +46,7 @@
 import { execFile } from 'child_process';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 import { boxLabel } from './infra-watch.service';
 
 export const SOURCE = 'capacity-watch';

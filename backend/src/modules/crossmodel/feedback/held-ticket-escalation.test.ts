@@ -37,7 +37,7 @@ jest.mock('./feedback.service', () => ({
 }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   LOOP_METRIC_KINDS: { HELD_TICKET_ESCALATION: 'held_ticket_escalation' },
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
@@ -47,12 +47,12 @@ jest.mock('../platform/loop-metrics.service', () => ({
 // dismissOwnerQuestion — mock ONLY that export; stripPriorDecisionAnnotation
 // (the annotation-stripped match) stays the REAL implementation.
 const mockDismissOq: jest.Mock = jest.fn(async () => 'ok');
-jest.mock('../platform/owner-questions', () => ({
-  ...jest.requireActual('../platform/owner-questions'),
+jest.mock('../../digby/platform/owner-questions', () => ({
+  ...jest.requireActual('../../digby/platform/owner-questions'),
   dismissOwnerQuestion: (...a: any[]) => mockDismissOq(...a),
 }));
 
-import { stripPriorDecisionAnnotation, PRIOR_DECISION_MARK } from '../platform/owner-questions';
+import { stripPriorDecisionAnnotation, PRIOR_DECISION_MARK } from '../../digby/platform/owner-questions';
 import {
   HELD_ESCALATION_AFTER_MS,
   HELD_ESCALATION_PAGE,

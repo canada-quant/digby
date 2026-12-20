@@ -33,8 +33,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { buildRevision } from '../../src/modules/crossmodel/platform/build-revision';
-import { shortDeploySha } from '../../src/modules/crossmodel/platform/process-tag';
+import { buildRevision } from '../../src/modules/digby/platform/build-revision';
+import { shortDeploySha } from '../../src/modules/digby/platform/process-tag';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 const COMPOSE = path.join(REPO_ROOT, 'docker-compose.selfhost.yml');

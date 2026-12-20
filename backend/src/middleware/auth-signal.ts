@@ -202,7 +202,7 @@ export function recordInvalidTokenSignal(ip: string | undefined, source: string,
       // would let anyone log out any user they can name.
       const forgedSubject = sample?.subject && sample.subject.trim() ? sample.subject.trim() : '';
       if (forgedSubject) {
-        void import('../modules/crossmodel/platform/security-incident.service')
+        void import('../modules/digby/platform/security-incident.service')
           .then(({ observeSecurityAttackSignal }) => observeSecurityAttackSignal({
             signal: 'forged_token',
             targetKey: forgedSubject.slice(0, 64),

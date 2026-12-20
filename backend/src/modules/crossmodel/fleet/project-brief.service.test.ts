@@ -35,13 +35,13 @@ jest.mock('../memory/memory-audit', () => ({
   parseModelJson: (text: unknown) => { const raw = String(text ?? '').replace(/```json\n?|\n?```/g, '').trim(); if (!raw) return null; try { return JSON.parse(raw); } catch {} const a = raw.indexOf('{'), b = raw.lastIndexOf('}'); if (a >= 0 && b > a) { try { return JSON.parse(raw.slice(a, b + 1)); } catch {} } return null; },
 }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({ recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: {} }));
-jest.mock('../platform/owner-questions', () => ({ OWNER_WAIT_CLAIM_RE: /x^/, INLINE_OQ_ID_RE: /x^/, isCounterQuestionRow: () => false }));
-jest.mock('../coding/harness-error-notes', () => ({ isHarnessErrorNote: (t: unknown) => /^Sorry — I couldn't get an answer/.test(String(t ?? '')) }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: {} }));
+jest.mock('../../digby/platform/owner-questions', () => ({ OWNER_WAIT_CLAIM_RE: /x^/, INLINE_OQ_ID_RE: /x^/, isCounterQuestionRow: () => false }));
+jest.mock('../../digby/coding/harness-error-notes', () => ({ isHarnessErrorNote: (t: unknown) => /^Sorry — I couldn't get an answer/.test(String(t ?? '')) }));
 const mockGetSupervisorState: jest.Mock = jest.fn();
 // The ledger read is mocked; the ack/status classifier (review C7: the SAME one appendDirective uses) stays REAL.
-jest.mock('../platform/supervisor-state.service', () => ({
-  ...jest.requireActual('../platform/supervisor-state.service'),
+jest.mock('../../digby/platform/supervisor-state.service', () => ({
+  ...jest.requireActual('../../digby/platform/supervisor-state.service'),
   getSupervisorState: (...a: any[]) => mockGetSupervisorState(...a),
 }));
 const mockPrisma: any = {
@@ -58,7 +58,7 @@ import {
   computeAsksFingerprint, newestFirst, findDirectiveForAsk, findDirectiveMatch, deterministicAskStatus, replyGist, sessionsSentence,
   BRIEF_ASKS_FETCH, BRIEF_REPLY_FETCH, BRIEF_OWNER_CONTENT_FETCH, ASK_UNTRACKED_NOTE, PROJECT_BRIEF_BUDGET_TOKENS,
 } from './project-brief.service';
-import { isAckOrStatusQuestion } from '../platform/supervisor-state.service';
+import { isAckOrStatusQuestion } from '../../digby/platform/supervisor-state.service';
 import type { ProjectStatus } from './project-status.service';
 
 const NOW = new Date('2026-09-22T17:00:00Z');

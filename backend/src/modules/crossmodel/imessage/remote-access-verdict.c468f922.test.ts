@@ -302,7 +302,7 @@ describe('wire parity — the fleet surfaces actually READ this module (not a lo
   });
 
   it('the scheduler-facing device list exposes it', () => {
-    const src = SRC('backend/src/modules/crossmodel/platform/account-tools.ts');
+    const src = SRC('backend/src/modules/digby/platform/account-tools.ts');
     // Owner ruling 2026-10-29: the device list now reads the BROKERED-SESSION
     // fold (so an overrun operator session reports `stale` here too), falling
     // back to the plain verdict when the session store gave nothing for this

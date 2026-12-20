@@ -28,9 +28,9 @@ import { utilityChat, UTILITY_MODEL_NAME, sanitizeStatusLine } from '../../../ut
 // 2026-06-17: Import retryOnModelNotFound to handle daily ~6am UTC provider maintenance window
 // where Kimi returns 404 "model not found" for 30-60s. Previously defined but never wired.
 import { rewriteFollowUp, retryOnModelNotFound, isLeakedReasoningFollowUp } from '../langgraph/pipeline-utils';
-import { stripLeadingMachineHeaders } from '../platform/agent-send-header';
-import { stripParentContextDigest } from '../coding/parent-context-block';
-import { assertSovereignUrlAllowed, sovereignStrictMode } from '../platform/sovereign-strict';
+import { stripLeadingMachineHeaders } from '../../digby/platform/agent-send-header';
+import { stripParentContextDigest } from '../../digby/coding/parent-context-block';
+import { assertSovereignUrlAllowed, sovereignStrictMode } from '../../digby/platform/sovereign-strict';
 
 // Moonshot direct API — sole provider for Kimi K3 (OpenAI-compatible).
 // kimi-k3 always reasons before content — ALL calls must be streamed.
@@ -755,7 +755,7 @@ export class MoonshotIntegration {
     // shares the completion budget — the old K2.6 1024 cap could burn entirely
     // on thinking before any reply emerges), omitParams stripped, Kimi's
     // max_completion_tokens honored. Reasoning deltas are skipped below.
-    const { resolveProviderForRun, resolveRoleModelForRun } = await import('../coding/coding-model');
+    const { resolveProviderForRun, resolveRoleModelForRun } = await import('../../digby/coding/coding-model');
     const seatSpec = await resolveRoleModelForRun('chat_orchestrator', KIMI_MODEL);
     const provider = await resolveProviderForRun(seatSpec);
     if (!provider.apiKey && !provider.label.endsWith('(custom endpoint)')) {
@@ -1306,7 +1306,7 @@ Title:`;
       // endpoints, <think> stripping, diagnostic throw on empty). Dynamic
       // imports: utility-llm's own override leg uses the same seam, and this
       // keeps moonshot.integration's static module graph unchanged.
-      const { resolveProviderForRun } = await import('../coding/coding-model');
+      const { resolveProviderForRun } = await import('../../digby/coding/coding-model');
       const p = await resolveProviderForRun(spec);
       // A colon spec that silently fell back to built-ins would route the
       // prompt to a cloud provider — refuse instead (same guard as the
@@ -1315,7 +1315,7 @@ Title:`;
         logger.warn(`generateGhostTitle: spec "${spec}" resolved to a built-in provider — using local fallback`);
         return localTitle;
       }
-      const { postNonStreamingCompletion, extractNonStreamingAnswer } = await import('../coding/helper-completion');
+      const { postNonStreamingCompletion, extractNonStreamingAnswer } = await import('../../digby/coding/helper-completion');
       const payload: Record<string, any> = {
         ...p.extra,
         model: p.model,

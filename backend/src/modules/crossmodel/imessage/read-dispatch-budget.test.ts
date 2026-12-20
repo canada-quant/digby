@@ -17,9 +17,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 const AGENT_LINK = fs.readFileSync(path.join(__dirname, 'agent-link.ts'), 'utf8');
-const CODING_INTEGRATIONS = fs.readFileSync(path.join(__dirname, '../coding/coding-integrations.ts'), 'utf8');
+const CODING_INTEGRATIONS = fs.readFileSync(path.join(__dirname, '../../digby/coding/coding-integrations.ts'), 'utf8');
 const INTEGRATION_CONTEXT = fs.readFileSync(path.join(__dirname, '../integration-context.ts'), 'utf8');
-const CHAT_AGENT = fs.readFileSync(path.join(__dirname, '../chat-agent/chat-agent.service.ts'), 'utf8');
+const CHAT_AGENT = fs.readFileSync(path.join(__dirname, '../../digby/chat-agent/chat-agent.service.ts'), 'utf8');
 
 describe('IMESSAGE_READ_DISPATCH_TIMEOUT_MS — the shared Mac read budget', () => {
   it('agent-link.ts defines it: 30 s default, 8 s under the kill switch', () => {

@@ -13,12 +13,12 @@
  */
 import axios from 'axios';
 import { providerKeyMissing, resolveSeat } from '../seat-call';
-import { stripLeadingThink } from '../coding/helper-completion';
+import { stripLeadingThink } from '../../digby/coding/helper-completion';
 import logger from '../../../utils/logger';
 import { utilityChat } from '../../../utils/utility-llm';
-import { createThinkRouter } from '../coding/think-router';
-import { hideReasoningDisabled } from '../coding/reasoning-wire';
-import { KID_DISCLOSURE_LINE } from '../chat-agent/disclosure-rule';
+import { createThinkRouter } from '../../digby/coding/think-router';
+import { hideReasoningDisabled } from '../../digby/coding/reasoning-wire';
+import { KID_DISCLOSURE_LINE } from '../../digby/chat-agent/disclosure-rule';
 
 /** The Digby Kids seat (model role `kids`) — built-in default qwen3.6-flash on
  *  DashScope intl. 2026-09-22: the model is admin-editable (Account → Admin →

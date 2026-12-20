@@ -30,7 +30,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { EXTERNAL_API_PREFIX } from '../../../api-prefixes';
 import { AppError } from '../../../middleware/app-error';
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -532,7 +532,7 @@ async function defaultVerifyChatOwner(userId: string, chatId: string): Promise<b
 }
 
 async function defaultEnqueueWake(input: EventWatchWakeInput): Promise<{ ok: boolean; hookEventId?: string; error?: string }> {
-  const { enqueueDirectWake } = await import('../platform/hooks.service');
+  const { enqueueDirectWake } = await import('../../digby/platform/hooks.service');
   return enqueueDirectWake(input);
 }
 

@@ -20,8 +20,8 @@ jest.mock('../../utils/logger', () => ({
 jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
 jest.mock('./mcp-search', () => ({ callMcpTool: jest.fn(async () => null), webToolsDegraded: jest.fn(() => false) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 const mockRunBrowser = jest.fn();
 jest.mock('./browser-agent', () => ({ __esModule: true, runBrowserAgentSession: (...a: any[]) => mockRunBrowser(...a) }));
 
@@ -53,11 +53,11 @@ describe('ToolCache → browser_task: the run’s unattended flag', () => {
 
 describe('agentLoop sets it from the approval rules’ own machine-run test', () => {
   it('setRunContext carries unattended = isMachineRun(...) || workerUnattended', () => {
-    const src = readFileSync(path.join(__dirname, 'coding', 'agent.ts'), 'utf8');
+    const src = readFileSync(path.join(__dirname, '..', 'digby', 'coding', 'agent.ts'), 'utf8');
     const at = src.indexOf('toolCache.setRunContext?.({');
     expect(at).toBeGreaterThan(0);
     const call = src.slice(at, src.indexOf('});', at));
     expect(call).toContain('unattended: isMachineRun({ userTurnAt: input.userTurnAt, machineTriggered: input.machineTriggered }) || input.workerUnattended === true');
-    expect(src).toMatch(/import \{[^}]*\bisMachineRun\b[^}]*\} from '\.\.\/action-rules\/action-gate'/);
+    expect(src).toMatch(/import \{[^}]*\bisMachineRun\b[^}]*\} from '\.\.\/\.\.\/crossmodel\/action-rules\/action-gate'/);
   });
 });

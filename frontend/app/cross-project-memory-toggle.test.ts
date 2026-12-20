@@ -20,8 +20,8 @@ const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const PROJECT_PAGE = read('./digby/projects/[id]/page.tsx');
-const CHAT_CONTEXT = read('../../backend/src/modules/crossmodel/chat-agent/chat-context.ts');
-const CODING_RETRIEVAL = read('../../backend/src/modules/crossmodel/coding/coding-retrieval.service.ts');
+const CHAT_CONTEXT = read('../../backend/src/modules/digby/chat-agent/chat-context.ts');
+const CODING_RETRIEVAL = read('../../backend/src/modules/digby/coding/coding-retrieval.service.ts');
 
 describe('folder cross-project memory toggle (revert of #769)', () => {
   it('the backend gates the cross-project blend on the stored crossProjectMemory value', () => {

@@ -97,7 +97,7 @@ jest.mock('../../utils/utility-llm', () => ({
 }));
 
 const mockRecordLoopMetric = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: {
@@ -129,7 +129,7 @@ jest.mock('./heic', () => ({
 
 import { normalizeLogMessage } from './fleet/log-signal-sweep.service';
 import { generateQuestionsForUser, DEFAULT_QUESTIONS, MIN_QUESTIONS } from './suggested-questions.service';
-import { normalizePremises, PREMISE_MAX_PER_GOAL } from './platform/premise-register';
+import { normalizePremises, PREMISE_MAX_PER_GOAL } from '../digby/platform/premise-register';
 import { answerImageQuestion } from './image-describe';
 
 const logger = require('../../utils/logger').default;
@@ -441,7 +441,7 @@ describe('18d83feb — the PRE-DELIVERY strike is the fabrication guard’s desi
   const path = require('path');
 
   it('the emit site is a single warn carrying source + chatId + claim evidence, and is observe-only', () => {
-    const src = fs.readFileSync(path.join(__dirname, 'platform/action-verifier.ts'), 'utf8');
+    const src = fs.readFileSync(path.join(__dirname, '../digby/platform/action-verifier.ts'), 'utf8');
     const at = src.indexOf('action-verifier: PRE-DELIVERY strike');
     expect(at).toBeGreaterThan(-1);
 
@@ -499,7 +499,7 @@ describe('18d83feb — the PRE-DELIVERY strike is the fabrication guard’s desi
   });
 
   it('the guard is ALREADY replay-pinned executably elsewhere — this member adds no new seam, only the binding', () => {
-    const pin = fs.readFileSync(path.join(__dirname, 'platform/action-verifier.log-signal-82029969.test.ts'), 'utf8');
+    const pin = fs.readFileSync(path.join(__dirname, '../digby/platform/action-verifier.log-signal-82029969.test.ts'), 'utf8');
     expect(pin).toContain('82029969');
     expect(pin).toContain('guardMachineWakeFinalAnswer');
     expect(pin).toContain('the note was delivered as writ');
@@ -516,7 +516,7 @@ describe('family member replay binding — each ticket id maps to one adjudicate
   const code = (rel: string) => fs.readFileSync(pathMod.join(__dirname, rel), 'utf8');
 
   it('c71183ab — the GONE row is split by RECOVERY, not tagged wholesale', () => {
-    const src = code('coding/container.service.ts');
+    const src = code('../digby/coding/container.service.ts');
     expect(src).toContain('if (reProvisioned) logExternal(goneMessage');
     expect(src).toContain('else logger.warn(goneMessage);');
     // The unrecovered branch is the one that must keep filing: with no shell
@@ -525,14 +525,14 @@ describe('family member replay binding — each ticket id maps to one adjudicate
   });
 
   it('488abfa3 — a REPLACED container is recovered, so it is tagged external', () => {
-    const src = code('coding/container.service.ts');
+    const src = code('../digby/coding/container.service.ts');
     expect(src).toContain('logExternal(\n      `coding container: REPLACED for session');
     // Nothing is lost: the durable metric row is written on the SAME branch.
     expect(src).toContain('CONTAINER_REPLACED');
   });
 
   it('8775266b — the attribution summary is info; the metric rows are the record', () => {
-    const src = code('chat-agent/chat-agent.service.ts');
+    const src = code('../digby/chat-agent/chat-agent.service.ts');
     expect(src).toContain('artifact-attribution mismatch(es) (observe-only) — spec 13dfa16d`, { source: \'chat-agent\' });');
     // Both sibling summary sites moved; their durable metric did not.
     expect(src).toContain("kind: 'artifact_attribution_mismatch',");

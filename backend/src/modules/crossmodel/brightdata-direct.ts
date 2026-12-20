@@ -16,8 +16,8 @@
 import axios from 'axios';
 import logger from '../../utils/logger';
 import { logExternal } from '../../utils/log-level';
-import { isZoneErrorCode } from './platform/brightdata-zone';
-import { recordZoneFailure } from './platform/search-config-state';
+import { isZoneErrorCode } from '../digby/platform/brightdata-zone';
+import { recordZoneFailure } from '../digby/platform/search-config-state';
 import { bindInstanceStore, guidanceFor, playbookFor, refusedUntilSync } from './scrape-strategy';
 import { isRedditScrapeUrl, redditHtmlToMarkdown } from './reddit-direct';
 import { notePolicyRefusal as persistPolicyRefusalHost } from './scrape-strategy';
@@ -439,7 +439,7 @@ export async function resolveDirectBrightDataCreds(): Promise<DirectBrightDataCr
     // here — the creds path is already async/dynamic (import-light), and a
     // fresh process should see persisted refusals before its first scrape.
     void bindInstanceStore().catch(() => {});
-    const { resolveStoreBrightDataCredentials, resolveWireZone, resolveSerpZone } = await import('./platform/search-provider-config');
+    const { resolveStoreBrightDataCredentials, resolveWireZone, resolveSerpZone } = await import('../digby/platform/search-provider-config');
     const store = await resolveStoreBrightDataCredentials();
     if (store) {
       // F1 (ticket 02f8c83f): the zone on the wire MUST come from the one

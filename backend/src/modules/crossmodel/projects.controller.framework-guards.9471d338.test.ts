@@ -30,7 +30,7 @@ jest.mock('../../middleware/error-handler', () => ({
 // platform.service (which re-exports the pure leaf). Stub the same contract —
 // identity = the framework repo slug — so this suite pins the CONTROLLER
 // wiring without importing platform.service's whole graph.
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   isFrameworkProject: (row: any) => row?.repoUrl === 'example-org/crossmodel',
   frameworkProjectRefusal: (action: string) => `The Digby Framework project is a platform surface and cannot be ${action}ed like a user project (manage it from Manager → Framework).`,
@@ -39,7 +39,7 @@ jest.mock('./langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false, codingModel: null })),
 }));
-jest.mock('./platform/folder-inheritance', () => ({
+jest.mock('../digby/platform/folder-inheritance', () => ({
   __esModule: true,
   getNearestWorkspaceFolder: jest.fn(async () => null),
 }));

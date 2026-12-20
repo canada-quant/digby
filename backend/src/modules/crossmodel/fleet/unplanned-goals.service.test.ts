@@ -20,10 +20,10 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: null }));
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: { GOAL_UNPLANNED: 'goal_unplanned' } }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a), LOOP_METRIC_KINDS: { GOAL_UNPLANNED: 'goal_unplanned' } }));
 const mockSwitchOn = jest.fn(async () => true);
 const mockSwitchSkip = jest.fn();
-jest.mock('../platform/supervisor-switch', () => ({ __esModule: true, getProjectSupervisorsEnabled: () => mockSwitchOn(), recordSupervisorSwitchSkip: (...a: any[]) => mockSwitchSkip(...a) }));
+jest.mock('../../digby/platform/supervisor-switch', () => ({ __esModule: true, getProjectSupervisorsEnabled: () => mockSwitchOn(), recordSupervisorSwitchSkip: (...a: any[]) => mockSwitchSkip(...a) }));
 
 import { detectUnplannedGoals } from './unplanned-goals.service';
 

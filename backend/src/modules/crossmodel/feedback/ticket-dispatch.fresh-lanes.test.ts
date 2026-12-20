@@ -112,7 +112,7 @@ const mockArchiveChat = jest.fn(async ({ chatId }: any) => {
   if (c) c.archivedAt = new Date();
   return { id: chatId, archived: true };
 });
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   sendChatMessage: (...a: any[]) => mockSendChatMessage(...(a as [])),

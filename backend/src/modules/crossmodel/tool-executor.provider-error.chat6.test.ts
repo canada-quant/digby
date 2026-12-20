@@ -32,13 +32,13 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: (...a: any[]) => mockCall(...a),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 jest.mock('./browser-agent/glm-client', () => ({ __esModule: true, glmChat: jest.fn(), stripThink: (s: string) => s || '' }));
 jest.mock('./browser-agent/router', () => ({ __esModule: true, selectBrowserDriver: jest.fn(), selectLocalFallbackDriver: jest.fn() }));
 
 import { ToolCache } from './tool-executor';
-import { recordSearchConfigState, __resetSearchConfigStateForTest, SEARCH_NOT_CONFIGURED_MSG } from './platform/search-config-state';
+import { recordSearchConfigState, __resetSearchConfigStateForTest, SEARCH_NOT_CONFIGURED_MSG } from '../digby/platform/search-config-state';
 
 async function runSearch(query: string): Promise<string> {
   const cache = new ToolCache({} as any);

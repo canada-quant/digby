@@ -70,7 +70,7 @@ export async function postChatNote(opts: { ownerId: string; chatId: string; cont
 /** Hand a framed question to the agent's meeting chat (queued behind a run in progress). */
 export async function sendQuestionRun(opts: { ownerId: string; chatId: string; content: string }): Promise<'started' | 'queued' | 'refused'> {
   try {
-    const platform = await import('../platform/platform.service');
+    const platform = await import('../../digby/platform/platform.service');
     const res: any = await platform.sendChatMessage({ userId: opts.ownerId, chatId: opts.chatId, content: opts.content, origin: { kind: 'webhook' }, delivery: 'queue' });
     return res?.delivery === 'started' ? 'started' : 'queued';
   } catch (err: any) {

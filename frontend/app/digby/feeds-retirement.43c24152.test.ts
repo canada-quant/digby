@@ -32,15 +32,15 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '../../..');
 const read = (rel: string): string => readFileSync(join(repoRoot, rel), 'utf8');
 
-const TOOL_NAMES = read('backend/src/modules/crossmodel/platform/platform-tool-names.ts');
-const ACCOUNT_TOOLS = read('backend/src/modules/crossmodel/platform/account-tools.ts');
-const HOUSEKEEPING = read('backend/src/modules/crossmodel/platform/housekeeping-tools.ts');
-const PLATFORM_TOOLS = read('backend/src/modules/crossmodel/platform/platform-tools.ts');
-const WORK_TOOLS = read('backend/src/modules/crossmodel/platform/work-tools.ts');
-const TOOL_GROUPS = read('backend/src/modules/crossmodel/coding/tool-groups.ts');
-const AGENT = read('backend/src/modules/crossmodel/coding/agent.ts');
-const PROVIDER_LIMITS = read('backend/src/modules/crossmodel/coding/provider-limits.ts');
-const DOCTRINE = read('backend/src/modules/crossmodel/chat-agent/capability-doctrine.ts');
+const TOOL_NAMES = read('backend/src/modules/digby/platform/platform-tool-names.ts');
+const ACCOUNT_TOOLS = read('backend/src/modules/digby/platform/account-tools.ts');
+const HOUSEKEEPING = read('backend/src/modules/digby/platform/housekeeping-tools.ts');
+const PLATFORM_TOOLS = read('backend/src/modules/digby/platform/platform-tools.ts');
+const WORK_TOOLS = read('backend/src/modules/digby/platform/work-tools.ts');
+const TOOL_GROUPS = read('backend/src/modules/digby/coding/tool-groups.ts');
+const AGENT = read('backend/src/modules/digby/coding/agent.ts');
+const PROVIDER_LIMITS = read('backend/src/modules/digby/coding/provider-limits.ts');
+const DOCTRINE = read('backend/src/modules/digby/chat-agent/capability-doctrine.ts');
 const ROUTES = read('backend/src/modules/crossmodel/crossmodel.routes.ts');
 // SEC-10 (2026-11-20): the controller's handlers moved (pure moves) to the sibling crossmodel-controller.<area>.ts
 // handler-group files — the controller source is the entry plus every one of them.

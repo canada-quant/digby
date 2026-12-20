@@ -15,7 +15,7 @@
  */
 
 import logger from '../../../utils/logger';
-import { roleOverrideForRun } from '../coding/coding-model';
+import { roleOverrideForRun } from '../../digby/coding/coding-model';
 import {
   describeSeatError,
   imageUrlPart,

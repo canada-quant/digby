@@ -25,7 +25,7 @@
  */
 
 import redisClient from '../../config/redis';
-import type { ChatRerun } from './chat-agent/chat-rerun';
+import type { ChatRerun } from '../digby/chat-agent/chat-rerun';
 
 const REG_KEY = (token: string) => `cm:streamreg:${token}`;
 const COUNT_KEY = (identity: string) => `cm:streamreg:count:${identity}`;

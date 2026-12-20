@@ -43,10 +43,10 @@
  * lookup are seams so the shape is testable without network.
  */
 import prisma from '../../../config/database';
-import { LOOP_METRIC_KINDS, queryLoopMetrics, queryLoopMetricOutcomes, queryLoopMetricPayloadSizes, queryLoopMetricLegs, summarizeLoopMetrics } from '../platform/loop-metrics.service';
-import { fleetEventKpis } from '../platform/fleet-event-rollup.service';
+import { LOOP_METRIC_KINDS, queryLoopMetrics, queryLoopMetricOutcomes, queryLoopMetricPayloadSizes, queryLoopMetricLegs, summarizeLoopMetrics } from '../../digby/platform/loop-metrics.service';
+import { fleetEventKpis } from '../../digby/platform/fleet-event-rollup.service';
 import { latestBoxHealthRows, latestBoxHealthRowsWithHistory, type BoxShaTransition, type BoxShaState, BOX_SHA_FLAP_WINDOW_MS, fetchDeployRunsWithStatus, fetchMainHead, fetchRepoActionRuns, fetchRepoHead, fetchCompareFiles, isGithubRepoSlug, DEPLOY_REPO, BOX_HEALTH_STALE_MS, type BoxHealthRow, type BackupState, backupProducerHosts, BACKUP_STALE_H, deployWatchBlindReason, infraWatchBlindAlarmDisabled, readDeployWatchBlindState, type DeployWatchBlindState, type WorkflowRunsFetch, servingBuild, type ServingBuild } from './infra-watch.service';
-import { workedAlone } from '../coding/tool-profile';
+import { workedAlone } from '../../digby/coding/tool-profile';
 import { isNonDeployingChange, isWorkerDeployInput } from './deploy-inputs';
 import type { DeployHealth } from './deploy-health';
 

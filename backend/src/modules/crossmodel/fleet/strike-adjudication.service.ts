@@ -63,12 +63,12 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { adjudicateStrike } from '../platform/loop-metrics.service';
+import { adjudicateStrike } from '../../digby/platform/loop-metrics.service';
 import { utilityChat } from '../../../utils/utility-llm';
 import {
   decide, decisionMode, decisionThreshold, confidenceOf, recordDecisionOutcome,
   type DecideResult, type DecisionQuestion,
-} from '../platform/decision-gate';
+} from '../../digby/platform/decision-gate';
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
 

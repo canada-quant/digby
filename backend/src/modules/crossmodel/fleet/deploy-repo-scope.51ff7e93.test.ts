@@ -27,9 +27,9 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 const mockQuery: jest.Mock = jest.fn(async () => []);
 const mockSummary: jest.Mock = jest.fn(async () => []);
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   queryLoopMetrics: (...a: any[]) => mockQuery(...a),
   summarizeLoopMetrics: (...a: any[]) => mockSummary(...a),
   recordLoopMetric: jest.fn(),

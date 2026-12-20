@@ -41,9 +41,9 @@ jest.mock('../../../config/database', () => ({
 }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
@@ -53,7 +53,7 @@ jest.mock('../github/token-manager', () => ({
   getValidToken: (...a: any[]) => mockGetValidToken(...a),
 }));
 
-jest.mock('../coding/session-history-sync.service', () => ({
+jest.mock('../../digby/coding/session-history-sync.service', () => ({
   __esModule: true,
   LEGACY_SESSION_HISTORY_PREFIX: 'digby/session-history/',
   SESSION_HISTORY_BRANCH: 'digby/session-history',

@@ -14,11 +14,11 @@ import { resolveViewModeForRequest } from './view/view-mode';
 import { wrapSseResponse } from './view/minimal-sse';
 import { AUTO_MODE, normalizePatienceMode } from './types';
 // Self-host setup hardening (2026-10-20): instance-level configuration truth (pure leaf).
-import { webSearchStatus } from './platform/instance-setup';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from './platform/loop-metrics.service';
+import { webSearchStatus } from '../digby/platform/instance-setup';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../digby/platform/loop-metrics.service';
 import contextService from './context.service';
-import { isGuestSessionRunActive } from './chat-agent/guest-session-run';
-import { sseEarlyHeartbeatDisabled, recordSseViewerDrop, streamSessionKey } from './chat-agent/stream-drops';
+import { isGuestSessionRunActive } from '../digby/chat-agent/guest-session-run';
+import { sseEarlyHeartbeatDisabled, recordSseViewerDrop, streamSessionKey } from '../digby/chat-agent/stream-drops';
 import { reportAuthzDenial } from '../../middleware/authz-denial-signal';
 import logger from '../../utils/logger';
 import { bindTracePrivacy } from '../../utils/run-telemetry-context';
@@ -33,18 +33,18 @@ import { persistChatUploads } from './chat-files.service';
 import prisma from '../../config/database';
 import { streamKidResponse, generateKidStatus } from './integrations/qwen-kid.integration';
 import { searchWithBrightData } from './mcp-search';
-import { boundSerpForContext } from './chat-agent/serp-bound';
+import { boundSerpForContext } from '../digby/chat-agent/serp-bound';
 import { runBrowserAgentSession } from './browser-agent';
 import {
   decideChatGate, mapAttachmentForAgent, chatWriteAccessGranted, streamAccessDeniedError,
-} from './chat-agent/chat-gate';
+} from '../digby/chat-agent/chat-gate';
 // CHAT-14: live shared conversations — participant sends, the member stream cut-off, the room hints.
 import { memberChatAccess, participantSendAccess } from './shared-chats/chat-members.service';
 import { notifyChatRoomActivity } from './shared-chats/chat-room';
 import { SHARED_CHAT_VIEWER_CODE, SHARED_CHAT_VIEWER_SEND_MESSAGE } from './shared-chats/shared-chat-limits';
 import {
   parseChatRerun, loadRerunImageAttachments, RERUN_REFUSED_MESSAGES, type ChatRerun,
-} from './chat-agent/chat-rerun';
+} from '../digby/chat-agent/chat-rerun';
 import { buildIntegrationContext, buildIntegrationContextBounded } from './integration-context';
 import { buildGuestLocationBlock } from './guest-location';
 import {
@@ -52,20 +52,20 @@ import {
   deepResearchAllowance,
 } from './rate-limit.service';
 // Patience plan 1a (2026-09-25): the explicit-level LABEL WINDOW + modeSource.
-import { shadowAutoRouteAgainst, normalizeModeSource } from './platform/auto-router-gate';
+import { shadowAutoRouteAgainst, normalizeModeSource } from '../digby/platform/auto-router-gate';
 // 2026-09-26 audit (unify-routing): THE per-send level resolver every entry point
 // shares (web stream here, REST / tool seam in platform.service, Telegram).
-import { resolveSendMode, demoteForQuota, type SendRouting } from './platform/send-mode';
+import { resolveSendMode, demoteForQuota, type SendRouting } from '../digby/platform/send-mode';
 // Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
 // the next rung on a persisted assistant message), the DepthBudget refusal of
 // the next rung, the early SSE header flush switch and the UX beacon endpoint.
 import {
   nextRungForMessage, digDeeperDisabled, escalationPlan, type NextRung,
-} from './chat-agent/compute-policy-wiring';
+} from '../digby/chat-agent/compute-policy-wiring';
 import {
   labelComputePolicyEscalated, labelRevisionMaterialFromMetadata, labelDraftsAgreeFromMetadata,
   factsFromDepthMetadata,
-} from './chat-agent/compute-policy-labels';
+} from '../digby/chat-agent/compute-policy-labels';
 // 2026-06-15: IP normalization to fix IPv4-mapped IPv6 mismatches in stream token verification
 import { sameIpSession, maskIp } from './langgraph/pipeline-utils';
 import {
@@ -526,7 +526,7 @@ export class CrossModelStreamQueryHandlers {
         // drafts_agree (2026-09-26): a tap on an answer whose reconcile was SKIPPED (acted) says the skip mattered — acted:true, actual false.
         labelDraftsAgreeFromMetadata(escMeta, 'escalated', chatId);
         // Dynamic roster (2026-10-03): the tap says the turn needed the NEXT lane up (turn_plan primary label).
-        void import('./chat-agent/turn-plan-labels').then(m => m.labelTurnPlan(escMeta, 'tap', { sessionId: chatId, messageCreatedAt: row.createdAt })).catch(() => {});
+        void import('../digby/chat-agent/turn-plan-labels').then(m => m.labelTurnPlan(escMeta, 'tap', { sessionId: chatId, messageCreatedAt: row.createdAt })).catch(() => {});
         logger.info(`dig deeper: userId=${userId} chat=${chatId.slice(0, 8)} message=${row.id.slice(0, 8)} rung=${rung}`);
       }
 
@@ -579,7 +579,7 @@ export class CrossModelStreamQueryHandlers {
           // escalation checks, the code-intent trigger and the attach gate).
           // All of it now lives in platform/send-profile.ts — the same resolver
           // the platform send seam and the ?message= back-compat start use.
-          const { resolveSendProfile } = await import('./platform/send-profile');
+          const { resolveSendProfile } = await import('../digby/platform/send-profile');
           const decision = await resolveSendProfile({
             chat: targetChat,
             senderUserId: userId,
@@ -598,7 +598,7 @@ export class CrossModelStreamQueryHandlers {
             logger.info(`userspace: router attached workspace to chat ${String(chatId).slice(0, 8)} (code-intent send; ${decision.gate?.reason ?? 'attached'})`);
           }
           if (decision.profile === 'coding') {
-            const { default: codingStreamController } = await import('./coding/coding-stream.controller');
+            const { default: codingStreamController } = await import('../digby/coding/coding-stream.controller');
             // 7f546b03: the parsed uploadIds ride along — staged chat uploads
             // resolve into REAL files for the coding run (previously dropped).
             return codingStreamController.streamCapabilityRun(req, res, targetChat, message, uploadIds);
@@ -693,7 +693,7 @@ export class CrossModelStreamQueryHandlers {
         const projectId = targetChat?.projectId
           ?? (await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { projectId: true } }).catch(() => null))?.projectId;
         if (!projectId) return false;
-        const { getNearestWorkspaceFolder } = await import('./platform/folder-inheritance');
+        const { getNearestWorkspaceFolder } = await import('../digby/platform/folder-inheritance');
         return !!(await getNearestWorkspaceFolder(projectId).catch(() => null));
       };
 
@@ -812,11 +812,11 @@ export class CrossModelStreamQueryHandlers {
       // never an error) and a keyword Level 3 the turn plan does not call research is retired to Ensemble. The
       // answered plan rides into the run (args.turnPlanPrefetched — one ask per turn). Anyone else: no ask, no
       // added latency. Fails open: any error / no answer ⇒ the router's level stands.
-      let turnPlanPrefetched: import('./platform/turn-plan').TurnPlan | null = null;
+      let turnPlanPrefetched: import('../digby/platform/turn-plan').TurnPlan | null = null;
       let laneResearchRouted = false;
       if (!escalation && !isChild && autoRouted && mode !== 'browser_agent') {
         try {
-          const { routeResearchLane } = await import('./platform/lane-depth');
+          const { routeResearchLane } = await import('../digby/platform/lane-depth');
           const laneFiles = attachment ? [attachment, ...((attachment as Attachment).additionalFiles ?? [])] : [];
           const laneImages = laneFiles.filter((f: any) => f?.type === 'image').length;
           const lr = await routeResearchLane({
@@ -1082,8 +1082,8 @@ export class CrossModelStreamQueryHandlers {
           // SSE response — a dropped mobile connection just unsubscribes the
           // viewer; the run completes and the answer persists. Stopping is an
           // explicit endpoint action, never inferred from a disconnect.
-          const { startDetachedChatRun, chatAgentRunKey, preemptMachineRunForUserMessage, nudgeQueueDrainSoon } = await import('./chat-agent/chat-agent.service');
-          const { isRunActive: chatRunActive, subscribeRun: subscribeChatRun } = await import('./coding/live-runs');
+          const { startDetachedChatRun, chatAgentRunKey, preemptMachineRunForUserMessage, nudgeQueueDrainSoon } = await import('../digby/chat-agent/chat-agent.service');
+          const { isRunActive: chatRunActive, subscribeRun: subscribeChatRun } = await import('../digby/coding/live-runs');
 
           // Busy-chat queue (2026-08-07): a run is already answering in this
           // chat — persist the message to pending_chat_messages and tell the
@@ -1137,7 +1137,7 @@ export class CrossModelStreamQueryHandlers {
                 }
               }
               try {
-                const { enqueueChatMessage } = await import('./chat-agent/message-queue.service');
+                const { enqueueChatMessage } = await import('../digby/chat-agent/message-queue.service');
                 const { id: pendingId, position } = await enqueueChatMessage({
                   chatId, userId, content: message, mode, source: 'user',
                   // Queued attachments (ac65d51e): the staged upload ids ride
@@ -1182,7 +1182,7 @@ export class CrossModelStreamQueryHandlers {
           // burning a council-quota slot and losing the atomic claim below;
           // anonymous session runs stay process-local (no chatId to share on).
           if (chatId || sessionId) {
-            const { isChatBusy } = await import('./chat-agent/chat-busy');
+            const { isChatBusy } = await import('../digby/chat-agent/chat-busy');
             // Anonymous sessions (audit 2026-09-26 guest-persistence-5): the
             // cross-process marker too — a reloaded guest tab lands on the OTHER
             // blue/green box half the time and used to start a second run.

@@ -61,7 +61,7 @@
  * pure leaves only — no config/database, no config/env.
  */
 
-import { isUnrecoveredSeverance } from '../coding/tool-arguments';
+import { isUnrecoveredSeverance } from '../../digby/coding/tool-arguments';
 import {
   designedAlarmOfFingerprint,
   designedAlarmOfMetric,
@@ -272,7 +272,7 @@ describe('designedAlarmOfMetric — the verifier route (ticket 1425001e)', () =>
 describe('the emit site is WIRED (ticket 1425001e)', () => {
   const fs = require('fs') as typeof import('fs');
   const path = require('path') as typeof import('path');
-  const agentSrc = fs.readFileSync(path.join(__dirname, '../coding/agent.ts'), 'utf8');
+  const agentSrc = fs.readFileSync(path.join(__dirname, '../../digby/coding/agent.ts'), 'utf8');
 
   it('agent.ts actually records the new kind, gated on the loss predicate', () => {
     expect(agentSrc).toContain('TOOL_CALL_UNRECOVERED_SEVERANCE');

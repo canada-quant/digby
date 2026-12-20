@@ -28,7 +28,7 @@
  */
 
 import axios from 'axios';
-import { isProviderPlanWindowQuota } from '../coding/provider-quota';
+import { isProviderPlanWindowQuota } from '../../digby/coding/provider-quota';
 import { CANONICAL_API_PREFIX } from '../../../api-prefixes';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
@@ -37,11 +37,11 @@ import { storeGet, storePut } from '../memory/context-store';
 import { resolveRegistryModel } from './model-endpoints.service';
 import { isMaxCompletionTokensRejection } from './frontier-providers';
 import { truncateMatryoshka } from './matryoshka';
-import { externalProviderEnvKey, sovereignStrictMode, sovereignStrictRefusalMessage } from '../platform/sovereign-strict';
-import { runToolSchemasIfLoaded } from '../coding/run-tools-registry';
+import { externalProviderEnvKey, sovereignStrictMode, sovereignStrictRefusalMessage } from '../../digby/platform/sovereign-strict';
+import { runToolSchemasIfLoaded } from '../../digby/coding/run-tools-registry';
 import { frontierSeatsAllowed, frontierSeatsRefuse } from './provider-class';
 import { sovereignRoleDefault } from './sovereign-plan';
-import { webSearchStatus } from '../platform/instance-setup';
+import { webSearchStatus } from '../../digby/platform/instance-setup';
 
 export type ModelRoleKey =
   | 'chat_orchestrator'   // "Digby" — lead + synthesizer, every patience level
@@ -598,7 +598,7 @@ async function providerAwareAgentDefault(): Promise<string> {
   if (agentDefaultCache && agentDefaultCache.expiresAt > Date.now()) return agentDefaultCache.model;
   let model = AGENT_FALLBACK_MODEL_ID;
   try {
-    const { seatServability } = await import('../coding/coding-model');
+    const { seatServability } = await import('../../digby/coding/coding-model');
     const builtIn = await firstServableModel(seatServability, AGENT_BUILT_IN_MODEL_IDS, '');
     if (builtIn) {
       model = builtIn;
@@ -728,7 +728,7 @@ export const RECENT_FAILURES_WINDOW_HOURS = 24;
  *  break the admin page). Dynamic import: loop-metrics pulls prisma. */
 async function activeSeatLatchesByRole(): Promise<Record<string, ModelRoleView['latched']>> {
   try {
-    const { listActiveSeatLatches } = await import('../platform/loop-metrics.service');
+    const { listActiveSeatLatches } = await import('../../digby/platform/loop-metrics.service');
     const out: Record<string, ModelRoleView['latched']> = {};
     for (const l of await listActiveSeatLatches()) {
       if (!out[l.role]) out[l.role] = { from: l.from, to: l.to, reason: l.reason, ...(l.fingerprint ? { fingerprint: l.fingerprint } : {}), since: l.since, until: l.until };
@@ -745,7 +745,7 @@ async function activeSeatLatchesByRole(): Promise<Record<string, ModelRoleView['
  *  loop-metrics pulls prisma; this module keeps it off its static graph. */
 async function recentSeatFailures(): Promise<Record<string, number>> {
   try {
-    const { countSeatFallbacksByRole } = await import('../platform/loop-metrics.service');
+    const { countSeatFallbacksByRole } = await import('../../digby/platform/loop-metrics.service');
     return await countSeatFallbacksByRole(RECENT_FAILURES_WINDOW_HOURS);
   } catch (err: any) {
     logger.warn(`model-roles: seat_fallback count failed (${err?.message}) — reporting recentFailures 0`);
@@ -774,7 +774,7 @@ export type SeatGovernanceOutcome = 'observed' | 'allowed_by_policy' | 'refused'
  *  changes the verdict. Dynamic import for the same graph reason as
  *  recentSeatFailures. */
 function recordSeatGovernance(meta: { role: string; spec: string; slot: 'seat' | 'fallback'; outcome: SeatGovernanceOutcome; probe: boolean; policy?: 'all' | 'open_only' }): void {
-  void import('../platform/loop-metrics.service')
+  void import('../../digby/platform/loop-metrics.service')
     .then(m => { if (typeof m.recordLoopMetric === 'function') m.recordLoopMetric({ kind: 'seat_governance', meta }); })
     .catch(() => { /* fail-open */ });
   const line = `model-roles: seat_governance ${meta.outcome}${meta.probe ? ' (probe)' : ''} — ${meta.role}${meta.slot === 'fallback' ? '.fallback' : ''}=${meta.spec} is frontier-class`;
@@ -830,7 +830,7 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
     }
     if (key === 'decision') {
       // Built-ins name their env key; registry specs are vetted by `resolves`.
-      const { decisionSpecEnvKey } = await import('../platform/decision-gate');
+      const { decisionSpecEnvKey } = await import('../../digby/platform/decision-gate');
       const envKey = decisionSpecEnvKey(effective);
       if (!envKey) return { reason: null };
       if (sovereignStrictMode()) return { reason: sovereignStrictRefusalMessage('decision seat', `"${effective}"`) };
@@ -859,7 +859,7 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
       if (externalProviderEnvKey(envKey)) return { reason: null };
       return { reason: `its model "${effective}" needs the ${envKey} environment variable, which is not set on this instance`, missingEnvKey: envKey };
     }
-    const { seatServability } = await import('../coding/coding-model');
+    const { seatServability } = await import('../../digby/coding/coding-model');
     return seatServability(effective);
   } catch {
     return { reason: null };
@@ -887,12 +887,12 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
       const pref = await prisma.userPreferences.findUnique({ where: { userId }, select: { codingModel: true } });
       const stored = pref?.codingModel?.trim();
       if (stored) {
-        const governance = await import('../coding/seat-governance');
+        const governance = await import('../../digby/coding/seat-governance');
         const counts = governance.seatGovernsSessionsDisabled()
           ? true
           : (governance.isCodingModelPickValue(stored) && await governance.isCodingModelExplicit(userId, stored).catch(() => false));
         if (counts) {
-          const { resolveOneCodingPick } = await import('../coding/coding-data.service');
+          const { resolveOneCodingPick } = await import('../../digby/coding/coding-data.service');
           const resolved = await resolveOneCodingPick(stored, userId).catch(() => null);
           const seatEffective = overrides['coding_default'] || ROLE_BY_KEY.coding_default.defaultModel;
           if (resolved && resolved !== seatEffective) viewerPick = { stored, resolved };
@@ -942,8 +942,8 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
     let quickAnswersOn: ModelRoleView['quickAnswersOn'];
     if (r.key === 'chat_quick' && effective) {
       try {
-        const { quickLaneNoThinkModel } = await import('../chat-agent/quick-lane-fast-model');
-        const cm = await import('../coding/coding-model');
+        const { quickLaneNoThinkModel } = await import('../../digby/chat-agent/quick-lane-fast-model');
+        const cm = await import('../../digby/coding/coding-model');
         const swap = await quickLaneNoThinkModel(effective, {
           resolve: (spec) => cm.resolveProviderForRun(spec, userId, { fastSeat: true }),
           unservable: async (spec) => (await cm.seatServability(spec, userId)).reason,
@@ -1002,7 +1002,7 @@ export interface BuiltInModelInfo {
  *  path's own provider tables (coding-model.ts resolveProvider for chat
  *  models; image-generate.ts IMAGE_BUILT_INS for image models), never a copy. */
 export async function listBuiltInModelInfo(): Promise<BuiltInModelInfo[]> {
-  const { BUILT_IN_CODING_MODEL_IDS, resolveProvider } = await import('../coding/coding-model');
+  const { BUILT_IN_CODING_MODEL_IDS, resolveProvider } = await import('../../digby/coding/coding-model');
   const { IMAGE_BUILT_INS } = await import('../image-generate');
   const { VIDEO_BUILT_INS } = await import('../video-generate');
   const imageRows: BuiltInModelInfo[] = Object.entries(IMAGE_BUILT_INS).map(([id, m]) => ({
@@ -1247,7 +1247,7 @@ export async function assertDecisionSpecAssignable(value: string): Promise<void>
 export async function effectivePrimarySpec(purpose: string): Promise<string> {
   const seat = await resolveRoleModel('decision');
   try {
-    const { resolveEffectivePrimarySpec } = await import('../platform/decision-gate-backends');
+    const { resolveEffectivePrimarySpec } = await import('../../digby/platform/decision-gate-backends');
     return (await resolveEffectivePrimarySpec(purpose)) || seat;
   } catch (err: any) {
     logger.warn(`model-roles: decision backends row unavailable for ${purpose} (${err?.message}) — the seat model is the primary`);
@@ -1402,7 +1402,7 @@ async function assertAssignable(key: ModelRoleKey, value: string, opts?: { probe
     // roster 2026-10-06 C-1: the governance row follows the store-backed auto-pick policy ('all' by default; an
     // env FRONTIER_SEATS_REFUSE=1 reads 'open_only' — AUTO_PICK_FRONTIER_DISABLED was retired 2026-12-06, RSW-1 t42). Fail-open: a policy read
     // failure reads the policy module's defaults (it never throws).
-    const policy = await import('../platform/roster-policy').then((m) => m.autoPickPolicy()).catch(() => 'open_only' as const);
+    const policy = await import('../../digby/platform/roster-policy').then((m) => m.autoPickPolicy()).catch(() => 'open_only' as const);
     const outcome: SeatGovernanceOutcome = probe || !frontierSeatsRefuse() ? (policy === 'all' ? 'allowed_by_policy' : 'observed')
       : opts?.ownerConfirmed ? 'allowed_by_owner'
       : 'refused';
@@ -1933,9 +1933,9 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
   const t0 = Date.now();
   let apiKey: string | undefined;
   try {
-    const cm = await import('../coding/coding-model');
-    const { providerToolLimit, trimToolsToLimit } = await import('../coding/provider-limits');
-    const { classifyInvalidRequest } = await import('../coding/seat-invalid-request');
+    const cm = await import('../../digby/coding/coding-model');
+    const { providerToolLimit, trimToolsToLimit } = await import('../../digby/coding/provider-limits');
+    const { classifyInvalidRequest } = await import('../../digby/coding/seat-invalid-request');
     const provider = await cm.resolveProviderForRun(spec);
     // A colon spec that silently fell back to built-ins is a config error the
     // tester must SURFACE, not mask (that silent fallback IS the Edge 401 bug).
@@ -1962,7 +1962,7 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
     // coding/supervisor-max-effort.ts forces each selected model's highest SUPPORTED setting at the
     // agent's single provider seam, so the probe composes the SAME mapping here — otherwise a
     // healthy kimi-k3 supervisor read `reasoning_effort=omitted` while the run sends max.
-    const supersMax = (await import('../coding/supervisor-max-effort'));
+    const supersMax = (await import('../../digby/coding/supervisor-max-effort'));
     const supervisorShaped = supersMax.isSupervisorMaxEffortRole(opts?.role);
     if (supervisorShaped) {
       const want = supersMax.supervisorMaxEffortExtra(provider as any, cm.reasoningEffortLatch(provider as any) as any);
@@ -1975,7 +1975,7 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
       timeout: roleTestTimeoutMs(spec),
       responseType: 'stream',
     });
-    let acceptedEffort: import('../coding/coding-model').ReasoningEffortLatch | null = null;
+    let acceptedEffort: import('../../digby/coding/coding-model').ReasoningEffortLatch | null = null;
     let effortRetries = 0;
     let maxCompletionSwapped = false;
     // dcb7f66e (2026-11-25): true when the original call ran on a plan row's
@@ -2010,7 +2010,7 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
         // THROWS to the outer catch, so the verbatim provider body and the
         // plan-quota advisory (testModelRole) tell the truth.
         if (!legRefusedRetry && provider.planRowDirectLeg && (status === 401 || status === 402 || status === 403)) {
-          const hooks = await import('../coding/serving-plans-hook');
+          const hooks = await import('../../digby/coding/serving-plans-hook');
           await hooks.servingPlanNoteRowDirectRefusal(spec, { errorStatus: status, providerError: detail }, `Model roles test — ${spec}`);
           hooks.servingPlanNoteRowDirectFailure(spec);
           const honest = await cm.resolveProviderForRun(spec);
@@ -2302,7 +2302,7 @@ async function testModelRoleInner(roleKeyIn: string, candidate?: string, opts?: 
   if (roleKey === 'decision') {
     // The gate's REAL call shape (one noul + one choice over a fixed sanity
     // state) against exactly the chosen spec — never the seat chain.
-    const { probeDecisionSpec } = await import('../platform/decision-gate');
+    const { probeDecisionSpec } = await import('../../digby/platform/decision-gate');
     return probeDecisionSpec(value || roleDefaultModel(roleKey, overrides));
   }
   // Agent-shaped roles run a chat-completion probe. An empty utility role
@@ -2389,7 +2389,7 @@ export async function probeGroundingRole(spec: string, target: string): Promise<
   const t0 = Date.now();
   let apiKey: string | undefined;
   try {
-    const { resolveProviderForRun } = await import('../coding/coding-model');
+    const { resolveProviderForRun } = await import('../../digby/coding/coding-model');
     const { seatCompletion, imageUrlPart } = await import('../seat-call');
     const g = await import('../computer-agent/grounding');
     const { toChatTools } = await import('../computer-agent/vision-client');
@@ -2454,8 +2454,8 @@ export async function probeNonStreamingCompletion(spec: string, target: string):
   const t0 = Date.now();
   let apiKey: string | undefined;
   try {
-    const { resolveProviderForRun } = await import('../coding/coding-model');
-    const { runHelperCompletion, HelperEmptyAnswerError } = await import('../coding/helper-completion');
+    const { resolveProviderForRun } = await import('../../digby/coding/coding-model');
+    const { runHelperCompletion, HelperEmptyAnswerError } = await import('../../digby/coding/helper-completion');
     const provider = await resolveProviderForRun(spec);
     if (spec.includes(':') && !provider.label.endsWith('(custom endpoint)')) {
       return { ok: false, target, latencyMs: Date.now() - t0, error: `"${spec}" no longer resolves to an enabled, [coding]-flagged endpoint model — the run path would silently fall back to ${provider.model}.` };

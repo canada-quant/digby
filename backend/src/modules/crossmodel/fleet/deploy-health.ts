@@ -70,7 +70,7 @@ export const isDeployHealthProbeDisabled = (): boolean => process.env.DEPLOY_HEA
  */
 
 // Instance isolation boundary (ticket c75b5f34) — import-free leaf.
-import { isProdInstance } from '../platform/instance-targets';
+import { isProdInstance } from '../../digby/platform/instance-targets';
 
 export function deployHealthBaseUrl(): string {
   const raw = String(process.env.DEPLOY_HEALTH_PROBE_BASE_URL || '').trim();

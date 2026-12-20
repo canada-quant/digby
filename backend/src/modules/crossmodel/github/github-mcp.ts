@@ -23,7 +23,7 @@ import {
   IntegrationApiError, INTEGRATION_SERVICES, integrationErrorSurfaceDisabled, surfacedOrEmpty,
   connectorTransportError, mcpOperationLabel, isErrorShapedText, classifyUpstreamErrorText, stripErrorPrefix, clipErrorDetail,
 } from '../integrations/integration-error';
-import { githubFileReadToolDisabled, isGitHubFileNotFoundText } from '../coding/integration-tool-schema';
+import { githubFileReadToolDisabled, isGitHubFileNotFoundText } from '../../digby/coding/integration-tool-schema';
 
 const SERVICE = INTEGRATION_SERVICES.github;
 /** Reads run strict (a failure throws IntegrationApiError) unless the kill switch is set. */

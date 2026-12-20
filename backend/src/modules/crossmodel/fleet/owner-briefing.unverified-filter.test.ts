@@ -36,15 +36,15 @@ jest.mock('../../../config/redis', () => ({
 
 const mockUtilityChat = jest.fn(async (..._a: any[]): Promise<string> => 'CanLaw: benchmark pack finished → summary next → tomorrow evening');
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: (...a: any[]) => mockUtilityChat(...a) }));
-jest.mock('../platform/supervisor-state.service', () => ({ __esModule: true, getFleetLivenessSnapshot: jest.fn(async () => null) }));
+jest.mock('../../digby/platform/supervisor-state.service', () => ({ __esModule: true, getFleetLivenessSnapshot: jest.fn(async () => null) }));
 
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
 
 import { generateOwnerBriefing, prepareBriefingNote, renderBriefingFromNote, renderUnverifiedOnlyBriefing } from './owner-briefing.service';
-import { UNVERIFIED_MARKER, placeUnverifiedFootnote, renderUnverifiedClaimsFootnote, stripUnverifiedFootnote, type UnverifiedClaim } from '../platform/unverified-claims';
-import { applyHarnessReceipts } from '../platform/harness-receipts';
-import { CARRIED_FORWARD_LABEL } from '../chat-agent/structured-blocks';
+import { UNVERIFIED_MARKER, placeUnverifiedFootnote, renderUnverifiedClaimsFootnote, stripUnverifiedFootnote, type UnverifiedClaim } from '../../digby/platform/unverified-claims';
+import { applyHarnessReceipts } from '../../digby/platform/harness-receipts';
+import { CARRIED_FORWARD_LABEL } from '../../digby/chat-agent/structured-blocks';
 
 const DET_NOTE = [
   '**CanLaw** — dispatched the bench rerun to the GPU lane → results tonight',

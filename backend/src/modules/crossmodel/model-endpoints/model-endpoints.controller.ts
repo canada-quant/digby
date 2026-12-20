@@ -9,15 +9,15 @@ import { Response, NextFunction } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import * as service from './model-endpoints.service';
 import * as rolesService from './model-roles.service';
-import * as decisionModes from '../platform/decision-gate-modes';
-import * as decisionReadiness from '../platform/decision-gate-readiness';
-import * as decisionBackends from '../platform/decision-gate-backends';
-import * as decisionRegistry from '../platform/decision-gate-registry';
-import * as decisionRollout from '../platform/decision-gate-rollout';
-import { decisionSpendByPurpose24h } from '../platform/decision-gate-spend';
+import * as decisionModes from '../../digby/platform/decision-gate-modes';
+import * as decisionReadiness from '../../digby/platform/decision-gate-readiness';
+import * as decisionBackends from '../../digby/platform/decision-gate-backends';
+import * as decisionRegistry from '../../digby/platform/decision-gate-registry';
+import * as decisionRollout from '../../digby/platform/decision-gate-rollout';
+import { decisionSpendByPurpose24h } from '../../digby/platform/decision-gate-spend';
 import { verifyEndpointModel } from './endpoint-verifier';
 import { frontierSeatsAllowed } from './provider-class';
-import { sovereignStrictMode } from '../platform/sovereign-strict';
+import { sovereignStrictMode } from '../../digby/platform/sovereign-strict';
 import logger from '../../../utils/logger';
 
 /** Integration seam (b) (2026-09-26): the decision-modes GET / PUT judge admission
@@ -328,7 +328,7 @@ class ModelEndpointsController {
       const view = await decisionReadiness.getDecisionReadinessView();
       // Lazy: the gate core boots axios + loop-metrics (→ config/env) — loading it
       // at import time would tie every controller consumer to that graph.
-      const { decisionBackendLatchView, typedDecisionLatchView } = await import('../platform/decision-gate');
+      const { decisionBackendLatchView, typedDecisionLatchView } = await import('../../digby/platform/decision-gate');
       res.json({ success: true, data: { ...view, latches: decisionBackendLatchView(), typedDecisionLatched: typedDecisionLatchView() } });
     } catch (error) {
       next(error);
@@ -343,7 +343,7 @@ class ModelEndpointsController {
     if (!requireAdmin(req, res)) return;
     try {
       const spec = typeof req.body?.spec === 'string' ? req.body.spec.trim() : '';
-      const dg = await import('../platform/decision-gate');
+      const dg = await import('../../digby/platform/decision-gate');
       const cleared = spec ? dg.unlatchTypedDecisionSpec(spec) : false;
       if (!spec) dg.clearTypedDecisionLatch();
       dg.clearDecisionBackendCache();
@@ -371,7 +371,7 @@ class ModelEndpointsController {
       const catalog = await listChatModelCatalog({ planHolds: false });
       const [config, effective] = await Promise.all([autoPools.getAutoPoolsConfig(), autoPools.resolveEffectivePools(catalog)]);
       // roster 2026-10-06 C-1: which models automatic picks may choose ('all' | 'open_only') — data for the admin page.
-      const autoPickPolicy = await (await import('../platform/roster-policy')).autoPickPolicy().catch(() => null);
+      const autoPickPolicy = await (await import('../../digby/platform/roster-policy')).autoPickPolicy().catch(() => null);
       res.json({ success: true, data: { config, effective, catalog, roles: autoPools.POOL_ROLES.map(r => ({ role: r, label: autoPools.POOL_LABELS[r], seats: autoPools.POOL_SEATS[r] })), maxModels: autoPools.POOL_MAX_MODELS, disabled: false /* AUTO_POOLS_DISABLED retired 2026-12-05, RSW-1 t38 — pools always follow their stored lists */, autoPickPolicy } });
     } catch (error) {
       next(error);
@@ -403,7 +403,7 @@ class ModelEndpointsController {
       const [council, { listChatModelCatalog }] = await Promise.all([import('./reflection-council.service'), import('./model-catalog')]);
       const catalog = await listChatModelCatalog({ planHolds: false });
       const r = await council.resolveReflectionCouncil(catalog);
-      const { frontierCouncilDisabled, councilMaxPerRun, councilSessionDailyCap } = await import('../coding/frontier-council');
+      const { frontierCouncilDisabled, councilMaxPerRun, councilSessionDailyCap } = await import('../../digby/coding/frontier-council');
       res.json({ success: true, data: {
         config: r.config, candidates: r.candidates, defaults: r.defaults, source: r.source, dropped: r.dropped,
         maxModels: council.REFLECTION_COUNCIL_MAX, disabled: frontierCouncilDisabled(), maxPerRun: councilMaxPerRun(), sessionDailyCap: councilSessionDailyCap(),

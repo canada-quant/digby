@@ -29,7 +29,7 @@
 
 import logger from '../../../utils/logger';
 import prisma from '../../../config/database';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 
 export const LIVE_SESSION_STATUSES: readonly string[] = ['ready', 'running', 'provisioning'];
 
@@ -64,7 +64,7 @@ export async function applySeatsToExistingSessions(opts: { dryRun: boolean; acto
   const dryRun = opts.dryRun !== false;
   const at = new Date().toISOString();
   const errors: string[] = [];
-  const governance = await import('../coding/seat-governance');
+  const governance = await import('../../digby/coding/seat-governance');
   const seat = await governance.resolveCodingSeatModel();
 
   // ── Projects: every leaf settings row that carries a codingModel override. ──

@@ -17,10 +17,10 @@
  */
 
 import { storeGet } from './context-store';
-import { getMergedProjectStoreState } from '../platform/folder-inheritance';
+import { getMergedProjectStoreState } from '../../digby/platform/folder-inheritance';
 import { loadActiveProceduralBlock } from './procedural-learnings.service';
 import { clearWritingStyleCache, loadWritingStyleBlockForChat } from './writing-style-calibration';
-import type { UserCodingMemory, ProjectCodingMemory } from '../coding/coding-memory.service';
+import type { UserCodingMemory, ProjectCodingMemory } from '../../digby/coding/coding-memory.service';
 import type { ProjectContextState } from '../langgraph/types';
 
 const CACHE_TTL_MS = 60_000;

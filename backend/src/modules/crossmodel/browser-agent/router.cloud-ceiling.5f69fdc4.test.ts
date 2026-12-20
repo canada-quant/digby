@@ -16,7 +16,7 @@
  * twice by two hand-kept copies of one predicate drifting apart.
  */
 
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: jest.fn(async () => null),
   decisionMode: jest.fn(() => 'off'),
@@ -73,7 +73,7 @@ jest.mock('./session-browser-client', () => ({
   sessionBrowserAvailable: async () => false,
 }));
 
-import { decide, decisionMode } from '../platform/decision-gate';
+import { decide, decisionMode } from '../../digby/platform/decision-gate';
 import { glmChat, glmConfigured } from './glm-client';
 import { listAgents, selectAgent } from '../imessage/imessage.service';
 import { selectBrowserDriver } from './router';

@@ -43,7 +43,7 @@ import { callMcpTool, mcpBrowserGatewayTarget } from '../mcp-search';
 import { directScreenshotPng } from '../brightdata-direct';
 import { mcpSessions, browserMcpSessionKey } from '../mcp-session';
 import { BrowserAction, BrowserDriver, BrowserInteractionCapability, BrowserObservation, LiveViewFrame } from './types';
-import { webSearchStatus, webSearchProblemSuffix } from '../platform/instance-setup';
+import { webSearchStatus, webSearchProblemSuffix } from '../../digby/platform/instance-setup';
 
 const MAX_CONTENT_CHARS = 8000;   // cap page text fed back to the model per step
 const SCRAPE_TIMEOUT_MS = 45000;  // BrightData scrape can exceed the default 30s

@@ -3,14 +3,14 @@
  * (docs/DYNAMIC_ROSTER_PLAN_2026-10-03.md §5). The ids below are the real
  * registry ids on the prod gateway (llm.example.test, DR1003 readout 2026-10-03).
  */
-jest.mock('../coding/coding-model', () => ({
+jest.mock('../../digby/coding/coding-model', () => ({
   BUILT_IN_CODING_MODEL_IDS: ['glm-5.3', 'deepseek-flash'],
   registryContextChars: (t: number) => Math.round(t * 2),
   resolveProvider: (id: string) => ({ supportsVision: id === 'deepseek-flash', contextChars: 4_000_000, envKey: id === 'glm-5.3' ? 'ZAI_API_KEY' : 'DEEPSEEK_API_KEY' }),
 }));
 // roster 2026-10-06 C-1: listChatModelCatalog reads the store-backed auto-pick policy.
 const mockAutoPickPolicy = jest.fn(async () => 'all');
-jest.mock('../platform/roster-policy', () => ({ __esModule: true, DEFAULT_AUTO_PICK_POLICY: 'all', autoPickPolicy: () => mockAutoPickPolicy() }));
+jest.mock('../../digby/platform/roster-policy', () => ({ __esModule: true, DEFAULT_AUTO_PICK_POLICY: 'all', autoPickPolicy: () => mockAutoPickPolicy() }));
 jest.mock('./model-endpoints.service', () => ({
   __esModule: true,
   isChatCapableEntry: () => true,

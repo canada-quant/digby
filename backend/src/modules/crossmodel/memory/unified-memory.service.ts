@@ -112,7 +112,7 @@ function reportEmbedFailure(r: EmbedRowsResult, ctx: { rows: number; maxChars: n
   } else {
     logger.debug(line);
   }
-  void import('../platform/loop-metrics.service')
+  void import('../../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.UNIFIED_MEMORY_EMBED_FAILED,
       value: nulls,
@@ -433,7 +433,7 @@ function embedBreakerDisabled(): boolean { return process.env.UNIFIED_MEMORY_EMB
 function embedBreakerIsOpen(): boolean { return !embedBreakerDisabled() && embedBreakerOpenUntil > Date.now(); }
 function embedBreakerTrialPending(): boolean { return !embedBreakerDisabled() && embedBreakerOpenUntil > 0 && embedBreakerOpenUntil <= Date.now(); }
 function recordEmbedBreakerTransition(transition: string): void {
-  void import('../platform/loop-metrics.service')
+  void import('../../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.UNIFIED_MEMORY_EMBED_BREAKER,
       meta: { transition, failures: embedBreakerFailures, cooldownMs: embedBreakerCooldownMs, openUntil: embedBreakerOpenUntil || undefined },
@@ -937,7 +937,7 @@ export async function memStore(
         kept.push(r);
       }
       if (deduped) {
-        void import('../platform/loop-metrics.service')
+        void import('../../digby/platform/loop-metrics.service')
           .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
             kind: LOOP_METRIC_KINDS.MEMORY_STORE_DEDUPED,
             sessionId: scope.id, value: deduped, unit: 'rows',
@@ -1355,7 +1355,7 @@ function stampHits(rows: any[]): void {
  *  forget, dynamic import like enforceScopeCap's metric so this module stays
  *  import-light. */
 function recordSearchTiming(timing: Record<string, unknown>): void {
-  void import('../platform/loop-metrics.service')
+  void import('../../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.MEMORY_SEARCH_TIMING,
       value: typeof timing.totalMs === 'number' ? timing.totalMs : undefined,

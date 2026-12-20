@@ -135,7 +135,7 @@ printf '%s\n' \
   SECURITY.md \
   backend/scripts/backfill-coding-transcripts.test.ts \
   backend/scripts/backfill-coding-transcripts.ts \
-  backend/src/modules/crossmodel/coding/transcript-source.ts \
+  backend/src/modules/digby/coding/transcript-source.ts \
   frontend/public/digby-imessage-agent.tar.gz > "$PUBLIST"
 tree "$SBX/exp9" a.txt
 check "the 14 pinned public-only paths are REFUSED one-by-one" "3" "$(rc --export "$SBX/exp9" --public-list "$PUBLIST")"
@@ -154,7 +154,7 @@ check "authorizing all 14 -> SAFE" "0" "$(rc --export "$SBX/exp9" --public-list 
   --authorize-delete SECURITY.md \
   --authorize-delete backend/scripts/backfill-coding-transcripts.test.ts \
   --authorize-delete backend/scripts/backfill-coding-transcripts.ts \
-  --authorize-delete backend/src/modules/crossmodel/coding/transcript-source.ts \
+  --authorize-delete backend/src/modules/digby/coding/transcript-source.ts \
   --authorize-delete frontend/public/digby-imessage-agent.tar.gz)"
 
 echo ""

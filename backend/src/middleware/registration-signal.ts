@@ -79,7 +79,7 @@ export function recordRegistrationAttempt(
   email: unknown,
   outcome: 'created' | 'already_exists' | 'terms_refused',
 ): void {
-  void import('../modules/crossmodel/platform/loop-metrics.service')
+  void import('../modules/digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) =>
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.REGISTRATION_ATTEMPT,
@@ -116,7 +116,7 @@ export function recordRegistrationBlocked(
   email?: unknown,
   quotaReason?: 'quota_exhausted' | 'quota_unavailable',
 ): void {
-  void import('../modules/crossmodel/platform/loop-metrics.service')
+  void import('../modules/digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) =>
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.REGISTRATION_BLOCKED,

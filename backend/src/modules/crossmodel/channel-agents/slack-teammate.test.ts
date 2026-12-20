@@ -35,7 +35,7 @@ jest.mock('../telegram/telegram.controller', () => ({
   },
 }));
 const mockSend: jest.Mock = jest.fn();
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   createChat: async ({ userId, title }: { userId: string; title: string }) => {
     const prisma = require('../../../config/database').default;
@@ -46,7 +46,7 @@ jest.mock('../platform/platform.service', () => ({
 const mockGate: jest.Mock = jest.fn();
 jest.mock('../action-rules/action-gate', () => ({ __esModule: true, evaluateActionRules: (...a: unknown[]) => mockGate(...a) }));
 const mockStage: jest.Mock = jest.fn(async () => ({ confirmationId: 'cf_1', summary: 's', expiresInMinutes: 1, expiresAt: 0 }));
-jest.mock('../platform/pending-confirmations', () => ({ __esModule: true, registerPendingConfirmation: (...a: unknown[]) => mockStage(...a) }));
+jest.mock('../../digby/platform/pending-confirmations', () => ({ __esModule: true, registerPendingConfirmation: (...a: unknown[]) => mockStage(...a) }));
 const mockAxios: jest.Mock = jest.fn();
 jest.mock('axios', () => ({ __esModule: true, default: { post: (...a: unknown[]) => mockAxios(...a) } }));
 

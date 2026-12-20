@@ -103,7 +103,7 @@ export function reportAuthzDenial(req: Request, resource: DeniedResource | null 
     const userId = (req as any)?.user?.id;
     if (typeof userId !== 'string' || !userId.trim()) return;
 
-    void import('../modules/crossmodel/platform/security-incident.service')
+    void import('../modules/digby/platform/security-incident.service')
       .then(({ observeSecurityAttackSignal }) => observeSecurityAttackSignal({
         signal: 'authenticated_burst',
         // The denied resource id — the "what was worked through" axis. The

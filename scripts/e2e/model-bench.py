@@ -110,7 +110,7 @@ QUESTION_SETS = ('corpus', 'tools', 'mixed', 'kinds')
 TOOLS_GROUP = 'tools'
 
 # ── TASK KINDS (2026-10-20) — the job a question asks for ───────────────────
-# The pinned twins of backend/src/modules/crossmodel/platform/task-kind.ts: KINDS == TASK_KINDS (same ORDER) and
+# The pinned twins of backend/src/modules/digby/platform/task-kind.ts: KINDS == TASK_KINDS (same ORDER) and
 # GROUP_KIND == BENCH_GROUP_KIND (every bench-eligible group → exactly one kind). Both the self-test (parsing the TS
 # leaf) and a backend jest test (model-bench-kind-twins.test.ts, parsing THIS file) fail when they drift.
 KINDS = ('writing', 'code', 'analysis', 'lookup', 'advice', 'planning', 'explain')
@@ -313,7 +313,7 @@ LANE_GROUPS = {
 }
 
 
-# ── titles / ids (twins of backend/src/modules/crossmodel/platform/model-bench-scorecard.ts) ─────────────────────
+# ── titles / ids (twins of backend/src/modules/digby/platform/model-bench-scorecard.ts) ─────────────────────
 def valid_run_id(run_id):
     return isinstance(run_id, str) and bool(RUN_ID_RE.match(run_id))
 
@@ -946,7 +946,7 @@ def account_refusal(email, base):
 
 
 # ── self-test (no network) ───────────────────────────────────────────────────
-TASK_KIND_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'backend', 'src', 'modules', 'crossmodel', 'platform', 'task-kind.ts')
+TASK_KIND_TS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'backend', 'src', 'modules', 'digby', 'platform', 'task-kind.ts')
 
 
 def ts_task_kind_twins(path=TASK_KIND_TS):

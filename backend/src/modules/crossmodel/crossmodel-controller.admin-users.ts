@@ -14,7 +14,7 @@ import prisma from '../../config/database';
 // The register password floor — the admin password reset enforces the same rule
 // (goal 6c5459d9). Imported from the validation leaf so the two can never drift.
 import { PASSWORD_MIN_LENGTH } from '../auth/auth.validation';
-import { isProdInstance } from './platform/instance-targets';
+import { isProdInstance } from '../digby/platform/instance-targets';
 
 // Ticket 054daeb7 (2026-10-27): accounts the DEPLOY GATE depends on —
 // deploy-auth-smoke.sh logs in as the canonical user on every wave

@@ -30,7 +30,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 import { canonicalOrigin, chatAllowsSave, deleteSavedLogin, revealSavedLoginSecret, saveLogin } from './saved-logins.service';
-import { decryptValue } from '../coding/credentials.service';
+import { decryptValue } from '../../digby/coding/credentials.service';
 import { TEST_EMAIL, TEST_PASSWORD } from './agt4.testkit';
 
 beforeEach(() => {

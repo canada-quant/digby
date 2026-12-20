@@ -281,7 +281,7 @@ export async function findInvitee(identifier: string): Promise<InviteeRow | null
 /** Notify an invitee in-app (their sidebar refreshes) and by browser push when they have it on. */
 async function notifyInvitee(inviteeId: string, chatId: string): Promise<void> {
   try {
-    const { publishChatListEvent } = await import('../platform/chat-events');
+    const { publishChatListEvent } = await import('../../digby/platform/chat-events');
     publishChatListEvent(inviteeId, { kind: 'chat.shared', chatId });
   } catch { /* the sidebar's poll backstops */ }
   try {
@@ -292,7 +292,7 @@ async function notifyInvitee(inviteeId: string, chatId: string): Promise<void> {
 
 async function notifySharedListChanged(userId: string, chatId: string): Promise<void> {
   try {
-    const { publishChatListEvent } = await import('../platform/chat-events');
+    const { publishChatListEvent } = await import('../../digby/platform/chat-events');
     publishChatListEvent(userId, { kind: 'chat.shared', chatId });
   } catch { /* best-effort */ }
 }

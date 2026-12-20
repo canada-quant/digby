@@ -118,7 +118,7 @@ jest.mock('../../../config/redis', () => ({
 
 let spawnSeq = 0;
 const mockStartCodingSession = jest.fn(async (_opts: any) => ({ id: `lane-2536-${String(++spawnSeq).padStart(4, '0')}-0000-0000000000aa` }));
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   sendChatMessage: jest.fn(async () => ({ queued: true })),
@@ -129,7 +129,7 @@ jest.mock('../platform/platform.service', () => ({
 // (error-handler → config/env) calls process.exit without env vars — mock the
 // boundary (bf656696 harness pattern).
 const mockEmitHookEventSafe = jest.fn(async () => {});
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: (...a: any[]) => mockEmitHookEventSafe(...(a as [])),
 }));

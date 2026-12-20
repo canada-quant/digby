@@ -21,8 +21,8 @@
  *    Account → Admin → Endpoints / Model roles.
  */
 
-import type { ProviderClass as VendorProviderClass } from '../coding/provider-limits';
-import { sovereignStrictMode } from '../platform/sovereign-strict';
+import type { ProviderClass as VendorProviderClass } from '../../digby/coding/provider-limits';
+import { sovereignStrictMode } from '../../digby/platform/sovereign-strict';
 
 export const FRONTIER_API_KEY_ENV_KEYS = [
   'OPENAI_API_KEY',

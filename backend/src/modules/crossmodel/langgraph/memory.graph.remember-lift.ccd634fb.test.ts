@@ -45,7 +45,7 @@ jest.mock('../memory/user-facts.service', () => ({ selectRelevantFacts: jest.fn(
 jest.mock('../memory/episodic.service', () => ({ buildEpisodicBlock: jest.fn() }));
 jest.mock('../memory-relevance', () => ({ filterFactsByRelevance: jest.fn(), isTextRelevantToMessage: jest.fn() }));
 jest.mock('../memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 const mockRecordMemoryMutation: jest.Mock = jest.fn();
 jest.mock('../memory/memory-audit', () => ({
   // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in

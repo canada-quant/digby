@@ -38,7 +38,7 @@
  * generated file never counts), a root docker-compose*.yml, or the Helm chart (charts/digby).
  *
  * A SWITCH is a name ending _DISABLED / _ENABLED / _ENFORCE, or a row of
- * backend/src/modules/crossmodel/platform/switch-registry.ts (read as text here; the registry belongs to the
+ * backend/src/modules/digby/platform/switch-registry.ts (read as text here; the registry belongs to the
  * Fleet lane and this script never writes it).
  *
  * DEAD-CONFIG detection:
@@ -72,7 +72,7 @@ const ROOT = rootArg >= 0 ? path.resolve(args[rootArg + 1]) : path.resolve(HERE,
 
 const REL = {
   backendSrc: 'backend/src',
-  registry: 'backend/src/modules/crossmodel/platform/switch-registry.ts',
+  registry: 'backend/src/modules/digby/platform/switch-registry.ts',
   doc: 'docs/CONFIG_INVENTORY.md',
   allowlist: 'backend/scripts/config-inventory.allowlist.txt',
   envExamples: ['selfhost.env.example', 'backend/.env.example'],

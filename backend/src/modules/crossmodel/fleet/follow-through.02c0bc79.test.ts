@@ -60,7 +60,7 @@ const mockRedis: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn() }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn() }));
 
 import { sweepFollowThrough, FOLLOW_THROUGH_RUN_SLACK_MS } from './follow-through.service';
 

@@ -7,7 +7,7 @@
 
 import fs from 'fs';
 import path from 'path';
-import type { DecisionGateRow } from '../modules/crossmodel/platform/decision-gate-fit';
+import type { DecisionGateRow } from '../modules/digby/platform/decision-gate-fit';
 import { buildExportRecords, parseArgs as parseExportArgs, toJsonl } from './decision-gate-export';
 import { buildCascade, parseArgs as parseCascadeArgs, tempsOfRow } from './decision-gate-cascade';
 

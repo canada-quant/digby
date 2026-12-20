@@ -42,7 +42,7 @@ jest.mock('./langgraph/memory.graph', () => ({
   buildRejectionKeywords: () => new Set<string>(),
   scrubUserContextState: (s: any) => s,
 }));
-jest.mock('./coding/coding-memory.service', () => ({ dreamCodingProjects: jest.fn(async () => 0) }));
+jest.mock('../digby/coding/coding-memory.service', () => ({ dreamCodingProjects: jest.fn(async () => 0) }));
 jest.mock('./memory-relevance', () => ({
   topicalTokens: (t: string) => String(t).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4),
 }));

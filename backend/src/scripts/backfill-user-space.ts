@@ -16,7 +16,7 @@
 
 import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import prisma from '../config/database';
-import { ensureUserSpace } from '../modules/crossmodel/platform/user-space.service';
+import { ensureUserSpace } from '../modules/digby/platform/user-space.service';
 
 const APPLY = process.argv.includes('--apply');
 

@@ -21,8 +21,8 @@ import {
   redactGuardChromeCheckpoint,
   redactGuardChromeMessage,
 } from './guard-chrome-redact';
-import { placeUnverifiedFootnote, renderUnverifiedClaimsFootnote } from './platform/unverified-claims';
-import { NO_ACTION_TOOL_NOTE } from './chat-agent/no-action-note';
+import { placeUnverifiedFootnote, renderUnverifiedClaimsFootnote } from '../digby/platform/unverified-claims';
+import { NO_ACTION_TOOL_NOTE } from '../digby/chat-agent/no-action-note';
 
 /** HARNESS-RECEIPTS-AND-CLAIMS (2026-10-20): the ONE neutral, ADVISORY line a stripped unverified trailer leaves behind. */
 const signal = (n: number, types: string): string =>

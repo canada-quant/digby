@@ -43,8 +43,8 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 // The two seams these tests need to fail on demand.
 jest.mock('./document-generator', () => ({
@@ -157,7 +157,7 @@ describe('tool error envelope (audit finding 5)', () => {
    * pinned end-to-end here rather than only at the predicate.
    */
   it('a structured tool-failure result is never cached as a successful read', async () => {
-    const { RunReadCache } = require('./coding/run-read-cache');
+    const { RunReadCache } = require('../digby/coding/run-read-cache');
     mockRunBrowser.mockRejectedValueOnce(new Error('Request failed with status code 500'));
     const out = await new ToolCache('u1').getOrExecute('browser_task', { task: 'open example.com' });
     expect(out.startsWith('[tool_error code=unknown retryable=false]')).toBe(true);

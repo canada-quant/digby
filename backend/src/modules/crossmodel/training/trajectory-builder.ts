@@ -25,7 +25,7 @@
 import { runCheck, type TrialOutcome } from '../evals/trajectory/graders';
 import type { CapturedCall } from '../evals/trajectory/fixtures';
 import type { GraderSpec, RecordedTurn, TrajectoryCase } from '../evals/trajectory/types';
-import { answerKeyCanaryMatch } from '../coding/answer-key-guard';
+import { answerKeyCanaryMatch } from '../../digby/coding/answer-key-guard';
 import {
   TRAJECTORY_SCHEMA_VERSION, computeReward,
   type AssistantStep, type DurableRunKind, type RewardLabel, type TrajectoryLine, type TrajectoryStep,

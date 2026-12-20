@@ -45,13 +45,13 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 // Adoption ladder (tt-rd audit 2026-09-27): the card reads it DYNAMICALLY for
 // the KPI row's experiments-without-adoption counter — mocked at the boundary.
 const mockLoadAdoptionLadders: jest.Mock = jest.fn(async () => new Map());
-jest.mock('../platform/adoption-ladder', () => ({ __esModule: true, loadAdoptionLadders: (...a: any[]) => mockLoadAdoptionLadders(...a) }));
+jest.mock('../../digby/platform/adoption-ladder', () => ({ __esModule: true, loadAdoptionLadders: (...a: any[]) => mockLoadAdoptionLadders(...a) }));
 
 // loop-metrics boundary — constants stay real, the write is captured.
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 

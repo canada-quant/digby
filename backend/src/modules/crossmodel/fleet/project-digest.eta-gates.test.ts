@@ -51,7 +51,7 @@ jest.mock('../../../utils/logger', () => ({
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../utils/utility-llm', () => ({ utilityChat: jest.fn() }));
 jest.mock('./fleet.service', () => ({ getSidebarHiddenFleetArtifacts: jest.fn() }));
-jest.mock('../platform/loop-metrics.service', () => ({ recordLoopMetric: jest.fn() }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ recordLoopMetric: jest.fn() }));
 
 import {
   DEPS_BLOCK_STALE_MS,
@@ -487,7 +487,7 @@ describe('doctrine: both progressNote params carry the held-per-note sentence, a
   const sentence = 'A note that LEADS with HOLD / HELD / BLOCKED / ON HOLD renders the goal as held-per-note on the Pulse (no estimate): lead with that marker only for a hold the owner set in their own words — never a lane-set gate or a bench verdict — and write lifted / resumed once it is over (the marker is then ignored).';
 
   it('goal_update and todo_update progressNote descriptions both carry the sentence verbatim', () => {
-    const src = fs.readFileSync(path.join(__dirname, '..', 'platform', 'platform-tools.ts'), 'utf8');
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'digby', 'platform', 'platform-tools.ts'), 'utf8');
     expect(src.split(sentence).length - 1).toBe(2);
     // …and each sits on a progressNote param line (not stray prose).
     const lines = src.split('\n').filter((l) => l.includes(sentence));

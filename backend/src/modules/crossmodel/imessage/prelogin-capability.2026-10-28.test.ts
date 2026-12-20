@@ -220,8 +220,8 @@ describe('wire parity — `locked` means the same thing on both agents', () => {
 
 describe('every carrier actually reads the capability', () => {
   it('get_account_overview device rows carry `prelogin`', () => {
-    const src = SRC(join('backend', 'src', 'modules', 'crossmodel', 'platform', 'account-tools.ts'));
-    expect(src).toMatch(/import \{[^}]*preloginInputFor[^}]*\} from '\.\.\/imessage\/prelogin-capability'/);
+    const src = SRC(join('backend', 'src', 'modules', 'digby', 'platform', 'account-tools.ts'));
+    expect(src).toMatch(/import \{[^}]*preloginInputFor[^}]*\} from '\.\.\/\.\.\/crossmodel\/imessage\/prelogin-capability'/);
     expect(src).toMatch(/prelogin: preloginInputFor\(/);
   });
 

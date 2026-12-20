@@ -47,11 +47,11 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { userPreferences: { findUnique: jest.fn(async () => null) } },
 }));
-jest.mock('../coding/coding-data.service', () => ({ __esModule: true, resolveOneCodingPick: jest.fn(async () => null) }));
+jest.mock('../../digby/coding/coding-data.service', () => ({ __esModule: true, resolveOneCodingPick: jest.fn(async () => null) }));
 const mockResolveProviderForRun = jest.fn();
-jest.mock('../coding/coding-model', () => ({
+jest.mock('../../digby/coding/coding-model', () => ({
   __esModule: true,
-  ...jest.requireActual('../coding/coding-model'),
+  ...jest.requireActual('../../digby/coding/coding-model'),
   resolveProviderForRun: (...a: any[]) => mockResolveProviderForRun(...a),
   seatServability: jest.fn(async () => ({ reason: null })),
 }));
@@ -59,9 +59,9 @@ jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn(), get: j
 
 import axios from 'axios';
 import { testModelRole } from './model-roles.service';
-import { registerRunToolSchemas, __resetRunToolSchemasForTests } from '../coding/run-tools-registry';
-import { __resetReasoningEffortLatchForTests } from '../coding/coding-model';
-import { __resetLearnedToolLimitsForTests } from '../coding/provider-limits';
+import { registerRunToolSchemas, __resetRunToolSchemasForTests } from '../../digby/coding/run-tools-registry';
+import { __resetReasoningEffortLatchForTests } from '../../digby/coding/coding-model';
+import { __resetLearnedToolLimitsForTests } from '../../digby/coding/provider-limits';
 
 const mockPost = (axios as any).post as jest.Mock;
 

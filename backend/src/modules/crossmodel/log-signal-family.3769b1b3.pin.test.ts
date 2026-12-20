@@ -156,18 +156,18 @@ describe('3769b1b3 family — F2: llm-exampleorg is OUR gateway, so external is 
     // scripts/publish/scan-public-tree.sh leg F. So the fact is sourced from
     // shipped sources only: helper-seat.ts states it directly, and
     // coding-model.ts carries the custom-endpoint label test.
-    const helperSeat = read('./coding/helper-seat.ts');
+    const helperSeat = read('../digby/coding/helper-seat.ts');
     expect(helperSeat).toContain('GATEWAY_LEVEL_5XX');
     expect(helperSeat).toContain('is the GATEWAY failing');
     // A custom endpoint is identified by this label — the same predicate the
     // runtime uses to decide "this is a custom endpoint", so a 5xx from it is
     // the gateway's, not an independent vendor's.
-    const codingModel = read('./coding/coding-model.ts');
+    const codingModel = read('../digby/coding/coding-model.ts');
     expect(codingModel).toContain("endsWith('(custom endpoint)')");
   });
 
   it('F5: the gateway set excludes 500 — a 5xx regex would over-tag', () => {
-    const helperSeat = read('./coding/helper-seat.ts');
+    const helperSeat = read('../digby/coding/helper-seat.ts');
     expect(helperSeat).toContain('GATEWAY_LEVEL_5XX: ReadonlySet<number> = new Set([502, 503, 504])');
     // 500 is documented as staying with the loop's own lanes.
     expect(helperSeat).toContain('failures (429, 500, billing, unreachable)');
@@ -176,7 +176,7 @@ describe('3769b1b3 family — F2: llm-exampleorg is OUR gateway, so external is 
 
 describe('3769b1b3 family — F3: the durable row is written AFTER the warn', () => {
   it('noteSeatFallback follows agentWarn in the failover branch (order pin)', () => {
-    const src = read('./coding/agent.ts');
+    const src = read('../digby/coding/agent.ts');
     const warnAt = src.indexOf('rejected the turn (${leadHttp})');
     expect(warnAt).toBeGreaterThan(0);
     // The recoverable durable row for this failover, after the warn.
@@ -197,7 +197,7 @@ describe('3769b1b3 family — all SIX emit sites stay untagged (recall guard)', 
   });
 
   it('d0f0fb93 — the lead-seat rejection carries NO logClass (blocked by F1/F2/F3/F5)', () => {
-    const src = read('./coding/agent.ts');
+    const src = read('../digby/coding/agent.ts');
     const at = src.indexOf('rejected the turn (${leadHttp})');
     expect(at).toBeGreaterThan(0);
     const openAt = src.lastIndexOf('agentWarn(`', at);
@@ -220,7 +220,7 @@ describe('3769b1b3 family — all SIX emit sites stay untagged (recall guard)', 
   });
 
   it('e35f9985 — the action-verifier drop keeps its warn + prose account', () => {
-    const src = read('./platform/action-verifier.ts');
+    const src = read('../digby/platform/action-verifier.ts');
     expect(src).toContain('narrating THIRD-PARTY lane status');
     expect(src).toContain("source: 'action-verifier'");
     expect(src).not.toContain('logExternal(`action-verifier: dropped');

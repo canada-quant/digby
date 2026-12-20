@@ -69,8 +69,8 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 // The image provider leaf — the defect happened AFTER the paid call succeeded,
 // so the replay must reach persistence exactly as production did.
@@ -88,7 +88,7 @@ const mockRedis = {
   expire: jest.fn(async () => 1),
 };
 jest.mock('../../config/redis', () => ({ __esModule: true, default: mockRedis }));
-jest.mock('./platform/rate-slots', () => ({
+jest.mock('../digby/platform/rate-slots', () => ({
   __esModule: true,
   HOUR_KEY_TTL: 2 * 3600,
   DAY_KEY_TTL: 2 * 86_400,
@@ -99,7 +99,7 @@ jest.mock('./platform/rate-slots', () => ({
 }), { virtual: true });
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { IMAGE_GENERATION: 'image_generation' },

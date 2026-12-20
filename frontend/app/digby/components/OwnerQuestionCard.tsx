@@ -93,7 +93,7 @@ export default function OwnerQuestionCard({
   // carries priorReplyFold the card renders it as its own block (never
   // clamped away by the rail's 3-line preview) and strips it from the body.
   // Ticket 913339d7 (review obs 7): BYTE-PARITY TWIN of
-  // backend/src/modules/crossmodel/platform/owner-questions.ts
+  // backend/src/modules/digby/platform/owner-questions.ts
   // REPLACED_REPLY_MARK ('\n\n↩ FROM YOUR EARLIER REPLY —'). No frontend→
   // backend import path exists in this repo (frontend/tsconfig.json maps
   // only '@/*'), so the mark is duplicated here deliberately — the same

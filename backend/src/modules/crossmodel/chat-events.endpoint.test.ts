@@ -50,14 +50,14 @@ jest.mock('../../utils/logger', () => ({
 import cookieParser from 'cookie-parser';
 import { authenticate, optionalAuthenticate } from '../../middleware/auth';
 import crossmodelOpenRoutes from './crossmodel-open.routes';
-import { publishChatListEvent, __resetChatEventsForTest } from './platform/chat-events';
+import { publishChatListEvent, __resetChatEventsForTest } from '../digby/platform/chat-events';
 
 // Controller-level pin for the includeArchived seam (review B1/D: the param
 // had ZERO coverage — an inert chain passes every other test). The /chats/changes
 // controller method lives behind the app-level guard; mounted here directly
 // with authenticate (the real posture) so the query string → archivedAny
 // service call is pinned end-to-end at the HTTP layer.
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   listChats: jest.fn(async (opts: any) => ({
     chats: [{ id: 'chat-archived-now', archivedAt: '2026-10-07T17:00:00.000Z' }],
@@ -65,7 +65,7 @@ jest.mock('./platform/platform.service', () => ({
     archivedAnyRequested: !!opts.archivedAny, // the observable the test asserts
   })),
 }));
-import * as platformService from './platform/platform.service';
+import * as platformService from '../digby/platform/platform.service';
 
 /** Mount the open router exactly as app.ts does (before the app-level guard). */
 function buildApp(): Express {

@@ -21,11 +21,11 @@ import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
-import type { DecisionGateRow } from '../modules/crossmodel/platform/decision-gate-fit';
+import type { DecisionGateRow } from '../modules/digby/platform/decision-gate-fit';
 import {
   CASCADE_ALPHA_DEFAULT, CASCADE_DELTA_DEFAULT, CASCADE_MARGIN_DEFAULT, cascadeCurve, formatCascadeTable, pairCascadeRows,
   type CascadeCurve,
-} from '../modules/crossmodel/platform/decision-gate-cascade';
+} from '../modules/digby/platform/decision-gate-cascade';
 
 export interface CascadeArgs { days: number; purpose: string | null; first: string | null; margin: number; alpha: number; delta: number; json: boolean; temps: boolean }
 

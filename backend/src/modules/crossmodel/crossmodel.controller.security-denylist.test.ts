@@ -64,7 +64,7 @@ jest.mock('./org/audit-log', () => ({
 // admin-security controller test uses; none of them is exercised here.
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async () => null) }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null) }));
@@ -73,7 +73,7 @@ jest.mock('./langgraph/memory.graph', () => ({ __esModule: true, updateContextAs
 jest.mock('./integrations/qwen-kid.integration', () => ({ __esModule: true, streamKidResponse: jest.fn(), generateKidStatus: jest.fn() }));
 jest.mock('./mcp-search', () => ({ __esModule: true, searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ __esModule: true, runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: jest.fn(), mapAttachmentForAgent: jest.fn(),
   chatWriteAccessGranted: jest.fn(), chatReadAccessGranted: jest.fn(), streamAccessDeniedError: jest.fn(),
 }));
@@ -85,12 +85,12 @@ jest.mock('./rate-limit.service', () => ({
   checkDeepResearchQuota: jest.fn(), reserveDeepResearchQuota: jest.fn(), getDeepResearchDailyLimit: jest.fn(),
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
-jest.mock('./coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
+jest.mock('../digby/coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
 jest.mock('../auth/auth.service', () => ({ __esModule: true, default: {}, purgeUserAccount: jest.fn(async () => undefined) }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   queryLoopMetrics: jest.fn(), summarizeLoopMetrics: jest.fn(), recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: {},
 }));

@@ -42,7 +42,7 @@ import { cleanDate, cleanText, normalizeResults } from './http';
 import { searxngSearchUrl } from './searxng';
 import { BRAVE_NEWS_SEARCH_URL, BRAVE_WEB_SEARCH_URL } from './brave';
 import { KAGI_SEARCH_URL } from './kagi';
-import { lastSearchProviderFailure, clearSearchProviderFailure } from '../platform/search-config-state';
+import { lastSearchProviderFailure, clearSearchProviderFailure } from '../../digby/platform/search-config-state';
 import { serpCarriesOrganic, serpErrorCodeLabel, altProviderFailureText, serpBackendFailedSummary, isAltProviderError } from '../serp-provider-guard';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = { 'content-type': 'application/json' }) =>

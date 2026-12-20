@@ -207,10 +207,10 @@ describe('SEC-6 and ENG-17', () => {
 
 describe('registration', () => {
   it('chat lead only (CHAT_ORCH_TOOLS + the coding exclusion), lazily executed, offered through workFilesToolOffered', () => {
-    const agent = require('fs').readFileSync(require('path').join(__dirname, '..', 'coding', 'agent.ts'), 'utf8');
+    const agent = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'digby', 'coding', 'agent.ts'), 'utf8');
     expect(agent).toMatch(/\.\.\.WORK_FILES_TOOL_NAMES,\s*\n\s*\.\.\.INTEGRATION_TOOL_NAMES/);
     expect(agent).toMatch(/CODING_EXCLUDED_TOOLS = new Set\(\[[^\]]*\.\.\.WORK_FILES_TOOL_NAMES\]\)/);
-    expect(agent).toContain("await import('../work-sync/work-files-tool')");
+    expect(agent).toContain("await import('../../crossmodel/work-sync/work-files-tool')");
     expect(agent).toContain('requesterUserId: ctx.requesterUserId ?? null');
     expect(agent).toContain('teamIdentity: ctx.teamIdentity ?? null');
   });

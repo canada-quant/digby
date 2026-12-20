@@ -57,7 +57,7 @@ import {
   gradeFrame,
   harnessFactsAddendum,
 } from "./computer-loop";
-import { platformPlaybookBlock } from "../chat-agent/capability-doctrine";
+import { platformPlaybookBlock } from "../../digby/chat-agent/capability-doctrine";
 import { agentBroker } from "../imessage/agent-link";
 import { listAgents, isOnline } from "../imessage/imessage.service";
 import { visionChat, visionConfigured } from "./vision-client";

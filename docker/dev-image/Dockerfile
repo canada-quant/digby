@@ -2,7 +2,7 @@
 #
 # Optional: point the backend at this via CODING_DEV_IMAGE to skip the
 # boot-time `curl | sh` tailscale install (and the netcat apt round-trip).
-# The boot script (backend/src/modules/crossmodel/coding/dev-container.service.ts
+# The boot script (backend/src/modules/digby/coding/dev-container.service.ts
 # bootScript()) guards both installs with `command -v`, so on this image it
 # skips straight to starting tailscaled. Without CODING_DEV_IMAGE everything
 # still works on plain node:20 — first boot just installs at runtime.

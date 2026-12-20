@@ -13,7 +13,7 @@ jest.mock('./brightdata-direct', () => ({
   directBrightDataAvailable: () => true,
 }));
 jest.mock('./pdf-extract', () => ({ extractPdfText: jest.fn() }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { WEB_FETCH_PATH: 'web_fetch_path' },

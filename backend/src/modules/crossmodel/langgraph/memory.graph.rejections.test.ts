@@ -77,7 +77,7 @@ jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 const mockRecordMemoryMutation: jest.Mock = jest.fn();
 const mockRecordExtractionOutcome: jest.Mock = jest.fn();
 jest.mock('../memory/memory-audit', () => ({
@@ -385,7 +385,7 @@ describe('getEnrichedContext — 2026-09-14 read-path incident: a malformed stor
 });
 
 describe('getEnrichedContext — skipProjectState (2026-10-20: a plain user-space chat reads no shared project state)', () => {
-  const { getMergedProjectStoreState } = jest.requireMock('../platform/folder-inheritance') as { getMergedProjectStoreState: jest.Mock };
+  const { getMergedProjectStoreState } = jest.requireMock('../../digby/platform/folder-inheritance') as { getMergedProjectStoreState: jest.Mock };
   const STATE = { summary: 'Happy Tails dog walking', recentDecisions: ['Logo is teal + orange'], entities: {}, openItems: [], lastUpdated: '' };
   beforeEach(() => {
     mockSelectRelevantFacts.mockResolvedValue({ relevant: {}, withheldCount: 0, recallBypass: false, semantic: false });

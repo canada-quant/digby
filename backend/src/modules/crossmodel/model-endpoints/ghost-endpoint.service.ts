@@ -32,7 +32,7 @@
 
 import { AppError } from '../../../middleware/error-handler';
 import { storeGet, storePut } from '../memory/context-store';
-import { ghostModeDisabled } from '../chat-agent/ghost-runtime';
+import { ghostModeDisabled } from '../../digby/chat-agent/ghost-runtime';
 import type { ModelCard } from './model-catalog';
 
 const STORE_NS = ['instance', 'model-roles'];

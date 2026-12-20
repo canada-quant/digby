@@ -145,7 +145,7 @@ function verCtxOf(row: VerifierRow): VerificationCtx {
 /** Record one telemetry row — fire-and-forget, never blocks a ruling. */
 async function recordVerifierMetric(meta: Record<string, unknown>): Promise<void> {
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../../digby/platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.TICKET_POSTDEPLOY_VERIFIER, meta });
   } catch { /* telemetry never blocks */ }
 }
@@ -487,7 +487,7 @@ async function closeVacuous(row: VerifierRow, ver: VerificationCtx, metric: Acce
   }, `[post-deploy verifier (6665fff6 + acceptance baseline)]: DONE (not deployed_verified) — ${liveDetail}, but the acceptance metric (${metric.probe} ${metric.operator} ${metric.target} over ${metric.windowHours}h) cannot prove the fix: ${reason}. ${bar}; no post-deploy measurement was taken.`);
   await recordVerifierMetric({ ticketId: row.id.slice(0, 8), verdict: 'done_vacuous', probe: metric.probe, reason: reason.slice(0, 120) });
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../../digby/platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.ACCEPTANCE_METRIC_BASELINE, meta: { phase: 'verifier', ticketId: row.id.slice(0, 8), probe: metric.probe, operator: metric.operator, target: metric.target, vacuous: true, reason: reason.slice(0, 120) } });
   } catch { /* telemetry never blocks */ }
   return 'done_vacuous';

@@ -41,7 +41,7 @@ jest.mock('../../../utils/logger', () => ({
 // isAdminViewer also honours the owner-email fallback on production, and a copy
 // that omits it would stay green while the owner got a 403 in prod.
 // Only the module's env-dependent dependency is stubbed; the predicate is real.
-jest.mock('../platform/instance-targets', () => ({
+jest.mock('../../digby/platform/instance-targets', () => ({
   __esModule: true,
   isProdInstance: () => false, // self-host posture: ADMIN role is the only authority
 }));

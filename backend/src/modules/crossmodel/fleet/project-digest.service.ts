@@ -35,11 +35,11 @@ import logger from '../../../utils/logger';
 import { utilityChat } from '../../../utils/utility-llm';
 import { getSidebarHiddenFleetArtifacts } from './fleet.service';
 import { CRON_LEASE_MS } from '../cron.service';
-import { isHarnessErrorNote } from '../coding/harness-error-notes';
-import { progressNoteForDisplay, progressNoteLead } from '../platform/progress-note';
+import { isHarnessErrorNote } from '../../digby/coding/harness-error-notes';
+import { progressNoteForDisplay, progressNoteLead } from '../../digby/platform/progress-note';
 import { isSupervisorOwnVoice } from './supervisor-own-voice';
 // GOAL-UNPLANNED (architecture review #6, 2026-10-20): pure leaf — no config/redis.
-import { goalUnplannedSignalDisabled } from '../platform/goal-unplanned';
+import { goalUnplannedSignalDisabled } from '../../digby/platform/goal-unplanned';
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
 
@@ -828,8 +828,8 @@ const PARKED_BLOCK_RE = /\b(owner[\s-]*(directive|pause)|retained for history|wi
 // waited on renders in the digest ONLY when an OPEN owner_questions (oq_) row
 // backs it; a prose owner-wait nobody can answer is dropped (+ one
 // `owner_wait_line_dropped` metric).
-export { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE } from '../platform/owner-questions';
-import { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE, isCounterQuestionRow } from '../platform/owner-questions';
+export { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE } from '../../digby/platform/owner-questions';
+import { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE, isCounterQuestionRow } from '../../digby/platform/owner-questions';
 // '[deps]' == DEPS_BLOCK_PREFIX in platform/goals.service.ts — inlined here:
 // importing goals.service pulls the env-validation chain into the test env.
 // Case-insensitive to match the attention-watchdog's /^\[deps\]/i.
@@ -1170,7 +1170,7 @@ const PROGRAM_STATE_REL_PATH = '.digby/rules/00-current-state.md';
  */
 export async function readProgramState(projectId: string): Promise<string | null> {
   try {
-    const [ws, fsMod] = await Promise.all([import('../coding/workspace.service'), import('fs/promises')]);
+    const [ws, fsMod] = await Promise.all([import('../../digby/coding/workspace.service'), import('fs/promises')]);
     const mirror = ws.repoMirrorPath(projectId);
     try {
       await fsMod.access(mirror);
@@ -1491,7 +1491,7 @@ async function digestBucket(opts: {
         ?? (inline && answeredOq.has(inline) ? inline : null);
       if (answeredId) {
         try {
-          const { recordLoopMetric } = await import('../platform/loop-metrics.service');
+          const { recordLoopMetric } = await import('../../digby/platform/loop-metrics.service');
           recordLoopMetric({ kind: 'stale_gate', meta: { surface: 'project_digest', entity, id: rowId.slice(0, 8), oqId: answeredId.slice(0, 11), oqStatus: 'answered' } });
         } catch { /* telemetry never blocks */ }
         const answer = String(answeredOq.get(answeredId)?.answer ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -1503,7 +1503,7 @@ async function digestBucket(opts: {
       }
       // N10: an owner-wait line with no open oq id is counted…
       try {
-        const { recordLoopMetric } = await import('../platform/loop-metrics.service');
+        const { recordLoopMetric } = await import('../../digby/platform/loop-metrics.service');
         recordLoopMetric({ kind: 'owner_wait_line_dropped', meta: { itemKind: base.kind, id: rowId, projectId: projectId ?? 'ungrouped' } });
       } catch { /* telemetry never blocks */ }
       // …and (CanLaw stall 2026-09-15) no longer silently dropped. The lane
@@ -1517,7 +1517,7 @@ async function digestBucket(opts: {
       // The lane-written reason is NOT quoted back to the owner (it is the
       // laundered phrase itself); the wake carries it to the lane.
       try {
-        const { noteUnbackedOwnerWaitClaim } = await import('../platform/goals.service');
+        const { noteUnbackedOwnerWaitClaim } = await import('../../digby/platform/goals.service');
         await noteUnbackedOwnerWaitClaim({
           userId, entity, id: rowId, title: base.title,
           blockedReason: row.blockedReason ?? null,
@@ -1541,7 +1541,7 @@ async function digestBucket(opts: {
     // application instead of an open wait. Same hourly seam as the 72h re-push.
     if (oqRow) {
       try {
-        const { applyDefaultAnswerIfDue } = await import('../platform/owner-questions');
+        const { applyDefaultAnswerIfDue } = await import('../../digby/platform/owner-questions');
         if (await applyDefaultAnswerIfDue(oqRow, now)) {
           attentionItems.push({
             ...base,
@@ -1558,7 +1558,7 @@ async function digestBucket(opts: {
     // 72h escalation (S2a): re-push the Telegram DM once per question per day.
     if (oqRow && ageMs >= 72 * 60 * 60 * 1000) {
       try {
-        const { repushOwnerQuestionReminder } = await import('../platform/owner-questions');
+        const { repushOwnerQuestionReminder } = await import('../../digby/platform/owner-questions');
         await repushOwnerQuestionReminder(oqRow, days);
       } catch (err: any) {
         logger.warn(`project-digest: 72h owner-wait re-push failed (non-fatal): ${err?.message ?? err}`);
@@ -1599,7 +1599,7 @@ async function digestBucket(opts: {
   const redisProbeChatIds = [...liveRunChatIds].filter((id) => !durableFlagged.has(id));
   if (redisProbeChatIds.length > 0) {
     try {
-      const { getSessionAttention } = await import('../coding/session-run-lock');
+      const { getSessionAttention } = await import('../../digby/coding/session-run-lock');
       for (const chatId of redisProbeChatIds) {
         const attention = await getSessionAttention(chatId).catch(() => ({ approvals: [] as string[], questions: [] as string[] }));
         const hasApprovals = attention.approvals.length > 0;
@@ -1720,7 +1720,7 @@ async function digestBucket(opts: {
   );
   if (filingCandidates.length > 0) {
     try {
-      const { maybeFileStoppedScheduleDecision } = await import('../coding/stopped-schedule-alert');
+      const { maybeFileStoppedScheduleDecision } = await import('../../digby/coding/stopped-schedule-alert');
       for (const s of filingCandidates) {
         const cause = s.lastStatus === 'cancelled' ? 'cancelled' as const : 'expired' as const;
         await maybeFileStoppedScheduleDecision(s.id, cause).catch(() => {});

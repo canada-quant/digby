@@ -105,13 +105,13 @@ describe('errorHandler level taxonomy', () => {
 });
 
 // ── Telemetry-noise audit (PE-04 / PE-18 + the token-in-url finding) ─────────
-jest.mock('../modules/crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../modules/digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { AUTH_LOGIN_FAILED: 'auth_login_failed' },
 }));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { recordLoopMetric } = require('../modules/crossmodel/platform/loop-metrics.service');
+const { recordLoopMetric } = require('../modules/digby/platform/loop-metrics.service');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { ZodError } = require('zod');
 // eslint-disable-next-line @typescript-eslint/no-var-requires

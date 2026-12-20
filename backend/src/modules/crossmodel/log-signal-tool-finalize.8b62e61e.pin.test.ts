@@ -60,8 +60,8 @@ jest.mock('../../config/redis', () => ({
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { diagnoseToolCallFinalize } from './coding/tool-arguments';
-import { finalizeVerdictSummary } from './coding/tool-call-finalize-meta';
+import { diagnoseToolCallFinalize } from '../digby/coding/tool-arguments';
+import { finalizeVerdictSummary } from '../digby/coding/tool-call-finalize-meta';
 import { FINGERPRINT_MAX_LEN, normalizeLogMessage } from './fleet/log-signal-sweep.service';
 
 const BACKEND_SRC = path.resolve(__dirname, '../..');
@@ -124,7 +124,7 @@ describe('8b62e61e — the tool-call finalize diagnosis is a documented sibling 
   });
 
   it('the emit site still renders through finalizeVerdictSummary at warn, on the fingerprint wording', () => {
-    const src = read('modules/crossmodel/coding/coding-model.ts');
+    const src = read('modules/digby/coding/coding-model.ts');
     // The one diagnostic that separates an output-cap cut from a severed head
     // — never "fix" it into silence.
     expect(src).toContain('GATEWAY-OR-OURS ${finalizeVerdictSummary(');
@@ -135,7 +135,7 @@ describe('8b62e61e — the tool-call finalize diagnosis is a documented sibling 
   });
 
   it('the durable TOOL_CALL_FINALIZE metric row survives alongside the warn (measurable, not just logged)', () => {
-    const src = read('modules/crossmodel/coding/coding-model.ts');
+    const src = read('modules/digby/coding/coding-model.ts');
     expect(src).toContain('LOOP_METRIC_KINDS.TOOL_CALL_FINALIZE');
     expect(src).toContain('recordLoopMetric({');
   });
@@ -143,7 +143,7 @@ describe('8b62e61e — the tool-call finalize diagnosis is a documented sibling 
   it('volume is BOUNDED per attempt — the settled guard makes one diagnostic per failed finalize', () => {
     // A retry STORM would emit N rows per turn. `finish()` is settled-guarded,
     // and it is the only path to this warn.
-    const src = read('modules/crossmodel/coding/coding-model.ts');
+    const src = read('modules/digby/coding/coding-model.ts');
     expect(src).toContain('if (settled) return; // stream.destroy() fires end/close/error — resolve once');
     // Every terminal stream event funnels into the SAME guarded finish().
     expect(src).toContain('stream.on(');

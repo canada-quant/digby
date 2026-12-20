@@ -266,11 +266,11 @@ describe('compute depth cannot bypass the reservation', () => {
     // The web SSE send (SEC-10, 2026-11-20: streamQuery moved — a pure move — to crossmodel-controller.stream-query.ts).
     seam(path.join('crossmodel', 'crossmodel-controller.stream-query.ts'), 'guardOrgSend(userId)', 'const runKey = await startDetachedChatRun(');
     // The REST / agent-token seam.
-    seam(path.join('crossmodel', 'platform', 'platform.service.ts'), 'guardOrgSend(userId)', 'const started = await startDetachedChatRun(');
+    seam(path.join('digby', 'platform', 'platform.service.ts'), 'guardOrgSend(userId)', 'const started = await startDetachedChatRun(');
 
     // And the plan that escalates cost is decided INSIDE the run, after the run
     // entry — so no rung can be selected before the reservation is paid.
-    const svc = fs.readFileSync(path.join(root, 'crossmodel', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
+    const svc = fs.readFileSync(path.join(root, 'digby', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
     const runEntry = svc.indexOf('export async function startDetachedChatRun');
     const plan = svc.indexOf('decideComputePlan(');
     expect(runEntry).toBeGreaterThan(-1);
@@ -295,7 +295,7 @@ describe('compute depth cannot bypass the reservation', () => {
   it('(c) a machine wake is metered too — schedules/hooks cannot dodge the cap', () => {
     // Without this, a free-tier tenant could schedule its way past the limit.
     const svc = fs.readFileSync(
-      path.join(__dirname, '..', 'chat-agent', 'chat-agent.service.ts'), 'utf8',
+      path.join(__dirname, '..', '..', 'digby', 'chat-agent', 'chat-agent.service.ts'), 'utf8',
     );
     const guardAt = svc.indexOf('guardOrgSend(args.userId)');
     const gatedOn = svc.lastIndexOf('if (machineTriggered && args.userId)', guardAt);

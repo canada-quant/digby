@@ -27,17 +27,17 @@ jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrism
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(async () => null), webToolsDegraded: jest.fn(() => false) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
-jest.mock('./platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation', TOOL_CALL_FINALIZE: 'tool_call_finalize' } }));
-jest.mock('./coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
-jest.mock('./coding/container.service', () => {
-  const actual = jest.requireActual('./coding/container.service');
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation', TOOL_CALL_FINALIZE: 'tool_call_finalize' } }));
+jest.mock('../digby/coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
+jest.mock('../digby/coding/container.service', () => {
+  const actual = jest.requireActual('../digby/coding/container.service');
   return { ...actual, isDockerAvailable: jest.fn(async () => true), isContainerMode: () => true };
 });
 
 import { ToolCache, TOOL_DEFINITIONS } from './tool-executor';
-import { __setChatPythonDockerRunnerForTest, __resetChatPythonSandboxForTest, type DockerRunResult, type DockerRunOptions } from './coding/chat-python-sandbox';
+import { __setChatPythonDockerRunnerForTest, __resetChatPythonSandboxForTest, type DockerRunResult, type DockerRunOptions } from '../digby/coding/chat-python-sandbox';
 import { __resetCodeInterpreterForTest, PYTHON_OUTPUT_MARKER } from './code-interpreter';
 
 const CHAT = 'c0ffee00-0000-4000-8000-0000000000aa';

@@ -14,9 +14,9 @@ jest.mock('../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
 import { killSwitchOn } from './kill-switch';
-import { displayParentNestingDisabled } from '../modules/crossmodel/platform/display-parent';
-import { archiveCascadeDisabled, laneRetireSwitchOff, laneRestoreMarkerReadersOff } from '../modules/crossmodel/platform/lane-family-facts';
-import { retireAutoArchiveClause } from '../modules/crossmodel/platform/role-profiles';
+import { displayParentNestingDisabled } from '../modules/digby/platform/display-parent';
+import { archiveCascadeDisabled, laneRetireSwitchOff, laneRestoreMarkerReadersOff } from '../modules/digby/platform/lane-family-facts';
+import { retireAutoArchiveClause } from '../modules/digby/platform/role-profiles';
 
 const WAVE_SWITCHES = [
   'DISPLAY_PARENT_NESTING_DISABLED', 'TICKET_LANE_ARCHIVE_GAPS_DISABLED', 'LANE_IDLE_RETIRE_DISABLED', 'ARCHIVE_CASCADE_DISABLED',

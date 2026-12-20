@@ -30,12 +30,12 @@ jest.mock('../../../utils/utility-llm', () => ({
   __esModule: true,
   utilityChat: jest.fn(async () => '## Session Intent\nStub summary'),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { CONTEXT_COMPACTION: 'context_compaction' },
 }));
-jest.mock('../coding/coding-retrieval.service', () => ({
+jest.mock('../../digby/coding/coding-retrieval.service', () => ({
   __esModule: true,
   storeFindings: jest.fn(async () => 1),
 }));
@@ -44,7 +44,7 @@ import {
   buildAnchoredCompactionPrompt,
   extractPriorRecapBody,
   isCompactionRecapMessage,
-} from '../coding/compaction';
+} from '../../digby/coding/compaction';
 import {
   extractDocumentSections,
   selectChunksForDocumentSection,
@@ -367,7 +367,7 @@ describe('3. Zero-embedding RAG storage, ingestion, and vectorless FTS OR fallba
       storeChunks: storeChunksMock,
     }));
     jest.doMock('./doc-outline.service', () => ({ __esModule: true, saveDocumentOutline: saveOutlineMock }));
-    jest.doMock('../coding/project-workspace.service', () => ({ __esModule: true, commitKnowledgeFile: jest.fn(async () => undefined) }));
+    jest.doMock('../../digby/coding/project-workspace.service', () => ({ __esModule: true, commitKnowledgeFile: jest.fn(async () => undefined) }));
 
     const ingestion = await import('../ingestion.service');
     await ingestion.processDocument('doc-fts-1', '# Policies\n\nAll deployments run in Canada.');
@@ -595,7 +595,7 @@ describe('4. get_document_outline sectionIndex drill-down (memory-tools.ts)', ()
       };
     });
 
-    const { executeMemoryTool } = await import('../platform/memory-tools');
+    const { executeMemoryTool } = await import('../../digby/platform/memory-tools');
 
     // Page 1 of section 1 (maxChunks=1)
     const raw1 = await executeMemoryTool(
@@ -641,14 +641,14 @@ describe('5. Multi-compaction end-to-end anchored preservation (compaction.ts)',
 
     jest.doMock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: utilityChatMock }));
     jest.doMock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-    jest.doMock('../platform/loop-metrics.service', () => ({
+    jest.doMock('../../digby/platform/loop-metrics.service', () => ({
       __esModule: true,
       recordLoopMetric: recordMetricMock,
       LOOP_METRIC_KINDS: { CONTEXT_COMPACTION: 'context_compaction' },
     }));
-    jest.doMock('../coding/coding-retrieval.service', () => ({ __esModule: true, storeFindings: jest.fn(async () => 1) }));
+    jest.doMock('../../digby/coding/coding-retrieval.service', () => ({ __esModule: true, storeFindings: jest.fn(async () => 1) }));
 
-    const { compactMessages, KEEP_RECENT_MSGS } = await import('../coding/compaction');
+    const { compactMessages, KEEP_RECENT_MSGS } = await import('../../digby/coding/compaction');
 
     const priorLongBody = [
       '## Session Intent',

@@ -292,15 +292,15 @@ describe('wiring — the authoritative hooks (source pins)', () => {
     expect(c).toContain("type: escalation ? 'dig_deeper' : 'chat_sent',");
     expect(c).toContain('spendSessionId: !userId && !chatId && sessionId ? `anon-${sessionId}` : null,');
     // the chat-agent bills a guest turn to exactly that key
-    expect(read('../chat-agent/chat-agent.service.ts')).toContain("const runSessionId = chatId || `${userId ? 'chatless' : 'anon'}-${args.sessionId || randomUUID()}`;");
+    expect(read('../../digby/chat-agent/chat-agent.service.ts')).toContain("const runSessionId = chatId || `${userId ? 'chatless' : 'anon'}-${args.sessionId || randomUUID()}`;");
   });
 
   it('register / login stitch the visitor (auth.controller); human-started coding sessions are recorded (UI + human-turn spawn)', () => {
     const a = read('../../auth/auth.controller.ts');
     expect(a).toContain("void recordAuthVisit(req, result.user, 'signup_complete');");
     expect(a).toContain("void recordAuthVisit(req, result.user, 'login');");
-    expect(read('../coding/coding.controller.ts')).toContain("m.recordServerVisitEvent({ type: 'coding_session_started', userId, req: req as any, props: { via: 'ui' } })");
-    expect(read('../platform/platform-tools.ts')).toContain("if (humanSpawn) void import('../visitors/visitor.service').then((m) => m.recordServerVisitEvent({ type: 'coding_session_started', userId, props: { via: 'chat' } }))");
+    expect(read('../../digby/coding/coding.controller.ts')).toContain("m.recordServerVisitEvent({ type: 'coding_session_started', userId, req: req as any, props: { via: 'ui' } })");
+    expect(read('../../digby/platform/platform-tools.ts')).toContain("if (humanSpawn) void import('../../crossmodel/visitors/visitor.service').then((m) => m.recordServerVisitEvent({ type: 'coding_session_started', userId, props: { via: 'chat' } }))");
   });
 
   it('the open endpoint sits in the OPEN router with optionalAuthenticate + the text/plain parser (sendBeacon)', () => {

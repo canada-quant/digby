@@ -12,20 +12,20 @@ import crossModelService from './crossmodel.service';
 import { resolveViewModeForRequest } from './view/view-mode';
 import { wrapSseResponse } from './view/minimal-sse';
 import contextService from './context.service';
-import { isGuestSessionRunActive } from './chat-agent/guest-session-run';
+import { isGuestSessionRunActive } from '../digby/chat-agent/guest-session-run';
 import {
   guestStreamAttachDisabled, recordSseViewerDrop, recordSseReattach, streamSessionKey,
-} from './chat-agent/stream-drops';
+} from '../digby/chat-agent/stream-drops';
 import { reportAuthzDenial } from '../../middleware/authz-denial-signal';
 import prisma from '../../config/database';
-import { chatReadAccessGranted } from './chat-agent/chat-gate';
+import { chatReadAccessGranted } from '../digby/chat-agent/chat-gate';
 // CHAT-14: live shared conversations — participant sends, the member stream cut-off, the room hints.
 import { memberChatAccess } from './shared-chats/chat-members.service';
 import { registerMemberConnection } from './shared-chats/chat-room';
 // Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
 // the next rung on a persisted assistant message), the DepthBudget refusal of
 // the next rung, the early SSE header flush switch and the UX beacon endpoint.
-import { attachGuestStateChips } from './chat-agent/compute-policy-wiring';
+import { attachGuestStateChips } from '../digby/chat-agent/compute-policy-wiring';
 import { GUEST_SESSION_ID_RE, elapsedSince } from './crossmodel-controller.shared';
 
 // ── Stream Query Pre-registration ─────────────────────────────────────────────
@@ -54,7 +54,7 @@ import { GUEST_SESSION_ID_RE, elapsedSince } from './crossmodel-controller.share
 async function applyQueueControl(
   req: Request,
   res: Response,
-  run: (chatId: string, userId: string, pendingId: string) => Promise<import('./chat-agent/queue-controls').QueueControlResult>,
+  run: (chatId: string, userId: string, pendingId: string) => Promise<import('../digby/chat-agent/queue-controls').QueueControlResult>,
 ) {
   try {
     const userId = req.user!.id;
@@ -117,7 +117,7 @@ export class CrossModelChatRunHandlers {
       if (!chatReadAccessGranted({ userId, access, exists })) {
         return res.status(404).json({ error: 'Chat not found' }); // no existence leak
       }
-      const { isChatBusy } = await import('./chat-agent/chat-busy');
+      const { isChatBusy } = await import('../digby/chat-agent/chat-busy');
       return res.json({ success: true, data: { active: await isChatBusy(chatId) } });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
@@ -188,8 +188,8 @@ export class CrossModelChatRunHandlers {
     if (!GUEST_SESSION_ID_RE.test(sessionId)) return res.status(400).json({ error: 'sessionId must be a UUID' });
     // Minimal view (2026-10-16): the same per-viewer frame filter as the stream it resumes.
     res = wrapSseResponse(res, await resolveViewModeForRequest(req as any));
-    const liveRuns = await import('./coding/live-runs');
-    const { chatSessionRunKey } = await import('./chat-agent/guest-session-run');
+    const liveRuns = await import('../digby/coding/live-runs');
+    const { chatSessionRunKey } = await import('../digby/chat-agent/guest-session-run');
     const sessionKey = streamSessionKey(null, sessionId);
     const runKey = chatSessionRunKey(sessionId);
     const attachLocal = () => {
@@ -200,7 +200,7 @@ export class CrossModelChatRunHandlers {
       });
     };
     if (liveRuns.isRunActive(runKey)) return attachLocal();
-    const { attachRemoteChatRun, replayFinishedRemoteRun, guestMirrorId } = await import('./chat-agent/run-event-mirror');
+    const { attachRemoteChatRun, replayFinishedRemoteRun, guestMirrorId } = await import('../digby/chat-agent/run-event-mirror');
     const mirrorId = guestMirrorId(sessionId);
     if (await isGuestSessionRunActive(sessionId)) {
       return attachRemoteChatRun({
@@ -299,7 +299,7 @@ export class CrossModelChatRunHandlers {
     }
 
     const message = typeof req.query.message === 'string' ? req.query.message : '';
-    const liveRuns = await import('./coding/live-runs');
+    const liveRuns = await import('../digby/coding/live-runs');
 
     // P5: the coding surface follows CAPABILITY (workspace satellite / folder
     // workspace), never a stored mode — legacy mode='code' chats all carry the
@@ -311,7 +311,7 @@ export class CrossModelChatRunHandlers {
     let capability: { codeCapable: boolean; hasWorkspaceState: boolean; workspaceReady: boolean } | null = null;
     const getCap = async () => {
       if (!capability) {
-        const { getChatCapability } = await import('./coding/coding-data.service');
+        const { getChatCapability } = await import('../digby/coding/coding-data.service');
         capability = await getChatCapability(chat)
           .catch(() => ({ codeCapable: false, hasWorkspaceState: false, workspaceReady: false }));
       }
@@ -336,7 +336,7 @@ export class CrossModelChatRunHandlers {
     // (platform/send-profile.ts): the satellite routes, the gates decide
     // whether this send may attach one.
     if (message.trim()) {
-      const { resolveSendProfile } = await import('./platform/send-profile');
+      const { resolveSendProfile } = await import('../digby/platform/send-profile');
       const decision = await resolveSendProfile({
         chat,
         senderUserId: userId,
@@ -345,12 +345,12 @@ export class CrossModelChatRunHandlers {
         hasUploads: false,
       });
       if (decision.profile === 'coding') {
-        const { default: codingStreamController } = await import('./coding/coding-stream.controller');
+        const { default: codingStreamController } = await import('../digby/coding/coding-stream.controller');
         return codingStreamController.streamCapabilityRun(req, res, chat, message);
       }
       // Busy is the CROSS-PROCESS truth (chat-busy): the local registry alone
       // missed runs live on the other blue/green instance (wrong error text).
-      const { isChatBusy } = await import('./chat-agent/chat-busy');
+      const { isChatBusy } = await import('../digby/chat-agent/chat-busy');
       if (await isChatBusy(chatId)) {
         return res.status(409).json({ error: 'A run is already in progress for this chat. Wait for it to finish (or Stop it) before sending another message.' });
       }
@@ -379,11 +379,11 @@ export class CrossModelChatRunHandlers {
       });
     }
     if ((await getCap()).hasWorkspaceState) {
-      const { default: codingStreamController } = await import('./coding/coding-stream.controller');
+      const { default: codingStreamController } = await import('../digby/coding/coding-stream.controller');
       return codingStreamController.streamRun(req, res);
     }
-    const { isChatBusy } = await import('./chat-agent/chat-busy');
-    const { attachRemoteChatRun, replayFinishedRemoteRun } = await import('./chat-agent/run-event-mirror');
+    const { isChatBusy } = await import('../digby/chat-agent/chat-busy');
+    const { attachRemoteChatRun, replayFinishedRemoteRun } = await import('../digby/chat-agent/run-event-mirror');
     if (await isChatBusy(chatId)) {
       return attachRemoteChatRun({
         req, res, chatId,
@@ -408,8 +408,8 @@ export class CrossModelChatRunHandlers {
       if (!chatId) return res.status(400).json({ error: 'chatId is required' });
       const chat = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { userId: true } });
       if (!chat || chat.userId !== userId) return res.status(404).json({ error: 'Chat not found' });
-      const { chatRunKey } = await import('./chat-agent/chat-agent.service');
-      const { isRunActive, cancelRun } = await import('./coding/live-runs');
+      const { chatRunKey } = await import('../digby/chat-agent/chat-agent.service');
+      const { isRunActive, cancelRun } = await import('../digby/coding/live-runs');
       const key = chatRunKey(chatId);
       if (isRunActive(key)) {
         cancelRun(key);
@@ -418,7 +418,7 @@ export class CrossModelChatRunHandlers {
         // id, and without this a run parked inside awaitAnswer would sit out the
         // 60-min registry window before finalizing 'cancelled'. The askUser
         // wrapper clears the confirm:pending presence key as the wait unwinds.
-        const { resolvePendingForSession } = await import('./coding/question-registry');
+        const { resolvePendingForSession } = await import('../digby/coding/question-registry');
         resolvePendingForSession(chatId);
         return res.json({ success: true, data: { stopping: true } });
       }
@@ -427,7 +427,7 @@ export class CrossModelChatRunHandlers {
       // a stop-request flag the owning process's heartbeat polls and applies
       // (it cancels + releases parked ask_user waits there), instead of the old
       // process-local stopping:false lie.
-      const { hasRemoteChatRun, requestChatRunStop } = await import('./chat-agent/chat-busy');
+      const { hasRemoteChatRun, requestChatRunStop } = await import('../digby/chat-agent/chat-busy');
       if (await hasRemoteChatRun(chatId)) {
         await requestChatRunStop(chatId);
         return res.json({ success: true, data: { stopping: true } });
@@ -453,7 +453,7 @@ export class CrossModelChatRunHandlers {
       if (!chatReadAccessGranted({ userId, access, exists })) {
         return res.status(404).json({ error: 'Chat not found' }); // no existence leak
       }
-      const { listUserQueue } = await import('./chat-agent/queue-controls');
+      const { listUserQueue } = await import('../digby/chat-agent/queue-controls');
       return res.json({ success: true, data: { queue: await listUserQueue(chatId, userId) } });
     } catch (err: any) {
       return res.status(500).json({ error: err.message });
@@ -466,7 +466,7 @@ export class CrossModelChatRunHandlers {
    */
   async cancelChatQueueItem(req: Request, res: Response) {
     return applyQueueControl(req, res, (chatId, userId, pendingId) =>
-      import('./chat-agent/queue-controls').then((m) => m.cancelQueuedUserMessage(chatId, userId, pendingId)));
+      import('../digby/chat-agent/queue-controls').then((m) => m.cancelQueuedUserMessage(chatId, userId, pendingId)));
   }
 
   /**
@@ -477,7 +477,7 @@ export class CrossModelChatRunHandlers {
    */
   async promoteChatQueueItem(req: Request, res: Response) {
     return applyQueueControl(req, res, (chatId, userId, pendingId) =>
-      import('./chat-agent/queue-controls').then((m) => m.promoteQueuedUserMessage(chatId, userId, pendingId)));
+      import('../digby/chat-agent/queue-controls').then((m) => m.promoteQueuedUserMessage(chatId, userId, pendingId)));
   }
 
   /** POST /api/crossmodel/chats/:id/queue/:pendingId/move { direction } — one slot up/down (reorder). */
@@ -485,6 +485,6 @@ export class CrossModelChatRunHandlers {
     const direction = req.body?.direction === 'down' ? 'down' : req.body?.direction === 'up' ? 'up' : null;
     if (!direction) return res.status(400).json({ error: "direction must be 'up' or 'down'" });
     return applyQueueControl(req, res, (chatId, userId, pendingId) =>
-      import('./chat-agent/queue-controls').then((m) => m.moveQueuedUserMessage(chatId, userId, pendingId, direction)));
+      import('../digby/chat-agent/queue-controls').then((m) => m.moveQueuedUserMessage(chatId, userId, pendingId, direction)));
   }
 }

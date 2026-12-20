@@ -33,14 +33,14 @@ jest.mock('./telegram.service', () => ({
   consumeLinkToken: jest.fn(async () => null),
   buildConnectUrl: jest.fn(() => 'https://t.me/DigbyBot?start=t'),
 }));
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
   listOpenOwnerQuestionsForUser: jest.fn(async () => []),
   answerOwnerQuestion: jest.fn(async () => 'ok'),
   shortQuestionRef: (id: string) => id.slice(3, 11),
 }));
 const mockRunTurn: jest.Mock = jest.fn(async (args: any) => { args.send('chunk', { content: 'adult answer' }); });
-jest.mock('../chat-agent/chat-agent.service', () => ({ __esModule: true, runChatAgentTurn: (...a: any[]) => mockRunTurn(...a) }));
+jest.mock('../../digby/chat-agent/chat-agent.service', () => ({ __esModule: true, runChatAgentTurn: (...a: any[]) => mockRunTurn(...a) }));
 jest.mock('../langgraph/pipeline-utils', () => ({
   __esModule: true,
   parseCanvasTags: (t: string) => ({ canvases: [], cleanText: t }),

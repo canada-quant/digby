@@ -97,7 +97,7 @@ jest.mock('../../../config/redis', () => ({
 // error-handler → config/env (process.exit(1) env-less, kills the worker) —
 // mock it out for this suite (the slot-release behavior is d34f1d6a's own
 // suite's subject, not ours).
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: jest.fn(async () => {}),
   depthForChat: jest.fn(async () => 1),
@@ -105,7 +105,7 @@ jest.mock('../platform/hooks.service', () => ({
 
 let spawnSeq = 0;
 const mockStartCodingSession = jest.fn(async (_o: any) => ({ id: `lane${++spawnSeq}-0000-0000-0000-000000000000` }));
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   sendChatMessage: jest.fn(async () => ({ queued: true })),

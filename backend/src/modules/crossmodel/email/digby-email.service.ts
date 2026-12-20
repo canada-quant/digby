@@ -42,7 +42,7 @@
  * same way fleet services use it.
  */
 
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 
 // ── Config (read lazily per call — test fixtures mutate process.env) ─────────
 

@@ -59,7 +59,7 @@ COMPOSE_FILE="docker-compose.selfhost.yml"
 PROFILES="${DIGBY_COMPOSE_PROFILES:-}"
 
 # The production repo — the single target a non-prod instance must never track.
-# Mirrors PROD_REPO in backend/src/modules/crossmodel/platform/instance-targets.ts.
+# Mirrors PROD_REPO in backend/src/modules/digby/platform/instance-targets.ts.
 PROD_REPO_SLUG="example-org/crossmodel"
 INSTANCE_KIND="${DIGBY_INSTANCE:-prod}"
 

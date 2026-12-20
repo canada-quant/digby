@@ -25,15 +25,15 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-import { getProjectSupervisorsEnabled, recordSupervisorSwitchSkip } from '../platform/supervisor-switch';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
+import { getProjectSupervisorsEnabled, recordSupervisorSwitchSkip } from '../../digby/platform/supervisor-switch';
 import {
   goalUnplannedSignalDisabled, isUnplannedGoal, renderGoalUnplannedWake, goalUnplannedWakeKey,
   GOAL_UNPLANNED_MIN_AGE_MS, GOAL_UNPLANNED_LANE_WINDOW_MS, GOAL_UNPLANNED_DEDUPE_SEC,
   GOAL_UNPLANNED_WAKE_RAMP_MS, GOAL_UNPLANNED_LIVE_SINCE_KEY, GOAL_UNPLANNED_LIVE_SINCE_TTL_SEC, goalUnplannedRampKey,
   GOAL_UNPLANNED_MAX_STREAK_WAKES, GOAL_UNPLANNED_STREAK_TTL_SEC, goalUnplannedStreakKey,
   goalUnplannedBackoffSec, goalUnplannedTodoFingerprint, goalUnplannedPriorWakes,
-} from '../platform/goal-unplanned';
+} from '../../digby/platform/goal-unplanned';
 
 const SOURCE = 'goal-unplanned';
 /** Bound on project supervisors swept per firing (pathology guard — mirrors the adoption ladder). */
@@ -119,7 +119,7 @@ export async function detectUnplannedGoals(deps: UnplannedSweepDeps = {}): Promi
   if (redis === undefined) {
     redis = ((await import('../../../config/redis').catch(() => null)) as any)?.default ?? null;
   }
-  const wake = deps.enqueueDirectWake ?? (async (o: { targetChatId: string; prompt: string; meta?: Record<string, unknown> }) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+  const wake = deps.enqueueDirectWake ?? (async (o: { targetChatId: string; prompt: string; meta?: Record<string, unknown> }) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
   // Review fix (2026-10-20): the first-deploy ramp, computed ONCE per sweep.
   const inRamp = redis ? await unplannedRampActive(redis, now, deps.rampMs ?? GOAL_UNPLANNED_WAKE_RAMP_MS) : true;
   const seen = new Set<string>(); // one supervisor per project (a duplicate PS row never double-wakes)

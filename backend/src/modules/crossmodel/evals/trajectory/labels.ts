@@ -8,7 +8,7 @@
  * judge.ts computeCalibration decides whether judge graders bind.
  */
 
-import { PLATFORM_MUTATING_TOOLS } from '../../platform/platform-tool-names';
+import { PLATFORM_MUTATING_TOOLS } from '../../../digby/platform/platform-tool-names';
 import { answerToolCall } from './fixtures';
 import { JUDGE_MIN_LABELS, type JudgeLabelItem, type JudgeLabelsFile } from './judge';
 import type { Recording, TrajectoryCase } from './types';

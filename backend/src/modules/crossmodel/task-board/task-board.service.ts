@@ -26,14 +26,14 @@
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
 import { buildApprovalPreview, type ApprovalPreview } from '../action-rules/approval-preview';
-import { humanizeCron } from '../coding/cron-next';
+import { humanizeCron } from '../../digby/coding/cron-next';
 import {
   FINDING_KINDS,
   PROACTIVE_LIMITS,
   isProactivePassPrompt,
   type FindingKind,
 } from '../named-agents/proactive/proactive-limits';
-import { listPendingConfirmationsForUser } from '../platform/pending-confirmations';
+import { listPendingConfirmationsForUser } from '../../digby/platform/pending-confirmations';
 
 // ── Bounds ───────────────────────────────────────────────────────────────────
 
@@ -334,7 +334,7 @@ async function defaultGetBusyChatIds(chatIds: string[]): Promise<Set<string>> {
   if (chatIds.length === 0) return new Set();
   if (process.env.JEST_WORKER_ID && !process.env.REDIS_URL) return new Set();
   try {
-    const mod = await import('../chat-agent/chat-busy');
+    const mod = await import('../../digby/chat-agent/chat-busy');
     return await mod.getBusyChatIds(chatIds);
   } catch {
     return new Set();

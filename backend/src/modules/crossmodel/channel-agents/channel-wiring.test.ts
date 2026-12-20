@@ -15,8 +15,8 @@ const src = (rel: string) => readFileSync(join(__dirname, '..', rel), 'utf8');
 
 describe('SUP-3 wiring', () => {
   it('chat-agent: named-agent runs get hand_off_to_agent; a teammate-framed run without its agent is channel-safe', () => {
-    const s = src('chat-agent/chat-agent.service.ts');
-    expect(s).toContain("import('../named-agents/named-agent-handoff')");
+    const s = src('../digby/chat-agent/chat-agent.service.ts');
+    expect(s).toContain("import('../../crossmodel/named-agents/named-agent-handoff')");
     expect(s).toContain('runMessage: message, channel: runNamedAgent.channel ?? null');
     expect(s).toContain('return agentHandoffTool ? [...(base ?? []), agentHandoffTool] : base;');
     expect(s).toContain("m.isTeammateFramedMessage(message)");

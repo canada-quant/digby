@@ -55,10 +55,10 @@ import axios from 'axios';
 import logger from '../../../utils/logger';
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/error-handler';
-import { decryptValue } from '../coding/credentials.service';
-import { parseToolCapFromError, providerClassForModelId } from '../coding/provider-limits';
-import { TOOLS_TOO_LONG_RE, classifyInvalidRequest } from '../coding/seat-invalid-request';
-import { litellmModelInfoUrls, litellmMaxInputTokens } from '../coding/gateway-model-info';
+import { decryptValue } from '../../digby/coding/credentials.service';
+import { parseToolCapFromError, providerClassForModelId } from '../../digby/coding/provider-limits';
+import { TOOLS_TOO_LONG_RE, classifyInvalidRequest } from '../../digby/coding/seat-invalid-request';
+import { litellmModelInfoUrls, litellmMaxInputTokens } from '../../digby/coding/gateway-model-info';
 import {
   DETECT_CAPABILITIES,
   applyModelDetection,
@@ -172,7 +172,7 @@ function redact(text: string, apiKey: string | null): string {
 /** The provider's own words from an axios error (streamed body drained, JSON body serialised), key-scrubbed. */
 async function providerDetail(err: any, apiKey: string | null): Promise<string> {
   try {
-    const { drainAxiosErrorBody, extractProviderErrorDetail } = await import('../coding/coding-model');
+    const { drainAxiosErrorBody, extractProviderErrorDetail } = await import('../../digby/coding/coding-model');
     const body = await drainAxiosErrorBody(err);
     const detail = extractProviderErrorDetail(body, EVIDENCE_CAP);
     return redact(detail || String(err?.message || ''), apiKey);
@@ -332,7 +332,7 @@ async function probeToolCalling(ctx: ProbeContext): Promise<DetectedCapabilityRe
     const status = httpStatus(err);
     const detail = await providerDetail(err, ctx.apiKey);
     if (status === 400) {
-      const { REASONING_EFFORT_REJECTION_RE } = await import('../coding/coding-model');
+      const { REASONING_EFFORT_REJECTION_RE } = await import('../../digby/coding/coding-model');
       if (REASONING_EFFORT_REJECTION_RE.test(detail)) {
         ctx.signals.effortRejected = detail;
         return row('tool_calling', t0, { ok: true, value: null, evidence: `sent 1 tool (ping) → HTTP 400 naming reasoning_effort (the proxy injects one; tools + reasoning_effort refused — see reasoning_effort): ${detail}` });
@@ -364,7 +364,7 @@ async function probeMaxTools(ctx: ProbeContext): Promise<DetectedCapabilityResul
     }
     if (!TOOLS_TOO_LONG_RE.test(detail)) {
       const cls = classifyInvalidRequest({ errorStatus: 400, providerError: detail });
-      const { REASONING_EFFORT_REJECTION_RE } = await import('../coding/coding-model');
+      const { REASONING_EFFORT_REJECTION_RE } = await import('../../digby/coding/coding-model');
       if (REASONING_EFFORT_REJECTION_RE.test(detail)) ctx.signals.effortRejected = detail;
       return row('max_tools', t0, { ok: true, value: null, evidence: `sent 200 stub tools → HTTP 400 not about the array length${cls ? ` (${cls.kind})` : ''}: ${detail}` });
     }
@@ -407,7 +407,7 @@ async function probeReasoningEffort(ctx: ProbeContext): Promise<DetectedCapabili
     const status = httpStatus(err);
     const detail = await providerDetail(err, ctx.apiKey);
     if (status === 400) {
-      const { REASONING_EFFORT_REJECTION_RE } = await import('../coding/coding-model');
+      const { REASONING_EFFORT_REJECTION_RE } = await import('../../digby/coding/coding-model');
       if (REASONING_EFFORT_REJECTION_RE.test(detail)) {
         return row('reasoning_effort', t0, {
           ok: true, value: 'unsupported',
@@ -435,7 +435,7 @@ async function probeThinkingDefault(ctx: ProbeContext): Promise<DetectedCapabili
     if (!ctx.signals.thinkingSeen) {
       return row('thinking_default', t0, { ok: true, value: false, evidence: 'no reasoning_content / <think> block in the probe answer — the model does not think by default; the thinking-off directive was not tried' });
     }
-    const { THINKING_OFF_EXTRA } = await import('../coding/coding-model');
+    const { THINKING_OFF_EXTRA } = await import('../../digby/coding/coding-model');
     try {
       const resp = await chatPost(ctx, {
         model: ctx.model,
@@ -527,7 +527,7 @@ async function probeRerankCap(ctx: ProbeContext): Promise<DetectedCapabilityResu
 async function probeTypedDecisions(ctx: ProbeContext): Promise<DetectedCapabilityResult> {
   const t0 = Date.now();
   try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
+    const { probeSystemOneServer } = await import('../../digby/platform/decision-gate');
     const r = await withTimeout(
       probeSystemOneServer({ baseUrl: ctx.baseUrl, apiKey: ctx.apiKey ?? undefined, model: ctx.model, transport: 'chat' }),
       DETECT_PROBE_TIMEOUT_MS + 500, 'the typed-decision probe',
@@ -546,7 +546,7 @@ async function probeDecision(ctx: ProbeContext): Promise<DetectedCapabilityResul
   const transport = ctx.providerShape === 'systemone' ? 'systemone' as const : 'chat' as const;
   const route = transport === 'systemone' ? 'POST /systemone' : 'POST /chat/completions (questions map)';
   try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
+    const { probeSystemOneServer } = await import('../../digby/platform/decision-gate');
     const r = await withTimeout(
       probeSystemOneServer({ baseUrl: ctx.baseUrl, apiKey: ctx.apiKey ?? undefined, model: ctx.model, transport }),
       DETECT_PROBE_TIMEOUT_MS + 500, 'the typed-decision probe',
@@ -635,7 +635,7 @@ export function litellmModelInfoDisabled(): boolean {
 // audit 2026-10-08 W2-3: the two pure /model/info parsers moved to the leaf
 // coding/gateway-model-info.ts (the run-time window lookup uses them without
 // pulling this module's prisma graph into the run path) — re-exported here.
-export { litellmModelInfoUrls, litellmMaxInputTokens } from '../coding/gateway-model-info';
+export { litellmModelInfoUrls, litellmMaxInputTokens } from '../../digby/coding/gateway-model-info';
 async function probeLitellmModelInfo(ctx: ProbeContext): Promise<{ tokens: number; evidence: string } | { tokens: null; evidence: string }> {
   const tried: string[] = [];
   for (const url of litellmModelInfoUrls(ctx.baseUrl)) {

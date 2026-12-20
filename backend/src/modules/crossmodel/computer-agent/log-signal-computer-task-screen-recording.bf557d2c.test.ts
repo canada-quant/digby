@@ -71,8 +71,8 @@ jest.mock("../../../config/redis", () => ({
 }));
 jest.mock("../mcp-search", () => ({ __esModule: true, callMcpTool: jest.fn(), webToolsDegraded: () => false }));
 jest.mock("../upload.controller", () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
-jest.mock("../coding/web-pipe", () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock("../coding/youtube-pipe", () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock("../../digby/coding/web-pipe", () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock("../../digby/coding/youtube-pipe", () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 jest.mock("../imessage/imessage.service", () => ({
   listAgents: jest.fn(),
   agentDisplayName: jest.requireActual("../imessage/imessage.service").agentDisplayName,

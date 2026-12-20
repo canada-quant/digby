@@ -38,7 +38,7 @@ jest.mock('../../config/database', () => ({
 }));
 
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {} }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 // streamQuery ALWAYS assembles the attachment slot (empty uploadIds → null) —
@@ -61,7 +61,7 @@ const mockSearch = jest.fn();
 jest.mock('./mcp-search', () => ({ searchWithBrightData: (...a: any[]) => mockSearch(...a) }));
 
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: jest.fn(), mapAttachmentForAgent: jest.fn(),
   chatWriteAccessGranted: jest.fn(), chatReadAccessGranted: jest.fn(), streamAccessDeniedError: jest.fn(),
 }));
@@ -70,19 +70,19 @@ jest.mock('./rate-limit.service', () => ({
   checkDeepResearchQuota: jest.fn(), reserveDeepResearchQuota: jest.fn(), getDeepResearchDailyLimit: jest.fn(),
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({
   attachRemoteChatRun: jest.fn(),
   replayFinishedRemoteRun: jest.fn(async () => false),
 }));
-jest.mock('./coding/coding-stream.controller', () => ({
+jest.mock('../digby/coding/coding-stream.controller', () => ({
   __esModule: true,
   default: { streamRun: jest.fn() },
 }));
 
 import controller from './crossmodel.controller';
-import { SERP_BOUND_MAX_CHARS, SERP_BOUND_MAX_RESULTS } from './chat-agent/serp-bound';
+import { SERP_BOUND_MAX_CHARS, SERP_BOUND_MAX_RESULTS } from '../digby/chat-agent/serp-bound';
 
 /**
  * Raw BrightData-shaped SERP: 12 distinct citation-worthy results (over the

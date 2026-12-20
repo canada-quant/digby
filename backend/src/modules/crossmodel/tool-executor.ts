@@ -28,9 +28,9 @@ import prisma from '../../config/database';
 // Web-search not-configured signal (ticket 6f4d42f2): the search tier records
 // the credential-resolution outcome on this pure leaf; the agent-facing
 // surfaces render the operator-actionable message when NOTHING is configured.
-import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from './platform/search-config-state';
+import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from '../digby/platform/search-config-state';
 import { callMcpTool, webToolsDegraded } from './mcp-search';
-import { webSearchStatus, webSearchProblemSuffix, WEB_SEARCH_UNCONFIGURED_MSG } from './platform/instance-setup';
+import { webSearchStatus, webSearchProblemSuffix, WEB_SEARCH_UNCONFIGURED_MSG } from '../digby/platform/instance-setup';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here
 // without touching the partial-factory mock contract on ./mcp-search.
 import { type SerpProviderError, isAltProviderError, altProviderFailureText } from './serp-provider-guard';
@@ -46,16 +46,16 @@ import { renderInputVerdict } from './computer-agent/input-verdict';
 import {
   planNextRouteForRun, recordAttempt, clusterFor, nextRouteClass, isTransientSearchFailure,
   exhaustedSearchMessage, ROUTE_LABEL, type RouteCluster,
-} from './coding/web-search-route';
-import { runWebPipe } from './coding/web-pipe';
+} from '../digby/coding/web-search-route';
+import { runWebPipe } from '../digby/coding/web-pipe';
 // BS-1 D4/D5 (2026-11-02): the scrape tool's URL hygiene — the incomplete-URL
 // pre-flight and the resolveDomainUrl retry ladder. PURE leaf + injected I/O.
-import { preflightUrl, scrapeViaDomainResolve } from './coding/url-preflight';
-import { runYoutubePipe } from './coding/youtube-pipe';
+import { preflightUrl, scrapeViaDomainResolve } from '../digby/coding/url-preflight';
+import { runYoutubePipe } from '../digby/coding/youtube-pipe';
 // Ticket 987774fa: the YouTube retrieval class — its own ladder, never one
 // markdown scrape, and never "route failed" restated as "no transcript".
 // PURE leaf (zero imports), so no load-order risk on this hot module.
-import { isYoutubeVideoUrl, youtubeEscalationEnabled, youtubeScrapeInterceptMessage, youtubeVideoFailedLabel } from './coding/youtube-retrieval';
+import { isYoutubeVideoUrl, youtubeEscalationEnabled, youtubeScrapeInterceptMessage, youtubeVideoFailedLabel } from '../digby/coding/youtube-retrieval';
 import { generateDocument, fillPdfForm, listPdfFormFields } from './document-generator';
 // CHAT-12: the deck generator's PURE leaf (no imports beyond zip-writer) — deck detection, image ids + caps.
 import { isDeckRequest, deckImageIds, sniffDeckImage, DECK_LIMITS, DECK_LAYOUTS, DECK_THEMES, type DeckImage } from './deck-generator';
@@ -72,15 +72,15 @@ import type { GeneratedImage, ImageAspect, GenerateImageInput } from './image-ge
 // there is no cycle); the paid call itself dynamic-imports ./video-generate.
 import { VIDEO_ASPECTS, VIDEO_MIN_DURATION_SEC, VIDEO_MAX_DURATION_SEC, sniffGeneratedVideoMime } from './video-generate';
 import type { GeneratedVideo, GenerateVideoInput, VideoAspect } from './video-generate';
-import { MAX_IMAGE_BYTES } from './coding/chat-images';
+import { MAX_IMAGE_BYTES } from '../digby/coding/chat-images';
 // Ticket c42e8099: the ONE tool-argument parser/refusal seam (leaf module — no
 // imports, so no cycle) shared with the streaming path in coding/agent.ts.
-import { parseToolArguments, toolArgumentRejection } from './coding/tool-arguments';
+import { parseToolArguments, toolArgumentRejection } from '../digby/coding/tool-arguments';
 // Ticket c42e8099 ask (2): a refusal on THIS seam must be countable per chat.
 // loop-metrics.service imports nothing that reaches this module (prisma, logger,
 // run-telemetry-context, loop-metric-kinds, secret-scan), so no cycle.
-import { recordLoopMetric } from './platform/loop-metrics.service';
-import { LOOP_METRIC_KINDS } from './platform/loop-metric-kinds';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
+import { LOOP_METRIC_KINDS } from '../digby/platform/loop-metric-kinds';
 
 // Told to the model when a web tool returns nothing BECAUSE the gateway/circuit is
 // degraded (transient infra) — so it doesn't conclude the topic has no results.
@@ -929,7 +929,7 @@ async function chatFileReadable(chatId: string, userId: string): Promise<boolean
   // Dynamic imports — the no-static-cycle pattern (platform.service statically
   // imports crossmodel.service; same as the knowledge-document path above).
   const cm: any = (await import('./crossmodel.service')).default;
-  const { chatReadAccessGranted } = await import('./chat-agent/chat-gate');
+  const { chatReadAccessGranted } = await import('../digby/chat-agent/chat-gate');
   const r = await cm
     .getChatAccess(chatId, userId)
     .catch((err: any) => {
@@ -1201,7 +1201,7 @@ export async function takeImageGenerationSlots(userId: string, chatKey: string):
   const dailyCap = imageUserDailyCap();
   try {
     const [{ rateKeys, consumeRateSlots, HOUR_KEY_TTL, DAY_KEY_TTL }, { default: redis }] = await Promise.all([
-      import('./platform/rate-slots'),
+      import('../digby/platform/rate-slots'),
       import('../../config/redis'),
     ]);
     const { hourKey, dayKey } = rateKeys('image', userId, chatKey);
@@ -1247,7 +1247,7 @@ export async function takeVideoGenerationSlots(userId: string, chatKey: string):
   const dailyCap = videoUserDailyCap();
   try {
     const [{ rateKeys, consumeRateSlots, HOUR_KEY_TTL, DAY_KEY_TTL }, { default: redis }] = await Promise.all([
-      import('./platform/rate-slots'),
+      import('../digby/platform/rate-slots'),
       import('../../config/redis'),
     ]);
     const { hourKey, dayKey } = rateKeys('video', userId, chatKey);
@@ -1336,7 +1336,7 @@ export async function recordImageGenerationMetric(
   meta: Record<string, unknown>,
 ): Promise<void> {
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('./platform/loop-metrics.service');
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../digby/platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.IMAGE_GENERATION, sessionId: sessionId ?? undefined, value: latencyMs, unit: 'ms', meta });
   } catch { /* telemetry never breaks the surface */ }
 }
@@ -1478,7 +1478,7 @@ export async function recordVideoGenerationMetric(
   meta: Record<string, unknown>,
 ): Promise<void> {
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('./platform/loop-metrics.service');
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../digby/platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.VIDEO_GENERATION, sessionId: sessionId ?? undefined, value: latencyMs, unit: 'ms', meta });
   } catch { /* telemetry never breaks the surface */ }
 }
@@ -2707,7 +2707,7 @@ export class ToolCache {
           if (knowledgeDoc.userId !== this.userId) {
             // Dynamic import — the no-static-cycle pattern (platform.service
             // statically imports crossmodel.service; same as browser_task above).
-            const { getProjectAccess } = await import('./platform/platform.service');
+            const { getProjectAccess } = await import('../digby/platform/platform.service');
             const projectAccess = knowledgeDoc.projectId
               ? await getProjectAccess(knowledgeDoc.projectId, this.userId)
               : null;

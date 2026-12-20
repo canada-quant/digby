@@ -28,7 +28,7 @@
 import logger from '../../../utils/logger';
 import { logExternal } from '../../../utils/log-level';
 import type { SerpProviderError } from '../serp-provider-guard';
-import { recordSearchProviderFailure, clearSearchProviderFailure } from '../platform/search-config-state';
+import { recordSearchProviderFailure, clearSearchProviderFailure } from '../../digby/platform/search-config-state';
 import {
   WebSearchProviderError,
   SEARCH_PROVIDER_LABEL,

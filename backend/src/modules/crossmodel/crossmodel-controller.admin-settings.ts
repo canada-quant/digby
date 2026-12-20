@@ -17,12 +17,12 @@ import {
 } from './rate-limit.service';
 // Supervisor OFF switch (owner 2026-09-26): the two admin-only SystemSettings
 // ride the generic PUT /admin/settings/:key with validation + audit + telemetry.
-import { getSupervisorSwitchState } from './platform/supervisor-switch';
+import { getSupervisorSwitchState } from '../digby/platform/supervisor-switch';
 // Web-search provider config (ticket 6f4d42f2): admin-settable Bright Data
 // credentials for self-hosted/Edge instances — Admin → Settings → Web search.
 import {
   getWebSearchConfigStatus, saveWebSearchConfig, testWebSearchProvider,
-} from './platform/search-provider-config';
+} from '../digby/platform/search-provider-config';
 
 export class CrossModelAdminSettingsHandlers {
   // ── Deep Research Quota (for authenticated users) ─────────────────────────
@@ -235,7 +235,7 @@ export class CrossModelAdminSettingsHandlers {
     }
     try {
       const body = (req.body ?? {}) as { userId?: unknown; dryRun?: unknown; sweeps?: unknown; limit?: unknown };
-      const { migrateSupervisorPrompts } = await import('./platform/prompt-migrate');
+      const { migrateSupervisorPrompts } = await import('../digby/platform/prompt-migrate');
       const report = await migrateSupervisorPrompts({
         userId: typeof body.userId === 'string' && body.userId.trim() ? body.userId.trim() : null,
         dryRun: body.dryRun === true || body.dryRun === 'true',
