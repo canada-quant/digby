@@ -50,6 +50,78 @@ export const GLOBAL_RAG_CLIFF_RATIO = 0.50;
 export const RAG_QUERY_MAX_CHARS = 2000;
 export const RAG_CHUNK_RENDER_CAP = 2400;
 
+const RAG_FTS_MAX_TOKENS = 12;
+const RAG_FTS_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'but', 'not', 'you', 'all', 'can', 'had', 'her', 'was',
+  'one', 'our', 'out', 'has', 'his', 'how', 'its', 'may', 'new', 'now', 'old', 'see',
+  'two', 'way', 'who', 'did', 'get', 'let', 'put', 'say', 'she', 'too', 'use', 'any',
+  'what', 'when', 'where', 'which', 'with', 'from', 'have', 'were', 'been', 'then',
+  'than', 'would', 'should', 'could', 'into', 'only', 'over', 'about', 'their', 'there',
+  'these', 'those', 'because', 'please', 'this', 'that', 'does', 'look', 'like', 'check',
+  'tell', 'show', 'find', 'give', 'make', 'want', 'need', 'know', 'more', 'some', 'such',
+  'very', 'just', 'also', 'will', 'your', 'they', 'them', 'here', 'from', 'with', 'what',
+]);
+
+/**
+ * Extract distinctive lowercase query tokens for zero-row vectorless FTS OR fallback.
+ * Sanitized strictly to plain word chars so the result stays a safe bound parameter.
+ * Pure & exported for unit tests.
+ */
+export function ragFtsTokens(query: string): string[] {
+  const seen = new Set<string>();
+  const matches = safePgText(String(query ?? '')).toLowerCase().match(/[a-z0-9_]{3,}/g) || [];
+  for (const tok of matches) {
+    if (RAG_FTS_STOPWORDS.has(tok)) continue;
+    seen.add(tok);
+    if (seen.size >= RAG_FTS_MAX_TOKENS) break;
+  }
+  return [...seen];
+}
+
+/**
+ * Build an OR-joined `websearch_to_tsquery` string for multi-term natural-language
+ * queries when both semantic retrieval and strict-AND `plainto_tsquery` returned 0 rows.
+ * Returns `null` for 0–1 distinctive tokens (`plainto_tsquery` already searched it).
+ * Pure & exported for unit tests.
+ */
+export function buildRagFtsOrQuery(query: string): string | null {
+  const tokens = ragFtsTokens(query);
+  return tokens.length >= 2 ? tokens.join(' OR ') : null;
+}
+
+function ragTokenStem(tok: string): string {
+  if (tok.length >= 6 && tok.endsWith('ing')) return tok.slice(0, -3);
+  if (tok.length >= 5 && (tok.endsWith('ed') || tok.endsWith('es'))) return tok.slice(0, -2);
+  if (tok.length >= 5 && tok.endsWith('s')) return tok.slice(0, -1);
+  return tok;
+}
+
+/**
+ * Cross-project / global OR-fallback precision guard: requires a multi-term query
+ * to match at least 2 distinct query tokens (with lightweight stem matching) in the
+ * chunk body or document name so a stray single common word never pulls unrelated
+ * project documents into an open chat. Pure & exported for unit tests.
+ */
+export function filterGlobalOrFallbackRows<T extends { content?: string; documentName?: string }>(
+  rows: T[],
+  tokens: readonly string[],
+): T[] {
+  if (!rows.length || tokens.length < 2) return rows;
+  const stems = [...new Set(tokens.map(ragTokenStem).filter((s) => s.length >= 3))];
+  if (stems.length < 2) return rows;
+  return rows.filter((row) => {
+    const hay = `${String(row.documentName ?? '')} ${String(row.content ?? '')}`.toLowerCase();
+    let hits = 0;
+    for (const s of stems) {
+      if (hay.includes(s)) {
+        hits += 1;
+        if (hits >= 2) return true;
+      }
+    }
+    return false;
+  });
+}
+
 /**
  * Bound a RAG query string to `RAG_QUERY_MAX_CHARS` before embedding/tsquery
  * so huge pasted prompts never blow embedding limits or Postgres tsquery cost.
@@ -912,7 +984,10 @@ export async function embeddingsBackendConfigured(): Promise<boolean> {
 }
 
 /**
- * Store chunks with their embeddings in the project_chunks table.
+ * Store chunks with their optional embeddings in the project_chunks table.
+ * Accepts `null` / empty entries in `embeddings` so zero-embedding self-hosted
+ * instances can ingest documents immediately in full-text search mode (with
+ * vectors backfilled automatically later if an embeddings model is added).
  * Uses raw SQL because Prisma doesn't natively support pgvector columns.
  */
 export async function storeChunks(
@@ -920,7 +995,7 @@ export async function storeChunks(
   projectId: string | null,
   userId: string,
   chunks: RAGChunk[],
-  embeddings: number[][]
+  embeddings: Array<number[] | null | undefined>
 ): Promise<void> {
   if (chunks.length !== embeddings.length) {
     throw new Error(`Chunk/embedding count mismatch: ${chunks.length} vs ${embeddings.length}`);
@@ -931,6 +1006,7 @@ export async function storeChunks(
   // For a 100-chunk document: 2 queries instead of 100 — ~50x faster, holds DB connection
   // for a fraction of the time.
   const BATCH_SIZE = 50;
+  let embeddedCount = 0;
   for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
     const batchChunks = chunks.slice(i, i + BATCH_SIZE);
     const batchEmbeddings = embeddings.slice(i, i + BATCH_SIZE);
@@ -943,23 +1019,40 @@ export async function storeChunks(
     for (let j = 0; j < batchChunks.length; j++) {
       const chunk = batchChunks[j];
       const embedding = batchEmbeddings[j];
-      const vectorStr = `[${embedding.join(',')}]`;
+      const hasVector = Array.isArray(embedding) && embedding.length > 0;
 
-      valueClauses.push(
-        `(gen_random_uuid()::text, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}::vector, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}::jsonb)`
-      );
-      params.push(
-        documentId,
-        projectId,
-        userId,
-        // Postgres TEXT/JSONB rejects 0x00 (22021) and unpaired UTF-16 surrogates
-        // (22P05) — strip both across chunk content and JSONB metadata.
-        safePgText(chunk.content),
-        vectorStr,
-        chunk.chunkIndex,
-        chunk.tokenCount,
-        JSON.stringify(safePgJson(chunk.metadata))
-      );
+      if (hasVector) {
+        embeddedCount += 1;
+        const vectorStr = `[${embedding.join(',')}]`;
+        valueClauses.push(
+          `(gen_random_uuid()::text, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}::vector, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}::jsonb)`
+        );
+        params.push(
+          documentId,
+          projectId,
+          userId,
+          // Postgres TEXT/JSONB rejects 0x00 (22021) and unpaired UTF-16 surrogates
+          // (22P05) — strip both across chunk content and JSONB metadata.
+          safePgText(chunk.content),
+          vectorStr,
+          chunk.chunkIndex,
+          chunk.tokenCount,
+          JSON.stringify(safePgJson(chunk.metadata))
+        );
+      } else {
+        valueClauses.push(
+          `(gen_random_uuid()::text, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}, NULL, $${paramIndex++}, $${paramIndex++}, $${paramIndex++}::jsonb)`
+        );
+        params.push(
+          documentId,
+          projectId,
+          userId,
+          safePgText(chunk.content),
+          chunk.chunkIndex,
+          chunk.tokenCount,
+          JSON.stringify(safePgJson(chunk.metadata))
+        );
+      }
     }
 
     await prisma.$executeRawUnsafe(
@@ -969,7 +1062,11 @@ export async function storeChunks(
     );
   }
 
-  logger.info(`Stored ${chunks.length} chunks for document ${documentId}`);
+  logger.info(
+    embeddedCount === chunks.length
+      ? `Stored ${chunks.length} chunks for document ${documentId}`
+      : `Stored ${chunks.length} chunks for document ${documentId} (${embeddedCount} embedded, ${chunks.length - embeddedCount} full-text only)`
+  );
 }
 
 // ── Retrieval ─────────────────────────────────────────────────────────────────
@@ -1015,6 +1112,11 @@ async function embedQueryVectorOrNull(
   embeddingProvider: EmbeddingProvider,
   caller: string,
 ): Promise<string | null> {
+  // Fast-path for embedding-free self-hosted installs: skip doomed embed calls
+  // cleanly with zero warning noise and let Postgres GIN FTS serve retrieval.
+  if (!(await embeddingsBackendConfigured())) {
+    return null;
+  }
   try {
     const [queryEmbedding] = await embedTexts([query], embeddingProvider);
     if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
@@ -1089,7 +1191,7 @@ export async function retrieveChunks(
       `, vectorStr, projectId);
 
     // Step 3: Keyword search (tsvector BM25-like)
-    const keywordResults: any[] = scoped
+    let keywordResults: any[] = scoped
       ? await prisma.$queryRawUnsafe(`
         SELECT
           pc.id,
@@ -1124,6 +1226,51 @@ export async function retrieveChunks(
       ORDER BY score DESC
       LIMIT 20
     `, query, projectId);
+
+    // Zero-row OR fallback for in-scope retrieval: `plainto_tsquery` ANDs every
+    // word in a natural-language question, which returns 0 hits on vectorless
+    // installs whenever one query word is absent from the chunk. Runs ONLY when
+    // BOTH semantic and strict-AND keyword arms returned 0 rows (never dilutes
+    // healthy vector or exact-AND matches).
+    const ftsOrTokens = ragFtsTokens(query);
+    const ftsOrQuery = ftsOrTokens.length >= 2 ? ftsOrTokens.join(' OR ') : null;
+    if (semanticResults.length === 0 && keywordResults.length === 0 && ftsOrQuery) {
+      keywordResults = scoped
+        ? await prisma.$queryRawUnsafe(`
+          SELECT
+            pc.id,
+            pc."documentId",
+            pd.name as "documentName",
+            pd."mimeType",
+            pc.content,
+            pc."chunkIndex",
+            pc.metadata,
+            ts_rank(to_tsvector('english', pc.content), websearch_to_tsquery('english', $1)) as score
+          FROM project_chunks pc
+          JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+          WHERE pc."projectId" = ANY($2::text[])
+            AND to_tsvector('english', pc.content) @@ websearch_to_tsquery('english', $1)
+          ORDER BY score DESC
+          LIMIT 20
+        `, ftsOrQuery, scopeIds)
+        : await prisma.$queryRawUnsafe(`
+          SELECT
+            pc.id,
+            pc."documentId",
+            pd.name as "documentName",
+            pd."mimeType",
+            pc.content,
+            pc."chunkIndex",
+            pc.metadata,
+            ts_rank(to_tsvector('english', pc.content), websearch_to_tsquery('english', $1)) as score
+          FROM project_chunks pc
+          JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+          WHERE pc."projectId" = $2
+            AND to_tsvector('english', pc.content) @@ websearch_to_tsquery('english', $1)
+          ORDER BY score DESC
+          LIMIT 20
+        `, ftsOrQuery, projectId);
+    }
 
     // Step 3b: Global arm (blended account-wide RAG) — the user's OTHER owned
     // projects. Isolation is double-gated in SQL: the project must be OWNED by
@@ -1175,6 +1322,28 @@ export async function retrieveChunks(
             LIMIT ${GLOBAL_ARM_LIMIT}
           `, query, outsideIds, userId) as Promise<any[]>,
         ]);
+        // Only widen the global arm to OR when BOTH in-scope and global arms
+        // produced 0 rows, and enforce multi-token overlap to block single-word leaks.
+        if (
+          semanticResults.length === 0 &&
+          keywordResults.length === 0 &&
+          globalSemantic.length === 0 &&
+          globalKeyword.length === 0 &&
+          ftsOrQuery
+        ) {
+          const rawGlobalOr = (await prisma.$queryRawUnsafe(`
+            SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
+                   pc.content, pc."chunkIndex", pc.metadata,
+                   ts_rank(to_tsvector('english', pc.content), websearch_to_tsquery('english', $1)) as score
+            FROM project_chunks pc
+            JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+            WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
+              AND to_tsvector('english', pc.content) @@ websearch_to_tsquery('english', $1)
+            ORDER BY score DESC
+            LIMIT ${GLOBAL_ARM_LIMIT}
+          `, ftsOrQuery, outsideIds, userId)) as any[];
+          globalKeyword = filterGlobalOrFallbackRows(rawGlobalOr, ftsOrTokens);
+        }
       }
     }
     // id → source projectId for the out-of-scope candidates (rerank drops extra fields).
@@ -1392,7 +1561,7 @@ export async function retrieveGlobalChunks(
       LIMIT 20
     `, vectorStr, ownedIds, userId);
 
-    const keywordResults: any[] = await prisma.$queryRawUnsafe(`
+    let keywordResults: any[] = await prisma.$queryRawUnsafe(`
       SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
              pc.content, pc."chunkIndex", pc.metadata,
              ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
@@ -1403,6 +1572,24 @@ export async function retrieveGlobalChunks(
       ORDER BY score DESC
       LIMIT 20
     `, query, ownedIds, userId);
+
+    if (semanticResults.length === 0 && keywordResults.length === 0) {
+      const orTokens = ragFtsTokens(query);
+      if (orTokens.length >= 2) {
+        const rawOr: any[] = await prisma.$queryRawUnsafe(`
+          SELECT pc.id, pc."documentId", pc."projectId", pd.name as "documentName", pd."mimeType",
+                 pc.content, pc."chunkIndex", pc.metadata,
+                 ts_rank(to_tsvector('english', pc.content), websearch_to_tsquery('english', $1)) as score
+          FROM project_chunks pc
+          JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+          WHERE pc."projectId" = ANY($2::text[]) AND pc."userId" = $3
+            AND to_tsvector('english', pc.content) @@ websearch_to_tsquery('english', $1)
+          ORDER BY score DESC
+          LIMIT 20
+        `, orTokens.join(' OR '), ownedIds, userId);
+        keywordResults = filterGlobalOrFallbackRows(rawOr, orTokens);
+      }
+    }
 
     const merged = reciprocalRankFusion(semanticResults, keywordResults);
     if (merged.length === 0) return [];
@@ -1481,7 +1668,7 @@ export async function retrieveDocumentChunks(
       LIMIT 20
     `, vectorStr, ids, ownerId);
 
-    const keywordResults: any[] = await prisma.$queryRawUnsafe(`
+    let keywordResults: any[] = await prisma.$queryRawUnsafe(`
       SELECT pc.id, pc."documentId", pd.name as "documentName", pd."mimeType",
              pc.content, pc."chunkIndex", pc.metadata,
              ts_rank(to_tsvector('english', pc.content), plainto_tsquery('english', $1)) as score
@@ -1492,6 +1679,23 @@ export async function retrieveDocumentChunks(
       ORDER BY score DESC
       LIMIT 20
     `, query, ids, ownerId);
+
+    if (semanticResults.length === 0 && keywordResults.length === 0) {
+      const ftsOr = buildRagFtsOrQuery(query);
+      if (ftsOr) {
+        keywordResults = await prisma.$queryRawUnsafe(`
+          SELECT pc.id, pc."documentId", pd.name as "documentName", pd."mimeType",
+                 pc.content, pc."chunkIndex", pc.metadata,
+                 ts_rank(to_tsvector('english', pc.content), websearch_to_tsquery('english', $1)) as score
+          FROM project_chunks pc
+          JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+          WHERE pc."documentId" = ANY($2::text[]) AND pc."userId" = $3 AND pd."userId" = $3
+            AND to_tsvector('english', pc.content) @@ websearch_to_tsquery('english', $1)
+          ORDER BY score DESC
+          LIMIT 20
+        `, ftsOr, ids, ownerId);
+      }
+    }
 
     const merged = reciprocalRankFusion(semanticResults, keywordResults);
     if (merged.length === 0) return [];

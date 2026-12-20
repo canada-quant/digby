@@ -56,6 +56,7 @@ export const MAX_OFFLOAD_ITEMS_PER_COMPACTION = 40; // bounded offload volume pe
 export const OFFLOAD_ITEM_TARGET_CHARS = 8_000;     // per stored item (head+tail per long message)
 export const SUMMARIZER_TAIL_CHARS = 14_000;        // tail-weighted summarizer input (the NEWEST part)
 export const SUMMARIZER_HEAD_SAMPLE_CHARS = 2_000;  // plus a sampled head so the opening isn't lost
+export const PRIOR_RECAP_CARRY_CHARS = 4_000;       // full prior structured anchor preserved across compactions (never sliced to 500 chars)
 export const STRIP_RECAP_MIN_STORED_RATIO = 0.8;    // strict 'embedded' marker only when stored ≥ 80% of total
 
 // ── Ticket c9133b94 (2026-11-01): a repeat compaction that cannot converge is
@@ -430,6 +431,101 @@ export function isSyntheticHarnessMessage(content: unknown): boolean {
   return SYNTHETIC_MESSAGE_PREFIXES.some(p => t.startsWith(p));
 }
 
+/** True when a message is a prior compaction recap (system-role with RECAP_PREFIXES). Pure. */
+export function isCompactionRecapMessage(m: LoopMessage | null | undefined): boolean {
+  if (!m || m.role !== 'system' || typeof m.content !== 'string') return false;
+  const t = m.content.trimStart();
+  return RECAP_PREFIXES.some((p) => t.startsWith(p));
+}
+
+/**
+ * Extract the semantic summary body of an unstripped prior compaction recap,
+ * stripping outer bracketed wrapper headers and trailing retrieval-guide footers
+ * so Anchored Iterative Summarization merges clean state without scaffolding bloat.
+ * Pure & exported for unit tests.
+ */
+export function extractPriorRecapBody(content: string): string {
+  let text = String(content ?? '').trim();
+  if (!text) return '';
+  text = text
+    .replace(/^\[EARLIER IN THIS RUN[^\]]*\]\s*/i, '')
+    .replace(/^\[Earlier steps in this run[^\]]*\]\s*/i, '')
+    .replace(/^\[Preserved prior anchor summary\]\s*/i, '');
+  // Strip trailing retrieval-guide / offload-stopped footers so they never nest.
+  const footerPatterns = [
+    /\nThe FULL detail of these turns[\s\S]*$/,
+    /\nPARTIAL detail of these turns[\s\S]*$/,
+    /\nDetail from earlier compacted phases[\s\S]*$/,
+    /\nEarlier tool outputs above were omitted from the context window[\s\S]*$/,
+  ];
+  for (const re of footerPatterns) {
+    text = text.replace(re, '');
+  }
+  return text.trim();
+}
+
+const ANCHORED_SECTIONS_SPEC = [
+  '## Session Intent',
+  '## Files & Artifacts',
+  '## Decisions & Discoveries',
+  '## Verification & Errors',
+  '## Next Steps',
+].join('\n');
+
+/**
+ * Build a Factory.ai-style Anchored Iterative Summarization prompt.
+ *
+ * When unstripped prior recaps exist in the compacted span (the default under
+ * C-3 offload-stopped and partial/failed offloads), carries their FULL semantic
+ * body (up to PRIOR_RECAP_CARRY_CHARS, fixing the old 500-char brief truncation)
+ * inside `<prior_summary>` and instructs the summarizer to incrementally merge
+ * `<new_turns>` into the structured sections rather than lossily re-summarizing
+ * freeform prose from scratch. Pure & exported for unit tests.
+ */
+export function buildAnchoredCompactionPrompt(opts: {
+  priorRecaps: readonly string[];
+  newTurnsBrief: string;
+  toolRoster: string;
+}): string {
+  const mergedPrior = opts.priorRecaps
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .slice(-PRIOR_RECAP_CARRY_CHARS);
+  const newSpan = `${opts.newTurnsBrief}${opts.toolRoster}`.trim();
+
+  if (mergedPrior) {
+    return [
+      'Update the structured progress anchor for an in-progress coding/agent session by incrementally merging <new_turns> into <prior_summary>.',
+      'Use EXACTLY these 5 concise Markdown sections (<= 400 words total):',
+      ANCHORED_SECTIONS_SPEC,
+      'Rules:',
+      '- Preserve still-relevant concrete file paths, symbol names, SHAs, exact error messages, command outcomes, and active decisions from <prior_summary> — do NOT drop them.',
+      '- Integrate new edits, findings, verifications, and updated blockers from <new_turns> (tail-weighted: newest work is at the END).',
+      '- Drop only items explicitly completed or superseded by <new_turns>.',
+      '',
+      '<prior_summary>',
+      mergedPrior,
+      '</prior_summary>',
+      '',
+      '<new_turns>',
+      newSpan || '(no additional turns beyond the prior summary)',
+      '</new_turns>',
+    ].join('\n');
+  }
+
+  return [
+    'Summarize the earlier part of an in-progress coding/agent session into a concise structured progress anchor (<= 350 words total).',
+    'Use EXACTLY these 5 Markdown sections:',
+    ANCHORED_SECTIONS_SPEC,
+    'Keep concrete file paths, function/symbol names, commands run with pass/fail outcomes, exact error text, key decisions, and open threads. The excerpt is tail-weighted: the newest (most current) work is at the END.',
+    '',
+    '<new_turns>',
+    newSpan,
+    '</new_turns>',
+  ].join('\n');
+}
+
 // ── Live STEERS survive compaction (audit 2026-10-06 T1-3) ──────────────────
 // A mid-run owner / supervisor message reaches a coding run through the
 // harness injection channel ("[HARNESS INJECTION — not typed by the user …]"
@@ -684,8 +780,20 @@ async function compactMessagesV2(
     } catch { /* recap stays honest: nothing stored */ }
   }
 
-  // ── (b) Tail-weighted summarizer input + verbatim tool-call roster. ──
-  const brief = middle.map(m => {
+  // ── (b) Anchored Iterative Summarization: extract unstripped prior recaps
+  // verbatim (up to PRIOR_RECAP_CARRY_CHARS instead of slicing to 500 chars)
+  // and build a tail-weighted brief + verbatim tool-call roster over the NEW turns. ──
+  const priorRecapBodies: string[] = [];
+  const newMiddle: LoopMessage[] = [];
+  for (const m of middle) {
+    if (isCompactionRecapMessage(m) && typeof m.content === 'string') {
+      const body = extractPriorRecapBody(m.content);
+      if (body) priorRecapBodies.push(body);
+    } else {
+      newMiddle.push(m);
+    }
+  }
+  const brief = newMiddle.map(m => {
     if (m.role === 'tool') return `[tool result] ${contentToText(m.content).slice(0, 400)}`;
     if (m.tool_calls?.length) return `[assistant → ${m.tool_calls.map(t => t.function?.name).join(', ')}] ${contentToText(m.content).slice(0, 300)}`;
     return `${m.role}: ${contentToText(m.content).slice(0, 500)}`;
@@ -694,7 +802,7 @@ async function compactMessagesV2(
     ? brief
     : `${brief.slice(0, SUMMARIZER_HEAD_SAMPLE_CHARS)}\n…[${brief.length - SUMMARIZER_HEAD_SAMPLE_CHARS - SUMMARIZER_TAIL_CHARS} chars of the middle omitted — the NEWEST part follows]…\n${brief.slice(-SUMMARIZER_TAIL_CHARS)}`;
   const toolCallNames: string[] = [];
-  for (const m of middle) {
+  for (const m of newMiddle) {
     for (const t of m.tool_calls ?? []) {
       const id = (t as any).id ? `#${String((t as any).id).slice(0, 12)}` : '';
       toolCallNames.push(`${t.function?.name || 'tool'}${id}`);
@@ -705,11 +813,16 @@ async function compactMessagesV2(
     : '';
   if (toolRoster.length > 4000) toolRoster = `${toolRoster.slice(0, 4000)}…[roster truncated]`;
 
+  const summarizerPrompt = buildAnchoredCompactionPrompt({
+    priorRecaps: priorRecapBodies,
+    newTurnsBrief: summarizerInput,
+    toolRoster,
+  });
+
   let summary = '';
   try {
-    summary = (await utilityChat([{ role: 'user', content:
-      `Summarize the earlier part of an in-progress coding session into a concise progress recap (<=250 words). Cover: what was explored, files created/edited, commands run and their outcomes, key decisions, and any open threads. Keep concrete file paths and names. The excerpt is tail-weighted: the newest (most current) work is at the END.\n\n${summarizerInput}${toolRoster}` }],
-      { maxTokens: 500, temperature: 0.2, timeout: 30000, retryNotFound: true })).trim();
+    summary = (await utilityChat([{ role: 'user', content: summarizerPrompt }],
+      { maxTokens: 800, temperature: 0.2, timeout: 30000, retryNotFound: true })).trim();
   } catch (err: any) {
     summarizerError = String(err?.message ?? err).slice(0, 160);
     logger.warn(`compaction: recap summarizer failed for ${sessionId ?? 'anonymous'} — recap degrades to the omitted-steps line: ${summarizerError}`);
@@ -740,9 +853,12 @@ async function compactMessagesV2(
         ? `\nDetail from earlier compacted phases of this run is in session memory: ${retrieveHow}`
         : offloadStopped ? OFFLOAD_STOPPED_RECAP_LINE : '';
 
+  const preservedPrior = !summary && priorRecapBodies.length
+    ? `\n\n[Preserved prior anchor summary]\n${priorRecapBodies.join('\n\n').slice(-PRIOR_RECAP_CARRY_CHARS)}`
+    : '';
   const recap: LoopMessage = { role: 'system', content: summary
     ? `[EARLIER IN THIS RUN — summarized to fit the context window]\n${summary}${retrieveGuide}`
-    : `[Earlier steps in this run were omitted to fit the context window.]${retrieveGuide}` };
+    : `[Earlier steps in this run were omitted to fit the context window.]${preservedPrior}${retrieveGuide}` };
   // One durable row per compaction (2026-09-22 audit: the primary context
   // compactor emitted only SSE progress events — nothing to query afterwards).
   try {
@@ -754,6 +870,7 @@ async function compactMessagesV2(
       meta: {
         mode, cutMessages: middle.length, keptMessages: rest.length, totalChars, storedItems, storedChars,
         storedFully, priorOffloaded, summarizerOk: !!summary, ...(summarizerError ? { summarizerError } : {}),
+        ...(priorRecapBodies.length ? { anchoredMerge: true } : {}),
         ...(pinnedSteers.length ? { pinnedSteers: pinnedSteers.length } : {}),
         ...(skippedMemoryReads ? { skippedMemoryReads } : {}),
         ...(offloadStopped ? { offloadStopped: true } : {}),

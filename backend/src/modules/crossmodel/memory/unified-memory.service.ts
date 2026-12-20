@@ -25,7 +25,14 @@
 import * as crypto from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { embedTexts, rerankTexts } from '../rag.service';
+import { embedTexts, embeddingsBackendConfigured, rerankTexts } from '../rag.service';
+
+/** Guard against partial test mocks of ../rag.service that only stub embedTexts/rerankTexts. */
+async function hasEmbeddingsBackend(): Promise<boolean> {
+  return typeof embeddingsBackendConfigured === 'function'
+    ? await embeddingsBackendConfigured()
+    : true;
+}
 import { stripNulBytes } from './text-utils';
 import { embedRowsWithRetry, embedFailureKey, embedGatewaylessMeta, type EmbedRowsResult, type EmbedBucket, type EmbedFailureCause } from './embed-failure';
 import {
@@ -864,9 +871,16 @@ export async function memStore(
     // and counted (unified_memory_embed_failed) — it used to be a bare
     // "Request failed with status code 400" with the provider body hidden.
     const texts = rows.map(r => (r.title ? `${r.title}\n${r.content}` : r.content));
-    const embedded = await embedRowsWithRetry(texts, (batch) => embedTexts(batch, 'dashscope', batch.length === texts.length ? { bucket: 'store' } : { timeoutMs: EMBED_ROW_RETRY_TIMEOUT_MS, bucket: 'store' }));
-    const embeddings = embedded.embeddings;
-    if (embedded.cause) reportEmbedFailure(embedded, { rows: rows.length, maxChars: Math.max(0, ...texts.map(t => t.length)), source, scopeType: scope.type, bucket: 'store' });
+    let embeddings: Array<number[] | null>;
+    if (!(await hasEmbeddingsBackend())) {
+      // Embedding-free self-hosted install: store text-only rows cleanly (`embedding = NULL`)
+      // for instant Postgres GIN FTS without burning doomed embed calls or warning logs.
+      embeddings = rows.map(() => null);
+    } else {
+      const embedded = await embedRowsWithRetry(texts, (batch) => embedTexts(batch, 'dashscope', batch.length === texts.length ? { bucket: 'store' } : { timeoutMs: EMBED_ROW_RETRY_TIMEOUT_MS, bucket: 'store' }));
+      embeddings = embedded.embeddings;
+      if (embedded.cause) reportEmbedFailure(embedded, { rows: rows.length, maxChars: Math.max(0, ...texts.map(t => t.length)), source, scopeType: scope.type, bucket: 'store' });
+    }
     const vals: string[] = [];
     const params: any[] = [];
     let p = 1;
@@ -1035,7 +1049,11 @@ export async function memSearch(
       let qe = cachedQueryEmbedding(embedQuery);
       timing.embedCached = !!qe;
       if (!qe) {
-        if (embedBreakerIsOpen()) {
+        if (!(await hasEmbeddingsBackend())) {
+          // Embedding-free self-hosted install: bypass semantic leg silently without
+          // tripping the outage circuit breaker; parallel GIN FTS + OR retry answers.
+          timing.embedUnconfigured = true;
+        } else if (embedBreakerIsOpen()) {
           // Sustained-outage fail-fast (FO f185): no doomed HTTP call and no
           // per-search warn — the breaker transition row carries the signal.
           timing.embedFailed = true;
@@ -1087,7 +1105,7 @@ export async function memSearch(
         timing.vecShape = usedCodeHalfvec
           ? 'code_halfvec_hnsw'
           : (wideBlendQuotaFor(scopes.length) !== undefined ? 'prefilter+quota' : 'prefilter');
-      } else if (!timing.embedFailed) {
+      } else if (!timing.embedFailed && !timing.embedUnconfigured) {
         // embedTexts resolved without a vector and did not throw — the same
         // degradation class as a throw, minus the noise.
         timing.embedFailed = true;
