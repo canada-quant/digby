@@ -292,3 +292,94 @@ export async function classifyTurnMemorySignals(
 
   return null;
 }
+
+export interface MemoryWriteSignals {
+  /** True when the user explicitly rejects, corrects, or asks to forget a stored personal fact/assumption (any language). */
+  explicitRejection?: boolean;
+  /** True when the user states a standing reusable workflow/formatting preference for future turns (any language). */
+  standingWorkflowRule?: boolean;
+  source: 'decision_gate';
+  scores?: {
+    explicitRejection?: number;
+    standingWorkflowRule?: number;
+  };
+}
+
+export const NEURAL_WRITE_REJECTION_THRESHOLD = 0.78;
+export const NEURAL_WRITE_WORKFLOW_RULE_THRESHOLD = 0.80;
+
+/**
+ * Multilingual background write-path classifier (replaces English-only
+ * rejection and procedural-correction regex walls). Runs one single-prefill
+ * `purpose: 'probe'` Decision Gate call on the non-blocking post-turn
+ * extraction path.
+ *
+ * Strictly fail-open and hermetically skipped under `NODE_ENV === 'test'` unless
+ * `deps.decide` is explicitly injected.
+ */
+export async function classifyMemoryWriteSignals(
+  input: {
+    userMessage: string;
+    assistantReply?: string;
+    timeoutMs?: number;
+  },
+  deps?: Pick<NeuralMemoryGateDeps, 'decide'>,
+): Promise<MemoryWriteSignals | null> {
+  const cur = String(input.userMessage ?? '').trim();
+  if (cur.length < 4) return null;
+
+  if (process.env.NODE_ENV === 'test' && !deps?.decide) {
+    return null;
+  }
+
+  const rawTimeout = toFiniteNumber(input.timeoutMs);
+  const timeoutMs = rawTimeout !== undefined && rawTimeout > 0
+    ? Math.min(10_000, Math.floor(rawTimeout))
+    : DEFAULT_CLASSIFY_TIMEOUT_MS;
+
+  const safeCur = stripPgUnsafe(cur.slice(0, 900));
+  const safeReply = input.assistantReply ? stripPgUnsafe(String(input.assistantReply).trim().slice(0, 400)) : '';
+  const state = safeReply
+    ? `User message:\n${safeCur}\n\nAssistant reply:\n${safeReply}`
+    : `User message:\n${safeCur}`;
+
+  const questions: Record<string, { type: 'noul'; instructions: string }> = {
+    explicit_memory_rejection: {
+      type: 'noul',
+      instructions:
+        'In any language, the user is explicitly correcting, retracting, denying, or asking the assistant to forget or stop mentioning a stored personal fact, profile assumption, preference, or past topic about themselves (e.g., "I am no longer vegan", "Je ne travaille plus là", "もうその話題はやめて", "Ya no vivo allí", "stop bringing up my knee").',
+    },
+    standing_workflow_rule: {
+      type: 'noul',
+      instructions:
+        'In any language, the user is giving a standing, reusable workflow preference, formatting rule, currency/unit default, or behavioral directive meant to apply across future interactions (e.g., "from now on always use CAD", "à partir de maintenant réponds en français concis", "今後は必ず箇条書きで答えて"), rather than a one-off question or single-turn task.',
+    },
+  };
+
+  try {
+    const decideFn = deps?.decide
+      ?? (await import('../platform/decision-gate').then((m) => m.decide).catch(() => null));
+    if (typeof decideFn !== 'function') return null;
+    const res = await decideFn(state, questions, {
+      purpose: 'probe',
+      timeoutMs,
+      challengers: false,
+    });
+    if (!res || !res.answers || typeof res.answers !== 'object') return null;
+    const pRej = readNoul(res.answers.explicit_memory_rejection);
+    const pRule = readNoul(res.answers.standing_workflow_rule);
+    if (pRej === undefined && pRule === undefined) return null;
+    return {
+      ...(pRej !== undefined ? { explicitRejection: pRej >= NEURAL_WRITE_REJECTION_THRESHOLD } : {}),
+      ...(pRule !== undefined ? { standingWorkflowRule: pRule >= NEURAL_WRITE_WORKFLOW_RULE_THRESHOLD } : {}),
+      source: 'decision_gate',
+      scores: {
+        ...(pRej !== undefined ? { explicitRejection: pRej } : {}),
+        ...(pRule !== undefined ? { standingWorkflowRule: pRule } : {}),
+      },
+    };
+  } catch (err: any) {
+    logger.debug(`neural-memory-gate: write-signal classification unavailable (non-fatal): ${err?.message || err}`);
+    return null;
+  }
+}

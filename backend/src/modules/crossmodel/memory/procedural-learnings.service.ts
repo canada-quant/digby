@@ -29,7 +29,12 @@ import logger from '../../../utils/logger';
 import { storeDelete, storeGet, storePut, storeListNamespace } from './context-store';
 import { filterCrossProjectEnabledIds } from './memory-access';
 import { stripPgUnsafe } from './text-utils';
+import { sanitizeUserFactLine } from './user-facts-sanitize';
 import { redactInboundSecrets } from '../platform/secret-scan';
+import {
+  broadcastMemoryCacheInvalidation,
+  registerMemoryCacheInvalidationListener,
+} from './memory-cache-sync';
 
 export type ProceduralScopeType = 'user' | 'project' | 'global';
 export type ProceduralLearningStatus = 'proposed' | 'approved' | 'rejected' | 'superseded';
@@ -100,6 +105,17 @@ async function pruneHistoricalLearnings(scopeType: ProceduralScopeType, scopeId:
   }
 }
 
+registerMemoryCacheInvalidationListener('learnings', (scopeKey) => {
+  scopeCache.delete(scopeKey);
+});
+
+export function invalidateProceduralLearningsCacheForScope(scopeType: ProceduralScopeType, scopeId: string): void {
+  if (!scopeId) return;
+  const k = cacheKey(scopeType, scopeId);
+  scopeCache.delete(k);
+  broadcastMemoryCacheInvalidation('learnings', k);
+}
+
 export function clearProceduralLearningsCache(): void {
   scopeCache.clear();
 }
@@ -121,9 +137,9 @@ export function normalizeLearningKey(raw: string): string {
   return slug;
 }
 
-/** Neutralize line breaks, markdown fences, NUL bytes, and trailing lone UTF-16 surrogates. */
+/** Neutralize line breaks, markdown fences, NUL/lone surrogates, and bidi/Unicode-tag smuggling. */
 export function sanitizeLearningText(raw: string, maxChars: number): string {
-  const cleaned = stripPgUnsafe(String(raw || ''))
+  const cleaned = sanitizeUserFactLine(raw)
     .replace(/```+/g, "'")
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
@@ -263,7 +279,7 @@ export async function upsertProceduralLearning(input: {
 
   await storePut(ns(input.scopeType, input.scopeId), learning.id, learning as unknown as Record<string, unknown>);
   await pruneHistoricalLearnings(input.scopeType, input.scopeId, existing);
-  scopeCache.delete(cacheKey(input.scopeType, input.scopeId));
+  invalidateProceduralLearningsCacheForScope(input.scopeType, input.scopeId);
   invalidateTocForScope(input.scopeType, input.scopeId);
   return { ok: true, learning, ...(supersededId ? { supersededId } : {}) };
 }
@@ -297,7 +313,7 @@ export async function setProceduralLearningStatus(
     reviewedAt: nowIso,
   };
   await storePut(ns(scopeType, scopeId), updated.id, updated as unknown as Record<string, unknown>);
-  scopeCache.delete(cacheKey(scopeType, scopeId));
+  invalidateProceduralLearningsCacheForScope(scopeType, scopeId);
   invalidateTocForScope(scopeType, scopeId);
   return { ok: true, learning: updated, ...(supersededId ? { supersededId } : {}) };
 }
@@ -362,7 +378,7 @@ export async function updateProceduralLearning(
     reviewedAt: patch.status ? nowIso : row.reviewedAt,
   };
   await storePut(ns(scopeType, scopeId), updated.id, updated as unknown as Record<string, unknown>);
-  scopeCache.delete(cacheKey(scopeType, scopeId));
+  invalidateProceduralLearningsCacheForScope(scopeType, scopeId);
   invalidateTocForScope(scopeType, scopeId);
   return { ok: true, learning: updated, ...(supersededId ? { supersededId } : {}) };
 }
@@ -465,6 +481,60 @@ export function detectCorrectionProceduralCandidate(userMessage: string): Correc
     rule: cleanRule,
     key,
   };
+}
+
+/**
+ * Language-agnostic procedural candidate builder used when the multilingual
+ * neural write gate classifies a user turn as a standing reusable workflow rule
+ * (in any language). Secret-scanned & bounded; proposed entries never enter
+ * prompts until approved.
+ */
+export function buildProceduralCandidateFromMessage(userMessage: string): CorrectionCandidate | null {
+  const raw = String(userMessage || '').trim();
+  if (raw.length < 10 || raw.length > 600) return null;
+  if (learningContainsSecret(raw)) return null;
+  const cleanRule = sanitizeLearningText(raw, PROCEDURAL_LIMITS.ruleMaxChars);
+  if (cleanRule.length < 10) return null;
+  const asciiTokens = cleanRule
+    .toLowerCase()
+    .replace(/\b(from|now|on|going|forward|in|the|future|please|always|never|stop|that|this|with|for|when|you|your|my|our)\b/g, ' ')
+    .match(/[a-z0-9]{3,}/g) || [];
+  const key = asciiTokens.length > 0
+    ? normalizeLearningKey(asciiTokens.slice(0, 5).join('_'))
+    : `rule_${crypto.createHash('sha1').update(cleanRule.toLowerCase()).digest('hex').slice(0, 10)}`;
+  return {
+    trigger: 'user workflow preference',
+    rule: cleanRule,
+    key: key || 'workflow_preference',
+  };
+}
+
+/**
+ * Forget-cascade helper: delete any user-scope procedural learnings whose
+ * key, trigger, or rule matches a forgotten fact predicate. Never throws.
+ */
+export async function purgeRejectedProceduralLearnings(
+  userId: string,
+  predicate: (text: string) => boolean,
+): Promise<number> {
+  if (!userId || typeof predicate !== 'function') return 0;
+  try {
+    const items = await listProceduralLearnings('user', userId, { bypassCache: true });
+    let deleted = 0;
+    for (const item of items) {
+      if (predicate(`${item.key} ${item.trigger} ${item.rule}`)) {
+        await storeDelete(ns('user', userId), item.id).catch(() => undefined);
+        deleted++;
+      }
+    }
+    if (deleted > 0) {
+      invalidateProceduralLearningsCacheForScope('user', userId);
+      invalidateTocForScope('user', userId);
+    }
+    return deleted;
+  } catch {
+    return 0;
+  }
 }
 
 // ── Sleep-Time Cross-Project Promotion ────────────────────────────────────────

@@ -19,6 +19,10 @@ import { createHash } from 'crypto';
 import { storeDelete, storeGet, storeListNamespace, storePut } from './context-store';
 import { redactInboundSecrets } from '../platform/secret-scan';
 import { stripPgUnsafe } from './text-utils';
+import {
+  broadcastMemoryCacheInvalidation,
+  registerMemoryCacheInvalidationListener,
+} from './memory-cache-sync';
 
 export type WritingStyleTone = 'direct' | 'warm' | 'formal';
 export type WritingStyleConciseness = 'concise' | 'balanced' | 'detailed';
@@ -108,9 +112,14 @@ export function clearWritingStyleCache(): void {
   styleCache.clear();
 }
 
+registerMemoryCacheInvalidationListener('style', (userId) => {
+  styleCache.delete(userId);
+});
+
 export function invalidateWritingStyleCacheForUser(userId: string): void {
   if (!userId) return;
   styleCache.delete(userId);
+  broadcastMemoryCacheInvalidation('style', userId);
 }
 
 function ns(userId: string): string[] {
@@ -648,6 +657,7 @@ export async function saveUserWritingStyle(
 
     await storePut(ns(userId), 'profile', payload as unknown as Record<string, unknown>);
     setStyleCache(userId, { at: Date.now(), profile: nextProfile });
+    broadcastMemoryCacheInvalidation('style', userId);
     return { ok: true, profile: nextProfile };
   });
 }
@@ -714,9 +724,79 @@ export async function recordDraftEditStyle(
         dismissedSignalIds,
       } as unknown as Record<string, unknown>);
       setStyleCache(userId, { at: Date.now(), profile: nextProfile });
+      broadcastMemoryCacheInvalidation('style', userId);
       return applied;
     } catch {
       return [];
+    }
+  });
+}
+
+/**
+ * Forget-cascade helper: scrub any signOff, customNotes lines/clauses, or
+ * learnedSignals that match a forgotten fact predicate and invalidate the
+ * writing-style cache across instances. Fail-open — never throws.
+ */
+export async function scrubWritingStyleAgainstKeywords(
+  userId: string,
+  predicate: (text: string) => boolean,
+): Promise<boolean> {
+  if (!userId || typeof predicate !== 'function') return false;
+  return serializeUserWrite(userId, async () => {
+    try {
+      const stored = await storeGet<StoredWritingStyleProfile>(ns(userId), 'profile');
+      if (!stored) return false;
+      const { profile, dismissedSignalIds } = normalizeStoredProfile(stored);
+      let changed = false;
+
+      let nextSignOff = profile.signOff;
+      if (nextSignOff && predicate(nextSignOff)) {
+        nextSignOff = '';
+        changed = true;
+      }
+
+      let nextNotes = profile.customNotes;
+      if (nextNotes) {
+        const keptLines = nextNotes
+          .split(/\r?\n/)
+          .map((line) => {
+            if (!line.trim()) return '';
+            const clauses = line.split(/(?<=[.!?;])\s+/).filter((c) => !predicate(c));
+            return clauses.join(' ').trim();
+          })
+          .filter(Boolean);
+        const joined = keptLines.join('\n').trim();
+        if (joined !== nextNotes.trim()) {
+          nextNotes = joined;
+          changed = true;
+        }
+      }
+
+      const nextSignals = profile.learnedSignals.filter(
+        (s) => !predicate(`${s.hint} ${s.suggestedValue ?? ''}`),
+      );
+      if (nextSignals.length !== profile.learnedSignals.length) {
+        changed = true;
+      }
+
+      if (!changed) return false;
+
+      const nextProfile: WritingStyleProfile = {
+        ...profile,
+        signOff: nextSignOff,
+        customNotes: nextNotes,
+        learnedSignals: nextSignals,
+        updatedAt: new Date().toISOString(),
+      };
+      await storePut(ns(userId), 'profile', {
+        ...nextProfile,
+        dismissedSignalIds,
+      } as unknown as Record<string, unknown>);
+      setStyleCache(userId, { at: Date.now(), profile: nextProfile });
+      broadcastMemoryCacheInvalidation('style', userId);
+      return true;
+    } catch {
+      return false;
     }
   });
 }

@@ -105,6 +105,23 @@ const memoryStudio = {
   styleDismissSignal: 'Dismiss',
   stylePromotedToast: 'Pattern applied to your writing style',
   styleDismissedToast: 'Pattern dismissed',
+
+  // Bi-temporal fact version history disclosure (MemoryTab FactRow)
+  factHistoryButton: 'History',
+  factHistoryAria: 'View history for {key}',
+  factHistoryLoading: 'Loading history…',
+  factHistoryLoadError: 'Could not load fact history.',
+  factHistoryEmpty: 'No earlier versions recorded yet.',
+  factHistoryCurrent: 'Current',
+  factHistoryReplaced: 'Replaced {date}',
+  factHistoryConsolidated: 'Merged {date}',
+  factHistorySince: 'Since {date}',
+  factHistorySourceTurn: 'Learned in chat',
+  factHistorySourceApi: 'Edited manually',
+  factHistorySourceTool: 'Saved by tool',
+  factHistorySourceDream: 'Consolidated',
+  factHistorySourceRebuild: 'Rebuilt from chats',
+  factHistorySourceBackfill: 'Imported',
 } as const;
 
 export default memoryStudio;

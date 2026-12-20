@@ -9,6 +9,7 @@
  *   PATCH  /digby/memory-studio/learnings/:id
  *   GET    /digby/memory-studio/style
  *   PUT    /digby/memory-studio/style
+ *   GET    /digby/memory-studio/facts/history
  */
 
 import apiClient from '../api-client';
@@ -118,6 +119,24 @@ export interface SaveWritingStyleBody {
   promoteSignalId?: string;
 }
 
+export interface StudioFactVersion {
+  id: string;
+  key: string;
+  value: string;
+  source: string;
+  sourceChatId: string | null;
+  validFrom: string;
+  validTo: string | null;
+  endedReason: string | null;
+  replacedBy: string | null;
+  createdAt: string;
+}
+
+export interface StudioFactHistoryData {
+  key: string | null;
+  versions: StudioFactVersion[];
+}
+
 export const memoryStudioApi = {
   getKnowledgeGraph: async (opts?: {
     q?: string;
@@ -176,6 +195,21 @@ export const memoryStudioApi = {
 
   saveWritingStyle: async (body: SaveWritingStyleBody): Promise<WritingStyleProfile> => {
     const res = await apiClient.put('/digby/memory-studio/style', body);
+    return res.data.data;
+  },
+
+  getFactHistory: async (opts?: {
+    key?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<StudioFactHistoryData> => {
+    const params: Record<string, string | number> = {};
+    if (opts?.key && opts.key.trim()) params.key = opts.key.trim();
+    if (opts?.limit) params.limit = opts.limit;
+    const res = await apiClient.get('/digby/memory-studio/facts/history', {
+      params,
+      signal: opts?.signal,
+    });
     return res.data.data;
   },
 };

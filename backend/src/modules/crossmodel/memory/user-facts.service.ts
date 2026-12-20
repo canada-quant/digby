@@ -27,7 +27,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { embedTexts, embeddingsBackendConfigured, rerankTexts } from '../rag.service';
+import { embedQueryCoalesced, embedTexts, embeddingsBackendConfigured, rerankTexts } from '../rag.service';
 
 /** Guard against partial test mocks of ../rag.service that only stub embedTexts/rerankTexts. */
 async function hasEmbeddingsBackend(): Promise<boolean> {
@@ -36,7 +36,8 @@ async function hasEmbeddingsBackend(): Promise<boolean> {
     : true;
 }
 import { invalidateQuestionsCache } from '../suggested-questions.service';
-import { stripNulBytes } from './text-utils';
+import { sanitizeUserFacts, sanitizeUserFactKey, sanitizeUserFactLine } from './user-facts-sanitize';
+export { sanitizeUserFacts, sanitizeUserFactKey };
 import {
   ALWAYS_INJECT_FACT_KEYS,
   LOCATION_FACT_KEYS,
@@ -140,9 +141,9 @@ export function deduplicateFactCandidates(
 // re-testing with the keyword gate for the local-intent case (see below).
 
 function factContent(key: string, value: string): string {
-  // NUL-free output keeps blob↔row comparisons consistent with Postgres
-  // (which rejects 0x00 outright) AND the raw INSERT below batch-safe.
-  return stripNulBytes(`${key.replace(/_/g, ' ')}: ${value}`);
+  // Sanitized single-line output keeps blob↔row comparisons consistent with
+  // Postgres (no NULs/surrogates) and blocks persistent prompt-injection smuggling.
+  return sanitizeUserFactLine(`${key.replace(/_/g, ' ')}: ${value}`);
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
@@ -191,9 +192,8 @@ export function syncUserFactRows(userId: string): Promise<void> {
       });
       if ((wipeEpochs.get(userId) ?? 0) !== myEpoch) return;
       const rawFacts = (memory?.facts as Record<string, unknown>) || {};
-      const blobEntries = Object.entries(rawFacts)
-        .filter(([k, v]) => !k.startsWith('__') && v != null && String(v).trim() !== '')
-        .map(([k, v]) => [stripNulBytes(k), typeof v === 'object' ? stripNulBytes(JSON.stringify(v)) : stripNulBytes(String(v))] as [string, string]);
+      const blobEntries = Object.entries(sanitizeUserFacts(rawFacts))
+        .filter(([, v]) => v.trim() !== '');
       const blobMap = new Map(blobEntries);
 
       const rows = await prisma.userMemoryFact.findMany({
@@ -322,12 +322,13 @@ export async function selectRelevantFacts(
     ? opts!.extraContextItems.filter((item) => item && item.id && item.text.trim())
     : [];
 
+  const safeFacts = sanitizeUserFacts(facts);
   const keywordResult = (): FactSelection => ({
-    ...filterFactsByRelevance(facts, currentMessage, recentUserMessages),
+    ...filterFactsByRelevance(safeFacts, currentMessage, recentUserMessages),
     semantic: false,
   });
 
-  const entries = Object.entries(facts).filter(([k]) => !k.startsWith('__'));
+  const entries = Object.entries(safeFacts);
   const recallBypass = typeof opts?.neuralSignals?.recallProfile === 'boolean'
     ? opts.neuralSignals.recallProfile
     : isMemoryRecallQuery(currentMessage);
@@ -393,7 +394,13 @@ export async function selectRelevantFacts(
           return { ...keywordResult(), ...extraRes };
         }
 
-        const [queryEmbedding] = await embedTexts([queryText]);
+        const queryEmbedding = typeof embedQueryCoalesced === 'function'
+          ? await embedQueryCoalesced(queryText, 'dashscope', { bucket: 'query' })
+          : (await embedTexts([queryText]))[0];
+        if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
+          const extraRes = await rerankExtraOnly();
+          return { ...keywordResult(), ...extraRes };
+        }
         const vectorStr = `[${queryEmbedding.join(',')}]`;
 
         const hits: FactRowHit[] = await prisma.$queryRawUnsafe(
@@ -407,14 +414,14 @@ export async function selectRelevantFacts(
 
         const now = Date.now();
         const stage1 = hits
-          .filter((h) => Object.prototype.hasOwnProperty.call(facts, h.key) && !h.key.startsWith('__'))
+          .filter((h) => Object.prototype.hasOwnProperty.call(safeFacts, h.key) && !h.key.startsWith('__'))
           .map((h): ScoredFactCandidate => {
             const ageDays = Math.max(0, (now - new Date(h.lastSeenAt).getTime()) / 86_400_000);
             const recencyBoost = RECENCY_BOOST_MAX * Math.pow(0.5, ageDays / RECENCY_HALF_LIFE_DAYS);
             const similarity = Number(h.score);
             return {
               key: h.key,
-              content: factContent(h.key, facts[h.key]),
+              content: factContent(h.key, safeFacts[h.key]),
               adjusted: similarity + recencyBoost,
               similarity,
               ageDays,

@@ -25,7 +25,13 @@
 import * as crypto from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { embedTexts, embeddingsBackendConfigured, rerankTexts } from '../rag.service';
+import {
+  __clearQueryEmbedCoalesceCacheForTests,
+  embedQueryCoalesced,
+  embedTexts,
+  embeddingsBackendConfigured,
+  rerankTexts,
+} from '../rag.service';
 
 /** Guard against partial test mocks of ../rag.service that only stub embedTexts/rerankTexts. */
 async function hasEmbeddingsBackend(): Promise<boolean> {
@@ -257,10 +263,14 @@ export function vectorLegSql(base: string, after: number, k: number, scopes = 1)
 //     returns < CODE_HALFVEC_MIN_HITS rows, memSearch transparently falls back to
 //     the covering-indexed `prefilter` leg (which uses `digby_mem_scope_src_recency_idx`).
 export const CODE_HALFVEC_HNSW_INDEX = 'digby_mem_code_halfvec_idx';
+export const DURABLE_HALFVEC_HNSW_INDEX = 'digby_mem_durable_halfvec_idx';
 export const SCOPE_SRC_RECENCY_INDEX = 'digby_mem_scope_src_recency_idx';
 export const CODE_HALFVEC_EF_SEARCH = 64;
 export const CODE_HALFVEC_MAX_SCAN_TUPLES = 4000;
 export const CODE_HALFVEC_MIN_HITS = 12;
+export const DURABLE_HALFVEC_EF_SEARCH = 64;
+export const DURABLE_HALFVEC_MAX_SCAN_TUPLES = 2000;
+export const DURABLE_HALFVEC_MIN_HITS = 6;
 const CODE_HALFVEC_PROBE_RETRY_MS = 60_000;
 
 export const CODE_HALFVEC_READY_SQL = `SELECT 1 AS ok
@@ -274,8 +284,10 @@ export const CODE_HALFVEC_READY_SQL = `SELECT 1 AS ok
   LIMIT 1`;
 
 let codeHalfvecReadyCache: { ready: boolean; checkedAt: number } | null = null;
-/** Test seam: reset the partial halfvec HNSW index readiness cache. */
-export function _resetCodeHalfvecReadyForTests(): void { codeHalfvecReadyCache = null; }
+let durableHalfvecReadyCache: { ready: boolean; checkedAt: number } | null = null;
+/** Test seams: reset the partial halfvec HNSW index readiness caches. */
+export function _resetCodeHalfvecReadyForTests(): void { codeHalfvecReadyCache = null; durableHalfvecReadyCache = null; }
+export function _resetDurableHalfvecReadyForTests(): void { durableHalfvecReadyCache = null; }
 
 async function isCodeHalfvecIndexReady(): Promise<boolean> {
   const now = Date.now();
@@ -294,6 +306,23 @@ async function isCodeHalfvecIndexReady(): Promise<boolean> {
   }
 }
 
+async function isDurableHalfvecIndexReady(): Promise<boolean> {
+  const now = Date.now();
+  if (durableHalfvecReadyCache) {
+    if (durableHalfvecReadyCache.ready) return true;
+    if (now - durableHalfvecReadyCache.checkedAt < CODE_HALFVEC_PROBE_RETRY_MS) return false;
+  }
+  try {
+    const rows = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(CODE_HALFVEC_READY_SQL, DURABLE_HALFVEC_HNSW_INDEX);
+    const ready = Array.isArray(rows) && rows.length > 0;
+    durableHalfvecReadyCache = { ready, checkedAt: now };
+    return ready;
+  } catch {
+    durableHalfvecReadyCache = { ready: false, checkedAt: now };
+    return false;
+  }
+}
+
 /** Pure SQL for the single-scope `code` partial halfvec HNSW leg. Exported for tests. */
 export function codeHalfvecHnswSql(k: number): string {
   const limit = Math.max(1, k * 3);
@@ -305,12 +334,44 @@ export function codeHalfvecHnswSql(k: number): string {
           LIMIT ${limit}`;
 }
 
+/**
+ * Pure SQL for the durable-scope (`user` / `project` / `chat`, `source <> 'code'`)
+ * partial `halfvec(1536)` HNSW index leg. Explicitly includes the index
+ * predicate so Postgres guarantees index usage.
+ */
+export function durableHalfvecHnswSql(scopeCond: string, srcCond: string, after: number, k: number): string {
+  const limit = Math.max(1, k * 3);
+  return `SELECT id, ref, title, source, content, scope_type, scope_id, created_at,
+                 (1 - ((embedding::halfvec(1536)) <=> $${after}::halfvec(1536))) AS cosine_sim
+          FROM digby_memory
+          WHERE scope_type IN ('user', 'project', 'chat')
+            AND source <> 'code'
+            AND embedding IS NOT NULL
+            AND (${scopeCond})${srcCond}
+          ORDER BY (embedding::halfvec(1536)) <=> $${after}::halfvec(1536)
+          LIMIT ${limit}`;
+}
+
 /** True when a search shape is eligible for the single-scope `code` partial halfvec HNSW fast path. */
 export function isCodeHalfvecEligible(scopes: MemScope[], opts?: Pick<MemSearchOpts, 'sources' | 'refs'>): boolean {
   return scopes.length === 1
     && opts?.sources?.length === 1
     && opts.sources[0] === 'code'
     && !(opts.refs && opts.refs.length > 0);
+}
+
+/**
+ * True when a search targets durable non-code scopes covered by
+ * `digby_mem_durable_halfvec_idx`. Avoids excluding `'code'` rows on unfiltered
+ * `project`-scope searches. Pure & exported for tests.
+ */
+export function isDurableHalfvecEligible(scopes: MemScope[], opts?: Pick<MemSearchOpts, 'sources' | 'refs'>): boolean {
+  if (!scopes.length || (opts?.refs && opts.refs.length > 0)) return false;
+  if (!scopes.every((s) => s.type === 'user' || s.type === 'project' || s.type === 'chat')) return false;
+  if (opts?.sources && opts.sources.length > 0) {
+    return !opts.sources.includes('code');
+  }
+  return scopes.every((s) => s.type === 'user' || s.type === 'chat');
 }
 // 800 → 1200 default, env-tunable (operator iteration 14, 2026-09-25): a
 // DashScope latency wobble tripped the 800 ms floor 4× in one hour (keyword
@@ -320,7 +381,12 @@ const QUERY_EMBED_CACHE_TTL_MS = 10 * 60_000;
 const QUERY_EMBED_CACHE_MAX = 200;
 const queryEmbedCache = new Map<string, { at: number; vec: number[] }>();
 /** Test seam. */
-export function _clearQueryEmbedCache(): void { queryEmbedCache.clear(); }
+export function _clearQueryEmbedCache(): void {
+  queryEmbedCache.clear();
+  if (typeof __clearQueryEmbedCoalesceCacheForTests === 'function') {
+    __clearQueryEmbedCoalesceCacheForTests();
+  }
+}
 function cachedQueryEmbedding(text: string): number[] | undefined {
   const key = crypto.createHash('sha1').update(text).digest('hex');
   const hit = queryEmbedCache.get(key);
@@ -688,15 +754,27 @@ async function ensureTable(): Promise<void> {
         'digby_memory', 'digby_mem_fts_idx',
         `CREATE INDEX IF NOT EXISTS digby_mem_fts_idx ON digby_memory USING gin (to_tsvector('english', coalesce(title,'') || ' ' || content))`,
       ));
+      // Skip recreating the global float32 `digby_mem_vec_idx` once the compact
+      // partial `digby_mem_durable_halfvec_idx` exists. Single zero-lock DO $$
+      // block (zero extra $queryRawUnsafe calls).
       try {
-        await prisma.$executeRawUnsafe(guardCreateIndexSql(
-          'digby_memory', 'digby_mem_vec_idx',
-          `CREATE INDEX IF NOT EXISTS digby_mem_vec_idx ON digby_memory USING hnsw (embedding vector_cosine_ops)`,
-        ));
+        await prisma.$executeRawUnsafe(
+          `DO $$ BEGIN
+             IF NOT EXISTS (
+               SELECT 1 FROM pg_indexes
+               WHERE schemaname = current_schema()
+                 AND tablename = 'digby_memory'
+                 AND indexname IN ('digby_mem_vec_idx', '${DURABLE_HALFVEC_HNSW_INDEX}')
+             ) THEN
+               SET LOCAL lock_timeout = '3000ms';
+               CREATE INDEX IF NOT EXISTS digby_mem_vec_idx ON digby_memory USING hnsw (embedding vector_cosine_ops);
+             END IF;
+           END $$;`,
+        );
       } catch { /* HNSW unavailable on older pgvector — cosine scan still works */ }
-      // Composite scope+source btree + Wave-5 P1 covering recency & partial
-      // halfvec HNSW indexes: probe pg_indexes first (read-only, zero locks) —
-      // even `CREATE INDEX CONCURRENTLY IF NOT EXISTS` takes
+      // Composite scope+source btree + covering recency & partial halfvec HNSW
+      // indexes (code + durable scopes): probe pg_indexes first (read-only, zero
+      // locks) — even `CREATE INDEX CONCURRENTLY IF NOT EXISTS` takes
       // ShareUpdateExclusiveLock before checking existence and queues behind
       // pg_dump. Run sequentially in one fire-and-forget IIFE so a single
       // process never contends with itself on digby_memory.
@@ -721,6 +799,13 @@ async function ensureTable(): Promise<void> {
           await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_code_halfvec_idx ON digby_memory USING hnsw ((embedding::halfvec(1536)) halfvec_cosine_ops) WHERE source = 'code' AND embedding IS NOT NULL`)
             .catch((err: any) => logger.warn(`unified-memory: code halfvec HNSW index build skipped this process (non-fatal): ${err?.message ?? err}`));
         }
+        const hasDurableHalfvec = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+          PG_INDEX_EXISTS_SQL, 'digby_memory', DURABLE_HALFVEC_HNSW_INDEX,
+        ).catch(() => []);
+        if (!(Array.isArray(hasDurableHalfvec) && hasDurableHalfvec.length > 0)) {
+          await prisma.$executeRawUnsafe(`CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_mem_durable_halfvec_idx ON digby_memory USING hnsw ((embedding::halfvec(1536)) halfvec_cosine_ops) WHERE scope_type IN ('user', 'project', 'chat') AND source <> 'code' AND embedding IS NOT NULL`)
+            .catch((err: any) => logger.warn(`unified-memory: durable halfvec HNSW index build skipped this process (non-fatal): ${err?.message ?? err}`));
+        }
       })().catch((err: any) => logger.warn(`unified-memory: composite scope/source index build skipped this process (non-fatal): ${err?.message ?? err}`));
       // Cold tier (owner 2026-10-20 "archive instead of delete", memory-archive.ts).
       // Never throws: an archive that cannot be created leaves the hot store
@@ -741,7 +826,7 @@ type ArchiveState = 'unknown' | 'ready' | 'failed';
 let archiveState: ArchiveState = 'unknown';
 let archiveFallbackNoticed = false;
 /** Test seam: forget the table + archive readiness so the next op re-runs the DDL. */
-export function __resetMemoryTablesForTests(): void { tableReady = null; archiveState = 'unknown'; archiveFallbackNoticed = false; codeHalfvecReadyCache = null; }
+export function __resetMemoryTablesForTests(): void { tableReady = null; archiveState = 'unknown'; archiveFallbackNoticed = false; codeHalfvecReadyCache = null; durableHalfvecReadyCache = null; }
 
 async function ensureArchiveTable(): Promise<void> {
   try {
@@ -1062,7 +1147,10 @@ export async function memSearch(
           if (embedBreakerTrialPending()) timing.embedBreaker = 'half_open_trial';
           const embedTimeout = timebox === undefined ? undefined : Math.max(EMBED_MIN_TIMEOUT_MS, Math.floor(remaining() - 200));
           try {
-            [qe] = await embedTexts([embedQuery], 'dashscope', { ...(embedTimeout === undefined ? {} : { timeoutMs: embedTimeout }), bucket: 'query' });
+            const embedOpts = { ...(embedTimeout === undefined ? {} : { timeoutMs: embedTimeout }), bucket: 'query' as const };
+            qe = typeof embedQueryCoalesced === 'function'
+              ? ((await embedQueryCoalesced(embedQuery, 'dashscope', embedOpts)) ?? undefined)
+              : (await embedTexts([embedQuery], 'dashscope', embedOpts))[0];
           } catch (embedErr) {
             embedBreakerOnFailure();
             throw embedErr;
@@ -1076,6 +1164,7 @@ export async function memSearch(
         const tV = Date.now();
         const vecLiteral = `[${qe.join(',')}]`;
         let usedCodeHalfvec = false;
+        let usedDurableHalfvec = false;
         if (isCodeHalfvecEligible(scopes, opts) && typeof (prisma as any).$transaction === 'function' && await isCodeHalfvecIndexReady()) {
           try {
             const vecLimit = Math.max(1, k * 3);
@@ -1097,14 +1186,37 @@ export async function memSearch(
             codeHalfvecReadyCache = { ready: false, checkedAt: Date.now() };
             logger.debug(`unified-memory: code halfvec HNSW fast path skipped (falling back to prefilter): ${hnswErr?.message ?? hnswErr}`);
           }
+        } else if (isDurableHalfvecEligible(scopes, opts) && typeof (prisma as any).$transaction === 'function' && await isDurableHalfvecIndexReady()) {
+          try {
+            const vecLimit = Math.max(1, k * 3);
+            const minSatisfied = Math.min(vecLimit, DURABLE_HALFVEC_MIN_HITS);
+            const hnswRows = await (prisma as any).$transaction(async (tx: any) => {
+              await tx.$executeRawUnsafe(`SET LOCAL hnsw.iterative_scan = 'relaxed_order'`);
+              await tx.$executeRawUnsafe(`SET LOCAL hnsw.ef_search = ${DURABLE_HALFVEC_EF_SEARCH}`);
+              await tx.$executeRawUnsafe(`SET LOCAL hnsw.max_scan_tuples = ${DURABLE_HALFVEC_MAX_SCAN_TUPLES}`);
+              await tx.$executeRawUnsafe(`SET LOCAL enable_sort = off`);
+              await tx.$executeRawUnsafe(`SET LOCAL enable_bitmapscan = off`);
+              await tx.$executeRawUnsafe(`SET LOCAL enable_seqscan = off`);
+              return tx.$queryRawUnsafe(durableHalfvecHnswSql(scopeCond, srcCond, after, k), ...scopeParams, vecLiteral, ...srcParams);
+            }, { timeout: 10_000 });
+            if (Array.isArray(hnswRows) && hnswRows.length >= minSatisfied) {
+              vecRows = [...hnswRows].sort((a, b) => (Number(b?.cosine_sim) || 0) - (Number(a?.cosine_sim) || 0));
+              usedDurableHalfvec = true;
+            }
+          } catch (hnswErr: any) {
+            durableHalfvecReadyCache = { ready: false, checkedAt: Date.now() };
+            logger.debug(`unified-memory: durable halfvec HNSW fast path skipped (falling back to prefilter): ${hnswErr?.message ?? hnswErr}`);
+          }
         }
-        if (!usedCodeHalfvec) {
+        if (!usedCodeHalfvec && !usedDurableHalfvec) {
           vecRows = await prisma.$queryRawUnsafe(vectorLegSql(base, after, k, scopes.length), ...scopeParams, vecLiteral, ...srcParams);
         }
         timing.vecMs = Date.now() - tV;
         timing.vecShape = usedCodeHalfvec
           ? 'code_halfvec_hnsw'
-          : (wideBlendQuotaFor(scopes.length) !== undefined ? 'prefilter+quota' : 'prefilter');
+          : usedDurableHalfvec
+            ? 'durable_halfvec_hnsw'
+            : (wideBlendQuotaFor(scopes.length) !== undefined ? 'prefilter+quota' : 'prefilter');
       } else if (!timing.embedFailed && !timing.embedUnconfigured) {
         // embedTexts resolved without a vector and did not throw — the same
         // degradation class as a throw, minus the noise.

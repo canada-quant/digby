@@ -22,6 +22,7 @@ const studioMocks = vi.hoisted(() => ({
   patchLearning: vi.fn(),
   getWritingStyle: vi.fn(),
   saveWritingStyle: vi.fn(),
+  getFactHistory: vi.fn(),
 }));
 
 const memoryApiMocks = vi.hoisted(() => ({
@@ -207,6 +208,35 @@ beforeEach(() => {
   studioMocks.listLearnings.mockResolvedValue(SAMPLE_LEARNINGS);
   studioMocks.getWritingStyle.mockResolvedValue(SAMPLE_STYLE);
   studioMocks.saveWritingStyle.mockResolvedValue(SAMPLE_STYLE);
+  studioMocks.getFactHistory.mockResolvedValue({
+    key: 'location',
+    versions: [
+      {
+        id: 'fv_2',
+        key: 'location',
+        value: 'Toronto',
+        source: 'turn',
+        sourceChatId: 'chat_2',
+        validFrom: '2026-12-01T10:00:00.000Z',
+        validTo: null,
+        endedReason: null,
+        replacedBy: null,
+        createdAt: '2026-12-01T10:00:00.000Z',
+      },
+      {
+        id: 'fv_1',
+        key: 'location',
+        value: 'Victoria',
+        source: 'api',
+        sourceChatId: null,
+        validFrom: '2026-06-01T10:00:00.000Z',
+        validTo: '2026-12-01T10:00:00.000Z',
+        endedReason: 'replaced',
+        replacedBy: 'Toronto',
+        createdAt: '2026-06-01T10:00:00.000Z',
+      },
+    ],
+  });
 });
 
 afterEach(async () => {
@@ -251,6 +281,29 @@ describe('MemoryTab 4-view studio switcher', () => {
     await flush();
     expect(host!.querySelector('[data-testid="memory-style-panel"]')).not.toBeNull();
     expect((host!.querySelector('[data-testid="style-signoff-input"]') as HTMLInputElement).value).toBe('Thanks,');
+  });
+
+  it('lazy-loads bi-temporal fact version history when clicking the per-fact History disclosure', async () => {
+    mount(createElement(MemoryTab));
+    await flush();
+
+    expect(studioMocks.getFactHistory).not.toHaveBeenCalled();
+    expect(host!.querySelector('[data-testid="fact-history-panel"]')).toBeNull();
+
+    const locRow = host!.querySelector('[data-fact-key="location"]')!;
+    const historyBtn = locRow.querySelector('[data-testid="fact-history-btn"]') as HTMLButtonElement;
+    await act(async () => {
+      historyBtn.click();
+    });
+    await flush();
+
+    expect(studioMocks.getFactHistory).toHaveBeenCalledWith({ key: 'location', limit: 20 });
+    const panel = locRow.querySelector('[data-testid="fact-history-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.querySelectorAll('[data-testid="fact-history-item"]')).toHaveLength(2);
+    expect(panel!.textContent).toContain('Victoria');
+    expect(panel!.textContent).toContain('Replaced 2026-12-01');
+    expect(panel!.textContent).toContain('Current');
   });
 });
 

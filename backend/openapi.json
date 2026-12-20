@@ -21392,6 +21392,31 @@
         "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
+    "/api/crossmodel/memory-studio/facts/history": {
+      "get": {
+        "summary": "Read bi-temporal version history for the caller's memory facts (optional ?key= filter)",
+        "tags": [
+          "memory"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/crossmodel/instances/pair/start": {
       "post": {
         "summary": "mint a 10-min single-use code (shown once)",

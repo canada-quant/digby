@@ -15,6 +15,7 @@ import { NextFunction, Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import {
   expireStudioKnowledgeGraphEdge,
+  getStudioFactHistory,
   getStudioKnowledgeGraph,
   getStudioWritingStyle,
   listStudioLearnings,
@@ -102,6 +103,20 @@ export async function putWritingStyleHandler(req: AuthRequest, res: Response, ne
     const userId = req.user!.id;
     const body = req.body as SaveWritingStyleInput;
     const data = await putStudioWritingStyle(userId, body);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /memory-studio/facts/history */
+export async function getFactHistoryHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const userId = req.user!.id;
+    const key = typeof req.query.key === 'string' ? req.query.key : undefined;
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined;
+    const data = await getStudioFactHistory(userId, { key, limit });
     res.json({ success: true, data });
   } catch (error) {
     next(error);

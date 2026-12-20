@@ -108,6 +108,23 @@ const memoryStudio: NamespaceTranslation<typeof en> = {
   styleDismissSignal: 'Ignorer',
   stylePromotedToast: 'Tendance appliquée à votre style rédactionnel',
   styleDismissedToast: 'Tendance ignorée',
+
+  // Historique bitemporel des versions d’un fait (MemoryTab FactRow)
+  factHistoryButton: 'Historique',
+  factHistoryAria: 'Voir l’historique de {key}',
+  factHistoryLoading: 'Chargement de l’historique…',
+  factHistoryLoadError: 'Impossible de charger l’historique du fait.',
+  factHistoryEmpty: 'Aucune version antérieure enregistrée pour le moment.',
+  factHistoryCurrent: 'Actuel',
+  factHistoryReplaced: 'Remplacé le {date}',
+  factHistoryConsolidated: 'Fusionné le {date}',
+  factHistorySince: 'Depuis le {date}',
+  factHistorySourceTurn: 'Appris en discussion',
+  factHistorySourceApi: 'Modifié manuellement',
+  factHistorySourceTool: 'Enregistré par outil',
+  factHistorySourceDream: 'Consolidé',
+  factHistorySourceRebuild: 'Reconstruit depuis les discussions',
+  factHistorySourceBackfill: 'Importé',
 };
 
 export default memoryStudio;

@@ -479,7 +479,7 @@ describe('Pillar 6 — Chunked Map-Reduce Dream Consolidation & Rejection Normal
     expect(kw.has('plant')).toBe(true);
   });
 
-  it('purgeRejectedGraphEntities uses valid Postgres unnest+STRPOS SQL (no LIKE ANY ESCAPE syntax error)', async () => {
+  it('purgeRejectedGraphEntities uses valid Postgres unnest word-boundary POSIX regex SQL (no LIKE ANY ESCAPE or substring STRPOS collateral)', async () => {
     mockPrisma.$queryRawUnsafe.mockResolvedValue([{ id: 'row1' }]);
     const res = await purgeRejectedGraphEntities('u1', new Set(['plant-based', 'vegetarian']));
     expect(res).toEqual({ expiredEdges: 1, deletedEntities: 1 });
@@ -487,7 +487,7 @@ describe('Pillar 6 — Chunked Map-Reduce Dream Consolidation & Rejection Normal
     expect(sqls.length).toBeGreaterThanOrEqual(2);
     for (const sql of sqls) {
       expect(sql).not.toMatch(/LIKE ANY\([^)]+\)\s+ESCAPE/i);
-      expect(sql).toContain('STRPOS(');
+      expect(sql).toContain('~ pat');
     }
   });
 
