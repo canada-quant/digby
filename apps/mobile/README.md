@@ -53,7 +53,7 @@ Each widget shows one agent: emoji and name, active / paused, open findings,
 what waits on you (approvals + questions) and the last activity. Tapping opens
 `digby://agent/<id>`.
 
-- **Data:** `GET /api/crossmodel/named-agents/widget-summary` — owner- and
+- **Data:** `GET /api/digby/named-agents/widget-summary` — owner- and
   role-scoped: your own agents, plus (SUP-6) team agents you work with as
   manager or collaborator — for those only your own threads' approvals and
   questions count, never the owner's findings (an org admin's see-only view is
@@ -103,7 +103,7 @@ notification. "Show my approvals" opens the Inbox.
   **finished chat runs**. **Quiet hours** (device time zone) silence all of them.
 - **Server-side filtering:** `backend/src/modules/crossmodel/push/mobile-push.ts`
   decides before anything is sent (table `mobile_push_prefs`, migration
-  `20261121240000_mobile_push_prefs`; `GET/PUT /api/crossmodel/push/mobile/prefs`).
+  `20261121240000_mobile_push_prefs`; `GET/PUT /api/digby/push/mobile/prefs`).
 - **Payloads:** a fixed title and counts by default — never message, question
   or email content. **Show previews** (per user, default off) adds the agent's
   name and a finding's short title.

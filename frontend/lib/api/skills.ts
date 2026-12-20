@@ -1,12 +1,12 @@
 /**
  * Skills (ENG-6) — API client for the caller's user-scope SKILL.md skills.
  *
- *   GET    /crossmodel/skills         → { skills (no bodies), limit }
- *   POST   /crossmodel/skills         → the saved skill (201)
- *   POST   /crossmodel/skills/import  → the saved skill + the front-matter keys Digby ignored (201)
- *   GET    /crossmodel/skills/:id     → one skill, with its body
- *   PATCH  /crossmodel/skills/:id     → the updated skill
- *   DELETE /crossmodel/skills/:id
+ *   GET    /digby/skills         → { skills (no bodies), limit }
+ *   POST   /digby/skills         → the saved skill (201)
+ *   POST   /digby/skills/import  → the saved skill + the front-matter keys Digby ignored (201)
+ *   GET    /digby/skills/:id     → one skill, with its body
+ *   PATCH  /digby/skills/:id     → the updated skill
+ *   DELETE /digby/skills/:id
  *
  * Every route is scoped to the signed-in user server-side; child accounts get
  * 403. Errors: 400 (bounds / an invalid SKILL.md / the 50-skill cap), 404 (not
@@ -57,32 +57,32 @@ export interface UserSkillList {
 
 export const skillsApi = {
   list: async (): Promise<UserSkillList> => {
-    const response = await apiClient.get('/crossmodel/skills');
+    const response = await apiClient.get('/digby/skills');
     return response.data.data;
   },
 
   get: async (id: string): Promise<UserSkill> => {
-    const response = await apiClient.get(`/crossmodel/skills/${encodeURIComponent(id)}`);
+    const response = await apiClient.get(`/digby/skills/${encodeURIComponent(id)}`);
     return response.data.data;
   },
 
   create: async (input: UserSkillInput): Promise<UserSkill> => {
-    const response = await apiClient.post('/crossmodel/skills', input);
+    const response = await apiClient.post('/digby/skills', input);
     return response.data.data;
   },
 
   importSkillMd: async (content: string): Promise<UserSkill & { ignoredKeys: string[] }> => {
-    const response = await apiClient.post('/crossmodel/skills/import', { content });
+    const response = await apiClient.post('/digby/skills/import', { content });
     return response.data.data;
   },
 
   update: async (id: string, patch: Partial<UserSkillInput>): Promise<UserSkill> => {
-    const response = await apiClient.patch(`/crossmodel/skills/${encodeURIComponent(id)}`, patch);
+    const response = await apiClient.patch(`/digby/skills/${encodeURIComponent(id)}`, patch);
     return response.data.data;
   },
 
   remove: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/skills/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/skills/${encodeURIComponent(id)}`);
   },
 };
 
@@ -234,24 +234,24 @@ export interface SuggestionList {
 }
 
 export const skillRegistryApi = {
-  list: async (): Promise<RegistryList> => (await apiClient.get('/crossmodel/skill-registry')).data.data,
-  get: async (id: string): Promise<RegistrySkillDetail> => (await apiClient.get(`/crossmodel/skill-registry/${encodeURIComponent(id)}`)).data.data,
+  list: async (): Promise<RegistryList> => (await apiClient.get('/digby/skill-registry')).data.data,
+  get: async (id: string): Promise<RegistrySkillDetail> => (await apiClient.get(`/digby/skill-registry/${encodeURIComponent(id)}`)).data.data,
   install: async (id: string, versionId?: string): Promise<RegistrySkillItem> =>
-    (await apiClient.post(`/crossmodel/skill-registry/${encodeURIComponent(id)}/install`, versionId ? { versionId } : {})).data.data,
+    (await apiClient.post(`/digby/skill-registry/${encodeURIComponent(id)}/install`, versionId ? { versionId } : {})).data.data,
   update: async (id: string, versionId?: string): Promise<RegistrySkillItem> =>
-    (await apiClient.patch(`/crossmodel/skill-registry/${encodeURIComponent(id)}/install`, versionId ? { versionId } : {})).data.data,
-  uninstall: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/skill-registry/${encodeURIComponent(id)}/install`); },
+    (await apiClient.patch(`/digby/skill-registry/${encodeURIComponent(id)}/install`, versionId ? { versionId } : {})).data.data,
+  uninstall: async (id: string): Promise<void> => { await apiClient.delete(`/digby/skill-registry/${encodeURIComponent(id)}/install`); },
 };
 
 export const skillSuggestionsApi = {
-  list: async (): Promise<SuggestionList> => (await apiClient.get('/crossmodel/skill-suggestions')).data.data,
-  get: async (id: string): Promise<SkillSuggestion> => (await apiClient.get(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}`)).data.data,
+  list: async (): Promise<SuggestionList> => (await apiClient.get('/digby/skill-suggestions')).data.data,
+  get: async (id: string): Promise<SkillSuggestion> => (await apiClient.get(`/digby/skill-suggestions/${encodeURIComponent(id)}`)).data.data,
   update: async (id: string, patch: Partial<UserSkillInput>): Promise<SkillSuggestion> =>
-    (await apiClient.patch(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}`, patch)).data.data,
+    (await apiClient.patch(`/digby/skill-suggestions/${encodeURIComponent(id)}`, patch)).data.data,
   accept: async (id: string, patch: Partial<UserSkillInput> = {}): Promise<{ suggestion: SkillSuggestion; skill: UserSkill }> =>
-    (await apiClient.post(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}/accept`, patch)).data.data,
-  reject: async (id: string): Promise<SkillSuggestion> => (await apiClient.post(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}/reject`)).data.data,
-  remove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/skill-suggestions/${encodeURIComponent(id)}`); },
+    (await apiClient.post(`/digby/skill-suggestions/${encodeURIComponent(id)}/accept`, patch)).data.data,
+  reject: async (id: string): Promise<SkillSuggestion> => (await apiClient.post(`/digby/skill-suggestions/${encodeURIComponent(id)}/reject`)).data.data,
+  remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/skill-suggestions/${encodeURIComponent(id)}`); },
 };
 
 export interface TrustedKey {
@@ -293,16 +293,16 @@ export interface PublishInput extends Partial<UserSkillInput> {
 }
 
 export const skillRegistryAdminApi = {
-  get: async (): Promise<RegistryAdminView> => (await apiClient.get('/crossmodel/admin/skill-registry')).data.data,
+  get: async (): Promise<RegistryAdminView> => (await apiClient.get('/digby/admin/skill-registry')).data.data,
   scan: async (input: { name: string; description: string; body: string } | { content: string }): Promise<ScanSummary> =>
-    (await apiClient.post('/crossmodel/admin/skill-registry/scan', input)).data.data,
+    (await apiClient.post('/digby/admin/skill-registry/scan', input)).data.data,
   publish: async (input: PublishInput): Promise<RegistryVersion & { name: string }> =>
-    (await apiClient.post('/crossmodel/admin/skill-registry/publish', input)).data.data,
+    (await apiClient.post('/digby/admin/skill-registry/publish', input)).data.data,
   importBundle: async (bundle: string, opts: { dryRun?: boolean; override?: { reason: string } | null } = {}): Promise<ImportResult> =>
-    (await apiClient.post('/crossmodel/admin/skill-registry/import', { bundle, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.override ? { override: opts.override } : {}) })).data.data,
-  exportBundle: async (): Promise<unknown> => (await apiClient.get('/crossmodel/admin/skill-registry/export')).data,
+    (await apiClient.post('/digby/admin/skill-registry/import', { bundle, ...(opts.dryRun ? { dryRun: true } : {}), ...(opts.override ? { override: opts.override } : {}) })).data.data,
+  exportBundle: async (): Promise<unknown> => (await apiClient.get('/digby/admin/skill-registry/export')).data,
   revoke: async (versionId: string, reason: string): Promise<RegistryVersion> =>
-    (await apiClient.post(`/crossmodel/admin/skill-registry/versions/${encodeURIComponent(versionId)}/revoke`, { reason })).data.data,
+    (await apiClient.post(`/digby/admin/skill-registry/versions/${encodeURIComponent(versionId)}/revoke`, { reason })).data.data,
 };
 
 /** Where to open the chat a suggestion came from. */
@@ -341,10 +341,10 @@ export interface LibraryList {
 }
 
 export const skillLibraryApi = {
-  list: async (): Promise<LibraryList> => (await apiClient.get('/crossmodel/skill-library')).data.data,
-  get: async (name: string): Promise<LibrarySkill> => (await apiClient.get(`/crossmodel/skill-library/${encodeURIComponent(name)}`)).data.data,
+  list: async (): Promise<LibraryList> => (await apiClient.get('/digby/skill-library')).data.data,
+  get: async (name: string): Promise<LibrarySkill> => (await apiClient.get(`/digby/skill-library/${encodeURIComponent(name)}`)).data.data,
   setHidden: async (name: string, hidden: boolean): Promise<LibrarySkillSummary> =>
-    (await apiClient.put(`/crossmodel/skill-library/${encodeURIComponent(name)}/hidden`, { hidden })).data.data,
+    (await apiClient.put(`/digby/skill-library/${encodeURIComponent(name)}/hidden`, { hidden })).data.data,
 };
 
 // ── Skill ROI, 90-Day Curator & `/learn` Quick-Capture (Wave 1B · B5c) ──────
@@ -437,11 +437,11 @@ export interface SkillCuratorActionResult {
 
 export const skillRoiApi = {
   getRoi: async (): Promise<SkillCurationReport> =>
-    (await apiClient.get('/crossmodel/skills/roi')).data.data,
+    (await apiClient.get('/digby/skills/roi')).data.data,
   getCurator: async (): Promise<SkillCurationReport> =>
-    (await apiClient.get('/crossmodel/skills/curator')).data.data,
+    (await apiClient.get('/digby/skills/curator')).data.data,
   learn: async (input: LearnSkillInput): Promise<LearnSkillResult> =>
-    (await apiClient.post('/crossmodel/skills/learn', input)).data.data,
+    (await apiClient.post('/digby/skills/learn', input)).data.data,
   curatorAction: async (skillKey: string, action: SkillCuratorDecision): Promise<SkillCuratorActionResult> =>
-    (await apiClient.post('/crossmodel/skills/curator/action', { skillKey, action })).data.data,
+    (await apiClient.post('/digby/skills/curator/action', { skillKey, action })).data.data,
 };

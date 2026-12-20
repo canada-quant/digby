@@ -70,7 +70,7 @@ export const delegationTasksApi = {
     if (f.stale) params.stale = '1';
     if (f.hours) params.hours = String(f.hours);
     if (f.limit) params.limit = String(f.limit);
-    const res = await apiClient.get('/crossmodel/admin/delegation-tasks', { params });
+    const res = await apiClient.get('/digby/admin/delegation-tasks', { params });
     return res.data.data;
   },
 };

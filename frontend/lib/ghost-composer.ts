@@ -36,7 +36,7 @@ export function ghostComposerToggleDisabled(): boolean {
   return process.env.NEXT_PUBLIC_GHOST_COMPOSER_TOGGLE_DISABLED === '1';
 }
 
-/** The sidebar-row facts the toggle reads (a CrossModelChat subset). */
+/** The sidebar-row facts the toggle reads (a DigbyChat subset). */
 export interface GhostRowFacts {
   userId?: string | null;
   isSupervisor?: boolean;

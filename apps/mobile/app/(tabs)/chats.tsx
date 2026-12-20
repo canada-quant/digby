@@ -6,7 +6,7 @@
 import React, { useCallback, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
-import type { CrossModelChat } from '@digby/api';
+import type { DigbyChat } from '@digby/api';
 import { useAuth } from '../../lib/auth-context';
 import { useTheme } from '../../lib/theme';
 import { useLocale, useT } from '../../lib/i18n';
@@ -24,7 +24,7 @@ export default function Chats() {
   const tc = useT('common');
   const locale = useLocale();
   const online = useOnline();
-  const [list, setList] = useState<CrossModelChat[] | null>(null);
+  const [list, setList] = useState<DigbyChat[] | null>(null);
   const [error, setError] = useState<string | undefined>();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);

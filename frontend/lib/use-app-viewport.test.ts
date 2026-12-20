@@ -120,7 +120,7 @@ describe('ticket 45cb5171 wiring pins', () => {
   });
 
   it('the fixed chat shell keeps reading var(--app-height — never the CSS overshoot', () => {
-    const src = read('app/crossmodel/page.tsx');
+    const src = read('app/digby/page.tsx');
     expect(src).toContain("height: 'var(--app-height, 100dvh)'");
     expect(src).not.toContain('pwa-viewport-fill');
   });
@@ -216,7 +216,7 @@ describe('ticket c0e58120 wiring pins', () => {
   });
 
   it('the workspace-panel drawer pads its top by the safe-area inset (tab strip clear of the status bar / island)', () => {
-    const view = read('app/crossmodel/components/CodeSessionView.tsx');
+    const view = read('app/digby/components/CodeSessionView.tsx');
     const aside = view.slice(view.indexOf('<aside'), view.indexOf('WorkspacePanel onClose={closePanel}'));
     expect(aside).toContain("paddingTop: 'env(safe-area-inset-top, 0px)'");
     // Still pinned to the visual viewport vars in drawer mode (P1 pins).
@@ -304,7 +304,7 @@ describe('inset-aware standalone compensation (owner report 2026-09-16, measured
   });
 
   it('the unified composer breathes on mobile: the larger of 0.5rem, the home-indicator inset and the shell overflow (owner 2026-09-17)', () => {
-    const view = read('app/crossmodel/components/CodeSessionView.tsx');
+    const view = read('app/digby/components/CodeSessionView.tsx');
     // The 2026-09-16 zero-padding rule was a misdiagnosis of the status-bar
     // band; the owner asked for air under the pill on 2026-09-17. Desktop
     // keeps the p-3 rhythm — as CLASSES, never an inline paddingBottom (an
@@ -320,7 +320,7 @@ describe('inset-aware standalone compensation (owner report 2026-09-16, measured
 describe('composer rhythm (owner 2026-09-17 "not nicely even or centered … too tall")', () => {
   const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
   it('Digby Frontier rhythm: a 16px textarea on top (never sub-16px — iOS zoom), 34px tool circles and a 36px send circle in the toolbar', () => {
-    const composer = read('app/crossmodel/components/ChatComposer.tsx');
+    const composer = read('app/digby/components/ChatComposer.tsx');
     // Mobile font stays 16px: iOS Safari auto-zooms the page when a focused
     // input's font-size is below 16px (owner 2026-09-18 "the zoom came back").
     expect(composer).toContain("'text-[16px] leading-[1.5] text-ink placeholder:text-ink-3'");
@@ -328,7 +328,7 @@ describe('composer rhythm (owner 2026-09-17 "not nicely even or centered … too
     expect(composer).toContain("size === 'home' ? 'min-h-[64px]' : 'min-h-[30px]'");
     expect(composer).toContain("'relative flex size-[34px] shrink-0 items-center justify-center rounded-full");
     expect(composer).toContain("'relative flex size-9 shrink-0 items-center justify-center rounded-full '");
-    const view = read('app/crossmodel/components/CodeSessionView.tsx');
+    const view = read('app/digby/components/CodeSessionView.tsx');
     // attach + mic ride the shared circles — no 44px touch-only floor that made the row taller than the send button on phones
     expect(view).toContain('className={COMPOSER_ATTACH_BTN}');
     expect(view).toContain(': COMPOSER_TOOL_BTN}');

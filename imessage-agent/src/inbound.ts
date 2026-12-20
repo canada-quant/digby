@@ -6,14 +6,14 @@
  * Disk Access) and ignored incoming messages otherwise. This forwarder adds a
  * small loop beside the command long-poll:
  *
- *   1. every 60 s it fetches GET /crossmodel/imessage/agent/inbound-config
+ *   1. every 60 s it fetches GET /digby/imessage/agent/inbound-config
  *      (agent-token auth): { enabled, allowlist: [handles], allowGroups,
  *      pollSeconds }. The allowlist is set by the owner in Digby → Account →
  *      Integrations → iMessage; EMPTY means off.
  *   2. every `pollSeconds` it reads chat.db rows with ROWID above a persisted
  *      watermark that are NOT from the owner (is_from_me = 0), keeps only
  *      messages from allowlisted handles (and drops group chats unless the
- *      owner opted in), and POSTs them to /crossmodel/imessage/agent/inbound.
+ *      owner opted in), and POSTs them to /digby/imessage/agent/inbound.
  *      Messages from anyone else NEVER leave the Mac.
  *   3. the watermark advances past every row read once the POST succeeded
  *      (or immediately while inbound is off), so history is never replayed:
@@ -124,7 +124,7 @@ const OFF: InboundConfig = { enabled: false, allowlist: [], allowGroups: false, 
 
 async function fetchConfig(deps: ForwarderDeps, agent: AgentConfig): Promise<InboundConfig> {
   const f = deps.fetchImpl ?? fetch;
-  const res = await f(`${agent.apiBaseUrl}/crossmodel/imessage/agent/inbound-config`, { headers: { 'X-Agent-Token': agent.agentToken } });
+  const res = await f(`${agent.apiBaseUrl}/digby/imessage/agent/inbound-config`, { headers: { 'X-Agent-Token': agent.agentToken } });
   if (!res.ok) return { ...OFF, pollSeconds: res.status === 404 ? MAX_POLL_SECONDS : 30 }; // 404 = an older backend
   return parseInboundConfig(await res.json().catch(() => ({})));
 }
@@ -155,7 +155,7 @@ export async function forwardOnce(deps: ForwarderDeps, state: ForwarderState): P
           guid: r.guid, handle: r.handle, text: r.text, date: r.date, chatGuid: r.chatGuid ?? undefined, isGroup: r.isGroup,
           ...(r.displayName ? { displayName: r.displayName } : {}),
         }));
-        const res = await f(`${agent.apiBaseUrl}/crossmodel/imessage/agent/inbound`, {
+        const res = await f(`${agent.apiBaseUrl}/digby/imessage/agent/inbound`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Agent-Token': agent.agentToken },
           body: JSON.stringify({ messages: batch }),

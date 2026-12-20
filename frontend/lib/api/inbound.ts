@@ -35,21 +35,21 @@ export interface InboundPairingCode {
 
 export const inboundApi = {
   list: async (): Promise<InboundChannelStatus[]> => {
-    const response = await apiClient.get('/crossmodel/inbound/channels');
+    const response = await apiClient.get('/digby/inbound/channels');
     return response.data.data;
   },
   pairingCode: async (channel: InboundChannelId): Promise<InboundPairingCode> => {
-    const response = await apiClient.post(`/crossmodel/inbound/${channel}/pairing-code`);
+    const response = await apiClient.post(`/digby/inbound/${channel}/pairing-code`);
     return response.data.data;
   },
   update: async (
     channel: InboundChannelId,
     patch: { enabled?: boolean; allowlist?: InboundAllowlistEntry[]; allowGroups?: boolean },
   ): Promise<{ channel: InboundChannelId; enabled: boolean; allowlist?: InboundAllowlistEntry[]; allowGroups?: boolean }> => {
-    const response = await apiClient.patch(`/crossmodel/inbound/${channel}`, patch);
+    const response = await apiClient.patch(`/digby/inbound/${channel}`, patch);
     return response.data.data;
   },
   unlink: async (channel: InboundChannelId): Promise<void> => {
-    await apiClient.delete(`/crossmodel/inbound/${channel}/link`);
+    await apiClient.delete(`/digby/inbound/${channel}/link`);
   },
 };

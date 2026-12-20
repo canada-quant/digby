@@ -33,14 +33,11 @@ const nextConfig: NextConfig = {
   // trimming, and locking down powerful features. A full script-src CSP is a
   // deliberate follow-up (needs per-request nonces for the inline service-worker
   // script + AdSense) so it doesn't break the live app.
-  // Legacy /crossmodel/* legal pages moved to clean top-level routes
-  // (2026-10-14 — "crossmodel was the old name"). proxy.ts 308s every other
-  // legacy /crossmodel document URL; these two also cover client navigations
-  // because the pages no longer exist under app/crossmodel.
+  // Legal pages live at top-level /privacy and /terms; keep /digby/* redirects for client navigations.
   async redirects() {
     return [
-      { source: '/crossmodel/privacy', destination: '/privacy', permanent: true },
-      { source: '/crossmodel/terms', destination: '/terms', permanent: true },
+      { source: '/digby/privacy', destination: '/privacy', permanent: true },
+      { source: '/digby/terms', destination: '/terms', permanent: true },
     ];
   },
   async headers() {

@@ -29,7 +29,7 @@ const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'ut
 
 /** User-bubble renderer pin site. */
 const BUBBLE_PIN_SITES = [
-  'app/crossmodel/management/SupervisorChatTab.tsx',
+  'app/digby/management/SupervisorChatTab.tsx',
 ];
 
 /* ── 1. Pin ──────────────────────────────────────────────────────────────── */

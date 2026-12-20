@@ -10,7 +10,6 @@ const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 /** App routes where the floating PWA install banner is allowed (mirrors proxy.ts APP_SUB_PATHS). */
 const APP_PROMPT_PREFIXES = [
   "/digby",
-  "/crossmodel",
   "/account",
   "/admin",
   "/agents",

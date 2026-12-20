@@ -2,17 +2,17 @@
  * Browser agent (AGT-4) — API client for saved logins, the private sign-in
  * form, the saved-login confirm card and in-app takeover.
  *
- *   GET    /crossmodel/browser-agent/saved-logins                       → { logins }
- *   DELETE /crossmodel/browser-agent/saved-logins/:id
- *   POST   /crossmodel/browser-agent/saved-logins/:id/ask-every-time    → { revoked }
- *   POST   /crossmodel/browser-agent/saved-login-confirmations/:id      { decision }
- *   POST   /crossmodel/browser-agent/runs/:runId/credentials            { requestId, token, values, save }
- *   POST   /crossmodel/browser-agent/runs/:runId/credentials/cancel     { requestId, token }
- *   GET    /crossmodel/browser-agent/runs/:runId/takeover               → { capable, state, idleMs }
- *   POST   /crossmodel/browser-agent/runs/:runId/takeover               → { state }
- *   POST   /crossmodel/browser-agent/runs/:runId/takeover/input         one input event → { ok, frame? }
- *   GET    /crossmodel/browser-agent/runs/:runId/takeover/frame         → { frame }
- *   POST   /crossmodel/browser-agent/runs/:runId/takeover/hand-back     → { state }
+ *   GET    /digby/browser-agent/saved-logins                       → { logins }
+ *   DELETE /digby/browser-agent/saved-logins/:id
+ *   POST   /digby/browser-agent/saved-logins/:id/ask-every-time    → { revoked }
+ *   POST   /digby/browser-agent/saved-login-confirmations/:id      { decision }
+ *   POST   /digby/browser-agent/runs/:runId/credentials            { requestId, token, values, save }
+ *   POST   /digby/browser-agent/runs/:runId/credentials/cancel     { requestId, token }
+ *   GET    /digby/browser-agent/runs/:runId/takeover               → { capable, state, idleMs }
+ *   POST   /digby/browser-agent/runs/:runId/takeover               → { state }
+ *   POST   /digby/browser-agent/runs/:runId/takeover/input         one input event → { ok, frame? }
+ *   GET    /digby/browser-agent/runs/:runId/takeover/frame         → { frame }
+ *   POST   /digby/browser-agent/runs/:runId/takeover/hand-back     → { state }
  *
  * Everything is owner-only server-side; child accounts get 403. Sign-in values
  * go straight into the POST body and are never kept anywhere in the client.
@@ -48,24 +48,24 @@ export type TakeoverInput =
   | { type: 'key'; key: string }
   | { type: 'text'; text: string };
 
-const run = (runId: string) => `/crossmodel/browser-agent/runs/${encodeURIComponent(runId)}`;
+const run = (runId: string) => `/digby/browser-agent/runs/${encodeURIComponent(runId)}`;
 
 export const browserAgentApi = {
   listSavedLogins: async (): Promise<SavedLogin[]> => {
-    const response = await apiClient.get('/crossmodel/browser-agent/saved-logins');
+    const response = await apiClient.get('/digby/browser-agent/saved-logins');
     return response.data.data.logins;
   },
 
   deleteSavedLogin: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/browser-agent/saved-logins/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/browser-agent/saved-logins/${encodeURIComponent(id)}`);
   },
 
   askEveryTime: async (id: string): Promise<void> => {
-    await apiClient.post(`/crossmodel/browser-agent/saved-logins/${encodeURIComponent(id)}/ask-every-time`);
+    await apiClient.post(`/digby/browser-agent/saved-logins/${encodeURIComponent(id)}/ask-every-time`);
   },
 
   answerSavedLogin: async (confirmationId: string, decision: SavedLoginDecision): Promise<void> => {
-    await apiClient.post(`/crossmodel/browser-agent/saved-login-confirmations/${encodeURIComponent(confirmationId)}`, { decision });
+    await apiClient.post(`/digby/browser-agent/saved-login-confirmations/${encodeURIComponent(confirmationId)}`, { decision });
   },
 
   submitCredentials: async (

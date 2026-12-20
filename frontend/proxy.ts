@@ -4,13 +4,13 @@ import type { NextRequest } from 'next/server';
 /**
  * Clean public URLs for the Digby app.
  *
- *   /                → /crossmodel            (rewrite — the chat home)
- *   /account …       → /crossmodel/account …  (rewrite, see APP_SUB_PATHS)
+ *   /                → /digby            (rewrite — the chat home)
+ *   /account …       → /digby/account …  (rewrite, see APP_SUB_PATHS)
  *
  * Top-level routes (/login, /setup, /help, /privacy, /terms) pass straight through.
  */
 
-/** App screens served from app/crossmodel/<segment>. */
+/** App screens served from app/digby/<segment>. */
 export const APP_SUB_PATHS = [
   'account',
   'admin',
@@ -25,31 +25,31 @@ export const APP_SUB_PATHS = [
   'shared',
 ] as const;
 
-/** Legacy pages that moved OUT of app/crossmodel (next.config.ts also redirects these for client navigations). */
+/** Top-level pages that moved OUT of app/digby (next.config.ts also redirects these for client navigations). */
 const MOVED_PAGES: Record<string, string> = {
-  '/crossmodel/privacy': '/privacy',
-  '/crossmodel/terms': '/terms',
+  '/digby/privacy': '/privacy',
+  '/digby/terms': '/terms',
 };
 
-const SKIP_PREFIXES = ['/dashboard', '/login', '/api', '/_next', '/help'];
+const SKIP_PREFIXES = ['/login', '/setup', '/api', '/_next', '/help'];
 
 function matchesSegment(pathname: string, segment: string): boolean {
   return pathname === `/${segment}` || pathname.startsWith(`/${segment}/`);
 }
 
-/** The clean public path for a legacy /crossmodel… pathname, or null when it has none. */
+/** The clean public path for an internal /digby… pathname, or null when it has none. */
 export function cleanPathFor(pathname: string): string | null {
   if (MOVED_PAGES[pathname]) return MOVED_PAGES[pathname];
-  if (pathname === '/crossmodel' || pathname === '/crossmodel/') return '/';
-  if (!pathname.startsWith('/crossmodel/')) return null;
-  const rest = pathname.slice('/crossmodel'.length); // "/account/…"
+  if (pathname === '/digby' || pathname === '/digby/') return '/';
+  if (!pathname.startsWith('/digby/')) return null;
+  const rest = pathname.slice('/digby'.length); // "/account/…"
   return APP_SUB_PATHS.some((seg) => matchesSegment(rest, seg)) ? rest : null;
 }
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  if (pathname === '/crossmodel' || pathname.startsWith('/crossmodel/')) {
+  if (pathname === '/digby' || pathname.startsWith('/digby/')) {
     const clean = cleanPathFor(pathname);
     const method = request.method.toUpperCase();
     if (clean && (method === 'GET' || method === 'HEAD')) {
@@ -67,14 +67,14 @@ export function proxy(request: NextRequest) {
   // Root → the chat home.
   if (pathname === '/') {
     const url = request.nextUrl.clone();
-    url.pathname = '/crossmodel';
+    url.pathname = '/digby';
     return NextResponse.rewrite(url);
   }
 
   // App screens → their internal routes.
   if (APP_SUB_PATHS.some((seg) => matchesSegment(pathname, seg))) {
     const url = request.nextUrl.clone();
-    url.pathname = `/crossmodel${pathname}`;
+    url.pathname = `/digby${pathname}`;
     return NextResponse.rewrite(url);
   }
 

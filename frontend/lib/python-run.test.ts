@@ -14,8 +14,8 @@ const OK = [
   'Sandbox: no network; files in /work stay for this chat until it has been idle 30 minutes.',
   'Inputs: /work/input/sales.csv (156.3 KB)',
   'Saved files (2) — already shown to the user under this call (images inline, the rest as file cards); never embed them again. If you link one, use its path exactly:',
-  `- chart.png (png, 18.1 KB, shown inline) · File id ${ID1} · /api/crossmodel/generated-files/${ID1}/download`,
-  `- summary.csv (csv, 812 B) · File id ${ID2} · /api/crossmodel/generated-files/${ID2}/download`,
+  `- chart.png (png, 18.1 KB, shown inline) · File id ${ID1} · /api/digby/generated-files/${ID1}/download`,
+  `- summary.csv (csv, 812 B) · File id ${ID2} · /api/digby/generated-files/${ID2}/download`,
   'Not saved: model.pkl — unsupported type — save png, jpg, svg, csv, xlsx, json, txt, md or pdf',
   '--- stdout (25 chars) ---',
   'rows 20000',
@@ -28,8 +28,8 @@ describe('parsePythonRunResult', () => {
     const p = parsePythonRunResult(OK);
     expect(p).toMatchObject({ status: 'ok', exitCode: 0, elapsed: '1.4 s', truncatedView: false });
     expect(p.files).toEqual([
-      { filename: 'chart.png', format: 'png', sizeLabel: '18.1 KB', inline: true, fileId: ID1, href: `/api/crossmodel/generated-files/${ID1}/download` },
-      { filename: 'summary.csv', format: 'csv', sizeLabel: '812 B', inline: false, fileId: ID2, href: `/api/crossmodel/generated-files/${ID2}/download` },
+      { filename: 'chart.png', format: 'png', sizeLabel: '18.1 KB', inline: true, fileId: ID1, href: `/api/digby/generated-files/${ID1}/download` },
+      { filename: 'summary.csv', format: 'csv', sizeLabel: '812 B', inline: false, fileId: ID2, href: `/api/digby/generated-files/${ID2}/download` },
     ]);
     expect(p.skipped).toEqual([{ filename: 'model.pkl', reason: 'unsupported type — save png, jpg, svg, csv, xlsx, json, txt, md or pdf' }]);
     expect(p.stdout).toEqual({ chars: 25, capped: false, text: 'rows 20000\nsum 199990000' });

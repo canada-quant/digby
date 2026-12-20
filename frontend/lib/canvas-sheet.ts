@@ -2,7 +2,7 @@
  * Ticket c4ea78dc — the mobile canvas bottom sheet: PURE snap/zoom geometry
  * and the pointer-gesture controller. No React and no DOM: every rule here is
  * unit-testable in the node environment, and
- * app/crossmodel/components/CanvasSheet.tsx is a thin wiring layer over this.
+ * app/digby/components/CanvasSheet.tsx is a thin wiring layer over this.
  *
  * WHY A SHEET. Below md the workspace aside is a right-side slide-over drawer
  * (w-[85vw] max-w-sm): a portrait page-shaped artifact — comic page, deck

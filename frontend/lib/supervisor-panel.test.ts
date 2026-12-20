@@ -10,9 +10,9 @@ import {
   shouldAutoOpenSupervisorPanel,
   supervisorPanelFor,
 } from './supervisor-panel';
-import { ProjectSupervisorPanel, partitionProjectSchedules, partitionProjectSessions } from '../app/crossmodel/components/supervisor-panel/ProjectSupervisorPanel';
-import { FleetSupervisorPanel } from '../app/crossmodel/components/supervisor-panel/FleetSupervisorPanel';
-import { fmtCadence, fmtTokens, fmtUsd } from '../app/crossmodel/components/supervisor-panel/panel-ui';
+import { ProjectSupervisorPanel, partitionProjectSchedules, partitionProjectSessions } from '../app/digby/components/supervisor-panel/ProjectSupervisorPanel';
+import { FleetSupervisorPanel } from '../app/digby/components/supervisor-panel/FleetSupervisorPanel';
+import { fmtCadence, fmtTokens, fmtUsd } from '../app/digby/components/supervisor-panel/panel-ui';
 
 const src = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
@@ -84,8 +84,8 @@ describe('panels', () => {
   });
 
   it('CodeSessionView leads the side panel with the supervisor section and opens it on desktop', () => {
-    const v = src('../app/crossmodel/components/CodeSessionView.tsx');
-    expect(v).toContain("crossModelApi.getChat(chatId, { messageLimit: 1 })");
+    const v = src('../app/digby/components/CodeSessionView.tsx');
+    expect(v).toContain("digbyApi.getChat(chatId, { messageLimit: 1 })");
     expect(v).toContain('setSupervisorPanel(supervisorPanelFor(full))');
     expect(v).toContain('openWorkspaceSection(supervisorPanel.kind)');
     expect(v).toContain('supervisorAutoOpenTracker.observeChat(chatId);');
@@ -102,8 +102,8 @@ describe('panels', () => {
  * edge (owner: "it's only the project tab in the sidebar that won't scroll"). */
 describe('supervisor panel roots are scroll containers', () => {
   it('Project and Fleet roots carry h-full + overflow-y-auto', () => {
-    const p = src('../app/crossmodel/components/supervisor-panel/ProjectSupervisorPanel.tsx');
-    const f = src('../app/crossmodel/components/supervisor-panel/FleetSupervisorPanel.tsx');
+    const p = src('../app/digby/components/supervisor-panel/ProjectSupervisorPanel.tsx');
+    const f = src('../app/digby/components/supervisor-panel/FleetSupervisorPanel.tsx');
     for (const body of [p, f]) {
       const root = body.match(/<div className="([^"]*)" data-supervisor-panel="(project|fleet)">/);
       expect(root, 'root div with data-supervisor-panel missing').toBeTruthy();
@@ -111,12 +111,12 @@ describe('supervisor panel roots are scroll containers', () => {
       expect(root![1]).toContain('overflow-y-auto');
     }
     // The host slot is what makes the tab responsible for its own scrolling.
-    expect(src('../app/crossmodel/components/WorkspacePanel.tsx')).toContain('<div className="flex-1 min-h-0 overflow-hidden">{current.node}</div>');
+    expect(src('../app/digby/components/WorkspacePanel.tsx')).toContain('<div className="flex-1 min-h-0 overflow-hidden">{current.node}</div>');
   });
 });
 
 describe('partitionProjectSessions — session hygiene', () => {
-  const row = (over: Partial<import('./api/crossmodel').ProjectSessionRow>): import('./api/crossmodel').ProjectSessionRow => ({
+  const row = (over: Partial<import('./api/digby').ProjectSessionRow>): import('./api/digby').ProjectSessionRow => ({
     chatId: 'c-1',
     title: 'Session',
     goalHalf: 'Session',

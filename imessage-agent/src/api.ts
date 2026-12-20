@@ -65,7 +65,7 @@ export async function pairComplete(
   deviceId?: string,
   permissions?: PermissionStatus | null,
 ): Promise<{ agentId: string; agentToken: string }> {
-  const res = await fetch(`${apiBaseUrl}/crossmodel/imessage/pair/complete`, {
+  const res = await fetch(`${apiBaseUrl}/digby/imessage/pair/complete`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -103,7 +103,7 @@ export async function pollCommand(
   remoteAccess?: string | null,
 ): Promise<PollResult> {
   const url =
-    `${config.apiBaseUrl}/crossmodel/imessage/agent/poll?version=${encodeURIComponent(AGENT_VERSION)}` +
+    `${config.apiBaseUrl}/digby/imessage/agent/poll?version=${encodeURIComponent(AGENT_VERSION)}` +
     permissionsQuery(permissions ?? null) +
     (regrant ? `&regrant=${encodeURIComponent(regrant)}` : '') +
     // "Unattended / Autonomous use" preset advert (2026-10-28): a comma list of
@@ -237,7 +237,7 @@ export async function fetchRelayFrames(
   limit?: number,
 ): Promise<RelayPollOutcome> {
   const url =
-    `${config.apiBaseUrl}/crossmodel/imessage/agent/relay/frames?after=${encodeURIComponent(String(after))}` +
+    `${config.apiBaseUrl}/digby/imessage/agent/relay/frames?after=${encodeURIComponent(String(after))}` +
     (limit ? `&limit=${encodeURIComponent(String(limit))}` : '');
   const res = await fetch(url, {
     method: 'GET',
@@ -271,7 +271,7 @@ export async function postRelayFrame(
   payloadB64: string,
   final = false,
 ): Promise<RelayPushOutcome> {
-  const res = await fetch(`${config.apiBaseUrl}/crossmodel/imessage/agent/relay/frames`, {
+  const res = await fetch(`${config.apiBaseUrl}/digby/imessage/agent/relay/frames`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Agent-Token': config.agentToken },
     body: JSON.stringify({ payload: payloadB64, final }),
@@ -303,7 +303,7 @@ export async function postResult(
   result?: unknown,
   error?: string,
 ): Promise<void> {
-  await fetch(`${config.apiBaseUrl}/crossmodel/imessage/agent/result`, {
+  await fetch(`${config.apiBaseUrl}/digby/imessage/agent/result`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Agent-Token': config.agentToken },
     body: JSON.stringify({ cmdId, ok, result, error }),

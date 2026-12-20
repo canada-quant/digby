@@ -1,5 +1,5 @@
 /**
- * AGT-8 — work sync API (`/api/crossmodel/work-sync/*`, docs/WORK_SYNC.md).
+ * AGT-8 — work sync API (`/api/digby/work-sync/*`, docs/WORK_SYNC.md).
  * Mirrors backend work-sync/work-sync.service.ts. A source's payload is its
  * PUBLIC shape: status, counts, the error CODE, the rules — never a cursor, a
  * token or a file name.
@@ -81,20 +81,20 @@ export interface OrgSourceInput {
 export type OrgSourcePatch = Partial<Pick<OrgSourceInput, 'name' | 'includePaths' | 'excludePaths' | 'permissionMode' | 'organizationId'>> & { paused?: boolean; maxFileBytes?: number; maxItems?: number };
 
 export const workSyncApi = {
-  status: async (): Promise<PersonalStatus> => (await apiClient.get('/crossmodel/work-sync/status')).data.data,
+  status: async (): Promise<PersonalStatus> => (await apiClient.get('/digby/work-sync/status')).data.data,
   enable: async (provider: WorkSyncProvider, label?: string | null): Promise<EnableResult> =>
-    (await apiClient.post('/crossmodel/work-sync/personal', { provider, ...(label ? { label } : {}) })).data.data,
-  setPaused: async (id: string, paused: boolean): Promise<WorkSource> => (await apiClient.patch(`/crossmodel/work-sync/personal/${id}`, { paused })).data.data,
-  resync: async (id: string): Promise<WorkSource> => (await apiClient.post(`/crossmodel/work-sync/personal/${id}/resync`)).data.data,
-  disable: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/work-sync/personal/${id}`); },
+    (await apiClient.post('/digby/work-sync/personal', { provider, ...(label ? { label } : {}) })).data.data,
+  setPaused: async (id: string, paused: boolean): Promise<WorkSource> => (await apiClient.patch(`/digby/work-sync/personal/${id}`, { paused })).data.data,
+  resync: async (id: string): Promise<WorkSource> => (await apiClient.post(`/digby/work-sync/personal/${id}/resync`)).data.data,
+  disable: async (id: string): Promise<void> => { await apiClient.delete(`/digby/work-sync/personal/${id}`); },
 
-  adminOverview: async (): Promise<AdminOverview> => (await apiClient.get('/crossmodel/work-sync/admin/sources')).data.data,
+  adminOverview: async (): Promise<AdminOverview> => (await apiClient.get('/digby/work-sync/admin/sources')).data.data,
   adminTargets: async (q: { provider: WorkSyncProvider; q?: string; siteId?: string; label?: string }): Promise<WorkTarget[]> =>
-    (await apiClient.get('/crossmodel/work-sync/admin/targets', { params: q })).data.data,
-  adminCreate: async (input: OrgSourceInput): Promise<EnableResult> => (await apiClient.post('/crossmodel/work-sync/admin/sources', input)).data.data,
-  adminUpdate: async (id: string, patch: OrgSourcePatch): Promise<WorkSource> => (await apiClient.patch(`/crossmodel/work-sync/admin/sources/${id}`, patch)).data.data,
-  adminRecrawl: async (id: string): Promise<WorkSource> => (await apiClient.post(`/crossmodel/work-sync/admin/sources/${id}/recrawl`)).data.data,
-  adminRemove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/work-sync/admin/sources/${id}`); },
+    (await apiClient.get('/digby/work-sync/admin/targets', { params: q })).data.data,
+  adminCreate: async (input: OrgSourceInput): Promise<EnableResult> => (await apiClient.post('/digby/work-sync/admin/sources', input)).data.data,
+  adminUpdate: async (id: string, patch: OrgSourcePatch): Promise<WorkSource> => (await apiClient.patch(`/digby/work-sync/admin/sources/${id}`, patch)).data.data,
+  adminRecrawl: async (id: string): Promise<WorkSource> => (await apiClient.post(`/digby/work-sync/admin/sources/${id}/recrawl`)).data.data,
+  adminRemove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/work-sync/admin/sources/${id}`); },
 };
 
 function apiBase(): string {
@@ -118,11 +118,11 @@ export function workSyncConsentUrl(
   if (provider === 'microsoft') {
     if (opts.features && opts.features.length) q.set('features', opts.features.join(','));
     q.set('sync', kind);
-    return `${base}/crossmodel/microsoft/auth?${q.toString()}`;
+    return `${base}/digby/microsoft/auth?${q.toString()}`;
   }
   if (opts.label) q.set('label', opts.label);
   q.set('workSync', opts.directory ? 'directory' : kind);
-  return `${base}/crossmodel/google/auth?${q.toString()}`;
+  return `${base}/digby/google/auth?${q.toString()}`;
 }
 
 /** Bytes → "25 MB" for the caps line. */

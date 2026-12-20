@@ -13,7 +13,7 @@ import { describe, it, expect } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { hasRenderableToolMarkup, stripToolMarkupForRender } from './tool-markup';
-import { CodeTranscriptMarkdown } from '@/app/crossmodel/components/code-transcript';
+import { CodeTranscriptMarkdown } from '@/app/digby/components/code-transcript';
 
 /** The verbatim shape from the owner's transcript (ticket 7345b333). */
 const LEAK =

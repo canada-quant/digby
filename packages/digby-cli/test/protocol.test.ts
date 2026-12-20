@@ -37,7 +37,7 @@ function fakeServer(opts: {
   const enc = new TextEncoder();
   const fetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
     const u = new URL(url);
-    const p = u.pathname.replace('/api/crossmodel/platform/code', '');
+    const p = u.pathname.replace('/api/digby/platform/code', '');
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ method: init.method ?? 'GET', path: p + u.search, body, headers });

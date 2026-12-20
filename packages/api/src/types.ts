@@ -98,20 +98,20 @@ export interface AddMessageData {
   content: string;
 }
 
-// ── Crossmodel chats (/api/crossmodel/chats) — the SSE stream's surface ─────
-// The unified stream endpoint (GET /api/crossmodel/chats/:id/stream) and the
+// ── Crossmodel chats (/api/digby/chats) — the SSE stream's surface ─────
+// The unified stream endpoint (GET /api/digby/chats/:id/stream) and the
 // register body's chatId target the crossModelChat table — the SAME surface
-// the web sidebar lists (/api/crossmodel/chats), NOT the legacy /api/ai-chats.
+// the web sidebar lists (/api/digby/chats), NOT the legacy /api/ai-chats.
 // Sending an ai-chats id to the stream 404s ("Chat not found").
 
 /** A crossmodel chat row (list + detail share the shape; detail adds access). */
-export interface CrossModelChat {
+export interface DigbyChat {
   id: string;
   title: string;
   mode: string;
   projectId?: string | null;
   parentChatId?: string | null;
-  messages: CrossModelMessage[];
+  messages: DigbyMessage[];
   messageCount?: number;
   lastMessage?: string | null;
   lastMessageAt?: string | null;
@@ -128,7 +128,7 @@ export interface CrossModelChat {
   updatedAt: string;
 }
 
-export interface CrossModelChatDetail extends CrossModelChat {
+export interface DigbyChatDetail extends DigbyChat {
   access?: 'none' | 'read' | 'write' | 'owner';
   /** Paged fetch only: older messages exist beyond this page. */
   hasMoreMessages?: boolean;
@@ -136,7 +136,7 @@ export interface CrossModelChatDetail extends CrossModelChat {
   nextMessagesBefore?: string;
 }
 
-export interface CrossModelMessage {
+export interface DigbyMessage {
   id?: string;
   role: 'user' | 'assistant';
   content: string;
@@ -154,7 +154,7 @@ export interface CrossModelMessage {
   [key: string]: unknown;
 }
 
-export interface ListCrossModelChatsParams {
+export interface ListDigbyChatsParams {
   page?: number;
   limit?: number;
   /** true = the Archived browse view. */

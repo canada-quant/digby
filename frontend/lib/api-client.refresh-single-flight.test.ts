@@ -59,7 +59,7 @@ const storage = {
 };
 
 function unauthorized(id: string): { config: Record<string, unknown>; response: { status: number } } {
-  return { config: { url: `/crossmodel/poller/${id}`, headers: {} }, response: { status: 401 } };
+  return { config: { url: `/digby/poller/${id}`, headers: {} }, response: { status: 401 } };
 }
 
 /** A refresh that stays in flight for `ms` — the window in which a 401 burst piles up. */

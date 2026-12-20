@@ -29,13 +29,13 @@ import { localeMessages } from './messages';
 import type { AnyLocale } from './config';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { PasswordToggle } from '@/components/ui/password-toggle';
-import { ProfileTab } from '@/app/crossmodel/account/ProfileTab';
-import { LanguageSection } from '@/app/crossmodel/account/LanguageSection';
+import { ProfileTab } from '@/app/digby/account/ProfileTab';
+import { LanguageSection } from '@/app/digby/account/LanguageSection';
 import LoginPage from '@/app/login/page';
-import { PlainMessageActions, UserMessageEditor } from '@/app/crossmodel/components/code-transcript';
-import FloatingChrome from '@/app/crossmodel/components/FloatingChrome';
-import GuestSidebar from '@/app/crossmodel/components/GuestSidebar';
-import RotatingTagline from '@/app/crossmodel/components/RotatingTagline';
+import { PlainMessageActions, UserMessageEditor } from '@/app/digby/components/code-transcript';
+import FloatingChrome from '@/app/digby/components/FloatingChrome';
+import GuestSidebar from '@/app/digby/components/GuestSidebar';
+import RotatingTagline from '@/app/digby/components/RotatingTagline';
 
 function render(el: ReactElement, locale: AnyLocale | null): string {
   return renderToStaticMarkup(locale ? createElement(LocaleProvider, { locale, messages: localeMessages(locale) }, el) : el);

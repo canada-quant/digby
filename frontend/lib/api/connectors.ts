@@ -1,5 +1,5 @@
 /**
- * AGT-7 — the connector catalogue API (`/api/crossmodel/connectors/*`).
+ * AGT-7 — the connector catalogue API (`/api/digby/connectors/*`).
  * Mirrors backend connectors/connector-catalog.ts, connector-demand.ts and
  * connector-prefs.ts. The demand POST carries ONLY the kind and the app name.
  */
@@ -56,12 +56,12 @@ export interface ConnectorCatalog {
 export interface DemandRow { name: string; searches: number; requests: number; firstDay: string; lastDay: string }
 
 export const connectorsApi = {
-  catalog: async (): Promise<ConnectorCatalog> => (await apiClient.get('/crossmodel/connectors/catalog')).data.data,
+  catalog: async (): Promise<ConnectorCatalog> => (await apiClient.get('/digby/connectors/catalog')).data.data,
   recordDemand: async (kind: 'search_miss' | 'request', app: string): Promise<{ recorded: boolean }> =>
-    (await apiClient.post('/crossmodel/connectors/demand', { kind, app })).data.data,
+    (await apiClient.post('/digby/connectors/demand', { kind, app })).data.data,
   demand: async (limit = 50): Promise<{ rows: DemandRow[]; total: number }> =>
-    (await apiClient.get('/crossmodel/connectors/demand', { params: { limit } })).data.data,
-  preferences: async (): Promise<{ fallback: FallbackMode }> => (await apiClient.get('/crossmodel/connectors/preferences')).data.data,
+    (await apiClient.get('/digby/connectors/demand', { params: { limit } })).data.data,
+  preferences: async (): Promise<{ fallback: FallbackMode }> => (await apiClient.get('/digby/connectors/preferences')).data.data,
   setPreferences: async (fallback: FallbackMode): Promise<{ fallback: FallbackMode }> =>
-    (await apiClient.put('/crossmodel/connectors/preferences', { fallback })).data.data,
+    (await apiClient.put('/digby/connectors/preferences', { fallback })).data.data,
 };

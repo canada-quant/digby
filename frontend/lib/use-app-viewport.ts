@@ -3,7 +3,7 @@
 /**
  * useAppViewportVars — pins --app-height / --app-top to the VISUAL viewport so
  * the fixed app shell always fills exactly what's on screen (UI overhaul
- * Phase 1: hoisted out of app/crossmodel/page.tsx, where only the main chat
+ * Phase 1: hoisted out of app/digby/page.tsx, where only the main chat
  * route mounted it while instances/profile and the workspace-panel drawer read
  * the vars too).
  *
@@ -14,7 +14,7 @@
  * innerHeight is the fallback).
  *
  * Mounted ONCE for the whole /crossmodel tree via <AppViewportVars /> in
- * app/crossmodel/layout.tsx. SSR-safe: everything happens in a mount effect;
+ * app/digby/layout.tsx. SSR-safe: everything happens in a mount effect;
  * globals.css carries the 100dvh default for pre-hydration / no-JS.
  *
  * Ticket c0e58120 (2026-09-15): a keyboard dismissed WITHOUT a viewport event

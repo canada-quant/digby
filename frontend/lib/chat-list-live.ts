@@ -9,7 +9,7 @@
  * on the cadence the running-sessions reconcile already uses, and kicks an
  * immediate delta when that reconcile reports a running id the sidebar does
  * not know. These helpers hold the merge and the watermark; the React wiring
- * lives in app/crossmodel/page.tsx.
+ * lives in app/digby/page.tsx.
  *
  * (The server's SIDEBAR_CHANGES_FEED_DISABLED kill switch was deleted in build 2026-10-08 S-2.)
  */

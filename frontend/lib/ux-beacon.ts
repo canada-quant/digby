@@ -1,6 +1,6 @@
 /**
  * The perceived-latency beacon emitter (audit 2026-09-26 guest-persistence-4 —
- * the server side `POST /api/crossmodel/ux/beacon` had shipped with NO client
+ * the server side `POST /api/digby/ux/beacon` had shipped with NO client
  * sender, so first paint / Dig-deeper taps / the guest "Sign in for a deeper
  * look" tap / abandons were never measured for anyone).
  *
@@ -36,7 +36,7 @@ export interface UxBeaconPayload {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export const UX_BEACON_PATH = '/api/crossmodel/ux/beacon';
+export const UX_BEACON_PATH = '/api/digby/ux/beacon';
 
 /** The JSON body the server's zod schema accepts (pure; invalid ids / ms dropped, never a throw). */
 export function uxBeaconBody(p: UxBeaconPayload): Record<string, unknown> {

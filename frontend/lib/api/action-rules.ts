@@ -1,10 +1,10 @@
 /**
  * Approvals (SUP-1) — API client for the caller's approval rules.
  *
- *   GET    /crossmodel/action-rules      → { rules, categories, limit, limits }
- *   POST   /crossmodel/action-rules      → the saved rule (201)
- *   PATCH  /crossmodel/action-rules/:id  → the updated rule
- *   DELETE /crossmodel/action-rules/:id
+ *   GET    /digby/action-rules      → { rules, categories, limit, limits }
+ *   POST   /digby/action-rules      → the saved rule (201)
+ *   PATCH  /digby/action-rules/:id  → the updated rule
+ *   DELETE /digby/action-rules/:id
  *
  * Every route is scoped to the signed-in user server-side; child accounts get
  * 403. Errors: 400 (an option the category does not offer, bounds, the
@@ -68,22 +68,22 @@ export interface ActionRuleInput {
 
 export const actionRulesApi = {
   list: async (): Promise<ActionRuleList> => {
-    const response = await apiClient.get('/crossmodel/action-rules');
+    const response = await apiClient.get('/digby/action-rules');
     return response.data.data;
   },
 
   create: async (input: ActionRuleInput): Promise<ActionRule> => {
-    const response = await apiClient.post('/crossmodel/action-rules', input);
+    const response = await apiClient.post('/digby/action-rules', input);
     return response.data.data;
   },
 
   update: async (id: string, patch: { match?: string; decision?: ActionDecision; note?: string | null }): Promise<ActionRule> => {
-    const response = await apiClient.patch(`/crossmodel/action-rules/${encodeURIComponent(id)}`, patch);
+    const response = await apiClient.patch(`/digby/action-rules/${encodeURIComponent(id)}`, patch);
     return response.data.data;
   },
 
   remove: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/action-rules/${encodeURIComponent(id)}`);
+    await apiClient.delete(`/digby/action-rules/${encodeURIComponent(id)}`);
   },
 };
 

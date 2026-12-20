@@ -1,10 +1,10 @@
 /**
  * Worker roles (ENG-8) — API client for the admin worker-role definitions.
  *
- *   GET    /crossmodel/admin/coding-roles                  → the effective roles, the shipped built-ins, the catalog + ceiling
- *   PUT    /crossmodel/admin/coding-roles/:name            → save a FULL definition (custom role, or a built-in override)
- *   DELETE /crossmodel/admin/coding-roles/:name            → restore that built-in / delete that custom role
- *   POST   /crossmodel/admin/coding-roles/restore-builtins → drop every built-in override (custom roles stay)
+ *   GET    /digby/admin/coding-roles                  → the effective roles, the shipped built-ins, the catalog + ceiling
+ *   PUT    /digby/admin/coding-roles/:name            → save a FULL definition (custom role, or a built-in override)
+ *   DELETE /digby/admin/coding-roles/:name            → restore that built-in / delete that custom role
+ *   POST   /digby/admin/coding-roles/restore-builtins → drop every built-in override (custom roles stay)
  *
  * Admin-only (403 otherwise). A refused definition is a 400 whose `error`
  * lists every reason (unknown tool, a posture past the worker ceiling, …);
@@ -81,11 +81,11 @@ const view = (data: unknown): CodingRolesView => {
 };
 
 export const codingRolesApi = {
-  get: async (): Promise<CodingRolesView> => view((await apiClient.get('/crossmodel/admin/coding-roles')).data?.data),
+  get: async (): Promise<CodingRolesView> => view((await apiClient.get('/digby/admin/coding-roles')).data?.data),
   save: async (name: string, definition: unknown): Promise<CodingRolesView> =>
-    view((await apiClient.put(`/crossmodel/admin/coding-roles/${encodeURIComponent(name)}`, definition)).data?.data),
+    view((await apiClient.put(`/digby/admin/coding-roles/${encodeURIComponent(name)}`, definition)).data?.data),
   remove: async (name: string): Promise<CodingRolesView> =>
-    view((await apiClient.delete(`/crossmodel/admin/coding-roles/${encodeURIComponent(name)}`)).data?.data),
+    view((await apiClient.delete(`/digby/admin/coding-roles/${encodeURIComponent(name)}`)).data?.data),
   restoreBuiltins: async (): Promise<CodingRolesView> =>
-    view((await apiClient.post('/crossmodel/admin/coding-roles/restore-builtins')).data?.data),
+    view((await apiClient.post('/digby/admin/coding-roles/restore-builtins')).data?.data),
 };

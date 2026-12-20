@@ -5,7 +5,7 @@
  * never hide a working control; production reads every feature configured.
  */
 import { describe, it, expect } from 'vitest';
-import type { InstanceSetup, InstanceSetupFeature } from '@/lib/api/crossmodel';
+import type { InstanceSetup, InstanceSetupFeature } from '@/lib/api/digby';
 import {
   featureByKey, groupFeatures, helpHref, integrationUnavailable, macAgentInstallCommand, macAgentUpdateCommand,
   notConfiguredToast, notSetUpCopy, setupHeadline, stateTone, webSearchUnavailable, SELF_HOST_HELP, GROUP_ORDER,

@@ -1,6 +1,6 @@
 /**
  * Fleet Management API — the Management section backend
- * (`/api/crossmodel/fleet/*`). All endpoints are JWT-authed via apiClient and
+ * (`/api/digby/fleet/*`). All endpoints are JWT-authed via apiClient and
  * reject child accounts server-side (403). Responses are UNWRAPPED (no
  * `{ data }` envelope) — see fleet.controller.ts (`res.json(await service…)`).
  */
@@ -434,18 +434,18 @@ export interface FleetPulse {
 export const fleetApi = {
   /** The caller's auto-provisioned fleet supervisor chat (null while still provisioning). */
   getSupervisor: async (): Promise<FleetSupervisorResponse> => {
-    const response = await apiClient.get('/crossmodel/fleet/supervisor');
+    const response = await apiClient.get('/digby/fleet/supervisor');
     return response.data;
   },
 
   /** Fleet-wide counts + summary rows for the Dashboard tab. */
   getOverview: async (opts?: { signal?: AbortSignal }): Promise<FleetOverview> => {
-    const response = await apiClient.get('/crossmodel/fleet/overview', { signal: opts?.signal });
+    const response = await apiClient.get('/digby/fleet/overview', { signal: opts?.signal });
     return response.data;
   },
   /** One-glance pulse: PRs/deploy + ticket queue (admin sections) + guard health. */
   getPulse: async (opts?: { signal?: AbortSignal }): Promise<FleetPulse> => {
-    const response = await apiClient.get('/crossmodel/fleet/pulse', { signal: opts?.signal });
+    const response = await apiClient.get('/digby/fleet/pulse', { signal: opts?.signal });
     return response.data;
   },
 
@@ -455,19 +455,19 @@ export const fleetApi = {
    * caller's.
    */
   cancelSchedule: async (id: string): Promise<{ ok: boolean }> => {
-    const response = await apiClient.post(`/crossmodel/fleet/schedules/${id}/cancel`);
+    const response = await apiClient.post(`/digby/fleet/schedules/${id}/cancel`);
     return response.data;
   },
 
   /** Supervisor transcript. Interactive-only by default (machine noise excluded server-side); pass includeMachine to see machine-triggered turns. */
   getSupervisorThread: async (params?: { before?: string; limit?: number; includeMachine?: boolean }): Promise<FleetThreadPage> => {
-    const response = await apiClient.get('/crossmodel/fleet/supervisor/thread', { params });
+    const response = await apiClient.get('/digby/fleet/supervisor/thread', { params });
     return response.data;
   },
 
   /** The dashboard Fleet-summary card: the supervisor chat's newest machine wake note, parsed server-side from the durable transcript. */
   getLatestSupervisorSummary: async (opts?: { signal?: AbortSignal }): Promise<FleetLatestSummary> => {
-    const response = await apiClient.get('/crossmodel/fleet/supervisor/latest-summary', { signal: opts?.signal });
+    const response = await apiClient.get('/digby/fleet/supervisor/latest-summary', { signal: opts?.signal });
     return response.data;
   },
 
@@ -475,12 +475,12 @@ export const fleetApi = {
    * Send a user message to the supervisor. 200 { queued: false } when a run
    * started immediately; 202 { queued: true, position } when enqueued behind a
    * busy run (axios treats 202 as success — no special handling needed).
-   * uploadIds: staged /crossmodel/upload ids — a BUSY supervisor 409s instead
+   * uploadIds: staged /digby/upload ids — a BUSY supervisor 409s instead
    * of queueing (the text-only queue would silently drop the files); surface
    * the error and leave the composer's attachment bar untouched.
    */
   sendSupervisorMessage: async (content: string, uploadIds?: string[]): Promise<FleetSendResult> => {
-    const response = await apiClient.post('/crossmodel/fleet/supervisor/messages', {
+    const response = await apiClient.post('/digby/fleet/supervisor/messages', {
       content,
       ...(uploadIds?.length ? { uploadIds } : {}),
     });
@@ -489,7 +489,7 @@ export const fleetApi = {
 
   /** The merged raw log (transcript + agent audits), newest-first. */
   getFleetLog: async (params?: { before?: string; limit?: number }, opts?: { signal?: AbortSignal }): Promise<FleetLogPage> => {
-    const response = await apiClient.get('/crossmodel/fleet/log', { params, signal: opts?.signal });
+    const response = await apiClient.get('/digby/fleet/log', { params, signal: opts?.signal });
     return response.data;
   },
 
@@ -499,7 +499,7 @@ export const fleetApi = {
    * keeps its own 100-row overview slice; this is the standalone inventory.
    */
   getSchedules: async (opts?: { signal?: AbortSignal }): Promise<{ schedules: FleetScheduleRow[] }> => {
-    const response = await apiClient.get('/crossmodel/fleet/schedules', { signal: opts?.signal });
+    const response = await apiClient.get('/digby/fleet/schedules', { signal: opts?.signal });
     return response.data;
   },
 
@@ -510,7 +510,7 @@ export const fleetApi = {
    * flagged `acknowledged` (+ snoozeUntil when the silence is a timed snooze).
    */
   getDigests: async (opts?: { showAcked?: boolean; signal?: AbortSignal }): Promise<FleetDigestsResponse> => {
-    const response = await apiClient.get('/crossmodel/fleet/digests', {
+    const response = await apiClient.get('/digby/fleet/digests', {
       params: opts?.showAcked ? { showAcked: 1 } : undefined,
       signal: opts?.signal,
     });
@@ -527,7 +527,7 @@ export const fleetApi = {
     key: string,
     snoozeHours?: number,
   ): Promise<{ success: boolean; key: string; snoozeUntil: string | null }> => {
-    const response = await apiClient.post('/crossmodel/fleet/digests/ack', {
+    const response = await apiClient.post('/digby/fleet/digests/ack', {
       key,
       ...(snoozeHours !== undefined ? { snoozeHours } : {}),
     });
@@ -536,7 +536,7 @@ export const fleetApi = {
 
   /** Lift a digest-item silence (idempotent). The key is percent-encoded (titles can hold '/'). */
   unackDigestItem: async (key: string): Promise<{ success: boolean }> => {
-    const response = await apiClient.delete(`/crossmodel/fleet/digests/ack/${encodeURIComponent(key)}`);
+    const response = await apiClient.delete(`/digby/fleet/digests/ack/${encodeURIComponent(key)}`);
     return response.data;
   },
 };

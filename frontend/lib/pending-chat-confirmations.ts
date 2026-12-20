@@ -1,4 +1,4 @@
-import type { PendingConfirmation } from '@/lib/api/crossmodel';
+import type { PendingConfirmation } from '@/lib/api/digby';
 
 /**
  * Inline confirm cards (ticket cbdb4614) — select the DB-persisted staged

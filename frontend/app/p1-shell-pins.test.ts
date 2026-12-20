@@ -29,14 +29,14 @@ import { enCA } from '@/lib/i18n/catalogs/en-CA';
 const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const PAGE = read('./crossmodel/page.tsx');
-const GUEST = read('./crossmodel/components/GuestSidebar.tsx');
-const PROFILE = read('./crossmodel/profile/page.tsx');
-const INSTANCES = read('./crossmodel/instances/page.tsx');
-const INSTANCE_DETAIL = read('./crossmodel/instances/[instanceId]/page.tsx');
-const VIEW = read('./crossmodel/components/CodeSessionView.tsx');
-const CHROME = read('./crossmodel/components/FloatingChrome.tsx');
-const LAYOUT_CM = read('./crossmodel/layout.tsx');
+const PAGE = read('./digby/page.tsx');
+const GUEST = read('./digby/components/GuestSidebar.tsx');
+const PROFILE = read('./digby/profile/page.tsx');
+const INSTANCES = read('./digby/instances/page.tsx');
+const INSTANCE_DETAIL = read('./digby/instances/[instanceId]/page.tsx');
+const VIEW = read('./digby/components/CodeSessionView.tsx');
+const CHROME = read('./digby/components/FloatingChrome.tsx');
+const LAYOUT_CM = read('./digby/layout.tsx');
 const LAYOUT_ROOT = read('./layout.tsx');
 const GLOBALS = read('./globals.css');
 const RAIL = read('../components/ui/custom/app-rail.tsx');

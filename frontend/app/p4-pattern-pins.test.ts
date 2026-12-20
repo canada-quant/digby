@@ -46,8 +46,8 @@ const SHARED_TABLE = 'components/ui/custom/prompt/markdown-table.tsx';
 const TABLE_SITES = [
   'components/ui/custom/prompt/markdown-content.tsx',
   'app/help/help-markdown.tsx',
-  'app/crossmodel/components/CanvasPanel.tsx',
-  'app/crossmodel/shared/chat/[token]/page.tsx',
+  'app/digby/components/CanvasPanel.tsx',
+  'app/digby/shared/chat/[token]/page.tsx',
 ];
 
 describe('P4.1 — the four markdown table surfaces use the shared MarkdownTable slice', () => {

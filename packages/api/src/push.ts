@@ -28,7 +28,7 @@ export interface PushTransports {
 export type MobilePushCategory = 'findings' | 'decisions' | 'approvals' | 'handoffs' | 'runs';
 export type AgentPushCategory = Exclude<MobilePushCategory, 'runs'>;
 
-/** GET/PUT /api/crossmodel/push/mobile/prefs — the backend filters what it sends with these. */
+/** GET/PUT /api/digby/push/mobile/prefs — the backend filters what it sends with these. */
 export interface MobilePushPrefs {
   /** Show the agent's name and a short preview on the lock screen (default off: title + counts only). */
   showPreviews: boolean;
@@ -51,19 +51,19 @@ export interface MobilePushPrefsPatch {
 
 export function fetchPush(client: DigbyApiClient) {
   return {
-    /** POST /api/crossmodel/push/register — idempotent; bumps lastSeenAt. */
+    /** POST /api/digby/push/register — idempotent; bumps lastSeenAt. */
     async register(args: RegisterPushArgs): Promise<PushTransports> {
       const res = await client.request<{ success: boolean; data: { registered: boolean; transports: PushTransports } }>(
-        '/api/crossmodel/push/register',
+        '/api/digby/push/register',
         { method: 'POST', body: args }
       );
       return res.data.transports;
     },
 
-    /** DELETE /api/crossmodel/push/:token — logout / OS revoked it. */
+    /** DELETE /api/digby/push/:token — logout / OS revoked it. */
     async unregister(token: string): Promise<void> {
       await client.request<{ success: boolean }>(
-        `/api/crossmodel/push/${encodeURIComponent(token)}`,
+        `/api/digby/push/${encodeURIComponent(token)}`,
         { method: 'DELETE' }
       ).catch((err) => {
         // Unregister is best-effort (mirrors logout): the server row goes
@@ -73,22 +73,22 @@ export function fetchPush(client: DigbyApiClient) {
       });
     },
 
-    /** GET /api/crossmodel/push/mobile/prefs — SUP-8 notification settings (defaults when never saved). */
+    /** GET /api/digby/push/mobile/prefs — SUP-8 notification settings (defaults when never saved). */
     async getMobilePrefs(): Promise<MobilePushPrefs> {
-      const res = await client.request<{ success: boolean; data: MobilePushPrefs }>('/api/crossmodel/push/mobile/prefs');
+      const res = await client.request<{ success: boolean; data: MobilePushPrefs }>('/api/digby/push/mobile/prefs');
       return res.data;
     },
 
-    /** PUT /api/crossmodel/push/mobile/prefs — merge a change; returns the saved settings. */
+    /** PUT /api/digby/push/mobile/prefs — merge a change; returns the saved settings. */
     async saveMobilePrefs(patch: MobilePushPrefsPatch): Promise<MobilePushPrefs> {
-      const res = await client.request<{ success: boolean; data: MobilePushPrefs }>('/api/crossmodel/push/mobile/prefs', { method: 'PUT', body: patch });
+      const res = await client.request<{ success: boolean; data: MobilePushPrefs }>('/api/digby/push/mobile/prefs', { method: 'PUT', body: patch });
       return res.data;
     },
 
-    /** GET /api/crossmodel/push/status — which transports the server configured. */
+    /** GET /api/digby/push/status — which transports the server configured. */
     async status(): Promise<PushTransports> {
       const res = await client.request<{ success: boolean; data: PushTransports }>(
-        '/api/crossmodel/push/status'
+        '/api/digby/push/status'
       );
       return res.data;
     },

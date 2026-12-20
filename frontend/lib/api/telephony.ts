@@ -1,20 +1,20 @@
 /**
  * Phone calls and texts (SUP-7) — API client.
  *
- *   GET    /crossmodel/telephony/me                      → availability, my verified phone, my own line, usage
- *   POST   /crossmodel/telephony/me/phone/verify         → text a code { phone }
- *   POST   /crossmodel/telephony/me/phone/confirm        → { code }
- *   DELETE /crossmodel/telephony/me/phone                → remove my verified phone
- *   PUT    /crossmodel/telephony/me/line                 → my own line's settings
- *   GET    /crossmodel/telephony/me/activity             → calls and texts on my own line
- *   GET    /crossmodel/named-agents/:id/phone            → an agent's number, settings, activity
- *   PUT    /crossmodel/named-agents/:id/phone            → an agent's phone settings
- *   GET    /crossmodel/telephony/admin                   → admins: provider status, numbers, caps
- *   PUT    /crossmodel/telephony/admin/settings          → admins: caps, country allowlist, prices
- *   POST   /crossmodel/telephony/admin/numbers           → admins: register { e164, label? }
- *   PATCH  /crossmodel/telephony/admin/numbers/:id       → admins: { label?, assign? }
- *   DELETE /crossmodel/telephony/admin/numbers/:id       → admins: unregister
- *   GET    /crossmodel/telephony/admin/log?kind=         → admins: metadata-only log
+ *   GET    /digby/telephony/me                      → availability, my verified phone, my own line, usage
+ *   POST   /digby/telephony/me/phone/verify         → text a code { phone }
+ *   POST   /digby/telephony/me/phone/confirm        → { code }
+ *   DELETE /digby/telephony/me/phone                → remove my verified phone
+ *   PUT    /digby/telephony/me/line                 → my own line's settings
+ *   GET    /digby/telephony/me/activity             → calls and texts on my own line
+ *   GET    /digby/named-agents/:id/phone            → an agent's number, settings, activity
+ *   PUT    /digby/named-agents/:id/phone            → an agent's phone settings
+ *   GET    /digby/telephony/admin                   → admins: provider status, numbers, caps
+ *   PUT    /digby/telephony/admin/settings          → admins: caps, country allowlist, prices
+ *   POST   /digby/telephony/admin/numbers           → admins: register { e164, label? }
+ *   PATCH  /digby/telephony/admin/numbers/:id       → admins: { label?, assign? }
+ *   DELETE /digby/telephony/admin/numbers/:id       → admins: unregister
+ *   GET    /digby/telephony/admin/log?kind=         → admins: metadata-only log
  *
  * No route ever returns a provider credential.
  */
@@ -127,7 +127,7 @@ export interface LogText {
 export type AssignInput = null | { kind: 'agent'; agentId: string } | { kind: 'user'; email: string };
 
 const enc = encodeURIComponent;
-const base = '/crossmodel/telephony';
+const base = '/digby/telephony';
 
 export const telephonyApi = {
   me: async (): Promise<MyPhone> => (await apiClient.get(`${base}/me`)).data.data,
@@ -136,9 +136,9 @@ export const telephonyApi = {
   removePhone: async (): Promise<void> => { await apiClient.delete(`${base}/me/phone`); },
   updateMyLine: async (patch: Partial<LineSettings>): Promise<{ settings: LineSettings }> => (await apiClient.put(`${base}/me/line`, patch)).data.data,
   myActivity: async (): Promise<{ items: PhoneActivityItem[] }> => (await apiClient.get(`${base}/me/activity`)).data.data,
-  agentPhone: async (agentId: string): Promise<AgentPhone> => (await apiClient.get(`/crossmodel/named-agents/${enc(agentId)}/phone`)).data.data,
+  agentPhone: async (agentId: string): Promise<AgentPhone> => (await apiClient.get(`/digby/named-agents/${enc(agentId)}/phone`)).data.data,
   updateAgentPhone: async (agentId: string, patch: Partial<LineSettings>): Promise<{ settings: LineSettings }> =>
-    (await apiClient.put(`/crossmodel/named-agents/${enc(agentId)}/phone`, patch)).data.data,
+    (await apiClient.put(`/digby/named-agents/${enc(agentId)}/phone`, patch)).data.data,
   admin: async (): Promise<TelephonyAdmin> => (await apiClient.get(`${base}/admin`)).data.data,
   updateSettings: async (patch: Partial<Omit<TelephonySettings, 'pricesOverridden' | 'pricePerMinuteMicros' | 'pricePerSmsMicros'>> & { pricePerMinuteMicros?: number | null; pricePerSmsMicros?: number | null }): Promise<TelephonySettings> =>
     (await apiClient.put(`${base}/admin/settings`, patch)).data.data,

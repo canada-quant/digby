@@ -5,7 +5,7 @@
  *
  * WHY THIS EXISTS: `/account`, `/files` and `/management` are sibling routes
  * under the same segment layout, so navigating to any of them and back
- * UNMOUNTS `app/crossmodel/page.tsx` and everything it renders. React state
+ * UNMOUNTS `app/digby/page.tsx` and everything it renders. React state
  * dies with the unmount, so on return the rail re-fetches from zero and paints
  * "Loading chats…" skeletons until `listChats` settles — `sidebarHydrated` is
  * a one-shot gate that only flips once chats, folders and running all settle.

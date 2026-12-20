@@ -3,7 +3,7 @@
 /**
  * CHAT-14 — the LIVE ROOM of a shared conversation, client side.
  *
- * ONE EventSource per open shared chat to GET /crossmodel/chats/:id/live (the
+ * ONE EventSource per open shared chat to GET /digby/chats/:id/live (the
  * server's chat-room bus). The wire carries hints and presence, never message
  * content:
  *   - `activity` (a message landed, a run started / finished, a message was
@@ -109,7 +109,7 @@ export function useChatMarkedShared(chatId: string | null | undefined): boolean 
 export function chatRoomUrl(apiBase: string, chatId: string, token: string | null): string {
   const params = new URLSearchParams(token ? { token } : {});
   const qs = params.toString();
-  return `${apiBase}/crossmodel/chats/${encodeURIComponent(chatId)}/live${qs ? `?${qs}` : ''}`;
+  return `${apiBase}/digby/chats/${encodeURIComponent(chatId)}/live${qs ? `?${qs}` : ''}`;
 }
 
 /** Pure: the people to name in the presence line — everyone but the viewer, typing first. */

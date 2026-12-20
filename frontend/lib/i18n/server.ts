@@ -7,7 +7,7 @@
  * Reads the request (cookie → Accept-Language), so a segment that calls it
  * renders dynamically. The root layout deliberately does NOT: it stays static
  * so the marketing site keeps its prerender; the app's own layouts
- * (app/crossmodel, app/login, app/verify-email) call it and hand the result to
+ * (app/digby, app/login, app/verify-email) call it and hand the result to
  * <LocaleProvider>, which also sets <html lang>.
  *
  * Importing next/headers makes this module unusable from a client component —

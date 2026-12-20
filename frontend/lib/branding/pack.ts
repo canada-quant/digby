@@ -13,7 +13,7 @@
  *
  *   1. the server renders the instance branding exactly as before (first paint,
  *      SEO metadata and the no-JS view are untouched — no fork, no second path);
- *   2. `BrandingProvider` asks `/api/crossmodel/branding/pack` once on mount;
+ *   2. `BrandingProvider` asks `/api/digby/branding/pack` once on mount;
  *   3. if a pack is active, `applyPack` merges it over the server value and every
  *      consumer (`useBranding`, `BrandLogo`, `BrandSpinner`) re-renders with the
  *      seasonal identity.
@@ -78,7 +78,7 @@ export interface PackAssetRef {
   sizeBytes: number;
 }
 
-/** The public pack payload (`GET /api/crossmodel/branding/pack`). */
+/** The public pack payload (`GET /api/digby/branding/pack`). */
 export interface ActivePack {
   id: string;
   name: string;
@@ -89,7 +89,7 @@ export interface ActivePack {
 
 /** The asset URL for one slot of a pack. Same-origin, no caller-controlled path. */
 export function packAssetUrl(packId: string, slot: PackSlot): string {
-  return `/api/crossmodel/branding/pack/${encodeURIComponent(packId)}/asset/${slot}`;
+  return `/api/digby/branding/pack/${encodeURIComponent(packId)}/asset/${slot}`;
 }
 
 /**

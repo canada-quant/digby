@@ -96,7 +96,7 @@ describe('D3: metadata titles follow the branding name', () => {
     ['app/terms/page.tsx', 'BRANDING.name'],
     ['app/help/page.tsx', 'BRANDING.name'],
     ['app/help/[slug]/page.tsx', 'branding.name'],
-    ['app/crossmodel/layout.tsx', 'branding.name'],
+    ['app/digby/layout.tsx', 'branding.name'],
   ];
 
   it.each(wired)('%s reads the branding name', (file, needle) => {
@@ -110,8 +110,8 @@ describe('D3: metadata titles follow the branding name', () => {
   });
 
   it('crossmodel/layout uses branding.name for openGraph.siteName', () => {
-    expect(read('app/crossmodel/layout.tsx')).not.toContain("siteName: 'Digby'");
-    expect(read('app/crossmodel/layout.tsx')).toContain('siteName: branding.name');
+    expect(read('app/digby/layout.tsx')).not.toContain("siteName: 'Digby'");
+    expect(read('app/digby/layout.tsx')).toContain('siteName: branding.name');
   });
 });
 
@@ -237,7 +237,7 @@ describe('D8: per-scheme variants fall back to the operator logo, not Digby\'s',
 // ── cosmetic: no leftover dead imports ─────────────────────────────────────
 describe('review cosmetics', () => {
   it('the share pages no longer import the spinner they replaced', () => {
-    for (const f of ['app/crossmodel/shared/chat/[token]/page.tsx', 'app/crossmodel/shared/project/[token]/page.tsx']) {
+    for (const f of ['app/digby/shared/chat/[token]/page.tsx', 'app/digby/shared/project/[token]/page.tsx']) {
       expect(read(f), f).not.toContain('Loader2');
     }
   });

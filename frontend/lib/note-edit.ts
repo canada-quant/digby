@@ -1,6 +1,6 @@
 /**
  * Notes (CHAT-15) — edit_note's result text, parsed for the chat card
- * (app/crossmodel/components/notes/NoteEditCard.tsx).
+ * (app/digby/components/notes/NoteEditCard.tsx).
  *
  * The backend's success result (backend notes/note-tools.ts editNoteTool) is a
  * layout contract: one header line

@@ -1,8 +1,8 @@
 /**
  * Instance plugins (ENG-9) — API client for the admin plugin list.
  *
- *   GET /crossmodel/admin/plugins        → every plugin in the server's plugin directory: status, version, hooks, tools
- *   PUT /crossmodel/admin/plugins/:name  → { enabled }: enable (pins the plugin's current files) / disable
+ *   GET /digby/admin/plugins        → every plugin in the server's plugin directory: status, version, hooks, tools
+ *   PUT /digby/admin/plugins/:name  → { enabled }: enable (pins the plugin's current files) / disable
  *
  * Admin-only (403 otherwise). A plugin is installed by the admin on the server
  * filesystem (DIGBY_PLUGINS_DIR) — there is no upload. 409 when plugins are off
@@ -69,9 +69,9 @@ const view = (data: unknown): PluginsView => {
 };
 
 export const pluginsApi = {
-  get: async (): Promise<PluginsView> => view((await apiClient.get('/crossmodel/admin/plugins')).data?.data),
+  get: async (): Promise<PluginsView> => view((await apiClient.get('/digby/admin/plugins')).data?.data),
   setEnabled: async (name: string, enabled: boolean): Promise<PluginsView> =>
-    view((await apiClient.put(`/crossmodel/admin/plugins/${encodeURIComponent(name)}`, { enabled })).data?.data),
+    view((await apiClient.put(`/digby/admin/plugins/${encodeURIComponent(name)}`, { enabled })).data?.data),
 };
 
 export const PLUGIN_STATUS_LABEL: Record<PluginStatus, string> = {

@@ -1,15 +1,15 @@
 /**
  * Meetings (SUP-4) — API client.
  *
- *   GET  /crossmodel/meetings/meta                          → availability, platforms, limits, announce setting
- *   PUT  /crossmodel/meetings/admin                         → { announceOnJoin } (admins)
- *   GET  /crossmodel/named-agents/:id/meetings              → { meetings, nextBefore }  (before, limit)
- *   POST /crossmodel/named-agents/:id/meetings              → the meeting (201)  { url, title? }
- *   GET  /crossmodel/named-agents/:id/meetings/upcoming     → { autoJoin, events, sources }
- *   GET  /crossmodel/named-agents/:id/meeting-settings      → the agent's meeting settings
- *   PUT  /crossmodel/named-agents/:id/meeting-settings      → the agent's meeting settings
- *   GET  /crossmodel/meetings/:meetingId?after=             → the meeting with its transcript page
- *   POST /crossmodel/meetings/:meetingId/leave              → the meeting  { postSummary? }
+ *   GET  /digby/meetings/meta                          → availability, platforms, limits, announce setting
+ *   PUT  /digby/meetings/admin                         → { announceOnJoin } (admins)
+ *   GET  /digby/named-agents/:id/meetings              → { meetings, nextBefore }  (before, limit)
+ *   POST /digby/named-agents/:id/meetings              → the meeting (201)  { url, title? }
+ *   GET  /digby/named-agents/:id/meetings/upcoming     → { autoJoin, events, sources }
+ *   GET  /digby/named-agents/:id/meeting-settings      → the agent's meeting settings
+ *   PUT  /digby/named-agents/:id/meeting-settings      → the agent's meeting settings
+ *   GET  /digby/meetings/:meetingId?after=             → the meeting with its transcript page
+ *   POST /digby/meetings/:meetingId/leave              → the meeting  { postSummary? }
  *
  * Every route is owner-only server-side; child accounts are refused. Join links
  * come back only in their redacted form.
@@ -101,13 +101,13 @@ export interface UpcomingAutoJoin {
 }
 
 const enc = encodeURIComponent;
-const agents = '/crossmodel/named-agents';
+const agents = '/digby/named-agents';
 
 export const meetingsApi = {
-  meta: async (): Promise<MeetingsMeta> => (await apiClient.get('/crossmodel/meetings/meta')).data.data,
+  meta: async (): Promise<MeetingsMeta> => (await apiClient.get('/digby/meetings/meta')).data.data,
 
   setAdmin: async (input: { announceOnJoin: boolean }): Promise<{ announceOnJoin: boolean }> =>
-    (await apiClient.put('/crossmodel/meetings/admin', input)).data.data,
+    (await apiClient.put('/digby/meetings/admin', input)).data.data,
 
   list: async (agentId: string, params: { before?: string | null; limit?: number } = {}): Promise<{ meetings: MeetingSummary[]; nextBefore: string | null }> => {
     const qs = new URLSearchParams();
@@ -129,8 +129,8 @@ export const meetingsApi = {
     (await apiClient.put(`${agents}/${enc(agentId)}/meeting-settings`, patch)).data.data,
 
   get: async (meetingId: string, after = 0): Promise<MeetingDetail> =>
-    (await apiClient.get(`/crossmodel/meetings/${enc(meetingId)}${after ? `?after=${after}` : ''}`)).data.data,
+    (await apiClient.get(`/digby/meetings/${enc(meetingId)}${after ? `?after=${after}` : ''}`)).data.data,
 
   leave: async (meetingId: string, input: { postSummary?: boolean } = {}): Promise<MeetingDetail> =>
-    (await apiClient.post(`/crossmodel/meetings/${enc(meetingId)}/leave`, input)).data.data,
+    (await apiClient.post(`/digby/meetings/${enc(meetingId)}/leave`, input)).data.data,
 };

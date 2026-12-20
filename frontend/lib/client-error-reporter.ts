@@ -15,7 +15,7 @@
  *
  * WHAT THIS DOES: one install of two window listeners plus a report seam for the
  * React boundaries, posting a SMALL purpose-built payload to
- * `POST /api/crossmodel/client-error`. The backend writes it through the
+ * `POST /api/digby/client-error`. The backend writes it through the
  * existing winston logger into `app_error_logs` stamped `source: 'client-error'`,
  * and the EXISTING hourly sweep auto-files it — there is deliberately no second
  * filer anywhere in this change.
@@ -43,8 +43,8 @@
  * CLIENT_ERROR_INGEST_DISABLED=1.
  */
 
-/** The ingest path (backend: modules/crossmodel/client-errors). */
-export const CLIENT_ERROR_ENDPOINT = '/api/crossmodel/client-error';
+/** The ingest path (backend: modules/digby/client-errors). */
+export const CLIENT_ERROR_ENDPOINT = '/api/digby/client-error';
 
 export type ClientErrorSource = 'onerror' | 'unhandledrejection' | 'error-boundary';
 

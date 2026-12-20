@@ -29,8 +29,8 @@ import { fileURLToPath } from 'url';
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const PAGE = readSrc('../app/crossmodel/page.tsx');
-const VIEW = readSrc('../app/crossmodel/components/CodeSessionView.tsx');
+const PAGE = readSrc('../app/digby/page.tsx');
+const VIEW = readSrc('../app/digby/components/CodeSessionView.tsx');
 
 const onNoticeRegion = (): string => {
   // Same region discipline as a4370dd1: slice from the useChatListEvents call

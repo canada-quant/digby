@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { selectLiveChatConfirmations, selectLiveChatOwnerQuestions } from './pending-chat-confirmations';
-import type { PendingConfirmation } from '@/lib/api/crossmodel';
+import type { PendingConfirmation } from '@/lib/api/digby';
 
 /** Ticket cbdb4614 — the inline confirm card's chat-scoped selector. */
 

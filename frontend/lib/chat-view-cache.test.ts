@@ -3,7 +3,7 @@
  *
  * Owner report 2026-11-04: "every navigation away from chats and back causes a
  * long wait; why are chats not cached?" Root cause: /account, /files and
- * /management are sibling routes, so a round trip unmounts app/crossmodel/
+ * /management are sibling routes, so a round trip unmounts app/digby/
  * page.tsx and the transcript view — every React bit of chat state dies and
  * re-fetches from zero. Only the CODING transcript had a retained snapshot.
  *

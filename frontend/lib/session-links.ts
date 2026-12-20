@@ -2,7 +2,7 @@
  * Session/chat interlinks (feedback b8e1b0a3) — render-time linkification of
  * bare chat/session UUIDs in assistant markdown into clickable deep links to
  * the canonical chat route (/crossmodel?chatId=<uuid>, consumed at
- * app/crossmodel/page.tsx — a coding session and a plain chat are the same
+ * app/digby/page.tsx — a coding session and a plain chat are the same
  * entity). The supervisor cites sessions constantly; the owner reads its notes
  * on a phone and wants to tap through.
  *
@@ -40,21 +40,11 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { gfm } from 'micromark-extension-gfm';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 
-/** Canonical chat deep-link route (app/crossmodel/page.tsx reads ?chatId=;
- *  served at the root since 2026-10-14 — proxy.ts rewrites / → /crossmodel and
- *  308s a document load of the legacy /crossmodel URL to its clean twin). */
+/** Canonical chat deep-link route (app/digby/page.tsx reads ?chatId=). */
 export const CHAT_DEEP_LINK = '/?chatId=';
 
-/** In-app routes a transcript link may point at: the clean paths (2026-10-14)
- *  AND the legacy /crossmodel… form older stored messages and agent doctrine
- *  still emit. Same-tab navigation targets — never /api/… downloads.
- *  `/login` is here for ticket e7be64e7: the guest sign-up CTA the anonymous
- *  doctrine emits (`[Create a free account](/login?signup=true)`) was falling
- *  through to the external branch and opening a SECOND copy of the app in a new
- *  tab, instead of navigating the guest to the sign-up form in the SAME tab.
- *  (It does not sign the guest up in place — a link cannot; it just stops
- *  stranding them in a duplicate app window.) */
-const INTERNAL_APP_LINK_RE = /^\/(?:crossmodel(?:[/?#]|$)|\?|(?:login|account|admin|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
+/** In-app routes a transcript link may point at. Same-tab navigation targets — never /api/… downloads. */
+const INTERNAL_APP_LINK_RE = /^\/(?:digby(?:[/?#]|$)|\?|(?:login|setup|account|admin|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
 export function isInternalAppLink(href: unknown): href is string {
   return typeof href === 'string' && INTERNAL_APP_LINK_RE.test(href);
 }

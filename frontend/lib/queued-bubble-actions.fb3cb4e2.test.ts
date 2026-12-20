@@ -36,7 +36,7 @@ import { fileURLToPath } from 'url';
 import { pendingRowIdFor, queuedBubbleActions, queuedSlotFor, PENDING_ROW_PREFIX } from './queued-bubble-actions';
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-const VIEW = read('../app/crossmodel/components/CodeSessionView.tsx');
+const VIEW = read('../app/digby/components/CodeSessionView.tsx');
 
 /** The exact source slice between two anchors — used so a pin cannot be
  *  satisfied by a match elsewhere in the file. */
@@ -64,7 +64,7 @@ describe('fb3cb4e2 — the duplicate queued container is GONE', () => {
     // is still sitting there. Its absence from disk is the stronger gate.
     let gone = false;
     try {
-      read('../app/crossmodel/components/QueuedMessagesPanel.tsx');
+      read('../app/digby/components/QueuedMessagesPanel.tsx');
     } catch {
       gone = true;
     }

@@ -34,7 +34,7 @@ describe('linkifyWorktreePaths (owner 2026-09-17: chat text interlinks the files
 
   it('never links mid-URL, absolute container paths, home paths, or node_modules/.git', () => {
     const md = [
-      'https://github.com/example-org/crossmodel/blob/main/docs/BACKUPS.md',
+      'https://github.com/example-org/digby/blob/main/docs/BACKUPS.md',
       '/app/dist/config/database.js and ~/.ssh/config',
       'node_modules/react/index.js .git/HEAD',
       'api.z.ai/paas/v4 digby.ai',

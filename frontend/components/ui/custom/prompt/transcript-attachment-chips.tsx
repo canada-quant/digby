@@ -28,7 +28,7 @@
 
 import { Paperclip, Play } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { SpeechScope } from '@/lib/api/crossmodel';
+import type { SpeechScope } from '@/lib/api/digby';
 import { AudioFilePlayer, AuthedFileImage } from './file-link-card';
 
 /** The chip shape every transcript surface carries (persisted metadata +

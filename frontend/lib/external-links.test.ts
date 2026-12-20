@@ -18,7 +18,7 @@ describe('external-links — device-aware link protocol mapping', () => {
       webkit: { messageHandlers: { digby: { postMessage: () => {} } } },
     };
     expect(detectDeviceRuntime(win)).toBe('macos-app-sidebar');
-    expect(resolveExternalLinkProtocol('https://github.com/pasta-paul', win)).toEqual({
+    expect(resolveExternalLinkProtocol('https://github.com/canada-quant/digby', win)).toEqual({
       protocol: 'desktop-sidebar',
       runtime: 'macos-app-sidebar',
     });

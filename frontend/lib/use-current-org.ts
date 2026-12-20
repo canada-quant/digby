@@ -31,7 +31,7 @@ export function useCurrentOrg(): CurrentOrg {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch('/api/crossmodel/orgs', { credentials: 'same-origin' });
+        const res = await fetch('/api/digby/orgs', { credentials: 'same-origin' });
         if (!res.ok) throw new Error(`Could not load workspaces (${res.status})`);
         const json = await res.json();
         const orgs: Array<{ id: string; name: string; isDefault?: boolean }> = json?.data?.orgs ?? [];

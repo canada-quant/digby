@@ -9,7 +9,7 @@
  *               withholds the machinery for this viewer (backend view/minimal-view.ts); the client only renders
  *               what it is given in the minimal layout.
  *
- * One module-level store, read with useViewMode() anywhere. The server's answer (GET /crossmodel/view-mode) is the
+ * One module-level store, read with useViewMode() anywhere. The server's answer (GET /digby/view-mode) is the
  * truth; the last answer is remembered in localStorage only to avoid a flash on the next load (a per-viewer
  * convenience — a failed read falls back to 'minimal', the safe default). Turning Debug mode on or off reloads
  * the page, because transcripts already on screen were filtered for the previous mode.
@@ -77,7 +77,7 @@ export function loadViewMode(): Promise<void> {
   if (inflight) return inflight;
   inflight = (async () => {
     try {
-      const r = await apiClient.get('/crossmodel/view-mode');
+      const r = await apiClient.get('/digby/view-mode');
       const d = r.data?.data || {};
       const next: ViewModeState = {
         viewMode: d.viewMode === 'full' ? 'full' : 'minimal',
@@ -99,7 +99,7 @@ export function loadViewMode(): Promise<void> {
 
 /** Admins only: turn Debug mode on (full view) or off (see what users see). Reloads the page. */
 export async function setDebugMode(debugMode: boolean): Promise<void> {
-  const r = await apiClient.put('/crossmodel/view-mode', { debugMode });
+  const r = await apiClient.put('/digby/view-mode', { debugMode });
   const d = r.data?.data || {};
   writeCache({ viewMode: d.viewMode === 'full' ? 'full' : 'minimal', isAdmin: true, debugMode, loaded: true });
   if (typeof window !== 'undefined') window.location.reload();

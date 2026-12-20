@@ -78,12 +78,12 @@ async function streamingChecks() {
     if (url.endsWith('/api/auth/refresh')) {
       return { ok: true, status: 200, json: async () => ({ success: true, data: { accessToken: 'T9' } }), text: async () => '', headers: undefined };
     }
-    if (url.endsWith('/api/crossmodel/stream/register')) {
+    if (url.endsWith('/api/digby/stream/register')) {
       sawRegisterAuth = init?.headers?.Authorization;
       registerBody = init?.body ? JSON.parse(init.body) : {};
       return { ok: true, status: 200, json: async () => ({ streamToken: 'st-1' }), text: async () => '', headers: undefined };
     }
-    if (url.includes('/api/crossmodel/stream?streamToken=st-1')) {
+    if (url.includes('/api/digby/stream?streamToken=st-1')) {
       sawStreamAuth = init?.headers?.Authorization;
       sawAccept = init?.headers?.Accept;
       // A Response-like with a streaming body: emits the script in 3 chunks,
@@ -109,7 +109,7 @@ async function streamingChecks() {
         },
       };
     }
-    if (url.includes('/api/crossmodel/chats/chat-42/stream')) {
+    if (url.includes('/api/digby/chats/chat-42/stream')) {
       // attach leg
       sawStreamAuth = init?.headers?.Authorization;
       const parts = ['data: {"type":"chunk","data":{"content":"tail"}}\n\n', 'data: {"type":"complete","data":{}}\n\n'];
@@ -119,7 +119,7 @@ async function streamingChecks() {
         body: { getReader: () => ({ read: async () => i < parts.length ? { done: false, value: enc.encode(parts[i++]) } : { done: true, value: undefined }, cancel: async () => {} }) },
       };
     }
-    if (url.endsWith('/api/crossmodel/upload')) {
+    if (url.endsWith('/api/digby/upload')) {
       return { ok: true, status: 200, json: async () => ({ uploadId: 'up-1', type: 'image', filename: 'a.jpg' }), text: async () => '', headers: undefined };
     }
     return { ok: false, status: 404, json: async () => ({}), text: async () => 'nope' };

@@ -18,7 +18,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { DigbyApiClient, fetchAgents, fetchAuth, fetchCrossModelChats, fetchInbox, fetchPush } from '@digby/api';
+import { DigbyApiClient, fetchAgents, fetchAuth, fetchDigbyChats, fetchInbox, fetchPush } from '@digby/api';
 import type { User } from '@digby/api';
 import { clearRefreshToken, currentServerUrl, getClient, loadServerUrl, onSessionExpired, REFRESH_TOKEN_KEY, setServerUrl } from './session';
 import { unregisterPushToken, usePushRegistration } from './push';
@@ -29,8 +29,8 @@ export interface AuthState {
   /** The shared @digby/api client (refresh-from-SecureStore, rotation persisted). */
   api: DigbyApiClient;
   auth: ReturnType<typeof fetchAuth>;
-  /** /api/crossmodel/chats — the surface the SSE stream targets. */
-  crossChats: ReturnType<typeof fetchCrossModelChats>;
+  /** /api/digby/chats — the surface the SSE stream targets. */
+  crossChats: ReturnType<typeof fetchDigbyChats>;
   agents: ReturnType<typeof fetchAgents>;
   inbox: ReturnType<typeof fetchInbox>;
   push: ReturnType<typeof fetchPush>;
@@ -52,7 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null | undefined>(null);
 
   const auth = useMemo(() => fetchAuth(client), [client]);
-  const crossChats = useMemo(() => fetchCrossModelChats(client), [client]);
+  const crossChats = useMemo(() => fetchDigbyChats(client), [client]);
   const agents = useMemo(() => fetchAgents(client), [client]);
   const inbox = useMemo(() => fetchInbox(client), [client]);
   const push = useMemo(() => fetchPush(client), [client]);

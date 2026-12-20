@@ -113,17 +113,17 @@ export interface TrafficFlow {
 export const trafficApi = {
   /** Channels / campaigns / funnel / paths for a YYYY-MM-DD range (to inclusive). */
   sources: async (from: string, to: string): Promise<TrafficSources> => {
-    const response = await apiClient.get('/crossmodel/admin/traffic/sources', { params: { from, to } });
+    const response = await apiClient.get('/digby/admin/traffic/sources', { params: { from, to } });
     return response.data.data;
   },
   /** The server-side sorted / searched / paginated users + visitors table. */
   users: async (query: TrafficUsersQuery): Promise<TrafficUsersPage> => {
-    const response = await apiClient.get('/crossmodel/admin/traffic/users', { params: query });
+    const response = await apiClient.get('/digby/admin/traffic/users', { params: query });
     return response.data.data;
   },
   /** One subject's timeline (a user id or a visitor id). */
   flow: async (subject: { userId: string } | { visitorId: string }): Promise<TrafficFlow> => {
-    const response = await apiClient.get('/crossmodel/admin/traffic/flow', { params: subject });
+    const response = await apiClient.get('/digby/admin/traffic/flow', { params: subject });
     return response.data.data;
   },
 };

@@ -24,14 +24,14 @@ const FRONTEND_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'utf8');
 
 const PROVIDER = 'app/branding/BrandingProvider.tsx';
-const ADMIN_TAB = 'app/crossmodel/account/AdminTab.tsx';
-const SECTION = 'app/crossmodel/account/BrandingPacksSection.tsx';
+const ADMIN_TAB = 'app/digby/account/AdminTab.tsx';
+const SECTION = 'app/digby/account/BrandingPacksSection.tsx';
 
 describe('BrandingProvider applies the runtime pack', () => {
   const src = read(PROVIDER);
 
   it('fetches the public active-pack endpoint', () => {
-    expect(src).toContain('/api/crossmodel/branding/pack');
+    expect(src).toContain('/api/digby/branding/pack');
   });
 
   it('merges through applyPack and publishes the merged value to the context', () => {

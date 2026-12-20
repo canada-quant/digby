@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { summarizeFolderSessions, isSummaryLane, FOLDER_SESSION_SUMMARY_TTL_MS } from './folder-session-summary';
-import type { ProjectSessionRow } from './api/crossmodel';
+import type { ProjectSessionRow } from './api/digby';
 
 const row = (over: Partial<ProjectSessionRow> = {}): ProjectSessionRow => ({
   chatId: 'c1', title: 'Goal · step', goalHalf: 'Goal', stepHalf: 'step', pinned: false, status: 'idle',

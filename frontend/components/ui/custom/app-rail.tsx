@@ -25,7 +25,7 @@
  *
  * Layering uses the globals.css z-scale: backdrop z-(--z-overlay-backdrop),
  * drawer z-(--z-overlay). Drawer height/top pin to --app-height/--app-top
- * (the visual-viewport vars mounted by app/crossmodel/layout.tsx).
+ * (the visual-viewport vars mounted by app/digby/layout.tsx).
  *
  * The CONTENT is entirely the caller's — this is a shell, not a chrome kit.
  *

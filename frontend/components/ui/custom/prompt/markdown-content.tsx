@@ -4,7 +4,7 @@
  * MarkdownContent — the fully-styled chat markdown renderer (headings, lists,
  * bordered tables with horizontal scroll, code blocks, blockquotes, links).
  *
- * Extracted 2026-07-13 from app/crossmodel/page.tsx so ALL chat surfaces render
+ * Extracted 2026-07-13 from app/digby/page.tsx so ALL chat surfaces render
  * markdown identically. The Digby Code transcript previously used Tailwind
  * `prose` classes — but @tailwindcss/typography wasn't loaded, so tables and
  * headings rendered completely unstyled (cramped text, borderless tables).
@@ -281,7 +281,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
             // own fetched-blob mime gate is the authority; the extension only
             // picks which component mounts.
             const text = nodeText(children).trim();
-            const label = text && !text.includes('/api/crossmodel/') ? text : undefined;
+            const label = text && !text.includes('/api/digby/') ? text : undefined;
             const srcLabel = typeof href === 'string' ? href : '';
             const isAudio = /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)(?:[?#]|$)/i.test(srcLabel) || /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(label || '');
             if (isAudio) {
@@ -291,13 +291,13 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
           if (inlineImage) {
             const text = nodeText(children).trim();
             // An empty or raw-URL link text carries no usable alt label.
-            const alt = text && !text.includes('/api/crossmodel/') ? text : undefined;
+            const alt = text && !text.includes('/api/digby/') ? text : undefined;
             return <AuthedFileImage target={inlineImage} alt={alt} />;
           }
           if (target) {
             const text = nodeText(children).trim();
             // An empty or raw-URL link text carries no usable filename.
-            const filename = text && !text.includes('/api/crossmodel/') ? text : 'Download file';
+            const filename = text && !text.includes('/api/digby/') ? text : 'Download file';
             return <FileLinkCard filename={filename} target={target} />;
           }
           // Internal deep links (feedback b8e1b0a3 — session interlinks, e.g.

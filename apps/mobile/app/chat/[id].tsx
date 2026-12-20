@@ -7,7 +7,7 @@
  * by backend route-posture tests). Markdown/code render through
  * react-native-enriched-markdown (StreamingConfig keeps partial-code-fence
  * rendering sane mid-stream). Image attachments upload via the existing
- * POST /api/crossmodel/upload (base64 JSON) and ride the send as uploadIds.
+ * POST /api/digby/upload (base64 JSON) and ride the send as uploadIds.
  *
  * Roadmap §3.2 item 3 (backgrounding) is M1: this screen keeps the stream
  * open for the session's lifetime; AppState handling lands with push.
@@ -121,7 +121,7 @@ export default function ChatDetail() {
     (async () => {
       try {
         setError(undefined);
-        // /api/crossmodel/chats/:id — the SAME table the stream's chatId
+        // /api/digby/chats/:id — the SAME table the stream's chatId
         // resolves (crossModelChat). The legacy /api/ai-chats surface 404s
         // on stream sends.
         const chat = await crossChats.get(id);
@@ -337,7 +337,7 @@ export default function ChatDetail() {
 
   // ── Report content (M2-prep — guidelines 1.2/1.4) ──────────────────────────
   // Long-press any transcript message → Alert with the reason vocabulary →
-  // POST /api/crossmodel/reports. Reports only transcript rows that carry a
+  // POST /api/digby/reports. Reports only transcript rows that carry a
   // DB message id (live rows finalize before they are reportable).
   const reportMessage = useCallback(
     (row: ChatRow) => {

@@ -18,7 +18,7 @@ export type {
   ApiEnvelope,
   DigbyApiOptions,
 } from './client';
-export { fetchAuth, fetchChats, fetchCrossModelChats } from './endpoints';
+export { fetchAuth, fetchChats, fetchDigbyChats } from './endpoints';
 export { fetchPush } from './push';
 export type { RegisterPushArgs, PushTransports, MobilePushPrefs, MobilePushPrefsPatch, MobilePushCategory, AgentPushCategory } from './push';
 export { fetchAgents } from './agents';

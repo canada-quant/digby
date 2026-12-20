@@ -24,53 +24,53 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 export const CONVERTED_FILES = [
   'app/login/page.tsx',
   'app/verify-email/page.tsx',
-  'app/crossmodel/account/page.tsx',
-  'app/crossmodel/account/ProfileTab.tsx',
-  'app/crossmodel/account/BrowserNotificationsSection.tsx',
-  'app/crossmodel/account/LanguageSection.tsx',
-  'app/crossmodel/components/ChatComposer.tsx',
-  'app/crossmodel/components/FloatingChrome.tsx',
-  'app/crossmodel/components/GuestSidebar.tsx',
-  'app/crossmodel/components/rail-parts.tsx',
-  'app/crossmodel/components/ArchivedSection.tsx',
-  'app/crossmodel/components/DeepSearchDialog.tsx',
-  'app/crossmodel/components/ChatTransferMenu.tsx',
-  'app/crossmodel/agents/AgentMeetings.tsx', // SUP-4
-  'app/crossmodel/agents/MeetingView.tsx', // SUP-4
-  'app/crossmodel/agents/AgentProactive.tsx',
-  'app/crossmodel/agents/AgentPhone.tsx', // SUP-7
-  'app/crossmodel/account/PhoneTab.tsx', // SUP-7
-  'app/crossmodel/account/TelephonyAdminSection.tsx', // SUP-7
-  'app/crossmodel/phone/LineSettingsForm.tsx', // SUP-7
-  'app/crossmodel/phone/PhoneActivityList.tsx', // SUP-7
-  'app/crossmodel/notes/page.tsx', // CHAT-15
-  'app/crossmodel/notes/NotesView.tsx', // CHAT-15
-  'app/crossmodel/notes/NoteEditor.tsx', // CHAT-15
-  'app/crossmodel/notes/NoteHistory.tsx', // CHAT-15
-  'app/crossmodel/notes/AttachToChatDialog.tsx', // CHAT-15
-  'app/crossmodel/components/notes/AttachNoteButton.tsx', // CHAT-15
-  'app/crossmodel/components/notes/AttachedNotesBar.tsx', // CHAT-15
-  'app/crossmodel/components/notes/NoteEditCard.tsx', // CHAT-15
-  'app/crossmodel/components/notes/NotePreviewDialog.tsx', // CHAT-15
-  'app/crossmodel/account/ConnectorCatalogSection.tsx', // AGT-7
-  'app/crossmodel/account/AutomationBridgeDialog.tsx', // AGT-7
-  'app/crossmodel/account/LocalServerFields.tsx', // AGT-7
+  'app/digby/account/page.tsx',
+  'app/digby/account/ProfileTab.tsx',
+  'app/digby/account/BrowserNotificationsSection.tsx',
+  'app/digby/account/LanguageSection.tsx',
+  'app/digby/components/ChatComposer.tsx',
+  'app/digby/components/FloatingChrome.tsx',
+  'app/digby/components/GuestSidebar.tsx',
+  'app/digby/components/rail-parts.tsx',
+  'app/digby/components/ArchivedSection.tsx',
+  'app/digby/components/DeepSearchDialog.tsx',
+  'app/digby/components/ChatTransferMenu.tsx',
+  'app/digby/agents/AgentMeetings.tsx', // SUP-4
+  'app/digby/agents/MeetingView.tsx', // SUP-4
+  'app/digby/agents/AgentProactive.tsx',
+  'app/digby/agents/AgentPhone.tsx', // SUP-7
+  'app/digby/account/PhoneTab.tsx', // SUP-7
+  'app/digby/account/TelephonyAdminSection.tsx', // SUP-7
+  'app/digby/phone/LineSettingsForm.tsx', // SUP-7
+  'app/digby/phone/PhoneActivityList.tsx', // SUP-7
+  'app/digby/notes/page.tsx', // CHAT-15
+  'app/digby/notes/NotesView.tsx', // CHAT-15
+  'app/digby/notes/NoteEditor.tsx', // CHAT-15
+  'app/digby/notes/NoteHistory.tsx', // CHAT-15
+  'app/digby/notes/AttachToChatDialog.tsx', // CHAT-15
+  'app/digby/components/notes/AttachNoteButton.tsx', // CHAT-15
+  'app/digby/components/notes/AttachedNotesBar.tsx', // CHAT-15
+  'app/digby/components/notes/NoteEditCard.tsx', // CHAT-15
+  'app/digby/components/notes/NotePreviewDialog.tsx', // CHAT-15
+  'app/digby/account/ConnectorCatalogSection.tsx', // AGT-7
+  'app/digby/account/AutomationBridgeDialog.tsx', // AGT-7
+  'app/digby/account/LocalServerFields.tsx', // AGT-7
   // SUP-6 team agents
-  'app/crossmodel/agents/AgentTeam.tsx',
-  'app/crossmodel/agents/AgentLearnings.tsx',
-  'app/crossmodel/agents/AgentAnalytics.tsx',
-  'app/crossmodel/agents/TeamBadge.tsx',
-  'app/crossmodel/account/skills/SkillScan.tsx', // ENG-20
-  'app/crossmodel/account/skills/SkillSuggestions.tsx', // ENG-20
-  'app/crossmodel/account/skills/SkillRegistryBrowser.tsx', // ENG-20
-  'app/crossmodel/account/SkillRegistrySection.tsx', // ENG-20
-  'app/crossmodel/account/SkillsTab.tsx', // ENG-6 / ENG-20 follow-up
-  'app/crossmodel/account/McpServersSection.tsx', // AGT-7 follow-up
-  'app/crossmodel/account/WorkSyncPanel.tsx', // AGT-8
-  'app/crossmodel/account/WorkSourcesSection.tsx', // AGT-8
+  'app/digby/agents/AgentTeam.tsx',
+  'app/digby/agents/AgentLearnings.tsx',
+  'app/digby/agents/AgentAnalytics.tsx',
+  'app/digby/agents/TeamBadge.tsx',
+  'app/digby/account/skills/SkillScan.tsx', // ENG-20
+  'app/digby/account/skills/SkillSuggestions.tsx', // ENG-20
+  'app/digby/account/skills/SkillRegistryBrowser.tsx', // ENG-20
+  'app/digby/account/SkillRegistrySection.tsx', // ENG-20
+  'app/digby/account/SkillsTab.tsx', // ENG-6 / ENG-20 follow-up
+  'app/digby/account/McpServersSection.tsx', // AGT-7 follow-up
+  'app/digby/account/WorkSyncPanel.tsx', // AGT-8
+  'app/digby/account/WorkSourcesSection.tsx', // AGT-8
   // F1 chat capabilities (owner 2026-11-22, "everything is a chat")
-  'app/crossmodel/components/ChatCapabilitiesSection.tsx',
-  'app/crossmodel/components/TemplatePickerDialog.tsx',
+  'app/digby/components/ChatCapabilitiesSection.tsx',
+  'app/digby/components/TemplatePickerDialog.tsx',
   'components/i18n/LanguageSwitch.tsx',
   'components/ui/dialog.tsx',
   'components/ui/password-toggle.tsx',
@@ -110,7 +110,7 @@ describe('SEC-8 — converted files carry no hard-coded JSX copy', () => {
   });
 
   it('the scanner catches what it should (self-test)', () => {
-    const sf = 'app/crossmodel/page.tsx'; // partially converted: still has long-tail English
+    const sf = 'app/digby/page.tsx'; // partially converted: still has long-tail English
     expect(hardCodedText(sf).length).toBeGreaterThan(0);
   });
 });

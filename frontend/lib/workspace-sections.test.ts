@@ -100,7 +100,7 @@ describe('workspaceSectionIds × C3 chatless fallback (files-cap composition)', 
   // intersecting pagePanelSections with the registry's OWN chatless ids
   // ({ kind: 'plain', isKid, chatless: true }) — see page.tsx
   // pagePanelSectionsChatless. Guests get [] (pinned in
-  // app/crossmodel/c3-legacy-retirement.test.tsx). Pin the composition
+  // app/digby/c3-legacy-retirement.test.tsx). Pin the composition
   // executably: kid withholding must survive the chat-keyed cap, and the
   // chatless answer must be a subset of the chatted one (intersection-safe).
   const fallbackIds = (isKid: boolean) => workspaceSectionIds({ kind: 'plain', isKid, chatless: true });

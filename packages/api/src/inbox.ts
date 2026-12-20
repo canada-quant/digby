@@ -2,11 +2,11 @@
  * The inbox (SUP-1 approvals + "needs you") — what the mobile Inbox shows.
  *
  * Backend: backend/src/modules/crossmodel/confirmations.controller.ts.
- *   GET  /api/crossmodel/confirmations/pending          { pending: InboxEntry[] }
- *   POST /api/crossmodel/confirmations/:id/confirm      execute the STORED action (server-side args)
- *   POST /api/crossmodel/confirmations/:id/cancel       discard it
- *   POST /api/crossmodel/owner-questions/:id/answer     { answer }
- *   POST /api/crossmodel/owner-questions/:id/dismiss
+ *   GET  /api/digby/confirmations/pending          { pending: InboxEntry[] }
+ *   POST /api/digby/confirmations/:id/confirm      execute the STORED action (server-side args)
+ *   POST /api/digby/confirmations/:id/cancel       discard it
+ *   POST /api/digby/owner-questions/:id/answer     { answer }
+ *   POST /api/digby/owner-questions/:id/dismiss
  *
  * `confirm` is the only call here that makes Digby DO something. The mobile app
  * calls it only from inside the app, after device authentication
@@ -55,28 +55,28 @@ export function fetchInbox(client: DigbyApiClient) {
   return {
     /** Every pending approval and question across my chats. */
     async pending(): Promise<InboxEntry[]> {
-      const res = await client.request<{ pending?: InboxEntry[] }>('/api/crossmodel/confirmations/pending');
+      const res = await client.request<{ pending?: InboxEntry[] }>('/api/digby/confirmations/pending');
       return Array.isArray(res.pending) ? res.pending : [];
     },
 
     /** Confirm a staged action — it runs with the args stored when it was staged. In-app only, after device auth. */
     async confirm(id: string): Promise<InboxActionResult> {
-      return client.request<InboxActionResult>(`/api/crossmodel/confirmations/${enc(id)}/confirm`, { method: 'POST', body: {} });
+      return client.request<InboxActionResult>(`/api/digby/confirmations/${enc(id)}/confirm`, { method: 'POST', body: {} });
     },
 
     /** Discard a staged action. */
     async cancel(id: string): Promise<InboxActionResult> {
-      return client.request<InboxActionResult>(`/api/crossmodel/confirmations/${enc(id)}/cancel`, { method: 'POST', body: {} });
+      return client.request<InboxActionResult>(`/api/digby/confirmations/${enc(id)}/cancel`, { method: 'POST', body: {} });
     },
 
     /** Answer a "needs you" question (an option label or free text). */
     async answerQuestion(id: string, answer: string): Promise<InboxActionResult> {
-      return client.request<InboxActionResult>(`/api/crossmodel/owner-questions/${enc(id)}/answer`, { method: 'POST', body: { answer } });
+      return client.request<InboxActionResult>(`/api/digby/owner-questions/${enc(id)}/answer`, { method: 'POST', body: { answer } });
     },
 
     /** Dismiss a "needs you" question. */
     async dismissQuestion(id: string): Promise<InboxActionResult> {
-      return client.request<InboxActionResult>(`/api/crossmodel/owner-questions/${enc(id)}/dismiss`, { method: 'POST', body: {} });
+      return client.request<InboxActionResult>(`/api/digby/owner-questions/${enc(id)}/dismiss`, { method: 'POST', body: {} });
     },
   };
 }

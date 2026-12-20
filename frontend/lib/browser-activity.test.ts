@@ -210,11 +210,11 @@ describe('seedBrowserActivityFromMessages (persisted screenshots → Browser tab
       { role: 'assistant', createdAt: '2026-09-23T10:00:00.000Z', parts: [{ type: 'image', source: 'browser', mediaType: 'image/png', data: 'OLD', pageUrl: 'https://a.example/x', name: 'Final page · a.example' }] },
       { role: 'assistant', createdAt: '2026-09-23T11:00:00.000Z', parts: [
         { type: 'tool_call', name: 'browser_task' },
-        { type: 'image', source: 'browser', mediaType: 'image/png', url: '/api/crossmodel/coding/sessions/c1/messages/m2/image/1', pageUrl: 'https://example.com/pricing', name: 'Final page · example.com', ts: '2026-09-23T11:00:05.000Z' },
+        { type: 'image', source: 'browser', mediaType: 'image/png', url: '/api/digby/coding/sessions/c1/messages/m2/image/1', pageUrl: 'https://example.com/pricing', name: 'Final page · example.com', ts: '2026-09-23T11:00:05.000Z' },
       ] },
     ], 5);
     expect(s).not.toBeNull();
-    expect(s!.screenshot).toEqual({ src: '/api/crossmodel/coding/sessions/c1/messages/m2/image/1', url: 'https://example.com/pricing', ts: Date.parse('2026-09-23T11:00:05.000Z') });
+    expect(s!.screenshot).toEqual({ src: '/api/digby/coding/sessions/c1/messages/m2/image/1', url: 'https://example.com/pricing', ts: Date.parse('2026-09-23T11:00:05.000Z') });
     expect(s!.currentUrl).toBe('https://example.com/pricing');
     expect(s!.currentDriver).toBeNull();
     expect(s!.entries).toHaveLength(1);

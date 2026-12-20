@@ -1,7 +1,7 @@
 /**
  * @deprecated P5-B: sessions ARE chats. The canonical API surface is
- * `/api/crossmodel/chats/*` (see lib/api/crossmodel.ts) and
- * `/api/crossmodel/platform/*` for agents (docs/DIGBY_PLATFORM_API.md).
+ * `/api/digby/chats/*` (see lib/api/digby.ts) and
+ * `/api/digby/platform/*` for agents (docs/DIGBY_PLATFORM_API.md).
  * This module remains only as a compatibility shim for the coding run/steer/
  * stream helpers CodeSessionView still consumes — do not add new call sites.
  */
@@ -145,7 +145,7 @@ export interface MessagePart {
    *  browser_task ('browser') / computer_task ('computer') — the final frame,
    *  rendered under the tool card with `name` as its caption. 'generated'
    *  (2026-09-24): a picture generate_image made — persisted with a lazy
-   *  `url` (/api/crossmodel/generated-files/<fileId>/inline, never base64)
+   *  `url` (/api/digby/generated-files/<fileId>/inline, never base64)
    *  and rendered as a framed figure with Download / Open actions.
    *  2026-11-16: 'generated' also covers a generate_video CLIP (type 'video'),
    *  rendered as a player with the same actions. */
@@ -160,7 +160,7 @@ export interface MessagePart {
   /** The prompt the image was generated from (source 'generated'). */
   prompt?: string;
   /** 2026-11-16: a generated VIDEO clip (generate_video) — `type:'video'`,
-   *  source 'generated', a lazy `url` (/api/crossmodel/generated-files/<fileId>/inline,
+   *  source 'generated', a lazy `url` (/api/digby/generated-files/<fileId>/inline,
    *  never base64 on the persisted part) and a `fileId`. Rendered as a player,
    *  not a figure. `durationSec` / width / height come from the provider. */
   durationSec?: number;
@@ -183,7 +183,7 @@ export const modelSupportsVision = (model: string | undefined | null): boolean =
 
 /** Plain-chat message metadata carried into the unified view (One-Session P2
  *  increment 2): populated ONLY by plain-session.mapPlainMessages from
- *  CrossModelMessage.metadata — the coding backend never sets it. Drives the
+ *  DigbyMessage.metadata — the coding backend never sets it. Drives the
  *  ported legacy transcript extras (Sources pills, Suggested-next chips,
  *  admin More-info panel, user-bubble attachment chips). */
 export interface PlainMessageMeta {
@@ -348,72 +348,72 @@ export interface CodingPlan {
 // ── REST ──────────────────────────────────────────────────────────────────────
 export const codingApi = {
   listGithubRepos: async (): Promise<{ connected: boolean; repos: GithubRepo[] }> => {
-    const r = await apiClient.get('/crossmodel/coding/github-repos');
+    const r = await apiClient.get('/digby/coding/github-repos');
     return r.data.data;
   },
   listProjects: async (): Promise<CodingProject[]> => {
-    const r = await apiClient.get('/crossmodel/coding/projects');
+    const r = await apiClient.get('/digby/coding/projects');
     return r.data.data;
   },
   importProject: async (body: {
     repoUrl?: string; name?: string; defaultBranch?: string; githubLabel?: string; provider?: string;
   }): Promise<CodingProject> => {
-    const r = await apiClient.post('/crossmodel/coding/projects', body);
+    const r = await apiClient.post('/digby/coding/projects', body);
     return r.data.data;
   },
   deleteProject: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/coding/projects/${id}`);
+    await apiClient.delete(`/digby/coding/projects/${id}`);
   },
   listSessions: async (projectId: string): Promise<CodingSession[]> => {
-    const r = await apiClient.get(`/crossmodel/coding/projects/${projectId}/sessions`);
+    const r = await apiClient.get(`/digby/coding/projects/${projectId}/sessions`);
     return r.data.data;
   },
   createSession: async (projectId: string, body: { title?: string; permissionMode?: PermissionMode }): Promise<CodingSession> => {
-    const r = await apiClient.post(`/crossmodel/coding/projects/${projectId}/sessions`, body);
+    const r = await apiClient.post(`/digby/coding/projects/${projectId}/sessions`, body);
     return r.data.data;
   },
   /** One-Digby C5: commit a canvas into the project repo's knowledge branch. */
   commitKnowledge: async (projectId: string, body: { name: string; content: string }): Promise<{ success: boolean; message: string }> => {
-    const r = await apiClient.post(`/crossmodel/coding/projects/${projectId}/knowledge`, body);
+    const r = await apiClient.post(`/digby/coding/projects/${projectId}/knowledge`, body);
     return r.data?.data || r.data;
   },
 
   // ── CLI/API credentials (Cloudflare, AWS, Namecheap, Brev, custom) ──
   // Write-only: list returns masked previews, never the stored value.
   listCredentials: async (): Promise<CodingCredentialSummary[]> => {
-    const r = await apiClient.get('/crossmodel/coding/credentials');
+    const r = await apiClient.get('/digby/coding/credentials');
     return r.data.data;
   },
   saveCredential: async (provider: string, envKey: string, value: string, label?: string): Promise<CodingCredentialSummary> => {
-    const r = await apiClient.put('/crossmodel/coding/credentials', { provider, envKey, value, ...(label ? { label } : {}) });
+    const r = await apiClient.put('/digby/coding/credentials', { provider, envKey, value, ...(label ? { label } : {}) });
     return r.data.data;
   },
   deleteCredential: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/coding/credentials/${id}`);
+    await apiClient.delete(`/digby/coding/credentials/${id}`);
   },
 
   // ── Shared tailnet dev container (Account → Coding; ticket 3ba5d35d) ──
   devContainerStatus: async (): Promise<DevContainerStatus> => {
-    const response = await apiClient.get('/crossmodel/coding/dev-container/status');
+    const response = await apiClient.get('/digby/coding/dev-container/status');
     return response.data.data;
   },
   devContainerRestart: async (): Promise<DevContainerStatus> => {
-    const response = await apiClient.post('/crossmodel/coding/dev-container/restart');
+    const response = await apiClient.post('/digby/coding/dev-container/restart');
     return response.data.data;
   },
   /** Rejoin the running container to the tailnet with the SAVED key (mid-run safe; 2026-10-13). */
   devContainerReconnect: async (): Promise<DevContainerStatus> => {
-    const response = await apiClient.post('/crossmodel/coding/dev-container/tailnet/reconnect');
+    const response = await apiClient.post('/digby/coding/dev-container/tailnet/reconnect');
     return response.data.data;
   },
 
   // ── Per-session tailnet egress scoping (ticket 4ed6eb2e) ──
   tailnetEgressPolicy: async (): Promise<TailnetEgressPolicy> => {
-    const response = await apiClient.get('/crossmodel/coding/dev-container/egress');
+    const response = await apiClient.get('/digby/coding/dev-container/egress');
     return response.data.data;
   },
   saveTailnetEgressPolicy: async (allow: string[] | null): Promise<TailnetEgressPolicy> => {
-    const response = await apiClient.put('/crossmodel/coding/dev-container/egress', { allow });
+    const response = await apiClient.put('/digby/coding/dev-container/egress', { allow });
     return response.data.data;
   },
 
@@ -432,53 +432,53 @@ export const codingApi = {
     if (paging?.messageLimit !== undefined) params.set('messageLimit', String(paging.messageLimit));
     if (paging?.messagesBefore) params.set('messagesBefore', paging.messagesBefore);
     const qs = params.toString();
-    const r = await apiClient.get(`/crossmodel/coding/sessions/${id}${qs ? `?${qs}` : ''}`, { signal: paging?.signal });
+    const r = await apiClient.get(`/digby/coding/sessions/${id}${qs ? `?${qs}` : ''}`, { signal: paging?.signal });
     return r.data.data;
   },
   /** Ids of MY currently-running sessions — the sidebar polls this to stop
    *  spinners on runs that finished while their view was unmounted. */
   listRunning: async (opts?: { signal?: AbortSignal }): Promise<string[]> => {
-    const r = await apiClient.get('/crossmodel/coding/sessions/running', { signal: opts?.signal });
+    const r = await apiClient.get('/digby/coding/sessions/running', { signal: opts?.signal });
     return r.data.data.runningIds;
   },
   updateSession: async (id: string, body: { title?: string; permissionMode?: PermissionMode; archived?: boolean }): Promise<CodingSession> => {
-    const r = await apiClient.put(`/crossmodel/coding/sessions/${id}`, body);
+    const r = await apiClient.put(`/digby/coding/sessions/${id}`, body);
     return r.data.data;
   },
   archiveSession: async (id: string, archived: boolean): Promise<CodingSession> => {
-    const r = await apiClient.put(`/crossmodel/coding/sessions/${id}`, { archived });
+    const r = await apiClient.put(`/digby/coding/sessions/${id}`, { archived });
     return r.data.data;
   },
   deleteSession: async (id: string): Promise<void> => {
-    await apiClient.delete(`/crossmodel/coding/sessions/${id}`);
+    await apiClient.delete(`/digby/coding/sessions/${id}`);
   },
   getDiff: async (id: string): Promise<{ status: string; diffStat: string; branch: string }> => {
-    const r = await apiClient.get(`/crossmodel/coding/sessions/${id}/diff`);
+    const r = await apiClient.get(`/digby/coding/sessions/${id}/diff`);
     return r.data.data;
   },
   approve: async (approvalId: string, decision: 'allow' | 'always' | 'deny'): Promise<void> => {
-    await apiClient.post(`/crossmodel/coding/approvals/${approvalId}`, { decision });
+    await apiClient.post(`/digby/coding/approvals/${approvalId}`, { decision });
   },
   /** Answer an ask_user question the orchestrator is blocked on. Returns the
    *  server's success envelope (992c8374): {success:false} means the wait was
    *  already gone — callers must surface that instead of clearing the card
    *  silently (the "answered 3×, card came back" incident). */
   answerQuestion: async (questionId: string, answer: string): Promise<{ success: boolean; error?: string }> => {
-    const r = await apiClient.post(`/crossmodel/coding/questions/${questionId}`, { answer });
+    const r = await apiClient.post(`/digby/coding/questions/${questionId}`, { answer });
     return r.data;
   },
   /** Start a run — the prompt rides the POST body (no URL-length limit). Then attach via streamUrl(sid,''). */
   startRun: async (sessionId: string, message: string, images?: ChatImage[], uploadIds?: string[]): Promise<void> => {
-    // uploadIds (7b5ee09b): staged /crossmodel/upload ids (PDF/DOCX/XLSX…)
+    // uploadIds (7b5ee09b): staged /digby/upload ids (PDF/DOCX/XLSX…)
     // resolve server-side into real files staged into the session worktree.
-    await apiClient.post(`/crossmodel/coding/sessions/${sessionId}/run`, {
+    await apiClient.post(`/digby/coding/sessions/${sessionId}/run`, {
       message,
       ...(images?.length ? { images } : {}),
       ...(uploadIds?.length ? { uploadIds } : {}),
     });
   },
   stopRun: async (sessionId: string): Promise<{ stopping: boolean }> => {
-    const r = await apiClient.post(`/crossmodel/coding/sessions/${sessionId}/stop`);
+    const r = await apiClient.post(`/digby/coding/sessions/${sessionId}/stop`);
     return { stopping: !!r.data.data?.stopping };
   },
   /** Steer an ACTIVE run — inject a message the agent folds in at its next step. */
@@ -487,45 +487,45 @@ export const codingApi = {
     // default timeout, so a hung POST never settled and the caller's
     // `steering` state stayed true forever — send button permanently
     // disabled. The steer is a Redis rPush; 30s is generous.
-    await apiClient.post(`/crossmodel/coding/sessions/${sessionId}/steer`, {
+    await apiClient.post(`/digby/coding/sessions/${sessionId}/steer`, {
       message,
       ...(images?.length ? { images } : {}),
       ...(uploadIds?.length ? { uploadIds } : {}), // 7b5ee09b: staged upload ids ride the steer too
     }, { timeout: STEER_TIMEOUT_MS });
   },
   push: async (sessionId: string): Promise<{ success: boolean; message: string }> => {
-    const r = await apiClient.post(`/crossmodel/coding/sessions/${sessionId}/push`);
+    const r = await apiClient.post(`/digby/coding/sessions/${sessionId}/push`);
     return { success: r.data.success, message: r.data.data?.message || '' };
   },
   openPr: async (sessionId: string, title?: string, body?: string): Promise<{ success: boolean; message: string }> => {
-    const r = await apiClient.post(`/crossmodel/coding/sessions/${sessionId}/pr`, { title, body });
+    const r = await apiClient.post(`/digby/coding/sessions/${sessionId}/pr`, { title, body });
     return { success: r.data.success, message: r.data.data?.message || '' };
   },
   // ── Plan / goal / todos (sidebar Overview) ──
   getPlan: async (sessionId: string): Promise<CodingPlan | null> => {
-    const r = await apiClient.get(`/crossmodel/coding/sessions/${sessionId}/plan`);
+    const r = await apiClient.get(`/digby/coding/sessions/${sessionId}/plan`);
     return r.data.data?.plan ?? null;
   },
   setGoal: async (sessionId: string, goal: string, acceptanceCriteria?: string[]): Promise<CodingPlan> => {
-    const r = await apiClient.put(`/crossmodel/coding/sessions/${sessionId}/plan/goal`, { goal, acceptanceCriteria });
+    const r = await apiClient.put(`/digby/coding/sessions/${sessionId}/plan/goal`, { goal, acceptanceCriteria });
     return r.data.data.plan;
   },
   addTodo: async (sessionId: string, text: string): Promise<CodingPlan> => {
-    const r = await apiClient.post(`/crossmodel/coding/sessions/${sessionId}/plan/todos`, { text });
+    const r = await apiClient.post(`/digby/coding/sessions/${sessionId}/plan/todos`, { text });
     return r.data.data.plan;
   },
   setTodoStatus: async (sessionId: string, stepId: number, status: TodoStatus): Promise<CodingPlan> => {
-    const r = await apiClient.patch(`/crossmodel/coding/sessions/${sessionId}/plan/todos/${stepId}`, { status });
+    const r = await apiClient.patch(`/digby/coding/sessions/${sessionId}/plan/todos/${stepId}`, { status });
     return r.data.data.plan;
   },
   deleteTodo: async (sessionId: string, stepId: number): Promise<CodingPlan> => {
-    const r = await apiClient.delete(`/crossmodel/coding/sessions/${sessionId}/plan/todos/${stepId}`);
+    const r = await apiClient.delete(`/digby/coding/sessions/${sessionId}/plan/todos/${stepId}`);
     return r.data.data.plan;
   },
 
   /**
    * SSE run URL (EventSource uses a query token — it can't set headers).
-   * P4: THE one attach endpoint for BOTH pipelines — GET /api/crossmodel/chats/:id/stream.
+   * P4: THE one attach endpoint for BOTH pipelines — GET /api/digby/chats/:id/stream.
    * (The retired /coding/sessions/:id/stream 308-redirects here; `message` remains
    * the back-compat run-start param the unified endpoint honors for coding chats.)
    * `afterSeq` (0c158104): the client's composite `<runId>:<seq>` resume cursor —
@@ -535,7 +535,7 @@ export const codingApi = {
     const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') || '' : '';
     const params = new URLSearchParams({ message, token });
     if (afterSeq) params.set('after_seq', afterSeq);
-    return `/api/crossmodel/chats/${sessionId}/stream?${params.toString()}`;
+    return `/api/digby/chats/${sessionId}/stream?${params.toString()}`;
   },
   /** Live-preview URL for a dev server running on `port` inside the session (iframe src). */
   previewUrl: (sessionId: string, port: number, nonce = 0): string => {
@@ -544,7 +544,7 @@ export const codingApi = {
     if (nonce) params.set('_r', String(nonce)); // cache-bust on reload
     // Serve from the dedicated cross-origin preview host when configured (else same origin).
     const base = PREVIEW_HOST ? `https://${PREVIEW_HOST}` : '';
-    return `${base}/api/crossmodel/coding/sessions/${sessionId}/preview/${port}/?${params.toString()}`;
+    return `${base}/api/digby/coding/sessions/${sessionId}/preview/${port}/?${params.toString()}`;
   },
 };
 

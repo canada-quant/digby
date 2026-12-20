@@ -11,7 +11,7 @@
  * persist. Guests: there is no chat row, so the flag is browser-local per
  * guest session (the guest-session store pattern — SSR-safe, never throws,
  * chat must never break) and EVERY send of that session carries ghost=true on
- * the open /crossmodel/stream endpoint (plain-session.ts).
+ * the open /digby/stream endpoint (plain-session.ts).
  *
  * This module is PURE (no React) so it unit-tests like guest-sessions.ts.
  */

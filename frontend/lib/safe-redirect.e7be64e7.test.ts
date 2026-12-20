@@ -11,7 +11,7 @@ import { safeRedirectTarget } from './safe-redirect';
  */
 describe('safeRedirectTarget (open-redirect guard, D6)', () => {
   it('keeps a same-origin path-absolute target', () => {
-    expect(safeRedirectTarget('/crossmodel?chatId=abc')).toBe('/crossmodel?chatId=abc');
+    expect(safeRedirectTarget('/digby?chatId=abc')).toBe('/digby?chatId=abc');
     expect(safeRedirectTarget('/account')).toBe('/account');
     expect(safeRedirectTarget('/')).toBe('/');
   });
@@ -47,6 +47,6 @@ describe('safeRedirectTarget (open-redirect guard, D6)', () => {
   });
 
   it('honours a caller-supplied fallback', () => {
-    expect(safeRedirectTarget('https://evil.example', '/crossmodel')).toBe('/crossmodel');
+    expect(safeRedirectTarget('https://evil.example', '/digby')).toBe('/digby');
   });
 });

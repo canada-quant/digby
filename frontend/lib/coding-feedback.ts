@@ -4,7 +4,7 @@
  *
  * Plain chats render PlainMessageActions (Copy · 👍 · 👎 Report issue · Read aloud) under every assistant answer; a
  * coding session's assistant rows carried only a timestamp line. The coding row now renders the SAME component —
- * same feedback form, same POST /crossmodel/feedback (feedbackApi.submit), same Account → Feedback ticket — with the
+ * same feedback form, same POST /digby/feedback (feedbackApi.submit), same Account → Feedback ticket — with the
  * row's timestamp inside it, exactly as plain chats show it.
  *
  * Which rows: an assistant row with a PERSISTED id (a crossmodel_messages uuid — the coding transcript's merged read

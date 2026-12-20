@@ -65,7 +65,7 @@ export function BrandingProvider({ value, children, runtimePack = true }: Brandi
     let cancelled = false;
     // A same-origin GET. `credentials: 'same-origin'` is irrelevant for a public
     // read but keeps the request cookie-less and cacheable exactly as a visitor's.
-    fetch('/api/crossmodel/branding/pack', { credentials: 'same-origin' })
+    fetch('/api/digby/branding/pack', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         // A malformed / HTML / error body parses to null, which leaves the
@@ -95,7 +95,7 @@ export function BrandingProvider({ value, children, runtimePack = true }: Brandi
   useEffect(() => {
     if (!runtimePack) return;
     let cancelled = false;
-    fetch('/api/crossmodel/branding/me', { credentials: 'same-origin' })
+    fetch('/api/digby/branding/me', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         // A 401 for a signed-out visitor, an HTML error page, or a malformed body
@@ -167,7 +167,7 @@ export function useActivePack(): ActivePack | null {
   const [pack, setPack] = useState<ActivePack | null>(null);
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/crossmodel/branding/pack', { credentials: 'same-origin' });
+      const res = await fetch('/api/digby/branding/pack', { credentials: 'same-origin' });
       if (!res.ok) return setPack(null);
       setPack(parseActivePack(await res.json()));
     } catch {

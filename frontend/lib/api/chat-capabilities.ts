@@ -1,10 +1,10 @@
 /**
  * Chat capabilities (F1, owner 2026-11-22: "everything is a chat") — API client.
  *
- *   GET    /crossmodel/chats/:id/capabilities          → ChatCapabilities (owner-only; kids refused)
- *   POST   /crossmodel/chats/:id/capabilities          → ChatCapabilities after the change ({ kind, … })
- *   GET    /crossmodel/templates                       → TemplateLists (mine, shared, gallery, team)
- *   POST   /crossmodel/chats/from-template/:templateId → { chatId, kind, template } (201)
+ *   GET    /digby/chats/:id/capabilities          → ChatCapabilities (owner-only; kids refused)
+ *   POST   /digby/chats/:id/capabilities          → ChatCapabilities after the change ({ kind, … })
+ *   GET    /digby/templates                       → TemplateLists (mine, shared, gallery, team)
+ *   POST   /digby/chats/from-template/:templateId → { chatId, kind, template } (201)
  *
  * Users only ever see CHATS: a template, people who can reach a chat, the
  * inbox & calendar watch, sharing with a team and background work are all
@@ -156,15 +156,15 @@ const enc = encodeURIComponent;
 
 export const chatCapabilitiesApi = {
   get: async (chatId: string): Promise<ChatCapabilities> =>
-    (await apiClient.get(`/crossmodel/chats/${enc(chatId)}/capabilities`)).data.data,
+    (await apiClient.get(`/digby/chats/${enc(chatId)}/capabilities`)).data.data,
 
   change: async (chatId: string, change: CapabilityChange): Promise<ChatCapabilities> =>
-    (await apiClient.post(`/crossmodel/chats/${enc(chatId)}/capabilities`, change)).data.data,
+    (await apiClient.post(`/digby/chats/${enc(chatId)}/capabilities`, change)).data.data,
 
-  templates: async (): Promise<TemplateLists> => (await apiClient.get('/crossmodel/templates')).data.data,
+  templates: async (): Promise<TemplateLists> => (await apiClient.get('/digby/templates')).data.data,
 
   startFromTemplate: async (templateId: string): Promise<StartedFromTemplate> =>
-    (await apiClient.post(`/crossmodel/chats/from-template/${enc(templateId)}`)).data.data,
+    (await apiClient.post(`/digby/chats/from-template/${enc(templateId)}`)).data.data,
 };
 
 /** The server's refusal sentence (already in chat words), else null. */

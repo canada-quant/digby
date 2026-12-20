@@ -28,7 +28,7 @@ vi.mock('@/lib/auth', () => ({
   authApi: { getCurrentUser },
 }));
 
-vi.mock('@/app/crossmodel/components/ConnectedInstancesSection', () => ({
+vi.mock('@/app/digby/components/ConnectedInstancesSection', () => ({
   ConnectedInstancesSection: () => createElement('div', { 'data-testid': 'instances-rail' }),
 }));
 

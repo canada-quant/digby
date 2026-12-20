@@ -41,19 +41,19 @@ const render = (md: string) =>
 describe('rewriteFileSchemeLinks — bare file: scheme defense (ticket 8db4c18e)', () => {
   it('rewrites a bare file:<uuid> destination to the generated-file download route', () => {
     expect(rewriteFileSchemeLinks(`[Download x.csv](file:${GEN_ID})`))
-      .toBe(`[Download x.csv](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[Download x.csv](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('tolerates the file:// authority form and scheme case', () => {
     expect(rewriteFileSchemeLinks(`[x](file://${GEN_ID})`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
     expect(rewriteFileSchemeLinks(`[x](FILE://${GEN_ID})`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('tolerates whitespace inside the parens', () => {
     expect(rewriteFileSchemeLinks(`[x]( file:${GEN_ID} )`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('leaves non-uuid file: values alone (no fabricated routes)', () => {
@@ -66,9 +66,9 @@ describe('rewriteFileSchemeLinks — bare file: scheme defense (ticket 8db4c18e)
   it('leaves http links and existing file routes untouched', () => {
     const http = '[Example](https://example.com/page)';
     expect(rewriteFileSchemeLinks(http)).toBe(http);
-    const generated = `[report](/api/crossmodel/generated-files/${GEN_ID}/download)`;
+    const generated = `[report](/api/digby/generated-files/${GEN_ID}/download)`;
     expect(rewriteFileSchemeLinks(generated)).toBe(generated);
-    const chatFile = `[scan](/api/crossmodel/files/${FILE_ID}/inline)`;
+    const chatFile = `[scan](/api/digby/files/${FILE_ID}/inline)`;
     expect(rewriteFileSchemeLinks(chatFile)).toBe(chatFile);
     // An http URL that merely contains "file:" later in the path is untouched.
     const tricky = '[x](https://example.com/redirect?to=file:abc)';
@@ -86,26 +86,26 @@ describe('rewriteFileSchemeLinks — bare file: scheme defense (ticket 8db4c18e)
 describe('rewriteFileSchemeLinks — residual gap coverage (ticket a2325600)', () => {
   it('rewrites an angle-bracket destination [x](<file:<uuid>>)', () => {
     expect(rewriteFileSchemeLinks(`[x](<file:${GEN_ID}>)`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('rewrites a titled destination [x](file:<uuid> "t") (double, single, and paren title forms)', () => {
     expect(rewriteFileSchemeLinks(`[x](file:${GEN_ID} "Plan")`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
     expect(rewriteFileSchemeLinks(`[x](file:${GEN_ID} 'Plan')`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
     expect(rewriteFileSchemeLinks(`[x](file:${GEN_ID} (Plan))`))
-      .toBe(`[x](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`[x](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('rewrites a reference-style link def [x]: file:<uuid>, preserving an optional title', () => {
     expect(rewriteFileSchemeLinks(`[x]: file:${GEN_ID}\n\nSee [x].`))
-      .toBe(`[x]: /api/crossmodel/generated-files/${GEN_ID}/download\n\nSee [x].`);
+      .toBe(`[x]: /api/digby/generated-files/${GEN_ID}/download\n\nSee [x].`);
     expect(rewriteFileSchemeLinks(`[x]: file:${GEN_ID} "Plan"\n\nSee [x].`))
-      .toBe(`[x]: /api/crossmodel/generated-files/${GEN_ID}/download "Plan"\n\nSee [x].`);
+      .toBe(`[x]: /api/digby/generated-files/${GEN_ID}/download "Plan"\n\nSee [x].`);
     // Angle-bracket ref-def destination too.
     expect(rewriteFileSchemeLinks(`[x]: <file:${GEN_ID}>`))
-      .toBe(`[x]: /api/crossmodel/generated-files/${GEN_ID}/download`);
+      .toBe(`[x]: /api/digby/generated-files/${GEN_ID}/download`);
   });
 
   it('does NOT rewrite a file: link inside a fenced code block (displayed code keeps its text)', () => {
@@ -118,7 +118,7 @@ describe('rewriteFileSchemeLinks — residual gap coverage (ticket a2325600)', (
     // the rest of the message into "code", suppressing later rewrites.
     const md = `\`\`\`js\r\n[x](file:${GEN_ID})\r\n\`\`\`\r\n[y](file:${GEN_ID})`;
     expect(rewriteFileSchemeLinks(md))
-      .toBe(`\`\`\`js\r\n[x](file:${GEN_ID})\r\n\`\`\`\r\n[y](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`\`\`\`js\r\n[x](file:${GEN_ID})\r\n\`\`\`\r\n[y](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('does NOT rewrite a file: link inside an inline code span', () => {
@@ -126,7 +126,7 @@ describe('rewriteFileSchemeLinks — residual gap coverage (ticket a2325600)', (
     expect(rewriteFileSchemeLinks(inline)).toBe(inline);
     // …but the same link OUTSIDE the span still rewrites on the same line.
     expect(rewriteFileSchemeLinks(`\`[x](file:${GEN_ID})\` and [y](file:${GEN_ID})`))
-      .toBe(`\`[x](file:${GEN_ID})\` and [y](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+      .toBe(`\`[x](file:${GEN_ID})\` and [y](/api/digby/generated-files/${GEN_ID}/download)`);
   });
 
   it('SECURITY NEGATIVE: injection-shaped destinations pass through UNREWRITTEN', () => {
@@ -154,43 +154,43 @@ describe('rewriteFileSchemeLinks — residual gap coverage (ticket a2325600)', (
 
 describe('parseFileLinkHref — route-shape recognizer', () => {
   it('recognizes the generated-file download route (what create_document renders)', () => {
-    expect(parseFileLinkHref(`/api/crossmodel/generated-files/${GEN_ID}/download`))
+    expect(parseFileLinkHref(`/api/digby/generated-files/${GEN_ID}/download`))
       .toEqual({ kind: 'generated', id: GEN_ID });
   });
 
   it('recognizes the generated-file INLINE route (what generate_image persists, 2026-09-24)', () => {
-    expect(parseFileLinkHref(`/api/crossmodel/generated-files/${GEN_ID}/inline`))
+    expect(parseFileLinkHref(`/api/digby/generated-files/${GEN_ID}/inline`))
       .toEqual({ kind: 'generated', id: GEN_ID, route: 'inline' });
   });
 
   it('recognizes the chat-file download + inline routes', () => {
-    expect(parseFileLinkHref(`/api/crossmodel/files/${FILE_ID}/download`))
+    expect(parseFileLinkHref(`/api/digby/files/${FILE_ID}/download`))
       .toEqual({ kind: 'chat-file', id: FILE_ID, route: 'download' });
-    expect(parseFileLinkHref(`/api/crossmodel/files/${FILE_ID}/inline`))
+    expect(parseFileLinkHref(`/api/digby/files/${FILE_ID}/inline`))
       .toEqual({ kind: 'chat-file', id: FILE_ID, route: 'inline' });
   });
 
   it('ignores query strings (?token=…) and trailing slashes', () => {
-    expect(parseFileLinkHref(`/api/crossmodel/generated-files/${GEN_ID}/download?token=abc123`))
+    expect(parseFileLinkHref(`/api/digby/generated-files/${GEN_ID}/download?token=abc123`))
       .toEqual({ kind: 'generated', id: GEN_ID });
-    expect(parseFileLinkHref(`/api/crossmodel/files/${FILE_ID}/inline/#frag`))
+    expect(parseFileLinkHref(`/api/digby/files/${FILE_ID}/inline/#frag`))
       .toEqual({ kind: 'chat-file', id: FILE_ID, route: 'inline' });
   });
 
   it('accepts absolute URLs on the configured API origin only', () => {
     // Default API base in tests: http://localhost:4000/api (same fallback as
     // chatFilesApi) — an absolute link on that origin is still OUR api.
-    expect(parseFileLinkHref(`http://localhost:4000/api/crossmodel/files/${FILE_ID}/inline`))
+    expect(parseFileLinkHref(`http://localhost:4000/api/digby/files/${FILE_ID}/inline`))
       .toEqual({ kind: 'chat-file', id: FILE_ID, route: 'inline' });
-    expect(parseFileLinkHref(`https://evil.example/api/crossmodel/files/${FILE_ID}/inline`))
+    expect(parseFileLinkHref(`https://evil.example/api/digby/files/${FILE_ID}/inline`))
       .toBeNull();
   });
 
   it('rejects non-matching shapes', () => {
     expect(parseFileLinkHref('https://example.com/report.pdf')).toBeNull();
-    expect(parseFileLinkHref('/api/crossmodel/files/not-a-uuid/inline')).toBeNull();
-    expect(parseFileLinkHref(`/api/crossmodel/files/${FILE_ID}/delete`)).toBeNull();
-    expect(parseFileLinkHref(`/api/crossmodel/generated-files/${GEN_ID}/delete`)).toBeNull();
+    expect(parseFileLinkHref('/api/digby/files/not-a-uuid/inline')).toBeNull();
+    expect(parseFileLinkHref(`/api/digby/files/${FILE_ID}/delete`)).toBeNull();
+    expect(parseFileLinkHref(`/api/digby/generated-files/${GEN_ID}/delete`)).toBeNull();
     expect(parseFileLinkHref('javascript:alert(1)')).toBeNull();
     expect(parseFileLinkHref('')).toBeNull();
     expect(parseFileLinkHref(undefined)).toBeNull();
@@ -281,23 +281,23 @@ describe('fetchChatFileBlob — authed byte fetch (mock fetch)', () => {
 
 describe('MarkdownContent — file links render as cards', () => {
   it('a generated-file download link renders a card with filename + download affordance', () => {
-    const html = render(`Here is your file: [report.xlsx](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+    const html = render(`Here is your file: [report.xlsx](/api/digby/generated-files/${GEN_ID}/download)`);
     expect(html).toContain('data-file-link-card="generated"');
     expect(html).toContain('report.xlsx');
     expect(html).toContain('aria-label="Download report.xlsx"');
     // The bare route is gone — no clickable unauthenticated navigation remains.
-    expect(html).not.toContain(`href="/api/crossmodel/generated-files/`);
+    expect(html).not.toContain(`href="/api/digby/generated-files/`);
   });
 
   it('a generated DECK link renders a card with the presentation icon (CHAT-12)', () => {
-    const html = render(`[q3-review.pptx](/api/crossmodel/generated-files/${GEN_ID}/download)`);
+    const html = render(`[q3-review.pptx](/api/digby/generated-files/${GEN_ID}/download)`);
     expect(html).toContain('data-file-link-card="generated"');
     expect(html).toContain('lucide-presentation');
     expect(html).toContain('aria-label="Download q3-review.pptx"');
   });
 
   it('a chat-file DOWNLOAD link renders a card', () => {
-    const html = render(`[scan.pdf](/api/crossmodel/files/${FILE_ID}/download)`);
+    const html = render(`[scan.pdf](/api/digby/files/${FILE_ID}/download)`);
     expect(html).toContain('data-file-link-card="chat-file"');
     expect(html).toContain('scan.pdf');
     expect(html).toContain('aria-label="Download scan.pdf"');
@@ -308,15 +308,15 @@ describe('MarkdownContent — file links render as cards', () => {
     // takes the same authed + B1-gated embed as the ![] form. SSR shows the
     // loading placeholder; a non-image blob behind the route still degrades
     // to the FileLinkCard in the browser (the B1 gate is AuthedFileImage's).
-    const html = render(`[floor plan](/api/crossmodel/files/${FILE_ID}/inline)`);
+    const html = render(`[floor plan](/api/digby/files/${FILE_ID}/inline)`);
     expect(html).toContain('data-authed-file-image="loading"');
     expect(html).toContain('aria-label="floor plan"');
     expect(html).not.toContain('data-file-link-card');
-    expect(html).not.toContain(`href="/api/crossmodel/files/`);
+    expect(html).not.toContain(`href="/api/digby/files/`);
   });
 
   it('a raw-URL link text falls back to a generic label instead of echoing the path', () => {
-    const path = `/api/crossmodel/generated-files/${GEN_ID}/download`;
+    const path = `/api/digby/generated-files/${GEN_ID}/download`;
     const html = render(`[${path}](${path})`);
     expect(html).toContain('data-file-link-card="generated"');
     expect(html).toContain('aria-label="Download file"');
@@ -342,7 +342,7 @@ describe('MarkdownContent — file links render as cards', () => {
   it('a non-uuid file: destination is NOT rewritten — no card, no fabricated route', () => {
     const html = render('[x](file:///etc/passwd)');
     expect(html).not.toContain('data-file-link-card');
-    expect(html).not.toContain('/api/crossmodel/generated-files');
+    expect(html).not.toContain('/api/digby/generated-files');
   });
 
   it('ordinary external links render unchanged', () => {
@@ -353,8 +353,8 @@ describe('MarkdownContent — file links render as cards', () => {
   });
 
   it('a foreign-origin absolute URL that mimics the route shape stays a plain link', () => {
-    const html = render(`[x](https://evil.example/api/crossmodel/files/${FILE_ID}/inline)`);
-    expect(html).toContain('<a href="https://evil.example/api/crossmodel/files/');
+    const html = render(`[x](https://evil.example/api/digby/files/${FILE_ID}/inline)`);
+    expect(html).toContain('<a href="https://evil.example/api/digby/files/');
     expect(html).not.toContain('data-file-link-card');
   });
 });
@@ -367,16 +367,16 @@ describe('MarkdownContent — images', () => {
   });
 
   it('a chat-file inline image renders the loading placeholder, never the raw route as <img> src', () => {
-    const html = render(`![floor plan](/api/crossmodel/files/${FILE_ID}/inline)`);
+    const html = render(`![floor plan](/api/digby/files/${FILE_ID}/inline)`);
     expect(html).toContain('data-authed-file-image="loading"');
     expect(html).toContain('min-h-24'); // reserved height — no layout jump on resolve
-    expect(html).not.toContain(`<img src="/api/crossmodel/files/`);
+    expect(html).not.toContain(`<img src="/api/digby/files/`);
   });
 
   it('a chat-file download route as image src also goes through the authed embed', () => {
-    const html = render(`![photo](/api/crossmodel/files/${FILE_ID}/download)`);
+    const html = render(`![photo](/api/digby/files/${FILE_ID}/download)`);
     expect(html).toContain('data-authed-file-image="loading"');
-    expect(html).not.toContain(`<img src="/api/crossmodel/files/`);
+    expect(html).not.toContain(`<img src="/api/digby/files/`);
   });
 });
 
@@ -543,7 +543,7 @@ describe('MarkdownContent — click-to-expand images (ticket c6e8edda)', () => {
   });
 
   it('a chat-file image keeps the authed path (loading placeholder, no eager dialog)', () => {
-    const html = render(`![floor plan](/api/crossmodel/files/${FILE_ID}/inline)`);
+    const html = render(`![floor plan](/api/digby/files/${FILE_ID}/inline)`);
     expect(html).toContain('data-authed-file-image="loading"');
     expect(html).not.toContain('role="dialog"');
   });
@@ -581,9 +581,9 @@ describe('MarkdownContent — bare image-URL link promotion (c6e8edda follow-up)
     expect(html).not.toContain('<img');
   });
 
-  it('an internal /crossmodel deep link keeps its same-tab navigation (never an image)', () => {
-    const html = render('[open chat](/crossmodel?chatId=abc)');
-    expect(html).toContain('<a href="/crossmodel?chatId=abc"');
+  it('an internal /digby deep link keeps its same-tab navigation (never an image)', () => {
+    const html = render('[open chat](/digby?chatId=abc)');
+    expect(html).toContain('<a href="/digby?chatId=abc"');
     expect(html).not.toContain('target=');
     expect(html).not.toContain('<img');
   });

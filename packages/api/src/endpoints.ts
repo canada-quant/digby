@@ -27,10 +27,10 @@ import type {
   Chat,
   Message,
   AddMessageData,
-  CrossModelChat,
-  CrossModelChatDetail,
-  CrossModelMessage,
-  ListCrossModelChatsParams,
+  DigbyChat,
+  DigbyChatDetail,
+  DigbyMessage,
+  ListDigbyChatsParams,
 } from './types';
 
 export function fetchAuth(client: DigbyApiClient) {
@@ -166,44 +166,44 @@ export function fetchChats(client: DigbyApiClient) {
 }
 
 /**
- * Crossmodel chats (/api/crossmodel/chats) — the surface the SSE stream
+ * Crossmodel chats (/api/digby/chats) — the surface the SSE stream
  * targets. The web sidebar lists THIS (not /api/ai-chats): the unified stream
  * endpoint + register chatId + attach all resolve crossModelChat rows. The
  * mobile chat list/detail must use these, or streaming sends 404.
  */
-export function fetchCrossModelChats(client: DigbyApiClient) {
+export function fetchDigbyChats(client: DigbyApiClient) {
   return {
-    /** GET /api/crossmodel/chats — paginated, newest first; ?archived=true = Archived view. */
-    async list(params?: ListCrossModelChatsParams): Promise<CrossModelChat[]> {
+    /** GET /api/digby/chats — paginated, newest first; ?archived=true = Archived view. */
+    async list(params?: ListDigbyChatsParams): Promise<DigbyChat[]> {
       const parts: string[] = [];
       if (params?.page != null) parts.push(`page=${params.page}`);
       if (params?.limit != null) parts.push(`limit=${params.limit}`);
       if (params?.archived) parts.push('archived=true');
       const query = parts.join('&');
-      const res = await client.request<ApiEnvelope<{ chats: CrossModelChat[] }>>(
-        query ? `/api/crossmodel/chats?${query}` : '/api/crossmodel/chats'
+      const res = await client.request<ApiEnvelope<{ chats: DigbyChat[] }>>(
+        query ? `/api/digby/chats?${query}` : '/api/digby/chats'
       );
       // The backend returns the list directly (platformService.listChats shape);
       // tolerate both {chats:[…]} and a bare array.
-      const data = res.data as unknown as CrossModelChat[] | { chats: CrossModelChat[] };
+      const data = res.data as unknown as DigbyChat[] | { chats: DigbyChat[] };
       return Array.isArray(data) ? data : (data.chats ?? []);
     },
 
-    /** GET /api/crossmodel/chats/:id — chat + transcript (owner or project member). */
-    async get(id: string, opts?: { messageLimit?: number; messagesBefore?: string }): Promise<CrossModelChatDetail> {
+    /** GET /api/digby/chats/:id — chat + transcript (owner or project member). */
+    async get(id: string, opts?: { messageLimit?: number; messagesBefore?: string }): Promise<DigbyChatDetail> {
       const parts: string[] = [];
       if (opts?.messageLimit != null) parts.push(`messageLimit=${opts.messageLimit}`);
       if (opts?.messagesBefore) parts.push(`messagesBefore=${encodeURIComponent(opts.messagesBefore)}`);
       const query = parts.join('&');
-      const res = await client.request<ApiEnvelope<CrossModelChatDetail>>(
-        `/api/crossmodel/chats/${encodeURIComponent(id)}${query ? `?${query}` : ''}`
+      const res = await client.request<ApiEnvelope<DigbyChatDetail>>(
+        `/api/digby/chats/${encodeURIComponent(id)}${query ? `?${query}` : ''}`
       );
       return res.data;
     },
 
-    /** POST /api/crossmodel/chats — create a chat (mode defaults server-side). */
-    async create(data: { title: string; mode?: string; projectId?: string }): Promise<CrossModelChat> {
-      const res = await client.request<ApiEnvelope<CrossModelChat>>('/api/crossmodel/chats', {
+    /** POST /api/digby/chats — create a chat (mode defaults server-side). */
+    async create(data: { title: string; mode?: string; projectId?: string }): Promise<DigbyChat> {
+      const res = await client.request<ApiEnvelope<DigbyChat>>('/api/digby/chats', {
         method: 'POST',
         body: data,
       });

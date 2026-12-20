@@ -1,19 +1,19 @@
 /**
  * Assistants (CHAT-11) — API client.
  *
- *   GET    /crossmodel/assistants                 → { mine, shared, limit }
- *   GET    /crossmodel/assistants/gallery         → { items, total, offset, limit, nextOffset }  (q, offset, limit)
- *   GET    /crossmodel/assistants/meta            → builder metadata (bounds, tool groups, documents, workspaces; models for admins)
- *   GET    /crossmodel/assistants/groups          → { groups }
- *   POST   /crossmodel/assistants                 → the new assistant (201)
- *   GET    /crossmodel/assistants/:id             → one assistant
- *   PATCH  /crossmodel/assistants/:id             → the edited assistant
- *   DELETE /crossmodel/assistants/:id
- *   POST   /crossmodel/assistants/:id/duplicate   → your copy (201)
- *   GET    /crossmodel/assistants/:id/shares      → { shares }
- *   POST   /crossmodel/assistants/:id/shares      → { shares, visibility }  ({ email } or { groupId })
- *   DELETE /crossmodel/assistants/:id/shares/:sid → { shares }
- *   POST   /crossmodel/assistants/:id/chats       → { chat, assistant } (201)
+ *   GET    /digby/assistants                 → { mine, shared, limit }
+ *   GET    /digby/assistants/gallery         → { items, total, offset, limit, nextOffset }  (q, offset, limit)
+ *   GET    /digby/assistants/meta            → builder metadata (bounds, tool groups, documents, workspaces; models for admins)
+ *   GET    /digby/assistants/groups          → { groups }
+ *   POST   /digby/assistants                 → the new assistant (201)
+ *   GET    /digby/assistants/:id             → one assistant
+ *   PATCH  /digby/assistants/:id             → the edited assistant
+ *   DELETE /digby/assistants/:id
+ *   POST   /digby/assistants/:id/duplicate   → your copy (201)
+ *   GET    /digby/assistants/:id/shares      → { shares }
+ *   POST   /digby/assistants/:id/shares      → { shares, visibility }  ({ email } or { groupId })
+ *   DELETE /digby/assistants/:id/shares/:sid → { shares }
+ *   POST   /digby/assistants/:id/chats       → { chat, assistant } (201)
  *
  * Every route is scoped server-side by ownership or share. The `model` field is
  * present only in an admin's responses (owner decision 2026-11-19: model
@@ -128,7 +128,7 @@ export interface AssistantChatStart {
 const enc = encodeURIComponent;
 
 export const assistantsApi = {
-  list: async (): Promise<AssistantLists> => (await apiClient.get('/crossmodel/assistants')).data.data,
+  list: async (): Promise<AssistantLists> => (await apiClient.get('/digby/assistants')).data.data,
 
   gallery: async (params: { q?: string; offset?: number; limit?: number } = {}): Promise<AssistantGalleryPage> => {
     const qs = new URLSearchParams();
@@ -136,33 +136,33 @@ export const assistantsApi = {
     if (params.offset) qs.set('offset', String(params.offset));
     if (params.limit) qs.set('limit', String(params.limit));
     const suffix = qs.toString() ? `?${qs}` : '';
-    return (await apiClient.get(`/crossmodel/assistants/gallery${suffix}`)).data.data;
+    return (await apiClient.get(`/digby/assistants/gallery${suffix}`)).data.data;
   },
 
-  meta: async (): Promise<AssistantBuilderMeta> => (await apiClient.get('/crossmodel/assistants/meta')).data.data,
+  meta: async (): Promise<AssistantBuilderMeta> => (await apiClient.get('/digby/assistants/meta')).data.data,
 
-  groups: async (): Promise<ShareableGroup[]> => (await apiClient.get('/crossmodel/assistants/groups')).data.data.groups,
+  groups: async (): Promise<ShareableGroup[]> => (await apiClient.get('/digby/assistants/groups')).data.data.groups,
 
-  get: async (id: string): Promise<Assistant> => (await apiClient.get(`/crossmodel/assistants/${enc(id)}`)).data.data,
+  get: async (id: string): Promise<Assistant> => (await apiClient.get(`/digby/assistants/${enc(id)}`)).data.data,
 
-  create: async (input: AssistantInput): Promise<Assistant> => (await apiClient.post('/crossmodel/assistants', input)).data.data,
+  create: async (input: AssistantInput): Promise<Assistant> => (await apiClient.post('/digby/assistants', input)).data.data,
 
   update: async (id: string, patch: Partial<AssistantInput>): Promise<Assistant> =>
-    (await apiClient.patch(`/crossmodel/assistants/${enc(id)}`, patch)).data.data,
+    (await apiClient.patch(`/digby/assistants/${enc(id)}`, patch)).data.data,
 
-  remove: async (id: string): Promise<void> => { await apiClient.delete(`/crossmodel/assistants/${enc(id)}`); },
+  remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/assistants/${enc(id)}`); },
 
-  duplicate: async (id: string): Promise<Assistant> => (await apiClient.post(`/crossmodel/assistants/${enc(id)}/duplicate`)).data.data,
+  duplicate: async (id: string): Promise<Assistant> => (await apiClient.post(`/digby/assistants/${enc(id)}/duplicate`)).data.data,
 
-  shares: async (id: string): Promise<AssistantShare[]> => (await apiClient.get(`/crossmodel/assistants/${enc(id)}/shares`)).data.data.shares,
+  shares: async (id: string): Promise<AssistantShare[]> => (await apiClient.get(`/digby/assistants/${enc(id)}/shares`)).data.data.shares,
 
   share: async (id: string, target: { email: string } | { groupId: string }): Promise<{ shares: AssistantShare[]; visibility: AssistantVisibility }> =>
-    (await apiClient.post(`/crossmodel/assistants/${enc(id)}/shares`, target)).data.data,
+    (await apiClient.post(`/digby/assistants/${enc(id)}/shares`, target)).data.data,
 
   unshare: async (id: string, shareId: string): Promise<{ shares: AssistantShare[] }> =>
-    (await apiClient.delete(`/crossmodel/assistants/${enc(id)}/shares/${enc(shareId)}`)).data.data,
+    (await apiClient.delete(`/digby/assistants/${enc(id)}/shares/${enc(shareId)}`)).data.data,
 
-  startChat: async (id: string): Promise<AssistantChatStart> => (await apiClient.post(`/crossmodel/assistants/${enc(id)}/chats`)).data.data,
+  startChat: async (id: string): Promise<AssistantChatStart> => (await apiClient.post(`/digby/assistants/${enc(id)}/chats`)).data.data,
 };
 
 /**

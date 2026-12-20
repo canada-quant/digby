@@ -1,6 +1,6 @@
 # Digby for Windows — the desktop shell (W2)
 
-A thin native host around **https://digby.ai/crossmodel**, the Windows port of
+A thin native host around **https://digby.ai/**, the Windows port of
 the macOS shell (`macos-app/Sources/Digby/main.swift`). C#/.NET 8 + WinForms +
 [Microsoft Edge WebView2](https://learn.microsoft.com/microsoft-edge/webview2/) —
 chosen per roadmap §2.8 ("smallest conceptual jump from the Swift shell,
@@ -136,7 +136,7 @@ Now:
   could never be told a fix exists).
 
 The web app has its own half of the fix (default axios timeout + auth-boot
-retry banner in `app/crossmodel/page.tsx`) — the in-page spinners the shell
+retry banner in `app/digby/page.tsx`) — the in-page spinners the shell
 hosts could also hang forever; see `frontend/lib/api-client.ts`.
 
 ## Host policy (keepInApp)

@@ -19,7 +19,7 @@ export interface FleetUsage {
 
 export const supervisorUsageApi = {
   project: async (projectId: string, opts?: { signal?: AbortSignal }): Promise<ProjectUsage> =>
-    (await apiClient.get(`/crossmodel/projects/${projectId}/usage`, { signal: opts?.signal })).data,
+    (await apiClient.get(`/digby/projects/${projectId}/usage`, { signal: opts?.signal })).data,
   fleet: async (opts?: { signal?: AbortSignal }): Promise<FleetUsage> =>
-    (await apiClient.get('/crossmodel/fleet/usage', { signal: opts?.signal })).data,
+    (await apiClient.get('/digby/fleet/usage', { signal: opts?.signal })).data,
 };

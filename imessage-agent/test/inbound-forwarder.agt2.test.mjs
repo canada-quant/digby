@@ -77,7 +77,7 @@ test('new rows: only the allowlisted ones are POSTed with the agent token; the w
   const r = await inbound.forwardOnce(h.deps, h.fstate);
   assert.equal(r.forwarded, 2);
   const post = h.calls.find((c) => c.url.endsWith('/agent/inbound'));
-  assert.equal(post.url, 'https://digby.example.test/api/crossmodel/imessage/agent/inbound');
+  assert.equal(post.url, 'https://digby.example.test/api/digby/imessage/agent/inbound');
   assert.equal(post.init.headers['X-Agent-Token'], 'test-agent-token');
   const body = JSON.parse(post.init.body);
   assert.deepEqual(body.messages.map((m) => m.guid), ['G-101', 'G-103']);

@@ -3,19 +3,19 @@
  *
  * Mirrors `backend/src/modules/crossmodel/org/org-branding.routes.ts`:
  *
- *   GET    /crossmodel/orgs/:orgId/branding                          list + active id
- *   GET    /crossmodel/orgs/:orgId/branding/active                   active only
- *   POST   /crossmodel/orgs/:orgId/branding                          create draft (multipart)
- *   PATCH  /crossmodel/orgs/:orgId/branding/:revisionId              replace draft assets (multipart)
- *   GET    /crossmodel/orgs/:orgId/branding/:revisionId/preview       preview metadata (NO write)
- *   GET    /crossmodel/orgs/:orgId/branding/:revisionId/asset/:slot   preview bytes
- *   POST   /crossmodel/orgs/:orgId/branding/:revisionId/activate      go live
- *   POST   /crossmodel/orgs/:orgId/branding/rollback                  back to shipped Digby
- *   POST   /crossmodel/orgs/:orgId/branding/:revisionId/rollback      restore a previous revision
- *   DELETE /crossmodel/orgs/:orgId/branding/:revisionId               delete draft/archived
+ *   GET    /digby/orgs/:orgId/branding                          list + active id
+ *   GET    /digby/orgs/:orgId/branding/active                   active only
+ *   POST   /digby/orgs/:orgId/branding                          create draft (multipart)
+ *   PATCH  /digby/orgs/:orgId/branding/:revisionId              replace draft assets (multipart)
+ *   GET    /digby/orgs/:orgId/branding/:revisionId/preview       preview metadata (NO write)
+ *   GET    /digby/orgs/:orgId/branding/:revisionId/asset/:slot   preview bytes
+ *   POST   /digby/orgs/:orgId/branding/:revisionId/activate      go live
+ *   POST   /digby/orgs/:orgId/branding/rollback                  back to shipped Digby
+ *   POST   /digby/orgs/:orgId/branding/:revisionId/rollback      restore a previous revision
+ *   DELETE /digby/orgs/:orgId/branding/:revisionId               delete draft/archived
  *
- *   GET    /crossmodel/branding/me                                    runtime overlay (org from caller)
- *   GET    /crossmodel/branding/me/asset/:slot                        runtime overlay bytes
+ *   GET    /digby/branding/me                                    runtime overlay (org from caller)
+ *   GET    /digby/branding/me/asset/:slot                        runtime overlay bytes
  *
  * Same transport rule as `branding-packs.ts`: CREATE/PATCH are raw `fetch` +
  * `FormData` because `apiClient` is an axios instance with a JSON default
@@ -155,12 +155,12 @@ export function fromManifest(m: Partial<BrandingPackManifest> | null | undefined
 /** Preview bytes URL — the same bytes the admin's browser needs to render a
  *  candidate before it is live. Authenticated: a draft is never anonymous. */
 export function previewAssetUrl(orgId: string, revisionId: string, slot: string): string {
-  return `/api/crossmodel/orgs/${encodeURIComponent(orgId)}/branding/${encodeURIComponent(revisionId)}/asset/${encodeURIComponent(slot)}`;
+  return `/api/digby/orgs/${encodeURIComponent(orgId)}/branding/${encodeURIComponent(revisionId)}/asset/${encodeURIComponent(slot)}`;
 }
 
 /** Runtime overlay bytes URL for the caller's OWN org (no org id in the path). */
 export function overlayAssetUrl(slot: string): string {
-  return `/api/crossmodel/branding/me/asset/${encodeURIComponent(slot)}`;
+  return `/api/digby/branding/me/asset/${encodeURIComponent(slot)}`;
 }
 
 /** A typed failure carrying the per-slot rejections, so the panel can render one
@@ -221,22 +221,22 @@ async function sendMultipart(
 
 export const orgBrandingApi = {
   async list(orgId: string): Promise<OrgBrandingList> {
-    const { data } = await apiClient.get(`/crossmodel/orgs/${orgId}/branding`);
+    const { data } = await apiClient.get(`/digby/orgs/${orgId}/branding`);
     return data.data;
   },
 
   async active(orgId: string): Promise<OrgBrandingActive | null> {
-    const { data } = await apiClient.get(`/crossmodel/orgs/${orgId}/branding/active`);
+    const { data } = await apiClient.get(`/digby/orgs/${orgId}/branding/active`);
     return data.data.branding;
   },
 
   async createDraft(orgId: string, files: Record<string, File>, text: OrgBrandingText, note?: string) {
-    return sendMultipart(`/api/crossmodel/orgs/${orgId}/branding`, 'POST', files, text, note);
+    return sendMultipart(`/api/digby/orgs/${orgId}/branding`, 'POST', files, text, note);
   },
 
   async updateDraft(orgId: string, revisionId: string, files: Record<string, File>, text: OrgBrandingText, note?: string) {
     return sendMultipart(
-      `/api/crossmodel/orgs/${orgId}/branding/${revisionId}`,
+      `/api/digby/orgs/${orgId}/branding/${revisionId}`,
       'PATCH',
       files,
       text,
@@ -245,18 +245,18 @@ export const orgBrandingApi = {
   },
 
   async preview(orgId: string, revisionId: string): Promise<{ revision: OrgBrandingRevision; isActive: boolean }> {
-    const { data } = await apiClient.get(`/crossmodel/orgs/${orgId}/branding/${revisionId}/preview`);
+    const { data } = await apiClient.get(`/digby/orgs/${orgId}/branding/${revisionId}/preview`);
     return data.data;
   },
 
   async activate(orgId: string, revisionId: string): Promise<OrgBrandingRevision> {
-    const { data } = await apiClient.post(`/crossmodel/orgs/${orgId}/branding/${revisionId}/activate`);
+    const { data } = await apiClient.post(`/digby/orgs/${orgId}/branding/${revisionId}/activate`);
     return data.data.revision;
   },
 
   /** Back to shipped Digby branding for this tenant only. */
   async rollbackToDefault(orgId: string): Promise<{ rolledBack: number }> {
-    const { data } = await apiClient.post(`/crossmodel/orgs/${orgId}/branding/rollback`);
+    const { data } = await apiClient.post(`/digby/orgs/${orgId}/branding/rollback`);
     return data.data;
   },
 
@@ -264,19 +264,19 @@ export const orgBrandingApi = {
    *  bytes were never rewritten, so the restored sha256 values are the same ones
    *  it had when it was last live. */
   async rollbackToRevision(orgId: string, revisionId: string): Promise<OrgBrandingRevision> {
-    const { data } = await apiClient.post(`/crossmodel/orgs/${orgId}/branding/${revisionId}/rollback`);
+    const { data } = await apiClient.post(`/digby/orgs/${orgId}/branding/${revisionId}/rollback`);
     return data.data.revision;
   },
 
   async remove(orgId: string, revisionId: string): Promise<{ deleted: true }> {
-    const { data } = await apiClient.delete(`/crossmodel/orgs/${orgId}/branding/${revisionId}`);
+    const { data } = await apiClient.delete(`/digby/orgs/${orgId}/branding/${revisionId}`);
     return data.data;
   },
 
   /** The runtime overlay: the caller's OWN org's active branding. Returns null
    *  when their org has none — the normal state. */
   async me(): Promise<OrgBrandingActive | null> {
-    const { data } = await apiClient.get('/crossmodel/branding/me');
+    const { data } = await apiClient.get('/digby/branding/me');
     return data.data.branding;
   },
 };

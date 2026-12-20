@@ -53,10 +53,10 @@ function collectImageEntries(): { where: string; entry: ImageEntry }[] {
 // ── 1. identity + light theme colors ─────────────────────────────────────────
 describe('P7.1 — manifest identity + light theme colors', () => {
   it('parses as strict JSON with the pinned identity fields', () => {
-    // id stays '/crossmodel' FOREVER — it is the installed-PWA identity, and
+    // id stays '/digby' FOREVER — it is the installed-PWA identity, and
     // changing it would orphan every home-screen install. start_url is the
     // clean root since 2026-10-14 (proxy.ts rewrites / → /crossmodel).
-    expect(manifest.id).toBe('/crossmodel');
+    expect(manifest.id).toBe('/digby');
     expect(manifest.start_url).toBe('/');
     expect(manifest.scope).toBe('/');
     expect(manifest.display).toBe('standalone');
@@ -132,9 +132,9 @@ describe('P7.4 — app shortcuts', () => {
     expect(manifest.shortcuts.length).toBeGreaterThanOrEqual(2);
     for (const sc of manifest.shortcuts) {
       expect(sc.name, 'every shortcut needs a name').toBeTruthy();
-      // Clean public paths since 2026-10-14 (proxy.ts rewrites them into app/crossmodel).
+      // Clean public paths since 2026-10-14 (proxy.ts rewrites them into app/digby).
       expect(sc.url, `shortcut "${sc.name}" url must be a clean in-scope app path`).toMatch(/^\/(?:$|files$|management$)/);
-      expect(sc.url).not.toMatch(/^\/crossmodel/);
+      expect(sc.url).not.toMatch(/^\/digby/);
     }
   });
 });

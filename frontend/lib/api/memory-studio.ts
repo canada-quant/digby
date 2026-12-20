@@ -3,12 +3,12 @@
  *
  * Kept in its own module so `frontend/lib/api/digby.ts` stays untouched.
  *
- *   GET    /crossmodel/memory-studio/knowledge-graph
- *   DELETE /crossmodel/memory-studio/knowledge-graph/edges/:edgeId
- *   GET    /crossmodel/memory-studio/learnings
- *   PATCH  /crossmodel/memory-studio/learnings/:id
- *   GET    /crossmodel/memory-studio/style
- *   PUT    /crossmodel/memory-studio/style
+ *   GET    /digby/memory-studio/knowledge-graph
+ *   DELETE /digby/memory-studio/knowledge-graph/edges/:edgeId
+ *   GET    /digby/memory-studio/learnings
+ *   PATCH  /digby/memory-studio/learnings/:id
+ *   GET    /digby/memory-studio/style
+ *   PUT    /digby/memory-studio/style
  */
 
 import apiClient from '../api-client';
@@ -129,7 +129,7 @@ export const memoryStudioApi = {
     if (opts?.q && opts.q.trim()) params.q = opts.q.trim();
     if (opts?.includeExpired) params.includeExpired = true;
     if (opts?.limit) params.limit = opts.limit;
-    const res = await apiClient.get('/crossmodel/memory-studio/knowledge-graph', {
+    const res = await apiClient.get('/digby/memory-studio/knowledge-graph', {
       params,
       signal: opts?.signal,
     });
@@ -138,7 +138,7 @@ export const memoryStudioApi = {
 
   expireKnowledgeGraphEdge: async (edgeId: string): Promise<{ edgeId: string; validUntil: string }> => {
     const res = await apiClient.delete(
-      `/crossmodel/memory-studio/knowledge-graph/edges/${encodeURIComponent(edgeId)}`,
+      `/digby/memory-studio/knowledge-graph/edges/${encodeURIComponent(edgeId)}`,
     );
     return res.data.data;
   },
@@ -149,7 +149,7 @@ export const memoryStudioApi = {
   }): Promise<StudioLearningsData> => {
     const params: Record<string, string> = {};
     if (opts?.status) params.status = opts.status;
-    const res = await apiClient.get('/crossmodel/memory-studio/learnings', {
+    const res = await apiClient.get('/digby/memory-studio/learnings', {
       params,
       signal: opts?.signal,
     });
@@ -161,21 +161,21 @@ export const memoryStudioApi = {
     body: PatchStudioLearningBody,
   ): Promise<{ learning: StudioProceduralLearning; supersededId?: string }> => {
     const res = await apiClient.patch(
-      `/crossmodel/memory-studio/learnings/${encodeURIComponent(id)}`,
+      `/digby/memory-studio/learnings/${encodeURIComponent(id)}`,
       body,
     );
     return res.data.data;
   },
 
   getWritingStyle: async (opts?: { signal?: AbortSignal }): Promise<WritingStyleProfile> => {
-    const res = await apiClient.get('/crossmodel/memory-studio/style', {
+    const res = await apiClient.get('/digby/memory-studio/style', {
       signal: opts?.signal,
     });
     return res.data.data;
   },
 
   saveWritingStyle: async (body: SaveWritingStyleBody): Promise<WritingStyleProfile> => {
-    const res = await apiClient.put('/crossmodel/memory-studio/style', body);
+    const res = await apiClient.put('/digby/memory-studio/style', body);
     return res.data.data;
   },
 };

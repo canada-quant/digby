@@ -79,10 +79,10 @@ describe('ticket 013746f4 wiring pins', () => {
   });
 
   it('the /crossmodel layout mount runs the zoom lock beside the viewport vars', () => {
-    const src = read('app/crossmodel/AppViewportVars.tsx');
+    const src = read('app/digby/AppViewportVars.tsx');
     expect(src).toContain('usePwaZoomLock()');
     expect(src).toContain('useAppViewportVars()');
-    expect(read('app/crossmodel/layout.tsx')).toContain('<AppViewportVars />');
+    expect(read('app/digby/layout.tsx')).toContain('<AppViewportVars />');
   });
 
   it('the root viewport export stays zoomable (WCAG 1.4.4) — the lock is runtime + standalone only', () => {
@@ -104,7 +104,7 @@ describe('ticket 013746f4 wiring pins', () => {
   });
 
   it('the sidebar toggle shows a plain panel glyph, not the Digby hat image (Digby Frontier header)', () => {
-    const chrome = read('app/crossmodel/components/FloatingChrome.tsx');
+    const chrome = read('app/digby/components/FloatingChrome.tsx');
     const left = chrome.slice(chrome.indexOf('LEFT — sidebar closed'), chrome.indexOf('Chat title — the per-chat menu'));
     expect(left).toContain('<PanelLeft className="size-[18px]"');
     expect(left).toContain("aria-label={t('openSidebar')}"); // SEC-8: en-CA "Open sidebar"

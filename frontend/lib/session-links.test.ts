@@ -66,7 +66,7 @@ describe('linkifySessionRefs (feedback b8e1b0a3 — session interlinks)', () => 
   });
 
   it('leaves the app OWN full deep-link URL untouched (pasted verbatim)', () => {
-    const s = `open https://digby.ai/crossmodel?chatId=${ID} now`;
+    const s = `open https://digby.ai/?chatId=${ID} now`;
     expect(linkifySessionRefs(s)).toBe(s);
   });
 
@@ -133,7 +133,7 @@ describe('linkifySessionRefs (feedback b8e1b0a3 — session interlinks)', () => 
   // Review B7 (REGRESSION): rewriteFileSchemeLinks output — a file: refdef
   // rewritten to the /api download route — must never be linkified.
   it('leaves a UUID in an /api download-route refdef untouched (B7)', () => {
-    const s = `[report]: /api/crossmodel/generated-files/${ID}/download\n\nsee [report] for the export`;
+    const s = `[report]: /api/digby/generated-files/${ID}/download\n\nsee [report] for the export`;
     expect(linkifySessionRefs(s)).toBe(s);
   });
 

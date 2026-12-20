@@ -17,7 +17,7 @@ const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
 const HOOK = readSrc('./chat-events.ts');
-const PAGE = readSrc('../app/crossmodel/page.tsx');
+const PAGE = readSrc('../app/digby/page.tsx');
 const ATTENTION = readSrc('./chat-attention.ts');
 
 const onNoticeRegion = (): string => {

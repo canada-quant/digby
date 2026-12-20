@@ -20,7 +20,7 @@ describe('codingApi.streamUrl (0c158104)', () => {
   it('builds the unified chat-stream URL with message + token and NO after_seq by default', () => {
     const url = codingApi.streamUrl('s1', 'hello world');
     const u = new URL(url, 'https://test.local');
-    expect(u.pathname).toBe('/api/crossmodel/chats/s1/stream');
+    expect(u.pathname).toBe('/api/digby/chats/s1/stream');
     expect(u.searchParams.get('message')).toBe('hello world');
     expect(u.searchParams.has('after_seq')).toBe(false);
     expect(u.searchParams.has('token')).toBe(true); // empty string in a node env
@@ -41,7 +41,7 @@ describe('codingApi.steerRun (55e9967d)', () => {
     mockPost.mockResolvedValue({});
     await codingApi.steerRun('s1', 'turn left');
     expect(mockPost).toHaveBeenCalledWith(
-      '/crossmodel/coding/sessions/s1/steer',
+      '/digby/coding/sessions/s1/steer',
       { message: 'turn left' },
       { timeout: STEER_TIMEOUT_MS },
     );
@@ -52,7 +52,7 @@ describe('codingApi.steerRun (55e9967d)', () => {
     const images = [{ mediaType: 'image/png', data: 'QUJD', name: 'x.png' }];
     await codingApi.steerRun('s1', 'look', images);
     expect(mockPost).toHaveBeenCalledWith(
-      '/crossmodel/coding/sessions/s1/steer',
+      '/digby/coding/sessions/s1/steer',
       { message: 'look', images },
       { timeout: STEER_TIMEOUT_MS },
     );

@@ -4,16 +4,16 @@
  * Kept in its own module (leaving lib/api/digby.ts untouched to avoid
  * cross-PR merge conflicts).
  *
- *   GET   /crossmodel/task-board                       → TaskBoardData
- *   POST  /crossmodel/task-board/findings/:id/action   → TaskBoardFindingActionResult
- *   POST  /crossmodel/confirmations/:id/confirm        → confirmation outcome + optional ExternalReceipt
- *   POST  /crossmodel/confirmations/:id/cancel         → cancellation outcome
- *   POST  /crossmodel/jobs/:id/run                     → run scheduled job now
- *   PATCH /crossmodel/jobs/:id                         → pause / resume scheduled job
+ *   GET   /digby/task-board                       → TaskBoardData
+ *   POST  /digby/task-board/findings/:id/action   → TaskBoardFindingActionResult
+ *   POST  /digby/confirmations/:id/confirm        → confirmation outcome + optional ExternalReceipt
+ *   POST  /digby/confirmations/:id/cancel         → cancellation outcome
+ *   POST  /digby/jobs/:id/run                     → run scheduled job now
+ *   PATCH /digby/jobs/:id                         → pause / resume scheduled job
  */
 
 import apiClient from '../api-client';
-import type { ApprovalPreview, ExternalReceipt } from './crossmodel';
+import type { ApprovalPreview, ExternalReceipt } from './digby';
 
 export type TaskBoardFindingKind = 'open_loop' | 'deadline' | 'meeting' | 'decision';
 
@@ -140,7 +140,7 @@ export interface TaskBoardConfirmResult {
 
 export const taskBoardApi = {
   get: async (opts?: { signal?: AbortSignal }): Promise<TaskBoardData> => {
-    const res = await apiClient.get('/crossmodel/task-board', { signal: opts?.signal });
+    const res = await apiClient.get('/digby/task-board', { signal: opts?.signal });
     return res.data.data;
   },
 
@@ -149,7 +149,7 @@ export const taskBoardApi = {
     body: { action: TaskBoardFindingActionName; snoozeHours?: number },
   ): Promise<TaskBoardFindingActionResult> => {
     const res = await apiClient.post(
-      `/crossmodel/task-board/findings/${encodeURIComponent(findingId)}/action`,
+      `/digby/task-board/findings/${encodeURIComponent(findingId)}/action`,
       body,
     );
     return res.data.data;
@@ -157,25 +157,25 @@ export const taskBoardApi = {
 
   confirmAction: async (confirmationId: string): Promise<TaskBoardConfirmResult> => {
     const res = await apiClient.post(
-      `/crossmodel/confirmations/${encodeURIComponent(confirmationId)}/confirm`,
+      `/digby/confirmations/${encodeURIComponent(confirmationId)}/confirm`,
     );
     return res.data;
   },
 
   cancelAction: async (confirmationId: string): Promise<{ success: boolean; error?: string }> => {
     const res = await apiClient.post(
-      `/crossmodel/confirmations/${encodeURIComponent(confirmationId)}/cancel`,
+      `/digby/confirmations/${encodeURIComponent(confirmationId)}/cancel`,
     );
     return res.data;
   },
 
   runJobNow: async (jobId: string): Promise<{ started?: boolean; status?: string }> => {
-    const res = await apiClient.post(`/crossmodel/jobs/${encodeURIComponent(jobId)}/run`);
+    const res = await apiClient.post(`/digby/jobs/${encodeURIComponent(jobId)}/run`);
     return res.data.data ?? {};
   },
 
   setJobEnabled: async (jobId: string, enabled: boolean): Promise<{ job?: unknown }> => {
-    const res = await apiClient.patch(`/crossmodel/jobs/${encodeURIComponent(jobId)}`, { enabled });
+    const res = await apiClient.patch(`/digby/jobs/${encodeURIComponent(jobId)}`, { enabled });
     return res.data.data ?? {};
   },
 };

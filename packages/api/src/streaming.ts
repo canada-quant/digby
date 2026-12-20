@@ -5,10 +5,10 @@
  * the SAME SSE endpoints the web client uses via an injectable streaming fetch
  * (expo/fetch on mobile — WinterCG-compliant with `resp.body.getReader()`):
  *
- *   SEND a message:   POST /api/crossmodel/stream/register (Bearer)
+ *   SEND a message:   POST /api/digby/stream/register (Bearer)
  *                     → { streamToken }
- *                     GET  /api/crossmodel/stream?streamToken=… (Bearer)
- *   ATTACH to a run:  GET  /api/crossmodel/chats/:id/stream (Bearer)
+ *                     GET  /api/digby/stream?streamToken=… (Bearer)
+ *   ATTACH to a run:  GET  /api/digby/chats/:id/stream (Bearer)
  *
  * Both stream routes authenticate via optionalAuthenticate, which checks
  * `Authorization: Bearer` FIRST (middleware/auth.ts) — pinned by
@@ -297,17 +297,17 @@ export async function sendMessageStream(
   if (params.chatId) body.chatId = params.chatId;
   if (params.uploadIds?.length) body.uploadId = params.uploadIds;
 
-  const regRes = await doFetch(`${baseUrl}/api/crossmodel/stream/register`, {
+  const regRes = await doFetch(`${baseUrl}/api/digby/stream/register`, {
     method: 'POST',
     headers: regHeaders,
     body: JSON.stringify(body),
   });
   if (!regRes.ok) {
     const text = await regRes.text().catch(() => '');
-    throw new ApiError(regRes.status, text || `Register failed with status ${regRes.status}`, '/api/crossmodel/stream/register');
+    throw new ApiError(regRes.status, text || `Register failed with status ${regRes.status}`, '/api/digby/stream/register');
   }
   const regJson = (await regRes.json()) as { streamToken?: string };
-  if (!regJson.streamToken) throw new ApiError(500, 'Register response missing streamToken', '/api/crossmodel/stream/register');
+  if (!regJson.streamToken) throw new ApiError(500, 'Register response missing streamToken', '/api/digby/stream/register');
 
   // 2. Stream (Bearer) — the register's ownership check requires the SAME
   //    authenticated identity on both legs.
@@ -317,7 +317,7 @@ export async function sendMessageStream(
 
   const stream = await openStream(
     client,
-    `/api/crossmodel/stream?streamToken=${encodeURIComponent(regJson.streamToken)}`,
+    `/api/digby/stream?streamToken=${encodeURIComponent(regJson.streamToken)}`,
     {
       onEvent: (ev, frameId) => {
         if (ev.type === 'chat-title' && !chatIdResolved) {
@@ -342,7 +342,7 @@ export function attachChatStream(
   chatId: string,
   onEvent: (ev: SseEvent) => void
 ): Promise<StreamHandle> {
-  return openStream(client, `/api/crossmodel/chats/${encodeURIComponent(chatId)}/stream`, { onEvent });
+  return openStream(client, `/api/digby/chats/${encodeURIComponent(chatId)}/stream`, { onEvent });
 }
 
 /**
@@ -356,7 +356,7 @@ export async function uploadImage(
 ): Promise<{ uploadId: string; type: string; filename: string; preview?: string; documentId?: string }> {
   const { baseUrl, doFetch } = client.transport;
   const token = await client.freshAccessToken();
-  const res = await doFetch(`${baseUrl}/api/crossmodel/upload`, {
+  const res = await doFetch(`${baseUrl}/api/digby/upload`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -366,7 +366,7 @@ export async function uploadImage(
   });
   if (!res.ok) {
     const text = await res.text().catch(() => '');
-    throw new ApiError(res.status, text || `Upload failed with status ${res.status}`, '/api/crossmodel/upload');
+    throw new ApiError(res.status, text || `Upload failed with status ${res.status}`, '/api/digby/upload');
   }
   return (await res.json()) as { uploadId: string; type: string; filename: string; preview?: string; documentId?: string };
 }

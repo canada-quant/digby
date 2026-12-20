@@ -45,7 +45,7 @@
  * To stop painting from the device, bump {@link RAIL_SEED_VERSION} (every
  * stored entry is then ignored) or revert the two call sites in page.tsx.
  */
-import type { CrossModelChat } from '@/lib/api/crossmodel';
+import type { DigbyChat } from '@/lib/api/digby';
 
 /** Bump when a kept field changes meaning — older entries are then ignored. */
 export const RAIL_SEED_VERSION = 1;
@@ -75,7 +75,7 @@ interface SeedEnvelope {
    *  fleet's own chats would flash into the rail), so a seed without it is not
    *  read. */
   filtered: boolean;
-  chats: CrossModelChat[];
+  chats: DigbyChat[];
 }
 
 function storage(): SeedStorage | null {
@@ -117,7 +117,7 @@ const isoDate = (v: unknown): v is string => str(v) && !Number.isNaN(Date.parse(
  * build cannot vouch for (wrong types, no id / title / timestamps) and for a
  * ghost-mode chat.
  */
-export function sanitizeRailRow(row: unknown): CrossModelChat | null {
+export function sanitizeRailRow(row: unknown): DigbyChat | null {
   if (!row || typeof row !== 'object') return null;
   const r = row as Record<string, unknown>;
   if (!str(r.id) || !r.id) return null;
@@ -125,10 +125,10 @@ export function sanitizeRailRow(row: unknown): CrossModelChat | null {
   if (!isoDate(r.updatedAt) || !isoDate(r.createdAt)) return null;
   if (r.ghostMode === true) return null;
   if (!str(r.mode)) return null;
-  const out: CrossModelChat = {
+  const out: DigbyChat = {
     id: r.id,
     title: r.title,
-    mode: r.mode as CrossModelChat['mode'],
+    mode: r.mode as DigbyChat['mode'],
     messages: [],
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
@@ -157,8 +157,8 @@ export function sanitizeRailRow(row: unknown): CrossModelChat | null {
   return out;
 }
 
-function sanitizeRows(rows: readonly unknown[]): CrossModelChat[] {
-  const out: CrossModelChat[] = [];
+function sanitizeRows(rows: readonly unknown[]): DigbyChat[] {
+  const out: DigbyChat[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
     const clean = sanitizeRailRow(row);
@@ -176,7 +176,7 @@ function readEnvelope(store: SeedStorage): SeedEnvelope | null {
     if (!raw) return null;
     const env = JSON.parse(raw) as Partial<SeedEnvelope> | null;
     if (!env || env.v !== RAIL_SEED_VERSION || !str(env.userId) || typeof env.at !== 'number' || !Array.isArray(env.chats)) return null;
-    return { v: env.v, userId: env.userId, at: env.at, filtered: env.filtered === true, chats: env.chats as CrossModelChat[] };
+    return { v: env.v, userId: env.userId, at: env.at, filtered: env.filtered === true, chats: env.chats as DigbyChat[] };
   } catch {
     return null;
   }
@@ -217,7 +217,7 @@ export function writeRailSeed(
 export function readRailSeed(
   userId: string | null | undefined,
   opts: { now?: number; store?: SeedStorage | null } = {},
-): CrossModelChat[] | null {
+): DigbyChat[] | null {
   const store = opts.store === undefined ? storage() : opts.store;
   if (!store || !userId) return null;
   const env = readEnvelope(store);
@@ -252,7 +252,7 @@ export function clearRailSeed(opts: { store?: SeedStorage | null } = {}): void {
  * and the row re-checked. The entry's age is NOT refreshed: a local edit must
  * not extend the life of the rows around it. A no-op when the row is not kept.
  */
-export function patchRailSeed(chatId: string, patch: Partial<CrossModelChat> | null, opts: { store?: SeedStorage | null } = {}): void {
+export function patchRailSeed(chatId: string, patch: Partial<DigbyChat> | null, opts: { store?: SeedStorage | null } = {}): void {
   const store = opts.store === undefined ? storage() : opts.store;
   if (!store || !chatId) return;
   const env = readEnvelope(store);
@@ -260,7 +260,7 @@ export function patchRailSeed(chatId: string, patch: Partial<CrossModelChat> | n
   try {
     const next = env.chats
       .map((c) => (c.id === chatId ? (patch === null ? null : sanitizeRailRow({ ...c, ...patch })) : c))
-      .filter((c): c is CrossModelChat => !!c);
+      .filter((c): c is DigbyChat => !!c);
     if (!next.length) {
       store.removeItem(RAIL_SEED_KEY);
       return;

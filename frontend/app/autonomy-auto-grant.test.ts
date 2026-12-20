@@ -25,9 +25,9 @@ import { fileURLToPath } from 'url';
 const FRONTEND_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'utf8');
 
-const DIALOG = 'app/crossmodel/components/AutonomyDialog.tsx';
+const DIALOG = 'app/digby/components/AutonomyDialog.tsx';
 const API = 'lib/api/platform.ts';
-const CHROME = 'app/crossmodel/components/FloatingChrome.tsx';
+const CHROME = 'app/digby/components/FloatingChrome.tsx';
 
 describe('1 — AutonomyDialog reflects the auto-grant honestly', () => {
   const src = read(DIALOG);
@@ -68,7 +68,7 @@ describe('2 — platform API client carries the grant source', () => {
 describe('3 — the Agent-mode control says Auto grants Autonomy automatically', () => {
   // Since 2026-10-06 the header has no menus: Agent mode lives ONLY in the
   // side panel's Settings tab (SessionSettingsSection).
-  const src = read('app/crossmodel/components/SessionSettingsSection.tsx');
+  const src = read('app/digby/components/SessionSettingsSection.tsx');
 
   it('the Auto explainer names the automatic grant + revoke-on-leave', () => {
     expect(src).toMatch(/grants this chat’s Autonomy automatically/);

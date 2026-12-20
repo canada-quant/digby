@@ -31,12 +31,12 @@ const read = (rel: string) =>
 const ROUTES: { rel: string; stickyHeader: boolean }[] = [
   { rel: './privacy/page.tsx', stickyHeader: true },
   { rel: './terms/page.tsx', stickyHeader: true },
-  { rel: './crossmodel/shared/chat/[token]/page.tsx', stickyHeader: true },
-  { rel: './crossmodel/shared/project/[token]/page.tsx', stickyHeader: true },
+  { rel: './digby/shared/chat/[token]/page.tsx', stickyHeader: true },
+  { rel: './digby/shared/project/[token]/page.tsx', stickyHeader: true },
   { rel: './help/help-doc.tsx', stickyHeader: true },
   { rel: './help/help-index.tsx', stickyHeader: true },
-  { rel: './crossmodel/files/page.tsx', stickyHeader: true },
-  { rel: './crossmodel/projects/[id]/page.tsx', stickyHeader: true },
+  { rel: './digby/files/page.tsx', stickyHeader: true },
+  { rel: './digby/projects/[id]/page.tsx', stickyHeader: true },
   // /admin adopted the banner-proof fixed viewport shell (pinned in management-shell.pins.test.ts).
 ];
 

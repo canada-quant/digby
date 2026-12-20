@@ -74,8 +74,8 @@ describe('INTERRUPT_AFFORDANCE (b54efe5d) — icon-only, but never wordless', ()
 
 describe('the send-mode pill is GONE (b54efe5d) — no sticky interrupt can be armed', () => {
   const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
-  const COMPOSER = read('../app/crossmodel/components/ChatComposer.tsx');
-  const VIEW = read('../app/crossmodel/components/CodeSessionView.tsx');
+  const COMPOSER = read('../app/digby/components/ChatComposer.tsx');
+  const VIEW = read('../app/digby/components/CodeSessionView.tsx');
 
   it('neither the composer nor its host carries the segmented control or a stored mode', () => {
     // Scoped honestly to the two files that owned the mode. The other

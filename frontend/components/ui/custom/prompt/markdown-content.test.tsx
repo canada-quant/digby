@@ -44,7 +44,7 @@ describe('MarkdownContent — inline audio links (ticket 6c050917)', () => {
   const FILE_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 
   it('a chat-file INLINE link with an audio extension renders the audio player, not an image embed or a download card', () => {
-    const html = render(`[kokoro_af_heart_all4.wav](/api/crossmodel/files/${FILE_ID}/inline)`);
+    const html = render(`[kokoro_af_heart_all4.wav](/api/digby/files/${FILE_ID}/inline)`);
     // The player's SSR placeholder mounts — the model's "play this inline" link.
     expect(html).toContain('data-audio-player="loading"');
     expect(html).toContain('aria-label="Loading kokoro_af_heart_all4.wav"');
@@ -54,32 +54,32 @@ describe('MarkdownContent — inline audio links (ticket 6c050917)', () => {
   });
 
   it('the href extension drives the route when the link text has none (the raw-URL text form)', () => {
-    const html = render(`[/api/crossmodel/files/${FILE_ID}/inline](${'/api/crossmodel/files/' + FILE_ID + '/inline'})`);
+    const html = render(`[/api/digby/files/${FILE_ID}/inline](${'/api/digby/files/' + FILE_ID + '/inline'})`);
     // The href itself ends in /inline with no extension — NOT audio-routed.
     expect(html).toContain('data-authed-file-image="loading"');
   });
 
   it('an inline link whose FILENAME label carries the audio extension routes to the player', () => {
-    const html = render(`[phonon-31m-en_Easton_all4.wav](/api/crossmodel/files/${FILE_ID}/inline)`);
+    const html = render(`[phonon-31m-en_Easton_all4.wav](/api/digby/files/${FILE_ID}/inline)`);
     expect(html).toContain('data-audio-player="loading"');
     expect(html).not.toContain('data-file-link-card');
   });
 
   it('a DOWNLOAD-route audio link stays the download card (the explicit download shape)', () => {
-    const html = render(`[clip.mp3](/api/crossmodel/files/${FILE_ID}/download)`);
+    const html = render(`[clip.mp3](/api/digby/files/${FILE_ID}/download)`);
     expect(html).toContain('data-file-link-card="chat-file"');
     expect(html).not.toContain('data-audio-player');
   });
 
   it('a non-audio inline link keeps the image embed (png untouched)', () => {
-    const html = render(`[photo.png](/api/crossmodel/files/${FILE_ID}/inline)`);
+    const html = render(`[photo.png](/api/digby/files/${FILE_ID}/inline)`);
     expect(html).toContain('data-authed-file-image="loading"');
     expect(html).not.toContain('data-audio-player');
   });
 
   it('every audio extension family routes to the player', () => {
     for (const ext of ['wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm']) {
-      const html = render(`[clip.${ext}](/api/crossmodel/files/${FILE_ID}/inline)`);
+      const html = render(`[clip.${ext}](/api/digby/files/${FILE_ID}/inline)`);
       expect(html).toContain('data-audio-player="loading"');
     }
   });

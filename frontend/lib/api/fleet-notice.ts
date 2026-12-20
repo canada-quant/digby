@@ -18,14 +18,14 @@ export interface FleetNoticeState {
 
 export const fleetNoticeApi = {
   get: async (): Promise<FleetNoticeState> => {
-    const response = await apiClient.get('/crossmodel/fleet-notice');
+    const response = await apiClient.get('/digby/fleet-notice');
     return response.data;
   },
   set: async (text: string, days: number): Promise<{ notice: FleetNotice; redacted: string[] }> => {
-    const response = await apiClient.put('/crossmodel/fleet-notice', { text, days });
+    const response = await apiClient.put('/digby/fleet-notice', { text, days });
     return response.data;
   },
   clear: async (): Promise<void> => {
-    await apiClient.delete('/crossmodel/fleet-notice');
+    await apiClient.delete('/digby/fleet-notice');
   },
 };

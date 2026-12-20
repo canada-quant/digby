@@ -4,7 +4,7 @@ const account = {
   title: 'Settings',
   sectionsAria: 'Settings categories',
 
-  // Tab names (app/crossmodel/account/page.tsx TABS). The tabs' CONTENT beyond
+  // Tab names (app/digby/account/page.tsx TABS). The tabs' CONTENT beyond
   // Profile / Appearance is the long tail (docs/I18N.md).
   tabProfile: 'Profile',
   tabMemory: 'Memory',

@@ -1,46 +1,46 @@
 /**
  * Agents (SUP-2 named agents) — API client.
  *
- *   GET    /crossmodel/named-agents                              → { agents, limit }
- *   GET    /crossmodel/named-agents/meta                         → form metadata (bounds, tool groups, colours, rule categories; models for admins)
- *   GET    /crossmodel/named-agents/activity                     → { items, nextCursor, agents }  (agentId, before, limit)
- *   POST   /crossmodel/named-agents                              → the new agent (201)
- *   GET    /crossmodel/named-agents/:id                          → one agent
- *   PATCH  /crossmodel/named-agents/:id                          → the edited agent
- *   DELETE /crossmodel/named-agents/:id                          → { archived: true }
- *   POST   /crossmodel/named-agents/:id/handoff                  → { chatId, delivery, position? } (202)
- *   POST   /crossmodel/named-agents/:id/pause | resume | stop    → the agent (stop adds { stopped })
- *   POST   /crossmodel/named-agents/:id/schedules                → the schedule (201)
- *   PATCH  /crossmodel/named-agents/:id/schedules/:scheduleId    → the schedule ({ enabled })
- *   DELETE /crossmodel/named-agents/:id/schedules/:scheduleId    → { removed: true }
- *   GET    /crossmodel/named-agents/:id/memories                 → { memories, limit }
- *   POST   /crossmodel/named-agents/:id/memories                 → { memories, limit } (201)
- *   DELETE /crossmodel/named-agents/:id/memories/:memoryId       → { deleted: true }
- *   POST   /crossmodel/named-agents/:id/memories/:memoryId/share → { shared: true }
- *   PATCH  /crossmodel/named-agents/:id/memories/:memoryId       → { memories, limit }  ({ channelShareable })
- *   GET    /crossmodel/named-agents/:id/channels                 → ChannelBindingsView (SUP-3)
- *   POST   /crossmodel/named-agents/:id/channels                 → ChannelBindingsView (201)
- *   PATCH  /crossmodel/named-agents/:id/channels/:bindingId      → ChannelBindingsView
- *   DELETE /crossmodel/named-agents/:id/channels/:bindingId      → ChannelBindingsView
- *   GET    /crossmodel/named-agents/:id/proactive                → ProactiveView (SUP-5)
- *   PUT    /crossmodel/named-agents/:id/proactive                → ProactiveView ({ enabled?, sources?, cadenceHours?, … })
- *   POST   /crossmodel/named-agents/:id/proactive/run            → { started, startedAt } (202)
- *   GET    /crossmodel/named-agents/:id/findings                 → FindingsPage (status, before, limit)
- *   PATCH  /crossmodel/named-agents/:id/findings/:findingId      → Finding ({ status, snoozeHours? })
+ *   GET    /digby/named-agents                              → { agents, limit }
+ *   GET    /digby/named-agents/meta                         → form metadata (bounds, tool groups, colours, rule categories; models for admins)
+ *   GET    /digby/named-agents/activity                     → { items, nextCursor, agents }  (agentId, before, limit)
+ *   POST   /digby/named-agents                              → the new agent (201)
+ *   GET    /digby/named-agents/:id                          → one agent
+ *   PATCH  /digby/named-agents/:id                          → the edited agent
+ *   DELETE /digby/named-agents/:id                          → { archived: true }
+ *   POST   /digby/named-agents/:id/handoff                  → { chatId, delivery, position? } (202)
+ *   POST   /digby/named-agents/:id/pause | resume | stop    → the agent (stop adds { stopped })
+ *   POST   /digby/named-agents/:id/schedules                → the schedule (201)
+ *   PATCH  /digby/named-agents/:id/schedules/:scheduleId    → the schedule ({ enabled })
+ *   DELETE /digby/named-agents/:id/schedules/:scheduleId    → { removed: true }
+ *   GET    /digby/named-agents/:id/memories                 → { memories, limit }
+ *   POST   /digby/named-agents/:id/memories                 → { memories, limit } (201)
+ *   DELETE /digby/named-agents/:id/memories/:memoryId       → { deleted: true }
+ *   POST   /digby/named-agents/:id/memories/:memoryId/share → { shared: true }
+ *   PATCH  /digby/named-agents/:id/memories/:memoryId       → { memories, limit }  ({ channelShareable })
+ *   GET    /digby/named-agents/:id/channels                 → ChannelBindingsView (SUP-3)
+ *   POST   /digby/named-agents/:id/channels                 → ChannelBindingsView (201)
+ *   PATCH  /digby/named-agents/:id/channels/:bindingId      → ChannelBindingsView
+ *   DELETE /digby/named-agents/:id/channels/:bindingId      → ChannelBindingsView
+ *   GET    /digby/named-agents/:id/proactive                → ProactiveView (SUP-5)
+ *   PUT    /digby/named-agents/:id/proactive                → ProactiveView ({ enabled?, sources?, cadenceHours?, … })
+ *   POST   /digby/named-agents/:id/proactive/run            → { started, startedAt } (202)
+ *   GET    /digby/named-agents/:id/findings                 → FindingsPage (status, before, limit)
+ *   PATCH  /digby/named-agents/:id/findings/:findingId      → Finding ({ status, snoozeHours? })
  *   SUP-6 team agents:
- *   POST   /crossmodel/named-agents/:id/thread                   → { chatId } (my conversation: the owner's home, a member's own thread)
- *   GET    /crossmodel/named-agents/:id/team                     → TeamView
- *   POST   /crossmodel/named-agents/:id/publish                  → TeamView ({ organizationId })
- *   POST   /crossmodel/named-agents/:id/unpublish                → { unpublished }
- *   PATCH  /crossmodel/named-agents/:id/team                     → TeamView ({ defaultRole?, identities?, acknowledgeOwnerAccounts? })
- *   POST   /crossmodel/named-agents/:id/team/members             → TeamView ({ identifier, role, acknowledgeManager? })
- *   PATCH  /crossmodel/named-agents/:id/team/members/:userId     → TeamView ({ role, acknowledgeManager? })
- *   DELETE /crossmodel/named-agents/:id/team/members/:userId     → TeamView
- *   GET    /crossmodel/named-agents/:id/learnings                → LearningsView (status, limit)
- *   POST   /crossmodel/named-agents/:id/learnings                → TeamLearning ({ key, value })
- *   PATCH  /crossmodel/named-agents/:id/learnings/:learningId    → TeamLearning ({ action, key?, value? })
- *   DELETE /crossmodel/named-agents/:id/learnings/:learningId    → { deleted: true }
- *   GET    /crossmodel/named-agents/:id/analytics?days=7|30      → AgentAnalytics
+ *   POST   /digby/named-agents/:id/thread                   → { chatId } (my conversation: the owner's home, a member's own thread)
+ *   GET    /digby/named-agents/:id/team                     → TeamView
+ *   POST   /digby/named-agents/:id/publish                  → TeamView ({ organizationId })
+ *   POST   /digby/named-agents/:id/unpublish                → { unpublished }
+ *   PATCH  /digby/named-agents/:id/team                     → TeamView ({ defaultRole?, identities?, acknowledgeOwnerAccounts? })
+ *   POST   /digby/named-agents/:id/team/members             → TeamView ({ identifier, role, acknowledgeManager? })
+ *   PATCH  /digby/named-agents/:id/team/members/:userId     → TeamView ({ role, acknowledgeManager? })
+ *   DELETE /digby/named-agents/:id/team/members/:userId     → TeamView
+ *   GET    /digby/named-agents/:id/learnings                → LearningsView (status, limit)
+ *   POST   /digby/named-agents/:id/learnings                → TeamLearning ({ key, value })
+ *   PATCH  /digby/named-agents/:id/learnings/:learningId    → TeamLearning ({ action, key?, value? })
+ *   DELETE /digby/named-agents/:id/learnings/:learningId    → { deleted: true }
+ *   GET    /digby/named-agents/:id/analytics?days=7|30      → AgentAnalytics
  *
  * Every route is owner-only server-side unless the agent is a SUP-6 team
  * agent: then its managers and collaborators reach it per their role (the
@@ -452,7 +452,7 @@ export interface HandoffResult {
 }
 
 const enc = encodeURIComponent;
-const base = '/crossmodel/named-agents';
+const base = '/digby/named-agents';
 
 export const namedAgentsApi = {
   list: async (): Promise<{ agents: NamedAgentSummary[]; limit: number; teamAgents?: NamedAgentSummary[]; teamNotices?: TeamAgentNotice[] }> => (await apiClient.get(base)).data.data,

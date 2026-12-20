@@ -527,7 +527,7 @@ describe('owner-armed anchor flag (ticket 6ef770a1 — owner-armed digests rende
 // attachment chips) — or absent for ordinary machine text (collapsed, as today).
 describe('ticket 390b6767 — image-bearing machine groups default expanded (hasImage)', () => {
   const IMG_ID = 'd05b1ace-1111-2222-3333-444455556666';
-  const IMG_MD = `![qwen_v1_test.png](/api/crossmodel/files/${IMG_ID}/inline)`;
+  const IMG_MD = `![qwen_v1_test.png](/api/digby/files/${IMG_ID}/inline)`;
 
   it('an assistant-machine delivery note carrying a markdown inline image flags its group (hasImage)', () => {
     const its = items([wake('w1'), row('a1', 'assistant', `Test image delivered:\n\n${IMG_MD}`)]);
@@ -537,12 +537,12 @@ describe('ticket 390b6767 — image-bearing machine groups default expanded (has
   });
 
   it('the BARE inline-route link form (promoted to an image by the markdown layer) flags the group too', () => {
-    const its = items([wake('w1'), row('a1', 'assistant', `Image: [qwen_v1_test.png](/api/crossmodel/files/${IMG_ID}/inline)`)]);
+    const its = items([wake('w1'), row('a1', 'assistant', `Image: [qwen_v1_test.png](/api/digby/files/${IMG_ID}/inline)`)]);
     expect(groupsOf(its)[0].hasImage).toBe(true);
   });
 
   it('a GENERATED-file inline route (delivered generated image) flags the group as well', () => {
-    const its = items([wake('w1'), row('a1', 'assistant', `![render](/api/crossmodel/generated-files/${IMG_ID}/inline)`)]);
+    const its = items([wake('w1'), row('a1', 'assistant', `![render](/api/digby/generated-files/${IMG_ID}/inline)`)]);
     expect(groupsOf(its)[0].hasImage).toBe(true);
   });
 
@@ -572,12 +572,12 @@ describe('ticket 390b6767 — image-bearing machine groups default expanded (has
   });
 
   it('regression: a /download link is NOT an inline image (a download card is not a rendered embed)', () => {
-    const its = items([wake('w1'), row('a1', 'assistant', `[report](/api/crossmodel/files/${IMG_ID}/download)`), row('a2', 'assistant', `[doc](/api/crossmodel/generated-files/${IMG_ID}/download)`)]);
+    const its = items([wake('w1'), row('a1', 'assistant', `[report](/api/digby/files/${IMG_ID}/download)`), row('a2', 'assistant', `[doc](/api/digby/generated-files/${IMG_ID}/download)`)]);
     expect(groupsOf(its)[0].hasImage).toBeUndefined();
   });
 
   it('an 8-char display prefix or a non-UUID id does NOT match (the pill must not flip on prose)', () => {
-    const its = items([wake('w1'), row('a1', 'assistant', '![img](/api/crossmodel/files/d05b1ace/inline)'), row('a2', 'assistant', 'see file d05b1ace inline')]);
+    const its = items([wake('w1'), row('a1', 'assistant', '![img](/api/digby/files/d05b1ace/inline)'), row('a2', 'assistant', 'see file d05b1ace inline')]);
     expect(groupsOf(its)[0].hasImage).toBeUndefined();
   });
 
@@ -616,8 +616,8 @@ describe('ticket 390b6767 — image-bearing machine groups default expanded (has
 
   it('rowCarriesInlineImage unit pins: route shapes and their near-misses', () => {
     expect(rowCarriesInlineImage({ content: IMG_MD })).toBe(true);
-    expect(rowCarriesInlineImage({ content: `[x](/api/crossmodel/files/${IMG_ID}/inline)` })).toBe(true);
-    expect(rowCarriesInlineImage({ content: `[x](/api/crossmodel/files/${IMG_ID}/inline/)` })).toBe(true); // trailing slash
+    expect(rowCarriesInlineImage({ content: `[x](/api/digby/files/${IMG_ID}/inline)` })).toBe(true);
+    expect(rowCarriesInlineImage({ content: `[x](/api/digby/files/${IMG_ID}/inline/)` })).toBe(true); // trailing slash
     expect(rowCarriesInlineImage({ content: 'plain text' })).toBe(false);
     expect(rowCarriesInlineImage({ content: null })).toBe(false);
     expect(rowCarriesInlineImage({})).toBe(false);
@@ -693,7 +693,7 @@ describe('owner-digest exemption (ticket 77c3a7e9 — the digest answer never fo
 
   it('interaction with hasImage (390b6767): an image-bearing digest row is a VISIBLE row — no group, no hasImage flag, no double-fire', () => {
     const IMG_ID = 'd05b1ace-1111-2222-3333-444455556666';
-    const IMG_MD = `![qwen_v1_test.png](/api/crossmodel/files/${IMG_ID}/inline)`;
+    const IMG_MD = `![qwen_v1_test.png](/api/digby/files/${IMG_ID}/inline)`;
     const its = ditems([
       wake('w1'),
       drow('d1', `Digest with an image:\n\n${IMG_MD}`, { origin: 'schedule', kind: 'owner_digest', carriesImage: true }),

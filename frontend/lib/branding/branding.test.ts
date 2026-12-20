@@ -226,18 +226,18 @@ describe('branding manifest route — operator values on the shipped base', () =
 describe('branding — the surfaces are wired to the core (no re-hardcoding)', () => {
   const surfaces: [string, string][] = [
     ['app/layout.tsx', 'brandingFromEnv'],
-    ['app/crossmodel/layout.tsx', 'brandingFromEnv'],
+    ['app/digby/layout.tsx', 'brandingFromEnv'],
     ['app/privacy/page.tsx', 'brandingFromEnv'],
     ['app/terms/page.tsx', 'brandingFromEnv'],
-    ['app/crossmodel/shared/layout.tsx', 'brandingFromEnv'],
+    ['app/digby/shared/layout.tsx', 'brandingFromEnv'],
     ['app/login/page.tsx', 'useBranding'],
     ['app/error.tsx', 'useBranding'],
-    ['app/crossmodel/page.tsx', 'useBranding'],
-    ['app/crossmodel/components/rail-parts.tsx', 'useBranding'],
-    ['app/crossmodel/shared/chat/[token]/page.tsx', 'useBranding'],
-    ['app/crossmodel/shared/project/[token]/page.tsx', 'useBranding'],
-    ['app/crossmodel/components/LiveRunStatus.tsx', 'useBranding'],
-    ['app/crossmodel/components/InAppBrowser.tsx', 'useBranding'],
+    ['app/digby/page.tsx', 'useBranding'],
+    ['app/digby/components/rail-parts.tsx', 'useBranding'],
+    ['app/digby/shared/chat/[token]/page.tsx', 'useBranding'],
+    ['app/digby/shared/project/[token]/page.tsx', 'useBranding'],
+    ['app/digby/components/LiveRunStatus.tsx', 'useBranding'],
+    ['app/digby/components/InAppBrowser.tsx', 'useBranding'],
     ['src/components/PWAInstallPrompt.tsx', 'useBranding'],
   ];
 
@@ -263,7 +263,7 @@ describe('branding — the surfaces are wired to the core (no re-hardcoding)', (
 
   it('the static PWA manifest keeps its pinned identity (installed-app id)', () => {
     const manifest = JSON.parse(read('public/manifest.json'));
-    expect(manifest.id).toBe('/crossmodel');
+    expect(manifest.id).toBe('/digby');
     expect(manifest.name).toBe('Digby');
   });
 });
