@@ -20,8 +20,12 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { redactInboundSecrets } from '../platform/secret-scan';
 import { ownedProjectIds } from './memory-access';
-import { guardCreateIndexSql, guardCreateTableSql } from './ddl-guard';
-import { stripNulBytes } from './text-utils';
+import { guardCreateIndexSql, guardCreateTableSql, PG_INDEX_EXISTS_SQL } from './ddl-guard';
+import { sanitizeUserFactLine } from './user-facts-sanitize';
+import {
+  broadcastMemoryCacheInvalidation,
+  registerMemoryCacheInvalidationListener,
+} from './memory-cache-sync';
 
 export type GraphScopeType = 'project' | 'user';
 
@@ -214,6 +218,9 @@ async function ensureGraphTables(): Promise<void> {
           'digby_memory_edges', 'digby_kg_edge_obj_idx',
           `CREATE INDEX IF NOT EXISTS digby_kg_edge_obj_idx ON digby_memory_edges (object_id, valid_to)`,
         ));
+        if (process.env.NODE_ENV !== 'test') {
+          void ensureGraphConcurrentIndexes().catch(() => undefined);
+        }
       } catch (err: any) {
         // Concurrent boot race on CREATE TABLE IF NOT EXISTS can hit pg_type_typname_nsp_index.
         // Verify both tables actually exist before giving up.
@@ -230,6 +237,47 @@ async function ensureGraphTables(): Promise<void> {
     });
   }
   return graphTablesReady;
+}
+
+/**
+ * Zero-lock concurrent GIN indexes for fast KG entity linking:
+ *   1. `digby_kg_ent_aliases_gin_idx` accelerates `aliases && $2::text[]`
+ *   2. `digby_kg_ent_norm_trgm_idx` (`pg_trgm`) accelerates POSIX regex
+ *      entity matching (`normalized_name ~* rx`) without full-user scans.
+ * Probes pg_indexes read-only first so already-indexed instances take 0 locks.
+ * Never throws (fail-open on minimal Postgres instances without pg_trgm).
+ */
+export async function ensureGraphConcurrentIndexes(): Promise<{ aliasesCreated: boolean; trgmCreated: boolean }> {
+  let aliasesCreated = false;
+  let trgmCreated = false;
+  try {
+    const hasAliasesGin = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+      PG_INDEX_EXISTS_SQL, 'digby_memory_entities', 'digby_kg_ent_aliases_gin_idx',
+    ).catch(() => []);
+    if (!(Array.isArray(hasAliasesGin) && hasAliasesGin.length > 0)) {
+      await prisma.$executeRawUnsafe(
+        `CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_kg_ent_aliases_gin_idx ON digby_memory_entities USING gin (aliases)`,
+      );
+      aliasesCreated = true;
+    }
+  } catch (err: any) {
+    logger.debug(`knowledge-graph: aliases GIN build skipped (non-fatal): ${err?.message ?? err}`);
+  }
+  try {
+    const hasTrgmIdx = await prisma.$queryRawUnsafe<Array<{ ok: number }>>(
+      PG_INDEX_EXISTS_SQL, 'digby_memory_entities', 'digby_kg_ent_norm_trgm_idx',
+    ).catch(() => []);
+    if (!(Array.isArray(hasTrgmIdx) && hasTrgmIdx.length > 0)) {
+      await prisma.$executeRawUnsafe(`CREATE EXTENSION IF NOT EXISTS pg_trgm`).catch(() => undefined);
+      await prisma.$executeRawUnsafe(
+        `CREATE INDEX CONCURRENTLY IF NOT EXISTS digby_kg_ent_norm_trgm_idx ON digby_memory_entities USING gin (normalized_name gin_trgm_ops)`,
+      );
+      trgmCreated = true;
+    }
+  } catch (err: any) {
+    logger.debug(`knowledge-graph: pg_trgm GIN build skipped (non-fatal): ${err?.message ?? err}`);
+  }
+  return { aliasesCreated, trgmCreated };
 }
 
 // ── Top-Entity Cache (60s TTL for Memory TOC) ────────────────────────────────
@@ -253,10 +301,18 @@ function setTopEntityCache(cacheKey: string, entities: Array<{ name: string; typ
   topEntityCache.set(cacheKey, { at: now, entities });
 }
 
-function invalidateTopEntityCache(userId: string): void {
+function invalidateLocalTopEntityCache(userId: string): void {
   for (const key of topEntityCache.keys()) {
     if (key.startsWith(`${userId}:`)) topEntityCache.delete(key);
   }
+}
+
+registerMemoryCacheInvalidationListener('kg_top', invalidateLocalTopEntityCache);
+
+function invalidateTopEntityCache(userId: string): void {
+  if (!userId) return;
+  invalidateLocalTopEntityCache(userId);
+  broadcastMemoryCacheInvalidation('kg_top', userId);
 }
 
 // ── Upsert Entities & Bi-Temporal Edges ──────────────────────────────────────
@@ -269,7 +325,7 @@ async function upsertEntityRow(params: {
   entityType?: string | null;
   aliases?: string[];
 }): Promise<string | null> {
-  const canonical = stripNulBytes(String(params.canonicalName || '')).trim().slice(0, 140);
+  const canonical = sanitizeUserFactLine(params.canonicalName).slice(0, 140);
   const normalized = normalizeEntityName(canonical);
   if (!canonical || normalized.length < 2) return null;
   if (isLowValueGraphEntityName(canonical)) return null;
@@ -277,7 +333,7 @@ async function upsertEntityRow(params: {
 
   const entityType = normalizeEntityType(params.entityType);
   const cleanAliases = (params.aliases || [])
-    .map((a) => normalizeEntityName(stripNulBytes(String(a || ''))))
+    .map((a) => normalizeEntityName(sanitizeUserFactLine(a).slice(0, 140)))
     .filter((a) => a.length >= 2 && a !== normalized)
     .slice(0, 8);
   const id = `ent_${crypto.randomBytes(8).toString('hex')}`;
@@ -325,15 +381,14 @@ export async function upsertGraphTriples(params: {
   let rejectedSecrets = 0;
 
   for (const raw of triples.slice(0, 12)) {
-    const subject = stripNulBytes(String(raw?.subject || '')).trim();
-    const object = stripNulBytes(String(raw?.object || '')).trim();
-    const predicate = normalizePredicate(stripNulBytes(String(raw?.predicate || '')));
+    const subject = sanitizeUserFactLine(raw?.subject).slice(0, 140);
+    const object = sanitizeUserFactLine(raw?.object).slice(0, 140);
+    const predicate = normalizePredicate(sanitizeUserFactLine(raw?.predicate).slice(0, 80));
     if (subject.length < 2 || object.length < 1 || !predicate) continue;
 
-    const factText = stripNulBytes(String(raw?.factText || `${subject} ${predicate.replace(/_/g, ' ')} ${object}`))
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 320);
+    const factText = sanitizeUserFactLine(
+      raw?.factText || `${subject} ${predicate.replace(/_/g, ' ')} ${object}`,
+    ).slice(0, 320);
 
     if (
       graphTextContainsSecret(subject) ||
@@ -1046,74 +1101,113 @@ Return ONLY a JSON array (or [] if none). Each item:
 // ── Sleep-Time Hygiene (Phase 4 SOTA — Rejection Scrub + Ephemeral Prune) ────
 
 /**
- * Wave-10 P1-5: Hard-delete active/historical edges and orphaned `user`-scope
- * entities matching any of the user's rejected/forgotten keywords (including
- * object entities joined via `object_id`). Strictly scoped to `userId`.
+ * Build a Postgres POSIX regex pattern for a rejection keyword.
+ * Uses word boundaries (`\y...\y`) for Latin/ASCII alphanumeric tokens so short
+ * words like `cat` or `art` never collaterally purge `category` or `party`,
+ * while matching non-Latin space-less scripts (CJK/Thai/etc.) verbatim. Pure.
+ */
+export function buildPgKeywordRegex(keyword: string): string {
+  const k = String(keyword ?? '').trim().toLowerCase();
+  if (!k) return '';
+  const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const startsAsciiWord = /^[a-z0-9]/.test(k);
+  const endsAsciiWord = /[a-z0-9]$/.test(k);
+  const pluralTail = /^[a-z]{4,}$/.test(k) && !k.endsWith('s') ? 's?' : '';
+  return `${startsAsciiWord ? '\\y' : ''}${escaped}${pluralTail}${endsAsciiWord ? '\\y' : ''}`;
+}
+
+/**
+ * Hard-delete active/historical edges and orphaned `user`-scope or edge-linked
+ * `project`-scope entities matching any of the user's rejected/forgotten
+ * keywords using word-boundary POSIX regex matching (never naive substring
+ * `STRPOS`, which collaterally deleted unrelated words). Strictly scoped to `userId`.
  */
 export async function purgeRejectedGraphEntities(
   userId: string,
-  rejectionKeywords: Set<string>,
+  rejectionKeywords: Set<string> | ReadonlyArray<string>,
 ): Promise<{ expiredEdges: number; deletedEntities: number }> {
-  if (!userId || !rejectionKeywords || rejectionKeywords.size === 0) {
+  if (!userId || !rejectionKeywords) {
     return { expiredEdges: 0, deletedEntities: 0 };
   }
   try {
     await ensureGraphTables();
-    const keywords = Array.from(rejectionKeywords)
+    const patterns = Array.from(rejectionKeywords)
       .map((kw) => kw.trim().toLowerCase())
       .filter((kw) => kw.length >= 3)
-      .slice(0, 40);
-    if (!keywords.length) return { expiredEdges: 0, deletedEntities: 0 };
+      .slice(0, 40)
+      .map(buildPgKeywordRegex)
+      .filter(Boolean);
+    if (!patterns.length) return { expiredEdges: 0, deletedEntities: 0 };
 
-    const deletedEdges = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
+    const deletedEdges = await prisma.$queryRawUnsafe<Array<{ id: string; subject_id?: string | null; object_id?: string | null }>>(
       `DELETE FROM digby_memory_edges e
        WHERE e.user_id = $1
          AND (
            EXISTS (
-             SELECT 1 FROM unnest($2::text[]) AS kw
-             WHERE STRPOS(LOWER(e.fact_text), kw) > 0
-                OR STRPOS(LOWER(COALESCE(e.object_literal, '')), kw) > 0
+             SELECT 1 FROM unnest($2::text[]) AS pat
+             WHERE LOWER(e.fact_text) ~ pat
+                OR LOWER(COALESCE(e.object_literal, '')) ~ pat
            )
            OR EXISTS (
              SELECT 1 FROM digby_memory_entities s
              WHERE s.id = e.subject_id AND s.user_id = $1
                AND EXISTS (
-                 SELECT 1 FROM unnest($2::text[]) AS kw
-                 WHERE STRPOS(LOWER(s.canonical_name), kw) > 0
+                 SELECT 1 FROM unnest($2::text[]) AS pat
+                 WHERE LOWER(s.canonical_name) ~ pat
                )
            )
            OR EXISTS (
              SELECT 1 FROM digby_memory_entities o
              WHERE o.id = e.object_id AND o.user_id = $1
                AND EXISTS (
-                 SELECT 1 FROM unnest($2::text[]) AS kw
-                 WHERE STRPOS(LOWER(o.canonical_name), kw) > 0
+                 SELECT 1 FROM unnest($2::text[]) AS pat
+                 WHERE LOWER(o.canonical_name) ~ pat
                )
            )
          )
-       RETURNING e.id`,
+       RETURNING e.id, e.subject_id, e.object_id`,
       userId,
-      keywords,
+      patterns,
     );
+
+    const touchedEntityIds = Array.from(new Set(
+      (Array.isArray(deletedEdges) ? deletedEdges : [])
+        .flatMap((e) => [e?.subject_id, e?.object_id])
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ));
 
     const deleted = await prisma.$queryRawUnsafe<Array<{ id: string }>>(
       `DELETE FROM digby_memory_entities ent
        WHERE ent.user_id = $1
-         AND ent.scope_type = 'user'
          AND (
-           EXISTS (
-             SELECT 1 FROM unnest($2::text[]) AS kw
-             WHERE STRPOS(LOWER(ent.canonical_name), kw) > 0
+           (
+             ent.scope_type = 'user'
+             AND (
+               EXISTS (
+                 SELECT 1 FROM unnest($2::text[]) AS pat
+                 WHERE LOWER(ent.canonical_name) ~ pat
+               )
+               OR NOT EXISTS (
+                 SELECT 1 FROM digby_memory_edges ed
+                 WHERE ed.user_id = ent.user_id
+                   AND (ed.subject_id = ent.id OR ed.object_id = ent.id)
+               )
+             )
            )
-           OR NOT EXISTS (
-             SELECT 1 FROM digby_memory_edges ed
-             WHERE ed.user_id = ent.user_id
-               AND (ed.subject_id = ent.id OR ed.object_id = ent.id)
+           OR (
+             ent.scope_type = 'project'
+             AND ent.id = ANY($3::text[])
+             AND NOT EXISTS (
+               SELECT 1 FROM digby_memory_edges ed
+               WHERE ed.user_id = ent.user_id
+                 AND (ed.subject_id = ent.id OR ed.object_id = ent.id)
+             )
            )
          )
        RETURNING ent.id`,
       userId,
-      keywords,
+      patterns,
+      touchedEntityIds,
     );
 
     if (deletedEdges.length > 0 || deleted.length > 0) {

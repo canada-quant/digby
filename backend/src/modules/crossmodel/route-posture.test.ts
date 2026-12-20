@@ -229,6 +229,7 @@ jest.mock('./memory/memory-studio.controller', () => {
     patchLearningHandler: ok,
     getWritingStyleHandler: ok,
     putWritingStyleHandler: ok,
+    getFactHistoryHandler: ok,
   };
 });
 
@@ -650,6 +651,7 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['PATCH', '/api/crossmodel/memory-studio/learnings/lrn_1234567890ab', { status: 'active' }],
     ['GET', '/api/crossmodel/memory-studio/style'],
     ['PUT', '/api/crossmodel/memory-studio/style', { tone: 'direct', signOff: 'Thanks,' }],
+    ['GET', '/api/crossmodel/memory-studio/facts/history?key=location'],
   ];
 
   it('memory studio (G14): 401 without a token, 403 for a child, 200 for an adult', async () => {

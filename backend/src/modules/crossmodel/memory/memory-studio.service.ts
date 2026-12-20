@@ -27,7 +27,53 @@ import {
   type SaveWritingStyleInput,
   type WritingStyleProfile,
 } from './writing-style-calibration';
+import { getFactHistory, type FactVersionRow } from './fact-versions';
 import { invalidateMemoryTocCacheForUser } from './memory-toc.service';
+
+export interface StudioFactVersion {
+  id: string;
+  key: string;
+  value: string;
+  source: string;
+  sourceChatId: string | null;
+  validFrom: string;
+  validTo: string | null;
+  endedReason: string | null;
+  replacedBy: string | null;
+  createdAt: string;
+}
+
+export interface StudioFactHistoryResult {
+  key: string | null;
+  versions: StudioFactVersion[];
+}
+
+const HIDDEN_FACT_KEYS = new Set(['persona', 'persona_label', '__contextState']);
+
+function isHiddenFactKey(key: string): boolean {
+  return key.startsWith('__') || HIDDEN_FACT_KEYS.has(key);
+}
+
+function toIsoDate(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function toStudioFactVersion(row: FactVersionRow): StudioFactVersion {
+  return {
+    id: String(row.id),
+    key: String(row.key),
+    value: String(row.value ?? ''),
+    source: String(row.source ?? ''),
+    sourceChatId: row.sourceChatId ?? null,
+    validFrom: toIsoDate(row.validFrom) ?? new Date(0).toISOString(),
+    validTo: toIsoDate(row.validTo),
+    endedReason: row.endedReason ?? null,
+    replacedBy: row.replacedBy ?? null,
+    createdAt: toIsoDate(row.createdAt) ?? toIsoDate(row.validFrom) ?? new Date(0).toISOString(),
+  };
+}
 
 export type StudioLearningStatus = 'proposed' | 'active' | 'archived';
 
@@ -263,4 +309,19 @@ export async function putStudioWritingStyle(
     throw new AppError(400, res.message);
   }
   return res.profile;
+}
+
+export async function getStudioFactHistory(
+  userId: string,
+  opts: { key?: string; limit?: number } = {},
+): Promise<StudioFactHistoryResult> {
+  const normalizedKey = typeof opts.key === 'string' && opts.key.trim() ? opts.key.trim() : null;
+  if (normalizedKey && isHiddenFactKey(normalizedKey)) {
+    return { key: normalizedKey, versions: [] };
+  }
+  const rows = await getFactHistory(userId, normalizedKey ?? undefined, opts.limit ?? 50);
+  const versions = rows
+    .filter((r) => typeof r?.key === 'string' && !isHiddenFactKey(r.key))
+    .map(toStudioFactVersion);
+  return { key: normalizedKey, versions };
 }

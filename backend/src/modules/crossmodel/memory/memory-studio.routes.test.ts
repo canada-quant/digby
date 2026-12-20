@@ -14,6 +14,7 @@ const nsKey = (ns: string[], key: string) => `${ns.join(':')}::${key}`;
 const executeRawMock = jest.fn<any, any[]>(async () => 0);
 const queryRawMock = jest.fn<any, any[]>(async () => []);
 const projectFindManyMock = jest.fn<any, any[]>(async () => []);
+const factVersionFindManyMock = jest.fn<any, any[]>(async () => []);
 
 jest.mock('../../../utils/jwt', () => ({ verifyAccessToken: jest.fn() }));
 jest.mock('../../../utils/logger', () => ({
@@ -27,6 +28,9 @@ jest.mock('../../../config/database', () => ({
     $queryRawUnsafe: queryRawMock,
     crossModelProject: {
       findMany: projectFindManyMock,
+    },
+    userMemoryFactVersion: {
+      findMany: factVersionFindManyMock,
     },
   },
 }));
@@ -99,6 +103,7 @@ beforeEach(() => {
   clearProceduralLearningsCache();
   clearWritingStyleCache();
   projectFindManyMock.mockResolvedValue([]);
+  factVersionFindManyMock.mockResolvedValue([]);
   queryRawMock.mockResolvedValue([]);
   executeRawMock.mockResolvedValue(0);
 
@@ -129,6 +134,7 @@ describe('Memory Studio — Auth & Child Guard', () => {
       ['PATCH', '/api/crossmodel/memory-studio/learnings/lrn_12345678', { status: 'active' }],
       ['GET', '/api/crossmodel/memory-studio/style'],
       ['PUT', '/api/crossmodel/memory-studio/style', { tone: 'direct' }],
+      ['GET', '/api/crossmodel/memory-studio/facts/history?key=location'],
     ];
     for (const [method, path, body] of cases) {
       expect((await api(method, path, { body })).status).toBe(401);
@@ -362,5 +368,58 @@ describe('Memory Studio — Writing Style endpoints', () => {
       body: { tone: 'direct', unexpected: true },
     });
     expect(badField.status).toBe(400);
+  });
+});
+
+describe('Memory Studio — Bi-temporal Fact History endpoint', () => {
+  it('returns serialized fact version history scoped to req.user.id and hides internal bookkeeping keys', async () => {
+    factVersionFindManyMock.mockResolvedValueOnce([
+      {
+        id: 'fv_2',
+        key: 'location',
+        value: 'Victoria, BC',
+        source: 'turn',
+        sourceChatId: 'chat_2',
+        validFrom: new Date('2026-12-01T12:00:00Z'),
+        validTo: null,
+        endedReason: null,
+        replacedBy: null,
+        createdAt: new Date('2026-12-01T12:00:00Z'),
+      },
+      {
+        id: 'fv_1',
+        key: 'location',
+        value: 'Toronto, ON',
+        source: 'api',
+        sourceChatId: null,
+        validFrom: new Date('2026-06-01T10:00:00Z'),
+        validTo: new Date('2026-12-01T12:00:00Z'),
+        endedReason: 'replaced',
+        replacedBy: 'Victoria, BC',
+        createdAt: new Date('2026-06-01T10:00:00Z'),
+      },
+    ]);
+
+    const res = await api('GET', '/api/crossmodel/memory-studio/facts/history?key=location&limit=10', {
+      token: 'alice-token',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.success).toBe(true);
+    expect(body.data.key).toBe('location');
+    expect(body.data.versions).toHaveLength(2);
+    expect(body.data.versions[0]).toMatchObject({ id: 'fv_2', value: 'Victoria, BC', validTo: null });
+    expect(body.data.versions[1]).toMatchObject({ id: 'fv_1', value: 'Toronto, ON', endedReason: 'replaced' });
+    expect(factVersionFindManyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { userId: 'u-alice', key: 'location' }, take: 10 }),
+    );
+
+    factVersionFindManyMock.mockClear();
+    const hiddenRes = await api('GET', '/api/crossmodel/memory-studio/facts/history?key=__rejections', {
+      token: 'alice-token',
+    });
+    expect(hiddenRes.status).toBe(200);
+    expect(((await hiddenRes.json()) as any).data.versions).toEqual([]);
+    expect(factVersionFindManyMock).not.toHaveBeenCalled();
   });
 });

@@ -12,6 +12,7 @@ import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import {
   expireKnowledgeGraphEdgeHandler,
+  getFactHistoryHandler,
   getKnowledgeGraphHandler,
   getWritingStyleHandler,
   listLearningsHandler,
@@ -98,6 +99,13 @@ export const putWritingStyleSchema = z.object({
     .strict(),
 });
 
+export const factHistorySchema = z.object({
+  query: z.object({
+    key: z.string().trim().max(512).refine(NO_NUL, 'Invalid fact key').optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+  }),
+});
+
 const router = Router();
 
 // GET /memory-studio/knowledge-graph — List the caller's bi-temporal knowledge-graph entities & edges (optional ?q= search)
@@ -117,5 +125,8 @@ router.get('/memory-studio/style', rejectChild, getWritingStyleHandler);
 
 // PUT /memory-studio/style — Save the caller's Writing Style profile and promote or dismiss learned signals
 router.put('/memory-studio/style', rejectChild, validate(putWritingStyleSchema), putWritingStyleHandler);
+
+// GET /memory-studio/facts/history — Read bi-temporal version history for the caller's memory facts (optional ?key= filter)
+router.get('/memory-studio/facts/history', rejectChild, validate(factHistorySchema), getFactHistoryHandler);
 
 export default router;

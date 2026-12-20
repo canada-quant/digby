@@ -19,6 +19,10 @@ import { listTopScopeEntities } from './knowledge-graph.service';
 import { listProceduralLearnings } from './procedural-learnings.service';
 import { filterCrossProjectEnabledIds } from './memory-access';
 import { stripPgUnsafe } from './text-utils';
+import {
+  broadcastMemoryCacheInvalidation,
+  registerMemoryCacheInvalidationListener,
+} from './memory-cache-sync';
 
 const TOC_CACHE_TTL_MS = 60_000;
 const TOC_CACHE_MAX_ENTRIES = 500;
@@ -51,14 +55,22 @@ export function __clearMemoryTocCacheForTests(): void {
   userEpochs.clear();
 }
 
-/** Invalidate all cached Tier-0 Memory TOC entries for one user (after fact/KG forget or Studio edits). */
-export function invalidateMemoryTocCacheForUser(userId: string): void {
+function invalidateLocalTocForUser(userId: string): void {
   if (!userId) return;
   bumpUserEpoch(userId);
   const prefix = `${userId}:`;
   for (const key of tocCache.keys()) {
     if (key.startsWith(prefix)) tocCache.delete(key);
   }
+}
+
+registerMemoryCacheInvalidationListener('toc', invalidateLocalTocForUser);
+
+/** Invalidate all cached Tier-0 Memory TOC entries for one user (after fact/KG forget or Studio edits). */
+export function invalidateMemoryTocCacheForUser(userId: string): void {
+  if (!userId) return;
+  invalidateLocalTocForUser(userId);
+  broadcastMemoryCacheInvalidation('toc', userId);
 }
 
 function sanitizeManifestLabel(raw: string, fallback = 'Untitled', maxChars = 120): string {

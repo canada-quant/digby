@@ -34,6 +34,10 @@ export const SOURCE = 'memory-embed-backfill';
 export const MEMORY_EMBED_BACKFILL_DISABLED_ENV = 'MEMORY_EMBED_BACKFILL_DISABLED';
 
 export const BACKFILL_BATCH_SIZE_DEFAULT = 50;
+/** Phase 3: embed up to 10 rows per HTTP request (10× fewer calls), with
+ *  automatic per-row isolation on non-429 batch failures so a single poison
+ *  row never stalls its siblings. */
+export const BACKFILL_SUB_BATCH_SIZE = 10;
 /** Max age of a NULL row the cron will repair (2026-11-01 transport incident).
  *
  *  This was 7 days, and the 7-day window is why the repair never converged: the
@@ -174,56 +178,99 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
   // instead of only being a number in `failed`.
   let lastFailureAbort: EmbedAbort | null = null;
   let lastFailureLeg: string | null = null;
-  // Wave-9 F5: hoist authoritative embed target resolution out of the per-row loop.
+  // Wave-9 F5: hoist authoritative embed target resolution out of the row loop.
+  // Phase 3: process rows in sub-batches of BACKFILL_SUB_BATCH_SIZE (10) per
+  // HTTP request with automatic per-row poison-input isolation on non-429 batch
+  // failures (10× fewer round-trips while keeping 429 fast-stop & per-row cooldowns).
   let targetSpec: string | null = null;
-  for (const r of eligible) {
-    // Tick deadline (round-1 F2): stop before the cron lease (10 min) lapses;
-    // the remaining rows ride the next tick. Measured as REAL elapsed time
-    // from tick start (not the injected `now`, which tests pin for the SQL
-    // cutoffs) — a production tick lives on the wall clock.
-    if (Date.now() - tickStartMs > tickDeadlineMs) { deadlineStopped++; continue; }
-    // Mirror memStore: the title is embedded WITH the content (the distilled
-    // one-liner carries the searchable vocabulary).
+  let rateLimitedStop = false;
+
+  const embedOneRow = async (r: BackfillRow): Promise<'ok' | 'rate_limited' | 'failed'> => {
     const text = r.title ? `${r.title}\n${r.content}` : r.content;
     try {
-      // PINNED target, not the seat (2026-11-01): the repair must write into
-      // the space the corpus lives in, and it must keep working while the
-      // embeddings SEAT is the thing that is broken. embedTexts() follows the
-      // seat, so during the incident every repair row burned its timeout on
-      // the hanging route and the cron could never converge.
       if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
       const [vec] = await embedTextsForSpec(targetSpec, [text], { timeoutMs: BACKFILL_EMBED_TIMEOUT_MS, bucket: 'backfill' });
       if (!Array.isArray(vec) || !vec.length) throw new Error('provider returned no vector');
-      const updated = await prisma.$executeRawUnsafe(
+      await prisma.$executeRawUnsafe(
         `UPDATE digby_memory SET embedding = $2::vector WHERE id = $1 AND embedding IS NULL`,
         r.id, `[${vec.join(',')}]`,
       );
-      if (updated > 0) { embedded++; continue; }
-      // Zero rows updated: another writer filled it first — that is a success.
       embedded++;
+      return 'ok';
     } catch (err: any) {
       failed++;
       const cause = describeEmbedFailure(err);
       lastFailureAbort = cause.abort;
       lastFailureLeg = cause.leg;
       if (embedFailureRateLimited(cause)) {
-        // The provider is THROTTLING (round-2 follow-up 4): per-row calls
-        // inside a throttle window all 429 — burning the rest of the batch
-        // only feeds the throttle we are here to repair. Stop the row loop;
-        // every remaining row retries on the next tick (15 min), same
-        // reasoning as the in-call backoff in embed-failure.ts.
-        // Wave-9 F5: `eligible` already excluded `cooled`, so never subtract
-        // `cooled` a second time (which yielded negative deadlineStopped).
+        return 'rate_limited';
+      }
+      if (embedFailureRetryable(cause)) {
+        rejectCooldown.set(r.id, now.getTime() + BACKFILL_REJECT_COOLDOWN_MS_DEFAULT);
+      }
+      logger.debug(`${SOURCE}: row ${r.id} re-embed failed (non-fatal): ${cause.kind}${cause.status !== null ? ` HTTP ${cause.status}` : ''} (${cause.message})`);
+      return 'failed';
+    }
+  };
+
+  for (let start = 0; start < eligible.length; start += BACKFILL_SUB_BATCH_SIZE) {
+    if (Date.now() - tickStartMs > tickDeadlineMs) {
+      deadlineStopped += eligible.length - start;
+      break;
+    }
+    const group = eligible.slice(start, start + BACKFILL_SUB_BATCH_SIZE);
+    if (group.length === 1) {
+      const st = await embedOneRow(group[0]);
+      if (st === 'rate_limited') {
+        rateLimitedStop = true;
         deadlineStopped += Math.max(0, eligible.length - (embedded + failed + deadlineStopped));
         logger.debug(`${SOURCE}: provider throttling (429) — tick stopped after ${embedded} embedded / ${failed} failed; remaining rows ride the next tick`);
         break;
       }
-      if (embedFailureRetryable(cause)) {
-        // A provider REJECTION is (almost certainly) permanent for this input —
-        // cool the row down instead of re-burning a call every tick.
-        rejectCooldown.set(r.id, now.getTime() + BACKFILL_REJECT_COOLDOWN_MS_DEFAULT);
+      continue;
+    }
+    const texts = group.map((r) => (r.title ? `${r.title}\n${r.content}` : r.content));
+    try {
+      if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
+      const vecs = await embedTextsForSpec(targetSpec, texts, { timeoutMs: BACKFILL_EMBED_TIMEOUT_MS, bucket: 'backfill' });
+      if (!Array.isArray(vecs) || vecs.length !== group.length || vecs.some((v) => !Array.isArray(v) || !v.length)) {
+        throw new Error(`provider returned ${Array.isArray(vecs) ? vecs.length : 0}/${group.length} vectors`);
       }
-      logger.debug(`${SOURCE}: row ${r.id} re-embed failed (non-fatal): ${cause.kind}${cause.status !== null ? ` HTTP ${cause.status}` : ''} (${cause.message})`);
+      for (let j = 0; j < group.length; j++) {
+        await prisma.$executeRawUnsafe(
+          `UPDATE digby_memory SET embedding = $2::vector WHERE id = $1 AND embedding IS NULL`,
+          group[j].id, `[${vecs[j].join(',')}]`,
+        );
+        embedded++;
+      }
+    } catch (batchErr: any) {
+      const batchCause = describeEmbedFailure(batchErr);
+      if (embedFailureRateLimited(batchCause)) {
+        failed++;
+        lastFailureAbort = batchCause.abort;
+        lastFailureLeg = batchCause.leg;
+        rateLimitedStop = true;
+        deadlineStopped += Math.max(0, eligible.length - (embedded + failed + deadlineStopped));
+        logger.debug(`${SOURCE}: provider throttling (429) — tick stopped after ${embedded} embedded / ${failed} failed; remaining rows ride the next tick`);
+        break;
+      }
+      // Non-429 batch error (e.g., 1 poison input in a 10-row group): isolate
+      // per row so clean siblings still succeed and only poison rows cool down.
+      for (let j = 0; j < group.length; j++) {
+        if (Date.now() - tickStartMs > tickDeadlineMs) {
+          deadlineStopped += (eligible.length - (start + j));
+          rateLimitedStop = true;
+          break;
+        }
+        const st = await embedOneRow(group[j]);
+        if (st === 'rate_limited') {
+          rateLimitedStop = true;
+          deadlineStopped += Math.max(0, eligible.length - (embedded + failed + deadlineStopped));
+          logger.debug(`${SOURCE}: provider throttling (429) — tick stopped after ${embedded} embedded / ${failed} failed; remaining rows ride the next tick`);
+          break;
+        }
+      }
+      if (rateLimitedStop) break;
     }
   }
   const oldestHours = rows.length
@@ -268,4 +315,90 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
     }))
     .catch(() => undefined);
   return summary;
+}
+
+/**
+ * Phase 3 companion repair pass for NULL-embedding rows in `project_chunks`
+ * (e.g., docs ingested in zero-embedding FTS mode before an embeddings seat was
+ * configured) and `user_memory_facts`. Bounded, batched (`BACKFILL_SUB_BATCH_SIZE`),
+ * pinned to `authoritativeEmbedTargetSpec()`, and strictly fail-open.
+ */
+export async function runSecondaryEmbedBackfillOnce(opts?: {
+  maxChunks?: number;
+  maxFacts?: number;
+}): Promise<{ chunksEmbedded: number; factsEmbedded: number }> {
+  if (backfillDisabled() || !(await embeddingsBackendConfigured())) {
+    return { chunksEmbedded: 0, factsEmbedded: 0 };
+  }
+  const maxChunks = Math.max(1, Math.min(100, Math.floor(opts?.maxChunks ?? 30)));
+  const maxFacts = Math.max(1, Math.min(100, Math.floor(opts?.maxFacts ?? 30)));
+  let chunksEmbedded = 0;
+  let factsEmbedded = 0;
+  let targetSpec: string | null = null;
+
+  try {
+    const chunkRows = await prisma.$queryRawUnsafe<Array<{ id: string; content: string }>>(
+      `SELECT pc.id, pc.content
+       FROM project_chunks pc
+       JOIN project_documents pd ON pd.id = pc."documentId" AND pd.status = 'ready'
+       WHERE pc.embedding IS NULL AND pc.content IS NOT NULL AND length(pc.content) > 0
+       ORDER BY pc."createdAt" ASC
+       LIMIT $1`,
+      maxChunks,
+    );
+    for (let i = 0; i < (Array.isArray(chunkRows) ? chunkRows.length : 0); i += BACKFILL_SUB_BATCH_SIZE) {
+      const group = chunkRows.slice(i, i + BACKFILL_SUB_BATCH_SIZE);
+      if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
+      const vecs = await embedTextsForSpec(targetSpec, group.map((r) => r.content), {
+        timeoutMs: BACKFILL_EMBED_TIMEOUT_MS,
+        bucket: 'backfill',
+      });
+      if (!Array.isArray(vecs) || vecs.length !== group.length) break;
+      for (let j = 0; j < group.length; j++) {
+        if (!Array.isArray(vecs[j]) || !vecs[j].length) continue;
+        await prisma.$executeRawUnsafe(
+          `UPDATE project_chunks SET embedding = $2::vector WHERE id = $1 AND embedding IS NULL`,
+          group[j].id, `[${vecs[j].join(',')}]`,
+        );
+        chunksEmbedded++;
+      }
+    }
+  } catch (err: any) {
+    logger.debug(`${SOURCE}: project_chunks backfill skipped (non-fatal): ${err?.message ?? err}`);
+  }
+
+  try {
+    const factRows = await prisma.$queryRawUnsafe<Array<{ id: string; content: string }>>(
+      `SELECT id, content
+       FROM user_memory_facts
+       WHERE "embedding" IS NULL AND content IS NOT NULL AND length(content) > 0
+       ORDER BY "createdAt" ASC
+       LIMIT $1`,
+      maxFacts,
+    );
+    for (let i = 0; i < (Array.isArray(factRows) ? factRows.length : 0); i += BACKFILL_SUB_BATCH_SIZE) {
+      const group = factRows.slice(i, i + BACKFILL_SUB_BATCH_SIZE);
+      if (targetSpec === null) targetSpec = await authoritativeEmbedTargetSpec();
+      const vecs = await embedTextsForSpec(targetSpec, group.map((r) => r.content), {
+        timeoutMs: BACKFILL_EMBED_TIMEOUT_MS,
+        bucket: 'backfill',
+      });
+      if (!Array.isArray(vecs) || vecs.length !== group.length) break;
+      for (let j = 0; j < group.length; j++) {
+        if (!Array.isArray(vecs[j]) || !vecs[j].length) continue;
+        await prisma.$executeRawUnsafe(
+          `UPDATE user_memory_facts SET "embedding" = $2::vector WHERE id = $1 AND "embedding" IS NULL`,
+          group[j].id, `[${vecs[j].join(',')}]`,
+        );
+        factsEmbedded++;
+      }
+    }
+  } catch (err: any) {
+    logger.debug(`${SOURCE}: user_memory_facts backfill skipped (non-fatal): ${err?.message ?? err}`);
+  }
+
+  if (chunksEmbedded > 0 || factsEmbedded > 0) {
+    logger.info(`${SOURCE}: secondary backfill embedded ${chunksEmbedded} project_chunk(s) and ${factsEmbedded} user_memory_fact(s)`);
+  }
+  return { chunksEmbedded, factsEmbedded };
 }

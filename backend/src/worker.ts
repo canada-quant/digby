@@ -567,11 +567,14 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       return 'capacity probes recorded'; // ≤200-char lastStatus (FO firing 15 pattern)
     },
     'memory-embed-backfill': async () => {
-      // Ticket d7bf73c2: repair NULL-embedding digby_memory rows. Never
-      // throws; returns the ≤200-char pass summary for cron_jobs.lastStatus
-      // (session-history-sync pattern). Kill switch re-checked inside.
-      const { runMemoryEmbedBackfillOnce } = await import('./modules/crossmodel/memory/embed-backfill.service');
-      return runMemoryEmbedBackfillOnce();
+      // Repair NULL-embedding digby_memory rows + secondary project_chunks /
+      // user_memory_facts rows. Never throws; returns the <=200-char pass summary.
+      const { runMemoryEmbedBackfillOnce, runSecondaryEmbedBackfillOnce } = await import('./modules/crossmodel/memory/embed-backfill.service');
+      const primary = await runMemoryEmbedBackfillOnce();
+      const sec = await runSecondaryEmbedBackfillOnce().catch(() => ({ chunksEmbedded: 0, factsEmbedded: 0 }));
+      return (sec.chunksEmbedded > 0 || sec.factsEmbedded > 0)
+        ? `${primary}; secondary: ${sec.chunksEmbedded} chunks, ${sec.factsEmbedded} facts`.slice(0, 200)
+        : primary;
     },
     'session-history-sync': async () => {
       if (process.env.SESSION_HISTORY_SYNC_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern)
@@ -679,7 +682,10 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     'memory-archive-retention': async () => {
       const { runMemoryArchiveRetention } = await import('./modules/crossmodel/memory/memory-archive');
       const r = await runMemoryArchiveRetention();
-      return `archive retention: deleted ${r.deleted} row(s)`; // ≤200-char lastStatus
+      const parts = [`deleted ${r.deleted} row(s)`];
+      if (r.hotEphemeralMoved) parts.push(`tiered ${r.hotEphemeralMoved} ephemeral`);
+      if (r.retiredGlobalVecIdx) parts.push('retired digby_mem_vec_idx');
+      return `archive retention: ${parts.join(', ')}`.slice(0, 200);
     },
     'learnings-dream': async () => {
       const { runLearningsDreamCycle } = await import('./modules/crossmodel/coding/learnings-dream');

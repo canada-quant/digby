@@ -202,14 +202,17 @@ describe('Wave-9 F5 — embed-backfill SQL cooldown exclusion, non-negative 429 
     const reject400 = Object.assign(new Error('400'), { response: { status: 400, data: { code: 'DataInspectionFailed', message: 'bad' } } });
     const err429 = Object.assign(new Error('429'), { response: { status: 429, data: { code: 'Throttling', message: 'rate limit' } } });
 
-    // Put 2 rows on cooldown
+    // Put 2 rows on cooldown (sub-batch fails → per-row isolation rejects both)
     mockPrisma.$queryRawUnsafe
       .mockResolvedValueOnce([row('p1'), row('p2')])
       .mockResolvedValueOnce([{ nulls: 5, total: 50 }]);
-    mockEmbedTextsForSpec.mockRejectedValueOnce(reject400).mockRejectedValueOnce(reject400);
+    mockEmbedTextsForSpec
+      .mockRejectedValueOnce(reject400)
+      .mockRejectedValueOnce(reject400)
+      .mockRejectedValueOnce(reject400);
     await runMemoryEmbedBackfillOnce({ now: NOW });
 
-    // Next tick: mock returns the 2 cooled rows + 2 fresh rows; first fresh row 429s
+    // Next tick: mock returns the 2 cooled rows + 2 fresh rows; fresh sub-batch 429s
     mockPrisma.$queryRawUnsafe
       .mockResolvedValueOnce([row('p1'), row('p2'), row('f1'), row('f2')])
       .mockResolvedValueOnce([{ nulls: 5, total: 50 }]);
@@ -217,6 +220,7 @@ describe('Wave-9 F5 — embed-backfill SQL cooldown exclusion, non-negative 429 
 
     const summary = await runMemoryEmbedBackfillOnce({ now: new Date(NOW.getTime() + 5 * 60_000) });
     expect(summary).not.toContain('stopped -');
+    expect(summary).toContain('cooldown 2');
     expect(summary).toContain('stopped 1');
   });
 });

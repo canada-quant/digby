@@ -161,6 +161,29 @@ export const HOT_ORPHAN_SESSION_GRACE_HOURS = 24;
 export const HOT_ARCHIVED_SESSION_ARCHIVE_DAYS = 14;
 /** Hot session rows on any archived chat whose row is older than this are evicted to cold archive. */
 export const HOT_ARCHIVED_SESSION_CREATED_DAYS = 30;
+/**
+ * Phase 3: Ephemeral `session/*` scratch rows (web scrapes, worker digests,
+ * reviewer/orchestrator dumps) untouched for >7 days are tiered from the hot
+ * vector table (`digby_memory`) into text-only `digby_memory_archive` so
+ * `search_memory` still finds them via FTS while reclaiming >60% of hot heap
+ * & vector bloat. Active `compaction` recaps and durable `user`/`project`/`chat`
+ * scopes are NEVER touched here.
+ */
+export const HOT_EPHEMERAL_SESSION_RETENTION_DAYS = 7;
+export const HOT_EPHEMERAL_SESSION_SOURCES: readonly string[] = [
+  'web_pipe',
+  'youtube_pipe',
+  'orchestrator',
+  'reviewer',
+  'cross_checker',
+  'explorer',
+  'web_researcher',
+  'coder',
+  'architect',
+  'verifier',
+  'editor',
+  'intermediate',
+];
 /** Bounded batch size for each hot-tier session sweep step (never table-locks digby_memory). */
 export const HOT_SESSION_SWEEP_BATCH_DEFAULT = 2000;
 /** Maximum batches per hot-tier session sweep phase per retention run (≤ 5 × 2000 = 10k rows/phase). */
@@ -193,6 +216,52 @@ export function hotOrphanSessionBatchSql(batch: number): string {
  */
 export function hotArchivedSessionBatchSql(batch: number): string {
   return `DELETE FROM digby_memory WHERE id IN (SELECT m.id FROM digby_memory m JOIN "crossmodel_chats" c ON c."id" = m.scope_id WHERE m.scope_type = 'session' AND c."archivedAt" IS NOT NULL AND (c."archivedAt" < $1::timestamptz OR m.created_at < $2::timestamptz) LIMIT ${Math.max(1, Math.floor(batch))})`;
+}
+
+/**
+ * Phase 3: One bounded batch selecting hot ephemeral `session`-scope scratch
+ * rows whose last access (`COALESCE(last_hit_at, created_at)`) is older than
+ * `HOT_EPHEMERAL_SESSION_RETENTION_DAYS` (7 d). Wrapped in `archiveEvictionSql(..., 3)`
+ * so text remains searchable in `digby_memory_archive` while freeing float32
+ * vector storage on `digby_memory`. Params: $1 cutoff ISO, $2 sources text[].
+ */
+export function hotEphemeralSessionBatchSql(batch: number): string {
+  return `DELETE FROM digby_memory WHERE id IN (SELECT m.id FROM digby_memory m WHERE m.scope_type = 'session' AND m.source = ANY($2::text[]) AND COALESCE(m.last_hit_at, m.created_at) < $1::timestamptz LIMIT ${Math.max(1, Math.floor(batch))})`;
+}
+
+/**
+ * Phase 3 zero-lock index retirement: once BOTH partial `halfvec(1536)` HNSW
+ * replacement indexes (`digby_mem_durable_halfvec_idx` and `digby_mem_code_halfvec_idx`)
+ * are confirmed `indisvalid AND indisready` in Postgres catalogs, drop the
+ * obsolete ~7.9 GB global float32 `digby_mem_vec_idx` via `DROP INDEX CONCURRENTLY`
+ * (zero table locks, zero downtime). Fail-open — never throws.
+ */
+export async function dropObsoleteGlobalVecIndexIfReplaced(): Promise<boolean> {
+  if (typeof (prisma as any)?.$queryRawUnsafe !== 'function' || typeof (prisma as any)?.$executeRawUnsafe !== 'function') {
+    return false;
+  }
+  try {
+    const status = await prisma.$queryRawUnsafe<Array<{ relname: string; valid: boolean }>>(
+      `SELECT c.relname, (i.indisvalid AND i.indisready) AS valid
+       FROM pg_class c
+       JOIN pg_index i ON i.indexrelid = c.oid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = current_schema()
+         AND c.relname IN ('digby_mem_vec_idx', 'digby_mem_durable_halfvec_idx', 'digby_mem_code_halfvec_idx')`,
+    );
+    if (!Array.isArray(status)) return false;
+    const byName = new Map(status.map((r) => [r.relname, r.valid === true]));
+    if (!byName.has('digby_mem_vec_idx')) return false;
+    if (byName.get('digby_mem_durable_halfvec_idx') !== true || byName.get('digby_mem_code_halfvec_idx') !== true) {
+      return false;
+    }
+    await prisma.$executeRawUnsafe(`DROP INDEX CONCURRENTLY IF EXISTS digby_mem_vec_idx`);
+    logger.info('memory-archive: retired obsolete global float32 digby_mem_vec_idx (replaced by partial halfvec HNSW indexes)');
+    return true;
+  } catch (err: any) {
+    logger.debug(`memory-archive: obsolete global vec index drop skipped (non-fatal): ${err?.message ?? err}`);
+    return false;
+  }
 }
 
 function clampInt(v: unknown, lo: number, hi: number, dflt: number): number {
@@ -229,7 +298,7 @@ export async function runMemoryArchiveRetention(opts?: {
   hotMaxMs?: number;
   /** When true (hourly incremental drain), skip the daily cold-tier retention delete loop and run only the bounded hot-tier session sweep. */
   hotOnly?: boolean;
-}): Promise<{ deleted: number; hotOrphanDeleted?: number; hotArchivedMoved?: number }> {
+}): Promise<{ deleted: number; hotOrphanDeleted?: number; hotArchivedMoved?: number; hotEphemeralMoved?: number; retiredGlobalVecIdx?: boolean }> {
   if (typeof (prisma as any)?.$queryRawUnsafe !== 'function' || typeof (prisma as any)?.$executeRawUnsafe !== 'function') {
     return { deleted: 0 };
   }
@@ -281,6 +350,7 @@ export async function runMemoryArchiveRetention(opts?: {
   // and vice versa; never touches project / user / chat scopes.
   let hotOrphanDeleted = 0;
   let hotArchivedMoved = 0;
+  let hotEphemeralMoved = 0;
   let hotBatches = 0;
   let hotCapped = false;
   let hotError: string | undefined;
@@ -317,14 +387,35 @@ export async function runMemoryArchiveRetention(opts?: {
         if (got < hotBatch) break;
         if (i === hotMaxBatches - 1) hotCapped = true;
       }
+
+      // Phase 3: tier untouched (>7 d) ephemeral session/* scratch rows to cold text-only archive.
+      const ephemeralCutoff = new Date(nowMs - HOT_EPHEMERAL_SESSION_RETENTION_DAYS * 86_400_000).toISOString();
+      const baseEphemeralSql = hotEphemeralSessionBatchSql(hotBatch);
+      const ephemeralSql = archiveHotArchived ? archiveEvictionSql(baseEphemeralSql, 3) : baseEphemeralSql;
+      for (let i = 0; i < hotMaxBatches; i++) {
+        if (i > 0 && hotBudgetExhausted()) { hotCapped = true; break; }
+        const n = archiveHotArchived
+          ? await prisma.$executeRawUnsafe(ephemeralSql, ephemeralCutoff, [...HOT_EPHEMERAL_SESSION_SOURCES], 'ephemeral_session_7d_tier')
+          : await prisma.$executeRawUnsafe(ephemeralSql, ephemeralCutoff, [...HOT_EPHEMERAL_SESSION_SOURCES]);
+        hotBatches += 1;
+        const got = typeof n === 'number' && n > 0 ? n : 0;
+        hotEphemeralMoved += got;
+        if (got < hotBatch) break;
+        if (i === hotMaxBatches - 1) hotCapped = true;
+      }
     }
   } catch (e: any) {
     hotError = String(e?.message ?? e).slice(0, 300);
-    logger.warn(`memory-archive: hot session-scope sweep failed after ${hotOrphanDeleted} orphan / ${hotArchivedMoved} archived-chat row(s) (non-fatal, next run retries): ${hotError}`);
+    logger.warn(`memory-archive: hot session-scope sweep failed after ${hotOrphanDeleted} orphan / ${hotArchivedMoved} archived-chat / ${hotEphemeralMoved} ephemeral row(s) (non-fatal, next run retries): ${hotError}`);
+  }
+
+  let retiredGlobalVecIdx = false;
+  if (!hotOnly) {
+    retiredGlobalVecIdx = await dropObsoleteGlobalVecIndexIfReplaced();
   }
 
   const deleted = deletedBy.session + deletedBy.other;
-  if (!hotOnly || hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotError || error) {
+  if (!hotOnly || hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotEphemeralMoved > 0 || hotError || error) {
     try {
       const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
       recordLoopMetric({
@@ -339,6 +430,8 @@ export async function runMemoryArchiveRetention(opts?: {
           ...(hotOnly ? { hotOnly: true } : {}),
           ...(hotOrphanDeleted ? { hotOrphanDeleted } : {}),
           ...(hotArchivedMoved ? { hotArchivedMoved, hotArchivedToCold: archiveHotArchived } : {}),
+          ...(hotEphemeralMoved ? { hotEphemeralMoved, hotEphemeralToCold: archiveHotArchived } : {}),
+          ...(retiredGlobalVecIdx ? { retiredGlobalVecIdx: true } : {}),
           ...(hotBatches ? { hotBatches } : {}),
           ...(hotCapped ? { hotCapped: true } : {}),
           ...(hotError ? { hotError } : {}),
@@ -348,10 +441,10 @@ export async function runMemoryArchiveRetention(opts?: {
     } catch { /* telemetry is best-effort */ }
   }
   if (deleted > 0) logger.info(`memory-archive: retention deleted ${deleted} archived row(s) (session ${deletedBy.session} > ${ARCHIVE_SESSION_RETENTION_DAYS} d, other ${deletedBy.other} > ${ARCHIVE_RETENTION_DAYS} d${capped ? '; batch budget reached — the next run continues' : ''})`);
-  if (hotOrphanDeleted > 0 || hotArchivedMoved > 0) {
+  if (hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotEphemeralMoved > 0) {
     logger.info(
-      `memory-archive: hot session sweep purged ${hotOrphanDeleted} deleted-chat orphan row(s) and ` +
-      `${archiveHotArchived ? 'archived' : 'deleted'} ${hotArchivedMoved} archived-chat session row(s)` +
+      `memory-archive: hot session sweep purged ${hotOrphanDeleted} deleted-chat orphan row(s), ` +
+      `${archiveHotArchived ? 'archived' : 'deleted'} ${hotArchivedMoved} archived-chat and ${hotEphemeralMoved} >${HOT_EPHEMERAL_SESSION_RETENTION_DAYS}d ephemeral session row(s)` +
       `${hotCapped ? '; batch budget reached — the next run continues' : ''}`,
     );
   }
@@ -359,5 +452,7 @@ export async function runMemoryArchiveRetention(opts?: {
     deleted,
     ...(hotOrphanDeleted > 0 ? { hotOrphanDeleted } : {}),
     ...(hotArchivedMoved > 0 ? { hotArchivedMoved } : {}),
+    ...(hotEphemeralMoved > 0 ? { hotEphemeralMoved } : {}),
+    ...(retiredGlobalVecIdx ? { retiredGlobalVecIdx: true } : {}),
   };
 }

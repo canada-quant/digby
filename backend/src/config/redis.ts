@@ -3,6 +3,14 @@ import type { RedisClientType } from 'redis';
 import { env } from './env';
 import logger from '../utils/logger';
 import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/crossmodel/platform/spawn-claim-store';
+import {
+  MEMORY_CACHE_INVALIDATE_CHANNEL,
+  handleRemoteMemoryCacheInvalidation,
+  registerDebouncedTurnStore,
+  registerMemoryCachePublisher,
+  type DebouncedTurnEntry,
+  type DebouncedTurnStore,
+} from '../modules/crossmodel/memory/memory-cache-sync';
 import { resolveRedisMode } from './redis-mode';
 import { createMemoryRedisClient } from './redis-memory';
 
@@ -27,10 +35,31 @@ redisClient.on('connect', () => {
   logger.info('✅ Redis connected');
 });
 
+let memoryInvalidateSubscriber: RedisClientType | null = null;
+
 // Connect to Redis
 export const connectRedis = async () => {
   if (!redisClient.isOpen) {
     await redisClient.connect();
+  }
+  if (
+    redisMode.kind !== 'memory' &&
+    !memoryInvalidateSubscriber &&
+    typeof (redisClient as any).duplicate === 'function'
+  ) {
+    try {
+      const sub = redisClient.duplicate();
+      sub.on('error', (err) => {
+        logger.warn('Redis memory-cache subscriber error (non-fatal):', err);
+      });
+      await sub.connect();
+      await sub.subscribe(MEMORY_CACHE_INVALIDATE_CHANNEL, (message) => {
+        handleRemoteMemoryCacheInvalidation(message);
+      });
+      memoryInvalidateSubscriber = sub;
+    } catch (err: any) {
+      logger.warn(`Redis memory-cache Pub/Sub unavailable (fail-open to local TTL): ${err?.message ?? err}`);
+    }
   }
 };
 
@@ -92,9 +121,80 @@ const redisSpawnClaimStore: SpawnClaimStore = {
 };
 registerSpawnClaimStore(redisSpawnClaimStore);
 
+const isRedisUsable = (): boolean => {
+  if (redisMode.kind === 'memory') return false;
+  if (typeof (redisClient as any).isReady === 'boolean' && !(redisClient as any).isReady) return false;
+  if (typeof (redisClient as any).isOpen === 'boolean' && !(redisClient as any).isOpen) return false;
+  return true;
+};
+
+if (redisMode.kind !== 'memory') {
+  registerMemoryCachePublisher(async (channel, payload) => {
+    if (!isRedisUsable()) return;
+    await redisClient.publish(channel, payload);
+  });
+
+  const DEBOUNCE_CHAT_PREFIX = 'digby:mem:debounce:chat:';
+  const DEBOUNCE_USER_PREFIX = 'digby:mem:debounce:user:';
+
+  const redisDebouncedTurnStore: DebouncedTurnStore = {
+    async push(chatId, entry, opts) {
+      if (!isRedisUsable() || !chatId) return;
+      const chatKey = `${DEBOUNCE_CHAT_PREFIX}${chatId}`;
+      const ttl = Math.max(60, Math.floor(opts.ttlSec));
+      const maxEntries = Math.max(1, Math.floor(opts.maxEntries));
+      const tx = redisClient.multi();
+      tx.rPush(chatKey, JSON.stringify(entry));
+      tx.lTrim(chatKey, -maxEntries, -1);
+      tx.expire(chatKey, ttl);
+      if (opts.userId) {
+        const userKey = `${DEBOUNCE_USER_PREFIX}${opts.userId}`;
+        tx.sAdd(userKey, chatId);
+        tx.expire(userKey, ttl);
+      }
+      await tx.exec();
+    },
+    async drain(chatId) {
+      if (!isRedisUsable() || !chatId) return [];
+      const chatKey = `${DEBOUNCE_CHAT_PREFIX}${chatId}`;
+      const tx = redisClient.multi();
+      tx.lRange(chatKey, 0, -1);
+      tx.del(chatKey);
+      const res = await tx.exec();
+      const rawItems = Array.isArray(res) && Array.isArray(res[0]) ? (res[0] as unknown[]) : [];
+      const parsed: DebouncedTurnEntry[] = [];
+      for (const raw of rawItems) {
+        if (typeof raw !== 'string') continue;
+        try {
+          const obj = JSON.parse(raw);
+          if (obj && typeof obj.user === 'string') {
+            parsed.push({ user: obj.user, assistant: typeof obj.assistant === 'string' ? obj.assistant : '' });
+          }
+        } catch { /* skip malformed entry */ }
+      }
+      return parsed;
+    },
+    async clearForUser(userId) {
+      if (!isRedisUsable() || !userId) return 0;
+      const userKey = `${DEBOUNCE_USER_PREFIX}${userId}`;
+      const chatIds = await redisClient.sMembers(userKey);
+      const keysToDel = [userKey, ...chatIds.filter(Boolean).map((id) => `${DEBOUNCE_CHAT_PREFIX}${id}`)];
+      if (keysToDel.length === 0) return 0;
+      await redisClient.del(keysToDel);
+      return chatIds.length;
+    },
+  };
+  registerDebouncedTurnStore(redisDebouncedTurnStore);
+}
+
 // Graceful shutdown
 process.on('beforeExit', async () => {
-  await redisClient.quit();
+  if (memoryInvalidateSubscriber?.isOpen) {
+    await memoryInvalidateSubscriber.quit().catch(() => undefined);
+  }
+  if (redisClient.isOpen) {
+    await redisClient.quit();
+  }
 });
 
 export default redisClient;

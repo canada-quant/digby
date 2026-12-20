@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 import { MemoryKnowledgeGraphPanel } from './MemoryKnowledgeGraphPanel';
 import { MemoryLearningsPanel } from './MemoryLearningsPanel';
 import { MemoryStylePanel } from './MemoryStylePanel';
+import { memoryStudioApi, type StudioFactVersion } from '@/lib/api/memory-studio';
 
 export type MemoryStudioView = 'facts' | 'knowledge-graph' | 'learnings' | 'style';
 
@@ -77,14 +78,59 @@ function categorizeKey(key: string): string {
   return 'other';
 }
 
-function FactRow({ factKey, value, editingKey, editingValue, onEdit, onEditChange, onSave, onCancel, onDelete }: {
+function shortIsoDay(iso: string | null | undefined): string {
+  if (!iso) return '';
+  return iso.slice(0, 10);
+}
+
+function factSourceLabel(source: string, tStudio: ReturnType<typeof useT<'memoryStudio'>>): string {
+  switch (source) {
+    case 'turn': return tStudio('factHistorySourceTurn');
+    case 'api':
+    case 'profile': return tStudio('factHistorySourceApi');
+    case 'tool': return tStudio('factHistorySourceTool');
+    case 'dream': return tStudio('factHistorySourceDream');
+    case 'rebuild': return tStudio('factHistorySourceRebuild');
+    case 'backfill': return tStudio('factHistorySourceBackfill');
+    default: return '';
+  }
+}
+
+function FactRow({ factKey, value, editingKey, editingValue, onEdit, onEditChange, onSave, onCancel, onDelete, tStudio }: {
   factKey: string; value: unknown; editingKey: string | null; editingValue: string;
   onEdit: (k: string, v: string) => void; onEditChange: (v: string) => void;
   onSave: () => void; onCancel: () => void; onDelete: () => void;
+  tStudio: ReturnType<typeof useT<'memoryStudio'>>;
 }) {
   const isEditing = editingKey === factKey;
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const [versions, setVersions] = useState<StudioFactVersion[] | null>(null);
+  const serializedValue = displayValue(value);
+
+  useEffect(() => {
+    setVersions(null);
+  }, [serializedValue]);
+
+  const toggleHistory = async () => {
+    const next = !historyOpen;
+    setHistoryOpen(next);
+    if (!next || versions !== null || historyLoading) return;
+    setHistoryLoading(true);
+    setHistoryError(false);
+    try {
+      const data = await memoryStudioApi.getFactHistory({ key: factKey, limit: 20 });
+      setVersions(data.versions ?? []);
+    } catch {
+      setHistoryError(true);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   return (
-    <div className="px-3 py-2">
+    <div className="px-3 py-2" data-testid="fact-row" data-fact-key={factKey}>
       {isEditing ? (
         <div className="space-y-2">
           <p className="text-[12px] font-medium text-ink-3">{factKey}</p>
@@ -100,21 +146,79 @@ function FactRow({ factKey, value, editingKey, editingValue, onEdit, onEditChang
           </div>
         </div>
       ) : (
-        <div className="flex items-start gap-2">
-          <div className="flex-1 min-w-0">
-            <p className="text-[12px] font-medium text-ink-3">{factKey}</p>
-            <p className="text-sm mt-0.5 leading-snug whitespace-pre-wrap break-words">{displayValue(value)}</p>
+        <div className="space-y-2">
+          <div className="flex items-start gap-2">
+            <div className="flex-1 min-w-0">
+              <p className="text-[12px] font-medium text-ink-3">{factKey}</p>
+              <p className="text-sm mt-0.5 leading-snug whitespace-pre-wrap break-words">{serializedValue}</p>
+            </div>
+            <div className="flex gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void toggleHistory()}
+                aria-expanded={historyOpen}
+                aria-label={tStudio('factHistoryAria', { key: factKey })}
+                title={tStudio('factHistoryButton')}
+                data-testid="fact-history-btn"
+                className={cn(
+                  'p-1 rounded hover:bg-muted transition-colors',
+                  historyOpen ? 'text-brand-text bg-brand-soft/60' : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <History className="size-3" />
+              </button>
+              <button onClick={() => onEdit(factKey, serializedValue)}
+                className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" title="Edit">
+                <Pencil className="size-3" />
+              </button>
+              <button onClick={onDelete}
+                className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-destructive transition-colors" title="Delete">
+                <Trash2 className="size-3" />
+              </button>
+            </div>
           </div>
-          <div className="flex gap-1 shrink-0">
-            <button onClick={() => onEdit(factKey, displayValue(value))}
-              className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" title="Edit">
-              <Pencil className="size-3" />
-            </button>
-            <button onClick={onDelete}
-              className="p-1 rounded hover:bg-muted text-muted-foreground hover:text-destructive transition-colors" title="Delete">
-              <Trash2 className="size-3" />
-            </button>
-          </div>
+
+          {historyOpen && (
+            <div
+              data-testid="fact-history-panel"
+              className="rounded-md border border-border/70 bg-muted/30 px-2.5 py-2 space-y-1.5 text-xs"
+            >
+              {historyLoading ? (
+                <p className="text-muted-foreground">{tStudio('factHistoryLoading')}</p>
+              ) : historyError ? (
+                <p className="text-destructive">{tStudio('factHistoryLoadError')}</p>
+              ) : !versions || versions.length === 0 ? (
+                <p className="text-muted-foreground">{tStudio('factHistoryEmpty')}</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {versions.map((v) => {
+                    const src = factSourceLabel(v.source, tStudio);
+                    const since = shortIsoDay(v.validFrom);
+                    const ended = shortIsoDay(v.validTo);
+                    return (
+                      <li key={v.id} data-testid="fact-history-item" className="border-l-2 border-border pl-2 space-y-0.5">
+                        <p className="text-foreground whitespace-pre-wrap break-words leading-snug">{v.value}</p>
+                        <p className="text-[11px] text-muted-foreground flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <span className={cn(
+                            'font-medium',
+                            !v.validTo ? 'text-brand-text' : 'text-muted-foreground',
+                          )}>
+                            {!v.validTo
+                              ? tStudio('factHistoryCurrent')
+                              : v.endedReason === 'consolidated'
+                                ? tStudio('factHistoryConsolidated', { date: ended })
+                                : tStudio('factHistoryReplaced', { date: ended })}
+                          </span>
+                          {since && <span>· {tStudio('factHistorySince', { date: since })}</span>}
+                          {src && <span>· {src}</span>}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -427,7 +531,8 @@ export function MemoryTab() {
                     onEditChange={setEditingValue}
                     onSave={() => handleUpdate(key)}
                     onCancel={() => setEditingKey(null)}
-                    onDelete={() => handleDelete(key)} />
+                    onDelete={() => handleDelete(key)}
+                    tStudio={tStudio} />
                 ))}
               </div>
             )}

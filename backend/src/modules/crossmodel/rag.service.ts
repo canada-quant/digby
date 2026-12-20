@@ -1107,6 +1107,70 @@ const maxGlobalSlots = (topK: number): number => Math.max(1, Math.floor(topK * 0
  * `null` so retrieval gracefully degrades to Postgres keyword FTS instead of
  * aborting with 0 chunks.
  */
+/**
+ * Cross-subsystem single-query embedding coalescing and short-TTL LRU cache.
+ * When a single turn fires RAG, unified memory, and semantic user-fact lookup
+ * concurrently for the same query, all legs await one shared in-flight call.
+ * Keyed on the resolved embed spec + normalized query so seat switches never
+ * mix vector spaces. Failures are never cached.
+ */
+const QUERY_EMBED_COALESCE_TTL_MS = 30_000;
+const QUERY_EMBED_COALESCE_MAX = 256;
+const queryEmbedCoalesceCache = new Map<string, { at: number; vec: number[] }>();
+const queryEmbedInFlight = new Map<string, Promise<number[] | null>>();
+
+export function __clearQueryEmbedCoalesceCacheForTests(): void {
+  queryEmbedCoalesceCache.clear();
+  queryEmbedInFlight.clear();
+}
+
+export async function embedQueryCoalesced(
+  query: string,
+  provider: EmbeddingProvider = 'dashscope',
+  opts?: { timeoutMs?: number; attemptTimeoutMs?: number; bucket?: EmbedBucket },
+): Promise<number[] | null> {
+  const normalized = String(query ?? '').trim();
+  if (!normalized) return null;
+  const spec = await authoritativeEmbedTargetSpec().catch(() => `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`);
+  const key = `${provider}\u0000${spec}\u0000${normalized.toLowerCase().replace(/\s+/g, ' ')}`;
+  const now = Date.now();
+  const cached = queryEmbedCoalesceCache.get(key);
+  if (cached) {
+    if (now - cached.at < QUERY_EMBED_COALESCE_TTL_MS) {
+      queryEmbedCoalesceCache.delete(key);
+      queryEmbedCoalesceCache.set(key, cached);
+      return cached.vec.slice();
+    }
+    queryEmbedCoalesceCache.delete(key);
+  }
+  const active = queryEmbedInFlight.get(key);
+  if (active) {
+    const vec = await active;
+    return vec ? vec.slice() : null;
+  }
+  const p = (async (): Promise<number[] | null> => {
+    const [vec] = await embedTexts([normalized], provider, { bucket: 'query', ...opts });
+    if (Array.isArray(vec) && vec.length > 0) {
+      if (queryEmbedCoalesceCache.has(key)) queryEmbedCoalesceCache.delete(key);
+      queryEmbedCoalesceCache.set(key, { at: Date.now(), vec: vec.slice() });
+      while (queryEmbedCoalesceCache.size > QUERY_EMBED_COALESCE_MAX) {
+        const oldest = queryEmbedCoalesceCache.keys().next().value;
+        if (oldest === undefined) break;
+        queryEmbedCoalesceCache.delete(oldest);
+      }
+      return vec;
+    }
+    return null;
+  })();
+  queryEmbedInFlight.set(key, p);
+  try {
+    const vec = await p;
+    return vec ? vec.slice() : null;
+  } finally {
+    if (queryEmbedInFlight.get(key) === p) queryEmbedInFlight.delete(key);
+  }
+}
+
 async function embedQueryVectorOrNull(
   query: string,
   embeddingProvider: EmbeddingProvider,
@@ -1118,7 +1182,7 @@ async function embedQueryVectorOrNull(
     return null;
   }
   try {
-    const [queryEmbedding] = await embedTexts([query], embeddingProvider);
+    const queryEmbedding = await embedQueryCoalesced(query, embeddingProvider, { bucket: 'query' });
     if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
       logExternal(`${caller}: query embedding returned empty vector — degrading to keyword-only FTS retrieval`);
       return null;
