@@ -15,7 +15,7 @@
  */
 
 import { EXTERNAL_API_PREFIX } from '../../../api-prefixes';
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 import { Request, Response, NextFunction } from 'express';
 import { randomBytes } from 'crypto';
 import axios from 'axios';

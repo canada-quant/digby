@@ -37,7 +37,7 @@ import { describeAction, matchCustomRule, parseCustomRule, type ActionDescriptor
 import { checkPublicContent, judgeCustomRules, type UtilityChatFn } from './content-check';
 // SUP-2: a named agent's tighten-only rules (pure leaf — no database chain).
 import { namedAgentRuleHits, asPolicyRule, describeNamedAgentRule, type NamedAgentRule } from '../named-agents/named-agent-rules';
-import { registerPendingConfirmation, consumePendingConfirmation, CONFIRMATION_TTL_MS } from '../platform/pending-confirmations';
+import { registerPendingConfirmation, consumePendingConfirmation, CONFIRMATION_TTL_MS } from '../../digby/platform/pending-confirmations';
 import {
   GOOGLE_WRITE_TOOL_NAMES,
   googleWriteToolsDisabled,
@@ -47,7 +47,7 @@ import {
   MICROSOFT_WRITE_TOOL_NAMES,
   HUMAN_TURN_MICROSOFT_WRITES,
   microsoftGraphToolsEnabled,
-} from '../coding/integration-tool-schema';
+} from '../../digby/coding/integration-tool-schema';
 
 /** The slice of ToolContext the rules read. */
 export interface RuleGateContext {

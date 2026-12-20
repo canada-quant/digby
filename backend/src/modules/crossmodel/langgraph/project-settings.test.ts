@@ -43,7 +43,7 @@ jest.mock('../memory/context-store', () => ({
 }));
 
 const mockMergedRead: jest.Mock = jest.fn();
-jest.mock('../platform/folder-inheritance', () => ({
+jest.mock('../../digby/platform/folder-inheritance', () => ({
   getMergedProjectStoreState: (...a: any[]) => mockMergedRead(...a),
 }));
 

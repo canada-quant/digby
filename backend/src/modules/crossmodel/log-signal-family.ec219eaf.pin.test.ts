@@ -59,7 +59,7 @@ jest.mock('../../config/redis', () => ({
   },
 }));
 
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { LOG_SIGNAL_SWEEP: 'log_signal_sweep', INFRA_ALERT: 'infra_alert' },
@@ -190,7 +190,7 @@ describe('6e5ea738 — the embed circuit breaker BOUNDS the semantic-leg degrada
  * (the a6d1576d pin already settled that this line must keep its status).
  */
 describe('889e7bd4 — coding agent turn failed keeps its status and body (real, diagnosable)', () => {
-  const src = read('modules/crossmodel/coding/agent.ts');
+  const src = read('modules/digby/coding/agent.ts');
 
   it('the emit line carries the message, the HTTP status and a bounded body', () => {
     expect(src).toContain('coding agent turn failed: ${err.message}');
@@ -260,7 +260,7 @@ describe('8d10c799 — the DIRECT search miss announces its own fallback to the 
  * flap costs one seat failover and prints one line. The failover IS the fix.
  */
 describe('e0868c1c — a lead-seat rejection moves THIS TURN to the fallback seat and retries', () => {
-  const src = read('modules/crossmodel/coding/agent.ts');
+  const src = read('modules/digby/coding/agent.ts');
 
   it('the emit line names the rejected seat, the status, and the seat that answers', () => {
     expect(src).toContain('rejected the turn (${leadHttp})');
@@ -297,7 +297,7 @@ describe('e0868c1c — a lead-seat rejection moves THIS TURN to the fallback sea
  * instrument died, not that the class was fixed.
  */
 describe('2182bf27 — the GATEWAY-OR-OURS finalize line is an INSTRUMENT, not a fault report', () => {
-  const src = read('modules/crossmodel/coding/coding-model.ts');
+  const src = read('modules/digby/coding/coding-model.ts');
 
   it('the emit line leads with the verdict and its own byte arithmetic', () => {
     expect(src).toContain('tool-call stream [${provider.model}]: GATEWAY-OR-OURS ');

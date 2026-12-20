@@ -20,7 +20,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockAdjudicateStrike: jest.Mock = jest.fn(async () => true);
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   adjudicateStrike: (...a: any[]) => mockAdjudicateStrike(...a),
 }));
@@ -41,7 +41,7 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 const mockDecide: jest.Mock = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockMode: jest.Mock = jest.fn((): 'off' | 'shadow' | 'act' => 'off');
 const mockRecord: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: (...a: any[]) => mockDecide(...a),
   decisionMode: (...a: any[]) => mockMode(...a),

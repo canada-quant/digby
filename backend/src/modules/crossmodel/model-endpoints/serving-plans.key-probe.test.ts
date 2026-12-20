@@ -17,7 +17,7 @@
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-at-least-32-characters-long!!';
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('../../../config/env', () => ({ env: { NODE_ENV: 'test' } }));
-jest.mock('../platform/loop-metrics.service', () => ({ recordLoopMetric: jest.fn(() => Promise.resolve()) }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ recordLoopMetric: jest.fn(() => Promise.resolve()) }));
 
 const store: Record<string, any> = {};
 jest.mock('../memory/context-store', () => ({
@@ -43,7 +43,7 @@ import {
   PLAN_ALT_BASE_URLS,
   PLAN_DEFAULT_BASE_URLS,
 } from './serving-plans.service';
-import { servingPlanNoteRowDirectFailure, clearPlanRowDirectLatches, servingPlanRowsHeldWithoutLeg, clearServingPlansHooks } from '../coding/serving-plans-hook';
+import { servingPlanNoteRowDirectFailure, clearPlanRowDirectLatches, servingPlanRowsHeldWithoutLeg, clearServingPlansHooks } from '../../digby/coding/serving-plans-hook';
 
 // gitleaks-safe fixtures: assembled at runtime, never a token-shaped literal.
 const PLAN_KEY = ['sk-sp-plan', '0123456789abcdef'].join('-');

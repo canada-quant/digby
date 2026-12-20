@@ -41,15 +41,15 @@ const mockTable = {
   updateMany: jest.fn(async ({ where, data }: any) => { const m = mockRows.filter((r) => mockMatch(r, where)); m.forEach((r) => Object.assign(r, data)); return { count: m.length }; }),
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: { pendingConfirmation: mockTable } }));
-jest.mock('../platform/platform-tools', () => ({ __esModule: true, executeConfirmedPlatformTool: jest.fn() }));
+jest.mock('../../digby/platform/platform-tools', () => ({ __esModule: true, executeConfirmedPlatformTool: jest.fn() }));
 // confirmations.controller's other seams (the confirmations.controller.test.ts set).
 jest.mock('../confirm-pending', () => ({ __esModule: true, readConfirmPendingForChats: jest.fn(async () => new Map()) }));
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
   answerOwnerQuestion: jest.fn(), dismissOwnerQuestion: jest.fn(),
   listOpenOwnerQuestionsForUser: jest.fn(async () => []), resolveOwnerQuestionsForChatAnswer: jest.fn(),
 }));
-jest.mock('../coding/run-receipts.service', () => ({ __esModule: true, recordRunReceiptAsync: jest.fn() }));
+jest.mock('../../digby/coding/run-receipts.service', () => ({ __esModule: true, recordRunReceiptAsync: jest.fn() }));
 
 import {
   SAVED_LOGIN_REUSE_CATEGORY,
@@ -128,7 +128,7 @@ describe('standing approval ("Always for this site")', () => {
 
 describe('sidebar Confirm (confirmations.controller)', () => {
   it('means "Allow once" and never reaches the platform-tool executor', async () => {
-    const { executeConfirmedPlatformTool } = jest.requireMock('../platform/platform-tools');
+    const { executeConfirmedPlatformTool } = jest.requireMock('../../digby/platform/platform-tools');
     const confirmations = (await import('../confirmations.controller')).default as any;
     const { confirmationId } = await stage();
     const res = mkRes();

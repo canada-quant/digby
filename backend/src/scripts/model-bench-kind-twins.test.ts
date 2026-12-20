@@ -11,7 +11,7 @@
  */
 import fs from 'fs';
 import path from 'path';
-import { BENCH_GROUP_KIND, TASK_KINDS } from '../modules/crossmodel/platform/task-kind';
+import { BENCH_GROUP_KIND, TASK_KINDS } from '../modules/digby/platform/task-kind';
 
 const BENCH_PY = path.resolve(__dirname, '..', '..', '..', 'scripts', 'e2e', 'model-bench.py');
 const src = fs.readFileSync(BENCH_PY, 'utf8');

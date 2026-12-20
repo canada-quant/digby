@@ -82,7 +82,7 @@ async function isGhostRun(ctx: WorkFilesToolContext): Promise<boolean> {
   try {
     const chat = await prisma.crossModelChat.findFirst({ where: { id: ctx.sessionId, userId: ctx.userId }, select: { ghostMode: true } });
     if (!chat) return false;
-    const { ghostModeDisabled, isGhostChatRow } = await import('../chat-agent/ghost-runtime');
+    const { ghostModeDisabled, isGhostChatRow } = await import('../../digby/chat-agent/ghost-runtime');
     return !ghostModeDisabled() && isGhostChatRow(chat);
   } catch {
     return true; // unknown → treat as ghost (fail closed)

@@ -57,13 +57,13 @@ import { utilityChat } from '../../utils/utility-llm';
 import { storeGet, storePut } from './memory/context-store';
 import { syncUserFactRows } from './memory/user-facts.service';
 import { buildRejectionKeywords, matchesRejectionKeyword, scrubUserContextState } from './langgraph/memory.graph';
-import { dreamCodingProjects } from './coding/coding-memory.service';
+import { dreamCodingProjects } from '../digby/coding/coding-memory.service';
 import { purgeRejectedGraphEntities } from './memory/knowledge-graph.service';
 import { isMetaChatterCodingNote } from './memory/unified-context-bridge';
 import { UserContextState } from './langgraph/types';
 import { topicalTokens } from './memory-relevance';
 import { recordMemoryMutation, countVisibleFacts, recordExtractionOutcome, parseModelJson, extractionDetailOf } from './memory/memory-audit';
-import { recordLoopMetric } from './platform/loop-metrics.service';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
 import { recordFactVersions, getFactMeta, factVersionsEnabled, factSinceSuffix, FACT_RECENCY_RULE } from './memory/fact-versions';
 
 const TICK_INTERVAL_MS = 60 * 60 * 1000;          // check hourly...

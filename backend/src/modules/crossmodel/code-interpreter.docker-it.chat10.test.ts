@@ -36,16 +36,16 @@ const mockPrisma: any = {
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
-jest.mock('./platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation' } }));
-jest.mock('./coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation' } }));
+jest.mock('../digby/coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
 // The process under test is not a coding box: say the daemon is reachable (it is — RUN checked it).
-jest.mock('./coding/container.service', () => {
-  const actual = jest.requireActual('./coding/container.service');
+jest.mock('../digby/coding/container.service', () => {
+  const actual = jest.requireActual('../digby/coding/container.service');
   return { ...actual, isDockerAvailable: jest.fn(async () => true), isContainerMode: () => true };
 });
 
 import { runPythonTool, __resetCodeInterpreterForTest, type RunPythonDeps } from './code-interpreter';
-import { removeChatPythonSandbox, __resetChatPythonSandboxForTest, chatPythonContainerName } from './coding/chat-python-sandbox';
+import { removeChatPythonSandbox, __resetChatPythonSandboxForTest, chatPythonContainerName } from '../digby/coding/chat-python-sandbox';
 
 const CHAT = `it-${process.pid}-${Date.now().toString(36)}`;
 const GEN = '55555555-5555-4555-8555-555555555555';

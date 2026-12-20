@@ -19,8 +19,8 @@
  */
 
 import { storeGet, storePut } from '../memory/context-store';
-import { isProdInstance } from '../platform/instance-targets';
-import { isDeclaredProdInstance } from '../platform/instance-identity';
+import { isProdInstance } from '../../digby/platform/instance-targets';
+import { isDeclaredProdInstance } from '../../digby/platform/instance-identity';
 
 type RedisLike = { get(k: string): Promise<string | null>; set(k: string, v: string): Promise<unknown> };
 /** The shared Redis client, loaded lazily (config/redis validates the whole server env on import — callers that only

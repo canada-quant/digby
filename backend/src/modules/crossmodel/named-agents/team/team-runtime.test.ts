@@ -259,7 +259,7 @@ describe('ENG-17: team agent runs never become training trajectories', () => {
 
 describe('billing: a member\'s run is charged to the member', () => {
   it('the run seam stamps billUserId on a team member\'s turn (and the hand-off tool stays off)', () => {
-    const src = readFileSync(join(__dirname, '../../chat-agent/chat-agent.service.ts'), 'utf8');
+    const src = readFileSync(join(__dirname, '../../../digby/chat-agent/chat-agent.service.ts'), 'utf8');
     expect(src).toContain("else if (runNamedAgent?.team?.member && userId) turnSpendStamp = { ...chatMetricStamp, billUserId: userId };");
     expect(src).toContain('runNamedAgent && !runNamedAgent.team?.member && chatId && userId');
     expect(src).toContain('...(runNamedAgent?.team?.member && runNamedAgent.team.identity ? { teamIdentity: runNamedAgent.team.identity } : {}),');
@@ -274,10 +274,10 @@ describe('billing: a member\'s run is charged to the member', () => {
     const recordRunSpend = jest.fn();
     const orgForUser = jest.fn(async (u: string) => ({ id: `org-of-${u}` }));
     const recordOrgTokens = jest.fn(async () => undefined);
-    jest.doMock('../../platform/loop-metrics.service', () => ({ recordRunSpend }));
+    jest.doMock('../../../digby/platform/loop-metrics.service', () => ({ recordRunSpend }));
     jest.doMock('../../org/org-quota.service', () => ({ orgForUser, recordOrgTokens }));
     jest.doMock('../../../../config/database', () => ({ __esModule: true, default: { crossModelChat: { findUnique: async () => ({ userId: CARL }) } } }));
-    const { createTurnUsageLedger } = await import('../../chat-agent/turn-spend');
+    const { createTurnUsageLedger } = await import('../../../digby/chat-agent/turn-spend');
     const ledger = createTurnUsageLedger({ sessionId: thread, stamp: () => ({ profile: 'chat', billUserId: CARL } as any) });
     ledger.record('lead', 'kimi-k3', { promptTokens: 500, completionTokens: 50, estimated: false } as any);
     ledger.close();

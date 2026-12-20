@@ -66,7 +66,7 @@ import prisma from '../../../config/database';
 // ticket-status): importing the owning SERVICES would drag their env-validating
 // chains (logger/error-handler → config/env) into every Jest suite that touches
 // this module, and env.ts process.exit(1)s a worker with no DATABASE_URL.
-import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
+import { LOOP_METRIC_KINDS } from '../../digby/platform/loop-metric-kinds';
 import { FEEDBACK_TYPES, FEEDBACK_STATUSES } from './ticket-status';
 // ACCEPTANCE-METRIC-BASELINE (2026-10-20): the prisma-free half (kill
 // switches, the regex-intent check, the auto-filers' default metrics) lives in

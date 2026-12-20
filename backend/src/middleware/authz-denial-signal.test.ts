@@ -58,7 +58,7 @@ const redisMock: Record<string, jest.Mock> = {
 jest.mock('../config/redis', () => ({ __esModule: true, default: redisMock }));
 
 const recordLoopMetricMock: jest.Mock = jest.fn();
-jest.mock('../modules/crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../modules/digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => recordLoopMetricMock(...a),
   LOOP_METRIC_KINDS: { SECURITY_ATTACK_OBSERVE: 'security_attack_observe' },
@@ -74,15 +74,15 @@ jest.mock('../modules/auth/account-security.service', () => ({
   revokeAllUserAccess: (...a: any[]) => revokeAllUserAccessMock(...a),
 }));
 
-jest.mock('../modules/crossmodel/chat-agent/guest-session-run', () => ({
+jest.mock('../modules/digby/chat-agent/guest-session-run', () => ({
   __esModule: true,
   chatSessionRunKey: (sid: string) => `chat:session:${sid}`,
   isGuestSessionRunActive: jest.fn(async () => false),
 }));
-jest.mock('../modules/crossmodel/coding/live-runs', () => ({
+jest.mock('../modules/digby/coding/live-runs', () => ({
   __esModule: true, cancelRun: jest.fn(),
 }));
-jest.mock('../modules/crossmodel/coding/session-run-lock', () => ({
+jest.mock('../modules/digby/coding/session-run-lock', () => ({
   __esModule: true, requestRunCancel: jest.fn(async () => undefined),
 }));
 

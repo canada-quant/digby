@@ -41,7 +41,7 @@ jest.mock('../../../middleware/auth', () => ({
 }));
 jest.mock('../view/view-mode', () => ({ isAdminViewer: (u: any) => String(u?.role || '').toUpperCase() === 'ADMIN' }));
 const mockValidateLead: jest.Mock = jest.fn();
-jest.mock('../chat-agent/chat-lead-model', () => ({
+jest.mock('../../digby/chat-agent/chat-lead-model', () => ({
   validateChatLeadPick: (...a: unknown[]) => mockValidateLead(...a),
   listChatLeadOptions: jest.fn(async () => [{ spec: 'kimi-k3', name: 'Kimi K3', source: 'builtin', vision: false }]),
 }));

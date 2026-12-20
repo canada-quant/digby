@@ -11,7 +11,7 @@
 // whose static chain reaches config/env (process.exit without env vars) — mock it.
 // classifySupervisorNote: a simplified mirror of the real classifier (its full
 // semantics are pinned in supervisor.service.test.ts — here we test the WIRING).
-jest.mock('../platform/supervisor.service', () => ({
+jest.mock('../../digby/platform/supervisor.service', () => ({
   __esModule: true,
   healSupervisorWildcardHook: jest.fn(async () => undefined),
   // Rollout watch 2026-09-15 (tick 12): the fleet's stock prompt heals on the sweep too.
@@ -30,7 +30,7 @@ jest.mock('../platform/supervisor.service', () => ({
 
 // Harness-written telemetry boundary (the scan fires recordLoopMetric per
 // newly classified note) — mock to assert calls without the real buffer/flush.
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
 }));
@@ -47,7 +47,7 @@ jest.mock('./containment-ladder.service', () => ({
 // wakes the lane that wrote it — a dynamic import of ../platform/goals.service,
 // mocked at the boundary (the real module pulls config/env → process.exit).
 const mockNoteUnbackedOwnerWaitClaim: jest.Mock = jest.fn(async () => ({ woken: [] }));
-jest.mock('../platform/goals.service', () => ({
+jest.mock('../../digby/platform/goals.service', () => ({
   __esModule: true,
   noteUnbackedOwnerWaitClaim: (...a: any[]) => mockNoteUnbackedOwnerWaitClaim(...a),
 }));
@@ -96,7 +96,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis
 // datetime-context boundary — control the tz per test (its real module pulls
 // chat-context → heavy deps).
 const mockLoadTz: jest.Mock = jest.fn(async (): Promise<string | undefined> => 'America/Vancouver');
-jest.mock('../coding/datetime-context', () => ({
+jest.mock('../../digby/coding/datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: (...a: any[]) => mockLoadTz(...a),
 }));
@@ -121,9 +121,9 @@ import {
   STUCK_NOTE_STREAK_SEAM,
   MAX_PROJECT_SUPERVISORS_PER_USER,
 } from './attention-watchdog.service';
-import { healSupervisorWildcardHook, healSupervisorStockPrompt, disableOrphanWildcardHooks, classifySupervisorNote } from '../platform/supervisor.service';
+import { healSupervisorWildcardHook, healSupervisorStockPrompt, disableOrphanWildcardHooks, classifySupervisorNote } from '../../digby/platform/supervisor.service';
 import { receiptsAreReportUpOnly, SUPERVISOR_LANE_ACTION_TOOLS } from './attention-watchdog.service';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 import logger from '../../../utils/logger';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -2276,7 +2276,7 @@ describe('project supervisor note scan (preflight 2026-09-14)', () => {
   //    (259 of 306 tt-rd supervisor messages went UP and every one counted
   //    as work). Deterministic receipt window = previous note → this note. ──
   describe('report-up classification (wake-cadence-5)', () => {
-    const { findFleetSupervisorChat } = jest.requireMock('../platform/supervisor.service');
+    const { findFleetSupervisorChat } = jest.requireMock('../../digby/platform/supervisor.service');
     let receiptsByWindow: Array<{ tool: string; ok: boolean; ids: any; createdAt: Date }>;
     beforeEach(() => {
       delete process.env.SUPERVISOR_REPORT_UP_IS_ACTION;
@@ -2414,8 +2414,8 @@ describe('project supervisor note scan (preflight 2026-09-14)', () => {
 // is off: the streak is still detected and fingerprinted (no replay on
 // re-enable) but no nudge row is posted; one supervisor_switch skip (source
 // watchdog) records it.
-import { recordLoopMetric as mockedRecordLoopMetric } from '../platform/loop-metrics.service';
-import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTests } from '../platform/supervisor-switch';
+import { recordLoopMetric as mockedRecordLoopMetric } from '../../digby/platform/loop-metrics.service';
+import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTests } from '../../digby/platform/supervisor-switch';
 
 describe('supervisor OFF switch × watchdog stuck-note nudge', () => {
   const swNote = (id: string, content: string, minutesAgo: number, origin = 'schedule') => ({

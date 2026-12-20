@@ -18,7 +18,7 @@
    - Post-merge verification runs in `.github/workflows/maintainer-postmerge.yml`.
 
 2. **Self-Hosted User Forks (e.g. an operator's fork of `canada-quant/digby`)**
-   - Self-hosted instances run with `DIGBY_INSTANCE=selfhost` and self-enhance on **their own fork only** (enforced by the isolation boundary in `scripts/selfhost/auto-update.sh`, `scripts/selfhost/sync-upstream.sh`, and `backend/src/modules/crossmodel/platform/instance-targets.ts`).
+   - Self-hosted instances run with `DIGBY_INSTANCE=selfhost` and self-enhance on **their own fork only** (enforced by the isolation boundary in `scripts/selfhost/auto-update.sh`, `scripts/selfhost/sync-upstream.sh`, and `backend/src/modules/digby/platform/instance-targets.ts`).
    - **Prerequisites (`sync-upstream.sh`):**
      - `git >= 2.38` (required for `git merge-tree --write-tree` in `--check`)
      - `python3` on `PATH`

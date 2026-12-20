@@ -21,7 +21,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-at-least-32-char
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('../../../config/env', () => ({ env: { NODE_ENV: 'test' } }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(() => Promise.resolve()),
 }));
 
@@ -62,7 +62,7 @@ import {
   clearServingPlansCache,
   PLAN_PROVIDER_ENV_KEYS,
 } from './serving-plans.service';
-import { encryptValue } from '../coding/credentials.service';
+import { encryptValue } from '../../digby/coding/credentials.service';
 
 // gitleaks-safe fixtures: assembled at RUNTIME, never token-shaped literals.
 const PLAN_KEY = ['sk-plan-zai', '0123456789abcdef'].join('-');

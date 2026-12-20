@@ -14,7 +14,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: jest.fn(async () => null),
   decisionMode: () => 'off',

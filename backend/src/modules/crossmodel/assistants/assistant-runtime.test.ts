@@ -34,7 +34,7 @@ jest.mock('../model-endpoints/model-endpoints.service', () => ({ __esModule: tru
 import { emptyDb } from './assistants.testkit';
 import { loadAssistantForRun, resolveAssistantModelForRun, chatAssistantSummary } from './assistant-runtime';
 import { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions } from './assistant-prompt';
-import { validateChatLeadPick } from '../chat-agent/chat-lead-model';
+import { validateChatLeadPick } from '../../digby/chat-agent/chat-lead-model';
 import { ASSISTANT_LIMITS } from './assistant-limits';
 
 const OWNER = 'a11ce000-0000-4000-8000-000000000001';

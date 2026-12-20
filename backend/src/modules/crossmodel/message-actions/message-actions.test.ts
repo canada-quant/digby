@@ -131,11 +131,11 @@ jest.mock('../crossmodel.service', () => ({
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
 const mockIsChatBusy = jest.fn(async (..._a: any[]) => false);
-jest.mock('../chat-agent/chat-busy', () => ({ isChatBusy: (...a: any[]) => mockIsChatBusy(...a) }));
+jest.mock('../../digby/chat-agent/chat-busy', () => ({ isChatBusy: (...a: any[]) => mockIsChatBusy(...a) }));
 const mockEnsureUserSpace = jest.fn();
-jest.mock('../platform/user-space.service', () => ({ ensureUserSpace: (...a: any[]) => mockEnsureUserSpace(...a) }));
+jest.mock('../../digby/platform/user-space.service', () => ({ ensureUserSpace: (...a: any[]) => mockEnsureUserSpace(...a) }));
 const mockPublish = jest.fn();
-jest.mock('../platform/chat-events', () => ({ publishChatListEvent: (...a: any[]) => mockPublish(...a) }));
+jest.mock('../../digby/platform/chat-events', () => ({ publishChatListEvent: (...a: any[]) => mockPublish(...a) }));
 const registrations = new Map<string, any>();
 const mockReserveSlot = jest.fn(async (..._a: any[]) => true);
 jest.mock('../stream-registration', () => ({
@@ -151,7 +151,7 @@ import { AddressInfo } from 'net';
 import { ZodError } from 'zod';
 import router from './message-actions.routes';
 import { branchTitle, strictlyIncreasingTimes, LATE_CHECK_GUARD_MS } from './message-actions.service';
-import { applyChatRerunTruncation, parseChatRerun, loadRerunImageAttachments, type ChatRerun } from '../chat-agent/chat-rerun';
+import { applyChatRerunTruncation, parseChatRerun, loadRerunImageAttachments, type ChatRerun } from '../../digby/chat-agent/chat-rerun';
 import { AppError } from '../../../middleware/app-error';
 
 const OWNER = 'aaaaaaaa-0000-4000-8000-000000000001';

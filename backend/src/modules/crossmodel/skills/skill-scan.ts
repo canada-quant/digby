@@ -51,7 +51,7 @@
  */
 
 import { createHash } from 'crypto';
-import { INBOUND_ONLY_PATTERNS, SECRET_PATTERNS, looksLikeCredentialValue, scannerStamp } from '../platform/secret-scan';
+import { INBOUND_ONLY_PATTERNS, SECRET_PATTERNS, looksLikeCredentialValue, scannerStamp } from '../../digby/platform/secret-scan';
 
 export type ScanSeverity = 'block' | 'warn';
 export type ScanVerdict = 'clean' | 'warn' | 'block';

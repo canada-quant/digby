@@ -45,7 +45,7 @@ jest.mock('../../utils/logger', () => ({
   default: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 // The metric is emitted lazily from a failure path; keep the graph out of the test.
-jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   LOOP_METRIC_KINDS: { SECURITY_DENYLIST_LOOKUP_FAILED: 'security_denylist_lookup_failed' },
   recordLoopMetric: jest.fn(),

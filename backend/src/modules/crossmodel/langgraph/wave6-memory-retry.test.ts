@@ -49,7 +49,7 @@ jest.mock('../memory-relevance', () => ({
   filterFactsByRelevance: jest.fn(),
   isTextRelevantToMessage: jest.fn(),
 }));
-jest.mock('../platform/folder-inheritance', () => ({
+jest.mock('../../digby/platform/folder-inheritance', () => ({
   getMergedProjectStoreState: jest.fn(async () => null),
 }));
 

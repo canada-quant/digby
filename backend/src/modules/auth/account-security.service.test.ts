@@ -37,11 +37,11 @@ jest.mock('./password-change-cutoff', () => ({
   __esModule: true,
   recordPasswordChangeCutoff: jest.fn(),
 }));
-jest.mock('../crossmodel/platform/instance-targets', () => ({
+jest.mock('../digby/platform/instance-targets', () => ({
   __esModule: true,
   isProdInstance: jest.fn(() => true),
 }));
-jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
 }));
@@ -49,7 +49,7 @@ jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
-import { isProdInstance } from '../crossmodel/platform/instance-targets';
+import { isProdInstance } from '../digby/platform/instance-targets';
 import {
   deactivateUser,
   reactivateUser,

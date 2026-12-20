@@ -52,8 +52,8 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 jest.mock('./browser-agent', () => ({
   __esModule: true,
   runBrowserAgentSession: jest.fn(),

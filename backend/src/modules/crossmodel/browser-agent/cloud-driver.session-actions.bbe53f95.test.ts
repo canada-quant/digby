@@ -65,7 +65,7 @@ jest.mock('../brightdata-direct', () => ({
   directScreenshotPng: (...a: any[]): any => mockDirectScreenshotPng(...a),
 }));
 
-jest.mock('../platform/instance-setup', () => ({
+jest.mock('../../digby/platform/instance-setup', () => ({
   __esModule: true,
   webSearchStatus: () => ({ configured: true }),
   webSearchProblemSuffix: () => '',

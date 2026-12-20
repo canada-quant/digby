@@ -37,7 +37,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { redactOutboundSecrets } from '../platform/secret-scan';
+import { redactOutboundSecrets } from '../../digby/platform/secret-scan';
 import { emailReply } from './channels/email';
 import { discordReply } from './channels/discord';
 import { slackPostMessage } from './channels/slack';

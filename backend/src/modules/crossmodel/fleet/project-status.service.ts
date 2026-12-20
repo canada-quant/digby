@@ -86,19 +86,19 @@
 import { createHash } from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE, isCounterQuestionRow } from '../platform/owner-questions';
-import { isHarnessErrorNote } from '../coding/harness-error-notes';
-import { progressNoteLead } from '../platform/progress-note';
+import { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE, isCounterQuestionRow } from '../../digby/platform/owner-questions';
+import { isHarnessErrorNote } from '../../digby/coding/harness-error-notes';
+import { progressNoteLead } from '../../digby/platform/progress-note';
 // KPI of record (tt-rd audit 2026-09-27, finding 4): the card carries the
 // register's number — key, value, receipt, age, bar — composed by the
 // harness, never read from a model-typed progress note.
-import { kpiPremiseOf, readPremisesLoose, renderKpiCardLine, type KpiPremiseLike, type PremiseValueStamp } from '../platform/kpi-of-record';
+import { kpiPremiseOf, readPremisesLoose, renderKpiCardLine, type KpiPremiseLike, type PremiseValueStamp } from '../../digby/platform/kpi-of-record';
 // Owner 2026-09-29: the at-a-glance update (state · summary · changes · needs
 // you). Circular with this module by design — it reads plain /
 // parseProgressFraction / plural at CALL time only (the project-brief pattern).
 import { buildProjectUpdate, renderUpdateMarkdown } from './project-update';
-import { computeNeedsYouUnion } from '../platform/owner-needs-you';
-import { HARNESS_ACTIONS_HEADER, harnessActionLineCount } from '../platform/harness-receipts';
+import { computeNeedsYouUnion } from '../../digby/platform/owner-needs-you';
+import { HARNESS_ACTIONS_HEADER, harnessActionLineCount } from '../../digby/platform/harness-receipts';
 
 // ── Contract constants ───────────────────────────────────────────────────────
 
@@ -1405,7 +1405,7 @@ export async function renderProjectStatus(
     };
     try {
       // Dynamic: adoption-ladder reads Redis; the card module stays leaf-light.
-      const { loadAdoptionLadders } = await import('../platform/adoption-ladder');
+      const { loadAdoptionLadders } = await import('../../digby/platform/adoption-ladder');
       const ladder = (await loadAdoptionLadders(projectId, now)).get(kpiGoal.g.id);
       if (ladder) { kpi.experimentsSinceMove = ladder.experiments; kpi.hoursSinceMove = ladder.hours; }
     } catch { /* the ladder is additive */ }
@@ -1703,8 +1703,8 @@ export async function emitProjectStatusUpdates(
       if (!unchanged) {
         try {
           const [{ listActiveSeatLatches }, { seatLatchLine }] = await Promise.all([
-            import('../platform/loop-metrics.service'),
-            import('../coding/seat-invalid-request'),
+            import('../../digby/platform/loop-metrics.service'),
+            import('../../digby/coding/seat-invalid-request'),
           ]);
           const latchLine = seatLatchLine(await listActiveSeatLatches());
           if (latchLine) body = `${body}\n\n⚠︎ ${latchLine}`;

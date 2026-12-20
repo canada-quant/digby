@@ -56,7 +56,7 @@ import {
   frameDiffPercent,
   FrameMetrics,
 } from "./frame-readability";
-import { looksLikeLeakedChatToolCall } from "../chat-agent/tool-call-leak";
+import { looksLikeLeakedChatToolCall } from "../../digby/chat-agent/tool-call-leak";
 import { preloginRefusalNotice } from "./prelogin-refusal";
 import { inputVerdict, wrapUpInstruction, type ObserveGateCause } from "./input-verdict";
 import {

@@ -33,7 +33,7 @@ jest.mock('../../config/database', () => ({
 }));
 
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: {} }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 // streamQuery ALWAYS assembles the attachment slot (empty uploadIds → null).
@@ -49,7 +49,7 @@ jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
 
 const mockDecideChatGate = jest.fn();
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: (...a: any[]) => mockDecideChatGate(...a),
   mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(),
@@ -70,13 +70,13 @@ jest.mock('./rate-limit.service', () => ({
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(),
   getPatienceAutoOnly: (...a: any[]) => mockPatienceAutoOnly(...a),
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({
   attachRemoteChatRun: jest.fn(),
   replayFinishedRemoteRun: jest.fn(async () => false),
 }));
-jest.mock('./coding/coding-stream.controller', () => ({
+jest.mock('../digby/coding/coding-stream.controller', () => ({
   __esModule: true,
   default: { streamRun: jest.fn() },
 }));
@@ -84,13 +84,13 @@ jest.mock('./coding/coding-stream.controller', () => ({
 // The sessionId SINK (dynamic-imported inside streamQuery). Untyped jest.fn —
 // a typed implementation would tuple-narrow .mock.calls under strict tsc.
 const mockStartDetachedChatRun = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
 }));
 // subscribeRun → false: the viewer detaches in the same tick, which ends the
 // response AND clears the SSE keepalive timer (no dangling jest handles).
-jest.mock('./coding/live-runs', () => ({
+jest.mock('../digby/coding/live-runs', () => ({
   isRunActive: jest.fn(() => false),
   subscribeRun: jest.fn(() => false),
 }));
@@ -107,7 +107,7 @@ jest.mock('./stream-registration', () => ({
   reserveRegistrationSlot: jest.fn(async () => true),
   releaseRegistrationSlot: jest.fn(async () => {}),
 }));
-jest.mock('./chat-agent/guest-session-run', () => ({
+jest.mock('../digby/chat-agent/guest-session-run', () => ({
   isGuestSessionRunActive: (...a: any[]) => mockGuestRunActive(...a),
 }));
 const mockLoadSessionContext = jest.fn();

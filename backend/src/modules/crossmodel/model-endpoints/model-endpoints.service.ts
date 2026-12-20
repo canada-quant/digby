@@ -38,9 +38,9 @@ import axios from 'axios';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
-import { isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../platform/sovereign-strict';
-import { encryptValue, decryptValue } from '../coding/credentials.service';
-import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderClass } from '../coding/provider-limits';
+import { isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../../digby/platform/sovereign-strict';
+import { encryptValue, decryptValue } from '../../digby/coding/credentials.service';
+import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderClass } from '../../digby/coding/provider-limits';
 // Two DIFFERENT classes share the word (wave/final merge 2026-09-27): the VENDOR
 // class (provider-limits — drives the tool cap: openai / moonshot / deepseek / …)
 // and the GOVERNANCE class (provider-class — 'frontier' | 'open', audit E3 seat
@@ -894,7 +894,7 @@ function isTypedDecisionUsageGuide400(err: any): boolean {
  */
 async function reprobeAsTypedDecision(baseUrl: string, apiKey: string | null, model: string, declared: boolean): Promise<{ ok: true; detail?: string } | { ok: false; error?: string }> {
   try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
+    const { probeSystemOneServer } = await import('../../digby/platform/decision-gate');
     const r = await probeSystemOneServer({ baseUrl, apiKey: apiKey ?? undefined, model, transport: 'chat' as const });
     if (!r.ok) return { ok: false, error: r.error };
     return {
@@ -1164,7 +1164,7 @@ async function runSystemOneCheck(baseUrl: string, apiKey: string | null, rowMode
   if (!probeModel) return { ok: true, models };
   const unlisted = chat && firstRowModel && models.length && !models.includes(firstRowModel) ? ` — NOTE: "${firstRowModel}" is not in the proxy's /models list (${models.length} listed); check the model id` : '';
   try {
-    const { probeSystemOneServer } = await import('../platform/decision-gate');
+    const { probeSystemOneServer } = await import('../../digby/platform/decision-gate');
     const r = await probeSystemOneServer({ baseUrl, apiKey: apiKey ?? undefined, model: probeModel, ...(chat ? { transport: 'chat' as const } : {}) });
     return r.ok
       ? { ok: true, models, completionAuth: 'ok', ...(r.detail || unlisted ? { detail: `${r.detail ?? ''}${unlisted}` } : {}) }

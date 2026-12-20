@@ -41,7 +41,7 @@ jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrism
 // the module boundary like run-reaper.child.test.ts mocks coding-data.service;
 // its stamp/satellite/audit internals are pinned in platform.service.test.ts.
 const mockArchiveChat: jest.Mock = jest.fn(async () => ({ id: 'x', archived: true }));
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   archiveChat: (...a: any[]) => mockArchiveChat(...a),
 }));

@@ -18,8 +18,8 @@
  */
 
 import { agentVersionAtLeast } from './agent-link';
-import { isProdInstance } from '../platform/instance-targets';
-import { instancePublicUrl } from '../platform/instance-setup';
+import { isProdInstance } from '../../digby/platform/instance-targets';
+import { instancePublicUrl } from '../../digby/platform/instance-setup';
 
 /**
  * The artifact URL a NON-production instance advertises (self-host setup

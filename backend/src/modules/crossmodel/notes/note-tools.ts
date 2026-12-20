@@ -104,7 +104,7 @@ async function runFacts(ctx: NoteToolContext): Promise<RunFacts> {
     const chat = await prisma.crossModelChat.findFirst({ where: { id: ctx.sessionId, userId: ctx.userId }, select: { id: true, ghostMode: true, namedAgentId: true } });
     if (chat) {
       chatId = chat.id;
-      const { ghostModeDisabled, isGhostChatRow } = await import('../chat-agent/ghost-runtime');
+      const { ghostModeDisabled, isGhostChatRow } = await import('../../digby/chat-agent/ghost-runtime');
       ghost = !ghostModeDisabled() && isGhostChatRow(chat);
       agentId = chat.namedAgentId ?? null;
     }

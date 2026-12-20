@@ -35,7 +35,7 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 // loop-metrics boundary — the N10 drop path fire-and-forgets a metric via a
 // dynamic import; mocked so no buffer/flush timer lives in this suite.
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
@@ -45,9 +45,9 @@ jest.mock('../platform/loop-metrics.service', () => ({
 // process.exit in a keyless env). Regexes stay REAL (requireActual is safe:
 // owner-questions' only static import is node:crypto).
 const mockRepushOwnerQuestionReminder: jest.Mock = jest.fn(async () => true);
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/owner-questions'),
+  ...jest.requireActual('../../digby/platform/owner-questions'),
   repushOwnerQuestionReminder: (...a: any[]) => mockRepushOwnerQuestionReminder(...a),
 }));
 
@@ -58,7 +58,7 @@ const mockUtilityChat: jest.Mock = jest.fn(async (): Promise<string> => 'LLM sum
 // ../platform/goals.service, mocked at the boundary (the real module statically
 // pulls middleware/error-handler → config/env → process.exit at import).
 const mockNoteUnbackedOwnerWaitClaim: jest.Mock = jest.fn(async () => ({ woken: [] }));
-jest.mock('../platform/goals.service', () => ({
+jest.mock('../../digby/platform/goals.service', () => ({
   __esModule: true,
   noteUnbackedOwnerWaitClaim: (...a: any[]) => mockNoteUnbackedOwnerWaitClaim(...a),
 }));
@@ -83,9 +83,9 @@ jest.mock('./fleet.service', () => ({
 // pin exactly which rows are offered to the seam (and that healthy/cancelled
 // ones never are).
 const mockMaybeFileStoppedScheduleDecision: jest.Mock = jest.fn(async (): Promise<any> => ({ filed: true, questionId: 'oq_1' }));
-jest.mock('../coding/stopped-schedule-alert', () => ({
+jest.mock('../../digby/coding/stopped-schedule-alert', () => ({
   __esModule: true,
-  ...jest.requireActual('../coding/stopped-schedule-alert'), // constants stay real (parity pin below)
+  ...jest.requireActual('../../digby/coding/stopped-schedule-alert'), // constants stay real (parity pin below)
   maybeFileStoppedScheduleDecision: (...a: any[]) => mockMaybeFileStoppedScheduleDecision(...a),
 }));
 
@@ -94,7 +94,7 @@ jest.mock('../coding/stopped-schedule-alert', () => ({
 // runs). The real module pulls config/redis → config/env, which calls
 // process.exit(1) at import without env vars (same hazard as fleet.service).
 const mockGetSessionAttention: jest.Mock = jest.fn(async (): Promise<any> => ({ approvals: [], questions: [] }));
-jest.mock('../coding/session-run-lock', () => ({
+jest.mock('../../digby/coding/session-run-lock', () => ({
   __esModule: true,
   getSessionAttention: (...a: any[]) => mockGetSessionAttention(...a),
 }));
@@ -1987,7 +1987,7 @@ describe('stopped-cadence successor-awareness + owner-decision backstop (SA0906)
   });
 
   it('the digest probe window matches the filing module (one liveness definition)', () => {
-    const { LANE_ACTIVITY_WINDOW_MS } = jest.requireActual('../coding/stopped-schedule-alert');
+    const { LANE_ACTIVITY_WINDOW_MS } = jest.requireActual('../../digby/coding/stopped-schedule-alert');
     expect(STOPPED_LANE_ACTIVITY_WINDOW_MS).toBe(LANE_ACTIVITY_WINDOW_MS);
   });
 });

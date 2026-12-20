@@ -30,13 +30,13 @@ jest.mock('../../imessage/imessage.service', () => ({ getPrimaryAgent: jest.fn()
 jest.mock('../../imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
 
 const mockRunModelTurn: jest.Mock = jest.fn();
-jest.mock('../../coding/coding-model', () => {
-  const actual = jest.requireActual('../../coding/coding-model');
+jest.mock('../../../digby/coding/coding-model', () => {
+  const actual = jest.requireActual('../../../digby/coding/coding-model');
   return { ...actual, seatUnservableReason: async () => null, runModelTurn: (...a: any[]) => mockRunModelTurn(...a) };
 });
 const mockExecuteCodingTool: jest.Mock = jest.fn(async () => 'ok');
-jest.mock('../../coding/tools', () => {
-  const actual = jest.requireActual('../../coding/tools');
+jest.mock('../../../digby/coding/tools', () => {
+  const actual = jest.requireActual('../../../digby/coding/tools');
   return { ...actual, executeCodingTool: (...a: any[]) => mockExecuteCodingTool(...a) };
 });
 const _store = new Map<string, any>();
@@ -45,39 +45,39 @@ jest.mock('../../memory/context-store', () => ({
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, value); }),
 }));
-jest.mock('../../coding/run-journal.service', () => ({ __esModule: true, getRecentJournalEntries: jest.fn(async () => []), formatJournalBlock: jest.fn(() => '') }));
-jest.mock('../../coding/coding-memory.service', () => ({
+jest.mock('../../../digby/coding/run-journal.service', () => ({ __esModule: true, getRecentJournalEntries: jest.fn(async () => []), formatJournalBlock: jest.fn(() => '') }));
+jest.mock('../../../digby/coding/coding-memory.service', () => ({
   __esModule: true,
   getUserCodingMemory: jest.fn(async () => null),
   getProjectMemory: jest.fn(async () => null),
   getSessionMemory: jest.fn(async () => null),
   formatCodingMemoryBlock: jest.fn(() => ''),
 }));
-jest.mock('../../coding/scaffolding.service', () => ({
+jest.mock('../../../digby/coding/scaffolding.service', () => ({
   __esModule: true,
   assessDocsHealth: jest.fn(async () => ({ drift: [], nudgeSilenced: true, commandsUserOwned: false, autoRefreshable: true })),
 }));
-jest.mock('../../coding/container.service', () => ({ __esModule: true, ensureSessionContainer: jest.fn(async () => false), execInContainer: jest.fn(), isContainerMode: jest.fn(() => false) }));
-jest.mock('../../coding/session-credentials', () => ({ __esModule: true, gatherSessionCredentialEnv: jest.fn(async () => ({})), credentialEnvNote: jest.fn(() => '') }));
-jest.mock('../../coding/code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn(), buildCodeMatchesBlock: jest.fn(async () => '') }));
+jest.mock('../../../digby/coding/container.service', () => ({ __esModule: true, ensureSessionContainer: jest.fn(async () => false), execInContainer: jest.fn(), isContainerMode: jest.fn(() => false) }));
+jest.mock('../../../digby/coding/session-credentials', () => ({ __esModule: true, gatherSessionCredentialEnv: jest.fn(async () => ({})), credentialEnvNote: jest.fn(() => '') }));
+jest.mock('../../../digby/coding/code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn(), buildCodeMatchesBlock: jest.fn(async () => '') }));
 jest.mock('../../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
-jest.mock('../../coding/datetime-context', () => ({
+jest.mock('../../../digby/coding/datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),
   buildCodingDateTimeBlock: jest.fn(() => ''),
   buildCodingClockNote: jest.fn(() => ''),
   buildChatWakeClockNote: jest.fn(() => ''),
 }));
-jest.mock('../../coding/coding-retrieval.service', () => ({ __esModule: true, storeFindings: jest.fn(async () => 0), buildSessionMemoryInventory: jest.fn(async () => '') }));
-jest.mock('../../coding/verify-state', () => ({ __esModule: true, recordVerify: jest.fn(async () => {}) }));
-jest.mock('../../platform/loop-metrics.service', () => ({
+jest.mock('../../../digby/coding/coding-retrieval.service', () => ({ __esModule: true, storeFindings: jest.fn(async () => 0), buildSessionMemoryInventory: jest.fn(async () => '') }));
+jest.mock('../../../digby/coding/verify-state', () => ({ __esModule: true, recordVerify: jest.fn(async () => {}) }));
+jest.mock('../../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordRunSpend: jest.fn(),
   noteSeatFallback: jest.fn(),
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike', GOAL_CONTINUE: 'goal_continue', NO_PROGRESS_BRAKE: 'no_progress_brake', CONTEXT_BUDGET: 'context_budget' },
 }));
-jest.mock('../../coding/plan.service', () => ({ __esModule: true, ...(jest.requireActual('../../coding/plan.service')), getPlan: jest.fn(async () => null) }));
+jest.mock('../../../digby/coding/plan.service', () => ({ __esModule: true, ...(jest.requireActual('../../../digby/coding/plan.service')), getPlan: jest.fn(async () => null) }));
 
 // The user-skill STORAGE reads (the only stub on the skills path).
 const mockUserSkillIndex: jest.Mock = jest.fn();
@@ -90,21 +90,21 @@ jest.mock('../../skills/user-skills.service', () => ({
 
 
 const mockExecuteIntegrationTool: jest.Mock = jest.fn(async (userId: string, tool: string) => JSON.stringify({ ok: true, tool, ranAs: userId }));
-jest.mock('../../coding/coding-integrations', () => {
-  const actual = jest.requireActual('../../coding/coding-integrations');
+jest.mock('../../../digby/coding/coding-integrations', () => {
+  const actual = jest.requireActual('../../../digby/coding/coding-integrations');
   return { ...actual, executeIntegrationTool: (...a: any[]) => mockExecuteIntegrationTool(...a) };
 });
 const mockRegister: jest.Mock = jest.fn(async (input: any) => ({ confirmationId: 'cf_owner_1', summary: input.summary, expiresInMinutes: 10, expiresAt: 1 }));
-jest.mock('../../platform/pending-confirmations', () => ({
-  ...jest.requireActual('../../platform/pending-confirmations'),
+jest.mock('../../../digby/platform/pending-confirmations', () => ({
+  ...jest.requireActual('../../../digby/platform/pending-confirmations'),
   registerPendingConfirmation: (...a: any[]) => mockRegister(...a),
 }));
 const mockBotPost: jest.Mock = jest.fn(async () => '1700.01');
 jest.mock('../../channel-agents/slack-teammate', () => ({ slackPostTeammate: (...a: any[]) => mockBotPost(...a) }));
 
-import { runCodingAgent, runChatWorker } from '../../coding/agent';
-import type { AgentRunInput } from '../../coding/agent';
-import type { AgentProfile } from '../../coding/agent-profiles';
+import { runCodingAgent, runChatWorker } from '../../../digby/coding/agent';
+import type { AgentRunInput } from '../../../digby/coding/agent';
+import type { AgentProfile } from '../../../digby/coding/agent-profiles';
 import type { TeamIdentityPolicy } from './team-identity';
 
 const CARL = 'cccccccc-0000-4000-8000-000000000003';

@@ -204,7 +204,7 @@ jest.mock('../langgraph/integration-status-cache', () => ({
 }));
 
 const mockInboundRunner: jest.Mock = jest.fn(async () => 'run-1');
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   createChat: async ({ userId, title }: { userId: string; title: string }) =>
     fakeDb.crossModelChat.create({ data: { userId, title, ghostMode: false, archivedAt: null } }),
@@ -222,20 +222,20 @@ const mockExecIntegration: jest.Mock = jest.fn(async () =>
     message: 'Created event evt_77',
   }),
 );
-jest.mock('../coding/coding-integrations', () => ({
+jest.mock('../../digby/coding/coding-integrations', () => ({
   __esModule: true,
   executeIntegrationTool: (...a: any[]) => mockExecIntegration(...a),
 }));
 const mockExecPlatform: jest.Mock = jest.fn(async () => JSON.stringify({ ok: true, tool: 'schedule_message' }));
-jest.mock('../platform/platform-tools', () => ({
+jest.mock('../../digby/platform/platform-tools', () => ({
   __esModule: true,
   executeConfirmedPlatformTool: (...a: any[]) => mockExecPlatform(...a),
 }));
-jest.mock('../coding/run-receipts.service', () => ({
+jest.mock('../../digby/coding/run-receipts.service', () => ({
   __esModule: true,
   recordRunReceiptAsync: jest.fn(),
 }));
-jest.mock('../chat-agent/message-queue.service', () => ({
+jest.mock('../../digby/chat-agent/message-queue.service', () => ({
   __esModule: true,
   cancelPendingContinuationsForChat: jest.fn(async () => 0),
 }));
@@ -261,7 +261,7 @@ jest.mock('../telegram/telegram.service', () => ({
 }));
 const mockListOwnerQuestions: jest.Mock = jest.fn(async () => []);
 const mockAnswerOwnerQuestion: jest.Mock = jest.fn(async () => 'ok');
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
   listOpenOwnerQuestionsForUser: (...a: any[]) => mockListOwnerQuestions(...a),
   answerOwnerQuestion: (...a: any[]) => mockAnswerOwnerQuestion(...a),
@@ -280,7 +280,7 @@ jest.mock('../rate-limit.service', () => ({
 const mockTgRunTurn: jest.Mock = jest.fn(async (args: any) => {
   args.send('chunk', { content: 'Done, updated to Thursday.' });
 });
-jest.mock('../chat-agent/chat-agent.service', () => ({
+jest.mock('../../digby/chat-agent/chat-agent.service', () => ({
   __esModule: true,
   runChatAgentTurn: (...a: any[]) => mockTgRunTurn(...a),
 }));
@@ -316,13 +316,13 @@ import {
   isMessagingVoiceChannel,
   MESSAGING_VOICE_HEADING,
   messagingChannelVoiceBlock,
-} from '../chat-agent/chat-voice';
-import { lintPromptText } from '../platform/prompt-hygiene';
+} from '../../digby/chat-agent/chat-voice';
+import { lintPromptText } from '../../digby/platform/prompt-hygiene';
 import { framePhoneMessage } from '../telephony/phone-frame';
 
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, '__fixtures__', name), 'utf8'));
 const projectsFile = JSON.parse(
-  readFileSync(join(__dirname, '..', 'platform', 'prompt-hygiene.projects.json'), 'utf8'),
+  readFileSync(join(__dirname, '..', '..', 'digby', 'platform', 'prompt-hygiene.projects.json'), 'utf8'),
 ) as { names: string[] };
 
 const OWNER_ID = 'user-owner-1';

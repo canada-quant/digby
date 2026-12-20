@@ -25,7 +25,7 @@ jest.mock('nodemailer', () => ({
 }));
 
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { DIGBY_EMAIL_SENT: 'digby_email_sent' },
@@ -305,21 +305,21 @@ describe('digby-email.service — rate limit', () => {
 
 describe('send_email_as_digby — registration (source-level pins)', () => {
   it('the tool name is registered in the account-tool names AND the platform names leaf (both agent surfaces)', () => {
-    const accountTools = src('../platform/account-tools.ts');
+    const accountTools = src('../../digby/platform/account-tools.ts');
     expect(accountTools).toContain("'send_email_as_digby'");
-    const namesLeaf = src('../platform/platform-tool-names.ts');
+    const namesLeaf = src('../../digby/platform/platform-tool-names.ts');
     expect(namesLeaf).toContain("'send_email_as_digby'");
   });
 
   it('the schema entry exists with required to/subject/text and the anti-bulk doctrine', () => {
-    const accountTools = src('../platform/account-tools.ts');
+    const accountTools = src('../../digby/platform/account-tools.ts');
     expect(accountTools).toContain("name: 'send_email_as_digby'");
     expect(accountTools).toMatch(/never for mass\/bulk sends/);
     expect(accountTools).toMatch(/required: \['to', 'subject', 'text'\]/);
   });
 
   it('the capability doctrine names it next to the notify_user trigger row', () => {
-    const doctrine = src('../chat-agent/capability-doctrine.ts');
+    const doctrine = src('../../digby/chat-agent/capability-doctrine.ts');
     expect(doctrine).toContain('send_email_as_digby');
     // the trigger row sits in the same trigger table as notify_user
     expect(doctrine).toMatch(/email me when[\s\S]*send_email_as_digby/);

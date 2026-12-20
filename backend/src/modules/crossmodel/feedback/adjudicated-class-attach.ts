@@ -128,7 +128,7 @@ export async function bumpAdjudicatedClassSighting(args: {
     logger.info(`feedback: adjudicated-class dedupe (${BREAKER_CLASS_KEY_FIELD}=${classKey}) — sighting merged into ${match.id} (occurrences=${occurrences}); no new ticket, no dispatch`);
     // Telemetry is lazy-imported: loop-metrics must never be able to make this
     // leaf's import graph heavier than the attach itself.
-    void import('../platform/loop-metrics.service').then((m) => m.recordLoopMetric({
+    void import('../../digby/platform/loop-metrics.service').then((m) => m.recordLoopMetric({
       kind: 'feedback_adjudicated_class_dedupe',
       sessionId: typeof args.context.sessionId === 'string' ? args.context.sessionId : undefined,
       value: 1,

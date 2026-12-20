@@ -46,7 +46,7 @@ jest.mock('../../../../utils/logger', () => ({ __esModule: true, default: mockLo
 jest.mock('../../view/view-mode', () => ({ isAdminViewer: (u: any) => String(u?.role || '').toUpperCase() === 'ADMIN' }));
 let mockConfirmSeq = 0;
 const mockRegister = jest.fn(async (input: any) => ({ confirmationId: `cf_${++mockConfirmSeq}`, summary: input.summary, expiresInMinutes: 10_080, expiresAt: 0 }));
-jest.mock('../../platform/pending-confirmations', () => ({
+jest.mock('../../../digby/platform/pending-confirmations', () => ({
   registerPendingConfirmation: (...a: unknown[]) => mockRegister(...(a as [any])),
   consumePendingConfirmation: jest.fn(),
   CONFIRMATION_TTL_MS: 7 * 86_400_000,

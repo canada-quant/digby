@@ -45,8 +45,8 @@ jest.mock('./memory/user-facts.service', () => ({ syncUserFactRows: jest.fn(), d
 
 import { ContextService } from './context.service';
 import { GUARD_CHROME_PLACEHOLDER } from './guard-chrome-redact';
-import { registerPendingConfirmation } from './platform/pending-confirmations';
-import { createPendingConfirmationTable } from './platform/pending-confirmations.testkit';
+import { registerPendingConfirmation } from '../digby/platform/pending-confirmations';
+import { createPendingConfirmationTable } from '../digby/platform/pending-confirmations.testkit';
 
 const mockConfirmations = createPendingConfirmationTable();
 

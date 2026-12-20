@@ -41,7 +41,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async () => null),
 }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { RAG_RERANK_CALL: 'rag_rerank_call', RAG_EMBED_CALL: 'rag_embed_call' },
@@ -55,13 +55,13 @@ jest.mock('./fleet/infra-watch.service', () => ({
   adminFleetSupervisors: jest.fn(async () => []),
   deliver: jest.fn(),
 }));
-jest.mock('./platform/secret-scan', () => ({ __esModule: true, redactSecrets: (s: string) => s }));
+jest.mock('../digby/platform/secret-scan', () => ({ __esModule: true, redactSecrets: (s: string) => s }));
 jest.mock('./fleet/day-filing-budget', () => ({ __esModule: true, reserveDayFilingSlot: jest.fn(async () => true) }));
 
 import axios from 'axios';
 import { getModelRoleOverrides } from './model-endpoints/model-roles.service';
 import { resolveRegistryModel } from './model-endpoints/model-endpoints.service';
-import { recordLoopMetric } from './platform/loop-metrics.service';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
 import { isNonFaultLogRow } from './fleet/log-signal-sweep.service';
 
 const mockedAxios = axios as unknown as { post: jest.Mock };

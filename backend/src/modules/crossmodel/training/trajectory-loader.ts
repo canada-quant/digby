@@ -34,7 +34,7 @@
  */
 
 import type { DurableRunKind } from './trajectory-schema';
-import { isGhostStampedRow } from '../chat-agent/ghost-runtime';
+import { isGhostStampedRow } from '../../digby/chat-agent/ghost-runtime';
 import type { RunSource, SourceConfirmation, SourceFeedback, SourceMessage, SourceMetric, SourceReceipt } from './trajectory-builder';
 import {
   getUserChoice, resolveConsent, sec6ContentAllowed,

@@ -24,7 +24,7 @@ jest.mock('../../../utils/utility-llm', () => ({
 const mockDecide: jest.Mock = jest.fn();
 const mockMode: jest.Mock = jest.fn();
 const mockRecord: jest.Mock = jest.fn();
-jest.mock('../platform/decision-gate', () => ({
+jest.mock('../../digby/platform/decision-gate', () => ({
   __esModule: true,
   decide: (...a: any[]) => mockDecide(...a),
   decisionMode: (...a: any[]) => mockMode(...a),

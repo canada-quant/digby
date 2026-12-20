@@ -65,7 +65,7 @@ function registryEntryFor(spec: string, gateway: TrialOptions['gateway']): EvalR
 }
 
 async function profileFor(c: TrajectoryCase): Promise<any> {
-  const p = await import('../../coding/agent-profiles');
+  const p = await import('../../../digby/coding/agent-profiles');
   const base = c.role === 'fleet_supervisor' ? p.supervisorProfile()
     : c.role === 'project_supervisor' ? p.projectSupervisorProfile()
       : p.chatProfile('thinking', false);
@@ -74,9 +74,9 @@ async function profileFor(c: TrajectoryCase): Promise<any> {
 
 export async function runTrial(c: TrajectoryCase, opts: TrialOptions): Promise<TrialOutcome> {
   const started = Date.now();
-  const { MUTATING_TOOLS } = await import('../../coding/tools');
-  const { UsageAccumulator } = await import('../../coding/cost');
-  const agent = await import('../../coding/agent');
+  const { MUTATING_TOOLS } = await import('../../../digby/coding/tools');
+  const { UsageAccumulator } = await import('../../../digby/coding/cost');
+  const agent = await import('../../../digby/coding/agent');
   // Replay runs on the model the recording was made with (a live recording names its trial model), else the case's seat.
   const model = opts.mode === 'live' ? (opts.model || defaultSeatModel(c)) : (opts.recording?.model || defaultSeatModel(c));
   const prompt = buildTrialPrompt(c);
@@ -146,7 +146,7 @@ export async function runTrial(c: TrajectoryCase, opts: TrialOptions): Promise<T
     };
     if (opts.mode === 'live' && humanTurn) {
       try {
-        const { humanTurnProviderExtra } = await import('../../chat-agent/human-turn-effort');
+        const { humanTurnProviderExtra } = await import('../../../digby/chat-agent/human-turn-effort');
         Object.assign(input, humanTurnProviderExtra(model, false));
       } catch { /* prod's human-turn effort cut is best-effort here */ }
     }

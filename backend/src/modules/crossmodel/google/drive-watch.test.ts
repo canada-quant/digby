@@ -48,7 +48,7 @@ jest.mock('./token-manager', () => ({
 }));
 
 const mockEnqueueDirectWake = jest.fn();
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   enqueueDirectWake: (...a: any[]) => mockEnqueueDirectWake(...a),
 }));
 

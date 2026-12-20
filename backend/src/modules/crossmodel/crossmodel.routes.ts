@@ -20,9 +20,9 @@ import {
   postMergeSmartSync,
   postProvisionFrameworkProject,
   postSmartUpstreamSync,
-} from './platform/deploy.controller';
+} from '../digby/platform/deploy.controller';
 import { getViewMode, putViewMode } from './view/view-mode.controller';
-import { getInstanceSetup } from './platform/instance-setup.controller';
+import { getInstanceSetup } from '../digby/platform/instance-setup.controller';
 import confirmationsController from './confirmations.controller';
 import credentialVaultController from './credential-vault.controller';
 import { rejectChild } from '../../middleware/auth';
@@ -49,7 +49,7 @@ import {
 import userMcpRoutes from './user-mcp/user-mcp.routes';
 import connectorsRoutes from './connectors/connectors.routes';
 import { resolveEntityRefHandler } from './entity-refs';
-import { getAdminDelegationTasks, getAdminDelegationTask } from './platform/delegation-tasks.controller'; // build 2026-10-08 D
+import { getAdminDelegationTasks, getAdminDelegationTask } from '../digby/platform/delegation-tasks.controller'; // build 2026-10-08 D
 
 const router = Router();
 
@@ -144,7 +144,7 @@ router.post('/videos/generate', rejectChild, controller.generateVideo);
 /** GET /api/crossmodel/fleet-notice — { notice: {text, expiresAt, updatedAt} | null, active, maxChars, maxDays } */
 router.get('/fleet-notice', rejectChild, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { getFleetNotice, fleetNoticeActive, fleetNoticeDisabled, FLEET_NOTICE_MAX_CHARS, FLEET_NOTICE_MAX_DAYS } = await import('./platform/fleet-notice');
+    const { getFleetNotice, fleetNoticeActive, fleetNoticeDisabled, FLEET_NOTICE_MAX_CHARS, FLEET_NOTICE_MAX_DAYS } = await import('../digby/platform/fleet-notice');
     const notice = await getFleetNotice(req.user!.id, { fresh: true });
     res.json({ notice, active: fleetNoticeActive(notice), disabled: fleetNoticeDisabled(), maxChars: FLEET_NOTICE_MAX_CHARS, maxDays: FLEET_NOTICE_MAX_DAYS });
   } catch (err) { next(err); }
@@ -153,7 +153,7 @@ router.get('/fleet-notice', rejectChild, async (req: Request, res: Response, nex
 /** PUT /api/crossmodel/fleet-notice — body { text, days? | expiresAt? } → { notice, redacted[] } (400 on validation) */
 router.put('/fleet-notice', rejectChild, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { setFleetNotice } = await import('./platform/fleet-notice');
+    const { setFleetNotice } = await import('../digby/platform/fleet-notice');
     const body = (req.body || {}) as { text?: unknown; days?: unknown; expiresAt?: unknown };
     const r = await setFleetNotice(req.user!.id, {
       text: typeof body.text === 'string' ? body.text : '',
@@ -168,7 +168,7 @@ router.put('/fleet-notice', rejectChild, async (req: Request, res: Response, nex
 /** DELETE /api/crossmodel/fleet-notice — clears the notice (idempotent) */
 router.delete('/fleet-notice', rejectChild, async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { clearFleetNotice } = await import('./platform/fleet-notice');
+    const { clearFleetNotice } = await import('../digby/platform/fleet-notice');
     await clearFleetNotice(req.user!.id);
     res.json({ ok: true });
   } catch (err) { next(err); }
@@ -395,7 +395,7 @@ router.post('/chats/:id/queue/:pendingId/move', rejectChild, controller.moveChat
 // mirrors the /coding router (coding is an adult surface).
 const codingRun = (fn: 'startRun' | 'steerRun' | 'stopRun' | 'postApproval' | 'worktreeTree' | 'worktreeFile' | 'worktreeRaw') =>
   (req: Request, res: Response, next: NextFunction) =>
-    import('./coding/coding-stream.controller')
+    import('../digby/coding/coding-stream.controller')
       .then(m => (m.default as any)[fn](req, res))
       .catch(next);
 router.post('/chats/:id/run', rejectChild, codingRun('startRun'));

@@ -4,7 +4,7 @@
  * inbound text back, and none names another account.
  */
 
-import { instanceSiteLabel } from '../platform/instance-setup';
+import { instanceSiteLabel } from '../../digby/platform/instance-setup';
 import { CHANNEL_LABEL, type InboundChannel } from './inbound.types';
 
 const site = () => instanceSiteLabel();

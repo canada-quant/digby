@@ -82,11 +82,11 @@
 
 import logger from '../../../utils/logger';
 import { storeGet, storePut, storeIncrementJsonPath } from '../memory/context-store';
-import { encryptValue, decryptValue } from '../coding/credentials.service';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
-import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
-import { isProviderQuotaRejection, isProviderPlanWindowQuota, parseQuotaResetText, LEAD_BILLING_RE, quotaObservationHoldUntil, quotaResetEpochMs } from '../coding/provider-quota';
-import { registerServingPlansHooks, servingPlanRowDirectLatched, type ServingPlansHooks } from '../coding/serving-plans-hook';
+import { encryptValue, decryptValue } from '../../digby/coding/credentials.service';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
+import { LOOP_METRIC_KINDS } from '../../digby/platform/loop-metric-kinds';
+import { isProviderQuotaRejection, isProviderPlanWindowQuota, parseQuotaResetText, LEAD_BILLING_RE, quotaObservationHoldUntil, quotaResetEpochMs } from '../../digby/coding/provider-quota';
+import { registerServingPlansHooks, servingPlanRowDirectLatched, type ServingPlansHooks } from '../../digby/coding/serving-plans-hook';
 
 /** decryptValue THROWS on undecryptable input (wrong key / garbage ciphertext)
  * — it does not return null. Every read here must be fail-open, so this
@@ -111,8 +111,8 @@ const STATE_CACHE_TTL_MS = 5_000;
 // so the validation file can import it without dragging this service (and
 // its config/env import chain) into light-mocked test suites. Re-exported
 // here for the existing call sites.
-export { PLAN_PROVIDER_ENV_KEYS } from '../coding/serving-plans-hook';
-import { PLAN_PROVIDER_ENV_KEYS, type PlanProviderEnvKey } from '../coding/serving-plans-hook';
+export { PLAN_PROVIDER_ENV_KEYS } from '../../digby/coding/serving-plans-hook';
+import { PLAN_PROVIDER_ENV_KEYS, type PlanProviderEnvKey } from '../../digby/coding/serving-plans-hook';
 
 /** Human labels the admin UI shows next to each env key. */
 export const PLAN_PROVIDER_LABELS: Record<PlanProviderEnvKey, string> = {

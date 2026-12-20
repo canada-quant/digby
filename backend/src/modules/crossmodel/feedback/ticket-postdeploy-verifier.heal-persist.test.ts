@@ -37,7 +37,7 @@ jest.mock('./fix-state', () => {
     resolveFixStateFromEvidence: (...a: any[]) => mockResolveFixState(...a),
   };
 });
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: {

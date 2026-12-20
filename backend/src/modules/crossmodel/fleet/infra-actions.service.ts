@@ -132,10 +132,10 @@ import os from 'os';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 import {
   devContainerName, parseMemoryBytes, resolveDevMemoryCeiling, dockerHostCapacity, memoryGrowArgs, parseMemoryInspect,
-} from '../coding/dev-container.service';
+} from '../../digby/coding/dev-container.service';
 import { boxLabel } from './infra-watch.service';
 
 // ── Kinds + tunables ──────────────────────────────────────────────────────────
@@ -1048,7 +1048,7 @@ export async function runInfraAction(req: InfraActionRequest): Promise<InfraActi
     const desired: Record<string, unknown> = { container: target, action: 'docker rm -f + ensureUserDevContainer' };
     if (!armed) return finish({ ...base, host, dryRun: true, desired });
     try {
-      const { restartUserDevContainer } = await import('../coding/dev-container.service');
+      const { restartUserDevContainer } = await import('../../digby/coding/dev-container.service');
       const status = await restartUserDevContainer(req.userId!);
       const refusedNote = typeof (status as any)?.note === 'string' && /run is in progress/.test((status as any).note) ? (status as any).note : undefined;
       return finish({ ...base, host, desired: { ...desired, status }, ...(refusedNote ? { refused: refusedNote } : { executed: true }) });

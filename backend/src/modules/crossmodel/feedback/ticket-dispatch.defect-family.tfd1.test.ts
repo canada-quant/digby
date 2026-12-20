@@ -124,26 +124,26 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 // #2137 shipped this suite WITHOUT mocking ../platform/hooks.service. The
-// dynamic `await import('../platform/hooks.service')` inside
+// dynamic `await import('../../digby/platform/hooks.service')` inside
 // noticeLaneSlotReleased then pulls hooks.service -> error-handler ->
 // config/env, whose parseEnv() calls process.exit(1) when env is not fully
 // populated — taking the whole jest worker down (reported only as "Jest
 // worker encountered 4 child process exceptions"). Every sibling suite in this
 // directory mocks it for exactly this reason (see lane-archive.bf656696).
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: jest.fn(async () => undefined),
 }));
 
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
-  ...jest.requireActual('../platform/loop-metrics.service'),
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
 let spawnSeq = 0;
 const mockStartCodingSession = jest.fn(async (_opts: any) => ({ id: `${String(++spawnSeq).padStart(8, '0')}-f1e2-d3c4-b5a6-97886970615243` }));
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   sendChatMessage: jest.fn(async () => ({ queued: true })),

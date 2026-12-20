@@ -70,7 +70,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   asyncHandler: (fn: any) => fn,
   sendError: jest.fn(),
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
 }));
@@ -89,7 +89,7 @@ jest.mock('./fix-state', () => ({
 }));
 
 import { fileFeedbackTicket } from './feedback.service';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 
 // The live row's title (verbatim from get_feedback be06c812 this run): the
 // sweep's stable per-fingerprint title.

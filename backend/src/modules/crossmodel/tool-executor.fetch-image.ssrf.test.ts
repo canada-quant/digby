@@ -27,8 +27,8 @@ jest.mock('../../utils/logger', () => ({
 jest.mock('../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(), webToolsDegraded: () => false }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 jest.mock('./browser-agent', () => ({ __esModule: true, runBrowserAgentSession: jest.fn() }));
 jest.mock('./computer-agent', () => ({ __esModule: true, runComputerAgentSession: jest.fn() }));
 jest.mock('../../config/redis', () => ({ __esModule: true, default: { connect: jest.fn(), isAlive: () => true }, getRedis: jest.fn(() => ({})) }));

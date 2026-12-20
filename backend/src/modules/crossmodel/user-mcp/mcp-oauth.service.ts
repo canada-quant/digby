@@ -30,7 +30,7 @@ import https from 'https';
 import { EXTERNAL_API_PREFIX } from '../../../api-prefixes';
 import { AppError } from '../../../middleware/app-error';
 import { encrypt, decrypt } from '../google/crypto';
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 import {
   isBlockedMcpAddress,
   isBlockedMcpHostname,

@@ -27,12 +27,12 @@ jest.mock('../../middleware/error-handler', () => ({
   __esModule: true,
   AppError: class AppError extends Error { statusCode: number; constructor(m: string, c = 500) { super(m); this.statusCode = c; } },
 }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false, codingModel: null })),
 }));
-jest.mock('./platform/folder-inheritance', () => ({
+jest.mock('../digby/platform/folder-inheritance', () => ({
   __esModule: true,
   getNearestWorkspaceFolder: jest.fn(async () => null),
 }));

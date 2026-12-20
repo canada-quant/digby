@@ -36,7 +36,7 @@ jest.mock('../../../utils/logger', () => ({
 // The REAL admin predicate, with only its env-dependent leaf stubbed — a mock
 // that re-implemented `role === 'ADMIN'` would stay green while the real owner-
 // email fallback broke (the exact defect org-admin.routes.test.ts recorded).
-jest.mock('../platform/instance-targets', () => ({
+jest.mock('../../digby/platform/instance-targets', () => ({
   __esModule: true,
   isProdInstance: () => false, // self-host posture: ADMIN role is the only authority
 }));

@@ -41,7 +41,7 @@ jest.mock('../../utils/logger', () => ({
 // what the ladder actually reports so the test asserts on the EMITTED ROWS
 // rather than on an intention. Other rows (web_fetch_path) pass through.
 const mockRecordLoopMetric = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));

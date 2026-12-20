@@ -20,7 +20,7 @@ import {
   extractFocusedSnippet,
   searchPastChats,
 } from './episodic.service';
-import { executeMemoryTool } from '../platform/memory-tools';
+import { executeMemoryTool } from '../../digby/platform/memory-tools';
 
 const mockedPrisma = prisma as unknown as { $queryRawUnsafe: jest.Mock };
 

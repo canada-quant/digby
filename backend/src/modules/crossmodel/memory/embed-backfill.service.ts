@@ -294,7 +294,7 @@ export async function runMemoryEmbedBackfillOnce(opts?: { now?: Date; tickDeadli
   } catch { /* count is diagnostic — never fail the tick for it */ }
   const summary = `${SOURCE}: scanned ${rows.length} embedded ${embedded} failed ${failed} cooldown ${cooled}${deadlineStopped ? ` stopped ${deadlineStopped}` : ''}${oldestHours !== null ? ` oldest ${oldestHours}h` : ''}${remainingNull !== null ? ` remaining ${remainingNull}` : ''}`.slice(0, 200);
   logger.info(summary);
-  void import('../platform/loop-metrics.service')
+  void import('../../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
       kind: LOOP_METRIC_KINDS.MEMORY_EMBED_BACKFILL,
       value: embedded,

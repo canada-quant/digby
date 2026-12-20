@@ -677,7 +677,7 @@ function defaultDeps(): FrameworkSignalSweepDeps {
       await refundDayFilingSlot(redis as any, dayKey);
     },
     recordPass(counts) {
-      void import('../platform/loop-metrics.service')
+      void import('../../digby/platform/loop-metrics.service')
         .then(({ LOOP_METRIC_KINDS, recordLoopMetric }) => recordLoopMetric({
           kind: LOOP_METRIC_KINDS.FRAMEWORK_SIGNAL_SWEEP,
           value: counts.filed,
@@ -691,7 +691,7 @@ function defaultDeps(): FrameworkSignalSweepDeps {
       // before any filing so a raw-marker ticket's baseline gate counts it.
       if (autofilerDefaultMetricDisabled() || !findings.length) return;
       try {
-        const lm = await import('../platform/loop-metrics.service');
+        const lm = await import('../../digby/platform/loop-metrics.service');
         for (const row of findingMetricRows(findings)) lm.recordLoopMetric(row);
         if (typeof lm.flushLoopMetrics === 'function') await lm.flushLoopMetrics();
       } catch { /* telemetry never blocks the sweep */ }

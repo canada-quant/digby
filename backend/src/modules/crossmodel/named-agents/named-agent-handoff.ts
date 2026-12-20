@@ -176,7 +176,7 @@ async function handOff(ctx: HandOffContext, args: any, usedCount: () => number, 
   if (!homeChatId) return refuse('unknown_agent', `No agent named "${want}".`);
   markUsed();
   const content = frameHomeHandoff({ handoff: { fromAgentId: ctx.fromAgent.id, fromAgentName: ctx.fromAgent.name, depth, chain }, task, toAgentName: target.name });
-  const { sendChatMessage } = await import('../platform/platform.service');
+  const { sendChatMessage } = await import('../../digby/platform/platform.service');
   const res: any = await sendChatMessage({ userId: ctx.ownerId, chatId: homeChatId, content, origin: { kind: 'agent', sourceChatId: ctx.chatId }, delivery: 'queue' });
   await prisma.namedAgent.updateMany({ where: { id: target.id, ownerId: ctx.ownerId }, data: { lastHandoffAt: new Date() } }).catch(() => undefined);
   await auditNamedAgent(ctx.ownerId, 'agent.handed_to_agent', { agentId: ctx.fromAgent.id, toAgentId: target.id, chatId: homeChatId, depth, where: 'home' });

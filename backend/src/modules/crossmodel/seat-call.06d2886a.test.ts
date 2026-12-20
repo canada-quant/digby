@@ -46,7 +46,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
 
 import axios from 'axios';
 import logger from '../../utils/logger';
-import { resolveProvider } from './coding/coding-model';
+import { resolveProvider } from '../digby/coding/coding-model';
 import {
   imageUrlPart,
   providerKeyMissing,

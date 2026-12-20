@@ -20,7 +20,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { EXTERNAL_API_PREFIX } from '../../api-prefixes';
-import { publicBaseUrl } from '../crossmodel/platform/instance-identity';
+import { publicBaseUrl } from '../digby/platform/instance-identity';
 
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';

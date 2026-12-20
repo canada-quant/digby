@@ -48,7 +48,7 @@
 
 import axios from 'axios';
 import logger from '../../utils/logger';
-import { assertSovereignUrlAllowed, externalProviderEnvKey, sovereignStrictMode } from './platform/sovereign-strict';
+import { assertSovereignUrlAllowed, externalProviderEnvKey, sovereignStrictMode } from '../digby/platform/sovereign-strict';
 import { isSelfHostedModelHost } from '../../config/model-profile';
 
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';

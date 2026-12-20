@@ -19,7 +19,7 @@
  * provider-error envelope, and has non-empty, non-harness-error text.
  */
 
-import { isHarnessErrorNote } from '../coding/harness-error-notes';
+import { isHarnessErrorNote } from '../../digby/coding/harness-error-notes';
 
 /** Machine-authored assistant kinds that are never the supervisor's reply. */
 export const MACHINE_NOTE_KINDS: ReadonlySet<string> = new Set(['owner_briefing', 'project_status', 'session_status']);

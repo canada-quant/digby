@@ -37,7 +37,7 @@ jest.mock('./router', () => ({
   selectLocalFallbackDriver: jest.fn(async () => null),
   freshLocalBrowserStatus: jest.fn(),
 }));
-jest.mock('../coding/credentials.service', () => {
+jest.mock('../../digby/coding/credentials.service', () => {
   const kit = jest.requireActual('./agt4.testkit');
   return { __esModule: true, encryptValue: kit.fakeEncrypt, decryptValue: kit.fakeDecrypt };
 });

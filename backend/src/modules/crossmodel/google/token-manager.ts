@@ -223,14 +223,14 @@ async function refreshToken(row: any): Promise<string | null> {
           const emit = await acquireGoogleRefreshEmitLatch(row.userId);
           if (emit) {
             logger.error(`Google token refresh failed for userId=${row.userId}: ${errCode} — the OAuth client is disabled/unauthorized (Google Cloud Console); latching refreshes for ${latchMs} ms (GOOGLE_REFRESH_DISABLED_CLIENT_LATCH_MS)`);
-            void import('../platform/loop-metrics.service')
+            void import('../../digby/platform/loop-metrics.service')
               .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
                 kind: LOOP_METRIC_KINDS.GOOGLE_REFRESH_LATCH,
                 meta: { error: errCode, latchMs, userId: row.userId, label: row.label },
               }))
               .catch(() => undefined);
           } else {
-            void import('../platform/loop-metrics.service')
+            void import('../../digby/platform/loop-metrics.service')
               .then(({ recordLoopMetric, LOOP_METRIC_KINDS }) => recordLoopMetric({
                 kind: LOOP_METRIC_KINDS.GOOGLE_REFRESH_LATCH_SUPPRESSED,
                 meta: { error: errCode, latchMs, userId: row.userId, label: row.label },

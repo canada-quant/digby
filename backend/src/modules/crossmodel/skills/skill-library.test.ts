@@ -26,7 +26,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: je
 import { promises as fsp } from 'fs';
 import os from 'os';
 import path from 'path';
-import { runToolSchemasForProbe } from '../coding/agent';
+import { runToolSchemasForProbe } from '../../digby/coding/agent';
 import { SKILL_TOOL_NAMES } from './skill-tool-names';
 import { LIBRARY_CATEGORIES, LIBRARY_LINE_MAX, buildSkillIndex, resolveSkillPrecedence } from './skill-index';
 import { defaultLibraryDir, libraryIndexForRun, loadSkillLibrary, skillLibrary, __resetSkillLibraryForTests } from './skill-library';

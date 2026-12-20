@@ -43,7 +43,7 @@ jest.mock('./crossmodel.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true, default: {} }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null) }));
@@ -52,7 +52,7 @@ jest.mock('./langgraph/memory.graph', () => ({ __esModule: true, updateContextAs
 jest.mock('./integrations/qwen-kid.integration', () => ({ __esModule: true, streamKidResponse: jest.fn(), generateKidStatus: jest.fn() }));
 jest.mock('./mcp-search', () => ({ __esModule: true, searchWithBrightData: jest.fn() }));
 jest.mock('./browser-agent', () => ({ __esModule: true, runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   __esModule: true,
   decideChatGate: jest.fn(),
   mapAttachmentForAgent: jest.fn(),
@@ -72,8 +72,8 @@ jest.mock('./rate-limit.service', () => ({
   getAllDeepResearchUsageToday: jest.fn(),
   invalidateLimitCache: jest.fn(),
 }));
-jest.mock('./coding/coding-data.service', () => ({ __esModule: true, getChatCapability: jest.fn() }));
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/coding/coding-data.service', () => ({ __esModule: true, getChatCapability: jest.fn() }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   queryLoopMetrics: jest.fn(),
   summarizeLoopMetrics: jest.fn(),

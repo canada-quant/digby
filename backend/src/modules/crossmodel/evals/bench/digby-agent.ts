@@ -50,10 +50,10 @@ export interface DigbyAgentRunnerOptions {
 }
 
 async function loadDeps(): Promise<DigbyAgentDeps> {
-  const agent = await import('../../coding/agent');
-  const cost = await import('../../coding/cost');
-  const profiles = await import('../../coding/agent-profiles');
-  const containers = await import('../../coding/container.service');
+  const agent = await import('../../../digby/coding/agent');
+  const cost = await import('../../../digby/coding/cost');
+  const profiles = await import('../../../digby/coding/agent-profiles');
+  const containers = await import('../../../digby/coding/container.service');
   return {
     runCodingAgent: (input) => agent.runCodingAgent(input),
     createUsage: () => new cost.UsageAccumulator(),

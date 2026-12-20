@@ -37,7 +37,7 @@ jest.mock('../../../config/redis', () => ({
   },
 }));
 
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: jest.fn(),
   sendChatMessage: jest.fn(),

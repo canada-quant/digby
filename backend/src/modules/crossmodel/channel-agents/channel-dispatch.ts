@@ -141,7 +141,7 @@ export async function resolveAgentThreadChat(agent: Pick<BoundAgent, 'id' | 'own
       }
     }
     // A new chat: never ghost (createChat's default), filed like any chat the owner creates, then marked as the agent's.
-    const { createChat } = await import('../platform/platform.service');
+    const { createChat } = await import('../../digby/platform/platform.service');
     const title = threadChatTitle(agent, thread.provider, place);
     const chat = await createChat({ userId: agent.ownerId, title });
     await prisma.crossModelChat.updateMany({ where: { id: chat.id, userId: agent.ownerId }, data: { namedAgentId: agent.id, titlePinned: true, title } });
@@ -232,7 +232,7 @@ export async function dispatchToAgent(input: DispatchInput): Promise<DispatchRes
   // 'queued' BEFORE the run can finish (a fast run's finalize claims the reply off status 'queued').
   await setLedger(inboundId, { status: 'queued', userId: agent.ownerId, chatId, replyTarget: target as any });
   try {
-    const { sendChatMessage } = await import('../platform/platform.service');
+    const { sendChatMessage } = await import('../../digby/platform/platform.service');
     const res: any = await sendChatMessage({ userId: agent.ownerId, chatId, content, origin: { kind: 'webhook' }, delivery: 'queue' });
     return { status: 'queued', chatId, inboundId, delivery: typeof res?.position === 'number' || res?.delivery === 'queued' ? 'queued' : 'started' };
   } catch (err: any) {

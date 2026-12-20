@@ -146,7 +146,7 @@ class UserMcpController {
     const accepts = String(req.headers.accept || '');
     const wantsHtml = accepts.includes('text/html') && !accepts.includes('application/json');
     const redirectIntegrations = async (params: Record<string, string>) => {
-      const { publicBaseUrl } = await import('../platform/instance-identity');
+      const { publicBaseUrl } = await import('../../digby/platform/instance-identity');
       const qs = new URLSearchParams({ tab: 'integrations', ...params });
       res.redirect(302, `${publicBaseUrl()}/account?${qs.toString()}`);
     };

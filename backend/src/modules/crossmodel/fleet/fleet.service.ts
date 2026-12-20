@@ -33,10 +33,10 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
-import type { AgentAttachment } from '../chat-agent/chat-gate';
+import type { AgentAttachment } from '../../digby/chat-agent/chat-gate';
 import type { Attachment } from '../upload.controller';
 import { resolveStagedUploads, attachmentDropAnnotation } from '../attachment-resolution';
-import { projectedDailyFiringsFor, clockDriftMinutesFor, projectNextFirings } from '../coding/schedule.service';
+import { projectedDailyFiringsFor, clockDriftMinutesFor, projectNextFirings } from '../../digby/coding/schedule.service';
 // Owner briefings (owner 2026-09-04): the plain-English layer over machine
 // wake notes — the kind constant drives the noise-classifier exemption, and
 // the generator backs the dashboard bootstrap (module keeps utility-llm
@@ -46,22 +46,22 @@ import { OWNER_BRIEFING_KIND, generateOwnerBriefing } from './owner-briefing.ser
 // owner-armed schedule firing — same leaf-module constant chat-agent stamps.
 // machine-wake imports only coding/tool-scope (a pure leaf), so this static
 // import adds no cycle.
-import { OWNER_DIGEST_KIND } from '../chat-agent/machine-wake';
+import { OWNER_DIGEST_KIND } from '../../digby/chat-agent/machine-wake';
 // Cross-process busy truth (P5 audit): the in-process registry alone missed
 // runs on the other blue/green web instance AND every worker-executed coding
 // run — the dashboard's headline "running" signal reported 0 during real runs.
-import { isChatBusy, getBusyChatIds } from '../chat-agent/chat-busy';
-import { instanceOwnRepoSlugSoft, isFrameworkProjectRow } from '../platform/framework-project';
+import { isChatBusy, getBusyChatIds } from '../../digby/chat-agent/chat-busy';
+import { instanceOwnRepoSlugSoft, isFrameworkProjectRow } from '../../digby/platform/framework-project';
 // TICKET d3d2ac90 (owner directive 2026-11-09): framework-project rows, lanes
 // and digests are ADMIN-ONLY — resolved here so the digest read can subtract
 // the platform project from a non-admin's dashboard.
-import { frameworkProjectIdSoft, isFrameworkAdminUser } from '../platform/framework-admin';
+import { frameworkProjectIdSoft, isFrameworkAdminUser } from '../../digby/platform/framework-admin';
 // Supervisor OFF switch (owner 2026-09-26): the Management surfaces carry the
 // switch state + the harness-composed status line.
-import { getSupervisorSwitchState, type SupervisorSwitchState } from '../platform/supervisor-switch';
-import { isChildRelayRow } from '../platform/child-session-relay';
+import { getSupervisorSwitchState, type SupervisorSwitchState } from '../../digby/platform/supervisor-switch';
+import { isChildRelayRow } from '../../digby/platform/child-session-relay';
 // Refused self-renewals surface (review-fixer 2026-09-27): never throws, null line when none.
-import { getRenewRefusalSummary } from '../coding/renew-refusal-surface';
+import { getRenewRefusalSummary } from '../../digby/coding/renew-refusal-surface';
 
 /** Both supervisor switches for the Management UI; null when unreadable (deploy skew / outage). */
 async function supervisorSwitchForUi(): Promise<SupervisorSwitchState | null> {
@@ -102,7 +102,7 @@ async function supervisorViewFor(userId: string, chatId: string): Promise<FleetS
   // filed in a workspace folder reported codeCapable=false here while the
   // sidebar and the folder tree both said true. One chat, two answers. The
   // predicate now comes from the one place that owns it.
-  const { getChatCapability } = await import('../coding/coding-data.service');
+  const { getChatCapability } = await import('../../digby/coding/coding-data.service');
   const capability = await getChatCapability(chat, state ? { worktreePath: state.worktreePath } : null)
     .catch(() => ({ codeCapable: false, hasWorkspaceState: false, workspaceReady: false }));
   return {
@@ -121,7 +121,7 @@ async function supervisorViewFor(userId: string, chatId: string): Promise<FleetS
  * autonomy.service → crossmodel.service).
  */
 async function supervisorChatIdFor(userId: string): Promise<string | null> {
-  const { findFleetSupervisorChat } = await import('../platform/supervisor.service');
+  const { findFleetSupervisorChat } = await import('../../digby/platform/supervisor.service');
   const chat = await findFleetSupervisorChat(userId);
   return chat?.id ?? null;
 }
@@ -135,7 +135,7 @@ async function supervisorChatIdFor(userId: string): Promise<string | null> {
  * and getSupervisorThread resolve read-only and report absence instead).
  */
 async function requireSupervisor(userId: string): Promise<{ chatId: string; title: string }> {
-  const sup = await import('../platform/supervisor.service');
+  const sup = await import('../../digby/platform/supervisor.service');
   const existing = await sup.findFleetSupervisorChat(userId);
   const chat = existing ?? (await sup.ensureFleetSupervisor(userId));
   if (!chat) {
@@ -399,7 +399,7 @@ function deriveHiddenFleetArtifacts(
 export async function getSidebarHiddenFleetArtifacts(
   userId: string,
 ): Promise<{ chatIds: string[]; projectIds: string[] }> {
-  const { SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER } = await import('../platform/supervisor.service');
+  const { SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER } = await import('../../digby/platform/supervisor.service');
   const [chats, projects] = await Promise.all([
     prisma.crossModelChat.findMany({
       where: { userId },
@@ -498,7 +498,7 @@ export async function getFleetOverview(userId: string) {
   // USER-SPACE project (P3 — every auto-filed chat lives there) is excluded
   // too: its chats render as the sidebar's ungrouped section, and a
   // "Workspace" card holding every chat would be a phantom here.
-  const { SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER } = await import('../platform/supervisor.service');
+  const { SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER } = await import('../../digby/platform/supervisor.service');
   const hidden = deriveHiddenFleetArtifacts(chats, projects, SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER);
   const visibleProjects = projects.filter((p) => !hidden.projectIds.has(p.id) && !p.isUserSpace && !isFrameworkProjectRow(p, instanceOwnRepoSlugSoft()));
 
@@ -580,7 +580,7 @@ export async function getFleetOverview(userId: string) {
  * not the caller's (or already gone).
  */
 export async function dismissFleetSchedule(userId: string, scheduleId: string): Promise<{ ok: true }> {
-  const { cancelSchedule } = await import('../platform/platform.service');
+  const { cancelSchedule } = await import('../../digby/platform/platform.service');
   const ok = await cancelSchedule({ userId, id: scheduleId });
   if (!ok) throw new AppError(404, 'Schedule not found');
   return { ok: true };
@@ -1045,14 +1045,14 @@ export async function getSupervisorThread(
  * the active run's finally drains it (chat-agent.service drainChatQueue).
  */
 export async function getQueuedCount(chatId: string): Promise<number> {
-  const { countPending } = await import('../chat-agent/message-queue.service');
+  const { countPending } = await import('../../digby/chat-agent/message-queue.service');
   return countPending(chatId);
 }
 
 /** USER-typed subset of the queue (F3 — "your message is queued" must count
  *  the owner's own sends, not machine relay traffic sharing the queue). */
 export async function getQueuedUserCount(chatId: string): Promise<number> {
-  const { countPendingUser } = await import('../chat-agent/message-queue.service');
+  const { countPendingUser } = await import('../../digby/chat-agent/message-queue.service');
   return countPendingUser(chatId);
 }
 
@@ -1087,7 +1087,7 @@ export async function sendSupervisorMessage(userId: string, content: string, upl
   let contentText = text;
   if (uploadIds?.length) {
     const { loadAttachment, combineAttachments } = await import('../upload.controller');
-    const { mapAttachmentForAgent } = await import('../chat-agent/chat-gate');
+    const { mapAttachmentForAgent } = await import('../../digby/chat-agent/chat-gate');
     const resolution = await resolveStagedUploads(uploadIds, loadAttachment);
     if (resolution.fatalMessage) throw new AppError(410, resolution.fatalMessage);
     loadedUploads = resolution.loaded;
@@ -1112,7 +1112,7 @@ export async function sendSupervisorMessage(userId: string, content: string, upl
       .catch(() => {});
   };
 
-  const platformService = await import('../platform/platform.service');
+  const platformService = await import('../../digby/platform/platform.service');
   // DW-5 measure-first (FO firing 68): stamp supervisor_send_timing rows for
   // this send. (RSW-1 2026-10-30: the SUPERVISOR_SEND_TIMING_DISABLED kill
   // switch was deleted — NF_INERT, never forwarded by compose, so prod only
@@ -1140,7 +1140,7 @@ export async function sendSupervisorMessage(userId: string, content: string, upl
     if (!(err instanceof AppError && err.statusCode === 409)) throw err;
     // Queued attachments (ac65d51e): the staged ids ride the fallback enqueue
     // too — the drain resolves them exactly like an immediate send.
-    const { enqueueChatMessage } = await import('../chat-agent/message-queue.service');
+    const { enqueueChatMessage } = await import('../../digby/chat-agent/message-queue.service');
     const { position } = await enqueueChatMessage({
       chatId, userId, content: contentText, source: 'user',
       ...(uploadIds?.length ? { uploadIds } : {}),
@@ -1148,7 +1148,7 @@ export async function sendSupervisorMessage(userId: string, content: string, upl
     persistLoadedUploads();
     logger.info(`fleet: queued message for busy supervisor chat ${chatId} (position ${position}, 409 fallback)`);
     {
-      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../../digby/platform/loop-metrics.service');
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.SUPERVISOR_SEND_TIMING,
         sessionId: chatId,
@@ -1652,7 +1652,7 @@ const PULSE_CACHE_TTL_SEC = 60;
 // default; a non-prod instance with GITHUB_REPO_SLUG unset has NO repo to read
 // (the tile hides) and one configured to the production repo refuses LOUDLY.
 // No silent production fallback anywhere.
-import { resolveInstanceRepoTarget } from '../platform/instance-targets';
+import { resolveInstanceRepoTarget } from '../../digby/platform/instance-targets';
 const GITHUB_REPO_SLUG = (): string | null => {
   const r = resolveInstanceRepoTarget(process.env);
   return r.ok ? r.slug : null;

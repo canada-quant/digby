@@ -15,7 +15,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { USER_MCP_CALL: 'user_mcp_call', USER_MCP_HEALTH: 'user_mcp_health' },

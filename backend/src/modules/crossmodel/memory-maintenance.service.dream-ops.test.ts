@@ -73,13 +73,13 @@ jest.mock('../../utils/utility-llm', () => ({ utilityChat: (...a: any[]) => mock
 jest.mock('./memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
 jest.mock('./memory/user-facts.service', () => ({ syncUserFactRows: jest.fn() }));
 jest.mock('./langgraph/memory.graph', () => ({ buildRejectionKeywords: () => new Set<string>(), scrubUserContextState: (s: any) => s }));
-jest.mock('./coding/coding-memory.service', () => ({ dreamCodingProjects: jest.fn(async () => 0) }));
+jest.mock('../digby/coding/coding-memory.service', () => ({ dreamCodingProjects: jest.fn(async () => 0) }));
 jest.mock('./memory-relevance', () => ({
   topicalTokens: (t: string) => String(t).toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4),
 }));
 const mockRecordExtractionOutcome: jest.Mock = jest.fn();
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({ recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
 jest.mock('./memory/memory-audit', () => ({
   // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
   // keeps these suites off the real module's import graph.
@@ -93,7 +93,7 @@ jest.mock('./memory/memory-audit', () => ({
 
 import prisma from '../../config/database';
 import { runDreamCycle, applyDreamOps, dreamEligibility, DREAM_OPS_BUDGET_TOKENS, DREAM_OPS_LENGTH_RETRY_BUDGET_TOKENS } from './memory-maintenance.service';
-import { dreamCodingProjects } from './coding/coding-memory.service';
+import { dreamCodingProjects } from '../digby/coding/coding-memory.service';
 import { FACT_RECENCY_RULE } from './memory/fact-versions';
 import type { FactVersionTable } from './memory/fact-versions.testkit';
 

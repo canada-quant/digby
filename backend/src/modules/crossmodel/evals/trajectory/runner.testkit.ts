@@ -232,8 +232,8 @@ export function liveOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Omit<L
  */
 export function makeLiveJudge(model: string): JudgeCall {
   return async (system: string, user: string) => {
-    const cm = require('../../coding/coding-model');
-    const { turnCostUsd } = require('../../coding/cost');
+    const cm = require('../../../digby/coding/coding-model');
+    const { turnCostUsd } = require('../../../digby/coding/cost');
     const provider = await cm.resolveProviderForRun(model, undefined, { fastSeat: true });
     const r = await cm.runModelTurn(provider, [{ role: 'system', content: system }, { role: 'user', content: user }], undefined, {}, 120_000);
     const usage = r?.usage

@@ -68,7 +68,7 @@ jest.mock('../memory/context-store', () => ({
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: jest.fn() }));
 
 import {
   runUpdateContextPipeline,

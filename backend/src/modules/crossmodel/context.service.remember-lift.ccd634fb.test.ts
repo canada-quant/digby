@@ -17,7 +17,7 @@ jest.mock('../../utils/logger', () => ({ __esModule: true, default: { info: jest
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn(), get: jest.fn() } }));
 jest.mock('./memory-relevance', () => ({ filterFactsByRelevance: jest.fn(() => []) }));
 jest.mock('./memory/user-facts.service', () => ({ syncUserFactRows: jest.fn(), deleteAllFactRows: jest.fn() }));
-jest.mock('./platform/pending-confirmations', () => ({ getActivePendingForSession: jest.fn(() => null) }));
+jest.mock('../digby/platform/pending-confirmations', () => ({ getActivePendingForSession: jest.fn(() => null) }));
 const mockRecordMemoryMutation = jest.fn();
 jest.mock('./memory/memory-audit', () => ({
   // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in

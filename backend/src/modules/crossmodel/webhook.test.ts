@@ -32,7 +32,7 @@ jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrism
 
 // The fire hand-off (dynamic import inside the controller) — record calls.
 const mockSendChatMessage = jest.fn();
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   sendChatMessage: (...a: any[]) => mockSendChatMessage(...a),
 }));

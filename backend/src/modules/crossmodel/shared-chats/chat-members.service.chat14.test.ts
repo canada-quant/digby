@@ -21,7 +21,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 jest.mock('../../../config/database', () => ({ __esModule: true, default: require('./shared-chats.testkit').fakeDb }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 const mockPublishList = jest.fn();
-jest.mock('../platform/chat-events', () => ({ publishChatListEvent: (...a: any[]) => mockPublishList(...a) }));
+jest.mock('../../digby/platform/chat-events', () => ({ publishChatListEvent: (...a: any[]) => mockPublishList(...a) }));
 const mockPush = jest.fn();
 jest.mock('../push/web-push-notify', () => ({ notifyWebPushLazy: (...a: any[]) => mockPush(...a) }));
 const mockKick = jest.fn();

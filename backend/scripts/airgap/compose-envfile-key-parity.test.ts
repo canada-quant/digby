@@ -102,7 +102,7 @@ describe('every app-consumed SELFHOST_* key reaches a container', () => {
    */
   it('E2 — EXPECTED_FORWARDED covers every SELFHOST_* key the backend reads', () => {
     const sources = [
-      'backend/src/modules/crossmodel/platform/instance-setup.ts',
+      'backend/src/modules/digby/platform/instance-setup.ts',
       'backend/src/modules/crossmodel/fleet/deploy-health.ts',
     ];
     const readByApp = new Set<string>();

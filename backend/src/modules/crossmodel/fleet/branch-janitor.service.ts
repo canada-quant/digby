@@ -121,10 +121,10 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { killSwitchOn } from '../../../utils/kill-switch';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 import { getValidToken } from '../github/token-manager';
-import { LEGACY_SESSION_HISTORY_PREFIX, SESSION_HISTORY_BRANCH } from '../coding/session-history-sync.service';
-import { repoTargetAllowed, instanceKind, normalizeGithubRepoTarget, resolveInstanceOwnRepoSlug } from '../platform/instance-targets';
+import { LEGACY_SESSION_HISTORY_PREFIX, SESSION_HISTORY_BRANCH } from '../../digby/coding/session-history-sync.service';
+import { repoTargetAllowed, instanceKind, normalizeGithubRepoTarget, resolveInstanceOwnRepoSlug } from '../../digby/platform/instance-targets';
 
 // ── Contract constants ───────────────────────────────────────────────────────
 

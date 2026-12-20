@@ -31,8 +31,8 @@
  * `task` frames are the ones a viewer's SSE stream would carry.
  */
 
-import { createPendingConfirmationTable } from './platform/pending-confirmations.testkit';
-import { createOwnerQuestionTable } from './platform/owner-questions.testkit';
+import { createPendingConfirmationTable } from '../digby/platform/pending-confirmations.testkit';
+import { createOwnerQuestionTable } from '../digby/platform/owner-questions.testkit';
 
 const mockConfirmations = createPendingConfirmationTable();
 const mockOwnerQuestions = createOwnerQuestionTable();
@@ -91,17 +91,17 @@ jest.mock('./memory/context-store', () => ({
   }),
   storeDelete: jest.fn(async (ns: string[], key: string) => { mockStore.delete(`${ns.join('/')}::${key}`); }),
 }));
-jest.mock('./coding/coding-retrieval.service', () => ({
+jest.mock('../digby/coding/coding-retrieval.service', () => ({
   __esModule: true, searchMemory: jest.fn(async () => []), storeFindings: jest.fn(async () => 0), clearSessionMemory: jest.fn(async () => {}),
 }));
-jest.mock('./coding/process.service', () => ({
+jest.mock('../digby/coding/process.service', () => ({
   __esModule: true,
   startBackgroundProcess: jest.fn(async () => ({ handle: 'p1', name: 'cmd: x', pgid: 1, logPath: '/tmp/p1.log' })),
   waitForProcessOutput: jest.fn(async () => ({ outcome: 'exited', detail: '', exitCode: '0' })),
   readProcessOutput: jest.fn(async () => ({ chunk: 'ok', nextOffset: 2, status: 'exited', exitCode: '0' })),
   releaseHandle: jest.fn(), stopProcess: jest.fn(async () => ''), listProcesses: jest.fn(async () => ''), processSnapshot: jest.fn(() => []),
 }));
-jest.mock('./coding/code-index.service', () => ({
+jest.mock('../digby/coding/code-index.service', () => ({
   __esModule: true, searchCodeSemantic: jest.fn(async () => []), syncCodeIndex: jest.fn(async () => ({ changed: 0, removed: 0, skipped: true })), kickCodeIndexSync: jest.fn(),
 }));
 jest.mock('../../middleware/agent-auth', () => ({
@@ -124,8 +124,8 @@ const svc = {
   suggestProjectsByIdPrefix: jest.fn(async () => []),
   scheduleChatRun: jest.fn(), listSchedules: jest.fn(async () => []), cancelSchedule: jest.fn(async () => true), updateSchedule: jest.fn(),
 };
-jest.mock('./platform/platform.service', () => ({ __esModule: true, ...svc }));
-jest.mock('./platform/directive-conflict', () => ({ __esModule: true, checkScheduleDirectiveConflict: jest.fn(async () => ({ conflict: false })) }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true, ...svc }));
+jest.mock('../digby/platform/directive-conflict', () => ({ __esModule: true, checkScheduleDirectiveConflict: jest.fn(async () => ({ conflict: false })) }));
 jest.mock('./feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
@@ -134,7 +134,7 @@ jest.mock('./feedback/feedback.service', () => ({
 jest.mock('./fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
 jest.mock('./feedback/closure-evidence', () => ({ __esModule: true, verifyMachineCloseEvidence: jest.fn(async () => ({ ok: true, auditNote: '', verified: [] })) }));
 const mockAudit = jest.fn(async () => {});
-jest.mock('./platform/autonomy.service', () => ({
+jest.mock('../digby/platform/autonomy.service', () => ({
   __esModule: true,
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule'] as const,
   DEFAULT_SCHEDULE_CAP: 48, MAX_SCHEDULE_CAP: 1440,
@@ -143,36 +143,36 @@ jest.mock('./platform/autonomy.service', () => ({
 }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(async () => null), combineAttachments: jest.fn((atts: any[]) => atts[0]) }));
 const mockRecordLoopMetric = jest.fn();
-jest.mock('./platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   LOOP_METRIC_KINDS: { WORK_TOOL_DIRECT: 'work_tool_direct', CONFIRMATION_STAGED: 'confirmation_staged', MACHINE_SCHEDULE_MUTATION: 'machine_schedule_mutation' },
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
-jest.mock('./coding/coding-data.service', () => ({
+jest.mock('../digby/coding/coding-data.service', () => ({
   __esModule: true,
   resolveOneCodingPick: jest.fn(async (pick?: string) => (pick && ['glm-5.3', 'deepseek-flash', 'kimi-k3'].includes(pick) ? pick : null)),
   createCodingProject: jest.fn(),
 }));
-jest.mock('./coding/project-workspace.service', () => ({ __esModule: true, validateRepoUrl: jest.fn(() => null) }));
+jest.mock('../digby/coding/project-workspace.service', () => ({ __esModule: true, validateRepoUrl: jest.fn(() => null) }));
 
-import { executePlatformTool } from './platform/platform-tools';
+import { executePlatformTool } from '../digby/platform/platform-tools';
 import {
   TASK_EVENT_TYPE, buildSessionTaskEvent, buildTaskEvent, emitTaskEvent, parseTaskEvent, persistTaskCard, spawnedSessionsInParts, taskIdForSession,
   spawnCardStillOwed,
-} from './chat-agent/task-events';
-import { isTaskPart } from './coding/transcript-parts';
-import { startLiveRun, endLiveRun, subscribeRun } from './coding/live-runs';
+} from '../digby/chat-agent/task-events';
+import { isTaskPart } from '../digby/coding/transcript-parts';
+import { startLiveRun, endLiveRun, subscribeRun } from '../digby/coding/live-runs';
 import {
   runDeliverableHandoff, handoffHookNote, HANDOFF_MESSAGE_KIND, HANDOFF_MESSAGE_ORIGIN,
   type HandoffChat, type HandoffDeps, type HandoffInput, type WorktreeFileEntry,
-} from './coding/deliverable-handoff';
-import { findHandback } from './chat-agent/handback-detector';
+} from '../digby/coding/deliverable-handoff';
+import { findHandback } from '../digby/chat-agent/handback-detector';
 import {
   classifyRunEnd, armTurnContinuation, rewriteClosingText, nextContinuationRound, isContinuationPrompt, parseContinuationRound,
   CONTINUATION_LINE, CONTINUATION_TASK_TITLE,
-} from './chat-agent/turn-continuation';
-import type { ToolContext } from './coding/tools';
-import type { ToolReceipt } from './coding/run-receipts';
+} from '../digby/chat-agent/turn-continuation';
+import type { ToolContext } from '../digby/coding/tools';
+import type { ToolReceipt } from '../digby/coding/run-receipts';
 
 const ANCHOR = new Date('2026-09-28T10:00:00Z');
 const humanCtx = (chatId = PARENT): ToolContext => ({

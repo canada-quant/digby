@@ -24,7 +24,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 jest.mock('../view/view-mode', () => ({ isAdminViewer: () => false }));
 jest.mock('../telegram/telegram.controller', () => ({ linkedUserKind: async () => 'adult' }));
 const mockSend: jest.Mock = jest.fn();
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   createChat: async ({ userId, title }: { userId: string; title: string }) => {
     const prisma = require('../../../config/database').default;

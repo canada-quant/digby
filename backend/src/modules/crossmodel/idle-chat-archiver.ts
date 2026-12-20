@@ -38,8 +38,8 @@
 
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
-import { archiveChat } from './platform/platform.service';
-import { archiveCascadeDisabled } from './platform/lane-family-facts';
+import { archiveChat } from '../digby/platform/platform.service';
+import { archiveCascadeDisabled } from '../digby/platform/lane-family-facts';
 
 /** Candidates examined per pass, total across all enabled projects. */
 export const IDLE_ARCHIVE_SCAN_CAP = 200;

@@ -24,9 +24,9 @@
 import crypto from 'crypto';
 import prisma from '../../../config/database';
 import { AppError } from '../../../middleware/app-error';
-import { humanizeCron } from '../coding/cron-next';
+import { humanizeCron } from '../../digby/coding/cron-next';
 import { storeGet, storePut } from '../memory/context-store';
-import { redactOutboundSecrets } from '../platform/secret-scan';
+import { redactOutboundSecrets } from '../../digby/platform/secret-scan';
 
 // ── Constants & limits ───────────────────────────────────────────────────────
 

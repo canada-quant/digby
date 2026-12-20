@@ -80,15 +80,15 @@ import { recordExtractionOutcome, parseModelJson } from '../memory/memory-audit'
 // [OPEN OWNER ASKS] wake block and follow-through detector 3 read the SAME rule.
 import { isOwnerOrigin, hasFinalizeStamp, isSupervisorReplyRow, MACHINE_NOTE_KINDS } from './supervisor-reply-row';
 // LEAF module (its own header): prisma + logger only — static-import-safe here.
-import { getSupervisorState, isAckOrStatusQuestion } from '../platform/supervisor-state.service';
+import { getSupervisorState, isAckOrStatusQuestion } from '../../digby/platform/supervisor-state.service';
 import type { ProjectStatus } from './project-status.service';
 import { plain } from './project-status.service';
-import { progressNoteForDisplay } from '../platform/progress-note';
+import { progressNoteForDisplay } from '../../digby/platform/progress-note';
 // KPI of record (tt-rd audit 2026-09-27, finding 4): the brief quotes the
 // register's number and a model-typed rate that disagrees with it is dropped
 // for the deterministic sentence.
-import { kpiPremiseOf, kpiOfRecordText, kpiBarText, kpiBareKey, readPremisesLoose, typedRatesDisagreeingWithKpi, type KpiPremiseLike } from '../platform/kpi-of-record';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { kpiPremiseOf, kpiOfRecordText, kpiBarText, kpiBareKey, readPremisesLoose, typedRatesDisagreeingWithKpi, type KpiPremiseLike } from '../../digby/platform/kpi-of-record';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 
 export type BriefAskStatus = 'done' | 'in_progress' | 'answered' | 'open' | 'unknown';
 

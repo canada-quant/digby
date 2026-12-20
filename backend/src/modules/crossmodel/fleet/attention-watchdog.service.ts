@@ -68,17 +68,17 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { readConfirmPendingForChats } from '../confirm-pending';
-import { loadDurablePending } from '../coding/pending-durable';
-import { loadUserTimezone } from '../coding/datetime-context';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { loadDurablePending } from '../../digby/coding/pending-durable';
+import { loadUserTimezone } from '../../digby/coding/datetime-context';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 // Supervisor OFF switch (owner 2026-09-26): the stuck-note nudge asks the
 // supervisor to act — pointless while its switch is off, so it is skipped.
-import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from '../platform/supervisor-switch';
-import { getMachineLockedChatIds, requestChatRunStop } from '../chat-agent/chat-busy';
-import { isHarnessErrorNote } from '../coding/harness-error-notes';
-import { supervisorReportUpIsAction } from '../coding/schedule-cadence';
-import { archivedTargetRetireDisabled } from '../platform/archived-target-retire';
-import { harnessNoteKind, stripHarnessNoopLines, supervisorHarnessReceiptsDisabled } from '../platform/harness-receipts';
+import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from '../../digby/platform/supervisor-switch';
+import { getMachineLockedChatIds, requestChatRunStop } from '../../digby/chat-agent/chat-busy';
+import { isHarnessErrorNote } from '../../digby/coding/harness-error-notes';
+import { supervisorReportUpIsAction } from '../../digby/coding/schedule-cadence';
+import { archivedTargetRetireDisabled } from '../../digby/platform/archived-target-retire';
+import { harnessNoteKind, stripHarnessNoopLines, supervisorHarnessReceiptsDisabled } from '../../digby/platform/harness-receipts';
 
 // ── Tunables ──────────────────────────────────────────────────────────────────
 
@@ -261,7 +261,7 @@ export function receiptsAreReportUpOnly(
 async function resolveReportUpTarget(userId: string): Promise<string | null> {
   if (supervisorReportUpIsAction()) return null;
   try {
-    const { findFleetSupervisorChat } = await import('../platform/supervisor.service');
+    const { findFleetSupervisorChat } = await import('../../digby/platform/supervisor.service');
     const fleet = await findFleetSupervisorChat(userId);
     return fleet?.id ?? null;
   } catch {
@@ -320,7 +320,7 @@ async function scanSupervisorNotes(
     const cursorRaw = await (redisClient as any).get(opts.cursorKey).catch(() => null);
     const cursorMs = Number(cursorRaw);
     if (cursorRaw != null && Number.isFinite(cursorMs)) {
-      const { classifySupervisorNote } = await import('../platform/supervisor.service');
+      const { classifySupervisorNote } = await import('../../digby/platform/supervisor.service');
       const fresh = notes.filter((n: any) => n.createdAt.getTime() > cursorMs).reverse();
       // wake-cadence-5 (2026-09-27 tt-rd audit): a PROJECT supervisor wake
       // whose only receipted action was a send_chat_message to the Fleet
@@ -385,7 +385,7 @@ async function scanSupervisorNotes(
     }
     const ownWords = (c: string): string => (supervisorHarnessReceiptsDisabled() ? c : stripHarnessNoopLines(c));
     const latest = latestRows.map((n: any) => ownWords(String(n.content ?? '')));
-    const { classifySupervisorNote } = await import('../platform/supervisor.service');
+    const { classifySupervisorNote } = await import('../../digby/platform/supervisor.service');
     if (classifySupervisorNote(latest[0]) === 'supervisor_noop') {
       await (redisClient as any).del(opts.stuckKey).catch(() => {});
       return;
@@ -732,7 +732,7 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
   // existing supervisors until someone opened the Management page. Ride the
   // 15-min sweep instead — idempotent and cheap. Best-effort.
   try {
-    const { healSupervisorWildcardHook, healSupervisorStockPrompt } = await import('../platform/supervisor.service');
+    const { healSupervisorWildcardHook, healSupervisorStockPrompt } = await import('../../digby/platform/supervisor.service');
     await healSupervisorWildcardHook(supervisorChatId, userId);
     // Rollout watch 2026-09-15 (tick 12): the fleet's STOCK system prompt
     // heals on this sweep too — before, a doctrine change reached every
@@ -751,7 +751,7 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
   // wildcard→any-target is a shipped user feature, so custom hooks are never
   // touched (see supervisor.service). Best-effort, same discipline.
   try {
-    const { disableOrphanWildcardHooks } = await import('../platform/supervisor.service');
+    const { disableOrphanWildcardHooks } = await import('../../digby/platform/supervisor.service');
     const disabled = await disableOrphanWildcardHooks(userId);
     if (disabled > 0) {
       logger.info(`attention-watchdog: orphan wildcard-hook GC disabled ${disabled} hook(s)`, { userId });
@@ -766,7 +766,7 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
   // idempotent, pause-never-delete. Fire-and-forget like the heals above: a
   // project-supervisor hiccup must never stall the watchdog sweep.
   try {
-    const { healProjectSupervisors, gcDetachedProjectSupervisors } = await import('../platform/project-supervisor.service');
+    const { healProjectSupervisors, gcDetachedProjectSupervisors } = await import('../../digby/platform/project-supervisor.service');
     await healProjectSupervisors(userId);
     const detached = await gcDetachedProjectSupervisors(userId);
     if (detached > 0) {
@@ -896,7 +896,7 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
   // parked work invisible on every surface.
   const verifyOwnerWait = await (async () => {
     try {
-      const { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE, isCounterQuestionRow } = await import('../platform/owner-questions');
+      const { OWNER_WAIT_CLAIM_RE, INLINE_OQ_ID_RE, isCounterQuestionRow } = await import('../../digby/platform/owner-questions');
       const probeIds = new Set<string>();
       for (const r of [...blockedGoals, ...blockedTodos] as any[]) {
         if (r.gateQuestionId) probeIds.add(String(r.gateQuestionId));
@@ -950,7 +950,7 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
         // CanLaw 2026-09-15: the claim is TOLD to the lane that made it (and the
         // project's supervisor) — once per row per 24h — instead of only being
         // hidden from the owner. Fire-and-forget; the helper never throws.
-        void import('../platform/goals.service')
+        void import('../../digby/platform/goals.service')
           .then((m) => m.noteUnbackedOwnerWaitClaim({
             userId, entity, id: String(row.id ?? ''), title: String(row.title ?? ''), blockedReason: row.blockedReason ?? null,
             laneChatId: entity === 'todo' ? (row.assigneeChatId ?? null) : (row.createdByChatId ?? null),
@@ -1805,7 +1805,7 @@ export async function runAttentionWatchdogOnce(opts?: { now?: Date }): Promise<v
   // resource). Same posture: best-effort, never throws into the cron loop.
   // Kill-switch: WATCHED_RESOURCE_SWEEP_DISABLED=1 (read inside the sweep).
   try {
-    const { sweepWatchedResources } = await import('../platform/resources.service');
+    const { sweepWatchedResources } = await import('../../digby/platform/resources.service');
     await sweepWatchedResources({ now });
   } catch (err: any) {
     logger.warn(`attention-watchdog: watched-resource sweep failed (non-fatal): ${err?.message ?? err}`);
@@ -1818,7 +1818,7 @@ export async function runAttentionWatchdogOnce(opts?: { now?: Date }): Promise<v
   // cadence bounds the surfacing latency. Best-effort; never throws into the
   // cron loop. Kill-switch for the routing itself: OWNER_QUESTION_TRIAGE_DISABLED=1.
   try {
-    const { surfaceTriagedOwnerQuestions } = await import('../platform/owner-questions');
+    const { surfaceTriagedOwnerQuestions } = await import('../../digby/platform/owner-questions');
     await surfaceTriagedOwnerQuestions({ now });
   } catch (err: any) {
     logger.warn(`attention-watchdog: owner-question triage surfacing failed (non-fatal): ${err?.message ?? err}`);
@@ -1834,7 +1834,7 @@ export async function runAttentionWatchdogOnce(opts?: { now?: Date }): Promise<v
   // OWNER_DECISION_DIGEST_DISABLED=1 (read inside the sweeps; the digest
   // switch FLUSHES anything already queued instead of stranding it).
   try {
-    const { sweepReversibleDefaults, sweepOwnerDecisionDigest } = await import('../platform/owner-interrupt-economy');
+    const { sweepReversibleDefaults, sweepOwnerDecisionDigest } = await import('../../digby/platform/owner-interrupt-economy');
     await sweepReversibleDefaults({ now });
     await sweepOwnerDecisionDigest({ now });
   } catch (err: any) {
@@ -1881,7 +1881,7 @@ export async function runAttentionWatchdogOnce(opts?: { now?: Date }): Promise<v
   // [NO-ADOPTION] block (re-plan or escalate — never a bounce or a card).
   // Same posture: best-effort, never throws; kill-switch ADOPTION_LADDER_DISABLED=1.
   try {
-    const { sweepAdoptionLadder } = await import('../platform/adoption-ladder');
+    const { sweepAdoptionLadder } = await import('../../digby/platform/adoption-ladder');
     await sweepAdoptionLadder({ now });
   } catch (err: any) {
     logger.warn(`attention-watchdog: adoption-ladder sweep failed (non-fatal): ${err?.message ?? err}`);
@@ -1904,7 +1904,7 @@ export async function runAttentionWatchdogOnce(opts?: { now?: Date }): Promise<v
   // `directive_open_age` row per supervisor chat. Same posture: best-effort,
   // never throws; kill-switch DIRECTIVE_AGE_ALARM_DISABLED=1 (read inside).
   try {
-    const { sweepDirectiveAge } = await import('../platform/directive-age.service');
+    const { sweepDirectiveAge } = await import('../../digby/platform/directive-age.service');
     await sweepDirectiveAge({ now });
   } catch (err: any) {
     logger.warn(`attention-watchdog: directive-age sweep failed (non-fatal): ${err?.message ?? err}`);

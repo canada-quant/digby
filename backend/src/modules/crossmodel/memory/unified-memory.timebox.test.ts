@@ -19,7 +19,7 @@ jest.mock('../rag.service', () => ({
   rerankTexts: (...a: any[]) => mockRerank(...a),
 }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { MEMORY_SEARCH_TIMING: 'memory_search_timing', MEMORY_SCOPE_EVICTED: 'memory_scope_evicted', UNIFIED_MEMORY_EMBED_BREAKER: 'unified_memory_embed_breaker' },

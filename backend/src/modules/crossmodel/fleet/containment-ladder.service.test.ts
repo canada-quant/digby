@@ -17,14 +17,14 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { CONTAINMENT_LADDER: 'containment_ladder' },
 }));
 
 const mockFlagOwnerQuestion: jest.Mock = jest.fn(async () => ({ kind: 'created', question: { id: 'oq_1' } }));
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/platform/owner-questions', () => ({
   __esModule: true,
   flagOwnerQuestion: (...a: any[]) => mockFlagOwnerQuestion(...a),
 }));

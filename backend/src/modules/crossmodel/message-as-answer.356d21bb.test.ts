@@ -57,7 +57,7 @@ jest.mock('../../utils/logger', () => ({
 
 // The flag-row closure seam — mocked (owner-questions' own suites pin it).
 const mockResolveOwnerQuestions: jest.Mock = jest.fn(async () => ({ resolved: 1, ids: ['oq_1'] }));
-jest.mock('./platform/owner-questions', () => ({
+jest.mock('../digby/platform/owner-questions', () => ({
   __esModule: true,
   resolveOwnerQuestionsForChatAnswer: (...a: any[]) => mockResolveOwnerQuestions(...a),
 }));
@@ -65,16 +65,16 @@ jest.mock('./platform/owner-questions', () => ({
 // awaitAnswer's attention emission dynamically imports hooks.service — mocked
 // at the boundary (the real module statically pulls middleware/error-handler →
 // config/env → process.exit at import).
-jest.mock('./platform/hooks.service', () => ({
+jest.mock('../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: jest.fn(async () => {}),
   enqueueDirectWake: jest.fn(async () => ({ ok: true, hookEventId: 'he-1' })),
 }));
 
 import { publishConfirmPending } from './confirm-pending';
-import { awaitAnswer, resolvePendingForSession } from './coding/question-registry';
-import { loadDurablePending, markDurableResolved, saveDurablePending } from './coding/pending-durable';
-import { drainResolutions } from './coding/session-run-lock';
+import { awaitAnswer, resolvePendingForSession } from '../digby/coding/question-registry';
+import { loadDurablePending, markDurableResolved, saveDurablePending } from '../digby/coding/pending-durable';
+import { drainResolutions } from '../digby/coding/session-run-lock';
 import { resolveParkedQuestionWithOwnerText } from './message-as-answer';
 
 /** Let the fire-and-forget durable writes land (resolveAnswer stamps async). */

@@ -40,13 +40,13 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 // platform.service — read_document's knowledge-doc path authorizes PROJECT access
 // through getProjectAccess (ticket b62927fb). Default: no access; tests opt in.
 const mockGetProjectAccess: jest.Mock = jest.fn(async () => null);
-jest.mock('./platform/platform.service', () => ({
+jest.mock('../digby/platform/platform.service', () => ({
   __esModule: true,
   getProjectAccess: (...a: any[]) => mockGetProjectAccess(...a),
 }));

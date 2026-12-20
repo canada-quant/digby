@@ -6,19 +6,19 @@
 
 import { Request, Response, NextFunction } from 'express';
 import crossModelService from './crossmodel.service';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from './platform/loop-metrics.service';
-import { STREAM_BEACON_EVENTS, allowStreamBeacon } from './chat-agent/stream-drops';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../digby/platform/loop-metrics.service';
+import { STREAM_BEACON_EVENTS, allowStreamBeacon } from '../digby/chat-agent/stream-drops';
 import { hashedClientKey } from '../../middleware/rate-limit-paths';
 import logger from '../../utils/logger';
 import prisma from '../../config/database';
-import { chatReadAccessGranted } from './chat-agent/chat-gate';
-import { isGhostChatRow } from './chat-agent/ghost-runtime';
+import { chatReadAccessGranted } from '../digby/chat-agent/chat-gate';
+import { isGhostChatRow } from '../digby/chat-agent/ghost-runtime';
 // Compute policy (2026-09-26, branch cp/harness): DIG DEEPER (escalationOf →
 // the next rung on a persisted assistant message), the DepthBudget refusal of
 // the next rung, the early SSE header flush switch and the UX beacon endpoint.
-import { uxBeaconDisabled } from './chat-agent/compute-policy-wiring';
+import { uxBeaconDisabled } from '../digby/chat-agent/compute-policy-wiring';
 import { GUEST_SESSION_ID_RE, SESSION_COOKIE } from './crossmodel-controller.shared';
-import { externalProviderEnvKey } from './platform/sovereign-strict';
+import { externalProviderEnvKey } from '../digby/platform/sovereign-strict';
 
 // ── Speech in a ghost chat (2026-11-19, docs/GHOST_MODE.md) ──────────────────
 // MODULE-LEVEL for the same reason as applyQueueControl: the speech handlers

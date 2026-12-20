@@ -73,7 +73,7 @@ jest.mock('../crossmodel/context.service', () => ({
   __esModule: true,
   default: {},
 }));
-jest.mock('../crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { AUTH_PASSWORD_CHANGED: 'auth_password_changed' },
@@ -98,7 +98,7 @@ jest.mock('../crossmodel/email/digby-email.service', () => ({
 }));
 
 let mockPublicUrl: string | null = 'https://digby.example';
-jest.mock('../crossmodel/platform/instance-setup', () => ({
+jest.mock('../digby/platform/instance-setup', () => ({
   __esModule: true,
   instancePublicUrl: () => mockPublicUrl,
   selfhostAdminEmailFor: () => false,
@@ -118,7 +118,7 @@ import {
   __resetPasswordChangeCutoffForTest,
 } from './password-change-cutoff';
 import { loginCooldownKeys } from './login-cooldown';
-import { recordLoopMetric } from '../crossmodel/platform/loop-metrics.service';
+import { recordLoopMetric } from '../digby/platform/loop-metrics.service';
 import {
   requestPasswordReset,
   resetPasswordWithToken,

@@ -52,7 +52,7 @@ const read = (rel: string) => fs.readFileSync(path.join(__dirname, rel), 'utf8')
 describe('log-signal family 0dc83e5c — e194233a + 4e2ac114 designed-class pins', () => {
   // ── MEMBER 1: e194233a — the machine-wake reject-back warn ──────────
   describe('e194233a — chat-agent machine-wake pre-delivery reject-back (guard working)', () => {
-    const svc = () => read('./chat-agent/chat-agent.service.ts');
+    const svc = () => read('../digby/chat-agent/chat-agent.service.ts');
 
     it('the reject-back warn keeps the exact fingerprinted shape and carries WHAT was struck, not just the count', () => {
       const src = svc();

@@ -83,8 +83,8 @@ jest.mock('./mcp-search', () => ({
   callMcpTool: jest.fn(async () => null),
   webToolsDegraded: jest.fn(() => false),
 }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 // The browser sub-session's model client + driver router are the ONLY mocked
 // seams — glm-loop itself runs REAL so the no-catch propagation is exercised

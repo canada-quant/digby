@@ -32,7 +32,7 @@
  */
 
 import { buildApprovalPreview, type ExternalReceipt } from '../action-rules/approval-preview';
-import { redactOutboundSecrets } from '../platform/secret-scan';
+import { redactOutboundSecrets } from '../../digby/platform/secret-scan';
 import type { InboundMessage } from './inbound.types';
 
 /** Pending confirmations created within the last 24h are eligible for quick steering. */
@@ -560,7 +560,7 @@ async function defaultListPendingConfirmations(userId: string): Promise<PendingC
   try {
     const prisma = (await import('../../../config/database')).default;
     if (typeof (prisma as any)?.pendingConfirmation?.findMany !== 'function') return [];
-    const { listPendingConfirmationsForUser } = await import('../platform/pending-confirmations');
+    const { listPendingConfirmationsForUser } = await import('../../digby/platform/pending-confirmations');
     const rows = await listPendingConfirmationsForUser(userId);
     return Array.isArray(rows) ? (rows as PendingConfirmationRow[]) : [];
   } catch {

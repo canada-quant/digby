@@ -19,7 +19,7 @@
 
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import { reconstructDecision, recordDecisionOutcome, type DecisionStash } from '../platform/decision-gate';
+import { reconstructDecision, recordDecisionOutcome, type DecisionStash } from '../../digby/platform/decision-gate';
 
 /** How long a surfaced card may wait for Send / Cancel before the label is lost. */
 export const SEND_DRAFT_DECISION_TTL_SEC = 6 * 3600;

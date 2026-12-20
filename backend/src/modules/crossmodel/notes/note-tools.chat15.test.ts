@@ -25,7 +25,7 @@
  */
 
 import type { NotesDb } from './notes.testkit';
-import { createPendingConfirmationTable } from '../platform/pending-confirmations.testkit';
+import { createPendingConfirmationTable } from '../../digby/platform/pending-confirmations.testkit';
 
 let mockDb: NotesDb;
 const mockConfirmations = createPendingConfirmationTable();
@@ -274,7 +274,7 @@ describe('approval rules govern edit_note (category documents)', () => {
 
 describe('tool descriptions stay inside the budget', () => {
   it('four tools, ≤ 800 characters each, ≤ 400 per parameter, no budget row needed', () => {
-    const budget = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'coding', 'tool-description-budget.json'), 'utf8'));
+    const budget = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'digby', 'coding', 'tool-description-budget.json'), 'utf8'));
     expect(NOTE_TOOL_SCHEMAS.map((s) => s.function.name)).toEqual([...NOTE_TOOL_NAMES]);
     const walk = (node: any, out: string[]) => {
       if (!node || typeof node !== 'object') return;

@@ -417,7 +417,7 @@ export async function runMemoryArchiveRetention(opts?: {
   const deleted = deletedBy.session + deletedBy.other;
   if (!hotOnly || hotOrphanDeleted > 0 || hotArchivedMoved > 0 || hotEphemeralMoved > 0 || hotError || error) {
     try {
-      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../../digby/platform/loop-metrics.service');
       recordLoopMetric({
         kind: LOOP_METRIC_KINDS.MEMORY_SCOPE_EVICTED,
         value: deleted,

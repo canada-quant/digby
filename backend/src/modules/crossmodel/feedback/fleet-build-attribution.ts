@@ -59,7 +59,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { resolveInstanceRepoTarget } from '../platform/instance-targets';
+import { resolveInstanceRepoTarget } from '../../digby/platform/instance-targets';
 // The allowlist + non-prod isolation boundary every fix-state read goes
 // through — reusing it keeps this read from being the one that bypasses it.
 import { resolveEvidenceRepoScope } from './fix-state';

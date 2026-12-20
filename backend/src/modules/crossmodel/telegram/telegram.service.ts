@@ -15,7 +15,7 @@ import { randomBytes } from 'crypto';
 import type { Readable } from 'stream';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import { telegramConnectMissing, telegramConnectReady } from '../platform/instance-setup';
+import { telegramConnectMissing, telegramConnectReady } from '../../digby/platform/instance-setup';
 
 const LINK_TTL_SECS = 600;                                     // 10-minute single-use link token
 const TG_MSG_LIMIT  = 4000;                                    // Telegram hard limit is 4096

@@ -48,7 +48,7 @@ jest.mock('../../../config/database', () => ({
 // sendChatMessage is a DYNAMIC import inside receiveCloudMessage — mocking the
 // module here intercepts it and keeps the platform service's heavy graph out.
 const mockSendChatMessage = jest.fn();
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   sendChatMessage: mockSendChatMessage,
 }));

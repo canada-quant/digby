@@ -75,10 +75,10 @@
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import type { FleetLivenessSnapshot } from '../platform/supervisor-state.service';
+import type { FleetLivenessSnapshot } from '../../digby/platform/supervisor-state.service';
 // Supervisor OFF switch (owner 2026-09-26): a briefing posted while a tier is
 // switched off opens with the harness-composed status line (no model prose).
-import { anySupervisorSwitchOff, getSupervisorSwitchState } from '../platform/supervisor-switch';
+import { anySupervisorSwitchOff, getSupervisorSwitchState } from '../../digby/platform/supervisor-switch';
 // BRIEFING-UNVERIFIED-FILTER (supervisor SOTA round 3, 2026-10-20): the action claims the integrity check could
 // not verify are marked "(unverified)" (deterministic path) or left out (LLM rewrite path). Pure leaf — no graph.
 import {
@@ -88,11 +88,11 @@ import {
   extractAnnotationClaims,
   planUnverifiedBriefing,
   type UnverifiedClaim,
-} from '../platform/unverified-claims';
+} from '../../digby/platform/unverified-claims';
 // The supervisor harness appendix is never the model's words (review fix 2026-10-20). Pure leaf — no graph.
-import { stripTrailingHarnessAppendix, supervisorHarnessReceiptsDisabled } from '../platform/harness-receipts';
-import { CARRIED_FORWARD_LABEL } from '../chat-agent/structured-blocks';
-import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
+import { stripTrailingHarnessAppendix, supervisorHarnessReceiptsDisabled } from '../../digby/platform/harness-receipts';
+import { CARRIED_FORWARD_LABEL } from '../../digby/chat-agent/structured-blocks';
+import { LOOP_METRIC_KINDS } from '../../digby/platform/loop-metric-kinds';
 
 /** "Fleet supervisor: OFF since … by … — wakes skipped: N" for the briefing head; null when both switches are ON. Never throws. */
 export async function supervisorSwitchBriefingLine(): Promise<string | null> {
@@ -112,8 +112,8 @@ export async function supervisorSwitchBriefingLine(): Promise<string | null> {
 export async function seatLatchBriefingLine(): Promise<string | null> {
   try {
     const [{ listActiveSeatLatches }, { seatLatchLine }] = await Promise.all([
-      import('../platform/loop-metrics.service'),
-      import('../coding/seat-invalid-request'),
+      import('../../digby/platform/loop-metrics.service'),
+      import('../../digby/coding/seat-invalid-request'),
     ]);
     const latches = await listActiveSeatLatches();
     return latches.length ? seatLatchLine(latches) : null;
@@ -126,7 +126,7 @@ export async function seatLatchBriefingLine(): Promise<string | null> {
 // lane whose renewOnExhaustion successor the governor refused is deaf with a
 // 🛑 note in a chat nobody reads when no supervisor consumes the alarm — the
 // briefing head carries the harness count so the owner sees it regardless.
-import { renewRefusalLine } from '../coding/renew-refusal-surface';
+import { renewRefusalLine } from '../../digby/coding/renew-refusal-surface';
 
 /** "Self-armed watches stopped (last 24 h, harness-measured): N — …" for the briefing head; null when none. Never throws. */
 export async function renewRefusalBriefingLine(userId: string | null | undefined): Promise<string | null> {
@@ -143,7 +143,7 @@ export async function renewRefusalBriefingLine(userId: string | null | undefined
  *  week, harness-stated; null when quiet. Never throws. */
 export async function decisionRolloutBriefingLine(): Promise<string | null> {
   try {
-    const { rolloutBriefingLine } = await import('../platform/decision-gate-rollout');
+    const { rolloutBriefingLine } = await import('../../digby/platform/decision-gate-rollout');
     return await rolloutBriefingLine();
   } catch {
     return null;
@@ -155,7 +155,7 @@ export async function decisionRolloutBriefingLine(): Promise<string | null> {
  *  how old the audit row may be (default: the audit module's own 36 h). Never throws. */
 export async function liveChatAuditLine(userId: string, maxAgeMs?: number): Promise<string | null> {
   try {
-    const { liveChatAuditBriefingLine } = await import('../platform/live-chat-audit');
+    const { liveChatAuditBriefingLine } = await import('../../digby/platform/live-chat-audit');
     return maxAgeMs === undefined ? await liveChatAuditBriefingLine(userId) : await liveChatAuditBriefingLine(userId, new Date(), maxAgeMs);
   } catch {
     return null;
@@ -889,7 +889,7 @@ export async function generateOwnerBriefing(args: OwnerBriefingArgs): Promise<bo
     // an ungrounded briefing still posts; review N7), never blocked.
     let liveness: FleetLivenessSnapshot | null = null;
     try {
-      const { getFleetLivenessSnapshot } = await import('../platform/supervisor-state.service');
+      const { getFleetLivenessSnapshot } = await import('../../digby/platform/supervisor-state.service');
       liveness = await getFleetLivenessSnapshot(args.userId);
     } catch { /* ungrounded rewrite — status quo ante */ }
 
@@ -1050,7 +1050,7 @@ export async function generateOwnerBriefing(args: OwnerBriefingArgs): Promise<bo
     // were located, how many markers the posted text carries, and whether the LLM input left them out.
     if (prepared.supplied + prepared.embedded > 0) {
       const markedInBriefing = finalBriefing.split(UNVERIFIED_MARKER).length - 1;
-      void import('../platform/loop-metrics.service')
+      void import('../../digby/platform/loop-metrics.service')
         .then(({ recordLoopMetric }) => recordLoopMetric({
           kind: LOOP_METRIC_KINDS.BRIEFING_UNVERIFIED_FILTER,
           sessionId: args.chatId,

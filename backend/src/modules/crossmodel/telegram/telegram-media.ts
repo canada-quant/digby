@@ -21,7 +21,7 @@ import {
   sniffMime,
   validateImages,
   type ChatImage,
-} from '../coding/chat-images';
+} from '../../digby/coding/chat-images';
 import { PPTX_MIME } from '../pptx-extract';
 import type { LoadedUpload } from '../chat-files.service';
 import type { Attachment } from '../upload.controller';

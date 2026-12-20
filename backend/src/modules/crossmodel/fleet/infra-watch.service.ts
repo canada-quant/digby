@@ -98,16 +98,16 @@ import * as os from 'os';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
-import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../../digby/platform/loop-metrics.service';
 // Supervisor OFF switch (owner 2026-09-26): alert wakes are skipped while the
 // Fleet Supervisor is off — before the dedupe key, so a still-true alert fires
 // once the switch is back on.
-import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from '../platform/supervisor-switch';
+import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from '../../digby/platform/supervisor-switch';
 // Ticket 4d476b9a: the stall-vs-egress verdict decide() stamps on all_legs_failed rows (pure leaf, perf_hooks only).
-import { allFailedCauseText, isStallExemptAllFailedRow, type AllFailedCause } from '../platform/decision-gate-stall';
+import { allFailedCauseText, isStallExemptAllFailedRow, type AllFailedCause } from '../../digby/platform/decision-gate-stall';
 // The ONE DEPLOY_SHA rule (leaf: os only) — `deploySha()` below delegates here so
 // a metric row's `proc` tag and fleet build attribution cannot disagree (c0c0c52a).
-import { shortDeploySha } from '../platform/process-tag';
+import { shortDeploySha } from '../../digby/platform/process-tag';
 
 const SOURCE = 'infra-watch';
 export const INFRA_WATCH_DISABLED_ENV = 'INFRA_WATCH_DISABLED';
@@ -126,7 +126,7 @@ export const CI_WORKFLOW_FILE = 'ci.yml';
 // Configured to the PRODUCTION repo on a non-prod instance ⇒ this THROWS at
 // module load (a boot hard-fail with the operator's exact fix: point
 // INFRA_WATCH_REPO at the instance's own repo) — never a silent fallback.
-import { resolveInstanceRepoTarget, IsolationBoundaryError } from '../platform/instance-targets';
+import { resolveInstanceRepoTarget, IsolationBoundaryError } from '../../digby/platform/instance-targets';
 export const DEPLOY_REPO = deployRepoSlug();
 function deployRepoSlug(): string {
   const r = resolveInstanceRepoTarget(process.env, 'INFRA_WATCH_REPO');
@@ -1309,7 +1309,7 @@ export async function alertDecisionBackendDown(a: DecisionBackendDownAlertInput,
   if (infraWatchDisabled()) return 0;
   try {
     const now = deps.now ?? new Date();
-    const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+    const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
     const targets = await adminFleetSupervisors();
     if (!targets.length) return 0;
     const meta = { kind: 'decision_backend', event: a.event, purpose: a.purpose, spec: a.spec ?? null, backend: a.backend ?? null, status: a.status ?? null, at: a.at, ...(typeof a.streak === 'number' ? { streak: a.streak } : {}), ...(a.cause ? { cause: a.cause } : {}) };
@@ -1678,7 +1678,7 @@ export async function sweepInfraWatch(deps: InfraWatchDeps = {}): Promise<{ aler
   const counters = { alerts: 0 };
   if (infraWatchDisabled()) return counters;
   const now = deps.now ?? new Date();
-  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../platform/hooks.service')).enqueueDirectWake(o));
+  const wake = deps.enqueueDirectWake ?? (async (o) => (await import('../../digby/platform/hooks.service')).enqueueDirectWake(o));
   try {
     const targets = await adminFleetSupervisors();
     if (!targets.length) return counters;

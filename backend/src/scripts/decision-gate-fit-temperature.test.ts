@@ -11,7 +11,7 @@ jest.mock('../utils/logger', () => ({ __esModule: true, default: { info: jest.fn
 
 import fs from 'fs';
 import path from 'path';
-import { ACT_POLICIES } from '../modules/crossmodel/platform/decision-gate-fit';
+import { ACT_POLICIES } from '../modules/digby/platform/decision-gate-fit';
 import { buildReadiness, buildReport, parseArgs } from './decision-gate-fit-temperature';
 
 const backendRoot = path.resolve(__dirname, '..', '..');

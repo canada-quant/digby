@@ -47,10 +47,10 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/app-error';
 import crossModelService from '../crossmodel.service';
-import { ensureUserSpace } from '../platform/user-space.service';
-import { publishChatListEvent } from '../platform/chat-events';
-import { isChatBusy } from '../chat-agent/chat-busy';
-import { CROSS_CHECK_HARD_MS } from '../coding/agent-profiles';
+import { ensureUserSpace } from '../../digby/platform/user-space.service';
+import { publishChatListEvent } from '../../digby/platform/chat-events';
+import { isChatBusy } from '../../digby/chat-agent/chat-busy';
+import { CROSS_CHECK_HARD_MS } from '../../digby/coding/agent-profiles';
 import {
   type ChatRerun,
   type ChatRerunKind,
@@ -61,7 +61,7 @@ import {
   atOrBefore,
   isHumanUserRow,
   asRecord,
-} from '../chat-agent/chat-rerun';
+} from '../../digby/chat-agent/chat-rerun';
 
 /**
  * Regenerate scans the rows it would replace; a "turn" this long is not one

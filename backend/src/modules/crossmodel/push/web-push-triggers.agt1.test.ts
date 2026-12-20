@@ -14,9 +14,9 @@
 
 import fs from 'fs';
 import path from 'path';
-import { shouldPushRunFinished } from '../chat-agent/run-finished-push';
+import { shouldPushRunFinished } from '../../digby/chat-agent/run-finished-push';
 
-const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+const read = (rel: string) => fs.readFileSync(path.join(__dirname, '..', '..', 'digby', rel), 'utf8');
 const count = (src: string, needle: string) => src.split(needle).length - 1;
 
 describe('trigger 3 — shouldPushRunFinished (shared by mobile + browser push)', () => {

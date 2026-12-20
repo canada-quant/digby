@@ -143,7 +143,7 @@ jest.mock('./memory-toc.service', () => ({
   buildMemoryTocBlock: jest.fn(async () => ''),
 }));
 
-jest.mock('../coding/coding-memory.service', () => ({
+jest.mock('../../digby/coding/coding-memory.service', () => ({
   __esModule: true,
   dreamCodingProjects: jest.fn(async () => 0),
 }));
@@ -186,7 +186,7 @@ import { dreamUserMemory } from '../memory-maintenance.service';
 import { searchPastChats } from './episodic.service';
 import { purgeRejectedGraphEntities } from './knowledge-graph.service';
 import { invalidateMemoryTocCacheForUser } from './memory-toc.service';
-import { platformPlaybookBlock } from '../chat-agent/capability-doctrine';
+import { platformPlaybookBlock } from '../../digby/chat-agent/capability-doctrine';
 
 const settle = () => new Promise((r) => setImmediate(r));
 

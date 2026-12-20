@@ -416,7 +416,7 @@ export async function handleRequestCredentials(ctx: CredentialRunContext, args: 
         }
         let values: CredentialValues = {};
         try {
-          const { decryptValue } = await import('../coding/credentials.service');
+          const { decryptValue } = await import('../../digby/coding/credentials.service');
           const payload = JSON.parse(decryptValue(msg.payloadEnc));
           for (const k of CREDENTIAL_FIELD_KINDS) {
             if (typeof payload?.values?.[k] === 'string' && payload.values[k]) values[k] = payload.values[k];

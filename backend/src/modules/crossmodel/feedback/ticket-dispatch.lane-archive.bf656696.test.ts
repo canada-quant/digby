@@ -63,13 +63,13 @@ function matchesWhere(r: Row, where: any): boolean {
 }
 
 const mockPauseSchedulesForLaneArchive = jest.fn();
-jest.mock('../coding/schedule.service', () => ({
+jest.mock('../../digby/coding/schedule.service', () => ({
   __esModule: true,
   pauseSchedulesForLaneArchive: (sessionId: string, ...rest: any[]) => mockPauseSchedulesForLaneArchive(sessionId, ...rest),
 }));
 
 const mockEmitHookEvent = jest.fn(async (..._args: any[]) => {});
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: (...a: any[]) => mockEmitHookEvent(...a),
 }));
@@ -145,7 +145,7 @@ jest.mock('../../../config/redis', () => ({
 let spawnSeq = 0;
 const mockStartCodingSession = jest.fn();
 const mockArchiveChat = jest.fn();
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   archiveChat: (o: any) => mockArchiveChat(o),

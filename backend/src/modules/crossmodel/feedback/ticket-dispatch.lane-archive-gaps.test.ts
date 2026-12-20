@@ -197,29 +197,29 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 const mockPauseSchedulesForLaneArchive = jest.fn();
-jest.mock('../coding/schedule.service', () => ({
+jest.mock('../../digby/coding/schedule.service', () => ({
   __esModule: true,
   pauseSchedulesForLaneArchive: (sessionId: string, ...rest: any[]) => mockPauseSchedulesForLaneArchive(sessionId, ...rest),
 }));
 
 const mockEmitHookEvent = jest.fn(async (..._args: any[]) => {});
-jest.mock('../platform/hooks.service', () => ({
+jest.mock('../../digby/platform/hooks.service', () => ({
   __esModule: true,
   emitHookEventSafe: (...a: any[]) => mockEmitHookEvent(...a),
 }));
 
 // B6: the single-id heal (its own predicates are pinned in coding-data.service.test.ts).
 const mockHealOrphanedRunningSession = jest.fn();
-jest.mock('../coding/coding-data.service', () => ({
+jest.mock('../../digby/coding/coding-data.service', () => ({
   __esModule: true,
   healOrphanedRunningSession: (id: string) => mockHealOrphanedRunningSession(id),
 }));
 
 // Review 2026-10-21: an awaiting_verification row never completes its lane's ledger task.
 const mockNoteTicketLaneClosed = jest.fn();
-jest.mock('../platform/delegation-tasks', () => ({
+jest.mock('../../digby/platform/delegation-tasks', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/delegation-tasks'),
+  ...jest.requireActual('../../digby/platform/delegation-tasks'),
   noteTicketLaneClosed: (...a: any[]) => mockNoteTicketLaneClosed(...a),
 }));
 
@@ -233,7 +233,7 @@ jest.mock('../fleet/capacity-watch.service', () => ({
 let spawnSeq = 0;
 const mockStartCodingSession = jest.fn();
 const mockArchiveChat = jest.fn();
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   startCodingSession: (o: any) => mockStartCodingSession(o),
   archiveChat: (o: any) => mockArchiveChat(o),

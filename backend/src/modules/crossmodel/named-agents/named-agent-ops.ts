@@ -88,7 +88,7 @@ export async function retitleAgentChats(opts: {
 
 /** Archive (or restore) a home conversation through the platform's own archive path. */
 export async function setAgentChatArchived(ownerId: string, chatId: string, archived: boolean): Promise<void> {
-  const platform = await import('../platform/platform.service');
+  const platform = await import('../../digby/platform/platform.service');
   try {
     await platform.archiveChat({ userId: ownerId, chatId, archived, ...(archived ? { ownerAction: true } : {}) });
   } catch (err: any) {
@@ -108,7 +108,7 @@ export interface HandoffDelivery {
 
 /** Deliver a hand-off into the home conversation as the owner's own message (see the header). */
 export async function deliverHandoff(opts: { ownerId: string; chatId: string; task: string }): Promise<HandoffDelivery> {
-  const platform = await import('../platform/platform.service');
+  const platform = await import('../../digby/platform/platform.service');
   const res: any = await platform.sendChatMessage({
     userId: opts.ownerId,
     chatId: opts.chatId,
@@ -122,7 +122,7 @@ export async function deliverHandoff(opts: { ownerId: string; chatId: string; ta
 
 /** Cancel the run in progress on a chat (local registry, else the cross-process stop flag). true = a stop was issued. */
 export async function stopAgentChatRun(chatId: string): Promise<boolean> {
-  const { isRunActive, cancelRun, chatRunKeys } = await import('../coding/live-runs');
+  const { isRunActive, cancelRun, chatRunKeys } = await import('../../digby/coding/live-runs');
   let stopped = false;
   for (const key of chatRunKeys(chatId)) {
     if (!isRunActive(key)) continue;
@@ -131,11 +131,11 @@ export async function stopAgentChatRun(chatId: string): Promise<boolean> {
   }
   if (stopped) {
     // Stop parity with the chat Stop button: a run parked inside ask_user is released at once.
-    const { resolvePendingForSession } = await import('../coding/question-registry');
+    const { resolvePendingForSession } = await import('../../digby/coding/question-registry');
     resolvePendingForSession(chatId);
     return true;
   }
-  const { hasRemoteChatRun, requestChatRunStop } = await import('../chat-agent/chat-busy');
+  const { hasRemoteChatRun, requestChatRunStop } = await import('../../digby/chat-agent/chat-busy');
   if (await hasRemoteChatRun(chatId)) return requestChatRunStop(chatId);
   return false;
 }
@@ -144,7 +144,7 @@ export async function stopAgentChatRun(chatId: string): Promise<boolean> {
 export async function dropQueuedMessages(chatId: string, ownerId: string): Promise<number> {
   const rows = await prisma.pendingChatMessage.findMany({ where: { chatId }, select: { id: true, mode: true }, take: 100 });
   if (!rows.length) return 0;
-  const { deletePending } = await import('../chat-agent/message-queue.service');
+  const { deletePending } = await import('../../digby/chat-agent/message-queue.service');
   let dropped = 0;
   for (const r of rows) {
     try {
@@ -162,7 +162,7 @@ export async function dropQueuedMessages(chatId: string, ownerId: string): Promi
 /** After a resume: deliver what waited in the queue while the agent was paused. */
 export async function nudgeAgentQueue(chatId: string, ownerId: string): Promise<void> {
   try {
-    const { nudgeQueueDrainSoon } = await import('../chat-agent/chat-agent.service');
+    const { nudgeQueueDrainSoon } = await import('../../digby/chat-agent/chat-agent.service');
     nudgeQueueDrainSoon(chatId, ownerId);
   } catch (err: any) {
     logger.warn(`named-agents: queue nudge failed for chat ${chatId}: ${err?.message ?? err}`);
@@ -173,7 +173,7 @@ export async function nudgeAgentQueue(chatId: string, ownerId: string): Promise<
 export async function busyChatIds(chatIds: string[]): Promise<Set<string>> {
   if (!chatIds.length) return new Set();
   try {
-    const { getBusyChatIds } = await import('../chat-agent/chat-busy');
+    const { getBusyChatIds } = await import('../../digby/chat-agent/chat-busy');
     return await getBusyChatIds(chatIds);
   } catch {
     return new Set();
@@ -209,25 +209,25 @@ function toScheduleView(s: any): AgentScheduleView {
 }
 
 export async function listAgentSchedules(chatId: string): Promise<AgentScheduleView[]> {
-  const { listSchedules } = await import('../coding/schedule.service');
+  const { listSchedules } = await import('../../digby/coding/schedule.service');
   return (await listSchedules(chatId)).map(toScheduleView);
 }
 
 export async function createAgentSchedule(opts: { ownerId: string; chatId: string; prompt: string; kind: 'once' | 'recurring'; intervalSec: number }): Promise<AgentScheduleView & { warning?: string }> {
-  const platform = await import('../platform/platform.service');
+  const platform = await import('../../digby/platform/platform.service');
   // The owner set it up in the Agents screen: owner-authored and owner-subscribed (its results are content they asked for).
   const res: any = await platform.scheduleChatRun({ userId: opts.ownerId, chatId: opts.chatId, prompt: opts.prompt, kind: opts.kind, intervalSec: opts.intervalSec, promptSetBy: 'user', ownerSubscribed: true });
   return { ...toScheduleView(res), ...(res?.capWarning ? { warning: String(res.capWarning) } : {}) };
 }
 
 export async function setAgentScheduleEnabled(opts: { ownerId: string; chatId: string; scheduleId: string; enabled: boolean }): Promise<AgentScheduleView> {
-  const platform = await import('../platform/platform.service');
+  const platform = await import('../../digby/platform/platform.service');
   const res = await platform.setChatScheduleEnabled({ userId: opts.ownerId, chatId: opts.chatId, scheduleId: opts.scheduleId, enabled: opts.enabled });
   return toScheduleView(res.schedule);
 }
 
 export async function cancelAgentSchedule(opts: { ownerId: string; chatId: string; scheduleId: string }): Promise<void> {
-  const platform = await import('../platform/platform.service');
+  const platform = await import('../../digby/platform/platform.service');
   await platform.cancelChatSchedule({ userId: opts.ownerId, chatId: opts.chatId, scheduleId: opts.scheduleId });
 }
 

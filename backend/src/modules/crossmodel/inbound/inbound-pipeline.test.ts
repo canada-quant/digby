@@ -17,7 +17,7 @@ jest.mock('../langgraph/integration-status-cache', () => ({ __esModule: true, in
 
 const mockRunner: jest.Mock = jest.fn(async () => 'run-1');
 const mockBusy = new Set<string>();
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   createChat: async ({ userId, title }: { userId: string; title: string }) => {
     const prisma = require('../../../config/database').default;
@@ -25,7 +25,7 @@ jest.mock('../platform/platform.service', () => ({
   },
   sendChatMessage: async (opts: { userId: string; chatId: string; content: string; origin: { kind: string } }) => {
     if (mockBusy.has(opts.chatId)) {
-      const { enqueueChatMessage } = require('../chat-agent/message-queue.service');
+      const { enqueueChatMessage } = require('../../digby/chat-agent/message-queue.service');
       const { position } = await enqueueChatMessage({ chatId: opts.chatId, userId: opts.userId, content: opts.content, mode: 'thinking', source: opts.origin.kind, origin: { kind: opts.origin.kind } });
       return { ok: true, queued: true, chatId: opts.chatId, position };
     }

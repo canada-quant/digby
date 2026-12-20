@@ -38,7 +38,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { error: (...a: any[]) => mockLoggerError(...a), info: (...a: any[]) => mockLoggerInfo(...a), warn: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { GOOGLE_REFRESH_LATCH: 'google_refresh_latch', GOOGLE_REFRESH_LATCH_SUPPRESSED: 'google_refresh_latch_suppressed' },

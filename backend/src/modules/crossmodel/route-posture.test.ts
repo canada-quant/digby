@@ -67,7 +67,7 @@ jest.mock('../../middleware/agent-auth', () => ({
     'schedules:write', 'code:run',
   ],
 }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('../../utils/logger', () => ({
   __esModule: true,
   default: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
@@ -114,11 +114,11 @@ jest.mock('./documents.controller', () => ({
   __esModule: true,
   default: new Proxy({}, { get: () => (_req: any, res: any) => res.status(200).json({ ok: true }) }),
 }));
-jest.mock('./coding/coding.controller', () => ({
+jest.mock('../digby/coding/coding.controller', () => ({
   __esModule: true,
   default: new Proxy({}, { get: () => (_req: any, res: any) => res.status(200).json({ ok: true }) }),
 }));
-jest.mock('./coding/coding-stream.controller', () => ({
+jest.mock('../digby/coding/coding-stream.controller', () => ({
   __esModule: true,
   default: new Proxy({}, { get: () => (_req: any, res: any) => res.status(200).json({ ok: true }) }),
 }));
@@ -126,7 +126,7 @@ jest.mock('./confirmations.controller', () => ({
   __esModule: true,
   default: new Proxy({}, { get: () => (_req: any, res: any) => res.status(200).json({ ok: true }) }),
 }));
-jest.mock('./coding/coding-preview.controller', () => ({
+jest.mock('../digby/coding/coding-preview.controller', () => ({
   __esModule: true,
   default: new Proxy({}, { get: () => (_req: any, res: any) => res.status(200).json({ ok: true }) }),
 }));
@@ -381,7 +381,7 @@ jest.mock('./imessage/imessage.routes', () => ({ __esModule: true, default: requ
 jest.mock('./telegram/telegram.routes', () => ({ __esModule: true, default: require('express').Router() }));
 
 import publicShareRoutes from './public-share.routes';
-import codingPublicRoutes from './coding/coding-public.routes';
+import codingPublicRoutes from '../digby/coding/coding-public.routes';
 import generatedFilesPublicRoutes from './generated-files-public.routes';
 import crossmodelOpenRoutes from './crossmodel-open.routes';
 import modelEndpointsRoutes from './model-endpoints/model-endpoints.routes';
@@ -389,15 +389,15 @@ import memoryStudioRoutes from './memory/memory-studio.routes';
 import crossmodelRoutes from './crossmodel.routes';
 import childrenRoutes from './children.routes';
 import projectsRoutes from './projects.routes';
-import platformRoutes from './platform/platform.routes';
+import platformRoutes from '../digby/platform/platform.routes';
 import sharingRoutes from './sharing.routes';
 import documentsRoutes from './documents.routes';
 import generatedFilesRoutes from './generated-files.routes';
 import canvasRoutes from './canvas.routes';
-import codingRoutes from './coding/coding.routes';
-import codingRolesRoutes from './coding/roles/coding-roles.routes';
+import codingRoutes from '../digby/coding/coding.routes';
+import codingRolesRoutes from '../digby/coding/roles/coding-roles.routes';
 import pluginRoutes from './plugins/plugins.routes';
-import workspaceTargetRoutes from './coding/workspace/workspace-targets.routes';
+import workspaceTargetRoutes from '../digby/coding/workspace/workspace-targets.routes';
 import { webhookAuthedRoutes } from './webhook.routes';
 import promptTemplateRoutes from './prompts/prompt-templates.routes';
 import userSkillRoutes from './skills/user-skills.routes';
@@ -1641,7 +1641,7 @@ describe('app.ts ordering contract — static tripwire', () => {
     for (const file of [
       'public-share.routes.ts',
       'crossmodel-open.routes.ts',
-      'coding/coding-public.routes.ts',
+      '../digby/coding/coding-public.routes.ts',
       'generated-files-public.routes.ts',
     ]) {
       const src: string = fs.readFileSync(path.join(__dirname, file), 'utf8');
@@ -1675,12 +1675,12 @@ describe('Digby CLI routes (ENG-12) — posture', () => {
   });
 
   it('mount after the platform authentication, behind code:run + rejectChild', () => {
-    const platformSrc: string = fs.readFileSync(path.join(__dirname, 'platform/platform.routes.ts'), 'utf8');
+    const platformSrc: string = fs.readFileSync(path.join(__dirname, '../digby/platform/platform.routes.ts'), 'utf8');
     const auth = platformSrc.indexOf('router.use(authenticatePlatform);');
     const mount = platformSrc.indexOf("router.use('/code', codeCliRoutes);");
     expect(auth).toBeGreaterThan(-1);
     expect(mount).toBeGreaterThan(auth);
-    const cliSrc: string = fs.readFileSync(path.join(__dirname, 'coding/code-cli.routes.ts'), 'utf8');
+    const cliSrc: string = fs.readFileSync(path.join(__dirname, '../digby/coding/code-cli.routes.ts'), 'utf8');
     expect(cliSrc).toMatch(/^router\.use\(requireScope\('code:run'\)\);$/m);
     expect(cliSrc).toMatch(/^router\.use\(rejectChild\);$/m);
   });

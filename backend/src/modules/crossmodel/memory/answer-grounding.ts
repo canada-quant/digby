@@ -21,7 +21,7 @@
  *     that appears only in the ungrounded answer is dropped; the distill's record is labelled unverified).
  * Pure (no imports beyond the shared tool vocabulary). Telemetry: loop_metrics `memory_provenance` (memory.graph.ts).
  */
-import { NON_EVIDENCE_TOOLS } from '../coding/evidence-tools';
+import { NON_EVIDENCE_TOOLS } from '../../digby/coding/evidence-tools';
 
 export const MEMORY_PROVENANCE_METRIC = 'memory_provenance';
 

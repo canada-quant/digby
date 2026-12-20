@@ -79,7 +79,7 @@ jest.mock('../memory/context-store', () => ({
   storePut: (...a: any[]) => mockStorePut(...a),
 }));
 const mockGetMerged: jest.Mock = jest.fn();
-jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState: (...a: any[]) => mockGetMerged(...a) }));
+jest.mock('../../digby/platform/folder-inheritance', () => ({ getMergedProjectStoreState: (...a: any[]) => mockGetMerged(...a) }));
 
 import {
   clampProjectStateItems,

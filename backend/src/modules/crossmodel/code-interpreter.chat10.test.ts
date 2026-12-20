@@ -31,11 +31,11 @@ const mockLoadAttachment: jest.Mock = jest.fn(async () => null);
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: (...a: any[]) => mockLoadAttachment(...a) }));
 const mockGetChatAccess: jest.Mock = jest.fn(async () => ({ access: 'owner', exists: true }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) } }));
-jest.mock('./platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation' } }));
-jest.mock('./coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation' } }));
+jest.mock('../digby/coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
 const mockDockerAvailable = jest.fn(async () => true);
-jest.mock('./coding/container.service', () => {
-  const actual = jest.requireActual('./coding/container.service');
+jest.mock('../digby/coding/container.service', () => {
+  const actual = jest.requireActual('../digby/coding/container.service');
   return { ...actual, isDockerAvailable: () => mockDockerAvailable(), isContainerMode: () => true };
 });
 
@@ -45,7 +45,7 @@ import {
   RUN_PYTHON_MAX_OUTPUT_FILES, RUN_PYTHON_MAX_OUTPUT_FILE_BYTES, PYTHON_OUTPUT_MARKER, __resetCodeInterpreterForTest,
   type RunPythonDeps,
 } from './code-interpreter';
-import { __setChatPythonDockerRunnerForTest, __resetChatPythonSandboxForTest, type DockerRunResult, type DockerRunOptions } from './coding/chat-python-sandbox';
+import { __setChatPythonDockerRunnerForTest, __resetChatPythonSandboxForTest, type DockerRunResult, type DockerRunOptions } from '../digby/coding/chat-python-sandbox';
 import { takeGhostPythonTurn } from './code-interpreter-turns';
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -476,10 +476,10 @@ describe('the turn end (chat-agent.service runChatAgentTurn)', () => {
   it('takes the ghost mark in a finally — a turn that throws still removes the sandbox — and only loads the sandbox module when marked', () => {
     // Source pin: the chat-agent service's import graph cannot load under jest (config/env exits), the
     // same reason capability-surface.b7f4c2a9.test.ts reads its source. The leaf's behaviour is pinned above.
-    const src = readFileSync(join(__dirname, 'chat-agent', 'chat-agent.service.ts'), 'utf8');
+    const src = readFileSync(join(__dirname, '..', 'digby', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
     const fn = src.slice(src.indexOf('export async function runChatAgentTurn('), src.indexOf('async function runChatAgentTurnInner('));
     expect(fn).toMatch(/\} finally \{[\s\S]*if \(takeGhostPythonTurn\(args\.chatId\)\)[\s\S]*import\('\.\.\/coding\/chat-python-sandbox'\)[\s\S]*removeChatPythonSandbox\(/);
-    expect(src).toContain("import { takeGhostPythonTurn } from '../code-interpreter-turns';");
+    expect(src).toContain("import { takeGhostPythonTurn } from '../../crossmodel/code-interpreter-turns';");
   });
 });
 

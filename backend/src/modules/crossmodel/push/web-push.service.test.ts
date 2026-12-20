@@ -89,7 +89,7 @@ const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: 
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: mockLogger }));
 
 import prisma from '../../../config/database';
-import { decryptValue } from '../coding/credentials.service';
+import { decryptValue } from '../../digby/coding/credentials.service';
 import { fromB64Url, toB64Url, vapidKeysMatch } from './web-push-crypto';
 import {
   WEB_PUSH_MAX_SUBSCRIPTIONS_PER_USER,
@@ -204,7 +204,7 @@ describe('VAPID key bootstrap', () => {
 
   it('a peer that created the row first wins — everyone uses ONE public key', async () => {
     const { generateVapidKeys } = await import('./web-push-crypto');
-    const { encryptValue } = await import('../coding/credentials.service');
+    const { encryptValue } = await import('../../digby/coding/credentials.service');
     const peer = generateVapidKeys();
     mockState.createRace = () => {
       mockState.keys.push({ id: 'default', publicKey: peer.publicKey, privateKeyEnc: encryptValue(peer.privateKey), createdAt: new Date() });

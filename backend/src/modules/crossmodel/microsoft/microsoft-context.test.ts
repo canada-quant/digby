@@ -41,11 +41,11 @@ jest.mock('../imessage/imessage.service', () => ({ __esModule: true, getPrimaryA
 jest.mock('../context.service', () => ({ __esModule: true, default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() } }));
 jest.mock('../rag.service', () => ({ retrieveChunks: jest.fn(), retrieveCrossProjectChunks: jest.fn(), buildContextBlock: jest.fn(), buildCrossProjectBlock: jest.fn() }));
 jest.mock('../langgraph/memory.graph', () => ({ getEnrichedContext: jest.fn(), getProjectSettings: jest.fn() }));
-jest.mock('../coding/credentials.service', () => ({ listShellCredentialNames: jest.fn(async () => []) }));
+jest.mock('../../digby/coding/credentials.service', () => ({ listShellCredentialNames: jest.fn(async () => []) }));
 
 import { detectMicrosoftIntent, hasAnyMicrosoftIntent } from './microsoft-intent';
 import { buildIntegrationContext } from '../integration-context';
-import { buildIntegrationStatusBlock } from '../chat-agent/chat-context';
+import { buildIntegrationStatusBlock } from '../../digby/chat-agent/chat-context';
 
 const send = jest.fn();
 const ROW = { userId: 'u1', email: 'test.user@contoso.example', disabledFeatures: [] as string[], scopes: ['mail.readwrite', 'mail.send', 'calendars.readwrite'] };

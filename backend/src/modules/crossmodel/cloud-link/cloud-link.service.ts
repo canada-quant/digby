@@ -19,7 +19,7 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
-import { encryptValue, decryptValue } from '../coding/credentials.service';
+import { encryptValue, decryptValue } from '../../digby/coding/credentials.service';
 import { cloudLinkTunnel } from '../../../cloud-link/tunnel-client';
 import {
   SUPPORTED_PROTOCOL_VERSION, generatePairingCode, canonicalPairToken,
@@ -301,7 +301,7 @@ export async function receiveCloudMessage(input: {
   const source = (input.sourceLabel || '').trim() || 'the paired cloud instance';
   // Dynamic import (mirrors webhook.controller's fire path): keeps the
   // platform service's heavy graph out of this module's static imports.
-  const { sendChatMessage } = await import('../platform/platform.service');
+  const { sendChatMessage } = await import('../../digby/platform/platform.service');
   const result: any = await sendChatMessage({
     // The cloud's authority over this instance IS the pairing — post as the
     // chat's owner, like the webhook fire and the scheduler do.

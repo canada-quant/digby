@@ -33,12 +33,12 @@ jest.mock('./mcp-search', () => ({
 
 import { callMcpTool } from './mcp-search';
 import { ToolCache } from './tool-executor';
-import { runYoutubePipe } from './coding/youtube-pipe';
-import { runWebPipe } from './coding/web-pipe';
-import { storeFindings } from './coding/coding-retrieval.service';
+import { runYoutubePipe } from '../digby/coding/youtube-pipe';
+import { runWebPipe } from '../digby/coding/web-pipe';
+import { storeFindings } from '../digby/coding/coding-retrieval.service';
 import axios from 'axios';
 
-jest.mock('./coding/coding-retrieval.service', () => ({ storeFindings: jest.fn().mockResolvedValue(7) }));
+jest.mock('../digby/coding/coding-retrieval.service', () => ({ storeFindings: jest.fn().mockResolvedValue(7) }));
 jest.mock('./model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
 jest.mock('./speech', () => ({ transcribeAudio: jest.fn(), textToSpeech: jest.fn(), sttConfigured: jest.fn() }));
 jest.mock('axios');

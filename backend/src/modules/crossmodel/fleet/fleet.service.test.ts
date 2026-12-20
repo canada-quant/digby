@@ -61,7 +61,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 // platform.service (dynamic import in sendSupervisorMessage / dismissFleetSchedule) — record calls.
 const mockSendChatMessage = jest.fn(async (..._args: any[]): Promise<any> => ({ queued: true }));
 const mockCancelSchedule = jest.fn(async (..._args: any[]): Promise<any> => true);
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   sendChatMessage: (...a: any[]) => mockSendChatMessage(...a),
   cancelSchedule: (...a: any[]) => mockCancelSchedule(...a),
@@ -74,7 +74,7 @@ jest.mock('../platform/platform.service', () => ({
 // pre-flag dupes so a user chat merely RENAMED to the title stays visible).
 const mockFindFleetSupervisorChat = jest.fn(async (..._args: any[]): Promise<any> => null);
 const mockEnsureFleetSupervisor = jest.fn(async (..._args: any[]): Promise<any> => null);
-jest.mock('../platform/supervisor.service', () => ({
+jest.mock('../../digby/platform/supervisor.service', () => ({
   __esModule: true,
   SUPERVISOR_TITLE: 'Fleet Supervisor',
   SUPERVISOR_PROMPT_OPENER: 'You are the Fleet Supervisor',
@@ -86,7 +86,7 @@ jest.mock('../platform/supervisor.service', () => ({
 const mockCountPending = jest.fn(async (..._args: any[]): Promise<number> => 0);
 const mockCountPendingUser = jest.fn(async (..._args: any[]): Promise<number> => 0);
 const mockEnqueueChatMessage = jest.fn(async (..._args: any[]): Promise<any> => ({ id: 'pend-1', position: 1 }));
-jest.mock('../chat-agent/message-queue.service', () => ({
+jest.mock('../../digby/chat-agent/message-queue.service', () => ({
   __esModule: true,
   countPending: (...a: any[]) => mockCountPending(...a),
   countPendingUser: (...a: any[]) => mockCountPendingUser(...a),
@@ -115,7 +115,7 @@ jest.mock('../upload.controller', () => ({
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
   combineAttachments: (...a: any[]) => mockCombineAttachments(...a),
 }));
-jest.mock('../chat-agent/chat-gate', () => ({
+jest.mock('../../digby/chat-agent/chat-gate', () => ({
   __esModule: true,
   mapAttachmentForAgent: (...a: any[]) => mockMapAttachmentForAgent(...a),
 }));
@@ -123,7 +123,7 @@ jest.mock('../chat-agent/chat-gate', () => ({
 import * as fleet from './fleet.service';
 // The mocked AppError class — instanceof-compatible with the service's checks.
 import { AppError } from '../../../middleware/error-handler';
-import { startLiveRun, endLiveRun } from '../coding/live-runs';
+import { startLiveRun, endLiveRun } from '../../digby/coding/live-runs';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 const OWNER = 'u-owner';

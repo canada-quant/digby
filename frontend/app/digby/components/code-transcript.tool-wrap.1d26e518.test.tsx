@@ -46,7 +46,7 @@ import { createElement } from 'react';
 import { DiffText, ToolArgsPre } from './code-transcript';
 import { MarkdownContent } from '@/components/ui/custom/prompt/markdown-content';
 
-const PATH = 'backend/src/modules/crossmodel/coding/agent-leaked-call.7345b333.test.ts';
+const PATH = 'backend/src/modules/digby/coding/agent-leaked-call.7345b333.test.ts';
 const URL_ = 'https://llm.example.test/v1/chat/completions?stream=true&model=deepseek-flash';
 const UGLY = `+see ${PATH}\n-${URL_}\n@@ -1,2 +1,2 @@`;
 

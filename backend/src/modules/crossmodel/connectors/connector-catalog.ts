@@ -265,7 +265,7 @@ export async function catalogForUser(userId: string, viewer: { admin: boolean })
   const { fallbackDevices } = await import('./connector-fallback');
   const [connectedBuiltins, missing, mcp, prefs, devices] = await Promise.all([
     connectedBuiltinsFor(userId).catch(() => new Set<BuiltinId>()),
-    import('../platform/instance-setup').then((m) => m.integrationsMissingOnInstance()).catch(() => new Set<string>()),
+    import('../../digby/platform/instance-setup').then((m) => m.integrationsMissingOnInstance()).catch(() => new Set<string>()),
     import('../user-mcp/user-mcp.store')
       .then(async (m): Promise<{ servers: StoredMcpServer[]; health: Map<string, StoredMcpHealth> }> => {
         const [servers, health] = await Promise.all([m.listUserServers(userId), m.listUserHealth(userId)]);

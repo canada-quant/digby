@@ -18,15 +18,15 @@ jest.mock('../../utils/logger', () => ({
 }));
 const mockPrisma: any = { crossModelChat: { findFirst: jest.fn(), findMany: jest.fn() } };
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('./coding/question-registry', () => ({ questionSession: jest.fn(), resolveAnswer: jest.fn() }));
+jest.mock('../digby/coding/question-registry', () => ({ questionSession: jest.fn(), resolveAnswer: jest.fn() }));
 jest.mock('./confirm-pending', () => ({ readConfirmPendingForChats: jest.fn(async () => new Map()) }));
-jest.mock('./coding/session-run-lock', () => ({ getQuestionPendingSession: jest.fn(), publishQuestionResolution: jest.fn() }));
+jest.mock('../digby/coding/session-run-lock', () => ({ getQuestionPendingSession: jest.fn(), publishQuestionResolution: jest.fn() }));
 
 const mockGetPending: jest.Mock = jest.fn();
 const mockListPending: jest.Mock = jest.fn(async () => []);
 const mockResolvePending: jest.Mock = jest.fn(async () => true);
 const mockRecordResult: jest.Mock = jest.fn(async () => undefined);
-jest.mock('./platform/pending-confirmations', () => ({
+jest.mock('../digby/platform/pending-confirmations', () => ({
   getPendingConfirmation: (...a: any[]) => mockGetPending(...a),
   listPendingConfirmationsForUser: (...a: any[]) => mockListPending(...a),
   listRecentlyExpiredConfirmationsForUser: jest.fn(async () => []),
@@ -34,23 +34,23 @@ jest.mock('./platform/pending-confirmations', () => ({
   recordConfirmationResult: (...a: any[]) => mockRecordResult(...a),
   resolveConfirmationIfMoot: jest.fn(async () => null),
 }));
-jest.mock('./platform/owner-questions', () => ({
+jest.mock('../digby/platform/owner-questions', () => ({
   listOpenOwnerQuestionsForUser: jest.fn(async () => []),
   answerOwnerQuestion: jest.fn(),
   dismissOwnerQuestion: jest.fn(),
   resolveOwnerQuestionsForChatAnswer: jest.fn(),
 }));
 const mockExecConfirmed: jest.Mock = jest.fn(async () => 'platform done');
-jest.mock('./platform/platform-tools', () => ({ executeConfirmedPlatformTool: (...a: any[]) => mockExecConfirmed(...a) }));
+jest.mock('../digby/platform/platform-tools', () => ({ executeConfirmedPlatformTool: (...a: any[]) => mockExecConfirmed(...a) }));
 const mockExecIntegration: jest.Mock = jest.fn(async () => JSON.stringify({ ok: true, tool: 'gmail_send_email', ids: { messageId: 'm1' }, message: 'Sent.' }));
-jest.mock('./coding/coding-integrations', () => ({ executeIntegrationTool: (...a: any[]) => mockExecIntegration(...a) }));
-jest.mock('./coding/run-receipts.service', () => ({ recordRunReceiptAsync: jest.fn() }));
-jest.mock('./coding/pending-durable', () => ({
+jest.mock('../digby/coding/coding-integrations', () => ({ executeIntegrationTool: (...a: any[]) => mockExecIntegration(...a) }));
+jest.mock('../digby/coding/run-receipts.service', () => ({ recordRunReceiptAsync: jest.fn() }));
+jest.mock('../digby/coding/pending-durable', () => ({
   markDurableResolved: jest.fn(async () => undefined),
   loadDurablePending: jest.fn(async () => null),
   currentIdForFingerprint: jest.fn(async () => null),
 }));
-jest.mock('./chat-agent/message-queue.service', () => ({
+jest.mock('../digby/chat-agent/message-queue.service', () => ({
   cancelPendingContinuationsForChat: jest.fn(async () => 0),
 }));
 

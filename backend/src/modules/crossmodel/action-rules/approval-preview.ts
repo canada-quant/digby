@@ -16,7 +16,7 @@
  *     envelopes, or internal platform tools with no external URL.
  */
 
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 import { categorizeTool, isUserMcpName } from './action-categories';
 
 export interface ApprovalPreview {

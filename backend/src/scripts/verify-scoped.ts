@@ -70,9 +70,9 @@ export const JEST_ARGSETS: Record<'full' | 'smoke' | 'scoped', string[]> = {
  *  the doctrine append path, credential redaction. Pinned to exist. */
 export const SMOKE_TEST_FILES: readonly string[] = [
   'src/jest-config.test.ts',
-  'src/modules/crossmodel/coding/verify-related.test.ts',
-  'src/modules/crossmodel/coding/verify-env-streak.9a0a4223.test.ts',
-  'src/modules/crossmodel/platform/lesson-writer.test.ts',
+  'src/modules/digby/coding/verify-related.test.ts',
+  'src/modules/digby/coding/verify-env-streak.9a0a4223.test.ts',
+  'src/modules/digby/platform/lesson-writer.test.ts',
   'src/utils/redact-credentials.test.ts',
 ];
 

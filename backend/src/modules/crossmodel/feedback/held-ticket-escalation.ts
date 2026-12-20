@@ -82,7 +82,7 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { ticketOwnerScopeAllowed } from './ticket-family';
-import { stripPriorDecisionAnnotation } from '../platform/owner-questions';
+import { stripPriorDecisionAnnotation } from '../../digby/platform/owner-questions';
 
 const SOURCE = 'held-ticket-escalation';
 
@@ -451,7 +451,7 @@ export async function readHeldTicketRows(ownerUserId: string, take: number = HEL
 
 async function recordMetric(meta: Record<string, unknown>, sessionId?: string): Promise<void> {
   try {
-    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../platform/loop-metrics.service');
+    const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('../../digby/platform/loop-metrics.service');
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.HELD_TICKET_ESCALATION, ...(sessionId ? { sessionId } : {}), meta });
   } catch { /* telemetry never blocks */ }
 }
@@ -663,7 +663,7 @@ export async function runHeldTicketEscalationOnce(now: Date = new Date(), deps: 
         // the reconcile.
         if (applied && openCardId) {
           try {
-            const { dismissOwnerQuestion } = await import('../platform/owner-questions');
+            const { dismissOwnerQuestion } = await import('../../digby/platform/owner-questions');
             const dismissRes = await dismissOwnerQuestion(openCardId, String(owner), { dismissedBy: 'system', reason: 'superseded by the owner\'s recorded ruling on the same held ticket' }).catch(() => 'error');
             if (dismissRes === 'ok') staleOpenCards += 1;
           } catch { /* best-effort — a refused/unreadable dismissal never fails the reconcile */ }
@@ -747,7 +747,7 @@ export async function runHeldTicketEscalationOnce(now: Date = new Date(), deps: 
         // Leave the Fleet chat at least one of its hourly flag slots.
         const hourCount = await prisma.ownerQuestion.count({ where: { chatId: target.id, createdAt: { gte: new Date(nowMs - 3600_000) } } }).catch(() => HELD_ESCALATION_RATE_CAP_PER_HOUR);
         if (hourCount >= HELD_ESCALATION_RATE_CAP_PER_HOUR - 1) { capped = 'rate_room'; break; }
-        const flag = deps.flag ?? (async (input: any) => (await import('../platform/owner-questions')).flagOwnerQuestion(input));
+        const flag = deps.flag ?? (async (input: any) => (await import('../../digby/platform/owner-questions')).flagOwnerQuestion(input));
         const question = buildHeldCardQuestion(row);
         const res: any = await flag({
           chatId: target.id, userId: target.userId, question,

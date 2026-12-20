@@ -40,7 +40,7 @@ import {
 import { fileFeedbackTicket } from '../modules/crossmodel/feedback/feedback.service';
 // REAL helper-completion (only coding-model's resolveProviderForRun is stubbed
 // above): the reset hook clears its per-model thinking-off latch between tests.
-import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests, postNonStreamingCompletion } from '../modules/crossmodel/coding/helper-completion';
+import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests, postNonStreamingCompletion } from '../modules/digby/coding/helper-completion';
 
 jest.mock('axios');
 // model-roles seam (utilityChat tries the 'utility' role override first, then
@@ -65,9 +65,9 @@ jest.mock('../modules/crossmodel/model-endpoints/model-roles.service', () => ({
 // implementation, so the 'utility'/'utility_fallback' legs' payload assembly
 // + extractNonStreamingAnswer still run for real against the axios automock.
 const mockResolveProviderForRun = jest.fn();
-jest.mock('../modules/crossmodel/coding/coding-model', () => ({
+jest.mock('../modules/digby/coding/coding-model', () => ({
   __esModule: true,
-  ...jest.requireActual('../modules/crossmodel/coding/coding-model'),
+  ...jest.requireActual('../modules/digby/coding/coding-model'),
   resolveProviderForRun: (...a: any[]) => mockResolveProviderForRun(...a),
 }));
 // helper-completion is partial-mocked the same way (merge of rollout-watch tick 11,
@@ -75,8 +75,8 @@ jest.mock('../modules/crossmodel/coding/coding-model', () => ({
 // 402-replay / fallback-leg tests exercise the real payload assembly, thinking-off
 // directive and <think> strip); the utility-override-latch suite mockResets it and
 // drives it per-test with mockRejectedValue/mockResolvedValue.
-jest.mock('../modules/crossmodel/coding/helper-completion', () => {
-  const actual = jest.requireActual('../modules/crossmodel/coding/helper-completion');
+jest.mock('../modules/digby/coding/helper-completion', () => {
+  const actual = jest.requireActual('../modules/digby/coding/helper-completion');
   return {
     __esModule: true,
     ...actual,
@@ -89,7 +89,7 @@ jest.mock('../modules/crossmodel/feedback/feedback.service', () => ({
 // The dual-failure path dynamically imports the loop-metrics service (telemetry
 // half of the alarm). MUST be mocked here: the real module pulls config/database
 // → config/env, which process.exit(1)s in this env-less test process.
-jest.mock('../modules/crossmodel/platform/loop-metrics.service', () => ({
+jest.mock('../modules/digby/platform/loop-metrics.service', () => ({
   noteUtilityLlmFailure: jest.fn(),
 }));
 jest.mock('./logger', () => ({
@@ -98,7 +98,7 @@ jest.mock('./logger', () => ({
 }));
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { noteUtilityLlmFailure } = require('../modules/crossmodel/platform/loop-metrics.service');
+const { noteUtilityLlmFailure } = require('../modules/digby/platform/loop-metrics.service');
 
 const mockPost = axios.post as jest.Mock;
 const mockGet = axios.get as jest.Mock;

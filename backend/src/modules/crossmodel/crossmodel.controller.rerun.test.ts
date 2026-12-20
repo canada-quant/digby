@@ -42,7 +42,7 @@ jest.mock('./crossmodel.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 const mockCombineAttachments = jest.fn((..._a: any[]): any => undefined);
@@ -60,7 +60,7 @@ jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
 
 const mockDecideChatGate = jest.fn();
 const mockMapAttachment = jest.fn((..._a: any[]) => ({ userImages: [] as any[], documentText: '' }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: (...a: any[]) => mockDecideChatGate(...a),
   mapAttachmentForAgent: (...a: any[]) => mockMapAttachment(...a),
   // The REAL write-access rule (owner or project editor/admin).
@@ -79,38 +79,38 @@ jest.mock('./rate-limit.service', () => ({
   getAllDeepResearchUsageToday: jest.fn(), invalidateLimitCache: jest.fn(), refundDeepResearchQuota: (...a: any[]) => mockRefund(...a),
   queuedCouncilQuotaDisabled: () => false,
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn() }));
 
 const mockIsChatBusy = jest.fn(async (..._a: any[]) => false);
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: (...a: any[]) => mockIsChatBusy(...a) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: (...a: any[]) => mockIsChatBusy(...a) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({
   attachRemoteChatRun: jest.fn(),
   replayFinishedRemoteRun: jest.fn(async () => false),
 }));
 const mockStreamCapabilityRun = jest.fn();
-jest.mock('./coding/coding-stream.controller', () => ({
+jest.mock('../digby/coding/coding-stream.controller', () => ({
   __esModule: true,
   default: { streamRun: jest.fn(), streamCapabilityRun: (...a: any[]) => mockStreamCapabilityRun(...a) },
 }));
 const mockResolveSendProfile = jest.fn(async (..._a: any[]) => ({ profile: 'coding', attached: true }));
-jest.mock('./platform/send-profile', () => ({ resolveSendProfile: (...a: any[]) => mockResolveSendProfile(...a) }));
+jest.mock('../digby/platform/send-profile', () => ({ resolveSendProfile: (...a: any[]) => mockResolveSendProfile(...a) }));
 
 const mockStartDetachedChatRun = jest.fn();
 const mockPreemptMachineRun = jest.fn(async (..._a: any[]) => ({ preempted: true, freed: true }));
 const mockNudgeQueueDrainSoon = jest.fn();
-jest.mock('./chat-agent/chat-agent.service', () => ({
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({
   startDetachedChatRun: (...a: any[]) => mockStartDetachedChatRun(...a),
   preemptMachineRunForUserMessage: (...a: any[]) => mockPreemptMachineRun(...a),
   nudgeQueueDrainSoon: (...a: any[]) => mockNudgeQueueDrainSoon(...a),
   chatAgentRunKey: jest.fn(() => 'agent-key'),
 }));
 const mockEnqueueChatMessage = jest.fn(async (..._a: any[]) => ({ id: 'p1', position: 1 }));
-jest.mock('./chat-agent/message-queue.service', () => ({
+jest.mock('../digby/chat-agent/message-queue.service', () => ({
   enqueueChatMessage: (...a: any[]) => mockEnqueueChatMessage(...a),
 }));
 const mockResolveParkedQuestion = jest.fn(async (..._a: any[]) => ({ resolved: true }));
 jest.mock('./message-as-answer', () => ({ resolveParkedQuestionWithOwnerText: (...a: any[]) => mockResolveParkedQuestion(...a) }));
-jest.mock('./coding/live-runs', () => ({
+jest.mock('../digby/coding/live-runs', () => ({
   isRunActive: jest.fn(() => false),
   subscribeRun: jest.fn(() => false),
 }));
@@ -121,8 +121,8 @@ jest.mock('./stream-registration', () => ({
   releaseRegistrationSlot: jest.fn(async () => {}),
 }));
 const mockLoadRerunImages = jest.fn(async (..._a: any[]): Promise<any[]> => []);
-jest.mock('./chat-agent/chat-rerun', () => ({
-  ...jest.requireActual('./chat-agent/chat-rerun'),
+jest.mock('../digby/chat-agent/chat-rerun', () => ({
+  ...jest.requireActual('../digby/chat-agent/chat-rerun'),
   loadRerunImageAttachments: (...a: any[]) => mockLoadRerunImages(...a),
 }));
 

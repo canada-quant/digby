@@ -28,12 +28,12 @@
  */
 
 import { EXTERNAL_API_PREFIX } from '../../../api-prefixes';
-import { publicBaseUrl } from '../platform/instance-identity';
+import { publicBaseUrl } from '../../digby/platform/instance-identity';
 import axios, { type AxiosResponse } from 'axios';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { getValidToken } from './token-manager';
-import { enqueueDirectWake } from '../platform/hooks.service';
+import { enqueueDirectWake } from '../../digby/platform/hooks.service';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 

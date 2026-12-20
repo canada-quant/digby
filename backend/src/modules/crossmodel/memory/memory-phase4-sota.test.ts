@@ -53,7 +53,7 @@ jest.mock('../suggested-questions.service', () => ({
   invalidateQuestionsCache: jest.fn(async () => {}),
 }));
 
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(async () => {}),
   LOOP_METRIC_KINDS: {
@@ -73,7 +73,7 @@ jest.mock('./context-store', () => ({
   storeAdvanceNumberField: jest.fn(async () => {}),
 }));
 
-jest.mock('../platform/folder-inheritance', () => ({
+jest.mock('../../digby/platform/folder-inheritance', () => ({
   __esModule: true,
   getMergedProjectStoreState: jest.fn(async () => null),
 }));
@@ -123,7 +123,7 @@ import {
   detectTopicShift,
   applyAdaptiveHistoryWindow,
   type SimpleConversationMessage,
-} from '../chat-agent/adaptive-context';
+} from '../../digby/chat-agent/adaptive-context';
 import { filterPreferenceClausesByRelevance } from '../memory-relevance';
 import {
   isLowValueGraphEntityName,
@@ -158,7 +158,7 @@ import {
   buildPriorExchangeSnippet,
   splitPreferenceClauses,
 } from './neural-memory-gate';
-import { enrichFollowUpReference } from '../chat-agent/followup-enrichment';
+import { enrichFollowUpReference } from '../../digby/chat-agent/followup-enrichment';
 import {
   consolidateFactsChunked,
   DREAM_CHUNK_THRESHOLD,

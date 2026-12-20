@@ -69,7 +69,7 @@ export const codeCliApi = {
 };
 
 // ── Fleet supervisor (mission control) ────────────────────────────────────────
-// Mirrors backend/src/modules/crossmodel/platform/platform.routes.ts (slice D):
+// Mirrors backend/src/modules/digby/platform/platform.routes.ts (slice D):
 // goals/todos are folder-scoped, hooks + autonomy chat-scoped. Goal/todo writes
 // return the updated view; 'done' transitions 409 on unmet deps unless
 // force: true. There is no delete for goals/todos — archive instead.

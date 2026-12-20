@@ -52,7 +52,7 @@ jest.mock('../../../utils/utility-llm', () => ({
 
 // Post-25c5a7c3 generateOwnerBriefing also dynamically imports the fleet
 // liveness snapshot — null here keeps these tests on the ungrounded path.
-jest.mock('../platform/supervisor-state.service', () => ({
+jest.mock('../../digby/platform/supervisor-state.service', () => ({
   __esModule: true,
   getFleetLivenessSnapshot: jest.fn(async () => null),
 }));
@@ -728,7 +728,7 @@ describe('generateOwnerBriefing — project-supervisor scope never posts the fle
 // an owner turn) opens with the harness-composed status line — the owner
 // reads WHY the fleet went quiet; the model never types it.
 import { supervisorSwitchBriefingLine } from './owner-briefing.service';
-import { invalidateSupervisorSwitchCache } from '../platform/supervisor-switch';
+import { invalidateSupervisorSwitchCache } from '../../digby/platform/supervisor-switch';
 
 describe('supervisor OFF switch × owner briefing line', () => {
   beforeEach(() => {

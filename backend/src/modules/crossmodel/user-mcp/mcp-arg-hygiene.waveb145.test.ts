@@ -6,8 +6,8 @@ import {
   detectSoftToolError,
   isEmptySearchResult,
   unwrapUntrustedMcpFrame,
-} from '../coding/tool-error-detect';
-import { ToolLoopHygieneTracker } from '../coding/tool-loop-hygiene';
+} from '../../digby/coding/tool-error-detect';
+import { ToolLoopHygieneTracker } from '../../digby/coding/tool-loop-hygiene';
 
 describe('Wave B145: stripNonNullableOptionalNulls', () => {
   const SEND_MESSAGE_SCHEMA = {

@@ -154,7 +154,7 @@ let vapidKeysPromise: Promise<VapidKeyPair> | null = null;
 
 async function loadOrCreateVapidKeys(): Promise<VapidKeyPair> {
   const prisma = await db();
-  const { encryptValue, decryptValue } = await import('../coding/credentials.service');
+  const { encryptValue, decryptValue } = await import('../../digby/coding/credentials.service');
   let row = await prisma.webPushVapidKey.findUnique({ where: { id: VAPID_ROW_ID } });
   if (!row) {
     const fresh = generateVapidKeys();

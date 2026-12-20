@@ -27,7 +27,7 @@ jest.mock('../../../utils/logger', () => ({
 
 // loop-metrics: capture every receipt; kinds carry their real strings.
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...args: any[]) => mockRecordLoopMetric(...args),
   LOOP_METRIC_KINDS: { INFRA_ACTION: 'infra_action', VERIFY_ENV_RED: 'verify_env_red' },
@@ -63,9 +63,9 @@ const useNxRedis = () => {
 // resolveDevMemoryCeiling, devContainerName — load for REAL; dockerHostCapacity
 // routes through the scripted execFile below).
 const mockIsDockerAvailable = jest.fn(async () => true);
-jest.mock('../coding/container.service', () => ({ __esModule: true, isDockerAvailable: (...a: any[]) => (mockIsDockerAvailable as any)(...a) }));
-jest.mock('../coding/workspace.service', () => ({ __esModule: true, CODING_WORKSPACE_ROOT: '/app/coding-workspaces' }));
-jest.mock('../coding/credentials.service', () => ({ __esModule: true, getCredentialValueDecrypted: jest.fn(async () => null) }));
+jest.mock('../../digby/coding/container.service', () => ({ __esModule: true, isDockerAvailable: (...a: any[]) => (mockIsDockerAvailable as any)(...a) }));
+jest.mock('../../digby/coding/workspace.service', () => ({ __esModule: true, CODING_WORKSPACE_ROOT: '/app/coding-workspaces' }));
+jest.mock('../../digby/coding/credentials.service', () => ({ __esModule: true, getCredentialValueDecrypted: jest.fn(async () => null) }));
 // statfs: the root disk reading prune_build_cache / propose_volume_growth read (WI-Q).
 // bsize 4096; blocks/bfree/bavail scripted per test (default: 200 GiB volume, 88% used).
 let statfsBlocks = (200 * 1024 ** 3) / 4096;

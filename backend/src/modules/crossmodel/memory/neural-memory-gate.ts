@@ -229,7 +229,7 @@ export async function classifyTurnMemorySignals(
   // 1. Primary neural path: single-prefill Decision Gate (TypeSafe Jev → DeepSeek logprob readout → self-hosted).
   try {
     const decideFn = deps?.decide
-      ?? (await import('../platform/decision-gate').then((m) => m.decide).catch(() => null));
+      ?? (await import('../../digby/platform/decision-gate').then((m) => m.decide).catch(() => null));
     if (typeof decideFn === 'function') {
       const res = await decideFn(state, questions, {
         purpose: 'probe',
@@ -358,7 +358,7 @@ export async function classifyMemoryWriteSignals(
 
   try {
     const decideFn = deps?.decide
-      ?? (await import('../platform/decision-gate').then((m) => m.decide).catch(() => null));
+      ?? (await import('../../digby/platform/decision-gate').then((m) => m.decide).catch(() => null));
     if (typeof decideFn !== 'function') return null;
     const res = await decideFn(state, questions, {
       purpose: 'probe',

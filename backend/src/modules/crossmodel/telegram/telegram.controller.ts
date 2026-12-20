@@ -36,7 +36,7 @@ import {
   consumeLinkToken,
   buildConnectUrl,
 } from './telegram.service';
-import { instanceSiteLabel } from '../platform/instance-setup';
+import { instanceSiteLabel } from '../../digby/platform/instance-setup';
 import {
   formatOwnerSteeringAttribution,
   isPrivateTelegramUpdate,
@@ -47,7 +47,7 @@ import {
 import { evaluateGroupParticipation, frameGroupStandaloneMessage } from '../inbound/group-privacy';
 import { getGroupPrivacySettings } from '../inbound/settings';
 import { notices as inboundNotices } from '../inbound/notices';
-import { redactOutboundSecrets } from '../platform/secret-scan';
+import { redactOutboundSecrets } from '../../digby/platform/secret-scan';
 
 /** The hostname users know THIS instance by — "digby.ai" on production, the self-host's own host elsewhere (2026-10-20). */
 const SITE = instanceSiteLabel();
@@ -248,7 +248,7 @@ export async function resolveTelegramThreadChat(
         }
       }
 
-      const { createChat } = await import('../platform/platform.service');
+      const { createChat } = await import('../../digby/platform/platform.service');
       const chat = await createChat({ userId, title: buildTelegramChatTitle(opts.initialPrompt) });
       await prisma.inboundThread.upsert({
         where,
@@ -291,7 +291,7 @@ export async function rotateTelegramThreadChat(
   };
 
   return withTelegramThreadLock(`${userId}:telegram:${threadKey}`, async () => {
-    const { createChat } = await import('../platform/platform.service');
+    const { createChat } = await import('../../digby/platform/platform.service');
     const chat = await createChat({ userId, title: buildTelegramChatTitle(opts.initialPrompt) });
     await prisma.inboundThread.upsert({
       where,
@@ -516,7 +516,7 @@ async function handleUpdate(update: any): Promise<void> {
 
   try {
     let finalPrompt = promptText;
-    let userImages: import('../coding/chat-images').ChatImage[] | undefined;
+    let userImages: import('../../digby/coding/chat-images').ChatImage[] | undefined;
     let documentText: string | undefined;
     let attachmentMeta: Array<{ filename: string; type: string; uploadId?: string }> | undefined;
     let uploadsToPersist: import('../chat-files.service').LoadedUpload[] | undefined;
@@ -617,14 +617,14 @@ async function handleUpdate(update: any): Promise<void> {
     // summary field — the payload is slimmed for proxy-safe SSE — so the
     // accumulated chunks ARE the answer; clean them exactly as the engine's
     // finalize does: strip [CANVAS] blocks and any [FOLLOWUPS] tail.)
-    const { runChatAgentTurn } = await import('../chat-agent/chat-agent.service');
+    const { runChatAgentTurn } = await import('../../digby/chat-agent/chat-agent.service');
     const { parseCanvasTags, parseFollowUps } = await import('../langgraph/pipeline-utils');
     // THE send-mode resolver (2026-09-26 audit routing-unify-6 + Phase 1B G06):
     // with a persistent CrossModelChat (`chatless: false`), Telegram routes like
     // a web send including deeper research (with quota reserve + demoteForQuota);
     // when thread persistence is unavailable, `chatless: true` keeps the Level 2
     // floor. (TELEGRAM_AUTO_ROUTE_DISABLED was retired 2026-12-06, RSW-1 t42 — the web-like routing is permanent.)
-    const { resolveSendMode, demoteForQuota } = await import('../platform/send-mode');
+    const { resolveSendMode, demoteForQuota } = await import('../../digby/platform/send-mode');
     const sessionId = `telegram:${threadKey}`;
     const resolved = await resolveSendMode({
       mode: 'auto',
@@ -790,7 +790,7 @@ export async function tryAnswerOwnerQuestionFromTelegram(
   message: any,
 ): Promise<boolean> {
   try {
-    const { listOpenOwnerQuestionsForUser, answerOwnerQuestion, shortQuestionRef } = await import('../platform/owner-questions');
+    const { listOpenOwnerQuestionsForUser, answerOwnerQuestion, shortQuestionRef } = await import('../../digby/platform/owner-questions');
 
     // Shape 2 — a Telegram reply to the bot's decision DM.
     const repliedText: string = String(message?.reply_to_message?.text ?? '');

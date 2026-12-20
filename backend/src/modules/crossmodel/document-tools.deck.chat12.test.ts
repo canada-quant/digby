@@ -27,8 +27,8 @@ jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: (...
 const mockGetChatAccess: jest.Mock = jest.fn(async () => ({ access: 'owner', exists: true }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) } }));
 jest.mock('./mcp-search', () => ({ __esModule: true, callMcpTool: jest.fn(async () => null), webToolsDegraded: jest.fn(() => false) }));
-jest.mock('./coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
-jest.mock('./coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
+jest.mock('../digby/coding/web-pipe', () => ({ __esModule: true, runWebPipe: jest.fn() }));
+jest.mock('../digby/coding/youtube-pipe', () => ({ __esModule: true, runYoutubePipe: jest.fn() }));
 
 import { deflateSync, inflateRawSync } from 'zlib';
 import { ToolCache, TOOL_DEFINITIONS } from './tool-executor';

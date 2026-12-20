@@ -85,7 +85,7 @@ jest.mock('./fix-state', () => ({
 }));
 import { resolveFixStateFromEvidence } from './fix-state';
 jest.mock('./ticket-dispatch.service', () => ({ __esModule: true, releaseTicketDispatchClaim: jest.fn(async () => undefined) }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { TICKET_POSTDEPLOY_VERIFIER: 'ticket_postdeploy_verifier', ACCEPTANCE_METRIC_BASELINE: 'acceptance_metric_baseline' },

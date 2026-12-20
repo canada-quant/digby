@@ -25,7 +25,7 @@ import { getAllValidTokens, hasGoogleConnected } from './token-manager';
 import { extractPdfText } from '../pdf-extract';
 // A leaf (imports only 'path'; its own seat runtime is lazily required) — the
 // magic-byte sniffer gmail attachments now route on (d3cfbb44).
-import { detectImageMime } from '../coding/view-image';
+import { detectImageMime } from '../../digby/coding/view-image';
 import {
   IntegrationApiError, INTEGRATION_SERVICES, integrationErrorSurfaceDisabled, surfacedOrEmpty,
   connectorTransportError, mcpOperationLabel, classifyUpstreamErrorText, stripErrorPrefix,

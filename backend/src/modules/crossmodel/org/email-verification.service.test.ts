@@ -35,7 +35,7 @@ jest.mock('../email/digby-email.service', () => ({
 }));
 
 let mockPublicUrl: string | null = 'https://digby.example';
-jest.mock('../platform/instance-setup', () => ({
+jest.mock('../../digby/platform/instance-setup', () => ({
   __esModule: true,
   instancePublicUrl: () => mockPublicUrl,
 }));

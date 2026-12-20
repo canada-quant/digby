@@ -26,20 +26,20 @@ const mockPrisma: any = {
   crossModelChat: { findFirst: jest.fn(), findMany: jest.fn(async () => []) },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('../coding/question-registry', () => ({ questionSession: jest.fn(() => 'chat-1'), resolveAnswer: jest.fn(() => true) }));
+jest.mock('../../digby/coding/question-registry', () => ({ questionSession: jest.fn(() => 'chat-1'), resolveAnswer: jest.fn(() => true) }));
 jest.mock('../confirm-pending', () => ({ readConfirmPendingForChats: jest.fn(async () => new Map()) }));
-jest.mock('../coding/session-run-lock', () => ({ getQuestionPendingSession: jest.fn(), publishQuestionResolution: jest.fn() }));
-jest.mock('../platform/owner-questions', () => ({
+jest.mock('../../digby/coding/session-run-lock', () => ({ getQuestionPendingSession: jest.fn(), publishQuestionResolution: jest.fn() }));
+jest.mock('../../digby/platform/owner-questions', () => ({
   listOpenOwnerQuestionsForUser: jest.fn(async () => []), answerOwnerQuestion: jest.fn(), dismissOwnerQuestion: jest.fn(), resolveOwnerQuestionsForChatAnswer: jest.fn(),
 }));
 const mockExecConfirmed: jest.Mock = jest.fn(async () => 'done');
-jest.mock('../platform/platform-tools', () => ({ executeConfirmedPlatformTool: (...a: any[]) => mockExecConfirmed(...a) }));
-jest.mock('../coding/coding-integrations', () => ({ executeIntegrationTool: jest.fn(async () => 'sent') }));
-jest.mock('../coding/run-receipts.service', () => ({ recordRunReceiptAsync: jest.fn() }));
+jest.mock('../../digby/platform/platform-tools', () => ({ executeConfirmedPlatformTool: (...a: any[]) => mockExecConfirmed(...a) }));
+jest.mock('../../digby/coding/coding-integrations', () => ({ executeIntegrationTool: jest.fn(async () => 'sent') }));
+jest.mock('../../digby/coding/run-receipts.service', () => ({ recordRunReceiptAsync: jest.fn() }));
 
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { consumePendingConfirmation } from '../platform/pending-confirmations';
+import { consumePendingConfirmation } from '../../digby/platform/pending-confirmations';
 import { consumeRuleConfirmation } from '../action-rules/action-gate';
 import controller from '../confirmations.controller';
 
@@ -80,7 +80,7 @@ describe('fence 1 — a participant turn carries no user-turn anchor', () => {
   });
 
   it('the run seam drops the anchor for a participant turn (pinned at its source)', () => {
-    const src = readFileSync(join(__dirname, '..', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
+    const src = readFileSync(join(__dirname, '..', '..', 'digby', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
     expect(src).toContain('if (sharedParticipantTurn) userTurnAt = undefined;');
     // …and the participant's run is the owner's: started with userId = the owner, authorUserId = the participant.
     // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
@@ -125,7 +125,7 @@ describe('fence 3 — a participant\'s message is never the owner\'s decision (p
 });
 
 describe('memory and billing fences at the run seam (source pins)', () => {
-  const src = readFileSync(join(__dirname, '..', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
+  const src = readFileSync(join(__dirname, '..', '..', 'digby', 'chat-agent', 'chat-agent.service.ts'), 'utf8');
   it('a participant turn writes nothing to the owner\'s memory', () => {
     expect(src).toMatch(/\} else if \(sharedParticipantTurn\) \{[\s\S]{0,400}memory\/learning extraction skipped/);
   });

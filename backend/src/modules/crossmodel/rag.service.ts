@@ -30,7 +30,7 @@ import { stripNulBytes, stripPgUnsafe, pgSafeDeep } from './memory/text-utils';
 const safePgText = (s: string): string => (typeof stripPgUnsafe === 'function' ? stripPgUnsafe(s) : stripNulBytes(s));
 const safePgJson = <T>(v: T): T => (typeof pgSafeDeep === 'function' ? pgSafeDeep(v) : v);
 import { truncateMatryoshka } from './model-endpoints/matryoshka';
-import { processTag } from './platform/process-tag';
+import { processTag } from '../digby/platform/process-tag';
 import { type EmbedBucket, EMBED_GWLESS_DIRECT, legFromAttributionHeaders, markEmbedLane } from './memory/embed-failure';
 import {
   extractDocumentSections,
@@ -38,7 +38,7 @@ import {
   buildSectionAwareChunkContext,
 } from './memory/doc-outline.service';
 import { filterCrossProjectEnabledIds } from './memory/memory-access';
-import { assertSovereignUrlAllowed, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
+import { assertSovereignUrlAllowed, sovereignStrictMode, sovereignStrictRefusalMessage } from '../digby/platform/sovereign-strict';
 
 // SOTA calibrated cross-project RAG relevance gates (No-Answer Gate + Score-Cliff Autocut):
 // Prevent unrelated plain/cross-project KB chunks from leaking into chats when
@@ -2198,7 +2198,7 @@ function recordRagTransport(kind: 'rag_rerank_call' | 'rag_embed_call', attempt:
   for (const [k, v] of Object.entries(rest)) {
     if (!(KNOWN_IN_REST as readonly string[]).includes(k) && v !== undefined) residual[k] = v;
   }
-  void import('./platform/loop-metrics.service')
+  void import('../digby/platform/loop-metrics.service')
     .then(({ recordLoopMetric }) => recordLoopMetric({
       kind,
       value: attempt.ms,

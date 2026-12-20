@@ -33,7 +33,7 @@ process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret-at-least-32-char
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('../../../config/env', () => ({ env: { NODE_ENV: 'test' } }));
 const mockRecordLoopMetric = jest.fn((_row: any) => Promise.resolve());
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   recordLoopMetric: (row: any) => mockRecordLoopMetric(row),
 }));
 

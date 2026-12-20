@@ -28,7 +28,7 @@ jest.mock('../../config/database', () => ({
   },
 }));
 jest.mock('./crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) } }));
-jest.mock('./platform/platform.service', () => ({ __esModule: true }));
+jest.mock('../digby/platform/platform.service', () => ({ __esModule: true }));
 jest.mock('./context.service', () => ({ __esModule: true, default: {} }));
 jest.mock('./integrations/moonshot.integration', () => ({ __esModule: true, default: {} }));
 jest.mock('./upload.controller', () => ({ __esModule: true, loadAttachment: jest.fn(), combineAttachments: jest.fn(() => null), persistChatUploads: jest.fn(async () => {}) }));
@@ -37,7 +37,7 @@ jest.mock('./langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }))
 jest.mock('./integrations/qwen-kid.integration', () => ({ streamKidResponse: jest.fn(async () => {}), generateKidStatus: jest.fn(async () => '') }));
 jest.mock('./mcp-search', () => ({ searchWithBrightData: jest.fn(async () => []) }));
 jest.mock('./browser-agent', () => ({ runBrowserAgentSession: jest.fn() }));
-jest.mock('./chat-agent/chat-gate', () => ({
+jest.mock('../digby/chat-agent/chat-gate', () => ({
   decideChatGate: jest.fn(), mapAttachmentForAgent: jest.fn(() => ({ userImages: [], documentText: '' })),
   chatWriteAccessGranted: jest.fn(() => true), chatReadAccessGranted: jest.fn(), streamAccessDeniedError: jest.fn(),
 }));
@@ -55,16 +55,16 @@ jest.mock('./rate-limit.service', () => ({
   setPatienceAutoOnly: (...a: any[]) => mockSetPatience(...a),
   getPatienceAutoOnlyState: (...a: any[]) => mockGetPatienceState(...a),
 }));
-jest.mock('./coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ hasWorkspaceState: false, codeCapable: false })) }));
-jest.mock('./chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
-jest.mock('./chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
-jest.mock('./coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
-jest.mock('./platform/loop-metrics.service', () => ({ ...jest.requireActual('./platform/loop-metrics.service'), recordLoopMetric: jest.fn() }));
-jest.mock('./platform/auto-router-gate', () => ({ ...jest.requireActual('./platform/auto-router-gate'), shadowAutoRouteAgainst: jest.fn(async () => {}), routeMessageAuto: jest.fn() }));
-jest.mock('./chat-agent/chat-agent.service', () => ({ startDetachedChatRun: jest.fn(), chatAgentRunKey: jest.fn(() => 'agent-key') }));
-jest.mock('./coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
-jest.mock('./platform/supervisor-switch', () => ({
-  ...jest.requireActual('./platform/supervisor-switch'),
+jest.mock('../digby/coding/coding-data.service', () => ({ getChatCapability: jest.fn(async () => ({ hasWorkspaceState: false, codeCapable: false })) }));
+jest.mock('../digby/chat-agent/chat-busy', () => ({ isChatBusy: jest.fn(async () => false) }));
+jest.mock('../digby/chat-agent/run-event-mirror', () => ({ attachRemoteChatRun: jest.fn(), replayFinishedRemoteRun: jest.fn(async () => false) }));
+jest.mock('../digby/coding/coding-stream.controller', () => ({ __esModule: true, default: { streamRun: jest.fn() } }));
+jest.mock('../digby/platform/loop-metrics.service', () => ({ ...jest.requireActual('../digby/platform/loop-metrics.service'), recordLoopMetric: jest.fn() }));
+jest.mock('../digby/platform/auto-router-gate', () => ({ ...jest.requireActual('../digby/platform/auto-router-gate'), shadowAutoRouteAgainst: jest.fn(async () => {}), routeMessageAuto: jest.fn() }));
+jest.mock('../digby/chat-agent/chat-agent.service', () => ({ startDetachedChatRun: jest.fn(), chatAgentRunKey: jest.fn(() => 'agent-key') }));
+jest.mock('../digby/coding/live-runs', () => ({ isRunActive: jest.fn(() => false), subscribeRun: jest.fn(() => null) }));
+jest.mock('../digby/platform/supervisor-switch', () => ({
+  ...jest.requireActual('../digby/platform/supervisor-switch'),
   setSupervisorSwitch: jest.fn(),
   getSupervisorSwitchState: jest.fn(),
 }));

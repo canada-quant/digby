@@ -26,7 +26,7 @@ jest.mock('./token-manager', () => ({
   hasGoogleConnected: jest.fn(async () => false),
 }));
 jest.mock('../pdf-extract', () => ({ __esModule: true, extractPdfText: jest.fn() }));
-jest.mock('../coding/view-image', () => ({ __esModule: true, detectImageMime: jest.fn() }));
+jest.mock('../../digby/coding/view-image', () => ({ __esModule: true, detectImageMime: jest.fn() }));
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn(), get: jest.fn() } }));
 
 import { parseGmailDraftView, parseGmailDraftAttachments } from './google-mcp';

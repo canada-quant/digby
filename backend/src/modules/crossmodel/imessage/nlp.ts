@@ -10,8 +10,8 @@
 
 import { utilityChat } from '../../../utils/utility-llm';
 import logger from '../../../utils/logger';
-import { decide, decisionMode, decisionThreshold, recordDecisionOutcome, stashDecision } from '../platform/decision-gate';
-import type { DecideResult, DecisionStash } from '../platform/decision-gate';
+import { decide, decisionMode, decisionThreshold, recordDecisionOutcome, stashDecision } from '../../digby/platform/decision-gate';
+import type { DecideResult, DecisionStash } from '../../digby/platform/decision-gate';
 
 export interface IMessageChatLite {
   chatId?: number;

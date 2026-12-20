@@ -107,7 +107,7 @@ const mockTeam = {
 };
 jest.mock('../named-agents/team/team.service', () => mockTeam);
 const mockSetScheduleEnabled = jest.fn();
-jest.mock('../platform/platform.service', () => ({ setChatScheduleEnabled: (...a: unknown[]) => mockSetScheduleEnabled(...a) }));
+jest.mock('../../digby/platform/platform.service', () => ({ setChatScheduleEnabled: (...a: unknown[]) => mockSetScheduleEnabled(...a) }));
 let mockSchedules: Array<{ id: string; sessionId: string; prompt: string; kind: 'once' | 'recurring'; enabled: boolean; nextRunAt: Date | null }> = [];
 
 import express, { Express, NextFunction, Request, Response } from 'express';

@@ -21,9 +21,9 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: require('./shared-chats.testkit').fakeDb }));
 jest.mock('../../../config/env', () => ({ __esModule: true, env: { NODE_ENV: 'test' } }));
-jest.mock('../platform/chat-events', () => ({ publishChatListEvent: jest.fn() }));
+jest.mock('../../digby/platform/chat-events', () => ({ publishChatListEvent: jest.fn() }));
 jest.mock('../push/web-push-notify', () => ({ notifyWebPushLazy: jest.fn() }));
-jest.mock('../platform/framework-admin', () => ({ frameworkChatHiddenForUser: async () => false, frameworkProjectIdSoft: () => null, isFrameworkAdminUser: async () => false }));
+jest.mock('../../digby/platform/framework-admin', () => ({ frameworkChatHiddenForUser: async () => false, frameworkProjectIdSoft: () => null, isFrameworkAdminUser: async () => false }));
 
 import {
   CHAT_ROOM_CHANNEL, __resetChatRoomForTests, __setChatRoomDepsForTests, beatPresence, kickChatMember, livePresence,

@@ -33,7 +33,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 
 // requireSupervisor's dynamic import — a fleet supervisor chat always resolves.
 const mockFindFleetSupervisorChat = jest.fn(async (..._a: any[]): Promise<any> => ({ id: 'sup-1', title: 'Fleet Supervisor' }));
-jest.mock('../platform/supervisor.service', () => ({
+jest.mock('../../digby/platform/supervisor.service', () => ({
   __esModule: true,
   findFleetSupervisorChat: (...a: any[]) => mockFindFleetSupervisorChat(...a),
   ensureFleetSupervisor: jest.fn(async () => ({ id: 'sup-1', title: 'Fleet Supervisor' })),
@@ -41,22 +41,22 @@ jest.mock('../platform/supervisor.service', () => ({
 
 // The platform seam — captured (this file pins the MARKER, not the seam).
 const mockSendChatMessage = jest.fn(async (..._a: any[]): Promise<any> => ({}));
-jest.mock('../platform/platform.service', () => ({
+jest.mock('../../digby/platform/platform.service', () => ({
   __esModule: true,
   sendChatMessage: (...a: any[]) => mockSendChatMessage(...a),
 }));
 
 // The instrument's fallback leg (dynamic import in the 409 catch).
 const mockRecordLoopMetric = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../platform/loop-metrics.service'),
+  ...jest.requireActual('../../digby/platform/loop-metrics.service'),
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
 // The 409 fallback's enqueue (dynamic import).
 const mockEnqueueChatMessage = jest.fn(async (..._a: any[]): Promise<any> => ({ id: 'p2', position: 2 }));
-jest.mock('../chat-agent/message-queue.service', () => ({
+jest.mock('../../digby/chat-agent/message-queue.service', () => ({
   __esModule: true,
   enqueueChatMessage: (...a: any[]) => mockEnqueueChatMessage(...a),
 }));
@@ -67,7 +67,7 @@ jest.mock('../attachment-resolution', () => ({
   resolveStagedUploads: jest.fn(async () => ({ loaded: [], droppedCount: 0 })),
   attachmentDropAnnotation: (n: number) => `[${n} attachment(s) could not be loaded]`,
 }));
-jest.mock('../coding/schedule.service', () => ({
+jest.mock('../../digby/coding/schedule.service', () => ({
   __esModule: true,
   projectedDailyFiringsFor: jest.fn(() => 0),
   clockDriftMinutesFor: jest.fn(() => 0),
@@ -78,20 +78,20 @@ jest.mock('./owner-briefing.service', () => ({
   OWNER_BRIEFING_KIND: 'owner_briefing',
   generateOwnerBriefing: jest.fn(async () => null),
 }));
-jest.mock('../chat-agent/machine-wake', () => ({
+jest.mock('../../digby/chat-agent/machine-wake', () => ({
   __esModule: true,
   OWNER_DIGEST_KIND: 'owner_digest',
 }));
-jest.mock('../chat-agent/chat-busy', () => ({
+jest.mock('../../digby/chat-agent/chat-busy', () => ({
   __esModule: true,
   isChatBusy: jest.fn(async () => false),
   getBusyChatIds: jest.fn(async () => []),
 }));
-jest.mock('../platform/supervisor-switch', () => ({
+jest.mock('../../digby/platform/supervisor-switch', () => ({
   __esModule: true,
   getSupervisorSwitchState: jest.fn(async () => ({ fleet: { enabled: true } })),
 }));
-jest.mock('../coding/renew-refusal-surface', () => ({
+jest.mock('../../digby/coding/renew-refusal-surface', () => ({
   __esModule: true,
   getRenewRefusalSummary: jest.fn(async () => null),
 }));

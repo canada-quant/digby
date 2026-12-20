@@ -114,14 +114,14 @@ jest.mock('../../utils/utility-llm', () => ({ __esModule: true, utilityChat: (..
 
 const mockAppendVerifierRefutation = jest.fn(async () => {});
 const mockGetSupervisorState = jest.fn(async (): Promise<any> => ({ directives: [], dispatches: [], projects: [], notes: '', refutations: [] }));
-jest.mock('./platform/supervisor-state.service', () => ({
+jest.mock('../digby/platform/supervisor-state.service', () => ({
   __esModule: true,
   appendVerifierRefutation: (...a: any[]) => (mockAppendVerifierRefutation as any)(...a),
   getSupervisorState: (...a: any[]) => (mockGetSupervisorState as any)(...a),
 }));
 
 const mockGetRecentChatReceipts: jest.Mock = jest.fn(async () => [] as any[]);
-jest.mock('./coding/run-receipts.service', () => ({
+jest.mock('../digby/coding/run-receipts.service', () => ({
   __esModule: true,
   getRecentChatReceipts: (...a: any[]) => (mockGetRecentChatReceipts as any)(...a),
 }));
@@ -129,10 +129,10 @@ jest.mock('./coding/run-receipts.service', () => ({
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { computePhantomClaims, gateLlmClaimShapes, groundExtractedClaims, ExtractedClaim } from './platform/action-verifier';
-import { leadSeatHttpFailure } from './coding/helper-seat';
-import { diagnoseToolCallFinalize } from './coding/tool-arguments';
-import { FINALIZE_VERDICT_KEY, finalizeVerdictFields, finalizeVerdictSummary } from './coding/tool-call-finalize-meta';
+import { computePhantomClaims, gateLlmClaimShapes, groundExtractedClaims, ExtractedClaim } from '../digby/platform/action-verifier';
+import { leadSeatHttpFailure } from '../digby/coding/helper-seat';
+import { diagnoseToolCallFinalize } from '../digby/coding/tool-arguments';
+import { FINALIZE_VERDICT_KEY, finalizeVerdictFields, finalizeVerdictSummary } from '../digby/coding/tool-call-finalize-meta';
 import { FINGERPRINT_MAX_LEN, normalizeLogMessage } from './fleet/log-signal-sweep.service';
 import { TELEMETRY_META_CHARS } from './fleet/fleet-telemetry';
 import logger from '../../utils/logger';
@@ -201,7 +201,7 @@ describe('18c277dc — the args-surface verbatim-grounding drop is designed anti
   });
 
   it('the warn stays WARN level and keeps the fingerprint literal — the sweep reads warn+error only', () => {
-    const src = read('modules/crossmodel/platform/action-verifier.ts');
+    const src = read('modules/digby/platform/action-verifier.ts');
     expect(src).toContain('NO verbatim support in ${blob.tool}\'s args (ticket 587e9d64 grounding lane)');
     expect(src).toContain("source: 'action-verifier'");
     // Grounded against the SAME window the extractor saw — parity is the point.
@@ -254,7 +254,7 @@ describe('c18badad — the finalize verdict carries finish_reason inside the sho
     // reads 0 today — the class itself is still live at 121 rows/24h under the
     // new wording. Pinning the rename stops a future pass from reading that
     // zero as "fixed".
-    const src = read('modules/crossmodel/coding/coding-model.ts');
+    const src = read('modules/digby/coding/coding-model.ts');
     expect(src).not.toContain('finalize diagnosis');
     expect(src).toContain('GATEWAY-OR-OURS ${finalizeVerdictSummary');
     expect(src).toContain("source: 'run-model-turn'");
@@ -296,13 +296,13 @@ describe('fbd0fb6d — a lead seat HTTP 524 is a provider "not now", and the tur
   });
 
   it('the emit line preserves the fingerprint vocabulary the sweep files', () => {
-    const src = read('modules/crossmodel/coding/agent.ts');
+    const src = read('modules/digby/coding/agent.ts');
     expect(src).toContain('rejected the turn (${leadHttp})');
     expect(src).toContain('— ${sticky ? \'rest of this run\' : \'this turn\'} on ${fb.model}');
   });
 
   it('the rejection ALSO advances the bounded cooldown breaker — the containment that keeps the class from storming', () => {
-    const src = read('modules/crossmodel/coding/agent.ts');
+    const src = read('modules/digby/coding/agent.ts');
     expect(src).toContain('tripped the cooldown breaker (${trip.strikes} rejections in');
     expect(src).toContain('noteProviderRejection(provider.label)');
   });
@@ -335,7 +335,7 @@ describe('e6711caf — the DIRECT search_engine organic-less miss falls through 
       tryDirectBrightData: (...a: any[]) => mockTryDirect(...a),
       directBrightDataAvailable: () => mockDirectAvailable(),
     }));
-    jest.doMock('./platform/loop-metrics.service', () => ({
+    jest.doMock('../digby/platform/loop-metrics.service', () => ({
       __esModule: true,
       recordLoopMetric: (...a: any[]) => mockMetric(...a),
       LOOP_METRIC_KINDS: { WEB_FETCH_PATH: 'web_fetch_path' },
@@ -448,7 +448,7 @@ describe('136d0a40 — the W1-4 id-shape / verb-kind gate is precision, not a mu
     // Pins the collaboration between the two gates so neither is "fixed" in a
     // way that strands the shape: the shape gate keeps it, the miscopy tier
     // stamps the real envelope id it corrupted.
-    const src = read('modules/crossmodel/platform/action-verifier.ts');
+    const src = read('modules/digby/platform/action-verifier.ts');
     // The length gate is on the ENVELOPE id (`actual`), not the cited id.
     expect(src).toContain('if (actual.length < 8) continue;');
     // A short citation is compared against a length-matched prefix window
@@ -458,7 +458,7 @@ describe('136d0a40 — the W1-4 id-shape / verb-kind gate is precision, not a mu
   });
 
   it('the emit site stays warn, keeps the W1-4 fingerprint literal, and telemeters the drop', () => {
-    const src = read('modules/crossmodel/platform/action-verifier.ts');
+    const src = read('modules/digby/platform/action-verifier.ts');
     expect(src).toContain('whose id shape / verb does not fit their kind (audit 2026-10-08 W1-4)');
     expect(src).toContain("kind: 'action_verifier_claim_shape_drop'");
     expect(src).toContain('recordClaimShapeDrops(chatId, \'note\', noteShape.dropped)');

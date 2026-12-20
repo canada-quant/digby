@@ -41,13 +41,13 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: jest.fn() }));
 jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, getModelRoleOverrides: jest.fn(async () => ({})) }));
 jest.mock('../model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async () => null) }));
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { MEMORY_SEARCH_TIMING: 'memory_search_timing' },
 }));
-jest.mock('../platform/supervisor-state-memory', () => ({ __esModule: true, buildSupervisorStateRecallBlock: jest.fn(async () => '') }));
-jest.mock('../platform/fleet-notice', () => ({ __esModule: true, fleetNoticeBlockFor: jest.fn(async () => '[FLEET NOTICE] owner secret ops') }));
+jest.mock('../../digby/platform/supervisor-state-memory', () => ({ __esModule: true, buildSupervisorStateRecallBlock: jest.fn(async () => '') }));
+jest.mock('../../digby/platform/fleet-notice', () => ({ __esModule: true, fleetNoticeBlockFor: jest.fn(async () => '[FLEET NOTICE] owner secret ops') }));
 jest.mock('../notes/notes-context', () => ({ __esModule: true, attachedNotesBlockFor: jest.fn(async () => '═══ ATTACHED NOTES ═══\nOWNER PRIVATE NOTE') }));
 jest.mock('../connectors/connector-fallback', () => ({ __esModule: true, connectorFallbackNoteFor: jest.fn(async () => '[APPS WITHOUT A CONNECTOR]') }));
 jest.mock('../feedback/feedback.service', () => ({ __esModule: true, isAdminUser: jest.fn(async () => false) }));
@@ -84,10 +84,10 @@ import {
   __resetGraphTablesForTests,
 } from './knowledge-graph.service';
 import { searchPastChats, buildEpisodicBlock } from './episodic.service';
-import { mergeNearestWins } from '../platform/folder-inheritance';
+import { mergeNearestWins } from '../../digby/platform/folder-inheritance';
 import { setProjectSettings } from '../langgraph/memory.graph';
 import { buildMemoryTocBlock, __clearMemoryTocCacheForTests } from './memory-toc.service';
-import { executeMemoryTool } from '../platform/memory-tools';
+import { executeMemoryTool } from '../../digby/platform/memory-tools';
 import { upsertProceduralLearning, clearProceduralLearningsCache } from './procedural-learnings.service';
 import contextService from '../context.service';
 import { memSearchProjectsBlended } from './unified-memory.service';

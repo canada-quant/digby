@@ -40,7 +40,7 @@ jest.mock('../langgraph/memory.graph', () => ({
 }));
 
 const explicitUsers = new Set<string>();
-jest.mock('../coding/seat-governance', () => ({
+jest.mock('../../digby/coding/seat-governance', () => ({
   __esModule: true,
   resolveCodingSeatModel: jest.fn(async () => 'exampleorg-litellm:api-optimize-glm-5.3'),
   isExplicitModelSource: (s: string | null) => s === 'spawn-param' || s === 'explicit',
@@ -49,7 +49,7 @@ jest.mock('../coding/seat-governance', () => ({
 }));
 
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('../platform/loop-metrics.service', () => ({
+jest.mock('../../digby/platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
   LOOP_METRIC_KINDS: { SEAT_APPLY: 'seat_apply' },

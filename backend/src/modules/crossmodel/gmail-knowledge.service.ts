@@ -35,7 +35,7 @@ import { describeImageForKnowledgeBase } from './documents.controller';
 import { extractTextFromBuffer, processDocument } from './ingestion.service';
 // Same caps as add_knowledge_file / the REST upload (review F9: import the
 // single source so the limits never drift from account-tools).
-import { KNOWLEDGE_CAPS } from './platform/account-tools';
+import { KNOWLEDGE_CAPS } from '../digby/platform/account-tools';
 
 /** Same per-file cap as add_knowledge_file / the REST upload (30 MB). */
 const GMAIL_ATTACHMENT_MAX_BYTES = 30 * 1024 * 1024;
@@ -118,7 +118,7 @@ export async function ingestGmailAttachment(opts: {
   if (!opts.skipRateCap && opts.sessionId) {
     try {
       const redis = (await import('../../config/redis')).default;
-      const { rateKeys, consumeRateSlots } = await import('./platform/rate-slots');
+      const { rateKeys, consumeRateSlots } = await import('../digby/platform/rate-slots');
       const { dayKey, hourKey } = rateKeys('knowledge', userId, opts.sessionId);
       const gate = await consumeRateSlots(redis as any, [
         { key: hourKey, cap: KNOWLEDGE_CAPS.chatHourly, ttlSec: KNOWLEDGE_CAPS.hourKeyTtl, scope: 'chat_hourly' },

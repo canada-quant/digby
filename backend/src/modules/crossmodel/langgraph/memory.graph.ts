@@ -25,7 +25,7 @@
 
 import prisma from '../../../config/database';
 import { storeAdvanceNumberField, storeDelete, storeGet, storePut } from '../memory/context-store';
-import { getMergedProjectStoreState } from '../platform/folder-inheritance';
+import { getMergedProjectStoreState } from '../../digby/platform/folder-inheritance';
 import logger from '../../../utils/logger';
 import { trackBackground } from '../../../utils/background-tasks';
 import contextService, { capHistoryToCharBudget, MACHINE_WAKE_HISTORY_CHAR_BUDGET, MACHINE_WAKE_MAX_PAIRS } from '../context.service';
@@ -41,8 +41,8 @@ import {
 // Background memory/thread/project extraction uses the utility LLM
 // (DeepSeek V4 Flash via utilityChat, DashScope Qwen Flash fallback).
 import { utilityChat } from '../../../utils/utility-llm';
-import { redactInboundHead, redactInboundSecrets } from '../platform/secret-scan';
-import { MACHINE_TEXT_RE } from '../chat-agent/machine-wake';
+import { redactInboundHead, redactInboundSecrets } from '../../digby/platform/secret-scan';
+import { MACHINE_TEXT_RE } from '../../digby/chat-agent/machine-wake';
 import { recordMemoryMutation, recordExtractionOutcome, noExtractionLegServed, parseModelJson, salvageTruncatedJson, countVisibleFacts as countVisibleFactsInBlob, MemoryMutationSource, type MemoryExtractionOutcome } from '../memory/memory-audit';
 import { profileFieldCapsEnabled, clampUserContextState, boundedProfileFieldsInstruction, claimProfileExtraction, settleProfileExtraction, PROFILE_FIELD_CAPS } from '../memory/profile-guard';
 import { memoryStateOpsEnabled, renderStateForOps, opsInstruction, parseStateOps, applyStateOps, describeOps, extractionJsonSchema, type OpsSpec } from '../memory/state-ops';
@@ -51,13 +51,13 @@ import {
   isUngroundedAnswer, dropUngroundedItem, neutralizeConfirmations, hasConfirmationClaim, UNGROUNDED_ASSISTANT_LABEL, UNGROUNDED_EXTRACTION_RULE,
   MEMORY_PROVENANCE_METRIC, type AnswerGrounding,
 } from '../memory/answer-grounding';
-import { recordLoopMetric } from '../platform/loop-metrics.service';
+import { recordLoopMetric } from '../../digby/platform/loop-metrics.service';
 import type { MemItem } from '../memory/unified-memory.service';
 
 // Deterministic relevance gate — decides which stored facts are actually
 // injected into a given query's context (see memory-relevance.ts).
 import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isTextRelevantToMessage } from '../memory-relevance';
-import { detectTopicShift } from '../chat-agent/adaptive-context';
+import { detectTopicShift } from '../../digby/chat-agent/adaptive-context';
 
 // Semantic memory layer (2026-07-10) + 2026 regex-free neural turn-context gate:
 // single-prefill Decision Gate + batched cross-encoder verification (keyword fallback only when offline/keyless).
@@ -85,8 +85,8 @@ import { guardThreadSummaryGrounding, THREAD_SUMMARY_GROUNDING_RULES } from './t
 // stored doc the gate state never reads), so the purpose is off by default and
 // act-capped (decision-gate-modes PURPOSE_RETIRED); the consult below no-ops at
 // mode 'off' and every extractor runs on the debounce cadence.
-import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../platform/decision-gate';
-import type { DecideResult, DecisionMode, DecisionQuestion } from '../platform/decision-gate';
+import { decide, decisionMode, decisionThreshold, recordDecisionOutcome } from '../../digby/platform/decision-gate';
+import type { DecideResult, DecisionMode, DecisionQuestion } from '../../digby/platform/decision-gate';
 
 // ── LLM helper (utility model — background extraction only) ──
 

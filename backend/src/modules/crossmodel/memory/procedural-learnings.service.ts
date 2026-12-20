@@ -29,7 +29,7 @@ import logger from '../../../utils/logger';
 import { storeDelete, storeGet, storePut, storeListNamespace } from './context-store';
 import { filterCrossProjectEnabledIds } from './memory-access';
 import { stripPgUnsafe } from './text-utils';
-import { redactInboundSecrets } from '../platform/secret-scan';
+import { redactInboundSecrets } from '../../digby/platform/secret-scan';
 import {
   broadcastMemoryCacheInvalidation,
   registerMemoryCacheInvalidationListener,

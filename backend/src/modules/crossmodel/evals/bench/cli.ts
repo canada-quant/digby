@@ -308,7 +308,7 @@ async function cmdRun(p: ParsedCli): Promise<number> {
   // Boot order of every backend entrypoint: the model profile strips vendor keys before any module reads them.
   await import('../../../../config/model-profile-boot');
   await import('../../../../config/env');
-  const containers = await import('../../coding/container.service');
+  const containers = await import('../../../digby/coding/container.service');
   if (!containers.isContainerMode()) { say(noContainerMode); return 2; }
   if (!(await containers.isDockerAvailable())) {
     say('error: no reachable Docker daemon from this process (DOCKER_HOST / CODING_WORKER_CONCURRENCY=0 / CODING_CONTAINER_PROBE_DISABLED=1?). Run it in the worker container.');
@@ -325,7 +325,7 @@ async function cmdRun(p: ParsedCli): Promise<number> {
       return roles.resolveRoleModel(key);
     });
   } catch (err: any) { say(`error: ${String(err?.message ?? err)}`); return 2; }
-  const ws = await import('../../coding/workspace.service');
+  const ws = await import('../../../digby/coding/workspace.service');
   const { DockerSandbox, execFileRunner } = await import('./sandbox');
   const run = execFileRunner();
   const sandbox = new DockerSandbox({
@@ -350,7 +350,7 @@ async function cmdRun(p: ParsedCli): Promise<number> {
     say('SIGINT — stopping: in-flight agents are cancelled and write no record (re-run the same command to resume). Ctrl-C again to exit now.');
   });
   let revision: string | null = null;
-  try { revision = (await import('../../platform/build-revision')).buildRevision(); } catch { /* unknown */ }
+  try { revision = (await import('../../../digby/platform/build-revision')).buildRevision(); } catch { /* unknown */ }
   const { runBench } = await import('./runner');
   try {
     const r = await runBench({

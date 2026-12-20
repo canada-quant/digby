@@ -39,7 +39,7 @@ import { markGhostPythonTurn, takeGhostPythonTurn, __resetGhostPythonTurnsForTes
 import {
   ensureChatPythonContainer, chatPythonExec, chatPythonContainerGone, chatPythonContainerRunning, chatPythonSandboxAvailable,
   removeChatPythonSandbox, noteChatPythonUse, CHAT_PYTHON_LIMITS, CHAT_PYTHON_IDLE_MS,
-} from './coding/chat-python-sandbox';
+} from '../digby/coding/chat-python-sandbox';
 
 export const RUN_PYTHON_TOOL = 'run_python';
 
@@ -142,7 +142,7 @@ export async function codeInterpreterOffer(input: { userId?: string | null; sess
 /** Is this chat in ghost mode right now (the run seam's own rule: the row flag, unless ghost mode is switched off)? */
 async function chatIsGhost(chatId: string): Promise<boolean> {
   try {
-    const { ghostModeDisabled, isGhostChatRow } = await import('./chat-agent/ghost-runtime');
+    const { ghostModeDisabled, isGhostChatRow } = await import('../digby/chat-agent/ghost-runtime');
     if (ghostModeDisabled()) return false;
     const row = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { ghostMode: true } });
     return isGhostChatRow(row);
@@ -211,7 +211,7 @@ export function sandboxFileName(name: string | null | undefined, fallback = 'fil
 async function canReadChat(chatId: string, userId: string): Promise<boolean> {
   try {
     const cm: any = (await import('./crossmodel.service')).default;
-    const { chatReadAccessGranted } = await import('./chat-agent/chat-gate');
+    const { chatReadAccessGranted } = await import('../digby/chat-agent/chat-gate');
     const r = await cm.getChatAccess(chatId, userId);
     return chatReadAccessGranted({ userId, access: r.access, exists: r.exists });
   } catch (err: any) {

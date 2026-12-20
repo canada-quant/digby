@@ -16,7 +16,7 @@ jest.mock('../../../utils/logger', () => ({
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../utils/utility-llm', () => ({ utilityChat: jest.fn() }));
 jest.mock('./fleet.service', () => ({ getSidebarHiddenFleetArtifacts: jest.fn() }));
-jest.mock('../platform/loop-metrics.service', () => ({ recordLoopMetric: jest.fn() }));
+jest.mock('../../digby/platform/loop-metrics.service', () => ({ recordLoopMetric: jest.fn() }));
 
 import { computeGoalEta, computeGoalProgress, computeEtaSummary, etaSummaryPhrase, goalEtaPhrase } from './project-digest.service';
 
