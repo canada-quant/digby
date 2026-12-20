@@ -229,7 +229,7 @@ beforeAll(async () => {
   platform.use('/code', codeCliRoutes);
   const app = express();
   app.use(express.json({ limit: '10mb' }));
-  app.use('/api/crossmodel/platform', platform);
+  app.use('/api/digby/platform', platform);
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.on('listening', () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -337,7 +337,7 @@ describe('ENG-12 end to end: server agent loop ⇄ CLI on a local checkout', () 
   }, 30_000);
 
   it('a run started without the CLI binding is refused on a client-workspace session (nothing runs)', async () => {
-    const r = await fetch(`${base}/api/crossmodel/platform/code/sessions/sess-e2e/run`, {
+    const r = await fetch(`${base}/api/digby/platform/code/sessions/sess-e2e/run`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer dgt_e2e' }, body: JSON.stringify({ message: 'hi' }),
     });
     expect(r.status).toBe(409);
