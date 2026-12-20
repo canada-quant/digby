@@ -80,13 +80,14 @@ below are from `SEAT_RULES` in `instance-setup.ts:298-`.
 
 ### Embeddings
 
-**Optional for boot; required for anything vector-backed.** `required: false`
-with gap *"Uploads cannot be indexed and memory search has no vectors"*
-(`instance-setup.ts:303`). The concrete failure is a throw at
-`rag.service.ts:282-284`: *"no embeddings backend configured … set
-DASHSCOPE_API_KEY or assign a custom endpoint"*. Memory retrieval filters
-`embedding IS NOT NULL` (`backend/prisma/schema.prisma:1295`), so memory search
-quietly becomes keyword-only rather than erroring.
+**Optional for boot and document/memory search; recommended for semantic vector recall.** `required: false`
+with gap *"Uploads and memory use full-text search; add an embedding model for semantic vector recall."*
+(`instance-setup.ts`). When no embeddings backend (`embeddings` seat or `DASHSCOPE_API_KEY`) is configured,
+uploaded documents store chunks with `embedding = NULL` and mark `status = 'ready'`, while knowledge
+retrieval, document outlines (`get_document_outline` with section drill-down), user facts, and unified
+memory run cleanly via PostgreSQL GIN full-text search (including zero-row OR fallback) with zero error
+noise. If you add an embeddings model later, the background backfill workers automatically populate
+vectors for existing `embedding IS NULL` rows.
 
 **Width is pinned to 1536** — `EMBEDDING_DIMENSIONS = 1536`
 (`model-roles.service.ts:1353`). A model with a larger native width must be

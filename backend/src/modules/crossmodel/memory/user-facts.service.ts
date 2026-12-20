@@ -27,7 +27,14 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { embedTexts, rerankTexts } from '../rag.service';
+import { embedTexts, embeddingsBackendConfigured, rerankTexts } from '../rag.service';
+
+/** Guard against partial test mocks of ../rag.service that only stub embedTexts/rerankTexts. */
+async function hasEmbeddingsBackend(): Promise<boolean> {
+  return typeof embeddingsBackendConfigured === 'function'
+    ? await embeddingsBackendConfigured()
+    : true;
+}
 import { invalidateQuestionsCache } from '../suggested-questions.service';
 import { stripNulBytes } from './text-utils';
 import {
@@ -210,6 +217,12 @@ export function syncUserFactRows(userId: string): Promise<void> {
         return;
       }
 
+      // Embedding-free self-hosted install: keep canonical user_memory.facts blob
+      // authoritative without burning doomed embed calls (keyword gate serves recall).
+      if (!(await hasEmbeddingsBackend())) {
+        return;
+      }
+
       const contents = dirty.map(([k, v]) => factContent(k, v));
       const embeddings = await embedTexts(contents);
       if ((wipeEpochs.get(userId) ?? 0) !== myEpoch) return;
@@ -359,6 +372,13 @@ export async function selectRelevantFacts(
   if (entries.length === 0) {
     const extraRes = await rerankExtraOnly();
     return { relevant: {}, withheldCount: 0, recallBypass: false, semantic: false, ...extraRes };
+  }
+
+  // Embedding-free self-hosted install: skip vector DB lookup and embed calls
+  // cleanly, serving the deterministic keyword relevance gate (+ optional rerank).
+  if (!(await hasEmbeddingsBackend())) {
+    const extraRes = await rerankExtraOnly();
+    return { ...keywordResult(), ...extraRes };
   }
 
   try {
