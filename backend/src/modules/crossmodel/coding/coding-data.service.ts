@@ -29,6 +29,8 @@ import { storeDeleteChatScoped, type StoreDeleteClient } from '../memory/context
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { notePermissionMode } from './live-permission-mode';
 import { cancelActiveRunsBeforeChatDelete } from './run-delete-guard';
+// Ticket 43ef7d53: unique session-branch naming + placeholder normalization.
+import { sessionBranchName, isPlaceholderSessionBranch, resolveSessionBranch } from './session-branch';
 
 // ── Legacy response shapes (frozen — the /coding/* API contract) ─────────────
 
@@ -263,7 +265,16 @@ export async function createCodingChat(data: {
         projectId: data.projectId,
         userId: data.userId,       // retained for rollback; reads come from the chat
         title: data.title,         // retained for rollback
-        branch: 'pending',
+        // Ticket 43ef7d53: write the unique session branch in the SAME
+        // transaction as the chat row. The old placeholder 'pending' was only
+        // replaced by a follow-up updateSessionState write in
+        // startCodingSession — a spawn interrupted between the two writes (or
+        // any caller skipping the follow-up) left branch='pending' persisted,
+        // and provisioning then ran `git worktree add <wt> pending` (the first
+        // session checked out a literal branch named 'pending'; every later
+        // session in the mirror collided with "'pending' is already used by
+        // worktree").
+        branch: sessionBranchName(chat.id),
         permissionMode: data.permissionMode,
         model: data.model,
         // Ticket b6acc1e3: stamp the provenance alongside the model so the
@@ -921,7 +932,16 @@ export async function ensureChatWorkspaceState(chat: {
   id: string; userId: string; projectId: string | null; title: string;
 }): Promise<CodingSessionShape | null> {
   const existing = await getSessionForUser(chat.id, chat.userId, 'owner', { includeProject: true });
-  if (existing) return existing;
+  if (existing) {
+    // Ticket 43ef7d53: a legacy row may still carry the creation-time
+    // placeholder branch — heal it on attach so no reader/provisioner sees it.
+    if (isPlaceholderSessionBranch(existing.branch)) {
+      const resolved = resolveSessionBranch(existing.id, existing.branch);
+      await updateSessionState(existing.id, { branch: resolved }).catch(() => {});
+      existing.branch = resolved;
+    }
+    return existing;
+  }
   if (!chat.projectId) return null;
   // Supervisor lanes (fleet or per-project) are plain chats BY DESIGN — they
   // orchestrate workers, they are not workers. Every attach entry point
@@ -953,7 +973,6 @@ export async function ensureChatWorkspaceState(chat: {
   if (!project) return null;
 
   const { permissionMode, model } = await codingDefaultsFor(chat.userId, projectId);
-  const { sessionBranchName } = await import('./workspace.service');
   const state = await prisma.chatCodingState.create({
     data: {
       id: chat.id, // satellite shares the chat id
