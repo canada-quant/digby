@@ -2,7 +2,7 @@
  * digby-mcp — tool registrations.
  *
  * The 17 tools mirror the P1 internal platform tool set
- * (backend/src/modules/crossmodel/platform/platform-tools.ts) 1:1 onto the
+ * (backend/src/modules/digby/platform/platform-tools.ts) 1:1 onto the
  * platform REST endpoints (docs/DIGBY_PLATFORM_API.md). Input schemas mirror
  * the REST bodies (platform.validation.ts).
  *

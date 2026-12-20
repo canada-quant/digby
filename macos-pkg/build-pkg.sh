@@ -70,7 +70,7 @@ echo "  Installer identity:   $INST_HASH"
 # actually download. Refuse to build a .pkg whose agent predates the RELEASE
 # MANIFEST version — a stale .pkg is a silent fleet regression machine (it
 # installs a never-self-updating agent that flaps agentVersion forever).
-MANIFEST_SRC="$ROOT/backend/src/modules/crossmodel/imessage/agent-release.ts"
+MANIFEST_SRC="$ROOT/backend/src/modules/digby/imessage/agent-release.ts"
 MANIFEST_VERSION="$(sed -n "s/.*version: '\([0-9.]*\)'.*/\1/p" "$MANIFEST_SRC" | head -1)"
 # Fail CLOSED (review advisory 3): a manifest rename/format change that makes the
 # sed extract nothing must abort the build, not silently disable the guard.

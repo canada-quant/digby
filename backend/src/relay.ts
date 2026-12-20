@@ -64,8 +64,8 @@ export function createRelayServer(core: RelayCore): http.Server {
 
   server.on('upgrade', (req, socket, head) => {
     const u = new URL(req.url || '/', 'http://relay');
-    // Membership, not equality: the tunnel endpoint is served under every API
-    // prefix (api/crossmodel + api/digby) so an edge can dial either one.
+    // Membership, not equality: the tunnel endpoint is served under the active
+    // API prefix (api/digby).
     if (!isTunnelPath(u.pathname)) {
       socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
       socket.destroy();

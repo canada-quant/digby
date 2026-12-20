@@ -127,7 +127,7 @@ frontend:
 # ── Coding container mode ───────────────────────────────────────────────────
 # The container runner needs a Docker API. On a single-tenant node that is the
 # host socket via docker-socket-proxy; on a shared cluster it MUST stay
-# disabled — backend/src/modules/crossmodel/coding/container.service.ts falls
+# disabled — backend/src/modules/digby/coding/container.service.ts falls
 # back to in-worker shell execution, which its own header calls
 # "single-tenant infra only".
 coding:
