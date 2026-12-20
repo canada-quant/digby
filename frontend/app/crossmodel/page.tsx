@@ -4441,8 +4441,9 @@ export default function CrossModelPage() {
                 </div>
 
                 {/* ── CONNECTED INSTANCES (Digby Edge, ADMIN only) — paired
-                    self-hosted instances, browsable + interactive via the tunnel. */}
-                {isAdmin && <ConnectedInstancesSection />}
+                    self-hosted instances, hidden in the chat rail while empty so
+                    fresh self-hosted installs stay clutter-free (/admin?tab=instances keeps Pair). */}
+                {isAdmin && <ConnectedInstancesSection hideWhenEmpty />}
 
                 {/* ── ARCHIVED — browse + restore archived chats/folders (collapsed
                     by default; lazy fetch on expand). Restores re-sync the live

@@ -63,7 +63,15 @@ import {
   Palette,
   Building2,
   Sliders,
+  ChevronDown,
+  ChevronUp,
+  Sparkles,
 } from 'lucide-react';
+import {
+  countSecondaryAdminTabs,
+  filterAdminGroupsForDisclosure,
+  isSecondaryAdminTab,
+} from './admin-tabs';
 
 /** ADMIN role, or the owner e-mail (production convenience; a self-host admin has the role). Used by BOTH gates below. */
 const isAdminUser = (u: { role?: string; email?: string | null } | null | undefined): boolean =>
@@ -145,6 +153,13 @@ export default function AdminPage() {
     }
     return 'overview';
   });
+  const [showMoreAdmin, setShowMoreAdmin] = useState<boolean>(() => isSecondaryAdminTab(activeTab));
+
+  useEffect(() => {
+    if (isSecondaryAdminTab(activeTab)) {
+      setShowMoreAdmin(true);
+    }
+  }, [activeTab]);
 
   const selectTab = useCallback((next: AdminConsoleTab) => {
     setActiveTab(next);
@@ -156,7 +171,7 @@ export default function AdminPage() {
     }
   }, []);
 
-  const navGroups: SettingsNavGroup<AdminGroupId, AdminConsoleTab>[] = useMemo(() => [
+  const allNavGroups: SettingsNavGroup<AdminGroupId, AdminConsoleTab>[] = useMemo(() => [
     {
       id: 'management',
       label: 'Management',
@@ -216,6 +231,12 @@ export default function AdminPage() {
       ],
     },
   ], [pendingDecisions, jobErrorSpike]);
+
+  const secondaryTabCount = useMemo(() => countSecondaryAdminTabs(allNavGroups), [allNavGroups]);
+  const navGroups = useMemo(
+    () => filterAdminGroupsForDisclosure(allNavGroups, showMoreAdmin, activeTab),
+    [allNavGroups, showMoreAdmin, activeTab],
+  );
 
   const activeGroup = findGroupForItem(navGroups, activeTab);
   const activeItem = activeGroup?.items.find((item) => item.id === activeTab);
@@ -321,6 +342,19 @@ export default function AdminPage() {
               type="button"
               variant="outline"
               size="sm"
+              onClick={() => router.push('/setup')}
+              title="Open interactive Setup Wizard"
+              className="h-8 gap-1.5 text-xs"
+              data-testid="admin-open-setup-wizard"
+            >
+              <Sparkles className="size-3.5 text-brand-accent" aria-hidden />
+              <span className="hidden sm:inline">Setup Wizard</span>
+              <span className="sm:hidden">Setup</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
               onClick={() => router.push('/account')}
               title="Open personal Settings"
               className="h-8 gap-1.5 text-xs"
@@ -332,15 +366,38 @@ export default function AdminPage() {
           </div>
         </div>
 
-        {/* Mobile 2-tier navigation: 5 compact top-level groups + sub-pills underneath */}
+        {/* Mobile 2-tier navigation: 5 compact top-level groups + progressive "More" toggle */}
         <div className="md:hidden">
-          <div className="px-4">
-            <ScrollableTabBar
-              ariaLabel="Admin categories"
-              value={activeGroup?.id ?? 'analytics'}
-              onChange={selectGroup}
-              tabs={mobileGroupTabs}
-            />
+          <div className="px-4 flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <ScrollableTabBar
+                ariaLabel="Admin categories"
+                value={activeGroup?.id ?? 'analytics'}
+                onChange={selectGroup}
+                tabs={mobileGroupTabs}
+              />
+            </div>
+            {secondaryTabCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowMoreAdmin((prev) => !prev)}
+                aria-expanded={showMoreAdmin}
+                data-testid="admin-more-tools-toggle-mobile"
+                className="shrink-0 inline-flex items-center gap-1 rounded-full border border-line bg-background px-2.5 py-1.5 text-xs font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink min-h-8 [@media(pointer:coarse)]:min-h-10"
+              >
+                {showMoreAdmin ? (
+                  <>
+                    <span>Fewer</span>
+                    <ChevronUp className="size-3.5 shrink-0" aria-hidden />
+                  </>
+                ) : (
+                  <>
+                    <span>More</span>
+                    <ChevronDown className="size-3.5 shrink-0" aria-hidden />
+                  </>
+                )}
+              </button>
+            )}
           </div>
           {activeGroup && (
             <SettingsMobileSubNav
@@ -360,6 +417,33 @@ export default function AdminPage() {
           groups={navGroups}
           activeId={activeTab}
           onSelect={selectTab}
+          footer={
+            secondaryTabCount > 0 ? (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowMoreAdmin((prev) => !prev)}
+                  aria-expanded={showMoreAdmin}
+                  data-testid="admin-more-tools-toggle"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-ring/70"
+                >
+                  <span className="truncate">
+                    {showMoreAdmin
+                      ? 'Fewer admin tools'
+                      : `More admin tools (${secondaryTabCount})`}
+                  </span>
+                  {showMoreAdmin
+                    ? <ChevronUp className="size-4 shrink-0 text-ink-3" aria-hidden />
+                    : <ChevronDown className="size-4 shrink-0 text-ink-3" aria-hidden />}
+                </button>
+                {!showMoreAdmin && (
+                  <p className="px-2.5 text-[11px] leading-snug text-ink-3">
+                    Enterprise, branding, telephony, cloud pairing, and fleet tools.
+                  </p>
+                )}
+              </div>
+            ) : undefined
+          }
         />
 
         <div

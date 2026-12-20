@@ -2001,38 +2001,40 @@ export function IntegrationsTab() {
       <McpServersSection />
 
       {/* ── WhatsApp section ── */}
-      <Separator />
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <WhatsAppIcon className="size-5" />
-            <span className="text-sm font-semibold">WhatsApp</span>
-            <Badge variant="outline" className="text-[10px] h-4 px-1.5 border-warn/40 text-warn-ink">{setup?.instance.selfHosted ? 'Not available on this instance' : 'Coming Soon'}</Badge>
-          </div>
-        </div>
-        <div className="rounded-xl border p-4 space-y-3">
-          <p className="text-[11px] text-muted-foreground leading-relaxed">
-            {setup?.instance.selfHosted
-              ? 'WhatsApp is a hosted integration planned for digby.ai; it is not available on a self-hosted instance.'
-              : <>Connect WhatsApp to let Digby search messages, read chats, send messages, and manage contacts. Digby hosts the integration — just link your account when it&apos;s ready.</>}
-          </p>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-            {([
-              { icon: Search, label: 'Search Messages', desc: 'Full-text search' },
-              { icon: MessageCircle, label: 'Read Chats', desc: 'View conversations' },
-              { icon: Send, label: 'Send Messages', desc: 'To people & groups' },
-              { icon: Phone, label: 'Search Contacts', desc: 'Find by name/number' },
-              { icon: Image, label: 'Send Media', desc: 'Photos, videos, docs' },
-              { icon: Download, label: 'Download Media', desc: 'Save attachments' },
-            ] as const).map(({ icon: Icon, label, desc }) => (
-              <div key={label} className="flex items-center gap-2 rounded-lg border border-dashed border-muted-foreground/20 px-2.5 py-2">
-                <Icon className="size-3.5 text-muted-foreground/60 flex-shrink-0" />
-                <div><p className="text-[11px] font-medium">{label}</p><p className="text-[10px] text-muted-foreground">{desc}</p></div>
+      {!setup?.instance.selfHosted && (
+        <>
+          <Separator />
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <WhatsAppIcon className="size-5" />
+                <span className="text-sm font-semibold">WhatsApp</span>
+                <Badge variant="outline" className="text-[10px] h-4 px-1.5 border-warn/40 text-warn-ink">Coming Soon</Badge>
               </div>
-            ))}
+            </div>
+            <div className="rounded-xl border p-4 space-y-3">
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                <>Connect WhatsApp to let Digby search messages, read chats, send messages, and manage contacts. Digby hosts the integration — just link your account when it&apos;s ready.</>
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {([
+                  { icon: Search, label: 'Search Messages', desc: 'Full-text search' },
+                  { icon: MessageCircle, label: 'Read Chats', desc: 'View conversations' },
+                  { icon: Send, label: 'Send Messages', desc: 'To people & groups' },
+                  { icon: Phone, label: 'Search Contacts', desc: 'Find by name/number' },
+                  { icon: Image, label: 'Send Media', desc: 'Photos, videos, docs' },
+                  { icon: Download, label: 'Download Media', desc: 'Save attachments' },
+                ] as const).map(({ icon: Icon, label, desc }) => (
+                  <div key={label} className="flex items-center gap-2 rounded-lg border border-dashed border-muted-foreground/20 px-2.5 py-2">
+                    <Icon className="size-3.5 text-muted-foreground/60 flex-shrink-0" />
+                    <div><p className="text-[11px] font-medium">{label}</p><p className="text-[10px] text-muted-foreground">{desc}</p></div>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* Privacy notice */}
       <div className="flex items-start gap-2 rounded-lg border border-warn/40 bg-warn/6 dark:bg-warn/8 px-3 py-2.5">
