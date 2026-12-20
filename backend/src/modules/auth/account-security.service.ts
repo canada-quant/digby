@@ -49,7 +49,7 @@ import prisma from '../../config/database';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 import logger from '../../utils/logger';
 import { isProdInstance } from '../digby/platform/instance-targets';
-import { isAdminViewer } from '../crossmodel/view/view-mode';
+import { isAdminViewer } from '../digby/view/view-mode';
 
 /** The owner account is an admin on production regardless of its `Role` (view-mode.ts isAdminViewer). */
 const OWNER_EMAIL = 'example-user@example.com';

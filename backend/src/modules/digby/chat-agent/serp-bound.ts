@@ -7,7 +7,7 @@
  * contexts per run and count raw URL OCCURRENCES for the "Found N sources"
  * progress line (users saw "Found 216 sources" for ~10 real results). The
  * adult chat lane's forced SERP died on 2026-09-03 (search-force removal) —
- * today's consumer is the Digby Kids path (crossmodel.controller.ts), which
+ * today's consumer is the Digby Kids path (digby.controller.ts), which
  * still injects a deterministic SERP into the child-facing prompt. This module
  * remains the single choke point that bounds a SERP before it reaches any
  * model context:

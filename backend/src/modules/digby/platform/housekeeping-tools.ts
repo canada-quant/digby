@@ -89,7 +89,7 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
         if (!row) return out({ ok: false, tool: name, reason: 'not_found', message: 'No generated file of yours matches that fileId.' });
         buffer = Buffer.from(String(row.data || ''), 'base64'); filename = row.filename; mimeType = row.mimeType || 'application/octet-stream'; text = row.textContent || null;
       } else {
-        const up: any = await import('../../crossmodel/upload.controller');
+        const up: any = await import('../upload.controller');
         const att = await up.loadAttachment(uploadId);
         if (!att || (att.ownerUserId != null && att.ownerUserId !== userId)) return out({ ok: false, tool: name, reason: 'not_found', message: 'No staged upload of yours matches that uploadId (blobs live 15 minutes).' });
         buffer = Buffer.from(String(att.base64 || ''), 'base64'); filename = att.filename || 'upload'; mimeType = att.mimeType || (att.type === 'pdf' ? 'application/pdf' : att.type === 'image' ? 'image/png' : 'text/plain'); text = att.extractedText || null;
@@ -109,10 +109,10 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       if (!text || !text.trim()) {
         try {
           if (/^image\//i.test(mimeType)) {
-            const dc: any = await import('../../crossmodel/documents.controller');
+            const dc: any = await import('../documents.controller');
             text = await dc.describeImageForKnowledgeBase(buffer, mimeType, filename);
           } else {
-            const ing: any = await import('../../crossmodel/ingestion.service');
+            const ing: any = await import('../ingestion.service');
             text = await ing.extractTextFromBuffer(buffer, mimeType, filename);
           }
         } catch (err: any) {
@@ -123,7 +123,7 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       const displayName = (typeof args?.name === 'string' && args.name.trim() ? args.name.trim() : filename).slice(0, KNOWLEDGE_CAPS.nameMax);
       const doc = await prisma.projectDocument.create({ data: { projectId, userId, name: displayName, mimeType, status: 'processing', charCount: text.length, source: 'knowledge' } });
       const body = text;
-      import('../../crossmodel/ingestion.service').then((m: any) => m.processDocument(doc.id, body)).catch(() => {});
+      import('../ingestion.service').then((m: any) => m.processDocument(doc.id, body)).catch(() => {});
       await audit(userId, 'knowledge.add_file', { documentId: doc.id, projectId, name: displayName, bytes: buffer.length });
       return out({ ok: true, tool: name, ids: { documentId: doc.id, projectId }, name: displayName, mimeType, charCount: text.length, status: 'processing', message: `Filed "${displayName}" into the project's knowledge base — ingestion runs in the background; list_knowledge_documents shows ready|error.` });
     }
@@ -138,7 +138,7 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       const access = await platform.getProjectAccess(projectId, userId);
       if (!access) return out({ ok: false, tool: name, ids: { projectId }, reason: 'not_found', message: 'Project not found or no access.' });
       if (access.role === 'viewer') return out({ ok: false, tool: name, ids: { projectId }, reason: 'forbidden', message: 'You are a viewer on that project — only owners/editors/admins add knowledge.' });
-      const svc: any = await import('../../crossmodel/gmail-knowledge.service');
+      const svc: any = await import('../gmail-knowledge.service');
       const result = await svc.ingestGmailAttachment({
         projectId, userId, messageId, filename,
         sessionId: ctx.sessionId,
@@ -166,8 +166,8 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       const chat = await prisma.crossModelChat.findFirst({ where: { id: chatId, userId }, select: { id: true } }).catch(() => null);
       let canWriteChat = !!chat;
       if (!canWriteChat) {
-        const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-        const { access } = await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const }));
+        const digbyService = (await import('../digby.service')).default;
+        const { access } = await digbyService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const }));
         if (access === 'write' || access === 'owner') canWriteChat = true;
       }
       if (!canWriteChat) return out({ ok: false, tool: name, ids: { chatId }, reason: 'not_found', message: 'No chat you own matches that id.' });
@@ -206,7 +206,7 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       const { randomBytes } = await import('crypto');
       const link = await prisma.canvasShareLink.upsert({ where: { canvasId }, create: { canvasId, shareToken: randomBytes(20).toString('hex'), isActive: true }, update: { isActive: true } });
       await audit(userId, 'canvas.share', { canvasId, title: canvas.title });
-      return out({ ok: true, tool: name, ids: { canvasId }, url: `/api/crossmodel/shared/canvas/${link.shareToken}`, message: `Canvas "${canvas.title}" is PUBLIC at /api/crossmodel/shared/canvas/${link.shareToken} — anyone with the link can read it; revoke_canvas_share turns it off.` });
+      return out({ ok: true, tool: name, ids: { canvasId }, url: `/api/digby/shared/canvas/${link.shareToken}`, message: `Canvas "${canvas.title}" is PUBLIC at /api/digby/shared/canvas/${link.shareToken} — anyone with the link can read it; revoke_canvas_share turns it off.` });
     }
     case 'revoke_canvas_share': {
       const canvasId = String(args?.canvasId || '').trim();
@@ -243,7 +243,7 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
         const m = String(args.codingModel || '').trim();
         // '' = follow the admin's Workspace default seat (seats govern sessions, 2026-09-28).
         if (m && !OS_CODING.includes(m)) {
-          const reg: any = await import('../../crossmodel/model-endpoints/model-endpoints.service').then((mod: any) => mod.resolveRegistryModel(m, userId)).catch(() => null);
+          const reg: any = await import('../model-endpoints/model-endpoints.service').then((mod: any) => mod.resolveRegistryModel(m, userId)).catch(() => null);
           if (!reg?.coding) return out({ ok: false, tool: name, reason: 'invalid', message: `codingModel must be one of ${OS_CODING.join(', ')} or a "<label>:<modelId>" coding-capable custom endpoint model.` });
         }
         data.codingModel = m;

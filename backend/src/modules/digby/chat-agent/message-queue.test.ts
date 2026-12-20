@@ -200,16 +200,16 @@ jest.mock('../coding/agent', () => ({
   runCodingAgent: jest.fn(async () => ({ finalText: 'A'.repeat(500) })),
   runChatWorker: jest.fn(async () => ({ finalText: '' })),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));
@@ -246,7 +246,7 @@ jest.mock('./chat-context', () => ({
 const mockLoadAttachment = jest.fn(async (..._a: any[]): Promise<any> => null);
 const mockCombineAttachments = jest.fn((atts: any[]) =>
   atts.length ? { ...atts[0], additionalFiles: atts.slice(1) } : undefined);
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   attachmentKey: (id: string) => `cm:upload:${id}`,
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
   combineAttachments: (a: any[]) => mockCombineAttachments(a),

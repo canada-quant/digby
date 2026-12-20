@@ -67,7 +67,7 @@
  */
 
 import prisma from '../../../config/database';
-import { CLOSED_TICKET_STATUSES } from '../../crossmodel/feedback/ticket-status';
+import { CLOSED_TICKET_STATUSES } from '../feedback/ticket-status';
 
 /** Context field carrying the adjudicated ticket id on a filed breaker row. */
 export const REPRO_OF_FIELD = 'reproOf';

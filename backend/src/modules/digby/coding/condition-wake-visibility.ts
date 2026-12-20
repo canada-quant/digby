@@ -16,7 +16,7 @@
  * module holds the shared, side-effect-free shape so platform.service.ts
  * (status read) and run-receipts.ts (receipt parser) never import each other.
  */
-import { storeListNamespace } from '../../crossmodel/memory/context-store';
+import { storeListNamespace } from '../memory/context-store';
 import type { ConditionWakeRecord } from './await-condition';
 
 /** Open-wake view of a ConditionWakeRecord for status payloads. */

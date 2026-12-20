@@ -29,8 +29,8 @@ import axios from 'axios';
 import crypto from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
-import { getValidToken } from '../../crossmodel/github/token-manager';
+import { storeGet, storePut } from '../memory/context-store';
+import { getValidToken } from '../github/token-manager';
 import { __resetFrameworkProjectIdCache, resolveFrameworkProjectId } from './framework-admin';
 import {
   assertRepoTargetAllowed,

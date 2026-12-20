@@ -2,7 +2,7 @@
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 const mockQuery = jest.fn();
 jest.mock('../../../config/database', () => ({ __esModule: true, default: { $queryRawUnsafe: (...a: any[]) => mockQuery(...a) } }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null) }));
 
 import { loadModelEvidence, __resetModelEvidenceForTests, PROD_EVIDENCE_SQL_V2, PROD_EVIDENCE_SQL_V2_LANES } from './model-evidence';
 

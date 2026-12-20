@@ -36,7 +36,7 @@
 
 import { z } from 'zod';
 import { INTEGRATION_TOOL_NAMES, INTEGRATION_WRITE_TOOL_NAMES } from '../integration-tool-schema';
-import type { ModelRoleKey } from '../../../crossmodel/model-endpoints/model-roles.service'; // type-only: erased at runtime, the module stays a leaf
+import type { ModelRoleKey } from '../../model-endpoints/model-roles.service'; // type-only: erased at runtime, the module stays a leaf
 
 // ── Tool groups (names must match CODING_TOOL_SCHEMA + web TOOL_DEFINITIONS) ──
 // A definition's `tools` may name a group as "@<group>"; it expands in place,

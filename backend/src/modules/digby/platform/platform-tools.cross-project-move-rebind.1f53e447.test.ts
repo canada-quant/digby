@@ -42,7 +42,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -82,7 +82,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));
@@ -104,7 +104,7 @@ jest.mock('../../../config/database', () => ({
   default: mockDb,
 }));
 
-// move_chat rides platform.moveChat (crossmodel.service.updateChat under it).
+// move_chat rides platform.moveChat (digby.service.updateChat under it).
 // The mock flips the chat row exactly as updateChat does, so the replay runs
 // the reporter's real sequence of TOOL CALLS rather than a hand-set fixture.
 const mockMoveChat = jest.fn(async (opts: { userId: string; chatId: string; projectId: string | null }) => {
@@ -115,7 +115,7 @@ jest.mock('./platform.service', () => ({
   __esModule: true,
   moveChat: (opts: any) => mockMoveChat(opts),
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -264,7 +264,7 @@ describe('ticket 1f53e447 — move_chat mid-run rebinds the run scope', () => {
     // Reachable, not hypothetical: a PLAIN chat moved to projectId:null is
     // re-filed into the owner's user-space project, but when ensureUserSpace
     // itself hiccups the move falls back to the legacy disconnect
-    // (crossmodel.service.ts:1189-1196), leaving a genuinely null row. A
+    // (digby.service.ts:1189-1196), leaving a genuinely null row. A
     // coding chat can never reach this state (the null-400 above it).
     chatRow = { id: LANE, userId: USER, projectId: null };
     const refused = await executePlatformTool(makeCtx(), 'goal_create', { projectId: FOREIGN, title: 'foreign goal' });

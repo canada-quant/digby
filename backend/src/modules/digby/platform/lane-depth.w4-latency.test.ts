@@ -17,7 +17,7 @@ jest.mock('./decision-gate', () => ({
 jest.mock('./model-evidence', () => ({ evidenceFrom: () => null, loadModelEvidence: async () => null }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: {} }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null) }));
 
 import { ttftLaneStamp, standardLaneThinkingBudget, laneFailOpenPlan, applyLaneDepth, laneDepthRowMeta } from './lane-depth';
 import { chatProfile } from '../coding/agent-profiles';

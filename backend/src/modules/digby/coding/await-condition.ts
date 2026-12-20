@@ -402,7 +402,7 @@ export interface ConditionWakeStore {
 }
 
 export async function defaultConditionWakeStore(): Promise<ConditionWakeStore> {
-  const cs = await import('../../crossmodel/memory/context-store');
+  const cs = await import('../memory/context-store');
   return {
     get: (key) => cs.storeGet<ConditionWakeRecord>(CONDITION_WAKE_NS, key),
     put: (key, rec) => cs.storePut(CONDITION_WAKE_NS, key, rec as unknown as Record<string, unknown>),

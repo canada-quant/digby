@@ -129,7 +129,7 @@ try {
   for (let i = 0; i < RUNS; i++) {
     const r = await p.evaluate(async () => {
       const t0 = performance.now();
-      const res = await fetch('/api/crossmodel/chats?limit=20', { credentials: 'same-origin' });
+      const res = await fetch('/api/digby/chats?limit=20', { credentials: 'same-origin' });
       await res.text();
       return { status: res.status, ms: Math.round(performance.now() - t0) };
     });
@@ -164,7 +164,7 @@ try {
   };
 
   const listChats = async (archivedView) => {
-    const list = await api(`/api/crossmodel/chats?limit=100${archivedView ? '&archived=true' : ''}`);
+    const list = await api(`/api/digby/chats?limit=100${archivedView ? '&archived=true' : ''}`);
     // The list endpoint answers { data: { chats: [...] } } (not a bare array).
     return Array.isArray(list.json?.data)
       ? list.json.data
@@ -186,17 +186,17 @@ try {
   // the exact form, so exact matching still cleans up strays this loop left.
   let target = pickProbeChat(rows, prevProbeId, PROBE_TITLE);
   for (const c of sweepableRows(rows, target?.id, PROBE_TITLE)) {
-    await api(`/api/crossmodel/chats/${c.id}`, { method: 'DELETE' });
+    await api(`/api/digby/chats/${c.id}`, { method: 'DELETE' });
   }
   if (target && String(target.title || '').trim() !== PROBE_TITLE) {
-    await api(`/api/crossmodel/chats/${target.id}`, {
+    await api(`/api/digby/chats/${target.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: PROBE_TITLE }),
     });
   }
   if (!target) {
-    const created = await api('/api/crossmodel/chats', {
+    const created = await api('/api/digby/chats', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: PROBE_TITLE }),
@@ -207,7 +207,7 @@ try {
   // restored for the duration of the run and archived again at the end.
   const wasParked = !!(target?.id && parked.some(c => c.id === target.id));
   if (wasParked) {
-    const restored = await api(`/api/crossmodel/chats/${target.id}/restore`, { method: 'POST' });
+    const restored = await api(`/api/digby/chats/${target.id}/restore`, { method: 'POST' });
     results.api['probeChatRestore'] = { status: restored.status };
   }
   results.api['probeChat'] = {
@@ -264,7 +264,7 @@ try {
     // Keep the dedicated chat findable: title generation rewrites it from the
     // message text on every first turn.
     await p.waitForTimeout(1500);
-    await api(`/api/crossmodel/chats/${target.id}`, {
+    await api(`/api/digby/chats/${target.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title: PROBE_TITLE }),
@@ -276,7 +276,7 @@ try {
     // failing the probe (an unarchived chat is cosmetic, not a regression).
     let archivedAfter = false;
     for (let attempt = 0; attempt < 12; attempt++) {
-      const r = await api(`/api/crossmodel/chats/${target.id}/archive`, { method: 'POST' });
+      const r = await api(`/api/digby/chats/${target.id}/archive`, { method: 'POST' });
       if (r.status >= 200 && r.status < 300) { archivedAfter = true; break; }
       if (r.status !== 409) break;
       await p.waitForTimeout(1500);

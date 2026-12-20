@@ -787,7 +787,7 @@ function raiseBackendDownAlert(alert: DecisionBackendDownAlert): void {
     return;
   }
   if (process.env.NODE_ENV === 'test') return;
-  void import('../../crossmodel/fleet/infra-watch.service')
+  void import('../fleet/infra-watch.service')
     .then(m => m.alertDecisionBackendDown(alert))
     .catch((err: any) => logger.warn(`decision-gate: backend-down alert failed (non-fatal): ${err?.message ?? err}`));
 }
@@ -1077,7 +1077,7 @@ export async function refreshDecisionBackendTemps(): Promise<Record<string, numb
   tempsInFlight = (async () => {
     let temps: Record<string, number> = tempsCache?.temps ?? {};
     try {
-      const { storeGet } = await import('../../crossmodel/memory/context-store');
+      const { storeGet } = await import('../memory/context-store');
       temps = normalizeStoredBackendTemps(await storeGet<Record<string, unknown>>([...BACKENDS_STORE_NS], BACKENDS_STORE_KEY));
     } catch (err: any) {
       logger.warn(`decision-gate: backend temps store read failed (${err?.message}) — ${tempsCache ? 'serving the last known temps' : 'env temperatures apply'}`);
@@ -1296,7 +1296,7 @@ async function backendForSpec(spec: string): Promise<Backend | null> {
   }
   if (s.includes(':')) {
     try {
-      const { resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+      const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
       const reg = await resolveRegistryModel(s);
       if (!reg) return null;
       if (sovereignStrictMode() && isExternalThirdPartyVendorUrl(reg.baseUrl)) return null;
@@ -1394,7 +1394,7 @@ async function resolveBackendChainLive(purpose: DecisionPurpose): Promise<{ back
   let seatModel = '';
   let seatFallback = '';
   try {
-    const { resolveRoleModel, resolveRoleFallback } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel, resolveRoleFallback } = await import('../model-endpoints/model-roles.service');
     seatModel = await resolveRoleModel(DECISION_ROLE);
     seatFallback = await resolveRoleFallback(DECISION_ROLE);
   } catch (err: any) {

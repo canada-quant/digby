@@ -573,14 +573,14 @@ export async function clientWorkspaceGate(
 }
 
 export async function readClientWorkspaceFlag(sessionId: string): Promise<ClientWorkspaceFlag | null> {
-  const { storeGet } = await import('../../crossmodel/memory/context-store');
+  const { storeGet } = await import('../memory/context-store');
   const v = await storeGet<ClientWorkspaceFlag>(CLIENT_WORKSPACE_STORE_NS, sessionId);
   return v && v.v === 1 && typeof v.root === 'string' ? v : null;
 }
 
 export async function readClientWorkspaceFlags(sessionIds: string[]): Promise<Map<string, ClientWorkspaceFlag>> {
   if (!sessionIds.length) return new Map();
-  const { storeGetMany } = await import('../../crossmodel/memory/context-store');
+  const { storeGetMany } = await import('../memory/context-store');
   const rows = await storeGetMany<ClientWorkspaceFlag>(CLIENT_WORKSPACE_STORE_NS, sessionIds);
   const out = new Map<string, ClientWorkspaceFlag>();
   for (const [k, v] of rows) if (v && v.v === 1) out.set(k, v);
@@ -588,6 +588,6 @@ export async function readClientWorkspaceFlags(sessionIds: string[]): Promise<Ma
 }
 
 export async function writeClientWorkspaceFlag(sessionId: string, flag: ClientWorkspaceFlag): Promise<void> {
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut(CLIENT_WORKSPACE_STORE_NS, sessionId, flag as unknown as Record<string, unknown>);
 }

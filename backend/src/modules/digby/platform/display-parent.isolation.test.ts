@@ -18,11 +18,11 @@ import path from 'path';
 const SRC = path.resolve(__dirname, '../../..'); // backend/src
 const TOKEN = 'displayParentChatId';
 
-/** Paths relative to backend/src/modules/{crossmodel,digby}. */
+/** Paths relative to backend/src/modules/digby. */
 const ALLOWED = new Set([
   'platform/display-parent.ts', // the writer + the kill switch
   'platform/platform.service.ts', // startCodingSession calls the writer
-  'crossmodel.service.ts', // listChats row select (GET /chats, /chats/changes)
+  'digby.service.ts', // listChats row select (GET /chats, /chats/changes)
   'chat-list-lineage.ts', // the pure lineage completion splice
   'projects.controller.ts', // GET /projects/:id folder rows
   'chat-agent/research-child.ts', // spawns child research threads attached to parent chat
@@ -42,25 +42,15 @@ describe('displayParentChatId is read only by the sidebar paths', () => {
     const files: string[] = [];
     walk(SRC, files);
     expect(files.length).toBeGreaterThan(100); // the walk really saw the tree
-    const crossmodelDir = path.join(SRC, 'modules', 'crossmodel');
-    const digbyDir = path.join(SRC, 'modules', 'digby');
+    const crossmodelDir = path.join(SRC, 'modules', 'digby');
     const offenders = files
       .filter((f) => fs.readFileSync(f, 'utf8').includes(TOKEN))
-      .map((f) => (
-        f.startsWith(digbyDir + path.sep) ? path.relative(digbyDir, f)
-          : f.startsWith(crossmodelDir + path.sep) ? path.relative(crossmodelDir, f)
-            : path.relative(SRC, f)
-      ).split(path.sep).join('/'))
+      .map((f) => (f.startsWith(crossmodelDir + path.sep) ? path.relative(crossmodelDir, f) : path.relative(SRC, f)).split(path.sep).join('/'))
       .filter((rel) => !ALLOWED.has(rel));
     expect(offenders).toEqual([]);
   });
 
   it('every allowlisted file exists (a rename must update the pin)', () => {
-    for (const rel of ALLOWED) {
-      expect(
-        fs.existsSync(path.join(SRC, 'modules', 'digby', rel)) ||
-        fs.existsSync(path.join(SRC, 'modules', 'crossmodel', rel)),
-      ).toBe(true);
-    }
+    for (const rel of ALLOWED) expect(fs.existsSync(path.join(SRC, 'modules', 'digby', rel))).toBe(true);
   });
 });

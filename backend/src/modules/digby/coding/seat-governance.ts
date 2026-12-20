@@ -102,7 +102,7 @@ export function isExplicitModelSource(modelSource: string | null | undefined): b
 export async function markCodingModelExplicit(userId: string, model: string | null | undefined, via: string): Promise<void> {
   if (!userId) return;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     if (!isCodingModelPickValue(model)) {
       await store.storeDelete(CODING_PREFS_STORE_NS(userId), CODING_MODEL_EXPLICIT_KEY).catch(() => {});
       return;
@@ -120,7 +120,7 @@ export async function markCodingModelExplicit(userId: string, model: string | nu
 export async function isCodingModelExplicit(userId: string, currentPref: string | null | undefined): Promise<boolean> {
   if (!userId || !isCodingModelPickValue(currentPref)) return false;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const rec = await store.storeGet<CodingModelExplicitRecord>(CODING_PREFS_STORE_NS(userId), CODING_MODEL_EXPLICIT_KEY);
     return !!rec && typeof rec === 'object' && typeof rec.model === 'string' && rec.model.trim() === String(currentPref).trim();
   } catch {

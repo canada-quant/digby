@@ -42,19 +42,19 @@ jest.mock('../../../config/redis', () => ({
   __esModule: true,
   default: { set: jest.fn(), get: jest.fn(), del: jest.fn(), publish: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({ searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn() }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({ searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn() }));
+jest.mock('../google/google-mcp', () => ({
   resolveGoogleAccount: jest.fn(), getGmailMessages: jest.fn(), getGmailMessage: jest.fn(),
   getGmailAttachment: jest.fn(), getCalendarEvents: jest.fn(), listDriveFiles: jest.fn(),
   getDocContent: jest.fn(), getSheetData: jest.fn(),
 }));
-jest.mock('../../crossmodel/slack/slack-mcp', () => ({ searchMessages: jest.fn(), listChannels: jest.fn(), getChannelHistory: jest.fn() }));
-jest.mock('../../crossmodel/asana/asana-mcp', () => ({ searchTasks: jest.fn(), listMyTasks: jest.fn(), listProjects: jest.fn() }));
-jest.mock('../../crossmodel/x/x-mcp', () => ({ search: jest.fn(), getUserProfile: jest.fn(), getTrends: jest.fn() }));
-jest.mock('../../crossmodel/xero/xero-mcp', () => ({ getOrganisation: jest.fn(), getContacts: jest.fn(), getInvoices: jest.fn() }));
-jest.mock('../../crossmodel/plaid/plaid-mcp', () => ({ getAccounts: jest.fn(), getBalances: jest.fn(), getTransactions: jest.fn() }));
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({ getPrimaryAgent: jest.fn(), isOnline: jest.fn() }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
+jest.mock('../slack/slack-mcp', () => ({ searchMessages: jest.fn(), listChannels: jest.fn(), getChannelHistory: jest.fn() }));
+jest.mock('../asana/asana-mcp', () => ({ searchTasks: jest.fn(), listMyTasks: jest.fn(), listProjects: jest.fn() }));
+jest.mock('../x/x-mcp', () => ({ search: jest.fn(), getUserProfile: jest.fn(), getTrends: jest.fn() }));
+jest.mock('../xero/xero-mcp', () => ({ getOrganisation: jest.fn(), getContacts: jest.fn(), getInvoices: jest.fn() }));
+jest.mock('../plaid/plaid-mcp', () => ({ getAccounts: jest.fn(), getBalances: jest.fn(), getTransactions: jest.fn() }));
+jest.mock('../imessage/imessage.service', () => ({ getPrimaryAgent: jest.fn(), isOnline: jest.fn() }));
+jest.mock('../imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
 
 const mockRunModelTurn: jest.Mock = jest.fn();
 jest.mock('./coding-model', () => {
@@ -68,7 +68,7 @@ jest.mock('./tools', () => {
 });
 const _store = new Map<string, any>();
 const mockStoreGet = jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => mockStoreGet(...(a as [string[], string])),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, JSON.parse(JSON.stringify(value))); }),
@@ -88,7 +88,7 @@ jest.mock('./scaffolding.service', () => ({
 jest.mock('./container.service', () => ({ __esModule: true, ensureSessionContainer: jest.fn(async () => false), execInContainer: jest.fn(), isContainerMode: jest.fn(() => false) }));
 jest.mock('./session-credentials', () => ({ __esModule: true, gatherSessionCredentialEnv: jest.fn(async () => ({})), credentialEnvNote: jest.fn(() => '') }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn(), buildCodeMatchesBlock: jest.fn(async () => '') }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),
@@ -106,7 +106,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike', GOAL_CONTINUE: 'goal_continue', NO_PROGRESS_BRAKE: 'no_progress_brake', CONTEXT_BUDGET: 'context_budget' },
 }));
 jest.mock('./plan.service', () => ({ __esModule: true, ...(jest.requireActual('./plan.service')), getPlan: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/skills/user-skills.service', () => ({
+jest.mock('../skills/user-skills.service', () => ({
   __esModule: true,
   userSkillIndexForRun: jest.fn(async () => ({ isChild: false, skills: [] })),
   userSkillBodyForRun: jest.fn(async () => null),
@@ -114,10 +114,10 @@ jest.mock('../../crossmodel/skills/user-skills.service', () => ({
 // The human approval channel (Redis-backed in production): the test answers it.
 const mockAwaitApproval: jest.Mock = jest.fn(async () => 'deny');
 jest.mock('./approval-registry', () => ({ __esModule: true, newApprovalId: () => 'approval-1', awaitApproval: (...a: any[]) => mockAwaitApproval(...a) }));
-jest.mock('../../crossmodel/confirm-pending', () => ({ __esModule: true, publishConfirmPending: jest.fn(async () => {}), clearConfirmPending: jest.fn(async () => {}) }));
+jest.mock('../confirm-pending', () => ({ __esModule: true, publishConfirmPending: jest.fn(async () => {}), clearConfirmPending: jest.fn(async () => {}) }));
 const mockLoadRunPlugins: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/plugins/run-plugins', () => {
-  const actual = jest.requireActual('../../crossmodel/plugins/run-plugins');
+jest.mock('../plugins/run-plugins', () => {
+  const actual = jest.requireActual('../plugins/run-plugins');
   return { ...actual, loadRunPlugins: (...a: any[]) => mockLoadRunPlugins(...a) };
 });
 
@@ -128,10 +128,10 @@ import logger from '../../../utils/logger';
 import { runCodingAgent, runChatWorker } from './agent';
 import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
-import { clearPluginCache, setPluginEnabled } from '../../crossmodel/plugins/plugin-registry';
-import { validateToolArgs } from '../../crossmodel/plugins/tool-args-validate';
-import { __setActionGateDepsForTests } from '../../crossmodel/action-rules/action-gate';
-import type { PolicyRule } from '../../crossmodel/action-rules/action-policy';
+import { clearPluginCache, setPluginEnabled } from '../plugins/plugin-registry';
+import { validateToolArgs } from '../plugins/tool-args-validate';
+import { __setActionGateDepsForTests } from '../action-rules/action-gate';
+import type { PolicyRule } from '../action-rules/action-policy';
 
 const USER = 'aaaaaaaa-0000-4000-8000-000000000001';
 const EXAMPLES_DIR = path.resolve(__dirname, '../../../../../plugins/examples');
@@ -194,7 +194,7 @@ beforeEach(async () => {
   delete process.env.TOOL_GROUPS_ALWAYS;
   delete process.env.TOOL_GROUPS_DISABLED;
   delete process.env.DIGBY_PLUGINS_DIR;
-  const actualRunPlugins = jest.requireActual('../../crossmodel/plugins/run-plugins');
+  const actualRunPlugins = jest.requireActual('../plugins/run-plugins');
   mockLoadRunPlugins.mockImplementation((...a: any[]) => actualRunPlugins.loadRunPlugins(...a));
   mockExecuteCodingTool.mockImplementation(async () => 'ok');
   wt = await fs.mkdtemp(path.join(os.tmpdir(), 'eng9-agent-'));

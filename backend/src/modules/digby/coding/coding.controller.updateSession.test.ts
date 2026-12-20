@@ -47,7 +47,7 @@ jest.mock('../platform/platform.service', () => ({ archiveChat: (...a: any[]) =>
 // Lane lifecycle second review fixer (2026-10-21): a direct-clear unarchive remembers the restore.
 const mockRememberLaneRestore: jest.Mock = jest.fn(async () => {});
 jest.mock('../platform/lane-family-facts', () => ({ __esModule: true, ...jest.requireActual('../platform/lane-family-facts'), rememberLaneRestore: (...a: any[]) => mockRememberLaneRestore(...a) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
+jest.mock('../github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
 jest.mock('./workspace.service', () => ({
   removeWorktree: jest.fn(), removeSessionEnv: jest.fn(), git: jest.fn(), worktreePath: jest.fn(),
 }));
@@ -83,7 +83,7 @@ jest.mock('../platform/archived-target-retire', () => ({
 jest.mock('./credentials.service', () => ({
   listCredentials: jest.fn(), upsertCredential: jest.fn(), deleteCredential: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: jest.fn() }));
+jest.mock('../memory/context-store', () => ({ storeGet: jest.fn() }));
 jest.mock('./container.service', () => ({ stopSessionContainer: jest.fn(), removeSandboxHome: jest.fn() }));
 jest.mock('axios', () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
 // audit 2026-10-08 W3-5: an unarchive re-arms the hooks the archive paused (the real module pulls config/redis → env).

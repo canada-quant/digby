@@ -291,8 +291,8 @@ export function splitRecoveredWorkers(
 }
 
 /** Store seam (lazy import — a unit suite with a stubbed database never loads it). */
-async function store(): Promise<typeof import('../../crossmodel/memory/context-store')> {
-  return import('../../crossmodel/memory/context-store');
+async function store(): Promise<typeof import('../memory/context-store')> {
+  return import('../memory/context-store');
 }
 
 /**

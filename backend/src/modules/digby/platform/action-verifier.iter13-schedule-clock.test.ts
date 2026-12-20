@@ -23,7 +23,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: jest.fn(async () => '') }));
 const mockFileFeedbackTicket = jest.fn(async (..._a: any[]) => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a) }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a) }));
 jest.mock('./supervisor-state.service', () => ({
   __esModule: true,
   appendVerifierRefutation: jest.fn(async () => {}),

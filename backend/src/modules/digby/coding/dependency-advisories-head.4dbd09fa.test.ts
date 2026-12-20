@@ -37,11 +37,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),

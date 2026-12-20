@@ -31,7 +31,7 @@ jest.mock('../../../utils/logger', () => ({
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
 // fleet-telemetry → infra-watch → config/redis → env (exits the suite without this mock)
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn() } }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -114,7 +114,7 @@ const fb = {
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(), listFeedbackTickets: jest.fn(), updateFeedbackTicket: jest.fn(), isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // A stored MANUAL grant covering the five control tools — the gate executes
 // directly (the supervisor-seat shape). Tests that want the machine gate to
@@ -181,12 +181,12 @@ const rolesSvc = {
   normalizeRoleKey: jest.fn((k: string) => (['supervisor', 'utility', 'coding_default'].includes(k) ? k : null)),
   updateModelRoles: jest.fn(async (_p: any, _u: any, o: any) => [{ key: 'supervisor', model: 'kimi-k3', servable: true, fallback: o?.fallbacks?.supervisor || null }]),
 };
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, ...rolesSvc }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, ...rolesSvc }));
 const cmSvc = {
   getChatAccess: jest.fn(async (id: string) => (id === 'c-own' || id === 'shared-1' ? { access: id === 'c-own' ? 'owner' : 'read', exists: true } : { access: 'none', exists: false })),
   searchChatsAndMessages: jest.fn(async () => ({ results: [{ chatId: 'c-own', chatTitle: 'A', snippet: 'hit', messageRole: 'assistant', matchedAt: 'x', projectId: 'proj-1' }, { chatId: 'p-own', chatTitle: 'B', snippet: 'hit2', messageRole: null, matchedAt: 'y', projectId: null }] })),
 };
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: cmSvc }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: cmSvc }));
 // pending-confirmations stays REAL here (backed by the testkit table on dbMock) so the
 // consequential gate's staging is observable via pendingConfirmationCount().
 
@@ -210,7 +210,7 @@ const wt = {
 };
 jest.mock('../coding/worktree-files', () => ({ __esModule: true, ...wt }));
 const up = { saveAttachment: jest.fn(async () => {}) };
-jest.mock('../../crossmodel/upload.controller', () => ({ __esModule: true, ...up }));
+jest.mock('../upload.controller', () => ({ __esModule: true, ...up }));
 const ws = {
   validateRepoUrl: jest.fn((u: string) => (/^https:\/\//.test(u) && !/127\.0\.0\.1|localhost/.test(u) ? null : 'Only https git URLs are supported')),
   // Ticket 23f453de: mirrors the REAL service's named 404 (never a bare
@@ -222,7 +222,7 @@ const ws = {
 };
 jest.mock('../coding/project-workspace.service', () => ({ __esModule: true, ...ws }));
 const tokens = { getValidToken: jest.fn(async () => 'ghp_x'), getAllValidTokens: jest.fn(async (): Promise<any[]> => []) };
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, ...tokens }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, ...tokens }));
 const projects: Record<string, any> = { 'proj-1': { id: 'proj-1', name: 'P', repoProvider: 'github' }, 'proj-2': { id: 'proj-2', name: 'Q', repoProvider: null } };
 (dbMock as any).crossModelProject = { findFirst: jest.fn(async ({ where }: any) => (projects[where.id] && (!where.userId || where.userId === 'u1') ? projects[where.id] : null)) };
 (dbMock as any).projectDocument = { findUnique: jest.fn(async ({ where }: any) => (where.id === 'doc-1' ? { id: 'doc-1', name: 'spec.pdf', projectId: 'proj-1', userId: 'u1', status: 'ready' } : null)) };

@@ -73,11 +73,11 @@ jest.mock('../coding/agent', () => ({
   runCodingAgent: jest.fn(async () => ({ finalText: 'A'.repeat(200) })),
   runChatWorker: jest.fn(async () => ({ finalText: '' })),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   describeImageWithVision: jest.fn(async () => 'a described image'),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
 }));
@@ -85,11 +85,11 @@ jest.mock('../platform/loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { CHAT_SEARCH_USAGE: 'chat_search_usage', CHAT_PLATFORM_USAGE: 'chat_platform_usage', CHAT_PHANTOM_WEB_CLAIM: 'chat_phantom_web_claim' },
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../context.service', () => ({
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));
 jest.mock('../platform/hooks.service', () => ({
@@ -382,7 +382,7 @@ describe('chatVoiceBlock wiring in chat-agent.service', () => {
   });
 
   it('inbound Slack DM webhook carries messagingChannelVoiceBlock while public Slack channel webhook does not', async () => {
-    const { frameInboundMessage } = await import('../../crossmodel/inbound/frame');
+    const { frameInboundMessage } = await import('../inbound/frame');
     const dmFrame = frameInboundMessage({
       inboundId: '0f8fad5b-d9cb-469f-a165-70867728950e',
       channel: 'slack',

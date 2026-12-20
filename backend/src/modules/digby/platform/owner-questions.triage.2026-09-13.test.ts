@@ -62,7 +62,7 @@ jest.mock('../coding/schedule.service', () => ({
 }));
 
 const mockTelegramSendMessage: jest.Mock = jest.fn(async () => true);
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: (...a: any[]) => mockTelegramSendMessage(...a),
@@ -82,7 +82,7 @@ jest.mock('./supervisor-state.service', () => ({
 }));
 
 // The supervisor wake (dynamic import of ./hooks.service — the real module
-// pulls prisma/redis/crossmodel.service) and the loop-metric receipts.
+// pulls prisma/redis/digby.service) and the loop-metric receipts.
 const mockEmitHookEventSafe: jest.Mock = jest.fn(async () => {});
 jest.mock('./hooks.service', () => ({
   __esModule: true,

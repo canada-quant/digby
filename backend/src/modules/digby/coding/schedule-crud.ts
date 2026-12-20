@@ -745,7 +745,7 @@ export async function pauseSchedulesForLaneArchive(
 export async function rememberArchivePausedSchedules(chatId: string, ids: string[]): Promise<void> {
   if (!chatId || !ids.length) return;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const prev = await store.storeGet<{ ids?: unknown }>(ARCHIVE_PAUSED_SCHEDULES_NS(chatId), 'ids').catch(() => null);
     const merged = [...new Set([...(Array.isArray(prev?.ids) ? (prev!.ids as unknown[]).map(String) : []), ...ids])];
     await store.storePut(ARCHIVE_PAUSED_SCHEDULES_NS(chatId), 'ids', { ids: merged, at: new Date().toISOString() });
@@ -765,7 +765,7 @@ export async function rememberArchivePausedSchedules(chatId: string, ids: string
 export async function resumeSchedulesForRestoredChat(chatId: string): Promise<number> {
   if (!chatId || archivedTargetRetireDisabled()) return 0;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const rec = await store.storeGet<{ ids?: unknown }>(ARCHIVE_PAUSED_SCHEDULES_NS(chatId), 'ids');
     const ids = Array.isArray(rec?.ids) ? (rec!.ids as unknown[]).map(String).filter(Boolean) : [];
     if (!ids.length) return 0;

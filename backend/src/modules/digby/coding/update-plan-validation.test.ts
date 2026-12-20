@@ -20,14 +20,14 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
 // In-memory context store — the observable seam for "was anything written".
 const mockStore = new Map<string, any>();
 const mockStorePut: jest.Mock = jest.fn(async (ns: string[], key: string, v: any) => { mockStore.set([...ns, key].join('|'), v); });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get([...ns, key].join('|')) ?? null),
   storePut: (...a: any[]) => mockStorePut(...a),
@@ -55,7 +55,7 @@ jest.mock('./code-index.service', () => ({
 }));
 // learnings-index.service (the REAL looksLikeToolFailure classifier) imports the
 // unified memory service → config/database → config/env (process.exit at import).
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memSearch: jest.fn(async () => []),

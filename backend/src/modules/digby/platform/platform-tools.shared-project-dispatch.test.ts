@@ -15,7 +15,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -81,7 +81,7 @@ const fb = {
   isAdminUser: jest.fn(),
   shortenFilingTitle: jest.fn(() => ({ shortened: false })),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 const autonomySvc = {
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule'] as const,

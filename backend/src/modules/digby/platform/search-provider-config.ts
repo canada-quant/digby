@@ -49,8 +49,8 @@ import {
   isSearchProviderId,
   type AltSearchProviderId,
   type SearchProviderId,
-} from '../../crossmodel/search-providers/types';
-import type { AltProviderConfig, ResolvedSearchProvider } from '../../crossmodel/search-providers';
+} from '../search-providers/types';
+import type { AltProviderConfig, ResolvedSearchProvider } from '../search-providers';
 
 // BOTH heavy imports are LAZY (dynamic, cached): this service is reached from
 // the search tier via dynamic import (brightdata-direct's credential
@@ -866,7 +866,7 @@ async function readAltRows(prisma: any): Promise<Map<string, any>> {
  * instance that is still starting must never block the operator.
  */
 async function probeSearxngOnSave(baseUrl: string): Promise<string | null> {
-  const { createSearxngProvider, WebSearchProviderError } = await import('../../crossmodel/search-providers');
+  const { createSearxngProvider, WebSearchProviderError } = await import('../search-providers');
   try {
     await createSearxngProvider({ baseUrl }).search('open source', { timeoutMs: 8_000, maxResults: 1 });
     return null;
@@ -1006,7 +1006,7 @@ export const WEB_SEARCH_TEST_QUERY = 'open source software';
  * Spends one query of the provider's quota, only when an admin asks.
  */
 export async function testWebSearchProvider(provider?: string): Promise<WebSearchTestResult> {
-  const seam = await import('../../crossmodel/search-providers');
+  const seam = await import('../search-providers');
   const target: SearchProviderId = provider === undefined || provider === null || provider === ''
     ? (await resolveActiveSearchProvider()).id
     : (() => {
@@ -1017,9 +1017,9 @@ export async function testWebSearchProvider(provider?: string): Promise<WebSearc
   const t0 = Date.now();
   const done = (r: Omit<WebSearchTestResult, 'provider' | 'ms'>): WebSearchTestResult => ({ provider: target, ms: Date.now() - t0, ...r });
 
-  let adapter: import('../../crossmodel/search-providers').WebSearchProvider;
+  let adapter: import('../search-providers').WebSearchProvider;
   if (target === 'brightdata') {
-    const { brightDataSerpText } = await import('../../crossmodel/mcp-search');
+    const { brightDataSerpText } = await import('../mcp-search');
     adapter = seam.createBrightDataProvider((q, t) => brightDataSerpText(q, t));
   } else {
     const prisma: any = await db();

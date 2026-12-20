@@ -18,7 +18,7 @@
  * seam is owned by lane 280f3658 / ticket fdd7796f.
  */
 
-jest.mock('../../crossmodel/memory/context-store', () => {
+jest.mock('../memory/context-store', () => {
   const _store = new Map<string, unknown>();
   return {
     __esModule: true,
@@ -30,7 +30,7 @@ jest.mock('../../crossmodel/memory/context-store', () => {
 });
 
 import { isSeatBreakerHardFailure, noteSeatBreakerFailure, noteSeatBreakerSuccess, seatBreakerConsult } from './seat-breaker';
-const { __resetBreakerStoreForTests } = jest.requireMock('../../crossmodel/memory/context-store');
+const { __resetBreakerStoreForTests } = jest.requireMock('../memory/context-store');
 
 const ROLE = 'chat_orchestrator';
 const SPEC = 'dashscope-plan:deepseek-v4.1-flash-1017';

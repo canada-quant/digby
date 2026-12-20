@@ -34,7 +34,7 @@
  * process — blue/green safe because a remove is idempotent) removes a sandbox
  * idle for CHAT_PYTHON_IDLE_MS (30 min), older than CHAT_PYTHON_MAX_AGE_MS, not
  * running, or whose chat no longer exists. Deleting a chat removes its sandbox
- * (crossmodel.service deleteChat), and a ghost chat's sandbox is removed at the
+ * (digby.service deleteChat), and a ghost chat's sandbox is removed at the
  * end of every turn (code-interpreter settleChatPythonTurn).
  *
  * The Docker CLI is driven with spawn (stdin for file copies and the program

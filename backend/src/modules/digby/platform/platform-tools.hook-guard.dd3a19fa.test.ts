@@ -36,7 +36,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -68,7 +68,7 @@ jest.mock('../../../middleware/agent-auth', () => ({
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
 jest.mock('./platform.service', () => ({ __esModule: true }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -86,8 +86,8 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-// crossmodel.service pulls the model-integration/env chains — mock the boundary.
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+// digby.service pulls the model-integration/env chains — mock the boundary.
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));

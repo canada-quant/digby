@@ -51,7 +51,7 @@ const store = new Map<string, any>();
 const storeKey = (ns: string[], key: string) => `${ns.join('|')}::${key}`;
 const mockStoreGet = jest.fn(async (ns: string[], key: string): Promise<any> => store.get(storeKey(ns, key)) ?? null);
 const mockStorePut = jest.fn(async (ns: string[], key: string, val: any) => { store.set(storeKey(ns, key), val); });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => (mockStoreGet as any)(...a),
   storePut: (...a: any[]) => (mockStorePut as any)(...a),

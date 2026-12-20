@@ -1,6 +1,6 @@
 /**
  * ENG-12 — Digby CLI routes, mounted by platform.routes.ts at
- * /api/crossmodel/platform/code (the OPEN section of app.ts: the platform router
+ * /api/digby/platform/code (the OPEN section of app.ts: the platform router
  * self-authenticates — user JWT or a scoped `dgt_` agent token — BEFORE this
  * sub-router runs, so the single app-level guard never sees an agent token).
  *

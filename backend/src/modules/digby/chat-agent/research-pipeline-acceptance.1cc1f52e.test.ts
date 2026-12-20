@@ -29,10 +29,10 @@
  * The implementation charter for the six classes belongs to that other lane;
  * this file only MEASURES and deliberately touches none of its paths.
  */
-jest.mock('../../crossmodel/mcp-search', () => ({ callMcpTool: jest.fn(), extractPdfTextFromUrl: jest.fn(async () => null) }));
+jest.mock('../mcp-search', () => ({ callMcpTool: jest.fn(), extractPdfTextFromUrl: jest.fn(async () => null) }));
 jest.mock('../coding/coding-retrieval.service', () => ({ storeFindings: jest.fn(async () => 1) }));
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async () => null) }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
+jest.mock('../model-endpoints/model-endpoints.service', () => ({ __esModule: true, resolveRegistryModel: jest.fn(async () => null) }));
 jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, noteSeatFallback: jest.fn() }));
 jest.mock('axios', () => ({ post: jest.fn(), get: jest.fn() }));
 jest.mock('../../../utils/logger', () => ({
@@ -45,7 +45,7 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { $executeRawUnsafe: jest.fn(async () => 0), $queryRawUnsafe: jest.fn(async () => []) },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   __esModule: true,
   // The reported failure: embed produced nothing and the reranker returned no
   // order — the read still has to find the row it just wrote.
@@ -55,12 +55,12 @@ jest.mock('../../crossmodel/rag.service', () => ({
 
 import axios from 'axios';
 import { runWebPipe } from '../coding/web-pipe';
-import { callMcpTool } from '../../crossmodel/mcp-search';
+import { callMcpTool } from '../mcp-search';
 import { stripAnswerScaffolding, stripAnswerScaffoldingText } from './answer-scaffolding';
 import { renderUnverifiedClaimsFootnote, UNVERIFIED_FOOTNOTE_HEADER } from '../platform/unverified-claims';
-import { serpProviderErrorDetail } from '../../crossmodel/serp-provider-guard';
-import { memStore } from '../../crossmodel/memory/unified-memory.service';
-import * as unifiedMemory from '../../crossmodel/memory/unified-memory.service';
+import { serpProviderErrorDetail } from '../serp-provider-guard';
+import { memStore } from '../memory/unified-memory.service';
+import * as unifiedMemory from '../memory/unified-memory.service';
 import prisma from '../../../config/database';
 
 const mockMcp = callMcpTool as jest.Mock;
@@ -272,7 +272,7 @@ describe('1cc1f52e (d2) — the "<Tool> · <query>" pill shape is UI chrome, not
   // FINDING (measured 2026-10-31, session 6763708c): the reported pill lines are
   // NOT model prose and are NOT answer-body leakage. They are rendered by the
   // frontend from tool events: `toolSummary()` in
-  // frontend/app/crossmodel/components/code-transcript.tsx returns
+  // frontend/app/digby/components/code-transcript.tsx returns
   // `Researched online · ${String(args.query).slice(0, 50)}` (and
   // `Searched project memory · …` likewise).
   //

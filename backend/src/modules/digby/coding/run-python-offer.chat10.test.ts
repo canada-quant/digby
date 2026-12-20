@@ -23,9 +23,9 @@ const mockUserFindUnique: jest.Mock = jest.fn(async () => ({ isChild: false }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: { user: { findUnique: (...a: any[]) => mockUserFindUnique(...a) } } }));
 jest.mock('../../../config/env', () => ({ __esModule: true, env: { NODE_ENV: 'test', JWT_SECRET: 'x'.repeat(32), JWT_REFRESH_SECRET: 'y'.repeat(32) } }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() }, redisSubscriber: { subscribe: jest.fn(), on: jest.fn() } }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({ __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn() }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({ __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn() }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
+jest.mock('../github/github-mcp', () => ({ __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn() }));
+jest.mock('../google/google-mcp', () => ({ __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn() }));
+jest.mock('../imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
 const mockRunModelTurn: jest.Mock = jest.fn();
 jest.mock('./coding-model', () => {
   const actual = jest.requireActual('./coding-model');
@@ -39,7 +39,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true, recordLoopMetric: jest.fn(), noteSeatFallback: jest.fn(), recordRunSpend: jest.fn(),
   LOOP_METRIC_KINDS: { GUARD_STRIKE: 'guard_strike', PROVIDER_REJECTED: 'provider_rejected', SEAT_FALLBACK: 'seat_fallback', PROVIDER_COOLDOWN: 'provider_cooldown', TOOL_LIST_TRIMMED: 'tool_list_trimmed', TOOL_GROUPS: 'tool_groups' },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
 jest.mock('./run-journal.service', () => ({ __esModule: true, getRecentJournalEntries: jest.fn(async () => []), formatJournalBlock: jest.fn(() => '') }));
 jest.mock('./container.service', () => ({ __esModule: true, ensureSessionContainer: jest.fn(async () => false), execInContainer: jest.fn(), isContainerMode: jest.fn(() => false) }));
 // The code interpreter's sandbox: only its availability probe matters to the offer.
@@ -53,25 +53,25 @@ jest.mock('./chat-python-sandbox', () => ({
 }));
 jest.mock('./session-credentials', () => ({ __esModule: true, gatherSessionCredentialEnv: jest.fn(async () => ({})), credentialEnvNote: jest.fn(() => '') }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true, loadUserTimezone: jest.fn(async () => 'UTC'), buildCodingDateTimeBlock: jest.fn(() => ''), buildCodingClockNote: jest.fn(() => ''), buildChatWakeClockNote: jest.fn(() => ''),
 }));
 jest.mock('./coding-retrieval.service', () => ({ __esModule: true, storeFindings: jest.fn(async () => 0) }));
 jest.mock('./verify-state', () => ({ __esModule: true, recordVerify: jest.fn(async () => {}) }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async () => ({
     url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-test', model: 'test-kimi', label: 'gw',
     coding: true, chatCapable: true, kind: 'chat', thinkingOff: false, supportsVision: false, providerClass: 'moonshot', maxToolsSource: 'none', reasoningEffort: 'auto',
   })),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleFallback: jest.fn(async () => ''), resolveRoleModel: jest.fn(async () => '') }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleFallback: jest.fn(async () => ''), resolveRoleModel: jest.fn(async () => '') }));
 
 import { runCodingAgent, runToolSchemasForProbe, CHAT_ORCH_TOOLS, WEB_TOOL_NAMES } from './agent';
 import type { AgentRunInput } from './agent';
 import type { AgentProfile } from './agent-profiles';
-import { TOOL_DEFINITIONS } from '../../crossmodel/tool-executor';
+import { TOOL_DEFINITIONS } from '../tool-executor';
 import { CORE_TOOL_NAMES, CORE_MAX, groupForTool } from './tool-groups';
 import { TOOL_TRIM_PINNED, toolTrimTier } from './provider-limits';
 import { GUEST_TOOL_NAMES, guestToolSubset, laneToolView } from './tool-diet';

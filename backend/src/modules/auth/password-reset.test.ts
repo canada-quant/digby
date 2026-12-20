@@ -69,7 +69,7 @@ jest.mock('../../utils/jwt', () => ({
   generateRefreshToken: jest.fn(),
   verifyRefreshToken: jest.fn(),
 }));
-jest.mock('../crossmodel/context.service', () => ({
+jest.mock('../digby/context.service', () => ({
   __esModule: true,
   default: {},
 }));
@@ -91,7 +91,7 @@ jest.mock('./security-denylist.service', () => ({
 
 const mockSendEmail = jest.fn();
 let mockEmailConfigured = true;
-jest.mock('../crossmodel/email/digby-email.service', () => ({
+jest.mock('../digby/email/digby-email.service', () => ({
   __esModule: true,
   isConfigured: () => mockEmailConfigured,
   sendDigbyEmail: (...a: any[]) => mockSendEmail(...a),

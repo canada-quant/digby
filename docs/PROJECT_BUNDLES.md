@@ -10,10 +10,10 @@ Relevant code:
 
 | File | Role |
 |---|---|
-| `backend/src/modules/crossmodel/migration/project-bundle.tables.ts` | The **registry** — the one place that decides what a bundle may contain, plus `DENYLIST_REASONS`. |
-| `backend/src/modules/crossmodel/migration/project-bundle.validation.ts` | **Pure** validation + transport codecs (`validateBundle`, `encodeRow`, `decodeValue`). Deliberately imports no database module so it is testable on any host — `config/database` parses the environment and exits the process when incomplete. |
-| `backend/src/modules/crossmodel/migration/project-bundle.service.ts` | `exportProjectBundle()` / `importProjectBundle()` — the parts that need Prisma. Re-exports `validateBundle` for callers. |
-| `backend/src/modules/crossmodel/migration/project-bundle.test.ts` | Pins the decisions (denylist both directions, embedding exclusion, scope/ordering invariants, format-version refusal) **and the four defects the scratch-DB drill found** (edge scopes, `Uint8Array` bytea, jsonb binding, hook remap order). DB-free: 23 cases, no database required. |
+| `backend/src/modules/digby/migration/project-bundle.tables.ts` | The **registry** — the one place that decides what a bundle may contain, plus `DENYLIST_REASONS`. |
+| `backend/src/modules/digby/migration/project-bundle.validation.ts` | **Pure** validation + transport codecs (`validateBundle`, `encodeRow`, `decodeValue`). Deliberately imports no database module so it is testable on any host — `config/database` parses the environment and exits the process when incomplete. |
+| `backend/src/modules/digby/migration/project-bundle.service.ts` | `exportProjectBundle()` / `importProjectBundle()` — the parts that need Prisma. Re-exports `validateBundle` for callers. |
+| `backend/src/modules/digby/migration/project-bundle.test.ts` | Pins the decisions (denylist both directions, embedding exclusion, scope/ordering invariants, format-version refusal) **and the four defects the scratch-DB drill found** (edge scopes, `Uint8Array` bytea, jsonb binding, hook remap order). DB-free: 23 cases, no database required. |
 | `backend/src/scripts/project-bundle-drill.sh` + `src/scripts/project-bundle-drill.ts` | The **restore drill** — builds a disposable local pgvector cluster, applies the real migration chain, seeds a synthetic fixture and round-trips it through the shipped CLI. The receipt a migration record cites; see the audit runbook §8.1. |
 
 ---
@@ -168,7 +168,7 @@ runbook is wrong — stop.
 ## 6. Known gaps (deliberately not papered over)
 
 - **No HTTP route yet.** The CLI (`src/scripts/project-bundle.ts`) and the service are
-  both usable today; a `POST /crossmodel/migration/export` route is the remaining
+  both usable today; a `POST /digby/migration/export` route is the remaining
   follow-on, so an operator drives migrations from a shell rather than the API.
 - **Import is parse-then-insert, not a bulk COPY.** Fine for a pilot-sized project;
   a multi-hundred-thousand-message project will be slow. Obvious follow-on:

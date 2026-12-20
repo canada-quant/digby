@@ -8,10 +8,10 @@
  * mishap with two failure texts (newest first):
  *   1. `Tool read_file failed: ENOENT: no such file or directory, open
  *      '/app/coding-workspaces/worktrees/23761603-fd80-4c5a-9e64-040ffadf927e/
- *      backend/src/modules/crossmodel/resources/resource-tools.ts'`
+ *      backend/src/modules/digby/resources/resource-tools.ts'`
  *   2. `Tool read_file failed: ENOENT: no such file or directory, open
  *      '/app/coding-workspaces/worktrees/23761603-fd80-4c5a-9e64-040ffadf927e/
- *      backend/src/modules/crossmodel/feedback/platform-tools.ts'`
+ *      backend/src/modules/digby/feedback/platform-tools.ts'`
  *
  * WHAT ACTUALLY HAPPENED (adjudication 2026-09-20, all evidence fresh):
  *  1. HALLUCINATED-PATH class, NOT stale-worktree — the explicit discriminator
@@ -20,9 +20,9 @@
  *     lane's behind-branch. Here BOTH ticket paths exist NOWHERE:
  *     `git log --all --oneline -- <either path>` is empty (no ref ever
  *     carried them); `git ls-tree origin/main --name-only
- *     backend/src/modules/crossmodel/resources/` is empty — that DIRECTORY
+ *     backend/src/modules/digby/resources/` is empty — that DIRECTORY
  *     does not exist on main (nor in this worktree);
- *     backend/src/modules/crossmodel/feedback/ exists but has no
+ *     backend/src/modules/digby/feedback/ exists but has no
  *     platform-tools.ts. The REAL files are
  *     backend/src/modules/digby/platform/platform-tools.ts and
  *     backend/src/modules/digby/platform/resource-tools.ts (both present
@@ -91,11 +91,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -105,7 +105,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 // classifier (looksLikeToolFailure — a pure regex test): that module imports
 // unified-memory.service (→ prisma/rag) for its nudger path, which this suite
 // never exercises. Same boundary discipline, one hop deeper.
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memSearch: jest.fn(async () => []),
@@ -183,9 +183,9 @@ import * as path from 'path';
 
 // ── The incident's paths (worktree-relative form, as the lane's delegate brief
 //    authored them) and the REAL files it should have read first ─────────────
-const HALLUCINATED_A = 'backend/src/modules/crossmodel/resources/resource-tools.ts'; // filed text #1 (newest)
-const HALLUCINATED_B = 'backend/src/modules/crossmodel/feedback/platform-tools.ts'; // filed text #2
-const HALLUCINATED_DIR = 'backend/src/modules/crossmodel/resources'; // exists NOWHERE (no ref, no worktree)
+const HALLUCINATED_A = 'backend/src/modules/digby/resources/resource-tools.ts'; // filed text #1 (newest)
+const HALLUCINATED_B = 'backend/src/modules/digby/feedback/platform-tools.ts'; // filed text #2
+const HALLUCINATED_DIR = 'backend/src/modules/digby/resources'; // exists NOWHERE (no ref, no worktree)
 const REAL_PLATFORM_TS = 'backend/src/modules/digby/platform/platform-tools.ts';
 const REAL_RESOURCE_TS = 'backend/src/modules/digby/platform/resource-tools.ts';
 const REAL_PLATFORM_DIR = 'backend/src/modules/digby/platform';

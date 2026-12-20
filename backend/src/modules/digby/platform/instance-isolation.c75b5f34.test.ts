@@ -75,13 +75,13 @@ describe('c75b5f34 — self-merge ownRepoSlug() resolves from the instance env',
 
 describe('c75b5f34 — infra-watch DEPLOY_REPO (module-load resolution)', () => {
   it('DIGBY_INSTANCE unset ⇒ prod ⇒ the production repo (deploy telemetry unchanged)', () => {
-    const { DEPLOY_REPO } = require('../../crossmodel/fleet/infra-watch.service');
+    const { DEPLOY_REPO } = require('../fleet/infra-watch.service');
     expect(DEPLOY_REPO).toBe('example-org/crossmodel');
   });
 
   it('non-prod instance, INFRA_WATCH_REPO unset ⇒ empty string (nothing watched — fetchers short-circuit to no facts)', () => {
     process.env.DIGBY_INSTANCE = 'selfhost';
-    const { DEPLOY_REPO, fetchDeployRuns } = require('../../crossmodel/fleet/infra-watch.service');
+    const { DEPLOY_REPO, fetchDeployRuns } = require('../fleet/infra-watch.service');
     expect(DEPLOY_REPO).toBe('');
     // and the fetcher refuses to build a URL at all
     return expect(fetchDeployRuns('tok')).resolves.toEqual([]);
@@ -90,33 +90,33 @@ describe('c75b5f34 — infra-watch DEPLOY_REPO (module-load resolution)', () => 
   it('non-prod instance, INFRA_WATCH_REPO = own fork ⇒ the fork', () => {
     process.env.DIGBY_INSTANCE = 'selfhost';
     process.env.INFRA_WATCH_REPO = 'acme/edge-digby';
-    const { DEPLOY_REPO } = require('../../crossmodel/fleet/infra-watch.service');
+    const { DEPLOY_REPO } = require('../fleet/infra-watch.service');
     expect(DEPLOY_REPO).toBe('acme/edge-digby');
   });
 
   it('non-prod instance, INFRA_WATCH_REPO = PRODUCTION repo ⇒ module load HARD-FAILS (boot refuses to start watching prod)', () => {
     process.env.DIGBY_INSTANCE = 'selfhost';
     process.env.INFRA_WATCH_REPO = 'example-org/crossmodel';
-    expect(() => require('../../crossmodel/fleet/infra-watch.service')).toThrow(/ISOLATION BOUNDARY/);
+    expect(() => require('../fleet/infra-watch.service')).toThrow(/ISOLATION BOUNDARY/);
   });
 });
 
 describe('c75b5f34 — deploy-health never probes the production site from a non-prod instance', () => {
   it('DIGBY_INSTANCE unset ⇒ prod ⇒ the production default https://digby.ai (unchanged)', () => {
-    const { deployHealthBaseUrl } = require('../../crossmodel/fleet/deploy-health');
+    const { deployHealthBaseUrl } = require('../fleet/deploy-health');
     expect(deployHealthBaseUrl()).toBe('https://digby.ai');
   });
 
   it('non-prod instance ⇒ the instance OWN public URL (SELFHOST_PUBLIC_URL)', () => {
     process.env.DIGBY_INSTANCE = 'selfhost';
     process.env.SELFHOST_PUBLIC_URL = 'http://my-digby.lan:8080/';
-    const { deployHealthBaseUrl } = require('../../crossmodel/fleet/deploy-health');
+    const { deployHealthBaseUrl } = require('../fleet/deploy-health');
     expect(deployHealthBaseUrl()).toBe('http://my-digby.lan:8080');
   });
 
   it('non-prod instance with no own URL ⇒ empty base ⇒ probe answers skipped (never the production default)', async () => {
     process.env.DIGBY_INSTANCE = 'selfhost';
-    const { probeDeployHealth } = require('../../crossmodel/fleet/deploy-health');
+    const { probeDeployHealth } = require('../fleet/deploy-health');
     const r = await probeDeployHealth({ now: new Date(), check: async () => 200 });
     expect(r.status).toBe('skipped');
     expect(r.reason).toContain('isolation boundary');
@@ -125,7 +125,7 @@ describe('c75b5f34 — deploy-health never probes the production site from a non
   it('an explicit DEPLOY_HEALTH_PROBE_BASE_URL still wins on a non-prod instance (the operator override)', () => {
     process.env.DIGBY_INSTANCE = 'selfhost';
     process.env.DEPLOY_HEALTH_PROBE_BASE_URL = 'https://status.my-digby.example';
-    const { deployHealthBaseUrl } = require('../../crossmodel/fleet/deploy-health');
+    const { deployHealthBaseUrl } = require('../fleet/deploy-health');
     expect(deployHealthBaseUrl()).toBe('https://status.my-digby.example');
   });
 });

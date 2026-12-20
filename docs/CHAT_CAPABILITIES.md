@@ -172,10 +172,10 @@ turned on; turning things off keeps working.
 
 ## For developers
 
-- REST (signed in): `GET /crossmodel/chats/:id/capabilities`, `POST /crossmodel/chats/:id/capabilities`
-  (`{ "kind": … }`), `GET /crossmodel/templates`, `POST /crossmodel/chats/from-template/:templateId` — see
+- REST (signed in): `GET /digby/chats/:id/capabilities`, `POST /digby/chats/:id/capabilities`
+  (`{ "kind": … }`), `GET /digby/templates`, `POST /digby/chats/from-template/:templateId` — see
   the [API reference](api-reference.md#chat-capabilities).
-- Code: `backend/src/modules/crossmodel/chat-capabilities/`. It holds no business logic of its own; every change
+- Code: `backend/src/modules/digby/chat-capabilities/`. It holds no business logic of its own; every change
   goes to the service that already did it (templates: the assistants service; reaching a chat, inbox watch
   and team: the named-agents services). Developer notes on those live in the repository at
   `docs/ASSISTANTS.md` and `docs/NAMED_AGENTS.md`.

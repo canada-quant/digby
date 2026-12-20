@@ -11,13 +11,13 @@
  * any early break. Mocks mirror code-index.test.ts.
  */
 const storeMap = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => storeMap.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { storeMap.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); }),
   storeDelete: jest.fn(async (ns: string[], key: string) => { storeMap.delete(`${ns.join('/')}::${key}`); }),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => 1),
   memSearch: jest.fn(async () => []),
@@ -48,11 +48,11 @@ import { promisify } from 'util';
 import { syncCodeIndex, walkCodeFilesBreadthFirst, isTestPath, readCodeIndexState, resetCodeIndexStateCache } from './code-index.service';
 import { renderCodeIndexFreshness } from './code-search';
 
-const { memReplaceRef, memDeleteRefs } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memReplaceRef, memDeleteRefs } = jest.requireMock('../memory/unified-memory.service');
 // The sweep deletes in BATCHES (round 5): the refs every memDeleteRefs call swept, flattened.
 const sweptRefs = () => (memDeleteRefs as jest.Mock).mock.calls.flatMap(c => c[2] as string[]);
 const perFileDeletes = () => (memReplaceRef as jest.Mock).mock.calls.filter(c => Array.isArray(c[3]) && c[3].length === 0).map(c => c[2]);
-const { storeGet } = jest.requireMock('../../crossmodel/memory/context-store');
+const { storeGet } = jest.requireMock('../memory/context-store');
 const execFileP = promisify(execFile);
 // The real module object the service's `import * as fs` forwards to (a live
 // getter binding) — spying here reaches the service's readdir / stat.

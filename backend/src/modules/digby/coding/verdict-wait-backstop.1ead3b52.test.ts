@@ -180,7 +180,7 @@ jest.mock('../platform/platform.service', () => ({
 }));
 
 import { createSchedule, MIN_INTERVAL_SEC } from './schedule.service';
-import { dispatchTicketToLane, drainOpenTicketsToLane, VERDICT_WAIT_POSTURE, SELF_AUDIT_PLACEMENT_RULE } from '../../crossmodel/feedback/ticket-dispatch.service';
+import { dispatchTicketToLane, drainOpenTicketsToLane, VERDICT_WAIT_POSTURE, SELF_AUDIT_PLACEMENT_RULE } from '../feedback/ticket-dispatch.service';
 
 const ENV = { ...process.env };
 

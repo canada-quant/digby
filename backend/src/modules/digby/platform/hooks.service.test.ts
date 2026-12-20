@@ -83,10 +83,10 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-// crossmodel.service's real module pulls the model integrations + DB/env chains;
+// digby.service's real module pulls the model integrations + DB/env chains;
 // hooks.service only needs getChatAccess — mock the boundary.
 const mockGetChatAccess = jest.fn();
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));

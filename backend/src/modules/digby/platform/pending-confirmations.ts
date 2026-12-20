@@ -62,8 +62,8 @@
 
 import { randomUUID } from 'crypto';
 import { stripAgentSendHeader } from './agent-send-header';
-import { notifyWebPushLazy } from '../../crossmodel/push/web-push-notify';
-import { buildApprovalPreview, type ApprovalPreview } from '../../crossmodel/action-rules/approval-preview';
+import { notifyWebPushLazy } from '../push/web-push-notify';
+import { buildApprovalPreview, type ApprovalPreview } from '../action-rules/approval-preview';
 
 /** EXECUTION-freshness horizon, NOT a visibility TTL (see the module header):
  *  pending rows stay listed until answered; only EXECUTION is bounded. */

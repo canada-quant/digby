@@ -93,7 +93,7 @@
  * Import discipline (mirrors autonomy.service): this module is only ever
  * loaded via DYNAMIC import (schedule.service's sweep tick + seam,
  * run-executor / chat-agent finalize, session-run-lock attention emit), so a
- * static import of crossmodel.service here can never cycle back. Callers that
+ * static import of digby.service here can never cycle back. Callers that
  * statically reach this module would create one — don't add one.
  */
 
@@ -102,7 +102,7 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
-import crossModelService from '../../crossmodel/crossmodel.service';
+import digbyService from '../digby.service';
 import {
   fireScheduleTarget, dailyCapExceeded, refundDailyCapToken, notifyDailyCapOnce,
   claimCapWindowGate,
@@ -1079,7 +1079,7 @@ export async function emitHookEventCounted(
         // carry a milestone for the owner — ask for a (debounced, change-only)
         // project status check of its supervisor chat.
         if (hook.sourceChatId === null && hook.projectId != null) {
-          void import('../../crossmodel/fleet/project-status.service')
+          void import('../fleet/project-status.service')
             .then((m) => m.requestProjectStatusCheck(hook.targetChatId, eventType))
             .catch(() => {});
         }
@@ -2020,7 +2020,7 @@ async function handoffParentWakeSkip(hook: any, tgt: any, rows: any[]): Promise<
       target: tgt,
       rows,
       hasRecord: async (childChatId, runId) => {
-        const store = await import('../../crossmodel/memory/context-store');
+        const store = await import('../memory/context-store');
         const rec = await store.storeGet<Record<string, unknown>>([handoff.HANDOFF_STORE_NS, childChatId], runId);
         return !!rec && typeof rec === 'object' && typeof (rec as any).postedAt === 'string';
       },
@@ -2289,7 +2289,7 @@ export async function memberChildResultSourceVerdict(
   if (hook.sourceChatId === hook.targetChatId) return 'lapsed';
   if (!src.parentChatId || src.parentChatId !== hook.targetChatId) return 'lapsed';
   try {
-    const { access } = await crossModelService.getChatAccess(hook.sourceChatId, hook.userId);
+    const { access } = await digbyService.getChatAccess(hook.sourceChatId, hook.userId);
     return access === 'owner' || access === 'write' ? 'holds' : 'lapsed';
   } catch (err: any) {
     logger.warn(`hook: member child-result source check failed for ${String(hook.sourceChatId).slice(0, 8)} (${err?.message ?? err}) — rows requeued`);
@@ -3537,7 +3537,7 @@ export async function sweepHookEvents(opts: HookSweepOptions = {}): Promise<void
 
 /** Owner-or-write check on BOTH chats (mirrors autonomy.service's access pattern). */
 async function requireChatWriteAccess(userId: string, chatId: string, label: string): Promise<void> {
-  const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
+  const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists) throw new AppError(404, `${label} chat not found`);
   if (access !== 'owner' && access !== 'write') {
     throw new AppError(
@@ -4347,7 +4347,7 @@ export function archivedSourceHookPauseDisabled(): boolean {
 async function rememberArchivePausedHooks(chatId: string, ids: string[]): Promise<void> {
   if (!ids.length) return;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const prev = await store.storeGet<{ ids?: unknown }>(ARCHIVE_PAUSED_HOOKS_NS(chatId), 'ids').catch(() => null);
     const merged = [...new Set([...(Array.isArray(prev?.ids) ? (prev!.ids as unknown[]).map(String) : []), ...ids])];
     await store.storePut(ARCHIVE_PAUSED_HOOKS_NS(chatId), 'ids', { ids: merged, at: new Date().toISOString() });
@@ -4429,7 +4429,7 @@ export async function resumeHooksForRestoredChat(chatId: string): Promise<number
 export async function resumeHooksForRestoredSource(userId: string, chatId: string): Promise<number> {
   if (!userId || !chatId || archivedSourceHookPauseDisabled()) return 0;
   try {
-    const store = await import('../../crossmodel/memory/context-store');
+    const store = await import('../memory/context-store');
     const rec = await store.storeGet<{ ids?: unknown }>(ARCHIVE_PAUSED_HOOKS_NS(chatId), 'ids');
     const ids = Array.isArray(rec?.ids) ? (rec!.ids as unknown[]).map(String).filter(Boolean) : [];
     if (!ids.length) return 0;

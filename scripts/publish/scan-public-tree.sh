@@ -498,7 +498,7 @@ if [ "$run_bin" = 1 ]; then
       #    tarball is the 404 this whole leg exists to prevent.
       case "$tb" in
         *digby-imessage-agent.tar.gz)
-          if ! grep -q 'digby-imessage-agent.tar.gz' "$DIR/frontend/app/crossmodel/account/IMessageCard.tsx" 2>/dev/null; then
+          if ! grep -q 'digby-imessage-agent.tar.gz' "$DIR/frontend/app/digby/account/IMessageCard.tsx" 2>/dev/null; then
             fail "G. $tb ships but IMessageCard.tsx no longer references it — stale consumer pairing"
             gall_ok=0
           fi

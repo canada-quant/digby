@@ -37,7 +37,7 @@
  *     no OS lets a remote process type the login password.
  *
  * Wire parity: the blocker tokens emitted here are pinned to the backend's
- * BLOCKER_PRIORITY (backend/src/modules/crossmodel/imessage/unattended-verdict.ts)
+ * BLOCKER_PRIORITY (backend/src/modules/digby/imessage/unattended-verdict.ts)
  * by imessage-agent/test/unattended.<ticket>.test.mjs.
  */
 

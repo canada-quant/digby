@@ -10,7 +10,7 @@
  * public-share.routes) lets non-matching paths fall through cleanly.
  *
  * P4: the coding SSE run endpoint itself MOVED to the unified
- * GET /api/crossmodel/chats/:id/stream (crossmodel.routes.ts) — the route here
+ * GET /api/digby/chats/:id/stream (digby.routes.ts) — the route here
  * is only a 308 redirect that preserves the query string (token / message).
  */
 
@@ -21,14 +21,14 @@ import { handleCredentialProxy, credentialProxyHealth } from './credential-proxy
 
 const router = Router();
 
-// P4: RETIRED in favor of the ONE chat run stream, GET /api/crossmodel/chats/:id/stream
-// (crossmodel.routes.ts — it resolves both live-run key forms, so a coding run
+// P4: RETIRED in favor of the ONE chat run stream, GET /api/digby/chats/:id/stream
+// (digby.routes.ts — it resolves both live-run key forms, so a coding run
 // attaches exactly as before). 308 preserves the method AND we preserve the
 // full query string verbatim: `?token=` (EventSource auth) and the back-compat
 // `?message=` run-start both keep working through the new endpoint.
 router.get('/coding/sessions/:id/stream', (req, res) => {
   const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-  res.redirect(308, `/api/crossmodel/chats/${encodeURIComponent(req.params.id)}/stream${qs}`);
+  res.redirect(308, `/api/digby/chats/${encodeURIComponent(req.params.id)}/stream${qs}`);
 });
 
 // Live app preview — an iframe (no headers) hits this with ?token=, then a

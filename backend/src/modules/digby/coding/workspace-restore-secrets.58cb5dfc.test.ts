@@ -52,7 +52,7 @@ jest.mock('../../../config/redis', () => ({
 }));
 // verify-state pulls context-store → config/database → config/env (process.exit
 // at import) — mocked at the boundary; captureVerifyFingerprint never touches it.
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => undefined),

@@ -7,10 +7,10 @@
  */
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 const mockGithubToken = jest.fn(async (): Promise<string | null> => 'gho_RAW_GITHUB');
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: (...a: any[]) => (mockGithubToken as any)(...a) }));
-jest.mock('../../crossmodel/google/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => 'ya29.RAW_GOOGLE') }));
-jest.mock('../../crossmodel/slack/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/asana/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: (...a: any[]) => (mockGithubToken as any)(...a) }));
+jest.mock('../google/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => 'ya29.RAW_GOOGLE') }));
+jest.mock('../slack/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../asana/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./credentials.service', () => ({ __esModule: true, getCredentialEnv: jest.fn(async () => ({ CLOUDFLARE_API_TOKEN: 'cf-user-managed-token' })) }));
 const mockRecord = jest.fn();
 jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: (...a: any[]) => mockRecord(...a), LOOP_METRIC_KINDS: { CREDENTIAL_PROXY: 'credential_proxy' } }));
@@ -54,7 +54,7 @@ it('canary user, healthy proxy: ZERO raw platform credentials in the shell env; 
   expect(JSON.stringify(env)).not.toContain('gho_RAW_GITHUB');
   expect(JSON.stringify(env)).not.toContain('ya29.RAW_GOOGLE');
   expect(env.CLOUDFLARE_API_TOKEN).toBe('cf-user-managed-token'); // user-managed: kept (counted)
-  expect(env.GIT_CONFIG_KEY_0).toBe('url.https://digby.ai/api/crossmodel/coding/cred-proxy/git/github.com/.insteadOf');
+  expect(env.GIT_CONFIG_KEY_0).toBe('url.https://digby.ai/api/digby/coding/cred-proxy/git/github.com/.insteadOf');
   expect(env.DIGBY_CREDENTIAL_PROXY_APIS).toBe('github,google');
   expect(verifyCapability(env.DIGBY_CREDENTIAL_PROXY_TOKEN)).toMatchObject({ sessionId: 's1', userId: U, githubLabel: 'Work' });
   const note = credentialEnvNote(env);

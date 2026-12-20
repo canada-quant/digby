@@ -73,11 +73,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -86,7 +86,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 // also imports learnings-index.service for `looksLikeToolFailure` (a pure regex
 // test): that module imports unified-memory.service for its nudger path, which
 // this suite never exercises.
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => {}),
   memSearch: jest.fn(async () => []),
@@ -195,7 +195,7 @@ const agreedFixtures = (registry: readonly SwitchSpec[]): readonly SwitchCountLi
 // ── Member 1: dae518c6 (lead) — the switches leg ─────────────────────────────
 describe('ticket dae518c6: an unregistered switch read REFUSES (the guard was truthful; recovery `switches:sync` works)', () => {
   const NAME = 'FIX_STATE_LIVENESS_PROBE_DISABLED';
-  const READER = 'backend/src/modules/crossmodel/feedback/fix-state.ts';
+  const READER = 'backend/src/modules/digby/feedback/fix-state.ts';
 
   it('DETECTOR-RECALL REPLAY — the filed violation STILL fires for the incident shape (read by fix-state.ts, absent from SWITCHES)', () => {
     // The lane's mid-edit tree: fix-state.ts reads the new kill switch, the

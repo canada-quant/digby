@@ -11,7 +11,7 @@
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
 const mockStore = new Map<string, any>(); // `${namespacePath}::${key}` → value
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => { const v = mockStore.get(`${ns.join(':')}::${key}`); return v === undefined ? null : JSON.parse(JSON.stringify(v)); }),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join(':')}::${key}`, JSON.parse(JSON.stringify(value))); }),
@@ -21,7 +21,7 @@ interface Row { scopeType: string; scopeId: string; source: string; ref: string;
 let mockRows: Row[] = [];
 let mockSeq = 0;
 const mockFailStoreFor: { prefix: string | null } = { prefix: null };
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async (scope: { type: string; id: string }, source: string, ref: string, items: Array<{ content: string }>) => {
     mockRows = mockRows.filter(r => !(r.scopeType === scope.type && r.scopeId === scope.id && r.source === source && r.ref === ref));

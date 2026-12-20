@@ -6,7 +6,7 @@
  *     ordinary bare default, and it is act-capped (an 'act' resolves to shadow).
  */
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
+jest.mock('../memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
 class FakeAppError extends Error { constructor(public statusCode: number, message: string) { super(message); } }
 jest.mock('../../../middleware/error-handler', () => ({ AppError: FakeAppError }));
 jest.mock('./loop-metrics.service', () => ({ LOOP_METRIC_KINDS: { DECISION_GATE: 'decision_gate' }, recordLoopMetric: jest.fn() }));

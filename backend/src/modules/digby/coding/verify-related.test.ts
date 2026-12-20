@@ -92,10 +92,10 @@ describe('runVerifyChain — related-tests-first', () => {
     const shell = async (command: string) => {
       calls.push(command);
       if (command.startsWith('git diff --name-only HEAD')) return { stdout: '', stderr: '' };
-      if (command.includes('merge-base')) return { stdout: 'backend/src/modules/crossmodel/fleet/infra-watch.service.ts\nbackend/src/modules/crossmodel/fleet/infra-watch.service.test.ts\n', stderr: '' };
+      if (command.includes('merge-base')) return { stdout: 'backend/src/modules/digby/fleet/infra-watch.service.ts\nbackend/src/modules/digby/fleet/infra-watch.service.test.ts\n', stderr: '' };
       return { stdout: '', stderr: '' };
     };
-    expect(await listChangedFiles(shell, '/wt', 'main')).toEqual(['backend/src/modules/crossmodel/fleet/infra-watch.service.ts', 'backend/src/modules/crossmodel/fleet/infra-watch.service.test.ts']);
+    expect(await listChangedFiles(shell, '/wt', 'main')).toEqual(['backend/src/modules/digby/fleet/infra-watch.service.ts', 'backend/src/modules/digby/fleet/infra-watch.service.test.ts']);
     expect(calls[1]).toContain('git merge-base origin/main HEAD');
     // An odd base-branch name is sanitized before it reaches the shell.
     await listChangedFiles(shell, '/wt', 'release; rm -rf /');

@@ -11,7 +11,7 @@ jest.mock('./decision-gate', () => ({
   decisionOptionThreshold: (_p: string, _o: string, fallback: number) => fallback,
   stashDecision: (r: any, purpose: string, opts: any) => (r ? { id: r.id, purpose, mode: r.mode, backend: r.backend, answers: r.answers, decidedAt: 'x', ...(opts?.extra ? { extra: opts.extra } : {}) } : null),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: async () => null }));
+jest.mock('../memory/context-store', () => ({ storeGet: async () => null }));
 import { decideTurnPlan, turnPlanMetadata, turnPlanState, turnTaskKindOf, MODEL_EVIDENCE_WAIT_MS, TASK_KIND_GRACE_MS, TURN_PLAN_TIMEOUT_MS } from './turn-plan';
 import { classifyTaskKind, decideTaskKind, taskKindQuestions, usableTaskKind, type TaskKindResult } from './task-kind';
 import type { EvidenceSnapshot } from './model-evidence';

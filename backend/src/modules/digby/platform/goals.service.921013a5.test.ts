@@ -135,7 +135,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -155,8 +155,8 @@ jest.mock('./hooks.service', () => ({
 // reason. The spy is asserted in the ladder tests, so it also proves WHICH
 // resolver did the work.
 const mockRecordLoopMetric: jest.Mock = jest.fn();
-jest.mock('./loop-metrics.service', () => {
-  const actualKinds = jest.requireActual('./loop-metric-kinds');
+jest.mock('../platform/loop-metrics.service', () => {
+  const actualKinds = jest.requireActual('../platform/loop-metric-kinds');
   return {
     __esModule: true,
     recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
@@ -164,14 +164,14 @@ jest.mock('./loop-metrics.service', () => {
     LOOP_METRIC_KINDS: actualKinds.LOOP_METRIC_KINDS,
   };
 });
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memSearch: jest.fn(async () => []),
   memReplaceRef: jest.fn(async () => null),
 }));
 
 import { getTodo } from './goals.service';
-import { LOOP_METRIC_KINDS } from './loop-metric-kinds';
+import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
 import { looksLikeToolFailure } from '../coding/learnings-index.service';
 import { findUngroundedIdArgs } from '../coding/tool-preflight';
 

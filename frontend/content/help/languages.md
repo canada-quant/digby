@@ -46,7 +46,7 @@ you. That way the chat agent knows to answer in French.
 | Where | What |
 | --- | --- |
 | `user_preferences.locale` | `''` = never chosen, `en-CA` or `fr-CA`. Migration `20261121100000_user_preferences_locale`. |
-| `GET/PUT /api/crossmodel/preferences` | `locale` is read and written with the other preferences. Anything other than `en-CA` or `fr-CA` is refused with a 400. |
+| `GET/PUT /api/digby/preferences` | `locale` is read and written with the other preferences. Anything other than `en-CA` or `fr-CA` is refused with a 400. |
 | `digby_locale` cookie | One year, `SameSite=Lax`. Read by the server render. |
 | `<html lang>` | Follows the active language. |
 | Chat system prompt | For `fr-CA`, one line: reply in French unless the user writes in another language (`backend/src/modules/digby/chat-agent/reply-language.ts`). |
@@ -91,7 +91,7 @@ await setLocale('fr-CA', { persist: true });  // saves the preference, sets the 
 const t = await getT('nav');
 ```
 
-The app's own layouts mount the provider: `app/crossmodel/layout.tsx` (the
+The app's own layouts mount the provider: `app/digby/layout.tsx` (the
 whole app, and it syncs the saved preference), `app/login/layout.tsx` and
 `app/verify-email/layout.tsx`. They call
 `getRequestI18n([...namespaces])`, which always adds `common` and `dates`.
@@ -150,7 +150,7 @@ layout passes an explicit list.
    `NamespaceTranslation<typeof en>` and collected in an `index.ts` typed
    `CatalogTranslation`. Register it in `messages.ts` `catalogFor`.
 4. Backend: add it to `SUPPORTED_UI_LOCALES` in
-   `backend/src/modules/crossmodel/ui-locale.ts`. If the agent should answer in
+   `backend/src/modules/digby/ui-locale.ts`. If the agent should answer in
    it, extend `replyLanguageLine` in `chat-agent/reply-language.ts`.
 5. Extend `catalog-parity.test.ts` with the new locale and any typography rules
    it has.
@@ -190,8 +190,8 @@ layout passes an explicit list.
 | No hard-coded JSX copy in fully converted files | `lib/i18n/no-hardcoded-jsx-text.test.ts` |
 | Negotiation order and tag mapping | `lib/i18n/negotiate.test.ts` |
 | Interpolation, plurals, `useT` and `Intl` formatting | `lib/i18n/translate.test.tsx` |
-| The pickers save the preference; the provider syncs it and sets `<html lang>` | `app/crossmodel/account/LanguageSection.test.tsx` |
-| The API accepts only supported locales | `backend/src/modules/crossmodel/crossmodel.controller.preferences-locale.sec8.test.ts` |
+| The pickers save the preference; the provider syncs it and sets `<html lang>` | `app/digby/account/LanguageSection.test.tsx` |
+| The API accepts only supported locales | `backend/src/modules/digby/digby.controller.preferences-locale.sec8.test.ts` |
 | The system-prompt language line | `backend/src/modules/digby/chat-agent/reply-language.sec8.test.ts` |
 
 **The pseudo-locale (`en-XA`)** turns every catalog string into accented,

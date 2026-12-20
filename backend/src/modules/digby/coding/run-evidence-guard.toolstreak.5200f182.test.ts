@@ -56,7 +56,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockGetValidToken: jest.Mock = jest.fn(async () => 'tok');
-jest.mock('../../crossmodel/github/token-manager', () => ({
+jest.mock('../github/token-manager', () => ({
   __esModule: true,
   getValidToken: (...a: any[]) => mockGetValidToken(...a),
 }));
@@ -259,11 +259,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -342,7 +342,7 @@ let WT = '';
 // The incident file's basename (prod probe: seq 230/232 hit
 // model-endpoints.routes.ts, seq 234 the controller) — replayed on a scratch
 // worktree whose content mirrors the lane's file state at each step.
-const ROUTES = 'backend/src/modules/crossmodel/model-endpoints/model-endpoints.routes.ts';
+const ROUTES = 'backend/src/modules/digby/model-endpoints/model-endpoints.routes.ts';
 
 const mkCtx = (): ToolContext => ({
   worktree: WT, sessionId: 'sess-b247f2d4', userId: 'u1', permissionMode: 'auto',

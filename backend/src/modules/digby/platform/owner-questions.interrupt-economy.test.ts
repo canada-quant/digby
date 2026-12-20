@@ -39,7 +39,7 @@ jest.mock('../../../utils/logger', () => ({
 const mockStore = new Map<string, { value: any; createdAt: Date }>();
 const mockStoreState = { fail: false };
 const mockStoreKey = (ns: string[], key: string) => `${ns.join(':')}|${key}`;
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: async (ns: string[], key: string) => {
     if (mockStoreState.fail) throw new Error('store down');
@@ -81,7 +81,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 }));
 
 const mockTelegramSendMessage: jest.Mock = jest.fn(async () => true);
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: (...a: any[]) => mockTelegramSendMessage(...a),

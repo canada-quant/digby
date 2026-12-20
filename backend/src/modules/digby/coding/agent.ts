@@ -16,8 +16,8 @@ import * as path from 'path';
 import logger from '../../../utils/logger';
 import { traceToolCall } from '../../../utils/telemetry/telemetry';
 import { resolveLivePermissionMode } from './live-permission-mode';
-import { ToolCache, TOOL_DEFINITIONS, inlineGeneratedPath } from '../../crossmodel/tool-executor';
-import { stripToolCallMarkup, looksLikeAttemptedToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures, hasAsciiXmlToolCall } from '../../crossmodel/sanitize-model-output';
+import { ToolCache, TOOL_DEFINITIONS, inlineGeneratedPath } from '../tool-executor';
+import { stripToolCallMarkup, looksLikeAttemptedToolCall, countAsciiXmlToolCalls, asciiXmlToolCallSignatures, hasAsciiXmlToolCall } from '../sanitize-model-output';
 import { detectSoftToolError } from './tool-error-detect';
 import { ToolLoopHygieneTracker } from './tool-loop-hygiene';
 import {
@@ -69,7 +69,7 @@ import {
 } from './delegation';
 import { isProviderQuotaRejection } from './provider-quota';
 import { workerSeatFailureReason, helperSeatFallbackDisabled, helperSeatAttributionLine, HelperSeatFallback, HELPER_SEAT_ROLE, leadSeatFallbackDisabled, leadSeatConnectionFailure, leadSeatHttpFailure, pickLeadFallback, LEAD_SEAT_ROLE, orderFallbackCandidates } from './helper-seat';
-import type { ModelRoleKey } from '../../crossmodel/model-endpoints/model-roles.service';
+import type { ModelRoleKey } from '../model-endpoints/model-roles.service';
 import { noteProviderRejection, providerCooldownUntil, PROVIDER_COOLDOWN_WINDOW_MS, PROVIDER_COOLDOWN_MS } from './provider-cooldown';
 import { providerToolLimitDetail, learnToolLimit, toolLimitKey, trimToolsToLimit, toolTrimSystemNote } from './provider-limits';
 import { registerRunToolSchemas } from './run-tools-registry';
@@ -83,15 +83,15 @@ import {
   laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery, type ToolGroupId,
 } from './tool-groups';
 // CHAT-11: an assistant's tool narrowing (pure leaf over the tool-name leaves).
-import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../../crossmodel/assistants/assistant-tools';
+import { assistantAllowsTool, narrowToolSchemasForAssistant } from '../assistants/assistant-tools';
 // CHAT-14: the shared-safe tool policy of a run a participant started in a shared chat (pure leaf).
-import { sharedPolicyAllowsTool, sharedPolicyKeepsGroup, sharedToolRefusal, type SharedToolPolicy } from '../../crossmodel/shared-chats/shared-tools';
+import { sharedPolicyAllowsTool, sharedPolicyKeepsGroup, sharedToolRefusal, type SharedToolPolicy } from '../shared-chats/shared-tools';
 // CHAT-15: the note tools' schemas (pure leaf); the executor is imported lazily at dispatch.
-import { NOTE_TOOL_NAMES, NOTE_TOOL_SCHEMAS, isNoteToolName } from '../../crossmodel/notes/note-tool-schemas';
+import { NOTE_TOOL_NAMES, NOTE_TOOL_SCHEMAS, isNoteToolName } from '../notes/note-tool-schemas';
 // SUP-6: a team member's per-app identity policy (tool list + execution routing; executors imported lazily).
-import { narrowToolSchemasForTeamIdentity, routeTeamIdentityCall, teamIdentityAllowsTool, type TeamIdentityPolicy } from '../../crossmodel/named-agents/team/team-identity';
+import { narrowToolSchemasForTeamIdentity, routeTeamIdentityCall, teamIdentityAllowsTool, type TeamIdentityPolicy } from '../named-agents/team/team-identity';
 // AGT-8: search_work_files' schema (pure leaf); the executor is imported lazily at dispatch.
-import { WORK_FILES_TOOL_NAMES, WORK_FILES_TOOL_SCHEMAS, isWorkFilesToolName } from '../../crossmodel/work-sync/work-files-tool-schema';
+import { WORK_FILES_TOOL_NAMES, WORK_FILES_TOOL_SCHEMAS, isWorkFilesToolName } from '../work-sync/work-files-tool-schema';
 // build 2026-10-08 A2 (tool diet): the guest subset + progressive disclosure on human chat turns.
 import {
   TOOL_DIET_METRIC, guestToolSubsetDisabled, guestToolSubset, isGuestSession, chatToolGroupsDisabled, toolDietConfig,
@@ -127,8 +127,8 @@ import { severedStreamVerdict, severedStreamMeta, noteReemit, beginTurn, type Re
 import { newApprovalId, awaitApproval } from './approval-registry';
 import { newQuestionId, awaitAnswer, QUESTION_TIMEOUT_MS } from './question-registry';
 import { stableStringify } from './pending-durable';
-import { publishConfirmPending, clearConfirmPending } from '../../crossmodel/confirm-pending';
-import { notifyWebPushLazy } from '../../crossmodel/push/web-push-notify';
+import { publishConfirmPending, clearConfirmPending } from '../confirm-pending';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 import {
   getUserCodingMemory, getProjectMemory, getSessionMemory, formatCodingMemoryBlock,
 } from './coding-memory.service';
@@ -172,7 +172,7 @@ import {
   isSupervisorOnlyRefusal, supervisorOnlyPermaAfter,
 } from './tool-scope';
 import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
-import { getValidToken } from '../../crossmodel/github/token-manager';
+import { getValidToken } from '../github/token-manager';
 import { isContainerMode, noteSessionContainerIdentity } from './container.service';
 // ENG-11: every workspace operation (exec, interactive processes, the isolated
 // target's lifecycle) goes through the run's Workspace — the built-in docker
@@ -200,17 +200,17 @@ import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, exe
 import { githubFileReadToolDisabled, INTEGRATION_WRITE_TOOL_NAMES } from './integration-tool-schema';
 import { microsoftGraphToolsEnabled } from './integration-tool-schema'; // AGT-3: the Microsoft 365 prompt line rides the same on/off as the tools
 // SUP-1: the user's approval rules (allow / ask / hand-off + custom rules + the public-post content check) at the write seams.
-import { gateIntegrationWrite, evaluateActionRules, buildHandoffEnvelope, isMachineRun } from '../../crossmodel/action-rules/action-gate';
-import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../../crossmodel/user-mcp/user-mcp-tools';
-import type { UserMcpRunTools } from '../../crossmodel/user-mcp/user-mcp.service';
-import { isSkillToolName } from '../../crossmodel/skills/skill-tool-names';
-import type { RunSkills } from '../../crossmodel/skills/run-skills';
+import { gateIntegrationWrite, evaluateActionRules, buildHandoffEnvelope, isMachineRun } from '../action-rules/action-gate';
+import { isUserMcpToolName, userMcpDisabled, textMentionsUserMcpServer } from '../user-mcp/user-mcp-tools';
+import type { UserMcpRunTools } from '../user-mcp/user-mcp.service';
+import { isSkillToolName } from '../skills/skill-tool-names';
+import type { RunSkills } from '../skills/run-skills';
 // ENG-9 instance plugins: two pure leaves (no I/O); the loader is imported lazily, only when DIGBY_PLUGINS_DIR is set.
-import { pluginsConfigured } from '../../crossmodel/plugins/plugins-env';
-import { isPluginToolName } from '../../crossmodel/plugins/plugin-tool-names';
-import type { RunPlugins } from '../../crossmodel/plugins/run-plugins';
-import type { HookContextBase } from '../../crossmodel/plugins/plugin-hooks';
-import { validateToolArgs } from '../../crossmodel/plugins/tool-args-validate';
+import { pluginsConfigured } from '../plugins/plugins-env';
+import { isPluginToolName } from '../plugins/plugin-tool-names';
+import type { RunPlugins } from '../plugins/run-plugins';
+import type { HookContextBase } from '../plugins/plugin-hooks';
+import { validateToolArgs } from '../plugins/tool-args-validate';
 // NOTE: imported up here (not further down) because CHAT_ORCH_TOOLS below reads
 // CHAT_PROFILE_PLATFORM_TOOLS at MODULE SCOPE — the import must precede that use.
 import { AgentProfile, CODING_PROFILE, CHAT_PROFILE_PLATFORM_TOOLS, chatContextCharBudget, chatContextModelSizedDisabled, codingContextCharBudget, codingContextModelSizedDisabled, type CodingContextBudget } from './agent-profiles';
@@ -2000,7 +2000,7 @@ async function runToolUntraced(
   // CHAT-14's shared-safe allowlist above, which already leaves these tools
   // out — a second wall: a participant's turn never writes a note).
   if (isNoteToolName(tc.name)) {
-    const { executeNoteTool } = await import('../../crossmodel/notes/note-tools');
+    const { executeNoteTool } = await import('../notes/note-tools');
     return executeNoteTool({
       userId: ctx.userId, sessionId: ctx.sessionId, userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered,
       permissionMode: ctx.permissionMode, runId: ctx.runId ?? null, sharedToolPolicy: ctx.sharedToolPolicy ?? null,
@@ -2010,7 +2010,7 @@ async function runToolUntraced(
   // (the run's user, a shared-chat participant, a team agent's requester —
   // never an owner standing in for them) and applies the posture.
   if (isWorkFilesToolName(tc.name)) {
-    const { executeWorkFilesTool } = await import('../../crossmodel/work-sync/work-files-tool');
+    const { executeWorkFilesTool } = await import('../work-sync/work-files-tool');
     return executeWorkFilesTool({
       userId: ctx.userId, sessionId: ctx.sessionId, requesterUserId: ctx.requesterUserId ?? null,
       sharedToolPolicy: ctx.sharedToolPolicy ?? null, teamIdentity: ctx.teamIdentity ?? null, machineTriggered: ctx.machineTriggered, userTurnAt: ctx.userTurnAt,
@@ -2329,7 +2329,7 @@ async function agentLoopBody(
   const repoContext = divergenceNotice ? `${repoContextBase}\n\n${divergenceNotice}` : repoContextBase;
   // Memory/Context Phase 2: surface Chat project decisions + approved procedural learnings into Coding sessions (fail-open).
   const chatDecisionsBridge = profile.workspaceTools && input.userId
-    ? await import('../../crossmodel/memory/unified-context-bridge')
+    ? await import('../memory/unified-context-bridge')
       .then((m) => m.buildChatDecisionsBridgeForCoding({ userId: input.userId, projectId: input.projectId }))
       .catch(() => '')
     : '';
@@ -2484,7 +2484,7 @@ async function agentLoopBody(
   if (tools.some(t => t.function.name === 'run_python')) {
     let offered = false;
     try {
-      const { codeInterpreterOffer } = await import('../../crossmodel/code-interpreter');
+      const { codeInterpreterOffer } = await import('../code-interpreter');
       offered = (await codeInterpreterOffer({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true })).offered;
     } catch { offered = false; }
     if (!offered) tools = tools.filter(t => t.function.name !== 'run_python');
@@ -2509,7 +2509,7 @@ async function agentLoopBody(
   let userMcp: UserMcpRunTools | null = null;
   if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
     try {
-      const { loadUserMcpRunTools } = await import('../../crossmodel/user-mcp/user-mcp.service');
+      const { loadUserMcpRunTools } = await import('../user-mcp/user-mcp.service');
       userMcp = await loadUserMcpRunTools(input.userId, { machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt });
     } catch (err: any) {
       logger.warn(`coding agent: user MCP tools unavailable this run (non-fatal): ${err?.message || err}`);
@@ -2544,7 +2544,7 @@ async function agentLoopBody(
   let runSkills: RunSkills | null = null;
   if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
     try {
-      const { loadRunSkills } = await import('../../crossmodel/skills/run-skills');
+      const { loadRunSkills } = await import('../skills/run-skills');
       runSkills = await loadRunSkills({
         userId: input.userId,
         worktree: profile.workspaceTools ? input.worktree : null,
@@ -2582,7 +2582,7 @@ async function agentLoopBody(
   let runPlugins: RunPlugins | null = null;
   if (pluginsConfigured()) {
     try {
-      const { loadRunPlugins } = await import('../../crossmodel/plugins/run-plugins');
+      const { loadRunPlugins } = await import('../plugins/run-plugins');
       runPlugins = await loadRunPlugins({
         withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'plugins'),
         machine: input.machineTriggered === true || !input.userTurnAt,
@@ -2606,7 +2606,7 @@ async function agentLoopBody(
   if (tools.some(t => isNoteToolName(t.function.name))) {
     let offered = false;
     try {
-      const { notesToolsOffered } = await import('../../crossmodel/notes/note-tools');
+      const { notesToolsOffered } = await import('../notes/note-tools');
       offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
     } catch { offered = false; }
     if (!offered) tools = tools.filter(t => !isNoteToolName(t.function.name));
@@ -2617,7 +2617,7 @@ async function agentLoopBody(
   if (tools.some(t => isWorkFilesToolName(t.function.name))) {
     let offered = false;
     try {
-      const { workFilesToolOffered } = await import('../../crossmodel/work-sync/work-files-tool');
+      const { workFilesToolOffered } = await import('../work-sync/work-files-tool');
       offered = await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
     } catch { offered = false; }
     if (!offered) tools = tools.filter(t => !isWorkFilesToolName(t.function.name));
@@ -5481,7 +5481,7 @@ async function agentLoopBody(
             // on the FIRST sticky fallback of the run.
             const firstBillingThisRun = sticky && (!leadSeatFallback || leadSeatFallback.reason !== 'billing');
             if (firstBillingThisRun) {
-              void import('../../crossmodel/feedback/feedback.service')
+              void import('../feedback/feedback.service')
                 .then((m) => m.fileFeedbackTicket({
                   userId: input.userId,
                   type: 'mishap',
@@ -5741,7 +5741,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = turn.errorStatus;
           modelErrorKind = 'billing';
-          void import('../../crossmodel/feedback/feedback.service')
+          void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
               type: 'mishap',
@@ -5807,7 +5807,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = turn.errorStatus ?? 401;
           modelErrorKind = 'auth';
-          void import('../../crossmodel/feedback/feedback.service')
+          void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
               type: 'mishap',
@@ -5917,7 +5917,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = 400;
           modelErrorKind = 'capability';
-          void import('../../crossmodel/feedback/feedback.service')
+          void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
               type: 'mishap',

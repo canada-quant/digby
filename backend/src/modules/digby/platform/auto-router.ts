@@ -16,7 +16,7 @@
  * when the signal is ambiguous.
  */
 
-import type { RoutableLevel } from '../../crossmodel/types';
+import type { RoutableLevel } from '../types';
 
 export interface AutoRouteInput {
   content: string;

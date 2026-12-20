@@ -14,7 +14,7 @@
  * its own suite (seat-content-filter.46e12ad6.test.ts).
  */
 const storeRows = new Map<string, Record<string, unknown>>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (_ns: string[], key: string) => storeRows.get(key) ?? null),
   storePut: jest.fn(async (_ns: string[], key: string, value: Record<string, unknown>) => { storeRows.set(key, value); }),

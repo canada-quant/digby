@@ -162,7 +162,7 @@ async function freeStamp(chatId: string, id: string, desired: Date): Promise<Dat
 export async function cancelQueuedUserMessage(chatId: string, userId: string, id: string): Promise<QueueControlResult> {
   const { row, refusal } = await loadControllable(chatId, userId, id);
   if (!row) return { ok: false, refusal, queue: await listUserQueue(chatId, userId) };
-  // The daily Council slot is reserved at ENQUEUE time (crossmodel.controller),
+  // The daily Council slot is reserved at ENQUEUE time (digby.controller),
   // so deleting the row without giving it back would spend one of the person's
   // deep-research runs on an answer that never happens. Refund before the row
   // disappears — a refund that fails only costs the slot, which is the status
@@ -170,7 +170,7 @@ export async function cancelQueuedUserMessage(chatId: string, userId: string, id
   const mode = (row as { mode?: string | null }).mode ?? null;
   await prisma.pendingChatMessage.delete({ where: { id: row.id } });
   if (mode === 'deep_research' || mode === 'deep_research_all') {
-    const { refundDeepResearchQuota } = await import('../../crossmodel/rate-limit.service');
+    const { refundDeepResearchQuota } = await import('../rate-limit.service');
     await refundDeepResearchQuota(userId).catch(() => {});
   }
   // The staged uploads keep their (extended) TTL and lapse on their own — the

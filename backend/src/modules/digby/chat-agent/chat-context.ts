@@ -21,35 +21,35 @@ import logger from '../../../utils/logger';
 import {
   INTEGRATION_STATUS_CACHE_KEY,
   INTEGRATION_STATUS_CACHE_TTL,
-} from '../../crossmodel/langgraph/integration-status-cache';
-import contextService from '../../crossmodel/context.service';
+} from '../langgraph/integration-status-cache';
+import contextService from '../context.service';
 import { localizeIdentityHost } from '../platform/instance-identity';
-import { retrieveChunks, retrieveGlobalChunks, retrieveDocumentChunks, buildContextBlock, buildCrossProjectBlock, RetrievedChunk, type EmbeddingProvider } from '../../crossmodel/rag.service';
+import { retrieveChunks, retrieveGlobalChunks, retrieveDocumentChunks, buildContextBlock, buildCrossProjectBlock, RetrievedChunk, type EmbeddingProvider } from '../rag.service';
 // CHAT-11 (public 49c6a94): an assistant's standing instructions (pure leaf — no database chain).
-import { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions, type AssistantPromptFacts } from '../../crossmodel/assistants/assistant-prompt';
+import { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions, type AssistantPromptFacts } from '../assistants/assistant-prompt';
 import { foldersInheritanceOn, getEffectiveSystemPrompt, getRagScopeFolderIds } from '../platform/folder-inheritance';
 import { isLayeredPrompt, layerMarker } from '../platform/prompt-layers';
 import { BRIEF_HEADING } from '../platform/project-brief.model';
-import { getEnrichedContext, getProjectSettings } from '../../crossmodel/langgraph/memory.graph';
-import { memSearchProjectsBlended, type MemHit, type MemBlendedHit, type MemScope } from '../../crossmodel/memory/unified-memory.service';
-import { ownsAllProjects } from '../../crossmodel/memory/memory-access';
+import { getEnrichedContext, getProjectSettings } from '../langgraph/memory.graph';
+import { memSearchProjectsBlended, type MemHit, type MemBlendedHit, type MemScope } from '../memory/unified-memory.service';
+import { ownsAllProjects } from '../memory/memory-access';
 import { enrichFollowUpReference as pureEnrichFollowUpReference } from './followup-enrichment';
 import { fleetNoticeBlockFor } from '../platform/fleet-notice';
 import { userSpaceChatIsolated, userSpaceIsolationDisabled } from '../platform/user-space.service';
 import { buildDateTimeBlock, dualTimestampRule } from './datetime-block';
 import { buildChatUploadsBlock } from './chat-uploads-block';
 // SEC-8 (public #118): the user's UI language → one reply-language line (fr-CA only).
-import { loadUserUiLocale } from '../../crossmodel/ui-locale';
+import { loadUserUiLocale } from '../ui-locale';
 import { replyLanguageLine } from './reply-language';
 // CHAT-15: the notes the user attached to this chat (bounded, framed as the user's own notes).
-import { attachedNotesBlockFor } from '../../crossmodel/notes/notes-context';
+import { attachedNotesBlockFor } from '../notes/notes-context';
 import { listShellCredentialNames } from '../coding/credentials.service';
 // Connector catalogue port (public 2c1308d / #129, AGT-7): the routing note for apps WITHOUT a connector.
-import { connectorFallbackNoteFor } from '../../crossmodel/connectors/connector-fallback';
+import { connectorFallbackNoteFor } from '../connectors/connector-fallback';
 // Self-host setup hardening (2026-10-20): instance-level configuration truth (pure leaf).
 import { integrationsMissingOnInstance, webSearchMissingOnInstance, WEB_SEARCH_UNCONFIGURED_IDENTITY_NOTE } from '../platform/instance-setup';
 // CHAT-14 (public dfff91c / PR #123): shared conversations — attribution + the participant-turn memory scope.
-import { isParticipantTurn, renderSharedConversationBlock, attributeSharedHistory, loadHistoryAuthors, historyNameResolver, type SharedTurn } from '../../crossmodel/shared-chats/shared-turn';
+import { isParticipantTurn, renderSharedConversationBlock, attributeSharedHistory, loadHistoryAuthors, historyNameResolver, type SharedTurn } from '../shared-chats/shared-turn';
 // Memory/Context Phase 1: model-window-adaptive history, trivial-ack fast-path, KV-cache context split.
 import { isTrivialAckMessage, buildCacheTieredContext, truncateAssistantHistoryWithCaps, detectTopicShift, isActiveSessionHistory } from './adaptive-context';
 
@@ -472,7 +472,7 @@ export async function buildIntegrationStatusBlock(userId: string | null): Promis
         ? await (prisma as any).microsoftOAuthToken.findUnique({ where: { userId }, select: { email: true, disabledFeatures: true, scopes: true } }).catch(() => null)
         : null;
       if (msRow) {
-        const { microsoftFeatureView } = await import('../../crossmodel/microsoft/microsoft-scopes');
+        const { microsoftFeatureView } = await import('../microsoft/microsoft-scopes');
         const on = microsoftFeatureView(msRow.scopes ?? [], msRow.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.label);
         lines.push(`• Microsoft 365: ✅ CONNECTED${msRow.email ? ` — ${msRow.email}` : ''} — ${on.length ? on.join(', ') : 'no feature switched on (the user turns them on in Account → Integrations → Microsoft 365)'}`);
       } else if (msConfigured) {
@@ -1696,7 +1696,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
         : (resolvedScope ? resolvedScope.crossProjectMemory : true);
       const [bridgeRes, tocRes, graphRes] = await Promise.all([
         !multiMemberProjectIsolated
-          ? import('../../crossmodel/memory/unified-context-bridge')
+          ? import('../memory/unified-context-bridge')
               .then((m) => m.buildUnifiedChatBridgeBlock({
                 userId,
                 projectId,
@@ -1707,7 +1707,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
               }))
               .catch(() => '')
           : Promise.resolve(''),
-        import('../../crossmodel/memory/memory-toc.service')
+        import('../memory/memory-toc.service')
           .then((m) => m.buildMemoryTocBlock({
             userId,
             projectId,
@@ -1718,7 +1718,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
           }))
           .catch(() => ''),
         !trivialAck && !multiMemberProjectIsolated
-          ? import('../../crossmodel/memory/knowledge-graph.service')
+          ? import('../memory/knowledge-graph.service')
               .then((m) => m.recallGraphContextForTurn({
                 userId,
                 query: args.retrievalMessage || message,

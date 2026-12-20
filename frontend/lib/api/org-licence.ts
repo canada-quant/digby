@@ -1,7 +1,7 @@
 /**
  * Per-organization LICENCE client (Phase 3 Enterprise, todo 63514e72).
  *
- * Mirrors `backend/src/modules/crossmodel/org/licence.routes.ts`:
+ * Mirrors `backend/src/modules/digby/org/licence.routes.ts`:
  *
  *   GET    /digby/orgs/:orgId/licence                     summary (licence:read)
  *   GET    /digby/orgs/:orgId/licence/entitlements        held vs known (licence:read)

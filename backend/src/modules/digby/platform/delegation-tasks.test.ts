@@ -401,7 +401,7 @@ describe('delegation ledger — replays (shadow writes)', () => {
     await flush();
     const card = (child: string) => ({
       taskId: `session:${child}`, chatId: 'chat-h', childChatId: child, kind: 'session', status: 'done', title: 'Deck', resultMessageId: 'msg-9',
-      artifacts: [{ name: 'deck.pdf', url: '/api/crossmodel/files/dh_1/download', kind: 'file', bytes: 10 }, { name: 'PR #12', url: 'https://github.com/o/r/pull/12', kind: 'pr' }],
+      artifacts: [{ name: 'deck.pdf', url: '/api/digby/files/dh_1/download', kind: 'file', bytes: 10 }, { name: 'PR #12', url: 'https://github.com/o/r/pull/12', kind: 'pr' }],
     });
     noteTaskCardLifecycle('chat-h', card('kid-1'));
     noteTaskCardLifecycle('chat-h', card('kid-2'));
@@ -409,7 +409,7 @@ describe('delegation ledger — replays (shadow writes)', () => {
     for (const kid of ['kid-1', 'kid-2']) {
       const t = task((r) => r.childChatId === kid);
       expect(t.state).toBe('completed');
-      expect(t.artifacts.map((a: any) => a.ref)).toEqual(['/api/crossmodel/files/dh_1/download', 'https://github.com/o/r/pull/12']);
+      expect(t.artifacts.map((a: any) => a.ref)).toEqual(['/api/digby/files/dh_1/download', 'https://github.com/o/r/pull/12']);
     }
     expect(task((r) => r.childChatId === 'kid-1').resultRef).toBe('msg-9');
   });

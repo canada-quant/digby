@@ -24,7 +24,7 @@
  *      bounded TOTAL time, never throws, never blocks the delete.
  *   4. CALL SITES (source pins): every delete path calls the guard before its
  *      rows go. Behaviour at each path is pinned in its own suite
- *      (crossmodel.service.test.ts, platform/platform.service.test.ts,
+ *      (digby.service.test.ts, platform/platform.service.test.ts,
  *      coding-data.service.test.ts, coding.controller.delete-guard.test.ts).
  */
 
@@ -91,7 +91,7 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 const mockGenerateTitle: jest.Mock = jest.fn(async () => 'Generated Title');
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: (...args: any[]) => mockGenerateTitle(...args) },
 }));
@@ -119,7 +119,7 @@ jest.mock('./workspace.service', () => ({
   isWorkspaceVolumeOwner: (...args: any[]) => mockIsWorkspaceVolumeOwner(...args),
 }));
 jest.mock('./scaffolding.service', () => ({ ensureProjectDocs: jest.fn(async () => ({})) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getValidToken: jest.fn(async () => 'tok') }));
+jest.mock('../github/token-manager', () => ({ getValidToken: jest.fn(async () => 'tok') }));
 jest.mock('fs/promises', () => ({ access: jest.fn(async () => undefined), stat: jest.fn(async () => undefined) }));
 const mockEnsureProvisioned: jest.Mock = jest.fn(async () => '/repos/p1.git');
 jest.mock('./project-workspace.service', () => ({
@@ -190,7 +190,7 @@ jest.mock('./run-receipts.service', () => ({
 }));
 
 const mockFileFeedbackTicket: jest.Mock = jest.fn(async () => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   fileFeedbackTicket: (...a: any[]) => mockFileFeedbackTicket(...a),
 }));
@@ -239,7 +239,7 @@ jest.mock('../platform/owner-directive-fanout', () => ({
 }));
 
 const mockUpdateContextAsync: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   updateContextAsync: (...a: any[]) => mockUpdateContextAsync(...a),
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -328,7 +328,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import logger from '../../../utils/logger';
 
-const crossmodelSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'crossmodel', 'crossmodel.service.ts'), 'utf8');
+const crossmodelSrc = fs.readFileSync(path.join(__dirname, '..', 'digby.service.ts'), 'utf8');
 const platformSrc = fs.readFileSync(path.join(__dirname, '..', 'platform', 'platform.service.ts'), 'utf8');
 const codingDataSrc = fs.readFileSync(path.join(__dirname, 'coding-data.service.ts'), 'utf8');
 const codingControllerSrc = fs.readFileSync(path.join(__dirname, 'coding.controller.ts'), 'utf8');
@@ -570,7 +570,7 @@ describe('3. guard: run-delete-guard.cancelActiveRunsBeforeChatDelete', () => {
 });
 
 describe('4. every delete path calls the guard before its rows go (source pins)', () => {
-  it('crossmodel.service deleteChat: guard before the coding-state cleanup and the satellite delete', () => {
+  it('digby.service deleteChat: guard before the coding-state cleanup and the satellite delete', () => {
     const guardAt = crossmodelSrc.indexOf('cancelActiveRunsBeforeChatDelete([chatId])');
     const cleanupAt = crossmodelSrc.indexOf('stopSessionContainer(chatId)');
     const satelliteAt = crossmodelSrc.indexOf('chatCodingState.delete({ where: { id: chatId } })');

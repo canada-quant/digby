@@ -23,7 +23,7 @@ const mockMemDeleteRefs: jest.Mock = jest.fn(async () => 0);
 const mockMemStore: jest.Mock = jest.fn(async (_s: any, _src: any, items: any[]) => items.length);
 const mockMemReplaceRef: jest.Mock = jest.fn(async (_s: any, _src: any, _ref: any, items: any[]) => items.length);
 const mockMemClear: jest.Mock = jest.fn(async () => {});
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: (...a: any[]) => mockMemReplaceRef(...a),
   memSearch: jest.fn(async () => []),

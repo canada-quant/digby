@@ -40,8 +40,8 @@
 
 import * as crypto from 'crypto';
 import prisma from '../../../config/database';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
-import { memReplaceRef, type MemScope } from '../../crossmodel/memory/unified-memory.service';
+import { storeGet, storePut } from '../memory/context-store';
+import { memReplaceRef, type MemScope } from '../memory/unified-memory.service';
 import { utilityChat } from '../../../utils/utility-llm';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';

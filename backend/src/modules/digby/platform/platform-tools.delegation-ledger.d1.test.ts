@@ -15,7 +15,7 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
 jest.mock('../coding/coding-retrieval.service', () => ({
   __esModule: true, searchMemory: jest.fn(async () => []), storeFindings: jest.fn(async () => 0), clearSessionMemory: jest.fn(async () => {}),
 }));
@@ -39,7 +39,7 @@ const svc = {
   scheduleChatRun: jest.fn(), listSchedules: jest.fn(), cancelSchedule: jest.fn(),
 };
 jest.mock('./platform.service', () => ({ __esModule: true, ...svc }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(), listFeedbackTickets: jest.fn(), updateFeedbackTicket: jest.fn(), isAdminUser: jest.fn(),

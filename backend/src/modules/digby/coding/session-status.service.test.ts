@@ -279,8 +279,8 @@ describe('renderSessionStatus — ledger in, plain language out', () => {
       runId: 'run-1', sessionId: S1, targetChatId: 'parent-1', parentChatId: 'parent-1',
       postedAt: new Date(NOW.getTime() - 5 * 60_000).toISOString(), resultMessageId: 'msg-9',
       artifacts: [
-        { name: 'deck/accelerator-dgx-b300-deck.pdf', bytes: 1000, url: '/api/crossmodel/files/f1/download', kind: 'file' },
-        { name: 'deck/accelerator-dgx-b300-deck.pptx', bytes: 2000, url: '/api/crossmodel/files/f2/download', kind: 'file' },
+        { name: 'deck/accelerator-dgx-b300-deck.pdf', bytes: 1000, url: '/api/digby/files/f1/download', kind: 'file' },
+        { name: 'deck/accelerator-dgx-b300-deck.pptx', bytes: 2000, url: '/api/digby/files/f2/download', kind: 'file' },
         { name: 'PR #12', bytes: 0, url: 'https://github.com/o/r/pull/12', kind: 'pr' },
       ],
       files: 2, prs: 1, canvases: 0, bytes: 3000, skippedTooLarge: 0, truncated: 0,

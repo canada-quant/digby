@@ -63,7 +63,7 @@ const mockStoreDelete = jest.fn(async (ns: string[], key: string) => { _mockStor
 const mockStoreListNamespace = jest.fn(async () => {
   throw new Error('a resume must never enumerate the spill namespace — the ASC-ordered list cap would drop the newest rows');
 });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => (mockStoreGet as any)(...a),
   storeGetMany: (...a: any[]) => (mockStoreGetMany as any)(...a),

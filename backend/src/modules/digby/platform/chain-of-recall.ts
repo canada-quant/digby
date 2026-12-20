@@ -87,7 +87,7 @@ export function chainOfRecallMode(env: NodeJS.ProcessEnv | Record<string, string
  * count, because the wake block and the read envelopes are char-budgeted and a
  * multi-line chain would be the first thing a later cap cut. Pure.
  */
-import { stripPgUnsafe } from '../../crossmodel/memory/text-utils';
+import { stripPgUnsafe } from '../memory/text-utils';
 
 const VALID_HOP_KINDS: ReadonlySet<string> = new Set(['run', 'goal', 'todo', 'receipt', 'chat', 'schedule']);
 

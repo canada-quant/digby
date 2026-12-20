@@ -41,7 +41,7 @@ jest.mock('./decision-gate', () => ({
   recordDecisionOutcome: (d: unknown, ...rest: any[]) => { if (d) mockRecord(d, ...rest); },
 }));
 jest.mock('./supervisor.service', () => ({ __esModule: true, classifySupervisorNote: () => 'supervisor_noop' }));
-jest.mock('../../crossmodel/fleet/project-status.service', () => ({ __esModule: true, getLatestProjectStatus: jest.fn(async () => null) }));
+jest.mock('../fleet/project-status.service', () => ({ __esModule: true, getLatestProjectStatus: jest.fn(async () => null) }));
 
 import {
   preTriageSweepFiring, setSweepControlSampler, drawSweepControl, sweepControlSampleRate, SWEEP_TRIAGE_CONTROL_SAMPLE_DEFAULT_N,

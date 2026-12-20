@@ -117,7 +117,7 @@ export const RFB_PIXEL_FORMAT = {
 
 /**
  * Payload ceiling of ONE relay frame, MIRRORING `RELAY_MAX_FRAME_BYTES` in
- * `backend/src/modules/crossmodel/imessage/relay-dataplane.ts`.
+ * `backend/src/modules/digby/imessage/relay-dataplane.ts`.
  *
  * The agent cannot import the backend's constant (it ships as a src-only
  * tarball with no backend in it), so the number is duplicated here and pinned

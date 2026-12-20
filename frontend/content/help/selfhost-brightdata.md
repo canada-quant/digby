@@ -42,7 +42,7 @@ There are two places a key can live, and **the environment wins**.
 | Environment | `BRIGHTDATA_API_TOKEN` in `.env` | **First** — the admin store can never override it (`search-provider-config.ts:210-214`) |
 | Admin store | Admin → Settings → Web search | Second; used only when the env var is empty |
 
-- Env read: `backend/src/modules/crossmodel/brightdata-direct.ts:23` —
+- Env read: `backend/src/modules/digby/brightdata-direct.ts:23` —
   `const TOKEN = process.env.BRIGHTDATA_API_TOKEN;` with the zone from
   `BRIGHTDATA_WEB_UNLOCKER_ZONE` (default `web_unlocker1`).
 - Store read: one row `searchProviderConfig` for provider `brightdata`
@@ -136,7 +136,7 @@ A pre-flight failure also never blocks a search that could otherwise work:
 ## Egress guards (applies to every fetch the key enables)
 
 Both the web-pipe path and the PDF path share one implementation,
-`backend/src/modules/crossmodel/safe-fetch.ts`. What it refuses:
+`backend/src/modules/digby/safe-fetch.ts`. What it refuses:
 
 - non-`http(s)` schemes — `:73`; URLs carrying credentials — `:74`;
 - private hostnames (`localhost`, `.local`, `.internal`, `.localhost`) — `:79`;

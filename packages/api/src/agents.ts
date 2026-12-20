@@ -3,7 +3,7 @@
  * shows: the list, one agent, its activity feed, its proactive findings, hand
  * off work, pause / resume, and the counts-only widget summary.
  *
- * Backend: backend/src/modules/crossmodel/named-agents/named-agents.routes.ts,
+ * Backend: backend/src/modules/digby/named-agents/named-agents.routes.ts,
  * mounted at both /api and /api/digby; every route is owner-only (another
  * user's agent is a 404) and refuses a child account (403). These ride the
  * client's normal Bearer + refresh loop.

@@ -2,7 +2,7 @@
  * Path matchers + client keys for the path-scoped rate limiters in app.ts
  * (stream drops review, 2026-10-20).
  *
- * Every limiter mounts at app.use('/api/crossmodel', …) and SKIPS the requests
+ * Every limiter mounts at app.use('/api/digby', …) and SKIPS the requests
  * whose req.path is not its own. Express's default Router is non-strict and
  * case-insensitive: GET /stream/, /STREAM and /SESSION/<id>/Stream reach the
  * same handlers as /stream and /session/<id>/stream (probed on express 5.2.1:
@@ -28,8 +28,8 @@
  */
 
 import type { Request } from 'express';
-import { clientIpForHash } from '../modules/crossmodel/visitors/visitor.service';
-import { hashIp, normalizeIpForHash } from '../modules/crossmodel/visitors/ip-hash';
+import { clientIpForHash } from '../modules/digby/visitors/visitor.service';
+import { hashIp, normalizeIpForHash } from '../modules/digby/visitors/ip-hash';
 import { peelClientIp } from './client-ip';
 
 /** POST/GET /stream — the paid AI query endpoint. */

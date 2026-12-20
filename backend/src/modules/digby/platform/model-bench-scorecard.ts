@@ -533,7 +533,7 @@ export function clearModelBenchScorecardCache(): void { readCache = null; }
 export async function readModelBenchScorecard(opts: { fresh?: boolean } = {}): Promise<ModelBenchScorecard | null> {
   if (!opts.fresh && readCache && Date.now() - readCache.at < READ_CACHE_MS) return readCache.value;
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const raw = await storeGet<unknown>(MODEL_BENCH_STORE_NS, MODEL_BENCH_STORE_KEY);
     const value = raw ? normalizeScorecard(raw) : null;
     readCache = { at: Date.now(), value };

@@ -71,7 +71,7 @@ function previewPortBlocked(port: number): boolean {
 
 /** Cookie path so the browser sends the preview cookie on every sub-resource of THIS session's preview. */
 function cookiePath(id: string): string {
-  return `/api/crossmodel/coding/sessions/${id}/preview`;
+  return `/api/digby/coding/sessions/${id}/preview`;
 }
 
 function readCookie(req: Request, name: string): string | null {
@@ -224,7 +224,7 @@ class CodingPreviewController {
   }
 }
 
-const PREVIEW_BASE = (id: string, port: number) => `/api/crossmodel/coding/sessions/${id}/preview/${port}/`;
+const PREVIEW_BASE = (id: string, port: number) => `/api/digby/coding/sessions/${id}/preview/${port}/`;
 
 /** Rewrite root-absolute href/src/action, THEN inject <base> for relative URLs. */
 function rewriteHtml(html: string, id: string, port: number): string {

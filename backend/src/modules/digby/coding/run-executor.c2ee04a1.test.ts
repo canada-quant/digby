@@ -102,7 +102,7 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 const mockGenerateTitle: jest.Mock = jest.fn(async () => 'Generated Title');
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: (...args: any[]) => mockGenerateTitle(...args) },
 }));
@@ -130,7 +130,7 @@ jest.mock('./workspace.service', () => ({
   isWorkspaceVolumeOwner: (...args: any[]) => mockIsWorkspaceVolumeOwner(...args),
 }));
 jest.mock('./scaffolding.service', () => ({ ensureProjectDocs: jest.fn(async () => ({})) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getValidToken: jest.fn(async () => 'tok') }));
+jest.mock('../github/token-manager', () => ({ getValidToken: jest.fn(async () => 'tok') }));
 jest.mock('fs/promises', () => ({ access: jest.fn(async () => undefined), stat: jest.fn(async () => undefined) }));
 const mockEnsureProvisioned: jest.Mock = jest.fn(async () => '/repos/p1.git');
 jest.mock('./project-workspace.service', () => ({
@@ -201,7 +201,7 @@ jest.mock('./run-receipts.service', () => ({
 }));
 
 const mockFileFeedbackTicket: jest.Mock = jest.fn(async () => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   fileFeedbackTicket: (...a: any[]) => mockFileFeedbackTicket(...a),
 }));
@@ -247,7 +247,7 @@ jest.mock('../platform/owner-directive-fanout', () => ({
 }));
 
 const mockUpdateContextAsync: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   updateContextAsync: (...a: any[]) => mockUpdateContextAsync(...a),
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -339,7 +339,7 @@ import * as path from 'path';
 // and ../tool-executor transitively, so the guidance surfaces are pinned from
 // their SOURCE text, not from the mocked modules.
 const agentSrc = fs.readFileSync(path.join(__dirname, 'agent.ts'), 'utf8');
-const toolExecutorSrc = fs.readFileSync(path.join(__dirname, '..', '..', 'crossmodel', 'tool-executor.ts'), 'utf8');
+const toolExecutorSrc = fs.readFileSync(path.join(__dirname, '..', 'tool-executor.ts'), 'utf8');
 
 const makeClaim = (over: Partial<ClaimedRun> = {}): ClaimedRun => ({
   id: 'run1',

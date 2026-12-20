@@ -8,8 +8,8 @@
  * `run_tokens_out` — keyed by chat id (`sessionId`), joined to the chats of the project (or of the account) the
  * caller may read. Rows whose sessionId is not a chat (the synthetic decision-gate session) do not join and are not
  * counted. Windows are UTC: today (since midnight), 7 days, 30 days; plus a 14-day daily series and the top chats.
- *   GET /api/crossmodel/projects/:id/usage  → ProjectUsage   (any project member — the owner's rows, like /sessions)
- *   GET /api/crossmodel/fleet/usage         → FleetUsage     (the caller's own account, grouped per project)
+ *   GET /api/digby/projects/:id/usage  → ProjectUsage   (any project member — the owner's rows, like /sessions)
+ *   GET /api/digby/fleet/usage         → FleetUsage     (the caller's own account, grouped per project)
  * Kill switch SUPERVISOR_USAGE_DISABLED=1 → 404 (the panels hide the usage block).
  */
 import prisma from '../../../config/database';

@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { changePasswordSchema } from '../modules/auth/auth.validation';
 import { listChatsQuerySchema } from '../modules/ai-chat/ai-chat.validation';
 import { dateRangeSchema, trackEventSchema } from '../modules/analytics/analytics.validation';
-import { updateModelRolesSchema } from '../modules/crossmodel/model-endpoints/model-endpoints.validation';
-import { updateChatScheduleSchema } from '../modules/crossmodel/crossmodel.validation';
+import { updateModelRolesSchema } from '../modules/digby/model-endpoints/model-endpoints.validation';
+import { updateChatScheduleSchema } from '../modules/digby/digby.validation';
 
 describe('zod v4 migration behavior probes', () => {
   it('string->Number pipes default to the OUTPUT type (numbers)', () => {

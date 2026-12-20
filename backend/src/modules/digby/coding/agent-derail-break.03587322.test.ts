@@ -76,13 +76,13 @@ jest.mock('../../../config/redis', () => ({
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
   redisSubscriber: { subscribe: jest.fn(), on: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 
@@ -117,7 +117,7 @@ jest.mock('./derail-rescue', () => ({
 }));
 
 const _store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, value); }),
@@ -139,7 +139,7 @@ jest.mock('./session-credentials', () => ({
   credentialEnvNote: jest.fn(() => ''),
 }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),

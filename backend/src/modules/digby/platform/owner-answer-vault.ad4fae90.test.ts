@@ -107,7 +107,7 @@ jest.mock('./goals.service', () => ({
   __esModule: true,
   unblockOwnerGatedItems: (...a: any[]) => mockUnblockOwnerGatedItems(...a),
 }));
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => false,
   sendMessage: jest.fn(async () => {}),

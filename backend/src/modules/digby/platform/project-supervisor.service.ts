@@ -16,7 +16,7 @@
  * (their lifecycle is the enabled flag + this toggle).
  *
  * Import discipline (mirrors supervisor.service): this module statically
- * imports supervisor.service → autonomy.service → crossmodel.service, so it
+ * imports supervisor.service → autonomy.service → digby.service, so it
  * must only ever be loaded via DYNAMIC import from its call sites
  * (platform.service update/archive, the attention watchdog) — a static edge
  * back would close a load-time cycle.

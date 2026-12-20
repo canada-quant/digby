@@ -127,12 +127,12 @@ jest.mock('./goals.service', () => ({
   __esModule: true,
   unblockOwnerGatedItems: (...a: any[]) => mockUnblockOwnerGatedItems(...a),
 }));
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => false,
   sendMessage: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/langgraph/integration-status-cache', () => ({
+jest.mock('../langgraph/integration-status-cache', () => ({
   __esModule: true,
   invalidateIntegrationStatusCache: jest.fn(async () => {}),
 }));

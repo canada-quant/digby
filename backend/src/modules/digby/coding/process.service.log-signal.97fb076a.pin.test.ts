@@ -52,7 +52,7 @@ jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, recordL
 
 import logger from '../../../utils/logger';
 import { startBackgroundProcess, processSnapshot } from './process.service';
-import { isNonFaultLogRow } from '../../crossmodel/fleet/log-signal-sweep.service';
+import { isNonFaultLogRow } from '../fleet/log-signal-sweep.service';
 
 type Shell = (command: string, cwd?: string, timeoutMs?: number) => Promise<{ stdout: string; stderr: string }>;
 

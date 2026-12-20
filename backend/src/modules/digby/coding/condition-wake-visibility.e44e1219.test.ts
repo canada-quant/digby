@@ -16,11 +16,11 @@
 import { extractReceipt, CONDITION_WAKE_RECEIPT_TOOLS_SET, RECEIPT_TOOLS, receiptMatchesClaim } from './run-receipts';
 import { listOpenConditionWakesForChat } from './condition-wake-visibility';
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeListNamespace: jest.fn(),
 }));
 
-const { storeListNamespace } = jest.requireMock('../../crossmodel/memory/context-store') as { storeListNamespace: jest.Mock };
+const { storeListNamespace } = jest.requireMock('../memory/context-store') as { storeListNamespace: jest.Mock };
 
 const CHAT = 'fd5159ce-74bb-461f-b6ea-b3ac2f488237';
 

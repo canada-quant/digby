@@ -48,11 +48,11 @@ import {
   decide, decisionMode, decisionOptionThreshold, stashDecision,
   type DecideResult, type DecisionAnswer, type DecisionMode, type DecisionQuestion, type DecisionStash,
 } from './decision-gate';
-import type { EffectivePool, PoolRole } from '../../crossmodel/model-endpoints/auto-pools.service';
+import type { EffectivePool, PoolRole } from '../model-endpoints/auto-pools.service';
 import {
   QUICK_LANE_DEFAULT_THRESHOLD, QUICK_LANE_FOLLOW_UP_CEILING, QUICK_LANE_MAX_MESSAGE_CHARS, quickLaneCeilings, stakesCeilingFor, traitRound, type QuickLaneGuards,
 } from './quick-lane-guards';
-import type { ModelCard } from '../../crossmodel/model-endpoints/model-catalog';
+import type { ModelCard } from '../model-endpoints/model-catalog';
 import { pickModel, type ModelPick, type QualityKey } from './model-pick';
 import { evidenceFrom, loadModelEvidence, type EvidenceSnapshot } from './model-evidence';
 // 2026-10-20 task-aware pick: the job-type ask (its OWN purpose — never a question in the turn_plan batch, whose
@@ -111,7 +111,7 @@ export function __resetTurnPlanCanaryForTests(): void { canaryCache = null; }
 async function turnPlanConfig(): Promise<{ ids: Set<string>; modelPick: ModelPickMode; modelPickKind: ModelPickMode; workspaceAttachGate: ModelPickMode }> {
   if (!canaryCache || canaryCache.expiresAt <= Date.now()) {
     try {
-      const { storeGet } = await import('../../crossmodel/memory/context-store');
+      const { storeGet } = await import('../memory/context-store');
       const row = await storeGet<{ actCanaryUserIds?: unknown; modelPick?: unknown; modelPickKind?: unknown; workspaceAttachGate?: unknown }>(CANARY_NS, CANARY_KEY);
       const ids = Array.isArray(row?.actCanaryUserIds) ? (row!.actCanaryUserIds as unknown[]).filter((x): x is string => typeof x === 'string' && !!x.trim()) : [];
       canaryCache = { ids: new Set(ids), modelPick: pickModeOf(row?.modelPick), modelPickKind: pickModeOf(row?.modelPickKind), workspaceAttachGate: pickModeOf(row?.workspaceAttachGate), expiresAt: Date.now() + 30_000 };
@@ -524,8 +524,8 @@ export const MODEL_EVIDENCE_WAIT_MS = 400;
 export const TASK_KIND_GRACE_MS = 150;
 
 const defaultDeps: TurnPlanDeps = {
-  pools: async () => (await import('../../crossmodel/model-endpoints/auto-pools.service')).resolveEffectivePools(),
-  catalog: async () => (await import('../../crossmodel/model-endpoints/model-catalog')).listChatModelCatalog(),
+  pools: async () => (await import('../model-endpoints/auto-pools.service')).resolveEffectivePools(),
+  catalog: async () => (await import('../model-endpoints/model-catalog')).listChatModelCatalog(),
   evidence: () => loadModelEvidence(),
   pickMode: () => modelPickMode(),
   costPerUsd: async () => (await import('./roster-policy')).pickCostPerUsd(),

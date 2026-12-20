@@ -34,7 +34,7 @@ export interface QueuedItem {
   attachmentCount: number;
 }
 
-/** Server refusal codes (backend crossmodel.controller applyQueueControl). */
+/** Server refusal codes (backend digby.controller applyQueueControl). */
 export type QueueRefusalCode = 'QUEUE_ITEM_GONE' | 'QUEUE_NOT_OWNER' | 'QUEUE_NOT_USER_ROW' | 'QUEUE_BLOCKED_BY_OTHER';
 
 /**

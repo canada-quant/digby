@@ -10,10 +10,10 @@ for every model) through the production SSE stream with the per-chat lead overri
 
   for each question q, for each model (order rotated per question so time-of-day drift and run order hit every
   model equally):
-    POST /crossmodel/chats {title: "model-bench <runId> q<idx> <spec>"}
-    PUT  /crossmodel/chats/:id {leadModel: spec}          (validated server-side; a refusal is recorded, no stream)
-    GET  /crossmodel/stream?message=…&mode=auto           (the query suite's Api.stream — paced ≤ 20 starts / 10 min)
-    GET  /crossmodel/chats/:id                            → the answer row: metadata.models.digby.modelUsed (the
+    POST /digby/chats {title: "model-bench <runId> q<idx> <spec>"}
+    PUT  /digby/chats/:id {leadModel: spec}          (validated server-side; a refusal is recorded, no stream)
+    GET  /digby/stream?message=…&mode=auto           (the query suite's Api.stream — paced ≤ 20 starts / 10 min)
+    GET  /digby/chats/:id                            → the answer row: metadata.models.digby.modelUsed (the
          model that ACTUALLY led — the Quick lane may divert a quick question to its own model: forced=false),
          metadata.depth.turnPlan.lane, metadata.ux.ttftMs / completionMs
 
@@ -62,7 +62,7 @@ Options: --groups lookup,howto,…  --kinds writing,code  --per-kind 10  --concu
 Exit: 0 = ran, 1 = every stream failed, 2 = usage / login / account / refused-model error, or the instance refused
       the FULL view: the answer row's model / lane facts are withheld from the minimal user view, so the run account
       must be listed in the target instance's VIEW_MODE_DEBUG_EMAILS (or the instance must declare
-      DIGBY_INSTANCE=prod) — the bench checks GET /crossmodel/view-mode after login (query-suite require_full_view).
+      DIGBY_INSTANCE=prod) — the bench checks GET /digby/view-mode after login (query-suite require_full_view).
 """
 
 import argparse
@@ -734,7 +734,7 @@ class BenchApi(qs.Api):
         """PUT {leadModel} (ONLY that field — a body with a title routes to the rename path and drops leadModel) →
         (the stored canonical spec, None) or (None, the refusal text)."""
         try:
-            d = self._req('PUT', f'/crossmodel/chats/{chat_id}', {'leadModel': spec}, timeout=30)
+            d = self._req('PUT', f'/digby/chats/{chat_id}', {'leadModel': spec}, timeout=30)
         except urllib.error.HTTPError as e:
             return None, f'HTTP {e.code}: {http_error_text(e)}'
         except Exception as e:
@@ -745,7 +745,7 @@ class BenchApi(qs.Api):
         return stored, None
 
     def list_chats_page(self, page, limit=50):
-        d = self._req('GET', f'/crossmodel/chats?page={page}&limit={limit}', timeout=60)
+        d = self._req('GET', f'/digby/chats?page={page}&limit={limit}', timeout=60)
         data = (d or {}).get('data') or {}
         return data.get('chats') or [], data.get('pagination') or {}
 
@@ -1407,7 +1407,7 @@ def main():
         for r, k in plan:
             title = bench_title(rid, r['q'], r['spec'], k)
             try:
-                api._req('PUT', f"/crossmodel/chats/{r['chat_id']}", {'title': title}, timeout=30)
+                api._req('PUT', f"/digby/chats/{r['chat_id']}", {'title': title}, timeout=30)
             except Exception as e:
                 print(f"  FAILED {r.get('chat_id')}: {type(e).__name__}: {str(e)[:120]}", file=sys.stderr)
                 continue
@@ -1604,8 +1604,8 @@ def main():
     with open(report_path, 'w') as fh:
         fh.write(markdown_summary(summary, {'run_id': run_id, 'seed': seed, 'questions': len(questions), 'question_set': question_set}, agreement))
     print(f'\nrecords: {out_path} · report: {report_path} · chats KEPT for the ingest:\n'
-          f'  bash /opt/crossmodel/scripts/framework-audit/prodq.sh model-bench-ingest.js --run-id {run_id} --judge-panel {BENCH_JUDGE_PANEL}            # dry run (judge v2 panel)\n'
-          f'  bash /opt/crossmodel/scripts/framework-audit/prodq.sh model-bench-ingest.js --run-id {run_id} --judge-panel {BENCH_JUDGE_PANEL} --apply    # write the scorecard\n'
+          f'  bash /opt/digby/scripts/framework-audit/prodq.sh model-bench-ingest.js --run-id {run_id} --judge-panel {BENCH_JUDGE_PANEL}            # dry run (judge v2 panel)\n'
+          f'  bash /opt/digby/scripts/framework-audit/prodq.sh model-bench-ingest.js --run-id {run_id} --judge-panel {BENCH_JUDGE_PANEL} --apply    # write the scorecard\n'
           f'  python3 scripts/e2e/model-bench.py --cleanup-run {run_id}                                               # then delete the chats')
     sent = [r for r in records if r.get('attribution') not in NOT_SENT]
     sys.exit(1 if sent and all(r['attribution'] == 'failed' for r in sent) else 0)

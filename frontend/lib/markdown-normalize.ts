@@ -60,7 +60,7 @@
  * ordinary prose).
  *
  * KEEP IN SYNC with the backend port used at persist time:
- *   backend/src/modules/crossmodel/markdown-normalize.ts
+ *   backend/src/modules/digby/markdown-normalize.ts
  */
 
 import { repairWallOfText, WALL_MIN_CHARS } from './wall-of-text';
@@ -410,7 +410,7 @@ function splitJoinedPipeRows(line: string): { parts: string[]; rowSplit: boolean
  * Returns { parts, rowSplit } — rowSplit true means the caller must pop the
  * blank that detaches the body from its delimiter (the established
  * splitJoinedPipeRows pop at the call site).
- * KEEP IN SYNC with backend/src/modules/crossmodel/markdown-normalize.ts.
+ * KEEP IN SYNC with backend/src/modules/digby/markdown-normalize.ts.
  */
 function splitDetachedTableBody(
   line: string,

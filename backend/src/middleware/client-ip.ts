@@ -11,7 +11,7 @@
  * ALB node rotation then reads as "attacker IP rotation" in every
  * distinct-IP escalation arm.
  *
- * Derivation — the SAME shape as quotaClientIp (crossmodel.controller.ts) and
+ * Derivation — the SAME shape as quotaClientIp (digby.controller.ts) and
  * clientIpForHash (visitor.service.ts): the trusted proxies APPEND (never
  * prepend) to X-Forwarded-For, so the entry the LAST trusted proxy appended
  * sits `hops` from the RIGHT of the chain — a position a client cannot move

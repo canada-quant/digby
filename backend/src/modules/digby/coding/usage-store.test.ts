@@ -1,4 +1,4 @@
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -44,7 +44,7 @@ describe('session usage store', () => {
   });
 
   it('commitRunUsage persists the merge', async () => {
-    const { storePut } = jest.requireMock('../../crossmodel/memory/context-store');
+    const { storePut } = jest.requireMock('../memory/context-store');
     (storePut as jest.Mock).mockClear();
     const merged = await commitRunUsage('sess-x', run('r9'));
     expect(merged.inTokens).toBe(1000);

@@ -629,19 +629,19 @@ jobs:
           #   path body.models[0]: "expected object, received string"
           # (gate run 42432895810). Each entry needs at least `id`.
           echo "{\"label\":\"airgapstub\",\"providerShape\":\"openai_chat\",\"baseUrl\":\"http://airgap-stub:8899/v1\",\"apiKey\":\"not-needed\",\"models\":[{\"id\":\"airgap-stub\"}]}" > "$RUNNER_TEMP/ep.json"
-          ECODE=$(curl -sS -o "$RUNNER_TEMP/ep.out" -w '%{http_code}' -X POST "$BASE/api/crossmodel/admin/model-endpoints" \
+          ECODE=$(curl -sS -o "$RUNNER_TEMP/ep.out" -w '%{http_code}' -X POST "$BASE/api/digby/admin/model-endpoints" \
                   -H "$AUTH" -H 'Content-Type: application/json' -d @"$RUNNER_TEMP/ep.json")
           echo "endpoint HTTP $ECODE"
           grep -qE '200|201' <<<"$ECODE" || { cat "$RUNNER_TEMP/ep.out"; echo "::error::endpoint create returned $ECODE"; exit 1; }
 
-          SCODE=$(curl -sS -o "$RUNNER_TEMP/seat.out" -w '%{http_code}' -X PUT "$BASE/api/crossmodel/admin/model-roles" \
+          SCODE=$(curl -sS -o "$RUNNER_TEMP/seat.out" -w '%{http_code}' -X PUT "$BASE/api/digby/admin/model-roles" \
                   -H "$AUTH" -H 'Content-Type: application/json' \
                   -d '{"roles":{"chat_orchestrator":"airgapstub:airgap-stub"}}')
           echo "seat HTTP $SCODE"
           grep -qE '200' <<<"$SCODE" || { cat "$RUNNER_TEMP/seat.out"; echo "::error::seat assign returned $SCODE"; exit 1; }
 
           # READ BACK — a write-only check proves nothing (clean-room lesson).
-          curl -sS "$BASE/api/crossmodel/admin/model-roles" -H "$AUTH" -o "$RUNNER_TEMP/roles.json"
+          curl -sS "$BASE/api/digby/admin/model-roles" -H "$AUTH" -o "$RUNNER_TEMP/roles.json"
           node -e '
             const j=require(process.argv[1]);
             const row=(j.data.roles||[]).find(r=>r.key==="chat_orchestrator");
@@ -657,7 +657,7 @@ jobs:
           set -euo pipefail
           BASE="http://127.0.0.1:$GATE_PORT"
           AUTH="Authorization: Bearer $ADMIN_TOKEN"
-          CCODE=$(curl -sS -o "$RUNNER_TEMP/chat.json" -w '%{http_code}' -X POST "$BASE/api/crossmodel/chats" \
+          CCODE=$(curl -sS -o "$RUNNER_TEMP/chat.json" -w '%{http_code}' -X POST "$BASE/api/digby/chats" \
                   -H "$AUTH" -H 'Content-Type: application/json' -d '{"title":"airgap gate"}')
           echo "chat create HTTP $CCODE"
           grep -qE '200|201' <<<"$CCODE" || { cat "$RUNNER_TEMP/chat.json"; echo "::error::chat create returned $CCODE"; exit 1; }
@@ -668,7 +668,7 @@ jobs:
           # The SEND endpoint is /stream with query params — NOT /chats/:id/stream.
           # That exact mistake cost the clean-room gate a red run (#2701).
           curl -N --max-time 300 -sS \
-            "$BASE/api/crossmodel/stream?chatId=$CHAT&message=hello&mode=single_thinking" \
+            "$BASE/api/digby/stream?chatId=$CHAT&message=hello&mode=single_thinking" \
             -H "$AUTH" > "$RUNNER_TEMP/sse.txt" || true
           WC=$(wc -c < "$RUNNER_TEMP/sse.txt")
           echo "sse bytes: $WC"

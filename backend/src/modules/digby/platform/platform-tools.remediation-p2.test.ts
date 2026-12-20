@@ -30,7 +30,7 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => false,
   sendMessage: async () => true,
@@ -60,7 +60,7 @@ const fb = {
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(async () => false),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 const autonomySvc = {
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule', 'update_schedule'] as const,

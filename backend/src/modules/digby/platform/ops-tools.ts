@@ -132,7 +132,7 @@ export async function executeOpsTool(ctx: Ctx, name: OpsToolName, args: any, dep
   switch (name) {
     case 'get_model_roles': {
       if (!(await deps.isAdmin(userId))) return 'get_model_roles is restricted to admin users — model seats are instance-wide settings, not this account\'s data.';
-      const svc: any = await import('../../crossmodel/model-endpoints/model-roles.service');
+      const svc: any = await import('../model-endpoints/model-roles.service');
       const roles = await svc.listModelRoles(userId);
       return out({ ok: true, tool: name, roles, providerKeys: svc.listProviderKeyStatus(), chains: svc.listFixedChains() });
     }
@@ -141,7 +141,7 @@ export async function executeOpsTool(ctx: Ctx, name: OpsToolName, args: any, dep
       const role = String(args?.role || '').trim();
       const fallback = typeof args?.fallback === 'string' ? args.fallback.trim() : null;
       if (!role || fallback === null) return out({ ok: false, tool: name, reason: 'invalid', message: "role and fallback ('' clears) are required." });
-      const svc: any = await import('../../crossmodel/model-endpoints/model-roles.service');
+      const svc: any = await import('../model-endpoints/model-roles.service');
       const key = svc.normalizeRoleKey(role);
       if (!key) {
         // No dead ends (7a078b4d): list the keys inline — the caller may not
@@ -166,7 +166,7 @@ export async function executeOpsTool(ctx: Ctx, name: OpsToolName, args: any, dep
       const raw = String(args?.chatId || '').trim();
       if (!raw) return out({ ok: false, tool: name, reason: 'invalid', message: 'chatId is required.' });
       const chatId = typeof platform?.resolveOwnedChatIdPrefix === 'function' ? await platform.resolveOwnedChatIdPrefix(userId, raw).catch(() => raw) : raw;
-      const cm: any = (await import('../../crossmodel/crossmodel.service')).default;
+      const cm: any = (await import('../digby.service')).default;
       const access = await cm.getChatAccess(chatId, userId).catch(() => ({ access: 'none', exists: false }));
       if (!access || access.access === 'none') return out({ ok: false, tool: name, reason: 'not_found', message: 'No chat you can read matches that id.' });
       const prisma = await db();
@@ -361,7 +361,7 @@ export async function executeOpsTool(ctx: Ctx, name: OpsToolName, args: any, dep
       const includeArchived = args?.includeArchived === false || String(args?.includeArchived) === 'false'
         ? false
         : args?.includeArchived === true || String(args?.includeArchived) === 'true' || process.env.SEARCH_CHATS_INCLUDE_ARCHIVED_DISABLED !== '1';
-      const cm: any = (await import('../../crossmodel/crossmodel.service')).default;
+      const cm: any = (await import('../digby.service')).default;
       const { results } = await cm.searchChatsAndMessages(userId, q, { includeArchived });
       const rows = (results as any[]).filter((r) => !projectId || r.projectId === projectId).slice(0, limit);
       const archivedHits = rows.filter((r) => r?.archived === true).length;

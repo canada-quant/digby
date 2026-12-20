@@ -54,7 +54,7 @@
  */
 
 import prisma from '../../../config/database';
-import { storeGetMany, storePut } from '../../crossmodel/memory/context-store';
+import { storeGetMany, storePut } from '../memory/context-store';
 import { killSwitchOn } from '../../../utils/kill-switch';
 
 /** Levels below a chat the family read walks (= platform.service ARCHIVE_CASCADE_MAX_DEPTH). */

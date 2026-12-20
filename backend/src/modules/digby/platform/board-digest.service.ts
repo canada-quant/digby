@@ -29,7 +29,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { computeProjectTiming, renderTimingLines, type ProjectTiming } from '../../crossmodel/fleet/project-status.service';
+import { computeProjectTiming, renderTimingLines, type ProjectTiming } from '../fleet/project-status.service';
 // Supervisor OFF switch (owner 2026-09-26): the board carries the harness-
 // composed "OFF since … — wakes skipped: N" line so a supervisor (or the owner
 // reading its context) never mistakes a switched-off tier for a stalled one.
@@ -618,7 +618,7 @@ export type FleetGoalPaceFn = (goal: any, todos: any[], now: Date) => string | n
 
 async function defaultGoalPace(): Promise<FleetGoalPaceFn> {
   // Dynamic import: project-digest pulls the utility LLM + cron modules, which the board must not load statically.
-  const m = await import('../../crossmodel/fleet/project-digest.service');
+  const m = await import('../fleet/project-digest.service');
   return (goal, todos, now) => {
     const row = m.computeGoalProgress([goal], todos, now)[0];
     return row ? m.goalEtaPhrase(row) : null;
@@ -1092,7 +1092,7 @@ async function buildBoardDigestBlockCore(opts: { scope: 'project'; projectId: st
     // null: a board line is never load-bearing for the wake.
     let capacityLine: string | null = null;
     try {
-      const { fleetCapacityBoardLine } = await import('../../crossmodel/fleet/capacity-watch.service');
+      const { fleetCapacityBoardLine } = await import('../fleet/capacity-watch.service');
       capacityLine = await fleetCapacityBoardLine(now);
     } catch { capacityLine = null; }
     // Ticket done-bar (6665fff6): one compact line naming merged-not-deployed,
@@ -1101,7 +1101,7 @@ async function buildBoardDigestBlockCore(opts: { scope: 'project'; projectId: st
     // wake. Same pattern: dynamic import + fail-open null.
     let doneBarLine: string | null = null;
     try {
-      const { ticketDoneBarBoardLine } = await import('../../crossmodel/feedback/ticket-postdeploy-verifier.service');
+      const { ticketDoneBarBoardLine } = await import('../feedback/ticket-postdeploy-verifier.service');
       doneBarLine = await ticketDoneBarBoardLine(now);
     } catch { doneBarLine = null; }
     // FLEET-PS-FIRST (2026-10-20): one top-goal pace line per project. Read AFTER the counts / suspect reads
@@ -1111,7 +1111,7 @@ async function buildBoardDigestBlockCore(opts: { scope: 'project'; projectId: st
     // viewers only). Same pattern: dynamic import + fail-open null. Kill switch HELD_TICKET_ESCALATION_DISABLED=1.
     let heldTicketsLine: string | null = null;
     try {
-      const { heldTicketsFleetBoardLine } = await import('../../crossmodel/feedback/held-ticket-escalation');
+      const { heldTicketsFleetBoardLine } = await import('../feedback/held-ticket-escalation');
       heldTicketsLine = await heldTicketsFleetBoardLine(opts.userId, now);
     } catch { heldTicketsLine = null; }
     return renderFleetBoardBlock(rows, openOq, now, capacityLine ?? undefined, doneBarLine ?? undefined, paceLines, heldTicketsLine ?? undefined);

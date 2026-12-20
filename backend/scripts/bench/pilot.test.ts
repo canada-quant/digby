@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { modelSlugOf } from '../../src/modules/crossmodel/evals/bench/types';
+import { modelSlugOf } from '../../src/modules/digby/evals/bench/types';
 
 const SCRIPT = path.resolve(__dirname, '../../../scripts/bench/pilot.sh');
 const SECRET = 'zk-test-value-must-never-print';

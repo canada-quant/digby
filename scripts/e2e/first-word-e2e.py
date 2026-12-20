@@ -30,7 +30,7 @@ there first. Anyone else silently gets the minimal user view, which still
 carries the answer chunks and tool / tool_done events but strips their
 arguments, hides plan / think tools and drops reasoning and per-model frames
 — a different stream from the one being diagnosed. The probe checks
-GET /crossmodel/view-mode after login: on the minimal view it warns on stderr
+GET /digby/view-mode after login: on the minimal view it warns on stderr
 and stamps "view": "minimal" on its JSON verdict instead of passing silently.
 """
 import argparse
@@ -69,7 +69,7 @@ FULL_VIEW_HELP = ('list this account in the target instance\'s VIEW_MODE_DEBUG_E
 
 
 def full_view_verdict(resp):
-    """('full' | 'minimal' | 'unknown') from the body of GET /crossmodel/view-mode. Pure."""
+    """('full' | 'minimal' | 'unknown') from the body of GET /digby/view-mode. Pure."""
     data = resp.get('data') if isinstance(resp, dict) else None
     mode = data.get('viewMode') if isinstance(data, dict) else None
     return mode if mode in ('full', 'minimal') else 'unknown'
@@ -79,7 +79,7 @@ def stream_turn(token, chat_id, message, base, timeout=300):
     import urllib.parse
     params = {'message': message, 'mode': 'auto', 'chatId': chat_id, 'webSearch': 'true'}
     req = urllib.request.Request(
-        base + '/api/crossmodel/stream?' + urllib.parse.urlencode(params),
+        base + '/api/digby/stream?' + urllib.parse.urlencode(params),
         headers={'Authorization': 'Bearer ' + token, 'X-Digby-View': 'full', 'Accept': 'text/event-stream'})
     events = []
     t0 = time.time()
@@ -159,14 +159,14 @@ def main():
 
     token = login(args.base, email, password)
     try:
-        view = full_view_verdict(api(token, 'GET', '/crossmodel/view-mode', base=args.base, timeout=30))
+        view = full_view_verdict(api(token, 'GET', '/digby/view-mode', base=args.base, timeout=30))
     except Exception:
         view = 'unknown'
     if view == 'minimal':
         print('WARNING: FULL VIEW REFUSED — the server answered the minimal view; ' + FULL_VIEW_HELP, file=sys.stderr)
     elif view == 'unknown':
         print('WARNING: could not confirm the full view — ' + FULL_VIEW_HELP, file=sys.stderr)
-    chat = api(token, 'POST', '/crossmodel/chats', {'title': 'e2e first-word probe 4f7263e4'}, base=args.base)
+    chat = api(token, 'POST', '/digby/chats', {'title': 'e2e first-word probe 4f7263e4'}, base=args.base)
     chat_id = (chat.get('data') or {}).get('id') or ((chat.get('data') or {}).get('chat') or {}).get('id')
     if not chat_id:
         print(json.dumps({'ok': False, 'error': 'no chat id', 'login': 'ok'}))
@@ -189,7 +189,7 @@ def main():
     finally:
         if not args.keep:
             try:
-                api(token, 'DELETE', f'/crossmodel/chats/{chat_id}', base=args.base, timeout=30)
+                api(token, 'DELETE', f'/digby/chats/{chat_id}', base=args.base, timeout=30)
             except Exception:
                 pass
 

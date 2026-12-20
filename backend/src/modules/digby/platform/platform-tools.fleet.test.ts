@@ -28,7 +28,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -111,7 +111,7 @@ const fb = {
   updateFeedbackTicket: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // autonomy.service under the consequential gate — fully mocked. The fleet
 // tools must NEVER consult it (they are not consequential); the mock lets us
@@ -170,7 +170,7 @@ const laneSvc = {
   dispatchTaskToLane: jest.fn(async (): Promise<any> => ({ sent: true })),
   ticketLaneConcurrency: jest.fn(() => 3),
 };
-jest.mock('../../crossmodel/feedback/ticket-dispatch.service', () => ({ __esModule: true, ...laneSvc }));
+jest.mock('../feedback/ticket-dispatch.service', () => ({ __esModule: true, ...laneSvc }));
 
 import {
   PLATFORM_TOOL_SCHEMA, PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS, executePlatformTool,

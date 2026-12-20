@@ -20,13 +20,13 @@
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
-import { callMcpTool, extractPdfTextFromUrl } from '../../crossmodel/mcp-search';
+import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
 // Web-search not-configured signal (ticket 6f4d42f2): pure import-free leaf —
 // safe under the partial-mock rule above (search-config-state imports nothing,
 // so a jest.mock of ../mcp-search or ../platform/... never breaks it).
 import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from '../platform/search-config-state';
-import { unwrapSerpLinks } from '../../crossmodel/serp-redirects';
-import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, type SerpProviderError } from '../../crossmodel/serp-provider-guard';
+import { unwrapSerpLinks } from '../serp-redirects';
+import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, type SerpProviderError } from '../serp-provider-guard';
 import { storeFindings } from './coding-retrieval.service';
 import { pageRecallKey, pageRecallTtlSec, pageRecallDisabled, recallPageKeys, rememberPageKeys, pageRecallStoreIsShared } from './web-pipe-page-recall';
 import { runHelperSeatCompletion } from './helper-seat';
@@ -43,7 +43,7 @@ import {
   guardedLookup,
   guardedHttpAgent,
   guardedHttpsAgent,
-} from '../../crossmodel/safe-fetch';
+} from '../safe-fetch';
 // Pure leaf (not ../mcp-search, which test suites mock with a partial factory): is a
 // search backend configured on this instance at all? Read only AFTER a null result.
 import { webSearchStatus, WEB_PIPE_UNCONFIGURED_NOTE, webSearchProblemSuffix } from '../platform/instance-setup';

@@ -22,7 +22,7 @@ import {
 } from './computer-task-claims';
 import { struckLaneOf, struckClaimLines, priorNoteFromRow, renderPriorNoteStruckBlock, detectStruckNoteRepeat, repeatStrikeOf, repeatTargetOf, PRIOR_NOTE_STRUCK_HEADER } from './struck-note-repeat';
 import { UNVERIFIED_FOOTNOTE_HEADER, extractAnnotationClaims, planUnverifiedBriefing, UNVERIFIED_MARKER } from '../platform/unverified-claims';
-import { redactGuardChrome } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChrome } from '../guard-chrome-redact';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
 
 const LABEL = '[SUB-AGENT NARRATION — UNVERIFIED] The report below is the computer-use sub-agent\'s own account of what it did and saw, NOT a harness-verified observation.';
@@ -57,7 +57,7 @@ const withAnnotate = <T>(fn: () => T): T => {
 
 describe('computer_task result classes (the formatter\'s own banners and header)', () => {
   it('the literals this leaf keys on are the formatter\'s (source pin: tool-executor formatComputerTaskToolResult)', () => {
-    const src = fs.readFileSync(path.join(__dirname, '../../crossmodel/tool-executor.ts'), 'utf8');
+    const src = fs.readFileSync(path.join(__dirname, '../tool-executor.ts'), 'utf8');
     for (const lit of ['[COMPUTER_TASK — BUSY]', '[COMPUTER_TASK — UNAVAILABLE]', '[Computer task result — steps: ', ' · OBSERVE-ONLY (owner active: ', " · OBSERVE-ONLY (camera; no input was possible)", 'Computer use is only available for signed-in users', 'No task provided for computer use.']) {
       expect(src).toContain(lit);
     }
@@ -365,7 +365,7 @@ describe('switch + telemetry names', () => {
   });
 
   it('the seam is skipped by the nightly adjudicator (observe-only telemetry, never a fabrication verdict) — source pin', () => {
-    const src = fs.readFileSync(path.join(__dirname, '../../crossmodel/fleet/strike-adjudication.service.ts'), 'utf8');
+    const src = fs.readFileSync(path.join(__dirname, '../fleet/strike-adjudication.service.ts'), 'utf8');
     const block = src.slice(src.indexOf('export const ADJUDICATION_SKIPPED_SEAMS'), src.indexOf(']);', src.indexOf('export const ADJUDICATION_SKIPPED_SEAMS')));
     expect(block).toContain(`'${COMPUTER_TASK_CLAIM_SEAM}'`);
     const fab = src.slice(src.indexOf('export const FABRICATION_CLASS_SEAMS'), src.indexOf(']);', src.indexOf('export const FABRICATION_CLASS_SEAMS')));
@@ -690,7 +690,7 @@ describe('ticket 4c7aebf7 part (c) — the harness-counter QUOTE requirement', (
   });
 
   it('the quote bar is the counters THAT result carries — probe only when the session ran probes (source-pinned literals)', () => {
-    const src = fs.readFileSync(path.join(__dirname, '../../crossmodel/tool-executor.ts'), 'utf8');
+    const src = fs.readFileSync(path.join(__dirname, '../tool-executor.ts'), 'utf8');
     for (const lit of ['refusedRepeats=', 'noChangeStrikes=', 'degenerateFrames=', 'displays=', 'probe=', 'input-proven']) expect(src).toContain(lit);
     expect(CORE_COUNTERS).toEqual(['refusedRepeats', 'noChangeStrikes', 'degenerateFrames', 'displays']);
     expect(requiredCounters(parseHarnessCounters(FULL_CT)!)).toEqual([...CORE_COUNTERS, 'probe']);

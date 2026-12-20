@@ -26,8 +26,8 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
-import { memReplaceRef, memSearch } from '../../crossmodel/memory/unified-memory.service';
+import { storeGet, storePut } from '../memory/context-store';
+import { memReplaceRef, memSearch } from '../memory/unified-memory.service';
 import { isProviderPlanWindowQuotaText, planQuotaHoldExemptDisabled } from './provider-quota';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';

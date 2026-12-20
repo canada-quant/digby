@@ -99,13 +99,13 @@ jest.mock('../../../config/redis', () => ({
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
   redisSubscriber: { subscribe: jest.fn(), on: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 
@@ -123,8 +123,8 @@ jest.mock('./tools', () => {
 // The document/feedback seam dispatches via ctx.toolCache — keep the REAL
 // TOOL_DEFINITIONS, stub only the executor (same success premise).
 const mockToolCacheExec: jest.Mock = jest.fn(async (_name: string, _args: any) => 'probe result: ok');
-jest.mock('../../crossmodel/tool-executor', () => {
-  const actual = jest.requireActual('../../crossmodel/tool-executor');
+jest.mock('../tool-executor', () => {
+  const actual = jest.requireActual('../tool-executor');
   return {
     ...actual,
     ToolCache: jest.fn().mockImplementation(() => ({
@@ -142,7 +142,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 
 const _store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, value); }),
@@ -164,7 +164,7 @@ jest.mock('./session-credentials', () => ({
   credentialEnvNote: jest.fn(() => ''),
 }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),
@@ -225,12 +225,12 @@ const makeInput = (userMessage: string = WAKE, profile: AgentProfile = CODING_TE
  *  275–290) — letter-skeleton varied per index so the exact and
  *  digit-collapsed repeat signatures stay blind. */
 const READ_PATHS = [
-  'backend/src/modules/crossmodel/fleet/deploy-repo-scope.51ff7e93.test.ts',
+  'backend/src/modules/digby/fleet/deploy-repo-scope.51ff7e93.test.ts',
   'backend/src/modules/digby/coding/sched-terminal-stop.test.ts',
   'backend/src/modules/digby/coding/schedule.near-cap.b4d1096c.test.ts',
   'backend/src/modules/digby/coding/schedule-once-retime.82c13b77.test.ts',
   'backend/src/modules/digby/chat-agent/datetime-block.ts',
-  'backend/src/modules/crossmodel/news.service.ts',
+  'backend/src/modules/digby/news.service.ts',
   'backend/src/modules/digby/coding/tools.test.ts',
 ];
 const readCall = (n: number) => ({

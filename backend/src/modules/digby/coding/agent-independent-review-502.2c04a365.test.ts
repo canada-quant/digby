@@ -48,33 +48,33 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 // MCP integration modules (the coding-integrations import chain).
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   resolveGoogleAccount: jest.fn(), getGmailMessages: jest.fn(), getGmailMessage: jest.fn(),
   getGmailAttachment: jest.fn(), getCalendarEvents: jest.fn(), listDriveFiles: jest.fn(),
   getDocContent: jest.fn(), getSheetData: jest.fn(),
 }));
-jest.mock('../../crossmodel/slack/slack-mcp', () => ({
+jest.mock('../slack/slack-mcp', () => ({
   searchMessages: jest.fn(), listChannels: jest.fn(), getChannelHistory: jest.fn(),
 }));
-jest.mock('../../crossmodel/asana/asana-mcp', () => ({
+jest.mock('../asana/asana-mcp', () => ({
   searchTasks: jest.fn(), listMyTasks: jest.fn(), listProjects: jest.fn(),
 }));
-jest.mock('../../crossmodel/x/x-mcp', () => ({
+jest.mock('../x/x-mcp', () => ({
   search: jest.fn(), getUserProfile: jest.fn(), getTrends: jest.fn(),
 }));
-jest.mock('../../crossmodel/xero/xero-mcp', () => ({
+jest.mock('../xero/xero-mcp', () => ({
   getOrganisation: jest.fn(), getContacts: jest.fn(), getInvoices: jest.fn(),
 }));
-jest.mock('../../crossmodel/plaid/plaid-mcp', () => ({
+jest.mock('../plaid/plaid-mcp', () => ({
   getAccounts: jest.fn(), getBalances: jest.fn(), getTransactions: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({
+jest.mock('../imessage/imessage.service', () => ({
   getPrimaryAgent: jest.fn(), isOnline: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
+jest.mock('../imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
 
 // The incident gateway: llm.example.test (label 'llm-exampleorg' — coding-model.ts appends
 // ' (custom endpoint)' on the failing-seat label, so the warn replays the
@@ -87,14 +87,14 @@ const REGISTRY: Record<string, any> = {
   },
 };
 const mockResolveRegistryModel: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...a),
 }));
 
 const mockResolveRoleFallback: jest.Mock = jest.fn();
 const mockResolveRoleModel: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   __esModule: true,
   resolveRoleFallback: (...a: any[]) => mockResolveRoleFallback(...a),
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...a),
@@ -122,13 +122,13 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 
 const mockFileFeedbackTicket: jest.Mock = jest.fn(async () => ({ id: 'ticket-1' }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => {
-  const actual = jest.requireActual('../../crossmodel/feedback/feedback.service');
+jest.mock('../feedback/feedback.service', () => {
+  const actual = jest.requireActual('../feedback/feedback.service');
   return { ...actual, fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a) };
 });
 
 const _store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, value); }),
 }));
@@ -149,7 +149,7 @@ jest.mock('./session-credentials', () => ({
   credentialEnvNote: jest.fn(() => ''),
 }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),

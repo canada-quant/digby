@@ -11,7 +11,7 @@ jest.mock('../../../utils/logger', () => ({
 
 // In-memory context store so sync state persists across calls within a test.
 const storeMap = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => storeMap.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { storeMap.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); }),
@@ -19,7 +19,7 @@ jest.mock('../../crossmodel/memory/context-store', () => ({
 
 // unified-memory is the storage boundary — mocked wholesale (its graph reaches
 // rag.service/config); the ingest tests assert the memReplaceRef contract.
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => 1),
   memSearch: jest.fn(async () => []),
@@ -44,7 +44,7 @@ import {
   LEARNING_SOURCE, LEARNINGS_REL_PATH,
 } from './learnings-index.service';
 
-const { memReplaceRef, memSearch } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memReplaceRef, memSearch } = jest.requireMock('../memory/unified-memory.service');
 
 const FIXTURE = `# Learned conventions (durable)
 

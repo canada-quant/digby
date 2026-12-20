@@ -7,7 +7,7 @@
  * for PR #1947 (branch digby/68a1c868-round2) — run c4e603ef (LIVE and
  * productive at pin time: plan 6/8, ~90 receipts, overwhelmingly
  * run_command successes after the trip). Three read_file misses in a row:
- *   1. `/tmp/r6rev/tip/backend/src/modules/crossmodel/fleet/
+ *   1. `/tmp/r6rev/tip/backend/src/modules/digby/fleet/
  *      follow-through.service.ts` — an ABSOLUTE path outside the worktree:
  *      the c7591297 jail contract refusal (verbatim, failure 1 below).
  *   2. `.digby/68a1c868-r6-corpus.ts` — ENOENT (failure 2).
@@ -77,11 +77,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -168,7 +168,7 @@ const mkCtx = (): ToolContext => ({
 // The incident shapes, as the reviewer session emitted them.
 const CORPUS_REL = '.digby/68a1c868-r6-corpus.ts';
 const DIFFERENTIAL_REL = '.digby/68a1c868-r6-differential.md';
-const fleetRel = 'backend/src/modules/crossmodel/fleet/follow-through.service.ts';
+const fleetRel = 'backend/src/modules/digby/fleet/follow-through.service.ts';
 
 beforeAll(async () => {
   // A worktree shaped like the reviewer session's: spawned fresh from main —
@@ -178,7 +178,7 @@ beforeAll(async () => {
   WT = await fs.mkdtemp(path.join(os.tmpdir(), 'replay-94daddd2-'));
   await fs.mkdir(path.join(WT, '.digby'), { recursive: true });
   await fs.writeFile(path.join(WT, '.digby', 'unrelated-note.md'), '# session state\n');
-  await fs.mkdir(path.join(WT, 'backend/src/modules/crossmodel/fleet'), { recursive: true });
+  await fs.mkdir(path.join(WT, 'backend/src/modules/digby/fleet'), { recursive: true });
   await fs.writeFile(path.join(WT, fleetRel), 'export function followThrough() { return 1; }\n');
 });
 afterAll(async () => { await fs.rm(WT, { recursive: true, force: true }); });

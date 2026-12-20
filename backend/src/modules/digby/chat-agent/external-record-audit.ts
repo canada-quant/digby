@@ -20,7 +20,7 @@
  *     and mismatch details before reaching users or Double Checker context.
  */
 
-import { extractExternalReceipt } from '../../crossmodel/action-rules/approval-preview';
+import { extractExternalReceipt } from '../action-rules/approval-preview';
 import { redactInboundSecrets } from '../platform/secret-scan';
 
 export const AUDITABLE_EXTERNAL_WRITE_TOOLS = [
@@ -519,15 +519,15 @@ function calendarStartMatches(requested: string, actual: string): boolean {
 function defaultRuntimeDeps(): Required<ExternalRecordAuditDeps> {
   return {
     readCalendarEvents: async ({ userId, timeMin, timeMax }) => {
-      const google = await import('../../crossmodel/google/google-mcp');
+      const google = await import('../google/google-mcp');
       return google.getCalendarEvents(userId, timeMin, timeMax, 25, 'UTC');
     },
     readGmailDraft: async ({ userId, draftId, label }) => {
-      const google = await import('../../crossmodel/google/google-mcp');
+      const google = await import('../google/google-mcp');
       return google.listGmailDrafts(userId, 20, draftId, label);
     },
     readAsanaTask: async ({ userId, taskId, name }) => {
-      const asana = await import('../../crossmodel/asana/asana-mcp');
+      const asana = await import('../asana/asana-mcp');
       if (taskId) {
         const direct = await asana.getTask(userId, taskId);
         if (direct && !isErrorLikeReadText(direct)) return direct;

@@ -26,7 +26,7 @@ jest.mock('../../../utils/logger', () => ({
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
 // fleet-telemetry → infra-watch → config/redis → env (exits the suite without this mock)
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn() } }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -136,7 +136,7 @@ const fb = {
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(), listFeedbackTickets: jest.fn(), updateFeedbackTicket: jest.fn(), isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // A stored MANUAL grant covering the five control tools — the gate executes
 // directly (the supervisor-seat shape). Tests that want the machine gate to
@@ -205,12 +205,12 @@ const rolesSvc = {
   updateModelRoles: jest.fn(async (_p: any, _u: any, o: any) => [{ key: 'supervisor', model: 'kimi-k3', servable: true, fallback: o?.fallbacks?.supervisor || null }]),
   testModelRole: jest.fn(async (..._a: any[]): Promise<any> => ({ ok: true, target: 'built-in default (kimi-k3)', latencyMs: 812, detail: 'streamed chat completion → first token' })),
 };
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, ...rolesSvc }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, ...rolesSvc }));
 const cmSvc = {
   getChatAccess: jest.fn(async (id: string) => (id === 'c-own' || id === 'shared-1' ? { access: id === 'c-own' ? 'owner' : 'read', exists: true } : { access: 'none', exists: false })),
   searchChatsAndMessages: jest.fn(async () => ({ results: [{ chatId: 'c-own', chatTitle: 'A', snippet: 'hit', messageRole: 'assistant', matchedAt: 'x', projectId: 'proj-1' }, { chatId: 'p-own', chatTitle: 'B', snippet: 'hit2', messageRole: null, matchedAt: 'y', projectId: null }] })),
 };
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: cmSvc }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: cmSvc }));
 const pcRows: Record<string, any> = { 'cf_1': { id: 'cf_1', userId: 'u1', chatId: 'lane-x', tool: 'send_chat_message', summary: 'steer y', status: 'pending' } };
 const pc = {
   getPendingConfirmation: jest.fn(async (id: string) => pcRows[id] ?? null),
@@ -222,12 +222,12 @@ const sched = { resolveScheduleIdForUser: jest.fn(async (_u: string, id: string)
 jest.mock('../coding/schedule.service', () => ({ __esModule: true, ...sched }));
 // infra_action's service (dynamic import) — WI-Q pins the two new kinds' dispatch.
 const infra = { runInfraAction: jest.fn(async (r: any) => ({ ok: true, kind: r.kind, dryRun: r.kind === 'prune_build_cache', executed: r.kind === 'propose_volume_growth' })) };
-jest.mock('../../crossmodel/fleet/infra-actions.service', () => ({ __esModule: true, ...infra }));
+jest.mock('../fleet/infra-actions.service', () => ({ __esModule: true, ...infra }));
 
 import { PLATFORM_TOOL_SCHEMA, PLATFORM_MUTATING_TOOLS, PLATFORM_READ_TOOLS, executePlatformTool } from './platform-tools';
 import { MUTATING_TOOLS, ASK_ONLY_TOOLS, ToolContext } from '../coding/tools';
 import { OPS_TOOL_NAMES, RUN_RECEIPTS_NOTE, CHAT_TURNS_DISCOVERY } from './ops-tools';
-import { TELEMETRY_VIEWS, clampTelemetryArgs } from '../../crossmodel/fleet/fleet-telemetry';
+import { TELEMETRY_VIEWS, clampTelemetryArgs } from '../fleet/fleet-telemetry';
 
 function makeCtx(overrides: Partial<ToolContext> = {}) {
   return {

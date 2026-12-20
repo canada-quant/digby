@@ -145,11 +145,11 @@ jest.mock('../coding/deliverable-handoff', () => ({
   ...jest.requireActual('../coding/deliverable-handoff'),
   latestDeliverableHandoff: (...a: any[]) => mockLatestHandoff(...a),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 // N4 (2026-09-25): the checker-site router's gate call + outcome recorder at
 // the boundaries — decide() is a controllable promise (the zero-latency
 // contract: shadow never awaits it), the recorder captures the finalize facts.
@@ -165,11 +165,11 @@ jest.mock('./checker-route-gate', () => ({
   ...jest.requireActual('./checker-route-gate'),
   recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
 }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));
@@ -247,7 +247,7 @@ jest.mock('../coding/run-evidence-guard', () => ({
 // mocked at the boundary (the real module pulls prisma/redis/utility-llm; the
 // generator's own lock/garbage gates are pinned in its own suite).
 const mockGenerateOwnerBriefing = jest.fn(async (..._a: any[]): Promise<boolean> => true);
-jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
+jest.mock('../fleet/owner-briefing.service', () => ({
   __esModule: true,
   OWNER_BRIEFING_KIND: 'owner_briefing',
   generateOwnerBriefing: (...a: any[]) => mockGenerateOwnerBriefing(...a),
@@ -256,7 +256,7 @@ jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
 // Shared vision hop (owner 2026-09-03): text-only ensemble peers get ONE
 // glm-5.3-flash image description — mocked so no network hop ever fires.
 const mockDescribeImage = jest.fn(async (..._a: any[]) => 'a described image');
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: (...a: any[]) => mockDescribeImage(...a),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
@@ -307,7 +307,7 @@ jest.mock('../platform/hooks.service', () => ({
 // Deferred-action receipts (remediation P2 spark G8): the supervisor machine-
 // wake finalize dynamically imports coding/schedule.service to auto-arm a
 // one-shot follow-up — mocked at the boundary (the real module's dynamic
-// autonomy.service chain reaches crossmodel.service, far too heavy here).
+// autonomy.service chain reaches digby.service, far too heavy here).
 const mockCreateSchedule: jest.Mock = jest.fn(async (input: any) => ({
   ok: true,
   schedule: { id: 'sched-deferred-1234', kind: input?.kind, prompt: input?.prompt },
@@ -397,7 +397,7 @@ import { buildChatQueryContext } from './chat-context';
 import { markChatRunPreempted, setFollowThroughHold, followThroughHoldMs, ANSWER_FIRST_RESUME_NOTE, ANSWER_FIRST_NOT_A_WAKE_LINE } from './owner-answer-first';
 import { continuationPrompt, CONTINUATION_LINE, type ContinuationRun } from './turn-continuation';
 import { harnessLineKind, harnessNoteKind, HARNESS_NOOP_LINE, HARNESS_RECORD_ZERO_LINE } from '../platform/harness-receipts';
-import { isNoopOnlyReply, isSupervisorReplyRow } from '../../crossmodel/fleet/supervisor-reply-row';
+import { isNoopOnlyReply, isSupervisorReplyRow } from '../fleet/supervisor-reply-row';
 import { EMPTY_RUN_FALLBACK_NOTE } from '../coding/harness-error-notes';
 
 /** Iteration-bounded wait — the tests move Date.now (the soft deadline's clock), so a wall-clock wait would misfire. */

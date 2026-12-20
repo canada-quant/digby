@@ -94,7 +94,7 @@ function mockReq(over: any = {}) {
   return {
     method: 'GET',
     path: '/chats',
-    originalUrl: '/api/crossmodel/chats',
+    originalUrl: '/api/digby/chats',
     headers: {},
     socket: {},
     ...over,
@@ -426,7 +426,7 @@ describe('never a subject', () => {
 describe('account / email / guest subjects', () => {
   it('refuses a banned account after authentication', async () => {
     db.securityDenylist.findMany.mockResolvedValue([entry({ subjectType: 'account', subjectValue: 'user-fixture-1' })]);
-    const req: any = { user: { id: 'user-fixture-1', email: 'guest@example.com' }, method: 'GET', originalUrl: '/api/crossmodel/chats', headers: {} };
+    const req: any = { user: { id: 'user-fixture-1', email: 'guest@example.com' }, method: 'GET', originalUrl: '/api/digby/chats', headers: {} };
     const res = mockRes();
     const next = jest.fn();
     await denylistIdentityGuard(req, res, next);

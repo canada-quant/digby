@@ -157,9 +157,9 @@ jest.mock('../../../config/redis', () => ({
 // fire-time cases below stub THAT transport (the guard's own pins live in
 // safe-fetch.test.ts and premise-register.safe-fetch.test.ts).
 const mockGuardedFetch = jest.fn();
-jest.mock('../../crossmodel/safe-fetch', () => ({
+jest.mock('../safe-fetch', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/safe-fetch'),
+  ...jest.requireActual('../safe-fetch'),
   guardedFetch: (...a: any[]) => mockGuardedFetch(...a),
 }));
 
@@ -214,7 +214,7 @@ jest.mock('../chat-agent/chat-agent.service', () => ({
 }));
 
 // The terminal-stop resolver seam — no closed-ticket refs in these prompts.
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   getFeedbackTicketById: jest.fn(async (..._a: any[]): Promise<any> => null),
 }));

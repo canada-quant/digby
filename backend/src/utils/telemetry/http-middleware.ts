@@ -1,7 +1,7 @@
 /**
  * Express request telemetry (roadmap SEC-6): one SERVER span + one
  * http.server.request.duration point per request, named by the ROUTE
- * TEMPLATE (`GET /api/crossmodel/chats/:id`) — never the raw path, so no chat
+ * TEMPLATE (`GET /api/digby/chats/:id`) — never the raw path, so no chat
  * id, token, e-mail or query string reaches the collector.
  *
  * Mounted first in app.ts. While telemetry is off it is a bare `next()`.

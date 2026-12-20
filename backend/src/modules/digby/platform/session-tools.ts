@@ -20,7 +20,7 @@
  * None is consequential (reversible, owner-scoped account/session settings —
  * the same class as rename_chat / update_project). Every executor delegates to
  * the SAME validators the REST/UI twins use (resolveOneCodingPick,
- * PERMISSION_MODES, crossModelService.updateChat via platform.setChatMode).
+ * PERMISSION_MODES, digbyService.updateChat via platform.setChatMode).
  * Import-light: heavy modules ride dynamic imports (platform-tools.ts imports
  * this statically).
  */

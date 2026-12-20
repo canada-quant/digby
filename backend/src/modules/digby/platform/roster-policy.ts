@@ -119,7 +119,7 @@ async function storedPolicy(): Promise<RosterPolicy> {
   if (cache && cache.expiresAt > Date.now()) return cache.policy;
   let policy: RosterPolicy;
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     policy = normalizeRosterPolicy(await storeGet<Record<string, unknown>>(NS, KEY));
   } catch {
     policy = normalizeRosterPolicy(null);

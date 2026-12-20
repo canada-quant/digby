@@ -208,7 +208,7 @@ describe('streamCapabilityRun → streamRunInner (no double-queue under Express 
 });
 
 /* PE-01 / 7acaa7ba: the unified chat stream is mounted WITHOUT a route param
- * (`GET /api/crossmodel/stream?chatId=…`, crossmodel-open.routes.ts) and hands
+ * (`GET /api/digby/stream?chatId=…`, digby-open.routes.ts) and hands
  * a workspace-attached chat to streamCapabilityRun. Under real Express
  * req.params is `{}` there, so the attach's old `req.params.id` read was
  * undefined → prisma findUnique({ where: { id: undefined } }) → 500 after the

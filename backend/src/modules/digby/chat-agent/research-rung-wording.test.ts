@@ -1,7 +1,7 @@
 /**
  * Research-rung wording pins (audit/research-rung-dig-deeper, 2026-09-26,
  * finding docs-drift-1). The Dig-deeper research rung runs INLINE on the
- * tapper's own SSE stream: crossmodel.controller.ts rewrites `mode` to
+ * tapper's own SSE stream: digby.controller.ts rewrites `mode` to
  * `deep_research` on the SAME request and falls through to the ordinary
  * pipeline, chat-agent.service.ts sets `plan = escalationPlan(rung)`, and the
  * "Deeper findings" row + notify_user are written by that same run. Nothing
@@ -66,8 +66,8 @@ describe('research rung — the wording matches the inline run (docs-drift-1)', 
   });
 
   it('the escalation runs on the same request: the controller rewrites mode and falls through (no queue, no worker)', () => {
-    // SEC-10 (2026-11-20): streamQuery moved (a pure move) to crossmodel-controller.stream-query.ts.
-    const controller = read(path.resolve(REPO_ROOT, 'backend/src/modules/crossmodel/crossmodel-controller.stream-query.ts'));
+    // SEC-10 (2026-11-20): streamQuery moved (a pure move) to digby-controller.stream-query.ts.
+    const controller = read(path.resolve(REPO_ROOT, 'backend/src/modules/digby/digby-controller.stream-query.ts'));
     // unify-routing (same audit wave): the controller derives the run MODE from the ONE escalation resolver's preset.
     expect(controller).toContain('mode = escalationPlan(rung, 0).preset;');
     expect(controller).toContain('escalation = { ofMessageId: row.id, rung };');

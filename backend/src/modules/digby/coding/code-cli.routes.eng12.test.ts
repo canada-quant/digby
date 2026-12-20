@@ -1,5 +1,5 @@
 /**
- * ENG-12 — route posture of the Digby CLI API (/api/crossmodel/platform/code),
+ * ENG-12 — route posture of the Digby CLI API (/api/digby/platform/code),
  * over real HTTP with the REAL agent-token middleware (authenticatePlatform +
  * requireScope) and rejectChild; only the data layer is stubbed. Pins:
  *  - no / bad / revoked token → 401; a token without code:run → 403
@@ -63,7 +63,7 @@ jest.mock('./coding-data.service', () => ({
   listRecentCodingTranscript: jest.fn(async () => []),
   listCodingProjects: jest.fn(async () => []),
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (_ns: string[], key: string) => (key === 'sess-local' ? { v: 1, root: '~/src/app', name: 'app', platform: 'linux', fingerprint: 'f'.repeat(64), createdAt: 'x' } : null)),
   storeGetMany: jest.fn(async () => new Map()),
@@ -113,10 +113,10 @@ beforeAll(async () => {
   platform.use('/code', codeCliRoutes);
   const app = express();
   app.use(express.json());
-  app.use('/api/crossmodel/platform', platform);
+  app.use('/api/digby/platform', platform);
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.on('listening', () => r()));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel/platform/code`;
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/digby/platform/code`;
 });
 afterAll(async () => { await new Promise((r) => server.close(r)); setClientWorkspaceStoreForTests(null); });
 beforeEach(() => {

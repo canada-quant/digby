@@ -13,7 +13,7 @@ const store = new Map<string, Record<string, unknown>>();
 const mockStoreGet: jest.Mock = jest.fn(async (ns: string[], key: string) => store.get(`${ns.join('/')}::${key}`) ?? null);
 const mockStorePut: jest.Mock = jest.fn(async (ns: string[], key: string, value: Record<string, unknown>) => { store.set(`${ns.join('/')}::${key}`, value); });
 const mockStoreDelete: jest.Mock = jest.fn(async (ns: string[], key: string) => { store.delete(`${ns.join('/')}::${key}`); });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => mockStoreGet(...a),
   storePut: (...a: any[]) => mockStorePut(...a),

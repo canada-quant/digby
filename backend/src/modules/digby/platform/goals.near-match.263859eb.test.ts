@@ -63,7 +63,7 @@ jest.mock("../../../middleware/error-handler", () => {
   }
   return { __esModule: true, AppError };
 });
-jest.mock("../../crossmodel/memory/context-store", () => ({
+jest.mock("../memory/context-store", () => ({
   __esModule: true,
   getChatContextStore: jest.fn(),
 }));

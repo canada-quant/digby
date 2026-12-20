@@ -5,9 +5,9 @@
 
 import { looksRepetitive, repeatedLineInContent, longLineRepeatCounts, normalizeCodingModel, createThinkRouter, resolveProvider, sanitizeMessages, EMPTY_ASSISTANT_PLACEHOLDER, modelSupportsVision, resolveProviderForRun, modelSupportsVisionForRun, sseRawTextPayload } from './coding-model';
 jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }));
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({ resolveRegistryModel: jest.fn() }));
+jest.mock('../model-endpoints/model-endpoints.service', () => ({ resolveRegistryModel: jest.fn() }));
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
-const { resolveRegistryModel } = jest.requireMock('../../crossmodel/model-endpoints/model-endpoints.service') as { resolveRegistryModel: jest.Mock };
+const { resolveRegistryModel } = jest.requireMock('../model-endpoints/model-endpoints.service') as { resolveRegistryModel: jest.Mock };
 
 /** Drive a think-router over chunks and collect answer/think output. */
 function runRouter(model: string, chunks: string[]) {

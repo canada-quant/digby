@@ -27,7 +27,7 @@
  * default) = the verdict is recorded and the keyword still attaches — the ask runs in the BACKGROUND, never before the
  * send's first byte; act = the verdict applies (the ask is awaited, bounded by ATTACH_GATE_TIMEOUT_MS + slack).
  * Kill switch WORKSPACE_ATTACH_KIND_GATE_DISABLED=1 ⇒ off. One loop_metrics `workspace_attach_gate` row per gated send
- * (`wouldAttach` = the verdict, `attach` = what happened). Both send seams use it (crossmodel.controller.ts streamQuery,
+ * (`wouldAttach` = the verdict, `attach` = what happened). Both send seams use it (digby.controller.ts streamQuery,
  * platform.service.ts send).
  */
 

@@ -38,7 +38,7 @@
 import { queueRowActions } from './queue-controls';
 
 /** The `pending-` id prefix the plain GET stamps on server-listed queue rows
- *  (backend crossmodel.service.ts maps `id: \`pending-${r.id}\``). */
+ *  (backend digby.service.ts maps `id: \`pending-${r.id}\``). */
 export const PENDING_ROW_PREFIX = 'pending-';
 
 /**

@@ -31,7 +31,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../memory/context-store';
 import { consumeEnvironmentalRed, EnvironmentalRed, noteEnvironmentalVerifyRed } from './verify.service';
 import { git } from './workspace.service';
 

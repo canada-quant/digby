@@ -57,7 +57,7 @@ a Dockerfile in this repository.
 ## 3. Model seats
 
 Every model call goes through one of **24 seats**, defined in
-`backend/src/modules/crossmodel/model-endpoints/model-roles.service.ts`. Examples:
+`backend/src/modules/digby/model-endpoints/model-roles.service.ts`. Examples:
 lead, Quick lane, supervisors, the two checkers, coding roles, utility,
 embeddings, rerank, ASR, TTS, image reader, PDF OCR, browser agent, computer-use
 vision, kids, decision, image generation and video generation.
@@ -135,11 +135,11 @@ Module-level state (caches, timers, memos) lives in exactly one part file.
 | Entry (import this) | Part files (siblings) | What stays in the entry |
 | --- | --- | --- |
 | `backend/src/modules/digby/chat-agent/chat-agent.service.ts` | `chat-turn-helpers` (seat lineup, latency constants, reconcile pass), `chat-doctrine` (chat and council doctrines), `chat-agent-run-args` (`ChatAgentRunArgs`), `chat-queue-drain` (busy-chat queue drain, preemption, drain nudge) | The turn (`runChatAgentTurn`, still one long function) and `startDetachedChatRun` |
-| `backend/src/modules/crossmodel/crossmodel.controller.ts` | `crossmodel-controller.<area>.ts`: `chat`, `chat-run`, `stream-query`, `media`, `feedback`, `admin-settings`, `admin-users`, `admin-metrics`, `home`, `shared`, plus the `mixin` helper | `CrossModelController`. Each area is a handler-group class whose methods are mixed onto the controller's prototype, so it is still one flat class. Handlers never use `this` (they are wired as bare Express callbacks). |
+| `backend/src/modules/digby/digby.controller.ts` | `digby-controller.<area>.ts`: `chat`, `chat-run`, `stream-query`, `media`, `feedback`, `admin-settings`, `admin-users`, `admin-metrics`, `home`, `shared`, plus the `mixin` helper | `DigbyController`. Each area is a handler-group class whose methods are mixed onto the controller's prototype, so it is still one flat class. Handlers never use `this` (they are wired as bare Express callbacks). |
 | `backend/src/modules/digby/coding/schedule.service.ts` | `schedule-core`, `-caps`, `-alarms`, `-renewal`, `-crud`, `-continuation`, `-fire`, `-sweeper` | Nothing: a barrel. The parts form an acyclic graph and never import the entry. |
 | `backend/src/modules/digby/coding/run-evidence-guard.ts` | `run-evidence-claims`, `-clock`, `-notes`, `-quotes`, `-verify`, `-citations`, `-verdict`, `-apply`, `-claims-block` | Nothing: a barrel. Every part file counts as the evidence-guard detector for the self-merge gate (`coding/detector-change-guard.ts`). |
-| `frontend/app/crossmodel/page.tsx` | `sidebar-tree.tsx`, `chat-list-retention.ts`, `page-helpers.ts` | `CrossModelPage`. Next.js allows no extra page exports, so the parts are imported, never re-exported. |
-| `frontend/app/crossmodel/components/CodeSessionView.tsx` | `code-session-types.ts`, `code-session-snapshots.ts`, `CodeSessionOverviewPanel.tsx` | `CodeSessionView`, plus re-exports of `OverviewPanel`, `PlainSessionProps` and `purgeSessionSnapshot` |
+| `frontend/app/digby/page.tsx` | `sidebar-tree.tsx`, `chat-list-retention.ts`, `page-helpers.ts` | `DigbyPage`. Next.js allows no extra page exports, so the parts are imported, never re-exported. |
+| `frontend/app/digby/components/CodeSessionView.tsx` | `code-session-types.ts`, `code-session-snapshots.ts`, `CodeSessionOverviewPanel.tsx` | `CodeSessionView`, plus re-exports of `OverviewPanel`, `PlainSessionProps` and `purgeSessionSnapshot` |
 
 Source-reading tests ("pins") read the file that now holds the code. A pin over a whole file reads
 the entry together with its part files.

@@ -52,7 +52,7 @@ import { LSP_TOOL_SCHEMAS, executeLspTool, type LspToolHost, type StagedTextWrit
 import type { LspSession } from './lsp/session';
 import { runGatedVerifyChain } from './verify-container-slots'; // build 2026-10-09 VS: per-process FIFO + per-container slot
 import { startBackgroundProcess, readProcessOutput, stopProcess, listProcesses, waitForProcessOutput, releaseHandle, processSnapshot } from './process.service';
-import { storePut } from '../../crossmodel/memory/context-store';
+import { storePut } from '../memory/context-store';
 import { searchMemory } from './coding-retrieval.service';
 import { searchCodeSemantic, readCodeIndexState } from './code-index.service';
 import { runCodeSemanticSearch, probeToolAvailable, codeSearchChatScopeRefuseDisabled, codeIndexWalkV2Disabled, type CodeSearchDeps } from './code-search';
@@ -517,13 +517,13 @@ export interface ToolContext {
    * (shared-chats/shared-tools.ts). Enforced at EXECUTION for the lead and every
    * worker, on top of the schema filter. Undefined/null = no narrowing.
    */
-  sharedToolPolicy?: import('../../crossmodel/shared-chats/shared-tools').SharedToolPolicy | null;
+  sharedToolPolicy?: import('../shared-chats/shared-tools').SharedToolPolicy | null;
   /**
    * SUP-6: a team member's per-app identity policy (named-agents/team/
    * team-identity.ts). Routed at EXECUTION (agent.ts executeTool) for the lead
    * and every worker. Undefined/null = not a team member's run.
    */
-  teamIdentity?: import('../../crossmodel/named-agents/team/team-identity').TeamIdentityPolicy | null;
+  teamIdentity?: import('../named-agents/team/team-identity').TeamIdentityPolicy | null;
   /** AGT-8: who the run's answer is for when not `userId` (a CHAT-14 participant) — search_work_files reads with THIS user's principals. */
   requesterUserId?: string | null;
   /** Diagnostics-after-edit sink (edit-diagnostics.ts): edit_file / write_file
@@ -2959,7 +2959,7 @@ async function checkPermission(ctx: ToolContext, tool: string, args: any): Promi
     // and the person does it. (Ask is already the built-in here; no rule can
     // make these auto-approve — 'delete' is never-auto-approvable.)
     {
-      const { evaluateActionRules, buildHandoffEnvelope } = await import('../../crossmodel/action-rules/action-gate');
+      const { evaluateActionRules, buildHandoffEnvelope } = await import('../action-rules/action-gate');
       const ruled = await evaluateActionRules(ctx, tool, args, 'ask');
       if (ruled.decision === 'handoff') return { ok: false, message: buildHandoffEnvelope(tool, args, ruled) };
     }
@@ -3054,7 +3054,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
     // no agent's ⇒ the normal account tool below (one indexed read, only for
     // these three tools).
     if (name === 'remember_fact' || name === 'forget_fact' || name === 'list_memory') {
-      const { runNamedAgentMemoryTool } = await import('../../crossmodel/named-agents/named-agent-memory');
+      const { runNamedAgentMemoryTool } = await import('../named-agents/named-agent-memory');
       const agentAnswer = await runNamedAgentMemoryTool(ctx, name, args);
       if (agentAnswer !== null) return agentAnswer;
     }
@@ -3077,7 +3077,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         if (!allowed.includes(action)) {
           return `session_browser: unknown action "${action}" — one of ${allowed.join(', ')}.`;
         }
-        const { sessionBrowserAction } = await import('../../crossmodel/browser-agent/session-browser-client');
+        const { sessionBrowserAction } = await import('../browser-agent/session-browser-client');
         const res = await sessionBrowserAction(key, {
           name: action,
           ...(action === 'navigate' && args.url ? { url: String(args.url) } : {}),

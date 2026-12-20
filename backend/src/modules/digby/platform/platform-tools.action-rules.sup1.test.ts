@@ -29,14 +29,14 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { pendingConfirmation: mockConfirmations.api, telegramLink: { findUnique: async () => null } },
 }));
-jest.mock('../../crossmodel/push/web-push.service', () => ({ __esModule: true, notifyWebPush: jest.fn() }));
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({ __esModule: true, isConfigured: () => true, sendMessage: async () => {} }));
+jest.mock('../push/web-push.service', () => ({ __esModule: true, notifyWebPush: jest.fn() }));
+jest.mock('../telegram/telegram.service', () => ({ __esModule: true, isConfigured: () => true, sendMessage: async () => {} }));
 jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 const mockStore = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join('/')}::${key}`, value); }),
@@ -86,7 +86,7 @@ const svc = {
 };
 jest.mock('./platform.service', () => ({ __esModule: true, ...svc }));
 jest.mock('./directive-conflict', () => ({ __esModule: true, checkScheduleDirectiveConflict: jest.fn(async () => ({ conflict: false })) }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -95,7 +95,7 @@ jest.mock('../../crossmodel/feedback/feedback.service', () => ({
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(),
 }));
-jest.mock('../../crossmodel/fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
+jest.mock('../fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: jest.fn(async () => ({ ok: true })) }));
 const autonomySvc = {
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule'] as const,
   AUTONOMY_SOURCE_MANUAL: 'manual',
@@ -115,7 +115,7 @@ jest.mock('./loop-metrics.service', () => ({
   recordLoopMetric: jest.fn(),
 }));
 const mockSendDigbyEmail = jest.fn(async (_input: any, _meta: any) => ({ ok: true as const, from: 'digby@digby.test', messageId: 'm-1' }));
-jest.mock('../../crossmodel/email/digby-email.service', () => ({
+jest.mock('../email/digby-email.service', () => ({
   __esModule: true,
   isValidEmailAddress: (s: string) => /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(s),
   sendDigbyEmail: (input: any, meta: any) => mockSendDigbyEmail(input, meta),
@@ -124,9 +124,9 @@ jest.mock('../../crossmodel/email/digby-email.service', () => ({
 import { executePlatformTool, CONSEQUENTIAL_PLATFORM_TOOLS } from './platform-tools';
 import { PLATFORM_ASK_ONLY_TOOLS } from './platform-tool-names';
 import { INTEGRATION_WRITE_TOOL_NAMES } from '../coding/integration-tool-schema';
-import { categorizeTool, NEVER_AUTO_APPROVABLE_CATEGORIES } from '../../crossmodel/action-rules/action-categories';
-import { __setActionGateDepsForTests } from '../../crossmodel/action-rules/action-gate';
-import type { PolicyRule } from '../../crossmodel/action-rules/action-policy';
+import { categorizeTool, NEVER_AUTO_APPROVABLE_CATEGORIES } from '../action-rules/action-categories';
+import { __setActionGateDepsForTests } from '../action-rules/action-gate';
+import type { PolicyRule } from '../action-rules/action-policy';
 import { executeCodingTool, type ToolContext } from '../coding/tools';
 
 const ANCHOR = new Date('2026-11-19T10:00:00Z');

@@ -283,7 +283,7 @@ export async function refreshDecisionBackends(): Promise<StoredDecisionBackends>
   inFlight = (async () => {
     let config: StoredDecisionBackends = cache?.config ?? { purposes: {} };
     try {
-      const { storeGet } = await import('../../crossmodel/memory/context-store');
+      const { storeGet } = await import('../memory/context-store');
       config = normalizeStoredDecisionBackends(await storeGet<StoredRow>(DECISION_BACKENDS_STORE_NS, DECISION_BACKENDS_STORE_KEY));
     } catch (err: any) {
       logger.warn(`decision-gate-backends: store read failed (${err?.message}) — ${cache ? 'serving the last known backends' : 'no per-purpose backends apply'}`);
@@ -422,7 +422,7 @@ export interface DecisionBackendsConfig {
 
 async function readSeat(): Promise<{ seatModel: string; seatFallback: string }> {
   try {
-    const { resolveRoleModel, resolveRoleFallback } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel, resolveRoleFallback } = await import('../model-endpoints/model-roles.service');
     return { seatModel: await resolveRoleModel('decision'), seatFallback: await resolveRoleFallback('decision') };
   } catch (err: any) {
     logger.warn(`decision-gate-backends: seat resolution failed (${err?.message}) — assuming the built-in seat`);
@@ -440,7 +440,7 @@ async function readBuiltIns(): Promise<readonly string[]> {
 /** The fleet-effective modes (store row, else env) — a fresh store read; fail-open to env. */
 async function readFleetModes(): Promise<Partial<Record<StorablePurpose, DecisionMode>>> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const stored = normalizeStoredDecisionModes(await storeGet<{ modes?: Record<string, string> }>(DECISION_BACKENDS_STORE_NS, MODES_STORE_KEY));
     return stored;
   } catch { return {}; }
@@ -470,7 +470,7 @@ export async function listDecisionBackendCandidates(): Promise<DecisionBackendCa
     logger.warn(`decision-gate-backends: built-in candidates unavailable (${err?.message})`);
   }
   try {
-    const { listEndpoints, resolveRegistryModel, modelKindOf } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+    const { listEndpoints, resolveRegistryModel, modelKindOf } = await import('../model-endpoints/model-endpoints.service');
     const { registryDecisionTransport, systemOneBackendLabel, isTypedDecisionSpec } = await import('./decision-gate');
     for (const ep of await listEndpoints()) {
       if (!ep?.enabled || !Array.isArray(ep.models)) continue;
@@ -576,7 +576,7 @@ export async function updateDecisionBackends(patchIn: unknown, userId?: string):
   if (!purposeEntries.length && !hasDefaults) {
     throw new AppError(400, 'Nothing to update — send { purposes: { "<purpose>": { primary?: "<spec>" | "", challengers?: ["<spec>", …] | null } }, defaultChallengers?: ["<spec>", …] }.');
   }
-  const { assertDecisionSpecAssignable } = await import('../../crossmodel/model-endpoints/model-roles.service');
+  const { assertDecisionSpecAssignable } = await import('../model-endpoints/model-roles.service');
   const vet = async (spec: unknown, where: string): Promise<string> => {
     const s = normalizeSpec(spec);
     if (!s) throw new AppError(400, `Invalid backend spec ${JSON.stringify(spec)} for ${where} — a non-empty string of at most ${SPEC_MAX_LEN} characters.`);
@@ -610,7 +610,7 @@ export async function updateDecisionBackends(patchIn: unknown, userId?: string):
   }
   const defaultChallengers = hasDefaults ? await vetList(patch.defaultChallengers, 'defaultChallengers') : undefined;
 
-  const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = await import('../memory/context-store');
   let existing: StoredDecisionBackends = { purposes: {} };
   try { existing = normalizeStoredDecisionBackends(await storeGet<StoredRow>(DECISION_BACKENDS_STORE_NS, DECISION_BACKENDS_STORE_KEY)); } catch { existing = { purposes: {} }; }
   const seat = await readSeat();

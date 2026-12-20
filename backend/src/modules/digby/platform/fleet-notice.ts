@@ -11,7 +11,7 @@
  *
  * What it is: ONE text per user (context store ['user', <userId>] /
  * 'fleet-notice'), written by that user (Account → Agents → Fleet notice, or
- * PUT /api/crossmodel/fleet-notice), with a mandatory expiry (default 30 days,
+ * PUT /api/digby/fleet-notice), with a mandatory expiry (default 30 days,
  * max 90). Until it expires it is injected verbatim into:
  *   - every coding-lane run's system prompt (coding/agent.ts systemPrompt,
  *     beside the stable doctrine so the provider prompt cache keeps working);
@@ -29,7 +29,7 @@
  * stored row is kept.
  */
 
-import { storeGet, storePut, storeDelete } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut, storeDelete } from '../memory/context-store';
 import { redactSecrets } from './secret-scan';
 
 export const FLEET_NOTICE_KEY = 'fleet-notice';

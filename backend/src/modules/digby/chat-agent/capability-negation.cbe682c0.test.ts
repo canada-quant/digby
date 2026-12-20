@@ -169,8 +169,8 @@ describe('layer 3 — crossCheckDraftsHeader: capability negations are never ado
 describe('layer 4 — the user-facing path is documented (docs/DIGBY_PLATFORM_API.md)', () => {
   it('stop_run\'s REST twin row documents both stop endpoints (plain chat + coding session)', () => {
     expect(API_DOC).toContain('`stop_run` |');
-    expect(API_DOC).toContain('POST /api/crossmodel/agent/stop');
-    expect(API_DOC).toContain('POST /api/crossmodel/coding/sessions/:id/stop');
+    expect(API_DOC).toContain('POST /api/digby/agent/stop');
+    expect(API_DOC).toContain('POST /api/digby/coding/sessions/:id/stop');
   });
 
   it('the schedule control twins are documented (pause/resume + the cancel distinction)', () => {

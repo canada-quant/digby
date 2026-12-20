@@ -29,7 +29,7 @@ import logger from '../../../utils/logger';
 import { persistAssistantRowSafe, sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { randomUUID } from 'crypto';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
-import { notifyWebPushLazy } from '../../crossmodel/push/web-push-notify';
+import { notifyWebPushLazy } from '../push/web-push-notify';
 import { shouldPushRunFinished } from './run-finished-push';
 import { finishRunAgreementMeta, FINISH_RUN_AGREEMENT_METRIC } from '../coding/finish-run';
 import { toolLaneHintFromPlan } from '../coding/tool-diet';
@@ -46,7 +46,7 @@ import { chatProfile, quickChatProfile, supervisorProfile, projectSupervisorProf
 import { buildChatQueryContext, persistAndEmitCanvases } from './chat-context';
 import { applyAdaptiveHistoryWindow } from './adaptive-context';
 import { collectStructuredBlocks, CARRIED_FORWARD_LABEL } from './structured-blocks';
-import { normalizeAssistantMarkdown } from '../../crossmodel/markdown-normalize';
+import { normalizeAssistantMarkdown } from '../markdown-normalize';
 import { lintMarkdownNote, degradeMachineNotePipes, markdownLintDisabled } from '../platform/markdown-lint';
 import { looksLikeLeakedChatToolCall, looksLikeToolCallNarration, firedReplayUnsafeTool, CHAT_LEAK_NUDGE, MAX_CHAT_LEAK_RETRIES } from './tool-call-leak';
 import { stampAnswerClockHeader, answerClockStampDisabled, stampAheadHeadlineClock } from './answer-clock';
@@ -67,16 +67,16 @@ import { unsavedStandingRule, standingRuleNotice, standingRuleRetryDisabled } fr
 // (The continuation branch — turn-continuation.ts classifyRunEnd — carries
 // its OWN classifier; this leaf gates nothing.)
 import { findHandback } from './handback-detector';
-import { parseCanvasTags, parseFollowUps, stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
-import { updateContextAsync } from '../../crossmodel/langgraph/memory.graph';
-import contextService from '../../crossmodel/context.service';
-import moonshotIntegration, { cleanQuestionForTitle } from '../../crossmodel/integrations/moonshot.integration';
+import { parseCanvasTags, parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
+import { updateContextAsync } from '../langgraph/memory.graph';
+import contextService from '../context.service';
+import moonshotIntegration, { cleanQuestionForTitle } from '../integrations/moonshot.integration';
 import { isStaleChatTitle } from './title-placeholder';
 import { modelSupportsVisionForRun, resolveRoleModelForRun, resolveRoleFallbackForRun, roleOverrideForRun, seatUnservableReason, SeatUnservableError, EMPTY_ASSISTANT_PLACEHOLDER, resolveProviderForRun } from '../coding/coding-model';
 import { EMPTY_RUN_FALLBACK_NOTE, isHarnessErrorNote } from '../coding/harness-error-notes';
 import { persistPreFinalizeAbortRow } from './pre-finalize-abort';
 import { CHAT_TURN_WALL_CLOCK_MS, TurnWallClockSpentError, attemptDeadline, turnLeadBudgetMs, turnWallClockApplies } from './turn-wall-clock';
-import { WAKE_NOOP_NOTE_RE } from '../../crossmodel/fleet/supervisor-reply-row';
+import { WAKE_NOOP_NOTE_RE } from '../fleet/supervisor-reply-row';
 import { ChatAgentSSEAdapter, hostOf, LegacySend, isNonCitationHost } from './sse-adapter';
 import { STATUS } from './status-voice';
 import {
@@ -88,13 +88,13 @@ import {
   scopeSupervisorPromptForHumanTurn,
   supervisorHumanVoiceBlock,
 } from './chat-voice';
-import { isAdminUserCached } from '../../crossmodel/view/admin-cache';
+import { isAdminUserCached } from '../view/admin-cache';
 import { withholdFromClient } from '../coding/reasoning-wire';
 // Shared vision hop (owner 2026-09-03): TEXT-ONLY ensemble peers (the DeepSeek
 // L2 checker + both council colleagues) get ONE glm-5.3-flash description of
 // the user's attached images injected as context; the orchestrator (kimi-k3)
 // keeps seeing images natively.
-import { describeImageWithVision, resolveVisionDescribeModel } from '../../crossmodel/image-describe';
+import { describeImageWithVision, resolveVisionDescribeModel } from '../image-describe';
 // Grounding telemetry (owner 2026-09-03 search-force removal): one fire-and-
 // forget row per chat run so post-launch grounding rates are chartable.
 import { recordLoopMetric, LOOP_METRIC_KINDS, MetricStamp } from '../platform/loop-metrics.service';
@@ -138,14 +138,14 @@ import { createTurnUsageLedger } from './turn-spend';
 import { chatLeadOverrideForRun, chatLeadRunRefusal } from './chat-lead-model';
 import { ghostModeDisabled, ghostSingleModelPlan, ghostTurnStamp, recentGhostTurns } from './ghost-runtime';
 // CHAT-10: the pure leaf marking ghost chats whose code-interpreter sandbox ends with the turn.
-import { takeGhostPythonTurn } from '../../crossmodel/code-interpreter-turns';
-import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../../crossmodel/model-endpoints/ghost-endpoint.service';
+import { takeGhostPythonTurn } from '../code-interpreter-turns';
+import { resolveGhostEndpointForRun, type ResolvedGhostEndpoint } from '../model-endpoints/ghost-endpoint.service';
 // CHAT-14: live shared conversations — who started the run, its tool policy, the room hints.
-import { resolveSharedTurnForRun, type SharedTurn } from '../../crossmodel/shared-chats/shared-turn';
-import type { SharedToolPolicy } from '../../crossmodel/shared-chats/shared-tools';
-import type { TeamIdentityPolicy } from '../../crossmodel/named-agents/team/team-identity';
-import { chatFileToolsFor } from '../../crossmodel/shared-chats/chat-file-tools';
-import { notifyChatRoomActivity } from '../../crossmodel/shared-chats/chat-room';
+import { resolveSharedTurnForRun, type SharedTurn } from '../shared-chats/shared-turn';
+import type { SharedToolPolicy } from '../shared-chats/shared-tools';
+import type { TeamIdentityPolicy } from '../named-agents/team/team-identity';
+import { chatFileToolsFor } from '../shared-chats/chat-file-tools';
+import { notifyChatRoomActivity } from '../shared-chats/chat-room';
 import { frontLoadRunOutcome } from '../platform/run-outcome-line';
 import { endLiveRun, tryStartLiveRun, cancelRun, setRunEventTap, setRunMeta, bindLiveRun, runStartedAt, isRunShutdownInterrupted, type BoundLiveRun } from '../coding/live-runs';
 import { wrapInjectWithRetireNudge } from './retire-nudge';
@@ -284,7 +284,7 @@ import { pickAvoidingFamily, checkerFamilyGuardDisabled } from '../platform/mode
 import { actingSpec, resolveRolePicks, resolveRolePicksBounded, type RolePickRequest, type RolePickResult } from '../platform/role-pick';
 import { quickWebCapDecision, rolePickDecision } from '../platform/roster-policy';
 import { quickWebToolCaps, type WebToolCaps } from '../coding/web-tool-cap';
-import { modelFamily } from '../../crossmodel/model-endpoints/model-catalog';
+import { modelFamily } from '../model-endpoints/model-catalog';
 // Dynamic roster phase 4 (roster 2026-10-06 Team D): the persisted SESSION ROSTER (D-1), the lead's call_in tool (D-2)
 // and the per-answer team note (D-3). Pure leaves + fail-open I/O — off / error restores today's turn.
 import {
@@ -296,7 +296,7 @@ import {
   checkerCardKey,
   checkerPersonaLabel,
   type CheckerModelCandidate,
-} from '../../crossmodel/model-endpoints/checker-models.service';
+} from '../model-endpoints/checker-models.service';
 import {
   consultCheckersOffer,
   consultCheckersDoctrineRow,
@@ -311,8 +311,8 @@ function stripModelContextBlock(text: string): string {
 }
 // Roster 2026-10-06 (Team A): the turn plan decides DEPTH — the checker by lane (A-2), the lane fail-open (A-4); the
 // research route itself runs at the controller (A-3) and hands its answered plan in as args.turnPlanPrefetched.
-import { answerGroundingFromParts } from '../../crossmodel/memory/answer-grounding';
-import { imessageDraftSkipReason, toolNamesCalled } from '../../crossmodel/imessage/draft-skip';
+import { answerGroundingFromParts } from '../memory/answer-grounding';
+import { imessageDraftSkipReason, toolNamesCalled } from '../imessage/draft-skip';
 import { laneDepthFor, applyLaneDepth, laneCheckerModelFor, laneDepthRowMeta, laneCheckerFollowUpDisabled, LANE_DEPTH_METRIC, ttftLaneStamp, standardLaneThinkingBudget, type LaneDepthAccess, type LaneDepthRunDecision } from '../platform/lane-depth';
 // 2026-10-20: the A-2 checker drop's follow-up hysteresis (the Quick guard's session rule) — see prefetchedSessionLane.
 import { QUICK_LANE_FOLLOW_UP_CEILING } from '../platform/quick-lane-guards';
@@ -432,7 +432,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // nudges the drain). null reads as "busy" to every caller. Fail-open: a chat
   // with no agent, or any read error, runs exactly as before.
   if (chatId) {
-    const agentHold = await import('../../crossmodel/named-agents/named-agent-runtime')
+    const agentHold = await import('../named-agents/named-agent-runtime')
       .then((m) => m.namedAgentRunBlocked(chatId))
       .catch(() => null);
     if (agentHold) {
@@ -458,7 +458,7 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   // upstream, and a quota refusal is a legitimate reason for a wake to no-op.
   if (machineTriggered && args.userId) {
     try {
-      const { guardOrgSend } = await import('../../crossmodel/org/org-quota.service');
+      const { guardOrgSend } = await import('../org/org-quota.service');
       await guardOrgSend(args.userId);
     } catch (quotaErr: any) {
       if (quotaErr?.name === 'OrgQuotaExceededError') {
@@ -1307,7 +1307,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // (runCodingAgent assistantToolGroups) and its admin-set model is resolved
   // below. Never on a supervisor chat; fail-open (any error ⇒ a normal chat).
   const chatAssistant = supervisorRow?.assistantId && userId && !supervisorRow.isSupervisor && !supervisorRow.isProjectSupervisor
-    ? await import('../../crossmodel/assistants/assistant-runtime')
+    ? await import('../assistants/assistant-runtime')
       .then((m) => m.loadAssistantForRun(supervisorRow.assistantId, userId))
       .then((r) => (r.ok ? r.assistant : null))
       .catch(() => null)
@@ -1319,18 +1319,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the owner re-checked; never on a supervisor chat; fail-open (any error ⇒ a
   // normal chat). One read of named_agents, only when the chat has no assistant.
   const runNamedAgent = !chatAssistant && chatId && userId && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
-    ? await import('../../crossmodel/named-agents/named-agent-runtime')
+    ? await import('../named-agents/named-agent-runtime')
       .then((m) => m.loadNamedAgentForRun(chatId, userId))
       // SUP-4: a meeting chat of the agent runs on the meeting-safe tool set.
-      .then((a) => (a ? import('../../crossmodel/meetings/meeting-safety').then((s) => s.applyMeetingSafety(a, chatId)) : a))
+      .then((a) => (a ? import('../meetings/meeting-safety').then((s) => s.applyMeetingSafety(a, chatId)) : a))
       // SUP-7: a phone requester chat of the agent (an allowed texter) runs on the phone-safe set.
-      .then((a) => (a ? import('../../crossmodel/telephony/telephony-safety').then((s) => s.applyPhoneSafety(a, chatId, message)) : a))
+      .then((a) => (a ? import('../telephony/telephony-safety').then((s) => s.applyPhoneSafety(a, chatId, message)) : a))
       .catch(() => null)
     : null;
   // SUP-7: a requester chat on a person's OWN Digby number (no agent behind it)
   // runs phone-safe through the same assistant seam. null for every other chat.
   const phoneLineRequester = !chatAssistant && !runNamedAgent && chatId && userId && !supervisorRow?.isSupervisor && !supervisorRow?.isProjectSupervisor
-    ? await import('../../crossmodel/telephony/telephony-safety').then((m) => m.phoneRequesterContext(chatId, userId, message)).catch(() => null)
+    ? await import('../telephony/telephony-safety').then((m) => m.phoneRequesterContext(chatId, userId, message)).catch(() => null)
     : null;
   const runAssistant = chatAssistant ?? runNamedAgent ?? phoneLineRequester;
   // SUP-3: a named agent may hand work to another of the SAME owner's agents
@@ -1338,14 +1338,14 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // channel thread the work stays in that channel). Fail-open: no tool.
   // SUP-6: never on a member's own thread with a team agent (the owner's fleet is not theirs to hand work to).
   const agentHandoffTool = runNamedAgent && !runNamedAgent.team?.member && chatId && userId
-    ? await import('../../crossmodel/named-agents/named-agent-handoff')
+    ? await import('../named-agents/named-agent-handoff')
       .then((m) => m.makeHandOffTool({ ownerId: userId, fromAgent: { id: runNamedAgent.id, name: runNamedAgent.name }, chatId, runMessage: message, channel: runNamedAgent.channel ?? null }))
       .catch(() => null)
     : null;
   // SUP-7: send_sms / place_phone_call — only with a Digby number to send from,
   // never in a phone requester or Slack / Teams channel thread. Fail-closed: no tools.
   const phoneToolkit = chatId && userId && !phoneLineRequester && !runNamedAgent?.channel
-    ? await import('../../crossmodel/telephony/telephony-tools')
+    ? await import('../telephony/telephony-tools')
       .then(async (m) => ((await m.phoneToolsOffered({ userId, chatId, agentId: runNamedAgent?.id ?? null })) ? m : null))
       .catch(() => null)
     : null;
@@ -1365,7 +1365,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // SUP-3 fence: a message the teammate pipeline framed (a Slack / Teams channel
   // thread) whose agent did not load this time (an archived agent, a read
   // error) still never runs with the owner's full tool set — channel-safe only.
-  const channelFrameFence = !runAssistant && (await import('../../crossmodel/channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
+  const channelFrameFence = !runAssistant && (await import('../channel-agents/channel-frame').then((m) => m.isTeammateFramedMessage(message)).catch(() => false));
   // CHAT-14: a participant's turn also carries the shared-safe policy (every loop of the turn inherits it).
   // SUP-6: a member's run of a team agent carries the per-app identity policy (team-identity.ts — enforced at the tool list and at execution).
   const assistantToolInput: { assistantToolGroups?: string[]; noWebTools?: true; sharedToolPolicy?: SharedToolPolicy; teamIdentity?: TeamIdentityPolicy; requesterUserId?: string } = {
@@ -1681,7 +1681,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   let assistantLeadModel: string | null = null;
   if (runAssistant?.model) {
     try {
-      const [{ resolveAssistantModelForRun }, { validateChatLeadPick }] = await Promise.all([import('../../crossmodel/assistants/assistant-runtime'), import('./chat-lead-model')]);
+      const [{ resolveAssistantModelForRun }, { validateChatLeadPick }] = await Promise.all([import('../assistants/assistant-runtime'), import('./chat-lead-model')]);
       const picked = await resolveAssistantModelForRun(runAssistant, { ghostRun, chatLeadModel: supervisorRow?.leadModel ?? null, userId: runUserId }, {
         validate: (spec, uid) => validateChatLeadPick(spec, uid),
         unservable: (spec, uid) => seatUnservableReason(spec, uid),
@@ -7731,7 +7731,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // (fleet:briefing:<chatId>, 90min TTL) turns hook-wake storms into a
     // steady ~90min-floor rhythm under the 2h sweep heartbeat.
     if (ownerBriefingGateOpen && finalText.trim().length > 0) {
-      void import('../../crossmodel/fleet/owner-briefing.service')
+      void import('../fleet/owner-briefing.service')
         .then((m) => m.generateOwnerBriefing({
           chatId, userId,
           // BRIEFING-UNVERIFIED-FILTER: the briefing reads the model's note (the harness footnote off) and
@@ -8043,7 +8043,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   }
   if (args.imessagePairedAgentId && !imessageSkip) {
     try {
-      const { classifySendDraft, resolveNamedChat } = await import('../../crossmodel/imessage/nlp');
+      const { classifySendDraft, resolveNamedChat } = await import('../imessage/nlp');
       const draft = await classifySendDraft(message, finalText, ctx.conversationHistory, []);
       if (draft && draft.text) {
         let finalDraft = draft;
@@ -8051,7 +8051,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         // (avoids a per-query Mac round-trip on non-send turns).
         if (!draft.resolved && draft.displayName) {
           try {
-            const { agentBroker, IMESSAGE_READ_DISPATCH_TIMEOUT_MS } = await import('../../crossmodel/imessage/agent-link');
+            const { agentBroker, IMESSAGE_READ_DISPATCH_TIMEOUT_MS } = await import('../imessage/agent-link');
             const c = await agentBroker.dispatch(args.imessagePairedAgentId, 'list_chats', { limit: 25 }, IMESSAGE_READ_DISPATCH_TIMEOUT_MS);
             if (Array.isArray(c)) {
               const m = resolveNamedChat(draft.displayName, c);
@@ -8067,7 +8067,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         let decisionId: string | undefined;
         if (finalDraft.decision) {
           try {
-            const { stashSendDraftDecision } = await import('../../crossmodel/imessage/send-draft-outcome');
+            const { stashSendDraftDecision } = await import('../imessage/send-draft-outcome');
             if (userId && await stashSendDraftDecision(userId, finalDraft.decision)) decisionId = finalDraft.decision.id;
           } catch { decisionId = undefined; }
           if (!decisionId) {
@@ -8681,7 +8681,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // every other run (inbound-reply claims only its own ledger row);
     // fire-and-forget, never blocks or fails the finalize.
     if (args.messageOrigin === 'webhook' && message.startsWith('[INBOUND ref=')) {
-      void import('../../crossmodel/inbound/inbound-reply')
+      void import('../inbound/inbound-reply')
         .then((m) => m.deliverInboundReplyForRun({ chatId, userId, message, finalText }))
         .catch(() => {});
     }
@@ -8689,7 +8689,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // framed with a [MEETING ref=…] marker) answers in the meeting chat after
     // the public_post gate. A no-op for every other run.
     if (args.messageOrigin === 'webhook' && message.startsWith('[MEETING ref=')) {
-      void import('../../crossmodel/meetings/meeting-answer')
+      void import('../meetings/meeting-answer')
         .then((m) => m.deliverMeetingAnswerForRun({ chatId, userId, message, finalText }))
         .catch(() => {});
     }
@@ -8697,7 +8697,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // framed with a [PHONE ref=…] marker) answers by text, after the opt-out,
     // cap and SUP-1 checks. A no-op for every other run.
     if (args.messageOrigin === 'webhook' && message.startsWith('[PHONE ref=')) {
-      void import('../../crossmodel/telephony/sms-reply')
+      void import('../telephony/sms-reply')
         .then((m) => m.deliverPhoneReplyForRun({ chatId, userId, message, finalText }))
         .catch(() => {});
     }
@@ -8709,7 +8709,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // the tab for — the same wake signal.
     // A round the user STOPPED or a newer message superseded is not a finish (review fixes 5 + 6).
     if (userId && shouldPushRunFinished({ messageOrigin: args.messageOrigin, continuation: !!args.continuation, continuationArmed, continuationStop })) {
-      void import('../../crossmodel/push/push.service')
+      void import('../push/push.service')
         .then((m) => m.pushToUserDevices(userId, {
           title: 'Digby',
           body: args.continuation ? 'Your task finished — tap to open.' : 'Your run finished — tap to open.',

@@ -20,7 +20,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 const mockSendChatMessage = jest.fn();
-jest.mock('./platform.service', () => ({
+jest.mock('../platform/platform.service', () => ({
   __esModule: true,
   sendChatMessage: (...args: any[]) => mockSendChatMessage(...args),
 }));

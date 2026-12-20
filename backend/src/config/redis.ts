@@ -10,7 +10,7 @@ import {
   registerMemoryCachePublisher,
   type DebouncedTurnEntry,
   type DebouncedTurnStore,
-} from '../modules/crossmodel/memory/memory-cache-sync';
+} from '../modules/digby/memory/memory-cache-sync';
 import { resolveRedisMode } from './redis-mode';
 import { createMemoryRedisClient } from './redis-memory';
 

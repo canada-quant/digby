@@ -646,7 +646,7 @@ export function priorRunsFrom(rows: ReadonlyArray<{ id: string; status: string; 
 
 const realDeps: FrontierCouncilDeps = {
   models: async () => {
-    const { resolveReflectionCouncil } = await import('../../crossmodel/model-endpoints/reflection-council.service');
+    const { resolveReflectionCouncil } = await import('../model-endpoints/reflection-council.service');
     const r = await resolveReflectionCouncil();
     return { candidates: r.candidates, defaults: r.defaults };
   },

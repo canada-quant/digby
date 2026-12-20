@@ -430,7 +430,7 @@ them (`IMessageAgent.platform` / `.capabilities` — migration
 `20260925031500_agent_platform_capabilities`). The availability gates
 (`computerUseAvailable`, `localBrowserAvailable`) answer from the advertisement;
 legacy Mac rows keep the historical version gates. See
-`backend/src/modules/crossmodel/imessage/agent-capabilities.ts`.
+`backend/src/modules/digby/imessage/agent-capabilities.ts`.
 
 `AGENT_VERSION` is `0.8.0` — above every backend dispatch gate
 (browser 0.2.0, computer 0.3.0, computer-claim 0.3.2, pop-out 0.4.0, attach

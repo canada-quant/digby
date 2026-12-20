@@ -79,7 +79,7 @@
  */
 import prisma from '../../../config/database';
 import { UNVERIFIED_FOOTNOTE_HEADER } from '../platform/unverified-claims';
-import { isSupervisorOwnVoice } from '../../crossmodel/fleet/supervisor-own-voice';
+import { isSupervisorOwnVoice } from '../fleet/supervisor-own-voice';
 
 /** STRUCK_NOTE_REPEAT_DISABLED=1 — the repeat check, its reject-back and its annotation are off. */
 export function struckNoteRepeatDisabled(env: NodeJS.ProcessEnv = process.env): boolean {

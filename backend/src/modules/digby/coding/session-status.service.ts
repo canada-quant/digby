@@ -36,7 +36,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { plain, plural, renderSection, hashStatusObject, clipText } from '../../crossmodel/fleet/project-status.service';
+import { plain, plural, renderSection, hashStatusObject, clipText } from '../fleet/project-status.service';
 import { appendCodingMessage } from './coding-data.service';
 import { getPlan } from './plan.service';
 import { getRecentChatReceipts } from './run-receipts.service';

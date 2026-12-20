@@ -245,7 +245,7 @@ export type QualityIssue = typeof QUALITY_ISSUES[number];
 //
 // This leg closes that: it reads the EXPLICIT dissatisfaction the product
 // already records for every account — `message_feedback` rows of type
-// 'thumbs_down' / 'report' (crossmodel.controller.ts writes one per user
+// 'thumbs_down' / 'report' (digby.controller.ts writes one per user
 // verdict) — over the same 24 h window, across every user.
 //
 // PRIVACY CONTRACT (load-bearing, pinned by test):
@@ -260,7 +260,7 @@ export type QualityIssue = typeof QUALITY_ISSUES[number];
 //     owner review rather than auto-merging another account's content.
 // Kill switch: LIVE_CHAT_AUDIT_PAIN_DISABLED=1.
 
-/** The fixed `message_feedback.reason` enum (crossmodel.validation.ts) — never free text. */
+/** The fixed `message_feedback.reason` enum (digby.validation.ts) — never free text. */
 export const PAIN_REASONS = ['wrong', 'harmful', 'slow', 'formatting', 'incomplete', 'other'] as const;
 export type PainReason = typeof PAIN_REASONS[number];
 
@@ -1150,7 +1150,7 @@ export async function comparativeJudgeOnModel(
 }
 
 async function defaultFileTicket(r: Regression, summary: AuditSummary, chatIds: string[]): Promise<string | null> {
-  const { fileFeedbackTicket } = await import('../../crossmodel/feedback/feedback.service');
+  const { fileFeedbackTicket } = await import('../feedback/feedback.service');
   const res = await fileFeedbackTicket({
     userId: null, type: r.type, title: r.title, priority: r.priority, area: 'framework',
     description: `${r.detail}\n\nNightly live-chat audit (platform/live-chat-audit.ts) over the last ${summary.windowHours} h of real human turns: ${summary.turns} turns, ${summary.errors} errors, ${summary.duplicateAnswers} double answers, ${summary.verifierCorrections} verifier corrections, ${summary.handbacks} hand-backs, Quick lane ${summary.ranQuick} (${summary.quickTapped} tapped). Sample chat ids (internal): ${chatIds.slice(0, 5).join(', ') || 'n/a'}. No message text is recorded here — read the chats in prod with prodq probes if needed. Re-sighted nightly while the signal persists.`,
@@ -1394,7 +1394,7 @@ export async function runLiveChatAuditOnce(deps: Deps = {}): Promise<string> {
 
     // ── all-user PAIN leg (owner ask 2026-11-08) ──────────────────────────
     // The ONLY leg that reads the user's own verdict instead of our judge. Population: the
-    // message_feedback rows crossmodel.controller.ts writes on every thumbs_down / report, over
+    // message_feedback rows digby.controller.ts writes on every thumbs_down / report, over
     // the same 24 h window, for EVERY account. `select` is the privacy contract in code — chatId
     // (for the internal prefix list), type and the fixed reason enum. `comment` (the user's prose)
     // and `userId` (a person) are NEVER selected, so no path below can leak them.

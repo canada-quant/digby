@@ -20,7 +20,7 @@
 import prisma from '../../../config/database';
 import { Prisma } from '@prisma/client';
 import logger from '../../../utils/logger';
-import { pgSafeDeep } from '../../crossmodel/memory/text-utils';
+import { pgSafeDeep } from '../memory/text-utils';
 import { sanitizePgJson } from '../chat-agent/pg-sanitize';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import type { DecisionStash } from '../platform/decision-gate';

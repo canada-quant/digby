@@ -1,5 +1,5 @@
 /**
- * GET /api/crossmodel/instance/setup — what THIS instance has configured.
+ * GET /api/digby/instance/setup — what THIS instance has configured.
  *
  * Any signed-in user gets the per-feature booleans (the Integrations / Feeds
  * tabs render "not set up on this instance" from them); an admin also gets the
@@ -14,7 +14,7 @@
 
 import { Request, Response, NextFunction } from 'express';
 import logger from '../../../utils/logger';
-import { isAdminViewer } from '../../crossmodel/view/view-mode';
+import { isAdminViewer } from '../view/view-mode';
 import { computeInstanceSetup, redactSetupForViewer, type SeatView } from './instance-setup';
 import { probeTelegramWebhook } from './telegram-webhook-probe';
 
@@ -28,7 +28,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T | n
 }
 
 async function loadSeats(userId: string | undefined): Promise<SeatView[] | null> {
-  const { listModelRoles } = await import('../../crossmodel/model-endpoints/model-roles.service');
+  const { listModelRoles } = await import('../model-endpoints/model-roles.service');
   const roles = await listModelRoles(userId);
   return roles.map((r) => ({
     key: String(r.key),
@@ -47,7 +47,7 @@ async function probeDocker(): Promise<boolean | null> {
 }
 
 async function countEnabledEndpoints(): Promise<number | null> {
-  const { listEndpoints } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+  const { listEndpoints } = await import('../model-endpoints/model-endpoints.service');
   const rows = await listEndpoints();
   return rows.filter((e) => e.enabled !== false).length;
 }

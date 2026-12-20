@@ -44,7 +44,7 @@ const mockRedis = {
 };
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: mockRedis }));
 
-jest.mock('../../crossmodel/rate-limit.service', () => ({
+jest.mock('../rate-limit.service', () => ({
   __esModule: true,
   getPatienceAutoOnly: jest.fn(async () => false),
   deepResearchAllowance: jest.fn(async () => ({ allowed: true })),
@@ -72,9 +72,9 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
+jest.mock('../integrations/moonshot.integration', () => ({ __esModule: true, default: { synthesize: jest.fn(), generateTitle: jest.fn() } }));
 
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async () => null),
 }));
@@ -85,12 +85,12 @@ jest.mock('../coding/spend-cap.service', () => ({
   trailingProjectSpend24h: jest.fn(async () => ({ usd: 0, runs: 0 })),
 }));
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: false })),
   setProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -111,7 +111,7 @@ jest.mock('../coding/coding-stream.controller', () => ({
   steerActiveRun: jest.fn(async () => ({ steered: false, reason: 'no_active_run' })),
 }));
 
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   __esModule: true,
   loadAttachment: jest.fn(async () => null),
   combineAttachments: jest.fn((atts: any[]) => atts[0]),

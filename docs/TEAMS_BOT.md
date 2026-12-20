@@ -29,7 +29,7 @@ Microsoft 365 connection people use to read their own mail and calendar ([Micros
 1. In the Azure portal, create an **Azure Bot** resource. For **Type of App**, choose **Single Tenant** if
    only your organisation will use it, or **Multi Tenant** otherwise. Let it create a new Microsoft App ID.
 2. Open the bot's **Configuration**:
-   - **Messaging endpoint**: `https://digby.example.com/api/crossmodel/inbound/teams/messages`
+   - **Messaging endpoint**: `https://digby.example.com/api/digby/inbound/teams/messages`
    - Note the **Microsoft App ID**. Select **Manage Password** and create a **client secret**; note its
      value.
 3. Under **Channels**, add **Microsoft Teams** and accept the terms.
@@ -103,7 +103,7 @@ Otherwise list your own object id under **Who can ask it**.
 
 ## How Digby checks Teams requests
 
-Every request to `/api/crossmodel/inbound/teams/messages` must carry a Bot Framework token. Digby accepts it
+Every request to `/api/digby/inbound/teams/messages` must carry a Bot Framework token. Digby accepts it
 only when:
 
 - it is an RS256 token signed by one of the keys published at the Bot Framework OpenID metadata

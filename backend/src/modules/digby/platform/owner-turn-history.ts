@@ -64,7 +64,7 @@
 
 import { isMachineUserRow } from './wake-material-rule';
 import { redactInboundHead, redactInboundSecrets } from './secret-scan';
-import { hasFinalizeStamp, isSupervisorReplyRow, MACHINE_NOTE_KINDS } from '../../crossmodel/fleet/supervisor-reply-row';
+import { hasFinalizeStamp, isSupervisorReplyRow, MACHINE_NOTE_KINDS } from '../fleet/supervisor-reply-row';
 import { isHarnessErrorNote } from '../coding/harness-error-notes';
 
 // ── Switches ────────────────────────────────────────────────────────────────

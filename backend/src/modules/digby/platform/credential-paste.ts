@@ -32,7 +32,7 @@
  *      and the action-guard inject (chat-agent.service.ts:8551). Persist-time
  *      detection has to be threaded through all of them, or it silently
  *      no-ops on whichever one the owner happens to use. The read seams are
- *      three: getChatById's two branches (crossmodel.service.ts:721, :774) and
+ *      three: getChatById's two branches (digby.service.ts:721, :774) and
  *      the coding transcript map (coding.controller.ts:323).
  *   2. A persist-time stamp only ever helps FUTURE pastes. The owner's problem
  *      is the paste already in his transcript ("if I send you a key in the chat

@@ -55,7 +55,7 @@ jest.mock('../../../utils/logger', () => ({
 
 // The Telegram push is a dynamic import that would pull config/redis →
 // config/env → process.exit(1) in tests — mock it (the ad4fae90 suite pattern).
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => false,
   sendMessage: jest.fn(),

@@ -1,5 +1,5 @@
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: async () => null }));
+jest.mock('../memory/context-store', () => ({ storeGet: async () => null }));
 jest.mock('./decision-gate', () => ({ decide: async () => null, decisionMode: () => 'shadow', decisionOptionThreshold: (_p: string, _o: string, f: number) => f, stashDecision: () => null }));
 
 import {

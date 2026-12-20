@@ -13,13 +13,13 @@
  * file:// (the same refs/remotes/origin layout a lane worktree holds).
  */
 const storeMap = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => storeMap.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { storeMap.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); }),
   storeDelete: jest.fn(async (ns: string[], key: string) => { storeMap.delete(`${ns.join('/')}::${key}`); }),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => 1),
   memSearch: jest.fn(async () => []),
@@ -49,7 +49,7 @@ import { execFileSync } from 'child_process';
 import { syncCodeIndex, decideStaleBase, readCodeIndexState, resetCodeIndexStateCache, STALE_BASE_MAX_BEHIND_MS } from './code-index.service';
 import { renderCodeIndexFreshness } from './code-search';
 
-const { memReplaceRef, memDeleteRefs } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memReplaceRef, memDeleteRefs } = jest.requireMock('../memory/unified-memory.service');
 const sweptRefs = () => (memDeleteRefs as jest.Mock).mock.calls.flatMap(c => c[2] as string[]);
 const { recordLoopMetric } = jest.requireMock('../platform/loop-metrics.service');
 const metricRows = () => (recordLoopMetric as jest.Mock).mock.calls.map(c => c[0]);
@@ -246,7 +246,7 @@ describe('syncCodeIndex — pin repair never drops a hash it did not store rows 
     st1.pinRepairAt = undefined;
     delete st1.capEvicted;
     storeMap.set(`${projectId}/code-index::state`, st1);
-    const { memListRefStats } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+    const { memListRefStats } = jest.requireMock('../memory/unified-memory.service');
     (memListRefStats as jest.Mock).mockClear();
     // No hot rows behind the test file → it becomes a repair candidate whose
     // chunks would exceed a now-tiny cap → deferred, pin kept.
@@ -277,7 +277,7 @@ describe('syncCodeIndex — pin repair never drops a hash it did not store rows 
     st1.pinRepairAt = undefined;
     delete st1.capEvicted;
     storeMap.set(`${projectId}/code-index::state`, st1);
-    const { memListRefStats } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+    const { memListRefStats } = jest.requireMock('../memory/unified-memory.service');
     (memListRefStats as jest.Mock).mockClear();
     (memListRefStats as jest.Mock).mockImplementation(async () => [{ ref: 'a.ts', rows: 4 }]);
     (memReplaceRef as jest.Mock).mockClear();

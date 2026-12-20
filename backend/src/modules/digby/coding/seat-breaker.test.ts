@@ -19,7 +19,7 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const rows = new Map<string, Record<string, unknown>>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (_ns: string[], key: string) => rows.get(key) ?? null),
   storePut: jest.fn(async (_ns: string[], key: string, value: Record<string, unknown>) => {
@@ -162,7 +162,7 @@ describe('noteSeatBreakerFailure — K consecutive hard failures trip the quaran
 
   it('a store error fails OPEN (null — the run is never blocked by the breaker)', async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const store = require('../../crossmodel/memory/context-store');
+    const store = require('../memory/context-store');
     store.storeGet.mockRejectedValueOnce(new Error('db down'));
     expect(await noteSeatBreakerFailure(ROLE, SPEC, 'HTTP 503', T0)).toBeNull();
     store.storeGet.mockRejectedValueOnce(new Error('db down'));

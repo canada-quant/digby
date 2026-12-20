@@ -8,12 +8,12 @@
 // In-memory context store so sync state (file hashes / throttle) persists
 // across calls within a test (learnings-index.test.ts pattern).
 const storeMap = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => storeMap.get(`${ns.join('/')}::${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { storeMap.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); }),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => 1),
   memSearch: jest.fn(async () => []),
@@ -42,7 +42,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { buildCodeMatchesBlock, syncCodeIndex } from './code-index.service';
 
-const { memSearch } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memSearch } = jest.requireMock('../memory/unified-memory.service');
 
 const hit = (ref: string, content: string) => ({
   ref, title: ref, source: 'code', content, scopeType: 'project', scopeId: 'p1', createdAt: '',

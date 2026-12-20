@@ -130,7 +130,7 @@ of instructions, 4 starters, 20 knowledge documents and 100 shares per assistant
 
 ## API
 
-All routes are under `/api/crossmodel`, need a signed-in user, and are scoped to the assistants you may see.
+All routes are under `/api/digby`, need a signed-in user, and are scoped to the assistants you may see.
 An assistant you may not see answers `404`, exactly like one that does not exist.
 
 | Method | Path | Kids | Description |
@@ -149,5 +149,5 @@ An assistant you may not see answers `404`, exactly like one that does not exist
 | DELETE | `/assistants/:id/shares/:shareId` | No | Stop sharing |
 | POST | `/assistants/:id/chats` | Yes | Start a chat with it |
 
-`GET /crossmodel/chats/:id` carries `assistant: { id, name, emoji, description, starters }` for a chat
+`GET /digby/chats/:id` carries `assistant: { id, name, emoji, description, starters }` for a chat
 started with an assistant you can still use, and `null` otherwise.

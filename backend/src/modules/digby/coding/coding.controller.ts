@@ -12,7 +12,7 @@ import { killSwitchOn } from '../../../utils/kill-switch';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import * as platformService from '../platform/platform.service';
-import { getAllValidTokens, getValidToken } from '../../crossmodel/github/token-manager';
+import { getAllValidTokens, getValidToken } from '../github/token-manager';
 import {
   removeWorktree,
   removeSessionEnv,
@@ -31,12 +31,12 @@ import { clearSessionMemory } from './coding-retrieval.service';
 import { loadSessionUsage } from './usage-store';
 import { getScheduleHealth } from './schedule.service';
 import { listCredentials, upsertCredential, deleteCredential } from './credentials.service';
-import { invalidateIntegrationStatusCache } from '../../crossmodel/langgraph/integration-status-cache';
-import { storeGet } from '../../crossmodel/memory/context-store';
+import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
+import { storeGet } from '../memory/context-store';
 import { stopSessionContainer, removeSandboxHome } from './container.service';
 import { cancelActiveRunsBeforeChatDelete } from './run-delete-guard';
-import { resolveViewModeForRequest } from '../../crossmodel/view/view-mode';
-import { minimalMessages } from '../../crossmodel/view/minimal-view';
+import { resolveViewModeForRequest } from '../view/view-mode';
+import { minimalMessages } from '../view/minimal-view';
 import { annotateCredentialPaste } from '../platform/credential-paste';
 
 const PERMISSION_MODES = new Set(['auto', 'plan', 'ask']);
@@ -282,7 +282,7 @@ class CodingController {
         permissionMode: permissionMode ? String(permissionMode) : undefined,
       });
       // First-party visitor analytics (owner 2026-10-07): a human-started coding session is a funnel step.
-      void import('../../crossmodel/visitors/visitor.service').then((m) => m.recordServerVisitEvent({ type: 'coding_session_started', userId, req: req as any, props: { via: 'ui' } })).catch(() => {});
+      void import('../visitors/visitor.service').then((m) => m.recordServerVisitEvent({ type: 'coding_session_started', userId, req: req as any, props: { via: 'ui' } })).catch(() => {});
       res.json({ success: true, data: session });
     } catch (err: any) {
       if (err instanceof AppError && err.statusCode < 500) {
@@ -525,8 +525,8 @@ class CodingController {
     // equivalent) — same owner-only rule, same runtime cleanup (container,
     // worktree, session memory) + satellite delete.
     try {
-      const { default: crossModelService } = await import('../../crossmodel/crossmodel.service');
-      await crossModelService.deleteChat(id, userId);
+      const { default: digbyService } = await import('../digby.service');
+      await digbyService.deleteChat(id, userId);
     } catch (err: any) {
       return res.status(err.statusCode || 500).json({ error: err.message || 'Failed to delete session' });
     }

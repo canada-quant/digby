@@ -86,7 +86,7 @@ export interface MergeIntentStore {
 }
 
 export async function defaultMergeIntentStore(): Promise<MergeIntentStore> {
-  const cs = await import('../../crossmodel/memory/context-store');
+  const cs = await import('../memory/context-store');
   return {
     get: (key) => cs.storeGet<StoredMergeIntent>(MERGE_INTENT_NS, key),
     put: (key, rec) => cs.storePut(MERGE_INTENT_NS, key, rec as unknown as Record<string, unknown>),
@@ -403,7 +403,7 @@ export async function runHarnessWaitsOnce(deps: HarnessWaitsDeps = {}): Promise<
   const now = deps.now ?? new Date();
   const loadLane = deps.loadLane ?? loadLaneFactsDefault;
   const tokenCache = new Map<string, Promise<string | null>>();
-  const getTokenRaw = deps.getToken ?? (async (userId: string, label: string | null) => (await import('../../crossmodel/github/token-manager')).getValidToken(userId, label || undefined));
+  const getTokenRaw = deps.getToken ?? (async (userId: string, label: string | null) => (await import('../github/token-manager')).getValidToken(userId, label || undefined));
   const getToken = (userId: string, label: string | null): Promise<string | null> => {
     const k = `${userId}|${label ?? ''}`;
     if (!tokenCache.has(k)) tokenCache.set(k, getTokenRaw(userId, label).catch(() => null));

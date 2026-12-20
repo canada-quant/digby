@@ -146,7 +146,7 @@ jobs:
   # and pulled by everyone, on every hostname.
   #
   # The fix is a RELATIVE base: `/api`. Every client call site already resolves
-  # `apiBase + '/crossmodel/...'`, so a relative base makes the browser request
+  # `apiBase + '/digby/...'`, so a relative base makes the browser request
   # `<page-origin>/api/...` — which Caddy routes to the backend. The image is
   # therefore correct on http://localhost:8080, on a LAN IP, and on a real
   # domain, with no rebuild.

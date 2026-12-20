@@ -94,7 +94,7 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
 const mockGenerateTitle: jest.Mock = jest.fn(async () => 'Generated Title');
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: (...args: any[]) => mockGenerateTitle(...args) },
 }));
@@ -132,7 +132,7 @@ jest.mock('./workspace.service', () => ({
 // The re-provision path dynamically imports the scaffolding seam; stub it so the
 // (l) case doesn't pull the real module's import graph into the suite.
 jest.mock('./scaffolding.service', () => ({ ensureProjectDocs: jest.fn(async () => ({})) }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getValidToken: jest.fn(async () => 'tok') }));
+jest.mock('../github/token-manager', () => ({ getValidToken: jest.fn(async () => 'tok') }));
 jest.mock('fs/promises', () => ({ access: jest.fn(async () => undefined), stat: jest.fn(async () => undefined) })); // worktree exists (stat: the i10 heal's mirror probe)
 // The i10 local-mirror self-heal dynamically imports project-workspace.service;
 // stub it so no test pulls the real module's prisma/import graph.
@@ -245,7 +245,7 @@ jest.mock('./run-receipts.service', () => ({
 // boundary (the real module's chain reaches middleware/error-handler →
 // config/env → process.exit in a keyless test env).
 const mockFileFeedbackTicket: jest.Mock = jest.fn(async () => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   fileFeedbackTicket: (...a: any[]) => mockFileFeedbackTicket(...a),
 }));
@@ -311,7 +311,7 @@ jest.mock('../platform/owner-directive-fanout', () => ({
 // import — mocked at the module boundary (the real module's static chain is
 // context.service + the utility LLM).
 const mockUpdateContextAsync: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   updateContextAsync: (...a: any[]) => mockUpdateContextAsync(...a),
   getProjectSettings: jest.fn(async () => ({ crossProjectMemory: true })),
@@ -432,7 +432,7 @@ import {
   PROJECT_MEMORY_HEADER, PROJECT_MEMORY_BLOCK_CAP_CHARS, PROJECT_MEMORY_ITEM_EXCERPT_CHARS, PROJECT_MEMORY_MIN_SCORE,
   titleSeedFromMessage,
 } from './run-executor';
-import { GUARD_CHROME_PLACEHOLDER } from '../../crossmodel/guard-chrome-redact';
+import { GUARD_CHROME_PLACEHOLDER } from '../guard-chrome-redact';
 // The redact lane's stand-ins run REAL here (the guard module mock spreads
 // requireActual — only applyCompletionClaimGuard is stubbed).
 import { REDACTED_CLAIM_LINE, REDACTED_CLOCK_LINE } from './run-evidence-guard';
@@ -1388,7 +1388,7 @@ describe('executeClaimedRun', () => {
   });
 
   it('(c5b) a generated image frame lands in agent_events url-only (no base64 — the bytes live in generated_files) and the crash-safe partial keeps url + fileId; screenshots keep their bytes (2026-09-24 review)', async () => {
-    const url = '/api/crossmodel/generated-files/f1/inline';
+    const url = '/api/digby/generated-files/f1/inline';
     mockRunCodingAgent.mockImplementationOnce(async (input: any) => {
       input.emit('image', { mediaType: 'image/png', data: 'AAAA', name: 'Generated · "fox"', source: 'generated', url, fileId: 'f1', prompt: 'a fox' });
       input.emit('image', { mediaType: 'image/png', data: 'BBBB', name: 'Final page', source: 'browser', pageUrl: 'https://x' });

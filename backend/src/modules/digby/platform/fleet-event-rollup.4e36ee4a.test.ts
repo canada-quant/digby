@@ -74,9 +74,9 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-// crossmodel.service's real module pulls the model integrations + DB/env chains —
+// digby.service's real module pulls the model integrations + DB/env chains —
 // mock the boundary (hooks.service only needs getChatAccess).
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));
@@ -112,7 +112,7 @@ import {
   fleetEventKpis, fleetEventUtcDay, __resetFleetEventRollupForTest,
   FLEET_EVENT_KPIS_DEFAULT_DAYS, FLEET_EVENT_KPIS_MAX_DAYS, FLEET_EVENT_ROLLUP_MAX_READ_ROWS,
 } from './fleet-event-rollup.service';
-import { fleetTelemetry, clampTelemetryArgs } from '../../crossmodel/fleet/fleet-telemetry';
+import { fleetTelemetry, clampTelemetryArgs } from '../fleet/fleet-telemetry';
 import logger from '../../../utils/logger';
 
 const hookRow = (over: any = {}) => ({

@@ -23,7 +23,7 @@ jest.mock('../utils/logger', () => ({
 jest.mock('../config/env', () => ({ env: { NODE_ENV: 'test', JWT_SECRET: process.env.JWT_SECRET } }));
 jest.mock('../config/redis', () => ({ __esModule: true, default: {} }));
 jest.mock('../utils/jwt', () => ({ verifyAccessToken: jest.fn() }));
-jest.mock('../modules/crossmodel/instances/instances.service', () => ({
+jest.mock('../modules/digby/instances/instances.service', () => ({
   resolveInstanceByToken: jest.fn(),
   PRESENCE_KEY_PREFIX: 'inst:presence:',
 }));
@@ -134,7 +134,7 @@ describe('start', () => {
     await tunnel.start();
     expect(FakeWebSocket.instances).toHaveLength(1);
     const ws = FakeWebSocket.instances[0];
-    expect(ws.url).toBe('wss://digby.ai/api/crossmodel/instances/tunnel');
+    expect(ws.url).toBe('wss://digby.ai/api/digby/instances/tunnel');
     expect(ws.opts.headers.authorization).toBe(`Bearer ${TUNNEL_TOKEN}`);
 
     ws.emit('open');
@@ -148,7 +148,7 @@ describe('start', () => {
   it('maps plain http cloud URLs to ws://', async () => {
     seedLink('linked', 'http://192.168.1.10:8080/');
     await tunnel.start();
-    expect(FakeWebSocket.instances[0].url).toBe('ws://192.168.1.10:8080/api/crossmodel/instances/tunnel');
+    expect(FakeWebSocket.instances[0].url).toBe('ws://192.168.1.10:8080/api/digby/instances/tunnel');
   });
 });
 
@@ -168,7 +168,7 @@ describe('open frame dispatch', () => {
     mockHttpRequest.mockImplementation((_opts: any, cb: any) => { respondWith = cb; return fakeReq; });
 
     ws.emit('message', Buffer.from(JSON.stringify({
-      v: 1, type: 'open', streamId: 'inst-1:7', method: 'POST', path: '/crossmodel/chats/c1/messages',
+      v: 1, type: 'open', streamId: 'inst-1:7', method: 'POST', path: '/digby/chats/c1/messages',
       headers: { authorization: 'Bearer CLOUD-CALLER-JWT', cookie: 'cm_access=secret', 'x-keep': 'yes' },
       body: Buffer.from('{"prompt":"hi"}').toString('base64'),
     })));
@@ -178,7 +178,7 @@ describe('open frame dispatch', () => {
     expect(opts.hostname).toBe('127.0.0.1');
     expect(opts.port).toBe(4000);
     expect(opts.method).toBe('POST');
-    expect(opts.path).toBe('/api/crossmodel/chats/c1/messages');
+    expect(opts.path).toBe('/api/digby/chats/c1/messages');
     // The cloud caller's credentials never reach the local API.
     expect(opts.headers.cookie).toBeUndefined();
     expect(opts.headers['x-keep']).toBe('yes');
@@ -303,7 +303,7 @@ describe('pending-pair mode (device activation — the edge minted the code)', (
     await tunnel.startPendingPairing('ABCD2345', Date.now() + 600_000);
     expect(FakeWebSocket.instances).toHaveLength(1);
     const ws = FakeWebSocket.instances[0];
-    expect(ws.url).toBe('wss://digby.ai/api/crossmodel/instances/tunnel?name=home-lab');
+    expect(ws.url).toBe('wss://digby.ai/api/digby/instances/tunnel?name=home-lab');
     expect(ws.opts.headers.authorization).toBe('Bearer dgp_ABCD2345');
 
     // An accepted dial is NOT a live tunnel yet — no connected flag, no pings.
@@ -369,7 +369,7 @@ describe('pending-pair mode (device activation — the edge minted the code)', (
     jest.advanceTimersByTime(1_500);
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(FakeWebSocket.instances[1].opts.headers.authorization).toBe(`Bearer ${token}`);
-    expect(FakeWebSocket.instances[1].url).toBe('wss://digby.ai/api/crossmodel/instances/tunnel');
+    expect(FakeWebSocket.instances[1].url).toBe('wss://digby.ai/api/digby/instances/tunnel');
   });
 
   it('a malformed paired frame (no dgi_ token) → error state, no retry', async () => {

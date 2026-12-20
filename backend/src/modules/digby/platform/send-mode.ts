@@ -44,9 +44,9 @@
  */
 
 import logger from '../../../utils/logger';
-import { AUTO_MODE, normalizePatienceMode, storedModeToPreset, type RoutableLevel } from '../../crossmodel/types';
+import { AUTO_MODE, normalizePatienceMode, storedModeToPreset, type RoutableLevel } from '../types';
 import { routeMessageAuto, labelWindowNote, clampFor, type AutoRouteReasonKey, type AutoRouteSegment, type DeepResearchDenyReason, type ModeSource } from './auto-router-gate';
-import { deepResearchAllowance, getPatienceAutoOnly } from '../../crossmodel/rate-limit.service';
+import { deepResearchAllowance, getPatienceAutoOnly } from '../rate-limit.service';
 
 /** Where a send comes from. Human origins: web / rest / telegram / imessage. */
 export type SendOrigin = 'web' | 'rest' | 'telegram' | 'imessage' | 'agent' | 'webhook' | 'schedule' | 'hook';

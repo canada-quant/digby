@@ -24,8 +24,8 @@ import logger from '../../../utils/logger';
 // live in env-free leaf modules. Importing feedback.service here would pull its
 // graph to config/env, whose parseEnv() process.exit(1)s a bare Jest worker —
 // an UNCATCHABLE kill that broke 5 reflection.* suites (measured this run).
-import { breakerClassKey, BREAKER_CLASS_KEY_FIELD } from '../../crossmodel/feedback/breaker-class-key';
-import { bumpAdjudicatedClassSighting } from '../../crossmodel/feedback/adjudicated-class-attach';
+import { breakerClassKey, BREAKER_CLASS_KEY_FIELD } from '../feedback/breaker-class-key';
+import { bumpAdjudicatedClassSighting } from '../feedback/adjudicated-class-attach';
 // ALP-1 (tickets 921013a5 → d8395cca): OBSERVE-ONLY attribution of a filed
 // breaker row to the ticket an adjudication lane was dispatched on. Its
 // resolver is fail-open and reads nothing on the decision path; the switch

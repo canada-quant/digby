@@ -115,7 +115,7 @@ jest.mock('./pending-durable', () => ({
 // ../confirm-pending (→ config/redis → config/env — process.exit at import)
 // and ../platform/owner-questions — mocked at the boundary like ./schedule.service.
 const mockReadConfirmPending: jest.Mock = jest.fn(async () => new Map());
-jest.mock('../../crossmodel/confirm-pending', () => ({
+jest.mock('../confirm-pending', () => ({
   readConfirmPendingForChats: (...a: any[]) => mockReadConfirmPending(...a),
 }));
 const mockResolveOwnerQuestions: jest.Mock = jest.fn(async () => ({ resolved: 0, ids: [] }));
@@ -150,7 +150,7 @@ jest.mock('./spend-cap.service', () => ({
 // of ../upload.controller (its chain reaches config/redis → config/env —
 // process.exit at import) — mocked at the boundary like ./schedule.service.
 const mockLoadAttachment: jest.Mock = jest.fn(async () => null);
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
 }));
 
@@ -692,7 +692,7 @@ describe('streamCapabilityRun — chat uploads reach the coding run (7f546b03)',
 });
 
 /* ====================================================================
- * (b3) PE-01 / 7acaa7ba — the unified /api/crossmodel/stream route carries
+ * (b3) PE-01 / 7acaa7ba — the unified /api/digby/stream route carries
  * NO `:id` param (chatId rides the query, or the registered stream token):
  * streamCapabilityRun must seed the session id into the attach explicitly.
  * Pre-fix: `const { id } = req.params` was undefined on that route →
@@ -706,7 +706,7 @@ describe('streamCapabilityRun over the unified /stream route (no :id param) — 
   it('GET /stream?chatId=&message= replay on a workspace-attached chat: the run queues ONCE and the attach reads the REAL session id', async () => {
     mockEnsureChatWorkspaceState.mockResolvedValue(SESSION);
     mockGetActiveRun.mockResolvedValueOnce(null).mockResolvedValue({ id: 'r-new', status: 'queued' });
-    // The exact req shape of GET /api/crossmodel/stream: params {} (no route
+    // The exact req shape of GET /api/digby/stream: params {} (no route
     // param), chatId + message in the query.
     const req = mkReq({ params: {}, query: { chatId: 's1', message: 'fix formatting' } });
     const res = mkRes();

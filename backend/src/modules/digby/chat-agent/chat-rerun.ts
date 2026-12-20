@@ -8,7 +8,7 @@
  *      token whose registration carries a `rerun` descriptor. NOTHING is
  *      changed in the transcript at this step.
  *   2. The client opens GET /stream?streamToken=… — the composer's own entry
- *      point (crossmodel.controller streamQuery). Every send policy applies:
+ *      point (digby.controller streamQuery). Every send policy applies:
  *      auth, the stream rate limiter, the security denylist, the org quota /
  *      spend cap, Auto routing + the deep-research quota, the per-chat model
  *      override, ghost mode, the sovereign profile (all decided inside the run).

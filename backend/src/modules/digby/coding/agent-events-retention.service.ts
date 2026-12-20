@@ -36,7 +36,7 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-import { storeGet, storePut } from '../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../memory/context-store';
 import { hideReasoningDisabled } from './reasoning-wire';
 
 export const AGENT_EVENTS_RETENTION_DISABLED_ENV = 'AGENT_EVENTS_RETENTION_DISABLED';

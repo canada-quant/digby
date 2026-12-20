@@ -24,7 +24,7 @@
  */
 
 import prisma from '../../../config/database';
-import { redactGuardChromeMessage } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChromeMessage } from '../guard-chrome-redact';
 import { OWNER_HISTORY_FETCH_ROWS, OWNER_THREAD_FETCH_ROWS, OWNER_THREAD_WINDOW_MS, OWNER_TURN_READ_CEILING_MS, type OwnerTurnRow } from './owner-turn-history';
 
 /** Both reads together; past it the read answers null (the seam has usually stopped waiting well before). */

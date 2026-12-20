@@ -544,7 +544,7 @@ function emitToolCall(toolName: string, outcome: string, error: string | null, s
 
 export interface HttpRequestRecord {
   method: string;
-  /** The ROUTE TEMPLATE ('/api/crossmodel/chats/:id') — never the raw path. Null when no route matched. */
+  /** The ROUTE TEMPLATE ('/api/digby/chats/:id') — never the raw path. Null when no route matched. */
   route: string | null;
   status: number;
   startMs: number;

@@ -30,19 +30,19 @@ describe('probeTelegramWebhook', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
   it('compares the registered url with THIS instance\'s webhook and caches the answer', async () => {
-    fetchMock.mockResolvedValue({ json: async () => ({ ok: true, result: { url: 'https://digby.example.test/api/crossmodel/telegram/webhook' } }) });
-    expect(await probeTelegramWebhook(SELFHOST, 1_000)).toEqual({ registered: true, url: 'https://digby.example.test/api/crossmodel/telegram/webhook' });
+    fetchMock.mockResolvedValue({ json: async () => ({ ok: true, result: { url: 'https://digby.example.test/api/digby/telegram/webhook' } }) });
+    expect(await probeTelegramWebhook(SELFHOST, 1_000)).toEqual({ registered: true, url: 'https://digby.example.test/api/digby/telegram/webhook' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.telegram.org/bottok/getWebhookInfo');
-    expect(await probeTelegramWebhook(SELFHOST, 2_000)).toEqual({ registered: true, url: 'https://digby.example.test/api/crossmodel/telegram/webhook' });
+    expect(await probeTelegramWebhook(SELFHOST, 2_000)).toEqual({ registered: true, url: 'https://digby.example.test/api/digby/telegram/webhook' });
     expect(fetchMock).toHaveBeenCalledTimes(1); // cached
   });
   it('reports a foreign or empty registration as not registered', async () => {
     fetchMock.mockResolvedValue({ json: async () => ({ ok: true, result: { url: '' } }) });
     expect(await probeTelegramWebhook(SELFHOST, 1_000)).toEqual({ registered: false, url: null });
     _resetTelegramWebhookCache();
-    fetchMock.mockResolvedValue({ json: async () => ({ ok: true, result: { url: 'https://digby.ai/api/crossmodel/telegram/webhook' } }) });
-    expect(await probeTelegramWebhook(SELFHOST, 1_000)).toEqual({ registered: false, url: 'https://digby.ai/api/crossmodel/telegram/webhook' });
+    fetchMock.mockResolvedValue({ json: async () => ({ ok: true, result: { url: 'https://digby.ai/api/digby/telegram/webhook' } }) });
+    expect(await probeTelegramWebhook(SELFHOST, 1_000)).toEqual({ registered: false, url: 'https://digby.ai/api/digby/telegram/webhook' });
   });
   it('answers null (not undefined) when Telegram is unreachable, and retries after the short failure cache', async () => {
     fetchMock.mockRejectedValue(new Error('ENOTFOUND'));

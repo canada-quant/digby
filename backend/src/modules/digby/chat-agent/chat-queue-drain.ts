@@ -10,7 +10,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { storedModeToPreset } from '../../crossmodel/types';
+import { storedModeToPreset } from '../types';
 // Grounding telemetry (owner 2026-09-03 search-force removal): one fire-and-
 // forget row per chat run so post-launch grounding rates are chartable.
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
@@ -127,7 +127,7 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
     if (await isChatBusy(chatId)) return false; // a run owns the chat — ITS finally drains
     // SUP-2: a paused / stopped named agent's queue is HELD (untouched, no
     // delivery attempt spent) until it resumes — resume nudges this drain.
-    if (await import('../../crossmodel/named-agents/named-agent-runtime').then((m) => m.namedAgentRunBlocked(chatId)).catch(() => null)) return false;
+    if (await import('../named-agents/named-agent-runtime').then((m) => m.namedAgentRunBlocked(chatId)).catch(() => null)) return false;
     let pending = await peekOldest(chatId);
     if (!pending) return false;
     // MERGE-1 kill-window fix (2026-11-05): consume-at-persist means a persist
@@ -450,7 +450,7 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       ? (pending.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
       : [];
     if (queuedUploadIds.length) {
-      const { loadAttachment, combineAttachments } = await import('../../crossmodel/upload.controller');
+      const { loadAttachment, combineAttachments } = await import('../upload.controller');
       const { mapAttachmentForAgent } = await import('./chat-gate');
       const loaded = await Promise.all(queuedUploadIds.map(async (id) => ({ id, a: await loadAttachment(id) })));
       const resolvedPairs = loaded.filter((l): l is { id: string; a: NonNullable<(typeof loaded)[number]['a']> } => l.a !== null);
@@ -463,7 +463,7 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       // pending.userId (the actual uploader — the drain runs under the
       // finishing run's userId). Fire-and-forget: never blocks the drain.
       if (resolved.length) {
-        void import('../../crossmodel/chat-files.service')
+        void import('../chat-files.service')
           .then((m) => m.persistChatUploads({
             chatId,
             userId: pending.userId || userId,

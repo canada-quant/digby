@@ -4,13 +4,13 @@
  * READ-ONLY JSON endpoints backing the chat sidebar Files tab for a chat that
  * carries a coding worktree at ${CODING_WORKSPACE_ROOT}/worktrees/<chatId>:
  *
- *   GET /api/crossmodel/chats/:chatId/worktree/tree?path=<rel-dir>&showIgnored=0|1
+ *   GET /api/digby/chats/:chatId/worktree/tree?path=<rel-dir>&showIgnored=0|1
  *       → { path, entries: [{ name, path, type: 'file'|'dir', size?, status? }] }
  *       ONE directory level. status is the git badge letter (M/A/D/?) for
  *       entries changed vs HEAD. .git / node_modules are ALWAYS excluded;
  *       .gitignore is respected unless showIgnored=1. Dirs sort before files.
  *
- *   GET /api/crossmodel/chats/:chatId/worktree/file?path=<rel-file>
+ *   GET /api/digby/chats/:chatId/worktree/file?path=<rel-file>
  *       → { path, content, truncated }
  *       UTF-8 text only. 400 for directories, 413 over 256 KB, 415 for binary
  *       (NUL bytes / high non-text ratio in the first 8 KB sniff window).
@@ -639,7 +639,7 @@ export async function readWorktreeFileCrossSessionCore(ctx: ResolvedWorktree, re
 
 /**
  * GET /chats/:chatId/worktree/tree?path=<rel-dir>&showIgnored=0|1
- * (mounted in crossmodel.routes.ts; ticket 999e3dbe)
+ * (mounted in digby.routes.ts; ticket 999e3dbe)
  */
 export async function getWorktreeTree(req: Request, res: Response) {
   try {
@@ -670,7 +670,7 @@ function rawContentDisposition(filename: string): string {
 
 /**
  * GET /chats/:chatId/worktree/raw?path=<rel-file>
- * (mounted in crossmodel.routes.ts; ticket 19fbd876)
+ * (mounted in digby.routes.ts; ticket 19fbd876)
  *
  * The DOWNLOAD companion to /worktree/file: serves the file's REAL BYTES
  * (binary included) with application/octet-stream + a Content-Disposition
@@ -776,7 +776,7 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
 
 /**
  * GET /chats/:chatId/worktree/file?path=<rel-file>
- * (mounted in crossmodel.routes.ts; ticket 999e3dbe)
+ * (mounted in digby.routes.ts; ticket 999e3dbe)
  */
 export async function getWorktreeFile(req: Request, res: Response) {
   try {

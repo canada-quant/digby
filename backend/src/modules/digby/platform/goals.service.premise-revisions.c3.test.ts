@@ -19,7 +19,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   __esModule: true,
   AppError: class AppError extends Error { constructor(public statusCode: number, public message: string) { super(message); } },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => {}) }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
 jest.mock('./loop-metrics.service', () => ({ __esModule: true, ...jest.requireActual('./loop-metrics.service'), recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a) }));
 jest.mock('./hooks.service', () => ({ __esModule: true, emitHookEventSafe: jest.fn(async () => {}), enqueueDirectWake: jest.fn(async () => ({ ok: true })) }));

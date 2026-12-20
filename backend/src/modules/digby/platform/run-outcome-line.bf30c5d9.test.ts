@@ -48,7 +48,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 }));
 
 // Module-load boundaries hooks.service pulls but this replay never exercises.
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
 jest.mock('../coding/schedule.service', () => ({
   __esModule: true,
   fireScheduleTarget: jest.fn(async () => ({ started: true })),

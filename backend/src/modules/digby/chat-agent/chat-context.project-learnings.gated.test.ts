@@ -28,7 +28,7 @@ const mockPrisma: any = {
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), setEx: jest.fn(), del: jest.fn() } }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   __esModule: true,
   // Null query embedding → the vector leg throws and is skipped; only the FTS leg returns rows.
   embedTexts: jest.fn(async (texts: string[]) => texts.map(() => null)),
@@ -38,8 +38,8 @@ jest.mock('../../crossmodel/rag.service', () => ({
   buildContextBlock: jest.fn(() => ''),
   buildCrossProjectBlock: jest.fn(() => ''),
 }));
-jest.mock('../../crossmodel/context.service', () => ({ __esModule: true, default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() } }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ getEnrichedContext: jest.fn(), getProjectSettings: jest.fn() }));
+jest.mock('../context.service', () => ({ __esModule: true, default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() } }));
+jest.mock('../langgraph/memory.graph', () => ({ getEnrichedContext: jest.fn(), getProjectSettings: jest.fn() }));
 
 import { retrieveProjectLearnings, buildProjectLearningsSubBlock, PROJECT_LEARNINGS_HEADER } from './chat-context';
 

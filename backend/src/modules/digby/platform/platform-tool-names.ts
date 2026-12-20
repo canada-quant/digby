@@ -3,7 +3,7 @@
  *
  * Split out of platform-tools.ts so policy modules (coding/agent-profiles.ts →
  * CHAT_PROFILE_PLATFORM_TOOLS) can import the name lists without dragging in
- * platform.service's heavy chain (prisma → crossmodel.service → …) — importing
+ * platform.service's heavy chain (prisma → digby.service → …) — importing
  * platform-tools.ts from coding/agent.ts's profile module created a module-
  * init-order hazard (agent.ts's CHAT_ORCH_TOOLS reads these names at module
  * scope). platform-tools.ts re-exports everything from here, so existing

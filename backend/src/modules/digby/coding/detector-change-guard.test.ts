@@ -25,7 +25,7 @@ jest.mock('../../../config/database', () => ({
   },
 }));
 jest.mock('../platform/folder-inheritance', () => ({ __esModule: true, getMergedProjectStoreState: jest.fn(async () => null) }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: jest.fn(async () => '') }));
 const mockRecordLoopMetric: jest.Mock = jest.fn();
 jest.mock('../platform/loop-metrics.service', () => ({
@@ -44,7 +44,7 @@ import {
   assessDetectorChange, diffAddedLines, detectorChangeGuardDisabled, DETECTOR_RECALL_MARKER, DETECTOR_RECALL_SUGGESTED_FIX,
 } from './detector-change-guard';
 import { evaluateMergeGates, isDispatchedTicketLane, type GithubApi, type GateFailure, type GatePass } from './self-merge.service';
-import { DETECTOR_CHANGE_RULE } from '../../crossmodel/feedback/ticket-dispatch.service';
+import { DETECTOR_CHANGE_RULE } from '../feedback/ticket-dispatch.service';
 
 const fileDiff = (path: string, added: string[], removed: string[] = []) =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,${removed.length + 1} +1,${added.length + 1} @@\n${removed.map((l) => `-${l}`).join('\n')}\n${added.map((l) => `+${l}`).join('\n')}\n`;
@@ -178,7 +178,7 @@ describe('the ticket-lane charter carries the rule', () => {
   it('TICKET_INSTRUCTIONS names the detectors, the marker and the "needs owner review" stop', () => {
     expect(DETECTOR_CHANGE_RULE).toContain('DETECTOR-RECALL REPLAY');
     expect(DETECTOR_CHANGE_RULE).toContain('needs owner review: detector relaxation');
-    const src = readFileSync(join(__dirname, '..', '..', 'crossmodel', 'feedback', 'ticket-dispatch.service.ts'), 'utf8');
+    const src = readFileSync(join(__dirname, '..', 'feedback', 'ticket-dispatch.service.ts'), 'utf8');
     expect(src).toMatch(/DETECTOR_CHANGE_RULE \+\n\s+VERDICT_WAIT_POSTURE \+/);
   });
 });

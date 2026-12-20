@@ -31,7 +31,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 const store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: async (ns: string[], key: string) => store.get(`${ns.join(':')}/${key}`) ?? null,
   storePut: async (ns: string[], key: string, value: any) => { store.set(`${ns.join(':')}/${key}`, value); },
 }));

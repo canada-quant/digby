@@ -194,7 +194,7 @@ function noteDeepseekBillingOutage(status: number, errMsg: string): void {
   lastBillingTicketAt = now;
   void (async () => {
     try {
-      const { fileFeedbackTicket } = await import('../modules/crossmodel/feedback/feedback.service');
+      const { fileFeedbackTicket } = await import('../modules/digby/feedback/feedback.service');
       await fileFeedbackTicket({
         userId: null, // process-level alert — no user context (column is nullable)
         type: 'mishap',
@@ -297,7 +297,7 @@ export async function probeDeepSeekBalance(): Promise<string> {
       lastBalanceLowTicketAt = now;
       void (async () => {
         try {
-          const { fileFeedbackTicket } = await import('../modules/crossmodel/feedback/feedback.service');
+          const { fileFeedbackTicket } = await import('../modules/digby/feedback/feedback.service');
           await fileFeedbackTicket({
             userId: null, // process-level alert — no user context (column is nullable)
             type: 'mishap',
@@ -461,7 +461,7 @@ function noteUtilityChatTotalFailure(callerContext: string, lastErrors: string[]
     logger.error(`utilityChat: OUTAGE — ${failures} consecutive dual-provider failures (threshold ${UTILITY_OUTAGE_ALERT_THRESHOLD}); filing feedback ticket`);
     void (async () => {
       try {
-        const { fileFeedbackTicket } = await import('../modules/crossmodel/feedback/feedback.service');
+        const { fileFeedbackTicket } = await import('../modules/digby/feedback/feedback.service');
         await fileFeedbackTicket({
           userId: null, // process-level alert — no user context (column is nullable)
           type: 'bug_report',
@@ -769,7 +769,7 @@ async function utilityChatUntraced(
   // errors keep surfacing per call (they are fast and the operator must see them).
   try {
     if (utilityOverrideLatched()) throw UTILITY_OVERRIDE_LATCHED_SKIP;
-    const { resolveRoleModel } = await import('../modules/crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel } = await import('../modules/digby/model-endpoints/model-roles.service');
     const spec = await resolveRoleModel('utility');
     if (spec) {
       const { resolveProviderForRun } = await import('../modules/digby/coding/coding-model');
@@ -938,7 +938,7 @@ async function utilityChatUntraced(
     // Owner 2026-09-15: the retired 'utility_fallback' ROLE is now the utility
     // seat's CUSTOM FALLBACK slot (Account → Admin → Endpoints → Model roles →
     // Utility → "Add custom fallback"); legacy stored rows migrate on read.
-    const { resolveRoleFallback } = await import('../modules/crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleFallback } = await import('../modules/digby/model-endpoints/model-roles.service');
     const fbSpec = await resolveRoleFallback('utility');
     if (fbSpec && !fbSpec.includes(':')) {
       // F1 (adversarial review 2026-09-15): a BUILT-IN id on this seat always
@@ -1132,7 +1132,7 @@ function refreshUtilityOverrideLatch(): void {
   const now = Date.now();
   if (now - utilityOverrideCheckedAt < 30_000) return;
   utilityOverrideCheckedAt = now;
-  void import('../modules/crossmodel/model-endpoints/model-roles.service')
+  void import('../modules/digby/model-endpoints/model-roles.service')
     // A configured 'utility_fallback' leg also counts as availability (2026-09-15):
     // on a DeepSeek outage with no DashScope key it is the ONLY serving leg.
     .then(async (m) => { utilityOverrideLatch = Boolean(await m.resolveRoleModel('utility')) || Boolean(await m.resolveRoleFallback('utility')); })
@@ -1170,7 +1170,7 @@ export async function utilityChainUnconfigured(): Promise<boolean> {
   refreshUtilityOverrideLatch();
   if (utilityOverrideLatch) return false;
   try {
-    const { resolveRoleModel, resolveRoleFallback } = await import('../modules/crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel, resolveRoleFallback } = await import('../modules/digby/model-endpoints/model-roles.service');
     return !(await resolveRoleModel('utility')) && !(await resolveRoleFallback('utility'));
   } catch {
     return false; // fail-open — config read failed; treat as configured

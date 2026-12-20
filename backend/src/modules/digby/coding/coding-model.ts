@@ -39,7 +39,7 @@ import { hoistSystemMessages, isSystemOrderRejection, latchSystemFirst, systemFi
 import { effortLatchReadAll, effortLatchWrite } from './effort-latch';
 import { resolveToolCallSlot, appendArgumentsFragment, argumentFragmentLength, unreadArgumentFragmentLength, uniqueToolCallId, mergeOrphanContinuations, diagnoseToolCallFinalize, UNRESOLVABLE_SLOT, DUPLICATE_FRAGMENT, type ToolCallSlot } from './tool-arguments'; // ticket 5bdbb126: index/id-aware slotting; 3b75ba8e: finished-slot closure; efdb3d31: fold an orphaned continuation slot back into its call, + the GATEWAY-OR-OURS received-byte rule (incl. the unread-shape counter that voids a false gateway verdict)
 import { finalizeVerdictFields, finalizeVerdictSummary } from './tool-call-finalize-meta'; // efdb3d31: the verdict must survive a JSONB read (key order is canonicalised, so it rides a 2-char key), and the warn line is formatted by the SAME function so the two sinks cannot drift
-import { isMaxCompletionTokensRejection } from '../../crossmodel/model-endpoints/frontier-providers';
+import { isMaxCompletionTokensRejection } from '../model-endpoints/frontier-providers';
 import {
   assertSovereignProviderAllowed,
   externalProviderEnvKey,
@@ -983,7 +983,7 @@ export async function resolveProviderForRun(
 async function resolveProviderForRunInner(model: string | undefined, userId?: string, planRowHoldHint: number | null = null): Promise<ProviderConfig> {
   if (model && model.includes(':')) {
     try {
-      const { resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+      const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
       const reg = await resolveRegistryModel(model, userId);
       if (reg && registryChatCapable(reg)) {
         // audit 2026-10-06 T1-1: published window > model family > default.
@@ -1127,7 +1127,7 @@ async function resolveProviderForRunInner(model: string | undefined, userId?: st
  */
 export async function resolveRoleModelForRun(role: string, fallback: string): Promise<string> {
   try {
-    const { resolveRoleModel } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleModel } = await import('../model-endpoints/model-roles.service');
     return (await resolveRoleModel(role as any)) || fallback;
   } catch { return fallback; }
 }
@@ -1144,7 +1144,7 @@ export async function resolveRoleModelForRun(role: string, fallback: string): Pr
  */
 export async function roleOverrideForRun(role: string): Promise<string> {
   try {
-    const { getModelRoleOverrides } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { getModelRoleOverrides } = await import('../model-endpoints/model-roles.service');
     return (await getModelRoleOverrides())[role] || '';
   } catch { return ''; }
 }
@@ -1157,7 +1157,7 @@ export async function roleOverrideForRun(role: string): Promise<string> {
  */
 export async function resolveRoleFallbackForRun(role: string): Promise<string> {
   try {
-    const { resolveRoleFallback } = await import('../../crossmodel/model-endpoints/model-roles.service');
+    const { resolveRoleFallback } = await import('../model-endpoints/model-roles.service');
     return (await resolveRoleFallback(role)) || '';
   } catch { return ''; }
 }
@@ -1215,7 +1215,7 @@ export async function seatServability(
 export async function modelSupportsVisionForRun(model: string | undefined, userId?: string): Promise<boolean> {
   if (model && model.includes(':')) {
     try {
-      const { resolveRegistryModel } = await import('../../crossmodel/model-endpoints/model-endpoints.service');
+      const { resolveRegistryModel } = await import('../model-endpoints/model-endpoints.service');
       const reg = await resolveRegistryModel(model, userId);
       if (reg) return reg.supportsVision;
     } catch { /* registry unavailable → built-in answer */ }

@@ -34,25 +34,25 @@ import { executeClaimedRun } from './modules/digby/coding/run-executor';
 import { requeueRunWithBackoff } from './modules/digby/coding/run-claim';
 import { recordAttemptError } from './modules/digby/coding/run-state';
 import { cancelRun, markRunShutdownInterrupted, requestDrainYield } from './modules/digby/coding/live-runs';
-import { registerCronJob, startCronLoop, CronLoopHandle, retireOrphanCronJobs } from './modules/crossmodel/cron.service';
+import { registerCronJob, startCronLoop, CronLoopHandle, retireOrphanCronJobs } from './modules/digby/cron.service';
 // (The news.service module — and its news-prefetch cron — was retired on
 // 2026-12-11; users request live news updates or custom scheduled briefings
 // directly on any chat via schedule_message / web search.)
-import { runDreamCycle } from './modules/crossmodel/memory-maintenance.service';
-import { runProjectDigestOnce } from './modules/crossmodel/fleet/project-digest.service';
+import { runDreamCycle } from './modules/digby/memory-maintenance.service';
+import { runProjectDigestOnce } from './modules/digby/fleet/project-digest.service';
 import { isContainerMode, reapIdleContainers } from './modules/digby/coding/container.service';
 import { runWorktreeReapOnce, worktreeReapIntervalSec } from './modules/digby/coding/project-workspace.service';
 import { runAgentRunReaper } from './modules/digby/coding/run-reaper';
-import { runAttentionWatchdogOnce } from './modules/crossmodel/fleet/attention-watchdog.service';
-import { runProjectStatusOnce } from './modules/crossmodel/fleet/project-status.service';
-import { runLogSignalSweepOnce, LOG_SIGNAL_SWEEP_DISABLED_ENV } from './modules/crossmodel/fleet/log-signal-sweep.service';
+import { runAttentionWatchdogOnce } from './modules/digby/fleet/attention-watchdog.service';
+import { runProjectStatusOnce } from './modules/digby/fleet/project-status.service';
+import { runLogSignalSweepOnce, LOG_SIGNAL_SWEEP_DISABLED_ENV } from './modules/digby/fleet/log-signal-sweep.service';
 import { runSessionHistorySyncOnce } from './modules/digby/coding/session-history-sync.service';
-import { runBranchJanitorOnce } from './modules/crossmodel/fleet/branch-janitor.service';
+import { runBranchJanitorOnce } from './modules/digby/fleet/branch-janitor.service';
 import { startWorktreeReadResponder } from './modules/digby/coding/worktree-remote-read';
-import { startBoxHealthReporter, workerDrainFile } from './modules/crossmodel/fleet/infra-watch.service';
+import { startBoxHealthReporter, workerDrainFile } from './modules/digby/fleet/infra-watch.service';
 import { startClaimDrainGuard } from './modules/digby/coding/worker-drain-guard';
 import { processTagMeta } from './modules/digby/platform/process-tag';
-import { EVENT_WATCH_RENEW_JOB_ID, EVENT_WATCH_RENEW_INTERVAL_SEC } from './modules/crossmodel/push-triggers/event-watch.service';
+import { EVENT_WATCH_RENEW_JOB_ID, EVENT_WATCH_RENEW_INTERVAL_SEC } from './modules/digby/push-triggers/event-watch.service';
 import { startWorkerSlotPublisher } from './modules/digby/coding/worker-slots';
 import { READINESS_JOB_ID as DECISION_GATE_READINESS_JOB_ID, readinessIntervalSec as decisionGateReadinessIntervalSec } from './modules/digby/platform/decision-gate-readiness';
 import { LIVE_CHAT_AUDIT_JOB_ID, LIVE_CHAT_AUDIT_INTERVAL_SEC } from './modules/digby/platform/live-chat-audit';
@@ -465,12 +465,12 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     },
     'ticket-postdeploy-verifier': async () => {
       if (process.env.TICKET_POSTDEPLOY_VERIFIER_DISABLED === '1') return; // kill-switch (PROJECT_DIGEST_DISABLED pattern; the service re-checks it too)
-      const { runTicketPostdeployVerifierOnce } = await import('./modules/crossmodel/feedback/ticket-postdeploy-verifier.service');
+      const { runTicketPostdeployVerifierOnce } = await import('./modules/digby/feedback/ticket-postdeploy-verifier.service');
       return runTicketPostdeployVerifierOnce(); // ≤200-char summary → cron_jobs.lastStatus (session-history-sync pattern)
     },
     'audit-retention': async () => {
       if (process.env.AUDIT_RETENTION_DISABLED === '1') return; // kill-switch (PROJECT_DIGEST_DISABLED pattern)
-      const { pruneExpiredAuditEvents } = await import('./modules/crossmodel/org/audit-retention');
+      const { pruneExpiredAuditEvents } = await import('./modules/digby/org/audit-retention');
       const result = await pruneExpiredAuditEvents();
       // ≤200-char summary → cron_jobs.lastStatus (session-history-sync pattern), so
       // the deployed probe can read what the sweep actually did.
@@ -481,7 +481,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       // behaviour this cron performs is unit-testable (audit-sink-prod-path
       // test) without booting the whole worker process. Keep the kill switch
       // and the idle-silence rule INSIDE that seam, never duplicated here.
-      const { runAuditSinkDispatchOnce } = await import('./modules/crossmodel/org/audit-sink.service');
+      const { runAuditSinkDispatchOnce } = await import('./modules/digby/org/audit-sink.service');
       return runAuditSinkDispatchOnce();
     },
     'premise-check': async () => {
@@ -517,7 +517,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       // hour and never fails the reaper. The 30-min ticket-drain alone can
       // miss the window open by up to 30 min.
       try {
-        const { maybeKickNightTicketDrain } = await import('./modules/crossmodel/feedback/ticket-dispatch.service');
+        const { maybeKickNightTicketDrain } = await import('./modules/digby/feedback/ticket-dispatch.service');
         await maybeKickNightTicketDrain();
       } catch { /* night-window kick must never fail the reaper */ }
     },
@@ -543,16 +543,16 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       await runSessionStatusOnce();
     },
     'ticket-closure-manifest': async () => {
-      const { applyClosureManifest } = await import('./modules/crossmodel/feedback/closure-manifest');
+      const { applyClosureManifest } = await import('./modules/digby/feedback/closure-manifest');
       await applyClosureManifest();
     },
     'ticket-drain': async () => {
-      const { drainOpenTicketsToLane } = await import('./modules/crossmodel/feedback/ticket-dispatch.service');
+      const { drainOpenTicketsToLane } = await import('./modules/digby/feedback/ticket-dispatch.service');
       await drainOpenTicketsToLane();
       // SHARED-PROJECT-DISPATCH (2026-10-20): a ticket HELD for an admin (another account's) > 2 h raises ONE owner
       // card (Approve / Keep held / Dismiss) and the answer is applied here — bounded (≤ 1 new card a pass, ≤ 3 open),
       // DB + owner-question writes only, never throws. Kill switch HELD_TICKET_ESCALATION_DISABLED=1 (read inside).
-      const { runHeldTicketEscalationOnce } = await import('./modules/crossmodel/feedback/held-ticket-escalation');
+      const { runHeldTicketEscalationOnce } = await import('./modules/digby/feedback/held-ticket-escalation');
       await runHeldTicketEscalationOnce();
     },
     // capacity-probe (todo 0f58ddde): box-C saturation probes → loop_metrics
@@ -561,7 +561,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     // socket writes NO row (never a false healthy, never a throw).
     'capacity-probe': async () => {
       if (process.env.CAPACITY_WATCH_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern; the probe re-checks it too)
-      const { probeDrainerPool, probeDevMemory } = await import('./modules/crossmodel/fleet/capacity-watch.service');
+      const { probeDrainerPool, probeDevMemory } = await import('./modules/digby/fleet/capacity-watch.service');
       await probeDrainerPool();
       await probeDevMemory();
       return 'capacity probes recorded'; // ≤200-char lastStatus (FO firing 15 pattern)
@@ -569,7 +569,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     'memory-embed-backfill': async () => {
       // Repair NULL-embedding digby_memory rows + secondary project_chunks /
       // user_memory_facts rows. Never throws; returns the <=200-char pass summary.
-      const { runMemoryEmbedBackfillOnce, runSecondaryEmbedBackfillOnce } = await import('./modules/crossmodel/memory/embed-backfill.service');
+      const { runMemoryEmbedBackfillOnce, runSecondaryEmbedBackfillOnce } = await import('./modules/digby/memory/embed-backfill.service');
       const primary = await runMemoryEmbedBackfillOnce();
       const sec = await runSecondaryEmbedBackfillOnce().catch(() => ({ chunksEmbedded: 0, factsEmbedded: 0 }));
       return (sec.chunksEmbedded > 0 || sec.factsEmbedded > 0)
@@ -584,12 +584,12 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       return runSessionHistorySyncOnce();
     },    'strike-adjudication': async () => {
       if (process.env.STRIKE_ADJUDICATION_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern)
-      const { runStrikeAdjudicationOnce } = await import('./modules/crossmodel/fleet/strike-adjudication.service');
+      const { runStrikeAdjudicationOnce } = await import('./modules/digby/fleet/strike-adjudication.service');
       await runStrikeAdjudicationOnce(); // logs its own one-line summary
     },
     'idle-chat-archiver': async () => {
       if (process.env.IDLE_CHAT_ARCHIVER_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern)
-      const { runIdleChatArchiverOnce } = await import('./modules/crossmodel/idle-chat-archiver');
+      const { runIdleChatArchiverOnce } = await import('./modules/digby/idle-chat-archiver');
       await runIdleChatArchiverOnce(); // logs its own one-line summary
     },
     'branch-janitor': async () => {
@@ -609,7 +609,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     },
     'drive-watch-renew': async () => {
       if (process.env.DRIVE_WATCH_RENEW_DISABLED === '1') return; // kill-switch (MEMORY_DREAM_DISABLED pattern)
-      const { renewDriveWatches } = await import('./modules/crossmodel/google/drive-watch.service');
+      const { renewDriveWatches } = await import('./modules/digby/google/drive-watch.service');
       const r = await renewDriveWatches();
       logger.info(`drive-watch-renew: checked ${r.checked}, renewed ${r.renewed}, renewFailed ${r.renewFailed}, fired ${r.fired}`); // one-line summary
     },
@@ -649,12 +649,12 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     },
     'user-mcp-health': async () => {
       if (process.env.USER_MCP_DISABLED === '1' || process.env.USER_MCP_HEALTH_DISABLED === '1') return; // kill-switches (the sweep re-checks USER_MCP_DISABLED too)
-      const { runUserMcpHealthSweepOnce } = await import('./modules/crossmodel/user-mcp/user-mcp.service');
+      const { runUserMcpHealthSweepOnce } = await import('./modules/digby/user-mcp/user-mcp.service');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       return runUserMcpHealthSweepOnce();
     },
     'visitor-analytics': async () => {
-      const { runVisitorAnalyticsMaintenanceOnce } = await import('./modules/crossmodel/visitors/visitor-analytics.service');
+      const { runVisitorAnalyticsMaintenanceOnce } = await import('./modules/digby/visitors/visitor-analytics.service');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
       return runVisitorAnalyticsMaintenanceOnce();
     },
@@ -670,7 +670,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       return runDelegationReconcileOnce();
     },
     'framework-signal-sweep': async () => {
-      const { runFrameworkSignalSweepOnce } = await import('./modules/crossmodel/fleet/framework-signal-sweep');
+      const { runFrameworkSignalSweepOnce } = await import('./modules/digby/fleet/framework-signal-sweep');
       return runFrameworkSignalSweepOnce();
     },
     'ci-watch': async () => {
@@ -680,7 +680,7 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
       return runCiWatchOnce();
     },
     'memory-archive-retention': async () => {
-      const { runMemoryArchiveRetention } = await import('./modules/crossmodel/memory/memory-archive');
+      const { runMemoryArchiveRetention } = await import('./modules/digby/memory/memory-archive');
       const r = await runMemoryArchiveRetention();
       const parts = [`deleted ${r.deleted} row(s)`];
       if (r.hotEphemeralMoved) parts.push(`tiered ${r.hotEphemeralMoved} ephemeral`);
@@ -694,12 +694,12 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     },
     meetings: async () => {
       // SUP-4: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
-      const { runMeetingsCronOnce } = await import('./modules/crossmodel/meetings/meetings.cron');
+      const { runMeetingsCronOnce } = await import('./modules/digby/meetings/meetings.cron');
       return runMeetingsCronOnce();
     },
     telephony: async () => {
       // SUP-7: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus.
-      const { runTelephonyCronOnce } = await import('./modules/crossmodel/telephony/telephony.cron');
+      const { runTelephonyCronOnce } = await import('./modules/digby/telephony/telephony.cron');
       return runTelephonyCronOnce();
     },
     'merge-intents': async () => {
@@ -710,19 +710,19 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     },
     'work-sync': async () => {
       // AGT-8: never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus ('off (air-gap)' in air-gap mode).
-      const { runWorkSyncCronOnce } = await import('./modules/crossmodel/work-sync/work-sync.service');
+      const { runWorkSyncCronOnce } = await import('./modules/digby/work-sync/work-sync.service');
       return runWorkSyncCronOnce();
     },
     'inbound-email-imap': async () => {
-      const { runInboundEmailImapCronOnce } = await import('./modules/crossmodel/inbound/channels/email-imap.cron');
+      const { runInboundEmailImapCronOnce } = await import('./modules/digby/inbound/channels/email-imap.cron');
       return runInboundEmailImapCronOnce();
     },
     [EVENT_WATCH_RENEW_JOB_ID]: async () => {
-      const { runEventWatchRenewalOnce } = await import('./modules/crossmodel/push-triggers/event-watch.service');
+      const { runEventWatchRenewalOnce } = await import('./modules/digby/push-triggers/event-watch.service');
       return runEventWatchRenewalOnce();
     },
     'training-capture': async () => {
-      const { runTrainingCaptureOnce } = await import('./modules/crossmodel/training/trajectory-export');
+      const { runTrainingCaptureOnce } = await import('./modules/digby/training/trajectory-export');
       // Never throws; returns the ≤200-char pass summary for cron_jobs.lastStatus ('off' unless the admin turned it on).
       return runTrainingCaptureOnce();
     },

@@ -1,7 +1,7 @@
 /**
  * `Cache-Control: no-store` for the API (hardening, 2026-11-18).
  *
- * WHY: measured on the live instance, `GET /api/crossmodel/chats` and
+ * WHY: measured on the live instance, `GET /api/digby/chats` and
  * `GET /api/auth/me` answered 200 with NO `Cache-Control` at all. With no
  * explicit directive, browsers and shared proxies may apply HEURISTIC
  * freshness — so a per-user JSON body (chat list, account record) can be
@@ -11,7 +11,7 @@
  *
  * The default is a plain `no-store` header set BEFORE the route handlers, so
  * a route that deliberately wants caching still wins by setting its own value
- * in the handler (runs later). `GET /api/crossmodel/branding/me` relies on
+ * in the handler (runs later). `GET /api/digby/branding/me` relies on
  * exactly that: it sends `private, max-age=60, must-revalidate`.
  */
 

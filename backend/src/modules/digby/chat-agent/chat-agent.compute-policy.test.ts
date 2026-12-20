@@ -139,11 +139,11 @@ jest.mock('../coding/agent', () => ({
   runCodingAgent: jest.fn(async () => ({ finalText: 'A'.repeat(500) })),
   runChatWorker: jest.fn(async () => ({ finalText: '' })),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 // N4 (2026-09-25): the checker-site router's gate call + outcome recorder at
 // the boundaries — decide() is a controllable promise (the zero-latency
 // contract: shadow never awaits it), the recorder captures the finalize facts.
@@ -159,11 +159,11 @@ jest.mock('./checker-route-gate', () => ({
   ...jest.requireActual('./checker-route-gate'),
   recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
 }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: { generateTitle: jest.fn(async () => 'A Generated Title') },
 }));
@@ -222,7 +222,7 @@ jest.mock('../coding/run-evidence-guard', () => ({
 // mocked at the boundary (the real module pulls prisma/redis/utility-llm; the
 // generator's own lock/garbage gates are pinned in its own suite).
 const mockGenerateOwnerBriefing = jest.fn(async (..._a: any[]): Promise<boolean> => true);
-jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
+jest.mock('../fleet/owner-briefing.service', () => ({
   __esModule: true,
   OWNER_BRIEFING_KIND: 'owner_briefing',
   generateOwnerBriefing: (...a: any[]) => mockGenerateOwnerBriefing(...a),
@@ -231,7 +231,7 @@ jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
 // Shared vision hop (owner 2026-09-03): text-only ensemble peers get ONE
 // glm-5.3-flash image description — mocked so no network hop ever fires.
 const mockDescribeImage = jest.fn(async (..._a: any[]) => 'a described image');
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: (...a: any[]) => mockDescribeImage(...a),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
@@ -279,7 +279,7 @@ jest.mock('../platform/hooks.service', () => ({
 // Deferred-action receipts (remediation P2 spark G8): the supervisor machine-
 // wake finalize dynamically imports coding/schedule.service to auto-arm a
 // one-shot follow-up — mocked at the boundary (the real module's dynamic
-// autonomy.service chain reaches crossmodel.service, far too heavy here).
+// autonomy.service chain reaches digby.service, far too heavy here).
 const mockCreateSchedule: jest.Mock = jest.fn(async (input: any) => ({
   ok: true,
   schedule: { id: 'sched-deferred-1234', kind: input?.kind, prompt: input?.prompt },

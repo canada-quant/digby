@@ -35,7 +35,7 @@ the image lands in the docker cache that actually uses it:
 
 ```bash
 ssh ubuntu@203.0.113.10
-sudo docker build -t digby-dev:local /opt/crossmodel/docker/dev-image
+sudo docker build -t digby-dev:local /opt/digby/docker/dev-image
 # CODING_DEV_IMAGE=digby-dev:local
 ```
 

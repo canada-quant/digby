@@ -12,7 +12,7 @@
  * Boundary-mocked like coding-memory.test.ts; the real engine (state-ops + model-json) runs.
  */
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -23,20 +23,20 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: { chatCodingState: { findMany: jest.fn(async () => []) } },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({ __esModule: true, embedTexts: jest.fn(), rerankTexts: jest.fn() }));
+jest.mock('../rag.service', () => ({ __esModule: true, embedTexts: jest.fn(), rerankTexts: jest.fn() }));
 jest.mock('../platform/loop-metrics.service', () => ({
   __esModule: true,
   recordLoopMetric: jest.fn(),
   LOOP_METRIC_KINDS: { MEMORY_SHRUNK: 'memory_shrunk', INDEX_SWEPT: 'index_swept' },
 }));
 const mockRecordExtractionOutcome: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/memory/memory-audit', () => ({
+jest.mock('../memory/memory-audit', () => ({
   // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
   // keeps these suites off the real module's import graph.
   noExtractionLegServed: (m: any) => !m?.leg,
   recordExtractionOutcome: (...a: any[]) => mockRecordExtractionOutcome(...a),
   extractionDetailOf: (raw: unknown) => String(raw ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
-  parseModelJson: (text: unknown) => jest.requireActual('../../crossmodel/memory/model-json').parseModelJson(text),
+  parseModelJson: (text: unknown) => jest.requireActual('../memory/model-json').parseModelJson(text),
 }));
 
 import {
@@ -46,10 +46,10 @@ import {
   opsFoldRemovalRefused, projectDreamRemovalRefused,
   type ProjectCodingMemory, type UserCodingMemory,
 } from './coding-memory.service';
-import { maxOpsAnswerChars } from '../../crossmodel/memory/state-ops';
+import { maxOpsAnswerChars } from '../memory/state-ops';
 
 const { utilityChat } = jest.requireMock('../../../utils/utility-llm');
-const { storeGet, storePut } = jest.requireMock('../../crossmodel/memory/context-store');
+const { storeGet, storePut } = jest.requireMock('../memory/context-store');
 const { recordLoopMetric } = jest.requireMock('../platform/loop-metrics.service');
 const logger = jest.requireMock('../../../utils/logger').default;
 const prismaMock = jest.requireMock('../../../config/database').default;

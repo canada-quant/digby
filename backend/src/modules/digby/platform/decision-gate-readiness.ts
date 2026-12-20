@@ -392,7 +392,7 @@ export function normalizeStoredTemps(row: unknown): Record<string, number> {
 /** The store's fitted temperatures, or {} when none / unreadable (logged — the pass then judges calibration from env + row flags only). */
 export async function readStoredBackendTemps(): Promise<Record<string, number>> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     return normalizeStoredTemps(await storeGet<Record<string, unknown>>(READINESS_STORE_NS, BACKENDS_STORE_KEY));
   } catch (err: any) {
     logger.warn(`decision-gate-readiness: backend temps read failed (${err?.message}) — fitting from env / row flags only`);
@@ -416,7 +416,7 @@ export async function readStoredBackendTemps(): Promise<Record<string, number>> 
 export async function writeStoredBackendTemps(temps: Record<string, number>, meta: { changed: string[]; at: Date }): Promise<void> {
   if (tempAutofitDisabled()) throw new Error('DECISION_GATE_TEMP_AUTOFIT_DISABLED is set — the fitted temperatures were NOT written');
   if (!tempAutofitEnabled()) throw new Error('DECISION_GATE_TEMP_AUTOFIT_ENABLED is not set (the temps autofit is opt-in) — the fitted temperatures were NOT written');
-  const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = await import('../memory/context-store');
   let existing: Record<string, unknown> = {};
   try {
     const row = await storeGet<Record<string, unknown>>(READINESS_STORE_NS, BACKENDS_STORE_KEY);
@@ -454,7 +454,7 @@ export function normalizeStoredReport(stored: unknown): StoredReadinessReport | 
 /** The job's latest stored report, or null when none exists or the store is unreadable (logged). */
 export async function readLatestReadinessReport(): Promise<StoredReadinessReport | null> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const row = await storeGet<Record<string, unknown>>(READINESS_STORE_NS, READINESS_REPORT_STORE_KEY);
     return normalizeStoredReport(row);
   } catch (err: any) {
@@ -465,7 +465,7 @@ export async function readLatestReadinessReport(): Promise<StoredReadinessReport
 
 /** Write the job's report (replaces the row; NaN metrics become null through JSON). Not gated by the stamp kill switch — the report is the job's printout. */
 export async function writeLatestReadinessReport(report: StoredReadinessReport): Promise<void> {
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut(READINESS_STORE_NS, READINESS_REPORT_STORE_KEY, JSON.parse(JSON.stringify(report)) as Record<string, unknown>);
 }
 
@@ -503,7 +503,7 @@ function normalizePurposeHealth(h: unknown): PurposeHealth | null {
 /** The stored stamp, or null when none exists or the store is unreadable (logged). */
 export async function readReadinessStamp(): Promise<ReadinessStamp | null> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const row = await storeGet<Record<string, unknown>>(READINESS_STORE_NS, READINESS_STORE_KEY);
     if (!row) return null;
     return normalizeReadinessStamp(row);
@@ -515,7 +515,7 @@ export async function readReadinessStamp(): Promise<ReadinessStamp | null> {
 
 /** Write the stamp (replaces the row). */
 export async function writeReadinessStamp(stamp: ReadinessStamp): Promise<void> {
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut(READINESS_STORE_NS, READINESS_STORE_KEY, normalizeReadinessStamp(stamp) as unknown as Record<string, unknown>);
   logger.info(`decision-gate-readiness: stamped ${Object.entries(stamp).map(([p, e]) => `${p}=${e.ready ? 'READY' : 'not ready'}`).join(', ')}`);
 }

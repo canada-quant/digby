@@ -234,7 +234,7 @@ export const ESCALATE_LABEL = 'Dig deeper';
 export const SIGNIN_DEEPER_LABEL = 'Sign in for a deeper look';
 
 /**
- * The server's Dig-deeper REFUSAL codes (crossmodel.controller.ts escalation
+ * The server's Dig-deeper REFUSAL codes (digby.controller.ts escalation
  * block — audit 2026-09-26 sse-ui-restore-3). Each says whether the tap can
  * be retried later (the chip stays) or the rung is gone for good (strip it),
  * and whether the daily quota should be re-read.

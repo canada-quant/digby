@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import dashboardService from './dashboard.service';
-import { isAdminViewer } from '../crossmodel/view/view-mode';
+import { isAdminViewer } from '../digby/view/view-mode';
 
 /** `?scope=all` is the instance-wide view, reserved for admins (audit 2026-11-10). */
 function wantsAllScope(req: Request): boolean {

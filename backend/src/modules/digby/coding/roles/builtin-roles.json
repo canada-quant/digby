@@ -1,5 +1,5 @@
 {
-  "_doc": "The nine built-in Digby Code worker roles (ENG-8). Validated at load by coding/roles/role-schema.ts (an invalid definition fails boot and every test that imports coding/roles.ts); roles.parity.test.ts pins them to the pre-ENG-8 hard-coded values. Tools may name a group as \"@group\" (role-schema.ts TOOL_GROUPS). An admin overrides or adds roles in the instance store (Account -> Admin -> Settings -> Worker roles; GET/PUT/DELETE /api/crossmodel/admin/coding-roles) — never by editing this file on a running instance. See docs/DIGBY_CODE.md \"Worker roles\".",
+  "_doc": "The nine built-in Digby Code worker roles (ENG-8). Validated at load by coding/roles/role-schema.ts (an invalid definition fails boot and every test that imports coding/roles.ts); roles.parity.test.ts pins them to the pre-ENG-8 hard-coded values. Tools may name a group as \"@group\" (role-schema.ts TOOL_GROUPS). An admin overrides or adds roles in the instance store (Account -> Admin -> Settings -> Worker roles; GET/PUT/DELETE /api/digby/admin/coding-roles) — never by editing this file on a running instance. See docs/DIGBY_CODE.md \"Worker roles\".",
   "roles": [
     {
       "name": "planner",

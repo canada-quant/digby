@@ -25,7 +25,7 @@
 const store = new Map<string, any>();
 const mockStoreGet = jest.fn(async (ns: string[], key: string) => store.get(`${ns.join('/')}::${key}`) ?? null);
 const mockStorePut = jest.fn(async (ns: string[], key: string, value: any) => { store.set(`${ns.join('/')}::${key}`, JSON.parse(JSON.stringify(value))); });
-jest.mock('../../../crossmodel/memory/context-store', () => ({
+jest.mock('../../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => mockStoreGet(...(a as [string[], string])),
   storePut: (...a: any[]) => mockStorePut(...(a as [string[], string, any])),
@@ -67,7 +67,7 @@ function buildApp(): Express {
     if (id) req.user = { id, userId: id, email: `${id}@x.test`, role: id === ADMIN ? 'ADMIN' : 'USER', isChild: req.header('x-test-child') === '1' };
     next();
   });
-  app.use('/api/crossmodel', router);
+  app.use('/api/digby', router);
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof AppError) return res.status(err.statusCode).json({ error: err.message });
     if (err instanceof ZodError) return res.status(400).json({ error: 'Validation error', details: err.issues });
@@ -79,7 +79,7 @@ function buildApp(): Express {
 beforeAll(async () => {
   server = buildApp().listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.once('listening', () => r()));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel`;
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/digby`;
 });
 afterAll(async () => {
   await new Promise<void>((r) => server.close(() => r()));

@@ -188,8 +188,8 @@ export interface RosterIo {
 
 const defaultIo: RosterIo = {
   config: () => rosterConfig(),
-  get: async (ns, key) => (await import('../../crossmodel/memory/context-store')).storeGet<unknown>(ns, key),
-  put: async (ns, key, value) => (await import('../../crossmodel/memory/context-store')).storePut(ns, key, value),
+  get: async (ns, key) => (await import('../memory/context-store')).storeGet<unknown>(ns, key),
+  put: async (ns, key, value) => (await import('../memory/context-store')).storePut(ns, key, value),
 };
 
 /** Whether the roster ACTS for this sender under a config (pure). */

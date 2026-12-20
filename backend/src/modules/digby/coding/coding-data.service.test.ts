@@ -31,7 +31,7 @@ jest.mock('./steer-recovery', () => ({
 // imported by createCodingChat / updateSessionState / ensureChatWorkspaceState
 // — mocked so these tests pin WHEN the sync fires (the grant semantics
 // themselves are pinned in platform/autonomy.service.test.ts) without pulling
-// crossmodel.service into the graph.
+// digby.service into the graph.
 const mockSyncAutonomy: jest.Mock = jest.fn(async () => 'granted');
 jest.mock('../platform/autonomy.service', () => ({
   __esModule: true,
@@ -96,7 +96,7 @@ import {
   stripSupervisorCodingSatelliteAtFinalize, healOrphanedRunningSession,
 } from './coding-data.service';
 import { cachedPermissionMode, clearPermissionModeCache } from './live-permission-mode';
-import { chatScopedStorePaths } from '../../crossmodel/memory/context-store';
+import { chatScopedStorePaths } from '../memory/context-store';
 
 const CHAT = { id: 'c1', userId: 'u1', projectId: 'p1', title: 'Fix bug', mode: 'code', updatedAt: new Date('2026-07-02') };
 const STATE = {
@@ -802,7 +802,7 @@ describe('stripInlineImageData', () => {
     stripInlineImageData('c1', msgs);
     expect(msgs[0].parts).toEqual([
       { type: 'text', text: 'here' },
-      { type: 'image', mediaType: 'image/png', data: undefined, name: 'a.png', url: '/api/crossmodel/coding/sessions/c1/messages/m1/image/1' },
+      { type: 'image', mediaType: 'image/png', data: undefined, name: 'a.png', url: '/api/digby/coding/sessions/c1/messages/m1/image/1' },
       { type: 'image', mediaType: 'image/png', data: '' },
       { type: 'tool_result', name: 'bash', result: 'ok' },
     ]);

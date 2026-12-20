@@ -16,7 +16,7 @@
  */
 
 import { validateImages, MAX_IMAGES, type ChatImage } from '../coding/chat-images';
-import type { Attachment } from '../../crossmodel/upload.controller';
+import type { Attachment } from '../upload.controller';
 import { sanitizePgText } from './pg-sanitize';
 
 export type ChatGateDecision =
@@ -43,7 +43,7 @@ export function decideChatGate(args: { mode: string; userId: string | null | und
  * H1 (adversarial review 2026-07-23): may this caller run (and persist into)
  * this chat? A chatId on the stream request asserts WRITE access — the agent
  * persists user/assistant rows under it. Mirrors
- * crossModelService.updateChat's requiredAccess='write': the owner or a
+ * digbyService.updateChat's requiredAccess='write': the owner or a
  * project editor/admin. A project member CAN legitimately send messages in a
  * shared chat (the frontend has no read-only send gate), but a project VIEWER
  * may only read. Anonymous callers can never own a chat — their history lives

@@ -26,7 +26,7 @@ import {
   stripAnswerScaffoldingText,
   CHAT_TOOL_NAME_RE_SRC,
 } from './answer-scaffolding';
-import { stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
+import { stripAnswerMarkup } from '../langgraph/pipeline-utils';
 import { ANSWER_LEAK_RE } from '../platform/live-chat-audit';
 
 /** The exact composition the chat-agent finalize applies to the delivered answer (content and parts). */

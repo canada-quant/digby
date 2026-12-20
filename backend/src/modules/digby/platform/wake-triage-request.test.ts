@@ -7,8 +7,8 @@
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 jest.mock('./loop-metrics.service', () => ({ LOOP_METRIC_KINDS: { DECISION_GATE: 'decision_gate' }, recordLoopMetric: jest.fn() }));
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ resolveRoleModel: jest.fn(async () => 'jev'), resolveRoleFallback: jest.fn(async () => '') }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ resolveRoleModel: jest.fn(async () => 'jev'), resolveRoleFallback: jest.fn(async () => '') }));
+jest.mock('../memory/context-store', () => ({ storeGet: jest.fn(async () => null), storePut: jest.fn(async () => undefined) }));
 
 import axios from 'axios';
 import { recordLoopMetric } from './loop-metrics.service';

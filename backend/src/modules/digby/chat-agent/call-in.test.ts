@@ -8,7 +8,7 @@ import {
   type CallInCandidateCard, type CallInDeps, type CallInOfferInput,
 } from './call-in';
 import { parseRosterConfig } from '../platform/roster-config';
-import { modelFamily } from '../../crossmodel/model-endpoints/model-catalog';
+import { modelFamily } from '../model-endpoints/model-catalog';
 import { STATUS } from './status-voice';
 
 const human: CallInOfferInput = { userId: 'u1', supervisor: false, machine: false, escalation: false, council: false, quick: false, checkerRunning: false };

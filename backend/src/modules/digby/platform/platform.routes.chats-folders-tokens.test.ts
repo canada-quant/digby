@@ -51,7 +51,7 @@ const autonomySvc = {
 jest.mock('./autonomy.service', () => ({ __esModule: true, ...autonomySvc }));
 
 const crossModelSvc = { getChatAccess: jest.fn() };
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: crossModelSvc }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: crossModelSvc }));
 
 jest.mock('./goals.service', () => ({
   __esModule: true,

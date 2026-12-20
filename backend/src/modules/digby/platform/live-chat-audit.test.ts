@@ -987,7 +987,7 @@ describe('W4-3 — bug-class regressions file with a type the feedback service a
   it('every regression type is one of FEEDBACK_TYPES (the 10-07 / 10-08 nights were rejected: Invalid type "bug")', () => {
     // Read FEEDBACK_TYPES from the leaf SOURCE (importing it pulls config/env, which exits a key-less jest worker).
     // Moved from feedback.service.ts to ticket-status.ts (the import-free leaf — 6665fff6 A8).
-    const src = (jest.requireActual('fs') as typeof import('fs')).readFileSync(require.resolve('../../crossmodel/feedback/ticket-status.ts'), 'utf8');
+    const src = (jest.requireActual('fs') as typeof import('fs')).readFileSync(require.resolve('../feedback/ticket-status.ts'), 'utf8');
     const FEEDBACK_TYPES = (src.match(/export const FEEDBACK_TYPES = \[([\s\S]*?)\]/)?.[1] ?? '').match(/'([a-z_]+)'/g)!.map((x) => x.replace(/'/g, ''));
     expect(FEEDBACK_TYPES).toContain('bug_report');
     expect(FEEDBACK_TYPES).not.toContain('bug');

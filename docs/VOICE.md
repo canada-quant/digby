@@ -223,7 +223,7 @@ exactly as before, byte for byte. `GET /v1/audio/capabilities` reports
 - `PARAKEET_SPEAKER_DIARIZATION=false` turns the feature off. The
   capabilities answer then says so.
 
-**In Digby.** `POST /api/crossmodel/transcribe` takes `diarize: true` plus
+**In Digby.** `POST /api/digby/transcribe` takes `diarize: true` plus
 `numSpeakers` / `minSpeakers` / `maxSpeakers`. Digby sends `diarize=true` only
 to a self-hosted speech-to-text seat whose server advertises it. Any other
 seat gets the plain request, and the answer has `speakers: null` and a
@@ -236,7 +236,7 @@ seat gets the plain request, and the answer has `speakers: null` and a
 - `diarization_failed` means the server advertised it but the request
   failed. The same seat then answered the plain request.
 
-`GET /api/crossmodel/speech/capabilities` answers
+`GET /api/digby/speech/capabilities` answers
 `{ diarization, reason, maxSpeakers }` for the seat that would answer first.
 Ghost and sovereign rules are unchanged. A ghost chat still uses only a
 self-hosted first seat, and diarization never adds a fallback.

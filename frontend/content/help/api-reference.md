@@ -1,4 +1,4 @@
-# CrossModel — Backend API Reference
+# Digby — Backend API Reference
 
 > ⚠️ STALE (2026-08-14): endpoint inventory predates the ca-central-1 fleet (dead tailscale URLs); trust backend route files; kept for history.
 
@@ -107,13 +107,13 @@ also need a writer an operator can actually reach — a control you cannot apply
 Mounted behind the normal auth guard; each handler applies `isAdminViewer` (ADMIN role, plus the
 owner e-mail on production only — on a self-hosted instance the ADMIN role is the only authority).
 
-- `GET /api/crossmodel/admin/orgs?q=&limit=` — list workspaces (name/slug match, newest first).
+- `GET /api/digby/admin/orgs?q=&limit=` — list workspaces (name/slug match, newest first).
   Discovery for the two writes below, which both take an org id.
-- `PUT /api/crossmodel/admin/orgs/:orgId/suspension` — body `{ suspended: boolean, reason?: string }`.
+- `PUT /api/digby/admin/orgs/:orgId/suspension` — body `{ suspended: boolean, reason?: string }`.
   Suspending REQUIRES a non-empty `reason` (400 otherwise); reinstating (`suspended: false`) clears
   it, so a lifted suspension leaves no stale explanation on a live workspace. Members can still
   sign in and read their data while suspended — they cannot send.
-- `PUT /api/crossmodel/admin/orgs/:orgId/quota` — body `{ dailyMessageLimit: number | null }`.
+- `PUT /api/digby/admin/orgs/:orgId/quota` — body `{ dailyMessageLimit: number | null }`.
   A whole number ≥ 0 meters that tenant per UTC day; `null` restores unlimited (the self-host and
   pre-existing-account posture). `0` is a hard stop: the counter increments before the compare, so
   `0` refuses every send while leaving the tenant un-suspended.
@@ -125,7 +125,7 @@ Both writes are idempotent and reversible with the same call, and neither touche
 `memberships.role` has carried `OWNER | ADMIN | BILLING | MEMBER` since the Phase 2 Cloud
 migration, but until Phase 3 no authorization decision read it. It is now the authority for the
 **org-scoped** routes below, interpreted in exactly one place — the capability table in
-`backend/src/modules/crossmodel/org/org-access.ts`. No handler compares a role to a literal; a
+`backend/src/modules/digby/org/org-access.ts`. No handler compares a role to a literal; a
 source-scan test fails the suite if one is added (`org-members.routes.test.ts`).
 
 | Capability | OWNER | ADMIN | BILLING | MEMBER |
@@ -163,18 +163,18 @@ claim in the JWT, so a revoked member loses access on their next request rather 
 expiry). They are deliberately NOT reachable by an instance admin bypass: operators already have
 `/admin/orgs` above.
 
-- `GET /api/crossmodel/orgs` — the workspaces **I** belong to (the tenant switcher). Scoped by the
+- `GET /api/digby/orgs` — the workspaces **I** belong to (the tenant switcher). Scoped by the
   caller's own user id; no parameter widens it. Returns each org with the caller's `role`.
-- `GET /api/crossmodel/orgs/:orgId` — `org:read`.
-- `GET /api/crossmodel/orgs/:orgId/members` — `member:read`.
-- `POST /api/crossmodel/orgs/:orgId/members` — `member:invite`, body `{ email }`. The invitee must
+- `GET /api/digby/orgs/:orgId` — `org:read`.
+- `GET /api/digby/orgs/:orgId/members` — `member:read`.
+- `POST /api/digby/orgs/:orgId/members` — `member:invite`, body `{ email }`. The invitee must
   already have an account (`404` otherwise — this is not an invitation-email flow); an existing
   member is `409`; the new member always starts as `MEMBER`. A **personal** workspace refuses with
   `400`: it is single-member by construction and must never become shared.
-- `PATCH /api/crossmodel/orgs/:orgId/members/:userId` — `member:role`, body `{ role }`. Changing
+- `PATCH /api/digby/orgs/:orgId/members/:userId` — `member:role`, body `{ role }`. Changing
   **your own** role is `400` for everyone (it is the self-promotion and owner-demotion hole in one
   rule); a change involving OWNER/ADMIN additionally requires `member:grant-senior`.
-- `DELETE /api/crossmodel/orgs/:orgId/members/:userId` — `member:remove`. Removal deletes the
+- `DELETE /api/digby/orgs/:orgId/members/:userId` — `member:remove`. Removal deletes the
   membership row only — the person's account and every chat/document/file they own are untouched.
   The **last OWNER** can never be removed (`400`), so a workspace cannot be orphaned; personal
   workspaces refuse (`400`).
@@ -185,14 +185,14 @@ not widen what data a member can read. Only the operations above are org-scoped 
 
 ---
 
-## CrossModel Chat
+## Digby Chat
 
-Rate limit on all `/crossmodel` routes: **25 requests per 10 minutes**.
+Rate limit on all `/digby` routes: **25 requests per 10 minutes**.
 
 ### Stream Endpoint (SSE)
 
 ```
-GET /api/crossmodel/stream
+GET /api/digby/stream
 ```
 
 | Param | Type | Values | Description |
@@ -214,17 +214,17 @@ SSE event types: `init`, `progress`, `model-response`, `chunk`, `followups`, `co
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/crossmodel/chats` | Required | Create new chat |
-| GET | `/crossmodel/chats` | Required | List user's chats (paginated) |
-| GET | `/crossmodel/chats/:id` | Required | Get chat by ID |
-| PUT | `/crossmodel/chats/:id` | Required | Update title / mode / projectId |
-| DELETE | `/crossmodel/chats/:id` | Required | Delete chat |
-| POST | `/crossmodel/chats/:id/messages` | Required | Add message (non-streaming) |
-| GET | `/crossmodel/chats/:id/export?format=md\|json` | Owner | Download one chat as Markdown or Digby JSON |
-| POST | `/crossmodel/chats/import` | Required (not child accounts) | Import a Digby, ChatGPT or Claude export file as new chats |
-| POST | `/crossmodel/chats/:id/messages/:messageId/regenerate` | Owner (not child accounts) | Re-run the turn behind the chat's latest reply |
-| POST | `/crossmodel/chats/:id/messages/:messageId/edit` | Owner (not child accounts) | Change one of your messages and re-run from it |
-| POST | `/crossmodel/chats/:id/messages/:messageId/branch` | Chat owner (not child accounts) | Copy the conversation up to a message into a new chat |
+| POST | `/digby/chats` | Required | Create new chat |
+| GET | `/digby/chats` | Required | List user's chats (paginated) |
+| GET | `/digby/chats/:id` | Required | Get chat by ID |
+| PUT | `/digby/chats/:id` | Required | Update title / mode / projectId |
+| DELETE | `/digby/chats/:id` | Required | Delete chat |
+| POST | `/digby/chats/:id/messages` | Required | Add message (non-streaming) |
+| GET | `/digby/chats/:id/export?format=md\|json` | Owner | Download one chat as Markdown or Digby JSON |
+| POST | `/digby/chats/import` | Required (not child accounts) | Import a Digby, ChatGPT or Claude export file as new chats |
+| POST | `/digby/chats/:id/messages/:messageId/regenerate` | Owner (not child accounts) | Re-run the turn behind the chat's latest reply |
+| POST | `/digby/chats/:id/messages/:messageId/edit` | Owner (not child accounts) | Change one of your messages and re-run from it |
+| POST | `/digby/chats/:id/messages/:messageId/branch` | Chat owner (not child accounts) | Copy the conversation up to a message into a new chat |
 
 #### Create Chat Request
 ```json
@@ -265,7 +265,7 @@ it does not copy the chat's files, instructions, model choice, schedules, sharin
 
 API: `regenerate` and `edit` (body `{ "content": "…" }` for edit; optional `mode`) change nothing by
 themselves. They return `{ "streamToken": "…", "userMessageId": "…" }`, and you open
-`GET /crossmodel/stream?streamToken=…` to run the turn. The messages are replaced only once that run
+`GET /digby/stream?streamToken=…` to run the turn. The messages are replaced only once that run
 starts, so a refused run (for example a usage limit) leaves the chat as it was. Errors: `404` (no
 access), `403` (not the owner), `409` (a reply is still running, a message is queued, a reply that
 would be replaced is still being double-checked, or the reply is no longer the latest), `400` (that
@@ -281,7 +281,7 @@ account menu (your name at the bottom of the sidebar) has **Import chats**.
 
 #### Export
 
-`GET /crossmodel/chats/:id/export?format=md` (the default) or `?format=json` returns the chat as a file
+`GET /digby/chats/:id/export?format=md` (the default) or `?format=json` returns the chat as a file
 download (`Content-Disposition: attachment`). Only the chat's **owner** can export it: a chat that does
 not exist or that you have no access to is `404`, and a chat you can read through a shared folder but do
 not own is `403`.
@@ -318,7 +318,7 @@ settings, the agent's work trail, or model details.
 
 #### Import
 
-`POST /crossmodel/chats/import` with a multipart form field `file` (at most 25 MB). The format is
+`POST /digby/chats/import` with a multipart form field `file` (at most 25 MB). The format is
 detected from the file's contents:
 
 | Source | File | What is imported |
@@ -363,11 +363,11 @@ user's prompt id is `404`, exactly like one that does not exist. Child accounts 
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/prompts` | Required (not child accounts) | List your saved prompts, alphabetical by command |
-| POST | `/crossmodel/prompts` | Required (not child accounts) | Save a new prompt |
-| GET | `/crossmodel/prompts/:id` | Required (not child accounts) | Get one of your prompts |
-| PATCH | `/crossmodel/prompts/:id` | Required (not child accounts) | Edit or rename a prompt (any of `name`, `command`, `body`) |
-| DELETE | `/crossmodel/prompts/:id` | Required (not child accounts) | Delete a prompt |
+| GET | `/digby/prompts` | Required (not child accounts) | List your saved prompts, alphabetical by command |
+| POST | `/digby/prompts` | Required (not child accounts) | Save a new prompt |
+| GET | `/digby/prompts/:id` | Required (not child accounts) | Get one of your prompts |
+| PATCH | `/digby/prompts/:id` | Required (not child accounts) | Edit or rename a prompt (any of `name`, `command`, `body`) |
+| DELETE | `/digby/prompts/:id` | Required (not child accounts) | Delete a prompt |
 
 ```json
 { "name": "Daily standup", "command": "standup", "body": "Summarize yesterday for {{team}} in three bullets." }
@@ -379,7 +379,7 @@ user's prompt id is `404`, exactly like one that does not exist. Child accounts 
 - `body`: up to 20,000 characters, not blank, kept exactly as written. `{{placeholder}}` spans are filled
   in by the composer when the prompt is used; the server stores them as plain text.
 
-`GET /crossmodel/prompts` returns `{ "success": true, "data": { "prompts": [ … ], "limit": 200 } }`, each
+`GET /digby/prompts` returns `{ "success": true, "data": { "prompts": [ … ], "limit": 200 } }`, each
 prompt as `{ id, name, command, body, createdAt, updatedAt }`. `POST` answers `201` with the saved prompt,
 `PATCH` `200` with the updated one, `DELETE` `200` with `{ "deleted": true }`.
 
@@ -397,12 +397,12 @@ Child accounts get `403`.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/skills` | Required (not child accounts) | List your skills (name and description, no instructions), alphabetical |
-| POST | `/crossmodel/skills` | Required (not child accounts) | Add a skill |
-| POST | `/crossmodel/skills/import` | Required (not child accounts) | Add a skill from the text of a `SKILL.md` file |
-| GET | `/crossmodel/skills/:id` | Required (not child accounts) | Get one of your skills, with its instructions |
-| PATCH | `/crossmodel/skills/:id` | Required (not child accounts) | Edit or rename a skill (any of `name`, `description`, `body`) |
-| DELETE | `/crossmodel/skills/:id` | Required (not child accounts) | Delete a skill |
+| GET | `/digby/skills` | Required (not child accounts) | List your skills (name and description, no instructions), alphabetical |
+| POST | `/digby/skills` | Required (not child accounts) | Add a skill |
+| POST | `/digby/skills/import` | Required (not child accounts) | Add a skill from the text of a `SKILL.md` file |
+| GET | `/digby/skills/:id` | Required (not child accounts) | Get one of your skills, with its instructions |
+| PATCH | `/digby/skills/:id` | Required (not child accounts) | Edit or rename a skill (any of `name`, `description`, `body`) |
+| DELETE | `/digby/skills/:id` | Required (not child accounts) | Delete a skill |
 
 ```json
 { "name": "release-notes", "description": "Write release notes from merged PRs, grouped by area.", "body": "# Steps\n1. …" }
@@ -413,12 +413,12 @@ Child accounts get `403`.
 - `description`: 1–1,024 characters, one line.
 - `body`: the Markdown instructions, up to 64 KB (UTF-8 bytes), not blank, kept exactly as written.
 
-`POST /crossmodel/skills/import` takes `{ "content": "<the SKILL.md text>", "name"?: "<override>" }`. The
+`POST /digby/skills/import` takes `{ "content": "<the SKILL.md text>", "name"?: "<override>" }`. The
 file (at most 64 KB) must start with a YAML front-matter block holding `name` and `description`;
 `when_to_use` / `triggers` are folded into the description, and any other key (such as `allowed-tools`) is
 ignored and listed back as `ignoredKeys`. An invalid file is `400` with the reason.
 
-`GET /crossmodel/skills` returns `{ "success": true, "data": { "skills": [ … ], "limit": 50 } }`. `POST`
+`GET /digby/skills` returns `{ "success": true, "data": { "skills": [ … ], "limit": 50 } }`. `POST`
 answers `201` with the saved skill, `PATCH` `200` with the updated one, `DELETE` `200` with
 `{ "deleted": true }`.
 
@@ -431,7 +431,7 @@ against its owner. A blocking finding is `422` with
 `{ "error", "code": "SKILL_SCAN_BLOCKED", "needsOverride": false, "scan": { "verdict", "counts", "findings": [ … ] } }`
 and nothing is saved; warnings save, and the saved skill carries `scan`. Each finding has a `rule`, a
 `category`, a `severity` (`block` or `warn`), the `field` and `line`, and a masked `excerpt` — a credential's
-value is never sent back. `GET /crossmodel/skills` adds each skill's `scan` (verdict and counts).
+value is never sent back. `GET /digby/skills` adds each skill's `scan` (verdict and counts).
 
 ### Skill registry and suggested skills
 
@@ -441,17 +441,17 @@ another user's suggestion is `404`. Child accounts get `403` on every route.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/skill-registry` | Required (not child accounts) | Browse the registry, with your installs, their state and update notices |
-| GET | `/crossmodel/skill-registry/:id` | Required (not child accounts) | One registry skill: versions, signature status, scan and instructions |
-| POST | `/crossmodel/skill-registry/:id/install` | Required (not child accounts) | Install (the latest verified version, or `{ "versionId" }`), pinned to that version |
-| PATCH | `/crossmodel/skill-registry/:id/install` | Required (not child accounts) | Move your pin (default: the latest verified version) |
-| DELETE | `/crossmodel/skill-registry/:id/install` | Required (not child accounts) | Uninstall |
-| GET | `/crossmodel/skill-suggestions` | Required (not child accounts) | Pending suggestions, plus the recently reviewed |
-| GET | `/crossmodel/skill-suggestions/:id` | Required (not child accounts) | One suggestion, with its instructions, source chat and scan |
-| PATCH | `/crossmodel/skill-suggestions/:id` | Required (not child accounts) | Edit a pending suggestion (`name`, `description`, `body`) |
-| POST | `/crossmodel/skill-suggestions/:id/accept` | Required (not child accounts) | Accept (optionally edited): it becomes one of your skills |
-| POST | `/crossmodel/skill-suggestions/:id/reject` | Required (not child accounts) | Reject |
-| DELETE | `/crossmodel/skill-suggestions/:id` | Required (not child accounts) | Delete |
+| GET | `/digby/skill-registry` | Required (not child accounts) | Browse the registry, with your installs, their state and update notices |
+| GET | `/digby/skill-registry/:id` | Required (not child accounts) | One registry skill: versions, signature status, scan and instructions |
+| POST | `/digby/skill-registry/:id/install` | Required (not child accounts) | Install (the latest verified version, or `{ "versionId" }`), pinned to that version |
+| PATCH | `/digby/skill-registry/:id/install` | Required (not child accounts) | Move your pin (default: the latest verified version) |
+| DELETE | `/digby/skill-registry/:id/install` | Required (not child accounts) | Uninstall |
+| GET | `/digby/skill-suggestions` | Required (not child accounts) | Pending suggestions, plus the recently reviewed |
+| GET | `/digby/skill-suggestions/:id` | Required (not child accounts) | One suggestion, with its instructions, source chat and scan |
+| PATCH | `/digby/skill-suggestions/:id` | Required (not child accounts) | Edit a pending suggestion (`name`, `description`, `body`) |
+| POST | `/digby/skill-suggestions/:id/accept` | Required (not child accounts) | Accept (optionally edited): it becomes one of your skills |
+| POST | `/digby/skill-suggestions/:id/reject` | Required (not child accounts) | Reject |
+| DELETE | `/digby/skill-suggestions/:id` | Required (not child accounts) | Delete |
 
 A registry item carries `latest` (the highest version whose signature verifies and that is not revoked or
 blocked) and `installed` (`{ versionId, version, state, updateAvailable }`). `state` is `ok`, `tampered`,
@@ -463,13 +463,13 @@ Admin routes (ADMIN only — anyone else gets `403 { "error": "Forbidden: admin 
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/admin/skill-registry` | Admin | Publishing status, the trusted keys, every version's signature, scan and installs |
-| POST | `/crossmodel/admin/skill-registry/scan` | Admin | Scan a skill without saving it |
-| POST | `/crossmodel/admin/skill-registry/publish` | Admin | Publish a new signed version |
-| POST | `/crossmodel/admin/skill-registry/import` | Admin | Import a signed bundle (`{ "bundle", "dryRun"?, "override"? }`) |
-| GET | `/crossmodel/admin/skill-registry/export` | Admin | Download the registry as a signed bundle |
-| GET | `/crossmodel/admin/skill-registry/versions/:id` | Admin | One version with its instructions and findings |
-| POST | `/crossmodel/admin/skill-registry/versions/:id/revoke` | Admin | Revoke a version (`{ "reason" }`) |
+| GET | `/digby/admin/skill-registry` | Admin | Publishing status, the trusted keys, every version's signature, scan and installs |
+| POST | `/digby/admin/skill-registry/scan` | Admin | Scan a skill without saving it |
+| POST | `/digby/admin/skill-registry/publish` | Admin | Publish a new signed version |
+| POST | `/digby/admin/skill-registry/import` | Admin | Import a signed bundle (`{ "bundle", "dryRun"?, "override"? }`) |
+| GET | `/digby/admin/skill-registry/export` | Admin | Download the registry as a signed bundle |
+| GET | `/digby/admin/skill-registry/versions/:id` | Admin | One version with its instructions and findings |
+| POST | `/digby/admin/skill-registry/versions/:id/revoke` | Admin | Revoke a version (`{ "reason" }`) |
 
 `publish` takes `{ "name", "description", "body" }` or `{ "content": "<SKILL.md>" }`, plus an optional
 `"version"` (MAJOR.MINOR.PATCH; it must be higher than the latest) and `"override": { "reason" }`. It is
@@ -490,19 +490,19 @@ list, read and start a chat with assistants their parent or an admin shared with
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/assistants` | Required | Your assistants (`mine`) and the ones shared with you (`shared`) |
-| GET | `/crossmodel/assistants/gallery` | Required (not child accounts) | The workspace gallery: `q`, `offset`, `limit` (≤ 48) |
-| GET | `/crossmodel/assistants/meta` | Required (not child accounts) | Builder data: limits, tool groups, your documents and workspaces; `models` for admins only |
-| GET | `/crossmodel/assistants/groups` | Required (not child accounts) | The groups you can share with |
-| POST | `/crossmodel/assistants` | Required (not child accounts) | Create an assistant |
-| GET | `/crossmodel/assistants/:id` | Required | Get one assistant |
-| PATCH | `/crossmodel/assistants/:id` | Required (not child accounts) | Edit (owner or admin; knowledge is owner-only) |
-| DELETE | `/crossmodel/assistants/:id` | Required (not child accounts) | Delete (owner or admin); its chats continue as normal chats |
-| POST | `/crossmodel/assistants/:id/duplicate` | Required (not child accounts) | Copy into your own assistants (private, no model, no borrowed knowledge) |
-| GET | `/crossmodel/assistants/:id/shares` | Required (not child accounts) | List shares (owner or admin) |
-| POST | `/crossmodel/assistants/:id/shares` | Required (not child accounts) | Share: `{ "email" }` or `{ "groupId" }` |
-| DELETE | `/crossmodel/assistants/:id/shares/:shareId` | Required (not child accounts) | Stop sharing |
-| POST | `/crossmodel/assistants/:id/chats` | Required | Start a chat with the assistant |
+| GET | `/digby/assistants` | Required | Your assistants (`mine`) and the ones shared with you (`shared`) |
+| GET | `/digby/assistants/gallery` | Required (not child accounts) | The workspace gallery: `q`, `offset`, `limit` (≤ 48) |
+| GET | `/digby/assistants/meta` | Required (not child accounts) | Builder data: limits, tool groups, your documents and workspaces; `models` for admins only |
+| GET | `/digby/assistants/groups` | Required (not child accounts) | The groups you can share with |
+| POST | `/digby/assistants` | Required (not child accounts) | Create an assistant |
+| GET | `/digby/assistants/:id` | Required | Get one assistant |
+| PATCH | `/digby/assistants/:id` | Required (not child accounts) | Edit (owner or admin; knowledge is owner-only) |
+| DELETE | `/digby/assistants/:id` | Required (not child accounts) | Delete (owner or admin); its chats continue as normal chats |
+| POST | `/digby/assistants/:id/duplicate` | Required (not child accounts) | Copy into your own assistants (private, no model, no borrowed knowledge) |
+| GET | `/digby/assistants/:id/shares` | Required (not child accounts) | List shares (owner or admin) |
+| POST | `/digby/assistants/:id/shares` | Required (not child accounts) | Share: `{ "email" }` or `{ "groupId" }` |
+| DELETE | `/digby/assistants/:id/shares/:shareId` | Required (not child accounts) | Stop sharing |
+| POST | `/digby/assistants/:id/chats` | Required | Start a chat with the assistant |
 
 ```json
 { "name": "Brand writer", "emoji": "✍️", "description": "Writes in our voice", "instructions": "Use British spelling.",
@@ -525,13 +525,13 @@ or the limit of 50 assistants per user reached), `403` (not allowed to change it
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/crossmodel/projects` | Required | Create project |
-| GET | `/crossmodel/projects` | Required | List user's projects |
-| GET | `/crossmodel/projects/:id` | Member | Get project + chats + docs |
-| PUT | `/crossmodel/projects/:id` | Owner | Update name/description/systemPrompt |
-| DELETE | `/crossmodel/projects/:id` | Owner | Delete project |
-| POST | `/crossmodel/projects/:id/members` | Admin | Add member |
-| DELETE | `/crossmodel/projects/:id/members/:memberId` | Admin | Remove member |
+| POST | `/digby/projects` | Required | Create project |
+| GET | `/digby/projects` | Required | List user's projects |
+| GET | `/digby/projects/:id` | Member | Get project + chats + docs |
+| PUT | `/digby/projects/:id` | Owner | Update name/description/systemPrompt |
+| DELETE | `/digby/projects/:id` | Owner | Delete project |
+| POST | `/digby/projects/:id/members` | Admin | Add member |
+| DELETE | `/digby/projects/:id/members/:memberId` | Admin | Remove member |
 
 #### Create Project Request
 ```json
@@ -550,10 +550,10 @@ or the limit of 50 assistants per user reached), `403` (not allowed to change it
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/crossmodel/projects/:id/documents` | Required | Upload file to project (multipart) |
-| POST | `/crossmodel/projects/:id/documents/url` | Required | Ingest URL into project knowledge base |
-| GET | `/crossmodel/documents/:docId/status` | Required | Get document status (for polling) |
-| DELETE | `/crossmodel/documents/:docId` | Required | Delete document + chunks |
+| POST | `/digby/projects/:id/documents` | Required | Upload file to project (multipart) |
+| POST | `/digby/projects/:id/documents/url` | Required | Ingest URL into project knowledge base |
+| GET | `/digby/documents/:docId/status` | Required | Get document status (for polling) |
+| DELETE | `/digby/documents/:docId` | Required | Delete document + chunks |
 
 #### File Upload
 - `Content-Type: multipart/form-data`
@@ -566,15 +566,15 @@ or the limit of 50 assistants per user reached), `403` (not allowed to change it
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/canvases` | Required | List all canvases for the user |
-| GET | `/crossmodel/chats/:id/canvases` | Required | List canvases for chat |
-| POST | `/crossmodel/chats/:id/canvases` | Required | Create canvas in chat |
-| GET | `/crossmodel/canvases/:id` | Required | Get canvas document |
-| PUT | `/crossmodel/canvases/:id` | Required | Update canvas content |
-| DELETE | `/crossmodel/canvases/:id` | Required | Delete canvas |
-| GET | `/crossmodel/canvases/:id/share` | Required | Get canvas share status |
-| POST | `/crossmodel/canvases/:id/share` | Required | Share canvas |
-| DELETE | `/crossmodel/canvases/:id/share` | Required | Revoke canvas share |
+| GET | `/digby/canvases` | Required | List all canvases for the user |
+| GET | `/digby/chats/:id/canvases` | Required | List canvases for chat |
+| POST | `/digby/chats/:id/canvases` | Required | Create canvas in chat |
+| GET | `/digby/canvases/:id` | Required | Get canvas document |
+| PUT | `/digby/canvases/:id` | Required | Update canvas content |
+| DELETE | `/digby/canvases/:id` | Required | Delete canvas |
+| GET | `/digby/canvases/:id/share` | Required | Get canvas share status |
+| POST | `/digby/canvases/:id/share` | Required | Share canvas |
+| DELETE | `/digby/canvases/:id/share` | Required | Revoke canvas share |
 
 Canvas types: `document`, `code`, `html`, `mermaid`, `table`
 
@@ -588,11 +588,11 @@ and appear in the answer as a download card.
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/generated-files` | Required | List your generated files (metadata only; `?chatId=` filters to one chat) |
-| GET | `/crossmodel/generated-files/:id/download` | Required | Download the file |
-| GET | `/crossmodel/generated-files/:id/inline` | Required | Image / video bytes inline (415 for anything else) |
-| GET | `/crossmodel/generated-files/:id/preview-text` | Required | The file's text for the in-app preview: a deck slide by slide with its speaker notes, Word and Excel files read back from the file, text formats as saved (415 for images and videos) |
-| DELETE | `/crossmodel/generated-files/:id` | Required | Delete a generated file |
+| GET | `/digby/generated-files` | Required | List your generated files (metadata only; `?chatId=` filters to one chat) |
+| GET | `/digby/generated-files/:id/download` | Required | Download the file |
+| GET | `/digby/generated-files/:id/inline` | Required | Image / video bytes inline (415 for anything else) |
+| GET | `/digby/generated-files/:id/preview-text` | Required | The file's text for the in-app preview: a deck slide by slide with its speaker notes, Word and Excel files read back from the file, text formats as saved (415 for images and videos) |
+| DELETE | `/digby/generated-files/:id` | Required | Delete a generated file |
 
 **Formats:** `txt`, `md`, `csv`, `json`, `xlsx`, `docx`, `pdf` and `pptx`.
 
@@ -626,10 +626,10 @@ same link).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| POST | `/crossmodel/chats/:id/share` | Required | Create/get share link |
-| DELETE | `/crossmodel/chats/:id/share` | Required | Revoke share link |
-| GET | `/crossmodel/shared/chat/:token` | Public | Get shared chat (read-only) |
-| GET | `/crossmodel/shared/project/:token` | Public | Get shared project (read-only) |
+| POST | `/digby/chats/:id/share` | Required | Create/get share link |
+| DELETE | `/digby/chats/:id/share` | Required | Revoke share link |
+| GET | `/digby/shared/chat/:token` | Public | Get shared chat (read-only) |
+| GET | `/digby/shared/project/:token` | Public | Get shared project (read-only) |
 
 ---
 
@@ -637,12 +637,12 @@ same link).
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| GET | `/crossmodel/memory` | Required | Get user memory facts |
-| PUT | `/crossmodel/memory` | Required | Update memory fact |
-| DELETE | `/crossmodel/memory` | Required | Clear all memory |
-| GET | `/crossmodel/profile/stream` | Optional | SSE: profile interview stream |
-| GET | `/crossmodel/preferences` | Required | Get model set preference |
-| PUT | `/crossmodel/preferences` | Required | Update model set preference |
+| GET | `/digby/memory` | Required | Get user memory facts |
+| PUT | `/digby/memory` | Required | Update memory fact |
+| DELETE | `/digby/memory` | Required | Clear all memory |
+| GET | `/digby/profile/stream` | Optional | SSE: profile interview stream |
+| GET | `/digby/preferences` | Required | Get model set preference |
+| PUT | `/digby/preferences` | Required | Update model set preference |
 
 ---
 
@@ -665,10 +665,10 @@ refused definition is a 400 that lists every reason. See docs/DIGBY_CODE.md, "Wo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/crossmodel/admin/coding-roles` | Effective roles (built-in / override / custom), the shipped definitions, the tool catalog and the ceiling |
-| PUT | `/crossmodel/admin/coding-roles/:name` | Save a full role definition: override a built-in or create a custom role |
-| DELETE | `/crossmodel/admin/coding-roles/:name` | Restore that built-in, or delete that custom role |
-| POST | `/crossmodel/admin/coding-roles/restore-builtins` | Drop every built-in override in one step (custom roles stay) |
+| GET | `/digby/admin/coding-roles` | Effective roles (built-in / override / custom), the shipped definitions, the tool catalog and the ceiling |
+| PUT | `/digby/admin/coding-roles/:name` | Save a full role definition: override a built-in or create a custom role |
+| DELETE | `/digby/admin/coding-roles/:name` | Restore that built-in, or delete that custom role |
+| POST | `/digby/admin/coding-roles/restore-builtins` | Drop every built-in override in one step (custom roles stay) |
 
 ### Instance plugins (Admin only)
 Plugins the instance admin installed in `DIGBY_PLUGINS_DIR` (ENG-9): hooks around tool and model calls,
@@ -678,26 +678,26 @@ change stops it until it is enabled again). There is no route that uploads or wr
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/crossmodel/admin/plugins` | A fresh scan of the plugin directory: each plugin's status (enabled / disabled / changed / invalid / missing), version, hooks and tools |
-| PUT | `/crossmodel/admin/plugins/:name` | Body `{ "enabled": true \| false }`: enable (after loading its hooks once) or disable one plugin |
+| GET | `/digby/admin/plugins` | A fresh scan of the plugin directory: each plugin's status (enabled / disabled / changed / invalid / missing), version, hooks and tools |
+| PUT | `/digby/admin/plugins/:name` | Body `{ "enabled": true \| false }`: enable (after loading its hooks once) or disable one plugin |
 
-### Digby Code CLI (`/crossmodel/platform/code`)
+### Digby Code CLI (`/digby/platform/code`)
 User JWT or an agent token with `code:run`; child accounts refused; session routes owner-only. Used by the `digby` CLI ([docs/DIGBY_CODE_CLI.md](DIGBY_CODE_CLI.md)).
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/crossmodel/platform/code/status` | The caller, the token's scopes, and the CLI protocol version |
-| GET | `/crossmodel/platform/code/folders` | Repo-backed folders a server session can start in |
-| GET | `/crossmodel/platform/code/sessions` | The caller's coding sessions; `?local=1` keeps local-checkout ones; each row carries `clientWorkspace` (null for a server session) |
-| POST | `/crossmodel/platform/code/sessions` | Start a session: `{ folderId }` (server) or `{ local: { root, name, fingerprint, platform }, permissionMode }` (local checkout) |
-| GET | `/crossmodel/platform/code/sessions/:id` | Detail + the last few transcript rows |
-| POST | `/crossmodel/platform/code/sessions/:id/run` | `{ message, client? }`: queue a user-anchored run (`client` is required for, and only accepted by, a local session) |
-| GET | `/crossmodel/platform/code/sessions/:id/stream` | SSE run stream; `?local=1&clientId=` makes the open stream the client's presence |
-| POST | `/crossmodel/platform/code/sessions/:id/stop` | Stop the running run |
-| POST | `/crossmodel/platform/code/sessions/:id/ops/:opId` | `{ clientId, ok, result?, error?, code? }`: the client's reply to one workspace op |
-| DELETE | `/crossmodel/platform/code/sessions/:id/client?clientId=` | The client is exiting: drop its presence now |
-| POST | `/crossmodel/platform/code/approvals/:approvalId` | `{ decision: allow \| always \| deny }` |
-| POST | `/crossmodel/platform/code/questions/:questionId` | `{ answer }` |
+| GET | `/digby/platform/code/status` | The caller, the token's scopes, and the CLI protocol version |
+| GET | `/digby/platform/code/folders` | Repo-backed folders a server session can start in |
+| GET | `/digby/platform/code/sessions` | The caller's coding sessions; `?local=1` keeps local-checkout ones; each row carries `clientWorkspace` (null for a server session) |
+| POST | `/digby/platform/code/sessions` | Start a session: `{ folderId }` (server) or `{ local: { root, name, fingerprint, platform }, permissionMode }` (local checkout) |
+| GET | `/digby/platform/code/sessions/:id` | Detail + the last few transcript rows |
+| POST | `/digby/platform/code/sessions/:id/run` | `{ message, client? }`: queue a user-anchored run (`client` is required for, and only accepted by, a local session) |
+| GET | `/digby/platform/code/sessions/:id/stream` | SSE run stream; `?local=1&clientId=` makes the open stream the client's presence |
+| POST | `/digby/platform/code/sessions/:id/stop` | Stop the running run |
+| POST | `/digby/platform/code/sessions/:id/ops/:opId` | `{ clientId, ok, result?, error?, code? }`: the client's reply to one workspace op |
+| DELETE | `/digby/platform/code/sessions/:id/client?clientId=` | The client is exiting: drop its presence now |
+| POST | `/digby/platform/code/approvals/:approvalId` | `{ decision: allow \| always \| deny }` |
+| POST | `/digby/platform/code/questions/:questionId` | `{ answer }` |
 
 ### Other Modules
 | Module | Base Path | Notes |

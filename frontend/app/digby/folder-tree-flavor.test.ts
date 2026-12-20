@@ -7,7 +7,7 @@
  * Root cause: loadChat branched the CodeSessionView flavor on
  * `chat.hasWorkspaceState` from the ROW it was handed — rows merged from the
  * project-detail endpoint carried NO capability fields (only
- * crossmodel.service listChats floored them), so `undefined` read as falsy ⇒
+ * digby.service listChats floored them), so `undefined` read as falsy ⇒
  * plain, deterministically.
  *
  * Belt AND suspenders, both pinned here:
@@ -27,7 +27,7 @@ import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const PAGE = readSrc('./page.tsx');
-const PROJECTS_CONTROLLER = readSrc('../../../backend/src/modules/crossmodel/projects.controller.ts');
+const PROJECTS_CONTROLLER = readSrc('../../../backend/src/modules/digby/projects.controller.ts');
 
 /** Slice helper (the c1-smoke region idiom — anchors, never line numbers). */
 function region(src: string, from: string, to: string): string {

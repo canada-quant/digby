@@ -14,14 +14,14 @@ jest.mock('../../../utils/logger', () => ({
 }));
 jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('./hooks.service', () => ({ __esModule: true, enqueueDirectWake: jest.fn() }));
-jest.mock('../../crossmodel/google/token-manager', () => ({ __esModule: true, getValidToken: jest.fn() }));
+jest.mock('../google/token-manager', () => ({ __esModule: true, getValidToken: jest.fn() }));
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { webhookFireUrl } from '../../crossmodel/webhook.service';
-import { driveWatchWebhookUrl } from '../../crossmodel/google/drive-watch.service';
-import { shareUrlForToken } from '../../crossmodel/sharing.service';
-import { microsoftFrontendUrl, microsoftRedirectUri } from '../../crossmodel/microsoft/microsoft-config';
+import { webhookFireUrl } from '../webhook.service';
+import { driveWatchWebhookUrl } from '../google/drive-watch.service';
+import { shareUrlForToken } from '../sharing.service';
+import { microsoftFrontendUrl, microsoftRedirectUri } from '../microsoft/microsoft-config';
 
 const KEYS = ['FRONTEND_URL', 'SELFHOST_PUBLIC_URL', 'MS_GRAPH_REDIRECT_URI'] as const;
 const saved: Record<string, string | undefined> = {};
@@ -31,15 +31,15 @@ afterEach(() => { for (const k of KEYS) { if (saved[k] === undefined) delete pro
 describe('link builders follow the instance origin', () => {
   it('FRONTEND_URL set ⇒ its first entry, trailing slash stripped', () => {
     process.env.FRONTEND_URL = 'https://ai.acme.example/,http://localhost:8247';
-    expect(webhookFireUrl('c1')).toBe('https://ai.acme.example/api/crossmodel/webhooks/c1/fire');
-    expect(driveWatchWebhookUrl()).toBe('https://ai.acme.example/api/crossmodel/google/drive-watch/webhook');
+    expect(webhookFireUrl('c1')).toBe('https://ai.acme.example/api/digby/webhooks/c1/fire');
+    expect(driveWatchWebhookUrl()).toBe('https://ai.acme.example/api/digby/google/drive-watch/webhook');
     expect(shareUrlForToken('t')).toBe('https://ai.acme.example/shared/chat/t');
     expect(microsoftFrontendUrl()).toBe('https://ai.acme.example');
   });
 
   it('only SELFHOST_PUBLIC_URL set ⇒ that origin', () => {
     process.env.SELFHOST_PUBLIC_URL = 'http://192.168.1.9:8080';
-    expect(webhookFireUrl('c1')).toBe('http://192.168.1.9:8080/api/crossmodel/webhooks/c1/fire');
+    expect(webhookFireUrl('c1')).toBe('http://192.168.1.9:8080/api/digby/webhooks/c1/fire');
     expect(microsoftFrontendUrl()).toBe('http://192.168.1.9:8080');
   });
 
@@ -59,8 +59,7 @@ describe('link builders follow the instance origin', () => {
 });
 
 describe('covered modules resolve the origin through publicBaseUrl (source scan)', () => {
-  const DIGBY_ROOT = path.resolve(__dirname, '..');
-  const CM_ROOT = path.resolve(__dirname, '..', '..', 'crossmodel');
+  const ROOT = path.resolve(__dirname, '..');
   const FILES = [
     'asana/asana-oauth.controller.ts',
     'x/x-oauth.controller.ts',
@@ -78,11 +77,8 @@ describe('covered modules resolve the origin through publicBaseUrl (source scan)
     'coding/coding-preview.controller.ts',
   ];
   it.each(FILES)('%s has no inline FRONTEND_URL fallback literal and uses publicBaseUrl', (rel) => {
-    const filePath = fs.existsSync(path.join(DIGBY_ROOT, rel))
-      ? path.join(DIGBY_ROOT, rel)
-      : path.join(CM_ROOT, rel);
-    const src = fs.readFileSync(filePath, 'utf8');
-    expect(src).toMatch(/import \{ publicBaseUrl \} from '[./]+(?:digby\/)?(platform\/)?instance-identity'/);
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    expect(src).toMatch(/import \{ publicBaseUrl \} from '[./]+(platform\/)?instance-identity'/);
     expect(src).toMatch(/publicBaseUrl\(/);
     // `FRONTEND_URL || '…'`, `FRONTEND_URL ?? '…'`, `split(',')[0] || '…'`, `?? 'http…'`
     expect(src).not.toMatch(/FRONTEND_URL\s*(\|\||\?\?)\s*['"`]/);

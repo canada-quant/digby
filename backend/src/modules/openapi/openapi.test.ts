@@ -30,10 +30,10 @@ describe('OpenAPI drift guard', () => {
     // Smoke: the major families must be present (auth, crossmodel, platform).
     expect(discovered.length).toBeGreaterThan(100);
     expect(discoveredKeys.has('post /api/auth/login')).toBe(true);
-    expect(discoveredKeys.has('get /api/crossmodel/chats')).toBe(true);
-    expect(discoveredKeys.has('get /api/crossmodel/platform/chats')).toBe(true);
+    expect(discoveredKeys.has('get /api/digby/chats')).toBe(true);
+    expect(discoveredKeys.has('get /api/digby/platform/chats')).toBe(true);
     // Mounted behind a rate limiter: mountApi(app, '/scim/v2', scimRateLimit, scimRoutes).
-    expect(discoveredKeys.has('get /api/crossmodel/scim/v2/Users')).toBe(true);
+    expect(discoveredKeys.has('get /api/digby/scim/v2/Users')).toBe(true);
     expect(discoveredKeys.has('get /api/health')).toBe(true);
   });
 

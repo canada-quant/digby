@@ -32,11 +32,11 @@ const mockPrisma: any = {
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(async () => ({ conversationHistory: [], userMemoryBlock: undefined })), loadSessionContext: jest.fn(async () => ({ conversationHistory: [], userMemoryBlock: undefined })) },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: jest.fn(async () => []),
   buildContextBlock: jest.fn(() => ''),
@@ -47,11 +47,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(async () => ({ conversationHistory: [], userMemoryBlock: undefined, projectStateBlock: '' })),
   getProjectSettings: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(async () => []),
   memSearch: jest.fn(),
 }));

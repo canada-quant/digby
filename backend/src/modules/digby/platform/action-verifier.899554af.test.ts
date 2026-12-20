@@ -67,7 +67,7 @@ const mockUtilityChat = jest.fn(async () => '');
 jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: (...a: any[]) => (mockUtilityChat as any)(...a) }));
 
 const mockFileFeedbackTicket = jest.fn(async (..._a: any[]) => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a),
 }));
@@ -105,7 +105,7 @@ const CHAT = 'bb8b8c99-2655-4076-a56e-576c1ad42a38';
 const CLAIM_DETAIL = 'passed a full digest of it plus a digest of our harness architecture to a crossmodel agent (helper-model `cross_checker`), and merged its independent gap list with my own read';
 const MISHAP_NOTE = `# SoL-Pi vs. the Digby harness — gap analysis
 
-I read the paper ([solpi harness.pdf](/api/crossmodel/files/2bc34cae-c1e7-47b7-ba09-8daf7ef83689/download)), ${CLAIM_DETAIL}. Findings below; run-status caveats at the end.
+I read the paper ([solpi harness.pdf](/api/digby/files/2bc34cae-c1e7-47b7-ba09-8daf7ef83689/download)), ${CLAIM_DETAIL}. Findings below; run-status caveats at the end.
 
 ## The gaps, ranked
 

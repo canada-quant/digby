@@ -1,6 +1,6 @@
 /** Roster policy — the store-backed model-access switches (roster 2026-10-06 C-1 / C-3 / C-4; frontier hard rule 2026-10-06 late). */
 const mockStoreGet = jest.fn();
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
 
 import {
   actDecision, applyRosterKillSwitches, autoPickFrontierEnabled, autoPickPolicy, normalizeRosterPolicy, pickCostPerUsd, quickWebCapDecision, rolePickDecision,

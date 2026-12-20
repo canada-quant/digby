@@ -50,7 +50,7 @@ const mockStoreGetMany = jest.fn(async (ns: string[], keys: string[]) => {
   return out;
 });
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storePut: jest.fn(async (ns: string[], key: string, value: unknown) => { store.set(`${ns.join(':')}|${key}`, value); }),
   storeGetMany: (...a: any[]) => (mockStoreGetMany as any)(...a),

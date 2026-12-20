@@ -13,7 +13,7 @@
  * ── WHY THE HTTP BOUNDARY AND NOT THE SERVICE LAYER ──────────────────────────
  *
  * The natural-looking seam is the authorization primitive itself
- * (`crossmodel.service.ts getChatAccess` / the 403-404 throw in `getChatById`),
+ * (`digby.service.ts getChatAccess` / the 403-404 throw in `getChatById`),
  * which sees every denial in the product. It is REFUTED, and the reason is the
  * single most important fact in this file:
  *
@@ -59,7 +59,7 @@
  *
  * `observeSecurityAttackSignal` accepts `guestSessionId` and the detector has a
  * guest containment set, but this feeder never passes it. The guest session id
- * is NOT a verified identity: `crossmodel.controller.ts` resolves it as
+ * is NOT a verified identity: `digby.controller.ts` resolves it as
  * `?sessionId query || registered body || cookie || randomUUID()` — the cookie is
  * LAST, so it is consultable only when the attacker-nameable channels are both
  * absent — and `GUEST_SESSION_ID_RE` is shape-only (8-4-4-4-12 hex, no

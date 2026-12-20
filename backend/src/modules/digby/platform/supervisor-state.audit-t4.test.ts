@@ -42,7 +42,7 @@ jest.mock('../coding/dormancy-gate.service', () => ({ __esModule: true, evaluate
 import {
   closeAskOnReply, countOpenOwnerDirectives, buildProjectScheduleBlock, parseSupervisorStateDoc,
 } from './supervisor-state.service';
-import { isNoopOnlyReply, isSupervisorReplyRow } from '../../crossmodel/fleet/supervisor-reply-row';
+import { isNoopOnlyReply, isSupervisorReplyRow } from '../fleet/supervisor-reply-row';
 import { HARNESS_NOOP_LINE, HARNESS_RECORD_ZERO_LINE } from './harness-receipts';
 
 const CHAT = 'a89291b4-0000-4000-8000-000000000000';

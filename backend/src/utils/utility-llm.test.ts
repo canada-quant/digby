@@ -37,7 +37,7 @@ import {
   utilityOverrideLegTimeout,
   utilityLLMHealthSnapshot,
 } from './utility-llm';
-import { fileFeedbackTicket } from '../modules/crossmodel/feedback/feedback.service';
+import { fileFeedbackTicket } from '../modules/digby/feedback/feedback.service';
 // REAL helper-completion (only coding-model's resolveProviderForRun is stubbed
 // above): the reset hook clears its per-model thinking-off latch between tests.
 import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests, postNonStreamingCompletion } from '../modules/digby/coding/helper-completion';
@@ -48,7 +48,7 @@ jest.mock('axios');
 // DeepSeek → DashScope chain, behavior identical. The real module pulls
 // config/env (worker-killing process.exit in jest).
 const mockResolveRoleModel = jest.fn(async (..._a: any[]): Promise<string> => '');
-jest.mock('../modules/crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../modules/digby/model-endpoints/model-roles.service', () => ({
   __esModule: true,
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...a),
   // Owner 2026-09-15: the 'utility_fallback' ROLE became the utility seat's
@@ -83,7 +83,7 @@ jest.mock('../modules/digby/coding/helper-completion', () => {
     postNonStreamingCompletion: jest.fn(actual.postNonStreamingCompletion),
   };
 });
-jest.mock('../modules/crossmodel/feedback/feedback.service', () => ({
+jest.mock('../modules/digby/feedback/feedback.service', () => ({
   fileFeedbackTicket: jest.fn(async () => ({ deduped: false, ticket: { id: 't-outage-1' } })),
 }));
 // The dual-failure path dynamically imports the loop-metrics service (telemetry

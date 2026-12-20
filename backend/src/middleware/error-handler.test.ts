@@ -143,8 +143,8 @@ describe('errorHandler — ZodError is a 400 client error (PE-04)', () => {
 
 describe('errorHandler — query credentials never reach the log row', () => {
   it('redacts token-class query params and leaves the rest of the url intact', () => {
-    expect(redactUrlForLog('/api/crossmodel/stream?chatId=&token=eyJhbGciOi.abc.def&mode=auto'))
-      .toBe('/api/crossmodel/stream?chatId=&token=[redacted]&mode=auto');
+    expect(redactUrlForLog('/api/digby/stream?chatId=&token=eyJhbGciOi.abc.def&mode=auto'))
+      .toBe('/api/digby/stream?chatId=&token=[redacted]&mode=auto');
     expect(redactUrlForLog('/api/x?access_token=abc#frag')).toBe('/api/x?access_token=[redacted]#frag');
     expect(redactUrlForLog('/api/x?q=token')).toBe('/api/x?q=token');
     expect(redactUrlForLog(undefined)).toBeUndefined();
@@ -152,10 +152,10 @@ describe('errorHandler — query credentials never reach the log row', () => {
 
   it('the logged url of a /stream error carries no bearer', () => {
     const { req, res } = mockReqRes();
-    req.url = '/api/crossmodel/stream?chatId=&token=secret.jwt.here';
+    req.url = '/api/digby/stream?chatId=&token=secret.jwt.here';
     errorHandler(new AppError(400, 'Invalid chat ID'), req, res, jest.fn());
     const meta = (mockedLogger.warn as jest.Mock).mock.calls[0][1] as any;
-    expect(meta.url).toBe('/api/crossmodel/stream?chatId=&token=[redacted]');
+    expect(meta.url).toBe('/api/digby/stream?chatId=&token=[redacted]');
     expect(JSON.stringify(meta)).not.toContain('secret.jwt.here');
   });
 });
@@ -193,7 +193,7 @@ describe('errorHandler — failed logins carry the client IP + an email hash (PE
 
   it('a 401 elsewhere carries no ip / emailHash and records nothing', async () => {
     const { req, res } = mockReqRes();
-    req.method = 'GET'; req.originalUrl = '/api/crossmodel/chats'; req.ip = '203.0.113.9';
+    req.method = 'GET'; req.originalUrl = '/api/digby/chats'; req.ip = '203.0.113.9';
     errorHandler(new AppError(401, 'Unauthorized'), req, res, jest.fn());
     await flush();
     expect(mockedLogger.warn).not.toHaveBeenCalled();

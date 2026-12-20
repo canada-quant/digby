@@ -2,7 +2,7 @@
  * Tests for the 3-tier memory block formatting (user / project / session).
  */
 
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -16,7 +16,7 @@ jest.mock('../../../config/database', () => ({
 }));
 // coding-memory now imports learnings-index.service (dreamLearnings' parser),
 // whose graph reaches unified-memory → rag.service — keep the suite env-free.
-jest.mock('../../crossmodel/rag.service', () => ({ __esModule: true, embedTexts: jest.fn(), rerankTexts: jest.fn() }));
+jest.mock('../rag.service', () => ({ __esModule: true, embedTexts: jest.fn(), rerankTexts: jest.fn() }));
 // Loop telemetry (P0 noteMemoryReplace observation + P6 shrink guard): ONE
 // boundary mock shared by both suites below.
 jest.mock('../platform/loop-metrics.service', () => ({
@@ -25,7 +25,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
   LOOP_METRIC_KINDS: { MEMORY_SHRUNK: 'memory_shrunk' },
 }));
 const mockRecordExtractionOutcome: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/memory/memory-audit', () => ({
+jest.mock('../memory/memory-audit', () => ({
   // b7e30c3a + d596f206: the real predicate is a pure leg check — a stand-in
   // keeps these suites off the real module's import graph.
   noExtractionLegServed: (m: any) => !m?.leg,
@@ -213,7 +213,7 @@ describe('noteMemoryReplace (site logic for the memory_shrunk row)', () => {
 // replacement is suspiciously smaller. ───────────────────────────────────────
 describe('memory shrink guard (P6 — B22/G11)', () => {
   const flush = () => new Promise(res => setTimeout(res, 0));
-  const { storeGet, storePut } = jest.requireMock('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = jest.requireMock('../memory/context-store');
   const { recordLoopMetric } = jest.requireMock('../platform/loop-metrics.service');
 
   const bigProject: ProjectCodingMemory = {
@@ -297,7 +297,7 @@ describe('memory shrink guard (P6 — B22/G11)', () => {
 // healthy fold is no longer silent. ─────────────────────────────────────────
 describe('updateCodingMemoryAsync project fold (firing-10b budget + reasoning)', () => {
   const flush = () => new Promise(res => setTimeout(res, 0));
-  const { storeGet, storePut } = jest.requireMock('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = jest.requireMock('../memory/context-store');
   // 2026-10-20 memory wave: these pin the WHOLE-OBJECT fold (scaled echo budget, no salvage), which
   // is now the MEMORY_STATE_OPS_DISABLED=1 path — the kill switch must keep restoring it exactly. The
   // per-item ops fold is pinned in coding-memory.state-ops.test.ts.
@@ -395,7 +395,7 @@ describe('updateCodingMemoryAsync project fold (firing-10b budget + reasoning)',
 // answer consolidates and records 'changed'; the call opts into reasoning with a
 // budget that fits a full 12+12 answer.
 describe('dreamCodingProjects (nightly coding-project consolidation)', () => {
-  const { storeGet, storePut } = jest.requireMock('../../crossmodel/memory/context-store');
+  const { storeGet, storePut } = jest.requireMock('../memory/context-store');
   const prismaMock = jest.requireMock('../../../config/database').default;
   const existing: ProjectCodingMemory & { dreamAt?: string } = {
     overview: 'A Next.js app', commands: ['pnpm test', 'pnpm build'], notes: ['uses RSC', 'deploys to Amplify'], updatedAt: '2026-09-20T00:00:00.000Z',

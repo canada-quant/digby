@@ -93,7 +93,7 @@ jest.mock('../../../utils/utility-llm', () => ({ __esModule: true, utilityChat: 
 
 // ─── feedback + supervisor-state (the conviction side-effects; inert here) ───
 const mockFileFeedbackTicket = jest.fn(async (..._a: any[]) => ({ deduped: false, ticket: { id: 't-1' } }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   fileFeedbackTicket: (...a: any[]) => (mockFileFeedbackTicket as any)(...a),
 }));

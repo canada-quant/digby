@@ -100,7 +100,7 @@ jest.mock('../coding/schedule.service', () => ({
   dailyCapExceeded: jest.fn(async () => null),
   refundDailyCapToken: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => false,
   sendMessage: jest.fn(async () => {}),
@@ -123,7 +123,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),

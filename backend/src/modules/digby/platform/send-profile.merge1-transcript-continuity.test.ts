@@ -24,7 +24,7 @@
  * That is deliberate — a deepening answer is a CHAT answer and must never enter
  * the coding harness — and it means one chat genuinely alternates profile
  * without losing its thread. (There is also a destructive path: deleting the
- * chat drops the satellite at crossmodel.service.ts:908. That is chat DEATH,
+ * chat drops the satellite at digby.service.ts:908. That is chat DEATH,
  * not continuity, so it is out of scope here and is not silently implied.)
  *
  * WHAT IS REAL vs SEAMED, stated plainly so a reader can falsify this file:

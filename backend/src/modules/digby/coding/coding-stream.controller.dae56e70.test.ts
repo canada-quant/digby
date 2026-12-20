@@ -90,7 +90,7 @@ jest.mock('./pending-durable', () => ({
 }));
 
 const mockReadConfirmPending: jest.Mock = jest.fn(async () => new Map());
-jest.mock('../../crossmodel/confirm-pending', () => ({
+jest.mock('../confirm-pending', () => ({
   readConfirmPendingForChats: (...a: any[]) => mockReadConfirmPending(...a),
 }));
 const mockResolveOwnerQuestions: jest.Mock = jest.fn(async () => ({ resolved: 0, ids: [] }));
@@ -121,7 +121,7 @@ const mockLoadAttachment: jest.Mock = jest.fn(async () => null);
 // audit 2026-10-08 W3-5: a user-turn heal re-arms the hooks the archive paused (the real module pulls config/redis → env).
 const mockResumeHooksForRestoredChat: jest.Mock = jest.fn(async () => 0);
 jest.mock('../platform/hooks.service', () => ({ resumeHooksForRestoredChat: (...a: any[]) => mockResumeHooksForRestoredChat(...a) }));
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
 }));
 // Archive cascade review fixer (2026-10-21): a user-turn heal of a STAMPED chat restores through archiveChat

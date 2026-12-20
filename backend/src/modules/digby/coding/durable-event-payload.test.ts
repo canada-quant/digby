@@ -6,7 +6,7 @@
  */
 import { durableEventData, isUrlBackedGeneratedImage } from './durable-event-payload';
 
-const URL = '/api/crossmodel/generated-files/f1/inline';
+const URL = '/api/digby/generated-files/f1/inline';
 
 describe('durableEventData', () => {
   it('strips `data` from a generated image event that carries a lazy url; keeps url/fileId/prompt/name/mediaType', () => {

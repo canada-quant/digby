@@ -81,10 +81,10 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-// autonomy.service's static import of crossmodel.service drags the model
+// autonomy.service's static import of digby.service drags the model
 // integrations + DB/env chains — mock the boundary (supervisor.service only
 // needs autonomy.service's constants + grant helpers, never the boundary).
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn() },
 }));

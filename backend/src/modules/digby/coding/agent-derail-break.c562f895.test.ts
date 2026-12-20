@@ -139,13 +139,13 @@ jest.mock('../../../config/redis', () => ({
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
   redisSubscriber: { subscribe: jest.fn(), on: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({
   __esModule: true, isGitHubMcpConfigured: jest.fn(() => false), callGitHubMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../google/google-mcp', () => ({
   __esModule: true, isGoogleMcpConfigured: jest.fn(() => false), callGoogleMcpTool: jest.fn(),
 }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({
+jest.mock('../imessage/agent-link', () => ({
   agentBroker: { dispatch: jest.fn() },
 }));
 
@@ -180,8 +180,8 @@ const mockToolCacheExec: jest.Mock = jest.fn(async (name: string, args: any) => 
   }
   return 'probe result: ok';
 });
-jest.mock('../../crossmodel/tool-executor', () => {
-  const actual = jest.requireActual('../../crossmodel/tool-executor');
+jest.mock('../tool-executor', () => {
+  const actual = jest.requireActual('../tool-executor');
   return {
     ...actual,
     ToolCache: jest.fn().mockImplementation(() => ({
@@ -199,7 +199,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
 }));
 
 const _store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, value); }),
@@ -221,7 +221,7 @@ jest.mock('./session-credentials', () => ({
   credentialEnvNote: jest.fn(() => ''),
 }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn() }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),
@@ -374,7 +374,7 @@ describe('replay c562f895 + c2b3084d — one spurious hook wake, two identical-a
     // The filed text, byte for byte.
     expect(UD_ENVELOPE(CALL_ID)).toBe('No generated file with id placeholder belongs to this user. Call list_files to see the current files.');
     // Source pin: the template sits at exactly the three document-tool sites.
-    const src = readSrc('../../crossmodel/tool-executor.ts');
+    const src = readSrc('../tool-executor.ts');
     expect(src.match(/No generated file with id \$\{fileId\} belongs to this user\. Call list_files to see the current files\./g)).toHaveLength(3);
     // Failure-shaped — the 27e3a5fd registration is what counted streak B at all.
     expect(looksLikeToolFailure(UD_ENVELOPE(CALL_ID))).toBe(true);
@@ -401,7 +401,7 @@ describe('replay c562f895 + c2b3084d — one spurious hook wake, two identical-a
     expect(looksLikeToolFailure(GATE_ENVELOPE)).toBe(true);
     // Source pins: the gate template and the verdict text are CURRENT source.
     expect(readSrc('../platform/platform-tools.ts')).toContain('may NOT mutate feedback ticket ${ticketId.slice(0, 8)}: ${verdict.message} If this id was fabricated or mistyped, re-derive a real one from list_feedback/get_feedback or your dispatch brief before retrying; nothing was mutated.');
-    expect(readSrc('../../crossmodel/feedback/closure-evidence.ts')).toContain('Feedback ticket "${opts.ticketId}" not found — nothing was closed. Copy the exact id from list_feedback.');
+    expect(readSrc('../feedback/closure-evidence.ts')).toContain('Feedback ticket "${opts.ticketId}" not found — nothing was closed. Copy the exact id from list_feedback.');
   });
 
   it('GROUNDING: "placeholder" is not id-shaped, but the brief\'s bare-word occurrence GROUNDS it (the ec9d7424/00667344 verbatim-occurrence rule) — that is why both update_feedback calls EXECUTED into the gate instead of dying at the pre-flight', () => {

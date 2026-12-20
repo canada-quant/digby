@@ -36,7 +36,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -81,8 +81,8 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-// crossmodel.service pulls the model-integration/env chains — mock the boundary.
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+// digby.service pulls the model-integration/env chains — mock the boundary.
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));
@@ -96,13 +96,13 @@ const fb = {
   updateFeedbackTicket: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // The platform-engineering lane dispatch — fully mocked (dynamic import).
 const laneSvc = {
   dispatchTaskToLane: jest.fn(async (): Promise<any> => ({ sent: true })),
 };
-jest.mock('../../crossmodel/feedback/ticket-dispatch.service', () => ({ __esModule: true, ...laneSvc }));
+jest.mock('../feedback/ticket-dispatch.service', () => ({ __esModule: true, ...laneSvc }));
 
 // The DB-persisted confirmation registry (pending-confirmations.ts).
 const { createPendingConfirmationTable } = require('./pending-confirmations.testkit');

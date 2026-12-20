@@ -66,7 +66,7 @@ import {
   decideTurnPlan, firstUsable, ruleAdjustedLane, turnPlanDisabled, TURN_PLAN_PRIOR_TURNS, TURN_PLAN_TIMEOUT_MS,
   type Lane, type TurnClass, type TurnPlan, type TurnPlanInput, type QuickLaneContext,
 } from './turn-plan';
-import type { ModelCard } from '../../crossmodel/model-endpoints/model-catalog';
+import type { ModelCard } from '../model-endpoints/model-catalog';
 import { detectCodeIntent } from './auto-router';
 
 const onFlag = (v: unknown): boolean => {
@@ -155,7 +155,7 @@ export async function laneDepthConfig(): Promise<LaneDepthConfig> {
   if (configCache && configCache.expiresAt > Date.now()) return configCache.cfg;
   let cfg: LaneDepthConfig;
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     cfg = laneDepthConfigFrom(await storeGet<Record<string, unknown>>(CONFIG_NS, CONFIG_KEY));
   } catch {
     cfg = laneDepthConfigFrom(null);
@@ -404,11 +404,11 @@ export function laneCheckerModel(i: { pool: { models: readonly string[]; source:
 export async function laneCheckerModelFor(lead: string, seat: string): Promise<{ spec: string; why: string }> {
   if (laneCheckerPoolDisabled()) return { spec: seat, why: 'LANE_CHECKER_POOL_DISABLED' };
   try {
-    const { resolveEffectivePools } = await import('../../crossmodel/model-endpoints/auto-pools.service');
+    const { resolveEffectivePools } = await import('../model-endpoints/auto-pools.service');
     const pools = await resolveEffectivePools();
     const pool = pools?.checker ?? null;
     if (!pool || pool.source !== 'pool') return { spec: seat, why: 'the checker pool follows the seat' };
-    const { listChatModelCatalog, modelFamily } = await import('../../crossmodel/model-endpoints/model-catalog');
+    const { listChatModelCatalog, modelFamily } = await import('../model-endpoints/model-catalog');
     const catalog = new Map((await listChatModelCatalog()).map((c) => [c.spec, c] as const));
     return laneCheckerModel({ pool, catalog, lead, seat, familyOf: modelFamily });
   } catch (err: any) {

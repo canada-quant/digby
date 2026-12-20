@@ -19,7 +19,7 @@
  *   3. the durable agent_runs table (a queued row past its not-before gate,
  *      or a running row whose lease is still in the future) — coding runs
  *      execute in the WORKER process and never touch a web registry (the same
- *      union crossmodel.service.listChats already does).
+ *      union digby.service.listChats already does).
  *
  * Cross-process STOP rides a Redis request flag (requestChatRunStop): the
  * OWNING process's run heartbeat polls it and applies the local cancelRun.
@@ -31,7 +31,7 @@
  *
  * Deliberately dependency-light (live-runs + config only, NO import of
  * chat-agent.service) so every consumer — controller, platform.service,
- * fleet.service, crossmodel.service, chat-agent.service — can use it without
+ * fleet.service, digby.service, chat-agent.service — can use it without
  * cycles.
  */
 

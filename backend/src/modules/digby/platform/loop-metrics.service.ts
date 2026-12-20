@@ -14,7 +14,7 @@
  * timestamp, so a rate pooled across units is ambiguous), queryLoopMetricPayloadSizes
  * (p50/p95/max of meta.chars / meta.batchChars, so chunk/batch sizing is a
  * number and not a guess) and summarizeLoopMetrics (compact all-kinds count+sum
- * window) — served by GET /api/crossmodel/admin/loop-metrics (admin only) and
+ * window) — served by GET /api/digby/admin/loop-metrics (admin only) and
  * the get_fleet_telemetry 'metrics' view.
  *
  * Spend accounting: recordRunSpend(runId, sessionId, usage) converts a run's
@@ -27,7 +27,7 @@
  */
 
 import { redactInboundSecrets } from './secret-scan';
-import { embedAttributionComplete, isKnownEmbedBucket } from '../../crossmodel/memory/embed-failure';
+import { embedAttributionComplete, isKnownEmbedBucket } from '../memory/embed-failure';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { ambientTelemetryRunId } from '../../../utils/run-telemetry-context';

@@ -85,7 +85,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { getArchiveHiddenProjectIds } from '../../crossmodel/archive-scope';
+import { getArchiveHiddenProjectIds } from '../archive-scope';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
 import { buildLaneIndex, laneIdleRetireDisabled, retireCandidates, SESSION_TOPOLOGY_MAX_LANES, type LaneIndexRow } from './session-topology';
 import {

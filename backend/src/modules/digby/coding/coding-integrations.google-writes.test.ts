@@ -6,16 +6,16 @@
 jest.mock('../../../config/env', () => ({ __esModule: true, env: { NODE_ENV: 'test' } }));
 jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), del: jest.fn() }, redisSubscriber: { subscribe: jest.fn(), on: jest.fn() } }));
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({ __esModule: true }));
+jest.mock('../github/github-mcp', () => ({ __esModule: true }));
 const mockRunWrite = jest.fn();
-jest.mock('../../crossmodel/google/google-mcp', () => ({ __esModule: true, runGoogleWriteTool: (...a: any[]) => mockRunWrite(...a), resolveGoogleAccount: jest.fn() }));
-jest.mock('../../crossmodel/slack/slack-mcp', () => ({ __esModule: true }));
-jest.mock('../../crossmodel/asana/asana-mcp', () => ({ __esModule: true }));
-jest.mock('../../crossmodel/x/x-mcp', () => ({ __esModule: true }));
-jest.mock('../../crossmodel/xero/xero-mcp', () => ({ __esModule: true }));
-jest.mock('../../crossmodel/plaid/plaid-mcp', () => ({ __esModule: true }));
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({ __esModule: true, getPrimaryAgent: jest.fn(), isOnline: jest.fn() }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({ __esModule: true, agentBroker: { dispatch: jest.fn() } }));
+jest.mock('../google/google-mcp', () => ({ __esModule: true, runGoogleWriteTool: (...a: any[]) => mockRunWrite(...a), resolveGoogleAccount: jest.fn() }));
+jest.mock('../slack/slack-mcp', () => ({ __esModule: true }));
+jest.mock('../asana/asana-mcp', () => ({ __esModule: true }));
+jest.mock('../x/x-mcp', () => ({ __esModule: true }));
+jest.mock('../xero/xero-mcp', () => ({ __esModule: true }));
+jest.mock('../plaid/plaid-mcp', () => ({ __esModule: true }));
+jest.mock('../imessage/imessage.service', () => ({ __esModule: true, getPrimaryAgent: jest.fn(), isOnline: jest.fn() }));
+jest.mock('../imessage/agent-link', () => ({ __esModule: true, agentBroker: { dispatch: jest.fn() } }));
 
 import { executeIntegrationTool } from './coding-integrations';
 

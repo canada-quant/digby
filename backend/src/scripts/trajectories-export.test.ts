@@ -13,9 +13,9 @@ import path from 'path';
 import zlib from 'zlib';
 import { promisify } from 'util';
 import { exportFromFixtures, filtersOf, parseArgs } from './trajectories-export';
-import { normalizeTrainingConfig } from '../modules/crossmodel/training/trajectory-settings';
-import { validateTrajectoryLine } from '../modules/crossmodel/training/trajectory-schema';
-import { ALL_FIXTURES } from '../modules/crossmodel/training/__fixtures__/runs';
+import { normalizeTrainingConfig } from '../modules/digby/training/trajectory-settings';
+import { validateTrajectoryLine } from '../modules/digby/training/trajectory-schema';
+import { ALL_FIXTURES } from '../modules/digby/training/__fixtures__/runs';
 
 const run = promisify(execFile);
 const backendRoot = path.resolve(__dirname, '..', '..');

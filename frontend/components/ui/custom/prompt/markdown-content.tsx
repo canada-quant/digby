@@ -282,7 +282,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
             // own fetched-blob mime gate is the authority; the extension only
             // picks which component mounts.
             const text = nodeText(children).trim();
-            const label = text && !text.includes('/api/digby/') ? text : undefined;
+            const label = text && !isApiUrlText(text) ? text : undefined;
             const srcLabel = typeof href === 'string' ? href : '';
             const isAudio = /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)(?:[?#]|$)/i.test(srcLabel) || /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(label || '');
             if (isAudio) {
@@ -292,7 +292,7 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
           if (inlineImage) {
             const text = nodeText(children).trim();
             // An empty or raw-URL link text carries no usable alt label.
-            const alt = text && !text.includes('/api/digby/') ? text : undefined;
+            const alt = text && !isApiUrlText(text) ? text : undefined;
             return <AuthedFileImage target={inlineImage} alt={alt} />;
           }
           if (target) {

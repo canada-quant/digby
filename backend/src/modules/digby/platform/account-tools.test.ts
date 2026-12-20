@@ -7,7 +7,7 @@
  * (The feed.service mock and every create_feed / list_feeds pin were retired
  *  with the topic-feeds subsystem, ticket 43c24152, 2026-10-20 — a topic
  *  digest is schedule_message on a real chat now; see feeds-retirement pins in
- *  frontend/app/crossmodel/feeds-retirement.43c24152.test.ts.)
+ *  frontend/app/digby/feeds-retirement.43c24152.test.ts.)
  *
  * Pins:
  *   - registration: all 16 in PLATFORM_TOOL_SCHEMA + CODING_TOOL_SCHEMA, each in
@@ -73,11 +73,11 @@ jest.mock('../../../utils/logger', () => ({
 
 // context.service default export is the ContextService INSTANCE.
 const contextSvc = { getUserMemory: jest.fn(), updateMemoryFact: jest.fn(), deleteMemoryFact: jest.fn() };
-jest.mock('../../crossmodel/context.service', () => ({ __esModule: true, default: contextSvc }));
+jest.mock('../context.service', () => ({ __esModule: true, default: contextSvc }));
 
 // Fact versions (2026-10-20): list_memory reads per-fact dates; default = none known.
 const mockGetFactMeta = jest.fn(async (_userId: string): Promise<Record<string, any>> => ({}));
-jest.mock('../../crossmodel/memory/fact-versions', () => ({
+jest.mock('../memory/fact-versions', () => ({
   getFactMeta: (userId: string) => mockGetFactMeta(userId),
   factSinceDates: (meta: Record<string, { since: string }>) => Object.fromEntries(Object.entries(meta || {}).map(([k, m]) => [k, String(m.since).slice(0, 10)])),
 }));
@@ -87,7 +87,7 @@ const tgSvc = {
   isConfigured: jest.fn(), getBotUsername: jest.fn(), sendMessage: jest.fn(),
   mintLinkToken: jest.fn(), buildConnectUrl: jest.fn(),
 };
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({ __esModule: true, ...tgSvc }));
+jest.mock('../telegram/telegram.service', () => ({ __esModule: true, ...tgSvc }));
 
 // Email as Digby (ticket 54f237bf) — the tool handler dynamic-imports the
 // email service (import discipline: it statically pulls loop-metrics → db);
@@ -98,16 +98,16 @@ const emailSvc = {
   sendDigbyEmail: jest.fn(),
   DIGBY_SMTP_ENV_VARS: ['DIGBY_SMTP_USER', 'DIGBY_SMTP_PASS'],
 };
-jest.mock('../../crossmodel/email/digby-email.service', () => ({ __esModule: true, ...emailSvc }));
+jest.mock('../email/digby-email.service', () => ({ __esModule: true, ...emailSvc }));
 
 const ingestionSvc = { processDocument: jest.fn() };
-jest.mock('../../crossmodel/ingestion.service', () => ({ __esModule: true, ...ingestionSvc }));
+jest.mock('../ingestion.service', () => ({ __esModule: true, ...ingestionSvc }));
 
 const imessageSvc = { listAgents: jest.fn(), getPrimaryAgent: jest.fn(), isOnline: jest.fn() };
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({ __esModule: true, ...imessageSvc }));
+jest.mock('../imessage/imessage.service', () => ({ __esModule: true, ...imessageSvc }));
 
 const rateLimitSvc = { checkDeepResearchQuota: jest.fn() };
-jest.mock('../../crossmodel/rate-limit.service', () => ({ __esModule: true, ...rateLimitSvc }));
+jest.mock('../rate-limit.service', () => ({ __esModule: true, ...rateLimitSvc }));
 
 // abca56ce: the notify_user KPI re-announcement leg dynamic-imports the
 // register reader (import discipline: kpi-register pulls db + premise-register).
@@ -120,10 +120,10 @@ const credsSvc = { listShellCredentialNames: jest.fn() };
 jest.mock('../coding/credentials.service', () => ({ __esModule: true, ...credsSvc }));
 
 const sharingSvc = { createOrReactivateChatShareLink: jest.fn(), revokeChatShareLink: jest.fn() };
-jest.mock('../../crossmodel/sharing.service', () => ({ __esModule: true, ...sharingSvc }));
+jest.mock('../sharing.service', () => ({ __esModule: true, ...sharingSvc }));
 
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -172,7 +172,7 @@ const fb = {
   fileFeedbackTicket: jest.fn(), listFeedbackTickets: jest.fn(), updateFeedbackTicket: jest.fn(),
   getFeedbackTicketById: jest.fn(), isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 const autonomySvc = {
   AUTONOMY_GRANTABLE_TOOLS: ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule'] as const,
@@ -197,7 +197,7 @@ import { pendingConfirmationCount } from './pending-confirmations';
 // the exported constant instead of a hand-copied literal is what stops this
 // expectation going stale on the next wording change — the row composition
 // below is still what is being pinned.
-import { PRELOGIN_STANDING_REASON } from '../../crossmodel/imessage/prelogin-capability';
+import { PRELOGIN_STANDING_REASON } from '../imessage/prelogin-capability';
 
 const READ = ['get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'telegram_connect_link'];
 const MUTATING = ['remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user', 'set_chat_instructions', 'send_email_as_digby'];

@@ -24,7 +24,7 @@
  */
 
 import prisma from '../../../config/database';
-import { storeGet } from '../../crossmodel/memory/context-store';
+import { storeGet } from '../memory/context-store';
 
 /** Depth cap: depth = number of ancestors; roots are 0, deepest allowed is 5. */
 export const MAX_FOLDER_DEPTH = 5;

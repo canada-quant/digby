@@ -32,7 +32,7 @@ import { fleetNoticeBlockFor } from '../platform/fleet-notice';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { trackBackground } from '../../../utils/background-tasks';
-import moonshotIntegration from '../../crossmodel/integrations/moonshot.integration';
+import moonshotIntegration from '../integrations/moonshot.integration';
 import { runCodingAgent } from './agent';
 import { buildCompleteEventPayload } from './complete-event-payload';
 import type { AgentRunInput, AgentRunResult, MessagePart } from './agent';
@@ -45,7 +45,7 @@ import { applyCompletionClaimGuard, priorToolTextsFromCheckpoint } from './run-e
 // (imported, never duplicated — review finding 6).
 import { UUID_RE as CLAIMS_UUID_RE } from './claims-block';
 import { trimTrailingText, appendGuardMarker, isDeliveredTextPart } from './transcript-parts';
-import { redactGuardChromeCheckpoint, redactGuardChromeMessage } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChromeCheckpoint, redactGuardChromeMessage } from '../guard-chrome-redact';
 import { stripMachineFiringHeader, isHumanTypedRunInput, OWNER_DIGEST_KIND, MACHINE_CLAIM_BAR_TEXT } from '../chat-agent/machine-wake';
 import { stripLeadingMachineHeaders, isOwnerDispatchRun } from '../platform/agent-send-header';
 import { stripParentContextDigest } from './parent-context-block';
@@ -106,7 +106,7 @@ import type { SessionFilePayload } from './chat-files';
 import { stageAndDescribe, stageFilesAndDescribe } from './attachments.service';
 import { searchMemory } from './coding-retrieval.service';
 import type { RetrievedFinding } from './coding-retrieval.service';
-import type { UpdateContextInput } from '../../crossmodel/langgraph/types';
+import type { UpdateContextInput } from '../langgraph/types';
 
 const HISTORY_TURNS = 24; // prior-turn context window (same as the stream controller)
 /**
@@ -493,7 +493,7 @@ async function ensureRunnable(session: CodingSessionShape, userId: string, resto
   }
   try {
     const { reattachWorktree } = await import('./workspace.service');
-    const { getValidToken } = await import('../../crossmodel/github/token-manager');
+    const { getValidToken } = await import('../github/token-manager');
     // Local-provider self-heal (hardening loop iteration 10, 2026-09-24; prod
     // project 922fd3ad exampleorg-accelerator): a 'local' project's mirror is a
     // Digby-owned bare repo with NO remote (repoUrl ''), so when the volume
@@ -2713,7 +2713,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
       // construction (the gate forces the REPLACE lane below).
       if (guardFindings && (guardEnforce || zeroReceiptFabricated) && verdictHasFindings(gvEnforce)) {
         const v = composed.verdict;
-        void import('../../crossmodel/feedback/feedback.service')
+        void import('../feedback/feedback.service')
           .then((m) => m.fileFeedbackTicket({
             userId,
             type: 'mishap',
@@ -3515,7 +3515,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
             machineRun: !humanTyped,
             ...(humanTyped && bornCoding ? { skipThreadState: true } : {}),
           };
-          void trackBackground(import('../../crossmodel/langgraph/memory.graph')
+          void trackBackground(import('../langgraph/memory.graph')
             .then(({ updateContextAsync }) => updateContextAsync(pipelineInput))
             .catch(() => {}), 'project-decisions'); // fire-and-forget: memory must never break finalize
         }

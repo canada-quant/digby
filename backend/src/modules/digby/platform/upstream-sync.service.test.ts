@@ -21,11 +21,11 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   storeGet: (...args: any[]) => mockStoreGet(...args),
   storePut: (...args: any[]) => mockStorePut(...args),
 }));
-jest.mock('../../crossmodel/github/token-manager', () => ({
+jest.mock('../github/token-manager', () => ({
   getValidToken: (...args: any[]) => mockGetValidToken(...args),
 }));
 jest.mock('./framework-admin', () => ({

@@ -57,7 +57,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -130,7 +130,7 @@ const fb = {
   updateFeedbackTicket: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // The testkit import must precede its const usage (ts-jest isolatedModules
 // emits the require in place — see platform-tools.autonomy.test.ts).
@@ -161,9 +161,9 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-// crossmodel.service.getChatAccess — the setChatAutonomy owner check boundary.
+// digby.service.getChatAccess — the setChatAutonomy owner check boundary.
 const mockGetChatAccess = jest.fn(async (..._a: any[]) => ({ access: 'owner' as const, exists: true }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));

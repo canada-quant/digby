@@ -87,7 +87,7 @@
  * a9b493b4 specifically.
  */
 import { detectIntendedTool, detectIntendedToolChannels } from './tool-preflight';
-import { breakerClassKey, BREAKER_CLASS_KEY_FIELD } from '../../crossmodel/feedback/breaker-class-key';
+import { breakerClassKey, BREAKER_CLASS_KEY_FIELD } from '../feedback/breaker-class-key';
 
 /** The offered set a coding lane carries (the same subset the prior members of
  *  this class exercised — edit_file, verify, run_command and read_file all

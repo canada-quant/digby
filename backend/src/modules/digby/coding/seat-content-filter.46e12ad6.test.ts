@@ -20,7 +20,7 @@
 const rows = new Map<string, Record<string, unknown>>();
 const putCalls: Array<{ ns: string[]; key: string; value: Record<string, unknown>; opts?: { ttlMs?: number } }> = [];
 const mockStoreGet: jest.Mock = jest.fn(async (_ns: string[], key: string) => rows.get(key) ?? null);
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => mockStoreGet(...(a as [string[], string])),
   storePut: jest.fn(async (ns: string[], key: string, value: Record<string, unknown>, opts?: { ttlMs?: number }) => {

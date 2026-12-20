@@ -29,11 +29,11 @@ const mockPrisma: any = {
   note: { findMany: jest.fn() },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { loadChatContext: jest.fn(), loadSessionContext: jest.fn() },
 }));
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   retrieveChunks: jest.fn(async () => []),
   retrieveGlobalChunks: jest.fn(async () => []),
   retrieveDocumentChunks: jest.fn(async () => []),
@@ -45,11 +45,11 @@ jest.mock('../platform/folder-inheritance', () => ({
   getEffectiveSystemPrompt: jest.fn(async () => null),
   getRagScopeFolderIds: jest.fn(),
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   getEnrichedContext: jest.fn(),
   getProjectSettings: jest.fn(),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   memSearchProjectsBlended: jest.fn(async () => []),
   memSearch: jest.fn(),
 }));
@@ -64,8 +64,8 @@ jest.mock('../platform/supervisor-state-memory', () => ({
 }));
 
 import { buildChatQueryContext } from './chat-context';
-import { getEnrichedContext } from '../../crossmodel/langgraph/memory.graph';
-import { ATTACHED_NOTES_HEADER } from '../../crossmodel/notes/notes-context';
+import { getEnrichedContext } from '../langgraph/memory.graph';
+import { ATTACHED_NOTES_HEADER } from '../notes/notes-context';
 
 const NOTE_ID = 'aaaaaaaa-0000-4000-8000-000000000001';
 

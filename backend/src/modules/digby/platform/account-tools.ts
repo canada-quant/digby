@@ -93,17 +93,17 @@ import { webSearchMissingOnInstance } from './instance-setup';
 // "Unattended / Autonomous use" preset verdict (2026-10-28, owner card
 // oq_f7955582): the ONE definition of device readiness a lane reads BEFORE it
 // files any "please unlock <device>" card. Pure leaf — no Prisma/Redis.
-import { unattendedReadyFor } from '../../crossmodel/imessage/unattended-verdict';
+import { unattendedReadyFor } from '../imessage/unattended-verdict';
 // Pre-login input capability (2026-10-28, ticket c468f922): the typed fact a
 // dispatch lane reads to REFUSE a locked device before spending a run on it —
 // `prelogin_input: unavailable` was the ticket's own acceptance criterion.
-import { preloginInputFor } from '../../crossmodel/imessage/prelogin-capability';
-import { normalizeRemoteAccess, remoteAccessReadyFor, remoteAccessVerdict } from '../../crossmodel/imessage/remote-access-verdict';
+import { preloginInputFor } from '../imessage/prelogin-capability';
+import { normalizeRemoteAccess, remoteAccessReadyFor, remoteAccessVerdict } from '../imessage/remote-access-verdict';
 // Brokered-session window (ticket c468f922, owner ruling 2026-10-29): folds a
 // stored operator grant into the verdict so a session that outlived its window
 // reports `stale` here too — the /agents payload reads the same fold, because
 // two lane-facing surfaces disagreeing about readiness is the bug class.
-import { withBrokeredSessionWindow } from '../../crossmodel/imessage/brokered-session.store';
+import { withBrokeredSessionWindow } from '../imessage/brokered-session.store';
 
 // ── Names ─────────────────────────────────────────────────────────────────────
 
@@ -651,9 +651,9 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         p.slackOAuthToken.findFirst({ where: { userId }, select: { teamName: true } }).catch(nul),
         p.asanaOAuthToken.findFirst({ where: { userId }, select: { asanaName: true } }).catch(nul),
         p.telegramLink.findFirst({ where: { userId }, select: { username: true } }).catch(nul),
-        import('../../crossmodel/telegram/telegram.service').catch(nul),
-        import('../../crossmodel/imessage/imessage.service').then((m) => m.listAgents(userId)).catch(nul),
-        import('../../crossmodel/imessage/imessage.service').catch(nul),
+        import('../telegram/telegram.service').catch(nul),
+        import('../imessage/imessage.service').then((m) => m.listAgents(userId)).catch(nul),
+        import('../imessage/imessage.service').catch(nul),
         platform.listSchedules({ userId }).catch(nul),
         // Ticket c02b85bf: names-only view of the coding credential store —
         // same source as the integration-status block (getCredentialEnv keys),
@@ -663,7 +663,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         import('../coding/credentials.service').then((m) => m.listShellCredentialNames(userId)).catch(() => null),
         p.crossModelProject.count({ where: { userId } }).catch(nul),
         p.projectDocument.findMany({ where: { userId, projectId: { not: null } }, distinct: ['projectId'], select: { projectId: true } }).catch(nul),
-        import('../../crossmodel/context.service').then((m) => m.default.getUserMemory(userId)).catch(nul),
+        import('../context.service').then((m) => m.default.getUserMemory(userId)).catch(nul),
         p.canvasDocument.count({ where: { userId } }).catch(nul),
         // Ticket 251e9329 (2026-09-13): the observe_resource refusal advertises
         // "list via get_account_overview" — this read is what makes that real.
@@ -673,7 +673,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
           orderBy: { createdAt: 'asc' },
           select: { id: true, label: true, reservationEndsAt: true, lastObservedAt: true, maxUnobservedMinutes: true },
         }).catch(nul),
-        import('../../crossmodel/rate-limit.service').then((m) => m.checkDeepResearchQuota(userId)).catch(nul),
+        import('../rate-limit.service').then((m) => m.checkDeepResearchQuota(userId)).catch(nul),
         // systemPrompt = the standing instructions set_chat_instructions writes
         // (review 2026-09-08: no UI surfaces the per-chat field — this is the
         // one place the user/model can SEE and therefore clear it).
@@ -690,7 +690,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       try {
         const agentsForBusy: any[] = Array.isArray(agent) ? agent : [];
         if (agentsForBusy.length > 0) {
-          const lock = await import('../../crossmodel/computer-agent/use-lock');
+          const lock = await import('../computer-agent/use-lock');
           await Promise.all(agentsForBusy.map(async (a) => {
             try {
               if (!(await lock.computerUseLockHeld(userId, a.id))) return;
@@ -724,7 +724,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         ? await Promise.resolve().then(() => p.microsoftOAuthToken.findUnique({ where: { userId }, select: { email: true, scopes: true, disabledFeatures: true } })).catch(nul)
         : null;
       const msFeatures = msRow
-        ? (await import('../../crossmodel/microsoft/microsoft-scopes')).microsoftFeatureView(msRow.scopes ?? [], msRow.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.id)
+        ? (await import('../microsoft/microsoft-scopes')).microsoftFeatureView(msRow.scopes ?? [], msRow.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.id)
         : [];
       const overview = {
         integrations: {
@@ -849,11 +849,11 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
 
     case 'list_memory': {
       if (isAnonymous(ctx)) return j({ facts: {}, count: 0, anonymous: true, note: ANON_NOTE });
-      const contextService = (await import('../../crossmodel/context.service')).default;
+      const contextService = (await import('../context.service')).default;
       const facts = await contextService.getUserMemory(userId);
       // `since` (2026-10-20, additive): key → YYYY-MM-DD the current value was stored
       // (memory/fact-versions.ts) — absent when FACT_VERSIONS_DISABLED=1 or no date is known.
-      const { getFactMeta, factSinceDates } = await import('../../crossmodel/memory/fact-versions');
+      const { getFactMeta, factSinceDates } = await import('../memory/fact-versions');
       const since = Object.fromEntries(Object.entries(factSinceDates(await getFactMeta(userId))).filter(([k]) => Object.prototype.hasOwnProperty.call(facts, k)));
       return j({ facts, count: Object.keys(facts).length, ...(Object.keys(since).length ? { since } : {}) });
     }
@@ -871,8 +871,8 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
           select: { id: true, userId: true, projectId: true },
         }).catch(() => null);
         if (chatMeta && (chatMeta.userId !== userId || !!chatMeta.projectId)) {
-          const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-          const { access } = await crossModelService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const }));
+          const digbyService = (await import('../digby.service')).default;
+          const { access } = await digbyService.getChatAccess(chatId, userId).catch(() => ({ access: 'none' as const }));
           if (access !== 'none') sharedChatAuthorized = true;
         }
       }
@@ -942,8 +942,8 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
             : { id: canvasId },
         }).catch(() => null);
         if (shared?.chatId) {
-          const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-          const { access } = await crossModelService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
+          const digbyService = (await import('../digby.service')).default;
+          const { access } = await digbyService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
           if (access !== 'none') c = shared;
         }
       }
@@ -1002,7 +1002,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       const value = String(args?.value ?? '').trim();
       if (!key || key.length > MEMORY_KEY_MAX) return refuse(name, 'invalid_key', `key must be 1-${MEMORY_KEY_MAX} characters (got ${key.length}).`);
       if (!value || value.length > MEMORY_VALUE_MAX) return refuse(name, 'invalid_value', `value must be 1-${MEMORY_VALUE_MAX} characters (got ${value.length}) — store the essence, not a transcript.`);
-      const contextService = (await import('../../crossmodel/context.service')).default;
+      const contextService = (await import('../context.service')).default;
       const facts = await contextService.getUserMemory(userId);
       const existed = Object.prototype.hasOwnProperty.call(facts, key);
       const count = Object.keys(facts).length;
@@ -1025,7 +1025,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       if (isAnonymous(ctx)) return refuseAnonymous(name);
       const key = String(args?.key ?? '').trim();
       if (!key) return refuse(name, 'invalid_key', 'forget_fact requires the exact key (see list_memory).');
-      const contextService = (await import('../../crossmodel/context.service')).default;
+      const contextService = (await import('../context.service')).default;
       const facts = await contextService.getUserMemory(userId);
       if (!Object.prototype.hasOwnProperty.call(facts, key)) {
         const q = key.toLowerCase();
@@ -1118,7 +1118,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       // Fire-and-forget ingestion (fetch/chunk/embed) — the same background
       // shape documents.controller uses; a failure is logged on the doc row by
       // the pipeline and surfaces as status 'error' in list_knowledge_documents.
-      import('../../crossmodel/ingestion.service')
+      import('../ingestion.service')
         .then((m) => (isUrl ? m.processDocument(doc.id) : m.processDocument(doc.id, text)))
         .catch((err: any) => { void logAccountTools('warn', `account-tools: background ingestion failed for doc ${doc.id}: ${err?.message ?? err}`); });
       return j({
@@ -1142,8 +1142,8 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       if (!existing) {
         const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true } }).catch(() => null);
         if (shared?.chatId) {
-          const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-          const { access } = await crossModelService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
+          const digbyService = (await import('../digby.service')).default;
+          const { access } = await digbyService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
           if (access === 'write' || access === 'owner') existing = shared;
         }
       }
@@ -1223,8 +1223,8 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       if (!existing) {
         const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true, content: true } }).catch(() => null);
         if (shared?.chatId) {
-          const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-          const { access } = await crossModelService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
+          const digbyService = (await import('../digby.service')).default;
+          const { access } = await digbyService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
           if (access === 'write' || access === 'owner') existing = shared;
         }
       }
@@ -1293,7 +1293,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
     case 'revoke_share_link': {
       if (isAnonymous(ctx)) return refuseAnonymous(name);
       const chatId = targetChatId(ctx, args);
-      const sharing = await import('../../crossmodel/sharing.service');
+      const sharing = await import('../sharing.service');
       const r = await sharing.revokeChatShareLink({ chatId, userId });
       if (!r.ok) {
         if (r.reason === 'no_link') return j({ ok: true, chatId, revoked: false, note: 'this chat never had a share link — nothing to revoke' });
@@ -1307,7 +1307,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       const message = String(args?.message ?? '').trim();
       if (!message || message.length > NOTIFY_MESSAGE_MAX) return refuse(name, 'invalid_message', `message must be 1-${NOTIFY_MESSAGE_MAX} characters (got ${message.length}).`);
       const channel = args?.channel === 'telegram' ? 'telegram' : 'auto';
-      const tg = await import('../../crossmodel/telegram/telegram.service');
+      const tg = await import('../telegram/telegram.service');
       if (!tg.isConfigured()) {
         return refuse(name, 'not_configured', 'This Digby instance has no Telegram bot configured, so there is no channel to notify through. Say so in the chat answer instead.', { channel });
       }
@@ -1394,7 +1394,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       // imports loop-metrics → config/database, which must stay out of this
       // module's static graph (see the header's import discipline).
       if (isAnonymous(ctx)) return refuseAnonymous(name);
-      const email = await import('../../crossmodel/email/digby-email.service');
+      const email = await import('../email/digby-email.service');
       const to = typeof args?.to === 'string' ? args.to.trim() : '';
       const cc = typeof args?.cc === 'string' ? args.cc.trim() : '';
       const subject = typeof args?.subject === 'string' ? args.subject.trim() : '';
@@ -1478,7 +1478,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       const exp = args?.expiresInDays;
       if (exp !== undefined && exp !== null && !SHARE_EXPIRY_CHOICES.includes(Number(exp) as 7 | 30)) return refuse(name, 'invalid_expiry', 'expiresInDays must be 7 or 30, or omitted for a link that never expires.');
       const expiresInDays = exp === undefined || exp === null ? undefined : Number(exp);
-      const sharing = await import('../../crossmodel/sharing.service');
+      const sharing = await import('../sharing.service');
       const r = await sharing.createOrReactivateChatShareLink({ chatId, userId, expiresInDays });
       if (!r.ok) {
         if (r.reason === 'coding_chat') return refuse(name, 'coding_chat', 'Coding chats cannot be shared publicly (their transcripts live in the coding session and may contain tool output from the owner\'s environment).');
@@ -1495,7 +1495,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       // READ-ONLY (2026-09-08 review): no token is minted here — see the module
       // header. Nothing to gate; it may run in any run type, anonymous excepted.
       if (isAnonymous(ctx)) return refuseAnonymous(name);
-      const tg = await import('../../crossmodel/telegram/telegram.service');
+      const tg = await import('../telegram/telegram.service');
       if (!(tg.isConfigured() && tg.getBotUsername())) return refuse(name, 'not_configured', 'This Digby instance has no Telegram bot configured, so Telegram cannot be connected here.');
       const prisma = await db();
       const link = await (prisma as any).telegramLink.findUnique({ where: { userId }, select: { username: true } });

@@ -80,7 +80,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 }));
 
 const mockGetChatAccess = jest.fn();
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: (...a: any[]) => mockGetChatAccess(...a) },
 }));
@@ -115,7 +115,7 @@ jest.mock('./loop-metrics.service', () => ({
 // ARCHIVED-TARGET-RETIRE (2026-10-20): a hook paused because its target is
 // archived is remembered in the context store (the restore re-arms it).
 const mockStorePut: jest.Mock = jest.fn(async () => {});
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: (...a: any[]) => mockStorePut(...a),

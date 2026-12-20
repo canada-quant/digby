@@ -32,7 +32,7 @@ import {
   formatCheckerRosterForLead,
   resolveCheckerHandle,
   type CheckerModelCandidate,
-} from '../../crossmodel/model-endpoints/checker-models.service';
+} from '../model-endpoints/checker-models.service';
 import { webSearchMissingOnInstance } from '../platform/instance-setup';
 import { callInDisabled } from './call-in';
 import { stripCrossCheckActionClaims } from './cross-check-action-claims';

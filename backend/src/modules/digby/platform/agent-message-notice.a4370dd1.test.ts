@@ -33,7 +33,7 @@ jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: {
     // agentSendSource looks the SENDING chat up by id (the target comes from
-    // the mocked crossmodel.service.getChatById below).
+    // the mocked digby.service.getChatById below).
     crossModelChat: {
       findUnique: jest.fn(async () => ({ ...SOURCE })),
       findMany: jest.fn(async () => []),
@@ -56,7 +56,7 @@ jest.mock('../../../middleware/error-handler', () => ({
   },
 }));
 
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: {
     getChatById: jest.fn(async () => ({ ...TARGET })),
@@ -238,8 +238,8 @@ describe('sendChatMessage emits the agent-message notice (a4370dd1)', () => {
 
   it('the notice targets the chat OWNER (a member-shared lane send notifies the owner, not the sending member)', async () => {
     // Target owned by u-owner, the SENDING run acts as u-member (shared project).
-    const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-    (crossModelService.getChatById as jest.Mock).mockResolvedValueOnce({ ...TARGET, userId: 'u-owner' });
+    const digbyService = (await import('../digby.service')).default;
+    (digbyService.getChatById as jest.Mock).mockResolvedValueOnce({ ...TARGET, userId: 'u-owner' });
     await platformService.sendChatMessage({ userId: 'u-member', chatId: TARGET.id, content: 'peer relay', origin: AGENT_ORIGIN });
     expect(emitted).toEqual([
       { userId: 'u-owner', kind: 'chat.message', chatId: TARGET.id, sourceChatId: 'chat-source-0001' },
@@ -251,8 +251,8 @@ describe('sendChatMessage emits the agent-message notice (a4370dd1)', () => {
     await platformService.sendChatMessage({ userId: 'u1', chatId: TARGET.id, content: 'same user', origin: AGENT_ORIGIN });
     expect(emitted[emitted.length - 1]).toMatchObject({ sourceTitle: 'Sender Lane' });
     // Cross-owner: a member's send into another owner's chat — no title.
-    const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-    (crossModelService.getChatById as jest.Mock).mockResolvedValueOnce({ ...TARGET, userId: 'u-owner' });
+    const digbyService = (await import('../digby.service')).default;
+    (digbyService.getChatById as jest.Mock).mockResolvedValueOnce({ ...TARGET, userId: 'u-owner' });
     await platformService.sendChatMessage({ userId: 'u-member', chatId: TARGET.id, content: 'cross owner', origin: AGENT_ORIGIN });
     expect(emitted[emitted.length - 1]).not.toHaveProperty('sourceTitle');
   });
@@ -289,8 +289,8 @@ describe('sendChatMessage emits the agent-message notice (a4370dd1)', () => {
   });
 
   it('a REFUSED send (archived target) emits nothing — refusals are not deliveries', async () => {
-    const crossModelService = (await import('../../crossmodel/crossmodel.service')).default;
-    (crossModelService.getChatById as jest.Mock).mockResolvedValueOnce({ ...TARGET, archivedAt: new Date() });
+    const digbyService = (await import('../digby.service')).default;
+    (digbyService.getChatById as jest.Mock).mockResolvedValueOnce({ ...TARGET, archivedAt: new Date() });
     await expect(platformService.sendChatMessage({ userId: 'u1', chatId: TARGET.id, content: 'revive attempt', origin: AGENT_ORIGIN }))
       .rejects.toThrow(/ARCHIVED/i);
     expect(emitted).toEqual([]);

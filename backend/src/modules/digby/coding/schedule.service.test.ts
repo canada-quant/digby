@@ -212,7 +212,7 @@ const storeKey = (ns: string[], key: string) => `${ns.join('/')}#${key}`;
 const mockStoreGet = jest.fn(async (ns: string[], key: string) => mockStore.get(storeKey(ns, key)) ?? null);
 const mockStorePut = jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(storeKey(ns, key), value); });
 const mockStoreDelete = jest.fn(async (ns: string[], key: string) => { mockStore.delete(storeKey(ns, key)); });
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: (...a: any[]) => (mockStoreGet as any)(...a),
   storePut: (...a: any[]) => (mockStorePut as any)(...a),
@@ -2586,12 +2586,12 @@ describe('supervisor OFF switch × sweeper + fireScheduleTarget', () => {
 // with reason 'agent_paused' (only for a chat that carries namedAgentId). An
 // active agent's — and every plain chat's — schedules fire exactly as before.
 const mockNamedAgentRunBlocked = jest.fn(async (..._a: any[]): Promise<'paused' | 'stopped' | null> => null);
-jest.mock('../../crossmodel/named-agents/named-agent-runtime', () => ({
+jest.mock('../named-agents/named-agent-runtime', () => ({
   __esModule: true,
   namedAgentRunBlocked: (...a: any[]) => mockNamedAgentRunBlocked(...a),
 }));
 const mockProactiveDispatch = jest.fn(async (..._a: any[]): Promise<{ started: boolean; reason?: string } | null> => null);
-jest.mock('../../crossmodel/named-agents/proactive/proactive-schedule', () => ({
+jest.mock('../named-agents/proactive/proactive-schedule', () => ({
   __esModule: true,
   proactiveScheduleDispatch: (...a: any[]) => mockProactiveDispatch(...a),
 }));

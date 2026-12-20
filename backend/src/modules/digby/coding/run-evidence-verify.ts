@@ -5,7 +5,7 @@
  */
 
 import logger from '../../../utils/logger';
-import { getValidToken } from '../../crossmodel/github/token-manager';
+import { getValidToken } from '../github/token-manager';
 import {
   MAX_VERIFY_PRS, lineHasRefutationContext, clauseStartBefore, CLAUSE_SPLIT_RE, negatedBefore, intentBeforeVerb,
   INTENT_VERB_WINDOW_CHARS,

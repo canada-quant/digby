@@ -39,7 +39,7 @@ jest.mock('../../../config/redis', () => ({
   __esModule: true,
   default: { get: jest.fn(), set: jest.fn(), publish: jest.fn() },
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -108,7 +108,7 @@ jest.mock('./hooks.service', () => ({ __esModule: true, ...hooksSvc }));
 const driveWatchSvc = {
   removeDriveWatch: jest.fn(),
 };
-jest.mock('../../crossmodel/google/drive-watch.service', () => ({ __esModule: true, ...driveWatchSvc }));
+jest.mock('../google/drive-watch.service', () => ({ __esModule: true, ...driveWatchSvc }));
 
 const schedSvc = {
   resolveScheduleIdForUser: jest.fn(),
@@ -128,7 +128,7 @@ jest.mock('../chat-agent/chat-busy', () => ({
   hasRemoteChatRun: jest.fn(async () => false),
 }));
 
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'] as const,
   fileFeedbackTicket: jest.fn(),
@@ -145,7 +145,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn(async () => ({ access: 'owner', exists: true })) },
 }));

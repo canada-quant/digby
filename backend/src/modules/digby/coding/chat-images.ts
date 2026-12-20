@@ -230,7 +230,7 @@ export function toParts(content: unknown): Array<{ type: string; [k: string]: an
  * Vision-capable models never take this path (they get native image parts).
  */
 export async function describeImagesForTextOnlyModel(images: ChatImage[], sessionModel: string): Promise<string> {
-  const { describeImageWithVision, resolveVisionDescribeModel } = await import('../../crossmodel/image-describe');
+  const { describeImageWithVision, resolveVisionDescribeModel } = await import('../image-describe');
   const describer = await resolveVisionDescribeModel(); // the Image reader SEAT's live model
   const blocks: string[] = [];
   let failures = 0;

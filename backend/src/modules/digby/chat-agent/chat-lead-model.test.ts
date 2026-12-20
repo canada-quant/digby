@@ -13,19 +13,19 @@
 
 const mockBuiltInOptionsFor = jest.fn((_key: string): string[] => ['kimi-k3', 'glm-5.3', 'deepseek-flash', 'qwen3.6-27b']);
 const mockResolveRoleModel = jest.fn(async (_key: string): Promise<string> => 'kimi-k3');
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   __esModule: true,
   builtInOptionsFor: (...a: any[]) => mockBuiltInOptionsFor(...(a as [string])),
   resolveRoleModel: (...a: any[]) => mockResolveRoleModel(...(a as [string])),
 }));
 const mockResolveRegistryModel = jest.fn(async (_spec: string, _userId?: string): Promise<any> => null);
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: (...a: any[]) => mockResolveRegistryModel(...(a as [string, string?])),
 }));
 // CHAT-3: the picker's options walk the SAME catalog the admin Auto-pools editor reads.
 const mockListChatModelCatalog = jest.fn(async (): Promise<any[]> => []);
-jest.mock('../../crossmodel/model-endpoints/model-catalog', () => ({
+jest.mock('../model-endpoints/model-catalog', () => ({
   __esModule: true,
   listChatModelCatalog: () => mockListChatModelCatalog(),
 }));

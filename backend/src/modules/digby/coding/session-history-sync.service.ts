@@ -80,7 +80,7 @@ import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { git, repoMirrorPath, authedUrl } from './workspace.service';
 import { assertRepoTargetAllowed, IsolationBoundaryError } from '../platform/instance-targets';
-import { getValidToken } from '../../crossmodel/github/token-manager';
+import { getValidToken } from '../github/token-manager';
 import { getRecentJournalEntries } from './run-journal.service';
 import { redactUrlCredentials } from '../../../utils/redact-credentials';
 

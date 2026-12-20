@@ -27,8 +27,8 @@
  * create race), so a retry or a double-fire converges instead of duplicating.
  *
  * Import discipline (mirrors hooks.service): this module statically imports
- * autonomy.service → crossmodel.service, so it must only ever be loaded via
- * DYNAMIC import from its call sites (crossmodel.service.createChat,
+ * autonomy.service → digby.service, so it must only ever be loaded via
+ * DYNAMIC import from its call sites (digby.service.createChat,
  * coding-data.service.createCodingChat, platform.routes) — a static edge back
  * would close a load-time cycle.
  *

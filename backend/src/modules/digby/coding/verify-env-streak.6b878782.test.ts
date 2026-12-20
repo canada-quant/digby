@@ -79,12 +79,12 @@ jest.mock('../../../utils/logger', () => ({
 // leaf — it drags memory + loop-metrics into its import graph (see
 // learnings-index.1ad6f358.test.ts for the same mock stack). Mock those, then
 // import the pure classifier.
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
   memReplaceRef: jest.fn(async () => 1),
   memSearch: jest.fn(async () => []),

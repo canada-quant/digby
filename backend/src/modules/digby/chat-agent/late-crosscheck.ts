@@ -42,8 +42,8 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { sanitizePgJson, sanitizePgText } from './pg-sanitize';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
-import { normalizeAssistantMarkdown } from '../../crossmodel/markdown-normalize';
-import { parseCanvasTags, parseFollowUps, stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
+import { normalizeAssistantMarkdown } from '../markdown-normalize';
+import { parseCanvasTags, parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
 import { CROSS_CHECK_HARD_MS } from '../coding/agent-profiles';
 // Compute policy (cp/harness, 2026-09-26): the revision_material verdict decides
 // rewrite vs "Checked ✓"; a conversation_moved reconcile lands as an ADDENDUM

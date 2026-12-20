@@ -26,8 +26,8 @@ import { recordLoopMetric } from './loop-metrics.service';
 import { pickForRole, rankForRole, type PickCandidate, type PickRole, type RolePick } from './model-pick';
 import { evidenceFrom, loadModelEvidence, type EvidenceSnapshot } from './model-evidence';
 import type { ActDecision } from './roster-policy';
-import type { EffectivePool, PoolRole } from '../../crossmodel/model-endpoints/auto-pools.service';
-import { modelFamily, type ModelCard } from '../../crossmodel/model-endpoints/model-catalog';
+import type { EffectivePool, PoolRole } from '../model-endpoints/auto-pools.service';
+import { modelFamily, type ModelCard } from '../model-endpoints/model-catalog';
 
 /** How long an ACTING turn waits for the pick inputs (evidence is warmed at boot; catalog + pools are two small
  *  reads). Past it the seats run. */
@@ -69,8 +69,8 @@ export interface RolePickDeps {
 const defaultDeps: RolePickDeps = {
   decision: async (userId) => (await import('./roster-policy')).rolePickDecision(userId),
   evidence: () => loadModelEvidence(),
-  catalog: async () => (await import('../../crossmodel/model-endpoints/model-catalog')).listChatModelCatalog(),
-  pools: async (catalog) => (await import('../../crossmodel/model-endpoints/auto-pools.service')).resolveEffectivePools(catalog),
+  catalog: async () => (await import('../model-endpoints/model-catalog')).listChatModelCatalog(),
+  pools: async (catalog) => (await import('../model-endpoints/auto-pools.service')).resolveEffectivePools(catalog),
   costPerUsd: async () => (await import('./roster-policy')).pickCostPerUsd(),
   familyOf: modelFamily,
 };

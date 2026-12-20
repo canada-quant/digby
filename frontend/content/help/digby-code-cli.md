@@ -5,7 +5,7 @@
 The agent itself (the model, the plan, the memory, the guards) always runs on your Digby server. In local mode, only the **workspace operations** come to your machine: run a command, read, write or list a file, glob, grep, and a small set of git commands. The CLI runs each one inside your checkout and sends the result back.
 
 - Package: `@digby/cli` (`packages/digby-cli` in this repo). Node 20 or newer, no runtime dependencies.
-- Server API: `/api/crossmodel/platform/code/*` (see [Platform API](DIGBY_PLATFORM_API.md#digby-code-cli)).
+- Server API: `/api/digby/platform/code/*` (see [Platform API](DIGBY_PLATFORM_API.md#digby-code-cli)).
 
 ## Install
 

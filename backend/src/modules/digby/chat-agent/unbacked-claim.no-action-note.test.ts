@@ -8,9 +8,9 @@
 const mockPrisma: any = { runToolReceipt: { findFirst: jest.fn(), findMany: jest.fn() } };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
-import { redactGuardChrome } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChrome } from '../guard-chrome-redact';
 import { endsInsideOpenFence } from './no-action-note';
-import { parseFollowUps, stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
+import { parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
 import { NO_ACTION_TOOL_NOTE, hasNoActionToolNote, noActionToolNote, noActionToolNoteDisabled, HONEST_CLAIM_LINES, hasUnderwayCue, insertNoActionToolNote, stripNoActionToolNote, noteReadOnlyTool, actedSinceTurn } from './unbacked-claim';
 
 const INCIDENT = `${HONEST_CLAIM_LINES.change}\n\nBoth actions are running in the background — the exampleaccel lane gets the rule now, and the card is withdrawn so it stops showing in your inbox.`;

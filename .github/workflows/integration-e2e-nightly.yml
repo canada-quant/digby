@@ -1,8 +1,8 @@
 # Nightly integration/e2e suites (batch-train T3h, 2026-10-17).
 #
 # The 4 integration/e2e suites — backend/src/relay/relay.integration.test.ts,
-# backend/src/modules/crossmodel/cohesive.e2e.test.ts,
-# backend/src/modules/crossmodel/integrations/moonshot.integration.test.ts,
+# backend/src/modules/digby/cohesive.e2e.test.ts,
+# backend/src/modules/digby/integrations/moonshot.integration.test.ts,
 # backend/src/modules/digby/platform/fleet-supervisor.e2e.test.ts (the
 # repo's ENTIRE *.integration.test.ts / *.e2e.test.ts population) — replay
 # whole subsystems through the real merged modules: a real HTTP server + real
@@ -73,7 +73,7 @@ jobs:
       # drift guard pins the two lists to each other). Env-less like every
       # other backend run: these suites mock config/env like the rest.
       - name: Run the 4 integration/e2e suites (jest)
-        run: npx jest --runInBand src/relay/relay.integration.test.ts src/modules/crossmodel/cohesive.e2e.test.ts src/modules/crossmodel/integrations/moonshot.integration.test.ts src/modules/digby/platform/fleet-supervisor.e2e.test.ts
+        run: npx jest --runInBand src/relay/relay.integration.test.ts src/modules/digby/cohesive.e2e.test.ts src/modules/digby/integrations/moonshot.integration.test.ts src/modules/digby/platform/fleet-supervisor.e2e.test.ts
 
       - name: Report suite summary to the run summary
         if: always()

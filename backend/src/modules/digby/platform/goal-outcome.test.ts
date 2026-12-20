@@ -6,7 +6,7 @@
  * close record's "until the bar/value changes or the owner closes it" rule.
  */
 const mockStore = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join(':')}/${key}`) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, v: any) => { mockStore.set(`${ns.join(':')}/${key}`, v); }),

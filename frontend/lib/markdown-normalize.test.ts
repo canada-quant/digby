@@ -3,7 +3,7 @@
  * model output (feedback fc841f58 / 5393e948: long conversations lose the
  * blank lines markdown needs, so ## / ** / - render as raw characters).
  *
- * Mirrors backend/src/modules/crossmodel/markdown-normalize.test.ts — keep in sync.
+ * Mirrors backend/src/modules/digby/markdown-normalize.test.ts — keep in sync.
  */
 
 import { describe, it, expect } from 'vitest';
@@ -509,7 +509,7 @@ describe('normalizeMarkdownForRender', () => {
 });
 
 describe('collapsed-table repair (feedback fdd85bb3)', () => {
-  // Mirrors backend/src/modules/crossmodel/markdown-normalize.test.ts — keep in sync.
+  // Mirrors backend/src/modules/digby/markdown-normalize.test.ts — keep in sync.
   const INCIDENT =
     '**Critic lane wake — Phase-6 merge hit CI failure, lane is actively debugging** ' +
     'Item Status Detail |---|---|--- Critic lane `596102ca` 🔴 CI FAIL ' +
@@ -872,7 +872,7 @@ describe('collapsed-structure repairs round 3 (feedback 7b7480fc)', () => {
 describe('detached-table-body repair (ticket 942db7aa) — backend parity', () => {
   // INCIDENT REPLAY (ticket 942db7aa, 2026-10-15 22:58Z, Fleet Supervisor chat
   // c0e22e36): joined table body behind a blank + prose tail glued after the
-  // last row. Mirrors backend/src/modules/crossmodel/markdown-normalize.test.ts.
+  // last row. Mirrors backend/src/modules/digby/markdown-normalize.test.ts.
   it('repairs the 942db7aa incident: joined body behind a blank, prose tail glued after the last row', () => {
     const input = [
       '**What is closed vs. what actually still needs you:**',

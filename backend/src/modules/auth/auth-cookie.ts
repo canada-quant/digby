@@ -39,7 +39,7 @@ export function accessCookieOpts() {
  * Issue (or refresh) the cm_access cookie — at most ONE copy per response.
  *
  * Express's res.cookie() APPENDS a Set-Cookie header on every call, and the
- * auth middlewares used to STACK: each /api/crossmodel router that opened with
+ * auth middlewares used to STACK: each /api/digby router that opened with
  * router.use(authenticate) re-ran it while a request fell through to a later
  * router. Deep-mounted routes paid for that — /coding/* sat behind 8
  * auth-bearing routers, so every authenticated coding response carried 8

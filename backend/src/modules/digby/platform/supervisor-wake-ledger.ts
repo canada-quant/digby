@@ -173,7 +173,7 @@ export function transcriptHighWaterMark(rowsNewestFirst: Array<{ role: string; c
 /** Read the mark (store → transcript → now − 24 h), clamped. Never throws. */
 export async function readWakeHighWaterMark(chatId: string, now: Date = new Date()): Promise<{ at: Date; source: 'store' | 'transcript' | 'default' }> {
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const row = await storeGet<{ at?: string }>(STORE_NS(chatId), STORE_KEY);
     const t = row?.at ? Date.parse(row.at) : NaN;
     if (Number.isFinite(t)) return { at: clampHighWaterMark(new Date(t), now), source: 'store' };
@@ -218,7 +218,7 @@ export async function readInflightMachineWakeStart(chatId: string): Promise<Date
 /** Advance the mark (monotonic — an older value never overwrites a newer one). Never throws. */
 export async function recordWakeHighWaterMark(chatId: string, at: Date): Promise<void> {
   try {
-    const { storeGet, storePut } = await import('../../crossmodel/memory/context-store');
+    const { storeGet, storePut } = await import('../memory/context-store');
     const prev = await storeGet<{ at?: string }>(STORE_NS(chatId), STORE_KEY).catch(() => null);
     const prevMs = prev?.at ? Date.parse(prev.at) : NaN;
     if (Number.isFinite(prevMs) && prevMs >= at.getTime()) return;

@@ -14,9 +14,9 @@ jest.mock('./decision-gate', () => ({
 }));
 
 const mockStoreGet: jest.Mock = jest.fn(async () => null);
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: (...a: any[]) => mockStoreGet(...a) }));
+jest.mock('../memory/context-store', () => ({ storeGet: (...a: any[]) => mockStoreGet(...a) }));
 
-import type { ModelCard } from '../../crossmodel/model-endpoints/model-catalog';
+import type { ModelCard } from '../model-endpoints/model-catalog';
 import {
   turnPlanQuestions, turnPlanState, classFromAnswers, presetLane, firstUsable, planRoster, quickLaneEligibility,
   decideTurnPlan, turnPlanMetadata, LANES, LANE_CRITERIA, TURN_PLAN_MESSAGE_CHARS, QUICK_LANE_MAX_MESSAGE_CHARS,

@@ -16,7 +16,7 @@ jest.mock('../../../utils/logger', () => ({
 jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
 
 const mockResolveRoleFallback = jest.fn(async (_k: string): Promise<string> => '');
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({
+jest.mock('../model-endpoints/model-roles.service', () => ({
   __esModule: true,
   resolveRoleModel: jest.fn(async () => ''),
   resolveRoleFallback: (...a: any[]) => mockResolveRoleFallback(...(a as [string])),
@@ -28,7 +28,7 @@ const REGISTRY: Record<string, any> = {
   'exampleorg-litellm:api-optimize-moonshot-kimi-k3': { ...GW, model: 'api-optimize-moonshot-kimi-k3' },
   'spark:glm-5.3-fp8': { ...GW, url: 'http://spark:4000/v1/chat/completions', label: 'spark', model: 'glm-5.3-fp8' },
 };
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async (spec: string) => REGISTRY[spec] ?? null),
 }));

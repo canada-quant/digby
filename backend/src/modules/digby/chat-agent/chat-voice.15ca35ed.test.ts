@@ -12,7 +12,7 @@
  * shapes.
  */
 import { RECONCILE_VOICE_NOTE, scrubContinuationReplyIds, userAskedForRawIds } from './chat-voice';
-import { normalizeAssistantMarkdown } from '../../crossmodel/markdown-normalize';
+import { normalizeAssistantMarkdown } from '../markdown-normalize';
 
 const UUID_A = '219e4605-9f25-40c8-9871-4e9c88553ce5';
 

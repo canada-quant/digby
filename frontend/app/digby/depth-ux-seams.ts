@@ -42,7 +42,7 @@ import { REVISION_POLL_PAGE, markCheckInterrupted, plainRevisionPending } from '
 
 // ── 1. escalation refusal ────────────────────────────────────────────────────
 
-/** The controller's refusal codes (crossmodel.controller.ts refuseEscalation +
+/** The controller's refusal codes (digby.controller.ts refuseEscalation +
  *  the ESCALATION_BUSY branch of queueBusyMessage). RETRYABLE: the same tap can
  *  succeed later — the chip comes back as it was. TERMINAL: the server will
  *  refuse the same rung again — the parent's chip is stripped. */

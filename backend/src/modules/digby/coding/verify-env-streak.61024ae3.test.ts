@@ -68,7 +68,7 @@ import { isExportTree } from '../../../utils/export-mode';
 const CRON_TIMEOUT = [
   'Summary of all failing tests',
   'FAIL src/modules/digby/coding/cron-status.test.ts (30.566 s)',
-  '  ● GET /api/crossmodel/coding/cron-status › 401s without a token (the app-level guard)',
+  '  ● GET /api/digby/coding/cron-status › 401s without a token (the app-level guard)',
   '',
   '    thrown: "Exceeded timeout of 5000 ms for a test.',
   '    Add a timeout value to this test to increase the timeout, if this is a long-running test. See https://jest',

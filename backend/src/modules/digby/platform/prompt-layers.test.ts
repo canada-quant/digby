@@ -48,7 +48,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     constructor(public statusCode: number, public message: string, public isOperational = true) { super(message); Object.setPrototypeOf(this, AppError.prototype); }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
+jest.mock('../digby.service', () => ({ __esModule: true, default: { getChatAccess: jest.fn() } }));
 jest.mock('../coding/schedule.service', () => ({ __esModule: true, emitScheduleDisabled: jest.fn(async () => undefined) }));
 jest.mock('../coding/dormancy-gate.service', () => ({
   __esModule: true,

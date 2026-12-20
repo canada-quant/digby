@@ -13,7 +13,7 @@
  * update_supervisor_state merge never touches them, so a proven-false action
  * claim stays visibly refuted in every later wake block.
  *
- * LEAF module: imports ONLY prisma + logger — no crossmodel.service /
+ * LEAF module: imports ONLY prisma + logger — no digby.service /
  * autonomy.service — so it stays static-import-safe from anywhere (incl. the
  * chat-agent run-start path). Every export is TOTAL: malformed stored state
  * degrades to an empty doc, DB failures degrade to a log line (+ an errors
@@ -26,7 +26,7 @@ import { directiveCloseRelevance, directiveCloseRelevanceDisabled, directiveClos
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 // prisma-only leaf (the store table) — the cold closed-row archive (review 2026-10-22).
-import { storeDelete, storeDeleteChatScoped, storeFindByKeyPrefix, storeGet, storeListNamespace, storePut } from '../../crossmodel/memory/context-store';
+import { storeDelete, storeDeleteChatScoped, storeFindByKeyPrefix, storeGet, storeListNamespace, storePut } from '../memory/context-store';
 import { redactInboundSecrets } from './secret-scan';
 import { ownerProvenanceStrictDisabled } from './owner-authority-switches';
 import { evaluateProjectDormancy } from '../coding/dormancy-gate.service';
@@ -45,7 +45,7 @@ import { unsupervisedProjectIds } from './supervision-scope';
 // TICKET dca83b85: the framework row is PERMANENTLY supervised — identity comes
 // from the pure leaf (repoUrl resolving to the instance's own repo).
 import { instanceOwnRepoSlugSoft, isFrameworkProjectRow } from './framework-project';
-import { isNoopOnlyReply, ownerAskNoopReplyDisabled } from '../../crossmodel/fleet/supervisor-reply-row';
+import { isNoopOnlyReply, ownerAskNoopReplyDisabled } from '../fleet/supervisor-reply-row';
 // SAA-1.3 PHASE 1 (todo 2ef2b254) — the `supervisor_wake` spill surface.
 // STATIC import on purpose, and it keeps this module's "leaf" promise: inline-spill
 // is a PURE leaf (no imports, no I/O, no clock), so it cannot drag config/env or

@@ -4,7 +4,7 @@
  * Regression (2026-11): the push router is mounted as
  * `mountApi(app, '/push', pushRoutes)` AFTER the single app-level guard
  * `mountApi(app, '', authenticate)`. The scanner compared the router's mount
- * prefix (/api/crossmodel/push) with the guard's (/api/crossmodel) for
+ * prefix (/api/digby/push) with the guard's (/api/digby) for
  * EQUALITY, so every push + reports operation was published as public
  * (`security: []`) although route-posture.test.ts proves they 401 without a
  * token. One push route (POST /push/web/subscriptions) still came out
@@ -56,7 +56,7 @@ describe('openapi-scanner — guard inheritance + per-route middleware (fixture 
         "mountApi(app, '', authenticate); // ── THE single guard ──",
         "mountApi(app, '', authedRoutes); // authed, unprefixed",
         "mountApi(app, '/push', pushRoutes); // authed, prefixed",
-        "app.use('/api/crossmodel-legacy', legacyRoutes); // after the guard but NOT beneath its path",
+        "app.use('/api/digby-legacy', legacyRoutes); // after the guard but NOT beneath its path",
       ].join('\n'),
       'src/modules/demo/open.routes.ts': [
         "import { Router } from 'express';",
@@ -113,50 +113,50 @@ describe('openapi-scanner — guard inheritance + per-route middleware (fixture 
 
   it('classifies a PREFIXED router mounted after the guard as authenticated (mountApi(app, "/push", …))', () => {
     for (const key of [
-      'POST /api/crossmodel/push/register',
-      'DELETE /api/crossmodel/push/{token}',
-      'GET /api/crossmodel/push/web/config',
-      'POST /api/crossmodel/push/web/subscriptions',
+      'POST /api/digby/push/register',
+      'DELETE /api/digby/push/{token}',
+      'GET /api/digby/push/web/config',
+      'POST /api/digby/push/web/subscriptions',
     ]) {
       expect({ key, security: ops.get(key)?.security }).toEqual({ key, security: AUTHED });
     }
   });
 
   it('classifies a prefixed router the same as an unprefixed one behind the guard', () => {
-    expect(ops.get('GET /api/crossmodel/chats')?.security).toEqual(AUTHED);
-    expect(ops.get('GET /api/crossmodel/push/web/config')?.security).toEqual(
-      ops.get('GET /api/crossmodel/chats')?.security
+    expect(ops.get('GET /api/digby/chats')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/digby/push/web/config')?.security).toEqual(
+      ops.get('GET /api/digby/chats')?.security
     );
   });
 
   it('gives every route in one router the same posture (no route authed only by its handler body)', () => {
-    const push = [...ops.values()].filter((o) => o.path.startsWith('/api/crossmodel/push/'));
+    const push = [...ops.values()].filter((o) => o.path.startsWith('/api/digby/push/'));
     expect(push).toHaveLength(4);
     expect(new Set(push.map((o) => JSON.stringify(o.security)))).toEqual(new Set([JSON.stringify(AUTHED)]));
     // `authenticate` comes from the guard exactly once — not a second time
     // from the `auth: keys.auth` handler body.
-    const sub = ops.get('POST /api/crossmodel/push/web/subscriptions')!;
+    const sub = ops.get('POST /api/digby/push/web/subscriptions')!;
     expect(sub.middleware.filter((m) => m === 'authenticate')).toHaveLength(1);
   });
 
   it('keeps a prefixed router mounted BEFORE the guard public, even when a handler body mentions auth', () => {
-    expect(ops.get('POST /api/crossmodel/early/subscribe')?.security).toEqual([]);
-    expect(ops.get('POST /api/crossmodel/early/subscribe')?.middleware).toEqual([]);
-    expect(ops.get('GET /api/crossmodel/early/concise')?.security).toEqual([]);
+    expect(ops.get('POST /api/digby/early/subscribe')?.security).toEqual([]);
+    expect(ops.get('POST /api/digby/early/subscribe')?.middleware).toEqual([]);
+    expect(ops.get('GET /api/digby/early/concise')?.security).toEqual([]);
   });
 
   it('keeps unprefixed pre-guard routes public, while explicit argument-list middleware still counts', () => {
-    expect(ops.get('GET /api/crossmodel/shared/{token}')?.security).toEqual([]);
-    expect(ops.get('GET /api/crossmodel/me')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/digby/shared/{token}')?.security).toEqual([]);
+    expect(ops.get('GET /api/digby/me')?.security).toEqual(AUTHED);
   });
 
   it('does not extend the guard to a sibling path that merely shares its string prefix', () => {
-    // /api/crossmodel-legacy is not at or beneath /api/crossmodel in Express terms.
-    expect(ops.get('GET /api/crossmodel-legacy/ping')?.security).toEqual([]);
+    // /api/digby-legacy is not at or beneath /api/digby in Express terms.
+    expect(ops.get('GET /api/digby-legacy/ping')?.security).toEqual([]);
   });
 
   it('keeps router-level middleware (rejectChild) on prefixed routes', () => {
-    expect(ops.get('GET /api/crossmodel/push/web/config')?.middleware).toEqual(['authenticate', 'rejectChild']);
+    expect(ops.get('GET /api/digby/push/web/config')?.middleware).toEqual(['authenticate', 'rejectChild']);
   });
 });
 
@@ -296,18 +296,18 @@ describe('openapi-scanner — multi-argument mounts (fixture app)', () => {
 
   it('scans the router that follows middleware in a mount (mountApi(app, path, limiter, router))', () => {
     expect([...ops.keys()].filter((k) => k.includes('/scim/v2/')).sort()).toEqual([
-      'GET /api/crossmodel/scim/v2/ServiceProviderConfig',
-      'GET /api/crossmodel/scim/v2/Users',
-      'PATCH /api/crossmodel/scim/v2/Users/{id}',
+      'GET /api/digby/scim/v2/ServiceProviderConfig',
+      'GET /api/digby/scim/v2/Users',
+      'PATCH /api/digby/scim/v2/Users/{id}',
     ]);
   });
 
   it('records the leading mount middleware on every operation of that router, ahead of route middleware', () => {
-    expect(ops.get('GET /api/crossmodel/scim/v2/ServiceProviderConfig')?.middleware).toEqual([
+    expect(ops.get('GET /api/digby/scim/v2/ServiceProviderConfig')?.middleware).toEqual([
       'scimRateLimit',
       'authenticateScim',
     ]);
-    expect(ops.get('GET /api/crossmodel/scim/v2/Users')?.middleware).toEqual([
+    expect(ops.get('GET /api/digby/scim/v2/Users')?.middleware).toEqual([
       'scimRateLimit',
       'authenticateScim',
       'requireScimScope:users:read',
@@ -324,55 +324,55 @@ describe('openapi-scanner — multi-argument mounts (fixture app)', () => {
       expect({ key, security: ops.get(key)?.security }).toEqual({ key, security: SCIM });
       expect(ops.get(key)?.middleware).not.toContain('authenticate');
     }
-    expect(ops.get('GET /api/crossmodel/scim/v2/Users')?.description).toContain(
+    expect(ops.get('GET /api/digby/scim/v2/Users')?.description).toContain(
       'SCIM token scope required: `users:read`'
     );
-    expect(ops.get('PATCH /api/crossmodel/scim/v2/Users/{id}')?.description).toContain(
+    expect(ops.get('PATCH /api/digby/scim/v2/Users/{id}')?.description).toContain(
       'SCIM token scope required: `users:write`'
     );
-    expect(ops.get('GET /api/crossmodel/scim/v2/ServiceProviderConfig')?.description).not.toContain('scope required');
+    expect(ops.get('GET /api/digby/scim/v2/ServiceProviderConfig')?.description).not.toContain('scope required');
   });
 
   it('keeps the route summary from the leading comment, not the mount middleware', () => {
-    expect(ops.get('GET /api/crossmodel/scim/v2/Users')?.summary).toBe('List users.');
+    expect(ops.get('GET /api/digby/scim/v2/Users')?.summary).toBe('List users.');
   });
 
   it('treats an IMPORTED non-router handler as middleware, not as a router', () => {
-    expect(ops.get('GET /api/crossmodel/limited/ping')?.middleware).toEqual(['importedLimiter']);
-    expect(ops.get('GET /api/crossmodel/limited/ping')?.security).toEqual([]);
+    expect(ops.get('GET /api/digby/limited/ping')?.middleware).toEqual(['importedLimiter']);
+    expect(ops.get('GET /api/digby/limited/ping')?.security).toEqual([]);
   });
 
   it('parses a mount call that spans lines, naming an inline middleware expression by its callee', () => {
-    expect(ops.get('GET /api/crossmodel/inline/ping')?.middleware).toEqual(['rateLimit']);
+    expect(ops.get('GET /api/digby/inline/ping')?.middleware).toEqual(['rateLimit']);
   });
 
   it('applies known middleware passed at the mount (rejectChild) like router-level middleware', () => {
-    const op = ops.get('GET /api/crossmodel/child/ping');
+    const op = ops.get('GET /api/digby/child/ping');
     expect(op?.middleware).toEqual(['rejectChild']);
     expect(op?.description).toContain('Child sub-accounts are rejected (Digby Kids).');
     expect(op?.description).not.toContain('Mount-level middleware');
   });
 
   it('does not apply middleware that FOLLOWS the router in the mount', () => {
-    expect(ops.get('GET /api/crossmodel/trailing/ping')?.middleware).toEqual([]);
-    expect(ops.get('GET /api/crossmodel/trailing/ping')?.description).toBeUndefined();
+    expect(ops.get('GET /api/digby/trailing/ping')?.middleware).toEqual([]);
+    expect(ops.get('GET /api/digby/trailing/ping')?.description).toBeUndefined();
   });
 
   it('gives each of several routers in one mount only the handlers that precede it', () => {
-    expect(ops.get('GET /api/crossmodel/pair/a')?.middleware).toEqual(['pairLimiter']);
-    expect(ops.get('GET /api/crossmodel/pair/b')?.middleware).toEqual(['pairLimiter', 'pairOnlyB']);
+    expect(ops.get('GET /api/digby/pair/a')?.middleware).toEqual(['pairLimiter']);
+    expect(ops.get('GET /api/digby/pair/b')?.middleware).toEqual(['pairLimiter', 'pairOnlyB']);
   });
 
   it('treats a mount-level authenticate as a guard for its router and for later mounts beneath its path', () => {
-    expect(ops.get('GET /api/crossmodel/gated/ping')?.security).toEqual(AUTHED);
-    expect(ops.get('GET /api/crossmodel/gated/extra/ping')?.security).toEqual(AUTHED);
-    expect(ops.get('GET /api/crossmodel/sibling/ping')?.security).toEqual([]);
-    expect(ops.get('GET /api/crossmodel/gated/ping')?.middleware.filter((m) => m === 'authenticate')).toHaveLength(1);
+    expect(ops.get('GET /api/digby/gated/ping')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/digby/gated/extra/ping')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/digby/sibling/ping')?.security).toEqual([]);
+    expect(ops.get('GET /api/digby/gated/ping')?.middleware.filter((m) => m === 'authenticate')).toHaveLength(1);
   });
 
   it('leaves the single guard and the routers after it unchanged', () => {
-    expect(ops.get('GET /api/crossmodel/chats')?.security).toEqual(AUTHED);
-    expect(ops.get('GET /api/crossmodel/chats')?.middleware).toEqual(['authenticate']);
+    expect(ops.get('GET /api/digby/chats')?.security).toEqual(AUTHED);
+    expect(ops.get('GET /api/digby/chats')?.middleware).toEqual(['authenticate']);
   });
 });
 
@@ -381,18 +381,18 @@ describe('openapi-scanner — the real app.ts mount graph', () => {
   const ops = byKey(scanBackendRoutes(backendRoot));
 
   it.each([
-    'POST /api/crossmodel/push/register',
-    'DELETE /api/crossmodel/push/{token}',
-    'GET /api/crossmodel/push/status',
-    'GET /api/crossmodel/push/web/config',
-    'GET /api/crossmodel/push/web/subscriptions',
-    'POST /api/crossmodel/push/web/subscriptions',
-    'POST /api/crossmodel/push/web/subscriptions/remove',
-    'DELETE /api/crossmodel/push/web/subscriptions/{id}',
-    'POST /api/crossmodel/push/web/test',
-    'POST /api/crossmodel/reports',
-    'GET /api/crossmodel/reports',
-    'POST /api/crossmodel/reports/{id}/review',
+    'POST /api/digby/push/register',
+    'DELETE /api/digby/push/{token}',
+    'GET /api/digby/push/status',
+    'GET /api/digby/push/web/config',
+    'GET /api/digby/push/web/subscriptions',
+    'POST /api/digby/push/web/subscriptions',
+    'POST /api/digby/push/web/subscriptions/remove',
+    'DELETE /api/digby/push/web/subscriptions/{id}',
+    'POST /api/digby/push/web/test',
+    'POST /api/digby/reports',
+    'GET /api/digby/reports',
+    'POST /api/digby/reports/{id}/review',
   ])('documents %s as authenticated (prefixed mount behind the guard)', (key) => {
     expect(ops.get(key)?.security).toEqual(AUTHED);
   });
@@ -403,35 +403,35 @@ describe('openapi-scanner — the real app.ts mount graph', () => {
     'POST /api/auth/refresh',
     'GET /api/health',
     'GET /health',
-    'GET /api/crossmodel/shared/chat/{token}',
-    'POST /api/crossmodel/telegram/webhook',
-    'POST /api/crossmodel/instances/pair/complete',
+    'GET /api/digby/shared/chat/{token}',
+    'POST /api/digby/telegram/webhook',
+    'POST /api/digby/instances/pair/complete',
   ])('keeps %s public (mounted before the guard)', (key) => {
     expect(ops.get(key)?.security).toEqual([]);
   });
 
   it.each([
-    'POST /api/crossmodel/inbound/slack/events',
-    'POST /api/crossmodel/inbound/discord/interactions',
-    'GET /api/crossmodel/inbound/whatsapp/webhook',
-    'POST /api/crossmodel/inbound/whatsapp/webhook',
-    'POST /api/crossmodel/inbound/email',
+    'POST /api/digby/inbound/slack/events',
+    'POST /api/digby/inbound/discord/interactions',
+    'GET /api/digby/inbound/whatsapp/webhook',
+    'POST /api/digby/inbound/whatsapp/webhook',
+    'POST /api/digby/inbound/email',
   ])('documents %s as a provider-signed webhook (AGT-2 — no session, signature-verified)', (key) => {
     expect(ops.get(key)?.security).toEqual([{ providerSignature: [] }]);
   });
 
   it.each([
-    'GET /api/crossmodel/inbound/channels',
-    'POST /api/crossmodel/inbound/{channel}/pairing-code',
-    'PATCH /api/crossmodel/inbound/{channel}',
-    'DELETE /api/crossmodel/inbound/{channel}/link',
+    'GET /api/digby/inbound/channels',
+    'POST /api/digby/inbound/{channel}/pairing-code',
+    'PATCH /api/digby/inbound/{channel}',
+    'DELETE /api/digby/inbound/{channel}/link',
   ])('documents %s as authenticated (per-route authenticate in the open router)', (key) => {
     expect(ops.get(key)?.security).toEqual(AUTHED);
   });
 
   it.each([
-    'GET /api/crossmodel/imessage/agent/inbound-config',
-    'POST /api/crossmodel/imessage/agent/inbound',
+    'GET /api/digby/imessage/agent/inbound-config',
+    'POST /api/digby/imessage/agent/inbound',
   ])('documents %s as bridge-agent-token authenticated', (key) => {
     expect(ops.get(key)?.security).toEqual([{ agentToken: [] }]);
   });
@@ -439,19 +439,19 @@ describe('openapi-scanner — the real app.ts mount graph', () => {
   // mountApi(app, '/scim/v2', scimRateLimit, scimRoutes) sits BEFORE the single
   // guard: the per-org scim_ token (authenticateScim) is the only credential.
   const SCIM_OPERATIONS: Array<[string, string | null]> = [
-    ['GET /api/crossmodel/scim/v2/ServiceProviderConfig', null],
-    ['GET /api/crossmodel/scim/v2/Users', 'users:read'],
-    ['POST /api/crossmodel/scim/v2/Users', 'users:write'],
-    ['GET /api/crossmodel/scim/v2/Users/{id}', 'users:read'],
-    ['PUT /api/crossmodel/scim/v2/Users/{id}', 'users:write'],
-    ['PATCH /api/crossmodel/scim/v2/Users/{id}', 'users:write'],
-    ['DELETE /api/crossmodel/scim/v2/Users/{id}', 'users:write'],
-    ['GET /api/crossmodel/scim/v2/Groups', 'groups:read'],
-    ['POST /api/crossmodel/scim/v2/Groups', 'groups:write'],
-    ['GET /api/crossmodel/scim/v2/Groups/{id}', 'groups:read'],
-    ['PUT /api/crossmodel/scim/v2/Groups/{id}', 'groups:write'],
-    ['PATCH /api/crossmodel/scim/v2/Groups/{id}', 'groups:write'],
-    ['DELETE /api/crossmodel/scim/v2/Groups/{id}', 'groups:write'],
+    ['GET /api/digby/scim/v2/ServiceProviderConfig', null],
+    ['GET /api/digby/scim/v2/Users', 'users:read'],
+    ['POST /api/digby/scim/v2/Users', 'users:write'],
+    ['GET /api/digby/scim/v2/Users/{id}', 'users:read'],
+    ['PUT /api/digby/scim/v2/Users/{id}', 'users:write'],
+    ['PATCH /api/digby/scim/v2/Users/{id}', 'users:write'],
+    ['DELETE /api/digby/scim/v2/Users/{id}', 'users:write'],
+    ['GET /api/digby/scim/v2/Groups', 'groups:read'],
+    ['POST /api/digby/scim/v2/Groups', 'groups:write'],
+    ['GET /api/digby/scim/v2/Groups/{id}', 'groups:read'],
+    ['PUT /api/digby/scim/v2/Groups/{id}', 'groups:write'],
+    ['PATCH /api/digby/scim/v2/Groups/{id}', 'groups:write'],
+    ['DELETE /api/digby/scim/v2/Groups/{id}', 'groups:write'],
   ];
 
   it('documents exactly the SCIM v2 operations scim.routes.ts defines', () => {

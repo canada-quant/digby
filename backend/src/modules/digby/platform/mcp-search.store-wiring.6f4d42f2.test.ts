@@ -87,8 +87,8 @@ function loadFresh(withEnvToken?: string) {
     updatedAt: new Date(),
   };
   (prisma.searchProviderConfig.findUnique as jest.Mock).mockResolvedValue(row);
-  const mcpSearch = require('../../crossmodel/mcp-search');
-  const bd = require('../../crossmodel/brightdata-direct');
+  const mcpSearch = require('../mcp-search');
+  const bd = require('../brightdata-direct');
   const state = require('./search-config-state');
   return { mcpSearch, bd, state, prisma };
 }
@@ -99,8 +99,8 @@ function loadFreshWithNoCreds() {
   delete process.env.MCP_DIGBY_TOKEN;
   const prisma = require('../../../config/database').default;
   (prisma.searchProviderConfig.findUnique as jest.Mock).mockResolvedValue(null);
-  const mcpSearch = require('../../crossmodel/mcp-search');
-  const bd = require('../../crossmodel/brightdata-direct');
+  const mcpSearch = require('../mcp-search');
+  const bd = require('../brightdata-direct');
   const state = require('./search-config-state');
   return { mcpSearch, bd, state, prisma };
 }

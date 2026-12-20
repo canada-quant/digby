@@ -26,7 +26,7 @@
 
 import logger from '../../../../utils/logger';
 import { AppError } from '../../../../middleware/app-error';
-import { storeGet, storePut } from '../../../crossmodel/memory/context-store';
+import { storeGet, storePut } from '../../memory/context-store';
 import {
   applyRoleOverrides, activeRoleRegistry, isBuiltinRoleName, parseRoleOverride, BUILTIN_ROLES,
   type RejectedRole, type RoleSource,

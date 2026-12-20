@@ -18,7 +18,7 @@ import prisma from '../../../config/database';
 import { PLATFORM_READ_TOOLS, PLATFORM_MUTATING_TOOLS } from '../platform/platform-tool-names';
 import { INTEGRATION_WRITE_TOOL_NAMES } from '../coding/integration-tool-schema';
 import { stripNoActionToolNote, insertNoActionToolNote, noActionToolNoteDisabled, endsInsideOpenFence, hasNoActionToolNote, NO_ACTION_TOOL_NOTE } from './no-action-note';
-import { parseFollowUps, stripAnswerMarkup } from '../../crossmodel/langgraph/pipeline-utils';
+import { parseFollowUps, stripAnswerMarkup } from '../langgraph/pipeline-utils';
 import { artifactAttributionDisabled, attributionClaimSentences, attributionMismatches, attributionOfReceiptIds, type AttributionMismatch, type TodoRowForCheck } from '../coding/artifact-attribution';
 import {
   CLAIM_VERB_OR_NOUN_SRC,

@@ -19,7 +19,7 @@ jest.mock('../../../config/redis', () => ({ __esModule: true, default: { get: je
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 
 import { renderFleetBoardBlock, FLEET_BOARD_BLOCK_CAP, type FleetBoardProject } from './board-digest.service';
-import { HELD_TICKETS_BOARD_PREFIX } from '../../crossmodel/feedback/held-ticket-escalation';
+import { HELD_TICKETS_BOARD_PREFIX } from '../feedback/held-ticket-escalation';
 
 const NOW = new Date('2026-10-20T12:00:00Z');
 const proj = (name: string, projectId: string): FleetBoardProject => ({ name, projectId, activeGoals: 1, blockedGoals: 0, openTodos: 2, blockedTodos: 0, openOwnerQuestions: 0 });

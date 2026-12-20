@@ -333,7 +333,7 @@ export async function checkReceiptRulePromotion(): Promise<ReceiptRulePromotionV
       const m = (r.meta && typeof r.meta === 'object' ? r.meta : {}) as { wouldSkip?: unknown; reopened?: unknown };
       return { wouldSkip: m.wouldSkip === true, reopened: typeof m.reopened === 'boolean' ? m.reopened : null };
     }));
-    const { storePut } = await import('../../crossmodel/memory/context-store');
+    const { storePut } = await import('../memory/context-store');
     await storePut(RECEIPT_RULE_STORE_NS, RECEIPT_RULE_READINESS_KEY, { ...verdict, at: new Date().toISOString() });
     return verdict;
   } catch { return null; }
@@ -350,7 +350,7 @@ export async function checkReceiptRulePromotion(): Promise<ReceiptRulePromotionV
 export async function receiptRuleAutoDemoted(): Promise<{ demoted: boolean; reason?: string }> {
   if (process.env.NODE_ENV === 'test' && !onFlag(process.env.SELF_AUDIT_RECEIPT_RULE_STORE_IN_TEST)) return { demoted: false };
   try {
-    const { storeGet } = await import('../../crossmodel/memory/context-store');
+    const { storeGet } = await import('../memory/context-store');
     const row = await storeGet<{ demoted?: boolean; reason?: string }>(RECEIPT_RULE_STORE_NS, RECEIPT_RULE_STORE_KEY);
     return row?.demoted ? { demoted: true, reason: row.reason } : { demoted: false };
   } catch { return { demoted: false }; }
@@ -388,7 +388,7 @@ export async function checkReceiptRuleDemotion(): Promise<ReceiptRuleDemotionVer
       return { reopened: typeof m.reopened === 'boolean' ? m.reopened : null };
     }));
     if (verdict.demote) {
-      const { storePut } = await import('../../crossmodel/memory/context-store');
+      const { storePut } = await import('../memory/context-store');
       await storePut(RECEIPT_RULE_STORE_NS, RECEIPT_RULE_STORE_KEY, {
         demoted: true,
         at: new Date().toISOString(),

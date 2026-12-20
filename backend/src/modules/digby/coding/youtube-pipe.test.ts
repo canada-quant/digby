@@ -4,32 +4,32 @@
  *  mirrors web_pipe. */
 import axios from 'axios';
 import { extractVideoId, youtubeLinksFromSerp, transcriptSegmentsToText, transcriptFromDatasetRecord, runYoutubePipe } from './youtube-pipe';
-import { callMcpTool } from '../../crossmodel/mcp-search';
-import { clearSerpRedirectCache } from '../../crossmodel/serp-redirects';
+import { callMcpTool } from '../mcp-search';
+import { clearSerpRedirectCache } from '../serp-redirects';
 
-jest.mock('../../crossmodel/mcp-search', () => ({ callMcpTool: jest.fn() }));
+jest.mock('../mcp-search', () => ({ callMcpTool: jest.fn() }));
 jest.mock('./coding-retrieval.service', () => ({ storeFindings: jest.fn() }));
 // model-roles seam (qwenSummarize resolves the coding_helper seat): unset →
 // built-in SUMMARY_MODEL, behavior identical. The real module pulls config/env.
-jest.mock('../../crossmodel/model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
+jest.mock('../model-endpoints/model-roles.service', () => ({ __esModule: true, resolveRoleModel: jest.fn(async () => '') }));
 // Helper-seat health fallback (owner 2026-09-14): a custom coding_helper seat
 // resolves through the registry; the fallback records seat_fallback telemetry.
 const CQL_REG = {
   url: 'https://llm.example.test/v1/chat/completions', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-exampleorg',
   model: 'qwen3-4b', label: 'exampleorg', supportsVision: false, coding: true, thinkingOff: false,
 };
-jest.mock('../../crossmodel/model-endpoints/model-endpoints.service', () => ({
+jest.mock('../model-endpoints/model-endpoints.service', () => ({
   __esModule: true,
   resolveRegistryModel: jest.fn(async (spec: string) => (spec === 'exampleorg:qwen3-4b' ? CQL_REG : null)),
 }));
 const mockNoteSeatFallback = jest.fn();
 jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, noteSeatFallback: (...a: any[]) => mockNoteSeatFallback(...a) }));
-jest.mock('../../crossmodel/speech', () => ({ __esModule: true, transcribeAudio: jest.fn(), textToSpeech: jest.fn(), sttConfigured: jest.fn() }));
+jest.mock('../speech', () => ({ __esModule: true, transcribeAudio: jest.fn(), textToSpeech: jest.fn(), sttConfigured: jest.fn() }));
 jest.mock('axios');
 jest.mock('../../../utils/logger', () => ({ warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 
 import { storeFindings } from './coding-retrieval.service';
-import { resolveRoleModel } from '../../crossmodel/model-endpoints/model-roles.service';
+import { resolveRoleModel } from '../model-endpoints/model-roles.service';
 import { __resetThinkingOffLatchForTests, __resetEffortCapLatchesForTests } from './helper-completion';
 
 const ID = 'dQw4w9WgXcQ';

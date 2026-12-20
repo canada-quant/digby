@@ -27,7 +27,7 @@
  *   - coding orchestrator guidance — coding/roles.ts orchestratorRoleGuidance
  *
  * Boundary mocks mirror wake-prompt-size.test.ts (the supervisor services
- * import prisma / crossmodel.service / schedule.service at module scope).
+ * import prisma / digby.service / schedule.service at module scope).
  */
 
 jest.mock('../../../utils/logger', () => ({
@@ -45,7 +45,7 @@ jest.mock('../../../middleware/error-handler', () => ({
     }
   },
 }));
-jest.mock('../../crossmodel/crossmodel.service', () => ({
+jest.mock('../digby.service', () => ({
   __esModule: true,
   default: { getChatAccess: jest.fn() },
 }));

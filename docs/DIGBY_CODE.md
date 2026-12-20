@@ -2,8 +2,8 @@
 
 > The authoritative developer reference for **Digby Code**, Digby AI's agentic
 > coding surface (rendered inline in the main chat page via
-> `frontend/app/crossmodel/components/CodeSessionView.tsx`; the legacy
-> `/crossmodel/code` page was retired).
+> `frontend/app/digby/components/CodeSessionView.tsx`; the legacy
+> `/digby/code` page was retired).
 
 Digby Code lets a user point an open-source model (GLM-5.2 by default) at a
 repository and have it build features, fix bugs, and open PRs — autonomously,
@@ -49,10 +49,10 @@ session-scoped retrieval store, and a hard "green-before-PR" gate.
 ## Architecture at a glance
 
 ```
-Frontend  /crossmodel  (Next.js — app/crossmodel/page.tsx → components/CodeSessionView.tsx)
+Frontend  /crossmodel  (Next.js — app/digby/page.tsx → components/CodeSessionView.tsx)
    │  REST (projects/sessions/plan/…)     SSE (run stream)
    ▼                                        ▼
-Express routes                          crossmodel-open.routes.ts  (query-token SSE)
+Express routes                          digby-open.routes.ts  (query-token SSE)
   coding.routes.ts (header-auth, adult-only)   GET /chats/:id/stream
    │                                       (/coding/sessions/:id/stream → 308)
    ▼                                            ▼
@@ -82,7 +82,7 @@ Prisma models (`backend/prisma/schema.prisma`):
 
 | Model / table | Purpose | Key fields |
 |---|---|---|
-| `CrossModelChat` (`crossmodel_chats`) | The session itself — a coding session IS a chat (`mode='code'`) | `id`, `mode`, `title`, `projectId` |
+| `DigbyChat` (`crossmodel_chats`) | The session itself — a coding session IS a chat (`mode='code'`) | `id`, `mode`, `title`, `projectId` |
 | `ChatCodingState` (`coding_sessions`) | Worktree/run satellite of the chat (SAME id — the chat id) | `branch`, `baseBranch`, `worktreePath`, `permissionMode`, `model`, `status` |
 | `CodingMessage` (`coding_messages`) | User + assistant turns (`chatId` column physically named `sessionId`) | `role`, `content`, `parts Json[]` |
 | `CodingProject` (`coding_projects`) | **@deprecated (One-Digby merge)** — projects merged into `crossmodel_projects`; retained for rollback, UNREAD by current code | — |
@@ -136,8 +136,8 @@ Non-relational state lives in the namespaced `store` table (via
 
 ## Run lifecycle & streaming
 
-The SSE endpoint is `GET /api/crossmodel/chats/:id/stream` (query-token auth;
-`crossmodel-open.routes.ts`, mounted before auth-bearing routers). The legacy
+The SSE endpoint is `GET /api/digby/chats/:id/stream` (query-token auth;
+`digby-open.routes.ts`, mounted before auth-bearing routers). The legacy
 `GET /coding/sessions/:id/stream` is a 308 redirect that preserves the query
 string (`token` / back-compat `message`) onto the canonical mount
 (`coding-public.routes.ts`).
@@ -364,8 +364,8 @@ effective roles (Built-in / Overridden / Custom). **Edit** saves a full JSON
 definition under the same name: overriding a built-in replaces it, any other
 name adds a custom role (at most 12). **Restore** puts one built-in back,
 **Restore built-ins** drops every override in one step (custom roles stay). The
-same operations are `GET/PUT/DELETE /api/crossmodel/admin/coding-roles[/:name]`
-and `POST /api/crossmodel/admin/coding-roles/restore-builtins` (admin only). Overrides live in
+same operations are `GET/PUT/DELETE /api/digby/admin/coding-roles[/:name]`
+and `POST /api/digby/admin/coding-roles/restore-builtins` (admin only). Overrides live in
 the instance context store (`['instance','coding-roles']` / `config`), so there
 is no migration and no env var. A save applies at once on the box that took it
 and within 30 s elsewhere; a worker already running keeps the definition it was
@@ -409,8 +409,8 @@ branch. An existing `AGENTS.md` is respected, never clobbered.
 
 ## Frontend
 
-`frontend/app/crossmodel/components/CodeSessionView.tsx` (client component, mounted
-inline by `app/crossmodel/page.tsx` — the legacy `code/page.tsx` was retired) +
+`frontend/app/digby/components/CodeSessionView.tsx` (client component, mounted
+inline by `app/digby/page.tsx` — the legacy `code/page.tsx` was retired) +
 `frontend/lib/api/coding.ts`.
 
 - **Layout**: resizable left rail (projects + sessions, drag handle, width persisted
@@ -447,13 +447,13 @@ inline by `app/crossmodel/page.tsx` — the legacy `code/page.tsx` was retired) 
 
 ## REST + SSE API reference
 
-All under `/api/crossmodel`. REST routes are header-auth + adult-only
+All under `/api/digby`. REST routes are header-auth + adult-only
 (`coding.routes.ts`); the SSE stream + preview are query-token
-(`crossmodel-open.routes.ts` / `coding-public.routes.ts`).
+(`digby-open.routes.ts` / `coding-public.routes.ts`).
 
 Run control and the stream have canonical CHAT mounts — `POST /chats/:id/run` ·
-`POST /chats/:id/stop` · `POST /chats/:id/steer` (`crossmodel.routes.ts`) and
-`GET /chats/:id/stream` (`crossmodel-open.routes.ts`). The `/coding/sessions/:id/*`
+`POST /chats/:id/stop` · `POST /chats/:id/steer` (`digby.routes.ts`) and
+`GET /chats/:id/stream` (`digby-open.routes.ts`). The `/coding/sessions/:id/*`
 forms below are compat aliases (the stream is a 308 redirect preserving the query
 string). Core set:
 
@@ -824,7 +824,7 @@ reach the app's `localStorage`), which lets the iframe safely use `allow-same-or
    server {
      server_name preview.digby.ai;
      # … TLS …
-     location /api/crossmodel/coding/ { proxy_pass http://127.0.0.1:<active-backend-port>; }
+     location /api/digby/coding/ { proxy_pass http://127.0.0.1:<active-backend-port>; }
      location / { return 404; }
    }
    ```
@@ -925,8 +925,8 @@ backend/src/modules/digby/coding/
   coding.routes.ts / coding-public.routes.ts   routes
   *.test.ts                   unit tests
 frontend/
-  app/crossmodel/components/CodeSessionView.tsx   the Code UI (mounted by app/crossmodel/page.tsx)
-  app/crossmodel/components/code-transcript.tsx   tool cards (toolIcon/toolSummary)
+  app/digby/components/CodeSessionView.tsx   the Code UI (mounted by app/digby/page.tsx)
+  app/digby/components/code-transcript.tsx   tool cards (toolIcon/toolSummary)
   lib/api/coding.ts                               API client
   components/ui/custom/resize-handle.tsx          resizable-rail handle
 ```

@@ -49,12 +49,12 @@ jest.mock('../../../utils/jwt', () => ({
 }));
 // error-handler pulls config/env → process.exit without env vars (CI is env-less).
 jest.mock('../../../config/env', () => ({ __esModule: true, env: {} }));
-jest.mock('../../crossmodel/org/org.service', () => ({
+jest.mock('../../digby/org/org.service', () => ({
   __esModule: true,
   ensurePersonalOrg: jest.fn().mockResolvedValue(undefined),
 }));
-jest.mock('../../crossmodel/context.service', () => ({ __esModule: true, default: {} }));
-jest.mock('../../crossmodel/visitors/visitor.service', () => ({
+jest.mock('../../digby/context.service', () => ({ __esModule: true, default: {} }));
+jest.mock('../../digby/visitors/visitor.service', () => ({
   __esModule: true,
   recordAuthVisit: jest.fn().mockResolvedValue(undefined),
   cookieTouch: jest.fn(),
@@ -84,7 +84,7 @@ jest.mock('../../../config/redis', () => ({
 }));
 
 import prisma from '../../../config/database';
-import { ensurePersonalOrg } from '../../crossmodel/org/org.service';
+import { ensurePersonalOrg } from '../../digby/org/org.service';
 import { errorHandler } from '../../../middleware/error-handler';
 import authRoutes from '../auth.routes';
 import { DirectoryAuthError, authenticateDirectoryUser, type DirectoryUser } from './ldap-auth';

@@ -53,14 +53,14 @@ jest.mock('../../utils/jwt', () => ({
 // auth.controller pulls context.service → config/database + much of the
 // crossmodel module tree; its handlers never run in these tests (only
 // deleteAccount does, which never touches it), so a load-time stub suffices.
-jest.mock('../crossmodel/context.service', () => ({
+jest.mock('../digby/context.service', () => ({
   __esModule: true,
   default: {},
 }));
 // Account deletion clears the chat-scope memory mirror of the user's supervisor
 // chats after the commit (dynamic import) — the real module pulls the memory graph.
 const mockMemClear = jest.fn(async (..._a: any[]) => undefined);
-jest.mock('../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../digby/memory/unified-memory.service', () => ({
   __esModule: true,
   memClear: (...a: any[]) => mockMemClear(...a),
 }));
@@ -77,7 +77,7 @@ import logger from '../../utils/logger';
 import { comparePassword } from '../../utils/password';
 import { verifyAccessToken } from '../../utils/jwt';
 import { errorHandler } from '../../middleware/error-handler';
-import { chatScopedStorePaths } from '../crossmodel/memory/context-store';
+import { chatScopedStorePaths } from '../digby/memory/context-store';
 
 const mockedPrisma = prisma as unknown as {
   user: { findUnique: jest.Mock; delete: jest.Mock };
@@ -224,7 +224,7 @@ describe('authService.deleteAccount (M2-prep 5.1.1(v))', () => {
   });
 });
 
-// Review 2026-10-23: the ADMIN hard delete (crossmodel.controller adminDeleteUser) was a raw FK cascade — it left the
+// Review 2026-10-23: the ADMIN hard delete (digby.controller adminDeleteUser) was a raw FK cascade — it left the
 // FK-less rows behind, now including the supervisor ledger's cold archive (up to 180 closed owner directives per
 // supervisor chat, text + evidence) and its chat-scope mirror. Both delete paths share ONE cleanup.
 describe('purgeUserAccount — the shared FK-less cleanup (self-service + admin delete)', () => {

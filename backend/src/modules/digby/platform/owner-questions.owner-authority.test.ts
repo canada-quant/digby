@@ -73,7 +73,7 @@ jest.mock('../coding/schedule.service', () => ({
   dailyCapExceeded: jest.fn(async () => null),
   refundDailyCapToken: jest.fn(async () => {}),
 }));
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({ __esModule: true, isConfigured: () => false, sendMessage: jest.fn(async () => {}) }));
+jest.mock('../telegram/telegram.service', () => ({ __esModule: true, isConfigured: () => false, sendMessage: jest.fn(async () => {}) }));
 const mockUnblock: jest.Mock = jest.fn(async () => ({ todos: 0, goals: 0 }));
 jest.mock('./goals.service', () => ({ __esModule: true, unblockOwnerGatedItems: (...a: any[]) => mockUnblock(...a) }));
 

@@ -13,8 +13,8 @@ import type { ToolContext } from '../coding/tools';
 import type {
   ProceduralScopeType,
   ProceduralLearningStatus,
-} from '../../crossmodel/memory/procedural-learnings.service';
-import { stripPgUnsafe } from '../../crossmodel/memory/text-utils';
+} from '../memory/procedural-learnings.service';
+import { stripPgUnsafe } from '../memory/text-utils';
 
 export const MEMORY_TOOL_NAMES = [
   'recall_past_chats',
@@ -166,7 +166,7 @@ export async function executeMemoryTool(
       const limit = Math.max(1, Math.min(25, Math.floor(Number(args?.limit) || 8)));
       const offset = Math.max(0, Math.min(200, Math.floor(Number(args?.offset) || 0)));
 
-      const { searchPastChats, parseDateBound } = await import('../../crossmodel/memory/episodic.service');
+      const { searchPastChats, parseDateBound } = await import('../memory/episodic.service');
       if (dateFromRaw && !parseDateBound(dateFromRaw, false)) {
         return j({ ok: false, tool: name, reason: 'invalid', message: `Invalid dateFrom "${dateFromRaw}" — use YYYY-MM-DD or ISO-8601.` });
       }
@@ -211,8 +211,8 @@ export async function executeMemoryTool(
     }
 
     case 'list_learnings': {
-      const { listProceduralLearnings } = await import('../../crossmodel/memory/procedural-learnings.service');
-      const { isAdminUser } = await import('../../crossmodel/feedback/feedback.service');
+      const { listProceduralLearnings } = await import('../memory/procedural-learnings.service');
+      const { isAdminUser } = await import('../feedback/feedback.service');
       const scope = String(args?.scope || 'all') as 'all' | ProceduralScopeType;
       const status = String(args?.status || 'all') as 'all' | ProceduralLearningStatus;
       const pid = stripPgUnsafe(String(args?.projectId || '')).trim() || defaultProjectId;
@@ -246,8 +246,8 @@ export async function executeMemoryTool(
         measureCleanedLearningText,
         upsertProceduralLearning,
         setProceduralLearningStatus,
-      } = await import('../../crossmodel/memory/procedural-learnings.service');
-      const { isAdminUser } = await import('../../crossmodel/feedback/feedback.service');
+      } = await import('../memory/procedural-learnings.service');
+      const { isAdminUser } = await import('../feedback/feedback.service');
       const action = String(args?.action || '').trim();
       if (!['propose', 'save', 'approve', 'reject'].includes(action)) {
         return j({ ok: false, tool: name, reason: 'invalid', message: 'action must be propose | save | approve | reject.' });
@@ -365,7 +365,7 @@ export async function executeMemoryTool(
       let allowOtherProjects = true;
       if (pid) {
         try {
-          const { filterCrossProjectEnabledIds } = await import('../../crossmodel/memory/memory-access');
+          const { filterCrossProjectEnabledIds } = await import('../memory/memory-access');
           const enabled = await filterCrossProjectEnabledIds([pid]);
           if (!enabled.includes(pid)) allowOtherProjects = false;
         } catch { /* fail-open on partial test mocks */ }
@@ -373,7 +373,7 @@ export async function executeMemoryTool(
       const hops = Number(args?.hops) === 2 ? 2 : 1;
       const includeHistory = args?.includeHistory === true;
       const limit = Math.max(1, Math.min(25, Math.floor(Number(args?.limit) || 12)));
-      const { queryKnowledgeGraph } = await import('../../crossmodel/memory/knowledge-graph.service');
+      const { queryKnowledgeGraph } = await import('../memory/knowledge-graph.service');
       const res = await queryKnowledgeGraph({
         userId,
         query,
@@ -426,7 +426,7 @@ export async function executeMemoryTool(
           const needle = documentName.toLowerCase();
           doc = (candidates as any[]).find((d) => typeof d?.name === 'string' && d.name.toLowerCase().includes(needle)) ?? null;
         } else {
-          const { escapeLikeLiteral } = await import('../../crossmodel/memory/context-store');
+          const { escapeLikeLiteral } = await import('../memory/context-store');
           doc = await prisma.projectDocument.findFirst({
             where: { projectId: pid, name: { contains: escapeLikeLiteral(documentName), mode: 'insensitive' }, status: 'ready' },
             orderBy: { createdAt: 'desc' },
@@ -450,7 +450,7 @@ export async function executeMemoryTool(
         }
       }
 
-      const { getDocumentOutline, extractDocumentSections, selectChunksForDocumentSection } = await import('../../crossmodel/memory/doc-outline.service');
+      const { getDocumentOutline, extractDocumentSections, selectChunksForDocumentSection } = await import('../memory/doc-outline.service');
       let outline = await getDocumentOutline(doc.id);
       let loadedChunks: Array<{ chunkIndex: number; content: string; metadata?: Record<string, unknown> | null }> | null = null;
 

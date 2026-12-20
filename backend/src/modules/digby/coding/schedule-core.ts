@@ -78,7 +78,7 @@ export const NAMED_AGENT_PAUSED_SKIPPED_STATUS = `skipped:${NAMED_AGENT_PAUSED_S
  */
 export async function namedAgentScheduleHold(sessionId: string): Promise<'paused' | 'stopped' | null> {
   try {
-    const { namedAgentRunBlocked } = await import('../../crossmodel/named-agents/named-agent-runtime');
+    const { namedAgentRunBlocked } = await import('../named-agents/named-agent-runtime');
     return await namedAgentRunBlocked(sessionId);
   } catch {
     return null;
@@ -430,7 +430,7 @@ export async function emitScheduleDisabled(
  * Fleet supervisor (§3) — hook-event emission seam. hooks.service.ts (slice B)
  * implements emitHookEvent(sourceChatId, eventType, summary, extra?); loaded
  * via dynamic import + try/catch: emission must never break the sweeper (and
- * the module's static chain — crossmodel.service → platform.service → THIS
+ * the module's static chain — digby.service → platform.service → THIS
  * module — would cycle on a static import).
  */
 export async function emitHookEventSafe(sourceChatId: string, eventType: string, summary: string, extra?: Record<string, any>): Promise<void> {

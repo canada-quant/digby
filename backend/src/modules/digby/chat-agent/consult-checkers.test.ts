@@ -5,7 +5,7 @@
  * servability fallback, replay caching, round/model caps, timeout handling,
  * source harvesting, card creation, and non-vendor UI labels.
  */
-import type { CheckerModelCandidate } from '../../crossmodel/model-endpoints/checker-models.service';
+import type { CheckerModelCandidate } from '../model-endpoints/checker-models.service';
 import {
   CONSULT_CHECKERS_TOOL,
   CONSULT_CHECKERS_MAX_MODELS_PER_TURN,

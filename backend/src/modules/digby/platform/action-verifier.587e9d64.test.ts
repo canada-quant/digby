@@ -81,7 +81,7 @@ const INCIDENT_NOTE = `# Todo 0a7f2a5e — status report
 
 ## 1. The deliverable (created this run)
 
-**[allin-2026-priority-targets.md — download](/api/crossmodel/generated-files/9ed656af-230a-452d-86f7-a1aa738f350e/download)** — also saved to your Files page (9.4 KB, id \`9ed656af-230a-452d-86f7-a1aa738f350e\`). Contents, built from the session's parse of the ALL IN attendee directory:
+**[allin-2026-priority-targets.md — download](/api/digby/generated-files/9ed656af-230a-452d-86f7-a1aa738f350e/download)** — also saved to your Files page (9.4 KB, id \`9ed656af-230a-452d-86f7-a1aa738f350e\`). Contents, built from the session's parse of the ALL IN attendee directory:
 
 - **Tier 1 — Government/defence: 27 targets (owner's first priority, listed first).** Leads: Yvan Fournier (SMA cybersécurité, Ministère de la Cybersécurité et du Numérique QC), Victor Khoo (Director, Canadian C5ISRT, General Dynamics Mission Systems–Canada), Shawn McCorkell (Public Safety Canada), three Rheinmetall Canada directors, ISED/FedDev/IRAP rows, plus public-sector channel rows (Microsoft, SAP, AWS, Levio).
 - **Tier 2 — Quant finance: 17 targets** — National Bank (Marechaux, Caron, Lapointe), TD (Sabrina Ng), RBC Borealis (Anya McGee), CI Financial, Intact, Desjardins, TMX, Scale AI/Cycle Momentum investors.

@@ -9,7 +9,7 @@
  * Authorization model (mirrors the pre-P1 controllers exactly):
  *   - Chats: owner-scoping; shared-project access via ProjectMember role
  *     (viewer → read ops only; editor/admin → write ops). Move + delete stay
- *     owner-only (crossModelService.getChatAccess / updateChat / deleteChat).
+ *     owner-only (digbyService.getChatAccess / updateChat / deleteChat).
  *   - Projects: mutations owner or editor/admin member (viewer blocked);
  *     delete is owner-only. (projects.controller getProjectForUser semantics.)
  *   - Coding sessions: project owner-only (coding-data.service getCodingProjectForUser).
@@ -34,12 +34,12 @@ import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import { isDigbyLite, LITE_CODING_UNAVAILABLE } from '../../../lite/edition';
 import type { AgentAttachment } from '../chat-agent/chat-gate';
-import crossModelService from '../../crossmodel/crossmodel.service';
-import { PatienceMode, AUTO_MODE, RoutableLevel, normalizePatienceMode, PATIENCE_MODES, storedModeToPreset } from '../../crossmodel/types';
+import digbyService from '../digby.service';
+import { PatienceMode, AUTO_MODE, RoutableLevel, normalizePatienceMode, PATIENCE_MODES, storedModeToPreset } from '../types';
 // 2026-09-26 audit (unify-routing): THE per-send level resolver shared with the
 // stream controller and Telegram, plus the deep-research reserve for this seam.
 import { resolveSendMode, demoteForQuota, type SendRouting } from './send-mode';
-import { reserveDeepResearchQuota } from '../../crossmodel/rate-limit.service';
+import { reserveDeepResearchQuota } from '../rate-limit.service';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
 import { agentSendHeader, isAgentSendHeader, ownerDispatchEligible, ownerDispatchHeader } from './agent-send-header';
 import {
@@ -76,7 +76,7 @@ import type { FirstPromptOrigin } from './first-prompt-recovery';
 import { isPermissionModeExplicit, resolveSpawnPermissionMode } from './human-spawn';
 import { isWriterRole, spawnAccessRefusal, spawnMemberAccessDisabled } from './shared-project-access';
 import { stampDisplayParent } from './display-parent';
-import { redactGuardChromeMessage } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChromeMessage } from '../guard-chrome-redact';
 import { sessionBranchName } from '../coding/workspace.service';
 // Ticket 42d94f76 (b): git's `fatal:` line must lead the surfaced reason.
 // Imported from the LEAF module (not workspace.service) because suites that
@@ -104,7 +104,7 @@ import { isRunActive } from '../coding/live-runs';
 import { publishChatListEvent } from './chat-events';
 import { archiveCascadeDisabled, readLaneFamilyFacts, rememberLaneRestore, readLaneKeepReasons, proveMachineSpawned, LANE_HUMAN_WINDOW_MS, type LaneKeepReason, type RestoreAuditCache } from './lane-family-facts';
 import { isChatBusy } from '../chat-agent/chat-busy';
-import { getProjectSettings, setProjectSettings } from '../../crossmodel/langgraph/memory.graph';
+import { getProjectSettings, setProjectSettings } from '../langgraph/memory.graph';
 import { validateFiles, SessionFilePayload } from '../coding/chat-files';
 
 // Same mode set coding.controller.ts uses for session creation. (The model
@@ -161,9 +161,9 @@ const RANK_ROLE: ProjectRole[] = ['viewer', 'viewer', 'editor', 'admin', 'owner'
  * and the owner of ANY ancestor folder gets full ('owner') access to the
  * whole subtree. Flag off → exact pre-P2 behavior (leaf row only).
  *
- * Exported: crossmodel.service.updateChat authorizes the DESTINATION project
+ * Exported: digby.service.updateChat authorizes the DESTINATION project
  * of a chat move with this exact check (via dynamic import — this module
- * statically imports crossmodel.service, so a static edge would cycle).
+ * statically imports digby.service, so a static edge would cycle).
  */
 export async function getProjectAccess(projectId: string, userId: string): Promise<{ project: any; role: ProjectRole } | null> {
   const project = await prisma.crossModelProject.findUnique({
@@ -251,7 +251,7 @@ export type ListChatsFilters = {
  * List chats visible to the user (own + member projects). Same shape as the HTTP API.
  *
  * Two-tier filtering (P6 fleet-supervisor):
- *   - DB-level (q / projectId / mode) pushes into crossModelService.listChats'
+ *   - DB-level (q / projectId / mode) pushes into digbyService.listChats'
  *     WHERE clause, so pagination stays correct at any fleet size.
  *   - Derived filters (running / codeCapable / coding status) depend on the
  *     live-run registry + satellite table, so they fetch the whole DB-narrowed
@@ -272,7 +272,7 @@ export async function listChats(opts: { userId: string; page?: number; limit?: n
     ...(opts.updatedAfter ? { updatedAfter: opts.updatedAfter } : {}), // sidebar delta poll watermark
     ...(opts.archivedAny ? { archivedAny: true } : {}), // sidebar delta poll sees just-archived rows (6201e0ee)
     // SUPERVISION SCOPE (ticket 03d14b78) — MUST be projected here: this literal
-    // is the ONLY filter payload crossModelService.listChats ever sees, so a
+    // is the ONLY filter payload digbyService.listChats ever sees, so a
     // field declared on ListChatsFilters but missing from this object is
     // silently dropped and the scope filter becomes a no-op (review finding 1).
     ...(opts.excludeProjectIds?.length ? { excludeProjectIds: opts.excludeProjectIds } : {}),
@@ -281,7 +281,7 @@ export async function listChats(opts: { userId: string; page?: number; limit?: n
 
   const annotateRunning = async (rows: any[]) => {
     const { chatRunKey } = await import('../chat-agent/chat-agent.service');
-    // crossModelService.listChats already annotates `running` (in-process registry
+    // digbyService.listChats already annotates `running` (in-process registry
     // OR durable agent_runs — worker-process coding runs included) and
     // `awaitingInput`/`awaitingKind` (Redis pending approval/question keys).
     // Only TOP UP running with the registry check here — never downgrade a
@@ -290,12 +290,12 @@ export async function listChats(opts: { userId: string; page?: number; limit?: n
   };
 
   if (!derivedActive) {
-    const result = await crossModelService.listChats(userId, page, limit, dbFilters);
+    const result = await digbyService.listChats(userId, page, limit, dbFilters);
     return { ...result, chats: await annotateRunning(result.chats as any[]) };
   }
 
   const DERIVED_CAP = 1000;
-  const all = await crossModelService.listChats(userId, 1, DERIVED_CAP, dbFilters);
+  const all = await digbyService.listChats(userId, 1, DERIVED_CAP, dbFilters);
   let chats = await annotateRunning(all.chats as any[]);
 
   if (opts.status) {
@@ -327,7 +327,7 @@ export async function getChatMessages(opts: {
   userId: string; chatId: string; limit?: number; before?: string;
 }) {
   const { userId, chatId } = opts;
-  const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
+  const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists || access === 'none') throw new AppError(404, 'Chat not found'); // no existence leak
   const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
 
@@ -347,7 +347,7 @@ export async function getChatMessages(opts: {
 
   const rows = await prisma.crossModelMessage.findMany({
     // Compound cursor (createdAt, id) mirroring the sort below — ticket 68916075,
-    // same precedent as crossmodel.service.getChatById: createdAt is ms-precision,
+    // same precedent as digby.service.getChatById: createdAt is ms-precision,
     // so a plain `createdAt < c` strands a tied row in NO page (it sorts below the
     // cursor by id yet `lt` excludes equality) — "older" =
     // createdAt < c OR (createdAt = c AND id < c.id).
@@ -401,7 +401,7 @@ export async function getChatMessages(opts: {
  */
 export async function getChatMessage(opts: { userId: string; chatId: string; messageId: string }) {
   const { userId, chatId } = opts;
-  const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
+  const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists || access === 'none') throw new AppError(404, 'Chat not found');
   const want = String(opts.messageId || '').trim();
   if (want.length < 8) throw new AppError(400, `messageId "${want}" is too short — pass the full message id (or at least its first 8 characters) from a get_chat_messages listing.`);
@@ -442,7 +442,7 @@ export async function createChat(opts: {
     if (!access) throw new AppError(404, 'Project not found or no access');
     if (access.role === 'viewer') throw new AppError(403, 'Viewers cannot create chats in this project');
   }
-  const chat = await crossModelService.createChat(userId, title, mode, projectId, opts.ghostMode === true);
+  const chat = await digbyService.createChat(userId, title, mode, projectId, opts.ghostMode === true);
   await audit(userId, 'chat.create', { chatId: chat.id, projectId, mode });
   // Sidebar push (6201e0ee): a chat created anywhere (another tab, an agent
   // lane's create_chat) invalidates connected sidebars immediately.
@@ -458,7 +458,7 @@ export async function createChat(opts: {
  */
 export async function getChatStatus(opts: { userId: string; chatId: string }) {
   const { userId, chatId } = opts;
-  const chat = await crossModelService.getChatById(chatId, userId, 'read'); // throws 404/403
+  const chat = await digbyService.getChatById(chatId, userId, 'read'); // throws 404/403
 
   // Cross-process truth (P5 audit): local registry + Redis liveness key +
   // durable agent_runs — a run on the other blue/green instance or the worker
@@ -675,7 +675,7 @@ export async function getChatStatus(opts: { userId: string; chatId: string }) {
  * target's run_completed emits at depth 0 and the supervisor→nudge→
  * run_completed→wake cycle loops forever — MAX_HOOK_DEPTH never binds through
  * send hops (audit 2026-08-13). Dynamic import: hooks.service statically
- * imports crossmodel.service, so a static edge from here would cycle.
+ * imports digby.service, so a static edge from here would cycle.
  * Best-effort — 0 / no-op on any failure (matches the ladder's posture).
  */
 async function agentSendDepth(origin?: { kind: 'user' | 'agent' | 'webhook'; sourceChatId?: string }): Promise<number> {
@@ -955,7 +955,7 @@ export async function sendChatMessage(opts: {
   // transcript rows. messageLimit: 0 takes
   // the PAGED branch: same access gate, same chat-row select, ZERO
   // transcript rows.
-  const chat = await crossModelService.getChatById(
+  const chat = await digbyService.getChatById(
     chatId, userId, 'write',
     { messageLimit: 0 },
   ); // throws 404/403
@@ -1134,7 +1134,7 @@ export async function sendChatMessage(opts: {
         // note). Only LEGACY Redis blobs (uploaded before base64 retention,
         // text-preview-only) still inline as [Attached: filename] blocks;
         // expired blobs annotate rather than vanish.
-        const { loadAttachment } = await import('../../crossmodel/upload.controller');
+        const { loadAttachment } = await import('../upload.controller');
         const loaded = await Promise.all(opts.queueUploadIds.map(async (id) => ({ id, a: await loadAttachment(id) })));
         const resolved = loaded.map((l) => l.a).filter((a): a is NonNullable<typeof a> => a !== null);
         const expired = loaded.length - resolved.length;
@@ -1142,7 +1142,7 @@ export async function sendChatMessage(opts: {
         // uploads (fire-and-forget; idempotent per (uploadId, chatId) — the
         // original send's own persist and any later re-steer are no-ops).
         if (resolved.length) {
-          void import('../../crossmodel/chat-files.service')
+          void import('../chat-files.service')
             .then((m) => m.persistChatUploads({
               chatId,
               userId,
@@ -1382,7 +1382,7 @@ export async function sendChatMessage(opts: {
     // treats this inbound message AS the answer — resolve the wait with the
     // text BEFORE any preempt/queue decision (the preempt below cancels a
     // machine run and null-resolves its waits; the answer must land first).
-    const { resolveParkedQuestionWithOwnerText } = await import('../../crossmodel/message-as-answer');
+    const { resolveParkedQuestionWithOwnerText } = await import('../message-as-answer');
     const answered = await resolveParkedQuestionWithOwnerText({ chatId, userId, text: content }).catch(() => ({ resolved: false }));
     const { preemptMachineRunForUserMessage } = await import('../chat-agent/chat-agent.service');
     if (timing) tBusy = Date.now() - t0 - tAuth - tMode;
@@ -1490,7 +1490,7 @@ export async function sendChatMessage(opts: {
   // message, and — as on the stream seam — no compute depth is reachable
   // before this point. Null-limit orgs pass untouched.
   if (humanSend) {
-    const { guardOrgSend } = await import('../../crossmodel/org/org-quota.service');
+    const { guardOrgSend } = await import('../org/org-quota.service');
     await guardOrgSend(userId);
   }
   const started = await startDetachedChatRun({
@@ -1652,7 +1652,7 @@ export { resolveOwnedChatIdPrefix, ownedChatIdLookup, CHAT_ID_PREFIX_MIN } from 
  * chat after listing it — a fleet supervisor read its own list_chats output back
  * minutes later and the bare "not visible" message accused it of mis-transcribing
  * a verbatim id, producing a phantom visibility-gap bug. Deletion is already
- * audited (crossmodel.service.deleteChat → Activity action 'chat.delete',
+ * audited (digby.service.deleteChat → Activity action 'chat.delete',
  * feedback 138b0347), so the tombstone is free — no schema change.
  *
  * Scoped to the caller's OWN audit rows on purpose: a hit only ever confirms
@@ -1719,7 +1719,7 @@ export async function getChatExistenceTruth(opts: { userId: string; chatId: stri
  * left in the 2026-09-26 compute-policy wave) as a service call. WI-O #4c (2026-09-25): optionally the
  * chat's LEAD-MODEL override too (`leadModel`; null/'' clears) — a PICK is
  * validated and refused for supervisor/coding chats inside
- * crossModelService.updateChat; a CLEAR is always accepted (ticket a8890107:
+ * digbyService.updateChat; a CLEAR is always accepted (ticket a8890107:
  * the tool's own refusal prescribes it). At least one of mode / leadModel
  * must be given.
  */
@@ -1735,7 +1735,7 @@ export async function setChatMode(opts: { userId: string; chatId: string; mode?:
   }
   if (opts.leadModel !== undefined) patch.leadModel = opts.leadModel === null ? null : String(opts.leadModel);
   if (patch.mode === undefined && patch.leadModel === undefined) throw new AppError(400, 'mode or leadModel is required');
-  const chat = await crossModelService.updateChat(chatId, userId, patch);
+  const chat = await digbyService.updateChat(chatId, userId, patch);
   await audit(userId, 'chat.mode', { chatId, ...(patch.mode !== undefined ? { mode: patch.mode } : {}), ...(patch.leadModel !== undefined ? { leadModel: (chat as any)?.leadModel ?? null } : {}) });
   return chat;
 }
@@ -1743,7 +1743,7 @@ export async function setChatMode(opts: { userId: string; chatId: string; mode?:
 /** Set / clear a chat's standing instructions (T3b, 2026-09-24) — the Session settings editor and PATCH /platform/chats/:id as a service call. Owner-only; supervisor chats refused inside updateChat. */
 export async function setChatInstructions(opts: { userId: string; chatId: string; systemPrompt: string | null }) {
   const { userId, chatId } = opts;
-  const chat = await crossModelService.updateChat(chatId, userId, { systemPrompt: opts.systemPrompt ?? '' });
+  const chat = await digbyService.updateChat(chatId, userId, { systemPrompt: opts.systemPrompt ?? '' });
   await audit(userId, 'chat.instructions', { chatId, chars: (opts.systemPrompt ?? '').trim().length });
   return chat;
 }
@@ -1753,7 +1753,7 @@ export async function renameChat(opts: { userId: string; chatId: string; title: 
   const title = String(opts.title || '').trim();
   if (!title) throw new AppError(400, 'title is required');
   const pin = opts.pin !== false;
-  const chat = await crossModelService.updateChat(chatId, userId, { title }, { pinTitle: pin });
+  const chat = await digbyService.updateChat(chatId, userId, { title }, { pinTitle: pin });
   // Coding chats carry a satellite title copy (rollback column) — keep it in sync
   // (mirrors coding updateSession → updateSessionState title handling). The
   // provenance stamp follows the pin: 'user' for a pin, 'harness' for a lane's
@@ -2142,7 +2142,7 @@ async function cascadeArchiveChildren(userId: string, chatId: string, depth: num
     }
   }
   if (!archivedIds.length) return;
-  const { storePut } = await import('../../crossmodel/memory/context-store');
+  const { storePut } = await import('../memory/context-store');
   await storePut(ARCHIVE_CASCADE_NS(chatId), ARCHIVE_CASCADE_KEY, { childIds: archivedIds, at: at.toISOString(), windows });
 }
 
@@ -2163,7 +2163,7 @@ export function cascadeTookChild(archivedAt: Date | string | null | undefined, w
 }
 
 async function cascadeRestoreChildren(userId: string, chatId: string, depth: number): Promise<void> {
-  const { storeGet, storeDelete } = await import('../../crossmodel/memory/context-store');
+  const { storeGet, storeDelete } = await import('../memory/context-store');
   const marker = await storeGet<{ childIds?: unknown; at?: unknown; windows?: unknown }>(ARCHIVE_CASCADE_NS(chatId), ARCHIVE_CASCADE_KEY);
   if (!marker) return;
   const ids = Array.isArray(marker.childIds) ? marker.childIds.map(String).filter(Boolean) : [];
@@ -2193,11 +2193,11 @@ async function cascadeRestoreChildren(userId: string, chatId: string, depth: num
  * member) on the DESTINATION project. Coding chats may move ONLY into a plain
  * folder (repoProvider NULL) — detaching the session from its repo project;
  * moves to another workspace project or to null are refused. All of it is
- * enforced inside crossModelService.updateChat.
+ * enforced inside digbyService.updateChat.
  */
 export async function moveChat(opts: { userId: string; chatId: string; projectId: string | null }) {
   const { userId, chatId, projectId } = opts;
-  // Framework surface (ticket 9471d338): crossmodel.service.updateChat (the
+  // Framework surface (ticket 9471d338): digby.service.updateChat (the
   // shared chokepoint every move rides) refuses system-lane moves in/out of
   // the platform's own project; this seam refuses a move INTO it early. The
   // destination 404-shape matches updateChat's target authorization.
@@ -2210,7 +2210,7 @@ export async function moveChat(opts: { userId: string; chatId: string; projectId
       throw new AppError(403, frameworkProjectRefusal('move-into'));
     }
   }
-  const chat = await crossModelService.updateChat(chatId, userId, { projectId });
+  const chat = await digbyService.updateChat(chatId, userId, { projectId });
   await audit(userId, 'chat.move', { chatId, projectId });
   // Sidebar push (6201e0ee): a move from ANY surface (another tab, an agent
   // lane's move_chat) invalidates connected sidebars — a moved row changes
@@ -2228,7 +2228,7 @@ export async function moveChat(opts: { userId: string; chatId: string; projectId
  * (conversion is meaningless for it — updateChat refuses its moves too).
  *
  * Optional folder move FIRST (opts.projectId ≠ current): the move rides
- * crossModelService.updateChat while the satellite does not exist yet, so a
+ * digbyService.updateChat while the satellite does not exist yet, so a
  * plain chat can still move INTO a workspace project (the coding-move guards
  * key off the satellite). Idempotent: a chat whose satellite is already
  * attached gets its existing session back (ensureChatWorkspaceState's early
@@ -2247,7 +2247,7 @@ export async function convertChatToCoding(opts: { userId: string; chatId: string
   // coding path never reads ghostMode). Clear it so the row never LIES about
   // being private while the coding run streams through normal seats.
   if (chat.ghostMode) {
-    await crossModelService.updateChat(chatId, userId, { ghostMode: false });
+    await digbyService.updateChat(chatId, userId, { ghostMode: false });
   }
   if (chat.isSupervisor) throw new AppError(400, 'The Fleet Supervisor chat cannot be converted to a coding session');
   if (chat.isProjectSupervisor) throw new AppError(400, 'A project supervisor chat cannot be converted to a coding session — it orchestrates workers, it is not one');
@@ -2260,7 +2260,7 @@ export async function convertChatToCoding(opts: { userId: string; chatId: string
 
   const projectId = opts.projectId ?? chat.projectId;
   if (opts.projectId && opts.projectId !== chat.projectId) {
-    await crossModelService.updateChat(chatId, userId, { projectId: opts.projectId });
+    await digbyService.updateChat(chatId, userId, { projectId: opts.projectId });
   }
 
   // Same lazy-attach helper sendChatMessage uses (dynamic import — see there).
@@ -2274,10 +2274,10 @@ export async function convertChatToCoding(opts: { userId: string; chatId: string
 /** Delete a chat. Owner-only; coding runtime state is cleaned up inside the shared path. */
 export async function deleteChat(opts: { userId: string; chatId: string }) {
   const { userId, chatId } = opts;
-  // The chat.delete Activity row is written INSIDE crossModelService.deleteChat
+  // The chat.delete Activity row is written INSIDE digbyService.deleteChat
   // (feedback 138b0347) so the coding-session DELETE endpoint — which
   // delegates there directly — is audited too. No second row here.
-  const deleted = await crossModelService.deleteChat(chatId, userId);
+  const deleted = await digbyService.deleteChat(chatId, userId);
   // Sidebar push (6201e0ee, review N5): a DELETED row never returns in any
   // delta response (unlike an archived row with includeArchived), so without
   // this notice the sidebar keeps a ghost row until the next full refetch.
@@ -2983,20 +2983,20 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
         await audit(userId, 'chat.auto_delete', { chatId: st.id, projectId, reason: 'project delete cascade' });
       }
       // Privacy (fs-durable-memory re-review, 2026-10-23): the dead chats'
-      // FK-less rows go with them, as in crossmodel.service deleteChat — the
+      // FK-less rows go with them, as in digby.service deleteChat — the
       // context store's chat-keyed namespaces ([chatId,'thread'], and a
       // stray-satellite supervisor's cold archive [chatId,'supervisor-archive'])
       // and the chat-scope memory (the supervisor ledger's mirror). Only on a
       // CONFIRMED chat delete; best-effort, never blocking.
       const deadChatIds = codingStates.map((s: { id: string }) => s.id);
       try {
-        const { storeDeleteChatScoped } = await import('../../crossmodel/memory/context-store');
+        const { storeDeleteChatScoped } = await import('../memory/context-store');
         await storeDeleteChatScoped(deadChatIds);
       } catch (err: any) {
         logger.warn(`deleteProject cascade: chat-keyed store cleanup failed for project ${projectId}: ${err?.message ?? err}`);
       }
       try {
-        const { memClear } = await import('../../crossmodel/memory/unified-memory.service');
+        const { memClear } = await import('../memory/unified-memory.service');
         for (const id of deadChatIds) {
           await memClear({ type: 'chat', id }).catch(() => {});
           await memClear({ type: 'session', id }).catch(() => {});
@@ -3015,8 +3015,8 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
   // Unified memory + Knowledge Graph + FK-less project context-store cleanup.
   // Best-effort — never blocks the delete.
   try {
-    const { memClear } = await import('../../crossmodel/memory/unified-memory.service');
-    const { storePut, storeDelete, storeDeleteNamespaces } = await import('../../crossmodel/memory/context-store');
+    const { memClear } = await import('../memory/unified-memory.service');
+    const { storePut, storeDelete, storeDeleteNamespaces } = await import('../memory/context-store');
     await memClear({ type: 'project', id: projectId }).catch(() => {});
     await storePut([projectId, 'code-index'], 'state', { files: {} } as any).catch(() => {});
     // + the small freshness record search_code_semantic reads (walk v2).
@@ -3028,7 +3028,7 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
       ...projectDocIds.map((docId) => ['doc-outline', docId]),
     ]).catch(() => {});
   } catch { /* best-effort */ }
-  await import('../../crossmodel/memory/knowledge-graph.service')
+  await import('../memory/knowledge-graph.service')
     .then((m) => m.clearProjectGraph(projectId))
     .catch(() => {});
 
@@ -3592,7 +3592,7 @@ async function provisionWorktree(
       !isWorkspaceVolumeOwner()
     ) {
       await updateSessionState(sessionId, { status: 'ready', errorMessage: null });
-      await import('./loop-metrics.service')
+      await import('../platform/loop-metrics.service')
         .then(m => m.recordLoopMetric({ kind: m.LOOP_METRIC_KINDS.REPO_PROVISION_DEFERRED, sessionId, meta: {} }))
         .catch(() => {});
       return;
@@ -3610,14 +3610,14 @@ async function provisionWorktree(
       // dropped on this path: the prior session's worktree sits on some web
       // box's local disk, unreachable from the worker anyway.
       await updateSessionState(sessionId, { status: 'ready', errorMessage: null });
-      await import('./loop-metrics.service')
+      await import('../platform/loop-metrics.service')
         .then(m => m.recordLoopMetric({ kind: m.LOOP_METRIC_KINDS.BLANK_PROVISION_DEFERRED, sessionId, meta: {} }))
         .catch(() => {});
       return;
     }
     const token = project.provider === 'git'
       ? null
-      : await (await import('../../crossmodel/github/token-manager')).getValidToken(project.userId, project.githubLabel || undefined);
+      : await (await import('../github/token-manager')).getValidToken(project.userId, project.githubLabel || undefined);
     wt = await ensureWorktree(
       project.id, sessionId, project.repoUrl, project.defaultBranch, branch, token,
       opts?.startRef ?? prior?.branch,
@@ -3790,7 +3790,7 @@ export async function scheduleChatRun(opts: {
   chainedFromScheduleId?: string;
 }): Promise<UserScheduleView & { capWarning?: string; superseded?: string[] }> {
   const { userId, chatId } = opts;
-  const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
+  const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists) throw new AppError(404, 'Chat not found');
   if (access !== 'owner') {
     throw new AppError(access === 'none' ? 404 : 403,
@@ -3911,7 +3911,7 @@ export async function runScheduleNow(opts: {
  * SEE the chat's schedules via the GET, but not stop the owner's cadences).
  */
 async function requireChatOwnerForSchedules(userId: string, chatId: string): Promise<void> {
-  const { access, exists } = await crossModelService.getChatAccess(chatId, userId);
+  const { access, exists } = await digbyService.getChatAccess(chatId, userId);
   if (!exists || access === 'none') throw new AppError(404, 'Chat not found');
   if (access !== 'owner') throw new AppError(403, 'Only the chat owner can manage its schedules');
 }

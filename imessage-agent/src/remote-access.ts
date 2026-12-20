@@ -557,7 +557,7 @@ export function planFirewallRule(tunnelInterface: string): string {
  * either, so every bare `digby-agent …` we print hands the user
  * `command not found` on top of the failure they were already reading about.
  * The same defect was fixed on the fleet side in
- * `backend/src/modules/crossmodel/imessage/unattended-verdict.ts`
+ * `backend/src/modules/digby/imessage/unattended-verdict.ts`
  * (`MAC_AGENT_CLI_PATH`); this is the agent-side half of the same class.
  *
  * Written as `"$HOME/…"` rather than `$HOME/…` because the `sudo` leg expands

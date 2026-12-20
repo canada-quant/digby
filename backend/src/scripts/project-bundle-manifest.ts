@@ -23,8 +23,8 @@
 import '../config/model-profile-boot'; // FIRST: MODEL_PROFILE must strip vendor keys before any module reads them
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
-import { exportProjectBundle } from '../modules/crossmodel/migration/project-bundle.service';
-import { DENYLIST_REASONS, BUNDLE_TABLES } from '../modules/crossmodel/migration/project-bundle.tables';
+import { exportProjectBundle } from '../modules/digby/migration/project-bundle.service';
+import { DENYLIST_REASONS, BUNDLE_TABLES } from '../modules/digby/migration/project-bundle.tables';
 
 interface ManifestLine {
   key: string;

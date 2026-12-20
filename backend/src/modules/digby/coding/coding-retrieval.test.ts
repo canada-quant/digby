@@ -13,7 +13,7 @@ jest.mock('../../../config/database', () => ({
 }));
 const mockRetrieveChunks: jest.Mock = jest.fn(async (): Promise<any[]> => []);
 const mockRerankTexts: jest.Mock = jest.fn(async (): Promise<any> => null);
-jest.mock('../../crossmodel/rag.service', () => ({
+jest.mock('../rag.service', () => ({
   __esModule: true,
   embedTexts: jest.fn(),
   rerankTexts: (...a: any[]) => mockRerankTexts(...a),
@@ -22,9 +22,9 @@ jest.mock('../../crossmodel/rag.service', () => ({
 jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 // Keep the REAL pure helpers (rrfFuse etc. re-export through this module) but
 // mock the storage boundary so the scope-widening tests can assert memSearch args.
-jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
+jest.mock('../memory/unified-memory.service', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/memory/unified-memory.service'),
+  ...jest.requireActual('../memory/unified-memory.service'),
   memSearch: jest.fn(async () => []),
   memSearchForUser: jest.fn(async () => []),
   memInventory: jest.fn(async () => ({})),
@@ -33,7 +33,7 @@ jest.mock('../../crossmodel/memory/unified-memory.service', () => ({
 // seam — default: every requested project is authorized.
 const mockAuthorizedProjectScopeIds: jest.Mock = jest.fn(async (_u: string, ids: string[]) => ids);
 const mockOwnsAllProjects: jest.Mock = jest.fn(async () => true); // blend precondition — owner by default
-jest.mock('../../crossmodel/memory/memory-access', () => ({
+jest.mock('../memory/memory-access', () => ({
   __esModule: true,
   authorizedProjectScopeIds: (...a: any[]) => mockAuthorizedProjectScopeIds(...a),
   ownsAllProjects: (...a: any[]) => mockOwnsAllProjects(...a),
@@ -45,14 +45,14 @@ jest.mock('../platform/folder-inheritance', () => ({
 }));
 // getProjectSettings is dynamic-imported (heavy static chain) — mocked at the boundary.
 const mockGetProjectSettings: jest.Mock = jest.fn(async () => ({ crossProjectMemory: true }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({
+jest.mock('../langgraph/memory.graph', () => ({
   __esModule: true,
   getProjectSettings: (...a: any[]) => mockGetProjectSettings(...a),
 }));
 
 import { rrfFuse, ageDecayFactor, worthEmbedding, searchMemory, buildSessionMemoryInventory, chunkToFinding, KNOWLEDGE_BASE_SOURCE } from './coding-retrieval.service';
 
-const { memSearch, memSearchForUser, memInventory } = jest.requireMock('../../crossmodel/memory/unified-memory.service');
+const { memSearch, memSearchForUser, memInventory } = jest.requireMock('../memory/unified-memory.service');
 
 describe('rrfFuse', () => {
   const a = { id: 'a' }, b = { id: 'b' }, c = { id: 'c' };

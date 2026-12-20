@@ -84,7 +84,7 @@ jest.mock('./pending-durable', () => ({
 }));
 
 const mockReadConfirmPending: jest.Mock = jest.fn(async () => new Map());
-jest.mock('../../crossmodel/confirm-pending', () => ({
+jest.mock('../confirm-pending', () => ({
   readConfirmPendingForChats: (...a: any[]) => mockReadConfirmPending(...a),
 }));
 const mockResolveOwnerQuestions: jest.Mock = jest.fn(async () => ({ resolved: 1, ids: ['oq_1'] }));
@@ -109,7 +109,7 @@ jest.mock('./spend-cap.service', () => ({
 }));
 
 const mockLoadAttachment: jest.Mock = jest.fn(async () => null);
-jest.mock('../../crossmodel/upload.controller', () => ({
+jest.mock('../upload.controller', () => ({
   loadAttachment: (...a: any[]) => mockLoadAttachment(...a),
 }));
 

@@ -13,7 +13,7 @@ jest.mock('../../../config/database', () => ({
 }));
 
 const mockNotify = jest.fn(async (_userId: string, _event: unknown) => ({ sent: 1, pruned: 0, failed: 0 }));
-jest.mock('../../crossmodel/push/web-push.service', () => ({ __esModule: true, notifyWebPush: (u: string, e: unknown) => mockNotify(u, e) }));
+jest.mock('../push/web-push.service', () => ({ __esModule: true, notifyWebPush: (u: string, e: unknown) => mockNotify(u, e) }));
 
 import { registerPendingConfirmation } from './pending-confirmations';
 

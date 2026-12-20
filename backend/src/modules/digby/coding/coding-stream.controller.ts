@@ -52,8 +52,8 @@ import { consumeCapSkipNotice, restoreCapSkipNotice } from './schedule.service';
 import { machineFiringHeader } from '../chat-agent/machine-wake';
 import { getWorktreeTree, getWorktreeFile, getWorktreeRaw } from './worktree-files';
 import { withholdFromClient } from './reasoning-wire';
-import { resolveViewModeForRequest, type ViewMode } from '../../crossmodel/view/view-mode';
-import { minimalEvent } from '../../crossmodel/view/minimal-view';
+import { resolveViewModeForRequest, type ViewMode } from '../view/view-mode';
+import { minimalEvent } from '../view/minimal-view';
 
 /** The one busy message every start path rejects with (the 409 contract). */
 const BUSY_MESSAGE = 'A run is already in progress for this session. Wait for it to finish (or Stop it) before sending another message.';
@@ -71,7 +71,7 @@ const BUSY_MESSAGE = 'A run is already in progress for this session. Wait for it
  */
 async function autoResolveFlaggedOwnerDecision(sessionId: string, userId: string, questionId: string | null, answer: string): Promise<void> {
   try {
-    const { readConfirmPendingForChats } = await import('../../crossmodel/confirm-pending');
+    const { readConfirmPendingForChats } = await import('../confirm-pending');
     const entry = (await readConfirmPendingForChats([sessionId])).get(sessionId);
     if (!entry || entry.kind !== 'question') return;
     if (questionId && entry.id !== questionId) return; // a different live wait — not this decision
@@ -342,7 +342,7 @@ class CodingStreamController {
    * as ./schedule.service above).
    */
   private async resolveUploadIdsToFiles(uploadIds: string[], userId: string): Promise<SessionFilePayload[]> {
-    const { loadAttachment } = await import('../../crossmodel/upload.controller');
+    const { loadAttachment } = await import('../upload.controller');
     const files: SessionFilePayload[] = [];
     for (const id of uploadIds) {
       const a = await loadAttachment(id);
@@ -470,7 +470,7 @@ class CodingStreamController {
   /**
    * The session id for a stream request. The mounted route
    * (`/coding/sessions/:id/stream`) carries it as `:id`; the unified chat
-   * stream (`GET /api/crossmodel/stream?chatId=…`, no `:id` param) carries it
+   * stream (`GET /api/digby/stream?chatId=…`, no `:id` param) carries it
    * as `?chatId=`; a caller that already resolved the session (streamCapabilityRun)
    * passes it explicitly. Empty when none of those is present — the caller
    * answers 400, never a Prisma `findUnique({ where: { id: undefined } })` 500
@@ -565,7 +565,7 @@ class CodingStreamController {
    * whose chat carries the workspace SATELLITE (User Space §4 — THE ROUTING
    * RULE: the satellite, never folder capability alone, routes a send here;
    * the chat row never carries a mode marker). Entry point: the unified
-   * GET /chats/:id/stream endpoint (crossmodel.controller).
+   * GET /chats/:id/stream endpoint (digby.controller).
    *
    * The workspace satellite attaches LAZILY on the owner's message
    * (ensureChatWorkspaceState) — members get a read-only lookup and can only
@@ -638,7 +638,7 @@ class CodingStreamController {
     // 5's req.query is a re-parsing getter: the old `delete req.query.message`
     // silently no-ops and the attach re-queued the message → busy 409.)
     // The session id is passed EXPLICITLY: this entry is reached from the
-    // unified GET /api/crossmodel/stream (chatId in the query, no `:id` route
+    // unified GET /api/digby/stream (chatId in the query, no `:id` route
     // param) as well as from /chats/:id/stream — re-reading req.params.id here
     // was undefined on the former and 500'd after the run was queued (PE-01).
     return this.streamRunInner(req, res, (message.trim() || files.length) ? '' : undefined, session.id);
@@ -841,7 +841,7 @@ class CodingStreamController {
     // content heuristics: any text while a card is live answers it; the parked
     // agent gets the full text and can re-ask if it was off-topic.
     if (text.trim()) {
-      const { resolveParkedQuestionWithOwnerText } = await import('../../crossmodel/message-as-answer');
+      const { resolveParkedQuestionWithOwnerText } = await import('../message-as-answer');
       // The helper scopes owner-question resolution by owner — the session's
       // chat row carries it (coding sessions live on crossModelChat rows, P5-B).
       const chatUserId = await prisma.crossModelChat
@@ -1086,7 +1086,7 @@ class CodingStreamController {
    * path-escape guard, and git listing logic live in worktree-files.ts —
    * these are thin delegations so all coding HTTP handlers stay on this one
    * controller (mounted via the codingRun lazy wrapper in
-   * crossmodel.routes.ts).
+   * digby.routes.ts).
    */
   async worktreeTree(req: Request, res: Response) {
     return getWorktreeTree(req, res);

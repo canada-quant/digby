@@ -66,7 +66,7 @@ jest.mock('../../../config/database', () => ({
 // ticket 4ab93d8d: flagOwnerQuestion now fire-and-forget imports
 // ../telegram/telegram.service for the owner DM push — the real module pulls
 // config/redis → config/env (process.exit in workers), so mock the boundary.
-jest.mock('../../crossmodel/telegram/telegram.service', () => ({
+jest.mock('../telegram/telegram.service', () => ({
   __esModule: true,
   isConfigured: () => true,
   sendMessage: async () => {},
@@ -100,7 +100,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -198,12 +198,12 @@ const fb = {
   getFeedbackTicketById: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 // get_fleet_telemetry (2026-09-18) hands off to fleet/fleet-telemetry via a dynamic
 // import — mocked whole so this suite stays hermetic (the real module pulls
 // prisma + the infra-watch GitHub fetchers).
 const mockFleetTelemetry: jest.Mock = jest.fn(async () => ({ ok: true }));
-jest.mock('../../crossmodel/fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: (...a: any[]) => mockFleetTelemetry(...a) }));
+jest.mock('../fleet/fleet-telemetry', () => ({ __esModule: true, fleetTelemetry: (...a: any[]) => mockFleetTelemetry(...a) }));
 
 // supervisor-state.service — the get_fleet_telemetry SUPERVISOR EXCEPTION
 // (feedback b426a848) dynamic-imports isSupervisorChat to recognize a
@@ -220,7 +220,7 @@ jest.mock('./supervisor-state.service', () => ({ __esModule: true, ...supState }
 const closureEvidence = {
   verifyMachineCloseEvidence: jest.fn(async (): Promise<any> => ({ ok: true, auditNote: '[machine-close evidence: test]', verified: ['commitSha'] })),
 };
-jest.mock('../../crossmodel/feedback/closure-evidence', () => ({ __esModule: true, ...closureEvidence }));
+jest.mock('../feedback/closure-evidence', () => ({ __esModule: true, ...closureEvidence }));
 
 // fix-state — the merged ∧ deployed proof the done-bar gate runs (6665fff6).
 // Default fixLive:true so the pre-6665fff6 close tests keep their meaning;
@@ -230,7 +230,7 @@ const fixState = {
   parseClosureEvidenceNote: jest.fn(() => ({ commitSha: 'abc1234' })),
   resolveFixStateFromEvidence: jest.fn(async () => ({ fixLive: true, reason: 'commit abc1234 is an ancestor of origin/main ∧ deploy run 42 concluded success' })),
 };
-jest.mock('../../crossmodel/feedback/fix-state', () => ({ __esModule: true, ...fixState }));
+jest.mock('../feedback/fix-state', () => ({ __esModule: true, ...fixState }));
 
 // autonomy.service (fleet supervisor) under the consequential gate — mocked
 // (the real one pulls config/database + middleware/error-handler → config/env →
@@ -262,7 +262,7 @@ const uploadCtl = {
   loadAttachment: jest.fn(async (): Promise<any> => null),
   combineAttachments: jest.fn((atts: any[]) => atts[0]),
 };
-jest.mock('../../crossmodel/upload.controller', () => ({ __esModule: true, ...uploadCtl }));
+jest.mock('../upload.controller', () => ({ __esModule: true, ...uploadCtl }));
 
 import {
   PLATFORM_TOOL_SCHEMA, PLATFORM_TOOL_NAMES, PLATFORM_MUTATING_TOOLS, PLATFORM_ASK_ONLY_TOOLS,
@@ -1863,13 +1863,13 @@ describe('feedback tools (agent feedback loop)', () => {
       const { ctx } = makeCtx({ sessionId: 'cs-1', agentSurface: 'coding', projectId: 'proj-1' });
       fb.fileFeedbackTicket.mockResolvedValue({ deduped: false, ticket: { id: 't6', type: 'bug_report', title: 'T', priority: 0 } });
       const out = await executePlatformTool(ctx, 'file_feedback', {
-        ...DIGBY_ARGS, about: 'digby_platform', digbyEvidence: '  500s on Digby\'s own /api/crossmodel/upload from a plain non-project chat too.  ',
+        ...DIGBY_ARGS, about: 'digby_platform', digbyEvidence: '  500s on Digby\'s own /api/digby/upload from a plain non-project chat too.  ',
       });
       expect(out).toContain('t6');
       const call = fb.fileFeedbackTicket.mock.calls[0][0];
       expect(call.context).toMatchObject({
         about: 'digby_platform',
-        digbyEvidence: '500s on Digby\'s own /api/crossmodel/upload from a plain non-project chat too.', // trimmed
+        digbyEvidence: '500s on Digby\'s own /api/digby/upload from a plain non-project chat too.', // trimmed
         codingSessionId: 'cs-1',
       });
     });

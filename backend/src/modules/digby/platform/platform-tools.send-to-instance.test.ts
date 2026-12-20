@@ -28,7 +28,7 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 // tools.ts transitively imports plan.service → context-store → DB/env (process.exit).
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -94,7 +94,7 @@ const fb = {
   updateFeedbackTicket: jest.fn(),
   isAdminUser: jest.fn(),
 };
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({ __esModule: true, ...fb }));
+jest.mock('../feedback/feedback.service', () => ({ __esModule: true, ...fb }));
 
 // autonomy.service under the gate — mocked (the real one pulls prisma chains).
 const autonomySvc = {
@@ -229,7 +229,7 @@ describe('relay call shape + depth propagation', () => {
     await executePlatformTool(ctx, 'send_to_instance', ARGS);
     expect(mockDepthForChat).not.toHaveBeenCalled();
     expect(mockAxiosPost).toHaveBeenCalledWith(
-      'http://127.0.0.1:4100/api/crossmodel/instances/inst-1/chats/chat-9/messages',
+      'http://127.0.0.1:4100/api/digby/instances/inst-1/chats/chat-9/messages',
       { message: 'hello edge', sourceLabel: 'cloud instance "home-lab"', depth: 0 },
       { headers: { Authorization: 'Bearer signed-60s-jwt' }, timeout: 10_000 },
     );

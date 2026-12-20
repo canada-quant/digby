@@ -1,7 +1,7 @@
 /**
  * Platform unification (P3) — the external platform REST API.
  *
- * Mounted at /api/crossmodel/platform (app.ts). Thin transport over
+ * Mounted at /api/digby/platform (app.ts). Thin transport over
  * platform.service.ts — the SAME service the in-loop agent platform tools
  * (platform-tools.ts) call, so a curl script and a model inside a run get
  * identical behavior and identical permissions (owner/member authz + Activity
@@ -19,7 +19,7 @@
  * token minting and code:run routes (rejectChild, same as the coding surface).
  *
  * Rate limit: 300 req/min per userId (platformRateLimit below), on top of the
- * global /api/crossmodel stream limiter in app.ts.
+ * global /api/digby stream limiter in app.ts.
  */
 
 import { Router, Response } from 'express';
@@ -44,7 +44,7 @@ import {
 } from '../../../middleware/agent-auth';
 import * as platform from './platform.service';
 import codeCliRoutes from '../coding/code-cli.routes';
-import crossModelService from '../../crossmodel/crossmodel.service';
+import digbyService from '../digby.service';
 import {
   platformListChatsSchema,
   platformCreateChatSchema,
@@ -383,7 +383,7 @@ router.delete('/schedules/:id', requireScope('schedules:write'), validate(platfo
 // services). The fleet services are loaded via DYNAMIC import — the same
 // import-graph discipline as platform-tools.ts (they pull config/database →
 // config/env, and hooks.service is dynamic-import-only BY DESIGN so a static
-// edge into it can never cycle through crossmodel.service). Scopes mirror the
+// edge into it can never cycle through digby.service). Scopes mirror the
 // resource: goals/todos are folder-scoped, hooks + autonomy chat-scoped. There
 // is deliberately NO delete for goals/todos — archive status instead (design
 // §5); hooks unsubscribe via DELETE.
@@ -527,7 +527,7 @@ router.delete('/hooks/:id', requireScope('chats:write'), validate(platformChatId
 // Any caller with read access to the chat may read it; writes stay owner-only.
 router.get('/chats/:id/autonomy', requireScope('chats:read'), validate(platformChatIdSchema), handle(async (req, res) => {
   const chatId = req.params.id;
-  const { access, exists } = await crossModelService.getChatAccess(chatId, uid(req));
+  const { access, exists } = await digbyService.getChatAccess(chatId, uid(req));
   if (!exists || access === 'none') throw new AppError(404, 'Chat not found');
   const { getChatAutonomy } = await import('./autonomy.service');
   const grant = await getChatAutonomy(chatId);

@@ -31,7 +31,7 @@ jest.mock('../../../middleware/error-handler', () => ({
 }));
 
 const mockInvalidate: jest.Mock = jest.fn(async () => undefined);
-jest.mock('../../crossmodel/langgraph/integration-status-cache', () => ({
+jest.mock('../langgraph/integration-status-cache', () => ({
   invalidateIntegrationStatusCache: (...a: any[]) => mockInvalidate(...a),
 }));
 
@@ -44,7 +44,7 @@ jest.mock('./credentials.service', () => ({
 }));
 
 jest.mock('../platform/platform.service', () => ({}));
-jest.mock('../../crossmodel/github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
+jest.mock('../github/token-manager', () => ({ getAllValidTokens: jest.fn(), getValidToken: jest.fn() }));
 jest.mock('./workspace.service', () => ({
   removeWorktree: jest.fn(), removeSessionEnv: jest.fn(), git: jest.fn(), worktreePath: jest.fn(),
 }));
@@ -59,7 +59,7 @@ jest.mock('./coding-data.service', () => ({
 jest.mock('./coding-retrieval.service', () => ({ clearSessionMemory: jest.fn() }));
 jest.mock('./usage-store', () => ({ loadSessionUsage: jest.fn() }));
 jest.mock('./schedule.service', () => ({ getScheduleHealth: jest.fn() }));
-jest.mock('../../crossmodel/memory/context-store', () => ({ storeGet: jest.fn() }));
+jest.mock('../memory/context-store', () => ({ storeGet: jest.fn() }));
 jest.mock('./container.service', () => ({ stopSessionContainer: jest.fn(), removeSandboxHome: jest.fn() }));
 jest.mock('axios', () => ({ __esModule: true, default: { get: jest.fn(), post: jest.fn() } }));
 

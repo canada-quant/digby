@@ -142,23 +142,23 @@ jest.mock('../coding/deliverable-handoff', () => ({
   ...jest.requireActual('../coding/deliverable-handoff'),
   latestDeliverableHandoff: (...a: any[]) => mockLatestHandoff(...a),
 }));
-jest.mock('../../crossmodel/mcp-search', () => ({
+jest.mock('../mcp-search', () => ({
   searchWithBrightData: jest.fn(async () => ''),
   SEARCH_UNAVAILABLE_NOTE: '[search unavailable]',
 }));
-jest.mock('../../crossmodel/langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
+jest.mock('../langgraph/memory.graph', () => ({ updateContextAsync: jest.fn() }));
 // Ghost mode (owner 2026-10-22): the designation lives in the context store —
 // mocked at the same boundary the service test uses, with a controllable
 // helper so each case can set/clear it.
 const ghostStore: Record<string, any> = {};
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => ghostStore[`${ns.join(':')}/${key}`] ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { ghostStore[`${ns.join(':')}/${key}`] = value; }),
 }));
-jest.mock('../../crossmodel/model-endpoints/model-catalog', () => ({
+jest.mock('../model-endpoints/model-catalog', () => ({
   __esModule: true,
-  ...jest.requireActual('../../crossmodel/model-endpoints/model-catalog'),
+  ...jest.requireActual('../model-endpoints/model-catalog'),
   listChatModelCatalog: jest.fn(async () => [
     // A minimal catalog: the built-ins + the homelab ghost designation target.
     { spec: 'homelab:abliterated-llama-70b', name: 'Abliterated Llama 70B', source: 'registry', family: 'other', tier: 'standard', vision: false, contextChars: null, maxTools: null, priceIn: null, priceOut: null, frontier: false, autoEligible: true, servable: true, thinkingOff: false },
@@ -184,11 +184,11 @@ jest.mock('./checker-route-gate', () => ({
   ...jest.requireActual('./checker-route-gate'),
   recordCheckerRouteOutcome: (...a: any[]) => mockRecordCheckerOutcome(...a),
 }));
-jest.mock('../../crossmodel/context.service', () => ({
+jest.mock('../context.service', () => ({
   __esModule: true,
   default: { saveToSessionHistory: jest.fn(async () => {}) },
 }));
-jest.mock('../../crossmodel/integrations/moonshot.integration', () => ({
+jest.mock('../integrations/moonshot.integration', () => ({
   __esModule: true,
   default: {
     generateTitle: jest.fn(async () => 'A Generated Title'),
@@ -282,7 +282,7 @@ jest.mock('../coding/run-evidence-guard', () => ({
 // mocked at the boundary (the real module pulls prisma/redis/utility-llm; the
 // generator's own lock/garbage gates are pinned in its own suite).
 const mockGenerateOwnerBriefing = jest.fn(async (..._a: any[]): Promise<boolean> => true);
-jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
+jest.mock('../fleet/owner-briefing.service', () => ({
   __esModule: true,
   OWNER_BRIEFING_KIND: 'owner_briefing',
   generateOwnerBriefing: (...a: any[]) => mockGenerateOwnerBriefing(...a),
@@ -291,7 +291,7 @@ jest.mock('../../crossmodel/fleet/owner-briefing.service', () => ({
 // Shared vision hop (owner 2026-09-03): text-only ensemble peers get ONE
 // glm-5.3-flash image description — mocked so no network hop ever fires.
 const mockDescribeImage = jest.fn(async (..._a: any[]) => 'a described image');
-jest.mock('../../crossmodel/image-describe', () => ({
+jest.mock('../image-describe', () => ({
   __esModule: true,
   describeImageWithVision: (...a: any[]) => mockDescribeImage(...a),
   VISION_UTILITY_MODEL: 'glm-5.3-flash',
@@ -342,7 +342,7 @@ jest.mock('../platform/hooks.service', () => ({
 // Deferred-action receipts (remediation P2 spark G8): the supervisor machine-
 // wake finalize dynamically imports coding/schedule.service to auto-arm a
 // one-shot follow-up — mocked at the boundary (the real module's dynamic
-// autonomy.service chain reaches crossmodel.service, far too heavy here).
+// autonomy.service chain reaches digby.service, far too heavy here).
 const mockCreateSchedule: jest.Mock = jest.fn(async (input: any) => ({
   ok: true,
   schedule: { id: 'sched-deferred-1234', kind: input?.kind, prompt: input?.prompt },
@@ -394,8 +394,8 @@ jest.mock('./chat-context', () => ({
 // CHAT-11 assistants: the per-run loader is stubbed (default: the chat carries
 // no assistant); the model resolver and the instance model policy run for real.
 const mockLoadAssistantForRun: jest.Mock = jest.fn(async () => ({ ok: false, reason: 'none' }));
-jest.mock('../../crossmodel/assistants/assistant-runtime', () => ({
-  ...jest.requireActual('../../crossmodel/assistants/assistant-runtime'),
+jest.mock('../assistants/assistant-runtime', () => ({
+  ...jest.requireActual('../assistants/assistant-runtime'),
   loadAssistantForRun: (...a: any[]) => mockLoadAssistantForRun(...a),
 }));
 
@@ -403,7 +403,7 @@ jest.mock('../../crossmodel/assistants/assistant-runtime', () => ({
 // the chat belongs to no agent, nothing is held).
 const mockLoadNamedAgentForRun: jest.Mock = jest.fn(async () => null);
 const mockNamedAgentRunBlocked: jest.Mock = jest.fn(async () => null);
-jest.mock('../../crossmodel/named-agents/named-agent-runtime', () => ({
+jest.mock('../named-agents/named-agent-runtime', () => ({
   loadNamedAgentForRun: (...a: any[]) => mockLoadNamedAgentForRun(...a),
   namedAgentRunBlocked: (...a: any[]) => mockNamedAgentRunBlocked(...a),
 }));
@@ -415,13 +415,13 @@ import {
 } from './chat-agent.service';
 import { runCodingAgent, runChatWorker } from '../coding/agent';
 import { isRunActive, subscribeRun, getRunMeta } from '../coding/live-runs';
-import { clearGhostEndpointCache } from '../../crossmodel/model-endpoints/ghost-endpoint.service';
-import { clearRegistryModelCache } from '../../crossmodel/model-endpoints/model-endpoints.service';
-import moonshotIntegration from '../../crossmodel/integrations/moonshot.integration';
+import { clearGhostEndpointCache } from '../model-endpoints/ghost-endpoint.service';
+import { clearRegistryModelCache } from '../model-endpoints/model-endpoints.service';
+import moonshotIntegration from '../integrations/moonshot.integration';
 import { buildChatQueryContext } from './chat-context';
-import { searchWithBrightData } from '../../crossmodel/mcp-search';
+import { searchWithBrightData } from '../mcp-search';
 import logger from '../../../utils/logger';
-import { redactGuardChrome } from '../../crossmodel/guard-chrome-redact';
+import { redactGuardChrome } from '../guard-chrome-redact';
 
 import { markRetiring as markRetiringForTest, __resetRetiringForTests } from '../coding/retiring';
 
@@ -6282,7 +6282,7 @@ describe('CHAT-11 — a chat started with an assistant', () => {
 
 describe('SUP-2 — a named agent\'s home conversation runs WITH the agent', () => {
   const agentMock = runCodingAgent as jest.Mock;
-  const { updateContextAsync } = jest.requireMock('../../crossmodel/langgraph/memory.graph') as { updateContextAsync: jest.Mock };
+  const { updateContextAsync } = jest.requireMock('../langgraph/memory.graph') as { updateContextAsync: jest.Mock };
   const namedAgent = (over: Record<string, unknown> = {}) => ({
     id: 'ag-1', namedAgentId: 'ag-1', name: 'Inbox triage', emoji: '📬', instructions: 'Label and summarise new email.',
     knowledgeDocumentIds: [], ownerId: 'u1', toolGroups: ['connector_google', 'memory'], model: null, viewerIsOwner: true,
@@ -6948,7 +6948,7 @@ describe('turn continuation (2026-09-28)', () => {
   });
 
   it('CT-2 (b) / E17: the hand-off ALREADY posted this session\'s result on the chat ⇒ the finalize persists NO running card on the newer answer row (the done card never regresses)', async () => {
-    mockLatestHandoff.mockResolvedValueOnce({ runId: 'run-child-1', sessionId: 'sess-deck-1', targetChatId: 'chat-spawn-7', parentChatId: 'chat-spawn-7', postedAt: new Date().toISOString(), resultMessageId: 'result-row-1', artifacts: [{ name: 'deck.pdf', kind: 'file', bytes: 10, url: '/api/crossmodel/files/f1/download' }], files: 1, prs: 0, canvases: 0, bytes: 10, skippedTooLarge: 0, truncated: 0 });
+    mockLatestHandoff.mockResolvedValueOnce({ runId: 'run-child-1', sessionId: 'sess-deck-1', targetChatId: 'chat-spawn-7', parentChatId: 'chat-spawn-7', postedAt: new Date().toISOString(), resultMessageId: 'result-row-1', artifacts: [{ name: 'deck.pdf', kind: 'file', bytes: 10, url: '/api/digby/files/f1/download' }], files: 1, prs: 0, canvases: 0, bytes: 10, skippedTooLarge: 0, truncated: 0 });
     (runCodingAgent as jest.Mock).mockResolvedValueOnce({ finalText: SPAWN_ANSWER, parts: spawnParts(), receipts: [{ ok: true }] });
     const events = await runAndCollect({ userId: 'u1', chatId: 'chat-spawn-7', sessionId: null, message: 'build me the deck', mode: 'single_thinking', messageOrigin: 'user', userTurnAt: new Date() });
     expect(mockLatestHandoff).toHaveBeenCalledWith('sess-deck-1');
@@ -7043,7 +7043,7 @@ describe('build 2026-10-08 Q-3 — machine-wake clock package at the seam', () =
 
 // ── 2026-10-20: a plain user-space chat neither reads nor writes the hidden space's project memory ──
 describe('user-space chat isolation — the flag from the context reaches the tool loop and the memory pipeline', () => {
-  const { updateContextAsync } = jest.requireMock('../../crossmodel/langgraph/memory.graph') as { updateContextAsync: jest.Mock };
+  const { updateContextAsync } = jest.requireMock('../langgraph/memory.graph') as { updateContextAsync: jest.Mock };
   const buildCtx = buildChatQueryContext as jest.Mock;
   const CTX = { queryMessage: 'the question', systemContext: '', conversationHistory: [{ role: 'user', content: 'earlier' }] as any[], projectId: 'userspace' };
   afterEach(() => { buildCtx.mockResolvedValue({ ...CTX, projectId: null }); });
@@ -8303,7 +8303,7 @@ describe('ghost mode routing + privacy (owner 2026-10-22)', () => {
   const workerMock = runChatWorker as jest.Mock;
   const agentMock = runCodingAgent as jest.Mock;
   const genTitle = moonshotIntegration.generateTitle as jest.Mock;
-  const updateContext = jest.requireMock('../../crossmodel/langgraph/memory.graph').updateContextAsync as jest.Mock;
+  const updateContext = jest.requireMock('../langgraph/memory.graph').updateContextAsync as jest.Mock;
 
   beforeEach(() => {
     workerMock.mockReset(); agentMock.mockReset(); genTitle.mockReset(); updateContext.mockReset();
@@ -8648,7 +8648,7 @@ describe('ghost mode privacy hardening (review B1–B6)', () => {
   it('B5: a ghost run with images never calls the cloud image describer — the peers get the honest ghost note', async () => {
     setGhostDesignationForTests('homelab:abliterated-llama-70b');
     const describeSpy = jest.fn();
-    jest.doMock('../../crossmodel/image-describe', () => ({ describeImageWithVision: describeSpy }));
+    jest.doMock('../image-describe', () => ({ describeImageWithVision: describeSpy }));
     const key = await startDetachedChatRun({ ...BASE, mode: 'thinking', userId: 'u1', chatId: 'chat-ghost-img', sessionId: null, userImages: [{ name: 'x.png', mediaType: 'image/png', data: Buffer.from('fake').toString('base64') }] });
     await waitFor(() => !isRunActive(key!));
     await new Promise(r => setTimeout(r, 50));

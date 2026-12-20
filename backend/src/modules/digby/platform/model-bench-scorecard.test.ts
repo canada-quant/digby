@@ -1,5 +1,5 @@
 const mockStoreGet = jest.fn(async (..._a: any[]): Promise<unknown> => null);
-jest.mock('../../crossmodel/memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
+jest.mock('../memory/context-store', () => ({ __esModule: true, storeGet: (...a: any[]) => mockStoreGet(...a) }));
 
 import {
   MODEL_BENCH_STORE_KEY, MODEL_BENCH_STORE_NS, MODEL_BENCH_MAX_RUNS, ModelBenchRow, ModelBenchScorecard,

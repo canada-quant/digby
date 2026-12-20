@@ -31,19 +31,19 @@ jest.mock('../../../config/redis', () => ({
   __esModule: true,
   default: { set: jest.fn(), get: jest.fn(), del: jest.fn(), publish: jest.fn() },
 }));
-jest.mock('../../crossmodel/github/github-mcp', () => ({ searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn() }));
-jest.mock('../../crossmodel/google/google-mcp', () => ({
+jest.mock('../github/github-mcp', () => ({ searchCode: jest.fn(), listIssues: jest.fn(), getIssue: jest.fn(), listPullRequests: jest.fn() }));
+jest.mock('../google/google-mcp', () => ({
   resolveGoogleAccount: jest.fn(), getGmailMessages: jest.fn(), getGmailMessage: jest.fn(),
   getGmailAttachment: jest.fn(), getCalendarEvents: jest.fn(), listDriveFiles: jest.fn(),
   getDocContent: jest.fn(), getSheetData: jest.fn(),
 }));
-jest.mock('../../crossmodel/slack/slack-mcp', () => ({ searchMessages: jest.fn(), listChannels: jest.fn(), getChannelHistory: jest.fn() }));
-jest.mock('../../crossmodel/asana/asana-mcp', () => ({ searchTasks: jest.fn(), listMyTasks: jest.fn(), listProjects: jest.fn() }));
-jest.mock('../../crossmodel/x/x-mcp', () => ({ search: jest.fn(), getUserProfile: jest.fn(), getTrends: jest.fn() }));
-jest.mock('../../crossmodel/xero/xero-mcp', () => ({ getOrganisation: jest.fn(), getContacts: jest.fn(), getInvoices: jest.fn() }));
-jest.mock('../../crossmodel/plaid/plaid-mcp', () => ({ getAccounts: jest.fn(), getBalances: jest.fn(), getTransactions: jest.fn() }));
-jest.mock('../../crossmodel/imessage/imessage.service', () => ({ getPrimaryAgent: jest.fn(), isOnline: jest.fn() }));
-jest.mock('../../crossmodel/imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
+jest.mock('../slack/slack-mcp', () => ({ searchMessages: jest.fn(), listChannels: jest.fn(), getChannelHistory: jest.fn() }));
+jest.mock('../asana/asana-mcp', () => ({ searchTasks: jest.fn(), listMyTasks: jest.fn(), listProjects: jest.fn() }));
+jest.mock('../x/x-mcp', () => ({ search: jest.fn(), getUserProfile: jest.fn(), getTrends: jest.fn() }));
+jest.mock('../xero/xero-mcp', () => ({ getOrganisation: jest.fn(), getContacts: jest.fn(), getInvoices: jest.fn() }));
+jest.mock('../plaid/plaid-mcp', () => ({ getAccounts: jest.fn(), getBalances: jest.fn(), getTransactions: jest.fn() }));
+jest.mock('../imessage/imessage.service', () => ({ getPrimaryAgent: jest.fn(), isOnline: jest.fn() }));
+jest.mock('../imessage/agent-link', () => ({ agentBroker: { dispatch: jest.fn() } }));
 
 const mockRunModelTurn: jest.Mock = jest.fn();
 jest.mock('./coding-model', () => {
@@ -56,7 +56,7 @@ jest.mock('./tools', () => {
   return { ...actual, executeCodingTool: (...a: any[]) => mockExecuteCodingTool(...a) };
 });
 const _store = new Map<string, any>();
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async (ns: string[], key: string) => _store.get(ns.join('/') + '::' + key) ?? null),
   storePut: jest.fn(async (ns: string[], key: string, value: any) => { _store.set(ns.join('/') + '::' + key, value); }),
@@ -76,7 +76,7 @@ jest.mock('./scaffolding.service', () => ({
 jest.mock('./container.service', () => ({ __esModule: true, ensureSessionContainer: jest.fn(async () => false), execInContainer: jest.fn(), isContainerMode: jest.fn(() => false) }));
 jest.mock('./session-credentials', () => ({ __esModule: true, gatherSessionCredentialEnv: jest.fn(async () => ({})), credentialEnvNote: jest.fn(() => '') }));
 jest.mock('./code-index.service', () => ({ __esModule: true, kickCodeIndexSync: jest.fn(), buildCodeMatchesBlock: jest.fn(async () => '') }));
-jest.mock('../../crossmodel/github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
+jest.mock('../github/token-manager', () => ({ __esModule: true, getValidToken: jest.fn(async () => null) }));
 jest.mock('./datetime-context', () => ({
   __esModule: true,
   loadUserTimezone: jest.fn(async () => 'UTC'),
@@ -97,20 +97,20 @@ jest.mock('./plan.service', () => ({ __esModule: true, ...(jest.requireActual('.
 
 // The storage reads / writes on the skills path (everything else runs for real).
 const mockUserSkillIndex: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/skills/user-skills.service', () => ({
+jest.mock('../skills/user-skills.service', () => ({
   __esModule: true,
   userSkillIndexForRun: (...a: any[]) => mockUserSkillIndex(...a),
   userSkillBodyForRun: jest.fn(async () => null),
   createUserSkill: jest.fn(),
 }));
-jest.mock('../../crossmodel/skills/skill-registry.service', () => ({
+jest.mock('../skills/skill-registry.service', () => ({
   __esModule: true,
   registrySkillIndexForRun: jest.fn(async () => ({ entries: [], refused: [] })),
   registrySkillBodyForRun: jest.fn(),
 }));
 const mockCreateSuggestion: jest.Mock = jest.fn();
-jest.mock('../../crossmodel/skills/skill-suggestions.service', () => {
-  const actual = jest.requireActual('../../crossmodel/skills/skill-suggestions.service');
+jest.mock('../skills/skill-suggestions.service', () => {
+  const actual = jest.requireActual('../skills/skill-suggestions.service');
   return { ...actual, createSuggestionFromRun: (...a: any[]) => mockCreateSuggestion(...a) };
 });
 

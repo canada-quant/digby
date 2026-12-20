@@ -26,7 +26,7 @@
  * The fix carries the cross-process busy truth (`isChatBusy`, the same helper
  * `listChats` ships as `running`) on the chat GET the view already makes, and
  * attaches from it. Backend coverage for the DTO field lives in
- * `backend/src/modules/crossmodel/crossmodel.service.test.ts`
+ * `backend/src/modules/digby/digby.service.test.ts`
  * ("getChatById — live run truth"); this file pins the VIEW wiring, which is
  * what silently regresses.
  *

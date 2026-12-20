@@ -26,11 +26,11 @@ jest.mock('../../../middleware/agent-auth', () => ({
   __esModule: true,
   AGENT_TOKEN_SCOPES: ['chats:read', 'chats:write', 'folders:read', 'folders:write', 'schedules:write', 'code:run'] as const,
 }));
-jest.mock('../../crossmodel/feedback/feedback.service', () => ({
+jest.mock('../feedback/feedback.service', () => ({
   __esModule: true,
   FEEDBACK_TYPES: ['feature_request', 'bug_report', 'general_feedback', 'mishap', 'enhancement', 'research_idea'],
 }));
-jest.mock('../../crossmodel/memory/context-store', () => ({
+jest.mock('../memory/context-store', () => ({
   __esModule: true,
   storeGet: jest.fn(async () => null),
   storePut: jest.fn(async () => {}),
@@ -127,15 +127,15 @@ describe("search_code_semantic on an ungrouped chat (projectId 'chat')", () => {
       { id: 'proj-platform', name: 'crossmodel', repoUrl: 'https://github.com/example-org/crossmodel.git' },
     ]);
     mockReadState.mockImplementation(async (id: string) => (id === 'proj-platform'
-      ? { files: { 'frontend/app/crossmodel/GhostToggle.tsx': 'h' }, lastSyncAt: new Date(Date.now() - 5.5 * 60_000).toISOString(), indexedSha: SHA, branch: 'main' }
+      ? { files: { 'frontend/app/digby/GhostToggle.tsx': 'h' }, lastSyncAt: new Date(Date.now() - 5.5 * 60_000).toISOString(), indexedSha: SHA, branch: 'main' }
       : null));
-    mockSearch.mockResolvedValue([{ ref: 'frontend/app/crossmodel/GhostToggle.tsx', content: 'export function GhostToggle() {}' }]);
+    mockSearch.mockResolvedValue([{ ref: 'frontend/app/digby/GhostToggle.tsx', content: 'export function GhostToggle() {}' }]);
     const out = await executeCodingTool(mkCtx({ projectId: 'chat', agentSurface: 'chat' }), 'search_code_semantic', { query: 'composer ghost toggle' });
     expect(mockFindMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ userId: 'owner-1', archivedAt: null }) }));
     expect(mockSearch).toHaveBeenCalledWith('proj-platform', 'composer ghost toggle', 8);
     expect(out).toContain('platform repository\'s code index — project "crossmodel"');
     expect(out).toContain('index of main@abcdef0, synced 5m ago');
-    expect(out).toContain('[1] frontend/app/crossmodel/GhostToggle.tsx');
+    expect(out).toContain('[1] frontend/app/digby/GhostToggle.tsx');
   });
 
   it('an ungrouped chat filed in the hidden personal workspace (projectMemoryIsolated) is the same no-index scope', async () => {
