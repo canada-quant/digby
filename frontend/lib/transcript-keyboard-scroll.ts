@@ -175,6 +175,7 @@ export function nextTranscriptScrollTop(
 export function useTranscriptKeyboardScroll(
   scrollerRef: RefObject<HTMLElement | null>,
   composerTextareaRef: RefObject<HTMLTextAreaElement | null>,
+  onUserMove?: (move: TranscriptKeyboardScroll) => void,
 ): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -205,9 +206,10 @@ export function useTranscriptKeyboardScroll(
       });
       if (!move) return;
       e.preventDefault();
+      onUserMove?.(move);
       scroller.scrollTop = nextTranscriptScrollTop(scroller, move);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [scrollerRef, composerTextareaRef]);
+  }, [scrollerRef, composerTextareaRef, onUserMove]);
 }

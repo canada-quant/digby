@@ -26,8 +26,8 @@ import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { useBranding } from '@/app/branding/BrandingProvider';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
 import { formatMessageTime } from '@/lib/format-message-time';
-import { decideTranscriptPin, followTarget, NEAR_BOTTOM_PX, turnAnchorIndex } from '@/lib/transcript-pin';
-import { useTranscriptKeyboardScroll } from '@/lib/transcript-keyboard-scroll';
+import { decideCappedTurnScroll, decideTranscriptPin, followTarget, isScrollbarPointerDown, isTempTurnKey, isTurnAnchorReleased, markProgrammaticScroll, NEAR_BOTTOM_PX, PROGRAMMATIC_SCROLL_WINDOW_MS, readLayoutOffset, shouldHoldCappedTurnAnchor, turnAnchorIndex, turnStageSpacerHeight, unpinOnUserUpwardIntent, USER_DOWN_GESTURE_WINDOW_MS, type TurnAnchorRelease } from '@/lib/transcript-pin';
+import { useTranscriptKeyboardScroll, type TranscriptKeyboardScroll } from '@/lib/transcript-keyboard-scroll';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { routeSend, classifySteerFailure } from '@/lib/composer-guard';
 import { drainAction, isProvisionQueueId, loadProvisionQueue, makeQueued, mergeIntoInitial, mergeQueued, saveProvisionQueue, PROVISION_QUEUE_CAPTION, type ProvisionQueued } from '@/lib/provision-queue';
@@ -598,7 +598,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const transcriptContentRef = useRef<HTMLDivElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  useTranscriptKeyboardScroll(scrollRef, composerTextareaRef);
+  useTranscriptKeyboardScroll(scrollRef, composerTextareaRef, useCallback((move: TranscriptKeyboardScroll) => {
+    if (move.direction === 'up') handleUpwardScrollIntentRef.current();
+    else downGestureUntilRef.current = Date.now() + USER_DOWN_GESTURE_WINDOW_MS;
+  }, []));
 
   // ── Inline task card (cohesive chat, 2026-09-28 — lib/task-card.ts) ────────
   // The card's actions: "Open result" scrolls to the assistant row the result
@@ -688,16 +691,24 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // have to scroll all the way up to the beginning of the response"). While
   // pinned, the view follows new content only until the newest turn's start
   // reaches the top (lib/transcript-pin followTarget), so a reply is read from
-  // its first line. capOffKeyRef = the anchor row the reader opted back into
-  // full follow for (scrolled to the bottom by hand / Jump to latest / the
-  // chat-open landing); capTopRef = the stop line last applied (null = none).
-  const capOffKeyRef = useRef<string | null>(null);
+  // its first line. capReleaseRef = the turn anchor the reader opted back into
+  // full follow for (explicit downward scroll to bottom / Jump to latest);
+  // capTopRef = the stop line last applied (null = none).
+  const capReleaseRef = useRef<TurnAnchorRelease | null>(null);
   const capTopRef = useRef<number | null>(null);
+  const capAnchorRef = useRef<TurnAnchorRelease | null>(null);
+  const turnSpacerRef = useRef<HTMLDivElement | null>(null);
+  const stageActiveTurnRef = useRef(false);
   const followLatestRef = useRef<() => void>(() => {});
-  /** When the reader last sent (ms) — a new chat's first send switches chats,
-   *  and that landing must not release the anchor of the turn just sent. */
+  const readTurnAnchorRef = useRef<() => { key: string; role: string; top: number; height: number; index: number } | null>(() => null);
+  const handleUpwardScrollIntentRef = useRef<() => void>(() => {});
+  const downGestureUntilRef = useRef(0);
+  const scrollbarDraggingRef = useRef(false);
+  /** When the reader last sent (ms). */
   const sentAtRef = useRef(0);
   const lastScrollTopRef = useRef(0);
+  const lastClientHeightRef = useRef<number | undefined>(undefined);
+  const programmaticScrollUntilRef = useRef(0);
   /** lib/transcript-pin gesture window — see onTranscriptScroll. */
   const upGestureUntilRef = useRef(0);
   const [showJumpToEnd, setShowJumpToEnd] = useState(false);
@@ -1996,7 +2007,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     setPlainLoaded(false);
     setLoadingEarlier(false);
     prependScrollRef.current = null;
-    pinnedRef.current = true; capTopRef.current = null; setShowJumpToEnd(false);
+    pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = false;
+    if (turnSpacerRef.current) turnSpacerRef.current.style.height = '0px';
+    lastScrollTopRef.current = 0; lastClientHeightRef.current = undefined; upGestureUntilRef.current = 0; downGestureUntilRef.current = 0; scrollbarDraggingRef.current = false; programmaticScrollUntilRef.current = 0;
+    setShowJumpToEnd(false);
     initialAnchorRef.current = true; // anchor pre-paint when the messages land
     replayActiveRef.current = false; // drop replay-gate state from the previous chat
     if (replayTimerRef.current) { clearTimeout(replayTimerRef.current); replayTimerRef.current = null; }
@@ -2409,7 +2423,51 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // let content pile up unscrolled, then SNAP on the next text delta.
   // The newest turn's anchor row in scroller coordinates (rows carry
   // data-row-role; lib/transcript-pin turnAnchorIndex picks the row).
-  const readTurnAnchor = useCallback((): { key: string; top: number; height: number } | null => {
+  const programmaticScrollTo = useCallback((el: HTMLElement, top: number, opts?: { pinned?: boolean }) => {
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    const clamped = Math.max(0, Math.min(top, maxScroll));
+    const nextPin = markProgrammaticScroll(
+      {
+        pinned: pinnedRef.current,
+        lastTop: lastScrollTopRef.current,
+        upGestureUntil: upGestureUntilRef.current,
+        lastClientHeight: lastClientHeightRef.current,
+        programmaticUntil: programmaticScrollUntilRef.current,
+      },
+      clamped,
+      Date.now(),
+      { pinned: opts?.pinned, clientHeight: el.clientHeight },
+    );
+    pinnedRef.current = nextPin.pinned;
+    lastScrollTopRef.current = nextPin.lastTop;
+    upGestureUntilRef.current = nextPin.upGestureUntil;
+    lastClientHeightRef.current = nextPin.lastClientHeight;
+    programmaticScrollUntilRef.current = nextPin.programmaticUntil ?? 0;
+    el.scrollTo({ top: clamped });
+  }, []);
+
+  const syncTurnSpacer = useCallback((el: HTMLElement, anchor: { top: number; height: number } | null) => {
+    const spacer = turnSpacerRef.current;
+    if (!spacer) return;
+    if (!stageActiveTurnRef.current || !anchor) {
+      if (spacer.style.height !== '0px' && spacer.style.height !== '') spacer.style.height = '0px';
+      return;
+    }
+    const currentSpacer = spacer.offsetHeight || 0;
+    const contentWithout = Math.max(0, el.scrollHeight - currentSpacer);
+    const next = turnStageSpacerHeight({
+      clientHeight: el.clientHeight,
+      anchorTop: anchor.top,
+      anchorHeight: anchor.height,
+      contentHeightWithoutSpacer: contentWithout,
+      active: stageActiveTurnRef.current,
+    });
+    if (next <= 0) stageActiveTurnRef.current = false;
+    const px = `${next}px`;
+    if (spacer.style.height !== px) spacer.style.height = px;
+  }, []);
+
+  const readTurnAnchor = useCallback((): { key: string; role: string; top: number; height: number; index: number } | null => {
     const scroller = scrollRef.current;
     const content = transcriptContentRef.current;
     if (!scroller || !content) return null;
@@ -2417,29 +2475,45 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     const i = turnAnchorIndex(rows.map(r => r.dataset.rowRole || ''));
     if (i < 0) return null;
     const row = rows[i];
-    const sr = scroller.getBoundingClientRect();
-    const rr = row.getBoundingClientRect();
-    return { key: row.dataset.msgId || `row-${i}`, top: rr.top - sr.top + scroller.scrollTop, height: rr.height };
+    const box = readLayoutOffset(scroller, row);
+    return { key: row.dataset.msgId || `row-${i}`, role: row.dataset.rowRole || '', top: box.top, height: box.height, index: i };
   }, []);
+  readTurnAnchorRef.current = readTurnAnchor;
   // Pinned follow: down to the bottom, or — for a turn that arrived while the
-  // reader watched — down to that turn's start and no further. Never scrolls
-  // UP (a reader is never yanked back), so the stop line holds when the reply
-  // keeps growing and when the run completes.
+  // reader watched — down to that turn's start and no further. Once parked at
+  // the turn's start line, NEVER re-scroll on resize or growth below (and never
+  // let a later background assistant post yank a reader away mid-read).
   const followLatest = useCallback(() => {
     const el = scrollRef.current;
     if (!el || replayActiveRef.current || !pinnedRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     const anchor = readTurnAnchor();
-    const t = followTarget(el, anchor && capOffKeyRef.current !== anchor.key ? anchor : null);
+    const released = isTurnAnchorReleased(capReleaseRef.current, anchor);
+    if (!released && capReleaseRef.current && anchor) {
+      capReleaseRef.current = null;
+    }
+    syncTurnSpacer(el, anchor && !released ? anchor : null);
+    if (capTopRef.current != null && !released && shouldHoldCappedTurnAnchor(capAnchorRef.current, anchor)) {
+      const dist = el.scrollHeight - el.clientHeight - el.scrollTop;
+      setShowJumpToEnd(dist > NEAR_BOTTOM_PX);
+      return;
+    }
+    const useAnchor = anchor && !released ? anchor : null;
+    const t = followTarget(el, useAnchor);
     capTopRef.current = t.capped ? t.top : null;
-    if (t.top > el.scrollTop + 1) el.scrollTo({ top: t.top });
-    if (t.capped) setShowJumpToEnd(el.scrollHeight - el.clientHeight - t.top > NEAR_BOTTOM_PX);
-  }, [readTurnAnchor]);
+    capAnchorRef.current = t.capped && anchor ? { key: anchor.key, index: anchor.index, isTemp: isTempTurnKey(anchor.key) } : null;
+    if (t.top > el.scrollTop + 1) programmaticScrollTo(el, t.top, { pinned: true });
+    setShowJumpToEnd(t.capped && el.scrollHeight - el.clientHeight - Math.max(el.scrollTop, t.top) > NEAR_BOTTOM_PX);
+  }, [programmaticScrollTo, readTurnAnchor, syncTurnSpacer]);
   followLatestRef.current = followLatest;
-  /** Opt the current turn into full follow (Jump to latest, scrolled-to-bottom, chat-open landing). */
+  /** Opt the current turn into full follow (Jump to latest or explicit downward scroll to bottom). */
   const releaseTurnAnchor = useCallback(() => {
     const a = readTurnAnchor();
-    capOffKeyRef.current = a ? a.key : null;
+    capReleaseRef.current = a ? { key: a.key, index: a.index, isTemp: isTempTurnKey(a.key) } : null;
     capTopRef.current = null;
+    capAnchorRef.current = null;
+    stageActiveTurnRef.current = false;
+    if (turnSpacerRef.current) turnSpacerRef.current.style.height = '0px';
   }, [readTurnAnchor]);
 
   useEffect(() => {
@@ -2447,19 +2521,22 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     followLatest();
   }, [messages, live.parts, live.running, live.workers, live.verify, live.status, live.pendingApproval, followLatest]);
 
-  // Pre-paint initial anchor (armed by the chat-change load effect): land at
-  // the latest message before the first painted frame, so opening a long chat
-  // never visibly scrolls through already-read history.
+  // Pre-paint initial anchor (armed by the chat-change load effect): land on
+  // the TOP of the newest turn when the latest reply exceeds the viewport, or
+  // cleanly at the bottom when it fits on screen.
   useLayoutEffect(() => {
     if (!initialAnchorRef.current || messages.length === 0) return;
     initialAnchorRef.current = false;
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight });
-    // Opening a chat lands at the bottom of what is already there — the turn
-    // anchor applies to turns that arrive while the reader is watching (a new
-    // chat's first send also lands here: keep that turn anchored).
-    if (Date.now() - sentAtRef.current > 10_000) releaseTurnAnchor();
-  }, [messages, releaseTurnAnchor]);
+    if (el) {
+      const anchor = readTurnAnchorRef.current();
+      const t = followTarget(el, anchor);
+      capTopRef.current = t.capped ? t.top : null;
+      capAnchorRef.current = t.capped && anchor ? { key: anchor.key, index: anchor.index, isTemp: isTempTurnKey(anchor.key) } : null;
+      programmaticScrollTo(el, t.top, { pinned: true });
+      setShowJumpToEnd(t.capped && el.scrollHeight - el.clientHeight - t.top > NEAR_BOTTOM_PX);
+    }
+  }, [messages, programmaticScrollTo]);
 
   // "Load earlier" prepend restore (plain paging, review H2): keep the
   // viewport anchored to the message the reader was on by offsetting the
@@ -2470,21 +2547,27 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     if (!snap) return;
     prependScrollRef.current = null;
     const el = scrollRef.current;
-    if (el) el.scrollTop = snap.top + (el.scrollHeight - snap.height);
+    if (el) {
+      const delta = el.scrollHeight - snap.height;
+      el.scrollTop = snap.top + delta;
+      if (capTopRef.current != null) capTopRef.current += delta;
+      lastScrollTopRef.current = el.scrollTop;
+      programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
+    }
   }, [messages]);
 
   // Stay glued to the latest through ANY size change: async content growth
   // (markdown render, syntax highlighting, images loading in after the state
   // effect above already ran) and container resizes (keyboard, panel,
-  // orientation). This was the "keep clicking Jump to latest after reopening"
-  // bug: the state effect fired once on load, then post-paint growth stranded
-  // the view mid-transcript. Instant scrolls, and only while pinned — never
-  // yank the user down when they scrolled up to read.
+  // orientation). Instant scrolls, and only while pinned.
   useEffect(() => {
     const scroller = scrollRef.current;
     const content = transcriptContentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
-    const stick = () => followLatestRef.current();
+    const stick = () => {
+      if (!pinnedRef.current) return;
+      followLatestRef.current();
+    };
     const ro = new ResizeObserver(stick);
     ro.observe(content);
     ro.observe(scroller);
@@ -2492,50 +2575,110 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   }, []);
 
   // Pin discipline lives in lib/transcript-pin.ts (pure, unit-tested; shared
-  // with the supervisor thread). Owner recording 2026-09-18: the old inline
-  // rule re-pinned on every event inside the 80px near-bottom band BEFORE
-  // testing for an upward move, so a slow wheel/trackpad scroll-up during a
-  // stream was yanked back to the bottom by the next chunk or the 1s elapsed-
-  // clock re-render — "it won't let you scroll up". An upward move now unpins
-  // at once (with a short gesture window so momentum/anchoring bumps can't
-  // re-pin); only landing at/near the bottom re-pins. Downward moves far from
-  // the bottom (Chrome scroll-anchoring bumps, programmatic scrolls — the
-  // "keep clicking Jump to latest" loop) still never change the pin.
+  // across all chat surfaces).
   const onTranscriptScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const { next, showJump } = decideTranscriptPin(
-      { pinned: pinnedRef.current, lastTop: lastScrollTopRef.current, upGestureUntil: upGestureUntilRef.current },
-      { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, now: Date.now() },
+    const now = Date.now();
+    const decision = decideTranscriptPin(
+      {
+        pinned: pinnedRef.current,
+        lastTop: lastScrollTopRef.current,
+        upGestureUntil: upGestureUntilRef.current,
+        lastClientHeight: lastClientHeightRef.current,
+        programmaticUntil: programmaticScrollUntilRef.current,
+      },
+      { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, now },
     );
-    let pinned = next.pinned;
-    let jump = showJump;
-    // Turn anchor: our own follow never scrolls past the stop line, so a
-    // position BELOW it is the reader's — at the bottom they want full follow
-    // for this turn; anywhere else they are reading inside the reply, so stop
-    // moving the view.
-    const capTop = capTopRef.current;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (capTop != null && el.scrollTop > capTop + 2) {
-      if (pinned && dist < NEAR_BOTTOM_PX) releaseTurnAnchor();
-      else { pinned = false; jump = true; }
-    } else if (capTop != null && pinned) {
-      jump = dist > NEAR_BOTTOM_PX; // parked at the stop line with more reply below
-    }
-    pinnedRef.current = pinned;
+    const { next } = decision;
+    const capped = decideCappedTurnScroll({
+      pinDecision: decision,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      capTop: capTopRef.current,
+      now,
+      programmaticUntil: programmaticScrollUntilRef.current,
+      downGestureUntil: scrollbarDraggingRef.current ? now + USER_DOWN_GESTURE_WINDOW_MS : downGestureUntilRef.current,
+    });
+    if (capped.releaseAnchor) releaseTurnAnchor();
+    pinnedRef.current = capped.pinned;
     lastScrollTopRef.current = next.lastTop;
     upGestureUntilRef.current = next.upGestureUntil;
-    setShowJumpToEnd(jump);
+    lastClientHeightRef.current = next.lastClientHeight;
+    programmaticScrollUntilRef.current = next.programmaticUntil ?? 0;
+    setShowJumpToEnd(capped.showJump);
   }, [releaseTurnAnchor]);
+  const touchStartYRef = useRef<number | null>(null);
+  const handleUpwardScrollIntent = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !pinnedRef.current) return;
+    const { next, showJump } = unpinOnUserUpwardIntent(
+      {
+        pinned: pinnedRef.current,
+        lastTop: lastScrollTopRef.current,
+        upGestureUntil: upGestureUntilRef.current,
+        lastClientHeight: lastClientHeightRef.current,
+        programmaticUntil: programmaticScrollUntilRef.current,
+      },
+      { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, now: Date.now() },
+    );
+    pinnedRef.current = next.pinned;
+    lastScrollTopRef.current = next.lastTop;
+    upGestureUntilRef.current = next.upGestureUntil;
+    lastClientHeightRef.current = next.lastClientHeight;
+    programmaticScrollUntilRef.current = next.programmaticUntil ?? 0;
+    setShowJumpToEnd(showJump);
+  }, []);
+  handleUpwardScrollIntentRef.current = handleUpwardScrollIntent;
+  const markDownwardScrollIntent = useCallback(() => {
+    downGestureUntilRef.current = Date.now() + USER_DOWN_GESTURE_WINDOW_MS;
+  }, []);
+  const onTranscriptWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < -1) handleUpwardScrollIntent();
+    else if (e.deltaY > 1) markDownwardScrollIntent();
+  }, [handleUpwardScrollIntent, markDownwardScrollIntent]);
+  const onTranscriptTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  }, []);
+  const onTranscriptTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    const startY = touchStartYRef.current;
+    const y = e.touches[0]?.clientY;
+    if (startY != null && y != null) {
+      if (y - startY > 4) {
+        handleUpwardScrollIntent();
+        touchStartYRef.current = y;
+      } else if (startY - y > 4) {
+        markDownwardScrollIntent();
+        touchStartYRef.current = y;
+      }
+    }
+  }, [handleUpwardScrollIntent, markDownwardScrollIntent]);
+  const onTranscriptPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrollbarPointerDown(e)) return;
+    scrollbarDraggingRef.current = true;
+    markDownwardScrollIntent();
+    const clear = () => {
+      scrollbarDraggingRef.current = false;
+      downGestureUntilRef.current = Date.now() + USER_DOWN_GESTURE_WINDOW_MS;
+    };
+    window.addEventListener('pointerup', clear, { once: true });
+    window.addEventListener('pointercancel', clear, { once: true });
+  }, [markDownwardScrollIntent]);
+  const onTranscriptKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+      handleUpwardScrollIntent();
+    } else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'End' || e.key === ' ') {
+      markDownwardScrollIntent();
+    }
+  }, [handleUpwardScrollIntent, markDownwardScrollIntent]);
   const jumpToEnd = useCallback(() => {
     pinnedRef.current = true;
     releaseTurnAnchor();
     setShowJumpToEnd(false);
-    // Instant, not smooth: a smooth scroll loses the race against a live stream
-    // — mid-flight scroll events mark us unpinned, the next delta grows the
-    // transcript, and the pill reappears (the "click over and over" loop).
-    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
-  }, [releaseTurnAnchor]);
+    const el = scrollRef.current;
+    if (el) programmaticScrollTo(el, el.scrollHeight, { pinned: true });
+  }, [programmaticScrollTo, releaseTurnAnchor]);
 
   // Poll a provisioning session until ready. usePolling (P5): abortable ticks,
   // `key` restarts the poll when the session changes, `enabled` stops it the
@@ -2921,7 +3064,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       refreshPlainSnapshotMessages(sid, truncated);
     }
     setEditingMessageId(null);
-    pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+    pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
     sendStartedRef.current = { at: Date.now(), mode: plainCfg.mode };
     dropTrackerRef.current.reset();
     escalationInFlightRef.current = null;
@@ -3005,7 +3148,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           if (!overrideMessage && !escalationOf) { composerRef.current?.clear(); voice.discardRecording(); }
           const item = makeGuestQueued({ message, uploads: heldAtts });
           setGuestQueue([...guestQueueRef.current, item]);
-          pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+          pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
         }
         return;
       }
@@ -3033,7 +3176,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // A Dig-deeper tap is not a composer submit: the typed draft and any
       // in-progress voice recording stay exactly where they are.
       if (!overrideMessage && !escalationOf) { composerRef.current?.clear(); voice.discardRecording(); }
-      pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+      pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
       const echoId = `tmp-${Date.now()}`;
       sendStartedRef.current = { at: Date.now(), mode: plainCfg.mode, ...(escalationOf ? { escalationOf, echoId } : {}) };
       dropTrackerRef.current.reset(); // a new send starts a new stream — an open drop episode is over (stream drops 2026-10-20)
@@ -3184,7 +3327,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         setImageNote(null);
       }
       setProvisionQueue(activeSession.id, [...provisionQueueRef.current, item]);
-      pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+      pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
       return;
     }
     if (sendRoute === 'blocked-toast') {
@@ -3218,7 +3361,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       setPendingUploads([]);
       setImageNote(null);
     }
-    pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+    pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
     setMessages(prev => [...prev, {
       id: tmpId, role: 'user', content: message, createdAt: new Date().toISOString(),
       ...(images.length ? { parts: [{ type: 'text' as const, text: message }, ...images.map(i => ({ type: 'image' as const, ...i }))] } : {}),
@@ -3309,7 +3452,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         createdAt: new Date().toISOString(),
       }]);
       setPendingSteerIds(prev => new Set(prev).add(steerId));
-      pinnedRef.current = true; capTopRef.current = null; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
+      pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
     } catch (e: any) {
       if (classifySteerFailure(e?.response?.status) === 'fallback-send') {
         // Server-authoritative "no active run" — the local running flag is
@@ -3784,9 +3927,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           <div
             ref={scrollRef}
             onScroll={onTranscriptScroll}
+            onWheel={onTranscriptWheel}
+            onTouchStart={onTranscriptTouchStart}
+            onTouchMove={onTranscriptTouchMove}
+            onPointerDown={onTranscriptPointerDown}
+            onKeyDown={onTranscriptKeyDown}
             tabIndex={0}
             aria-label="Chat transcript"
-            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-10"
+            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-10 [overflow-anchor:none]"
             style={{ paddingTop: '12px' }}
           >
           {/* Inner content wrapper — observed by the pin ResizeObserver so async
@@ -4705,14 +4853,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               );
             })}
 
+            <div ref={turnSpacerRef} aria-hidden="true" data-turn-spacer="" className="pointer-events-none shrink-0" style={{ height: 0 }} />
           </div>
           </div>
           {/* Right-edge message-navigator rail (kimi-style): one tick per user
               message, hover for the first words, click/tap to jump there. */}
           <MessageNavigator scrollerRef={scrollRef} contentRef={transcriptContentRef} />
           {showJumpToEnd && (
-            <button onClick={jumpToEnd}
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1 text-xs shadow-md hover:bg-muted animate-in fade-in slide-in-from-bottom-1">
+            <button type="button" onClick={jumpToEnd}
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1 text-xs shadow-md hover:bg-muted animate-in fade-in slide-in-from-bottom-1">
+              {live.running && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary animate-pulse" />}
               <ChevronDown className="size-3.5" /> Jump to latest
             </button>
           )}

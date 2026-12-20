@@ -38,7 +38,8 @@ import AppRail, { useRailOpen } from '@/components/ui/custom/app-rail';
 import { ConnectedInstancesSection } from '../../components/ConnectedInstancesSection';
 import { relativeTime } from '@/lib/relative-time';
 import { enterKeySubmits, isTouchPrimary } from '@/lib/composer-enter';
-import { ArrowLeft, Loader2, MessageSquare, PanelLeftOpen, SendHorizonal, WifiOff } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Loader2, MessageSquare, PanelLeftOpen, SendHorizonal, WifiOff } from 'lucide-react';
+import { useTranscriptScroll } from '@/lib/use-transcript-scroll';
 
 type ChatState =
   | { kind: 'idle' }                 // no ?chatId — pick one
@@ -67,7 +68,6 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
   const [queuedNote, setQueuedNote] = useState('');
 
   const eventSourceRef = useRef<EventSource | null>(null);
-  const threadEndRef = useRef<HTMLDivElement | null>(null);
   // A stale stream (previous chat / superseded send) must never write state.
   const streamGenRef = useRef(0);
 
@@ -178,11 +178,20 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
   // Unmount cleanup.
   useEffect(() => () => { streamGenRef.current += 1; eventSourceRef.current?.close(); }, []);
 
-  // Keep the thread pinned to the bottom as content streams in.
+  // Consolidated turn-anchor + pin scroll discipline (shared with CodeSessionView).
   const messages: Message[] = chatState.kind === 'loaded' ? chatState.chat.messages : [];
-  useEffect(() => {
-    threadEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages.length, streamedText, streamStatus]);
+  const {
+    scrollerRef: threadScrollerRef,
+    contentRef: threadContentRef,
+    spacerRef: threadSpacerRef,
+    showJumpToEnd,
+    armNewTurn,
+    jumpToEnd,
+    scrollerHandlers,
+  } = useTranscriptScroll({
+    resetKey: `${instanceId}:${chatId ?? ''}`,
+    deps: [messages.length, streamedText, streamStatus, streaming],
+  });
 
   const offline = instance?.online === false || chatState.kind === 'offline';
 
@@ -194,6 +203,7 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
     try {
       const result = await instancesApi.sendEdgeMessage(instanceId, chatId, content);
       setComposer('');
+      armNewTurn();
       // Optimistic user echo — the post-complete refetch replaces it with the
       // stored row.
       setChatState(prev => prev.kind === 'loaded'
@@ -272,7 +282,12 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
         </header>
 
         {/* Thread */}
-        <div className="flex-1 overflow-y-auto min-h-0">
+        <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={threadScrollerRef}
+          {...scrollerHandlers}
+          className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 scrollbar-stable [overflow-anchor:none]"
+        >
           {chatState.kind === 'idle' && (
             <div className="h-full flex items-center justify-center">
               <div className="text-center space-y-2 px-6">
@@ -301,12 +316,12 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
           )}
 
           {chat && (
-            <div className={cn('max-w-3xl mx-auto px-4 py-4 space-y-4', offline && 'opacity-60')}>
+            <div ref={threadContentRef} className={cn('max-w-3xl mx-auto px-4 py-4 space-y-4', offline && 'opacity-60')}>
               {messages.length === 0 && !streaming && (
                 <p className="text-center text-xs text-muted-foreground py-8">No messages yet — send the first one below.</p>
               )}
               {messages.map((m, i) => (
-                <div key={i} className={cn('flex', m.role === 'user' ? 'justify-end' : 'justify-start')}>
+                <div key={i} data-row-role={m.role} data-msg-id={`edge-${i}`} className={cn('flex', m.role === 'user' ? 'justify-end' : 'justify-start')}>
                   {m.role === 'user' ? (
                     <div className="max-w-[80%] rounded-2xl rounded-br-sm bg-bubble text-ink px-3.5 py-2 text-sm whitespace-pre-wrap break-words">
                       {m.content}
@@ -321,7 +336,7 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
 
               {/* Live stream bubble */}
               {streaming && (
-                <div className="flex justify-start">
+                <div data-row-role="assistant" data-msg-id="live-run" className="flex justify-start">
                   <div className="max-w-[85%] min-w-0 text-sm">
                     {streamedText
                       ? <MarkdownContent>{streamedText}</MarkdownContent>
@@ -338,9 +353,20 @@ function InstanceChatView({ instanceId }: { instanceId: string }) {
               {queuedNote && (
                 <p className="text-center text-[11px] text-warn-ink">{queuedNote}</p>
               )}
-              <div ref={threadEndRef} />
+              <div ref={threadSpacerRef} aria-hidden="true" data-turn-spacer="" className="pointer-events-none shrink-0" style={{ height: 0 }} />
             </div>
           )}
+        </div>
+        {showJumpToEnd && (
+          <button
+            type="button"
+            onClick={jumpToEnd}
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1.5 text-xs shadow-md hover:bg-muted transition-opacity animate-in fade-in slide-in-from-bottom-1"
+          >
+            {streaming && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary animate-pulse" />}
+            <ChevronDown className="size-3.5" /> Jump to latest
+          </button>
+        )}
         </div>
 
         {/* Composer */}
