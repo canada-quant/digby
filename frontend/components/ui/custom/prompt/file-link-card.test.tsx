@@ -581,11 +581,23 @@ describe('MarkdownContent — bare image-URL link promotion (c6e8edda follow-up)
     expect(html).not.toContain('<img');
   });
 
-  it('an internal /digby deep link keeps its same-tab navigation (never an image)', () => {
-    const html = render('[open chat](/digby?chatId=abc)');
-    expect(html).toContain('<a href="/digby?chatId=abc"');
-    expect(html).not.toContain('target=');
-    expect(html).not.toContain('<img');
+  it('internal /digby and legacy /crossmodel deep links keep same-tab navigation (never an image)', () => {
+    for (const prefix of ['/digby', '/crossmodel']) {
+      const html = render(`[open chat](${prefix}?chatId=abc)`);
+      expect(html).toContain(`<a href="${prefix}?chatId=abc"`);
+      expect(html).not.toContain('target=');
+      expect(html).not.toContain('<img');
+    }
+  });
+
+  it('parseFileLinkHref recognizes both /api/digby and legacy /api/crossmodel file routes', () => {
+    const id = '11111111-2222-3333-4444-555555555555';
+    for (const prefix of ['/api/digby', '/api/crossmodel']) {
+      expect(parseFileLinkHref(`${prefix}/generated-files/${id}/download`)).toEqual({ kind: 'generated', id });
+      expect(parseFileLinkHref(`${prefix}/generated-files/${id}/inline`)).toEqual({ kind: 'generated', id, route: 'inline' });
+      expect(parseFileLinkHref(`${prefix}/files/${id}/inline`)).toEqual({ kind: 'chat-file', id, route: 'inline' });
+      expect(parseFileLinkHref(`${prefix}/files/${id}/download`)).toEqual({ kind: 'chat-file', id, route: 'download' });
+    }
   });
 });
 

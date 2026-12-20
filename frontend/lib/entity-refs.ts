@@ -64,9 +64,9 @@ export function parseEntityRefHref(href: unknown): { kind: EntityRefKind; id: st
   return m ? { kind: m[1] as EntityRefKind, id: m[2] } : null;
 }
 
-/** A full chat deep link (/?chatId=<uuid>, or /digby?chatId=<uuid>) → the uuid, or null. */
+/** A full chat deep link (/?chatId=<uuid>, /digby?chatId=<uuid>, or legacy /crossmodel?chatId=<uuid>) → the uuid, or null. */
 export function chatIdFromDeepLink(href: unknown): string | null {
   if (typeof href !== 'string') return null;
-  const m = /^\/(?:digby)?\?chatId=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(href);
+  const m = /^\/(?:digby|crossmodel)?\?chatId=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(href);
   return m ? m[1].toLowerCase() : null;
 }

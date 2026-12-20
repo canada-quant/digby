@@ -263,7 +263,7 @@ describe('branding — the surfaces are wired to the core (no re-hardcoding)', (
 
   it('the static PWA manifest keeps its pinned identity (installed-app id)', () => {
     const manifest = JSON.parse(read('public/manifest.json'));
-    expect(manifest.id).toBe('/digby');
+    expect(manifest.id).toBe('/crossmodel');
     expect(manifest.name).toBe('Digby');
   });
 });

@@ -43,8 +43,8 @@ import { gfmFromMarkdown } from 'mdast-util-gfm';
 /** Canonical chat deep-link route (app/digby/page.tsx reads ?chatId=). */
 export const CHAT_DEEP_LINK = '/?chatId=';
 
-/** In-app routes a transcript link may point at. Same-tab navigation targets — never /api/… downloads. */
-const INTERNAL_APP_LINK_RE = /^\/(?:digby(?:[/?#]|$)|\?|(?:login|setup|account|admin|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
+/** In-app routes a transcript link may point at (including legacy /crossmodel deep links). Same-tab navigation targets — never /api/… downloads. */
+const INTERNAL_APP_LINK_RE = /^\/(?:(?:digby|crossmodel)(?:[/?#]|$)|\?|(?:login|setup|account|admin|files|management|profile|projects|instances|shared)(?:[/?#]|$))/;
 export function isInternalAppLink(href: unknown): href is string {
   return typeof href === 'string' && INTERNAL_APP_LINK_RE.test(href);
 }
@@ -97,7 +97,7 @@ export function protectedRanges(text: string): OffsetRange[] {
 }
 
 /**
- * Rewrite standalone-token full UUIDs into [short-id](/crossmodel?chatId=<uuid>)
+ * Rewrite standalone-token full UUIDs into [short-id](/?chatId=<uuid>)
  * links. Idempotent (the generated link is itself a protected link node on the
  * next pass). Embedded UUIDs never match: the boundary rule rejects them, and
  * anything the parser calls code/link/HTML is protected outright.

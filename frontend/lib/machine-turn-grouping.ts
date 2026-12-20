@@ -71,6 +71,7 @@
  * never filter.
  */
 
+import { API_PREFIX_PATH_SOURCE } from '@/lib/api-prefix';
 import {
   classifySystemRow,
   isMachineStampOrigin,
@@ -279,10 +280,10 @@ function isSummaryIneligible(content: string | null | undefined): boolean {
  */
 const INLINE_IMG_UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 const INLINE_IMAGE_MD_RE = new RegExp(
-  `!\\[[^\\]]*\\]\\(/api/digby/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
+  `!\\[[^\\]]*\\]\\(${API_PREFIX_PATH_SOURCE}/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
 );
 const INLINE_LINK_MD_RE = new RegExp(
-  `\\[[^\\]]+\\]\\(/api/digby/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
+  `\\[[^\\]]+\\]\\(${API_PREFIX_PATH_SOURCE}/(?:files|generated-files)/${INLINE_IMG_UUID}/inline/?\\)`,
 );
 
 export function rowCarriesInlineImage(

@@ -48,9 +48,11 @@ beforeEach(() => {
 });
 
 describe('canvasFileTargetFromUrl', () => {
-  it('recognizes the generated + chat-file inline routes under /api/digby', () => {
-    expect(canvasFileTargetFromUrl(`/api/digby/generated-files/${GEN_ID}/inline`)).toEqual({ kind: 'generated', id: GEN_ID });
-    expect(canvasFileTargetFromUrl(`/api/digby/files/${CHAT_ID}/inline`)).toEqual({ kind: 'chat-file', id: CHAT_ID });
+  it('recognizes the generated + chat-file inline routes under BOTH API prefixes (history is never rewritten)', () => {
+    for (const prefix of ['/api/digby', '/api/crossmodel']) {
+      expect(canvasFileTargetFromUrl(`${prefix}/generated-files/${GEN_ID}/inline`)).toEqual({ kind: 'generated', id: GEN_ID });
+      expect(canvasFileTargetFromUrl(`${prefix}/files/${CHAT_ID}/inline`)).toEqual({ kind: 'chat-file', id: CHAT_ID });
+    }
   });
 
   it('recognizes the ABSOLUTE same-origin form and ignores query strings', () => {
@@ -76,7 +78,7 @@ describe('resolveCanvasImages — the ticket-404ca7e8 rewrite', () => {
   it('rewrites BOTH route families anywhere in the document (img, srcset, CSS url) to authed data URIs', async () => {
     const html = `<div>
       <img src="/api/digby/generated-files/${GEN_ID}/inline">
-      <img src="/api/digby/files/${CHAT_ID}/inline">
+      <img src="/api/crossmodel/files/${CHAT_ID}/inline">
       <style>body { background: url("/api/digby/files/${CHAT_ID}/inline") }</style>
       <img src="https://picsum.example/250.png">
     </div>`;
@@ -84,11 +86,11 @@ describe('resolveCanvasImages — the ticket-404ca7e8 rewrite', () => {
       [`${API_PREFIX_PATH}/generated-files/${GEN_ID}/inline`]: {},
       [`${API_PREFIX_PATH}/files/${CHAT_ID}/inline`]: {},
     }));
-    expect(r.resolved).toBe(2); // two distinct URLs (generated-files + files; CSS url reuses files)
+    expect(r.resolved).toBe(3); // three DISTINCT urls (prefix variants differ)
     expect(r.failed).toBe(0);
     expect(r.html).toContain(pngDataUri(PNG_BYTES));
     expect(r.html).not.toContain('/api/digby/generated-files/');
-    expect(r.html).not.toContain('/api/digby/files/');
+    expect(r.html).not.toContain('/api/crossmodel/files/');
     // foreign URL untouched — it loads normally in the frame
     expect(r.html).toContain('https://picsum.example/250.png');
   });

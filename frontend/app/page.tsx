@@ -1,7 +1,6 @@
 import { redirect } from 'next/navigation';
 
-// Root page — redirect to the main CrossModel chat UI.
-// PWA start_url also points to /crossmodel, but this handles direct / visits.
+// Root page — fallback redirect to the internal Digby chat route (proxy.ts rewrites / → /digby).
 // FORWARD THE QUERY STRING: deep links (/?chatId=…, /?projectId=…) arrive here
 // from the Management dashboard, project pages, emails, and old bookmarks — a
 // bare redirect('/digby') silently dropped them, so the linked chat never

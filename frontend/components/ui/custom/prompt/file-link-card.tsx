@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { API_PREFIX_PATH_SOURCE } from '@/lib/api-prefix';
 import { chatFilesApi, filesApi, type DetailedTranscription, type SpeechScope } from '@/lib/api/digby';
 import { isGhostSpeechRefusal, transcribeRecording } from '@/app/digby/components/use-voice-composer';
 import { GHOST_SPEECH_REASON } from '@/lib/ghost-mode';
@@ -70,8 +71,8 @@ export type AuthedImageTarget =
   | { kind: 'generated'; id: string; route: 'inline' };
 
 const UUID = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
-const GENERATED_PATH_RE = new RegExp(`^/api/digby/generated-files/(${UUID})/(download|inline)/?$`);
-const CHAT_FILE_PATH_RE = new RegExp(`^/api/digby/files/(${UUID})/(download|inline)/?$`);
+const GENERATED_PATH_RE = new RegExp(`^${API_PREFIX_PATH_SOURCE}/generated-files/(${UUID})/(download|inline)/?$`);
+const CHAT_FILE_PATH_RE = new RegExp(`^${API_PREFIX_PATH_SOURCE}/files/(${UUID})/(download|inline)/?$`);
 
 /**
  * Narrow a recognized file link to an authed-image target, or null when the

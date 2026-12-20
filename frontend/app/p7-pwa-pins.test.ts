@@ -53,10 +53,10 @@ function collectImageEntries(): { where: string; entry: ImageEntry }[] {
 // ── 1. identity + light theme colors ─────────────────────────────────────────
 describe('P7.1 — manifest identity + light theme colors', () => {
   it('parses as strict JSON with the pinned identity fields', () => {
-    // id stays '/digby' FOREVER — it is the installed-PWA identity, and
+    // id stays '/crossmodel' FOREVER — it is the installed-PWA identity, and
     // changing it would orphan every home-screen install. start_url is the
-    // clean root since 2026-10-14 (proxy.ts rewrites / → /crossmodel).
-    expect(manifest.id).toBe('/digby');
+    // clean root (proxy.ts rewrites / → /digby).
+    expect(manifest.id).toBe('/crossmodel');
     expect(manifest.start_url).toBe('/');
     expect(manifest.scope).toBe('/');
     expect(manifest.display).toBe('standalone');

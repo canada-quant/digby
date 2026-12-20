@@ -618,6 +618,8 @@ describe('ticket 390b6767 — image-bearing machine groups default expanded (has
     expect(rowCarriesInlineImage({ content: IMG_MD })).toBe(true);
     expect(rowCarriesInlineImage({ content: `[x](/api/digby/files/${IMG_ID}/inline)` })).toBe(true);
     expect(rowCarriesInlineImage({ content: `[x](/api/digby/files/${IMG_ID}/inline/)` })).toBe(true); // trailing slash
+    expect(rowCarriesInlineImage({ content: `![legacy](/api/crossmodel/files/${IMG_ID}/inline)` })).toBe(true);
+    expect(rowCarriesInlineImage({ content: `[legacy](/api/crossmodel/generated-files/${IMG_ID}/inline)` })).toBe(true);
     expect(rowCarriesInlineImage({ content: 'plain text' })).toBe(false);
     expect(rowCarriesInlineImage({ content: null })).toBe(false);
     expect(rowCarriesInlineImage({})).toBe(false);

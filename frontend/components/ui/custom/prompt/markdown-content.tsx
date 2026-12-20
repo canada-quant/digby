@@ -34,6 +34,7 @@ import { MarkdownCodeBlock } from './markdown-code-block';
 import { MarkdownChart } from './markdown-chart';
 import { MarkdownStatCard } from './markdown-statcard';
 import { markdownTableComponents } from './markdown-table';
+import { isApiUrlText } from '@/lib/api-prefix';
 import { AudioFilePlayer, AuthedFileImage, FileLinkCard, authedImageTarget, isInlineImageUrl, parseFileLinkHref, rewriteFileSchemeLinks } from './file-link-card';
 import { ImageLightbox } from './image-lightbox';
 import { rehypeStreamWords } from '@/lib/rehype-stream-words';
@@ -297,13 +298,12 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
           if (target) {
             const text = nodeText(children).trim();
             // An empty or raw-URL link text carries no usable filename.
-            const filename = text && !text.includes('/api/digby/') ? text : 'Download file';
+            const filename = text && !isApiUrlText(text) ? text : 'Download file';
             return <FileLinkCard filename={filename} target={target} />;
           }
-          // Internal deep links (feedback b8e1b0a3 — session interlinks, e.g.
-          // /?chatId=<uuid>, legacy /crossmodel?chatId=<uuid>) navigate SAME-TAB
-          // like the app's own router.push pattern; target=_blank would spawn a
-          // duplicate app.
+          // Internal deep links (session interlinks, e.g. /?chatId=<uuid>, /digby?chatId=<uuid>,
+          // or legacy /crossmodel?chatId=<uuid>) navigate SAME-TAB like router.push; target=_blank
+          // would spawn a duplicate app.
           if (isInternalAppLink(href)) {
             // Inside the chat view a session link switches chats in place (no app reload).
             const deepChatId = openChat ? chatIdFromDeepLink(href) : null;
@@ -363,11 +363,9 @@ export const MarkdownContent = memo(function MarkdownContent({ children, compact
   // react-markdown's defaultUrlTransform blanks the file: scheme and the
   // resulting href="" + target=_blank anchor reloaded the whole app. The
   // urlTransform security default stays untouched.
-  // linkifySessionRefs (feedback b8e1b0a3) then turns bare chat/session UUIDs
-  // into /crossmodel?chatId= deep links — render-time only, so notes stored
-  // before it shipped heal here; code/link/HTML spans are protected by the
-  // renderer's OWN parser (remark), so protection is parser-parity by
-  // construction (review rounds R1–R10).
+  // linkifySessionRefs turns bare chat/session UUIDs into /?chatId= deep links
+  // — render-time only, so notes stored before it shipped heal here; code/link/HTML
+  // spans are protected by the renderer's OWN parser (remark).
   // linkifyWorktreePaths (owner 2026-09-17) runs ONLY beneath a coding
   // session (WorktreeOpenContext set): bare repo paths in prose become
   // Files-tab links; plain chats never see the rewrite.
