@@ -22,8 +22,8 @@ one of these statuses:
 
 | Status | Meaning |
 | --- | --- |
-| **Connected** | You already have it. |
-| **Available** | One click or a token away. |
+| **Connected** | You already have it. For an MCP server, only when it is actually usable — enabled, healthy enough to offer tools and at least one tool discovered; the card shows the discovered tool count. |
+| **Available** | One click or a token away — including an added MCP server that is not usable yet (paused, untested, unhealthy or missing its sign-in token): the card says why and shows the server's own error text. |
 | **Needs admin** | An admin must act first. Either the provider is not set up on this instance (its OAuth app is missing in `.env`), or it is a local server, which only admins can add. |
 | **Coming** | The vendor only documents OAuth sign-in for its MCP server, and Digby does not support MCP OAuth yet. |
 | **No connector** | Nothing in the catalogue covers this app yet. The card offers **Use computer control** and **Request a connector**. |

@@ -8,7 +8,9 @@ import apiClient from '../api-client';
 
 export type CatalogStatus = 'connected' | 'available' | 'needs_admin' | 'coming' | 'no_connector';
 export type CatalogSource = 'builtin' | 'template' | 'bridge' | 'none';
-export type CatalogStatusReason = 'instance_setup' | 'admin_only' | 'oauth_coming' | 'bridge_coming' | 'hosted_only';
+export type CatalogStatusReason =
+  | 'instance_setup' | 'admin_only' | 'oauth_coming' | 'bridge_coming' | 'hosted_only'
+  | 'needs_auth' | 'server_unhealthy' | 'server_not_tested' | 'server_paused' | 'no_tools';
 export type CatalogNetwork = 'vendor_cloud' | 'your_server' | 'local_only' | 'your_device';
 export type FallbackMode = 'off' | 'ask' | 'allow';
 export type ComputerState = 'ready' | 'no_consent' | 'offline' | 'none';
@@ -32,6 +34,14 @@ export interface CatalogEntry {
   docsUrl?: string;
   scopes?: string[];
   tools?: { read: string[]; write: string[] };
+  /** The user's stored MCP server behind a template card: its health and discovered tools. */
+  connection?: {
+    health: 'unknown' | 'healthy' | 'degraded' | 'unhealthy';
+    toolCount: number;
+    enabled: boolean;
+    lastError?: string;
+    lastErrorClass?: string;
+  };
 }
 
 export interface ConnectorCatalog {

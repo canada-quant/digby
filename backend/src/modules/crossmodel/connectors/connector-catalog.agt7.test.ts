@@ -5,7 +5,7 @@
  * admin / coming / no connector) and air-gap hiding.
  */
 
-import { BUILTIN_CONNECTORS, NO_CONNECTOR_APPS, buildCatalog, catalogMatches, type CatalogInput } from './connector-catalog';
+import { BUILTIN_CONNECTORS, NO_CONNECTOR_APPS, buildCatalog, catalogMatches, templateServerUsable, type CatalogInput, type CatalogServerState } from './connector-catalog';
 import { MCP_SERVER_TEMPLATES } from '../user-mcp/user-mcp-templates';
 
 const base = (over: Partial<CatalogInput> = {}): CatalogInput => ({
@@ -13,9 +13,14 @@ const base = (over: Partial<CatalogInput> = {}): CatalogInput => ({
   admin: false,
   connectedBuiltins: new Set(),
   missingOnInstance: new Set(),
-  userTemplateIds: new Set(),
+  userTemplateStates: new Map(),
   fallback: { mode: 'ask', computer: 'none', browser: 'read' },
   ...over,
+});
+
+/** A usable server state (healthy, enabled, tools discovered) for a template. */
+const usable = (over: Partial<CatalogServerState> = {}): CatalogServerState => ({
+  health: 'healthy', toolCount: 12, enabled: true, needsAuth: false, lastError: null, lastErrorClass: null, ...over,
 });
 
 const byId = (input: CatalogInput) => Object.fromEntries(buildCatalog(input).entries.map((e) => [e.id, e]));
@@ -31,7 +36,11 @@ describe('buildCatalog', () => {
   });
 
   it('status per viewer: connected, available, needs admin (instance setup / local server), coming (OAuth, unwired bridge, hosted-only), no connector', () => {
-    const e = byId(base({ connectedBuiltins: new Set(['google']), missingOnInstance: new Set(['slack']), userTemplateIds: new Set(['linear', 'bridge-n8n']) }));
+    const e = byId(base({
+      connectedBuiltins: new Set(['google']),
+      missingOnInstance: new Set(['slack']),
+      userTemplateStates: new Map([['linear', usable()], ['bridge-n8n', usable()]]),
+    }));
     expect(e['builtin:google'].status).toBe('connected');
     expect(e['builtin:slack']).toMatchObject({ status: 'needs_admin', statusReason: 'instance_setup' });
     expect(e['builtin:github'].status).toBe('available');
@@ -44,6 +53,45 @@ describe('buildCatalog', () => {
     expect(e['mcp:filesystem']).toMatchObject({ status: 'needs_admin', statusReason: 'admin_only' });
     expect(e['mcp:airtable'].status).toBe('available');
     expect(e['app:figma']).toMatchObject({ status: 'no_connector', source: 'none' });
+  });
+
+  it('ticket ba8ba6eb: a template is CONNECTED only when its server is usable — an unhealthy / auth-failing server stays Available with the reason and the error', () => {
+    const failing = usable({ health: 'unhealthy', toolCount: 0, needsAuth: true, lastError: 'HTTP 401 — the server wants a sign-in token.', lastErrorClass: 'auth' });
+    const e = byId(base({ userTemplateStates: new Map([['github', failing], ['linear', usable()]]) }));
+    expect(e['mcp:github']).toMatchObject({
+      status: 'available',
+      statusReason: 'needs_auth',
+      connection: { health: 'unhealthy', toolCount: 0, enabled: true, lastError: 'HTTP 401 — the server wants a sign-in token.', lastErrorClass: 'auth' },
+    });
+    // A usable server is connected and carries its discovered tool count.
+    expect(e['mcp:linear']).toMatchObject({ status: 'connected', connection: { health: 'healthy', toolCount: 12, enabled: true } });
+    expect(e['mcp:linear'].statusReason).toBeUndefined();
+    // No server row = no connection facts and no invented reason.
+    expect(e['mcp:airtable'].connection).toBeUndefined();
+    expect(e['mcp:airtable'].status).toBe('available');
+  });
+
+  it('every not-usable server state gets an honest reason (paused / not tested / no tools / unhealthy)', () => {
+    const e = byId(base({
+      userTemplateStates: new Map([
+        ['github', usable({ enabled: false })],
+        ['linear', usable({ health: 'unknown', toolCount: 0 })],
+        ['notion', usable({ health: 'healthy', toolCount: 0 })],
+        ['airtable', usable({ health: 'unhealthy', toolCount: 0, needsAuth: false, lastError: 'HTTP 500 — boom', lastErrorClass: 'http' })],
+        ['gitlab', usable({ health: 'degraded', toolCount: 3 })],
+        ['sentry', usable({ health: 'healthy', toolCount: 0, needsAuth: true })],
+      ]),
+    }));
+    expect(e['mcp:github']).toMatchObject({ status: 'available', statusReason: 'server_paused' });
+    expect(e['mcp:linear']).toMatchObject({ status: 'available', statusReason: 'server_not_tested' });
+    expect(e['mcp:notion']).toMatchObject({ status: 'available', statusReason: 'no_tools' });
+    expect(e['mcp:airtable']).toMatchObject({ status: 'available', statusReason: 'server_unhealthy', connection: { lastError: 'HTTP 500 — boom' } });
+    expect(e['mcp:gitlab']).toMatchObject({ status: 'connected', connection: { health: 'degraded', toolCount: 3 } }); // flaky but offering tools
+    expect(e['mcp:sentry']).toMatchObject({ status: 'available', statusReason: 'needs_auth' });
+    expect(templateServerUsable(usable())).toBe(true);
+    expect(templateServerUsable(usable({ toolCount: 0 }))).toBe(false);
+    expect(templateServerUsable(usable({ health: 'unhealthy' }))).toBe(false);
+    expect(templateServerUsable(usable({ enabled: false }))).toBe(false);
   });
 
   it('a custom MCP server named after a no-connector app connects that card', () => {

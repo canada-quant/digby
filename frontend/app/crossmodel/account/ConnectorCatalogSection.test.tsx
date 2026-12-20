@@ -195,7 +195,42 @@ describe('ConnectorCatalogSection', () => {
     await flush();
     expect(q('[data-connector-catalog="error"]')?.textContent).toContain("Couldn't load the connector catalogue.");
   });
+  it('ticket ba8ba6eb: a connected template card shows its discovered tool count; a not-usable server is NOT Connected and carries the reason + real error', () => {
+    const fallback = { mode: 'allow' as const, computer: 'none' as const, browser: 'read' as const };
+    const connected = renderToStaticMarkup(createElement('ul', null, createElement(ConnectorCard, {
+      entry: entry({ id: 'mcp:linear', templateId: 'linear', name: 'Linear', status: 'connected', connection: { health: 'healthy', toolCount: 12, enabled: true } }),
+      fallback,
+    })));
+    expect(connected).toContain('data-catalog-status="connected"');
+    expect(connected).toContain('data-catalog-tools="12"');
+    expect(connected).toContain('12 tools');
+
+    const failing = renderToStaticMarkup(createElement('ul', null, createElement(ConnectorCard, {
+      entry: entry({
+        id: 'mcp:github', templateId: 'github', name: 'GitHub', status: 'available', statusReason: 'needs_auth',
+        connection: { health: 'unhealthy', toolCount: 0, enabled: true, lastError: 'HTTP 401 — the server wants a sign-in token.', lastErrorClass: 'auth' },
+      }),
+      fallback,
+    })));
+    expect(failing).not.toContain('Connected');
+    expect(failing).toContain('data-catalog-status="available"');
+    expect(failing).toContain('data-status-reason="needs_auth"');
+    expect(failing).toContain('needs a sign-in token');
+    expect(failing).toContain('data-catalog-error');
+    expect(failing).toContain('HTTP 401 — the server wants a sign-in token.');
+
+    // Flaky (degraded) but still offering tools = Connected, with the Flaky note beside the tool count.
+    const flaky = renderToStaticMarkup(createElement('ul', null, createElement(ConnectorCard, {
+      entry: entry({ id: 'mcp:gitlab', templateId: 'gitlab', name: 'GitLab', status: 'connected', connection: { health: 'degraded', toolCount: 3, enabled: true } }),
+      fallback,
+    })));
+    expect(flaky).toContain('data-catalog-tools="3"');
+    expect(flaky).toContain('3 tools');
+    expect(flaky).toContain('Flaky');
+  });
 });
+
+
 
 describe('fr-CA', () => {
   const fr = (el: ReactElement) => renderToStaticMarkup(createElement(LocaleProvider, { locale: 'fr-CA', messages: localeMessages('fr-CA') }, el));
