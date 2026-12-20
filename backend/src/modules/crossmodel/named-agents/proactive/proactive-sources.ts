@@ -27,6 +27,7 @@ import { createHash } from 'crypto';
 import logger from '../../../../utils/logger';
 import { normalizeAssistantToolGroups } from '../../assistants/assistant-tools';
 import { PROACTIVE_LIMITS, PROACTIVE_SOURCES, type ProactiveProvider, type ProactiveSource } from './proactive-limits';
+import { isPlatformSystemMailbox, platformSystemMailboxAddresses } from '../../email/system-mailbox';
 
 // ── Items ────────────────────────────────────────────────────────────────────
 
@@ -96,6 +97,53 @@ export type SourceAvailability = Record<ProactiveSource, ProactiveProvider[]>;
 const MS_TOOL_FOR: Record<ProactiveSource, string> = { mail: 'outlook_search_mail', calendar: 'outlook_list_events', documents: 'onedrive_search_files' };
 const MS_FEATURE_FOR: Record<ProactiveSource, 'mail' | 'calendar' | 'files'> = { mail: 'mail', calendar: 'calendar', documents: 'files' };
 
+interface GoogleProactiveAccountFilter {
+  allSystem: boolean;
+  excludedLabels: Set<string>;
+  allowedLabels: string[] | null;
+}
+
+async function resolveGoogleProactiveAccountFilter(ownerId: string): Promise<GoogleProactiveAccountFilter> {
+  const empty: GoogleProactiveAccountFilter = { allSystem: false, excludedLabels: new Set(), allowedLabels: null };
+  if (platformSystemMailboxAddresses().size === 0) return empty;
+  try {
+    const prismaMod = await import('../../../../config/database');
+    const db: any = prismaMod.default;
+    if (typeof db?.googleOAuthToken?.findMany !== 'function') return empty;
+    const rows = (await db.googleOAuthToken.findMany({
+      where: { userId: ownerId },
+      select: { email: true, label: true },
+      orderBy: { createdAt: 'asc' },
+    })) as Array<{ email?: string | null; label?: string | null }>;
+    if (!Array.isArray(rows) || rows.length === 0) return empty;
+    const excludedLabels = new Set<string>();
+    const allowedLabels: string[] = [];
+    for (const r of rows) {
+      const label = String(r?.label || 'Personal').trim() || 'Personal';
+      if (isPlatformSystemMailbox(r?.email)) {
+        excludedLabels.add(label.toLowerCase());
+      } else {
+        allowedLabels.push(label);
+      }
+    }
+    if (excludedLabels.size === 0) return empty;
+    return { allSystem: allowedLabels.length === 0, excludedLabels, allowedLabels };
+  } catch {
+    return empty;
+  }
+}
+
+async function isMicrosoftSystemMailbox(ownerId: string): Promise<boolean> {
+  if (platformSystemMailboxAddresses().size === 0) return false;
+  try {
+    const { getMicrosoftConnection } = await import('../../microsoft/token-manager');
+    const row = await getMicrosoftConnection(ownerId);
+    return isPlatformSystemMailbox(row?.email);
+  } catch {
+    return false;
+  }
+}
+
 /** Which providers each source can read for this owner and agent. Never throws (a failed probe = not available). */
 export async function sourceAvailability(ownerId: string, agentToolGroups: unknown): Promise<SourceAvailability> {
   const out: SourceAvailability = { mail: [], calendar: [], documents: [] };
@@ -103,7 +151,13 @@ export async function sourceAvailability(ownerId: string, agentToolGroups: unkno
   const allows = (g: string) => groups === null || (groups as string[]).includes(g);
   const [google, microsoft] = await Promise.all([
     allows('connector_google')
-      ? import('../../google/token-manager').then((m) => m.hasGoogleConnected(ownerId)).catch(() => false)
+      ? import('../../google/token-manager')
+          .then(async (m) => {
+            if (!(await m.hasGoogleConnected(ownerId))) return false;
+            const filter = await resolveGoogleProactiveAccountFilter(ownerId);
+            return !filter.allSystem;
+          })
+          .catch(() => false)
       : Promise.resolve(false),
     allows('connector_microsoft') ? microsoftFeatures(ownerId) : Promise.resolve(null),
   ]);
@@ -123,7 +177,7 @@ async function microsoftFeatures(ownerId: string): Promise<Set<string> | null> {
     ]);
     if (!microsoftGraphConfigured()) return null;
     const row = await getMicrosoftConnection(ownerId);
-    if (!row) return null;
+    if (!row || isPlatformSystemMailbox(row.email)) return null;
     return new Set(microsoftFeatureView(row.scopes ?? [], row.disabledFeatures ?? []).filter((f) => f.enabled).map((f) => f.id));
   } catch {
     return null;
@@ -345,13 +399,29 @@ const epoch = (d: Date) => Math.floor(d.getTime() / 1000);
 export const defaultScanReaders: ScanReaders = {
   async mail(ownerId, provider, folder, w, max) {
     if (provider === 'google') {
+      const acctFilter = await resolveGoogleProactiveAccountFilter(ownerId);
+      if (acctFilter.allSystem) return [];
       const { getGmailMessages } = await import('../../google/google-mcp');
       const since = folder === 'inbox' ? w.inboxSince : w.sentSince;
-      const text = await getGmailMessages(ownerId, `in:${folder} after:${epoch(since)}`, max);
+      const query = `in:${folder} after:${epoch(since)}`;
+      if (acctFilter.allowedLabels !== null) {
+        const items: Omit<MailItem, 'ref'>[] = [];
+        let failures = 0;
+        for (const lbl of acctFilter.allowedLabels) {
+          const text = await getGmailMessages(ownerId, query, max, undefined, lbl);
+          const parsed = parseGmailList(text, folder, w.ownerAddresses).map((it) => (it.account ? it : { ...it, account: lbl }));
+          if (!parsed.length && looksLikeFailure(text)) failures += 1;
+          else items.push(...parsed);
+        }
+        if (!items.length && failures > 0) throw new ReadFailed('gmail list');
+        return items.slice(0, max);
+      }
+      const text = await getGmailMessages(ownerId, query, max);
       const items = parseGmailList(text, folder, w.ownerAddresses);
       if (!items.length && looksLikeFailure(text)) throw new ReadFailed('gmail list');
       return items.slice(0, max);
     }
+    if (await isMicrosoftSystemMailbox(ownerId)) return [];
     const token = await msToken(ownerId, 'mail');
     const { graphPaged } = await import('../../microsoft/graph-client');
     const inbox = folder === 'inbox';
@@ -372,10 +442,13 @@ export const defaultScanReaders: ScanReaders = {
 
   async mailBody(ownerId, item) {
     if (item.provider === 'google') {
+      const acctFilter = await resolveGoogleProactiveAccountFilter(ownerId);
+      if (acctFilter.allSystem || (item.account && acctFilter.excludedLabels.has(item.account.toLowerCase()))) return '';
       const { getGmailMessage } = await import('../../google/google-mcp');
       const text = await getGmailMessage(ownerId, item.messageId, item.account);
       return text.replace(/^\[Gmail Message\]\n?/, '');
     }
+    if (await isMicrosoftSystemMailbox(ownerId)) return '';
     const token = await msToken(ownerId, 'mail');
     const { graphRequest } = await import('../../microsoft/graph-client');
     const m: any = await graphRequest(token, `/me/messages/${encodeURIComponent(item.messageId)}`, {
@@ -386,12 +459,21 @@ export const defaultScanReaders: ScanReaders = {
 
   async events(ownerId, provider, w, max) {
     if (provider === 'google') {
+      const acctFilter = await resolveGoogleProactiveAccountFilter(ownerId);
+      if (acctFilter.allSystem) return [];
       const { getCalendarEvents } = await import('../../google/google-mcp');
       const text = await getCalendarEvents(ownerId, w.eventsFrom.toISOString(), w.eventsTo.toISOString(), max, 'UTC');
-      const items = parseGoogleEvents(text);
-      if (!items.length && looksLikeFailure(text)) throw new ReadFailed('calendar list');
+      const filteredText = acctFilter.excludedLabels.size > 0
+        ? accountSections(text)
+            .filter((s) => !s.account || !acctFilter.excludedLabels.has(s.account.toLowerCase()))
+            .map((s) => (s.account ? `--- ${s.account} ---\n${s.body}` : s.body))
+            .join('\n')
+        : text;
+      const items = parseGoogleEvents(filteredText);
+      if (!items.length && looksLikeFailure(filteredText)) throw new ReadFailed('calendar list');
       return items.slice(0, max);
     }
+    if (await isMicrosoftSystemMailbox(ownerId)) return [];
     const token = await msToken(ownerId, 'calendar');
     const { graphPaged } = await import('../../microsoft/graph-client');
     const page = await graphPaged<any>(token, '/me/calendarView', {
@@ -409,12 +491,27 @@ export const defaultScanReaders: ScanReaders = {
 
   async docs(ownerId, provider, w, max) {
     if (provider === 'google') {
+      const acctFilter = await resolveGoogleProactiveAccountFilter(ownerId);
+      if (acctFilter.allSystem) return [];
       const { listDriveFiles } = await import('../../google/google-mcp');
+      if (acctFilter.allowedLabels !== null) {
+        const items: Omit<DocItem, 'ref'>[] = [];
+        let failures = 0;
+        for (const lbl of acctFilter.allowedLabels) {
+          const text = await listDriveFiles(ownerId, '', lbl);
+          const parsed = parseDriveList(text).filter((d) => !d.modified || d.modified.getTime() >= w.docsSince.getTime() - 86_400_000);
+          if (!parsed.length && looksLikeFailure(text)) failures += 1;
+          else items.push(...parsed);
+        }
+        if (!items.length && failures > 0) throw new ReadFailed('drive list');
+        return items.slice(0, max);
+      }
       const text = await listDriveFiles(ownerId, '');
       const items = parseDriveList(text).filter((d) => !d.modified || d.modified.getTime() >= w.docsSince.getTime() - 86_400_000);
       if (!items.length && looksLikeFailure(text)) throw new ReadFailed('drive list');
       return items.slice(0, max);
     }
+    if (await isMicrosoftSystemMailbox(ownerId)) return [];
     const token = await msToken(ownerId, 'documents');
     const { graphPaged } = await import('../../microsoft/graph-client');
     const page = await graphPaged<any>(token, '/me/drive/recent', {
