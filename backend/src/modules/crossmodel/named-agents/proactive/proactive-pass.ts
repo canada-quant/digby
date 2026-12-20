@@ -58,6 +58,7 @@ import {
   type FindingKind, type ProactiveSettings,
 } from './proactive-limits';
 import { isMorningSlot, isQuietTime, localDayStart, safeTimeZone } from './proactive-clock';
+import { isPlatformSystemMailbox } from '../../email/system-mailbox';
 import { defaultScanReaders, gatherScanItems, sourceAvailability, type ScanItem, type ScanReaders, type SourceAvailability } from './proactive-sources';
 import { buildScanMessages, parseScanAnswer, type ScanCandidate } from './proactive-prompt';
 import { decisionIsUrgent, defaultActionDeps, draftFollowUp, escalateDecision, type DraftOutcome, type ProactiveActionDeps } from './proactive-actions';
@@ -338,6 +339,7 @@ export async function runProactivePass(
     if (!agent) return 'no_agent';
     if (agent.owner?.isChild) return 'kid';
     if (agent.owner?.isActive === false || agent.owner?.deletedAt) return 'no_owner';
+    if (isPlatformSystemMailbox(agent.owner?.email)) return 'system_mailbox';
     if (normalizeNamedAgentStatus(agent.status) !== 'active' || namedAgentsDisabled()) return 'paused';
     if (!row?.enabled) return 'off';
     if (!agent.homeChatId) return 'no_home';

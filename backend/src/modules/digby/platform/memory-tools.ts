@@ -241,7 +241,12 @@ export async function executeMemoryTool(
     }
 
     case 'manage_learning': {
-      const { upsertProceduralLearning, setProceduralLearningStatus } = await import('../../crossmodel/memory/procedural-learnings.service');
+      const {
+        PROCEDURAL_LIMITS,
+        measureCleanedLearningText,
+        upsertProceduralLearning,
+        setProceduralLearningStatus,
+      } = await import('../../crossmodel/memory/procedural-learnings.service');
       const { isAdminUser } = await import('../../crossmodel/feedback/feedback.service');
       const action = String(args?.action || '').trim();
       if (!['propose', 'save', 'approve', 'reject'].includes(action)) {
@@ -293,6 +298,30 @@ export async function executeMemoryTool(
       const trigger = String(args?.trigger || '').trim() || 'general workflow';
       const rule = String(args?.rule || '').trim();
       const key = typeof args?.key === 'string' ? args.key.trim() : undefined;
+      const cleanedTrigger = measureCleanedLearningText(trigger);
+      if (cleanedTrigger.length > PROCEDURAL_LIMITS.triggerMaxChars) {
+        return j({
+          ok: false,
+          tool: name,
+          reason: 'too_long',
+          field: 'trigger',
+          actualChars: cleanedTrigger.length,
+          maxChars: PROCEDURAL_LIMITS.triggerMaxChars,
+          message: `Trigger is ${cleanedTrigger.length} chars (max ${PROCEDURAL_LIMITS.triggerMaxChars}). Shorten it to at most ${PROCEDURAL_LIMITS.triggerMaxChars} chars and retry — truncated triggers are refused.`,
+        });
+      }
+      const cleanedRule = measureCleanedLearningText(rule);
+      if (cleanedRule.length > PROCEDURAL_LIMITS.ruleMaxChars) {
+        return j({
+          ok: false,
+          tool: name,
+          reason: 'too_long',
+          field: 'rule',
+          actualChars: cleanedRule.length,
+          maxChars: PROCEDURAL_LIMITS.ruleMaxChars,
+          message: `Rule is ${cleanedRule.length} chars (max ${PROCEDURAL_LIMITS.ruleMaxChars}). Tighten it into a complete, self-contained sentence of at most ${PROCEDURAL_LIMITS.ruleMaxChars} chars and retry — mid-sentence truncation is refused.`,
+        });
+      }
       const res = await upsertProceduralLearning({
         scopeType: scope,
         scopeId,
@@ -311,9 +340,12 @@ export async function executeMemoryTool(
         learning: res.learning,
         ...(res.supersededId ? { supersededId: res.supersededId } : {}),
         ...(res.deduplicated ? { deduplicated: true } : {}),
+        ...(res.replacedProposed ? { replacedProposed: true } : {}),
         message: res.learning.status === 'approved'
           ? `Saved and activated ${scope} procedural learning "${res.learning.key}": ${res.learning.rule}`
-          : `Proposed ${scope} procedural learning "${res.learning.key}" (${res.learning.id}) — awaiting user approval.`,
+          : res.replacedProposed
+            ? `Updated existing proposed ${scope} procedural learning "${res.learning.key}" (${res.learning.id}) — awaiting user approval.`
+            : `Proposed ${scope} procedural learning "${res.learning.key}" (${res.learning.id}) — awaiting user approval.`,
       });
     }
 

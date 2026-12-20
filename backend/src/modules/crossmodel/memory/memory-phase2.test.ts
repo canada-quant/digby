@@ -59,6 +59,8 @@ jest.mock('../feedback/feedback.service', () => ({
 }));
 
 import {
+  PROCEDURAL_LIMITS,
+  sanitizeLearningText,
   upsertProceduralLearning,
   setProceduralLearningStatus,
   listProceduralLearnings,
@@ -172,6 +174,63 @@ describe('Phase 2 — Procedural learnings lifecycle & governance', () => {
     expect(userLearnings[0].source).toBe('cross_project_promotion');
     expect(userLearnings[0].sourceProjectIds).toEqual(expect.arrayContaining(['proj-a', 'proj-b']));
   });
+
+  it('re-proposing under the same key updates the existing proposed row in place and self-heals legacy duplicates', async () => {
+    const first = await upsertProceduralLearning({
+      scopeType: 'project', scopeId: 'p-dedupe', key: 'deploy_smoke_fail',
+      trigger: 'when smoke step fails', rule: 'First draft wording of the deploy smoke failure rule.',
+      source: 'tool', autoApprove: false,
+    });
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    storeMap.set(nsKey(['procedural-learnings', 'project', 'p-dedupe'], 'lrn_legacy_dup'), {
+      ...first.learning,
+      id: 'lrn_legacy_dup',
+      rule: 'Older duplicate proposed wording.',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    const revised = await upsertProceduralLearning({
+      scopeType: 'project', scopeId: 'p-dedupe', key: 'deploy_smoke_fail',
+      trigger: 'when deploy smoke fails', rule: 'Refined concise wording: verify deployment job steps before trusting worker lag status.',
+      source: 'tool', autoApprove: false,
+    });
+    expect(revised.ok).toBe(true);
+    if (!revised.ok) return;
+    expect(revised.replacedProposed).toBe(true);
+    expect(revised.learning.id).toBe(first.learning.id);
+
+    const proposedRows = await listProceduralLearnings('project', 'p-dedupe', { status: 'proposed', bypassCache: true });
+    expect(proposedRows).toHaveLength(1);
+    expect(proposedRows[0].id).toBe(first.learning.id);
+
+    const saved = await upsertProceduralLearning({
+      scopeType: 'project', scopeId: 'p-dedupe', key: 'deploy_smoke_fail',
+      trigger: 'when deploy smoke fails', rule: 'Approved final rule: inspect deployment job steps first.',
+      source: 'user', autoApprove: true,
+    });
+    expect(saved.ok).toBe(true);
+    expect(await listProceduralLearnings('project', 'p-dedupe', { status: 'proposed', bypassCache: true })).toHaveLength(0);
+  });
+
+  it('sanitizeLearningText trims cleanly at sentence or word boundaries without splitting surrogates', () => {
+    const longTwoSentences =
+      'Always inspect the failed deploy job step list before trusting worker lag telemetry because skipped hosts never roll automatically. ' +
+      'This second trailing sentence pushes the total text well over the budget limit so truncation keeps the complete first sentence.';
+    const trimmedSentence = sanitizeLearningText(longTwoSentences, 180);
+    expect(trimmedSentence.length).toBeLessThanOrEqual(180);
+    expect(trimmedSentence.endsWith('never roll automatically.')).toBe(true);
+
+    const singleLongSentence =
+      'Never gate a branch of a probe script on environment variables exported only in the calling session shell because remote runs execute inside the target container without forwarding caller variables';
+    const trimmedWord = sanitizeLearningText(singleLongSentence, 120);
+    expect(trimmedWord.length).toBeLessThanOrEqual(120);
+    expect(trimmedWord.endsWith('…')).toBe(true);
+    expect(trimmedWord).toBe(
+      'Never gate a branch of a probe script on environment variables exported only in the calling session shell because…',
+    );
+  });
 });
 
 describe('Phase 2 — Unified Chat ↔ Coding context bridge', () => {
@@ -237,6 +296,33 @@ describe('Phase 2 — Memory tools & episodic recall', () => {
     // Live user approves proposed project learning
     const approved = JSON.parse(await executeMemoryTool(userCtx, 'manage_learning', { action: 'approve', scope: 'project', learningId: proposed.learning.id }, { platform }));
     expect(approved).toMatchObject({ ok: true, learning: { status: 'approved' } });
+
+    const tooLongRule = JSON.parse(await executeMemoryTool(machineCtx, 'manage_learning', {
+      action: 'propose',
+      key: 'too_verbose',
+      trigger: 'deploy verify',
+      rule: 'A'.repeat(PROCEDURAL_LIMITS.ruleMaxChars + 25),
+    }, { platform }));
+    expect(tooLongRule).toMatchObject({
+      ok: false,
+      reason: 'too_long',
+      field: 'rule',
+      maxChars: PROCEDURAL_LIMITS.ruleMaxChars,
+      actualChars: PROCEDURAL_LIMITS.ruleMaxChars + 25,
+    });
+
+    const tooLongTrigger = JSON.parse(await executeMemoryTool(machineCtx, 'manage_learning', {
+      action: 'propose',
+      key: 'too_verbose_trigger',
+      trigger: 'T'.repeat(PROCEDURAL_LIMITS.triggerMaxChars + 10),
+      rule: 'Keep trigger concise and under limit.',
+    }, { platform }));
+    expect(tooLongTrigger).toMatchObject({
+      ok: false,
+      reason: 'too_long',
+      field: 'trigger',
+      maxChars: PROCEDURAL_LIMITS.triggerMaxChars,
+    });
   });
 
   it('episodic continuity detector and searchPastChats recall matching conversations', async () => {

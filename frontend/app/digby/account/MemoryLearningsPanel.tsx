@@ -99,18 +99,25 @@ export function MemoryLearningsView({
                 value={editTrigger}
                 onChange={(e) => onEditTriggerChange(e.target.value)}
                 placeholder={t('learningsTriggerPlaceholder')}
+                maxLength={160}
                 className="h-8 text-xs"
                 data-testid="learning-edit-trigger"
               />
             </div>
             <div className="space-y-1">
-              <label className="text-[11px] font-medium text-ink-3 block">
-                {t('learningsRuleLabel')}
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-medium text-ink-3 block">
+                  {t('learningsRuleLabel')}
+                </label>
+                <span className="text-[11px] tabular-nums text-ink-3">
+                  {`${editRule.length}/360`}
+                </span>
+              </div>
               <Textarea
                 value={editRule}
                 onChange={(e) => onEditRuleChange(e.target.value)}
                 placeholder={t('learningsRulePlaceholder')}
+                maxLength={360}
                 className="text-sm min-h-[68px]"
                 data-testid="learning-edit-rule"
               />
@@ -167,6 +174,18 @@ export function MemoryLearningsView({
                   >
                     <Check className="size-3 mr-1" aria-hidden />
                     {t('learningsApprove')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isBusy}
+                    onClick={() => onStartEdit(item)}
+                    data-testid="learning-edit-btn"
+                    className="h-7 text-xs"
+                  >
+                    <Pencil className="size-3 mr-1" aria-hidden />
+                    {t('learningsEdit')}
                   </Button>
                   <Button
                     type="button"

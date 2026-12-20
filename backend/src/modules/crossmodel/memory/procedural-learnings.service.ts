@@ -136,14 +136,55 @@ export function normalizeLearningKey(raw: string): string {
   return slug;
 }
 
-/** Neutralize line breaks, markdown fences, NUL bytes, and trailing lone UTF-16 surrogates. */
-export function sanitizeLearningText(raw: string, maxChars: number): string {
-  const cleaned = stripPgUnsafe(String(raw || ''))
+/** Clean and normalize learning text without length truncation (shared by length guards and sanitizer). */
+export function measureCleanedLearningText(raw: string): string {
+  return stripPgUnsafe(String(raw || ''))
     .replace(/```+/g, "'")
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
-  return stripPgUnsafe(cleaned.slice(0, Math.max(0, maxChars)));
+}
+
+function safeSurrogateSlice(text: string, maxChars: number): string {
+  let end = Math.min(text.length, Math.max(0, maxChars));
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * Neutralize line breaks, markdown fences, NUL bytes, and trailing lone UTF-16
+ * surrogates. When text exceeds `maxChars`, trims cleanly at a sentence or word
+ * boundary instead of chopping mid-word.
+ */
+export function sanitizeLearningText(raw: string, maxChars: number): string {
+  const limit = Math.max(0, Math.floor(maxChars));
+  if (limit === 0) return '';
+  const cleaned = measureCleanedLearningText(raw);
+  if (cleaned.length <= limit) return cleaned;
+  if (limit < 24) return stripPgUnsafe(safeSurrogateSlice(cleaned, limit).trimEnd());
+
+  const window = safeSurrogateSlice(cleaned, limit);
+  const minSentenceIdx = Math.floor(limit * 0.65);
+  for (let i = window.length - 1; i >= minSentenceIdx; i -= 1) {
+    const ch = window[i];
+    if ((ch === '.' || ch === ';' || ch === '!' || ch === '?') && (i === window.length - 1 || /\s/.test(window[i + 1]))) {
+      return stripPgUnsafe(window.slice(0, i + 1).trimEnd());
+    }
+  }
+
+  const budget = Math.max(1, limit - 1);
+  const cut = safeSurrogateSlice(cleaned, budget);
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(limit * 0.5)) {
+    const base = cut.slice(0, lastSpace).replace(/[\s,;:\-—("'/`]+$/, '').trimEnd();
+    if (base.length > 0 && base.length + 1 <= limit) {
+      return stripPgUnsafe(`${base}…`);
+    }
+  }
+  return stripPgUnsafe(`${safeSurrogateSlice(cleaned, budget).trimEnd()}…`);
 }
 
 /** Returns true if text carries credential/secret-shaped substrings that must never be persisted. */
@@ -181,7 +222,7 @@ export async function listProceduralLearnings(
 }
 
 export type UpsertLearningResult =
-  | { ok: true; learning: ProceduralLearning; supersededId?: string; deduplicated?: boolean }
+  | { ok: true; learning: ProceduralLearning; supersededId?: string; deduplicated?: boolean; replacedProposed?: boolean }
   | { ok: false; reason: 'invalid' | 'secret' | 'cap_reached'; message: string };
 
 /**
@@ -237,18 +278,66 @@ export async function upsertProceduralLearning(input: {
     }
   }
 
-  const activeCount = existing.filter((e) => e.status === 'approved' || e.status === 'proposed').length;
+  const nowIso = new Date().toISOString();
+  const status: ProceduralLearningStatus = input.autoApprove ? 'approved' : 'proposed';
+
+  if (status === 'proposed') {
+    const existingProposed = existing.filter((e) => e.key === key && e.status === 'proposed');
+    if (existingProposed.length > 0) {
+      const primary = existingProposed[0];
+      let supersededDupId: string | undefined;
+      for (const extra of existingProposed.slice(1)) {
+        supersededDupId = extra.id;
+        await storePut(ns(input.scopeType, input.scopeId), extra.id, {
+          ...extra,
+          status: 'superseded',
+          updatedAt: nowIso,
+        } as unknown as Record<string, unknown>);
+      }
+      const updated: ProceduralLearning = {
+        ...primary,
+        trigger: trigger || primary.trigger || 'general workflow',
+        rule,
+        confidence: Math.max(
+          0,
+          Math.min(1, Number.isFinite(Number(input.confidence)) ? Number(input.confidence) : primary.confidence),
+        ),
+        source: input.source,
+        sourceChatId: input.sourceChatId ?? primary.sourceChatId ?? null,
+        ...(input.sourceProjectIds?.length
+          ? { sourceProjectIds: input.sourceProjectIds.slice(0, 10) }
+          : primary.sourceProjectIds?.length
+            ? { sourceProjectIds: primary.sourceProjectIds }
+            : {}),
+        updatedAt: nowIso,
+      };
+      await storePut(ns(input.scopeType, input.scopeId), updated.id, updated as unknown as Record<string, unknown>);
+      await pruneHistoricalLearnings(input.scopeType, input.scopeId, existing);
+      invalidateProceduralLearningsCacheForScope(input.scopeType, input.scopeId);
+      invalidateTocForScope(input.scopeType, input.scopeId);
+      return {
+        ok: true,
+        learning: updated,
+        replacedProposed: true,
+        ...(supersededDupId ? { supersededId: supersededDupId } : {}),
+      };
+    }
+  }
+
+  const activeCount = existing.filter(
+    (e) => (e.status === 'approved' || e.status === 'proposed') && !(status === 'approved' && e.key === key),
+  ).length;
   if (activeCount >= PROCEDURAL_LIMITS.maxPerScope) {
     return { ok: false, reason: 'cap_reached', message: `Scope ${input.scopeType} already has ${PROCEDURAL_LIMITS.maxPerScope} learnings — reject or supersede older entries first.` };
   }
 
-  const nowIso = new Date().toISOString();
   let supersededId: string | undefined;
-  const status: ProceduralLearningStatus = input.autoApprove ? 'approved' : 'proposed';
+  let supersededProposedId: string | undefined;
   if (status === 'approved') {
     for (const prior of existing) {
-      if (prior.key === key && prior.status === 'approved') {
-        supersededId = prior.id;
+      if (prior.key === key && (prior.status === 'approved' || prior.status === 'proposed')) {
+        if (prior.status === 'approved') supersededId = prior.id;
+        else supersededProposedId ??= prior.id;
         await storePut(ns(input.scopeType, input.scopeId), prior.id, {
           ...prior,
           status: 'superseded',
@@ -256,6 +345,7 @@ export async function upsertProceduralLearning(input: {
         } as unknown as Record<string, unknown>);
       }
     }
+    supersededId ??= supersededProposedId;
   }
 
   const learning: ProceduralLearning = {
@@ -297,13 +387,16 @@ export async function setProceduralLearningStatus(
   const nowIso = new Date().toISOString();
   let supersededId: string | undefined;
   if (nextStatus === 'approved') {
-    const existing = await listProceduralLearnings(scopeType, scopeId, { status: 'approved', bypassCache: true });
+    const existing = await listProceduralLearnings(scopeType, scopeId, { status: 'all', bypassCache: true });
+    let supersededProposedId: string | undefined;
     for (const prior of existing) {
-      if (prior.id !== row.id && prior.key === row.key) {
-        supersededId = prior.id;
+      if (prior.id !== row.id && prior.key === row.key && (prior.status === 'approved' || prior.status === 'proposed')) {
+        if (prior.status === 'approved') supersededId = prior.id;
+        else supersededProposedId ??= prior.id;
         await storePut(ns(scopeType, scopeId), prior.id, { ...prior, status: 'superseded', updatedAt: nowIso } as unknown as Record<string, unknown>);
       }
     }
+    supersededId ??= supersededProposedId;
   }
   const updated: ProceduralLearning = {
     ...row,
@@ -355,10 +448,12 @@ export async function updateProceduralLearning(
   let supersededId: string | undefined;
 
   if (nextStatus === 'approved' && row.status !== 'approved') {
-    const existing = await listProceduralLearnings(scopeType, scopeId, { status: 'approved', bypassCache: true });
+    const existing = await listProceduralLearnings(scopeType, scopeId, { status: 'all', bypassCache: true });
+    let supersededProposedId: string | undefined;
     for (const prior of existing) {
-      if (prior.id !== row.id && prior.key === row.key) {
-        supersededId = prior.id;
+      if (prior.id !== row.id && prior.key === row.key && (prior.status === 'approved' || prior.status === 'proposed')) {
+        if (prior.status === 'approved') supersededId = prior.id;
+        else supersededProposedId ??= prior.id;
         await storePut(ns(scopeType, scopeId), prior.id, {
           ...prior,
           status: 'superseded',
@@ -366,6 +461,7 @@ export async function updateProceduralLearning(
         } as unknown as Record<string, unknown>);
       }
     }
+    supersededId ??= supersededProposedId;
   }
 
   const updated: ProceduralLearning = {
