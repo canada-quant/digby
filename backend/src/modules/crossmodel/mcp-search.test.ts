@@ -166,6 +166,20 @@ describe('callMcpTool — PDF target extraction (ticket bf4e0629)', () => {
     expect(out).toBeNull();
   });
 
+  // ticket 3d4a0774: the incident's last log lines were a >20 MiB PDF whose
+  // direct fetch failed on maxContentLength (20971520), then the scrape tier
+  // returned the raw `%PDF-` body and the code called extractPdfTextFromUrl(url)
+  // AGAIN — a second 20 MiB download of a URL that already failed, right at the
+  // V8 heap cap. ONE attempt per call is the bound.
+  it('3d4a0774: .pdf URL whose direct fetch already failed → scrape body %PDF- does NOT re-fetch a second time', async () => {
+    mockGet.mockRejectedValue(new Error('maxContentLength size of 20971520 exceeded'));
+    mockTryDirect.mockResolvedValue('%PDF-1.7\n%âã FlateDecode stream h...endstream');
+    const { callMcpTool } = load();
+    const out = await callMcpTool('scrape_as_markdown', { url: 'https://www.canada.ca/content/dam/x/2024publi.pdf' });
+    expect(out).toBeNull();
+    expect(mockGet).toHaveBeenCalledTimes(1); // no second identical download
+  });
+
   it('.pdf URL that is actually HTML → falls through to the normal scrape', async () => {
     mockGet.mockResolvedValue({ data: Buffer.from('<html>not a pdf</html>'), headers: { 'content-type': 'text/html' } });
     mockTryDirect.mockResolvedValue('# real markdown page');

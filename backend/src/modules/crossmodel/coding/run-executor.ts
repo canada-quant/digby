@@ -386,6 +386,33 @@ async function blankSessionIsFresh(sessionId: string): Promise<boolean> {
  * state from earlier runs are gone after a rebuild, and lanes acted on them).
  */
 async function ensureRunnable(session: CodingSessionShape, userId: string, restore?: import('./workspace.service').WorktreeGitSnapshot | null): Promise<{ error: string | null; reprovisioned: boolean }> {
+  // Ticket 43ef7d53: a session row can still carry the creation-time
+  // placeholder branch 'pending' (persisted before the unique session branch
+  // was written). Resolve the real `digby/session-<short>` branch and persist
+  // it BEFORE any provisioning runs — the placeholder must never reach
+  // `git worktree add` (the first session checked out a literal branch named
+  // `pending` in the mirror; every later session in that project collided with
+  // "'pending' is already used by worktree").
+  {
+    // NOTE: resolveSessionBranch comes from the pure session-branch module so
+    // unit tests that partially mock ./workspace.service still resolve it; the
+    // optional rename helper is guarded for the same reason.
+    const { resolveSessionBranch } = await import('./session-branch');
+    const resolvedBranch = resolveSessionBranch(session.id, session.branch);
+    if (resolvedBranch !== session.branch) {
+      logger.warn(`coding workspace: session ${session.id} carried placeholder branch '${session.branch}' — resolving to ${resolvedBranch}`);
+      if (session.worktreePath) {
+        // Legacy worktree may be checked out on the literal placeholder branch;
+        // rename it so push/PR branch metadata stays coherent.
+        const ws = await import('./workspace.service');
+        if (typeof ws.renamePlaceholderWorktreeBranch === 'function') {
+          await ws.renamePlaceholderWorktreeBranch(session.id, session.worktreePath);
+        }
+      }
+      await updateSessionState(session.id, { branch: resolvedBranch });
+      session.branch = resolvedBranch;
+    }
+  }
   // audit 2026-10-06 T7-2 (labnode.md #6): a FIRST provision (worktreePath was
   // never set — a plain chat that just became coding-capable, a lazily
   // attached session) is not a RE-provision: nothing earlier existed to lose,
