@@ -103,7 +103,6 @@ import { ChatPresence } from './components/shared-chat/ChatPresence';
 import { SharedWithYouSection, SHARED_CHATS_CHANGED_EVENT } from './components/shared-chat/SharedWithYouSection';
 import type { SharedChatViewerRole } from '@/lib/api/shared-chats';
 import { chatFlavorFromRow, chatFlavorFetchFallback } from '@/lib/chat-flavor';
-import { trackVisitEvent } from '@/lib/visitor-analytics';
 import {
   Dialog,
   DialogContent,
@@ -2714,9 +2713,6 @@ export default function CrossModelPage() {
           ? 'Analyze the attached audio clip(s).'
           : 'Analyze the attached file(s).'
     );
-    // First-party visitor analytics (owner 2026-10-07): the home composer's send — the client copy of chat_sent
-    // (the server records every send authoritatively; kids never — gated in lib/visitor-analytics.ts).
-    trackVisitEvent('chat_sent', { surface: user ? 'home' : 'guest' });
 
     // ── C3 (ticket 71b1fec6): every home-composer send hands off to the
     // converged CodeSessionView — the legacy in-page transcript and its stream
@@ -3852,7 +3848,7 @@ export default function CrossModelPage() {
         workspaceOpen={panelOpen}
         onToggleWorkspace={() => setPanelOpen(o => !o)}
         onLogin={() => router.push('/login')}
-        onSignup={() => { trackVisitEvent('signup_cta', { where: 'header' }, { flush: true }); router.push('/login?signup=true'); }}
+        onSignup={() => { router.push('/login?signup=true'); }}
         chatTitle={headerChatTitle}
         // Ghost mode (2026-10-22): guests pass their browser-local per-session
         // flag; the signed-in createChat-failure fallback its ARMED posture;
@@ -4865,7 +4861,7 @@ export default function CrossModelPage() {
                   <h1 className="sr-only">{branding.title}</h1>
                   <p className="mx-auto mt-3.5 max-w-md text-[13.5px] text-ink-3">
                     {tHome('guestIntro', { brand: branding.name })}{' '}
-                    <Link href="/about" className="underline decoration-line-2 underline-offset-[3px] hover:text-ink">{tHome('learnMore')}</Link>
+                    <Link href="/help" className="underline decoration-line-2 underline-offset-[3px] hover:text-ink">{tHome('learnMore')}</Link>
                   </p>
                 </>
               )}
@@ -5339,16 +5335,10 @@ export default function CrossModelPage() {
           className="flex flex-shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t bg-background/80 px-4 pt-2 text-[11px] text-muted-foreground/70 backdrop-blur-sm max-md:[&>.md-only]:hidden"
           style={{ paddingBottom: 'calc(0.5rem + env(safe-area-inset-bottom, 0px))' }}
         >
-          <span className="md-only">© {new Date().getFullYear()} Digby</span>
+          <span className="md-only">© {new Date().getFullYear()} {branding.name}</span>
           <span className="md-only text-muted-foreground/30">·</span>
-          {/* Public-site links (2026-10-14 SEO pass): the chat home links into
-              the site, and every site page links back here. */}
-          {([['/about', 'footerAbout', true], ['/features', 'footerFeatures', true], ['/private-ai', 'footerPrivateAi', false], ['/sovereign-ai', 'footerSovereignAi', false], ['/learn', 'footerLearn', true], ['/faq', 'footerFaq', false]] as const).map(([href, label, phone]) => (
-            <Fragment key={href}>
-              <Link href={href} className={cn('py-1.5 hover:text-foreground transition-colors md:py-0', !phone && 'md-only')}>{tNav(label)}</Link>
-              <span className={cn('text-muted-foreground/30', !phone && 'md-only')}>·</span>
-            </Fragment>
-          ))}
+          <Link href="/help" className="py-1.5 hover:text-foreground transition-colors md:py-0">{tNav('helpDocs')}</Link>
+          <span className="text-muted-foreground/30">·</span>
           <Link href="/terms" className="py-1.5 hover:text-foreground transition-colors md:py-0">{tNav('footerTerms')}<span className="max-md:hidden">{tNav('footerTermsSuffix')}</span></Link>
           <span className="text-muted-foreground/30">·</span>
           <Link href="/privacy" className="py-1.5 hover:text-foreground transition-colors md:py-0">{tNav('footerPrivacy')}<span className="max-md:hidden">{tNav('footerPrivacySuffix')}</span></Link>

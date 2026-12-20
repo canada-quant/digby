@@ -27,10 +27,9 @@ import { fileURLToPath } from 'url';
 const FRONTEND_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'utf8');
 
-/** The two mirrored user-bubble renderers (the harness page is SupervisorChatTab's dev twin). */
+/** User-bubble renderer pin site. */
 const BUBBLE_PIN_SITES = [
   'app/crossmodel/management/SupervisorChatTab.tsx',
-  'app/dev-accordion-harness/page.tsx',
 ];
 
 /* ── 1. Pin ──────────────────────────────────────────────────────────────── */

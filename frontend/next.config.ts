@@ -20,15 +20,7 @@ const nextConfig: NextConfig = {
     '*': ['./public/**'],
   },
   images: {
-    // The `http://localhost` pattern was removed 2026-10-12 (credential-incident
-    // hardening): Next's private-IP check already blocked it, so it only widened
-    // the optimizer's allow-list. Keep this list to hosts whose DNS we control.
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: 'digby.ai',
-      },
-    ],
+    remotePatterns: [],
   },
   typescript: {
     // Production builds MUST be type-clean (audit Phase 0, 2026-09-07). This was

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
-import { isOriginlessSelfHost } from '@/lib/site/seo';
+import { isOriginlessSelfHost } from '@/lib/site/origin';
 import { brandingFromEnv } from '@/lib/branding';
 import { BrandLogo } from '@/components/ui/custom/BrandLogo';
 

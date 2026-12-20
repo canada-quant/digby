@@ -1,6 +1,5 @@
 import axios from 'axios';
 import { isSessionDead, markSessionAlive, markSessionDead } from './session-latch';
-import { VISITOR_HEADER, visitorIdForHeader } from './visitor-analytics';
 
 // Default request timeout (2026-10-09 Windows-shell hang fix). axios has NO
 // default timeout — a request whose TCP connection is established but whose
@@ -35,11 +34,6 @@ apiClient.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
-    // First-party visitor analytics (owner 2026-10-07): the visitor id rides API calls so login / register stitch
-    // this browser to the account even when the dg_vid cookie is blocked. Null for a Digby Kids session and under
-    // NEXT_PUBLIC_VISITOR_ANALYTICS_DISABLED=1 (lib/visitor-analytics.ts).
-    const visitorId = visitorIdForHeader();
-    if (visitorId) config.headers[VISITOR_HEADER] = visitorId;
     return config;
   },
   (error) => Promise.reject(error)

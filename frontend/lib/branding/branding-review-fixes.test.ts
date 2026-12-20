@@ -92,13 +92,11 @@ describe('D2: a light/dark logo switch takes effect without a remount', () => {
 // ── D3 — no hardcoded Digby metadata titles remain ──────────────────────────
 describe('D3: metadata titles follow the branding name', () => {
   const wired: [string, string][] = [
-    ['app/(site)/learn/page.tsx', 'BRANDING.name'],
-    ['app/(site)/privacy/page.tsx', 'BRANDING.name'],
-    ['app/(site)/terms/page.tsx', 'BRANDING.name'],
+    ['app/privacy/page.tsx', 'BRANDING.name'],
+    ['app/terms/page.tsx', 'BRANDING.name'],
     ['app/help/page.tsx', 'BRANDING.name'],
     ['app/help/[slug]/page.tsx', 'branding.name'],
     ['app/crossmodel/layout.tsx', 'branding.name'],
-    ['lib/site/seo.ts', 'branding.name'],
   ];
 
   it.each(wired)('%s reads the branding name', (file, needle) => {
@@ -106,23 +104,14 @@ describe('D3: metadata titles follow the branding name', () => {
   });
 
   it('no "… · Digby" / "… — Digby" title literal survives', () => {
-    // The exact pre-fix shapes the reviewer listed.
-    for (const file of ['app/(site)/learn/page.tsx', 'app/(site)/privacy/page.tsx', 'app/(site)/terms/page.tsx', 'app/help/page.tsx']) {
+    for (const file of ['app/privacy/page.tsx', 'app/terms/page.tsx', 'app/help/page.tsx']) {
       expect(read(file), file).not.toMatch(/title:\s*['"`][^'"`]*[·—]\s*Digby['"`]/);
     }
   });
 
-  it('crossmodel/layout is internally consistent with lib/site/seo.ts', () => {
-    // Both render the same openGraph.siteName; one said 'Digby', the other
-    // branding.name — a self-contradicting metadata block.
+  it('crossmodel/layout uses branding.name for openGraph.siteName', () => {
     expect(read('app/crossmodel/layout.tsx')).not.toContain("siteName: 'Digby'");
     expect(read('app/crossmodel/layout.tsx')).toContain('siteName: branding.name');
-  });
-
-  it('data-driven page/article titles are rebranded at the boundary', () => {
-    const seo = read('lib/site/seo.ts');
-    expect(seo).toContain('brandText(p.title');
-    expect(seo).toContain('brandText(a.title');
   });
 });
 

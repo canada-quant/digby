@@ -48,7 +48,6 @@ vi.mock('axios', () => ({
     post: (...args: unknown[]) => h.postMock(...args),
   },
 }));
-vi.mock('./visitor-analytics', () => ({ VISITOR_HEADER: 'x-dg-visitor', visitorIdForHeader: () => null }));
 
 import { __resetSessionLatchForTest, isSessionDead } from './session-latch';
 import './api-client'; // registers the interceptors on the stub instance
