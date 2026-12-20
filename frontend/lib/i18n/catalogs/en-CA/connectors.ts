@@ -54,6 +54,11 @@ const connectors = {
   reason_oauth_coming: 'The vendor only offers OAuth sign-in, which is coming next.',
   reason_bridge_coming: 'Needs MCP OAuth sign-in, which is coming next.',
   reason_hosted_only: 'Planned for the hosted Digby.',
+  reason_needs_auth: 'Added, but it needs a sign-in token before Digby can use its tools.',
+  reason_server_unhealthy: 'Added, but the server is failing its health check — its tools are not offered to Digby.',
+  reason_server_not_tested: 'Added, but not checked yet — press Test under MCP servers.',
+  reason_server_paused: 'Added, but paused — its tools are not offered to Digby.',
+  reason_no_tools: 'Added and reachable, but the server lists no tools.',
 
   source_builtin: 'Built-in',
   source_template: 'MCP server',

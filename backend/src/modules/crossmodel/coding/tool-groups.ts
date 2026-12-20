@@ -159,7 +159,7 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   platform_reads: 'More platform reads: delegated-task status (task_list / task_get), fleet telemetry, model roles + seat tests, autonomy, pending confirmations, session files/diffs, uploads, spend, instances, webhooks, preferences.',
   platform_actions: 'More platform actions: chat/project housekeeping (move/rename/archive/create project), autonomy grants, hooks, infra actions, watched resources, session settings, workspace import/sync, canvases + knowledge files, memory rebuild, sharing, webhooks, instance sends, deletes.',
   connector_google: 'Google Workspace: Gmail search/read/send/draft, Drive search/read/upload, Calendar list/create, Docs, Sheets, Slides.',
-  connector_github: 'GitHub (the user\'s connected accounts): code search, issues, pull requests.',
+  connector_github: 'GitHub via the built-in connector (the user\'s connected GitHub account): code search, issues, pull requests. Separate from connector_mcp, which is the user\'s own MCP servers.',
   connector_slack: 'Slack: search, channels, history, post as the user.',
   connector_asana: 'Asana: search/list tasks and projects, create/update tasks.',
   connector_x: 'X (Twitter): search posts, profiles, trends, post as the user.',
@@ -169,7 +169,7 @@ export const TOOL_GROUP_DESCRIPTIONS: Readonly<Record<ToolGroupId, string>> = Ob
   connector_discord: 'Discord: list guilds and channels, read channel messages, send messages, read DMs.',
   // AGT-3: offered only when the instance sets MS_GRAPH_CLIENT_ID (integration-tool-schema.ts).
   connector_microsoft: 'Microsoft 365: Outlook mail search/read/send/reply/draft, Outlook calendar list/create/update, Teams teams/channels/chats read + post, OneDrive and SharePoint search/read/upload.',
-  connector_mcp: 'The user\'s OWN MCP servers (Account → Integrations → MCP servers): every tool named mcp_<server>_<tool> — services Digby has no built-in connector for.',
+  connector_mcp: 'The user\'s OWN MCP servers (Account → Integrations → MCP servers): every tool named mcp_<server>_<tool> — the credential of each server you added, distinct from the built-in connector_* accounts.',
   // ENG-6: SKILL.md skills ride this group (skills/run-skills.ts) — present only on a run that carries skills.
   skills: 'Skills: load_skill loads the full instructions of a skill listed under "Skills" in your instructions (repository, the owner\'s own, or installed from the registry); read_skill_file reads a file inside a repository skill\'s folder; propose_skill drafts a skill for the owner to review.',
   // ENG-9: instance plugin tools (plugins/plugin-tools.ts) — present only on a run whose instance has an enabled plugin with tools.

@@ -90,7 +90,10 @@ describe('health + probe wording', () => {
   it('health line: tools + recency when healthy; the error + next check when failing; paused / never reached', () => {
     expect(healthLine(server(), NOW)).toBe('1 tool · checked 4 min ago · 120 ms');
     const failing = server({ health: { ...server().health, status: 'unhealthy', lastError: 'HTTP 401 — rejected', nextCheckAt: '2026-10-06T12:14:00Z' } });
-    expect(healthLine(failing, NOW)).toBe('HTTP 401 — rejected · checked 4 min ago · next check in 10 min');
+    expect(healthLine(failing, NOW)).toBe('1 tool · HTTP 401 — rejected · checked 4 min ago · next check in 10 min');
+    // ticket ba8ba6eb: a failing server that discovered zero tools still shows its count.
+    expect(healthLine(server({ tools: [], health: { ...server().health, status: 'unhealthy', lastError: 'HTTP 401 — the server wants a sign-in token.', lastErrorClass: 'auth' } }), NOW))
+      .toBe('0 tools · HTTP 401 — the server wants a sign-in token. · checked 4 min ago · next check in 26 min');
     expect(healthLine(server({ enabled: false }), NOW)).toBe('1 tool · paused — not offered to Digby');
     expect(healthLine(server({ health: { ...server().health, status: 'unknown' } }), NOW)).toBe('Not reached yet — press Test.');
   });

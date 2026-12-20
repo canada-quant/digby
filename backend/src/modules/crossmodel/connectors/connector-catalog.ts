@@ -23,8 +23,10 @@
  * catalogForUser() gathers the viewer's state.
  */
 
-import { MCP_SERVER_TEMPLATES, type McpServerTemplate, type McpTemplateCategory, type McpTemplateNetwork } from '../user-mcp/user-mcp-templates';
+import { MCP_SERVER_TEMPLATES, templateById, type McpServerTemplate, type McpTemplateCategory, type McpTemplateNetwork } from '../user-mcp/user-mcp-templates';
 import { automationProvider } from '../user-mcp/automation-bridge';
+import { offersTools, type McpErrorClassLite, type McpHealthStatus } from '../user-mcp/user-mcp-tools';
+import type { StoredMcpHealth, StoredMcpServer } from '../user-mcp/user-mcp.store';
 import type { FallbackMode } from './connector-prefs';
 
 export type CatalogStatus = 'connected' | 'available' | 'needs_admin' | 'coming' | 'no_connector';
@@ -92,8 +94,8 @@ export interface CatalogEntry {
   category: CatalogCategory;
   aliases: string[];
   status: CatalogStatus;
-  /** Why needs_admin / coming (a stable code the UI translates). */
-  statusReason?: 'instance_setup' | 'admin_only' | 'oauth_coming' | 'bridge_coming' | 'hosted_only';
+  /** Why the entry is not usable yet (a stable code the UI translates). */
+  statusReason?: 'instance_setup' | 'admin_only' | 'oauth_coming' | 'bridge_coming' | 'hosted_only' | 'needs_auth' | 'server_unhealthy' | 'server_not_tested' | 'server_paused' | 'no_tools';
   auth: string;
   network: CatalogNetwork;
   downloadsAtRuntime: boolean;
@@ -103,6 +105,39 @@ export interface CatalogEntry {
   docsUrl?: string;
   scopes?: string[];
   tools?: { read: string[]; write: string[] };
+  /** The user's stored MCP server behind this template entry: its health and discovered tools. */
+  connection?: CatalogServerConnection;
+}
+
+/** Live state of a user's stored MCP server, as the catalogue needs it. */
+export interface CatalogServerState {
+  health: McpHealthStatus;
+  /** Tools discovered by the server's last successful tools/list. */
+  toolCount: number;
+  enabled: boolean;
+  /** The template's auth needs a credential the stored server does not have. */
+  needsAuth: boolean;
+  lastError?: string | null;
+  lastErrorClass?: McpErrorClassLite | null;
+}
+
+/** The connection facts a catalogue card may show (never the credentials). */
+export interface CatalogServerConnection {
+  health: McpHealthStatus;
+  toolCount: number;
+  enabled: boolean;
+  lastError?: string;
+  lastErrorClass?: string;
+}
+
+/**
+ * A template counts as CONNECTED only when the user's server is actually
+ * usable: enabled, healthy enough to offer tools, and having discovered at
+ * least one tool. A server ROW alone (e.g. one whose probe answered HTTP 401)
+ * must never light up the green Connected badge (ticket ba8ba6eb).
+ */
+export function templateServerUsable(s: CatalogServerState): boolean {
+  return s.enabled && offersTools(s.health) && s.toolCount > 0;
 }
 
 export type ComputerState = 'ready' | 'no_consent' | 'offline' | 'none';
@@ -115,8 +150,8 @@ export interface CatalogInput {
   connectedBuiltins: ReadonlySet<BuiltinId>;
   /** instance-setup keys the instance has NOT configured (non-production only). */
   missingOnInstance: ReadonlySet<string>;
-  /** templateIds of the user's MCP servers / bridges. */
-  userTemplateIds: ReadonlySet<string>;
+  /** Per-template live state of the user's MCP servers / bridges (health + discovered tools). */
+  userTemplateStates?: ReadonlyMap<string, CatalogServerState>;
   /** Lower-cased names of the user's MCP servers (a custom server named "Figma" connects the Figma card). */
   userServerNames?: ReadonlySet<string>;
   /** Computer-control fallback context for the hint. */
@@ -135,15 +170,28 @@ export interface CatalogView {
 function templateEntry(t: McpServerTemplate, input: CatalogInput): CatalogEntry {
   let status: CatalogStatus = 'available';
   let statusReason: CatalogEntry['statusReason'];
-  if (input.userTemplateIds.has(t.id)) status = 'connected';
-  else if (t.kind === 'bridge' && t.bridge && !automationProvider(t.bridge.provider)?.supported) { status = 'coming'; statusReason = 'bridge_coming'; }
+  let connection: CatalogEntry['connection'];
+  const state = input.userTemplateStates?.get(t.id);
+  if (state) {
+    connection = {
+      health: state.health, toolCount: state.toolCount, enabled: state.enabled,
+      ...(state.lastError ? { lastError: state.lastError } : {}),
+      ...(state.lastErrorClass ? { lastErrorClass: state.lastErrorClass } : {}),
+    };
+    if (templateServerUsable(state)) status = 'connected';
+    else if (!state.enabled) statusReason = 'server_paused';
+    else if (state.lastErrorClass === 'auth' || state.needsAuth) statusReason = 'needs_auth';
+    else if (state.health === 'unknown') statusReason = 'server_not_tested';
+    else if (offersTools(state.health)) statusReason = 'no_tools';
+    else statusReason = 'server_unhealthy';
+  } else if (t.kind === 'bridge' && t.bridge && !automationProvider(t.bridge.provider)?.supported) { status = 'coming'; statusReason = 'bridge_coming'; }
   else if (t.auth.kind === 'oauth') { status = 'coming'; statusReason = 'oauth_coming'; }
   else if (t.adminOnly && !input.admin) { status = 'needs_admin'; statusReason = 'admin_only'; }
   return {
     id: `${t.kind === 'bridge' ? 'bridge' : 'mcp'}:${t.id}`,
     source: t.kind === 'bridge' ? 'bridge' : 'template',
     name: t.name, description: t.description, category: t.category, aliases: [],
-    status, ...(statusReason ? { statusReason } : {}),
+    status, ...(statusReason ? { statusReason } : {}), ...(connection ? { connection } : {}),
     auth: t.auth.kind, network: t.network, downloadsAtRuntime: t.downloadsAtRuntime, airgap: t.airgap,
     templateId: t.id, ...(t.bridge ? { provider: t.bridge.provider } : {}),
     docsUrl: t.docsUrl, scopes: t.auth.scopes, tools: t.tools,
@@ -206,24 +254,53 @@ export async function connectedBuiltinsFor(userId: string): Promise<Set<BuiltinI
   return out;
 }
 
+/** Templates whose auth needs a stored credential (a token, a vendor header or OAuth). */
+function templateRequiresCredential(tpl: McpServerTemplate | null): boolean {
+  return tpl?.auth.kind === 'oauth' || tpl?.auth.kind === 'bearer' || tpl?.auth.kind === 'header';
+}
+
 export async function catalogForUser(userId: string, viewer: { admin: boolean }): Promise<CatalogView> {
   const { airgapMode } = await import('./airgap');
   const { getConnectorPrefs } = await import('./connector-prefs');
   const { fallbackDevices } = await import('./connector-fallback');
-  const [connectedBuiltins, missing, servers, prefs, devices] = await Promise.all([
+  const [connectedBuiltins, missing, mcp, prefs, devices] = await Promise.all([
     connectedBuiltinsFor(userId).catch(() => new Set<BuiltinId>()),
     import('../platform/instance-setup').then((m) => m.integrationsMissingOnInstance()).catch(() => new Set<string>()),
-    import('../user-mcp/user-mcp.store').then((m) => m.listUserServers(userId)).catch(() => []),
+    import('../user-mcp/user-mcp.store')
+      .then(async (m): Promise<{ servers: StoredMcpServer[]; health: Map<string, StoredMcpHealth> }> => {
+        const [servers, health] = await Promise.all([m.listUserServers(userId), m.listUserHealth(userId)]);
+        return { servers, health };
+      })
+      .catch(() => ({ servers: [], health: new Map() })),
     getConnectorPrefs(userId),
     fallbackDevices(userId),
   ]);
+  // A template entry is CONNECTED only when the user's server is usable (healthy
+  // enough to offer tools + at least one tool discovered) — never on row
+  // existence alone (ticket ba8ba6eb: a server answering HTTP 401 lit up green).
+  const userTemplateStates = new Map<string, CatalogServerState>();
+  for (const s of mcp.servers) {
+    if (!s.templateId) continue;
+    const tpl = templateById(s.templateId);
+    const h = mcp.health.get(s.id);
+    const state: CatalogServerState = {
+      health: h?.status ?? 'unknown',
+      toolCount: h?.tools?.length ?? 0,
+      enabled: s.enabled,
+      needsAuth: templateRequiresCredential(tpl) && !(s.authEnc || s.oauth?.accessTokenEnc),
+      lastError: h?.lastError ?? null,
+      lastErrorClass: h?.lastErrorClass ?? null,
+    };
+    const prev = userTemplateStates.get(s.templateId);
+    if (!prev || (templateServerUsable(state) && !templateServerUsable(prev))) userTemplateStates.set(s.templateId, state);
+  }
   return buildCatalog({
     airgap: airgapMode(),
     admin: viewer.admin,
     connectedBuiltins,
     missingOnInstance: missing,
-    userTemplateIds: new Set(servers.map((s) => s.templateId).filter((t): t is string => !!t)),
-    userServerNames: new Set(servers.map((s) => s.name.toLowerCase())),
+    userTemplateStates,
+    userServerNames: new Set(mcp.servers.map((s) => s.name.toLowerCase())),
     fallback: { mode: prefs.fallback, computer: devices.computer, browser: devices.browser },
   });
 }

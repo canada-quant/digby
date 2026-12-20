@@ -48,6 +48,11 @@ const connectors: NamespaceTranslation<typeof en> = {
   reason_oauth_coming: 'Le fournisseur n’offre que la connexion OAuth, qui arrive bientôt.',
   reason_bridge_coming: 'Exige la connexion OAuth pour MCP, qui arrive bientôt.',
   reason_hosted_only: 'Prévu pour le Digby hébergé.',
+  reason_needs_auth: 'Ajouté, mais il faut un jeton de connexion avant que Digby puisse utiliser ses outils.',
+  reason_server_unhealthy: 'Ajouté, mais le serveur échoue à sa vérification de santé — ses outils ne sont pas offerts à Digby.',
+  reason_server_not_tested: 'Ajouté, mais pas encore vérifié — appuyez sur Tester sous Serveurs MCP.',
+  reason_server_paused: 'Ajouté, mais en pause — ses outils ne sont pas offerts à Digby.',
+  reason_no_tools: 'Ajouté et joignable, mais le serveur n’annonce aucun outil.',
 
   source_builtin: 'Intégré',
   source_template: 'Serveur MCP',

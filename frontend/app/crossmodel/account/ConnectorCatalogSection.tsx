@@ -151,6 +151,14 @@ export function ConnectorCard({ entry: e, fallback, requested, onConnect, onRequ
       </div>
       {e.description && <p className="text-[11px] text-ink-2 leading-relaxed line-clamp-3">{e.description}</p>}
       {e.statusReason && <p data-status-reason={e.statusReason} className="text-[11px] text-muted-foreground">{t(`reason_${e.statusReason}` as Key)}</p>}
+      {e.connection && e.status === 'connected' && (
+        <p data-catalog-tools={e.connection.toolCount} className="text-[11px] text-muted-foreground">
+          {t('mcpToolCount', { count: e.connection.toolCount })}{e.connection.health === 'degraded' ? ` · ${t('mcpHealthFlaky')}` : ''}
+        </p>
+      )}
+      {e.connection?.lastError && e.status !== 'connected' && (
+        <p data-catalog-error className="text-[11px] text-destructive break-words">{e.connection.lastError}</p>
+      )}
       {(e.downloadsAtRuntime || e.network === 'local_only' || e.network === 'your_server') && (
         <div className="flex flex-wrap gap-1">
           {(e.network === 'local_only' || (e.source === 'template' && e.downloadsAtRuntime)) && <Badge variant="outline" className="text-[10px] h-5 px-1.5">{t('badgeLocal')}</Badge>}

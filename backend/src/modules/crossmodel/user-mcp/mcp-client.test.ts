@@ -197,6 +197,11 @@ describe('honest errors', () => {
       expect(p).toMatchObject({ ok: false, errorClass: 'auth', oauth: true });
       expect(p.error).toMatch(/HTTP 401/);
       expect(p.error).not.toContain('super-secret-value');
+      // The 401 copy must stay honest about MCP OAuth: this repo ships no web-UI
+      // OAuth connect control (see docs/CONNECTORS.md), so it must not point the
+      // user at one — it points at a personal access token / API key instead.
+      expect(p.error).toContain('(OAuth sign-in is not supported yet)');
+      expect(p.error).not.toMatch(/Connect with OAuth/i);
       expect(fx.requests).toHaveLength(1); // an auth failure never falls back to SSE
     } finally { await fx.close(); }
   });

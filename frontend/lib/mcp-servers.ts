@@ -153,7 +153,7 @@ export function healthLine(s: McpServer, now = Date.now(), t: ConnectorsT = SOUR
   if (!s.enabled) return t('mcpHealthLinePaused', { tools });
   const checked = t('mcpCheckedAgo', { ago: ago(s.health.lastCheckAt) });
   if (s.health.status === 'unhealthy' || s.health.status === 'degraded') {
-    const parts = [s.health.lastError ?? t('mcpConnectionFailed'), checked];
+    const parts = [tools, s.health.lastError ?? t('mcpConnectionFailed'), checked];
     if (s.health.nextCheckAt) {
       const due = Date.parse(s.health.nextCheckAt) <= now;
       parts.push(due ? t('mcpNextCheckDue') : t('mcpNextCheckIn', { count: Math.max(1, Math.round((Date.parse(s.health.nextCheckAt) - now) / 60_000)) }));
