@@ -9,8 +9,27 @@
 
 import { airgapMode } from '../connectors/airgap';
 
-export const WORK_SYNC_PROVIDERS = ['microsoft', 'google'] as const;
+export const WORK_SYNC_PROVIDERS = ['microsoft', 'google', 'jira', 'confluence', 'notion', 'linear'] as const;
 export type WorkSyncProvider = (typeof WORK_SYNC_PROVIDERS)[number];
+
+export const ENTERPRISE_TOKEN_PROVIDERS = ['jira', 'confluence', 'notion', 'linear'] as const;
+export type EnterpriseTokenProvider = (typeof ENTERPRISE_TOKEN_PROVIDERS)[number];
+
+export function isEnterpriseTokenProvider(x: unknown): x is EnterpriseTokenProvider {
+  return typeof x === 'string' && (ENTERPRISE_TOKEN_PROVIDERS as readonly string[]).includes(x);
+}
+
+export function providerDisplayName(provider: string, webUrl?: string | null): string {
+  switch (provider) {
+    case 'google': return 'Google Drive';
+    case 'microsoft': return /sharepoint\.com/i.test(webUrl ?? '') ? 'SharePoint' : 'OneDrive';
+    case 'jira': return 'Jira';
+    case 'confluence': return 'Confluence';
+    case 'notion': return 'Notion';
+    case 'linear': return 'Linear';
+    default: return provider || 'Work files';
+  }
+}
 
 export const WORK_SYNC_KINDS = ['personal', 'org'] as const;
 export type WorkSyncKind = (typeof WORK_SYNC_KINDS)[number];

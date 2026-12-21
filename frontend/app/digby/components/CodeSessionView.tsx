@@ -17,7 +17,7 @@ import {
   codingApi, CodingProject, CodingSession, CodingMessage, MessagePart, PermissionMode, CodingPlan, PlanStep,
   TodoStatus, ChatImage, modelSupportsVision,
 } from '@/lib/api/coding';
-import { digbyApi, canvasApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken } from '@/lib/api/digby';
+import { digbyApi, canvasApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken, type ChatBranchSlotSummary } from '@/lib/api/digby';
 import { messageActionsFor, truncateAfterMessage, messageActionError, type MessageActionScope } from '@/lib/message-actions';
 import OwnerQuestionCard from './OwnerQuestionCard';
 import { pendingQuestionFromEvent, composeMultiSelectAnswer } from '@/lib/ask-user-question';
@@ -3100,6 +3100,50 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     }
   };
 
+  // Non-destructive in-chat sibling branch slots (`< 1 / 2 >`).
+  const [branchSlots, setBranchSlots] = useState<ChatBranchSlotSummary[]>([]);
+  const [switchingBranchAnchor, setSwitchingBranchAnchor] = useState<string | null>(null);
+  const refreshBranchSlots = useCallback(async (cid: string) => {
+    try {
+      const slots = await digbyApi.getChatBranches(cid);
+      if (activeIdRef.current === cid) setBranchSlots(slots);
+    } catch {
+      if (activeIdRef.current === cid) setBranchSlots([]);
+    }
+  }, []);
+  useEffect(() => {
+    if (!plain || !chatId || plain.guest || isKid || plain.ghost) {
+      setBranchSlots([]);
+      return;
+    }
+    if (live.running) return;
+    void refreshBranchSlots(chatId);
+  }, [plain, chatId, isKid, live.running, refreshBranchSlots]);
+
+  const branchByTargetId = useMemo(() => {
+    const map = new Map<string, ChatBranchSlotSummary>();
+    for (const s of branchSlots) {
+      if (s.total >= 2) map.set(s.targetMessageId, s);
+    }
+    return map;
+  }, [branchSlots]);
+
+  const switchBranchVersion = async (anchorMessageId: string, nextIndex: number) => {
+    const sid = chatId;
+    if (!sid || live.running || messageActionBusy || switchingBranchAnchor) return;
+    setSwitchingBranchAnchor(anchorMessageId);
+    try {
+      await digbyApi.switchChatBranch(sid, anchorMessageId, nextIndex);
+      if (activeIdRef.current !== sid) return;
+      await reloadPlain(sid);
+      await refreshBranchSlots(sid);
+    } catch (err) {
+      toast.error(messageActionError(err, 'Could not switch response versions right now.'));
+    } finally {
+      setSwitchingBranchAnchor(null);
+    }
+  };
+
   const send = async (overrideMessage?: string, overrideImages?: ChatImage[], opts?: { bypassRunningGuard?: boolean; displayContent?: string; escalationOf?: string; overrideUploads?: AttachmentInfo[]; interrupt?: boolean }) => {
     const message = (overrideMessage ?? composerRef.current?.getValue() ?? '').trim();
     const plainCfg = plainRef.current;
@@ -4247,10 +4291,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         { id: m.id, role: 'user', isLastRow: m.id === lastRowId, human: !isPlainTeammateMessage(m.plainMeta, plain?.viewerId) },
                         actionScope,
                       );
+                      const userBranchSlot = branchByTargetId.get(m.id);
                       return (
                         <UserMessageActions
                           onEdit={acts.edit ? () => setEditingMessageId(m.id) : undefined}
                           onBranch={acts.branch ? () => void branchFromMessage(m.id) : undefined}
+                          branchSlot={userBranchSlot}
+                          onSwitchBranch={userBranchSlot && !memberViewOnly && !sharedViewOnly ? (idx) => void switchBranchVersion(userBranchSlot.anchorMessageId, idx) : undefined}
+                          branchSwitching={switchingBranchAnchor === userBranchSlot?.anchorMessageId}
                         />
                       );
                     })()}
@@ -4406,6 +4454,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                           onRetry={!acts.regenerate && retryText && !live.running && !memberViewOnly ? () => void send(retryText) : undefined}
                           onRegenerate={acts.regenerate ? () => void startRerun('regenerate', m.id) : undefined}
                           onBranch={acts.branch ? () => void branchFromMessage(m.id) : undefined}
+                          branchSlot={branchByTargetId.get(m.id)}
+                          onSwitchBranch={branchByTargetId.get(m.id) && !memberViewOnly && !sharedViewOnly ? (idx) => void switchBranchVersion(branchByTargetId.get(m.id)!.anchorMessageId, idx) : undefined}
+                          branchSwitching={switchingBranchAnchor === branchByTargetId.get(m.id)?.anchorMessageId}
                           trailing={!isKid && !minimal ? (
                             <TransparencyPill
                               state={pill}

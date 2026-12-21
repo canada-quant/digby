@@ -3364,6 +3364,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   });
   const messagingVoiceBlock = messagingChannel ? messagingChannelVoiceBlock(messagingChannel) : '';
   const voiceBlock = [baseVoiceBlock, messagingVoiceBlock].filter(Boolean).join('\n\n');
+  const volatileTurnDoctrineNotes = useKvCacheSplit
+    ? [videoNote, youtubeNote, deadlineNote].filter(Boolean).join('\n\n')
+    : '';
   const doctrine = isCouncil
     ? councilLeadDoctrine({
       systemContext: youtubeNote ? `${doctrineSystemContext}\n\n${youtubeNote}` : doctrineSystemContext,
@@ -3371,7 +3374,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       autonomousStarted: isCouncil && councilPeers.length > 0,
       ...platformDoctrine,
     })
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', videoNote, youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine });
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine });
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
   // 2026-09-03): from the 2nd step on, WAIT for the checkers (bounded by their
@@ -3773,6 +3776,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       })
     : null;
   const leadTurnContext = [
+    volatileTurnDoctrineNotes,
     useKvCacheSplit ? (ctx.turnVolatileContext || '') : '',
     adaptiveHistory?.omittedNotice || '',
   ].filter(Boolean).join('\n\n');
@@ -8333,6 +8337,18 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // `depth` only after a reload, so a refused tap made the live chip vanish.
     ...(metadata.depth ? { depth: metadata.depth } : {}),
     ...(lateCrossCheckArmed ? { pendingCrossCheck: true } : {}),
+    ...(() => {
+      const snap = turnUsage?.snapshot?.();
+      if (!snap || (!snap.totalInTokens && !snap.totalOutTokens)) return {};
+      return {
+        usage: {
+          promptTokens: snap.totalInTokens,
+          completionTokens: snap.totalOutTokens,
+          cachedTokens: snap.totalCachedTokens,
+          costUsd: Number(snap.totalCostUsd.toFixed(6)),
+        },
+      };
+    })(),
   });
 
   // Late cross-check (owner 2026-09-18): the Double Checker is still working —

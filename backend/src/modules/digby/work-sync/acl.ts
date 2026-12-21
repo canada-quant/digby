@@ -35,7 +35,7 @@
  * Pure leaf: imports only the config leaf.
  */
 
-import type { PermissionMode } from './work-sync-config';
+import type { EnterpriseTokenProvider, PermissionMode } from './work-sync-config';
 
 /** The personal-Microsoft-account (MSA) tenant: never a tenant principal — it would match every consumer account. */
 export const MSA_TENANT_ID = '9188040d-6c67-4c5b-b112-36a304b66dad';
@@ -75,6 +75,22 @@ export const P = Object.freeze({
   gwEmail: (e: string) => `gw:email:${e}`,
   gwGroup: (e: string) => `gw:group:${e}`,
   gwDomain: (d: string) => `gw:domain:${d}`,
+  // Enterprise SaaS connectors (SOTA Phase 5C — strictly provider-scoped, zero cross-provider email matching)
+  jiraUser: (id: string) => `jira:user:${id}`,
+  jiraEmail: (e: string) => `jira:email:${e}`,
+  jiraGroup: (g: string) => `jira:group:${g}`,
+  jiraProject: (key: string) => `jira:project:${key}`,
+  confUser: (id: string) => `conf:user:${id}`,
+  confEmail: (e: string) => `conf:email:${e}`,
+  confGroup: (g: string) => `conf:group:${g}`,
+  confSpace: (key: string) => `conf:space:${key}`,
+  notionUser: (id: string) => `notion:user:${id}`,
+  notionEmail: (e: string) => `notion:email:${e}`,
+  notionWorkspace: (id: string) => `notion:workspace:${id}`,
+  linearUser: (id: string) => `linear:user:${id}`,
+  linearEmail: (e: string) => `linear:email:${e}`,
+  linearTeam: (id: string) => `linear:team:${id}`,
+  linearOrg: (id: string) => `linear:org:${id}`,
 });
 
 /** A Microsoft tenant id that may carry a tenant principal (a GUID, never the consumer tenant). */
@@ -310,4 +326,131 @@ export function principalsForGoogle(id: GoogleIdentity | null): string[] {
 /** Stable fingerprint of a snapshot (unchanged ACLs skip the rewrite). */
 export function aclFingerprint(s: AclSnapshot): string {
   return s.entries.map((e) => `${e.principal}=${e.role ?? ''}`).join('|');
+}
+
+// ── Enterprise SaaS ACLs (Jira, Confluence, Notion, Linear — SOTA Phase 5C) ─
+
+export interface EnterprisePermissionGrant {
+  type: 'user' | 'email' | 'group' | 'scope' | 'link';
+  id?: string | null;
+  email?: string | null;
+  role?: string | null;
+  deleted?: boolean;
+  expiredAt?: string | null;
+}
+
+export interface EnterpriseAclContext {
+  mode: PermissionMode;
+  tenantKey: string | null;
+  now?: number;
+}
+
+function enterprisePrincipal(
+  provider: EnterpriseTokenProvider,
+  kind: 'user' | 'email' | 'group' | 'scope',
+  value: string,
+): string | null {
+  if (kind === 'email') {
+    const e = normalizeEmail(value);
+    if (!e) return null;
+    if (provider === 'jira') return P.jiraEmail(e);
+    if (provider === 'confluence') return P.confEmail(e);
+    if (provider === 'notion') return P.notionEmail(e);
+    return P.linearEmail(e);
+  }
+  const id = normId(value);
+  if (!id) return null;
+  if (kind === 'user') {
+    if (provider === 'jira') return P.jiraUser(id);
+    if (provider === 'confluence') return P.confUser(id);
+    if (provider === 'notion') return P.notionUser(id);
+    return P.linearUser(id);
+  }
+  if (kind === 'group') {
+    if (provider === 'jira') return P.jiraGroup(id);
+    if (provider === 'confluence') return P.confGroup(id);
+    if (provider === 'linear') return P.linearTeam(id);
+    return null;
+  }
+  // scope = project / space / workspace / org
+  if (provider === 'jira') return P.jiraProject(id);
+  if (provider === 'confluence') return P.confSpace(id);
+  if (provider === 'notion') return P.notionWorkspace(id);
+  return P.linearOrg(id);
+}
+
+/**
+ * Turn normalized enterprise connector grants into provider-scoped principals.
+ * Fail-closed: expired, deleted, malformed, or disallowed-by-mode grants add nothing.
+ */
+export function principalsFromEnterprisePermissions(
+  provider: EnterpriseTokenProvider,
+  perms: readonly EnterprisePermissionGrant[],
+  ctx: EnterpriseAclContext,
+): AclSnapshot {
+  const b = new Builder();
+  const now = ctx.now ?? Date.now();
+  for (const p of perms) {
+    if (!p || p.deleted || expired(p.expiredAt, now)) continue;
+    const role = typeof p.role === 'string' && p.role ? p.role.toLowerCase() : 'read';
+    if (p.type === 'user') {
+      const pr = p.id ? enterprisePrincipal(provider, 'user', p.id) : null;
+      const em = p.email ? enterprisePrincipal(provider, 'email', p.email) : null;
+      if (!pr && !em) { b.unresolved += 1; continue; }
+      if (pr) b.add(pr, role);
+      if (em) b.add(em, role);
+    } else if (p.type === 'email') {
+      const em = p.email ? enterprisePrincipal(provider, 'email', p.email) : null;
+      if (em) b.add(em, role); else b.unresolved += 1;
+    } else if (p.type === 'group') {
+      if (ctx.mode === 'direct_only') continue;
+      const pr = p.id ? enterprisePrincipal(provider, 'group', p.id) : null;
+      if (pr) b.add(pr, role); else b.unresolved += 1;
+    } else if (p.type === 'scope') {
+      if (ctx.mode === 'direct_only') continue;
+      const scopeId = p.id || ctx.tenantKey;
+      const pr = scopeId ? enterprisePrincipal(provider, 'scope', scopeId) : null;
+      if (pr) b.add(pr, role); else b.unresolved += 1;
+    } else if (p.type === 'link') {
+      if (ctx.mode !== 'standard') continue;
+      const pr = ctx.tenantKey ? enterprisePrincipal(provider, 'scope', ctx.tenantKey) : null;
+      if (pr) b.add(pr, role); else b.unresolved += 1;
+    } else {
+      b.unresolved += 1;
+    }
+  }
+  return b.done();
+}
+
+export interface EnterpriseIdentity {
+  accountId: string | null;
+  emails: readonly string[];
+  groups?: readonly string[];
+  scopes?: readonly string[];
+}
+
+/** The provider-scoped principal strings a verified enterprise identity holds. */
+export function principalsForEnterprise(
+  provider: EnterpriseTokenProvider,
+  id: EnterpriseIdentity | null,
+): string[] {
+  if (!id) return [];
+  const out = new Set<string>();
+  if (id.accountId) {
+    const p = enterprisePrincipal(provider, 'user', id.accountId);
+    if (p) out.add(p);
+  }
+  for (const e of id.emails) {
+    const p = enterprisePrincipal(provider, 'email', e);
+    if (p) out.add(p);
+  }
+  for (const g of id.groups ?? []) {
+    const p = enterprisePrincipal(provider, 'group', g);
+    if (p) out.add(p);
+  }
+  for (const s of id.scopes ?? []) {
+    const p = enterprisePrincipal(provider, 'scope', s);
+    if (p) out.add(p);
+  }
+  return [...out];
 }

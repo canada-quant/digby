@@ -223,6 +223,15 @@ const chat: NamespaceTranslation<typeof en> = {
   canvasPinCapReached: 'Vous avez déjà {max} panneaux en direct épinglés. Détachez-en un sur l’accueil pour en ajouter un autre.',
   canvasPinFailed: 'Impossible d’épingler ce fichier en panneau en direct pour le moment.',
   canvasPinDismiss: 'Fermer',
+
+  // SOTA Phase 4A/4B — Sélecteur de branches et historique des versions du canevas
+  branchPrevVersion: 'Version précédente de la réponse',
+  branchNextVersion: 'Version suivante de la réponse',
+  branchSwitchFailed: 'Impossible de changer de version pour le moment.',
+  canvasHistory: 'Historique des versions',
+  canvasHistoryEmpty: 'Aucune version enregistrée.',
+  canvasRestored: 'Version {version} restaurée',
+  canvasRestoreFailed: 'Impossible de restaurer cette version.',
 };
 
 export default chat;

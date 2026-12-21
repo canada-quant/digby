@@ -18,7 +18,13 @@ import { rejectChild } from '../../../middleware/auth';
 import { validate } from '../../../middleware/validate';
 import { uuidString } from '../../../utils/zod-uuid';
 import { RERUN_CONTENT_MAX_CHARS } from '../chat-agent/chat-rerun';
-import { regenerateMessage, editMessage, branchFromMessage } from './message-actions.controller';
+import {
+  regenerateMessage,
+  editMessage,
+  branchFromMessage,
+  getChatBranches,
+  switchBranch,
+} from './message-actions.controller';
 
 const params = z.object({
   id: uuidString('Invalid chat ID'),
@@ -47,6 +53,20 @@ export const editMessageSchema = z.object({
 
 export const branchMessageSchema = z.object({ params });
 
+export const listBranchesSchema = z.object({
+  params: z.object({ id: uuidString('Invalid chat ID') }),
+});
+
+export const switchBranchSchema = z.object({
+  params: z.object({
+    id: uuidString('Invalid chat ID'),
+    anchorMessageId: uuidString('Invalid anchor message ID'),
+  }),
+  body: z.object({
+    index: z.number().int().min(0).max(50),
+  }),
+});
+
 const router = Router();
 
 // POST /chats/:id/messages/:messageId/regenerate — Re-run the turn behind the chat's latest reply (owner-only; returns a stream token for GET /stream)
@@ -57,5 +77,11 @@ router.post('/chats/:id/messages/:messageId/edit', rejectChild, validate(editMes
 
 // POST /chats/:id/messages/:messageId/branch — Copy the transcript up to and including this message into a new chat you own
 router.post('/chats/:id/messages/:messageId/branch', rejectChild, validate(branchMessageSchema), branchFromMessage);
+
+// GET /chats/:id/branches — List non-destructive sibling branch slots in this chat
+router.get('/chats/:id/branches', rejectChild, validate(listBranchesSchema), getChatBranches);
+
+// POST /chats/:id/branches/:anchorMessageId/switch — Switch a branched message slot to another saved sibling version
+router.post('/chats/:id/branches/:anchorMessageId/switch', rejectChild, validate(switchBranchSchema), switchBranch);
 
 export default router;

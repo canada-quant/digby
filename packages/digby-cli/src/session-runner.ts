@@ -66,6 +66,7 @@ export async function runTurn(o: TurnOptions): Promise<TurnResult> {
   let lastEventId: string | undefined;
   let terminal: { status: TurnStatus; message?: string } | null = null;
   let stopRequested = false;
+  let stopGrace: ReturnType<typeof setTimeout> | undefined;
   const streamAbort = new AbortController();
 
   const onAbort = () => {
@@ -75,7 +76,8 @@ export async function runTurn(o: TurnOptions): Promise<TurnResult> {
     render.line(render.paint('yellow', 'Stopping the run…'));
     void api.stop(sessionId).catch((err) => render.warn(`could not stop the run: ${err?.message ?? err}`));
     // If the server never confirms, give up waiting after a grace period.
-    setTimeout(() => { if (!terminal) { terminal = { status: 'stopped' }; streamAbort.abort(); } }, 15_000).unref?.();
+    stopGrace = setTimeout(() => { if (!terminal) { terminal = { status: 'stopped' }; streamAbort.abort(); } }, 15_000);
+    stopGrace.unref?.();
   };
   if (o.signal) {
     if (o.signal.aborted) onAbort();
@@ -115,10 +117,11 @@ export async function runTurn(o: TurnOptions): Promise<TurnResult> {
 
   const handleApproval = (ev: RunEvent) => {
     const d = ev.data ?? {};
-    if (typeof d.approvalId !== 'string' || handledApprovals.has(d.approvalId)) return;
+    if (typeof d.approvalId !== 'string' || handledApprovals.has(d.approvalId) || stopRequested) return;
     handledApprovals.add(d.approvalId);
     const p = (async () => {
       const decision = await approver.decide({ approvalId: d.approvalId, tool: String(d.tool ?? 'tool'), args: d.args, note: d.note });
+      if (stopRequested) return;
       await api.approve(d.approvalId, decision).catch((err) => render.warn(`could not send the decision: ${err?.message ?? err}`));
     })();
     inFlight.add(p);
@@ -127,10 +130,11 @@ export async function runTurn(o: TurnOptions): Promise<TurnResult> {
 
   const handleQuestion = (ev: RunEvent) => {
     const d = ev.data ?? {};
-    if (typeof d.questionId !== 'string' || handledQuestions.has(d.questionId)) return;
+    if (typeof d.questionId !== 'string' || handledQuestions.has(d.questionId) || stopRequested) return;
     handledQuestions.add(d.questionId);
     const p = (async () => {
       const answer = await approver.answer({ questionId: d.questionId, question: String(d.question ?? ''), options: d.options });
+      if (stopRequested) return;
       if (answer !== null) await api.answer(d.questionId, answer).catch((err) => render.warn(`could not send the answer: ${err?.message ?? err}`));
     })();
     inFlight.add(p);
@@ -155,7 +159,11 @@ export async function runTurn(o: TurnOptions): Promise<TurnResult> {
             terminal = d(ev).interrupted || stopRequested ? { status: 'stopped' } : { status: 'complete' };
             break;
           case 'error': terminal = { status: 'error', message: String(d(ev).message ?? 'the run failed') }; break;
-          case 'run_ended': terminal = { status: d(ev).status === 'completed' ? 'complete' : d(ev).status === 'cancelled' ? 'stopped' : 'error', message: `run ${d(ev).status}` }; break;
+          case 'run_ended': {
+            const st = d(ev).status;
+            terminal = st === 'completed' ? { status: 'complete' } : st === 'cancelled' ? { status: 'stopped' } : { status: 'error', message: `run ${st}` };
+            break;
+          }
           case 'stopped': if (d(ev).reason === 'client_disconnected') terminal = { status: 'disconnected', message: 'the local client disconnected' }; break;
           default: break;
         }
@@ -188,6 +196,7 @@ export async function runTurn(o: TurnOptions): Promise<TurnResult> {
     await Promise.race([Promise.allSettled([...inFlight]), new Promise<void>((r) => { grace = setTimeout(r, 5_000); })]);
     if (grace) clearTimeout(grace);
   }
+  if (stopGrace) clearTimeout(stopGrace);
   if (terminal && (terminal as { status: TurnStatus }).status !== 'complete') local?.executor.killAll();
   o.signal?.removeEventListener('abort', onAbort);
   const t = terminal ?? { status: 'stopped' as TurnStatus };

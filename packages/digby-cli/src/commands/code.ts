@@ -16,6 +16,7 @@ import { Renderer } from '../render';
 import { runTurn, type LocalContext, type TurnResult } from '../session-runner';
 import { LocalExecutor } from '../local/executor';
 import { DEFAULT_DENY, validatePatterns } from '../local/policy';
+import { TurnSnapshotStore, createReplCompleter } from '../local/snapshots';
 import { connect, ask, EXIT, type Io } from './common';
 
 const MODE_BLURB: Record<PermissionMode, string> = {
@@ -91,11 +92,22 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     const raw = cmd.localPath ?? io.cwd;
     const expanded = raw === '~' || raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(1)) : raw;
     const opTimeoutSec = cmd.opTimeoutSec ?? config.local?.opTimeoutSec ?? 300;
+    const sandboxMode = cmd.sandbox ?? 'auto';
     let executor: LocalExecutor;
     try {
-      executor = await LocalExecutor.create({ root: path.resolve(io.cwd, expanded), policy: { allow, deny }, opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000 });
+      executor = await LocalExecutor.create({
+        root: path.resolve(io.cwd, expanded),
+        policy: { allow, deny },
+        opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000,
+        sandbox: sandboxMode,
+        trustProjectHooks: cmd.trustProjectHooks === true,
+        hooksDisabled: mode === 'plan',
+      });
     } catch (err: any) {
       throw new UsageError(err?.message ?? String(err));
+    }
+    if (sandboxMode === 'on' && !executor.sandboxStatus.active) {
+      throw new UsageError(`--sandbox on requested, but no kernel OS sandbox is available: ${executor.sandboxStatus.reason}`);
     }
     const root = executor.root;
     const label = displayPath(root);
@@ -109,6 +121,7 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       render.line(`  ${render.paint('dim', 'checkout')}  ${label}${branch ? render.paint('dim', `  (git: ${branch})`) : ''}`);
       render.line(`  ${render.paint('dim', 'runs as ')}  ${user} on ${os.hostname()} — edits and commands happen on THIS machine with your permissions`);
       render.line(`  ${render.paint('dim', 'mode    ')}  ${render.paint(mode === 'auto' ? 'yellow' : 'bold', mode)} — ${MODE_BLURB[mode]}`);
+      render.line(`  ${render.paint('dim', 'sandbox ')}  ${executor.sandboxStatus.active ? render.paint('green', executor.sandboxStatus.reason) : render.paint('dim', executor.sandboxStatus.reason)}`);
       render.line(`  ${render.paint('dim', 'policy  ')}  deny ${deny.length} pattern(s)${allow.length ? `, allow only ${allow.length} pattern(s)` : ', any other command allowed'}; ${opTimeoutSec}s per command`);
     }
     if (!cmd.yes) {
@@ -172,7 +185,14 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
   }
 
   // ── REPL ──
-  const rl = readline.createInterface({ input: io.stdin, output: io.stdout, terminal: true, historySize: 200 });
+  const snapshots = local ? new TurnSnapshotStore(local.executor.root) : null;
+  const rl = readline.createInterface({
+    input: io.stdin,
+    output: io.stdout,
+    terminal: true,
+    historySize: 200,
+    completer: createReplCompleter(local?.executor.root ?? null),
+  });
   let closed = false;
   rl.on('close', () => { closed = true; });
   const asker: LineAsker = { question: (q) => new Promise((resolve) => { if (closed) resolve(''); else rl.question(q, resolve); }) };
@@ -191,8 +211,11 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     const last = [...s.recent].reverse().find((m) => m.role === 'assistant' && m.content.trim());
     if (last) render.info(`last reply: ${last.content.trim().split('\n')[0].slice(0, 160)}`);
   }
-  render.info('Type a prompt. Ctrl-C stops a running turn (twice to quit); /help for commands.');
+  render.info('Type a prompt (Tab completes @file paths). Ctrl-C stops a running turn (twice to quit); /help for commands.');
   const turn = async (message: string) => {
+    if (snapshots) {
+      await snapshots.capture(message).catch(() => undefined);
+    }
     current = new AbortController();
     try {
       const r = await runTurn({ api, sessionId: s.id, message, render, approver, local, signal: current.signal });
@@ -214,11 +237,38 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       if (!line) continue;
       if (line === '/exit' || line === '/quit') break;
       if (line === '/help') {
-        render.line('/session  show this session · /exit  quit · Ctrl-C  stop the running turn');
+        render.line('/session  show session · /diff  working-tree diff · /rewind [n]  restore pre-turn files · /sandbox  OS sandbox status · /exit  quit');
         continue;
       }
       if (line === '/session') {
         render.line(`${s.id}  ${s.permissionMode} mode${local ? `  local ${local.binding.root}` : ''}`);
+        continue;
+      }
+      if (line === '/sandbox') {
+        render.line(local ? `OS sandbox: ${local.executor.sandboxStatus.reason} (active=${local.executor.sandboxStatus.active})` : 'Server workspace (container-isolated on server)');
+        continue;
+      }
+      if (line === '/diff') {
+        if (!snapshots) { render.info('/diff is available in --local mode.'); continue; }
+        render.line(await snapshots.diff());
+        continue;
+      }
+      if (line === '/rewind' || line.startsWith('/rewind ')) {
+        if (!snapshots) { render.info('/rewind is available in --local mode.'); continue; }
+        const arg = line.slice('/rewind'.length).trim();
+        if (arg === 'list') {
+          const items = snapshots.list();
+          render.line(items.length ? items.map((it) => `  #${it.turn}  ${it.createdAt}  ${it.label}`).join('\n') : '(no snapshots yet)');
+          continue;
+        }
+        const turnNum = arg ? Number(arg) : undefined;
+        if (arg && (!Number.isInteger(turnNum) || (turnNum as number) < 1)) {
+          render.error('Usage: /rewind [turn-number | list]');
+          continue;
+        }
+        const res = await snapshots.rewind(turnNum);
+        if (res.ok) render.info(res.message);
+        else render.error(res.message);
         continue;
       }
       await turn(line);

@@ -25,6 +25,8 @@ import {
   testDraftUserMcpServerSchema,
   userMcpServerIdSchema,
   startMcpOAuthSchema,
+  readMcpResourceSchema,
+  getMcpPromptSchema,
 } from './user-mcp.validation';
 
 const router = Router();
@@ -36,6 +38,10 @@ router.post('/test', rejectChild, validate(testDraftUserMcpServerSchema), contro
 router.patch('/:id', rejectChild, validate(updateUserMcpServerSchema), controller.update.bind(controller));
 router.post('/:id/test', rejectChild, validate(userMcpServerIdSchema), controller.test.bind(controller));
 router.delete('/:id', rejectChild, validate(userMcpServerIdSchema), controller.remove.bind(controller));
+router.get('/:id/resources', rejectChild, validate(userMcpServerIdSchema), controller.listResources.bind(controller));
+router.post('/:id/resources/read', rejectChild, validate(readMcpResourceSchema), controller.readResource.bind(controller));
+router.get('/:id/prompts', rejectChild, validate(userMcpServerIdSchema), controller.listPrompts.bind(controller));
+router.post('/:id/prompts/get', rejectChild, validate(getMcpPromptSchema), controller.getPrompt.bind(controller));
 
 /**
  * OPEN MCP OAuth 2.1 callback router — mounted BEFORE the app-level authenticate

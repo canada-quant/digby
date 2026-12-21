@@ -3,6 +3,11 @@ import { randomBytes } from 'crypto';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import digbyService from './digby.service';
+import {
+  getCanvasRevision,
+  listCanvasRevisions,
+  recordCanvasRevisions,
+} from './canvas-revisions.service';
 
 /** Minimal HTML escape for wrapping non-HTML artifacts in a public page. */
 function esc(s: string): string {
@@ -137,6 +142,15 @@ export class CanvasController {
         },
       });
 
+      void recordCanvasRevisions(canvas.id, [{
+        version: canvas.version,
+        title: canvas.title,
+        type: canvas.type,
+        language: canvas.language,
+        content: canvas.content,
+        savedBy: 'user',
+      }]);
+
       logger.info(`Canvas created: ${canvas.id} (type: ${type}) for chat ${chatId}`);
 
       res.status(201).json({ success: true, data: canvas });
@@ -182,6 +196,25 @@ export class CanvasController {
         },
       });
 
+      void recordCanvasRevisions(updated.id, [
+        {
+          version: existing.version,
+          title: existing.title,
+          type: existing.type,
+          language: existing.language,
+          content: existing.content,
+          savedBy: 'user',
+        },
+        {
+          version: updated.version,
+          title: updated.title,
+          type: updated.type,
+          language: updated.language,
+          content: updated.content,
+          savedBy: 'user',
+        },
+      ]);
+
       res.json({ success: true, data: updated });
     } catch (error) {
       next(error);
@@ -209,6 +242,87 @@ export class CanvasController {
       await prisma.canvasDocument.delete({ where: { id } });
 
       res.json({ success: true, message: 'Canvas deleted' });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * GET /api/digby/canvases/:id/revisions — list recorded version snapshots newest-first.
+   */
+  async listRevisions(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id } = req.params;
+      const canvas = await prisma.canvasDocument.findUnique({ where: { id } });
+      if (!canvas) return res.status(404).json({ error: 'Canvas not found' });
+      if (canvas.userId !== userId) {
+        const { access } = canvas.chatId
+          ? await digbyService.getChatAccess(canvas.chatId, userId)
+          : { access: 'none' as const };
+        if (access === 'none') return res.status(404).json({ error: 'Canvas not found' });
+      }
+      const revisions = await listCanvasRevisions(id);
+      res.json({ success: true, data: { canvasId: id, currentVersion: canvas.version, revisions } });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/digby/canvases/:id/revisions/:version/restore — restore a prior snapshot as a new version.
+   */
+  async restoreRevision(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id, version: rawVersion } = req.params;
+      const targetVersion = Number.parseInt(String(rawVersion), 10);
+      if (!Number.isInteger(targetVersion) || targetVersion < 1) {
+        return res.status(400).json({ error: 'Invalid revision version' });
+      }
+      const existing = await prisma.canvasDocument.findUnique({ where: { id } });
+      if (!existing) return res.status(404).json({ error: 'Canvas not found' });
+      if (existing.userId !== userId) {
+        const { access } = existing.chatId
+          ? await digbyService.getChatAccess(existing.chatId, userId)
+          : { access: 'none' as const };
+        if (access !== 'write' && access !== 'owner') {
+          return res.status(404).json({ error: 'Canvas not found' });
+        }
+      }
+      const rev = await getCanvasRevision(id, targetVersion);
+      if (!rev) return res.status(404).json({ error: 'Revision not found' });
+
+      const restored = await prisma.canvasDocument.update({
+        where: { id },
+        data: {
+          title: rev.title,
+          content: rev.content,
+          language: rev.language,
+          version: existing.version + 1,
+        },
+      });
+
+      await recordCanvasRevisions(restored.id, [
+        {
+          version: existing.version,
+          title: existing.title,
+          type: existing.type,
+          language: existing.language,
+          content: existing.content,
+          savedBy: 'user',
+        },
+        {
+          version: restored.version,
+          title: restored.title,
+          type: restored.type,
+          language: restored.language,
+          content: restored.content,
+          savedBy: 'restore',
+        },
+      ]);
+
+      res.json({ success: true, data: restored });
     } catch (error) {
       next(error);
     }

@@ -92,3 +92,18 @@ export const startMcpOAuthSchema = z.object({
     scopes: z.array(z.string().min(1).max(200)).max(50).optional(),
   }).strict().optional(),
 });
+
+export const readMcpResourceSchema = z.object({
+  params: z.object({ id: uuidString() }),
+  body: z.object({
+    uri: z.string().min(1).max(2048),
+  }).strict(),
+});
+
+export const getMcpPromptSchema = z.object({
+  params: z.object({ id: uuidString() }),
+  body: z.object({
+    name: z.string().min(1).max(256),
+    arguments: z.record(z.string(), z.string().max(4000)).optional(),
+  }).strict(),
+});

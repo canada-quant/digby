@@ -23,6 +23,8 @@ import { Worker } from 'node:worker_threads';
 import { Confinement, ConfineError } from './confine';
 import { checkCommand, type CommandPolicy } from './policy';
 import { globToRegExp } from './glob';
+import { loadLocalHooks, runLocalPreToolHooks, runLocalPostToolHooks, type LocalHooksConfig } from './hooks';
+import { detectSandbox, wrapCommandInSandbox, type SandboxMode, type SandboxStatus } from './sandbox';
 
 export interface OpRequest {
   protocol: number;
@@ -50,6 +52,14 @@ export interface ExecutorOptions {
   platform?: NodeJS.Platform;
   maxOutputBytes?: number;
   maxReadBytes?: number;
+  /** Override path to user-global hooks.json (pass `null` in tests to ignore `~/.config/digby/hooks.json`). */
+  globalHooksPath?: string | null;
+  /** Explicitly opt into running repo-supplied `<root>/.digby/hooks.json` (default `false` — fail-closed). */
+  trustProjectHooks?: boolean;
+  /** Disable all local shell hooks (enforced in read-only `plan` mode). */
+  hooksDisabled?: boolean;
+  /** Kernel OS sandbox mode (`auto` | `on` | `off`, default `off` for direct callers; CLI passes `auto`). */
+  sandbox?: SandboxMode;
 }
 
 const DEFAULT_MAX_OUTPUT = 1024 * 1024;
@@ -152,11 +162,25 @@ export class LocalExecutor {
   private readonly platform: NodeJS.Platform;
   private readonly maxOutput: number;
   private readonly maxRead: number;
+  private readonly hooks: LocalHooksConfig;
+  private hooksDisabled: boolean;
+  readonly sandboxStatus: SandboxStatus;
 
   private constructor(readonly confine: Confinement, private readonly opts: ExecutorOptions) {
     this.platform = opts.platform ?? process.platform;
     this.maxOutput = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
     this.maxRead = opts.maxReadBytes ?? DEFAULT_MAX_READ;
+    this.hooks = loadLocalHooks(confine.root, {
+      globalHooksPath: opts.globalHooksPath,
+      trustProjectHooks: opts.trustProjectHooks === true,
+    });
+    this.hooksDisabled = opts.hooksDisabled === true;
+    this.sandboxStatus = detectSandbox({ mode: opts.sandbox ?? 'off', platform: this.platform });
+  }
+
+  /** Toggle local shell hooks dynamically (e.g. when ACP switches into/out of read-only `plan` mode). */
+  setHooksDisabled(disabled: boolean): void {
+    this.hooksDisabled = disabled;
   }
 
   static async create(opts: ExecutorOptions): Promise<LocalExecutor> {
@@ -175,19 +199,47 @@ export class LocalExecutor {
   /** Handle one op. Never throws. */
   async handle(op: OpRequest): Promise<OpReply> {
     if (!op || op.protocol !== 1) return { ok: false, code: 'bad_request', error: `unsupported protocol ${op?.protocol}` };
-    const params = op.params && typeof op.params === 'object' ? op.params : {};
+    let params = op.params && typeof op.params === 'object' ? op.params : {};
     const timeoutMs = Math.max(1_000, Math.min(Number(op.timeoutMs) || this.opts.opTimeoutMs, this.opts.opTimeoutMs));
     try {
+      if (!this.hooksDisabled && this.hooks.PreToolUse.length > 0) {
+        const pre = await runLocalPreToolHooks(this.hooks, {
+          root: this.confine.root,
+          method: op.method,
+          params,
+          shell: this.opts.shell,
+          env: this.opts.env,
+          platform: this.platform,
+          sandboxStatus: this.sandboxStatus,
+        });
+        if (!pre.allow) return { ok: false, code: 'hook_denied', error: `Local PreToolUse hook blocked ${op.method}: ${pre.reason}` };
+        params = pre.params;
+      }
+      let reply: OpReply;
       switch (op.method) {
-        case 'exec': return await this.exec(params, timeoutMs);
-        case 'read': return await this.withTimeout(this.read(params), Math.min(timeoutMs, FILE_OP_TIMEOUT_MS));
-        case 'write': return await this.withTimeout(this.write(params), Math.min(timeoutMs, FILE_OP_TIMEOUT_MS));
-        case 'list': return await this.withTimeout(this.list(params), Math.min(timeoutMs, FILE_OP_TIMEOUT_MS));
-        case 'glob': return await this.glob(params, Math.min(timeoutMs, 60_000));
-        case 'grep': return await this.grep(params, Math.min(timeoutMs, 60_000));
-        case 'git': return await this.git(params, timeoutMs);
+        case 'exec': reply = await this.exec(params, timeoutMs); break;
+        case 'read': reply = await this.withTimeout(this.read(params), Math.min(timeoutMs, FILE_OP_TIMEOUT_MS)); break;
+        case 'write': reply = await this.withTimeout(this.write(params), Math.min(timeoutMs, FILE_OP_TIMEOUT_MS)); break;
+        case 'list': reply = await this.withTimeout(this.list(params), Math.min(timeoutMs, FILE_OP_TIMEOUT_MS)); break;
+        case 'glob': reply = await this.glob(params, Math.min(timeoutMs, 60_000)); break;
+        case 'grep': reply = await this.grep(params, Math.min(timeoutMs, 60_000)); break;
+        case 'git': reply = await this.git(params, timeoutMs); break;
         default: return { ok: false, code: 'bad_request', error: `unknown op ${String(op.method)}` };
       }
+      if (!this.hooksDisabled && this.hooks.PostToolUse.length > 0) {
+        await runLocalPostToolHooks(this.hooks, {
+          root: this.confine.root,
+          method: op.method,
+          params,
+          ok: reply.ok,
+          resultSummary: reply.ok ? JSON.stringify(reply.result ?? '').slice(0, 2_000) : String(reply.error ?? ''),
+          shell: this.opts.shell,
+          env: this.opts.env,
+          platform: this.platform,
+          sandboxStatus: this.sandboxStatus,
+        }).catch(() => undefined);
+      }
+      return reply;
     } catch (err) {
       return errReply(err);
     }
@@ -239,7 +291,21 @@ export class LocalExecutor {
     const cwd = await this.confine.resolve(params.cwd ?? '.', 'cwd');
     const st = await fsp.stat(cwd);
     if (!st.isDirectory()) return { ok: false, code: 'bad_request', error: 'cwd is not a directory' };
-    const { file, args, verbatim } = this.shellArgv(command);
+    const { file: shellFile, args: shellArgs, verbatim: shellVerbatim } = this.shellArgv(command);
+    let spawned;
+    try {
+      spawned = wrapCommandInSandbox({
+        status: this.sandboxStatus,
+        root: this.confine.root,
+        cwd,
+        shellFile,
+        shellArgs,
+        verbatim: shellVerbatim,
+      });
+    } catch (err: any) {
+      return { ok: false, code: 'sandbox_unavailable', error: String(err?.message ?? err) };
+    }
+    const { file, args, verbatim } = spawned;
     const started = Date.now();
     return await new Promise<OpReply>((resolve) => {
       let child: ChildProcess;

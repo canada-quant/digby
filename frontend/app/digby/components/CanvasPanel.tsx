@@ -27,6 +27,7 @@ import {
   Link2Off,
   Plus,
   MoreHorizontal,
+  History,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -35,7 +36,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { canvasApi } from '@/lib/api/digby';
+import { canvasApi, type CanvasRevisionEntry } from '@/lib/api/digby';
+import { useT } from '@/lib/i18n/client';
+import { buildReactCanvasHtml, isReactCanvas } from '@/lib/react-canvas-runtime';
 import { TYPE_ICONS, TYPE_LABELS, getFileExtension, sanitizeFilename } from './canvas-meta';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -141,7 +144,7 @@ export interface CanvasItem {
   /** Client-generated or DB id */
   id: string;
   title: string;
-  type: 'document' | 'code' | 'html' | 'mermaid';
+  type: 'document' | 'code' | 'html' | 'react' | 'mermaid';
   language?: string | null;
   content: string;
   version: number;
@@ -267,11 +270,45 @@ function CanvasEditor({
   const [editTitle, setEditTitle] = useState(canvas.title);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [copied, setCopied] = useState(false);
-  // HTML opens on its live preview (the design's "Preview" segment).
+  // HTML and React/JSX canvases open on their live sandboxed preview.
   const [htmlPreview, setHtmlPreview] = useState(true);
+  const tChat = useT('chat');
+  const [revisions, setRevisions] = useState<CanvasRevisionEntry[]>([]);
+  const [loadingRevisions, setLoadingRevisions] = useState(false);
+  const [restoringVersion, setRestoringVersion] = useState<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // Read-only previews (worktree files) never enter an edit path.
   const readOnly = !!canvas.readOnly;
+  const reactPreviewable = isReactCanvas(canvas.type, canvas.language);
+  const isPersistedCanvas = !readOnly && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(canvas.id);
+
+  const loadRevisions = useCallback(async () => {
+    if (!isPersistedCanvas) return;
+    setLoadingRevisions(true);
+    try {
+      const res = await canvasApi.listRevisions(canvas.id);
+      setRevisions(res.revisions || []);
+    } catch {
+      setRevisions([]);
+    } finally {
+      setLoadingRevisions(false);
+    }
+  }, [canvas.id, isPersistedCanvas]);
+
+  const handleRestoreRevision = useCallback(async (version: number) => {
+    if (!isPersistedCanvas || restoringVersion !== null) return;
+    setRestoringVersion(version);
+    try {
+      const restored = await canvasApi.restoreRevision(canvas.id, version);
+      onUpdate(restored.content, restored.title);
+      toast.success(tChat('canvasRestored', { version }));
+      void loadRevisions();
+    } catch {
+      toast.error(tChat('canvasRestoreFailed'));
+    } finally {
+      setRestoringVersion(null);
+    }
+  }, [canvas.id, isPersistedCanvas, restoringVersion, onUpdate, tChat, loadRevisions]);
 
   // Keep local state in sync when canvas content changes externally (AI refine)
   useEffect(() => {
@@ -312,7 +349,7 @@ function CanvasEditor({
   }, [isEditing, editContent, editTitle, canvas.content, canvas.title, handleSave]);
 
   const Icon = TYPE_ICONS[canvas.type] || FileText;
-  const segmented = canvas.type === 'html'
+  const segmented = canvas.type === 'html' || reactPreviewable
     ? <Segmented value={htmlPreview ? 'preview' : 'code'} options={[{ value: 'preview', label: 'Preview' }, { value: 'code', label: 'Code' }]} onChange={(v) => setHtmlPreview(v === 'preview')} />
     : readOnly ? null
     : canvas.type === 'document'
@@ -385,6 +422,44 @@ function CanvasEditor({
           <button type="button" className={HEADER_BTN} onClick={handleCopy} title="Copy to clipboard" aria-label="Copy to clipboard">
             {copied ? <Check className="size-[15px]" /> : <Copy className="size-[15px]" strokeWidth={1.75} />}
           </button>
+          {isPersistedCanvas && (
+            <DropdownMenu onOpenChange={(open) => { if (open) void loadRevisions(); }}>
+              <DropdownMenuTrigger asChild>
+                <button type="button" className={HEADER_BTN} title={tChat('canvasHistory')} aria-label={tChat('canvasHistory')}>
+                  <History className="size-[15px]" strokeWidth={1.75} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-64">
+                <div className="px-2 py-1.5 text-[11px] font-medium text-ink-3">
+                  {tChat('canvasHistory')} · v{canvas.version}
+                </div>
+                <DropdownMenuSeparator />
+                {loadingRevisions ? (
+                  <div className="flex items-center gap-2 px-2 py-2 text-[12px] text-ink-3">
+                    <Loader2 className="size-3.5 animate-spin" /> Loading…
+                  </div>
+                ) : revisions.length === 0 ? (
+                  <div className="px-2 py-2 text-[12px] text-ink-3">{tChat('canvasHistoryEmpty')}</div>
+                ) : (
+                  revisions.slice(0, 15).map((rev) => (
+                    <DropdownMenuItem
+                      key={rev.version}
+                      disabled={rev.version === canvas.version || restoringVersion !== null}
+                      onClick={() => void handleRestoreRevision(rev.version)}
+                      className="flex items-center justify-between gap-2 text-[12px]"
+                    >
+                      <span className="truncate font-medium">
+                        {`v${rev.version}`} · {rev.title}
+                      </span>
+                      <span className="flex-shrink-0 text-[11px] text-ink-3 tabular-nums">
+                        {absoluteDate(rev.savedAt, 'medium')}
+                      </span>
+                    </DropdownMenuItem>
+                  ))
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <button type="button" className={HEADER_BTN} onClick={onDownload} title="Download file" aria-label="Download file" disabled={downloadBusy}>
             {downloadBusy ? <Loader2 className="size-[15px] animate-spin" /> : <Download className="size-[15px]" strokeWidth={1.75} />}
           </button>
@@ -426,8 +501,8 @@ function CanvasEditor({
           )
         )}
 
-        {/* CODE / MERMAID: code view OR edit textarea */}
-        {(canvas.type === 'code' || canvas.type === 'mermaid') && (
+        {/* CODE / MERMAID: code view OR edit textarea (jsx/tsx code canvases use React preview below) */}
+        {((canvas.type === 'code' && !reactPreviewable) || canvas.type === 'mermaid') && (
           isEditing ? editBody : canvas.type === 'mermaid' ? (
             /* MERMAID — rendered in-app (feedback ticket 3d674f10). Before this
                the preview printed the raw source and told the reader to paste it
@@ -469,6 +544,33 @@ function CanvasEditor({
                  Scripts still run, just with no access to our origin. */
               sandbox="allow-scripts"
               title="HTML Preview"
+            />
+          ) : isEditing ? editBody : (
+            <ScrollArea className="h-full">
+              <div className="p-4 sm:p-5">
+                {!readOnly && (
+                  <div className="mb-3 flex justify-end">
+                    <button type="button" onClick={() => setIsEditing(true)} className="flex items-center gap-1.5 rounded-full border border-line px-3 py-1 text-[12px] text-ink-2 transition-colors hover:border-line-2 hover:bg-hover">
+                      <Pencil className="size-3" /> Edit
+                    </button>
+                  </div>
+                )}
+                <pre className="rounded-xl border border-line bg-bg-2 p-4 overflow-x-auto text-[13px] font-mono leading-relaxed">
+                  <code>{canvas.content}</code>
+                </pre>
+              </div>
+            </ScrollArea>
+          )
+        )}
+
+        {/* REACT / JSX / TSX: self-hosted sandboxed iframe preview OR code view */}
+        {reactPreviewable && (
+          htmlPreview ? (
+            <iframe
+              srcDoc={buildReactCanvasHtml(stripCodeFences(canvas.content), canvas.title)}
+              className="w-full h-full border-0 bg-white"
+              sandbox="allow-scripts"
+              title="React Preview"
             />
           ) : isEditing ? editBody : (
             <ScrollArea className="h-full">
