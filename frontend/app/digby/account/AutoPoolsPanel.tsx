@@ -73,7 +73,7 @@ export function AutoPoolsPanel() {
         <div className="min-w-0 flex-1">
           <span className="text-xs font-semibold inline-flex items-center gap-1.5"><Layers className="size-3.5 text-brand-accent" /> Checker models &amp; Auto pools</span>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            Select the <strong>Checker models</strong> that main Digby can autonomously consult when verifying an answer — and that all run in parallel with full tools and context on <strong>Dig deeper</strong>. Quick lane and Lead pools govern Auto routing. An empty list falls back to legacy seats. Only open models can be added; frontier models are never picked automatically.
+            Select the <strong>Checker models</strong> that main Digby can autonomously consult when verifying an answer — and that all run in parallel with full tools and context on <strong>Dig deeper</strong>. Quick lane and Lead pools govern Auto routing. Leave a pool empty to follow the assigned Model roles below. Only open models can be added; frontier models are never picked automatically.
             {view.disabled && <span className="text-warning"> AUTO_POOLS_DISABLED is set on this instance, so every pool follows its seats.</span>}
           </p>
         </div>
@@ -104,7 +104,7 @@ export function AutoPoolsPanel() {
             </div>
             {list.length === 0 ? (
               <p className="text-[11px] text-muted-foreground">
-                Following {role === 'checker' ? 'legacy checker seats' : `the seat${fallbackPreview.length === 1 ? '' : 's'}`}: {fallbackPreview.length ? fallbackPreview.join(', ') : 'none resolved'}
+                Following {role === 'checker' ? 'fallback checker seats' : `the seat${fallbackPreview.length === 1 ? '' : 's'}`}: {fallbackPreview.length ? fallbackPreview.join(', ') : 'none resolved'}
               </p>
             ) : (
               <ol className="space-y-1">

@@ -1029,7 +1029,7 @@ export function AdminTab({
                   </div>
                 )}
                 {unbackfilled > 0 && (
-                  <div className="text-[11px] text-muted-foreground">{unbackfilled.toLocaleString()} calls in this window carry no spend rows yet (history before the 2026-09-28 deploy) — run <code className="font-mono">scripts/framework-audit/backfill-decision-gate-spend.js --apply</code> via prodq.sh to mint them.</div>
+                  <div className="text-[11px] text-muted-foreground">{unbackfilled.toLocaleString()} historical decision calls in this window predate spend tracking and are excluded from the dollar total.</div>
                 )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>

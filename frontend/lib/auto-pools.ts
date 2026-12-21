@@ -11,7 +11,7 @@ export const AUTO_POOL_ROLES: readonly AutoPoolRole[] = ['quick', 'lead', 'check
 export const AUTO_POOL_HELP: Readonly<Record<AutoPoolRole, string>> = {
   quick: 'Answers lookups and live facts (weather, scores, prices, definitions) with web search and thinking off — the first model that is up is used.',
   lead: 'Leads every other Auto answer — the first model that is up is used; a later one covers an image the first cannot see.',
-  checker: 'Models Digby can autonomously consult when verifying or cross-checking an answer — and all models launched in parallel on Dig deeper. Leave empty to follow legacy Double/Triple Checker seats.',
+  checker: 'Models Digby can autonomously consult when verifying an answer — and launch in parallel on Dig deeper. Leave empty to follow fallback checker seats.',
   colleague: 'Legacy research-colleague list — used only when Checker models above is empty. Prefer configuring Checker models instead.',
 };
 

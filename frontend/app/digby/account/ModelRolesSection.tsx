@@ -296,7 +296,7 @@ function DecisionRegistryPanel({ view, onRollout }: { view: DecisionRegistryView
                             ? <Badge variant={readyNow ? 'default' : 'secondary'} className={cn('text-[10px]', readyNow && 'bg-success')} title={`${r.readiness.ready ? 'READY' : 'NOT READY'}${r.readiness.stale ? ' (stale)' : ''}${r.readiness.at ? ` — stamped ${r.readiness.at}` : ''}${r.readiness.reasons?.length ? ` — ${r.readiness.reasons.join('; ')}` : ''}${r.admission?.reason ? `\nadmission: ${r.admission.reason}` : ''}`}>{readyNow ? 'READY' : r.readiness.ready ? 'stale' : 'not ready'}</Badge>
                             : <Badge variant="outline" className="text-[10px]" title={r.admission?.reason ?? 'no readiness stamp'}>no stamp</Badge>}
                         </td>
-                        <td className="py-1 pr-2 tabular-nums whitespace-nowrap" data-testid={`decision-registry-cost-${r.purpose}`} title={typeof r.calls24h === 'number' ? `${r.calls24h} answered calls in 24 h; $${(r.costUsd24h ?? 0).toFixed(4)} recorded over ${r.pricedCalls24h ?? 0} priced calls` : 'cost readout needs the 2026-09-28 backend'}>
+                        <td className="py-1 pr-2 tabular-nums whitespace-nowrap" data-testid={`decision-registry-cost-${r.purpose}`} title={typeof r.calls24h === 'number' ? `${r.calls24h} answered calls in 24 h; $${(r.costUsd24h ?? 0).toFixed(4)} recorded over ${r.pricedCalls24h ?? 0} priced calls` : 'cost readout unavailable on this backend'}>
                           {typeof r.calls24h === 'number' ? <>{r.calls24h.toLocaleString()} · <span className="text-success">${(r.costUsd24h ?? 0) >= 0.01 ? (r.costUsd24h ?? 0).toFixed(2) : (r.costUsd24h ?? 0).toFixed(4)}</span></> : <span className="text-muted-foreground">—</span>}
                         </td>
                         <td className="py-1 pr-2 text-muted-foreground max-w-[420px]">{r.actDoes}</td>
@@ -881,7 +881,7 @@ function DecisionBackendsPanel({ view, readiness, modes, registryByPurpose, seat
           </div>
 
           <p className="text-[11px] text-muted-foreground">
-            Stored once for the whole fleet (every box within 30 seconds, no redeploy). A purpose with no primary runs the Decision gate seat&apos;s chain (seat model → its custom fallback → built-in jev → built-in deepseek-flash readout). Challengers run only on the seat-chain path — never on memo hits, probes or a caller that pins a backend — at most <code className="font-mono">DECISION_GATE_CHALLENGER_MAX</code> (default 2) per call, DETACHED — the primary answers as soon as its chain settles and a still-running challenger continues in the background under its own <code className="font-mono">DECISION_GATE_CHALLENGER_TIMEOUT_MS</code> (default 5000; <code className="font-mono">DECISION_GATE_CHALLENGER_GRACE_MS</code> is an optional wait, default 0); their rows carry <code className="font-mono">challenger:true</code> and never feed auto-demote. Promoting a backend for an act purpose: {PROMOTE_CONFIRM_COPY}.
+            Stored once for the instance (live across all workers within 30 seconds, no redeploy). A purpose with no primary runs the Decision gate seat&apos;s chain (seat model → its custom fallback → configured built-in fallback). Challengers run only on the seat-chain path — never on memo hits, probes or a caller that pins a backend — at most <code className="font-mono">DECISION_GATE_CHALLENGER_MAX</code> (default 2) per call, DETACHED — the primary answers as soon as its chain settles and a still-running challenger continues in the background under its own <code className="font-mono">DECISION_GATE_CHALLENGER_TIMEOUT_MS</code> (default 5000; <code className="font-mono">DECISION_GATE_CHALLENGER_GRACE_MS</code> is an optional wait, default 0); their rows carry <code className="font-mono">challenger:true</code> and never feed auto-demote. Promoting a backend for an act purpose: {PROMOTE_CONFIRM_COPY}.
           </p>
         </div>
       )}
@@ -1405,7 +1405,7 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
                 )}
                 {role.providerClass === 'frontier' && (
                   <Badge variant="destructive" className="text-[10px]" title={role.frontierSeatsAllowed !== false
-                    ? 'This seat runs a frontier-class model (a frontier vendor host, or a proxy model id naming a closed frontier family). Digby\'s own lineup is open-model only (2026-09-22); this seat is your setting and it saves, serves and tests normally — the badge and a seat_governance telemetry row are the only effect. FRONTIER_SEATS_REFUSE=1 would make the next save of such a model refuse.'
+                    ? 'This seat runs a frontier-class model (a frontier vendor host, or a proxy model id naming a closed frontier family). Auto-routed pools stay open-model only; this explicit seat setting saves, serves and tests normally — the badge and a seat_governance telemetry row are the only effect. FRONTIER_SEATS_REFUSE=1 would make the next save of such a model refuse.'
                     : 'This seat runs a frontier-class model (a frontier vendor host, or a proxy model id naming a closed frontier family). FRONTIER_SEATS_REFUSE=1 is set on this instance: the seat keeps serving and testing, but re-saving this model is refused — assign an open-weight model, or unset the switch.'}>
                     frontier
                   </Badge>
@@ -1435,7 +1435,7 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
                   className="h-8 max-w-[260px] rounded-md border bg-background px-2 text-xs font-mono"
                   aria-label={`${role.persona} model`}
                 >
-                  <option value="">Default — {role.defaultModel || (role.followsSession ? "each lane's own coding model" : 'built-in chain')}{followsPersona ? ` (follows ${followsPersona})` : ''}</option>
+                  <option value="">Default — {role.defaultModel || (role.followsSession ? "each lane's own coding model" : sovereignStrict ? (role.key === 'embeddings' ? 'optional — PostgreSQL full-text search' : role.key === 'rerank' ? 'optional — fused ranking' : 'unset — assign an endpoint model') : 'built-in chain')}{followsPersona ? ` (follows ${followsPersona})` : ''}</option>
                   {builtIns.length > 0 && (
                     <optgroup label="Built-in models">
                       {builtIns.map(id => <option key={id} value={id}>{id}</option>)}
@@ -1586,7 +1586,7 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
                     </div>
                   )}
                   <p className="text-[11px] text-muted-foreground">
-                    Stored once for the whole fleet: the web backends and the coding worker all read this row within 30 seconds — no env staging on three boxes, no redeploy. &quot;Not set&quot; leaves the purpose on its environment value (<code className="font-mono">DECISION_GATE_MODE_&lt;PURPOSE&gt;</code>, else <code className="font-mono">DECISION_GATE_DEFAULT_MODE</code>, else shadow). Every purpose fails open: act can only skip work on a confident answer. &quot;act&quot; is admitted only for a purpose the flip-readiness report has stamped <em>ready</em> (≥200 labelled outcomes, act-band precision ≥ 0.9, AUROC ≥ 0.8, coverage ≥ 60%, a calibrated backend) — an unready purpose is refused on save and named — and a purpose whose act-band precision later falls below the bar is demoted to shadow automatically. Kill switches: <code className="font-mono">DECISION_GATE_DISABLED=1</code> (no calls at all), <code className="font-mono">DECISION_GATE_ADMISSION_DISABLED=1</code> (admit act without a stamp).
+                    Stored once for the instance: the web backend and coding worker read this row within 30 seconds — no per-service env staging or redeploy needed. &quot;Not set&quot; leaves the purpose on its environment value (<code className="font-mono">DECISION_GATE_MODE_&lt;PURPOSE&gt;</code>, else <code className="font-mono">DECISION_GATE_DEFAULT_MODE</code>, else shadow). Every purpose fails open: act can only skip work on a confident answer. &quot;act&quot; is admitted only for a purpose the flip-readiness report has stamped <em>ready</em> (≥200 labelled outcomes, act-band precision ≥ 0.9, AUROC ≥ 0.8, coverage ≥ 60%, a calibrated backend) — an unready purpose is refused on save and named — and a purpose whose act-band precision later falls below the bar is demoted to shadow automatically. Kill switches: <code className="font-mono">DECISION_GATE_DISABLED=1</code> (no calls at all), <code className="font-mono">DECISION_GATE_ADMISSION_DISABLED=1</code> (admit act without a stamp).
                   </p>
                   <div className="rounded-md border p-2 space-y-1" data-testid="decision-gate-readiness">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -1756,13 +1756,21 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
                       {providerKeysOpen ? <ChevronDown className="size-3.5 text-muted-foreground" /> : <ChevronRight className="size-3.5 text-muted-foreground" />}
                       <KeyRound className="size-3.5 text-brand-accent" />
                       <span className="text-xs font-semibold">Provider API keys on this instance</span>
-                      <Badge variant="outline" className="text-[10px] font-normal ml-1">
-                        {providerKeySummary.present}/{providerKeySummary.total} set
-                      </Badge>
-                      {providerKeySummary.missing > 0 && (
-                        <Badge variant="secondary" className="text-[10px] text-warn-ink">
-                          {providerKeySummary.missing} missing
+                      {sovereignStrict ? (
+                        <Badge variant="outline" className="text-[10px] font-normal ml-1 text-success border-success/40">
+                          Sovereign profile · cloud keys disabled
                         </Badge>
+                      ) : (
+                        <>
+                          <Badge variant="outline" className="text-[10px] font-normal ml-1">
+                            {providerKeySummary.present}/{providerKeySummary.total} set
+                          </Badge>
+                          {providerKeySummary.missing > 0 && (
+                            <Badge variant="secondary" className="text-[10px] text-warn-ink">
+                              {providerKeySummary.missing} missing
+                            </Badge>
+                          )}
+                        </>
                       )}
                     </button>
                     {providerKeysOpen && (
@@ -1899,7 +1907,7 @@ export function ModelRolesSection({ mode = 'all', onOpenDecisionGate }: ModelRol
                         The Helper and Utility seats (and their custom fallbacks) are called non-streaming — a default-thinking custom model (Qwen3…) should be flagged &quot;no-think&quot; on its endpoint entry or it spends the whole budget reasoning; the Test button probes that exact shape. The Browser agent, Computer-use vision and image seats are also non-streaming (one bounded call per step) — Kimi is offered only where its per-step latency fits. A custom fallback only takes over when the seat&apos;s own model fails; leave it empty to keep Digby&apos;s built-in behaviour.
                       </p>
                       <p>
-                        Embeddings overrides must yield 1536-dimension vectors: an MRL model that natively returns more (Qwen3-Embedding…) works when flagged &quot;MRL&quot; on its endpoint entry (Digby truncates client-side), Save refuses a mismatch, and switching embedding models means re-ingesting existing documents. The reranker expects a Cohere-style /rerank route and falls back to fused keyword+vector order on failure. The speech-to-text (ASR) seat expects an OpenAI-compatible /audio/transcriptions route (voice notes + YouTube audio); when it errors or is unset, the built-in chain (self-hosted STT_BASE_URL, else DashScope qwen3-asr-flash) serves instead. The text-to-speech seat expects an OpenAI-compatible /audio/speech route; unset = DashScope qwen3-tts-flash.
+                        Embeddings are optional (when unset, uploads and memory run on PostgreSQL full-text search and document outlines). Overrides must yield 1536-dimension vectors: an MRL model that natively returns more works when flagged &quot;MRL&quot; on its endpoint entry (Digby truncates client-side), Save refuses a mismatch, and switching embedding models means re-ingesting existing documents. The reranker expects a Cohere-style /rerank route and falls back to fused keyword+vector order on failure. The speech-to-text (ASR) seat expects an OpenAI-compatible /audio/transcriptions route (voice notes + YouTube audio) and falls back to configured self-hosted STT (or hosted ASR when enabled). The text-to-speech seat expects an OpenAI-compatible /audio/speech route.
                       </p>
                       <p>
                         The Image generator seat takes the built-in image models (DashScope Qwen-Image / Wan / Z-Image, Z.AI GLM-Image / CogView) or an endpoint model flagged [image] (an OpenAI-compatible /images/generations route returning b64_json); when its model fails, the built-in image chain serves next, and its Test draws a small picture and shows it under the row. The Video generator seat takes the built-in video models (DashScope Wan t2v / i2v / t2v-flash, Z.AI CogVideoX-3) or an endpoint model flagged [video] (the OpenAI Videos API — POST /videos returning a pollable job; flag [animate] when it turns a still into video). Every provider is async, so the seat polls the job inside a 10-minute budget; when its model fails the built-in video chain serves next, and its Test renders a short clip and plays it under the row (a render takes 1–5 minutes).

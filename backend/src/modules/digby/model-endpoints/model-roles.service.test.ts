@@ -122,6 +122,7 @@ import {
   roleTestCustomTimeoutMs,
   ROLE_TEST_TIMEOUT_MS,
   firstServableModel,
+  resolveDynamicRoleCopy,
 } from './model-roles.service';
 
 const REG = {
@@ -246,7 +247,7 @@ describe('project_supervisor seat (inherits from supervisor)', () => {
     const def = MODEL_ROLES.find(r => r.key === 'project_supervisor')!;
     expect(def).toMatchObject({ persona: 'Project Supervisor', defaultModel: '', inheritsFrom: 'supervisor' });
     expect(def.description).toMatch(/fan out workers/i);
-    expect(def.description).toMatch(/58% zero-tool/);
+    expect(def.description).not.toMatch(/ticket [0-9a-f]{8}|2026-09-13|58% zero-tool/i);
     // Four seats inherit (chat_quick → coding_helper, dynamic roster 2026-10-03; project_supervisor → supervisor; coding_reviewer → double_checker, roadmap item 4; grounding → computer_vision, AGT-6), and no parent itself inherits (one hop).
     expect(MODEL_ROLES.filter(r => r.inheritsFrom).map(r => r.key)).toEqual(['chat_quick', 'project_supervisor', 'coding_reviewer', 'grounding']);
     expect(MODEL_ROLES.find(r => r.key === 'double_checker')!.inheritsFrom).toBeUndefined();
@@ -2020,5 +2021,57 @@ describe('roleDefaultModel — sovereign profile', () => {
   it('every sovereign-mapped seat key is a real seat', () => {
     const keys = new Set(SOV_ROLES.map(r => r.key as string));
     for (const k of Object.keys(SOVEREIGN_SEAT_CAPABILITY)) expect(keys.has(k)).toBe(true);
+  });
+});
+
+describe('dynamic operator copy hygiene (MODEL_ROLES & resolveDynamicRoleCopy)', () => {
+  const FORBIDDEN_UI_RE = /ticket [0-9a-f]{8}|seat-call\.ts|exampleorg-litellm|exampleaccel-laya|\/api\/crossmodel|2026-09-\d\d|IMAGE_CHAT_HOURLY_CAP|VIDEO_CHAT_HOURLY_CAP/i;
+
+  it('never leaks internal ticket hashes, code paths, test fixtures, or legacy /api/crossmodel strings in any seat copy', () => {
+    for (const role of MODEL_ROLES) {
+      expect(`${role.description} ${role.builtInFallback}`).not.toMatch(FORBIDDEN_UI_RE);
+      for (const sovereign of [true, false]) {
+        const dyn = resolveDynamicRoleCopy(role, {
+          sovereign,
+          defaultModel: sovereign ? 'sovereign:local-model' : role.defaultModel,
+          followsPersona: role.inheritsFrom ? 'Parent Seat' : undefined,
+          sttConfigured: sovereign,
+          hasKey: () => !sovereign,
+        });
+        expect(`${dyn.description} ${dyn.builtInFallback}`).not.toMatch(FORBIDDEN_UI_RE);
+      }
+    }
+  });
+
+  it('dynamically adapts fallback copy to Sovereign profile and live provider keys instead of claiming hardcoded cloud defaults', () => {
+    const lead = MODEL_ROLES.find(r => r.key === 'chat_orchestrator')!;
+    const sovLead = resolveDynamicRoleCopy(lead, {
+      sovereign: true, defaultModel: 'cql-api:Digby-Dart-1', sttConfigured: true, hasKey: () => false,
+    });
+    expect(sovLead.builtInFallback).toMatch(/Sovereign profile/i);
+    expect(sovLead.builtInFallback).not.toMatch(/kimi-k3|DashScope|glm-5\.3/i);
+
+    const hostedNoKeyLead = resolveDynamicRoleCopy(lead, {
+      sovereign: false, defaultModel: 'kimi-k3', sttConfigured: false, hasKey: () => false,
+    });
+    expect(hostedNoKeyLead.builtInFallback).toMatch(/No hosted fallback provider key/i);
+    expect(hostedNoKeyLead.builtInFallback).not.toMatch(/kimi-k3/i);
+
+    const hostedWithKeyLead = resolveDynamicRoleCopy(lead, {
+      sovereign: false, defaultModel: 'kimi-k3', sttConfigured: false, hasKey: (k) => k === 'MOONSHOT_API_KEY',
+    });
+    expect(hostedWithKeyLead.builtInFallback).toMatch(/kimi-k3/);
+
+    const projSup = MODEL_ROLES.find(r => r.key === 'project_supervisor')!;
+    const dynProj = resolveDynamicRoleCopy(projSup, {
+      sovereign: true, defaultModel: 'cql-api:Digby-Dart-1', followsPersona: 'Fleet Supervisor', sttConfigured: false, hasKey: () => false,
+    });
+    expect(dynProj.description).toContain('Unset follows Fleet Supervisor (cql-api:Digby-Dart-1).');
+
+    const embeddings = MODEL_ROLES.find(r => r.key === 'embeddings')!;
+    const dynEmb = resolveDynamicRoleCopy(embeddings, {
+      sovereign: true, defaultModel: '', sttConfigured: false, hasKey: () => false,
+    });
+    expect(dynEmb.description).toMatch(/PostgreSQL full-text search/i);
   });
 });

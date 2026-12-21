@@ -156,155 +156,80 @@ export interface ModelRoleDef {
  *  model-roles.service.test.ts pins the coding ones. */
 export const MODEL_ROLES: ModelRoleDef[] = [
   { key: 'chat_orchestrator', persona: 'Digby', defaultModel: 'kimi-k3', fallbackable: true,
-    description: 'The lead. Digby answers every chat, runs tools, autonomously decides when to consult Checker models, and synthesizes parallel multi-model findings on Dig deeper.',
-    builtInFallback: 'If this model returns nothing or rejects the request, the turn is finished on the built-in kimi-k3.' },
-  // Dynamic roster phase 1 (owner chose option B, 2026-10-03 — docs/DYNAMIC_ROSTER_PLAN_2026-10-03.md):
-  // the lead of the Auto QUICK lane — weather, scores, prices, definitions,
-  // simple how-tos — run with web tools, thinking OFF and a short step budget.
-  // Unset FOLLOWS The Helper seat (the owner's own example: "a simple helper
-  // agent set to qwen3.8 flash or 27b"), so the seat ships with no new pick to
-  // make. A failure finishes the turn on this seat's custom fallback, else on
-  // the Digby seat (helper-seat.ts pickLeadFallback).
+    description: 'Primary conversation lead. Answers chats, runs tools, autonomously decides when to consult Checker models, and synthesizes parallel findings on Dig deeper.',
+    builtInFallback: 'Uses your custom fallback when set; otherwise falls back to the configured hosted default if available.' },
   { key: 'chat_quick', persona: 'Quick answers', defaultModel: '', inheritsFrom: 'coding_helper', fallbackable: true,
-    description: 'Answers quick lookups in Auto chats — weather, scores, prices, definitions, simple how-tos — with live web search, thinking off and a short step budget, so they come back in seconds instead of minutes. Used only when Auto routes a message to the Quick lane (Dig deeper still climbs to the full lead + checker). Unset = follows The Helper seat. Pick a fast model that calls tools reliably.',
-    builtInFallback: 'If this model fails, the turn is finished on the custom fallback when set, else on the Digby seat (the normal lead).' },
-  // 2026-09-03 model wave: the L2 checker seat became a full autonomous peer
-  // (was the GLM one-shot drafter). 2026-09-10: its default moved from
-  // deepseek-v4-pro to deepseek-flash — DeepSeek V4.1 Flash, the vendor's
-  // single current model (V4 Pro is routed to it from 2026-09-14).
-  // Owner ask 2026-09-10: the supervisor on a DIFFERENT decoder than the lanes
-  // it audits catches what a same-model reviewer is blind to. Same autonomy,
-  // tools, and raised budget as before — only the model seat is swappable.
+    description: 'Fast lookup lane for live facts (weather, scores, prices, definitions, simple how-tos) with web search and thinking off. Dig deeper still launches full parallel Deep Research.',
+    builtInFallback: 'Falls back to your custom fallback when set, then the Digby lead seat.' },
   { key: 'supervisor', persona: 'Fleet Supervisor', defaultModel: 'kimi-k3', fallbackable: true,
-    description: 'Runs the Fleet Supervisor chat (fleet sweeps, cross-checks, dispatch). Full platform toolset and autonomy either way — pick a model DIFFERENT from the lanes it audits for independent coverage (e.g. deepseek-flash while lanes run kimi/glm).',
-    builtInFallback: 'If this model returns nothing or rejects the request, the wake is finished on the built-in kimi-k3.' },
-  // Project-supervisor preflight 2026-09-14: the per-project supervisor layer
-  // (#741) resolved the SAME 'supervisor' seat as the fleet chat, so there was
-  // no knob to run the layer that spawns and steers workers on a different
-  // model. Its default is NOT a hardcoded id — it FOLLOWS the supervisor seat's
-  // resolved model (inheritsFrom), so nothing changes until the owner sets it.
+    description: 'Runs Fleet Supervisor sweeps, cross-checks, and session dispatch. Assign a different model family than your coding lanes for independent oversight.',
+    builtInFallback: 'Uses your custom fallback when set; otherwise falls back to the configured hosted default if available.' },
   { key: 'project_supervisor', persona: 'Project Supervisor', defaultModel: '', inheritsFrom: 'supervisor', fallbackable: true,
-    description: 'Runs each project\'s supervisor chat — the layer whose job is to fan out workers (start_coding_session, steer) and report up to the Fleet Supervisor. Unset = follows the Fleet Supervisor seat. Pick a model that uses tools reliably — the 2026-09-13 review measured 58% zero-tool machine finals on kimi-k3 vs 0% on glm-5.3 / deepseek-flash.',
-    builtInFallback: 'If this model returns nothing or rejects the request, the wake is finished on the built-in kimi-k3.' },
-  // Legacy seats (superseded 2026-12-07 by the admin-selected Checker models pool
-  // + autonomous consult_checkers + full-autonomy Dig deeper). Kept for backwards
-  // compatibility with existing instances, coding_reviewer inheritance, reflection
-  // fallbacks, and legacy API callers when no Checker models list is saved yet.
+    description: 'Runs per-project supervisor chats that fan out workers (start_coding_session, steer) and report up to the Fleet Supervisor. Pick a strong tool-calling model.',
+    builtInFallback: 'Uses your custom fallback when set; otherwise falls back to the configured hosted default if available.' },
   { key: 'double_checker', persona: 'Double Checker', defaultModel: 'deepseek-flash', fallbackable: true, deprecated: true,
-    description: 'Deprecated legacy seat — configure Checker models in the panel above instead. Still used as a fallback when no Checker models are selected, and for legacy callers / coding_reviewer inheritance.',
-    builtInFallback: 'If this model fails, autonomous checks use other configured Checker models or Digby answers on its own.' },
+    description: 'Legacy fallback seat — configure Checker models above instead. Used only when the Checker models list is empty or by legacy callers.',
+    builtInFallback: 'If unavailable, autonomous checks use other configured Checker models or Digby answers on its own.' },
   { key: 'triple_checker', persona: 'Triple Checker', defaultModel: 'glm-5.3', fallbackable: true, deprecated: true,
-    description: 'Deprecated legacy seat — configure Checker models in the panel above instead. Still used as a fallback when no Checker models are selected.',
-    builtInFallback: 'If this model fails, Digby and the remaining Checker models cover the research.' },
+    description: 'Legacy fallback seat — configure Checker models above instead. Used only when the Checker models list is empty.',
+    builtInFallback: 'If unavailable, Digby and the remaining Checker models cover Deep Research.' },
   { key: 'coding_default', persona: 'Workspace default', defaultModel: 'glm-5.3', fallbackable: true,
-    description: 'The coding model stamped on new workspace sessions when no (valid) per-user pick exists.',
-    builtInFallback: 'On a transient provider failure (429/5xx/connection), a coding run backs off and retries, then fails over to this custom fallback — or, for a custom-endpoint seat with no fallback set, to the built-in glm-5.3 — with attribution (ticket fe6f0b0b). A hard failure still surfaces as a failed run, never a silent swap.' },
+    description: 'Default coding model stamped on new workspace sessions when no explicit session, project, or personal pick exists.',
+    builtInFallback: 'On transient provider errors (429/5xx/connection), retries with backoff then fails over to your custom fallback (with attribution). Hard failures surface honestly.' },
   { key: 'coding_helper', persona: 'The Helper', defaultModel: 'qwen3.6-27b', fallbackable: true,
-    description: 'Fast tier for mechanical work: the web_pipe / youtube_pipe digests, verifier subagents, and any worker the lead delegates with model:"helper". Called non-streaming — a default-thinking custom model should be flagged "no-think" on its endpoint entry. Browser tasks, image description, PDF OCR, computer use, Digby Kids and speech each have their own seat below.',
-    builtInFallback: 'If a custom helper model fails, the built-in qwen3.6-27b answers once instead (with honest attribution).' },
-  // Harness roadmap item 4 (owner-approved 2026-09-19; Claude Code / Cursor /
-  // Devin route sub-agents per role): the WORKER roles a lane delegates to get
-  // their own seats. The Reviewer seat FOLLOWS the Double Checker by default —
-  // the owner's standing independence rule ("a DIFFERENT decoder than the
-  // lanes it audits catches what a same-model reviewer is blind to") applied
-  // to code review; the other two ship byte-identical (unset = the lane's own
-  // model) so the owner decides seats, not the code. An explicit
-  // model:'helper'|'premium'|<id> on the delegate call still wins over a seat.
-  // 2026-11-25 (owner: "is the custom fallback not setup for all agents" →
-  // "fix all the remaining gaps too"): the three worker seats carry a custom
-  // fallback slot. A worker on its own seat fails over on THAT seat's chain
-  // (helper-seat.ts pickLeadFallback): its own fallback → (Reviewer only) the
-  // Double Checker's fallback → the lane's → the built-ins, with the lane's own
-  // model kept for last. Before this a reviewer whose model failed took the
-  // LANE's chain and could finish on the model it was reviewing.
+    description: 'Fast non-streaming tier for web/YouTube digests, verifier subagents, and helper workers. Flag default-thinking custom models as "no-think" on their endpoint entry.',
+    builtInFallback: 'Uses your custom fallback when set (with attribution); otherwise falls back to the configured hosted helper if available.' },
   { key: 'coding_reviewer', persona: 'Reviewer', defaultModel: '', inheritsFrom: 'double_checker', fallbackable: true,
-    description: 'Runs the reviewer and cross_checker workers a coding lane delegates to (read-only second opinions on a diff, a plan or a claim). Unset = follows the Double Checker seat, so the review runs on a DIFFERENT model than the coder by default — independent coverage, the same rule as the Fleet Supervisor. Assign a model here to pin it.',
-    builtInFallback: 'If the seat\'s model fails mid-run, the worker moves to the custom fallback set here, then the Double Checker\'s fallback, then the lane\'s fallback and the built-in models — the lane\'s own coding model is tried LAST and the worker\'s report says so when that happens (a self-check, not an independent review). A plan row whose quota ran out is first retried on the same model with the provider\'s pay-as-you-go key. If the seat cannot be served at all on this instance (missing provider key), the worker runs on the lane\'s own coding model — logged, never refused.' },
+    description: 'Runs read-only reviewer and cross-checker subagents delegated by coding lanes. Assign a different model family than Workspace default for independent review.',
+    builtInFallback: 'Falls back to your custom fallback when set, then the lane fallback, trying the lane\'s own coding model last (flagged honestly as a self-check).' },
   { key: 'coding_architect', persona: 'Architect', defaultModel: '', followsSession: true, fallbackable: true,
-    description: 'Runs the planner and architect workers (read-only: decompose the task, map the code, propose the design). Unset = each lane\'s own coding model, exactly as before. Assign a stronger reasoning model here to lift every lane\'s planning without touching the coders.',
-    builtInFallback: 'Unset = the lane\'s own coding model. An assigned model that fails moves the worker to the custom fallback set here, then the lane\'s fallback and the built-in models.' },
+    description: 'Runs read-only planner and architect workers (task decomposition, codebase mapping, design). Unset follows each session\'s own coding model.',
+    builtInFallback: 'Unset follows the session\'s coding model. When assigned and unavailable, falls back to your custom fallback, then the lane fallback.' },
   { key: 'coding_explorer', persona: 'Explorer', defaultModel: '', followsSession: true, fallbackable: true,
-    description: 'Runs the explorer and web_researcher workers (read-only: find files, read code, search the web). Unset = each lane\'s own coding model, exactly as before. A fast, cheap model here trims the cost of the highest-volume reads.',
-    builtInFallback: 'Unset = the lane\'s own coding model. An assigned model that fails moves the worker to the custom fallback set here, then the lane\'s fallback and the built-in models.' },
+    description: 'Runs read-only explorer and web-researcher workers for high-volume code and web reads. Unset follows each session\'s own coding model.',
+    builtInFallback: 'Unset follows the session\'s coding model. When assigned and unavailable, falls back to your custom fallback, then the lane fallback.' },
   { key: 'utility', persona: 'Utility (background)', defaultModel: '', fallbackable: true,
-    description: 'Titles, follow-ups, memory extraction, compaction recaps, status lines. Empty = the built-in DeepSeek → DashScope chain. Called non-streaming — flag a default-thinking custom model "no-think".',
-    builtInFallback: 'If the primary fails, the built-in chain continues: DeepSeek, then the DashScope qwen3.6-27b safety net. A custom fallback here serves BEFORE the DashScope safety net (e.g. your own node during a cloud billing outage) — custom endpoint models only.' },
+    description: 'Non-streaming background tasks: chat titles, follow-ups, memory extraction, compaction recaps, and status lines. Flag default-thinking custom models as "no-think".',
+    builtInFallback: 'Uses your custom fallback when set; otherwise uses the configured hosted utility chain if provider keys are present.' },
   { key: 'embeddings', persona: 'Embeddings', defaultModel: '', fallbackable: false,
-    description: 'RAG + memory vector embeddings (OpenAI-compatible /embeddings; MUST yield 1536 dimensions). Empty = built-in DashScope text-embedding-v4. An MRL-trained model that natively returns more (Qwen3-Embedding, text-embedding-3…) works when flagged "MRL" on its endpoint entry — Digby truncates to 1536 client-side. Switching models invalidates previously embedded documents — re-ingest them.',
-    builtInFallback: 'No fallback by design — mixing two embedding models corrupts the vector space.' },
+    description: 'Optional vector embeddings for RAG and memory (OpenAI-compatible /embeddings, 1536 dims or MRL-flagged). When unset, uploads and memory run on PostgreSQL full-text search and document outlines.',
+    builtInFallback: 'Optional — no fallback by design (mixing embedding models corrupts vector space). Re-ingest documents if you switch models.' },
   { key: 'rerank', persona: 'Reranker', defaultModel: '', fallbackable: false,
-    description: 'RAG retrieval reranker (Cohere-style /rerank: {model, query, documents, top_n}). Empty = built-in DashScope qwen3-rerank; any failure falls back to fused keyword+vector order.',
-    builtInFallback: 'Any failure falls back to the fused keyword+vector order.' },
-  // ── Capability seats (2026-09-22): the model calls that were fixed constants ──
+    description: 'Optional retrieval reranker (Cohere-style /rerank). When unset or unavailable, retrieval falls back cleanly to fused keyword/vector ranking.',
+    builtInFallback: 'Optional — any failure falls back to fused keyword and vector ranking.' },
   { key: 'vision_describe', persona: 'Image reader', defaultModel: 'glm-5.3-flash', fallbackable: true,
-    description: 'Turns an image into a written description. Fires when a text-only seat needs to "see" an attached image (text-only checker/research models in chat, text-only coding models), when an image is added to a project knowledge base, and for screenshots on feedback tickets. Called non-streaming with the image inline — needs a vision-capable model.',
-    builtInFallback: 'If this model fails, the built-in glm-5.3-flash describes the image; if that is unavailable too, the image is skipped with an honest note.' },
+    description: 'Describes images for text-only seats, knowledge-base ingestion, and feedback screenshots. Requires a vision-capable model (called non-streaming).',
+    builtInFallback: 'Uses your custom fallback when set; if unavailable everywhere, the image is skipped with an honest note.' },
   { key: 'pdf_ocr', persona: 'PDF reader (OCR)', defaultModel: 'glm-5.3-flash', fallbackable: true,
-    description: 'Transcribes PDFs to layout-faithful Markdown (tables stay tables, empty cells stay empty, merged headers as HTML tables). Fires for every PDF Digby reads — chat uploads, knowledge-base ingestion, PDFs found by web search, Google Drive files — when the PDF is scanned or small enough to be layout-sensitive (≤10 pages, ≤15 MB). The built-in GLM reads the whole PDF natively at low reasoning effort; any other vision model gets the pages rendered to images, one call per page, non-streaming.',
-    builtInFallback: 'If this model fails, the custom fallback (when set — deepseek-flash is the recommended different-vendor pick), then the built-in glm-5.3-flash; if OCR fails everywhere, the PDF\'s own text layer (pdf-parse) is used — tables flatten but nothing is lost.' },
+    description: 'Transcribes scanned or layout-sensitive PDFs (≤10 pages, ≤15 MB) into layout-faithful Markdown tables and text. Requires a vision-capable model.',
+    builtInFallback: 'Uses your custom fallback when set; if OCR fails everywhere, falls back to the PDF\'s embedded text layer.' },
   { key: 'browser_agent', persona: 'Browser agent', defaultModel: 'glm-5.3', fallbackable: true,
-    description: 'Drives the browser_task tool: a bounded sub-session (6 steps, 120 s) that navigates, reads and clicks step by step, and first decides whether a task runs in the cloud browser, the paired Mac browser or computer use. Called non-streaming with function tools; reasoning effort is capped at "high" so each step fits the deadline.',
-    builtInFallback: 'If this model fails a step, the custom fallback set here serves it, then the built-in glm-5.3 (seat-call.ts seatProviderChain). If every provider fails, the browser task ends with an honest report and the chat continues.' },
+    description: 'Drives bounded browser automation sub-sessions (navigation, reading, clicking) and chooses between cloud browser, paired Mac browser, or computer use.',
+    builtInFallback: 'Uses your custom fallback when set; if every leg fails, the browser task ends with an honest report and the chat continues.' },
   { key: 'computer_vision', persona: 'Computer-use vision', defaultModel: 'deepseek-flash', fallbackable: true,
-    description: 'Drives the computer_task tool on a paired Mac: looks at each screenshot and picks the next click, keystroke or scroll. Called non-streaming with the screenshot inline plus function tools — needs a model that does BOTH vision and tool calling.',
-    builtInFallback: 'If this model hangs or fails, the next provider in the seat chain serves the step — the custom fallback set here, then the built-in deepseek-flash. Each attempt is bounded to 45 s inside the step\'s 90 s budget, and a model that times out is moved to the back of the chain (never dropped) for 10 min — ticket c4fa5417. If every provider in that chain fails, the session ends with an honest report; actions already taken on the Mac stand.' },
-  // AGT-6 (public 2bc1ee4 / #111): grounding is its own seat — WHERE is the
-  // thing the planner described — separate from the planning model above.
-  // Unset FOLLOWS the Computer-use vision seat (inheritsFrom), so nothing
-  // changes until the owner assigns it.
+    description: 'Drives desktop automation on paired machines: inspects each screenshot and picks the next click, keystroke, or scroll. Requires both vision and tool calling.',
+    builtInFallback: 'Uses your custom fallback when set (45 s per-step cap; timed-out models cool down for 10 min). If every leg fails, the session ends with an honest report.' },
   { key: 'grounding', persona: 'Grounding', defaultModel: '', inheritsFrom: 'computer_vision', fallbackable: true,
-    description: 'Locates the target of a computer-use action: given the planner\'s short description ("the Send button"), the labelled element list (the macOS accessibility tree or Windows UI Automation) and the screenshot with the same ids drawn on it, it picks the element id, or the pixel, the description means. Called non-streaming with the screenshot inline and one select_target tool, and only when the planner asks for it (click_element / press / set_value with a target instead of an id). Unset = the Computer-use vision seat\'s model. A small GUI-grounding vision model is a good fit; it must do BOTH vision and tool calling.',
-    builtInFallback: 'Unset follows the Computer-use vision seat. If the grounding model hangs or fails, the next provider in this seat\'s chain serves (the custom fallback set here, then the built-in deepseek-flash), each attempt bounded inside a 45 s budget; if every provider fails, the planner gets the error back and acts by id or coordinates itself.' },
+    description: 'Locates UI targets for computer use via select_target from accessibility trees and annotated screenshots (requires vision and tool calling). Unset follows Computer-use vision.',
+    builtInFallback: 'Unset follows Computer-use vision. If grounding fails (45 s cap), falls back to your custom fallback, then lets the planner act by element ID or coordinates.' },
   { key: 'kids', persona: 'Digby Kids', defaultModel: 'qwen3.6-flash', fallbackable: true,
-    description: 'Answers every chat from a child sub-account with the Socratic tutor prompt and bounded web search. Streamed. Nothing else on the platform (deep research, integrations, knowledge bases, memory) runs on this path.',
-    builtInFallback: 'If this model fails BEFORE any of its answer reached the child, the custom fallback set here answers, then the built-in qwen3.6-flash — same tutor prompt, same guardrails. A failure after the answer started is never restarted on another model (the child would see two answers); it ends with an honest error.' },
-  // ── Non-chat seats ──
+    description: 'Streams answers for child sub-accounts using the Socratic tutor prompt and bounded web search only (no integrations, memory, or deep research).',
+    builtInFallback: 'If this model fails before text reaches the child, uses your custom fallback when set. Failures after text starts never restart mid-answer.' },
   { key: 'asr', persona: 'Speech-to-text (ASR)', defaultModel: '', fallbackable: false,
-    description: 'Chat voice notes (browsers without on-device speech recognition) + youtube_pipe audio fallback (OpenAI-compatible POST /audio/transcriptions). Empty = the built-in chain: self-hosted STT (STT_BASE_URL) when configured, else DashScope qwen3-asr-flash. On an override failure Digby falls back to that built-in chain automatically.',
-    builtInFallback: 'On an override failure the built-in chain (self-hosted STT, else DashScope qwen3-asr-flash) serves.' },
+    description: 'Transcribes voice dictation and captionless YouTube audio via an OpenAI-compatible POST /audio/transcriptions model or bundled self-hosted STT.',
+    builtInFallback: 'Falls back to your configured self-hosted STT service (or hosted ASR when enabled).' },
   { key: 'tts', persona: 'Text-to-speech', defaultModel: '', fallbackable: false,
-    description: 'Read-aloud for answers (the speaker button on transcripts and the Mac app\'s voice mode). Empty = built-in DashScope qwen3-tts-flash. An override must be an OpenAI-compatible POST /audio/speech model on a registered endpoint (returns audio bytes).',
-    builtInFallback: 'On an override failure the built-in DashScope voice serves; if that fails too, the button reports an error.' },
-  // ── Decision seat (2026-09-24): the harness's own small judgments — is this
-  //    wake worth a supervisor turn, did a watched value change materially,
-  //    which patience level for Auto, is the user asking to SEND a message,
-  //    cloud or Mac browser, is there anything to remember, does the final
-  //    need a self-audit — answered by a Jev-class DECISION MODEL (typed
-  //    noul / choice / score with calibrated probabilities, one prefill, zero
-  //    output tokens, ~50–500 ms) instead of a reasoning-model generation.
-  //    Built-ins: 'jev' = TypeSafe Jev over TYPESAFE_API_KEY (the calibrated
-  //    reference), 'deepseek-flash' = a logprob readout on the existing
-  //    DeepSeek key (no new infrastructure). Overrides: a registered endpoint
-  //    of shape 'systemone' (self-hosted JevK5 / NeoHorse / Kev) or any
-  //    logprobs-capable OpenAI-compatible server. Every consumer fails open. ──
+    description: 'Read-aloud speech synthesis via an OpenAI-compatible POST /audio/speech model (returns audio bytes).',
+    builtInFallback: 'Falls back to hosted TTS only when enabled; otherwise reports an honest error.' },
   { key: 'decision', persona: 'Decision gate', defaultModel: 'jev', fallbackable: true,
-    description: 'Typed yes/no, choice and score judgments for the framework\'s own gates (supervisor wake triage, schedule delta materiality, the Auto patience router, iMessage send intent, browser driver choice, memory-extraction and self-audit gates). Runs SHADOW by default — it records what it would have decided next to what the reasoning path did; DECISION_GATE_MODE_<PURPOSE>=act lets a purpose skip work on a confident answer. Built-ins: "jev" = TypeSafe Jev (needs TYPESAFE_API_KEY), "deepseek-flash" = a logprob readout on the DeepSeek key. Overrides: a registered endpoint of type "Decision model (/v1/systemone)" — a self-hosted JevK5, NeoHorse-Jev or Kev server — a typed-decision model behind an OpenAI-compatible proxy (LiteLLM fronting Laya: flag the model [typed decisions] on its endpoint, e.g. exampleorg-litellm:exampleaccel-laya, max state chars ≈ 3800), or any OpenAI-compatible server that returns logprobs.',
-    builtInFallback: 'If the seat\'s backend is unavailable (no TYPESAFE_API_KEY, error, timeout), the custom fallback (when set), then the built-in jev, then the built-in deepseek-flash readout serve; when nothing can serve, every gated site simply runs its pre-gate behaviour (fail-open) and the gate records the miss.' },
-  // ── Image generator seat (2026-09-24, owner: "add image generation model and
-  //    admin endpoint and defaults to generate images"): the generate_image tool
-  //    (every chat level + coding sessions, signed-in adults) and POST
-  //    /api/digby/images/generate run on it. Runtime: image-generate.ts.
-  //    Its built-ins are IMAGE models with their own vocabulary (like the
-  //    Decision gate) — IMAGE_BUILT_IN_OPTIONS, never the chat ids. Default
-  //    qwen-image-3.0 (DashScope): 4 s / $0.03 at 1024², any size 512²–2048²,
-  //    and the SAME model edits an attached reference image. ──
+    description: 'Optional fast typed-decision or logprob classifier for internal harness gates (wake triage, delta materiality, routing, memory, self-audit). Runs shadow by default and fails open.',
+    builtInFallback: 'Uses your custom fallback when set; when no decision backend can serve, every gated check fails open to its deterministic default.' },
   { key: 'image_generate', persona: 'Image generator', defaultModel: 'qwen-image-3.0', fallbackable: true,
-    description: `Creates pictures from a prompt: the generate_image tool (every chat level and coding session, signed-in adults only) and POST ${CANONICAL_API_PREFIX}/images/generate. Built-ins: qwen-image-3.0 (DashScope — default: ~4 s, $0.03, any size 512²–2048², also EDITS an attached reference image), qwen-image-2.0 (DashScope, edits, RPM 120), z-image-turbo (DashScope, $0.015, RPM 120, text only), wan2.7-image (DashScope, RPM 300, edits), glm-image (Z.AI, 30–50 s, $0.015, text only), cogview-4-250304 (Z.AI, ~8 s, $0.01, text only). Overrides: a registered endpoint model flagged [image] — an OpenAI-compatible POST /images/generations route returning data[0].b64_json or url. A reference image reaches edit-capable DashScope legs (qwen-image-3.0 takes up to 3 references in one render, the others 1), or a registered endpoint model flagged [edits] (its own native POST /images/edits, up to 4 as image[] parts); text-only legs get a written description of the first reference from the Image reader seat instead (the result says which, and how many references the serving model actually used). Caps: IMAGE_CHAT_HOURLY_CAP (8) per chat/hour, IMAGE_USER_DAILY_CAP (40) per user/day.`,
-    builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain z-image-turbo (same DashScope key, RPM 120) → glm-image (Z.AI — a different vendor) → cogview-4-250304 serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
-  // ── Video generator seat (public c8f80ec / #57, owner ask 2026-11-16: "add a
-  //    video generation model as an option for the endpoints and for the
-  //    framework architecture and agents understand how to use it and also
-  //    display videos in chat ui"): the generate_video tool (every HUMAN chat
-  //    turn, signed-in adults) and POST /api/digby/videos/generate run on
-  //    it. Runtime: video-generate.ts. Its built-ins are VIDEO models with
-  //    their own vocabulary — VIDEO_BUILT_IN_OPTIONS, never the chat ids. The
-  //    default is DashScope (an open/allowed provider already on the image
-  //    seat); no frontier vendor is ever a leg (owner 2026-09-22). With no
-  //    DASHSCOPE_API_KEY / ZAI_API_KEY and no registry override the seat is
-  //    unservable and the tool answers "not set up on this instance". ──
+    description: `Generates and edits images for generate_image and POST ${CANONICAL_API_PREFIX}/images/generate. Assign an endpoint model flagged [image] (and [edits] for reference-image edits) or a hosted image model.`,
+    builtInFallback: 'Uses your custom fallback when set, then any configured hosted image legs (content-safety refusals stop immediately).' },
   { key: 'video_generate', persona: 'Video generator', defaultModel: 'wan2.7-t2v', fallbackable: true,
-    description: `Creates short clips from a prompt: the generate_video tool (every human chat turn and coding session, signed-in adults only) and POST ${CANONICAL_API_PREFIX}/videos/generate. Built-ins: wan2.7-t2v (DashScope — default: 5 s 720p ≈ 90 s render, 5/10 s, $0.05/s), wan2.7-i2v (DashScope, animates an attached still — image-to-video), cogvideox-3 (Z.AI — a different vendor, 1080p, 5–10 s, a healthy render is 5.5–9.2 min). Overrides: a registered endpoint model flagged [video] — the OpenAI Videos API (POST /videos → a job id, GET /videos/{id} until completed, GET /videos/{id}/content; a legacy /videos/generations shape or a finished clip in data[0].b64_json / url is also accepted). A reference image reaches a model flagged [animate] (its still becomes the first frame); with no animate-capable leg the call is refused honestly, never silently rendered text-only. Every provider is ASYNC — a clip takes minutes, so the call polls a job status route inside a 10-min budget. Caps: VIDEO_CHAT_HOURLY_CAP (3) per chat/hour, VIDEO_USER_DAILY_CAP (12) per user/day.`,
-    builtInFallback: 'If this model fails or is rate-limited, the custom fallback (when set), then the built-in chain wan2.7-t2v (same DashScope key) → cogvideox-3 (Z.AI — a different vendor) serves; keyless legs are skipped; a content-safety refusal stops the chain and is reported honestly.' },
+    description: `Renders short async video clips for generate_video and POST ${CANONICAL_API_PREFIX}/videos/generate. Assign an endpoint model flagged [video] (and [animate] for image-to-video) or a hosted video model.`,
+    builtInFallback: 'Uses your custom fallback when set, then any configured hosted video legs (content-safety refusals stop immediately).' },
 ];
 
 /** Seats that may carry an admin-assigned custom fallback model. */
@@ -866,6 +791,179 @@ async function roleServability(key: ModelRoleKey, effective: string): Promise<{ 
   }
 }
 
+export interface DynamicRoleCopyContext {
+  sovereign: boolean;
+  defaultModel: string;
+  followsPersona?: string;
+  sttConfigured: boolean;
+  hasKey: (envKey: string) => boolean;
+}
+
+/**
+ * Derive live, instance-accurate description & fallback text for a seat so the
+ * admin UI reflects the instance's actual profile (`MODEL_PROFILE=sovereign` vs
+ * hosted), configured parent seats, local STT, and available provider keys
+ * rather than static hardcoded cloud-vendor strings. Pure.
+ */
+export function resolveDynamicRoleCopy(
+  role: ModelRoleDef,
+  ctx: DynamicRoleCopyContext,
+): { description: string; builtInFallback: string } {
+  const { sovereign, defaultModel, followsPersona, sttConfigured, hasKey } = ctx;
+  const hostedKey = (envKey: string): boolean => !sovereign && hasKey(envKey);
+  const inheritClause = followsPersona
+    ? `Unset follows ${followsPersona}${defaultModel ? ` (${defaultModel})` : ''}.`
+    : '';
+  const description = !inheritClause
+    ? role.description
+    : role.description.includes(`Unset follows ${followsPersona}.`)
+      ? role.description.replace(`Unset follows ${followsPersona}.`, inheritClause)
+      : role.description.includes(`follows ${followsPersona}`)
+        ? role.description
+        : `${role.description} ${inheritClause}`;
+
+  const noHostedSuffix = sovereign
+    ? 'Hosted cloud fallbacks are disabled under Sovereign profile.'
+    : 'No hosted fallback provider key is configured on this instance.';
+
+  switch (role.key) {
+    case 'chat_orchestrator':
+      return {
+        description,
+        builtInFallback: hostedKey('MOONSHOT_API_KEY')
+          ? 'Uses your custom fallback when set, then the built-in kimi-k3 fallback.'
+          : `Uses your custom fallback when set. ${noHostedSuffix}`,
+      };
+    case 'supervisor':
+    case 'project_supervisor':
+      return {
+        description,
+        builtInFallback: hostedKey('MOONSHOT_API_KEY')
+          ? 'Uses your custom fallback when set, then the built-in kimi-k3 fallback.'
+          : `Uses your custom fallback when set. ${noHostedSuffix}`,
+      };
+    case 'coding_default':
+      return {
+        description,
+        builtInFallback: hostedKey('ZAI_API_KEY')
+          ? 'On transient provider errors (429/5xx/connection), retries with backoff then fails over to your custom fallback (or built-in glm-5.3) with attribution. Hard failures surface honestly.'
+          : `On transient provider errors (429/5xx/connection), retries with backoff then fails over to your custom fallback when set. ${noHostedSuffix}`,
+      };
+    case 'coding_helper':
+      return {
+        description,
+        builtInFallback: hostedKey('DASHSCOPE_API_KEY')
+          ? 'Uses your custom fallback when set, then the built-in helper fallback (with attribution).'
+          : `Uses your custom fallback when set (with attribution). ${noHostedSuffix}`,
+      };
+    case 'coding_reviewer':
+      return {
+        description,
+        builtInFallback: sovereign
+          ? 'Falls back to your custom fallback when set, then the lane fallback, trying the lane\'s own coding model last (flagged honestly as a self-check).'
+          : role.builtInFallback,
+      };
+    case 'utility': {
+      const legs = [
+        hostedKey('DEEPSEEK_API_KEY') ? 'DeepSeek' : null,
+        hostedKey('DASHSCOPE_API_KEY') ? 'DashScope' : null,
+      ].filter(Boolean);
+      return {
+        description,
+        builtInFallback: legs.length > 0
+          ? `Uses your custom fallback when set, then the hosted utility chain (${legs.join(' → ')}).`
+          : `Uses your custom fallback when set. ${noHostedSuffix}`,
+      };
+    }
+    case 'vision_describe':
+      return {
+        description,
+        builtInFallback: hostedKey('ZAI_API_KEY')
+          ? 'Uses your custom fallback when set, then built-in glm-5.3-flash; otherwise the image is skipped with an honest note.'
+          : `Uses your custom fallback when set; otherwise the image is skipped with an honest note. ${noHostedSuffix}`,
+      };
+    case 'pdf_ocr':
+      return {
+        description,
+        builtInFallback: hostedKey('ZAI_API_KEY')
+          ? 'Uses your custom fallback when set, then built-in glm-5.3-flash; if OCR fails everywhere, falls back to the PDF\'s embedded text layer.'
+          : 'Uses your custom fallback when set; if OCR fails or is unavailable, falls back to the PDF\'s embedded text layer.',
+      };
+    case 'browser_agent':
+      return {
+        description,
+        builtInFallback: hostedKey('ZAI_API_KEY')
+          ? 'Uses your custom fallback when set, then built-in glm-5.3; if every leg fails, the browser task ends with an honest report.'
+          : `Uses your custom fallback when set; if every leg fails, the browser task ends with an honest report. ${noHostedSuffix}`,
+      };
+    case 'computer_vision':
+      return {
+        description,
+        builtInFallback: hostedKey('DEEPSEEK_API_KEY')
+          ? 'Uses your custom fallback when set, then built-in deepseek-flash (45 s per-step cap; timed-out models cool down 10 min).'
+          : `Uses your custom fallback when set (45 s per-step cap; timed-out models cool down 10 min). ${noHostedSuffix}`,
+      };
+    case 'grounding':
+      return {
+        description,
+        builtInFallback: hostedKey('DEEPSEEK_API_KEY')
+          ? 'Unset follows Computer-use vision. On failure (45 s cap), tries your custom fallback, then built-in deepseek-flash, then lets the planner act by element ID or coordinates.'
+          : 'Unset follows Computer-use vision. On failure (45 s cap), tries your custom fallback, then lets the planner act by element ID or coordinates.',
+      };
+    case 'kids':
+      return {
+        description,
+        builtInFallback: hostedKey('DASHSCOPE_API_KEY')
+          ? 'If this model fails before text reaches the child, tries your custom fallback, then built-in qwen3.6-flash. Never restarts mid-answer.'
+          : `If this model fails before text reaches the child, tries your custom fallback when set. ${noHostedSuffix} Never restarts mid-answer.`,
+      };
+    case 'asr':
+      return {
+        description: sttConfigured
+          ? 'Transcribes voice dictation and captionless YouTube audio. Self-hosted STT is configured on this instance; assign an endpoint model here to override it.'
+          : role.description,
+        builtInFallback: sttConfigured
+          ? (hostedKey('DASHSCOPE_API_KEY')
+            ? 'Falls back to your self-hosted STT service, then hosted ASR if needed.'
+            : 'Falls back to your configured self-hosted STT service.')
+          : (hostedKey('DASHSCOPE_API_KEY')
+            ? 'Falls back to hosted ASR when configured.'
+            : `Assign an OpenAI-compatible /audio/transcriptions endpoint or configure self-hosted STT. ${noHostedSuffix}`),
+      };
+    case 'tts':
+      return {
+        description,
+        builtInFallback: hostedKey('DASHSCOPE_API_KEY')
+          ? 'Falls back to hosted TTS if an override fails; otherwise reports an honest error.'
+          : `Assign an OpenAI-compatible /audio/speech endpoint model. ${noHostedSuffix}`,
+      };
+    case 'decision': {
+      const legs = [
+        hostedKey('TYPESAFE_API_KEY') ? 'jev' : null,
+        hostedKey('DEEPSEEK_API_KEY') ? 'deepseek-flash readout' : null,
+      ].filter(Boolean);
+      return {
+        description,
+        builtInFallback: legs.length > 0
+          ? `Uses your custom fallback when set, then ${legs.join(' → ')}; when unavailable, every gated check fails open to its deterministic default.`
+          : 'Uses your custom fallback when set; when no decision backend can serve, every gated check fails open to its deterministic default.',
+      };
+    }
+    case 'image_generate':
+    case 'video_generate': {
+      const hostedAvailable = hostedKey('DASHSCOPE_API_KEY') || hostedKey('ZAI_API_KEY');
+      return {
+        description,
+        builtInFallback: hostedAvailable
+          ? role.builtInFallback
+          : `Uses your custom fallback when set; if none can serve, the tool reports unavailable honestly. ${noHostedSuffix}`,
+      };
+    }
+    default:
+      return { description, builtInFallback: role.builtInFallback };
+  }
+}
+
 export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> {
   const { overrides, fallbacks } = await getModelRoleConfig();
   // e5298647: the admin's "Workspace default" (coding_default) is SHADOWED for
@@ -901,6 +999,9 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
     } catch { /* fail-open */ }
   }
   const [failures, latches] = await Promise.all([recentSeatFailures(), activeSeatLatchesByRole()]);
+  const sovereign = sovereignStrictMode();
+  const sttConfigured = Boolean((process.env.STT_BASE_URL || '').trim());
+  const hasKey = (envKey: string): boolean => Boolean(externalProviderEnvKey(envKey));
   return Promise.all(MODEL_ROLES.map(async r => {
     const override = overrides[r.key] ?? null;
     // Stale-override signal: deleting/disabling an endpoint (or unflagging its
@@ -951,8 +1052,13 @@ export async function listModelRoles(userId?: string): Promise<ModelRoleView[]> 
         if (swap) quickAnswersOn = { model: swap.model, reason: `${effective} thinks before every answer` };
       } catch { /* a note, never a reason to fail the page */ }
     }
+    const followsPersona = r.inheritsFrom ? ROLE_BY_KEY[r.inheritsFrom]?.persona : undefined;
+    const dynamicCopy = resolveDynamicRoleCopy(r, { sovereign, defaultModel, followsPersona, sttConfigured, hasKey });
     return {
-      ...r, defaultModel, override, effective, resolves,
+      ...r,
+      description: dynamicCopy.description,
+      builtInFallback: dynamicCopy.builtInFallback,
+      defaultModel, override, effective, resolves,
       ...(quickAnswersOn ? { quickAnswersOn } : {}),
       servable: !unservableReason,
       ...(unservableReason ? { unservableReason } : {}),
@@ -2119,9 +2225,9 @@ async function probeChatCompletion(spec: string, target: string, opts?: { role?:
     // pay-as-you-go endpoint (coding-model.ts) — the green result must say
     // which leg answered, or it reads as "the plan is fine".
     const legNote = ladderQuotaRetry
-      ? " on the PAY-AS-YOU-GO key (this provider's plan leg hit its quota window — the serving-plan ladder flipped it; ticket cac38620)"
+      ? " on the PAY-AS-YOU-GO key (this provider's plan leg hit its quota window — the serving-plan ladder flipped it)"
       : legRefusedRetry
-      ? ' on the PLAN endpoint (the pay-as-you-go key refused this model — an entitlement refusal is recorded; ticket dcb7f66e)'
+      ? ' on the PLAN endpoint (the pay-as-you-go key refused this model — an entitlement refusal is recorded)'
       : provider.planRowDirectLeg
         ? ` on the PAY-AS-YOU-GO key (this plan's quota is spent, so the seat runs the same model${provider.model !== provider.planRowDirectLeg.planModel ? ` as "${provider.model}"` : ''} at the vendor's direct endpoint until the plan resets)`
         : '';
