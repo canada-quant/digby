@@ -1,6 +1,6 @@
 /**
  * SUP-4 — the shared meeting logic is ONE file in two places:
- *   browser-service/src/meeting/shared.ts           (the browser service builds
+ *   services/browser/src/meeting/shared.ts          (the browser service builds
  *                                                   from its own directory)
  *   backend/src/modules/digby/meetings/meeting-shared.ts
  * They must stay byte-identical, so the caption merger, the "Digby leave"
@@ -17,7 +17,7 @@ const REPO = join(__dirname, '..', '..', '..', '..', '..');
 describe('meeting-shared parity', () => {
   it('backend meeting-shared.ts and browser-service shared.ts are identical', () => {
     const backend = readFileSync(join(__dirname, 'meeting-shared.ts'), 'utf8');
-    const service = readFileSync(join(REPO, 'browser-service', 'src', 'meeting', 'shared.ts'), 'utf8');
+    const service = readFileSync(join(REPO, 'services', 'browser', 'src', 'meeting', 'shared.ts'), 'utf8');
     expect(service).toBe(backend);
   });
 

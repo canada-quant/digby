@@ -227,8 +227,8 @@ function loadAgentModule(relPath: string, deps: Record<string, unknown> = {}): a
   return mod.exports;
 }
 
-const RFB = loadAgentModule('imessage-agent/src/rfb-codec.ts');
-const RELAY_SESSION = loadAgentModule('imessage-agent/src/relay-session.ts', {
+const RFB = loadAgentModule('agents/macos/src/rfb-codec.ts');
+const RELAY_SESSION = loadAgentModule('agents/macos/src/relay-session.ts', {
   './rfb-codec': RFB,
 });
 const { RelayScreenChannel, RelayControlChannel } = RELAY_SESSION;

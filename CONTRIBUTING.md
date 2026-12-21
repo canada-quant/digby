@@ -133,10 +133,14 @@ automatically by the self-host `migrate` service on `up`.
 
 ## Adding an MCP integration
 
-Each integration server is its own top-level directory (`<name>-mcp/`) with its
-own `package.json`. Follow the shape of an existing server, add it to the `mcp`
-profile in `docker-compose.selfhost.yml`, and document its environment variables
-in `selfhost.env.example` and `docs/DIGBY_MCP.md`.
+Each provider connector package lives under `mcp/servers/<name>/` with its own
+`package.json` and is compiled into the unified connector host under
+`mcp/connectors/` (see [`mcp/README.md`](./mcp/README.md) and
+[`docs/MCP_GATEWAY.md`](./docs/MCP_GATEWAY.md)). Follow the shape of an existing
+connector under `mcp/servers/`, register it in `mcp/connectors/`, update
+`docker-compose.selfhost.yml` (then re-render the published and air-gap compose
+files), and document its environment variables in `selfhost.env.example` and
+`docs/MCP_GATEWAY.md`.
 
 ## Commit messages and pull requests
 

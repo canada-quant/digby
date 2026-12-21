@@ -209,9 +209,9 @@ function loadAgentModule(relPath: string, deps: Record<string, unknown> = {}): a
 }
 
 /** The real codec, loaded once (it is a pure leaf — no side effects). */
-const RFB = loadAgentModule('imessage-agent/src/rfb-codec.ts');
+const RFB = loadAgentModule('agents/macos/src/rfb-codec.ts');
 /** The real joint (control/screen channels), bound to the real codec. */
-const RELAY_SESSION = loadAgentModule('imessage-agent/src/relay-session.ts', {
+const RELAY_SESSION = loadAgentModule('agents/macos/src/relay-session.ts', {
   './rfb-codec': RFB,
 });
 
@@ -623,10 +623,10 @@ describe('THE AGENT AND THE BACKEND AGREE ON THE WIRE', () => {
     // If the codec were imported from anywhere but the agent's own src, it would
     // not be in the tarball and no device could ever run it — the exact "merged
     // but never shipped" defect agent-release.c468f922 exists for.
-    for (const rel of ['imessage-agent/src/rfb-codec.ts', 'imessage-agent/src/relay-session.ts']) {
+    for (const rel of ['agents/macos/src/rfb-codec.ts', 'agents/macos/src/relay-session.ts']) {
       expect(SRC(rel).length).toBeGreaterThan(1000);
     }
-    const index = SRC('imessage-agent/src/index.ts');
+    const index = SRC('agents/macos/src/index.ts');
     expect(index).toMatch(/from '\.\/relay-session'/);
   });
 

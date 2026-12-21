@@ -123,14 +123,14 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: digby-mcp
+        working-directory: mcp/digby
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: digby-mcp/package-lock.json
+          cache-dependency-path: mcp/digby/package-lock.json
       - name: Install
         run: npm ci
       # Same command shape as the Dockerfile's build step. This is the step that
@@ -174,24 +174,24 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
-            mcp-connectors/package-lock.json
-            github-mcp/package-lock.json
-            google-mcp/package-lock.json
-            slack-mcp/package-lock.json
-            asana-mcp/package-lock.json
-            discord-mcp/package-lock.json
-            x-mcp/package-lock.json
+            mcp/connectors/package-lock.json
+            mcp/servers/github/package-lock.json
+            mcp/servers/google/package-lock.json
+            mcp/servers/slack/package-lock.json
+            mcp/servers/asana/package-lock.json
+            mcp/servers/discord/package-lock.json
+            mcp/servers/x/package-lock.json
       - name: Build the connectors and the host
         run: |
           set -euo pipefail
-          for d in github-mcp google-mcp slack-mcp asana-mcp discord-mcp x-mcp mcp-connectors; do
+          for d in mcp/servers/github mcp/servers/google mcp/servers/slack mcp/servers/asana mcp/servers/discord mcp/servers/x mcp/connectors; do
             (cd "$d" && npm ci --no-audit --no-fund && npm run build)
           done
       - name: x-mcp tests
-        working-directory: x-mcp
+        working-directory: mcp/servers/x
         run: npm test
       - name: Host tests (routing, dependency parity, every real connector end to end)
-        working-directory: mcp-connectors
+        working-directory: mcp/connectors
         run: npm test
 
   digby-cli:

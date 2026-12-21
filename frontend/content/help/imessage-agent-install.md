@@ -208,7 +208,7 @@ service. At the end it opens **System Settings → Full Disk Access** and reveal
 ## Install — manual (developers)
 
 ```bash
-cd imessage-agent
+cd agents/macos
 ./install.sh          # builds, pairs (prompts for the code), installs the launchd service
 ```
 
@@ -312,4 +312,4 @@ set.
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).

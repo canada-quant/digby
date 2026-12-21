@@ -41,11 +41,11 @@ const SW = readFileSync(
 // guard automates it. (The C# toolchain exists only on Windows runners, so CI
 // pins the files at source level.)
 const CSPROJ = readFileSync(
-  fileURLToPath(new URL('../../windows-shell/Digby.Shell.csproj', import.meta.url)),
+  fileURLToPath(new URL('../../apps/windows/Digby.Shell.csproj', import.meta.url)),
   'utf8',
 );
 const NSI = readFileSync(
-  fileURLToPath(new URL('../../windows-shell/installer/digby.nsi', import.meta.url)),
+  fileURLToPath(new URL('../../apps/windows/installer/digby.nsi', import.meta.url)),
   'utf8',
 );
 const csprojVersion = (CSPROJ.match(/<Version>(\d+\.\d+\.\d+)<\/Version>/) ?? [])[1];

@@ -52,7 +52,7 @@ digby-mcp holds **no token of its own, no shared secret, and no permission
 logic**. If a request arrives without an `Authorization: Bearer …` header it is
 rejected with 401 before any tool exists.
 
-**Why never shared-key (confused-deputy note):** the `mcp-gateway/` BrightData
+**Why never shared-key (confused-deputy note):** the `mcp/gateway/` BrightData
 proxy authenticates every caller with one shared `MCP_API_KEY` and then acts
 with a single over-privileged identity. Copied here, that would mean *anyone
 holding the shared key could act as any user* — the gateway would become a
@@ -105,7 +105,7 @@ tokens get exactly the scopes they were minted with.
 ### stdio (local MCP clients — Claude Desktop-style)
 
 ```bash
-cd digby-mcp
+cd mcp/digby
 npm ci && npm run build
 DIGBY_USER_TOKEN=dgt_… DIGBY_API_URL=https://digby.ai node dist/server.js --stdio
 # or: DIGBY_MCP_TRANSPORT=stdio … node dist/server.js
@@ -120,7 +120,7 @@ DIGBY_USER_TOKEN=dgt_… DIGBY_API_URL=https://digby.ai node dist/server.js --st
 ### HTTP (house pattern — how the other `*-mcp` services run)
 
 ```bash
-cd digby-mcp
+cd mcp/digby
 npm ci && npm run build
 DIGBY_API_URL=http://localhost:4000 node dist/server.js   # listens on :8000 (MCP_SERVER_PORT)
 ```
@@ -166,14 +166,14 @@ Read this before exposing or scaling it.
 default is the bundled container — `DIGBY_API_URL=${DIGBY_API_URL:-http://backend:4000}`
 (`docker-compose.selfhost.yml:893`, `selfhost.published.yml:808`, `airgap.yml:842`)
 — and the code default is `http://localhost:4000`
-(`digby-mcp/src/tools/platform.ts:19`). The one compose that defaults to a
+(`mcp/digby/src/tools/platform.ts:19`). The one compose that defaults to a
 Digby-operated URL is `docker-compose.base.yml:334`
 (`${DIGBY_API_URL:-https://digby.ai}`), which is the **production stack where the
 operator is Digby**. No self-host file defaults to `digby.ai`.
 
 **It holds no credential and enforces no permission.** The listener validates
 only that an `Authorization: Bearer …` header is present
-(`digby-mcp/src/server.ts:97-101`) and forwards it verbatim; every scope, owner
+(`mcp/digby/src/server.ts:97-101`) and forwards it verbatim; every scope, owner
 and audit decision stays in the backend (`middleware/agent-auth.ts`). That is
 why the exposure rule below is not negotiable.
 
@@ -203,7 +203,7 @@ the variable and exits 1 (`server.ts:69-70`).
 a body it has already rejected.
 
 `POST /mcp` is bounded by **two** fixed-window ceilings at once
-(`DEFAULT_RATE_LIMIT`, `digby-mcp/src/rate-limit.ts:80`):
+(`DEFAULT_RATE_LIMIT`, `mcp/digby/src/rate-limit.ts:80`):
 
 | Tier | Key | Default | Purpose |
 |---|---|---|---|
@@ -281,7 +281,7 @@ clients):
   "mcpServers": {
     "digby": {
       "command": "node",
-      "args": ["/path/to/digby/digby-mcp/dist/server.js", "--stdio"],
+      "args": ["/path/to/digby/mcp/digby/dist/server.js", "--stdio"],
       "env": {
         "DIGBY_USER_TOKEN": "dgt_paste_your_agent_token_here",
         "DIGBY_API_URL": "https://digby.ai"

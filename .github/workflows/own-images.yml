@@ -41,8 +41,7 @@ on:
       - 'docker/images/**'
       - '.github/workflows/own-images.yml'
       # mcp-connectors bundles the six connector packages
-      - 'mcp-connectors/**'
-      - '*-mcp/**'
+      - 'mcp/**'
       # Digby Lite also embeds these (the in-process Redis store, its supervisor)
       - 'backend/src/lite/**'
       - 'backend/src/config/redis*.ts'
@@ -52,8 +51,7 @@ on:
     paths:
       - 'docker/images/**'
       - '.github/workflows/own-images.yml'
-      - 'mcp-connectors/**'
-      - '*-mcp/**'
+      - 'mcp/**'
       - 'backend/src/lite/**'
       - 'backend/src/config/redis*.ts'
       - 'docker-compose.lite.yml'
@@ -146,7 +144,7 @@ jobs:
         run: ./docker/images/lite/smoke.sh digby-lite:ci
 
   # Every MCP connector in one image (docs/MCP_GATEWAY.md). Built from the
-  # repository root because it compiles the six <name>-mcp packages.
+  # repository root because it compiles the six mcp/servers/<name> packages.
   mcp-connectors:
     name: mcp-connectors · build + smoke
     runs-on: ubuntu-latest
@@ -158,10 +156,10 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./mcp-connectors/Dockerfile
+          file: ./mcp/connectors/Dockerfile
           load: true
           tags: digby-mcp-connectors:ci
           cache-from: type=gha,scope=own-mcp-connectors
           cache-to: type=gha,mode=max,scope=own-mcp-connectors
       - name: Smoke test
-        run: ./mcp-connectors/smoke.sh digby-mcp-connectors:ci
+        run: ./mcp/connectors/smoke.sh digby-mcp-connectors:ci

@@ -121,7 +121,7 @@ describe('ticket e530220e — the copy may only claim "no release reports this" 
   // The copy now says the gap is FLEET-side. That is true only while no agent
   // emits the advert, so the claim is pinned to the code: if a release starts
   // reporting it, this suite goes RED and the copy must be rewritten to match.
-  const AGENT_TREES = ['imessage-agent/src', 'windows-agent/src', 'macos-app'];
+  const AGENT_TREES = ['agents/macos/src', 'agents/windows/src', 'apps/macos'];
 
   /** Does any shipped agent tree contain a producer of the advert? We look for
    *  the wire param and the advert builder by name; the backend's own parser is
@@ -208,11 +208,11 @@ describe('wire parity — `locked` means the same thing on both agents', () => {
 
   it('both agents emit `locked` from their own live console probe', () => {
     // macOS: `stat -f %Su /dev/console` → loginwindow/_windowserver.
-    const mac = SRC(join('imessage-agent', 'src', 'unattended.ts'));
+    const mac = SRC(join('agents', 'macos', 'src', 'unattended.ts'));
     expect(mac).toContain("'locked'");
     expect(mac).toMatch(/consoleIsAtLoginWindow/);
     // Windows: `query user` shows no Active session.
-    const win = SRC(join('windows-agent', 'src', 'unattended.ts'));
+    const win = SRC(join('agents', 'windows', 'src', 'unattended.ts'));
     expect(win).toContain("'locked'");
     expect(win).toMatch(/parseAtLockScreen/);
   });

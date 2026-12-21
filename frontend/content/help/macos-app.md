@@ -6,19 +6,19 @@ you a proper `.app` in /Applications, a dock icon, native window + menus
 browser. No Electron, no Chrome PWA — it uses Safari's engine, so the binary is tiny.
 
 Distribution is **direct download** (a signed + notarized `Digby.dmg` served from
-digby.ai). This is **not** an App Store build — see `../macos-pkg/README.md` notes;
+digby.ai). This is **not** an App Store build — see `../../agents/macos/pkg/README.md` notes;
 the App Store rejects pure web-wrappers and forbids the iMessage agent's Full Disk
 Access. Direct download avoids all of that.
 
 ## Prereqs (same as the iMessage installer)
 - Xcode **Command Line Tools** (`xcode-select --install`) — provides `swiftc`.
 - **Developer ID Application** cert in your login keychain.
-- notarytool profile: `xcrun notarytool store-credentials digby-notary --apple-id … --team-id Z5U9T5PUJ3 --password …`
+- notarytool profile: `xcrun notarytool store-credentials digby-notary --apple-id … --team-id YOUR_TEAM_ID --password …`
 
 ## Build
 ```bash
-cd macos-app
-./build-app.sh        # → ../Digby.dmg  (universal, signed, notarized, stapled)
+cd apps/macos
+TEAM_ID=YOUR_TEAM_ID ./build-app.sh   # → ../../Digby.dmg  (universal, signed, notarized, stapled)
 ```
 It compiles a universal (arm64 + Intel) binary, assembles `Digby.app`, makes an icon
 from `frontend/public/icon-512x512.png`, signs with hardened runtime, notarizes the
@@ -29,8 +29,8 @@ or Downloads — so it can't get stuck running from the wrong place.
 
 ## Publish (serve from digby.ai)
 ```bash
-cp ../Digby.dmg ../frontend/public/Digby.dmg
-git add ../frontend/public/Digby.dmg
+cp ../../Digby.dmg ../../frontend/public/Digby.dmg
+git add ../../frontend/public/Digby.dmg
 git commit -m "chore: publish Digby.dmg"
 git push origin main
 ```
@@ -38,7 +38,7 @@ Then it's at **https://digby.ai/Digby.dmg** and we can add a "Download for Mac" 
 
 ## Bundled iMessage helper (one download, no separate installer)
 The app **ships the iMessage agent inside it** (`Contents/Resources/imessage-agent/`:
-the Node runtime + the agent from `../imessage-agent`). When you open
+the Node runtime + the agent from `../../agents/macos`). When you open
 **Account → Integrations → iMessage → Connect your Mac** *inside the desktop app*, you
 get a single **"Set up iMessage on this Mac"** button instead of a `.pkg` download:
 - `IMessageCard.tsx` posts `{type:'setupIMessage', pairingCode, apiBase}` to the native
@@ -51,7 +51,7 @@ get a single **"Set up iMessage on this Mac"** button instead of a `.pkg` downlo
   `…/Digby.app/Contents/Resources/imessage-agent/node`, a stable path, so it survives
   web-app updates.
 
-The standalone `../macos-pkg` `.pkg` remains for users on a browser (not the app); the
+The standalone `../../agents/macos/pkg` `.pkg` remains for users on a browser (not the app); the
 web UI shows the `.pkg` flow when **not** running inside the desktop shell.
 
 > **Arch note:** the bundled agent's `node` + native `better-sqlite3` are built for the
@@ -64,7 +64,7 @@ web UI shows the `.pkg` flow when **not** running inside the desktop shell.
 **The app's own microphone entitlement (0.1.13+).** The app is
 signed with the hardened runtime (notarization requires it), and under the
 hardened runtime **microphone capture is additionally gated by the
-`com.apple.security.device.audio-input` entitlement** — `macos-app/Digby.entitlements`.
+`com.apple.security.device.audio-input` entitlement** — `apps/macos/Digby.entitlements`.
 Without it, `AVAudioApplication.requestRecordPermission` (macOS 14+) /
 `AVCaptureDevice.requestAccess(for: .audio)` return `granted=false` immediately
 with **no TCC prompt and no entry under Privacy & Security → Microphone** — the
@@ -206,7 +206,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
   Google *integration* connect is blocked, do it once in a normal browser at digby.ai —
   the session syncs. A v2 can route OAuth through `ASWebAuthenticationSession`.
 - If `codesign` throws `errSecInternalComponent` / "unable to build chain", see the
-  **Troubleshooting** section in `../macos-pkg/README.md` (almost always a leftover
+  **Troubleshooting** section in `../../agents/macos/pkg/README.md` (almost always a leftover
   "Always Trust" override on your Developer ID cert).
 
 ## Updates
@@ -240,7 +240,7 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
 - **To ship a shell update:** bump `VERSION` in `build-app.sh` **and** the `version` in
   `frontend/public/desktop-latest.json` to the same value, rebuild, republish the
   `.dmg`, and commit the json. The build stamps `agentVersion` from
-  `imessage-agent/package.json` into the json automatically — keep the hand-stamp
+  `agents/macos/package.json` into the json automatically — keep the hand-stamp
   in sync until the next build. Users on older builds get prompted automatically.
 
 ## Customizing
@@ -251,4 +251,4 @@ The smallest shippable voice slice, all native side — **no web-app changes**:
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../LICENSE-COMMERCIAL.md).
+MIT — see [`LICENSE`](LICENSE). The Digby server this talks to is AGPL-3.0-or-later or commercial; see the repository's [`LICENSE-COMMERCIAL.md`](../../LICENSE-COMMERCIAL.md).

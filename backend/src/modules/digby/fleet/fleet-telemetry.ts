@@ -783,7 +783,7 @@ export function classifyWorkerLag(files: Array<{ filename: string }> | null | un
   if (!inputs.length) {
     const classes: Array<[RegExp, string]> = [
       [/^backend\//, 'a backend test-only or docs-only wave'],
-      [/^(frontend|macos-app|macos-pkg|windows-agent|windows-shell)\/|\.md$|^docs?\//, 'a frontend-only or docs-only wave'],
+      [/^(frontend|apps|agents)\/|\.md$|^docs?\//, 'a frontend-only or docs-only wave'],
     ];
     let waveClass = 'a wave that touched nothing the worker runs';
     for (const [re, label] of classes) if (changed.some((p) => re.test(p))) { waveClass = label; break; }

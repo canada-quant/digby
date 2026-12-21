@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-20T21:57:41.089Z",
+  "generatedAt": "2026-12-21T05:12:47.933Z",
   "docs": [
     {
       "slug": "self-host",
@@ -556,8 +556,8 @@
         },
         {
           "depth": 3,
-          "text": "Agent (imessage-agent/)",
-          "id": "agent-imessage-agent"
+          "text": "Agent (agents/macos/)",
+          "id": "agent-agentsmacos"
         },
         {
           "depth": 2,
@@ -626,7 +626,7 @@
       "title": "Digby iMessage Agent (macOS)",
       "description": "Install the Digby iMessage agent on your own Mac and pair it with your account.",
       "category": "iMessage & macOS",
-      "source": "imessage-agent/README.md",
+      "source": "agents/macos/README.md",
       "filename": "imessage-agent-install.md",
       "headings": [
         {
@@ -696,7 +696,7 @@
       "title": "Digby — macOS desktop app",
       "description": "The native Digby macOS desktop app — a signed WKWebView wrapper around digby.ai.",
       "category": "iMessage & macOS",
-      "source": "macos-app/README.md",
+      "source": "apps/macos/README.md",
       "filename": "macos-app.md",
       "headings": [
         {

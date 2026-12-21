@@ -603,7 +603,7 @@ when a customer asks whether locking a departed employee destroys their work.
 
 The attack-BREADTH detector can contain an identity **automatically**, so it
 needs a rollback path that does not depend on a deploy. Full note:
-**`docs/SECURITY_CONTAINMENT_ROLLOUT_2026-11-09.md`** — read it before changing
+**`docs/archive/SECURITY_CONTAINMENT_ROLLOUT_2026-11-09.md`** — read it before changing
 or rolling back any containment slice.
 
 First move, no deploy required:
