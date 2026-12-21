@@ -354,4 +354,45 @@ describe('tool-failure-streak family — an infra death is named infra and never
       expect(out).not.toMatch(/^\[INFRA\]/);
     }
   });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // FAMILY tool-failure-streak, ticket a3035a63 (grep ×3 on `[exit: 126]`):
+  // execShell's five NEVER-RAN early returns (agent.ts:3915-3954 — chat mode,
+  // local checkout, two isolation refusals, unhealthy container) all stamp
+  // `[exit: 126]`. isExecTransportFailure recognized only the "temporarily
+  // unavailable" wording, so the other four fell through to the grep branch's
+  // non-INFRA text ("Narrow the scope/path"), the lane rewrote a VALID
+  // pattern and the derail breaker charged the never-ran shell to the model.
+  // ───────────────────────────────────────────────────────────────────────────
+  const NEVER_RAN_TEXTS = [
+    'Shell is not available in chat mode.\n[exit: 126]',
+    "[local checkout] harness shell commands do not run on the user's machine\n[exit: 126]",
+    'Isolated execution is unavailable: this session asks for network-off or a sandbox runtime, which only a per-session container can enforce, and container isolation is off on this coding server — refusing to run the command on the host. The command was NOT run — shell/command tools are disabled for this run; do not retry in a loop: report this and continue with non-shell work if possible. The worktree on disk is untouched.\n[exit: 126]',
+    'Isolated execution is temporarily unavailable (the session container is not healthy and re-provisioning it failed). Shell/command tools are disabled — do not retry in a loop; report this and continue with non-shell work if possible. The worktree on disk is untouched and the next run re-provisions automatically.\n[exit: 126]',
+  ];
+
+  it('REPLAY (ticket a3035a63): every execShell never-ran [exit: 126] return is INFRA — never "Narrow the scope/path"', async () => {
+    expect(isExecTransportFailure('[exit: 126]')).toBe(true);
+    for (const text of NEVER_RAN_TEXTS) {
+      expect(isExecTransportFailure(text)).toBe(true);
+      const dead = async () => ({ stdout: '', stderr: text });
+      // The ticket's own first call shape: pattern "repos" scoped to .digbyignore.
+      const out = await executeCodingTool(mkCtx(dead as typeof realExec), 'grep', { pattern: 'repos', path: '.digbyignore' });
+      // OSS shellFailureReason quotes the refusal text ITSELF for the never-ran
+      // 126 marker (exit-marker.ts), so the INFRA line names the refusal rather
+      // than `[exit: 126]` — the class assertion is what matters.
+      expect(out).toMatch(/^\[INFRA\] Tool grep failed: the search did not complete \(/);
+      expect(out).toContain(text.split('\n')[0].slice(0, 60));
+      expect(out).toContain('Retry the SAME call');
+      expect(out).not.toContain('Narrow the scope/path');
+      expect(looksLikeToolFailure(out)).toBe(false);
+    }
+  });
+
+  it('DISCRIMINATOR (ticket a3035a63): a real bad-regex fatal is still a plain, counted failure', async () => {
+    const out = await executeCodingTool(mkCtx(), 'grep', { pattern: '(', path: 'backend' });
+    expect(out).toMatch(/^Tool grep failed:/);
+    expect(out).not.toMatch(/^\[INFRA\]/);
+    expect(looksLikeToolFailure(out)).toBe(true);
+  });
 });
