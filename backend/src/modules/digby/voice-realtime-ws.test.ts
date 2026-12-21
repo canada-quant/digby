@@ -35,9 +35,9 @@ class FakeWs extends EventEmitter implements VoiceRealtimeSocket {
 }
 
 describe('voice-realtime-ws (SOTA Phase 4C)', () => {
-  it('matches both /api/digby and /api/crossmodel paths and extracts auth without query tokens', () => {
+  it('matches canonical /api/digby voice WS path and extracts auth without query tokens', () => {
     expect(VOICE_REALTIME_WS_PATH_RE.test('/api/digby/voice/realtime/ws')).toBe(true);
-    expect(VOICE_REALTIME_WS_PATH_RE.test('/api/crossmodel/voice/realtime/ws')).toBe(true);
+    expect(VOICE_REALTIME_WS_PATH_RE.test('/api/digby/voice/realtime/ws/')).toBe(true);
     expect(VOICE_REALTIME_WS_PATH_RE.test('/api/digby/desktop-live/ws')).toBe(false);
 
     expect(extractVoiceRealtimeToken({ headers: { authorization: 'Bearer jwt-1' } }).token).toBe('jwt-1');

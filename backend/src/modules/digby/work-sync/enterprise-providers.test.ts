@@ -9,6 +9,7 @@ import {
   jiraAdapter,
   linearAdapter,
   notionAdapter,
+  safeJiraProjectKey,
   stripHtmlToText,
 } from './enterprise-providers';
 import { adapterFor, registeredProviders } from './providers';
@@ -126,6 +127,22 @@ describe('Work-Sync ProviderRegistry & Enterprise ACL Adapters (SOTA Phase 5C)',
 
     const content = await jiraAdapter.content('dev@example.com:tok', src, { externalId: 'ENG-42', mimeType: 'text/markdown' }, 100_000);
     expect(content.bytes.toString('utf8')).toContain('Prompt cache hit');
+  });
+
+  it('rejects malformed or JQL-injecting Jira projectKey values before issuing requests', async () => {
+    const fetchSpy = jest.fn();
+    __setEnterpriseFetchForTests(fetchSpy);
+    expect(safeJiraProjectKey('eng_2')).toBe('ENG_2');
+    expect(() => safeJiraProjectKey('ENG" OR project != "X')).toThrow(/projectKey/i);
+    await expect(
+      jiraAdapter.crawlPage('dev@example.com:tok', {
+        id: 's-bad',
+        kind: 'org',
+        target: { baseUrl: 'https://acme.atlassian.net', projectKey: 'ENG" OR project != "X' },
+        tenantKey: 'ENG',
+      }, null),
+    ).rejects.toThrow(/projectKey/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('syncs Confluence, Notion, and Linear pages/issues cleanly', async () => {

@@ -587,9 +587,8 @@ export function neutraliseFrameText(text: unknown, chromeLineRe: RegExp): string
 }
 
 /**
- * Backstop for the inbound ledger insert (Wave B38 fix-forward, conductor
- * finding #2 on PR #4283): Postgres rejects NUL in text and JSON (22P05), so a
- * NUL in any provider-supplied PERSISTED field failed the whole message with
+ * Backstop for the inbound ledger insert: Postgres rejects NUL in text and JSON
+ * (22P05), so a NUL in any provider-supplied PERSISTED field failed the whole
  * `ledger`. Body text is left to the frame neutraliser; the input object is
  * never mutated. Pure.
  *

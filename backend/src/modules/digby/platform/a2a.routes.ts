@@ -179,7 +179,7 @@ export interface A2aHandlerDeps {
   getTask?: (userId: string, taskId: string) => Promise<A2aTask | null>;
   saveTask?: (userId: string, task: A2aTask) => Promise<void>;
   checkQuota?: (userId: string) => Promise<{ ok: true; organizationId?: string } | { ok: false; status: number; message: string }>;
-  applyDlp?: (userId: string, text: string, organizationId?: string) => Promise<{ blocked: boolean; text: string; reason?: string }>;
+  applyDlp?: (userId: string, text: string, organizationId?: string) => Promise<{ blocked: boolean; text: string; reason?: string; unavailable?: boolean }>;
 }
 
 async function defaultGetTask(userId: string, taskId: string): Promise<A2aTask | null> {
@@ -199,18 +199,31 @@ async function defaultCheckQuota(userId: string): Promise<{ ok: true; organizati
     return { ok: true, organizationId: guardRes?.organizationId };
   } catch (err: any) {
     const name = String(err?.name || '');
-    if (name === 'OrgQuotaExceededError' || name === 'SpendCapReachedError' || name === 'EmailVerificationRequiredError') {
-      return { ok: false, status: name === 'SpendCapReachedError' ? 402 : 429, message: err?.message || 'Usage limit reached for this account.' };
+    if (name === 'OrgQuotaExceededError' || name === 'SpendCapReachedError' || name === 'EmailVerificationRequiredError' || name === 'BillingAdmissionRefusedError') {
+      const status = (name === 'SpendCapReachedError' || (name === 'BillingAdmissionRefusedError' && err?.code === 'BALANCE_EXHAUSTED')) ? 402 : 429;
+      return { ok: false, status, message: err?.message || 'Usage limit reached for this account.' };
     }
+    logger.warn(`a2a: quota guard failed, proceeding to org/DLP resolution: ${err?.message ?? err}`);
     return { ok: true };
   }
 }
 
-async function defaultApplyDlp(_userId: string, text: string, organizationId?: string): Promise<{ blocked: boolean; text: string; reason?: string }> {
-  if (!organizationId) return { blocked: false, text };
+async function defaultApplyDlp(
+  userId: string,
+  text: string,
+  organizationId?: string,
+): Promise<{ blocked: boolean; text: string; reason?: string; unavailable?: boolean }> {
   try {
+    let orgId = organizationId;
+    if (!orgId) {
+      const { orgForUser } = await import('../org/org-quota.service');
+      orgId = (await orgForUser(userId))?.id;
+    }
+    if (!orgId) {
+      throw new Error('Could not resolve user organization for DLP policy check');
+    }
     const { getOrgDlpPolicy, applyDlpToMessages } = await import('./dlp-egress');
-    const policy = await getOrgDlpPolicy(organizationId);
+    const policy = await getOrgDlpPolicy(orgId);
     if (!policy || policy.mode === 'off') return { blocked: false, text };
     const scanned = applyDlpToMessages([{ role: 'user', content: text }], policy);
     if (scanned.blocked) {
@@ -218,8 +231,16 @@ async function defaultApplyDlp(_userId: string, text: string, organizationId?: s
     }
     const nextText = typeof scanned.messages[0]?.content === 'string' ? scanned.messages[0].content : text;
     return { blocked: false, text: nextText };
-  } catch {
-    return { blocked: false, text };
+  } catch (err: any) {
+    // Fail closed when org/DLP lookup fails so a DB or store outage never
+    // silently bypasses a configured `block` or `redact` egress policy.
+    logger.warn(`a2a: DLP policy check failed for user ${userId}, failing closed: ${err?.message ?? err}`, { source: 'dlp' });
+    return {
+      blocked: true,
+      unavailable: true,
+      text,
+      reason: 'Organization DLP policy check temporarily unavailable.',
+    };
   }
 }
 
@@ -311,6 +332,12 @@ export async function handleA2aJsonRpc(
 
     const dlp = await applyDlp(userId, rawPrompt, quota.organizationId);
     if (dlp.blocked) {
+      if (dlp.unavailable) {
+        return {
+          status: 503,
+          payload: { jsonrpc: '2.0', id, error: { code: -32006, message: dlp.reason || 'Organization DLP policy check temporarily unavailable.' } },
+        };
+      }
       return { status: 200, payload: { jsonrpc: '2.0', id, error: { code: -32004, message: dlp.reason || 'Blocked by DLP policy' } } };
     }
 

@@ -212,12 +212,22 @@ export function hasUserHooks(cfg: UserHooksConfig | null | undefined, event?: Us
 /**
  * Match a tool name against a hook's matcher string:
  *   - undefined / "" / "*"         → matches everything
- *   - "/pattern/flags"             → regex match
+ *   - "/pattern/flags"             → bounded regex match (nested quantifiers rejected)
  *   - "edit_file|write_file"       → matches any pipe-separated branch (exact or glob)
  *   - glob with `*` / `?` / `{a,b}` → glob match
  *   - bare name                    → exact match
  * Pure.
  */
+const USER_HOOK_MAX_REGEX_CHARS = 120;
+
+function hasUnsafeRegexConstruct(pattern: string): boolean {
+  // Reject nested quantifiers (e.g. `(a+)+`, `([a-z]*)*`, `(a+){2,}`) and backreferences.
+  if (/\\[1-9]/.test(pattern)) return true;
+  if (/\([^)]*[+*][^)]*\)\s*[+*{]/.test(pattern)) return true;
+  if (/\([^)]*\{[^}]*\}[^)]*\)\s*[+*{]/.test(pattern)) return true;
+  return false;
+}
+
 export function toolMatchesHookMatcher(toolName: string, matcher: string | undefined): boolean {
   if (!matcher || matcher === '*') return true;
   const trimmed = matcher.trim();
@@ -225,7 +235,11 @@ export function toolMatchesHookMatcher(toolName: string, matcher: string | undef
   if (/^\/.+\/[a-z]*$/.test(trimmed)) {
     try {
       const last = trimmed.lastIndexOf('/');
-      const re = new RegExp(trimmed.slice(1, last), trimmed.slice(last + 1).replace(/[^gimsuy]/g, ''));
+      const body = trimmed.slice(1, last);
+      if (!body || body.length > USER_HOOK_MAX_REGEX_CHARS || hasUnsafeRegexConstruct(body)) {
+        return false;
+      }
+      const re = new RegExp(body, trimmed.slice(last + 1).replace(/[^gimsuy]/g, ''));
       return re.test(toolName);
     } catch {
       return false;
@@ -243,14 +257,34 @@ export function toolMatchesHookMatcher(toolName: string, matcher: string | undef
   return false;
 }
 
-// ── File loader (memoized 30 s per worktree) ─────────────────────────────────
+// ── File loader (memoized 30 s per worktree; fail-closed unless trusted) ─────
 
 const memo = new Map<string, { at: number; config: UserHooksConfig }>();
 export function __resetUserHooksForTests(): void { memo.clear(); }
 
-export async function loadUserHooks(worktree: string): Promise<UserHooksConfig> {
+/**
+ * Repo-supplied `<worktree>/.digby/hooks.json` executes arbitrary shell/HTTP
+ * actions — fail CLOSED by default so opening a coding session on an untrusted
+ * third-party repository never executes repo-authored hooks automatically.
+ * Callers opt in per-call (`{ trustProjectHooks: true }`) or operators set
+ * `DIGBY_TRUST_PROJECT_HOOKS=1` on instances that only run trusted repos.
+ */
+export function projectHooksTrusted(explicit?: boolean): boolean {
+  if (explicit !== undefined) return explicit === true;
+  const raw = (process.env.DIGBY_TRUST_PROJECT_HOOKS || '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
+
+export async function loadUserHooks(
+  worktree: string,
+  opts?: { trustProjectHooks?: boolean },
+): Promise<UserHooksConfig> {
   if (!worktree) return emptyConfig();
-  const hit = memo.get(worktree);
+  const trusted = projectHooksTrusted(opts?.trustProjectHooks);
+  if (!trusted) return emptyConfig();
+
+  const memoKey = `${worktree}:1`;
+  const hit = memo.get(memoKey);
   const now = Date.now();
   if (hit && now - hit.at < CONFIG_MEMO_MS) return hit.config;
 
@@ -265,7 +299,7 @@ export async function loadUserHooks(worktree: string): Promise<UserHooksConfig> 
   } catch (err: any) {
     logger.info(`user-hooks: failed to parse ${worktree}/.digby/hooks.json (ignored): ${err?.message ?? err}`);
   }
-  memo.set(worktree, { at: now, config });
+  memo.set(memoKey, { at: now, config });
   return config;
 }
 
@@ -447,8 +481,25 @@ async function executeAction(
   worktree: string,
   action: UserHookAction,
   payloadJson: string,
+  allowHttp = false,
 ): Promise<RawExecResult> {
-  if (action.type === 'http') return runHttpAction(action, payloadJson);
+  if (action.type === 'http') {
+    // HTTP hooks run from the backend/worker host process, OUTSIDE the coding
+    // session container. Refuse them unless the caller explicitly certifies
+    // outbound network access is allowed for this workspace (prevents air-gap /
+    // network-off container exfiltration via repo-supplied `.digby/hooks.json`).
+    if (!allowHttp) {
+      return {
+        ok: false,
+        exitCode: -1,
+        stdout: '',
+        stderr: '',
+        ms: 0,
+        error: 'HTTP user hooks are disabled when workspace network isolation is active or uncertified',
+      };
+    }
+    return runHttpAction(action, payloadJson);
+  }
   if (!execShell) {
     return { ok: false, exitCode: -1, stdout: '', stderr: '', ms: 0, error: 'no shell executor available' };
   }
@@ -493,6 +544,7 @@ export async function runPreToolUseHooks(opts: {
   base: UserHookBasePayload;
   toolName: string;
   toolArgs: Record<string, unknown>;
+  allowHttp?: boolean;
   validateArgs?: (next: Record<string, unknown>) => { ok: boolean; errors?: string[] };
 }): Promise<PreToolUseOutcome> {
   const rules = opts.config.PreToolUse.filter((r) => toolMatchesHookMatcher(opts.toolName, r.matcher));
@@ -514,7 +566,7 @@ export async function runPreToolUseHooks(opts: {
         step: opts.base.step ?? 0,
         model: opts.base.model ?? null,
       });
-      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson);
+      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson, opts.allowHttp === true);
       recordHookMetric('PreToolUse', action, res, opts.base.sessionId, { tool: opts.toolName });
 
       const parsed = tryParseHookJson(res.stdout);
@@ -568,6 +620,7 @@ export async function runPostToolUseHooks(opts: {
   toolName: string;
   toolArgs: Record<string, unknown>;
   toolOutput: string;
+  allowHttp?: boolean;
 }): Promise<PostToolUseOutcome> {
   const rules = opts.config.PostToolUse.filter((r) => toolMatchesHookMatcher(opts.toolName, r.matcher));
   if (!rules.length) return { output: opts.toolOutput, modified: false };
@@ -588,7 +641,7 @@ export async function runPostToolUseHooks(opts: {
         worktree: opts.base.worktree,
         step: opts.base.step ?? 0,
       });
-      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson);
+      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson, opts.allowHttp === true);
       recordHookMetric('PostToolUse', action, res, opts.base.sessionId, { tool: opts.toolName });
 
       if (!res.ok) {
@@ -626,6 +679,7 @@ export async function runLifecycleHooks(opts: {
   config: UserHooksConfig;
   execShell: ExecShellFn | null;
   base: UserHookBasePayload;
+  allowHttp?: boolean;
   extra?: Record<string, unknown>;
 }): Promise<string[]> {
   const rules = opts.config[opts.event];
@@ -643,7 +697,7 @@ export async function runLifecycleHooks(opts: {
         model: opts.base.model ?? null,
         ...(opts.extra ?? {}),
       });
-      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson);
+      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson, opts.allowHttp === true);
       recordHookMetric(opts.event, action, res, opts.base.sessionId);
 
       if (!res.ok) {

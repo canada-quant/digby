@@ -13,7 +13,7 @@
  *    token with code:run, or DIGBY_URL / DIGBY_TOKEN), sent ONLY in the
  *    Authorization header. The public script put the raw bearer in the stream
  *    URL (`?token=`) — never here: URLs land in proxy and access logs.
- *  - SURFACE: the code:run CLI API (/api/crossmodel/platform/code), the only
+ *  - SURFACE: the code:run CLI API (/api/digby/platform/code), the only
  *    agent-token surface that streams a USER-anchored run. The public script
  *    drove a plain chat through the browser's /stream route, which accepts a
  *    user JWT only; a chat send from an agent token is an AGENT-origin queued
