@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
-import { proxyToBackendPath, resolveBackendOrigin } from './backend-proxy';
+import { hasInvalidProxySegment, proxyToBackendPath, resolveBackendOrigin } from './backend-proxy';
 
 describe('backend-proxy', () => {
   const originalBackendUrl = process.env.BACKEND_URL;
@@ -11,6 +11,16 @@ describe('backend-proxy', () => {
     else process.env.BACKEND_URL = originalBackendUrl;
     global.fetch = originalFetch;
     vi.restoreAllMocks();
+  });
+
+  it('rejects dot, dot-dot, empty, and separator traversal segments', () => {
+    expect(hasInvalidProxySegment([])).toBe(true);
+    expect(hasInvalidProxySegment(['..', 'admin'])).toBe(true);
+    expect(hasInvalidProxySegment(['chat', '.'])).toBe(true);
+    expect(hasInvalidProxySegment(['chat/completions'])).toBe(true);
+    expect(hasInvalidProxySegment(['chat\\completions'])).toBe(true);
+    expect(hasInvalidProxySegment(['models'])).toBe(false);
+    expect(hasInvalidProxySegment(['chat', 'completions'])).toBe(false);
   });
 
   it('resolves BACKEND_URL with trailing slash stripped and defaults to http://backend:4000', () => {

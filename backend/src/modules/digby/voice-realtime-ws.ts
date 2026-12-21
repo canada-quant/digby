@@ -223,6 +223,7 @@ function parseCookie(cookieHeader: string | undefined, name: string): string | n
 export function extractVoiceRealtimeToken(req: Pick<IncomingMessage, 'headers'>): {
   token: string | null;
   subprotocol: string | null;
+  source: 'bearer' | 'cookie' | 'subprotocol' | null;
 } {
   const protoHeader = typeof req.headers['sec-websocket-protocol'] === 'string'
     ? req.headers['sec-websocket-protocol']
@@ -232,18 +233,55 @@ export function extractVoiceRealtimeToken(req: Pick<IncomingMessage, 'headers'>)
 
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
   const bearer = /^Bearer\s+(\S+)$/i.exec(authHeader);
-  if (bearer) return { token: bearer[1].trim(), subprotocol };
-
-  const cookieToken = parseCookie(req.headers.cookie, 'cm_access');
-  if (cookieToken) return { token: cookieToken, subprotocol };
+  if (bearer) return { token: bearer[1].trim(), subprotocol, source: 'bearer' };
 
   const protoAuth = protos.find((p) => p.startsWith('digby-auth.'));
   if (protoAuth) {
     const tok = protoAuth.slice('digby-auth.'.length).trim();
-    if (tok) return { token: tok, subprotocol };
+    if (tok) return { token: tok, subprotocol, source: 'subprotocol' };
   }
 
-  return { token: null, subprotocol };
+  const cookieToken = parseCookie(req.headers.cookie, 'cm_access');
+  if (cookieToken) return { token: cookieToken, subprotocol, source: 'cookie' };
+
+  return { token: null, subprotocol, source: null };
+}
+
+/**
+ * Verify WebSocket `Origin` header for cookie-authenticated browser handshakes
+ * to defend against Cross-Site WebSocket Hijacking (CSWSH).
+ */
+export function isAllowedVoiceWsOrigin(req: Pick<IncomingMessage, 'headers'>): boolean {
+  const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (!rawOrigin) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+
+  const configured = [
+    process.env.SELFHOST_PUBLIC_URL,
+    process.env.FRONTEND_URL,
+    process.env.CORS_ORIGIN,
+  ]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .flatMap((v) => v.split(','))
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const entry of configured) {
+    try {
+      if (new URL(entry).origin.toLowerCase() === parsed.origin.toLowerCase()) return true;
+    } catch { /* ignore invalid env entry */ }
+  }
+
+  const reqHost = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+  if (reqHost && parsed.host.toLowerCase() === reqHost) return true;
+
+  return false;
 }
 
 // ── Realtime Voice Socket Session ────────────────────────────────────────────
@@ -625,9 +663,13 @@ export function attachVoiceRealtimeWsServer(
       return;
     }
 
-    const { token } = extractVoiceRealtimeToken(req);
+    const { token, source } = extractVoiceRealtimeToken(req);
     if (!token) {
       rejectUpgrade(socket, 401, 'Unauthorized');
+      return;
+    }
+    if (source === 'cookie' && !isAllowedVoiceWsOrigin(req)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
       return;
     }
     const auth = verify(token);

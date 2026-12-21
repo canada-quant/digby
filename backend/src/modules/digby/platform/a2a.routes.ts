@@ -88,14 +88,23 @@ export interface A2aAgentCard {
 export const A2A_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 const A2A_MAX_PROMPT_CHARS = 64_000;
 
+const SAFE_HOST_RE = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
+
 export function resolvePublicOrigin(req: Pick<Request, 'headers' | 'protocol'>): string {
   const configured = (process.env.SELFHOST_PUBLIC_URL || process.env.FRONTEND_URL || '').split(',')[0]?.trim();
   if (configured && /^https?:\/\//i.test(configured)) {
     return configured.replace(/\/+$/, '');
   }
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'digby.ai').split(',')[0].trim();
+  const protoRaw = String(req.protocol || 'https').toLowerCase();
+  const proto = protoRaw === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers.host || '').split(',')[0].trim();
+  const host = SAFE_HOST_RE.test(rawHost) ? rawHost : 'digby.ai';
   return `${proto}://${host}`.replace(/\/+$/, '');
+}
+
+function hasConfiguredPublicOrigin(): boolean {
+  const configured = (process.env.SELFHOST_PUBLIC_URL || process.env.FRONTEND_URL || '').split(',')[0]?.trim();
+  return Boolean(configured && /^https?:\/\//i.test(configured));
 }
 
 export function buildDigbyAgentCard(publicOrigin: string): A2aAgentCard {
@@ -391,12 +400,12 @@ const a2aRateLimiter = rateLimit({
 export const a2aWellKnownRoutes = Router();
 
 a2aWellKnownRoutes.get('/agent-card.json', (req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Cache-Control', hasConfiguredPublicOrigin() ? 'public, max-age=300' : 'private, no-store');
   res.json(buildDigbyAgentCard(resolvePublicOrigin(req)));
 });
 
 a2aWellKnownRoutes.get('/agent.json', (req: Request, res: Response) => {
-  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.setHeader('Cache-Control', hasConfiguredPublicOrigin() ? 'public, max-age=300' : 'private, no-store');
   res.json(buildDigbyAgentCard(resolvePublicOrigin(req)));
 });
 

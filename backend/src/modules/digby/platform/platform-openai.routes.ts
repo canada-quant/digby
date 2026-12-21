@@ -456,7 +456,16 @@ async function runQuotaAndDlpPreflight(
         }
         return { ok: true, messages: scanned.messages };
       }
-    } catch { /* fail-open on DLP lookup error */ }
+    } catch (err: any) {
+      // Fail closed when org DLP policy verification fails so an outage never
+      // silently bypasses a configured `mode: 'block'` or `mode: 'redact'` policy.
+      logger.warn(`openai-compat: DLP check failed for org ${orgId}, failing closed: ${err?.message ?? err}`, { source: 'dlp' });
+      sendOpenAiError(res, 503, 'Organization DLP policy check temporarily unavailable.', {
+        type: 'server_error',
+        code: 'dlp_unavailable',
+      });
+      return { ok: false };
+    }
   }
 
   return { ok: true, messages };

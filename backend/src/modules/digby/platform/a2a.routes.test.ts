@@ -12,6 +12,7 @@ import {
   buildDigbyAgentCard,
   extractTextFromA2aMessage,
   handleA2aJsonRpc,
+  resolvePublicOrigin,
   type A2aTask,
 } from './a2a.routes';
 
@@ -85,5 +86,22 @@ describe('External A2A Protocol — Agent Card & JSON-RPC 2.0 (SOTA Phase 5B)', 
       params: { message: { role: 'user', parts: [{ kind: 'text', text: 'BLOCK_ME secret' }] } },
     }, deps);
     expect((blocked.payload.error as any).code).toBe(-32004);
+  });
+
+  it('never reflects spoofable x-forwarded-host into resolvePublicOrigin', () => {
+    const prevSelf = process.env.SELFHOST_PUBLIC_URL;
+    const prevFront = process.env.FRONTEND_URL;
+    delete process.env.SELFHOST_PUBLIC_URL;
+    delete process.env.FRONTEND_URL;
+    try {
+      const origin = resolvePublicOrigin({
+        protocol: 'https',
+        headers: { host: 'digby.example.com', 'x-forwarded-host': 'evil.example' },
+      });
+      expect(origin).toBe('https://digby.example.com');
+    } finally {
+      if (prevSelf !== undefined) process.env.SELFHOST_PUBLIC_URL = prevSelf;
+      if (prevFront !== undefined) process.env.FRONTEND_URL = prevFront;
+    }
   });
 });

@@ -95,7 +95,14 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     const sandboxMode = cmd.sandbox ?? 'auto';
     let executor: LocalExecutor;
     try {
-      executor = await LocalExecutor.create({ root: path.resolve(io.cwd, expanded), policy: { allow, deny }, opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000, sandbox: sandboxMode });
+      executor = await LocalExecutor.create({
+        root: path.resolve(io.cwd, expanded),
+        policy: { allow, deny },
+        opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000,
+        sandbox: sandboxMode,
+        trustProjectHooks: cmd.trustProjectHooks === true,
+        hooksDisabled: mode === 'plan',
+      });
     } catch (err: any) {
       throw new UsageError(err?.message ?? String(err));
     }

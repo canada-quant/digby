@@ -60,6 +60,7 @@ export interface AcpOptions {
   noDefaultDeny: boolean;
   opTimeoutSec?: number;
   sandbox?: SandboxMode;
+  trustProjectHooks?: boolean;
   verbose: boolean;
 }
 
@@ -314,7 +315,14 @@ export async function acpCommand(opts: AcpOptions, io: Io, deps: { connect?: typ
     const opTimeoutSec = Math.min(600, Math.max(1, opts.opTimeoutSec ?? config?.local?.opTimeoutSec ?? 300));
     let executor: LocalExecutor;
     try {
-      executor = await LocalExecutor.create({ root: cwd, policy: { allow, deny }, opTimeoutMs: opTimeoutSec * 1000, sandbox: opts.sandbox ?? 'auto' });
+      executor = await LocalExecutor.create({
+        root: cwd,
+        policy: { allow, deny },
+        opTimeoutMs: opTimeoutSec * 1000,
+        sandbox: opts.sandbox ?? 'auto',
+        trustProjectHooks: opts.trustProjectHooks === true,
+        hooksDisabled: sessionMode === 'plan',
+      });
     } catch (err: any) {
       throw new UsageError(err?.message ?? String(err));
     }
@@ -391,6 +399,7 @@ export async function acpCommand(opts: AcpOptions, io: Io, deps: { connect?: typ
     }
     s.mode = nextMode;
     s.local.binding.permissionAck = nextMode;
+    s.local.executor.setHooksDisabled(nextMode === 'plan');
     wire.notify('session/update', {
       sessionId: s.id,
       update: { sessionUpdate: 'current_mode_update', currentModeId: nextMode },

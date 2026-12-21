@@ -5,6 +5,7 @@ import {
   VOICE_SUBPROTOCOL,
   bridgeVoiceRealtimeSocket,
   extractVoiceRealtimeToken,
+  isAllowedVoiceWsOrigin,
   pcm16Rms,
   pcm16ToWav,
   type VoiceRealtimeSocket,
@@ -43,7 +44,7 @@ describe('voice-realtime-ws (SOTA Phase 4C)', () => {
     expect(extractVoiceRealtimeToken({ headers: { cookie: 'foo=1; cm_access=jwt-cookie; bar=2' } }).token).toBe('jwt-cookie');
     expect(
       extractVoiceRealtimeToken({ headers: { 'sec-websocket-protocol': `${VOICE_SUBPROTOCOL}, digby-auth.jwt-proto` } }),
-    ).toEqual({ token: 'jwt-proto', subprotocol: VOICE_SUBPROTOCOL });
+    ).toEqual({ token: 'jwt-proto', subprotocol: VOICE_SUBPROTOCOL, source: 'subprotocol' });
     expect(extractVoiceRealtimeToken({ headers: {} }).token).toBeNull();
   });
 
@@ -111,5 +112,11 @@ describe('voice-realtime-ws (SOTA Phase 4C)', () => {
     expect(ws.sent.some((m) => m.type === 'barge_in' && m.reason === 'speech')).toBe(true);
     expect(ws.sent.some((m) => m.type === 'audio_chunk' && m.seq === 1)).toBe(false);
     ws.close();
+  });
+
+  it('rejects missing or cross-origin Origin headers for cookie-authenticated WS handshakes', () => {
+    expect(isAllowedVoiceWsOrigin({ headers: { host: 'digby.ai' } })).toBe(false);
+    expect(isAllowedVoiceWsOrigin({ headers: { host: 'digby.ai', origin: 'https://evil.example' } })).toBe(false);
+    expect(isAllowedVoiceWsOrigin({ headers: { host: 'digby.ai', origin: 'https://digby.ai' } })).toBe(true);
   });
 });

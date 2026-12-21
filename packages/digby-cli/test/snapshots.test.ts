@@ -57,6 +57,26 @@ describe('TurnSnapshotStore (/rewind, /diff) & @file REPL completion', () => {
     }
   });
 
+  it('refuses to delete through a symlink pointing outside the workspace during rewind', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'digby-snap-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'digby-snap-outside-'));
+    try {
+      const victim = path.join(outside, 'keep.txt');
+      fs.writeFileSync(victim, 'do-not-delete');
+      const store = new TurnSnapshotStore(dir);
+      await store.capture('pre-turn');
+
+      // Symlink file pointing outside created after snapshot
+      fs.symlinkSync(victim, path.join(dir, 'escape.txt'));
+      const rw = await store.rewind(1);
+      expect(rw.ok).toBe(true);
+      expect(fs.existsSync(victim)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('completes slash commands and @file workspace paths', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'digby-comp-'));
     try {

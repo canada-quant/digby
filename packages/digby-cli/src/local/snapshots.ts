@@ -190,11 +190,18 @@ export class TurnSnapshotStore {
     const removed: string[] = [];
     const refused: string[] = [];
 
-    // 1. Remove files created after the snapshot
+    // 1. Remove files created after the snapshot (confined so a TOCTOU symlink swap
+    //    can never unlink files outside the workspace root).
     const currentFiles = listWorkspaceFiles(this.root, MAX_SNAPSHOT_FILES);
     for (const rel of currentFiles) {
       if (!target.presentFiles.has(rel)) {
-        const abs = path.join(this.root, rel);
+        let abs: string;
+        try {
+          abs = await confine.resolve(rel, 'write');
+        } catch {
+          refused.push(rel);
+          continue;
+        }
         try {
           await fsp.unlink(abs);
           removed.push(rel);

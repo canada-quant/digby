@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { globToRegExp } from './glob';
+import { wrapCommandInSandbox, type SandboxStatus } from './sandbox';
 
 export type LocalHookEvent = 'PreToolUse' | 'PostToolUse';
 
@@ -123,13 +124,24 @@ function readHooksFile(filePath: string): LocalHooksConfig {
   }
 }
 
-/** Load merged user (`~/.config/digby/hooks.json`) + project (`<root>/.digby/hooks.json`) hooks. */
-export function loadLocalHooks(root: string, opts?: { globalHooksPath?: string | null }): LocalHooksConfig {
+/**
+ * Load user-global (`~/.config/digby/hooks.json`) hooks, and ONLY merge
+ * repo-supplied `<root>/.digby/hooks.json` when the caller has explicitly
+ * trusted project hooks (`trustProjectHooks: true`, e.g. via `--trust-hooks`).
+ * Failing closed prevents an untrusted repository checkout from achieving
+ * developer-machine code execution on the first read/search op.
+ */
+export function loadLocalHooks(
+  root: string,
+  opts?: { globalHooksPath?: string | null; trustProjectHooks?: boolean },
+): LocalHooksConfig {
   const globalPath = opts?.globalHooksPath === null
     ? null
     : (opts?.globalHooksPath ?? path.join(os.homedir(), '.config', 'digby', 'hooks.json'));
   const globalCfg = globalPath ? readHooksFile(globalPath) : { PreToolUse: [], PostToolUse: [] };
-  const projectCfg = readHooksFile(path.join(root, '.digby', 'hooks.json'));
+  const projectCfg = opts?.trustProjectHooks === true
+    ? readHooksFile(path.join(root, '.digby', 'hooks.json'))
+    : { PreToolUse: [], PostToolUse: [] };
   return {
     PreToolUse: [...globalCfg.PreToolUse, ...projectCfg.PreToolUse].slice(0, MAX_RULES_PER_EVENT),
     PostToolUse: [...globalCfg.PostToolUse, ...projectCfg.PostToolUse].slice(0, MAX_RULES_PER_EVENT),
@@ -167,13 +179,33 @@ async function execLocalHook(
   action: LocalHookAction,
   cwd: string,
   payload: Record<string, unknown>,
-  opts?: { shell?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform },
+  opts?: { shell?: string; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; sandboxStatus?: SandboxStatus },
 ): Promise<{ exitCode: number; stdout: string; stderr: string; error?: string }> {
   const platform = opts?.platform ?? process.platform;
-  const file = platform === 'win32'
+  const shellFile = platform === 'win32'
     ? (process.env.ComSpec || 'cmd.exe')
     : (opts?.shell ?? (existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'));
-  const args = platform === 'win32' ? ['/d', '/s', '/c', `"${action.command}"`] : ['-c', action.command];
+  const shellArgs = platform === 'win32' ? ['/d', '/s', '/c', `"${action.command}"`] : ['-c', action.command];
+  let file = shellFile;
+  let args = shellArgs;
+  let verbatim = platform === 'win32';
+  if (opts?.sandboxStatus) {
+    try {
+      const wrapped = wrapCommandInSandbox({
+        status: opts.sandboxStatus,
+        root: cwd,
+        cwd,
+        shellFile,
+        shellArgs,
+        verbatim,
+      });
+      file = wrapped.file;
+      args = wrapped.args;
+      verbatim = wrapped.verbatim;
+    } catch (err: any) {
+      return { exitCode: -1, stdout: '', stderr: '', error: String(err?.message ?? err) };
+    }
+  }
 
   return await new Promise((resolve) => {
     let settled = false;
@@ -189,7 +221,7 @@ async function execLocalHook(
         env: { ...(opts?.env ?? process.env), DIGBY_HOOK: '1' },
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
-        windowsVerbatimArguments: platform === 'win32',
+        windowsVerbatimArguments: verbatim,
       });
     } catch (err: any) {
       finish({ exitCode: -1, stdout: '', stderr: '', error: String(err?.message ?? err) });
@@ -239,6 +271,7 @@ export async function runLocalPreToolHooks(
     shell?: string;
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
+    sandboxStatus?: SandboxStatus;
   },
 ): Promise<{ allow: true; params: Record<string, any> } | { allow: false; reason: string }> {
   const toolName = localMethodToToolName(opts.method);
@@ -281,6 +314,7 @@ export async function runLocalPostToolHooks(
     shell?: string;
     env?: NodeJS.ProcessEnv;
     platform?: NodeJS.Platform;
+    sandboxStatus?: SandboxStatus;
   },
 ): Promise<void> {
   const toolName = localMethodToToolName(opts.method);

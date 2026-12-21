@@ -54,6 +54,10 @@ export interface ExecutorOptions {
   maxReadBytes?: number;
   /** Override path to user-global hooks.json (pass `null` in tests to ignore `~/.config/digby/hooks.json`). */
   globalHooksPath?: string | null;
+  /** Explicitly opt into running repo-supplied `<root>/.digby/hooks.json` (default `false` — fail-closed). */
+  trustProjectHooks?: boolean;
+  /** Disable all local shell hooks (enforced in read-only `plan` mode). */
+  hooksDisabled?: boolean;
   /** Kernel OS sandbox mode (`auto` | `on` | `off`, default `off` for direct callers; CLI passes `auto`). */
   sandbox?: SandboxMode;
 }
@@ -159,14 +163,24 @@ export class LocalExecutor {
   private readonly maxOutput: number;
   private readonly maxRead: number;
   private readonly hooks: LocalHooksConfig;
+  private hooksDisabled: boolean;
   readonly sandboxStatus: SandboxStatus;
 
   private constructor(readonly confine: Confinement, private readonly opts: ExecutorOptions) {
     this.platform = opts.platform ?? process.platform;
     this.maxOutput = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT;
     this.maxRead = opts.maxReadBytes ?? DEFAULT_MAX_READ;
-    this.hooks = loadLocalHooks(confine.root, { globalHooksPath: opts.globalHooksPath });
+    this.hooks = loadLocalHooks(confine.root, {
+      globalHooksPath: opts.globalHooksPath,
+      trustProjectHooks: opts.trustProjectHooks === true,
+    });
+    this.hooksDisabled = opts.hooksDisabled === true;
     this.sandboxStatus = detectSandbox({ mode: opts.sandbox ?? 'off', platform: this.platform });
+  }
+
+  /** Toggle local shell hooks dynamically (e.g. when ACP switches into/out of read-only `plan` mode). */
+  setHooksDisabled(disabled: boolean): void {
+    this.hooksDisabled = disabled;
   }
 
   static async create(opts: ExecutorOptions): Promise<LocalExecutor> {
@@ -188,7 +202,7 @@ export class LocalExecutor {
     let params = op.params && typeof op.params === 'object' ? op.params : {};
     const timeoutMs = Math.max(1_000, Math.min(Number(op.timeoutMs) || this.opts.opTimeoutMs, this.opts.opTimeoutMs));
     try {
-      if (this.hooks.PreToolUse.length > 0) {
+      if (!this.hooksDisabled && this.hooks.PreToolUse.length > 0) {
         const pre = await runLocalPreToolHooks(this.hooks, {
           root: this.confine.root,
           method: op.method,
@@ -196,6 +210,7 @@ export class LocalExecutor {
           shell: this.opts.shell,
           env: this.opts.env,
           platform: this.platform,
+          sandboxStatus: this.sandboxStatus,
         });
         if (!pre.allow) return { ok: false, code: 'hook_denied', error: `Local PreToolUse hook blocked ${op.method}: ${pre.reason}` };
         params = pre.params;
@@ -211,7 +226,7 @@ export class LocalExecutor {
         case 'git': reply = await this.git(params, timeoutMs); break;
         default: return { ok: false, code: 'bad_request', error: `unknown op ${String(op.method)}` };
       }
-      if (this.hooks.PostToolUse.length > 0) {
+      if (!this.hooksDisabled && this.hooks.PostToolUse.length > 0) {
         await runLocalPostToolHooks(this.hooks, {
           root: this.confine.root,
           method: op.method,
@@ -221,6 +236,7 @@ export class LocalExecutor {
           shell: this.opts.shell,
           env: this.opts.env,
           platform: this.platform,
+          sandboxStatus: this.sandboxStatus,
         }).catch(() => undefined);
       }
       return reply;

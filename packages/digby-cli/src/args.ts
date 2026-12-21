@@ -42,6 +42,8 @@ export interface CodeOptions extends GlobalFlags {
   opTimeoutSec?: number;
   /** Kernel OS sandbox mode for local commands (`auto` | `on` | `off`). */
   sandbox?: SandboxMode;
+  /** Explicitly trust repo-supplied `.digby/hooks.json` in the local checkout (default `false`). */
+  trustProjectHooks?: boolean;
   /** Skip the start-of-session confirmation (required for --local without a TTY). */
   yes: boolean;
 }
@@ -54,7 +56,7 @@ export type Command =
   | ({ kind: 'status' } & GlobalFlags)
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
   | ({ kind: 'code' } & CodeOptions)
-  | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode } & GlobalFlags);
+  | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
 
 const GLOBAL_OPTIONS = {
   json: { type: 'boolean' },
@@ -77,6 +79,7 @@ const CODE_OPTIONS = {
   'no-default-deny': { type: 'boolean' },
   'op-timeout': { type: 'string' },
   sandbox: { type: 'string' },
+  'trust-hooks': { type: 'boolean' },
   yes: { type: 'boolean', short: 'y' },
 } as const;
 
@@ -172,6 +175,7 @@ function parseCode(rest: string[], extra: Partial<CodeOptions> = {}): Command {
     noDefaultDeny: v['no-default-deny'] === true,
     ...(opTimeoutSec ? { opTimeoutSec } : {}),
     ...(v.sandbox !== undefined ? { sandbox: parseSandbox(v.sandbox) } : {}),
+    ...(v['trust-hooks'] === true ? { trustProjectHooks: true } : {}),
     yes: v.yes === true,
     ...extra,
   };
@@ -228,7 +232,7 @@ export function parseCommandLine(argv: string[]): Command {
         ...GLOBAL_OPTIONS, mode: { type: 'string' }, yes: { type: 'boolean', short: 'y' },
         allow: { type: 'string', multiple: true }, deny: { type: 'string', multiple: true },
         'no-default-deny': { type: 'boolean' }, 'op-timeout': { type: 'string' },
-        sandbox: { type: 'string' },
+        sandbox: { type: 'string' }, 'trust-hooks': { type: 'boolean' },
       });
       if (v.help) return { kind: 'help', topic: 'acp', ...globals(v) };
       if (positionals.length) throw new UsageError(`unexpected argument: ${positionals[0]} (the editor sends the project over the protocol)`);
@@ -247,6 +251,7 @@ export function parseCommandLine(argv: string[]): Command {
         noDefaultDeny: v['no-default-deny'] === true,
         ...(opTimeoutSec ? { opTimeoutSec } : {}),
         ...(v.sandbox !== undefined ? { sandbox: parseSandbox(v.sandbox) } : {}),
+        ...(v['trust-hooks'] === true ? { trustProjectHooks: true } : {}),
       };
     }
     default:

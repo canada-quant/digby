@@ -27,6 +27,20 @@ const FORWARDED_RESPONSE_HEADERS = [
 ] as const;
 
 /**
+ * Guard catch-all proxy segments against traversal (`.`, `..`), path separators,
+ * empty segments, or NUL bytes before forwarding to the backend.
+ */
+export function hasInvalidProxySegment(segments: string[]): boolean {
+  if (!Array.isArray(segments) || segments.length === 0) return true;
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || seg.includes('/') || seg.includes('\\') || seg.includes('\0')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Resolve the internal backend origin for server-side Route Handler proxying.
  * In blue-green prod `BACKEND_URL` points to `http://admin-backend-${BG_COLOR}:4000`;
  * in self-hosted Compose it points to `http://backend:4000`.
