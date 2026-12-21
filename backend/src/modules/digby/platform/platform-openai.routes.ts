@@ -2,7 +2,7 @@
  * OpenAI-compatible Gateway API (ticket 59153d9a + SOTA Phase 2A):
  *
  * Mounted at BOTH:
- *   - `/api/digby/platform/v1/*` (+ `/api/crossmodel/platform/v1/*`) behind
+ *   - `/api/digby/platform/v1/*` behind
  *     `authenticatePlatform` + the 300/min platform limiter; AND
  *   - root `/v1/*` in `app.ts` (`denylistIpGuard` + `authenticatePlatform`) so
  *     any OpenAI SDK, Cursor, Continue, Cline, or Python/Node script can point
@@ -438,34 +438,39 @@ async function runQuotaAndDlpPreflight(
     logger.warn(`openai-compat: quota guard failed, proceeding: ${err?.message ?? err}`);
   }
 
-  if (orgId) {
-    try {
-      const { getOrgDlpPolicy, applyDlpToMessages } = await import('./dlp-egress');
-      const dlpPolicy = await getOrgDlpPolicy(orgId);
-      if (dlpPolicy && dlpPolicy.mode !== 'off') {
-        const scanned = applyDlpToMessages(messages, dlpPolicy);
-        if (scanned.hits.length) {
-          logger.info(`openai-compat: DLP (${dlpPolicy.mode}) matched ${scanned.hits.map((h) => `${h.category}:${h.count}`).join(', ')} for org ${orgId}`, { source: 'dlp' });
-        }
-        if (scanned.blocked) {
-          sendOpenAiError(res, 400, scanned.reason || 'Request blocked by organization DLP policy.', {
-            type: 'invalid_request_error',
-            code: 'dlp_policy_blocked',
-          });
-          return { ok: false };
-        }
-        return { ok: true, messages: scanned.messages };
-      }
-    } catch (err: any) {
-      // Fail closed when org DLP policy verification fails so an outage never
-      // silently bypasses a configured `mode: 'block'` or `mode: 'redact'` policy.
-      logger.warn(`openai-compat: DLP check failed for org ${orgId}, failing closed: ${err?.message ?? err}`, { source: 'dlp' });
-      sendOpenAiError(res, 503, 'Organization DLP policy check temporarily unavailable.', {
-        type: 'server_error',
-        code: 'dlp_unavailable',
-      });
-      return { ok: false };
+  try {
+    if (!orgId) {
+      const { orgForUser } = await import('../org/org-quota.service');
+      orgId = (await orgForUser(userId))?.id;
     }
+    if (!orgId) {
+      throw new Error('Could not resolve user organization for DLP policy check');
+    }
+    const { getOrgDlpPolicy, applyDlpToMessages } = await import('./dlp-egress');
+    const dlpPolicy = await getOrgDlpPolicy(orgId);
+    if (dlpPolicy && dlpPolicy.mode !== 'off') {
+      const scanned = applyDlpToMessages(messages, dlpPolicy);
+      if (scanned.hits.length) {
+        logger.info(`openai-compat: DLP (${dlpPolicy.mode}) matched ${scanned.hits.map((h) => `${h.category}:${h.count}`).join(', ')} for org ${orgId}`, { source: 'dlp' });
+      }
+      if (scanned.blocked) {
+        sendOpenAiError(res, 400, scanned.reason || 'Request blocked by organization DLP policy.', {
+          type: 'invalid_request_error',
+          code: 'dlp_policy_blocked',
+        });
+        return { ok: false };
+      }
+      return { ok: true, messages: scanned.messages };
+    }
+  } catch (err: any) {
+    // Fail closed when org or DLP policy verification fails so an outage never
+    // silently bypasses a configured `mode: 'block'` or `mode: 'redact'` policy.
+    logger.warn(`openai-compat: DLP check failed for org ${orgId || 'unresolved'}, failing closed: ${err?.message ?? err}`, { source: 'dlp' });
+    sendOpenAiError(res, 503, 'Organization DLP policy check temporarily unavailable.', {
+      type: 'server_error',
+      code: 'dlp_unavailable',
+    });
+    return { ok: false };
   }
 
   return { ok: true, messages };

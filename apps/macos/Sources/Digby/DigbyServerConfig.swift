@@ -75,16 +75,16 @@ final class DigbyServerConfig {
         "\(originString)/api"
     }
 
-    var crossmodelApiBaseString: String {
-        "\(originString)/api/crossmodel"
+    var digbyApiBaseString: String {
+        "\(originString)/api/digby"
     }
 
     var transcribeURL: URL {
-        URL(string: "\(crossmodelApiBaseString)/transcribe")!
+        URL(string: "\(digbyApiBaseString)/transcribe")!
     }
 
     var voiceRewriteURL: URL {
-        URL(string: "\(crossmodelApiBaseString)/voice-rewrite")!
+        URL(string: "\(digbyApiBaseString)/voice-rewrite")!
     }
 
     var desktopLiveWSURL: URL {
@@ -95,8 +95,8 @@ final class DigbyServerConfig {
         let wsScheme = originURL.scheme?.lowercased() == "http" ? "ws" : "wss"
         var comps = URLComponents(url: originURL, resolvingAgainstBaseURL: false) ?? URLComponents()
         comps.scheme = wsScheme
-        comps.path = "/api/crossmodel/desktop-live/ws"
-        return comps.url ?? URL(string: "wss://digby.ai/api/crossmodel/desktop-live/ws")!
+        comps.path = "/api/digby/desktop-live/ws"
+        return comps.url ?? URL(string: "wss://digby.ai/api/digby/desktop-live/ws")!
     }
 
     /// True when `candidateHost` matches the configured Digby server origin (or a subdomain of it).
