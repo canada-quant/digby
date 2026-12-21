@@ -221,7 +221,7 @@ and never evicted while the meeting runs. Its storage is never written to disk.
 
 This section is for operators and developers.
 
-**Joining** (`browser-service/src/meeting/`). A meeting session runs in its own browser context in the
+**Joining** (`services/browser/src/meeting/`). A meeting session runs in its own browser context in the
 browser service. A generic driver (`session.ts`) runs every platform from a per-platform adapter
 (`adapters/meet.ts`, `zoom.ts`, `teams.ts`): CSS selectors and text markers for the pre-join screen,
 the lobby, the in-call controls, the captions region, the chat panel and the end screens. Each adapter

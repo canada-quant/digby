@@ -281,14 +281,14 @@ describe('wire parity — the fleet vocabulary is pinned to BOTH agents', () => 
   });
 
   it('the macOS agent source declares exactly that vocabulary', () => {
-    const src = readFileSync(join(REPO, 'imessage-agent', 'src', 'unattended.ts'), 'utf8');
+    const src = readFileSync(join(REPO, 'agents', 'macos', 'src', 'unattended.ts'), 'utf8');
     for (const t of MAC_TOKENS) {
       expect(src).toContain(`'${t}'`);
     }
   });
 
   it('the Windows agent source declares exactly that vocabulary', () => {
-    const src = readFileSync(join(REPO, 'windows-agent', 'src', 'unattended.ts'), 'utf8');
+    const src = readFileSync(join(REPO, 'agents', 'windows', 'src', 'unattended.ts'), 'utf8');
     for (const t of WIN_TOKENS) {
       expect(src).toContain(`'${t}'`);
     }

@@ -94,7 +94,7 @@ describe('ce014662 — InAppBrowser gate recognizes the desktop shell', () => {
 });
 
 describe('ce014662 — macOS shell (main.swift) link handling', () => {
-  const swift = readSrc('../../../../macos-app/Sources/Digby/main.swift');
+  const swift = readSrc('../../../../apps/macos/Sources/Digby/main.swift');
 
   it('createWebViewWith routes non-allowlisted hosts to the SYSTEM BROWSER instead of loading in-place', () => {
     const i = swift.indexOf('func webView(_ webView: WKWebView, createWebViewWith');

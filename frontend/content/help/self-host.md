@@ -1597,7 +1597,7 @@ builds: the apps sign into digby.ai and each feed's `url` is an absolute
 image removes all six from `public/` at build time, and the Integrations tab and
 the public site hide the download links. Use the browser (Add to Home Screen on
 phones) or rebuild the app with your own home / update URLs
-(`macos-app/README.md`).
+(`apps/macos/README.md`).
 
 Two details worth knowing:
 

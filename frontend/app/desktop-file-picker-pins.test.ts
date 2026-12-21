@@ -24,11 +24,11 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 const SWIFT = readFileSync(
-  fileURLToPath(new URL('../../macos-app/Sources/Digby/main.swift', import.meta.url)),
+  fileURLToPath(new URL('../../apps/macos/Sources/Digby/main.swift', import.meta.url)),
   'utf8',
 );
 const BUILD_SH = readFileSync(
-  fileURLToPath(new URL('../../macos-app/build-app.sh', import.meta.url)),
+  fileURLToPath(new URL('../../apps/macos/build-app.sh', import.meta.url)),
   'utf8',
 );
 const FEED = JSON.parse(readFileSync(

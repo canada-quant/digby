@@ -108,7 +108,7 @@ vision, kids, decision, image generation and video generation.
 - It creates the first admin, sends a first chat, upgrades, then rolls back.
 - It asserts **zero image pulls** for the whole run.
 
-[AIRGAP_GATE_FINDINGS_2026-11-07.md](AIRGAP_GATE_FINDINGS_2026-11-07.md) records
+[archive/AIRGAP_GATE_FINDINGS_2026-11-07.md](archive/AIRGAP_GATE_FINDINGS_2026-11-07.md) records
 how it got green.
 
 ## 7. Repository map
@@ -117,13 +117,13 @@ how it got green.
 | --- | --- |
 | `backend/` | API, worker and relay (one image, three entrypoints). Prisma schema and migrations. |
 | `frontend/` | Next.js web app. In-app help is mirrored from `docs/` by `frontend/scripts/sync-help-docs.mjs`. |
-| `apps/mobile/` | Mobile app (Expo). |
-| `*-mcp/`, `mcp-gateway/`, `digby-mcp/` | MCP connector servers and the platform MCP server. |
-| `browser-service/` | Chromium automation service. |
+| `apps/` | Client apps: mobile (`apps/mobile/`), macOS (`apps/macos/`), and Windows (`apps/windows/`). |
+| `agents/` | Local device companion agents: macOS (`agents/macos/`, pkg in `agents/macos/pkg/`) and Windows (`agents/windows/`). |
+| `mcp/` | MCP connector host (`mcp/connectors/`), six provider connectors (`mcp/servers/*`), Bright Data gateway (`mcp/gateway/`), and platform MCP server (`mcp/digby/`). |
+| `services/browser/` | Hardened Chromium browser & meeting automation service. |
 | `docker/images/` | Digby-built infrastructure images. |
 | `charts/digby/` | Helm chart, with air-gap values rendered from the image lock. |
 | `deploy/`, `scripts/selfhost/`, `scripts/airgap/` | The Caddyfile, installers, bundle builder, verifier and renderers. |
-| `macos-app/`, `windows-agent/`, `imessage-agent/` | Device agents for computer use and messaging. |
 | `.github/maintainer/`, `scripts/maintainer/` | The merge gate and the maintainer lane's scripts. |
 
 ## 8. Codebase layout: the large modules

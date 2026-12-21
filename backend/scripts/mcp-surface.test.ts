@@ -60,7 +60,7 @@ const BASE_COMPOSE = 'docker-compose.base.yml';
 const SELFHOST_COMPOSE = 'docker-compose.selfhost.yml';
 const PUBLISHED_COMPOSE = 'docker-compose.selfhost.published.yml';
 const AIRGAP_COMPOSE = 'docker-compose.airgap.yml';
-const AUTH_PROXY = 'mcp-gateway/auth-proxy.js';
+const AUTH_PROXY = 'mcp/gateway/auth-proxy.js';
 
 /** Service names — the only lines at exactly two spaces ending in ':'. */
 function serviceNames(composeText: string): string[] {

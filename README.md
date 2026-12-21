@@ -35,7 +35,7 @@ Live at: **[digby.ai](https://digby.ai)**
 - **📎 Multi-Format Uploads & OCR** — Drag-and-drop images (including HEIC), PDFs (with configurable OCR), Word (`.docx`), PowerPoint (`.pptx`), spreadsheets, and code/text files
 - **📄 Document & Media Generation** — Generate downloadable PDF, DOCX, XLSX, PPTX, and ZIP files, plus image and video generation through dedicated admin-configurable seats (including an optional local video backend)
 - **🐍 Sandboxed Code Interpreter** — Run Python in an isolated sandbox for data analysis, charting, and file transformations ([`docs/CODE_INTERPRETER.md`](docs/CODE_INTERPRETER.md))
-- **🌍 Browser & Computer Use** — Autonomous browser tasks via a hardened cloud Chromium service (`browser-service`) or the user's native macOS desktop sidebar browser ([`docs/BROWSER_AGENT.md`](docs/BROWSER_AGENT.md)), plus unattended desktop automation on paired macOS and Windows machines ([`docs/UNATTENDED_DEVICES.md`](docs/UNATTENDED_DEVICES.md))
+- **🌍 Browser & Computer Use** — Autonomous browser tasks via a hardened cloud Chromium service (`services/browser/`) or the user's native macOS desktop sidebar browser ([`docs/BROWSER_AGENT.md`](docs/BROWSER_AGENT.md)), plus unattended desktop automation on paired macOS and Windows machines ([`docs/UNATTENDED_DEVICES.md`](docs/UNATTENDED_DEVICES.md))
 
 ### Digby Code — Autonomous Engineering
 - **🧑‍💻 Isolated Coding Sessions** — Point Digby at a GitHub repository, any git URL, or a blank workspace; each session runs in an isolated per-session git worktree and Docker container with live streaming, diffs, and file browsing ([`docs/DIGBY_CODE.md`](docs/DIGBY_CODE.md), [`docs/WORKSPACES.md`](docs/WORKSPACES.md))
@@ -51,13 +51,13 @@ Live at: **[digby.ai](https://digby.ai)**
 
 ### Integrations, Voice & Extensibility
 - **🔗 Work & Productivity Connectors** — Google Workspace (Gmail, Calendar, Drive, Docs, Sheets), Microsoft 365 (Outlook, Calendar, OneDrive, Teams — [`docs/MICROSOFT_365.md`](docs/MICROSOFT_365.md), [`docs/TEAMS_BOT.md`](docs/TEAMS_BOT.md)), Slack, Asana, GitHub, Discord, X, Xero, Plaid, and Work Sync ([`docs/CONNECTORS.md`](docs/CONNECTORS.md), [`docs/WORK_SYNC.md`](docs/WORK_SYNC.md))
-- **📱 Messaging, Voice & Telephony** — Telegram, iMessage (`imessage-agent/`), inbound Email & WhatsApp channels ([`docs/INBOUND_CHANNELS.md`](docs/INBOUND_CHANNELS.md)), phone calls & SMS ([`docs/TELEPHONY.md`](docs/TELEPHONY.md)), bundled self-hosted speech-to-text (or configurable ASR seat), and configurable text-to-speech ([`docs/VOICE.md`](docs/VOICE.md))
-- **🔌 MCP, Skills & Plugins** — Consolidated MCP connector suite (`mcp-connectors/`, [`docs/MCP_GATEWAY.md`](docs/MCP_GATEWAY.md)), per-user custom MCP servers, Digby's own MCP server (`digby-mcp/`, [`docs/DIGBY_MCP.md`](docs/DIGBY_MCP.md)), reusable Skills & Plugins ([`docs/PLUGINS.md`](docs/PLUGINS.md)), and outbound/inbound Webhooks
+- **📱 Messaging, Voice & Telephony** — Telegram, iMessage (`agents/macos/`), inbound Email & WhatsApp channels ([`docs/INBOUND_CHANNELS.md`](docs/INBOUND_CHANNELS.md)), phone calls & SMS ([`docs/TELEPHONY.md`](docs/TELEPHONY.md)), bundled self-hosted speech-to-text (or configurable ASR seat), and configurable text-to-speech ([`docs/VOICE.md`](docs/VOICE.md))
+- **🔌 MCP, Skills & Plugins** — Consolidated MCP connector suite (`mcp/connectors/` + `mcp/servers/*`, [`mcp/README.md`](mcp/README.md), [`docs/MCP_GATEWAY.md`](docs/MCP_GATEWAY.md)), per-user custom MCP servers, Digby's own MCP server (`mcp/digby/`, [`docs/DIGBY_MCP.md`](docs/DIGBY_MCP.md)), reusable Skills & Plugins ([`docs/PLUGINS.md`](docs/PLUGINS.md)), and outbound/inbound Webhooks
 
 ### Native Clients Everywhere
 - **🌐 Web & Installable PWA** — Responsive Next.js app installable on iOS, Android, and desktop with push notifications and offline fallback
-- **🍎 macOS Desktop App (`macos-app/`)** — Native Swift + `WKWebView` app (no Electron) with a built-in sidebar browser for links and agent browsing, on-device voice dictation, Sparkle 2 auto-updates, and bundled Mac agent
-- **🪟 Windows Desktop App & Agent (`windows-shell/`, `windows-agent/`)** — Native desktop wrapper and unattended device automation agent
+- **🍎 macOS Desktop App (`apps/macos/`)** — Native Swift + `WKWebView` app (no Electron) with a built-in sidebar browser for links and agent browsing, on-device voice dictation, Sparkle 2 auto-updates, and bundled Mac agent (`agents/macos/`)
+- **🪟 Windows Desktop App & Agent (`apps/windows/`, `agents/windows/`)** — Native desktop wrapper and unattended device automation agent
 - **📲 iOS & Android Mobile App (`apps/mobile/`)** — Expo / React Native native client ([`docs/MOBILE.md`](docs/MOBILE.md))
 - **⌨️ Terminal CLI (`packages/digby-cli/`)** — Interactive REPL, one-shot automation, local-checkout coding, and editor ACP
 
@@ -249,8 +249,8 @@ CI gates & independent review → merge
 
 - **Backend:** **Node.js 24 LTS**, **Express 5**, **TypeScript**, **Prisma 7**, **PostgreSQL 16** + **pgvector**, **Redis 7** (optional on Digby Lite), **Zod**, **Helmet**, **OpenAPI / Swagger UI**, **SAML 2.0 / OIDC / SCIM 2.0 / LDAP**, **QuickJS / Python sandbox**, **Server-Sent Events (SSE)** & **WebSockets**
 - **Frontend:** **Next.js 16** (App Router, standalone output, Turbopack), **React 19**, **TypeScript**, **Tailwind CSS 4**, **shadcn/ui** (Radix UI), **react-markdown** + **remark-gfm** + **KaTeX** + **Mermaid** + **Recharts** + **Shiki**, **Service Worker** (PWA + Web Push)
-- **Native Clients & CLI:** **Swift / WKWebView** (`macos-app/`), **Windows desktop shell & agent** (`windows-shell/`, `windows-agent/`), **Expo / React Native** (`apps/mobile/`), **Node CLI & ACP** (`packages/digby-cli/`)
-- **Infrastructure:** **Docker & Docker Compose**, **Digby-built infrastructure images** (`docker/images/`), **Caddy** (single entrypoint & TLS), **Helm** (`charts/digby/`), **bundled local STT service**, **filtering Docker socket proxy** for coding sandboxes, **consolidated MCP connectors** (`mcp-connectors/`), and optional **Chromium browser service** (`browser-service/`)
+- **Native Clients & CLI:** **Swift / WKWebView** (`apps/macos/`), **Windows desktop shell & agent** (`apps/windows/`, `agents/windows/`), **macOS companion agent** (`agents/macos/`), **Expo / React Native** (`apps/mobile/`), **Node CLI & ACP** (`packages/digby-cli/`)
+- **Infrastructure:** **Docker & Docker Compose**, **Digby-built infrastructure images** (`docker/images/`), **Caddy** (single entrypoint & TLS), **Helm** (`charts/digby/`), **bundled local STT service**, **filtering Docker socket proxy** for coding sandboxes, **consolidated MCP suite** (`mcp/`), and optional **Chromium browser service** (`services/browser/`)
 
 ---
 
@@ -299,40 +299,35 @@ GET  /api/digby/stream?streamToken=<token>
 
 ```text
 digby/
-├── backend/
-│   ├── prisma/                      # Schema (PostgreSQL + pgvector) & migrations
-│   └── src/
-│       ├── config/                  # Env validation (Zod), Prisma, Redis, model profiles
-│       ├── lite/                    # Digby Lite single-container runtime
-│       └── modules/
-│           ├── auth/                # JWT rotation, SAML 2.0, OIDC, SCIM 2.0, LDAP/AD
-│           ├── openapi/             # Generated OpenAPI spec & Swagger UI
-│           └── digby/               # Core chat, coding, fleet, supervisors, 25 model seats,
-│                                    #   memory/RAG, connectors, voice, media, approvals, orgs
-├── frontend/
-│   ├── app/digby/              # Web & PWA UI (chat, projects, management, account, admin, notes, files, phone)
-│   └── public/                      # PWA manifest, service worker (sw.js), static assets
-├── apps/mobile/                     # iOS & Android native app (Expo / React Native)
-├── macos-app/                       # Native Swift/WKWebView macOS app + Sparkle 2 updates
-├── windows-shell/                   # Native Windows desktop app
-├── windows-agent/                   # Unattended Windows automation agent
-├── imessage-agent/                  # macOS iMessage & device bridge agent
+├── backend/                         # Express 5 + Prisma 7 API, worker, relay & Digby Lite runtime
+├── frontend/                        # Next.js 16 web & PWA UI
+├── apps/
+│   ├── mobile/                      # iOS & Android native app (Expo / React Native)
+│   ├── macos/                       # Native Swift/WKWebView macOS desktop app
+│   └── windows/                     # Native C#/WebView2 Windows desktop app & NSIS installer
+├── agents/
+│   ├── macos/                       # macOS iMessage, browser & computer-use agent (+ pkg/ installer)
+│   └── windows/                     # Windows browser, computer-use & Rust helper agent
+├── mcp/
+│   ├── connectors/                  # Unified MCP connector host (single image & process)
+│   ├── servers/                     # Provider connectors: asana, discord, github, google, slack, x
+│   ├── gateway/                     # Bright Data MCP gateway proxy
+│   └── digby/                       # Digby platform MCP server (loopback-only, rate-limited)
+├── services/
+│   └── browser/                     # Optional hardened Chromium browser & meeting service
 ├── packages/
 │   ├── api/                         # @digby/api typed client
 │   └── digby-cli/                   # @digby/cli terminal client & editor ACP
-├── mcp-connectors/                  # Consolidated MCP server (Google, GitHub, Slack, Asana, Discord, X)
-├── digby-mcp/                       # Digby platform MCP server (loopback-only, rate-limited)
-├── browser-service/                 # Optional hardened Chromium automation service
+├── plugins/                         # Built-in plugins & skills
 ├── charts/digby/                    # Air-gap-ready Kubernetes Helm chart
 ├── docker/images/                   # Digby-built infrastructure images (Lite, Postgres, Redis, STT, Caddy)
-├── plugins/                         # Built-in plugins & skills
-├── deploy/                          # Self-host Caddyfile, systemd units, backup/airgap configs
-├── scripts/                         # Installers, air-gap builder, fork sync, backups, CI helpers
+├── deploy/                          # Self-host Caddyfile, systemd units, backup & air-gap configs
+├── scripts/                         # Installers, air-gap builder, fork sync, backups & CI helpers
+├── docs/                            # Architecture, operator, contributor & feature documentation
 ├── docker-compose.lite.yml          # Digby Lite single-container Compose
 ├── docker-compose.selfhost.yml      # Full self-host stack (build from source)
 ├── docker-compose.selfhost.published.yml  # Full self-host stack (published images)
-├── docker-compose.airgap.yml        # Air-gapped Compose stack
-└── docs/                            # Architecture, operator, contributor & feature documentation
+└── docker-compose.airgap.yml        # Air-gapped Compose stack
 ```
 
 ---
@@ -401,9 +396,9 @@ curl -N "http://127.0.0.1:4000/api/digby/stream?message=Hello&mode=auto&webSearc
 | **Architecture & Self-Hosting** | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/DIGBY_LITE.md`](docs/DIGBY_LITE.md) · [`docs/SELF_HOST.md`](docs/SELF_HOST.md) · [`docs/SELFHOST_REQUIRED_VS_OPTIONAL.md`](docs/SELFHOST_REQUIRED_VS_OPTIONAL.md) · [`Backups`](docs/SELF_HOST.md#backups) · [`docs/OBSERVABILITY.md`](docs/OBSERVABILITY.md) · [`docs/SUPPORT_RUNBOOK.md`](docs/SUPPORT_RUNBOOK.md) |
 | **Chat & Collaboration** | [`docs/DEPTH_AND_DIG_DEEPER.md`](docs/DEPTH_AND_DIG_DEEPER.md) · [`docs/CHAT_CAPABILITIES.md`](docs/CHAT_CAPABILITIES.md) · [`docs/SHARED_CHATS.md`](docs/SHARED_CHATS.md) · [`docs/NOTES.md`](docs/NOTES.md) · [`docs/GHOST_MODE.md`](docs/GHOST_MODE.md) · [`docs/APPROVALS.md`](docs/APPROVALS.md) |
 | **Coding & Automation** | [`docs/DIGBY_CODE.md`](docs/DIGBY_CODE.md) · [`docs/WORKSPACES.md`](docs/WORKSPACES.md) · [`docs/DIGBY_CODE_CLI.md`](docs/DIGBY_CODE_CLI.md) · [`docs/CODE_INTERPRETER.md`](docs/CODE_INTERPRETER.md) · [`docs/BROWSER_AGENT.md`](docs/BROWSER_AGENT.md) · [`docs/UNATTENDED_DEVICES.md`](docs/UNATTENDED_DEVICES.md) |
-| **Integrations & Channels** | [`docs/CONNECTORS.md`](docs/CONNECTORS.md) · [`docs/MCP_GATEWAY.md`](docs/MCP_GATEWAY.md) · [`docs/DIGBY_MCP.md`](docs/DIGBY_MCP.md) · [`docs/MICROSOFT_365.md`](docs/MICROSOFT_365.md) · [`docs/TEAMS_BOT.md`](docs/TEAMS_BOT.md) · [`docs/MEETINGS.md`](docs/MEETINGS.md) · [`docs/INBOUND_CHANNELS.md`](docs/INBOUND_CHANNELS.md) · [`docs/VOICE.md`](docs/VOICE.md) · [`docs/TELEPHONY.md`](docs/TELEPHONY.md) · [`docs/PLUGINS.md`](docs/PLUGINS.md) |
-| **Clients & Edge** | [`docs/MOBILE.md`](docs/MOBILE.md) · [`macos-app/README.md`](macos-app/README.md) · [`windows-shell/README.md`](windows-shell/README.md) · [`windows-agent/README.md`](windows-agent/README.md) · [`imessage-agent/README.md`](imessage-agent/README.md) · [`docs/DIGBY_EDGE_TESTING.md`](docs/DIGBY_EDGE_TESTING.md) |
-| **API, Enterprise & Contributing** | [`docs/api-reference.md`](docs/api-reference.md) · [`docs/DIGBY_PLATFORM_API.md`](docs/DIGBY_PLATFORM_API.md) · [`docs/LDAP.md`](docs/LDAP.md) · [`docs/ENTERPRISE_WHITE_LABEL.md`](docs/ENTERPRISE_WHITE_LABEL.md) · [`docs/ENTERPRISE_LICENSING.md`](docs/ENTERPRISE_LICENSING.md) · [`docs/AUTONOMOUS_MAINTAINER.md`](docs/AUTONOMOUS_MAINTAINER.md) · [`docs/FORK_AND_CONTRIBUTE.md`](docs/FORK_AND_CONTRIBUTE.md) |
+| **Integrations & Channels** | [`mcp/README.md`](mcp/README.md) · [`docs/CONNECTORS.md`](docs/CONNECTORS.md) · [`docs/MCP_GATEWAY.md`](docs/MCP_GATEWAY.md) · [`docs/DIGBY_MCP.md`](docs/DIGBY_MCP.md) · [`docs/MICROSOFT_365.md`](docs/MICROSOFT_365.md) · [`docs/TEAMS_BOT.md`](docs/TEAMS_BOT.md) · [`docs/MEETINGS.md`](docs/MEETINGS.md) · [`docs/INBOUND_CHANNELS.md`](docs/INBOUND_CHANNELS.md) · [`docs/VOICE.md`](docs/VOICE.md) · [`docs/TELEPHONY.md`](docs/TELEPHONY.md) · [`docs/PLUGINS.md`](docs/PLUGINS.md) |
+| **Clients & Edge** | [`docs/MOBILE.md`](docs/MOBILE.md) · [`apps/macos/README.md`](apps/macos/README.md) · [`apps/windows/README.md`](apps/windows/README.md) · [`agents/README.md`](agents/README.md) · [`agents/macos/README.md`](agents/macos/README.md) · [`agents/windows/README.md`](agents/windows/README.md) · [`docs/DIGBY_EDGE_TESTING.md`](docs/DIGBY_EDGE_TESTING.md) |
+| **API, Enterprise & Contributing** | [`docs/README.md`](docs/README.md) · [`docs/api-reference.md`](docs/api-reference.md) · [`docs/DIGBY_PLATFORM_API.md`](docs/DIGBY_PLATFORM_API.md) · [`docs/LDAP.md`](docs/LDAP.md) · [`docs/ENTERPRISE_WHITE_LABEL.md`](docs/ENTERPRISE_WHITE_LABEL.md) · [`docs/ENTERPRISE_LICENSING.md`](docs/ENTERPRISE_LICENSING.md) · [`docs/AUTONOMOUS_MAINTAINER.md`](docs/AUTONOMOUS_MAINTAINER.md) · [`docs/FORK_AND_CONTRIBUTE.md`](docs/FORK_AND_CONTRIBUTE.md) |
 
 ---
 
@@ -421,8 +416,8 @@ Digby is **dual-licensed**:
 | `packages/api` | `@digby/api`, the typed API client |
 | `packages/digby-cli` | `@digby/cli`, the Digby Code CLI & ACP client |
 | `apps/mobile` | iOS and Android mobile app |
-| `macos-app`, `windows-shell` | Native desktop apps |
-| `windows-agent`, `imessage-agent` | Device bridge & automation agents |
+| `apps/macos`, `apps/windows` | Native macOS and Windows desktop apps |
+| `agents/macos`, `agents/windows` | Local device bridge & automation agents |
 
 Everything else — including the server (`backend/`, `frontend/`), MCP servers, and container images — remains AGPL-3.0-or-later or commercial.
 

@@ -227,10 +227,10 @@ jobs:
         include:
           # All six provider connectors (Google, GitHub, X, Slack, Asana, Discord)
           # in one image and one process (docs/MCP_GATEWAY.md).
-          - { name: mcp-connectors,  context: ., file: mcp-connectors/Dockerfile }
-          - { name: digby-mcp,       context: digby-mcp }
-          - { name: mcp-gateway,     context: mcp-gateway }
-          - { name: browser-service, context: browser-service }
+          - { name: mcp-connectors,  context: ., file: mcp/connectors/Dockerfile }
+          - { name: digby-mcp,       context: mcp/digby }
+          - { name: mcp-gateway,     context: mcp/gateway }
+          - { name: browser-service, context: services/browser }
           # Digby-built infrastructure (docker/images/*) — replaces the
           # third-party postgres/redis/caddy/socket-proxy/STT images and the
           # node:20 coding-session sandbox (CODING_RUNNER_IMAGE).

@@ -19,13 +19,13 @@ on:
     branches:
       - main
     paths:
-      - 'windows-agent/rust-helper/**'
-      - 'windows-agent/scripts/w4-live-desktop.mjs'
+      - 'agents/windows/rust-helper/**'
+      - 'agents/windows/scripts/w4-live-desktop.mjs'
       - '.github/workflows/windows-w4-live.yml'
   pull_request:
     paths:
-      - 'windows-agent/rust-helper/**'
-      - 'windows-agent/scripts/w4-live-desktop.mjs'
+      - 'agents/windows/rust-helper/**'
+      - 'agents/windows/scripts/w4-live-desktop.mjs'
       - '.github/workflows/windows-w4-live.yml'
   workflow_dispatch:
 
@@ -46,7 +46,7 @@ jobs:
         id: resolve
         shell: pwsh
         run: |
-          $harness = Test-Path "windows-agent/scripts/w4-live-desktop.mjs"
+          $harness = Test-Path "agents/windows/scripts/w4-live-desktop.mjs"
           "harness=$(if ($harness) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
           if (-not $harness) { Write-Host "::notice::w4-live-desktop.mjs not on this ref — validation skipped" }
 
@@ -63,14 +63,14 @@ jobs:
         if: steps.resolve.outputs.harness == 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: windows-agent/rust-helper
+          workspaces: agents/windows/rust-helper
 
       - name: Build the Rust helper
         if: steps.resolve.outputs.harness == 'true'
         shell: pwsh
         run: |
-          cargo build --release --manifest-path windows-agent/rust-helper/Cargo.toml
-          $exe = "windows-agent/rust-helper/target/release/digby-win-helper.exe"
+          cargo build --release --manifest-path agents/windows/rust-helper/Cargo.toml
+          $exe = "agents/windows/rust-helper/target/release/digby-win-helper.exe"
           if (-not (Test-Path $exe)) { throw "cargo build produced no $exe" }
 
       # Node 20 ships on the runner image; assert it rather than assume.
@@ -85,7 +85,7 @@ jobs:
       - name: Run the W4 live-desktop harness
         if: steps.resolve.outputs.harness == 'true'
         shell: pwsh
-        run: node windows-agent/scripts/w4-live-desktop.mjs
+        run: node agents/windows/scripts/w4-live-desktop.mjs
 
       # The captured frame is the evidence artifact — upload on success AND
       # failure (if: always()) so a red run still shows what the desktop
@@ -95,6 +95,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: w4-live-desktop-${{ github.sha }}
-          path: windows-agent/scripts/w4-desktop.png
+          path: agents/windows/scripts/w4-desktop.png
           if-no-files-found: warn
           retention-days: 30

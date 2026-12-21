@@ -33,7 +33,7 @@ const readSrc = (rel: string): string =>
 
 const CARD = readSrc('../IMessageCard.tsx');
 const SW = readSrc('../../../../public/sw.js');
-const PKG_BUILD = readSrc('../../../../../macos-pkg/build-pkg.sh');
+const PKG_BUILD = readSrc('../../../../../agents/macos/pkg/build-pkg.sh');
 
 describe('pkgStampIsFresh — the freshness truth table (FAIL CLOSED)', () => {
   it('no stamp (the pre-stamp June build) → NOT fresh: the pkg is de-featured', () => {
