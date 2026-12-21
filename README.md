@@ -16,6 +16,25 @@ Live at: **[digby.ai](https://digby.ai)**
 
 ---
 
+## 🖼️ Product Tour
+
+| Unified Chat Workspace | Multi-Model Research & Tool Transparency |
+|---|---|
+| ![Digby Unified Chat Workspace](docs/assets/screenshots/01-chat-workspace.png) | ![Digby Multi-Model Assistant](docs/assets/screenshots/02-features-assistant.png) |
+
+| 51+ Connectors, MCP OAuth 2.1 & Automation Bridges | Persistent Memory Studio & Management Dashboard |
+|---|---|
+| ![Digby Integrations & MCP Catalog](docs/assets/screenshots/03-integrations-mcp.png) | ![Digby Memory Studio](docs/assets/screenshots/04-memory-studio.png) |
+
+<details>
+<summary><strong>Management Dashboard, Supervisors & Scheduled Workflows</strong></summary>
+
+![Digby Management Dashboard](docs/assets/screenshots/05-management-inbox.png)
+
+</details>
+
+---
+
 ## ✨ What Digby Does
 
 ### Adaptive Multi-Model Chat
@@ -23,7 +42,8 @@ Live at: **[digby.ai](https://digby.ai)**
 - **🔀 Answer-First Streaming & Durable Runs** — Real-time SSE streaming backed by durable worker checkpoints so long runs survive page reloads or restarts, with an instant **Stop** button and queued follow-up messages
 - **📊 Transparency Disclosure** — "How Digby answered" under each response shows timing, web search activity, and sources used; administrators also see the per-seat breakdown
 - **🌐 Web Search & Live Grounding** — Configurable live web search (self-hosted SearXNG or Bright Data, via `.env` or **Account → Admin → Settings → Web search**), invoked dynamically when a question needs current or verifiable information
-- **🎨 Rich Rendering & Canvas** — Tables, syntax-highlighted code blocks, LaTeX math (KaTeX), Mermaid diagrams, inline data charts ([`docs/INLINE_CHARTS.md`](docs/INLINE_CHARTS.md)), and side-panel **Canvas** artifacts for documents, code, and interactive outputs
+- **🎨 Rich Rendering, Interactive React/JSX Canvas & Revisions** — Tables, syntax-highlighted code blocks, LaTeX math (KaTeX), Mermaid diagrams, inline data charts ([`docs/INLINE_CHARTS.md`](docs/INLINE_CHARTS.md)), side-panel **Canvas** artifacts with self-hosted sandboxed HTML and React/JSX live preview, version history & 1-click restore, and non-destructive `< 1 / 2 >` in-chat message branching
+- **⚡ Universal Prompt Caching & Lazy MCP Discovery** — Automatic prefix caching (`cache_control: ephemeral` on Anthropic/Bedrock/OpenRouter Claude, `prompt_cache_key` on OpenAI/Moonshot, static/dynamic system-prefix split), BM25 lazy MCP tool discovery (`load_tools` with per-server scoping so 50–200+ connected tools stay lean), and user-configurable `.digby/hooks.json` lifecycle hooks (`SessionStart`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Stop`)
 
 ### Everything Is a Chat
 - **📋 Templates & Team Sharing** — Save any chat's instructions, starter prompts, files, and tool limits as a reusable template, publish to your workspace gallery, or share a live chat with teammates ([`docs/CHAT_CAPABILITIES.md`](docs/CHAT_CAPABILITIES.md), [`docs/SHARED_CHATS.md`](docs/SHARED_CHATS.md))
@@ -39,7 +59,7 @@ Live at: **[digby.ai](https://digby.ai)**
 
 ### Digby Code — Autonomous Engineering
 - **🧑‍💻 Isolated Coding Sessions** — Point Digby at a GitHub repository, any git URL, or a blank workspace; each session runs in an isolated per-session git worktree and Docker container with live streaming, diffs, and file browsing ([`docs/DIGBY_CODE.md`](docs/DIGBY_CODE.md), [`docs/WORKSPACES.md`](docs/WORKSPACES.md))
-- **💻 Local Checkout & Editor ACP** — Run sessions directly against a local repo from your terminal with `@digby/cli` (`digby code --local`) or connect editors like Zed and JetBrains over the Agent Client Protocol (`digby acp`) ([`docs/DIGBY_CODE_CLI.md`](docs/DIGBY_CODE_CLI.md))
+- **💻 Local Checkout, OS Sandboxing, `/rewind` & Editor ACP** — Run sessions directly against a local repo from your terminal with `@digby/cli` (`digby code --local`) with OS-enforced sandboxing (Linux `bwrap` / macOS Seatbelt `sandbox-exec`), turn-level `/rewind` filesystem & transcript checkpoints, `.digby/hooks.json` hooks, and full Agent Client Protocol v1 (`digby acp`, including `session/load` and `session/set_mode`) for Zed and JetBrains ([`docs/DIGBY_CODE_CLI.md`](docs/DIGBY_CODE_CLI.md))
 - **🧭 Orchestrator + Customizable Worker Roles** — Delegate parallel read-only exploration, architecture, implementation, verification, and independent review to specialized subagents, extensible per repository via `.digby/roles/`
 - **✅ Goals, Verify Loop & Resilient Checkpoints** — Editable plan/todo tracking, cheapest-first `typecheck → lint → test` verification before opening PRs, background process monitoring, 3-tier memory, and automatic context compaction
 
@@ -50,9 +70,11 @@ Live at: **[digby.ai](https://digby.ai)**
 - **🔁 Feedback → Shipped Code** — Users and agents file deduplicated bug reports and feature requests into a shared triage queue that supervisors can dispatch to coding sessions
 
 ### Integrations, Voice & Extensibility
-- **🔗 Work & Productivity Connectors** — Google Workspace (Gmail, Calendar, Drive, Docs, Sheets), Microsoft 365 (Outlook, Calendar, OneDrive, Teams — [`docs/MICROSOFT_365.md`](docs/MICROSOFT_365.md), [`docs/TEAMS_BOT.md`](docs/TEAMS_BOT.md)), Slack, Asana, GitHub, Discord, X, Xero, Plaid, and Work Sync ([`docs/CONNECTORS.md`](docs/CONNECTORS.md), [`docs/WORK_SYNC.md`](docs/WORK_SYNC.md))
-- **📱 Messaging, Voice & Telephony** — Telegram, iMessage (`agents/macos/`), inbound Email & WhatsApp channels ([`docs/INBOUND_CHANNELS.md`](docs/INBOUND_CHANNELS.md)), phone calls & SMS ([`docs/TELEPHONY.md`](docs/TELEPHONY.md)), bundled self-hosted speech-to-text (or configurable ASR seat), and configurable text-to-speech ([`docs/VOICE.md`](docs/VOICE.md))
-- **🔌 MCP, Skills & Plugins** — Consolidated MCP connector suite (`mcp/connectors/` + `mcp/servers/*`, [`mcp/README.md`](mcp/README.md), [`docs/MCP_GATEWAY.md`](docs/MCP_GATEWAY.md)), per-user custom MCP servers, Digby's own MCP server (`mcp/digby/`, [`docs/DIGBY_MCP.md`](docs/DIGBY_MCP.md)), reusable Skills & Plugins ([`docs/PLUGINS.md`](docs/PLUGINS.md)), and outbound/inbound Webhooks
+- **🔗 Work & Productivity Connectors + ACL-Aware Work Sync** — Google Workspace (Gmail, Calendar, Drive, Docs, Sheets), Microsoft 365 (Outlook, Calendar, OneDrive, Teams — [`docs/MICROSOFT_365.md`](docs/MICROSOFT_365.md), [`docs/TEAMS_BOT.md`](docs/TEAMS_BOT.md)), Slack, Asana, GitHub, Discord, X, Xero, Plaid, and permission-aware **Work Sync** across Google Drive, Microsoft 365/SharePoint, **Jira, Confluence, Notion, and Linear** ([`docs/CONNECTORS.md`](docs/CONNECTORS.md), [`docs/WORK_SYNC.md`](docs/WORK_SYNC.md))
+- **📱 Messaging, Voice & Telephony** — Telegram, iMessage (`agents/macos/`), inbound Email & WhatsApp channels ([`docs/INBOUND_CHANNELS.md`](docs/INBOUND_CHANNELS.md)), phone calls & SMS ([`docs/TELEPHONY.md`](docs/TELEPHONY.md)), bundled self-hosted speech-to-text (or configurable ASR seat), configurable text-to-speech, and full-duplex realtime voice streaming ([`docs/VOICE.md`](docs/VOICE.md))
+- **🔌 MCP 2026 Parity, `ui://` Apps, External A2A & Workflow Bridges** — Consolidated MCP connector suite (`mcp/connectors/` + `mcp/servers/*`, [`mcp/README.md`](mcp/README.md), [`docs/MCP_GATEWAY.md`](docs/MCP_GATEWAY.md)), full MCP client parity (`tools`, `resources`, `prompts`, `elicitation/create`, and sandboxed `ui://` MCP Apps), external **A2A v0.3** discovery & JSON-RPC (`/.well-known/agent-card.json`, `POST /a2a`), native self-hosted **n8n**, **Activepieces**, and **Node-RED** automation bridges, reusable Skills & Plugins ([`docs/PLUGINS.md`](docs/PLUGINS.md)), and outbound/inbound Webhooks
+- **🏢 Enterprise OpenAI Gateway, Spend Caps & DLP** — OpenAI-compatible `/v1/chat/completions`, `/v1/responses`, and `/v1/models` gateway endpoints (route Cursor, Cline, Continue, or Python/Node SDKs through Digby's SSO, RBAC, memory, and audit trail), org/team/member daily & monthly USD hard spend caps with CSV/JSON chargeback exports, configurable PII/secret egress DLP, and indirect prompt-injection defense on untrusted MCP/tool outputs
+- **🖥️ Configurable Self-Host Desktop Clients** — Native macOS (`apps/macos/`) and Windows (`apps/windows/`) apps support runtime **Change Server URL** switching so self-hosters can point prebuilt binaries at their own Digby instance without rebuilding, plus reproducible benchmark harnesses ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md))
 
 ### Native Clients Everywhere
 - **🌐 Web & Installable PWA** — Responsive Next.js app installable on iOS, Android, and desktop with push notifications and offline fallback

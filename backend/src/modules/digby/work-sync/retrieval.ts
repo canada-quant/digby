@@ -29,7 +29,7 @@
 import prisma from '../../../config/database';
 import { logExternal } from '../../../utils/log-level';
 import { resolvePrincipals } from './principals.service';
-import { WORK_SYNC_LIMITS, type WorkSyncProvider } from './work-sync-config';
+import { isProvider, WORK_SYNC_LIMITS, type WorkSyncProvider } from './work-sync-config';
 
 export interface WorkSearchHit {
   chunkId: string;
@@ -201,7 +201,7 @@ export async function searchWorkFiles(opts: WorkSearchOptions): Promise<WorkSear
     out.push({
       chunkId: String(row.chunkId), itemId: String(row.itemId), sourceId: String(row.sourceId),
       sourceKind: row.sourceKind === 'org' ? 'org' : 'personal', sourceName: String(row.sourceName ?? ''),
-      provider: row.provider === 'google' ? 'google' : 'microsoft',
+      provider: isProvider(row.provider) ? row.provider : 'microsoft',
       name: String(row.name ?? ''), mimeType: String(row.mimeType ?? ''),
       webUrl: typeof row.webUrl === 'string' ? row.webUrl : null, path: typeof row.path === 'string' ? row.path : null,
       modifiedAt: row.modifiedAt ? new Date(row.modifiedAt) : null,

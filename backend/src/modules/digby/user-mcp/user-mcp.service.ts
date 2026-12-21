@@ -43,7 +43,22 @@ import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { assertUserMcpUrl, McpUrlError, redactMcpUrl } from './url-guard';
-import { connectMcp, probeMcpServer, McpClientError, toMcpClientError, type McpConnection, type McpProbeResult, type McpServerTarget, type McpTransportPref } from './mcp-client';
+import {
+  connectMcp,
+  extractMcpAppUiFromContents,
+  probeMcpServer,
+  McpClientError,
+  toMcpClientError,
+  type McpAppUiResource,
+  type McpConnection,
+  type McpPromptDef,
+  type McpPromptMessage,
+  type McpProbeResult,
+  type McpResourceContent,
+  type McpResourceDef,
+  type McpServerTarget,
+  type McpTransportPref,
+} from './mcp-client';
 import {
   type CachedMcpTool, type DoctrineServer, type McpErrorClassLite, type McpHealthStatus,
   buildUserMcpDoctrine, callTimeoutMs, exposedToolNames, filterAllowedUserMcpTools, formatCallContent, frameUntrustedMcpOutput, functionSchemaFor,
@@ -51,6 +66,7 @@ import {
   scrubSecrets, toCachedTool, uniqueSlug, userMcpDisabled,
 } from './user-mcp-tools';
 import { BLOCKED_BRIGHTDATA_TOOL_REASON, isBlockedUserMcpTool } from '../brightdata-blocked-tools';
+import { toolGroupsDisabled } from '../coding/tool-groups';
 import {
   type StoredMcpHealth, type StoredMcpServer,
   deleteServerRows, emptyHealth, encryptSecret, getHealth, getServer, listAllHealth, listAllServers,
@@ -788,6 +804,72 @@ export async function testDraft(userId: string, input: UserMcpServerInput, viewe
   return probeView(result, [f.authValue || null, f.url || null], draft);
 }
 
+// ── MCP 2026 Resources, Prompts & `ui://` MCP Apps (SOTA Phase 5A) ──────────
+
+async function withUserMcpConnection<T>(
+  userId: string,
+  serverId: string,
+  fn: (conn: McpConnection, server: StoredMcpServer) => Promise<T>,
+): Promise<T | null> {
+  assertEnabled();
+  const s = await getServer(userId, serverId);
+  if (!s) return null;
+  if (!s.enabled) throw new AppError(400, 'This MCP server is disabled.');
+  const sec = await resolveSecretsForCall(s);
+  if ('error' in sec) throw new AppError(400, sec.error);
+  const conn = await connectMcp(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs() });
+  try {
+    return await fn(conn, s);
+  } finally {
+    await conn.close().catch(() => { /* best-effort */ });
+  }
+}
+
+export async function listServerResources(
+  userId: string,
+  serverId: string,
+): Promise<{ resources: McpResourceDef[]; truncated: boolean } | null> {
+  return withUserMcpConnection(userId, serverId, async (conn) => {
+    if (!conn.listResources) return { resources: [], truncated: false };
+    return conn.listResources({ timeoutMs: callTimeoutMs() });
+  });
+}
+
+export async function readServerResource(
+  userId: string,
+  serverId: string,
+  uri: string,
+): Promise<{ contents: McpResourceContent[]; uiApps: McpAppUiResource[] } | null> {
+  return withUserMcpConnection(userId, serverId, async (conn, server) => {
+    if (!conn.readResource) throw new AppError(400, 'This MCP server does not support reading resources.');
+    const res = await conn.readResource(uri, { timeoutMs: callTimeoutMs() });
+    const uiApps = extractMcpAppUiFromContents(res.contents, server.name || 'MCP App');
+    return { contents: res.contents, uiApps };
+  });
+}
+
+export async function listServerPrompts(
+  userId: string,
+  serverId: string,
+): Promise<{ prompts: McpPromptDef[]; truncated: boolean } | null> {
+  return withUserMcpConnection(userId, serverId, async (conn) => {
+    if (!conn.listPrompts) return { prompts: [], truncated: false };
+    return conn.listPrompts({ timeoutMs: callTimeoutMs() });
+  });
+}
+
+export async function getServerPrompt(
+  userId: string,
+  serverId: string,
+  name: string,
+  args?: Record<string, string>,
+): Promise<{ description?: string; messages: McpPromptMessage[] } | null> {
+  return withUserMcpConnection(userId, serverId, async (conn) => {
+    if (!conn.getPrompt) throw new AppError(400, 'This MCP server does not support prompts.');
+    return conn.getPrompt(name, args, { timeoutMs: callTimeoutMs() });
+  });
+}
+
 // ── Health sweep (worker cron `user-mcp-health`) ─────────────────────────────
 
 export const USER_MCP_HEALTH_JOB_ID = 'user-mcp-health';
@@ -847,6 +929,8 @@ export interface UserMcpRunTools {
   statusLines: string[];
   /** Lower-cased server names + slugs (the tool-group preload hint). */
   serverHints: string[];
+  /** Healthy offered servers' `{ name, slug }` pairs for per-server lazy preloading. */
+  offeredServers?: Array<{ name: string; slug: string }>;
   toolCount: number;
   /** false = the tool changes data (the session permission mode applies to it); undefined = not on this run. */
   isReadOnly(name: string): boolean | undefined;
@@ -874,13 +958,19 @@ function relAge(iso: string | null, now: number): string {
   return m < 60 ? `; last checked ${m} min ago` : `; last checked ${Math.round(m / 60)} h ago`;
 }
 
+const DEFERRED_CATALOG_MAX_TOOLS_TOTAL = 250;
+const DEFERRED_CATALOG_MAX_TOOLS_PER_SERVER = 60;
+
 /**
  * The user's MCP tools for ONE run: schemas + doctrine + executor. Reads only
  * the stored rows (no network) and is bounded by RUN_LOAD_TIMEOUT_MS — a slow
  * store means the run simply has no MCP tools. Never throws; null when the
  * feature is off, the user is anonymous or has no enabled server.
  */
-export async function loadUserMcpRunTools(userId: string | null | undefined, opts: { machine: boolean; groupsHint?: boolean }): Promise<UserMcpRunTools | null> {
+export async function loadUserMcpRunTools(
+  userId: string | null | undefined,
+  opts: { machine: boolean; groupsHint?: boolean; deferredCatalog?: boolean },
+): Promise<UserMcpRunTools | null> {
   if (userMcpDisabled() || !userId || userId === 'anonymous') return null;
   let loaded: [StoredMcpServer[], Map<string, StoredMcpHealth>] | 'timeout';
   try {
@@ -898,15 +988,28 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
   if (!enabled.length) return null;
 
   const now = Date.now();
-  const perServer = maxToolsPerServer();
-  let budget = maxToolsTotal();
+  const explicitTotalCap = Boolean(String(process.env.USER_MCP_MAX_TOOLS_TOTAL ?? '').trim());
+  const explicitPerServerCap = Boolean(String(process.env.USER_MCP_MAX_TOOLS_PER_SERVER ?? '').trim());
+  const useDeferredCatalog = opts.deferredCatalog !== false && !explicitTotalCap && !toolGroupsDisabled();
+  const perServer = useDeferredCatalog && !explicitPerServerCap ? DEFERRED_CATALOG_MAX_TOOLS_PER_SERVER : maxToolsPerServer();
+  const totalBudget = useDeferredCatalog ? DEFERRED_CATALOG_MAX_TOOLS_TOTAL : maxToolsTotal();
   const map = new Map<string, RunEntry>();
   const schemas: UserMcpRunTools['schemas'] = [];
   const doctrine: DoctrineServer[] = [];
   const statusLines: string[] = [];
   const hints: string[] = [];
+  const offeredServers: Array<{ name: string; slug: string }> = [];
 
-  for (const s of [...enabled].sort((a, b) => a.name.localeCompare(b.name))) {
+  const sortedEnabled = [...enabled].sort((a, b) => a.name.localeCompare(b.name));
+  interface EligibleServer {
+    server: StoredMcpServer;
+    health: StoredMcpHealth;
+    tools: CachedMcpTool[];
+    hiddenWrites: number;
+  }
+  const eligible: EligibleServer[] = [];
+
+  for (const s of sortedEnabled) {
     const h = health.get(s.id) ?? emptyHealth();
     hints.push(s.name.toLowerCase(), s.slug);
     if (!offersTools(h.status)) {
@@ -925,12 +1028,48 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       hiddenWrites = tools.length - ro.length;
       tools = ro;
     }
-    tools = tools.slice(0, Math.max(0, Math.min(perServer, budget)));
-    budget -= tools.length;
+    tools = tools.slice(0, Math.max(0, perServer));
     if (!tools.length) {
       if (h.tools.length) doctrine.push({ name: s.name, slug: s.slug, status: h.status, toolNames: [], omittedReason: hiddenWrites ? 'no read-only tools (its tools change data — withheld on this unattended run)' : 'no tools enabled' });
       continue;
     }
+    eligible.push({ server: s, health: h, tools, hiddenWrites });
+  }
+
+  // Budget allocation: when deferredCatalog is active across multiple servers,
+  // allocate fairly (round-robin) so an alphabetically-first large server never
+  // starves later servers. Otherwise keep deterministic sequential budgeting.
+  const allocated = new Map<string, CachedMcpTool[]>();
+  if (useDeferredCatalog && eligible.length > 1) {
+    for (const e of eligible) allocated.set(e.server.id, []);
+    let remaining = Math.max(0, totalBudget);
+    let idx = 0;
+    while (remaining > 0) {
+      let progressed = false;
+      for (const e of eligible) {
+        if (remaining <= 0) break;
+        if (idx < e.tools.length) {
+          allocated.get(e.server.id)!.push(e.tools[idx]);
+          remaining -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+      idx += 1;
+    }
+  } else {
+    let budget = Math.max(0, totalBudget);
+    for (const e of eligible) {
+      const take = e.tools.slice(0, Math.max(0, Math.min(perServer, budget)));
+      budget -= take.length;
+      allocated.set(e.server.id, take);
+    }
+  }
+
+  for (const e of eligible) {
+    const { server: s, health: h, hiddenWrites } = e;
+    const tools = allocated.get(s.id) ?? [];
+    if (!tools.length) continue;
     const names = exposedToolNames(s.slug, tools.map((t) => t.name));
     const transport: McpTransportPref = h.transport ?? s.transport;
     tools.forEach((t, i) => {
@@ -938,6 +1077,7 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
       map.set(exposed, { server: s, tool: t, transport });
       schemas.push(functionSchemaFor(exposed, s.name, t));
     });
+    offeredServers.push({ name: s.name, slug: s.slug });
     doctrine.push({ name: s.name, slug: s.slug, status: h.status, toolNames: names.map((n) => n.exposed), hiddenWrites });
     if (h.status === 'degraded') statusLines.push(`MCP server "${s.name}" is flaky (${h.consecutiveFailures} recent failure(s): ${String(h.lastError ?? '').slice(0, 100)}) — its tools are offered; a failure will be reported, not retried.`);
   }
@@ -1053,6 +1193,7 @@ export async function loadUserMcpRunTools(userId: string | null | undefined, opt
     doctrine: buildUserMcpDoctrine(doctrine, { machine, groupsHint: opts.groupsHint !== false }),
     statusLines,
     serverHints: [...new Set(hints.filter((h) => h.length >= 3))],
+    offeredServers,
     toolCount: schemas.length,
     isReadOnly: (name: string) => { const e = map.get(name); return e ? e.tool.readOnly : undefined; },
     execute,

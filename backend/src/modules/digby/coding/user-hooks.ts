@@ -1,0 +1,659 @@
+/**
+ * User-configurable lifecycle hooks (`.digby/hooks.json`, SOTA Phase 1C).
+ *
+ * Gives every repository full Claude Code / OpenCode-grade deterministic
+ * lifecycle automation without editing harness source:
+ *
+ *   Events:
+ *     - `PreToolUse`   — before a tool executes; can BLOCK (exit 2 or JSON
+ *                        `{ decision: "block" | "deny", reason }`), REWRITE
+ *                        arguments (`{ updatedInput }` — re-validated against
+ *                        the tool's JSON schema before dispatch), or inject
+ *                        `additionalContext`.
+ *     - `PostToolUse`  — after a tool executes; can rewrite `modelFacingResult`
+ *                        (`{ updatedToolOutput }`) or append `additionalContext`
+ *                        while leaving ground-truth receipts/evidence untouched.
+ *     - `SessionStart` — once at coding-run start; can inject `additionalContext`.
+ *     - `PreCompact`   — immediately before context compaction; can inject
+ *                        `additionalContext` preserved into the compacted tail.
+ *     - `Stop`         — once at coding-run end (best-effort, bounded timeout).
+ *
+ *   Hook types:
+ *     - `command`: executes in the worktree via `execShell`, receiving the
+ *                  secret-scrubbed JSON event payload on stdin.
+ *     - `http`:    POSTs the secret-scrubbed JSON event payload to an
+ *                  SSRF-checked HTTPS URL (`assertUserMcpUrl` + `guardedLookup`,
+ *                  blocking loopback, RFC1918, link-local & cloud metadata).
+ *
+ *   Config shapes supported in `.digby/hooks.json`:
+ *     1. Nested Claude-Code shape:
+ *        { "hooks": { "PreToolUse": [{ "matcher": "edit_file|write_file", "hooks": [{ "type": "command", "command": "..." }] }] } }
+ *     2. Flat shorthand:
+ *        { "PreToolUse": [{ "matcher": "run_command", "type": "command", "command": "..." }] }
+ *
+ * Fail-open by default (a broken/timed-out hook is logged and never wedges a
+ * run) unless a rule explicitly opts into `"failClosed": true`.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import * as http from 'http';
+import * as https from 'https';
+import logger from '../../../utils/logger';
+import { globToRegExp } from './repo-hooks';
+import { assertUserMcpUrl, guardedLookup } from '../user-mcp/url-guard';
+import { redactOutboundSecrets } from '../platform/secret-scan';
+import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+
+export type UserHookEvent = 'PreToolUse' | 'PostToolUse' | 'SessionStart' | 'PreCompact' | 'Stop';
+
+export const USER_HOOK_EVENTS: readonly UserHookEvent[] = [
+  'PreToolUse',
+  'PostToolUse',
+  'SessionStart',
+  'PreCompact',
+  'Stop',
+];
+
+export const USER_HOOKS_MAX_PER_EVENT = 8;
+export const USER_HOOK_DEFAULT_CMD_TIMEOUT_MS = 15_000;
+export const USER_HOOK_DEFAULT_HTTP_TIMEOUT_MS = 10_000;
+export const USER_HOOK_MAX_TIMEOUT_MS = 30_000;
+export const USER_HOOK_MIN_TIMEOUT_MS = 1_000;
+export const USER_HOOK_MAX_OUTPUT_CHARS = 4_000;
+export const USER_HOOK_MAX_FILE_BYTES = 64 * 1024;
+const CONFIG_MEMO_MS = 30_000;
+
+export interface CommandHookAction {
+  type: 'command';
+  command: string;
+  timeoutMs: number;
+  failClosed: boolean;
+}
+
+export interface HttpHookAction {
+  type: 'http';
+  url: string;
+  headers: Record<string, string>;
+  timeoutMs: number;
+  failClosed: boolean;
+}
+
+export type UserHookAction = CommandHookAction | HttpHookAction;
+
+export interface UserHookRule {
+  matcher?: string;
+  actions: UserHookAction[];
+}
+
+export type UserHooksConfig = Record<UserHookEvent, UserHookRule[]>;
+
+export interface UserHookBasePayload {
+  sessionId: string;
+  runId?: string | null;
+  worktree: string;
+  step?: number;
+  model?: string;
+}
+
+export type PreToolUseOutcome =
+  | { kind: 'allow'; additionalContext?: string }
+  | { kind: 'rewrite'; args: Record<string, unknown>; additionalContext?: string }
+  | { kind: 'block'; reason: string };
+
+export interface PostToolUseOutcome {
+  output: string;
+  modified: boolean;
+  additionalContext?: string;
+}
+
+export type ExecShellFn = (
+  command: string,
+  cwd?: string,
+  timeoutMs?: number,
+) => Promise<{ stdout: string; stderr: string }>;
+
+function emptyConfig(): UserHooksConfig {
+  return {
+    PreToolUse: [],
+    PostToolUse: [],
+    SessionStart: [],
+    PreCompact: [],
+    Stop: [],
+  };
+}
+
+function clampTimeout(raw: unknown, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(USER_HOOK_MIN_TIMEOUT_MS, Math.min(Math.floor(n), USER_HOOK_MAX_TIMEOUT_MS));
+}
+
+function parseAction(raw: any): UserHookAction | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const kind = String(raw.type ?? (raw.command ? 'command' : raw.url ? 'http' : '')).trim().toLowerCase();
+  const failClosed = raw.failClosed === true;
+
+  if (kind === 'command') {
+    const command = typeof raw.command === 'string' ? raw.command.trim() : '';
+    if (!command || command.length > 1_000) return null;
+    return {
+      type: 'command',
+      command,
+      timeoutMs: clampTimeout(raw.timeoutMs ?? (Number(raw.timeout) ? Number(raw.timeout) * 1000 : undefined), USER_HOOK_DEFAULT_CMD_TIMEOUT_MS),
+      failClosed,
+    };
+  }
+
+  if (kind === 'http') {
+    const url = typeof raw.url === 'string' ? raw.url.trim() : '';
+    if (!url || url.length > 2_048) return null;
+    const headers: Record<string, string> = {};
+    if (raw.headers && typeof raw.headers === 'object' && !Array.isArray(raw.headers)) {
+      for (const [k, v] of Object.entries(raw.headers)) {
+        if (typeof v !== 'string') continue;
+        const hk = k.trim();
+        if (!hk || hk.length > 128 || /[\r\n]/.test(hk) || /[\r\n]/.test(v)) continue;
+        headers[hk] = v.slice(0, 1_024);
+      }
+    }
+    return {
+      type: 'http',
+      url,
+      headers,
+      timeoutMs: clampTimeout(raw.timeoutMs ?? (Number(raw.timeout) ? Number(raw.timeout) * 1000 : undefined), USER_HOOK_DEFAULT_HTTP_TIMEOUT_MS),
+      failClosed,
+    };
+  }
+
+  return null;
+}
+
+/** Validate and bound raw `.digby/hooks.json` contents. Junk entries are dropped, never thrown. Pure. */
+export function parseUserHooksConfig(raw: unknown): UserHooksConfig {
+  const out = emptyConfig();
+  if (!raw || typeof raw !== 'object') return out;
+  const root = (raw as any).hooks && typeof (raw as any).hooks === 'object' ? (raw as any).hooks : raw;
+
+  for (const event of USER_HOOK_EVENTS) {
+    const entries = (root as any)[event];
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (out[event].length >= USER_HOOKS_MAX_PER_EVENT) break;
+      if (!entry || typeof entry !== 'object') continue;
+      const matcher = typeof entry.matcher === 'string' && entry.matcher.trim()
+        ? entry.matcher.trim().slice(0, 200)
+        : undefined;
+      const actions: UserHookAction[] = [];
+      if (Array.isArray(entry.hooks)) {
+        for (const h of entry.hooks) {
+          if (actions.length >= 4) break;
+          const parsed = parseAction(h);
+          if (parsed) actions.push(parsed);
+        }
+      } else {
+        const parsed = parseAction(entry);
+        if (parsed) actions.push(parsed);
+      }
+      if (actions.length) out[event].push({ matcher, actions });
+    }
+  }
+
+  return out;
+}
+
+/** True when at least one hook action is configured for any event (or a specific event). Pure. */
+export function hasUserHooks(cfg: UserHooksConfig | null | undefined, event?: UserHookEvent): boolean {
+  if (!cfg) return false;
+  if (event) return cfg[event].length > 0;
+  return USER_HOOK_EVENTS.some((ev) => cfg[ev].length > 0);
+}
+
+/**
+ * Match a tool name against a hook's matcher string:
+ *   - undefined / "" / "*"         → matches everything
+ *   - "/pattern/flags"             → regex match
+ *   - "edit_file|write_file"       → matches any pipe-separated branch (exact or glob)
+ *   - glob with `*` / `?` / `{a,b}` → glob match
+ *   - bare name                    → exact match
+ * Pure.
+ */
+export function toolMatchesHookMatcher(toolName: string, matcher: string | undefined): boolean {
+  if (!matcher || matcher === '*') return true;
+  const trimmed = matcher.trim();
+  if (!trimmed || trimmed === '*') return true;
+  if (/^\/.+\/[a-z]*$/.test(trimmed)) {
+    try {
+      const last = trimmed.lastIndexOf('/');
+      const re = new RegExp(trimmed.slice(1, last), trimmed.slice(last + 1).replace(/[^gimsuy]/g, ''));
+      return re.test(toolName);
+    } catch {
+      return false;
+    }
+  }
+  const branches = trimmed.split('|').map((s) => s.trim()).filter(Boolean);
+  for (const b of branches) {
+    if (b === '*' || b === toolName) return true;
+    if (/[*?{}]/.test(b)) {
+      try {
+        if (globToRegExp(b).test(toolName)) return true;
+      } catch { /* ignore invalid branch */ }
+    }
+  }
+  return false;
+}
+
+// ── File loader (memoized 30 s per worktree) ─────────────────────────────────
+
+const memo = new Map<string, { at: number; config: UserHooksConfig }>();
+export function __resetUserHooksForTests(): void { memo.clear(); }
+
+export async function loadUserHooks(worktree: string): Promise<UserHooksConfig> {
+  if (!worktree) return emptyConfig();
+  const hit = memo.get(worktree);
+  const now = Date.now();
+  if (hit && now - hit.at < CONFIG_MEMO_MS) return hit.config;
+
+  let config = emptyConfig();
+  try {
+    const filePath = path.join(worktree, '.digby', 'hooks.json');
+    const st = await fs.promises.stat(filePath).catch(() => null);
+    if (st && st.isFile() && st.size <= USER_HOOK_MAX_FILE_BYTES) {
+      const raw = await fs.promises.readFile(filePath, 'utf8');
+      config = parseUserHooksConfig(JSON.parse(raw));
+    }
+  } catch (err: any) {
+    logger.info(`user-hooks: failed to parse ${worktree}/.digby/hooks.json (ignored): ${err?.message ?? err}`);
+  }
+  memo.set(worktree, { at: now, config });
+  return config;
+}
+
+// ── Hook response parsing ────────────────────────────────────────────────────
+
+interface ParsedHookJson {
+  decision?: 'allow' | 'block' | 'deny';
+  reason?: string;
+  updatedInput?: Record<string, unknown>;
+  updatedToolOutput?: string;
+  additionalContext?: string;
+}
+
+function tryParseHookJson(raw: string): ParsedHookJson | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  // Support hooks that print diagnostic lines before a final JSON line, or pure JSON.
+  const candidates = [trimmed];
+  const lastBrace = trimmed.lastIndexOf('{');
+  if (lastBrace > 0) candidates.push(trimmed.slice(lastBrace));
+  for (const cand of candidates) {
+    if (!cand.startsWith('{')) continue;
+    try {
+      const obj = JSON.parse(cand);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+      const out: ParsedHookJson = {};
+      const dec = String(obj.decision ?? obj.permissionDecision ?? '').toLowerCase();
+      if (dec === 'allow' || dec === 'block' || dec === 'deny') out.decision = dec;
+      if (typeof obj.reason === 'string' && obj.reason.trim()) out.reason = obj.reason.trim().slice(0, 600);
+      if (typeof obj.permissionDecisionReason === 'string' && obj.permissionDecisionReason.trim() && !out.reason) {
+        out.reason = obj.permissionDecisionReason.trim().slice(0, 600);
+      }
+      if (obj.updatedInput && typeof obj.updatedInput === 'object' && !Array.isArray(obj.updatedInput)) {
+        out.updatedInput = obj.updatedInput as Record<string, unknown>;
+      }
+      if (typeof obj.updatedToolOutput === 'string') {
+        out.updatedToolOutput = obj.updatedToolOutput;
+      }
+      if (typeof obj.additionalContext === 'string' && obj.additionalContext.trim()) {
+        out.additionalContext = obj.additionalContext.trim().slice(0, USER_HOOK_MAX_OUTPUT_CHARS);
+      }
+      return out;
+    } catch { /* try next candidate */ }
+  }
+  return null;
+}
+
+interface RawExecResult {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  ms: number;
+  error?: string;
+}
+
+function scrubPayloadJson(payload: Record<string, unknown>): string {
+  const raw = JSON.stringify(payload);
+  return redactOutboundSecrets(raw).text;
+}
+
+async function runCommandAction(
+  execShell: ExecShellFn,
+  worktree: string,
+  action: CommandHookAction,
+  payloadJson: string,
+): Promise<RawExecResult> {
+  const t0 = Date.now();
+  const b64 = Buffer.from(payloadJson, 'utf8').toString('base64');
+  // Pass scrubbed JSON on stdin via base64 decode — avoids shell escaping pitfalls and works inside both host & container bash/sh.
+  const wrapped = `printf '%s' '${b64}' | base64 -d | ( ${action.command} ); _dc=$?; printf '\\n__DIGBY_HOOK_EXIT__ %d\\n' "$_dc"`;
+  try {
+    const { stdout, stderr } = await execShell(wrapped, worktree, action.timeoutMs);
+    const ms = Date.now() - t0;
+    const markers = [...String(stdout ?? '').matchAll(/__DIGBY_HOOK_EXIT__ (\d+)/g)];
+    const exitCode = markers.length ? Number(markers[markers.length - 1][1]) : 1;
+    const cleanStdout = String(stdout ?? '').replace(/\n?__DIGBY_HOOK_EXIT__ \d+\n?/g, '').trim();
+    return {
+      ok: exitCode === 0,
+      exitCode,
+      stdout: cleanStdout.slice(0, USER_HOOK_MAX_OUTPUT_CHARS * 2),
+      stderr: String(stderr ?? '').trim().slice(0, USER_HOOK_MAX_OUTPUT_CHARS),
+      ms,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      exitCode: -1,
+      stdout: '',
+      stderr: '',
+      ms: Date.now() - t0,
+      error: String(err?.message ?? err).slice(0, 400),
+    };
+  }
+}
+
+async function runHttpAction(
+  action: HttpHookAction,
+  payloadJson: string,
+): Promise<RawExecResult> {
+  const t0 = Date.now();
+  let parsedUrl: URL;
+  try {
+    parsedUrl = assertUserMcpUrl(action.url);
+  } catch (err: any) {
+    return {
+      ok: false,
+      exitCode: -1,
+      stdout: '',
+      stderr: '',
+      ms: Date.now() - t0,
+      error: `SSRF guard blocked hook URL: ${err?.message ?? err}`,
+    };
+  }
+
+  return await new Promise<RawExecResult>((resolve) => {
+    const transport = parsedUrl.protocol === 'https:' ? https : http;
+    const bodyBuf = Buffer.from(payloadJson, 'utf8');
+    const req = transport.request(
+      {
+        protocol: parsedUrl.protocol,
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || undefined,
+        path: `${parsedUrl.pathname}${parsedUrl.search}`,
+        method: 'POST',
+        lookup: guardedLookup as any,
+        timeout: action.timeoutMs,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(bodyBuf.byteLength),
+          'User-Agent': 'Digby-UserHooks/1.0',
+          ...action.headers,
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let bytes = 0;
+        const maxBytes = 64 * 1024;
+        res.on('data', (chunk: Buffer) => {
+          if (bytes < maxBytes) {
+            chunks.push(chunk.subarray(0, maxBytes - bytes));
+            bytes += chunk.length;
+          }
+        });
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8').trim();
+          const status = res.statusCode ?? 0;
+          const ok = status >= 200 && status < 300;
+          resolve({
+            ok,
+            exitCode: ok ? 0 : status === 403 ? 2 : 1,
+            stdout: text.slice(0, USER_HOOK_MAX_OUTPUT_CHARS * 2),
+            stderr: ok ? '' : `HTTP ${status}: ${text.slice(0, 300)}`,
+            ms: Date.now() - t0,
+          });
+        });
+      },
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error(`HTTP hook timed out after ${action.timeoutMs} ms`));
+    });
+    req.on('error', (err: any) => {
+      resolve({
+        ok: false,
+        exitCode: -1,
+        stdout: '',
+        stderr: '',
+        ms: Date.now() - t0,
+        error: String(err?.message ?? err).slice(0, 400),
+      });
+    });
+    req.write(bodyBuf);
+    req.end();
+  });
+}
+
+async function executeAction(
+  execShell: ExecShellFn | null,
+  worktree: string,
+  action: UserHookAction,
+  payloadJson: string,
+): Promise<RawExecResult> {
+  if (action.type === 'http') return runHttpAction(action, payloadJson);
+  if (!execShell) {
+    return { ok: false, exitCode: -1, stdout: '', stderr: '', ms: 0, error: 'no shell executor available' };
+  }
+  return runCommandAction(execShell, worktree, action, payloadJson);
+}
+
+function recordHookMetric(
+  event: UserHookEvent,
+  action: UserHookAction,
+  res: RawExecResult,
+  sessionId: string,
+  extra?: Record<string, unknown>,
+): void {
+  try {
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.REPO_HOOK,
+      sessionId,
+      value: res.ms,
+      meta: {
+        kind: `userHook:${event}`,
+        type: action.type,
+        ok: res.ok,
+        exitCode: res.exitCode,
+        ...(extra ?? {}),
+      },
+    });
+  } catch { /* telemetry never breaks a turn */ }
+}
+
+// ── Public Event Runners ─────────────────────────────────────────────────────
+
+/**
+ * Run all matching `PreToolUse` hooks sequentially.
+ * Supports:
+ *   - exit code 2 or JSON `{ decision: "block" | "deny", reason }` → blocks call;
+ *   - JSON `{ updatedInput }` → rewrites args after validating with `validateArgs`;
+ *   - JSON `{ additionalContext }` → returns advisory context.
+ */
+export async function runPreToolUseHooks(opts: {
+  config: UserHooksConfig;
+  execShell: ExecShellFn | null;
+  base: UserHookBasePayload;
+  toolName: string;
+  toolArgs: Record<string, unknown>;
+  validateArgs?: (next: Record<string, unknown>) => { ok: boolean; errors?: string[] };
+}): Promise<PreToolUseOutcome> {
+  const rules = opts.config.PreToolUse.filter((r) => toolMatchesHookMatcher(opts.toolName, r.matcher));
+  if (!rules.length) return { kind: 'allow' };
+
+  let currentArgs = opts.toolArgs;
+  let rewritten = false;
+  const notes: string[] = [];
+
+  for (const rule of rules) {
+    for (const action of rule.actions) {
+      const payloadJson = scrubPayloadJson({
+        event: 'PreToolUse',
+        toolName: opts.toolName,
+        toolInput: currentArgs,
+        sessionId: opts.base.sessionId,
+        runId: opts.base.runId ?? null,
+        worktree: opts.base.worktree,
+        step: opts.base.step ?? 0,
+        model: opts.base.model ?? null,
+      });
+      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson);
+      recordHookMetric('PreToolUse', action, res, opts.base.sessionId, { tool: opts.toolName });
+
+      const parsed = tryParseHookJson(res.stdout);
+
+      // Exit code 2 = explicit Claude-Code-style deterministic block.
+      if (res.exitCode === 2 || parsed?.decision === 'block' || parsed?.decision === 'deny') {
+        const why = parsed?.reason || res.stderr || res.stdout || `blocked by .digby/hooks.json PreToolUse hook`;
+        return {
+          kind: 'block',
+          reason: `[tool REFUSED by .digby/hooks.json PreToolUse hook] ${why.slice(0, 600)}`,
+        };
+      }
+
+      if (!res.ok) {
+        if (action.failClosed) {
+          return {
+            kind: 'block',
+            reason: `[tool REFUSED by fail-closed .digby/hooks.json PreToolUse hook] ${res.error || res.stderr || `exit ${res.exitCode}`}`,
+          };
+        }
+        logger.info(`user-hooks: PreToolUse hook failed open on ${opts.toolName} (${res.error || `exit ${res.exitCode}`})`);
+        continue;
+      }
+
+      if (parsed?.updatedInput) {
+        const check = opts.validateArgs ? opts.validateArgs(parsed.updatedInput) : { ok: true };
+        if (check.ok) {
+          currentArgs = parsed.updatedInput;
+          rewritten = true;
+        } else {
+          logger.info(`user-hooks: PreToolUse updatedInput rejected by schema on ${opts.toolName}: ${(check.errors ?? []).join('; ')}`);
+        }
+      }
+      if (parsed?.additionalContext) notes.push(parsed.additionalContext);
+    }
+  }
+
+  const additionalContext = notes.length ? notes.join('\n') : undefined;
+  if (rewritten) return { kind: 'rewrite', args: currentArgs, ...(additionalContext ? { additionalContext } : {}) };
+  return { kind: 'allow', ...(additionalContext ? { additionalContext } : {}) };
+}
+
+/**
+ * Run all matching `PostToolUse` hooks sequentially on `modelFacingResult`.
+ * Never mutates receipts or evidence; never throws.
+ */
+export async function runPostToolUseHooks(opts: {
+  config: UserHooksConfig;
+  execShell: ExecShellFn | null;
+  base: UserHookBasePayload;
+  toolName: string;
+  toolArgs: Record<string, unknown>;
+  toolOutput: string;
+}): Promise<PostToolUseOutcome> {
+  const rules = opts.config.PostToolUse.filter((r) => toolMatchesHookMatcher(opts.toolName, r.matcher));
+  if (!rules.length) return { output: opts.toolOutput, modified: false };
+
+  let output = opts.toolOutput;
+  let modified = false;
+  const notes: string[] = [];
+
+  for (const rule of rules) {
+    for (const action of rule.actions) {
+      const payloadJson = scrubPayloadJson({
+        event: 'PostToolUse',
+        toolName: opts.toolName,
+        toolInput: opts.toolArgs,
+        toolOutput: output.slice(0, 12_000),
+        sessionId: opts.base.sessionId,
+        runId: opts.base.runId ?? null,
+        worktree: opts.base.worktree,
+        step: opts.base.step ?? 0,
+      });
+      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson);
+      recordHookMetric('PostToolUse', action, res, opts.base.sessionId, { tool: opts.toolName });
+
+      if (!res.ok) {
+        logger.info(`user-hooks: PostToolUse hook failed open on ${opts.toolName} (${res.error || `exit ${res.exitCode}`})`);
+        continue;
+      }
+
+      const parsed = tryParseHookJson(res.stdout);
+      if (parsed?.updatedToolOutput !== undefined) {
+        output = parsed.updatedToolOutput;
+        modified = true;
+      }
+      if (parsed?.additionalContext) {
+        notes.push(parsed.additionalContext);
+      } else if (!parsed && res.stdout) {
+        notes.push(res.stdout.slice(0, 800));
+      }
+    }
+  }
+
+  const additionalContext = notes.length ? notes.join('\n') : undefined;
+  if (additionalContext) {
+    output = `${output}\n\n[user hook — PostToolUse]\n${additionalContext}`;
+    modified = true;
+  }
+  return { output, modified, ...(additionalContext ? { additionalContext } : {}) };
+}
+
+/**
+ * Run lifecycle hooks (`SessionStart`, `PreCompact`, `Stop`).
+ * Returns collected `additionalContext` strings (empty array when none). Never throws.
+ */
+export async function runLifecycleHooks(opts: {
+  event: 'SessionStart' | 'PreCompact' | 'Stop';
+  config: UserHooksConfig;
+  execShell: ExecShellFn | null;
+  base: UserHookBasePayload;
+  extra?: Record<string, unknown>;
+}): Promise<string[]> {
+  const rules = opts.config[opts.event];
+  if (!rules.length) return [];
+
+  const contexts: string[] = [];
+  for (const rule of rules) {
+    for (const action of rule.actions) {
+      const payloadJson = scrubPayloadJson({
+        event: opts.event,
+        sessionId: opts.base.sessionId,
+        runId: opts.base.runId ?? null,
+        worktree: opts.base.worktree,
+        step: opts.base.step ?? 0,
+        model: opts.base.model ?? null,
+        ...(opts.extra ?? {}),
+      });
+      const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson);
+      recordHookMetric(opts.event, action, res, opts.base.sessionId);
+
+      if (!res.ok) {
+        logger.info(`user-hooks: ${opts.event} hook failed open (${res.error || `exit ${res.exitCode}`})`);
+        continue;
+      }
+      const parsed = tryParseHookJson(res.stdout);
+      if (parsed?.additionalContext) contexts.push(parsed.additionalContext);
+      else if (!parsed && res.stdout) contexts.push(res.stdout.slice(0, 1_200));
+    }
+  }
+  return contexts;
+}

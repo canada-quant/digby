@@ -28,7 +28,7 @@ import logger from '../../../utils/logger';
 import { isSelfHostedModelHost } from '../../../config/model-profile';
 import { bindTracePrivacy } from '../../../utils/run-telemetry-context';
 import { searchWorkFiles, type WorkSearchHit } from './retrieval';
-import { WORK_SYNC_LIMITS, isProvider, workSyncAvailable } from './work-sync-config';
+import { WORK_SYNC_LIMITS, isProvider, providerDisplayName, workSyncAvailable } from './work-sync-config';
 import { isWorkFilesToolName } from './work-files-tool-schema';
 
 export interface WorkFilesToolContext {
@@ -127,7 +127,7 @@ function day(d: Date | null): string {
 }
 
 function where(h: WorkSearchHit): string {
-  const app = h.provider === 'google' ? 'Google Drive' : /sharepoint\.com/i.test(h.webUrl ?? '') ? 'SharePoint' : 'OneDrive';
+  const app = providerDisplayName(h.provider, h.webUrl);
   return [app, h.sourceKind === 'org' ? h.sourceName : 'your files', h.path ? h.path.replace(/\/[^/]*$/, '') || '/' : ''].filter(Boolean).join(' · ');
 }
 

@@ -97,7 +97,7 @@ describe('shell bootstrap — a hang is VISIBLE, never a silent blank (2026-10-0
 
   it('a failed FIRST navigation shows the error state (NavigationCompleted wired)', () => {
     expect(MAIN).toContain('core.NavigationCompleted += OnNavigationCompleted');
-    expect(MAIN).toContain("Digby couldn't reach digby.ai");
+    expect(MAIN).toContain("Digby couldn't reach {ServerConfig.Host}");
     // and the first SUCCESSFUL navigation dismisses the panel
     expect(MAIN).toContain('_startupPanel.Dismiss()');
   });

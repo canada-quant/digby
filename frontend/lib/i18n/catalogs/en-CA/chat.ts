@@ -222,6 +222,15 @@ const chat = {
   canvasPinCapReached: 'You already have {max} live panels pinned. Unpin one on Home to add another.',
   canvasPinFailed: 'Could not pin this file as a live panel right now.',
   canvasPinDismiss: 'Dismiss',
+
+  // SOTA Phase 4A/4B — Non-destructive in-chat branch switcher & Canvas revision history
+  branchPrevVersion: 'Previous response version',
+  branchNextVersion: 'Next response version',
+  branchSwitchFailed: 'Could not switch response versions right now.',
+  canvasHistory: 'Version history',
+  canvasHistoryEmpty: 'No saved revisions yet.',
+  canvasRestored: 'Restored version {version}',
+  canvasRestoreFailed: 'Could not restore that version.',
 } as const;
 
 export default chat;

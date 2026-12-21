@@ -9,7 +9,7 @@ namespace Digby.Shell;
 // .dmg through its in-app downloader). Feed failure is silent, like macOS.
 internal static class UpdateCheck
 {
-    private const string FeedUrl = "https://digby.ai/windows-latest.json";
+    private static string FeedUrl => ServerConfig.UpdateFeedUrl;
 
     public sealed class FeedInfo
     {

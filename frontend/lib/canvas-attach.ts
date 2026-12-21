@@ -38,7 +38,7 @@ export function attachCanvasesToMessages<C extends AttachableCanvas>(
 export interface UpsertableCanvas {
   id: string;
   title: string;
-  type: 'document' | 'code' | 'html' | 'mermaid';
+  type: 'document' | 'code' | 'html' | 'react' | 'mermaid';
   language?: string | null;
   content: string;
   version: number;

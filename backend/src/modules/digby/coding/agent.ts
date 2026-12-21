@@ -78,6 +78,10 @@ import { registerRunToolSchemas } from './run-tools-registry';
 // core + tool GROUPS loaded on demand through list_tool_groups / load_tools
 // whenever a provider's tool cap binds (or TOOL_GROUPS_ALWAYS=1). Pure leaf.
 import {
+  loadUserHooks, hasUserHooks, runPreToolUseHooks, runPostToolUseHooks, runLifecycleHooks,
+  type UserHooksConfig,
+} from './user-hooks';
+import {
   ToolGroupSession, toolGroupsDisabled, toolGroupsAlways, initialToolGroups, toolGroupsSystemNote, toolGroupsProgressLine,
   LIST_TOOL_GROUPS_TOOL, LOAD_TOOLS_TOOL, LIST_TOOL_GROUPS_SCHEMA, LOAD_TOOLS_SCHEMA, TOOL_GROUP_META_TOOLS,
   laneOnlyToolHintDisabled, laneOnlyToolHint, laneOnlyToolsInQuery, type ToolGroupId,
@@ -2653,6 +2657,13 @@ async function agentLoopBody(
     if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: team identity — ${tools.length} of ${before} tools`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
+  let userHooks: UserHooksConfig | null = null;
+  if (!opts.role && profile.kind === 'coding' && input.worktree) {
+    try {
+      const loadedHooks = await loadUserHooks(input.worktree);
+      if (hasUserHooks(loadedHooks)) userHooks = loadedHooks;
+    } catch { userHooks = null; }
+  }
   // What a hook is told about the run (a fresh object per call; `step`, the seat
   // and the live permission mode move). Every call happens inside the loop,
   // after `ctx` below exists; the mode is the narrow-only effective value the
@@ -4633,6 +4644,26 @@ async function agentLoopBody(
     return (await worktreeDiffHash()) !== lastContinueDiffHash;
   };
 
+  const userHookBase = (stepNum: number) => ({
+    sessionId: input.sessionId,
+    runId: input.runId ?? null,
+    worktree: input.worktree,
+    step: stepNum,
+    model: provider.model,
+  });
+  const userHookExecShell = profile.kind === 'coding' && input.worktree ? ctx.execShell : null;
+  if (userHooks && hasUserHooks(userHooks, 'SessionStart')) {
+    const startCtxs = await runLifecycleHooks({
+      event: 'SessionStart',
+      config: userHooks,
+      execShell: userHookExecShell,
+      base: userHookBase(step),
+    }).catch(() => []);
+    if (startCtxs.length) {
+      messages.push({ role: 'user', content: `[user hook — SessionStart]\n${startCtxs.join('\n\n')}` });
+    }
+  }
+
   while (!done) {
     for (; step < stepBudget; step++) {
       editCheckpoints?.setStep(step);
@@ -4846,6 +4877,18 @@ async function agentLoopBody(
               } catch { /* telemetry never breaks a turn */ }
             }
             return null;
+          }
+          if (userHooks && hasUserHooks(userHooks, 'PreCompact')) {
+            const preCtxs = await runLifecycleHooks({
+              event: 'PreCompact',
+              config: userHooks,
+              execShell: userHookExecShell,
+              base: userHookBase(step),
+              extra: { messageCount: messages.length, chars: messagesChars(messages) },
+            }).catch(() => []);
+            if (preCtxs.length) {
+              messages.push({ role: 'user', content: `[user hook — PreCompact]\n${preCtxs.join('\n\n')}` });
+            }
           }
           return compactMessages(messages, input.sessionId);
         })();
@@ -5082,8 +5125,9 @@ async function agentLoopBody(
           }
         }
       }
+      const largeMcpCatalog = !!userMcp && userMcp.toolCount > 24;
       const groupsActive = !lastStep && !toolGroupsDisabled()
-        && (toolGroupsAlways() || !!chatDiet?.acts || !!toolGroupsForcedBySize || (toolLimit !== undefined && toolsAvail.length + TOOL_GROUP_META_TOOLS.length > toolLimit));
+        && (toolGroupsAlways() || !!chatDiet?.acts || !!toolGroupsForcedBySize || largeMcpCatalog || (toolLimit !== undefined && toolsAvail.length + TOOL_GROUP_META_TOOLS.length > toolLimit));
       let toolsForTurn: typeof tools;
       let toolsForModel: typeof tools;
       let trimNotePushed = false;
@@ -5094,14 +5138,29 @@ async function agentLoopBody(
         const names = toolsForTurn.map((t) => t?.function?.name as string).filter(Boolean);
         if (!toolGroups) {
           toolGroups = new ToolGroupSession(names, toolLimit);
+          toolGroups.setToolSchemas(toolsForTurn);
           // Preload: deterministic keyword → group hints from the run's own
           // prompt material (user turns of history + the message + the
           // scheduler notice), then the lane's habitual groups. The legacy
           // account / triage flags are folded into the session from here on.
           const promptText = toolGroupsPromptText(input);
-          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills, plugins: !!runPlugins?.tools })) toolGroups.load(g);
-          // User MCP servers (ticket e294f9a4): a prompt naming one of the user's servers preloads their tools.
-          if (userMcp?.toolCount && textMentionsUserMcpServer(promptText, userMcp.serverHints)) toolGroups.load('connector_mcp');
+          for (const g of initialToolGroups({ text: promptText, knownTools: names, chatLane: profile.kind !== 'coding', triage: runMentionsTicketWork(input), supervisor: !!profile.supervisorTools, skills: !!runSkills, plugins: !!runPlugins?.tools })) {
+            if (g === 'connector_mcp' && largeMcpCatalog) continue;
+            toolGroups.load(g);
+          }
+          if (userMcp?.toolCount) {
+            const matchedSlugs = (userMcp.offeredServers ?? [])
+              .filter((srv) => (
+                (srv.name.length >= 3 && new RegExp(`\\b${srv.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(promptText))
+                || (srv.slug.length >= 3 && new RegExp(`\\b${srv.slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(promptText))
+              ))
+              .map((srv) => srv.slug);
+            if (matchedSlugs.length > 0) {
+              for (const slug of matchedSlugs) toolGroups.load('connector_mcp', { server: slug });
+            } else if (!largeMcpCatalog && textMentionsUserMcpServer(promptText, userMcp.serverHints)) {
+              toolGroups.load('connector_mcp');
+            }
+          }
           // build 2026-10-08 A2-2: a human chat turn also preloads the non-core tools those turns call most.
           if (chatDiet) toolGroups.loadTools(CHAT_PRELOAD_TOOLS);
           // build 2026-10-08 A2b: an ACTING lane set replaces that starting view with the turn plan's lane view.
@@ -5109,6 +5168,7 @@ async function agentLoopBody(
           logger.info(`coding agent [${agentLabel}]: progressive tool disclosure on — ${toolGroups.visibleCount()}/${toolLimit ?? '∞'} tools in view (core ${toolGroups.coreCount()} + ${toolGroups.loadedGroups().join(', ') || 'no groups'}; cap source ${limitDetail.source}; ${toolsForTurn.length} total)`);
         } else {
           toolGroups.setTools(names);
+          toolGroups.setToolSchemas(toolsForTurn);
           toolGroups.setCap(toolLimit);
         }
         toolsForModel = toolGroups.visible(toolsForTurn);
@@ -7075,6 +7135,7 @@ async function agentLoopBody(
       // beforeToolCall hook ⇒ this block does nothing.
       const pluginDenials = new Map<string, string>();
       const pluginRewrites = new Map<string, string[]>();
+      const userHookNotes = new Map<string, string>();
       if (pluginHooks?.has('beforeToolCall')) {
         for (const tc of dispatchCalls) {
           if (PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name)) continue;
@@ -7088,6 +7149,34 @@ async function agentLoopBody(
           } else if (decision.kind === 'rewrite') {
             tc.arguments = JSON.stringify(decision.args);
             pluginRewrites.set(tc.id, decision.plugins);
+          }
+        }
+      }
+      if (userHooks && hasUserHooks(userHooks, 'PreToolUse')) {
+        for (const tc of dispatchCalls) {
+          if (PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name) || pluginDenials.has(tc.id)) continue;
+          const parsedCallArgs = parseToolArguments(tc.arguments);
+          if (!parsedCallArgs.ok) continue;
+          const schema = tools.find((t) => t?.function?.name === tc.name)?.function?.parameters;
+          const outcome = await runPreToolUseHooks({
+            config: userHooks,
+            execShell: userHookExecShell,
+            base: userHookBase(step),
+            toolName: tc.name,
+            toolArgs: parsedCallArgs.args,
+            validateArgs: (next) => {
+              const err = validateToolArgs(schema, next);
+              return err ? { ok: false, errors: [err] } : { ok: true };
+            },
+          });
+          if (outcome.kind === 'block') {
+            pluginDenials.set(tc.id, outcome.reason);
+            emit('progress', { message: `.digby/hooks.json PreToolUse blocked ${modelToolName(tc.name)}`, stage: 'hooks' });
+          } else if (outcome.kind === 'rewrite') {
+            tc.arguments = JSON.stringify(outcome.args);
+            if (outcome.additionalContext) userHookNotes.set(tc.id, outcome.additionalContext);
+          } else if (outcome.additionalContext) {
+            userHookNotes.set(tc.id, outcome.additionalContext);
           }
         }
       }
@@ -7298,7 +7387,8 @@ async function agentLoopBody(
           } else {
             const group = String(argsPreview?.group || '').trim();
             const query = String(argsPreview?.query || '').trim();
-            const r = group ? toolGroups.load(group) : toolGroups.loadQuery(query);
+            const server = typeof argsPreview?.server === 'string' && argsPreview.server.trim() ? argsPreview.server.trim() : undefined;
+            const r = group ? toolGroups.load(group, server ? { server } : undefined) : toolGroups.loadQuery(query, server ? { server } : undefined);
             // audit 2026-10-06 T5-7: a query naming a coding-lane tool this profile lacks says where it lives.
             const laneOnlyHits = !r.ok && laneOnlyAbsent.size ? laneOnlyToolsInQuery(`${group} ${query}`, laneOnlyAbsent) : [];
             const laneOnlyNote = laneOnlyHits.length ? ` ${laneOnlyToolHint(laneOnlyHits.map(modelToolName).join(' / '))}.` : '';
@@ -7851,6 +7941,22 @@ async function agentLoopBody(
           if (pluginHooks.has('afterToolCall')) {
             const callArgs: Record<string, unknown> = argsPreview && typeof argsPreview === 'object' && !Array.isArray(argsPreview) ? argsPreview : {};
             modelFacingResult = await pluginHooks.afterToolCall(pluginHookBase(step), { id: tc.id, name: tc.name, args: callArgs }, modelFacingResult);
+          }
+        }
+        if (userHooks && !PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name)) {
+          const preNote = userHookNotes.get(tc.id);
+          if (preNote) modelFacingResult = `[user hook — PreToolUse]\n${preNote}\n\n${modelFacingResult}`;
+          if (hasUserHooks(userHooks, 'PostToolUse') && pluginDenials.get(tc.id) === undefined) {
+            const callArgs: Record<string, unknown> = argsPreview && typeof argsPreview === 'object' && !Array.isArray(argsPreview) ? argsPreview : {};
+            const postOutcome = await runPostToolUseHooks({
+              config: userHooks,
+              execShell: userHookExecShell,
+              base: userHookBase(step),
+              toolName: tc.name,
+              toolArgs: callArgs,
+              toolOutput: modelFacingResult,
+            }).catch(() => ({ output: modelFacingResult, modified: false }));
+            if (postOutcome.modified) modelFacingResult = postOutcome.output;
           }
         }
         messages.push({ role: 'tool', tool_call_id: tc.id, content: modelFacingResult });
@@ -9517,6 +9623,16 @@ async function agentLoopBody(
           },
       });
     } catch { /* telemetry never breaks the run */ }
+  }
+
+  if (userHooks && hasUserHooks(userHooks, 'Stop')) {
+    await runLifecycleHooks({
+      event: 'Stop',
+      config: userHooks,
+      execShell: userHookExecShell,
+      base: userHookBase(step),
+      extra: { stepsUsed: step, modelErrored, cancelled: input.isCancelled?.() === true },
+    }).catch(() => []);
   }
 
   return {

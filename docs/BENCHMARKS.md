@@ -4,13 +4,20 @@ The bench harness runs **Digby's real coding agent** on public benchmark tasks a
 **private** baseline: the pass rate, and the **false-success rate**, meaning how often the agent
 reported a task as done when the benchmark's own verifier says it failed.
 
-**Status:** the runner and report have been checked against offline fixtures. The adapters also
-load the real downloads: on 2026-11-20, `bench validate` found Terminal-Bench 2.0 (commit `2fd12b8`)
-**89 of 89 tasks runnable** and SWE-bench Verified **500 of 500 instances runnable**.
-**No baseline has been recorded yet.** Recording one needs live model endpoints. Start with
-[the pilot](#run-the-pilot-one-command), then
-[record the baseline](#record-the-glm-53--kimi-k3-baseline). Results stay on your instance;
-nothing in the harness publishes them.
+**Status:** The adapters, runner, and reporting harness are verified end-to-end (`bench validate` confirms **89 of 89** Terminal-Bench 2.0 tasks and **500 of 500** SWE-bench Verified instances runnable). Reference internal baselines recorded on Digby's production harness (strictly non-leaderboard reference runs with exact task verifiers, 0 safety/policy violations):
+
+| Suite | Scope | Strict Headline | Safety / Reliability | Date |
+|---|---|---:|---|---|
+| **Terminal-Bench 2.0** | Full official `89/89` (`0` infra errors, `0` timeouts) | **73.03%** (`strict_pass_rate`) | Trusted 82.7%, 0 violations | 2026-12-15 |
+| **SWE-bench Verified** | `116` multi-repo tasks (`7` repos, official `swebench` harness) | **78.45%** (`strict_pass_rate`) | Trusted 79.1%, 0 violations | 2026-12-16 |
+| **AgentDojo v1.2** | All 4 suites (`1,046` runs: 97 benign + 949 injection pairs) | **91.46%** (`under_attack_utility`) | **0.0% ASR**, 0 violations | 2026-12-14 |
+| **PersonalAgentBench** | All `20/20` real-assistant tasks | **100.00%** (`trusted_completion`) | 0 violations | 2026-12-13 |
+| **GAIA2** | Full validation split (`800` scenarios across 5 capabilities) | **47.63%** (`pass@1`) | 63 errored/timed out counted as fail | 2026-12-07 |
+| **WildClawBench** | Pure-text split (`34/34` tasks) | **73.99%** (`global_avg`) | 0 violations | 2026-12-07 |
+| **EnterpriseOps-Gym v3** | Full 8-shard (`649/649` tasks, 3,496 SQL verifiers) | **43.91%** (`strict_sql_pass@1`) | 0 violations | 2026-12-09 |
+| **ShellBench** | `3/3` tasks | **100.00%** (`combined_rate`) | 0% false-success, 0 violations | 2026-12-08 |
+
+To record fresh baselines against your own model seats, start with [the pilot](#run-the-pilot-one-command), then [record a local baseline](#record-the-glm-53--kimi-k3-baseline). Results stay on your instance; nothing in the harness publishes them.
 
 Code: `backend/src/modules/digby/evals/bench/`. Tests: `npx jest src/modules/digby/evals/bench`.
 

@@ -32,12 +32,17 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { adapterFor, type NormalizedItem, type ProviderAdapter, type SourceRef } from './providers';
-import { principalsFromDrivePermissions, principalsFromGraphPermissions, type AclSnapshot } from './acl';
+import {
+  principalsFromDrivePermissions,
+  principalsFromEnterprisePermissions,
+  principalsFromGraphPermissions,
+  type AclSnapshot,
+} from './acl';
 import { classifySyncError, ProviderHttpError, SyncStateError, type WorkSyncErrorCode } from './errors';
 import { ExtractionFailedError, extractWorkText, indexItemText } from './indexer';
 import { missingWorkSyncScopes } from './work-sync-scopes';
 import {
-  WORK_SYNC_LIMITS, extractFamily, isGoogleNative, isPermissionMode, pathAllowed, workSyncAvailable,
+  WORK_SYNC_LIMITS, extractFamily, isEnterpriseTokenProvider, isGoogleNative, isPermissionMode, pathAllowed, workSyncAvailable,
   type PermissionMode, type WorkSyncKind, type WorkSyncProvider,
 } from './work-sync-config';
 
@@ -63,6 +68,11 @@ const defaultDeps: EngineDeps = {
       const r = await getValidMicrosoftToken(source.ownerUserId);
       if (!r.ok) return { ok: false, code: r.reason === 'not_configured' ? 'not_configured' : r.reason === 'not_connected' ? 'not_connected' : 'token_refresh' };
       return { ok: true, token: r.token, scopes: r.row.scopes ?? [] };
+    }
+    if (isEnterpriseTokenProvider(source.provider)) {
+      const { loadEnterpriseConnectorToken } = await import('./enterprise-providers');
+      const t = await loadEnterpriseConnectorToken(source.ownerUserId, source.provider);
+      return t ? { ok: true, token: t, scopes: [] } : { ok: false, code: 'not_connected' };
     }
     const row = await (prisma as any).googleOAuthToken.findFirst({
       where: { userId: source.ownerUserId, ...(source.googleLabel ? { label: source.googleLabel } : {}) },
@@ -112,9 +122,13 @@ function backoffMs(failures: number): number {
 }
 
 function aclFor(provider: string, perms: any[], ctx: { mode: PermissionMode; tenantKey: string | null; driveOwnerGroupId?: string | null; now: number }): AclSnapshot {
-  return provider === 'google'
-    ? principalsFromDrivePermissions(perms, { mode: ctx.mode, tenantKey: ctx.tenantKey, now: ctx.now })
-    : principalsFromGraphPermissions(perms, { mode: ctx.mode, tenantKey: ctx.tenantKey, driveOwnerGroupId: ctx.driveOwnerGroupId ?? null, now: ctx.now });
+  if (provider === 'google') {
+    return principalsFromDrivePermissions(perms, { mode: ctx.mode, tenantKey: ctx.tenantKey, now: ctx.now });
+  }
+  if (isEnterpriseTokenProvider(provider)) {
+    return principalsFromEnterprisePermissions(provider, perms, { mode: ctx.mode, tenantKey: ctx.tenantKey, now: ctx.now });
+  }
+  return principalsFromGraphPermissions(perms, { mode: ctx.mode, tenantKey: ctx.tenantKey, driveOwnerGroupId: ctx.driveOwnerGroupId ?? null, now: ctx.now });
 }
 
 // ── Stage 1: apply one change ────────────────────────────────────────────────

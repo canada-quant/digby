@@ -5,6 +5,9 @@
  */
 
 import { parseArgs } from 'node:util';
+import { SANDBOX_MODES, type SandboxMode } from './local/sandbox';
+
+export type { SandboxMode };
 
 export type PermissionMode = 'auto' | 'plan' | 'ask';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'plan', 'ask'];
@@ -37,6 +40,10 @@ export interface CodeOptions extends GlobalFlags {
   deny: string[];
   noDefaultDeny: boolean;
   opTimeoutSec?: number;
+  /** Kernel OS sandbox mode for local commands (`auto` | `on` | `off`). */
+  sandbox?: SandboxMode;
+  /** Explicitly trust repo-supplied `.digby/hooks.json` in the local checkout (default `false`). */
+  trustProjectHooks?: boolean;
   /** Skip the start-of-session confirmation (required for --local without a TTY). */
   yes: boolean;
 }
@@ -48,7 +55,8 @@ export type Command =
   | ({ kind: 'logout' } & GlobalFlags)
   | ({ kind: 'status' } & GlobalFlags)
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
-  | ({ kind: 'code' } & CodeOptions);
+  | ({ kind: 'code' } & CodeOptions)
+  | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
 
 const GLOBAL_OPTIONS = {
   json: { type: 'boolean' },
@@ -70,6 +78,8 @@ const CODE_OPTIONS = {
   deny: { type: 'string', multiple: true },
   'no-default-deny': { type: 'boolean' },
   'op-timeout': { type: 'string' },
+  sandbox: { type: 'string' },
+  'trust-hooks': { type: 'boolean' },
   yes: { type: 'boolean', short: 'y' },
 } as const;
 
@@ -128,6 +138,12 @@ function parseMode(v: unknown): PermissionMode | undefined {
   throw new UsageError(`--mode must be one of ${PERMISSION_MODES.join(', ')}`);
 }
 
+function parseSandbox(v: unknown): SandboxMode | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v === 'string' && (SANDBOX_MODES as readonly string[]).includes(v)) return v as SandboxMode;
+  throw new UsageError(`--sandbox must be one of ${SANDBOX_MODES.join(', ')}`);
+}
+
 function parseCode(rest: string[], extra: Partial<CodeOptions> = {}): Command {
   const pre = extractLocal(rest);
   const { values: v, positionals } = parse(pre.args, CODE_OPTIONS);
@@ -158,6 +174,8 @@ function parseCode(rest: string[], extra: Partial<CodeOptions> = {}): Command {
     deny: (v.deny as string[] | undefined) ?? [],
     noDefaultDeny: v['no-default-deny'] === true,
     ...(opTimeoutSec ? { opTimeoutSec } : {}),
+    ...(v.sandbox !== undefined ? { sandbox: parseSandbox(v.sandbox) } : {}),
+    ...(v['trust-hooks'] === true ? { trustProjectHooks: true } : {}),
     yes: v.yes === true,
     ...extra,
   };
@@ -207,6 +225,35 @@ export function parseCommandLine(argv: string[]): Command {
     }
     case 'code':
       return parseCode(rest);
+    case 'acp': {
+      // Agent Client Protocol adapter: an editor spawns `digby acp` and speaks
+      // JSON-RPC 2.0 on stdio; its cwd becomes a local-checkout session.
+      const { values: v, positionals } = parse(rest, {
+        ...GLOBAL_OPTIONS, mode: { type: 'string' }, yes: { type: 'boolean', short: 'y' },
+        allow: { type: 'string', multiple: true }, deny: { type: 'string', multiple: true },
+        'no-default-deny': { type: 'boolean' }, 'op-timeout': { type: 'string' },
+        sandbox: { type: 'string' }, 'trust-hooks': { type: 'boolean' },
+      });
+      if (v.help) return { kind: 'help', topic: 'acp', ...globals(v) };
+      if (positionals.length) throw new UsageError(`unexpected argument: ${positionals[0]} (the editor sends the project over the protocol)`);
+      let opTimeoutSec: number | undefined;
+      if (v['op-timeout'] !== undefined) {
+        const n = Number(v['op-timeout']);
+        if (!Number.isFinite(n) || n < 1 || n > 600) throw new UsageError('--op-timeout must be a number of seconds between 1 and 600');
+        opTimeoutSec = Math.round(n);
+      }
+      return {
+        kind: 'acp', ...globals(v),
+        ...(v.mode !== undefined ? { mode: parseMode(v.mode) } : {}),
+        yes: v.yes === true,
+        allow: (v.allow as string[] | undefined) ?? [],
+        deny: (v.deny as string[] | undefined) ?? [],
+        noDefaultDeny: v['no-default-deny'] === true,
+        ...(opTimeoutSec ? { opTimeoutSec } : {}),
+        ...(v.sandbox !== undefined ? { sandbox: parseSandbox(v.sandbox) } : {}),
+        ...(v['trust-hooks'] === true ? { trustProjectHooks: true } : {}),
+      };
+    }
     default:
       throw new UsageError(`unknown command: ${sub} (try digby --help)`);
   }
@@ -224,6 +271,7 @@ Usage:
   digby code --local [path] [prompt]                   work on a LOCAL checkout (tools run on this machine)
   digby sessions [--local] [--limit N] [--json]        list your coding sessions
   digby sessions resume <id> [--local [path]]          continue a session
+  digby acp [--mode ask|plan|auto]                     Agent Client Protocol on stdio (Zed, JetBrains)
 
 Global flags: --json (NDJSON events on stdout), --no-color, -v/--verbose, -h/--help
 Environment:  DIGBY_URL, DIGBY_TOKEN override the saved config; NO_COLOR disables colors.
@@ -254,6 +302,19 @@ Create the token in Digby: Account → Developer → Agent tokens, with the code
 --token - reads the token from stdin. DIGBY_URL / DIGBY_TOKEN override the file.`,
   logout: 'digby logout — remove the saved token from the config file.',
   status: 'digby status [--json] — show the instance, the token (masked), its scopes, and whether the server speaks this CLI\'s protocol.',
+  acp: `digby acp [--mode ask|plan|auto] [--yes] [--allow p] [--deny p] [--op-timeout sec]
+
+Speaks the Agent Client Protocol (agentclientprotocol.com) on stdin/stdout so an editor
+(Zed, JetBrains) can drive Digby Code. The project the editor opens becomes a local-checkout
+session: Digby's file and shell tools run there, on this machine, with the same safety rails
+as "digby code --local". Uses the token saved by "digby login" (or DIGBY_URL / DIGBY_TOKEN),
+always in the Authorization header.
+
+  --mode <m>   ask (default: the editor approves every edit and command) | plan (read-only) | auto
+  --yes        required with --mode auto (edits and commands run without asking)
+
+Zed settings.json:
+  "agent_servers": { "Digby": { "command": "digby", "args": ["acp"] } }`,
   sessions: `digby sessions [--local] [--limit N] [--json]
 digby sessions resume <id> [--local [path]] [prompt]
 
