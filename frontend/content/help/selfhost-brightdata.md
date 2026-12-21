@@ -163,7 +163,7 @@ The invariant: **the production gateway URL is a PROD-ONLY default.**
 `isProdInstance` is `DIGBY_INSTANCE` unset/empty/`prod`
 (`backend/src/modules/digby/platform/instance-targets.ts:53-55`).
 
-- `x-mcp/src/brightdata-client.ts:58-61` —
+- `mcp/servers/x/src/brightdata-client.ts:58-61` —
   `resolveBrightdataMcpUrl`: an explicit `BRIGHTDATA_MCP_URL` always wins;
   otherwise the cloud endpoint is returned **only** on a prod instance, else `''`.
 - `:205-210` — with no gateway URL it **fails fast before any network call**
@@ -176,7 +176,7 @@ The invariant: **the production gateway URL is a PROD-ONLY default.**
   `brightdata-direct.ts:21` → `https://api.brightdata.com/request`, used only
   when a credential resolved.
 
-Pinned by tests you can run: `x-mcp/src/gateway-isolation.f4.test.ts:55`
+Pinned by tests you can run: `mcp/servers/x/src/gateway-isolation.test.ts`
 (self-host + blank URL → `''`) and
 `backend/scripts/xmcp-cloud-default.f4.test.ts:72` (rejects the naive
 `|| '…mcp.digby.ai'` shape). The regression they exist to prevent is precisely

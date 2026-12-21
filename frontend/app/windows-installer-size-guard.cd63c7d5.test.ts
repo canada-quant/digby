@@ -32,7 +32,7 @@ const WORKFLOW = readFileSync(
   'utf8',
 );
 const NSIS = readFileSync(
-  fileURLToPath(new URL('../../windows-shell/installer/digby.nsi', import.meta.url)),
+  fileURLToPath(new URL('../../apps/windows/installer/digby.nsi', import.meta.url)),
   'utf8',
 );
 
@@ -59,9 +59,9 @@ describe('cd63c7d5 — windows.yml installer size guard', () => {
     // The guard joins GITHUB_WORKSPACE + publish\Digby-Setup.exe
     expect(guardBlock).toContain('publish\\Digby-Setup.exe');
     // digby.nsi writes OutFile "${DIST_DIR}\Digby-Setup.exe" with default
-    // DIST_DIR "..\..\publish" — same fixed filename, same folder
+    // DIST_DIR "..\..\..\publish" — same fixed filename, same folder (from apps/windows/installer)
     expect(NSIS).toContain('OutFile "${DIST_DIR}\\Digby-Setup.exe"');
-    expect(NSIS).toContain('!define DIST_DIR "..\\..\\publish"');
+    expect(NSIS).toContain('!define DIST_DIR "..\\..\\..\\publish"');
     // the signing step signs the same folder
     const signBlock = WORKFLOW.slice(signStart, guardStart);
     expect(signBlock).toContain('files-folder: ${{ github.workspace }}\\publish');

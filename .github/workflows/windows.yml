@@ -10,11 +10,11 @@ name: Windows
 #     null-implemented off-Windows — koffi is lazily required inside a win32
 #     factory only (pinned by tests).
 #
-#  2. windows build — the C# WebView2 shell (windows-shell/, roadmap §2.8)
+#  2. windows build — the C# WebView2 shell (apps/windows/, roadmap §2.8)
 #     built self-contained on windows-latest + the NSIS per-user installer
 #     (roadmap §2.9: RequestExecutionLevel user, $LOCALAPPDATA\Programs\Digby,
 #     HKCU auto-start). The directory lands via the W2 PR, so a resolve step
-#     probes for the .csproj/.nsi on THIS ref: until windows-shell/ exists the
+#     probes for the .csproj/.nsi on THIS ref: until apps/windows/ exists the
 #     job builds nothing and passes — no red window for refs that predate the
 #     shell (this workflow can merge before the child PR lands).
 #
@@ -35,13 +35,13 @@ on:
     branches:
       - main
     paths:
-      - 'windows-agent/**'
-      - 'windows-shell/**'
+      - 'agents/windows/**'
+      - 'apps/windows/**'
       - '.github/workflows/windows.yml'
   pull_request:
     paths:
-      - 'windows-agent/**'
-      - 'windows-shell/**'
+      - 'agents/windows/**'
+      - 'apps/windows/**'
       - '.github/workflows/windows.yml'
   workflow_dispatch:
 
@@ -56,7 +56,7 @@ jobs:
     timeout-minutes: 10 # see ci.yml's timeout note (2026-09-18 wedge)
     defaults:
       run:
-        working-directory: windows-agent
+        working-directory: agents/windows
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -104,13 +104,13 @@ jobs:
           SIGN_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           SIGN_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
         run: |
-          $proj = Get-ChildItem windows-shell -Recurse -Filter *.csproj -ErrorAction SilentlyContinue | Select-Object -First 1
-          $nsi  = Get-ChildItem windows-shell -Recurse -Filter *.nsi -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $nsi) { $nsi = Get-ChildItem windows-agent -Recurse -Filter *.nsi -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $proj = Get-ChildItem apps/windows -Recurse -Filter *.csproj -ErrorAction SilentlyContinue | Select-Object -First 1
+          $nsi  = Get-ChildItem apps/windows -Recurse -Filter *.nsi -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsi) { $nsi = Get-ChildItem agents/windows -Recurse -Filter *.nsi -ErrorAction SilentlyContinue | Select-Object -First 1 }
           # W3: the Rust helper crate (cargo builds digby-win-helper.exe).
-          $cargo = Test-Path "windows-agent/rust-helper/Cargo.toml"
-          if ($cargo) { Write-Host "rust helper crate: windows-agent/rust-helper" } else { Write-Host "::notice::no rust-helper crate on this ref — helper build skipped" }
-          if ($proj) { Write-Host "shell project: $($proj.FullName)" } else { Write-Host "::notice::windows-shell/*.csproj not on this ref — build skipped" }
+          $cargo = Test-Path "agents/windows/rust-helper/Cargo.toml"
+          if ($cargo) { Write-Host "rust helper crate: agents/windows/rust-helper" } else { Write-Host "::notice::no rust-helper crate on this ref — helper build skipped" }
+          if ($proj) { Write-Host "shell project: $($proj.FullName)" } else { Write-Host "::notice::apps/windows/*.csproj not on this ref — build skipped" }
           if ($nsi)  { Write-Host "nsis script: $($nsi.FullName)" }    else { Write-Host "::notice::no .nsi installer script on this ref — installer skipped" }
           "shellProj=$($proj.FullName)" >> $env:GITHUB_OUTPUT
           "nsiScript=$($nsi.FullName)" >> $env:GITHUB_OUTPUT
@@ -138,14 +138,14 @@ jobs:
         if: steps.resolve.outputs.cargoCrate == 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: windows-agent/rust-helper
+          workspaces: agents/windows/rust-helper
 
       - name: Build the Rust helper (cargo, MSVC)
         if: steps.resolve.outputs.cargoCrate == 'true'
         shell: pwsh
         run: |
-          cargo build --release --manifest-path windows-agent/rust-helper/Cargo.toml
-          $exe = "windows-agent/rust-helper/target/release/digby-win-helper.exe"
+          cargo build --release --manifest-path agents/windows/rust-helper/Cargo.toml
+          $exe = "agents/windows/rust-helper/target/release/digby-win-helper.exe"
           if (-not (Test-Path $exe)) { throw "cargo build produced no $exe" }
           Write-Host "helper: $exe ($((Get-Item $exe).Length) bytes)"
 
@@ -177,18 +177,18 @@ jobs:
 
           # 2. The agent: install (needs tsc for the build), build, then
           #    reinstall PRODUCTION-ONLY so node_modules carries no devdeps.
-          Push-Location windows-agent
+          Push-Location agents/windows
           npm ci --no-audit --no-fund
           npm run build
           Copy-Item dist/* "$out/dist/" -Recurse -Force
           Remove-Item -Recurse -Force node_modules
           npm ci --omit=dev --no-audit --no-fund
           Pop-Location
-          Copy-Item windows-agent/node_modules "$out/node_modules" -Recurse -Force
+          Copy-Item agents/windows/node_modules "$out/node_modules" -Recurse -Force
           Write-Host "agent: dist/ + node_modules/ staged"
 
           # 3. The Rust helper (built above).
-          Copy-Item "windows-agent/rust-helper/target/release/digby-win-helper.exe" "$out/digby-win-helper.exe"
+          Copy-Item "agents/windows/rust-helper/target/release/digby-win-helper.exe" "$out/digby-win-helper.exe"
           Write-Host "agent: digby-win-helper.exe staged"
 
           # 4. The launcher (mirrors build-installer.sh's — kept in sync).
@@ -468,7 +468,7 @@ jobs:
           Start-Transcript -Path $log -Force | Out-Null
           $code = 1
           try {
-            ./windows-shell/acceptance/Test-InstallerAcceptance.ps1 `
+            ./apps/windows/acceptance/Test-InstallerAcceptance.ps1 `
               -OldInstallerPath $old `
               -NewInstallerPath ./publish/Digby-Setup.exe `
               -FeedJsonPath ./frontend/public/windows-latest.json

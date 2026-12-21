@@ -46,7 +46,7 @@ import {
   TieredRateLimiter,
   TOO_MANY_REQUESTS_BODY,
   type LimiterRequest,
-} from '../../digby-mcp/src/rate-limit';
+} from '../../mcp/digby/src/rate-limit';
 
 /** A minimal express-shaped req/res pair, so the middleware is driven directly. */
 function harness() {

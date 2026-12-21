@@ -20,7 +20,7 @@
  *     build: { context: ./backend, target: production }  ->  -backend:${TAG}
  *     build: { context: ./backend, target: build }       ->  -backend:${TAG}-build
  *     build: { context: ./frontend, target: production } ->  -frontend:${TAG}
- *     build: { context: ., dockerfile: mcp-connectors/Dockerfile } -> -mcp-connectors:${TAG}
+ *     build: { context: ., dockerfile: mcp/connectors/Dockerfile } -> -mcp-connectors:${TAG}
  *
  *   Everything else — image: services (postgres, redis, caddy, stt, ...),
  *   ports, env, volumes, healthchecks, profiles, containers — is copied
@@ -61,14 +61,14 @@ export const TAG_EXPR = '${DIGBY_IMAGE_TAG:-latest}';
 const CONTEXT_TO_IMAGE = {
   './backend': 'backend',
   './frontend': 'frontend',
-  './digby-mcp': 'digby-mcp',
-  './mcp-gateway': 'mcp-gateway',
-  './browser-service': 'browser-service',
+  './mcp/digby': 'digby-mcp',
+  './mcp/gateway': 'mcp-gateway',
+  './services/browser': 'browser-service',
 };
 
 /** Repo-root builds (`context: .`) disambiguated by their `dockerfile:` path. */
 const ROOT_DOCKERFILE_TO_IMAGE = {
-  'mcp-connectors/Dockerfile': 'mcp-connectors',
+  'mcp/connectors/Dockerfile': 'mcp-connectors',
 };
 
 const HEADER = `# Digby — self-hosted, single-host, full isolated stack (PRE-BUILT IMAGES).

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * sync-help-docs — copies the CURATED ALLOWLIST of user/operator-facing docs
- * from the repo (docs/, macos-app/, imessage-agent/) into frontend/content/help/
+ * from the repo (docs/, apps/macos/, agents/macos/) into frontend/content/help/
  * and writes manifest.json (slug, title, description, category, source,
  * filename, headings) that the /help route renders.
  *
@@ -78,13 +78,13 @@ const ALLOWLIST = [
     description: 'Architecture and runbook for the paired-Mac iMessage bridge (read/send iMessages, browser and screen control).',
   },
   {
-    source: 'imessage-agent/README.md',
+    source: 'agents/macos/README.md',
     slug: 'imessage-agent-install',
     category: 'iMessage & macOS',
     description: 'Install the Digby iMessage agent on your own Mac and pair it with your account.',
   },
   {
-    source: 'macos-app/README.md',
+    source: 'apps/macos/README.md',
     slug: 'macos-app',
     category: 'iMessage & macOS',
     description: 'The native Digby macOS desktop app — a signed WKWebView wrapper around digby.ai.',

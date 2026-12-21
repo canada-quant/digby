@@ -13,8 +13,8 @@ const SLUG_BY_SOURCE = new Map([
   ['docs/SELF_HOST.md', 'self-host'],
   ['docs/DIGBY_EDGE_TESTING.md', 'edge-testing'],
   ['docs/IMESSAGE_AGENT.md', 'imessage-agent'],
-  ['imessage-agent/README.md', 'imessage-agent-install'],
-  ['macos-app/README.md', 'macos-app'],
+  ['agents/macos/README.md', 'imessage-agent-install'],
+  ['apps/macos/README.md', 'macos-app'],
   ['docs/DIGBY_MCP.md', 'digby-mcp'],
   ['docs/DIGBY_PLATFORM_API.md', 'platform-api'],
   ['docs/api-reference.md', 'api-reference'],
@@ -33,7 +33,7 @@ describe('rewriteDocHref', () => {
   });
 
   it('resolves ../ links against the source dir', () => {
-    expect(rewriteDocHref('../docs/DIGBY_MCP.md', 'macos-app/README.md', SLUG_BY_SOURCE))
+    expect(rewriteDocHref('../../docs/DIGBY_MCP.md', 'apps/macos/README.md', SLUG_BY_SOURCE))
       .toBe('/help/digby-mcp');
   });
 
@@ -48,7 +48,7 @@ describe('rewriteDocHref', () => {
   });
 
   it('returns null for docs outside the allowlist (renders as plain text)', () => {
-    expect(rewriteDocHref('../macos-pkg/README.md', 'macos-app/README.md', SLUG_BY_SOURCE)).toBeNull();
+    expect(rewriteDocHref('../../agents/macos/pkg/README.md', 'apps/macos/README.md', SLUG_BY_SOURCE)).toBeNull();
     expect(rewriteDocHref('./BACKUPS.md', 'docs/SELF_HOST.md', SLUG_BY_SOURCE)).toBeNull();
   });
 
@@ -73,7 +73,7 @@ describe('slugifyHeading', () => {
 describe('normalizePosixPath', () => {
   it('collapses . and .. segments', () => {
     expect(normalizePosixPath('docs/./X.md')).toBe('docs/X.md');
-    expect(normalizePosixPath('macos-app/../docs/X.md')).toBe('docs/X.md');
+    expect(normalizePosixPath('apps/macos/../../docs/X.md')).toBe('docs/X.md');
     expect(normalizePosixPath('a/b/c/../../X.md')).toBe('a/X.md');
   });
 });

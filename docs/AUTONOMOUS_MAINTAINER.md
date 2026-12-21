@@ -348,6 +348,8 @@ required CI on head (ci.yml: 4 checks)
         │
         ▼
   the gate dispatches maintainer-postmerge pinned to the merge sha (MG-2)
+  and dispatches ci.yml on main so the required CI contexts exist on the
+  merged commit (the App-token merge fires no push events — 2026-12-21)
 ```
 
 Four properties worth stating plainly:
@@ -367,7 +369,10 @@ Four properties worth stating plainly:
 3. **The gate performs the merge itself — attested, sha-pinned, dispatched.**
    Since ticket d25b3e87 a PASS lands through the gate's own sha-pinned squash
    PUT (`gate-run.mjs → enableAutoMerge → mergeAtHead`) on every class, and the
-   gate then dispatches `maintainer-postmerge` pinned to the merge sha (§9).
+   gate then dispatches `maintainer-postmerge` pinned to the merge sha (§9)
+   plus `ci.yml` on the default branch — the App-token merge commit carries no
+   push-triggered suite, so the required CI contexts exist on main HEAD only
+   because the gate dispatched them (2026-12-21).
    Native auto-merge — the previous path, and until d25b3e87 the ordinary
    class's ONLY path — is refused outright everywhere (0bae72e6 refused it on
    the workflow-file class first): a bot-landed auto-merge fires no push events
@@ -714,7 +719,16 @@ on that sha were the gate's own evaluate runs, not push-triggered suites), so
 without the dispatch a gate-landed merge would run no post-merge verification at
 all. The dispatch is pinned to the exact merge sha and carries the attested PR
 head (the `sha` and `head` inputs); the gate run's evidence records it under
-`postmerge_dispatch`. A native auto-merge (label-armed, bot-landed) fires neither
+`postmerge_dispatch`. The same App-token suppression leaves the merge commit
+with ZERO `ci.yml` runs — the required CI contexts exist only on the PR head —
+so since 2026-12-21 the gate also dispatches `ci.yml` on the default branch
+immediately after the PUT (`workflow_dispatch` is exempt from the push
+suppression); the run's `head_sha` is main HEAD, the merge commit at that
+instant, so the required check runs land on the merged commit. The gate run's
+evidence records it under `ci_dispatch`. Without it a gate-landed merge could
+never satisfy a release gate that requires the CI contexts on main HEAD
+(observed 2026-12-21: main HEAD `c225fdec` carried the postmerge `verify` run
+and zero `ci.yml` check runs). A native auto-merge (label-armed, bot-landed) fires neither
 a push event nor a dispatch, so it lands without post-merge verification. Since
 ticket 0bae72e6 that gap is closed for the workflow-file class, and since ticket
 d25b3e87 for the ordinary class as well — the gate no longer arms native

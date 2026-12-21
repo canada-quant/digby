@@ -24,10 +24,10 @@ import { fileURLToPath } from 'url';
 const readSrc = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const MAIN = readSrc('../../windows-shell/MainForm.cs');
-const PANEL = readSrc('../../windows-shell/StartupPanel.cs');
-const PROGRAM = readSrc('../../windows-shell/Program.cs');
-const SHELL_LOG = readSrc('../../windows-shell/ShellLog.cs');
+const MAIN = readSrc('../../apps/windows/MainForm.cs');
+const PANEL = readSrc('../../apps/windows/StartupPanel.cs');
+const PROGRAM = readSrc('../../apps/windows/Program.cs');
+const SHELL_LOG = readSrc('../../apps/windows/ShellLog.cs');
 
 describe('shell bootstrap — every startup await is bounded (2026-10-09)', () => {
   it('CreateAsync is raced against a deadline', () => {

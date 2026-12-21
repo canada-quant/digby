@@ -43,7 +43,7 @@ const readSrc = (rel: string): string =>
 
 const CARD = readSrc('../IMessageCard.tsx');
 /** repo-relative from frontend/app/digby/account/__tests__ → repo root. */
-const MAIN_SWIFT = readSrc('../../../../../macos-app/Sources/Digby/main.swift');
+const MAIN_SWIFT = readSrc('../../../../../apps/macos/Sources/Digby/main.swift');
 
 const INSTALL_CMD =
   'curl -fsSL https://digby.ai/install-digby-agent.sh | bash -s -- AB2C-D4EF';

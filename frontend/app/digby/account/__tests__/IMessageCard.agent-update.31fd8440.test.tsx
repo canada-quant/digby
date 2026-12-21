@@ -51,7 +51,7 @@ const UPDATE_CMD = 'curl -fsSL https://digby.ai/install-digby-agent.sh | bash -s
 // stamps desktop-latest.json's agentVersion from this exact file at build
 // time (and its staleness guard refuses a tree whose agent ≠ the release
 // manifest), so once the feed moves past 0.1.10 the stamp MUST equal it.
-const AGENT_PKG = JSON.parse(readSrc('../../../../../imessage-agent/package.json')) as {
+const AGENT_PKG = JSON.parse(readSrc('../../../../../agents/macos/package.json')) as {
   version: string;
 };
 
@@ -228,7 +228,7 @@ describe('install.sh — the app-bundled agent must not keep running beside the 
     // re-downloaded app re-installs it — the ticket's exact loop. 405927c9
     // extended the retire to the /Library/Digby .pkg install too (its served
     // .pkg froze agent 0.1.0 — the "still says I have old 0.63" flap).
-    const installSh = readSrc('../../../../../imessage-agent/install.sh');
+    const installSh = readSrc('../../../../../agents/macos/install.sh');
     expect(installSh).toContain('ai.digby.imessage-agent.plist');
     expect(installSh).toContain('stopped an old Digby install');
     expect(installSh).toContain('"/Library/Digby/"*');
