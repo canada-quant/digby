@@ -30,7 +30,7 @@ keywords:
 
 home: https://digby.ai
 sources:
-  - https://github.com/example-org/crossmodel
+  - https://github.com/canada-quant/digby
 
 annotations:
   digby.ai/airgap: "supported"

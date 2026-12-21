@@ -192,6 +192,17 @@ export const responsesRequestSchema = z.object({
 
 export type ResponsesRequest = z.infer<typeof responsesRequestSchema>;
 
+const INLINE_DATA_IMAGE_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=]{16,}$/i;
+const MAX_INLINE_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024;
+
+function extractPartImageUrl(part: Record<string, unknown>): string {
+  const p = part as any;
+  if (typeof p.image_url === 'string') return p.image_url.trim();
+  if (typeof p.image_url?.url === 'string') return p.image_url.url.trim();
+  if (typeof p.url === 'string' && p.type === 'input_image') return p.url.trim();
+  return '';
+}
+
 /** Flatten an OpenAI message content (string or parts array) to plain text. */
 export function flattenMessageContent(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -200,10 +211,15 @@ export function flattenMessageContent(content: unknown): string {
     for (const part of content) {
       if (typeof part === 'string') { out.push(part); continue; }
       if (!part || typeof part !== 'object') continue;
-      const p = part as { type?: string; text?: unknown };
+      const p = part as Record<string, unknown>;
       if (typeof p.text === 'string') { out.push(p.text); continue; }
       if (p.type === 'image_url' || p.type === 'input_image') {
-        out.push('[image attachment omitted — this endpoint accepts text only]');
+        const url = extractPartImageUrl(p);
+        if (INLINE_DATA_IMAGE_RE.test(url) && url.length <= MAX_INLINE_IMAGE_DATA_URL_CHARS) {
+          out.push('[inline image attached]');
+        } else {
+          out.push('[image attachment omitted — send an inline base64 data URI]');
+        }
       }
     }
     return out.filter(Boolean).join('\n');
@@ -216,23 +232,15 @@ function extractInlineImages(
   messages: ReadonlyArray<{ content?: unknown }>,
 ): Array<{ dataUrl: string; mimeType: string }> {
   const out: Array<{ dataUrl: string; mimeType: string }> = [];
-  const DATA_IMG_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=]{16,}$/i;
   for (const m of messages) {
     if (!Array.isArray(m?.content)) continue;
     for (const part of m.content) {
       if (out.length >= 4) return out;
       if (!part || typeof part !== 'object') continue;
-      const p = part as any;
-      const url = typeof p.image_url === 'string'
-        ? p.image_url
-        : typeof p.image_url?.url === 'string'
-          ? p.image_url.url
-          : typeof p.url === 'string' && p.type === 'input_image'
-            ? p.url
-            : '';
-      const match = DATA_IMG_RE.exec(url.trim());
-      if (match && url.length <= 8 * 1024 * 1024) {
-        out.push({ dataUrl: url.trim(), mimeType: match[1].toLowerCase() });
+      const url = extractPartImageUrl(part as Record<string, unknown>);
+      const match = INLINE_DATA_IMAGE_RE.exec(url);
+      if (match && url.length <= MAX_INLINE_IMAGE_DATA_URL_CHARS) {
+        out.push({ dataUrl: url, mimeType: match[1].toLowerCase() });
       }
     }
   }
