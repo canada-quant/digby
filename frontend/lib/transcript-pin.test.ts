@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { decideCappedTurnScroll, decideTranscriptPin, followTarget, initialAnchorLanding, isReaderPreviewScroll, initialTranscriptPinState, isScrollbarPointerDown, isTempTurnKey, isTurnAnchorReleased, markProgrammaticScroll, NEAR_BOTTOM_PX, parseCssTranslateY, PROGRAMMATIC_SCROLL_WINDOW_MS, readLayoutOffset, shouldHoldCappedTurnAnchor, shouldMarkCurrentTurnRead, turnAnchorIndex, turnStageSpacerHeight, TURN_ANCHOR_GAP_PX, TURN_ANCHOR_MAX_QUESTION_PX, UP_GESTURE_WINDOW_MS, unpinOnUserUpwardIntent, USER_DOWN_GESTURE_WINDOW_MS } from './transcript-pin';
+import { decideCappedTurnScroll, decideTranscriptPin, followTarget, initialTranscriptPinState, isScrollbarPointerDown, isTempTurnKey, isTurnAnchorReleased, markProgrammaticScroll, NEAR_BOTTOM_PX, parseCssTranslateY, PROGRAMMATIC_SCROLL_WINDOW_MS, readLayoutOffset, shouldHoldCappedTurnAnchor, turnAnchorIndex, turnStageSpacerHeight, TURN_ANCHOR_GAP_PX, TURN_ANCHOR_MAX_QUESTION_PX, UP_GESTURE_WINDOW_MS, unpinOnUserUpwardIntent, USER_DOWN_GESTURE_WINDOW_MS } from './transcript-pin';
 
 const H = 5000; // scrollHeight
 const C = 800;  // clientHeight
@@ -104,75 +104,6 @@ describe('decideTranscriptPin — never over-unpin', () => {
     const prog = markProgrammaticScroll(initialTranscriptPinState(true), 2000, 1_000, { pinned: true, clientHeight: C });
     const settle = decideTranscriptPin(prog, sample(1950, 1_000 + PROGRAMMATIC_SCROLL_WINDOW_MS - 10));
     expect(settle.next.pinned).toBe(true);
-  });
-});
-
-describe('initialAnchorLanding — snapshot-first open (ticket a2d4109b)', () => {
-  it('a snapshot pre-paint lands WITHOUT consuming the one-shot; the settled page lands again', () => {
-    expect(initialAnchorLanding(true, 'pending', true, false, false)).toBe('none');
-    expect(initialAnchorLanding(true, 'snapshot', true, false, false)).toBe('preview');
-    expect(initialAnchorLanding(true, 'settled', true, false, true)).toBe('final');
-  });
-
-  it('a cold open (no snapshot) lands once, on the settled page', () => {
-    expect(initialAnchorLanding(true, 'settled', true, false, false)).toBe('final');
-  });
-
-  it('never yanks back a reader who scrolled the snapshot themselves', () => {
-    expect(initialAnchorLanding(true, 'snapshot', true, true, false)).toBe('none');
-    expect(initialAnchorLanding(true, 'settled', true, true, true)).toBe('none');
-  });
-
-  it('the preview landing is one-shot: a later snapshot-stage commit does not re-land (review round 2)', () => {
-    expect(initialAnchorLanding(true, 'snapshot', true, false, true)).toBe('none');
-    // ...and the settled page still lands afterwards.
-    expect(initialAnchorLanding(true, 'settled', true, false, true)).toBe('final');
-  });
-
-  it('never fires without rows, or once the one-shot is spent', () => {
-    expect(initialAnchorLanding(true, 'settled', false, false, false)).toBe('none');
-    expect(initialAnchorLanding(false, 'settled', true, false, false)).toBe('none');
-  });
-
-  it('isReaderPreviewScroll: only a real reader move of the snapshot counts', () => {
-    const atBottom = { armed: true, stage: 'snapshot' as const, now: 5_000, programmaticUntil: 0, lastTop: 900, scrollTop: 900, scrollHeight: 1_000, clientHeight: 100 };
-    // a trailing event from our own scrollTo: position unchanged
-    expect(isReaderPreviewScroll(atBottom)).toBe(false);
-    // the reader scrolled up
-    expect(isReaderPreviewScroll({ ...atBottom, scrollTop: 400 })).toBe(true);
-    // inside our programmatic window
-    expect(isReaderPreviewScroll({ ...atBottom, scrollTop: 400, programmaticUntil: 5_001 })).toBe(false);
-    // a clamp to the bottom after content shrank
-    expect(isReaderPreviewScroll({ ...atBottom, lastTop: 400, scrollTop: 500, scrollHeight: 600 })).toBe(false);
-    // not the snapshot stage, or the anchor already spent
-    expect(isReaderPreviewScroll({ ...atBottom, scrollTop: 400, stage: 'settled' })).toBe(false);
-    expect(isReaderPreviewScroll({ ...atBottom, scrollTop: 400, armed: false })).toBe(false);
-  });
-
-  it('isReaderPreviewScroll: a viewport resize during the snapshot request is not a reader scroll', () => {
-    const base = { armed: true, stage: 'snapshot' as const, now: 5_000, programmaticUntil: 0, scrollHeight: 5_000, clientHeight: 800, lastClientHeight: 800 };
-    const glued = { ...base, lastTop: 4_200, scrollTop: 4_200 };
-    // the viewport grew: maxScroll is now 4_100 and the browser re-clamped to it
-    expect(isReaderPreviewScroll({ ...glued, clientHeight: 900, scrollTop: 4_100 })).toBe(false);
-    // the viewport shrank: maxScroll is now 4_600 and the browser kept scrollTop
-    expect(isReaderPreviewScroll({ ...glued, clientHeight: 400, scrollTop: 4_200 })).toBe(false);
-    // a real reader scroll in the same breath as a resize still counts
-    expect(isReaderPreviewScroll({ ...glued, clientHeight: 900, scrollTop: 2_000 })).toBe(false); // resize wins: cannot tell intent apart
-    // no viewport change ⇒ the earlier rule holds
-    expect(isReaderPreviewScroll({ ...glued, scrollTop: 2_000 })).toBe(true);
-    // first event after mount (no previous viewport height) is judged on position
-    expect(isReaderPreviewScroll({ ...glued, lastClientHeight: undefined, scrollTop: 2_000 })).toBe(true);
-  });
-
-  it('isReaderPreviewScroll: a bottom rubber-band overscroll is not a reader scroll', () => {
-    const base = { armed: true, stage: 'snapshot' as const, now: 5_000, programmaticUntil: 0, scrollHeight: 5_000, clientHeight: 800 };
-    const glued = { ...base, lastTop: 4_200, scrollTop: 4_200 };
-    // macOS / iOS bounce 35px past the bottom
-    expect(isReaderPreviewScroll({ ...glued, scrollTop: 4_235 })).toBe(false);
-    // ...even when the bounce begins a few px off the bottom
-    expect(isReaderPreviewScroll({ ...glued, lastTop: 4_204, scrollTop: 4_235 })).toBe(false);
-    // a top bounce is clamped to 0: that is a real move away from the bottom
-    expect(isReaderPreviewScroll({ ...glued, scrollTop: -20 })).toBe(true);
   });
 });
 
@@ -339,6 +270,7 @@ describe('consolidated turn-anchor hardening (transform-free, gesture-gated, mul
 
   it('isTurnAnchorReleased survives tmp-* → persisted UUID swap but re-arms on any later standalone/background/child turn', () => {
     expect(isTempTurnKey('tmp-1234')).toBe(true);
+    expect(isTempTurnKey('a-1700000000')).toBe(true);
     expect(isTempTurnKey('live-run')).toBe(true);
     expect(isTempTurnKey('optimistic-99')).toBe(true);
     expect(isTempTurnKey('0f1a2b3c-uuid')).toBe(false);
@@ -346,6 +278,7 @@ describe('consolidated turn-anchor hardening (transform-free, gesture-gated, mul
     const releasedTemp = { key: 'tmp-1234', index: 4, isTemp: true };
     // Same turn swapped to real UUID at same index: stays released
     expect(isTurnAnchorReleased(releasedTemp, { key: 'uuid-msg-4', index: 4 })).toBe(true);
+    expect(isTurnAnchorReleased({ key: 'a-1700000000', index: 5, isTemp: true }, { key: 'uuid-msg-5', index: 5 })).toBe(true);
     // Later standalone background continuation / child completion at index 6: re-arms!
     expect(isTurnAnchorReleased(releasedTemp, { key: 'live-run', index: 6 })).toBe(false);
     // Later user turn at index 6: re-arms!
@@ -400,40 +333,5 @@ describe('consolidated turn-anchor hardening (transform-free, gesture-gated, mul
     } as unknown as HTMLElement;
     expect(isScrollbarPointerDown({ target: overlayScroller, currentTarget: overlayScroller, clientX: 600 })).toBe(false);
     expect(isScrollbarPointerDown({ target: overlayScroller, currentTarget: overlayScroller, clientX: 1090 })).toBe(true);
-  });
-
-  it('shouldMarkCurrentTurnRead avoids spurious New messages divider on the active capped reply while still flagging later background posts below the fold', () => {
-    const parked = { key: 'tmp-user-2', index: 2, isTemp: true };
-    // Active viewer parked at Line 1 of the turn they just sent (persisted swap at same index) → mark read!
-    expect(shouldMarkCurrentTurnRead({
-      pinned: true,
-      visible: true,
-      capTop: 165,
-      parkedAnchor: parked,
-      currentAnchor: { key: 'uuid-user-2', index: 2 },
-    })).toBe(true);
-    // Later standalone background/child post arrived at index 4 below the fold while still reading Turn 2 → keep unread!
-    expect(shouldMarkCurrentTurnRead({
-      pinned: true,
-      visible: true,
-      capTop: 165,
-      parkedAnchor: parked,
-      currentAnchor: { key: 'child-post-uuid', index: 4 },
-    })).toBe(false);
-    // Scrolled up or backgrounded tab → never mark read
-    expect(shouldMarkCurrentTurnRead({
-      pinned: false,
-      visible: true,
-      capTop: 165,
-      parkedAnchor: parked,
-      currentAnchor: { key: 'uuid-user-2', index: 2 },
-    })).toBe(false);
-    expect(shouldMarkCurrentTurnRead({
-      pinned: true,
-      visible: false,
-      capTop: null,
-      parkedAnchor: null,
-      currentAnchor: { key: 'uuid-user-2', index: 2 },
-    })).toBe(false);
   });
 });

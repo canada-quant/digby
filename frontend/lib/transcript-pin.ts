@@ -157,82 +157,6 @@ export function unpinOnUserUpwardIntent(
   };
 }
 
-// ─── Initial anchor × snapshot-first load (ticket a2d4109b) ──────────────────
-//
-// A chat re-open paints a memory snapshot BEFORE the authoritative GET lands.
-// The one-shot open anchor used to be consumed on that first paint, so when
-// the fetched page replaced the rows (different heights, content-visibility
-// placeholders) nothing re-anchored: the browser's clamp read as a scroll-up,
-// the pin dropped, and the newest exchange sat below the fold with only a
-// Jump pill. The anchor now holds through the snapshot stage and is consumed
-// on the first SETTLED paint — the page the reader is actually left on.
-
-export type InitialResumeStage = 'pending' | 'snapshot' | 'settled';
-
-/**
- * Which landing the open anchor owes on THIS paint.
- *  - 'none': nothing to do (disarmed, no rows, or still waiting for a page).
- *  - 'preview': the FIRST snapshot pre-paint — land now but KEEP the one-shot
- *    armed, because the authoritative page replaces these rows. One-shot too:
- *    a later snapshot-stage commit must not yank the reader back down.
- *  - 'final': the settled page — land and consume the one-shot, unless the
- *    reader has already scrolled the snapshot themselves (then their position
- *    is the one to keep).
- */
-export type InitialAnchorLanding = 'none' | 'preview' | 'final';
-
-export function initialAnchorLanding(
-  armed: boolean,
-  stage: InitialResumeStage,
-  hasRows: boolean,
-  readerScrolledSincePreview: boolean,
-  previewLanded: boolean,
-): InitialAnchorLanding {
-  if (!armed || !hasRows) return 'none';
-  if (stage === 'snapshot') return readerScrolledSincePreview || previewLanded ? 'none' : 'preview';
-  if (stage === 'settled') return readerScrolledSincePreview ? 'none' : 'final';
-  return 'none';
-}
-
-/** A scroll event within this many px of a reference position is not a gesture. */
-export const PREVIEW_SCROLL_EPSILON_PX = 2;
-
-/**
- * Ticket a2d4109b: did the READER move a snapshot pre-paint (so the settled page
- * must not land over their position)? Only a real position change counts, only
- * while the open anchor is armed and the stage is the snapshot, and only outside
- * our own programmatic window. A trailing event from our own scrollTo (position
- * unchanged) and a clamp to the bottom after content shrank are not gestures —
- * reading either as intent would skip the settled landing and bring the
- * ticket's symptom back.
- *
- * Two events are never gestures either (review round 2):
- *  - a viewport resize while the snapshot request is in flight (keyboard,
- *    split view, window): the browser re-clamps scrollTop to the new maximum,
- *    which looks like a move away from the bottom;
- *  - a bottom rubber-band overscroll: raw scrollTop exceeds the maximum, so
- *    the distance is measured on the clamped position.
- */
-export function isReaderPreviewScroll(s: {
-  armed: boolean;
-  stage: InitialResumeStage;
-  now: number;
-  programmaticUntil: number;
-  lastTop: number | undefined;
-  scrollTop: number;
-  scrollHeight: number;
-  clientHeight: number;
-  /** Viewport height at the previous scroll event; a change > 2px is a resize, not a reader move. */
-  lastClientHeight?: number;
-}): boolean {
-  if (!s.armed || s.stage !== 'snapshot' || s.now < s.programmaticUntil) return false;
-  const maxScroll = Math.max(0, s.scrollHeight - s.clientHeight);
-  const clampedTop = Math.max(0, Math.min(s.scrollTop, maxScroll));
-  if (s.lastClientHeight !== undefined && Math.abs(s.clientHeight - s.lastClientHeight) > 2) return false;
-  if (s.lastTop != null && Math.abs(clampedTop - s.lastTop) <= PREVIEW_SCROLL_EPSILON_PX) return false;
-  return Math.abs(maxScroll - clampedTop) > PREVIEW_SCROLL_EPSILON_PX;
-}
-
 // ─── Turn anchor: stop following at the START of the newest turn ────────────
 //
 // Owner 2026-10-07: "when a session outputs a message it pulls the user to the
@@ -341,7 +265,7 @@ export interface TurnAnchorRelease {
 
 export function isTempTurnKey(key: string | null | undefined): boolean {
   if (!key) return false;
-  return key === 'live-run' || key === '__live__' || key.startsWith('tmp-') || key.startsWith('pending-') || key.startsWith('optimistic-') || key.startsWith('steer-');
+  return key === 'live-run' || key === '__live__' || key.startsWith('tmp-') || key.startsWith('a-') || key.startsWith('pending-') || key.startsWith('optimistic-') || key.startsWith('steer-');
 }
 
 /**
@@ -380,28 +304,6 @@ export function shouldHoldCappedTurnAnchor(
   if (!parked || !current) return false;
   if (isTurnAnchorReleased(parked, current)) return true;
   return current.role !== 'user';
-}
-
-/**
- * Whether an active visible viewer has already reached the newest turn so its
- * read cursor should advance (preventing a spurious "New messages" divider from
- * inserting above the very reply the user is actively reading at `capTop`).
- *  - Uncapped while pinned & visible ⇒ true (at the bottom).
- *  - Parked at `capTop` on THIS exact turn while pinned & visible ⇒ true.
- *  - Parked on an EARLIER turn while a later standalone background/child post
- *    arrived below the fold ⇒ false (keeps the below-the-fold post unread).
- *  - Scrolled up (`!pinned`) or tab hidden (`!visible`) ⇒ false.
- */
-export function shouldMarkCurrentTurnRead(s: {
-  pinned: boolean;
-  visible: boolean;
-  capTop: number | null;
-  parkedAnchor: TurnAnchorRelease | null;
-  currentAnchor: { key: string; index: number } | null;
-}): boolean {
-  if (!s.pinned || !s.visible) return false;
-  if (s.capTop == null) return true;
-  return isTurnAnchorReleased(s.parkedAnchor, s.currentAnchor);
 }
 
 /**
