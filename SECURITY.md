@@ -14,7 +14,7 @@ Report privately through either channel:
    **Security** tab and choose **Report a vulnerability**. This opens a private
    advisory only the maintainers can see, and gives us a place to collaborate on
    the fix and the disclosure.
-2. **Email** — `security@canaquantlabs.com`. Encrypt sensitive attachments if you
+2. **Email** — `security@canadaquantlabs.com`. Encrypt sensitive attachments if you
    can; ask for a PGP key in your first message.
 
 Please include, as far as you can:

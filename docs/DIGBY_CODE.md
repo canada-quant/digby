@@ -931,5 +931,5 @@ frontend/
   components/ui/custom/resize-handle.tsx          resizable-rail handle
 ```
 
-See also: [`crossmodel-architecture-v2.md`](./archive/crossmodel-architecture-v2.md),
-[`deployment.md`](./archive/deployment.md).
+See also: [`ARCHITECTURE.md`](./ARCHITECTURE.md),
+[`SELF_HOST.md`](./SELF_HOST.md).
