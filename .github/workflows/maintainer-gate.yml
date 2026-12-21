@@ -37,7 +37,9 @@ name: Maintainer · exact-head gate
 #   4. reconciles the `maintainer:merge-ready` / `maintainer:blocked` labels,
 #   5. on PASS only, LANDS the merge itself: the sha-pinned squash PUT at the exact
 #      evaluated head (GitHub refuses a moved head), followed by a
-#      maintainer-postmerge dispatch pinned to the merge sha (MG-2). Native
+#      maintainer-postmerge dispatch pinned to the merge sha (MG-2) and a
+#      ci.yml dispatch on the default branch (2026-12-21) so the required CI
+#      contexts exist on the merged commit too. Native
 #      auto-merge is REFUSED on every class (ticket d25b3e87; 0bae72e6 had refused
 #      it on the workflow-file class first): a bot-landed auto-merge fires no push
 #      events and no gate dispatch, so it would merge with no post-merge
@@ -143,7 +145,12 @@ on:
 #   8eb3b4c7 follow-up) lets the gate dispatch maintainer-postmerge after a
 #   merge IT landed: a GITHUB_TOKEN-authored merge commit fires no push events
 #   (PR #149's merge commit carried zero post-merge suites), so without this
-#   dispatch that merge would run no verification at all. The fail-first test
+#   dispatch that merge would run no verification at all. The same suppression
+#   leaves the merge commit with ZERO ci.yml check runs (the required CI
+#   contexts exist only on the PR head; main HEAD c225fdec carried none on
+#   2026-12-21), so the gate also dispatches ci.yml on the default branch after
+#   the PUT (workflow_dispatch is exempt) — the run's head_sha is main HEAD,
+#   the merge commit at that instant. The fail-first test
 #   `.github/maintainer/gate-workflow.test.mjs` pins this block — and that no
 #   job-scoped block narrows it — so a future "least privilege" cleanup cannot
 #   silently re-break the disarm + sha-pinned PUT merge path.

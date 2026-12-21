@@ -833,6 +833,64 @@ export async function dispatchPostmerge(mergeSha, pr, result, policy) {
   }
 }
 
+/**
+ * Dispatch the public CI gate (`ci.yml`) for a merge the GATE itself landed.
+ *
+ * WHY THIS EXISTS (observed live, 2026-12-21): the SAME GITHUB_TOKEN-authored
+ * merge commit that fires no push events also carries ZERO `ci.yml` check runs
+ * — the required CI contexts (`policy.required_checks`) exist only on the PR
+ * head, never on the merged main commit. The OSS patch-release publisher's
+ * gate requires those contexts on main HEAD before it may tag a release, so a
+ * gate-landed merge could never be released without a human dispatching CI by
+ * hand (main HEAD `c225fdec` carried the postmerge `verify` run and zero
+ * `ci.yml` check runs). `ci.yml` declares `workflow_dispatch:` and a dispatch
+ * is exempt from the App-token push suppression: the gate sends it itself, on
+ * the default branch immediately after the sha-pinned PUT (main HEAD IS the
+ * merge commit at that instant), so the workflow run's `head_sha` — and every
+ * check run it publishes — lands on the merged commit.
+ *
+ * The dispatch carries the restricted run token (never the merge token) and
+ * needs only `actions: write`, which the workflow already grants for the
+ * post-merge dispatch. Best-effort by design — the merge already landed and
+ * the verdict was delivered, so a refused dispatch is REPORTED in the run's
+ * evidence, never a failed run.
+ */
+export async function dispatchCI(mergeSha, result, policy) {
+  // Same rule as every other write path: a LEGACY pull request is never mutated
+  // by this pipeline — and dispatching CI for a PR it must not touch is a write
+  // in its own right (the run publishes check runs).
+  if (!mayMutate(result)) return { dispatched: false, reason: 'legacy_pr' };
+  if (!mergeSha) return { dispatched: false, reason: 'no_merge_sha' };
+  try {
+    // repoRef() INSIDE the try: the merge already landed and the verdict was
+    // delivered, so even a bad environment must be REPORTED here, never thrown.
+    const { owner, repo } = repoRef();
+    const ref = (policy && policy.default_branch) || 'main';
+    // workflow_dispatch takes a branch/tag ref (not a sha); the branch head IS
+    // the merge commit at this instant, and the run records that head_sha.
+    const { status } = await api(`/repos/${owner}/${repo}/actions/workflows/ci.yml/dispatches`, {
+      method: 'POST',
+      body: { ref },
+    });
+    // 204 is GitHub's workflow_dispatch answer; 200 is tolerated so a future API
+    // change reads as the success it is, not a phantom refusal.
+    return {
+      dispatched: status === 204 || status === 200,
+      status,
+      workflow: 'ci.yml',
+      ref,
+      sha: mergeSha,
+    };
+  } catch (err) {
+    return {
+      dispatched: false,
+      reason: 'dispatch_failed',
+      detail: String((err && err.message) || err).slice(0, 400),
+      sha: mergeSha,
+    };
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const policy = loadPolicy();
@@ -932,6 +990,10 @@ async function main() {
   // sha and carrying the attested PR head (the merge commit has no check runs).
   if (mergeOutcome && mergeOutcome.merged) {
     evidence.postmerge_dispatch = await dispatchPostmerge(mergeOutcome.merge_sha, pr, result, policy);
+    // A GITHUB_TOKEN-authored merge fires no push events, so ci.yml never runs
+    // on the merged commit either: dispatch it so the required CI contexts
+    // exist on main HEAD (the release publisher's gate requires them there).
+    evidence.ci_dispatch = await dispatchCI(mergeOutcome.merge_sha, result, policy);
   }
 
   console.log(JSON.stringify(evidence, null, 2));

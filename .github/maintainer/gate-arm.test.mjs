@@ -34,7 +34,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { enableAutoMerge, annotateCheck, dispatchPostmerge, failVerdictCheck } from '../../scripts/maintainer/gate-run.mjs';
+import { enableAutoMerge, annotateCheck, dispatchCI, dispatchPostmerge, failVerdictCheck } from '../../scripts/maintainer/gate-run.mjs';
 import { jobExitCode, mergeArmAnnotation, nativeAutoMergeAnnotation, nativeRefusalBlocksMerge } from '../../.github/maintainer/gate.mjs';
 
 const REPO = 'canada-quant/digby';
@@ -572,6 +572,73 @@ test('MG-2 (8eb3b4c7 follow-up): a bad environment is REPORTED, never thrown —
     if (saved === undefined) delete process.env.GITHUB_REPOSITORY;
     else process.env.GITHUB_REPOSITORY = saved;
   }
+});
+
+// CI-ON-MERGE (observed live, 2026-12-21): the SAME App-token merge commit
+// also carries ZERO ci.yml runs — the required CI contexts exist only on the
+// PR head — so the gate dispatches ci.yml on the default branch right after
+// the merge. workflow_dispatch is exempt from the App-token push suppression,
+// and the run's head_sha is main HEAD, which is the merge commit at that
+// instant (main HEAD c225fdec carried the postmerge verify run and zero
+// ci.yml check runs before the gate dispatched it). 204 is GitHub's answer.
+const CI_DISPATCH = [`/repos/${REPO}/actions/workflows/ci.yml/dispatches`, null];
+
+test('CI-on-merge (2026-12-21): a gate-landed merge dispatches ci.yml on the default branch', async () => {
+  await withRepoEnv(async () => {
+    const mergeSha = 'd'.repeat(40);
+    await stubFetch(
+      [
+        [READ, NOT_ARMED],
+        [MERGE, { status: 200, json: { merged: true, sha: mergeSha, message: 'Pull Request successfully merged' } }],
+        [CI_DISPATCH, { status: 204, json: null }],
+      ],
+      async (calls) => {
+        const r = await enableAutoMerge(PR_OBJ, WF_RESULT, POLICY);
+        assert.equal(r.fallback_merge.merged, true);
+        assert.equal(r.fallback_merge.merge_sha, mergeSha, 'the merge outcome must carry the merge commit sha');
+        const out = await dispatchCI(r.fallback_merge.merge_sha, WF_RESULT, POLICY);
+        assert.equal(out.dispatched, true);
+        assert.equal(out.status, 204);
+        assert.equal(out.workflow, 'ci.yml');
+        assert.equal(out.ref, 'main');
+        assert.equal(out.sha, mergeSha);
+        const post = calls.find((c) => c.url.includes('/actions/workflows/ci.yml/dispatches'));
+        assert.ok(post, 'the ci.yml dispatch must fire');
+        assert.equal(post.method, 'POST');
+        assert.equal(post.headers.Authorization, 'Bearer stub-token', 'the dispatch uses the restricted run token — never the merge token');
+        const body = JSON.parse(post.body);
+        assert.equal(body.ref, 'main');
+        assert.equal(body.inputs, undefined, 'ci.yml declares no workflow_dispatch inputs — the branch ref pins the run head');
+      },
+    );
+  });
+});
+
+test('CI-on-merge (2026-12-21): a refused ci.yml dispatch is REPORTED, never thrown — the merge already landed', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([[CI_DISPATCH, { status: 403, json: { message: 'Resource not accessible by integration' } }]], async () => {
+      const out = await dispatchCI('f'.repeat(40), WF_RESULT, POLICY);
+      assert.equal(out.dispatched, false);
+      assert.equal(out.reason, 'dispatch_failed');
+      assert.match(out.detail, /403/);
+    });
+  });
+});
+
+test('CI-on-merge (2026-12-21): a legacy PR or a missing merge sha never dispatches ci.yml', async () => {
+  await withRepoEnv(async () => {
+    await stubFetch([], async (calls) => {
+      assert.deepEqual(await dispatchCI('f'.repeat(40), LEGACY_RESULT, POLICY), {
+        dispatched: false,
+        reason: 'legacy_pr',
+      });
+      assert.deepEqual(await dispatchCI(null, WF_RESULT, POLICY), {
+        dispatched: false,
+        reason: 'no_merge_sha',
+      });
+      assert.equal(calls.length, 0, 'no network call at all');
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
