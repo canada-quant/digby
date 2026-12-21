@@ -4,7 +4,7 @@ import WebKit
 // The app opens here. Hosts in `keepInApp` load INSIDE the window; anything else
 // the user clicks opens in their default browser.
 private var homeURL: URL { DigbyServerConfig.shared.homeURL }
-private var updateFeedURL: URL { DigbyServerConfig.shared.origin.appendingPathComponent("desktop-latest.json") }
+private var updateFeedURL: URL { DigbyServerConfig.shared.originURL.appendingPathComponent("desktop-latest.json") }
 private let downloadExtensions: Set<String> = ["pkg", "dmg", "zip", "exe", "msi"]
 
 private func keepInApp(_ host: String) -> Bool {

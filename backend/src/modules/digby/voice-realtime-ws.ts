@@ -2,7 +2,6 @@
  * Full-Duplex Browser Realtime Voice WebSocket Server (SOTA Phase 4C).
  *
  *   wss://digby.ai/api/digby/voice/realtime/ws
- *   wss://digby.ai/api/crossmodel/voice/realtime/ws
  *
  * Architecture:
  *   - Browser streams raw 16 kHz mono 16-bit signed LE PCM frames (binary WS
@@ -33,7 +32,7 @@ import type { Duplex } from 'stream';
 import { WebSocketServer } from 'ws';
 
 export const VOICE_REALTIME_WS_PATH_RE =
-  /^\/api\/(?:crossmodel|digby)\/voice\/realtime\/ws\/?(?:\?.*)?$/i;
+  /^\/api\/digby\/voice\/realtime\/ws\/?(?:\?.*)?$/i;
 
 export const VOICE_SUBPROTOCOL = 'digby-voice.v1';
 const MAX_VOICE_SESSIONS_PER_PROCESS = 200;
@@ -623,7 +622,7 @@ function rejectUpgrade(socket: Duplex, statusCode: number, statusText: string): 
 
 /**
  * Attach the Full-Duplex Browser Realtime Voice WebSocket server to the HTTP server.
- * Only claims `/api/{crossmodel,digby}/voice/realtime/ws`; all other upgrade paths pass through.
+ * Only claims `/api/digby/voice/realtime/ws`; all other upgrade paths pass through.
  */
 export function attachVoiceRealtimeWsServer(
   httpServer: Server,
@@ -687,7 +686,7 @@ export function attachVoiceRealtimeWsServer(
   });
 
   void import('../../utils/logger')
-    .then((m) => m.default.info('✅ Browser Realtime Voice WebSocket server attached (/api/{crossmodel,digby}/voice/realtime/ws)'))
+    .then((m) => m.default.info('✅ Browser Realtime Voice WebSocket server attached (/api/digby/voice/realtime/ws)'))
     .catch(() => undefined);
   return wss;
 }

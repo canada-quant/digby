@@ -44,9 +44,11 @@ jest.mock('../chat-agent/chat-agent.service', () => ({
   runChatAgentTurn: (...a: any[]) => mockRunChatAgentTurn(...a),
 }));
 const mockGuardOrgSend = jest.fn(async (..._a: any[]) => ({ organizationId: 'org-1' }));
+const mockOrgForUser = jest.fn(async (..._a: any[]) => ({ id: 'org-1' }));
 jest.mock('../org/org-quota.service', () => ({
   __esModule: true,
   guardOrgSend: (...a: any[]) => mockGuardOrgSend(...a),
+  orgForUser: (...a: any[]) => mockOrgForUser(...a),
 }));
 
 import { createRootOpenAiGatewayRouter, createCleanStreamEmitter } from './platform-openai.routes';
@@ -72,6 +74,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockStore.clear();
   mockGuardOrgSend.mockResolvedValue({ organizationId: 'org-1' });
+  mockOrgForUser.mockResolvedValue({ id: 'org-1' });
 });
 
 describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental streaming & DLP', () => {
@@ -152,6 +155,33 @@ describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental str
     expect(res.status).toBe(400);
     const body: any = await res.json();
     expect(body.error.code).toBe('dlp_policy_blocked');
+    expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it('still enforces DLP (or fails closed 503) when quota guard hits a transient non-quota error', async () => {
+    await saveOrgDlpPolicy('org-1', { mode: 'block', categories: ['US_SSN'], customRules: [] });
+
+    // Quota guard throws transient error, but orgForUser resolves org-1 => DLP STILL blocks PII
+    mockGuardOrgSend.mockRejectedValueOnce(new Error('transient counter blip'));
+    const blocked = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'digby', messages: [{ role: 'user', content: 'SSN 123-45-6789' }] }),
+    });
+    expect(blocked.status).toBe(400);
+    expect(((await blocked.json()) as any).error.code).toBe('dlp_policy_blocked');
+    expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
+
+    // Both quota guard AND orgForUser fail => fails CLOSED with 503 dlp_unavailable
+    mockGuardOrgSend.mockRejectedValueOnce(new Error('transient counter blip'));
+    mockOrgForUser.mockRejectedValueOnce(new Error('db unreachable'));
+    const unavailable = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'digby', messages: [{ role: 'user', content: 'Hello' }] }),
+    });
+    expect(unavailable.status).toBe(503);
+    expect(((await unavailable.json()) as any).error.code).toBe('dlp_unavailable');
     expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
   });
 

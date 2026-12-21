@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
-import { hasInvalidProxySegment, proxyToBackendPath, resolveBackendOrigin } from './backend-proxy';
+import { hasInvalidProxySegment, MAX_JSON_PROXY_BODY_BYTES, proxyToBackendPath, resolveBackendOrigin } from './backend-proxy';
 
 describe('backend-proxy', () => {
   const originalBackendUrl = process.env.BACKEND_URL;
@@ -27,12 +27,12 @@ describe('backend-proxy', () => {
     delete process.env.BACKEND_URL;
     expect(resolveBackendOrigin()).toBe('http://backend:4000');
 
-    process.env.BACKEND_URL = 'http://admin-backend-blue:4000/';
-    expect(resolveBackendOrigin()).toBe('http://admin-backend-blue:4000');
+    process.env.BACKEND_URL = 'http://digby-backend:4000/';
+    expect(resolveBackendOrigin()).toBe('http://digby-backend:4000');
   });
 
   it('forwards auth, forwarded host/proto, query params, and streams SSE unbuffered', async () => {
-    process.env.BACKEND_URL = 'http://admin-backend-green:4000';
+    process.env.BACKEND_URL = 'http://backend-internal:4000';
     const fetchSpy = vi.fn().mockResolvedValue(
       new Response(new ReadableStream({
         start(controller) {
@@ -64,9 +64,45 @@ describe('backend-proxy', () => {
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const [targetUrl, init] = fetchSpy.mock.calls[0];
-    expect(targetUrl).toBe('http://admin-backend-green:4000/v1/chat/completions?foo=1');
+    expect(targetUrl).toBe('http://backend-internal:4000/v1/chat/completions?foo=1');
     expect((init.headers as Record<string, string>)['authorization']).toBe('Bearer dgt_test_token');
     expect((init.headers as Record<string, string>)['x-forwarded-host']).toBe('digby.ai');
     expect((init.headers as Record<string, string>)['x-forwarded-proto']).toBe('https');
+  });
+
+  it('rejects oversized non-multipart JSON bodies with 413 without buffering unbounded memory or calling upstream', async () => {
+    const fetchSpy = vi.fn();
+    global.fetch = fetchSpy as unknown as typeof fetch;
+
+    const reqByHeader = {
+      method: 'POST',
+      headers: new Headers({
+        'content-type': 'application/json',
+        'content-length': String(MAX_JSON_PROXY_BODY_BYTES + 1),
+      }),
+      nextUrl: new URL('https://digby.ai/v1/chat/completions'),
+      arrayBuffer: vi.fn(),
+    } as unknown as NextRequest;
+
+    const r1 = await proxyToBackendPath(reqByHeader, '/v1/chat/completions');
+    expect(r1.status).toBe(413);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const oversizedChunk = new Uint8Array(MAX_JSON_PROXY_BODY_BYTES + 1024);
+    const reqByStream = {
+      method: 'POST',
+      headers: new Headers({ 'content-type': 'application/json' }),
+      nextUrl: new URL('https://digby.ai/a2a'),
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(oversizedChunk);
+          controller.close();
+        },
+      }),
+    } as unknown as NextRequest;
+
+    const r2 = await proxyToBackendPath(reqByStream, '/a2a');
+    expect(r2.status).toBe(413);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

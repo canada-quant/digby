@@ -4652,12 +4652,19 @@ async function agentLoopBody(
     model: provider.model,
   });
   const userHookExecShell = profile.kind === 'coding' && input.worktree ? ctx.execShell : null;
-  if (userHooks && hasUserHooks(userHooks, 'SessionStart')) {
+  const userHooksActive = (): boolean => Boolean(userHooks) && syncEffectivePermissionMode(ctx) !== 'plan';
+  // HTTP user hooks run from the worker host process outside the session
+  // container: disable them whenever the workspace enforces `network: 'off'`
+  // (or when no workspace metadata is available) so air-gapped sessions cannot
+  // exfiltrate data via repo-supplied `.digby/hooks.json`.
+  const userHookAllowHttp = (): boolean => Boolean(workspace && workspace.capabilities().network !== 'off');
+  if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'SessionStart')) {
     const startCtxs = await runLifecycleHooks({
       event: 'SessionStart',
       config: userHooks,
       execShell: userHookExecShell,
       base: userHookBase(step),
+      allowHttp: userHookAllowHttp(),
     }).catch(() => []);
     if (startCtxs.length) {
       messages.push({ role: 'user', content: `[user hook — SessionStart]\n${startCtxs.join('\n\n')}` });
@@ -4878,12 +4885,13 @@ async function agentLoopBody(
             }
             return null;
           }
-          if (userHooks && hasUserHooks(userHooks, 'PreCompact')) {
+          if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'PreCompact')) {
             const preCtxs = await runLifecycleHooks({
               event: 'PreCompact',
               config: userHooks,
               execShell: userHookExecShell,
               base: userHookBase(step),
+              allowHttp: userHookAllowHttp(),
               extra: { messageCount: messages.length, chars: messagesChars(messages) },
             }).catch(() => []);
             if (preCtxs.length) {
@@ -7152,7 +7160,7 @@ async function agentLoopBody(
           }
         }
       }
-      if (userHooks && hasUserHooks(userHooks, 'PreToolUse')) {
+      if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'PreToolUse')) {
         for (const tc of dispatchCalls) {
           if (PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name) || pluginDenials.has(tc.id)) continue;
           const parsedCallArgs = parseToolArguments(tc.arguments);
@@ -7164,6 +7172,7 @@ async function agentLoopBody(
             base: userHookBase(step),
             toolName: tc.name,
             toolArgs: parsedCallArgs.args,
+            allowHttp: userHookAllowHttp(),
             validateArgs: (next) => {
               const err = validateToolArgs(schema, next);
               return err ? { ok: false, errors: [err] } : { ok: true };
@@ -7943,7 +7952,7 @@ async function agentLoopBody(
             modelFacingResult = await pluginHooks.afterToolCall(pluginHookBase(step), { id: tc.id, name: tc.name, args: callArgs }, modelFacingResult);
           }
         }
-        if (userHooks && !PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name)) {
+        if (userHooks && userHooksActive() && !PLUGIN_HOOK_EXEMPT_TOOLS.has(tc.name)) {
           const preNote = userHookNotes.get(tc.id);
           if (preNote) modelFacingResult = `[user hook — PreToolUse]\n${preNote}\n\n${modelFacingResult}`;
           if (hasUserHooks(userHooks, 'PostToolUse') && pluginDenials.get(tc.id) === undefined) {
@@ -7955,6 +7964,7 @@ async function agentLoopBody(
               toolName: tc.name,
               toolArgs: callArgs,
               toolOutput: modelFacingResult,
+              allowHttp: userHookAllowHttp(),
             }).catch(() => ({ output: modelFacingResult, modified: false }));
             if (postOutcome.modified) modelFacingResult = postOutcome.output;
           }
@@ -9625,12 +9635,13 @@ async function agentLoopBody(
     } catch { /* telemetry never breaks the run */ }
   }
 
-  if (userHooks && hasUserHooks(userHooks, 'Stop')) {
+  if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'Stop')) {
     await runLifecycleHooks({
       event: 'Stop',
       config: userHooks,
       execShell: userHookExecShell,
       base: userHookBase(step),
+      allowHttp: userHookAllowHttp(),
       extra: { stepsUsed: step, modelErrored, cancelled: input.isCancelled?.() === true },
     }).catch(() => []);
   }

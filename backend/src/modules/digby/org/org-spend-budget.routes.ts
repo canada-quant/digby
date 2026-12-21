@@ -7,8 +7,8 @@
  *   - `GET  /orgs/:orgId/spend-budgets`  (`billing:read`)
  *   - `PUT  /orgs/:orgId/spend-budgets`  (`billing:update`)
  *   - `GET  /orgs/:orgId/chargeback`     (`billing:read`, `?from=&to=&format=json|csv`)
- *   - `GET  /orgs/:orgId/dlp-policy`     (`org:read`)
- *   - `PUT  /orgs/:orgId/dlp-policy`     (`org:update`)
+ *   - `GET  /orgs/:orgId/dlp-policy`     (`org:read`)  — Platform API (`/v1/*`) & A2A (`/a2a`) egress DLP policy
+ *   - `PUT  /orgs/:orgId/dlp-policy`     (`org:update`) — Platform API (`/v1/*`) & A2A (`/a2a`) egress DLP policy
  *
  * Non-members receive 404 (no cross-tenant existence oracle). Zero ad-hoc role
  * checks — obeys the `org-members.routes.test.ts` structural RBAC invariant.

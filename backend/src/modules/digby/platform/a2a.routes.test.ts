@@ -8,6 +8,20 @@ jest.mock('../../../middleware/redis-rate-limit-store', () => ({
   RedisRateLimitStore: class { init() {} increment() { return Promise.resolve({ totalHits: 1, resetTime: new Date() }); } decrement() {} resetKey() {} },
 }));
 
+const mockGuardOrgSend = jest.fn(async () => ({ organizationId: 'org-1' }));
+const mockOrgForUser = jest.fn(async () => ({ id: 'org-1' }));
+jest.mock('../org/org-quota.service', () => ({
+  __esModule: true,
+  guardOrgSend: (...a: any[]) => mockGuardOrgSend(...(a as [])),
+  orgForUser: (...a: any[]) => mockOrgForUser(...(a as [])),
+}));
+const mockGetOrgDlpPolicy = jest.fn(async () => ({ mode: 'off', categories: [], customRules: [] }));
+jest.mock('./dlp-egress', () => ({
+  __esModule: true,
+  getOrgDlpPolicy: (...a: any[]) => mockGetOrgDlpPolicy(...(a as [])),
+  applyDlpToMessages: jest.fn((msgs: any) => ({ blocked: false, messages: msgs, hits: [] })),
+}));
+
 import {
   buildDigbyAgentCard,
   extractTextFromA2aMessage,
@@ -86,6 +100,45 @@ describe('External A2A Protocol — Agent Card & JSON-RPC 2.0 (SOTA Phase 5B)', 
       params: { message: { role: 'user', parts: [{ kind: 'text', text: 'BLOCK_ME secret' }] } },
     }, deps);
     expect((blocked.payload.error as any).code).toBe(-32004);
+  });
+
+  it('fails closed with 503 (-32006) when default DLP policy or org resolution fails', async () => {
+    const tasks = new Map<string, A2aTask>();
+    const executePrompt = jest.fn(async () => 'should not run');
+
+    // Case 1: DLP policy store throws
+    mockGuardOrgSend.mockResolvedValueOnce({ organizationId: 'org-1' });
+    mockGetOrgDlpPolicy.mockRejectedValueOnce(new Error('db down'));
+    const r1 = await handleA2aJsonRpc('user-a', {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tasks/send',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'Sensitive SSN 123-45-6789' }] } },
+    }, {
+      getTask: async (uid, tid) => tasks.get(`${uid}:${tid}`) ?? null,
+      saveTask: async (uid, t) => { tasks.set(`${uid}:${t.id}`, t); },
+      executePrompt,
+    });
+    expect(r1.status).toBe(503);
+    expect((r1.payload.error as any).code).toBe(-32006);
+    expect(executePrompt).not.toHaveBeenCalled();
+
+    // Case 2: quota guard throws transient error AND orgForUser fails -> must NOT silently skip DLP
+    mockGuardOrgSend.mockRejectedValueOnce(new Error('redis timeout'));
+    mockOrgForUser.mockRejectedValueOnce(new Error('db timeout'));
+    const r2 = await handleA2aJsonRpc('user-a', {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'message/send',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'Sensitive SSN 123-45-6789' }] } },
+    }, {
+      getTask: async (uid, tid) => tasks.get(`${uid}:${tid}`) ?? null,
+      saveTask: async (uid, t) => { tasks.set(`${uid}:${t.id}`, t); },
+      executePrompt,
+    });
+    expect(r2.status).toBe(503);
+    expect((r2.payload.error as any).code).toBe(-32006);
+    expect(executePrompt).not.toHaveBeenCalled();
   });
 
   it('never reflects spoofable x-forwarded-host into resolvePublicOrigin', () => {

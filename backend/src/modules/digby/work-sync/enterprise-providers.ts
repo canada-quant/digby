@@ -199,15 +199,25 @@ export async function loadEnterpriseConnectorToken(
 
 // ── 1. Jira Cloud Adapter (REST v3) ──────────────────────────────────────────
 
+const JIRA_PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]{0,31}$/;
+
+/** Strictly validate a Jira project key before interpolating into JQL or URLs. */
+export function safeJiraProjectKey(raw: unknown): string {
+  const key = String(raw ?? '').trim().toUpperCase();
+  if (!JIRA_PROJECT_KEY_RE.test(key)) {
+    throw new Error('Jira source requires a valid target.projectKey (A-Z, 0-9, underscore)');
+  }
+  return key;
+}
+
 export const jiraAdapter: ProviderAdapter = {
   async resolveTarget(token, src) {
     const baseUrl = safeOrigin(src.target.baseUrl);
-    const projectKey = String(src.target.projectKey ?? '').trim().toUpperCase();
-    if (!projectKey) throw new Error('Jira source requires target.projectKey');
+    const projectKey = safeJiraProjectKey(src.target.projectKey);
     const proj = await fetchJson(`${baseUrl}/rest/api/3/project/${encodeURIComponent(projectKey)}`, {
       headers: atlassianAuthHeader(token),
     });
-    const key = String(proj?.key || projectKey).toUpperCase();
+    const key = safeJiraProjectKey(proj?.key || projectKey);
     return {
       target: { ...src.target, baseUrl, projectKey: key, projectId: String(proj?.id ?? '') },
       tenantKey: key,
@@ -217,7 +227,7 @@ export const jiraAdapter: ProviderAdapter = {
 
   async crawlPage(token, src, cursorRaw) {
     const baseUrl = safeOrigin(src.target.baseUrl);
-    const projectKey = String(src.target.projectKey ?? '').trim().toUpperCase();
+    const projectKey = safeJiraProjectKey(src.target.projectKey);
     const c = decodeCursor(cursorRaw);
     const nextPageToken = c.nextPageToken || undefined;
     const jql = `project = "${projectKey}" ORDER BY updated DESC`;
@@ -261,7 +271,7 @@ export const jiraAdapter: ProviderAdapter = {
 
   async deltaPage(token, src, cursorRaw) {
     const baseUrl = safeOrigin(src.target.baseUrl);
-    const projectKey = String(src.target.projectKey ?? '').trim().toUpperCase();
+    const projectKey = safeJiraProjectKey(src.target.projectKey);
     const c = decodeCursor(cursorRaw);
     const sinceMs = Number(c.sinceMs || Date.now() - 3600_000);
     const sinceStr = new Date(sinceMs).toISOString().slice(0, 16).replace('T', ' ');

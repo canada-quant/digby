@@ -40,10 +40,62 @@ export function hasInvalidProxySegment(segments: string[]): boolean {
   return false;
 }
 
+/** Upper bound on non-multipart request bodies buffered through the Next.js Route Handler proxy (10 MiB). */
+export const MAX_JSON_PROXY_BODY_BYTES = 10 * 1024 * 1024;
+
+class PayloadTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Request body exceeds ${limitBytes} bytes`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
+async function readBoundedRequestBody(
+  request: NextRequest,
+  maxBytes: number = MAX_JSON_PROXY_BODY_BYTES,
+): Promise<Uint8Array> {
+  const declaredLen = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw new PayloadTooLargeError(maxBytes);
+  }
+  if (request.body && typeof request.body.getReader === 'function') {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new PayloadTooLargeError(maxBytes);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.byteLength;
+    }
+    return merged;
+  }
+  const buf = await request.arrayBuffer();
+  if (buf.byteLength > maxBytes) {
+    throw new PayloadTooLargeError(maxBytes);
+  }
+  return new Uint8Array(buf);
+}
+
 /**
  * Resolve the internal backend origin for server-side Route Handler proxying.
- * In blue-green prod `BACKEND_URL` points to `http://admin-backend-${BG_COLOR}:4000`;
- * in self-hosted Compose it points to `http://backend:4000`.
+ * Set `BACKEND_URL` to override the upstream backend origin (defaults to
+ * `http://backend:4000` in Compose).
  */
 export function resolveBackendOrigin(): string {
   const configured = (process.env.BACKEND_URL || '').trim();
@@ -96,7 +148,7 @@ export async function proxyToBackendPath(
         options.duplex = 'half';
         options.body = request.body;
       } else {
-        options.body = await request.arrayBuffer();
+        options.body = await readBoundedRequestBody(request, MAX_JSON_PROXY_BODY_BYTES) as unknown as BodyInit;
       }
     }
 
@@ -129,6 +181,18 @@ export async function proxyToBackendPath(
       headers: responseHeaders,
     });
   } catch (error) {
+    if (error instanceof PayloadTooLargeError) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: error.message,
+            type: 'invalid_request_error',
+            code: 'payload_too_large',
+          },
+        }),
+        { status: 413, headers: { 'content-type': 'application/json' } },
+      );
+    }
     console.error('[backend-proxy] upstream error:', error);
     return new Response(
       JSON.stringify({
