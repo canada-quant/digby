@@ -188,8 +188,11 @@ export class CrossModelMediaHandlers {
    */
   async speechCapabilities(_req: Request, res: Response, next: NextFunction) {
     try {
-      const { speechCapabilities } = await import('./speech');
-      res.json({ success: true, data: await speechCapabilities() });
+      const [{ speechCapabilities }, { isVoiceRealtimeWsAttached }] = await Promise.all([
+        import('./speech'),
+        import('./voice-realtime-ws'),
+      ]);
+      res.json({ success: true, data: { ...(await speechCapabilities()), realtimeVoice: isVoiceRealtimeWsAttached() } });
     } catch (error) {
       next(error);
     }

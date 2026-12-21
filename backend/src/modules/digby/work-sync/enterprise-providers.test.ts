@@ -240,5 +240,36 @@ describe('Work-Sync ProviderRegistry & Enterprise ACL Adapters (SOTA Phase 5C)',
 
     const targets = await listEnterpriseTargets('jira', 'dev@acme.com:tok', { baseUrl: 'https://acme.atlassian.net' });
     expect(targets).toEqual([expect.objectContaining({ kind: 'jira_project', id: 'ENG', target: { baseUrl: 'https://acme.atlassian.net', projectKey: 'ENG' } })]);
+
+    // 6. Notion permissions fail closed: nested database/page items never receive workspace-wide scope grant
+    __setEnterpriseFetchForTests(async (url) => {
+      if (url.includes('/pages/pg-nested')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'pg-nested',
+            created_by: { id: 'nu-1' },
+            parent: { type: 'database_id', database_id: 'db-1' },
+          }),
+        };
+      }
+      if (url.includes('/pages/pg-root')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'pg-root',
+            created_by: { id: 'nu-1' },
+            parent: { type: 'workspace', workspace: true },
+          }),
+        };
+      }
+      return { status: 200, body: '{}' };
+    });
+    const notionOrgSrc = { id: 'n-acl', kind: 'org' as const, target: { workspaceId: 'ws-9' }, tenantKey: 'ws-9' };
+    const nestedPerms = await notionAdapter.permissions('tok', notionOrgSrc, 'pg-nested');
+    expect(nestedPerms.some((p: any) => p.type === 'scope')).toBe(false);
+    expect(nestedPerms.some((p: any) => p.type === 'user' && p.id === 'nu-1')).toBe(true);
+    const rootPerms = await notionAdapter.permissions('tok', notionOrgSrc, 'pg-root');
+    expect(rootPerms.some((p: any) => p.type === 'scope' && p.id === 'ws-9')).toBe(true);
   });
 });

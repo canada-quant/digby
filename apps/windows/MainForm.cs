@@ -504,7 +504,7 @@ internal sealed partial class MainForm : Form
         var label = new Label
         {
             Text = string.IsNullOrWhiteSpace(envOverride)
-                ? "Enter the https:// URL of your Digby server (leave blank for https://digby.ai):"
+                ? $"Enter the https:// URL of your Digby server (leave blank for {ServerConfig.DefaultOrigin}):"
                 : "Note: DIGBY_SERVER_URL env overrides saved URL while set. Enter server URL:",
             Left = 14,
             Top = 14,

@@ -984,9 +984,10 @@ export const notionAdapter: ProviderAdapter = {
     if (pg?.last_edited_by?.id) grants.push({ type: 'user', id: String(pg.last_edited_by.id), role: 'write' });
     const wsId = String(src.target.workspaceId ?? src.tenantKey ?? '');
     const parentType = String(pg?.parent?.type ?? '');
-    // Pages explicitly shared with the connected workspace integration (root, database items,
-    // or nested subpages) inherit workspace visibility when verified against the workspace scope.
-    if (wsId && (parentType === 'workspace' || parentType === 'database_id' || parentType === 'page_id' || parentType === 'block_id')) {
+    // Fail-closed: only grant workspace-wide read scope when the page is explicitly
+    // rooted at the workspace (`parent.type === 'workspace'`). Nested pages/databases
+    // may be shared privately with the integration only and must not widen to all workspace users.
+    if (wsId && parentType === 'workspace') {
       grants.push({ type: 'scope', id: wsId, role: 'read' });
     }
     return grants;

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -91,6 +92,44 @@ describe('TurnSnapshotStore (/rewind, /diff) & @file REPL completion', () => {
       const [fileHits, sub] = complete('inspect @src/ind');
       expect(sub).toBe('@src/ind');
       expect(fileHits).toEqual(['@src/index.ts']);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves gitignored files (.env) and does not overwrite in-repo symlink targets during git /rewind', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'digby-git-snap-'));
+    try {
+      execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' });
+
+      fs.writeFileSync(path.join(dir, '.gitignore'), '.env\n*.log\n');
+      fs.writeFileSync(path.join(dir, '.env'), 'SECRET=keep_me\n');
+      fs.writeFileSync(path.join(dir, 'target.txt'), 'real target content\n');
+      fs.symlinkSync('target.txt', path.join(dir, 'alias.txt'));
+      fs.writeFileSync(path.join(dir, 'app.ts'), 'export const v = 1;\n');
+      execFileSync('git', ['add', '.gitignore', 'target.txt', 'alias.txt', 'app.ts'], { cwd: dir, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
+
+      const store = new TurnSnapshotStore(dir);
+      const snap = await store.capture('pre-turn');
+      expect(snap.gitTreeSha).toMatch(/^[0-9a-f]{40,64}$/i);
+
+      // Modify tracked file and create a new untracked file
+      fs.writeFileSync(path.join(dir, 'app.ts'), 'export const v = 2;\n');
+      fs.writeFileSync(path.join(dir, 'temp.ts'), 'export const tmp = true;\n');
+
+      const rw = await store.rewind(1);
+      expect(rw.ok).toBe(true);
+      expect(rw.restored).toEqual(['app.ts']);
+      expect(rw.removed).toEqual(['temp.ts']);
+      // Gitignored .env MUST still exist untouched
+      expect(fs.existsSync(path.join(dir, '.env'))).toBe(true);
+      expect(fs.readFileSync(path.join(dir, '.env'), 'utf8')).toBe('SECRET=keep_me\n');
+      // In-repo symlink target MUST retain its real content (not overwritten with "target.txt")
+      expect(fs.readFileSync(path.join(dir, 'target.txt'), 'utf8')).toBe('real target content\n');
+      expect(fs.lstatSync(path.join(dir, 'alias.txt')).isSymbolicLink()).toBe(true);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

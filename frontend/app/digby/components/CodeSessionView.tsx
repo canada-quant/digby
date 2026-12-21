@@ -5372,6 +5372,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     canvases={chatFiles}
                     activeCanvasId={activeFileId}
                     onUpdateCanvas={updateChatFile}
+                    onSyncCanvas={(id, content, title, version) => {
+                      setChatFiles((prev) => prev.map((f) => (f.id === id ? { ...f, content, ...(title ? { title } : {}), ...(version ? { version } : {}) } : f)));
+                    }}
                     onDeleteCanvas={deleteChatFile}
                     onSelectCanvas={setActiveFileId}
                     onCreateCanvas={createChatFile}

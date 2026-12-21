@@ -203,6 +203,10 @@ export function OrgGovernancePanel({
   };
 
   const addCustomRule = () => {
+    if (dlpRules.length >= 16) {
+      toast.error('At most 16 custom DLP rules are allowed per organization.');
+      return;
+    }
     const label = newRuleLabel.trim();
     const pattern = newRulePattern.trim();
     if (!label || !pattern) {
@@ -503,7 +507,7 @@ export function OrgGovernancePanel({
                 aria-label="Custom DLP rule regex"
                 className="h-7 text-xs flex-1 font-mono"
               />
-              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs gap-1" onClick={addCustomRule}>
+              <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs gap-1" disabled={dlpRules.length >= 16} onClick={addCustomRule}>
                 <Plus className="size-3" />
                 Add
               </Button>

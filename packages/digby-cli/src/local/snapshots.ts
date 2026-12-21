@@ -21,9 +21,11 @@ export interface TurnSnapshot {
   createdAt: string;
   /** Git tree SHA captured via temporary GIT_INDEX_FILE when inside a git repo (zero full-tree RAM copy). */
   gitTreeSha?: string;
+  /** Regular non-symlink tracked/untracked files inside `gitTreeSha` (mode 100644/100755 only; excludes 120000 symlinks & 160000 gitlinks). */
+  gitRegularFiles?: Set<string>;
   /** File path -> Buffer (null means file did not exist at snapshot time; used for non-git dirs). */
   files: Map<string, Buffer | null>;
-  /** Snapshot of all relative file paths present at capture time (to remove newly created files on rewind). */
+  /** Snapshot of all relative file paths present at capture time (including gitignored files so /rewind never deletes them). */
   presentFiles: Set<string>;
 }
 
@@ -166,15 +168,30 @@ export class TurnSnapshotStore {
         const treeRes = added.ok ? await execGit(this.root, ['write-tree'], { GIT_INDEX_FILE: tmpIndex }) : { ok: false, stdout: '', stderr: '' };
         const treeSha = treeRes.ok ? treeRes.stdout.trim() : '';
         if (/^[0-9a-f]{40,64}$/i.test(treeSha)) {
-          const ls = await execGit(this.root, ['ls-tree', '-r', '--name-only', treeSha]);
-          const presentFiles = new Set<string>(
-            ls.ok ? ls.stdout.split('\n').map((s) => s.trim()).filter(Boolean) : [],
-          );
+          const ls = await execGit(this.root, ['ls-tree', '-r', '-z', treeSha]);
+          const presentFiles = new Set<string>(listWorkspaceFiles(this.root, MAX_SNAPSHOT_FILES));
+          const gitRegularFiles = new Set<string>();
+          if (ls.ok) {
+            for (const entry of ls.stdout.split('\0')) {
+              if (!entry) continue;
+              const tab = entry.indexOf('\t');
+              if (tab < 0) continue;
+              const mode = entry.slice(0, entry.indexOf(' '));
+              const rel = entry.slice(tab + 1);
+              if (!rel) continue;
+              presentFiles.add(rel);
+              // Only restore regular files (100644/100755) — never overwrite an in-repo symlink's target (mode 120000) or gitlink (160000).
+              if (mode === '100644' || mode === '100755') {
+                gitRegularFiles.add(rel);
+              }
+            }
+          }
           const snap: TurnSnapshot = {
             turn: this.snapshots.length + 1,
             label: label.slice(0, 120),
             createdAt: new Date().toISOString(),
             gitTreeSha: treeSha,
+            gitRegularFiles,
             files: new Map(),
             presentFiles,
           };
@@ -273,7 +290,8 @@ export class TurnSnapshotStore {
 
     // 2. Restore any file whose content changed or was deleted
     if (target.gitTreeSha) {
-      for (const rel of target.presentFiles) {
+      const restoreSet = target.gitRegularFiles ?? target.presentFiles;
+      for (const rel of restoreSet) {
         let abs: string;
         try {
           abs = await confine.resolve(rel, 'write');
@@ -281,6 +299,14 @@ export class TurnSnapshotStore {
           refused.push(rel);
           continue;
         }
+        // Refuse if the path on disk is a symlink (prevents writing over an in-repo symlink target).
+        try {
+          const lst = await fsp.lstat(path.join(this.root, rel));
+          if (lst.isSymbolicLink()) {
+            refused.push(rel);
+            continue;
+          }
+        } catch { /* file does not exist yet — safe to recreate */ }
         const blob = await execGitBuffer(this.root, ['show', `${target.gitTreeSha}:${rel}`]);
         if (!blob.ok) continue;
         let same = false;

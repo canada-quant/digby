@@ -312,9 +312,14 @@ export interface VoiceRealtimeDeps {
 }
 
 let activeVoiceSessions = 0;
+let voiceRealtimeWsAttached = false;
 
 export function getActiveVoiceSessionCount(): number {
   return activeVoiceSessions;
+}
+
+export function isVoiceRealtimeWsAttached(): boolean {
+  return voiceRealtimeWsAttached;
 }
 
 async function defaultTranscribe(wav: Buffer, opts: { ghost: boolean }): Promise<string> {
@@ -344,8 +349,12 @@ async function defaultCheckQuotaAndDlp(
       return { ok: false, code: 'quota_exceeded', message: err?.message || 'Usage limit reached for this account.' };
     }
   }
-  if (orgId) {
-    try {
+  try {
+    if (!orgId) {
+      const { orgForUser } = await import('./org/org-quota.service');
+      orgId = (await orgForUser(userId))?.id ?? null;
+    }
+    if (orgId) {
       const { getOrgDlpPolicy, applyDlpEgress } = await import('./platform/dlp-egress');
       const policy = await getOrgDlpPolicy(orgId);
       if (policy.mode !== 'off') {
@@ -356,9 +365,9 @@ async function defaultCheckQuotaAndDlp(
         return { ok: true, text: scanned.text, orgId, dlpPolicy: policy };
       }
       return { ok: true, text, orgId, dlpPolicy: policy };
-    } catch {
-      return { ok: false, code: 'dlp_unavailable', message: 'Organization DLP policy check temporarily unavailable.' };
     }
+  } catch {
+    return { ok: false, code: 'dlp_unavailable', message: 'Organization DLP policy check temporarily unavailable.' };
   }
   return { ok: true, text, orgId: null, dlpPolicy: null };
 }
@@ -791,6 +800,7 @@ export function attachVoiceRealtimeWsServer(
     maxPayload: MAX_PAYLOAD_BYTES,
     handleProtocols: (protocols) => (protocols.has(VOICE_SUBPROTOCOL) ? VOICE_SUBPROTOCOL : false),
   });
+  voiceRealtimeWsAttached = true;
 
   const verify =
     opts.verifyToken ??

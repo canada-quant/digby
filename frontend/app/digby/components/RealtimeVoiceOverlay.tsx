@@ -18,6 +18,34 @@ import {
 } from '@/lib/realtime-voice-client';
 import { COMPOSER_TOOL_BTN } from './ChatComposer';
 
+let cachedRealtimeVoiceSupported: boolean | null = null;
+let pendingRealtimeVoiceProbe: Promise<boolean> | null = null;
+
+function probeRealtimeVoiceSupport(): Promise<boolean> {
+  if (cachedRealtimeVoiceSupported !== null) return Promise.resolve(cachedRealtimeVoiceSupported);
+  if (pendingRealtimeVoiceProbe) return pendingRealtimeVoiceProbe;
+  const base = (process.env.NEXT_PUBLIC_API_URL || '/api').replace(/\/+$/, '');
+  const token = typeof window !== 'undefined' ? window.localStorage.getItem('accessToken') : null;
+  pendingRealtimeVoiceProbe = fetch(`${base}/digby/speech/capabilities`, {
+    credentials: 'include',
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+  })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => {
+      const ok = j?.data?.realtimeVoice === true;
+      cachedRealtimeVoiceSupported = ok;
+      return ok;
+    })
+    .catch(() => {
+      cachedRealtimeVoiceSupported = false;
+      return false;
+    })
+    .finally(() => {
+      pendingRealtimeVoiceProbe = null;
+    });
+  return pendingRealtimeVoiceProbe;
+}
+
 const STATE_LABELS: Record<RealtimeVoiceState, string> = {
   disconnected: 'Off',
   connecting: 'Connecting…',
@@ -45,6 +73,16 @@ export function RealtimeVoiceControl({
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [transcripts, setTranscripts] = useState<RealtimeVoiceTranscript[]>([]);
+  const [serverSupported, setServerSupported] = useState<boolean>(cachedRealtimeVoiceSupported === true);
+
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    void probeRealtimeVoiceSupport().then((ok) => {
+      if (alive) setServerSupported(ok);
+    });
+    return () => { alive = false; };
+  }, [available]);
 
   const active = state !== 'disconnected';
 
@@ -91,7 +129,7 @@ export function RealtimeVoiceControl({
     };
   }, []);
 
-  if (!available) return null;
+  if (!available || !serverSupported) return null;
 
   return (
     <>
