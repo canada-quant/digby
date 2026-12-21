@@ -265,7 +265,6 @@ export function isAllowedVoiceWsOrigin(req: Pick<IncomingMessage, 'headers'>): b
   const configured = [
     process.env.SELFHOST_PUBLIC_URL,
     process.env.FRONTEND_URL,
-    process.env.CORS_ORIGIN,
   ]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .flatMap((v) => v.split(','))
