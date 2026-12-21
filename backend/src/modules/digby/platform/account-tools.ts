@@ -1138,9 +1138,9 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       if (!hasContent && !hasTitle) return refuse(name, 'invalid_args', 'update_canvas needs content and/or title.');
       if (hasContent && args.content.length > CANVAS_CONTENT_MAX) return refuse(name, 'too_large', `content must be ≤ ${CANVAS_CONTENT_MAX} characters (got ${args.content.length}).`);
       const prisma = await db();
-      let existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true, chatId: true } });
+      let existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true, chatId: true, title: true, content: true, version: true } });
       if (!existing) {
-        const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true } }).catch(() => null);
+        const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true, title: true, content: true, version: true } }).catch(() => null);
         if (shared?.chatId) {
           const digbyService = (await import('../digby.service')).default;
           const { access } = await digbyService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
@@ -1158,6 +1158,14 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         },
         select: { id: true, chatId: true, version: true, title: true, type: true, language: true, content: true, createdAt: true, updatedAt: true },
       });
+      void import('../canvas-revisions.service')
+        .then((m) => m.recordCanvasRevisions(updated.id, [
+          ...(typeof existing?.content === 'string' && typeof existing?.version === 'number'
+            ? [{ version: existing.version, title: existing.title ?? updated.title, type: updated.type ?? 'document', language: updated.language ?? null, content: existing.content, savedBy: 'assistant' as const }]
+            : []),
+          { version: updated.version, title: updated.title, type: updated.type ?? 'document', language: updated.language ?? null, content: updated.content ?? (hasContent ? args.content : ''), savedBy: 'assistant' as const },
+        ]))
+        .catch(() => undefined);
       const targetChat = updated.chatId ?? existing.chatId;
       const pushedLive = !!ctx.emit && (!targetChat || targetChat === ctx.sessionId);
       if (pushedLive) {
@@ -1219,9 +1227,9 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         return refuse(name, 'invalid_args', 'patch_canvas needs edits: [{ find, replace }] and/or a non-empty append — a call that changes nothing is a mistake (get_canvas first, then edit the text you read).');
       }
       const prisma = await db();
-      let existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true, chatId: true, content: true } });
+      let existing = await prisma.canvasDocument.findFirst({ where: { id: canvasId, userId }, select: { id: true, chatId: true, title: true, content: true, version: true } });
       if (!existing) {
-        const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true, content: true } }).catch(() => null);
+        const shared = await prisma.canvasDocument.findFirst({ where: { id: canvasId }, select: { id: true, chatId: true, title: true, content: true, version: true } }).catch(() => null);
         if (shared?.chatId) {
           const digbyService = (await import('../digby.service')).default;
           const { access } = await digbyService.getChatAccess(shared.chatId, userId).catch(() => ({ access: 'none' as const }));
@@ -1252,6 +1260,14 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         data: { content, version: { increment: 1 } },
         select: { id: true, chatId: true, version: true, title: true, type: true, language: true, content: true, createdAt: true, updatedAt: true },
       });
+      void import('../canvas-revisions.service')
+        .then((m) => m.recordCanvasRevisions(updated.id, [
+          ...(typeof existing?.version === 'number'
+            ? [{ version: existing.version, title: existing.title ?? updated.title, type: updated.type ?? 'document', language: updated.language ?? null, content: current, savedBy: 'assistant' as const }]
+            : []),
+          { version: updated.version, title: updated.title, type: updated.type ?? 'document', language: updated.language ?? null, content: updated.content ?? content, savedBy: 'assistant' as const },
+        ]))
+        .catch(() => undefined);
       const targetChat = updated.chatId ?? existing.chatId;
       const pushedLive = !!ctx.emit && (!targetChat || targetChat === ctx.sessionId);
       if (pushedLive) {

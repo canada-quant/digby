@@ -8,9 +8,11 @@ import {
   confluenceAdapter,
   jiraAdapter,
   linearAdapter,
+  listEnterpriseTargets,
   notionAdapter,
-  safeJiraProjectKey,
+  originScopeKey,
   stripHtmlToText,
+  verifyEnterpriseIdentity,
 } from './enterprise-providers';
 import { adapterFor, registeredProviders } from './providers';
 import { providerDisplayName } from './work-sync-config';
@@ -129,22 +131,6 @@ describe('Work-Sync ProviderRegistry & Enterprise ACL Adapters (SOTA Phase 5C)',
     expect(content.bytes.toString('utf8')).toContain('Prompt cache hit');
   });
 
-  it('rejects malformed or JQL-injecting Jira projectKey values before issuing requests', async () => {
-    const fetchSpy = jest.fn();
-    __setEnterpriseFetchForTests(fetchSpy);
-    expect(safeJiraProjectKey('eng_2')).toBe('ENG_2');
-    expect(() => safeJiraProjectKey('ENG" OR project != "X')).toThrow(/projectKey/i);
-    await expect(
-      jiraAdapter.crawlPage('dev@example.com:tok', {
-        id: 's-bad',
-        kind: 'org',
-        target: { baseUrl: 'https://acme.atlassian.net', projectKey: 'ENG" OR project != "X' },
-        tenantKey: 'ENG',
-      }, null),
-    ).rejects.toThrow(/projectKey/i);
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
   it('syncs Confluence, Notion, and Linear pages/issues cleanly', async () => {
     __setEnterpriseFetchForTests(async (url, opts) => {
       if (url.includes('/wiki/api/v2/spaces/sp-1/pages')) return { status: 200, body: JSON.stringify({ results: [{ id: 'pg-1', title: 'Runbook', status: 'current', _links: { webui: '/wiki/pages/pg-1' } }] }) };
@@ -179,5 +165,111 @@ describe('Work-Sync ProviderRegistry & Enterprise ACL Adapters (SOTA Phase 5C)',
     // Private team MUST NOT emit org-wide scope grant!
     expect(linearPerms.some((p: any) => p.type === 'scope')).toBe(false);
     expect(linearPerms.some((p: any) => p.type === 'group' && p.id === 'tm-1')).toBe(true);
+  });
+
+  it('hardens incremental delta cursors, ancestor ACLs, GraphQL errors, malformed JSON, JQL injection, and verified identity/targets (Wave D)', async () => {
+    // 1. Jira rejects JQL injection project keys
+    await expect(jiraAdapter.crawlPage('tok', {
+      id: 'j-bad', kind: 'org', target: { baseUrl: 'https://acme.atlassian.net', projectKey: 'ENG" OR project != "X' }, tenantKey: null,
+    }, null)).rejects.toThrow(/projectKey/i);
+
+    // 2. Origin-scoped tenant keys avoid cross-site collision
+    expect(originScopeKey('https://acme.atlassian.net', 'ENG')).toBe('acme.atlassian.net!ENG');
+
+    // 3. Linear GraphQL errors fail closed instead of returning empty pages
+    __setEnterpriseFetchForTests(async () => ({
+      status: 200,
+      body: JSON.stringify({ errors: [{ message: 'Invalid token' }], data: null }),
+    }));
+    await expect(linearAdapter.crawlPage('bad', { id: 'l2', kind: 'org', target: {}, tenantKey: null }, null)).rejects.toThrow(/GraphQL error/i);
+
+    // 4. Malformed JSON fails closed (never empty `{}` triggering sweepUnseen)
+    __setEnterpriseFetchForTests(async () => ({ status: 200, body: '<html>502 proxy</html>' }));
+    await expect(notionAdapter.crawlPage('tok', { id: 'n2', kind: 'org', target: {}, tenantKey: null }, null)).rejects.toThrow(/Invalid JSON/i);
+
+    // 5. Confluence deltaPage stops at sinceMs watermark and permissions inherit ancestor restrictions
+    __setEnterpriseFetchForTests(async (url) => {
+      if (url.includes('/wiki/api/v2/spaces/sp-1/pages')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            results: [
+              { id: 'pg-new', title: 'Fresh', status: 'current', version: { number: 2, createdAt: '2026-12-21T12:00:00Z' }, _links: { webui: '/wiki/pages/pg-new' } },
+              { id: 'pg-old', title: 'Unchanged', status: 'current', version: { number: 1, createdAt: '2026-12-20T00:00:00Z' }, _links: { webui: '/wiki/pages/pg-old' } },
+            ],
+            _links: { next: '/wiki/api/v2/spaces/sp-1/pages?cursor=more' },
+          }),
+        };
+      }
+      if (url.includes('/restriction/byOperation/read')) {
+        return { status: 200, body: JSON.stringify({ restrictions: { user: { results: [] }, group: { results: [] } } }) };
+      }
+      if (url.includes('expand=ancestors.restrictions.read')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            ancestors: [{
+              restrictions: {
+                read: { restrictions: { user: { results: [{ accountId: 'acc-secret', email: 'lead@acme.com' }] }, group: { results: [] } } },
+              },
+            }],
+          }),
+        };
+      }
+      if (url.includes('/rest/api/3/myself')) {
+        return { status: 200, body: JSON.stringify({ accountId: 'j-u1', emailAddress: 'dev@acme.com', displayName: 'Dev' }) };
+      }
+      if (url.includes('/rest/api/3/project/search')) {
+        return { status: 200, body: JSON.stringify({ values: [{ key: 'ENG', name: 'Engineering' }] }) };
+      }
+      return { status: 200, body: '{}' };
+    });
+
+    const confSrc = { id: 'c2', kind: 'org' as const, target: { baseUrl: 'https://acme.atlassian.net', spaceKey: 'DOCS', spaceId: 'sp-1' }, tenantKey: 'acme.atlassian.net!DOCS' };
+    const delta = await confluenceAdapter.deltaPage('tok', confSrc, JSON.stringify({ sinceMs: String(Date.parse('2026-12-20T12:00:00Z')) }));
+    expect(delta.done).toBe(true);
+    expect(delta.items.map((i) => i.externalId)).toEqual(['pg-new']);
+
+    const inheritedPerms = await confluenceAdapter.permissions('tok', confSrc, 'pg-new');
+    expect(inheritedPerms.some((p: any) => p.type === 'scope')).toBe(false);
+    expect(inheritedPerms.some((p: any) => p.id === 'acc-secret')).toBe(true);
+
+    const verified = await verifyEnterpriseIdentity('jira', 'dev@acme.com:tok', 'https://acme.atlassian.net');
+    expect(verified.accountId).toBe('j-u1');
+    expect(verified.scopes).toEqual(['acme.atlassian.net!ENG']);
+
+    const targets = await listEnterpriseTargets('jira', 'dev@acme.com:tok', { baseUrl: 'https://acme.atlassian.net' });
+    expect(targets).toEqual([expect.objectContaining({ kind: 'jira_project', id: 'ENG', target: { baseUrl: 'https://acme.atlassian.net', projectKey: 'ENG' } })]);
+
+    // 6. Notion permissions fail closed: nested database/page items never receive workspace-wide scope grant
+    __setEnterpriseFetchForTests(async (url) => {
+      if (url.includes('/pages/pg-nested')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'pg-nested',
+            created_by: { id: 'nu-1' },
+            parent: { type: 'database_id', database_id: 'db-1' },
+          }),
+        };
+      }
+      if (url.includes('/pages/pg-root')) {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            id: 'pg-root',
+            created_by: { id: 'nu-1' },
+            parent: { type: 'workspace', workspace: true },
+          }),
+        };
+      }
+      return { status: 200, body: '{}' };
+    });
+    const notionOrgSrc = { id: 'n-acl', kind: 'org' as const, target: { workspaceId: 'ws-9' }, tenantKey: 'ws-9' };
+    const nestedPerms = await notionAdapter.permissions('tok', notionOrgSrc, 'pg-nested');
+    expect(nestedPerms.some((p: any) => p.type === 'scope')).toBe(false);
+    expect(nestedPerms.some((p: any) => p.type === 'user' && p.id === 'nu-1')).toBe(true);
+    const rootPerms = await notionAdapter.permissions('tok', notionOrgSrc, 'pg-root');
+    expect(rootPerms.some((p: any) => p.type === 'scope' && p.id === 'ws-9')).toBe(true);
   });
 });

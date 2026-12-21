@@ -164,6 +164,10 @@ export const AUDIT_ACTIONS = [
   'ldap.account.linked',
   'ldap.admin.granted',
   'ldap.admin.revoked',
+  // ── Enterprise Spend Budgets & Org DLP Policy (SOTA Phase 2B / 2C) ──
+  'billing.spend_budget.updated',
+  'billing.spend_budget.threshold_crossed',
+  'org.dlp_policy.updated',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -232,6 +236,8 @@ const CRITICAL_ACTIONS = new Set<string>([
   'ldap.account.linked',
   'ldap.admin.granted',
   'ldap.admin.revoked',
+  'billing.spend_budget.updated',
+  'org.dlp_policy.updated',
 ]);
 
 const WARN_ACTIONS = new Set<string>([
@@ -248,6 +254,7 @@ const WARN_ACTIONS = new Set<string>([
   // not have — the same class as a capability refusal.
   'branding.upload.rejected',
   'branding.entitlement.denied',
+  'billing.spend_budget.threshold_crossed',
 ]);
 
 /** The severity an action carries unless a caller overrides it explicitly. */

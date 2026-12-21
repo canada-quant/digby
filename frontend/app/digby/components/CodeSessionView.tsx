@@ -123,6 +123,7 @@ import { useHandsFree } from './use-hands-free';
 import { useGhostSpeech } from './use-ghost-speech';
 import { GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
 import HandsFreeToggle from './HandsFreeToggle';
+import { RealtimeVoiceControl } from './RealtimeVoiceOverlay';
 import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
@@ -3111,14 +3112,15 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       if (activeIdRef.current === cid) setBranchSlots([]);
     }
   }, []);
+  const isPlainBranchEligible = Boolean(plain && !plain.guest && !plain.ghost);
   useEffect(() => {
-    if (!plain || !chatId || plain.guest || isKid || plain.ghost) {
+    if (!isPlainBranchEligible || !chatId || isKid) {
       setBranchSlots([]);
       return;
     }
     if (live.running) return;
     void refreshBranchSlots(chatId);
-  }, [plain, chatId, isKid, live.running, refreshBranchSlots]);
+  }, [isPlainBranchEligible, chatId, isKid, live.running, refreshBranchSlots]);
 
   const branchByTargetId = useMemo(() => {
     const map = new Map<string, ChatBranchSlotSummary>();
@@ -5029,6 +5031,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   (signed-in plain chat, a browser with mic + Web Audio, never
                   the desktop shell). While it is on, push-to-talk waits. */}
               <HandsFreeToggle handsFree={handsFree} />
+              {/* SOTA Phase 4C full-duplex WebSocket live voice with barge-in */}
+              <RealtimeVoiceControl
+                available={Boolean(plain && !plain.guest && !isKid && voice.voiceInputSupported)}
+                chatId={chatId}
+                ghost={Boolean(plain?.ghost)}
+                disabled={handsFree.active || voice.isRecording}
+                onTranscriptSettled={() => { if (chatId) void reloadPlain(chatId); }}
+              />
               {/* Mic — voice input (0c256c3a): same shared hook as plain chat.
                   Rendered in the desktop shell too (2026-10-20: one UI for
                   chats and coding sessions; the tap goes to the native
@@ -5362,6 +5372,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     canvases={chatFiles}
                     activeCanvasId={activeFileId}
                     onUpdateCanvas={updateChatFile}
+                    onSyncCanvas={(id, content, title, version) => {
+                      setChatFiles((prev) => prev.map((f) => (f.id === id ? { ...f, content, ...(title ? { title } : {}), ...(version ? { version } : {}) } : f)));
+                    }}
                     onDeleteCanvas={deleteChatFile}
                     onSelectCanvas={setActiveFileId}
                     onCreateCanvas={createChatFile}

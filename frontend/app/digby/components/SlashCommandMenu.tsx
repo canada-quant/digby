@@ -102,6 +102,9 @@ export default function SlashCommandMenu({
                   {item.source === 'builtin' && (
                     <span className="ml-auto shrink-0 rounded-full border border-line px-1.5 text-[10.5px] text-ink-3">Built-in</span>
                   )}
+                  {item.source === 'mcp' && (
+                    <span className="ml-auto shrink-0 rounded-full border border-line px-1.5 text-[10.5px] text-ink-3">{item.mcpServerName ? `MCP · ${item.mcpServerName}` : 'MCP'}</span>
+                  )}
                 </span>
                 {item.shadowed ? (
                   <span data-slash-shadowed className="text-[12px] text-ink-3">

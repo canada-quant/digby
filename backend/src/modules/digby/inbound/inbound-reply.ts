@@ -206,7 +206,29 @@ export async function deliverInboundReplyForRun(args: {
     // notify_user / send_chat_message rule): an answer leaving for an external
     // platform never carries a credential-shaped value, even to the owner's
     // own DM. Never throws; OUTBOUND_SECRET_REDACT_DISABLED=1 is its switch.
-    const outbound = redactOutboundSecrets(text).text;
+    let outbound = redactOutboundSecrets(text).text;
+    // Org DLP egress enforcement on outbound channel replies (fail-closed when active).
+    try {
+      const { resolveUserOrgDlpPolicy, applyDlpEgress } = await import('../platform/dlp-egress');
+      const { orgId, policy } = await resolveUserOrgDlpPolicy(args.userId);
+      if (orgId && policy.mode !== 'off') {
+        const dlpRes = applyDlpEgress(outbound, policy);
+        if (dlpRes.hits.length) {
+          logger.info(`inbound: org DLP (${policy.mode}) matched ${dlpRes.hits.map((h) => `${h.category}:${h.count}`).join(', ')} on ${target.channel} reply`, { source: 'dlp' });
+        }
+        if (dlpRes.action === 'blocked') {
+          logger.info(`inbound: ${target.channel} reply held by org DLP in chat ${args.chatId.slice(0, 8)}`);
+          if (target.channel !== 'imessage') await sendOnChannel(target, notices.held(), args.chatId, args.userId).catch(() => false);
+          await finish('held');
+          return 'held';
+        }
+        if (dlpRes.action === 'redacted') outbound = dlpRes.text;
+      }
+    } catch (dlpErr: any) {
+      logger.warn(`inbound: org DLP check failed for chat ${args.chatId.slice(0, 8)}, holding reply: ${dlpErr?.message ?? dlpErr}`, { source: 'dlp' });
+      await finish('held');
+      return 'held';
+    }
     const ok = await sendOnChannel(target, outbound, args.chatId, args.userId);
     await finish(ok ? 'replied' : 'failed');
     return ok ? 'sent' : 'failed';

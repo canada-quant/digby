@@ -477,7 +477,7 @@ export function parseCanvasTags(text: string): { canvases: ParsedCanvas[]; clean
     }
     let cleanContent = content;
     const canvasType = attrs['type'] || 'document';
-    if (canvasType === 'code' || canvasType === 'mermaid') {
+    if (canvasType === 'code' || canvasType === 'mermaid' || canvasType === 'react') {
       cleanContent = content
         .replace(/^```[a-zA-Z0-9]*\s*\n?/, '')
         .replace(/\n?```\s*$/, '')

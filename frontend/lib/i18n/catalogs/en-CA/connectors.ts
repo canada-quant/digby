@@ -289,6 +289,14 @@ const connectors = {
   },
   mcpProbeOauthHint: 'This server signs in with OAuth, which Digby does not support yet — use a personal access token / API key if the vendor offers one.',
   mcpProbeTimeoutHint: 'Check the URL and that the server is up.',
+  mcpResourcesAndApps: 'Resources & Apps',
+  mcpPrompts: 'Prompts',
+  mcpResourcesCount: 'Resources ({count})',
+  mcpPreviewApp: 'Preview app',
+  mcpNoResources: 'No resources advertised.',
+  mcpSlashPromptsCount: 'Slash Prompts ({count})',
+  mcpNoPrompts: 'No prompts advertised.',
+  mcpClose: 'Close',
 };
 
 export default connectors;

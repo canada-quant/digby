@@ -79,6 +79,8 @@ export interface McpServerHealth {
   protocolVersion: string | null;
   toolsAt: string | null;
   toolsTruncated: boolean;
+  hasResources?: boolean;
+  hasPrompts?: boolean;
   callsOk: number;
   callsFailed: number;
   lastCallAt: string | null;
@@ -157,6 +159,46 @@ export interface McpServerInput {
   bridge?: { provider?: AutomationProviderId; baseUrl?: string; path?: string | null; prefix?: string | null };
 }
 
+export interface McpResourceDef {
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+}
+
+export interface McpAppUiResource {
+  uri: string;
+  title: string;
+  mimeType: string;
+  html: string;
+}
+
+export interface McpPromptArgument {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+export interface McpPromptDef {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  role: 'user' | 'assistant';
+  content: Record<string, unknown>;
+}
+
 export interface McpTemplatesInfo { templates: McpServerTemplate[]; bridges: AutomationProvider[]; airgap: boolean }
 
 export const mcpServersApi = {
@@ -176,4 +218,16 @@ export const mcpServersApi = {
   test: async (id: string): Promise<{ server: McpServer; probe: McpProbe }> =>
     (await apiClient.post(`/digby/mcp-servers/${id}/test`)).data.data,
   remove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/mcp-servers/${id}`); },
+  /** MCP 2026: list readable resources (including `ui://` MCP Apps). */
+  listResources: async (id: string): Promise<{ resources: McpResourceDef[]; truncated: boolean }> =>
+    (await apiClient.get(`/digby/mcp-servers/${id}/resources`)).data.data,
+  /** MCP 2026: read a resource URI (returns contents plus any extracted `ui://` apps). */
+  readResource: async (id: string, uri: string): Promise<{ contents: McpResourceContent[]; uiApps: McpAppUiResource[] }> =>
+    (await apiClient.post(`/digby/mcp-servers/${id}/resources/read`, { uri })).data.data,
+  /** MCP 2026: list prompt templates advertised by this server. */
+  listPrompts: async (id: string): Promise<{ prompts: McpPromptDef[]; truncated: boolean }> =>
+    (await apiClient.get(`/digby/mcp-servers/${id}/prompts`)).data.data,
+  /** MCP 2026: render a named prompt template with arguments. */
+  getPrompt: async (id: string, name: string, args?: Record<string, string>): Promise<{ description?: string; messages: McpPromptMessage[] }> =>
+    (await apiClient.post(`/digby/mcp-servers/${id}/prompts/get`, { name, ...(args ? { arguments: args } : {}) })).data.data,
 };

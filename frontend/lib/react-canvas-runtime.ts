@@ -302,6 +302,25 @@ function stripTsInterfaces(src: string): string {
   return out + src.slice(last);
 }
 
+function stripTsTypeAliases(src: string): string {
+  // Strip both single-line `type Foo = ...;` and multi-line braced `type Foo = { ... };`
+  const blockRe = /(?:^|\n)[ \t]*(?:export[ \t]+)?type[ \t]+\w+(?:<[^>]+>)?[ \t]*=[ \t]*\{/g;
+  let out = '';
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = blockRe.exec(src)) !== null) {
+    out += src.slice(last, m.index);
+    const braceStart = m.index + m[0].length - 1;
+    const { end } = parseBalancedBraces(src, braceStart);
+    let next = end;
+    if (src[next] === ';') next += 1;
+    last = next;
+    blockRe.lastIndex = next;
+  }
+  out += src.slice(last);
+  return out.replace(/^\s*(?:export\s+)?type\s+\w+(?:<[^>]+>)?\s*=\s*[^;\n]+;?\s*$/gm, '');
+}
+
 /**
  * Strip common TypeScript constructs and rewrite ES imports/exports so React/JSX
  * component code runs directly inside the sandboxed browser iframe.
@@ -312,22 +331,35 @@ export function transpileJsxToJs(source: string): string {
   const fence = /^```(?:jsx|tsx|javascript|typescript|react)?\s*\n([\s\S]*?)\n```\s*$/i.exec(code.trim());
   if (fence) code = fence[1];
 
-  // Rewrite `import ... from 'react'` and `import { ... } from 'lucide-react'`
+  // Rewrite single-line AND multi-line `import ... from 'react' | 'lucide-react'`
   code = code.replace(
-    /^\s*import\s+([^;\n]+?)\s+from\s+['"]([^'"]+)['"]\s*;?\s*$/gm,
+    /^\s*import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;?/gm,
     (_m, specRaw: string, mod: string) => {
-      const spec = specRaw.trim();
+      const spec = specRaw.replace(/\s+/g, ' ').trim();
+      if (/^type\s+/.test(spec)) return '';
       if (mod === 'react') {
         const named = /\{([^}]+)\}/.exec(spec);
         if (named) {
-          return `const { ${named[1].trim().replace(/\s+as\s+/g, ': ')} } = __DigbyReact;`;
+          const bindings = named[1]
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s && !/^type\s+/.test(s))
+            .map((s) => s.replace(/\s+as\s+/g, ': '))
+            .join(', ');
+          return bindings ? `const { ${bindings} } = __DigbyReact;` : '';
         }
         return '';
       }
       if (mod === 'lucide-react') {
         const named = /\{([^}]+)\}/.exec(spec);
         if (named) {
-          return `const { ${named[1].trim().replace(/\s+as\s+/g, ': ')} } = __DigbyIcons;`;
+          const bindings = named[1]
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => s && !/^type\s+/.test(s))
+            .map((s) => s.replace(/\s+as\s+/g, ': '))
+            .join(', ');
+          return bindings ? `const { ${bindings} } = __DigbyIcons;` : '';
         }
         return '';
       }
@@ -337,12 +369,28 @@ export function transpileJsxToJs(source: string): string {
   // Strip bare side-effect imports (e.g. `import './styles.css';`)
   code = code.replace(/^\s*import\s+['"][^'"]+['"]\s*;?\s*$/gm, '');
 
-  // Strip top-level TS `interface Foo { ... }` with proper brace balancing (handles single- and multi-line)
+  // Strip top-level TS interfaces and single/multi-line type aliases
   code = stripTsInterfaces(code);
-  code = code.replace(/^\s*(?:export\s+)?type\s+\w+(?:<[^>]+>)?\s*=\s*[^;\n]+;?\s*$/gm, '');
+  code = stripTsTypeAliases(code);
 
   // Strip generic hook call type args like `useState<number>(0)` or `useRef<HTMLDivElement | null>(null)`
   code = code.replace(/\b(useState|useRef|useReducer|useMemo|useCallback)<[^>()\n]+>\(/g, '$1(');
+  // Strip common TS `as Type` assertions (e.g. `e.target as HTMLInputElement`, `as const`, `as string[]`)
+  code = code.replace(/\s+as\s+(?:const|[A-Z][A-Za-z0-9_.<>|\[\] ]*(?=[),;\]\n}]))/g, '');
+  // Strip simple TS variable type annotations (`const count: number = 0`, `let items: Item[] = []`)
+  code = code.replace(
+    /^([ \t]*(?:export[ \t]+)?(?:const|let|var)[ \t]+[A-Za-z_$][\w$]*)[ \t]*:[ \t]*[A-Za-z_$][\w$.<>|\[\] ?,]*([ \t]*=)/gm,
+    '$1$2',
+  );
+  // Strip simple TS parameter annotations inside function/arrow signatures (`(x: number, y?: string)`)
+  code = code.replace(
+    /\(([A-Za-z_$][\w$]*\??[ \t]*:[ \t]*[A-Za-z_$][\w$.<>|\[\] ]*(?:[ \t]*,[ \t]*[A-Za-z_$][\w$]*\??[ \t]*:[ \t]*[A-Za-z_$][\w$.<>|\[\] ]*)*)\)/g,
+    (_m, params: string) =>
+      `(${params
+        .split(',')
+        .map((p) => p.replace(/\??[ \t]*:[ \t]*[\s\S]+$/, '').trim())
+        .join(', ')})`,
+  );
 
   // Rewrite `export default function Name` / `export default () =>` / `export default Name`
   let explicitExport = false;
@@ -405,11 +453,16 @@ const MINI_REACT_RUNTIME = `
 (function(){
   var rootEl = document.getElementById('root');
   var rootComponent = null;
-  var hookStates = [];
+  var hookStates = Object.create(null);
+  var activeCleanups = Object.create(null);
+  var currentScope = 'root';
   var hookCursor = 0;
   var pendingEffects = [];
-  var activeCleanups = [];
   var scheduled = false;
+
+  function nextHookKey() {
+    return currentScope + '#' + (hookCursor++);
+  }
 
   function Fragment(props) { return props && props.children ? props.children : []; }
 
@@ -443,7 +496,7 @@ const MINI_REACT_RUNTIME = `
   }
 
   function useState(initial) {
-    var idx = hookCursor++;
+    var idx = nextHookKey();
     if (!(idx in hookStates)) {
       hookStates[idx] = typeof initial === 'function' ? initial() : initial;
     }
@@ -466,7 +519,7 @@ const MINI_REACT_RUNTIME = `
   }
 
   function useRef(initial) {
-    var idx = hookCursor++;
+    var idx = nextHookKey();
     if (!(idx in hookStates)) hookStates[idx] = { current: initial };
     return hookStates[idx];
   }
@@ -480,7 +533,7 @@ const MINI_REACT_RUNTIME = `
   }
 
   function useMemo(fn, deps) {
-    var idx = hookCursor++;
+    var idx = nextHookKey();
     var entry = hookStates[idx];
     if (!entry || !deps || depsChanged(entry.deps, deps)) {
       var val = fn();
@@ -495,7 +548,7 @@ const MINI_REACT_RUNTIME = `
   }
 
   function useEffect(fn, deps) {
-    var idx = hookCursor++;
+    var idx = nextHookKey();
     var entry = hookStates[idx];
     if (!entry || !deps || depsChanged(entry.deps, deps)) {
       pendingEffects.push({ idx: idx, fn: fn, deps: deps });
@@ -503,23 +556,52 @@ const MINI_REACT_RUNTIME = `
   }
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
-  function toDom(node, isSvg) {
+  var SVG_ATTR_MAP = {
+    strokeWidth: 'stroke-width',
+    strokeLinecap: 'stroke-linecap',
+    strokeLinejoin: 'stroke-linejoin',
+    strokeDasharray: 'stroke-dasharray',
+    strokeDashoffset: 'stroke-dashoffset',
+    strokeOpacity: 'stroke-opacity',
+    fillOpacity: 'fill-opacity',
+    fillRule: 'fill-rule',
+    clipRule: 'clip-rule',
+    clipPath: 'clip-path',
+    textAnchor: 'text-anchor',
+    dominantBaseline: 'dominant-baseline',
+    stopColor: 'stop-color',
+    stopOpacity: 'stop-opacity',
+    fontSize: 'font-size',
+    fontWeight: 'font-weight',
+  };
+  function toDom(node, isSvg, pathPrefix) {
     if (node === null || node === undefined || typeof node === 'boolean') return document.createTextNode('');
     if (typeof node === 'string' || typeof node === 'number') return document.createTextNode(String(node));
     if (Array.isArray(node)) {
       var frag = document.createDocumentFragment();
-      for (var i = 0; i < node.length; i++) frag.appendChild(toDom(node[i], isSvg));
+      for (var i = 0; i < node.length; i++) frag.appendChild(toDom(node[i], isSvg, pathPrefix + '.' + i));
       return frag;
     }
     if (node.$$v !== 1) return document.createTextNode(String(node));
     if (typeof node.type === 'function') {
-      return toDom(node.type(node.props || {}), isSvg);
+      var prevScope = currentScope;
+      var prevCursor = hookCursor;
+      var keyPart = node.props && node.props.key !== undefined ? String(node.props.key) : '';
+      currentScope = pathPrefix + ':' + (node.type.name || 'C') + (keyPart ? ':' + keyPart : '');
+      hookCursor = 0;
+      try {
+        return toDom(node.type(node.props || {}), isSvg, currentScope);
+      } finally {
+        currentScope = prevScope;
+        hookCursor = prevCursor;
+      }
     }
     var tag = String(node.type);
     var nextSvg = isSvg || tag === 'svg';
     var el = nextSvg ? document.createElementNS(SVG_NS, tag) : document.createElement(tag);
     var props = node.props || {};
     var keys = Object.keys(props);
+    var deferredSelectValue = undefined;
     for (var k = 0; k < keys.length; k++) {
       var name = keys[k];
       var val = props[name];
@@ -540,13 +622,20 @@ const MINI_REACT_RUNTIME = `
         el.addEventListener(evName, val);
         continue;
       }
-      if (name === 'value' && ('value' in el)) { el.value = String(val); continue; }
+      if (name === 'value' && ('value' in el)) {
+        if (tag === 'select') { deferredSelectValue = String(val); continue; }
+        el.value = String(val);
+        continue;
+      }
       if (name === 'checked' && ('checked' in el)) { el.checked = Boolean(val); continue; }
-      if (val === true) el.setAttribute(name, '');
-      else el.setAttribute(name, String(val));
+      var attrName = nextSvg && SVG_ATTR_MAP[name] ? SVG_ATTR_MAP[name] : name;
+      if (val === true) el.setAttribute(attrName, '');
+      else el.setAttribute(attrName, String(val));
     }
     var ch = node.children || [];
-    for (var c = 0; c < ch.length; c++) el.appendChild(toDom(ch[c], nextSvg));
+    for (var c = 0; c < ch.length; c++) el.appendChild(toDom(ch[c], nextSvg, pathPrefix + '/' + tag + c));
+    // Apply <select value={...}> AFTER <option> children exist so controlled selects keep selection.
+    if (deferredSelectValue !== undefined) el.value = deferredSelectValue;
     return el;
   }
 
@@ -569,11 +658,12 @@ const MINI_REACT_RUNTIME = `
       for (var i = 0; i < inputs.length; i++) { if (inputs[i] === active) { activeIdx = i; break; } }
       try { selStart = active.selectionStart; selEnd = active.selectionEnd; } catch(e) {}
     }
+    currentScope = 'root';
     hookCursor = 0;
     pendingEffects = [];
     try {
       var vnode = h(rootComponent, null);
-      var dom = toDom(vnode, false);
+      var dom = toDom(vnode, false, 'root');
       rootEl.innerHTML = '';
       rootEl.appendChild(dom);
       if (activeIdx >= 0) {
@@ -621,19 +711,47 @@ const MINI_REACT_RUNTIME = `
   window.useRef = useRef;
   window.useReducer = useReducer;
 
-  // Lightweight inline SVG icon proxy for common lucide-react imports
+  // Lightweight inline SVG icon proxy with real paths for common lucide-react icons
+  var ICON_PATHS = {
+    Check: 'M20 6 9 17l-5-5',
+    X: 'M18 6 6 18M6 6l12 12',
+    Plus: 'M12 5v14M5 12h14',
+    Minus: 'M5 12h14',
+    Search: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3',
+    ChevronRight: 'm9 18 6-6-6-6',
+    ChevronDown: 'm6 9 6 6 6-6',
+    ChevronLeft: 'm15 18-6-6 6-6',
+    ArrowRight: 'M5 12h14M12 5l7 7-7 7',
+    Trash2: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
+    Play: 'm6 3 14 9-14 9V3Z',
+    Pause: 'M6 4h4v16H6zM14 4h4v16h-4z',
+    RefreshCw: 'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5',
+    Download: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3',
+    Copy: 'M8 8h12v12H8zM4 16V4h12',
+    Star: 'm12 2 3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2Z',
+    AlertTriangle: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3ZM12 9v4M12 17h.01',
+    TrendingUp: 'm22 7-8.5 8.5-5-5L2 17M16 7h6v6',
+  };
   window.__DigbyIcons = new Proxy({}, {
     get: function(_t, name) {
       return function Icon(props) {
         var cls = (props && props.className) ? props.className : '';
         var sz = (props && props.size) ? props.size : 16;
+        var d = ICON_PATHS[String(name)];
         return h('svg', {
           width: sz, height: sz, viewBox: '0 0 24 24', fill: 'none',
           stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
           className: cls, 'aria-label': String(name),
-        }, h('circle', { cx: 12, cy: 12, r: 9 }));
+        }, d ? h('path', { d: d }) : h('circle', { cx: 12, cy: 12, r: 9 }));
       };
     }
+  });
+
+  window.addEventListener('error', function(ev) {
+    showError(ev && ev.error ? ev.error : (ev && ev.message ? ev.message : 'Uncaught script error'));
+  });
+  window.addEventListener('unhandledrejection', function(ev) {
+    showError(ev && ev.reason ? ev.reason : 'Unhandled promise rejection');
   });
 
   window.__DigbyMount = function(comp) {

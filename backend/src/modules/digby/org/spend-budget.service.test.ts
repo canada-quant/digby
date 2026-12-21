@@ -122,5 +122,10 @@ describe('spend-budget.service — chargeback report & CSV formula neutralizatio
     expect(csv).toContain('"Bob, Jr."'); // comma-containing cell quoted
     expect(csv).toContain('CC-ENG');
     expect(csv).toContain('15.000000');
+
+    // Verify live SQL arm uses LEFT JOIN so chatless /v1, /a2a, and voice billUserId rows count
+    const liveSql = String(mockQueryRawUnsafe.mock.calls[1]?.[0] ?? '');
+    expect(liveSql).toContain('LEFT JOIN "crossmodel_chats"');
+    expect(liveSql).toContain('(c."id" IS NULL OR c."userId" IS NOT NULL)');
   });
 });

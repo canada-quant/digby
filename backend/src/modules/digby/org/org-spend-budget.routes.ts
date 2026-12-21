@@ -21,6 +21,7 @@ import { AppError } from '../../../middleware/app-error';
 import { validate } from '../../../middleware/validate';
 import logger from '../../../utils/logger';
 import { requireOrgCapability } from './org-access';
+import { auditContextFromRequest, recordAuditEvent } from './audit-log';
 import {
   buildOrgChargebackReport,
   defaultOrgSpendBudgetConfig,
@@ -111,6 +112,24 @@ orgSpendBudgetRoutes.put('/orgs/:orgId/spend-budgets', validate(orgParamSchema),
     if (!validated.ok) throw new AppError(400, validated.error);
 
     const saved = await saveOrgSpendBudgetConfig(orgId, validated.config, uid);
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'billing.spend_budget.updated',
+      category: 'billing',
+      actor: { userId: uid, type: 'user' },
+      target: { type: 'organization', id: orgId },
+      detail: {
+        orgDailyUsd: saved.orgDailyUsd,
+        orgMonthlyUsd: saved.orgMonthlyUsd,
+        defaultUserDailyUsd: saved.defaultUserDailyUsd,
+        defaultUserMonthlyUsd: saved.defaultUserMonthlyUsd,
+        teamCount: Object.keys(saved.teamCaps).length,
+        memberOverrideCount: Object.keys(saved.memberCaps).length,
+        alertThresholdsPct: saved.alertThresholdsPct,
+        hasWebhook: Boolean(saved.alertWebhookUrl),
+      },
+      ...auditContextFromRequest(req),
+    });
     logger.info(`org-spend-budget: updated budgets for org ${orgId} by ${uid}`, {
       source: 'org',
       organizationId: orgId,
@@ -179,6 +198,19 @@ orgSpendBudgetRoutes.put('/orgs/:orgId/dlp-policy', validate(orgParamSchema), as
     if (!validated.ok) throw new AppError(400, validated.error);
 
     const saved = await saveOrgDlpPolicy(orgId, validated.policy, uid);
+    await recordAuditEvent({
+      organizationId: orgId,
+      action: 'org.dlp_policy.updated',
+      category: 'authz',
+      actor: { userId: uid, type: 'user' },
+      target: { type: 'organization', id: orgId },
+      detail: {
+        mode: saved.mode,
+        categories: saved.categories,
+        customRuleCount: saved.customRules.length,
+      },
+      ...auditContextFromRequest(req),
+    });
     logger.info(`org-dlp: updated DLP policy (${saved.mode}) for org ${orgId} by ${uid}`, {
       source: 'dlp',
       organizationId: orgId,

@@ -39,6 +39,7 @@ import { extractPdfText } from './pdf-extract';
 import { serpProviderErrorDetail, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
 import { unwrapSerpJsonText } from './serp-redirects';
 import { isProdInstance } from './platform/instance-targets';
+import { annotateIndirectPromptInjection } from './untrusted-text-guard';
 // Shared guarded-fetch leaf: the untrusted PDF retrieval path must never be a
 // bare axios.get. A pure leaf (node builtins + axios only), so this module's
 // partial-mock contract stays intact and coding/web-pipe.ts shares the same
@@ -1677,7 +1678,7 @@ export async function scrapeUrlWithBrightData(url: string): Promise<string> {
     const text = await callMcpTool('scrape_as_markdown', { url });
     if (!text) return '';
     logger.info(`Digby Web Search: scraped "${url}" (${text.length} chars)`);
-    return `[Scraped Content from ${url}]\n\n${text}`;
+    return `[Scraped Content from ${url}]\n\n${annotateIndirectPromptInjection(text)}`;
   } catch (error: any) {
     logger.warn(`Digby Web Search (scrape) failed for ${url}: ${error.message}`, { source: 'web-search' });
     return '';
@@ -1696,7 +1697,7 @@ export async function scrapeUrlsBatchWithBrightData(urls: string[]): Promise<str
     const text = await callMcpTool('scrape_batch', { urls: batch });
     if (!text) return '';
     logger.info(`Digby Web Search: batch scraped ${batch.length} URLs (${text.length} chars)`);
-    return `[Batch Scraped Content from ${batch.length} URLs]\n\n${text}`;
+    return `[Batch Scraped Content from ${batch.length} URLs]\n\n${annotateIndirectPromptInjection(text)}`;
   } catch (error: any) {
     logger.warn(`Digby Web Search (batch scrape) failed: ${error.message}`, { source: 'web-search' });
     return '';

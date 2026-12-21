@@ -16640,6 +16640,91 @@
         ]
       }
     },
+    "/api/digby/work-sync/enterprise/credentials": {
+      "post": {
+        "summary": "Save & verify an encrypted Jira / Confluence / Notion / Linear API token for work-sync & ACL identity",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/work-sync/enterprise/test": {
+      "post": {
+        "summary": "Verify a draft or saved Jira / Confluence / Notion / Linear API token against the provider",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/work-sync/enterprise/credentials/{provider}": {
+      "delete": {
+        "summary": "Remove saved enterprise API token and purge dependent personal sources",
+        "tags": [
+          "work-sync"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/digby/work-sync/admin/sources": {
       "get": {
         "summary": "Admin: the org work sources with their sync health, the admin's connections and the scopes org sync needs",

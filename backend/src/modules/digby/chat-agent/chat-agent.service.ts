@@ -1064,6 +1064,43 @@ export async function runChatAgentTurn(args: ChatAgentRunArgs): Promise<void> {
 }
 
 async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
+  // ── Org DLP input guard (SOTA Phase 2C, fail-closed when org has a policy) ──
+  let orgDlpPolicy: import('../platform/dlp-egress').OrgDlpPolicy | null = null;
+  let orgDlpOrgId: string | null = null;
+  if (args.userId && !args.escalation && !args.continuation) {
+    try {
+      const { resolveUserOrgDlpPolicy, applyDlpEgress } = await import('../platform/dlp-egress');
+      const resolved = await resolveUserOrgDlpPolicy(args.userId);
+      orgDlpOrgId = resolved.orgId;
+      orgDlpPolicy = resolved.policy;
+      if (orgDlpOrgId && orgDlpPolicy.mode !== 'off' && args.message) {
+        const scanned = applyDlpEgress(args.message, orgDlpPolicy);
+        if (scanned.hits.length) {
+          logger.info(
+            `chat-agent: org DLP (${orgDlpPolicy.mode}) input matched ${scanned.hits.map((h) => `${h.category}:${h.count}`).join(', ')} for org ${orgDlpOrgId}`,
+            { source: 'dlp' },
+          );
+        }
+        if (scanned.action === 'blocked') {
+          args.send('error', {
+            message: scanned.reason || 'Blocked by organization DLP egress policy.',
+            code: 'dlp_policy_blocked',
+          });
+          return;
+        }
+        if (scanned.action === 'redacted') {
+          args = { ...args, message: scanned.text };
+        }
+      }
+    } catch (dlpErr: any) {
+      logger.warn(`chat-agent: org DLP check failed for user ${String(args.userId || '').slice(0, 8)}, failing closed: ${dlpErr?.message ?? dlpErr}`, { source: 'dlp' });
+      args.send('error', {
+        message: 'Organization DLP policy check temporarily unavailable.',
+        code: 'dlp_unavailable',
+      });
+      return;
+    }
+  }
   const { userId, chatId, message, send: rawSend } = args;
   // Run-level Level 3 floor for MACHINE-triggered runs (audit 2026-09-26
   // routing-unify-8 / supervisors-auto-3, defence in depth behind
@@ -3576,6 +3613,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   if (sharedParticipantTurn && sharedTurn?.authorId) turnSpendStamp = { ...chatMetricStamp, billUserId: sharedTurn.authorId };
   // SUP-6: a member's run of a team agent is THEIR run (their own thread) — it bills to them, stated explicitly.
   else if (runNamedAgent?.team?.member && userId) turnSpendStamp = { ...chatMetricStamp, billUserId: userId };
+  // Chatless authenticated turns (/v1/chat/completions, /v1/responses, /a2a, Telegram chatless)
+  // have no crossmodel_chats row, so stamp billUserId explicitly for org spend budgets & chargeback.
+  else if (!chatId && userId) turnSpendStamp = { ...chatMetricStamp, billUserId: userId };
   // N9 (2026-09-25): machine-wake reasoning-effort score (decision-gate purpose
   // `wake_effort`, platform/wake-effort.ts; SHADOW by default). The gate runs
   // CONCURRENTLY with the orchestrator call — never awaited before it, so no
@@ -7564,6 +7604,43 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       logger.warn(`chat-agent: markdown-lint skipped (non-fatal — note kept unchanged): ${err?.message ?? err}`, { source: 'chat-agent' });
     }
   }
+  // ── Org DLP egress guard on final assistant response (SOTA Phase 2C) ──
+  let orgDlpSwapped = false;
+  if (orgDlpOrgId && orgDlpPolicy && orgDlpPolicy.mode !== 'off' && finalText.trim()) {
+    try {
+      const { applyDlpEgress } = await import('../platform/dlp-egress');
+      const scannedOut = applyDlpEgress(finalText, orgDlpPolicy);
+      if (scannedOut.hits.length) {
+        logger.info(
+          `chat-agent: org DLP (${orgDlpPolicy.mode}) egress matched ${scannedOut.hits.map((h) => `${h.category}:${h.count}`).join(', ')} for org ${orgDlpOrgId}`,
+          { source: 'dlp' },
+        );
+      }
+      if (scannedOut.action === 'blocked') {
+        const notice = scannedOut.reason || 'Response blocked by organization DLP egress policy.';
+        finalText = notice;
+        orgDlpSwapped = true;
+        if (result.parts?.length) {
+          result.parts = [{ type: 'text', text: notice }];
+        }
+      } else if (scannedOut.action === 'redacted') {
+        finalText = scannedOut.text;
+        orgDlpSwapped = true;
+        if (result.parts?.length) {
+          result.parts = (result.parts as any[]).map((p: any) =>
+            p?.type === 'text' && typeof p.text === 'string'
+              ? { ...p, text: applyDlpEgress(p.text, orgDlpPolicy).text }
+              : p,
+          );
+        }
+      }
+    } catch (dlpOutErr: any) {
+      logger.warn(`chat-agent: org DLP egress check failed for org ${orgDlpOrgId}, blocking output: ${dlpOutErr?.message ?? dlpOutErr}`, { source: 'dlp' });
+      finalText = 'Response withheld: organization DLP policy check temporarily unavailable.';
+      orgDlpSwapped = true;
+      if (result.parts?.length) result.parts = [{ type: 'text', text: finalText }];
+    }
+  }
   const carriedBlocks = collectStructuredBlocks(result.parts, finalText);
   const scrubHumanTurnReply = !runIsMachineTriggered && !userAskedForRawIds(args.message);
   const persistedModelText =
@@ -8306,8 +8383,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // streamed text (claimsLaneAnnotated, markdownLintSwapped when the degrade
     // merely normalizes) must not claim the draft "was replaced"; their
     // finalText still ships (the pre-318b3175 behavior) but without the note.
-    ...((reconciledLive || actionGuardStruck || rejectBackSwapped || leakRetrySwapped || continuationRewrote || seatFallbackSwapped || forgedChromeSwapped) ? { finalText, corrected: true } : {}),
-    ...((claimsLaneAnnotated || markdownLintSwapped || harnessReceiptsSwapped || unverifiedFootnoteAppended || struckRepeatAnnotated || computerClaimAnnotated || forgedChromeSwapped) && !(reconciledLive || actionGuardStruck || rejectBackSwapped || leakRetrySwapped || continuationRewrote || seatFallbackSwapped) ? { finalText } : {}),
+    ...((reconciledLive || actionGuardStruck || rejectBackSwapped || leakRetrySwapped || continuationRewrote || seatFallbackSwapped || forgedChromeSwapped || orgDlpSwapped) ? { finalText, corrected: true } : {}),
+    ...((claimsLaneAnnotated || markdownLintSwapped || harnessReceiptsSwapped || unverifiedFootnoteAppended || struckRepeatAnnotated || computerClaimAnnotated || forgedChromeSwapped) && !(reconciledLive || actionGuardStruck || rejectBackSwapped || leakRetrySwapped || continuationRewrote || seatFallbackSwapped || orgDlpSwapped) ? { finalText } : {}),
     models: slimChatModelCards(models),
     // Seat / dynamic peer labels per card key — never raw vendors for users.
     modelLabels: runModelLabels,

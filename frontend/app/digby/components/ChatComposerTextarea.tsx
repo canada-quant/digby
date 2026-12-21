@@ -16,6 +16,7 @@ import {
   type BuiltinSlashCommand,
 } from '@/lib/saved-prompts';
 import { useSavedPrompts } from '@/lib/saved-prompts-store';
+import { resolveMcpPromptBody, useMcpSlashPrompts } from '@/lib/mcp-prompts-store';
 import SlashCommandMenu, { slashOptionId } from './SlashCommandMenu';
 
 export interface ChatComposerHandle {
@@ -275,10 +276,15 @@ const ChatComposerTextarea = memo(
     // lib/saved-prompts-store), so a composer nobody types "/" into fetches nothing.
     const slashOpen = slashCommands && slash !== null;
     const library = useSavedPrompts(slashOpen);
-    const slashItems = useMemo(
-      () => (slash ? filterSlashCommands(mergeSlashCommands(slashBuiltins, library.prompts ?? []), slash.query) : []),
-      [slash, slashBuiltins, library.prompts],
-    );
+    const mcpPrompts = useMcpSlashPrompts(slashOpen);
+    const slashItems = useMemo(() => {
+      if (!slash) return [];
+      const base = mergeSlashCommands(slashBuiltins, library.prompts ?? []);
+      if (!mcpPrompts.length) return filterSlashCommands(base, slash.query);
+      const taken = new Set(base.map((i) => i.command));
+      const extra = mcpPrompts.filter((m) => !taken.has(m.command));
+      return filterSlashCommands([...base, ...extra], slash.query);
+    }, [slash, slashBuiltins, library.prompts, mcpPrompts]);
     // The highlighted row, never a shadowed one (a saved prompt a built-in overrides).
     const activeIndex = !slash ? -1
       : slashItems[slash.active] && !slashItems[slash.active].shadowed ? slash.active
@@ -308,16 +314,24 @@ const ChatComposerTextarea = memo(
     const pickSlashItem = (index: number) => {
       const item = slashItems[index];
       if (!item || item.shadowed) return;
-      const current = innerRef.current?.value ?? textRef.current;
-      const { text: next, bodyEnd } = insertPromptBody(current, item.body);
-      const first = findPlaceholders(next).find((s) => s.end <= bodyEnd);
-      pendingSelectionRef.current = first ? { start: first.start, end: first.end } : { start: bodyEnd, end: bodyEnd };
-      // A body that itself starts with "/" must not reopen the picker on itself.
-      slashDismissedRef.current = next.startsWith('/');
-      setSlash(null);
-      setFilling(!!first);
-      setInsertSeq((n) => n + 1);
-      apply(next);
+      const insertResolved = (body: string) => {
+        const current = innerRef.current?.value ?? textRef.current;
+        const { text: next, bodyEnd } = insertPromptBody(current, body);
+        const first = findPlaceholders(next).find((s) => s.end <= bodyEnd);
+        pendingSelectionRef.current = first ? { start: first.start, end: first.end } : { start: bodyEnd, end: bodyEnd };
+        // A body that itself starts with "/" must not reopen the picker on itself.
+        slashDismissedRef.current = next.startsWith('/');
+        setSlash(null);
+        setFilling(!!first);
+        setInsertSeq((n) => n + 1);
+        apply(next);
+      };
+      if (item.source === 'mcp') {
+        setSlash(null);
+        void resolveMcpPromptBody(item).then(insertResolved);
+        return;
+      }
+      insertResolved(item.body);
     };
 
     // After an insert renders: put the caret (or the first placeholder's

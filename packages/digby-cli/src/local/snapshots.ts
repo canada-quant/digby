@@ -10,18 +10,22 @@
 
 import { execFile } from 'node:child_process';
 import { promises as fsp, existsSync, readdirSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { Confinement } from './confine';
 
 export interface TurnSnapshot {
   turn: number;
   label: string;
   createdAt: string;
-  /** File path -> Buffer (null means file did not exist at snapshot time). */
-  trackedDiffPatch?: string;
-  /** Baseline map of modified/untracked files (relPath -> content Buffer | null). */
+  /** Git tree SHA captured via temporary GIT_INDEX_FILE when inside a git repo (zero full-tree RAM copy). */
+  gitTreeSha?: string;
+  /** Regular non-symlink tracked/untracked files inside `gitTreeSha` (mode 100644/100755 only; excludes 120000 symlinks & 160000 gitlinks). */
+  gitRegularFiles?: Set<string>;
+  /** File path -> Buffer (null means file did not exist at snapshot time; used for non-git dirs). */
   files: Map<string, Buffer | null>;
-  /** Snapshot of all relative file paths present at capture time (to remove newly created files on rewind). */
+  /** Snapshot of all relative file paths present at capture time (including gitignored files so /rewind never deletes them). */
   presentFiles: Set<string>;
 }
 
@@ -30,11 +34,41 @@ const MAX_SNAPSHOT_FILES = 1_500;
 const MAX_SNAPSHOT_FILE_BYTES = 512 * 1024;
 const MAX_SNAPSHOTS_KEPT = 25;
 
-function execGit(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function execGit(
+  cwd: string,
+  args: string[],
+  envExtra?: Record<string, string>,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile('git', args, { cwd, timeout: 10_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
-    });
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        timeout: 10_000,
+        maxBuffer: 4 * 1024 * 1024,
+        ...(envExtra ? { env: { ...process.env, ...envExtra } } : {}),
+      },
+      (err, stdout, stderr) => {
+        resolve({ ok: !err, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+      },
+    );
+  });
+}
+
+function execGitBuffer(
+  cwd: string,
+  args: string[],
+): Promise<{ ok: boolean; stdout: Buffer }> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      { cwd, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, encoding: 'buffer' as any },
+      (err, stdout) => {
+        resolve({ ok: !err, stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? '')) });
+      },
+    );
   });
 }
 
@@ -67,7 +101,7 @@ export function listWorkspaceFiles(root: string, maxFiles = MAX_SNAPSHOT_FILES):
 
 /** Readline `@file` tab-completer over workspace files + slash commands. */
 export function createReplCompleter(root: string | null): (line: string) => [string[], string] {
-  const SLASH_COMMANDS = ['/help', '/session', '/diff', '/rewind', '/sandbox', '/exit', '/quit'];
+  const SLASH_COMMANDS = ['/help', '/session', '/status', '/mode', '/hooks', '/diff', '/rewind', '/sandbox', '/exit', '/quit'];
   let cachedFiles: string[] = [];
   let cachedAt = 0;
 
@@ -123,8 +157,53 @@ export class TurnSnapshotStore {
     }));
   }
 
-  /** Capture a pre-turn snapshot of the working tree. */
+  /** Capture a pre-turn snapshot of the working tree. Uses `git write-tree` on a temp index in git repos (O(changed), zero RAM bloat). */
   async capture(label: string): Promise<TurnSnapshot> {
+    // Prefer git object-store snapshot via an isolated temporary GIT_INDEX_FILE (never mutates user's .git/index or stash).
+    const isGit = await execGit(this.root, ['rev-parse', '--is-inside-work-tree']);
+    if (isGit.ok && isGit.stdout.trim() === 'true') {
+      const tmpIndex = path.join(os.tmpdir(), `digby-snap-idx-${randomUUID()}`);
+      try {
+        const added = await execGit(this.root, ['add', '-A'], { GIT_INDEX_FILE: tmpIndex });
+        const treeRes = added.ok ? await execGit(this.root, ['write-tree'], { GIT_INDEX_FILE: tmpIndex }) : { ok: false, stdout: '', stderr: '' };
+        const treeSha = treeRes.ok ? treeRes.stdout.trim() : '';
+        if (/^[0-9a-f]{40,64}$/i.test(treeSha)) {
+          const ls = await execGit(this.root, ['ls-tree', '-r', '-z', treeSha]);
+          const presentFiles = new Set<string>(listWorkspaceFiles(this.root, MAX_SNAPSHOT_FILES));
+          const gitRegularFiles = new Set<string>();
+          if (ls.ok) {
+            for (const entry of ls.stdout.split('\0')) {
+              if (!entry) continue;
+              const tab = entry.indexOf('\t');
+              if (tab < 0) continue;
+              const mode = entry.slice(0, entry.indexOf(' '));
+              const rel = entry.slice(tab + 1);
+              if (!rel) continue;
+              presentFiles.add(rel);
+              // Only restore regular files (100644/100755) — never overwrite an in-repo symlink's target (mode 120000) or gitlink (160000).
+              if (mode === '100644' || mode === '100755') {
+                gitRegularFiles.add(rel);
+              }
+            }
+          }
+          const snap: TurnSnapshot = {
+            turn: this.snapshots.length + 1,
+            label: label.slice(0, 120),
+            createdAt: new Date().toISOString(),
+            gitTreeSha: treeSha,
+            gitRegularFiles,
+            files: new Map(),
+            presentFiles,
+          };
+          this.snapshots.push(snap);
+          if (this.snapshots.length > MAX_SNAPSHOTS_KEPT) this.snapshots.shift();
+          return snap;
+        }
+      } finally {
+        await fsp.unlink(tmpIndex).catch(() => undefined);
+      }
+    }
+
     const relFiles = listWorkspaceFiles(this.root, MAX_SNAPSHOT_FILES);
     const files = new Map<string, Buffer | null>();
     const presentFiles = new Set<string>(relFiles);
@@ -210,28 +289,63 @@ export class TurnSnapshotStore {
     }
 
     // 2. Restore any file whose content changed or was deleted
-    for (const [rel, buf] of target.files) {
-      if (buf === null) continue;
-      let abs: string;
-      try {
-        abs = await confine.resolve(rel, 'write');
-      } catch {
-        // A symlink component points out of the workspace (symlink_escape) or
-        // into .git (protected) — refuse the restore rather than follow it.
-        refused.push(rel);
-        continue;
-      }
-      let same = false;
-      try {
-        if (existsSync(abs)) {
-          const cur = await fsp.readFile(abs);
-          same = cur.equals(buf);
+    if (target.gitTreeSha) {
+      const restoreSet = target.gitRegularFiles ?? target.presentFiles;
+      for (const rel of restoreSet) {
+        let abs: string;
+        try {
+          abs = await confine.resolve(rel, 'write');
+        } catch {
+          refused.push(rel);
+          continue;
         }
-      } catch { same = false; }
-      if (!same) {
-        await fsp.mkdir(path.dirname(abs), { recursive: true });
-        await fsp.writeFile(abs, buf);
-        restored.push(rel);
+        // Refuse if the path on disk is a symlink (prevents writing over an in-repo symlink target).
+        try {
+          const lst = await fsp.lstat(path.join(this.root, rel));
+          if (lst.isSymbolicLink()) {
+            refused.push(rel);
+            continue;
+          }
+        } catch { /* file does not exist yet — safe to recreate */ }
+        const blob = await execGitBuffer(this.root, ['show', `${target.gitTreeSha}:${rel}`]);
+        if (!blob.ok) continue;
+        let same = false;
+        try {
+          if (existsSync(abs)) {
+            const cur = await fsp.readFile(abs);
+            same = cur.equals(blob.stdout);
+          }
+        } catch { same = false; }
+        if (!same) {
+          await fsp.mkdir(path.dirname(abs), { recursive: true });
+          await fsp.writeFile(abs, blob.stdout);
+          restored.push(rel);
+        }
+      }
+    } else {
+      for (const [rel, buf] of target.files) {
+        if (buf === null) continue;
+        let abs: string;
+        try {
+          abs = await confine.resolve(rel, 'write');
+        } catch {
+          // A symlink component points out of the workspace (symlink_escape) or
+          // into .git (protected) — refuse the restore rather than follow it.
+          refused.push(rel);
+          continue;
+        }
+        let same = false;
+        try {
+          if (existsSync(abs)) {
+            const cur = await fsp.readFile(abs);
+            same = cur.equals(buf);
+          }
+        } catch { same = false; }
+        if (!same) {
+          await fsp.mkdir(path.dirname(abs), { recursive: true });
+          await fsp.writeFile(abs, buf);
+          restored.push(rel);
+        }
       }
     }
 

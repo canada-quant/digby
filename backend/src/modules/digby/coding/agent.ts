@@ -78,7 +78,7 @@ import { registerRunToolSchemas } from './run-tools-registry';
 // core + tool GROUPS loaded on demand through list_tool_groups / load_tools
 // whenever a provider's tool cap binds (or TOOL_GROUPS_ALWAYS=1). Pure leaf.
 import {
-  loadUserHooks, hasUserHooks, runPreToolUseHooks, runPostToolUseHooks, runLifecycleHooks,
+  loadUserHooks, hasUserHooks, runPreToolUseHooks, runPostToolUseHooks, runLifecycleHooks, runLifecycleHooksDetailed,
   type UserHooksConfig,
 } from './user-hooks';
 import {
@@ -1974,7 +1974,14 @@ async function runToolUntraced(
       const refusal = await externalChangeGate(ctx, tc.name, args, "in the user's MCP server");
       if (refusal !== null) return refusal;
     }
-    return ctx.userMcp.execute(tc.name, args, { userTurnAt: ctx.userTurnAt, machineTriggered: ctx.machineTriggered, sessionId: ctx.sessionId, runId: ctx.runId ?? null });
+    return ctx.userMcp.execute(tc.name, args, {
+      userTurnAt: ctx.userTurnAt,
+      machineTriggered: ctx.machineTriggered,
+      sessionId: ctx.sessionId,
+      runId: ctx.runId ?? null,
+      ...(!ctx.machineTriggered && ctx.userTurnAt && ctx.askUser ? { askUser: (q, opts) => ctx.askUser!(q, opts) } : {}),
+      ...(ctx.emit ? { emit: ctx.emit } : {}),
+    });
   }
   // SKILL.md skills (ENG-6): load_skill / read_skill_file route to the run's
   // skill executor (skills/run-skills.ts). It only ever RETURNS TEXT — a
@@ -2514,7 +2521,10 @@ async function agentLoopBody(
   if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
     try {
       const { loadUserMcpRunTools } = await import('../user-mcp/user-mcp.service');
-      userMcp = await loadUserMcpRunTools(input.userId, { machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt });
+      userMcp = await loadUserMcpRunTools(input.userId, {
+        machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt,
+        ...(toolGroupsDisabled() ? { groupsHint: false } : {}),
+      });
     } catch (err: any) {
       logger.warn(`coding agent: user MCP tools unavailable this run (non-fatal): ${err?.message || err}`);
       userMcp = null;
@@ -2658,7 +2668,7 @@ async function agentLoopBody(
   }
   const pluginHooks = runPlugins?.hooks ?? null;
   let userHooks: UserHooksConfig | null = null;
-  if (!opts.role && profile.kind === 'coding' && input.worktree) {
+  if (!(input as any).clientWorkspace && profile.kind === 'coding' && input.worktree) {
     try {
       const loadedHooks = await loadUserHooks(input.worktree);
       if (hasUserHooks(loadedHooks)) userHooks = loadedHooks;
@@ -4651,14 +4661,14 @@ async function agentLoopBody(
     step: stepNum,
     model: provider.model,
   });
-  const userHookExecShell = profile.kind === 'coding' && input.worktree ? ctx.execShell : null;
+  const userHookExecShell = profile.kind === 'coding' && input.worktree && !(input as any).clientWorkspace ? ctx.execShell : null;
   const userHooksActive = (): boolean => Boolean(userHooks) && syncEffectivePermissionMode(ctx) !== 'plan';
   // HTTP user hooks run from the worker host process outside the session
   // container: disable them whenever the workspace enforces `network: 'off'`
   // (or when no workspace metadata is available) so air-gapped sessions cannot
   // exfiltrate data via repo-supplied `.digby/hooks.json`.
   const userHookAllowHttp = (): boolean => Boolean(workspace && workspace.capabilities().network !== 'off');
-  if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'SessionStart')) {
+  if (userHooks && !opts.role && userHooksActive() && hasUserHooks(userHooks, 'SessionStart')) {
     const startCtxs = await runLifecycleHooks({
       event: 'SessionStart',
       config: userHooks,
@@ -4670,6 +4680,8 @@ async function agentLoopBody(
       messages.push({ role: 'user', content: `[user hook — SessionStart]\n${startCtxs.join('\n\n')}` });
     }
   }
+  let stopHookResumes = 0;
+  let stopHookRan = false;
 
   while (!done) {
     for (; step < stepBudget; step++) {
@@ -4885,20 +4897,25 @@ async function agentLoopBody(
             }
             return null;
           }
+          let compactInput = messages;
           if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'PreCompact')) {
-            const preCtxs = await runLifecycleHooks({
+            const preRes = await runLifecycleHooksDetailed({
               event: 'PreCompact',
               config: userHooks,
               execShell: userHookExecShell,
               base: userHookBase(step),
               allowHttp: userHookAllowHttp(),
               extra: { messageCount: messages.length, chars: messagesChars(messages) },
-            }).catch(() => []);
-            if (preCtxs.length) {
-              messages.push({ role: 'user', content: `[user hook — PreCompact]\n${preCtxs.join('\n\n')}` });
+            }).catch(() => ({ contexts: [] as string[], blocked: undefined }));
+            if (preRes.blocked) {
+              logger.info(`user-hooks: PreCompact blocked compaction: ${preRes.blocked.reason}`);
+              return null;
+            }
+            if (preRes.contexts.length) {
+              compactInput = [...messages, { role: 'user', content: `[user hook — PreCompact]\n${preRes.contexts.join('\n\n')}` }];
             }
           }
-          return compactMessages(messages, input.sessionId);
+          return compactMessages(compactInput, input.sessionId);
         })();
         if (fastCleared) {
           messages.length = 0;
@@ -9199,6 +9216,31 @@ async function agentLoopBody(
       }
     }
 
+    // ── User Stop hook (bounded to 1 block/resume cycle per run) ──
+    if (
+      !done && !opts.role && userHooks && userHooksActive() && hasUserHooks(userHooks, 'Stop') &&
+      !modelErrored && !input.isCancelled?.() && !hitBudget && !deadlineHit &&
+      stopHookResumes < 1
+    ) {
+      const stopRes = await runLifecycleHooksDetailed({
+        event: 'Stop',
+        config: userHooks,
+        execShell: userHookExecShell,
+        base: userHookBase(step),
+        allowHttp: userHookAllowHttp(),
+        extra: { stepsUsed: step, modelErrored, cancelled: false },
+      }).catch(() => ({ contexts: [] as string[], blocked: undefined }));
+      if (stopRes.blocked) {
+        stopHookResumes += 1;
+        stopHookRan = false;
+        emit('progress', { message: '.digby/hooks.json Stop hook blocked completion — continuing', stage: 'hooks' });
+        messages.push({ role: 'user', content: `[user hook — Stop blocked completion]\n${stopRes.blocked.reason}` });
+        stepBudget = step + 4;
+        continue;
+      }
+      stopHookRan = true;
+    }
+
     // ── LOOP: harness auto-verify gate (top-level, AUTO mode, on a clean finish). ──
     // Skip entirely if the run aborted on a model error — auto-verify passing would
     // masquerade a crashed run as a successful one (the bug this guards against).
@@ -9635,7 +9677,7 @@ async function agentLoopBody(
     } catch { /* telemetry never breaks the run */ }
   }
 
-  if (userHooks && userHooksActive() && hasUserHooks(userHooks, 'Stop')) {
+  if (!stopHookRan && !opts.role && userHooks && userHooksActive() && hasUserHooks(userHooks, 'Stop')) {
     await runLifecycleHooks({
       event: 'Stop',
       config: userHooks,

@@ -210,6 +210,21 @@ export async function applyChatRerunTruncation(args: { chatId: string; userId: s
       const del = removedIds.length
         ? await tx.crossModelMessage.deleteMany({ where: { chatId, id: { in: removedIds } } })
         : { count: 0 };
+      // Archive outgoing branch snapshot INSIDE the FOR UPDATE transaction when
+      // contextStoreEntry is available on tx (atomic with truncation; zero race).
+      if (archiveHolder.payload && !archiveHolder.payload.ghostMode && (tx as any)?.contextStoreEntry?.findUnique) {
+        try {
+          const { archiveBranchSnapshotTx } = await import('../message-actions/chat-branches.service');
+          await archiveBranchSnapshotTx(tx, {
+            chatId,
+            kind: rerun.kind,
+            ...archiveHolder.payload,
+          });
+          archiveHolder.payload = null;
+        } catch (err: any) {
+          logger.warn(`chat-rerun: transactional branch archive failed for chat ${chatId}: ${err?.message ?? err}`);
+        }
+      }
       return { ok: true as const, removed: Number(del.count ?? 0), removedIds };
     });
   } catch (err: any) {

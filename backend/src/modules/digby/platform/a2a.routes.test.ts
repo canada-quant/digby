@@ -31,10 +31,11 @@ import {
 } from './a2a.routes';
 
 describe('External A2A Protocol — Agent Card & JSON-RPC 2.0 (SOTA Phase 5B)', () => {
-  it('builds a clean A2A v0.3 Agent Card with zero internal leaks', () => {
+  it('builds a clean A2A v0.3 Agent Card with streaming enabled and zero internal leaks', () => {
     const card = buildDigbyAgentCard('https://digby.ai/');
     expect(card.url).toBe('https://digby.ai/a2a');
     expect(card.protocolVersion).toBe('0.3.0');
+    expect(card.capabilities.streaming).toBe(true);
     expect(card.securitySchemes.bearer).toMatchObject({ type: 'http', scheme: 'bearer' });
     expect(card.skills.length).toBeGreaterThanOrEqual(3);
     expect(JSON.stringify(card)).not.toMatch(/crossmodel|rds\.amazonaws|100\.106/i);
@@ -156,5 +157,107 @@ describe('External A2A Protocol — Agent Card & JSON-RPC 2.0 (SOTA Phase 5B)', 
       if (prevSelf !== undefined) process.env.SELFHOST_PUBLIC_URL = prevSelf;
       if (prevFront !== undefined) process.env.FRONTEND_URL = prevFront;
     }
+  });
+
+  it('supports SSE streaming, egress DLP redaction/blocking, fail-closed 503 DLP, contextId history, collision guard, and live AbortController cancel', async () => {
+    const tasks = new Map<string, A2aTask>();
+    const contexts = new Map<string, any[]>();
+    const deps = {
+      getTask: async (uid: string, tid: string) => tasks.get(`${uid}:${tid}`) ?? null,
+      saveTask: async (uid: string, t: A2aTask) => { tasks.set(`${uid}:${t.id}`, t); },
+      getContextHistory: async (uid: string, cid: string) => contexts.get(`${uid}:${cid}`) ?? [],
+      saveContextHistory: async (uid: string, cid: string, h: any[]) => { contexts.set(`${uid}:${cid}`, h); },
+      checkQuota: async () => ({ ok: true as const, organizationId: 'org-1' }),
+      applyDlp: async (_uid: string, text: string, _org?: string, dir?: 'input' | 'output') => {
+        if (text.includes('STORE_DOWN')) return { blocked: true, unavailable: true, text, reason: 'DLP unavailable' };
+        if (dir === 'output' && text.includes('SECRET_OUT')) return { blocked: false, text: text.replace('SECRET_OUT', '[REDACTED]'), policyMode: 'redact' as const };
+        if (dir === 'output' && text.includes('BLOCK_OUT')) return { blocked: true, text, reason: 'Output blocked by DLP', policyMode: 'block' as const };
+        return { blocked: false, text, policyMode: 'off' as const };
+      },
+      executePrompt: async ({ prompt, history, onDelta }: any) => {
+        if (prompt === 'stream-me') {
+          onDelta?.('part-1 ');
+          onDelta?.('part-2');
+          return 'part-1 part-2';
+        }
+        if (prompt === 'leak-secret') return 'Token is SECRET_OUT';
+        if (prompt === 'block-out') return 'Contains BLOCK_OUT';
+        return `Turns=${(history ?? []).length} :: ${prompt}`;
+      },
+    };
+
+    // 1. Fail-closed 503 when DLP policy store is unavailable
+    const dlpDown = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 10, method: 'tasks/send',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'STORE_DOWN' }] } },
+    }, deps);
+    expect(dlpDown.status).toBe(503);
+    expect((dlpDown.payload.error as any).code).toBe(-32006);
+
+    // 2. Egress DLP redacts output before persisting/returning
+    const redacted = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 11, method: 'tasks/send',
+      params: { id: 't-redact', message: { role: 'user', parts: [{ kind: 'text', text: 'leak-secret' }] } },
+    }, deps);
+    expect((redacted.payload.result as A2aTask).artifacts?.[0].parts[0].text).toBe('Token is [REDACTED]');
+
+    // 3. Egress DLP block returns -32004 and marks task failed
+    const blockedOut = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 12, method: 'tasks/send',
+      params: { id: 't-block-out', message: { role: 'user', parts: [{ kind: 'text', text: 'block-out' }] } },
+    }, deps);
+    expect((blockedOut.payload.error as any).code).toBe(-32004);
+    expect(tasks.get('u1:t-block-out')?.status.state).toBe('failed');
+
+    // 4. Duplicate explicit params.id is rejected (-32002)
+    const dup = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 13, method: 'tasks/send',
+      params: { id: 't-redact', message: { role: 'user', parts: [{ kind: 'text', text: 'overwrite' }] } },
+    }, deps);
+    expect((dup.payload.error as any).code).toBe(-32002);
+
+    // 5. Multi-turn contextId persists history across tasks
+    const turn1 = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 14, method: 'message/send',
+      params: { contextId: 'thread-7', message: { role: 'user', parts: [{ kind: 'text', text: 'hello' }] } },
+    }, deps);
+    expect((turn1.payload.result as A2aTask).artifacts?.[0].parts[0].text).toBe('Turns=0 :: hello');
+    const turn2 = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 15, method: 'message/send',
+      params: { contextId: 'thread-7', message: { role: 'user', parts: [{ kind: 'text', text: 'follow up' }] } },
+    }, deps);
+    expect((turn2.payload.result as A2aTask).artifacts?.[0].parts[0].text).toBe('Turns=2 :: follow up');
+
+    // 6. SSE streaming (`message/stream`) emits working → artifact chunks → final completed status
+    const sseEvents: any[] = [];
+    const streamed = await handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 16, method: 'message/stream',
+      params: { message: { role: 'user', parts: [{ kind: 'text', text: 'stream-me' }] } },
+    }, deps, { writeEvent: (ev) => sseEvents.push(ev) });
+    expect(streamed.streamed).toBe(true);
+    expect(sseEvents.map((e) => e.result?.kind)).toEqual(['status-update', 'artifact-update', 'artifact-update', 'artifact-update', 'status-update']);
+    expect(sseEvents[sseEvents.length - 1].result).toMatchObject({ final: true, status: { state: 'completed' } });
+
+    // 7. Live tasks/cancel aborts AbortController signal and prevents overwrite back to completed
+    let abortedObserved = false;
+    let releaseRun!: () => void;
+    const cancelRun = handleA2aJsonRpc('u1', {
+      jsonrpc: '2.0', id: 17, method: 'tasks/send',
+      params: { id: 't-cancel-live', message: { role: 'user', parts: [{ kind: 'text', text: 'slow' }] } },
+    }, {
+      ...deps,
+      executePrompt: ({ signal }) => new Promise<string>((resolve) => {
+        signal?.addEventListener('abort', () => { abortedObserved = true; });
+        releaseRun = () => resolve('late answer');
+      }),
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    const cancelRes = await handleA2aJsonRpc('u1', { jsonrpc: '2.0', id: 18, method: 'tasks/cancel', params: { id: 't-cancel-live' } }, deps);
+    expect((cancelRes.payload.result as A2aTask).status.state).toBe('canceled');
+    expect(abortedObserved).toBe(true);
+    releaseRun();
+    const afterCancel = await cancelRun;
+    expect((afterCancel.payload.result as A2aTask).status.state).toBe('canceled');
+    expect(tasks.get('u1:t-cancel-live')?.status.state).toBe('canceled');
   });
 });

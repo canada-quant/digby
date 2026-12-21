@@ -29,7 +29,7 @@ import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { parseCachedPromptTokens } from './prompt-cache-usage';
 import { toParts, hasImageParts, downgradeImagePartsForTextOnly } from './chat-images';
-import { applyPromptCache, isCacheParamRejection, latchPromptCacheOff } from './prompt-cache';
+import { applyPromptCache, detectPromptCacheStrategy, isCacheParamRejection, latchPromptCacheOff, promptCacheLatchedOff } from './prompt-cache';
 import { providerToolLimit, trimToolsToLimit, type ProviderClass } from './provider-limits';
 import { noteRegistryPrice } from './cost';
 import { traceModelCall } from '../../../utils/telemetry/telemetry';
@@ -2504,7 +2504,13 @@ async function runModelTurnUntraced(
   // for a rejecting custom endpoint never re-buys the live 400. Idempotent
   // (one bounded Redis read per process), best-effort, fail-open.
   await ensureReasoningEffortLatchesHydrated();
-  if (!systemFirstNormalizeDisabled() && systemFirstLatched(provider)) {
+  // On active Anthropic-cache seats, applyPromptCache() already demotes trailing
+  // volatile system notes (idx > 0) to role:'user' without mutating messages[0],
+  // preserving the static system prompt prefix for KV cache hits. Only hoist
+  // into messages[0] when Anthropic prefix stabilization is not active.
+  const anthropicCacheStabilizesPrefix =
+    detectPromptCacheStrategy(provider) === 'anthropic' && !promptCacheLatchedOff(provider);
+  if (!systemFirstNormalizeDisabled() && systemFirstLatched(provider) && !anthropicCacheStabilizesPrefix) {
     const hoisted = hoistSystemMessages(sanitized);
     if (hoisted.changed) {
       wire = hoisted.messages;

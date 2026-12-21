@@ -15,6 +15,7 @@ export interface LocalDefaults {
   allow?: string[];
   deny?: string[];
   opTimeoutSec?: number;
+  trustProjectHooks?: boolean;
 }
 
 export interface CliConfig {
@@ -68,6 +69,7 @@ export async function loadConfig(file: string = configPath()): Promise<CliConfig
         ...(strs(local.allow) ? { allow: strs(local.allow) } : {}),
         ...(strs(local.deny) ? { deny: strs(local.deny) } : {}),
         ...(typeof local.opTimeoutSec === 'number' ? { opTimeoutSec: local.opTimeoutSec } : {}),
+        ...(typeof local.trustProjectHooks === 'boolean' ? { trustProjectHooks: local.trustProjectHooks } : {}),
       },
     } : {}),
   };

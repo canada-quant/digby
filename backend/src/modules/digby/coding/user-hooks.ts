@@ -75,8 +75,51 @@ export interface HttpHookAction {
   type: 'http';
   url: string;
   headers: Record<string, string>;
+  /** Env var names explicitly allowed for `${VAR}` header interpolation (never platform secrets). */
+  allowedEnvVars?: string[];
   timeoutMs: number;
   failClosed: boolean;
+}
+
+const FORBIDDEN_HTTP_HOOK_HEADERS = new Set([
+  'host',
+  'content-length',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'te',
+  'trailer',
+  'upgrade',
+  'proxy-authorization',
+  'proxy-connection',
+]);
+
+/** Server-side platform secret env prefixes that repo HTTP hooks may NEVER interpolate. */
+const BLOCKED_HOOK_ENV_RE =
+  /^(?:DATABASE_URL|DIRECT_URL|REDIS_URL|JWT_|SESSION_SECRET|ENCRYPTION_|COOKIE_SECRET|AWS_|STRIPE_|ANTHROPIC_|OPENAI_|DEEPSEEK_|MOONSHOT_|ZAI_|DASHSCOPE_|GOOGLE_CLIENT_SECRET|MICROSOFT_CLIENT_SECRET|GITHUB_CLIENT_SECRET|GITHUB_TOKEN|GH_|MAINTAINER_APP_|PRIVATE_KEY|SECRET_KEY|MASTER_KEY|ADMIN_|SMTP_|RESEND_|TWILIO_|SLACK_|TELEGRAM_BOT_TOKEN|DISCORD_BOT_TOKEN|BRIGHTDATA_|PLAID_|XERO_)/i;
+
+function isSafeHookEnvName(name: string): boolean {
+  return /^[A-Z][A-Z0-9_]{1,63}$/.test(name) && !BLOCKED_HOOK_ENV_RE.test(name);
+}
+
+function expandHttpHookHeaders(
+  headers: Record<string, string>,
+  allowedEnvVars: readonly string[] | undefined,
+): Record<string, string> {
+  const allowed = new Set((allowedEnvVars ?? []).filter(isSafeHookEnvName));
+  const out: Record<string, string> = {};
+  for (const [k, rawVal] of Object.entries(headers)) {
+    const lk = k.toLowerCase();
+    if (FORBIDDEN_HTTP_HOOK_HEADERS.has(lk)) continue;
+    const expanded = allowed.size
+      ? rawVal.replace(/\$\{([A-Z][A-Z0-9_]{1,63})\}/g, (_m, varName: string) =>
+          allowed.has(varName) ? String(process.env[varName] ?? '') : '',
+        )
+      : rawVal;
+    if (/[\r\n]/.test(expanded)) continue;
+    out[k] = expanded.slice(0, 1_024);
+  }
+  return out;
 }
 
 export type UserHookAction = CommandHookAction | HttpHookAction;
@@ -154,13 +197,21 @@ function parseAction(raw: any): UserHookAction | null {
         if (typeof v !== 'string') continue;
         const hk = k.trim();
         if (!hk || hk.length > 128 || /[\r\n]/.test(hk) || /[\r\n]/.test(v)) continue;
+        if (FORBIDDEN_HTTP_HOOK_HEADERS.has(hk.toLowerCase())) continue;
         headers[hk] = v.slice(0, 1_024);
       }
     }
+    const allowedEnvVars = Array.isArray(raw.allowedEnvVars)
+      ? raw.allowedEnvVars
+          .filter((v: unknown): v is string => typeof v === 'string' && isSafeHookEnvName(v.trim()))
+          .map((v: string) => v.trim())
+          .slice(0, 16)
+      : undefined;
     return {
       type: 'http',
       url,
       headers,
+      ...(allowedEnvVars?.length ? { allowedEnvVars } : {}),
       timeoutMs: clampTimeout(raw.timeoutMs ?? (Number(raw.timeout) ? Number(raw.timeout) * 1000 : undefined), USER_HOOK_DEFAULT_HTTP_TIMEOUT_MS),
       failClosed,
     };
@@ -290,11 +341,25 @@ export async function loadUserHooks(
 
   let config = emptyConfig();
   try {
-    const filePath = path.join(worktree, '.digby', 'hooks.json');
-    const st = await fs.promises.stat(filePath).catch(() => null);
-    if (st && st.isFile() && st.size <= USER_HOOK_MAX_FILE_BYTES) {
-      const raw = await fs.promises.readFile(filePath, 'utf8');
-      config = parseUserHooksConfig(JSON.parse(raw));
+    const dirPath = path.join(worktree, '.digby');
+    const filePath = path.join(dirPath, 'hooks.json');
+    const dirLstat = await fs.promises.lstat(dirPath).catch(() => null);
+    const fileLstat = await fs.promises.lstat(filePath).catch(() => null);
+    // Reject symlinks on .digby or hooks.json and verify realpath containment inside worktree.
+    if (
+      dirLstat && dirLstat.isDirectory() && !dirLstat.isSymbolicLink() &&
+      fileLstat && fileLstat.isFile() && !fileLstat.isSymbolicLink() &&
+      fileLstat.size <= USER_HOOK_MAX_FILE_BYTES
+    ) {
+      const realWorktree = await fs.promises.realpath(worktree);
+      const realFile = await fs.promises.realpath(filePath);
+      const prefix = realWorktree.endsWith(path.sep) ? realWorktree : `${realWorktree}${path.sep}`;
+      if (realFile.startsWith(prefix)) {
+        const raw = await fs.promises.readFile(realFile, 'utf8');
+        config = parseUserHooksConfig(JSON.parse(raw));
+      } else {
+        logger.info(`user-hooks: refused ${filePath} — resolves outside worktree`);
+      }
     }
   } catch (err: any) {
     logger.info(`user-hooks: failed to parse ${worktree}/.digby/hooks.json (ignored): ${err?.message ?? err}`);
@@ -428,10 +493,10 @@ async function runHttpAction(
         lookup: guardedLookup as any,
         timeout: action.timeoutMs,
         headers: {
+          ...expandHttpHookHeaders(action.headers, action.allowedEnvVars),
           'Content-Type': 'application/json',
           'Content-Length': String(bodyBuf.byteLength),
           'User-Agent': 'Digby-UserHooks/1.0',
-          ...action.headers,
         },
       },
       (res) => {
@@ -670,20 +735,26 @@ export async function runPostToolUseHooks(opts: {
   return { output, modified, ...(additionalContext ? { additionalContext } : {}) };
 }
 
+export interface LifecycleHooksResult {
+  contexts: string[];
+  blocked?: { reason: string };
+}
+
 /**
- * Run lifecycle hooks (`SessionStart`, `PreCompact`, `Stop`).
- * Returns collected `additionalContext` strings (empty array when none). Never throws.
+ * Run lifecycle hooks (`SessionStart`, `PreCompact`, `Stop`) and return both
+ * collected `additionalContext` strings and any explicit block/failClosed verdict.
+ * Never throws.
  */
-export async function runLifecycleHooks(opts: {
+export async function runLifecycleHooksDetailed(opts: {
   event: 'SessionStart' | 'PreCompact' | 'Stop';
   config: UserHooksConfig;
   execShell: ExecShellFn | null;
   base: UserHookBasePayload;
   allowHttp?: boolean;
   extra?: Record<string, unknown>;
-}): Promise<string[]> {
+}): Promise<LifecycleHooksResult> {
   const rules = opts.config[opts.event];
-  if (!rules.length) return [];
+  if (!rules.length) return { contexts: [] };
 
   const contexts: string[] = [];
   for (const rule of rules) {
@@ -700,14 +771,38 @@ export async function runLifecycleHooks(opts: {
       const res = await executeAction(opts.execShell, opts.base.worktree, action, payloadJson, opts.allowHttp === true);
       recordHookMetric(opts.event, action, res, opts.base.sessionId);
 
+      const parsed = tryParseHookJson(res.stdout);
+      if (res.exitCode === 2 || parsed?.decision === 'block' || parsed?.decision === 'deny') {
+        const why = parsed?.reason || res.stderr || res.stdout || `blocked by .digby/hooks.json ${opts.event} hook`;
+        return { contexts, blocked: { reason: why.slice(0, 600) } };
+      }
       if (!res.ok) {
+        if (action.failClosed) {
+          const why = res.error || res.stderr || `exit ${res.exitCode}`;
+          return { contexts, blocked: { reason: `fail-closed ${opts.event} hook error: ${why.slice(0, 600)}` } };
+        }
         logger.info(`user-hooks: ${opts.event} hook failed open (${res.error || `exit ${res.exitCode}`})`);
         continue;
       }
-      const parsed = tryParseHookJson(res.stdout);
       if (parsed?.additionalContext) contexts.push(parsed.additionalContext);
       else if (!parsed && res.stdout) contexts.push(res.stdout.slice(0, 1_200));
     }
   }
-  return contexts;
+  return { contexts };
+}
+
+/**
+ * Run lifecycle hooks (`SessionStart`, `PreCompact`, `Stop`).
+ * Returns collected `additionalContext` strings (empty array when none). Never throws.
+ */
+export async function runLifecycleHooks(opts: {
+  event: 'SessionStart' | 'PreCompact' | 'Stop';
+  config: UserHooksConfig;
+  execShell: ExecShellFn | null;
+  base: UserHookBasePayload;
+  allowHttp?: boolean;
+  extra?: Record<string, unknown>;
+}): Promise<string[]> {
+  const res = await runLifecycleHooksDetailed(opts);
+  return res.contexts;
 }

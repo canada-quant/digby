@@ -274,6 +274,14 @@ const connectors: NamespaceTranslation<typeof en> = {
   },
   mcpProbeOauthHint: 'Ce serveur se connecte par OAuth, que Digby ne prend pas encore en charge — utilisez un jeton d’accès personnel ou une clé d’API si le fournisseur en offre un.',
   mcpProbeTimeoutHint: 'Vérifiez l’URL et que le serveur est en marche.',
+  mcpResourcesAndApps: 'Ressources et applis',
+  mcpPrompts: 'Invites',
+  mcpResourcesCount: 'Ressources ({count})',
+  mcpPreviewApp: 'Aperçu de l’appli',
+  mcpNoResources: 'Aucune ressource annoncée.',
+  mcpSlashPromptsCount: 'Invites slash ({count})',
+  mcpNoPrompts: 'Aucune invite annoncée.',
+  mcpClose: 'Fermer',
 };
 
 export default connectors;

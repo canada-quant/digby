@@ -37,9 +37,16 @@ import { useT } from '@/lib/i18n/client';
 import type { MessageKey } from '@/lib/i18n/translate';
 import {
   megabytes, rulesFromText, workSyncApi, workSyncConsentUrl,
-  type AdminOverview, type PermissionMode, type ScopeNeed, type WorkSource, type WorkSyncProvider, type WorkTarget,
+  type AdminOverview, type EnterpriseTokenProvider, type PermissionMode, type ScopeNeed, type WorkSource, type WorkSyncProvider, type WorkTarget,
 } from '@/lib/api/work-sync';
 import { ConsentDialog, SourceCounts, errorKey, sourceStateKey } from './WorkSyncPanel';
+
+const ENTERPRISE_PROVIDERS: ReadonlyArray<{ id: EnterpriseTokenProvider; label: string; needsBaseUrl: boolean; baseUrlPlaceholder?: string; tokenPlaceholder: string }> = [
+  { id: 'jira', label: 'Jira Cloud', needsBaseUrl: true, baseUrlPlaceholder: 'https://your-org.atlassian.net', tokenPlaceholder: 'email@company.com:api-token' },
+  { id: 'confluence', label: 'Confluence Cloud', needsBaseUrl: true, baseUrlPlaceholder: 'https://your-org.atlassian.net', tokenPlaceholder: 'email@company.com:api-token' },
+  { id: 'notion', label: 'Notion', needsBaseUrl: false, tokenPlaceholder: 'ntn_...' },
+  { id: 'linear', label: 'Linear', needsBaseUrl: false, tokenPlaceholder: 'lin_api_...' },
+];
 
 type Key = MessageKey<'workSync'>;
 const MODES: PermissionMode[] = ['standard', 'exclude_links', 'direct_only'];
@@ -105,7 +112,7 @@ export function SourceCard(p: SourceCardProps) {
             <StatusBadge source={s} />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            {t(s.provider === 'microsoft' ? 'provider_microsoft' : 'provider_google')} · {t(`mode_${s.permissionMode}_short` as Key)} · {p.orgName ? t('audienceOrg', { org: p.orgName }) : t('audienceAllShort')}
+            {t(`provider_${s.provider}` as Key)} · {t(`mode_${s.permissionMode}_short` as Key)} · {p.orgName ? t('audienceOrg', { org: p.orgName }) : t('audienceAllShort')}
           </p>
         </div>
         {p.busy && <Loader2 className="size-4 animate-spin text-muted-foreground" aria-label={t('loading')} />}
@@ -185,11 +192,61 @@ export function ModePicker({ value, onChange, name }: { value: PermissionMode; o
   );
 }
 
-/** The admin's connections: the account that syncs, missing read scopes, Google group lookups. */
-export function ConnectionsPanel({ overview, onGrant }: { overview: AdminOverview; onGrant: (provider: WorkSyncProvider, scopes: ScopeNeed[], opts?: { label?: string; directory?: boolean }) => void }) {
+/** The admin's connections: the account that syncs, missing read scopes, Google group lookups, and enterprise API connectors. */
+export function ConnectionsPanel({
+  overview,
+  onGrant,
+  onRefresh,
+}: {
+  overview: AdminOverview;
+  onGrant: (provider: WorkSyncProvider, scopes: ScopeNeed[], opts?: { label?: string; directory?: boolean }) => void;
+  onRefresh?: () => void;
+}) {
   const t = useT('workSync');
   const ms = overview.connections.microsoft;
   const gw = overview.connections.google;
+  const enterprise = overview.connections.enterprise;
+  const [credProvider, setCredProvider] = useState<EnterpriseTokenProvider>('jira');
+  const [credBaseUrl, setCredBaseUrl] = useState('');
+  const [credToken, setCredToken] = useState('');
+  const [credBusy, setCredBusy] = useState(false);
+
+  const selectedSpec = ENTERPRISE_PROVIDERS.find((p) => p.id === credProvider) ?? ENTERPRISE_PROVIDERS[0];
+  const connectedEnterpriseCount = enterprise
+    ? ENTERPRISE_PROVIDERS.filter((p) => enterprise[p.id]?.connected).length
+    : 0;
+
+  const saveEnterprise = async () => {
+    if (!credToken.trim()) return;
+    setCredBusy(true);
+    try {
+      const saved = await workSyncApi.saveEnterpriseCredential({
+        provider: credProvider,
+        token: credToken.trim(),
+        ...(selectedSpec.needsBaseUrl ? { baseUrl: credBaseUrl.trim() } : {}),
+      });
+      toast.success(`${selectedSpec.label} connected${saved.account ? ` as ${saved.account}` : ''}.`);
+      setCredToken('');
+      onRefresh?.();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || `Could not connect ${selectedSpec.label}.`);
+    } finally {
+      setCredBusy(false);
+    }
+  };
+
+  const removeEnterprise = async (p: EnterpriseTokenProvider) => {
+    setCredBusy(true);
+    try {
+      await workSyncApi.deleteEnterpriseCredential(p);
+      toast.success(`Disconnected ${p}.`);
+      onRefresh?.();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || `Could not disconnect ${p}.`);
+    } finally {
+      setCredBusy(false);
+    }
+  };
   return (
     <div className="rounded-xl border border-line p-3 space-y-2" data-work-connections>
       <p className="text-xs font-semibold">{t('connectionsTitle')}</p>
@@ -224,6 +281,73 @@ export function ConnectionsPanel({ overview, onGrant }: { overview: AdminOvervie
         </div>
       ))}
       {gw.accounts.some((a) => !a.directory) && <p className="text-[10.5px] text-muted-foreground">{t('directoryOff')}</p>}
+      {enterprise && (
+        <details className="rounded-lg border border-line/80 px-2.5 py-2" data-enterprise-connectors>
+          <summary className="cursor-pointer select-none text-[11px] font-medium flex items-center justify-between gap-2">
+            <span>{t('enterpriseConnectorsTitle')}</span>
+            <span className="text-[10px] font-normal text-muted-foreground">{t('enterpriseConnectedCount', { count: connectedEnterpriseCount })}</span>
+          </summary>
+          <div className="mt-2.5 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {ENTERPRISE_PROVIDERS.map((spec) => {
+                const st = enterprise[spec.id];
+                return (
+                  <div key={spec.id} className="flex items-center justify-between gap-2 rounded-md border border-line px-2 py-1.5 text-[11px]" data-enterprise-status={spec.id}>
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{spec.label}</p>
+                      <p className="text-[10px] text-muted-foreground truncate">
+                        {st?.connected ? `${st.account ?? t('enterpriseConnectedFallback')}${st.preview ? ` (${st.preview})` : ''}` : t('enterpriseNotConnected')}
+                      </p>
+                    </div>
+                    {st?.connected && (
+                      <Button size="sm" variant="ghost" className="h-6 px-1.5 text-[10px] text-destructive" disabled={credBusy} onClick={() => void removeEnterprise(spec.id)}>
+                        {t('enterpriseRemove')}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="rounded-md bg-hover/40 dark:bg-hover/20 p-2 space-y-2">
+              <div className="flex flex-wrap gap-1">
+                {ENTERPRISE_PROVIDERS.map((spec) => (
+                  <button
+                    key={spec.id}
+                    type="button"
+                    className={cn('h-6 px-2 rounded-full border text-[10.5px]', credProvider === spec.id ? 'border-brand-accent bg-brand-accent/10 text-foreground' : 'border-line text-muted-foreground')}
+                    onClick={() => { setCredProvider(spec.id); setCredBaseUrl(enterprise[spec.id]?.baseUrl ?? ''); setCredToken(''); }}
+                  >
+                    {spec.label}
+                  </button>
+                ))}
+              </div>
+              {selectedSpec.needsBaseUrl && (
+                <Input
+                  className="h-8 text-xs font-mono"
+                  value={credBaseUrl}
+                  onChange={(e) => setCredBaseUrl(e.target.value)}
+                  placeholder={selectedSpec.baseUrlPlaceholder}
+                  aria-label={`${selectedSpec.label} site URL`}
+                />
+              )}
+              <div className="flex gap-1.5">
+                <Input
+                  className="h-8 text-xs font-mono flex-1"
+                  type="password"
+                  autoComplete="off"
+                  value={credToken}
+                  onChange={(e) => setCredToken(e.target.value)}
+                  placeholder={selectedSpec.tokenPlaceholder}
+                  aria-label={`${selectedSpec.label} API token`}
+                />
+                <Button size="sm" className="h-8 text-xs" disabled={credBusy || !credToken.trim() || (selectedSpec.needsBaseUrl && !credBaseUrl.trim())} onClick={() => void saveEnterprise()}>
+                  {credBusy ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : t('enterpriseVerifySave')}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -234,7 +358,14 @@ export function ConnectSourceForm({ overview, onCreated }: { overview: AdminOver
   const t = useT('workSync');
   const msOk = overview.connections.microsoft.configured && overview.connections.microsoft.connected;
   const gwOk = overview.connections.google.accounts.length > 0;
-  const [provider, setProvider] = useState<WorkSyncProvider>(msOk || !gwOk ? 'microsoft' : 'google');
+  const ent = overview.connections.enterprise;
+  const connectedEnterprise = ENTERPRISE_PROVIDERS.map((p) => p.id).filter((id) => Boolean(ent?.[id]?.connected));
+  const availableProviders: WorkSyncProvider[] = [
+    ...(msOk ? (['microsoft'] as const) : []),
+    ...(gwOk ? (['google'] as const) : []),
+    ...connectedEnterprise,
+  ];
+  const [provider, setProvider] = useState<WorkSyncProvider>(availableProviders[0] ?? 'microsoft');
   const [query, setQuery] = useState('');
   const [targets, setTargets] = useState<WorkTarget[] | null>(null);
   const [site, setSite] = useState<WorkTarget | null>(null);
@@ -270,10 +401,15 @@ export function ConnectSourceForm({ overview, onCreated }: { overview: AdminOver
     if (!target) return;
     setSaving(true);
     try {
+      const targetPayload = provider === 'microsoft'
+        ? { driveId: target.id, ...(target.siteId ? { siteId: target.siteId } : {}), ...(target.webUrl ? { webUrl: target.webUrl } : {}) }
+        : provider === 'google'
+          ? { sharedDriveId: target.id }
+          : { ...(target.target ?? {}), ...(target.webUrl ? { webUrl: target.webUrl } : {}) };
       const r = await workSyncApi.adminCreate({
         provider,
         name: name.trim() || target.name,
-        target: provider === 'microsoft' ? { driveId: target.id, ...(target.siteId ? { siteId: target.siteId } : {}), ...(target.webUrl ? { webUrl: target.webUrl } : {}) } : { sharedDriveId: target.id },
+        target: targetPayload,
         ...(provider === 'google' && label ? { googleLabel: label } : {}),
         includePaths: rulesFromText(inc),
         excludePaths: rulesFromText(exc),
@@ -289,16 +425,16 @@ export function ConnectSourceForm({ overview, onCreated }: { overview: AdminOver
     }
   };
 
-  if (!msOk && !gwOk) return <p className="text-[11px] text-muted-foreground" data-connect-unavailable>{t('connectNeedsAccount')}</p>;
+  if (availableProviders.length === 0) return <p className="text-[11px] text-muted-foreground" data-connect-unavailable>{t('connectNeedsAccount')}</p>;
   return (
     <div className="rounded-xl border border-dashed border-line p-3 space-y-3" data-connect-source>
       <p className="text-xs font-semibold flex items-center gap-1.5"><Plus className="size-3.5" aria-hidden="true" /> {t('connectTitle')}</p>
       <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t('providerLabel')}>
-        {(['microsoft', 'google'] as const).filter((x) => (x === 'microsoft' ? msOk : gwOk)).map((x) => (
+        {availableProviders.map((x) => (
           <button key={x} type="button" role="radio" aria-checked={provider === x}
             className={cn('h-7 px-2.5 rounded-full border text-[11px]', provider === x ? 'border-brand-accent bg-brand-accent/10 text-foreground' : 'border-line text-muted-foreground')}
             onClick={() => { setProvider(x); setTargets(null); setSite(null); setTarget(null); }} data-provider={x}>
-            {t(x === 'microsoft' ? 'provider_microsoft' : 'provider_google')}
+            {t(`provider_${x}` as Key)}
           </button>
         ))}
       </div>
@@ -403,7 +539,7 @@ export function WorkSourcesSection() {
         </div>
       ) : (
         <>
-          <ConnectionsPanel overview={overview} onGrant={(provider, scopes, opts) => setConsent({ provider, scopes, ...opts })} />
+          <ConnectionsPanel overview={overview} onGrant={(provider, scopes, opts) => setConsent({ provider, scopes, ...opts })} onRefresh={() => void load()} />
           <ConnectSourceForm overview={overview} onCreated={(needsConsent) => { toast.success(t(needsConsent ? 'toastNeedsConsent' : 'toastCreated')); void load(); }} />
           <div className="space-y-2">
             <p className="text-xs font-semibold">{t('sourcesTitle')}</p>

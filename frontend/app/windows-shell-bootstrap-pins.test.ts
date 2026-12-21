@@ -87,7 +87,7 @@ describe('shell bootstrap — a hang is VISIBLE, never a silent blank (2026-10-0
     // (user-initiated, not a boot failure) — the missing-runtime handler must
     // be a panel error state instead.
     expect(MAIN).toContain(
-      '"Digby uses the Microsoft Edge WebView2 runtime to display digby.ai.\\n\\n"');
+      '$"Digby uses the Microsoft Edge WebView2 runtime to display {ServerConfig.Host}.\\n\\n"');
     expect(MAIN).not.toMatch(
       /MessageBox\.Show\(\s*this,\s*"Digby needs the Microsoft Edge WebView2 runtime/);
     // ...and every boot failure (env create, ensure-core, scripts, missing

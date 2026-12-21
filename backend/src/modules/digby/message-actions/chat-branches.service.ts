@@ -30,7 +30,7 @@ import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/app-error';
 import crossModelService from '../digby.service';
 import { isChatBusy } from '../chat-agent/chat-busy';
-import { storeGet, storePut } from '../memory/context-store';
+import { storeGet, storeGetTx, storePut, storePutTx } from '../memory/context-store';
 import {
   asRecord,
   isHumanUserRow,
@@ -43,7 +43,7 @@ import { LATE_CHECK_GUARD_MS, MESSAGE_ACTION_ERRORS } from './message-actions.se
 export const CHAT_BRANCHES_KEY = 'slots';
 export const MAX_BRANCH_SLOTS_PER_CHAT = 30;
 export const MAX_VERSIONS_PER_SLOT = 20;
-export const MAX_MESSAGES_PER_BRANCH = 100;
+export const MAX_MESSAGES_PER_BRANCH = 500;
 const MAX_CONTENT_BYTES_PER_MSG = 120_000;
 
 export interface SavedBranchMessage {
@@ -191,9 +191,10 @@ export function applyArchiveToBranchesDoc(
   const nextSlots: Record<string, ChatBranchSlot> = { ...existingDoc.slots };
   const prev = nextSlots[input.anchorMessageId];
 
+  const prevActive = prev?.versions[prev.activeIndex];
   const outgoingSnapshot: BranchSlotVersion = {
-    versionId: prev?.versions[prev.activeIndex]?.versionId ?? randomUUID(),
-    kind: prev?.kind ?? input.kind,
+    versionId: prevActive?.versionId ?? randomUUID(),
+    kind: prevActive?.kind ?? prev?.kind ?? input.kind,
     savedAt: nowIso,
     anchorContent: sanitizePgText(input.previousAnchorContent),
     anchorMetadata: input.previousAnchorMetadata
@@ -224,15 +225,66 @@ export function applyArchiveToBranchesDoc(
     }
   }
 
+  // If ANY version in this anchor slot has a different anchorContent (an edit),
+  // keep slot.kind = 'edit' so the switcher stays anchored to the user message
+  // and switching back/forth restores every version's exact prompt + metadata.
+  const hasEditedAnchor = input.kind === 'edit' || versions.some((v) => v.anchorContent !== versions[0].anchorContent);
+
   nextSlots[input.anchorMessageId] = {
     anchorMessageId: input.anchorMessageId,
-    kind: input.kind,
+    kind: hasEditedAnchor ? 'edit' : 'regenerate',
     activeIndex: versions.length - 1,
     versions,
     updatedAt: nowIso,
   };
 
   return pruneSlots({ v: 1, slots: nextSlots });
+}
+
+/**
+ * Transaction-bound variant used inside `applyChatRerunTruncation` under the
+ * `SELECT ... FOR UPDATE` lock on `crossmodel_chats` so branch archiving is
+ * atomic with the truncation (zero crash/race window).
+ */
+export async function archiveBranchSnapshotTx(
+  tx: Prisma.TransactionClient,
+  args: {
+    chatId: string;
+    ghostMode?: boolean;
+    anchorMessageId: string;
+    kind: ChatRerunKind;
+    previousAnchorContent: string;
+    previousAnchorMetadata: Record<string, unknown> | null;
+    nextAnchorContent: string;
+    nextAnchorMetadata: Record<string, unknown> | null;
+    outgoingTail: Array<{
+      id: string;
+      role?: string;
+      content?: string;
+      metadata?: unknown;
+      createdAt?: Date | string;
+    }>;
+  },
+): Promise<boolean> {
+  if (args.ghostMode) return false;
+  if (!(tx as any)?.contextStoreEntry?.findUnique || !(tx as any)?.contextStoreEntry?.upsert) {
+    return false;
+  }
+  const ns = chatBranchesNamespace(args.chatId);
+  const raw = await storeGetTx<unknown>(tx, ns, CHAT_BRANCHES_KEY);
+  const doc = parseBranchesDoc(raw);
+  const savedTail = args.outgoingTail.map(toSavedMessage);
+  const updated = applyArchiveToBranchesDoc(doc, {
+    anchorMessageId: args.anchorMessageId,
+    kind: args.kind,
+    previousAnchorContent: args.previousAnchorContent,
+    previousAnchorMetadata: args.previousAnchorMetadata,
+    nextAnchorContent: args.nextAnchorContent,
+    nextAnchorMetadata: args.nextAnchorMetadata,
+    outgoingTail: savedTail,
+  });
+  await storePutTx(tx, ns, CHAT_BRANCHES_KEY, updated as unknown as Record<string, unknown>);
+  return true;
 }
 
 /**
@@ -451,9 +503,15 @@ export async function switchChatBranch(input: {
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true, role: true, content: true, metadata: true, createdAt: true },
     });
+    if (currentTail.length > MAX_MESSAGES_PER_BRANCH) {
+      throw new AppError(
+        400,
+        `This branch has ${currentTail.length} downstream messages (limit ${MAX_MESSAGES_PER_BRANCH}) — refusing to switch so no messages are lost.`,
+      );
+    }
 
     // Preserve current live tail + anchor state before deleting it.
-    const currentSavedTail = currentTail.slice(0, MAX_MESSAGES_PER_BRANCH).map(toSavedMessage);
+    const currentSavedTail = currentTail.map(toSavedMessage);
     const currentAnchorMeta = anchor.metadata && typeof anchor.metadata === 'object' && !Array.isArray(anchor.metadata)
       ? (anchor.metadata as Record<string, unknown>)
       : null;
@@ -464,8 +522,10 @@ export async function switchChatBranch(input: {
       });
     }
 
-    // Restore anchor text/metadata for edit-branches (or if content differs).
-    if (targetVersion.anchorContent !== anchor.content) {
+    // Restore anchor text/metadata when content OR metadata differs across sibling versions.
+    const targetMetaJson = JSON.stringify(targetVersion.anchorMetadata ?? currentAnchorMeta ?? {});
+    const currentMetaJson = JSON.stringify(currentAnchorMeta ?? {});
+    if (targetVersion.anchorContent !== anchor.content || targetMetaJson !== currentMetaJson) {
       await tx.crossModelMessage.update({
         where: { id: anchor.id },
         data: {

@@ -6,6 +6,7 @@
 
 import type { Response, NextFunction } from 'express';
 import type { AuthRequest } from '../../../middleware/auth';
+import { isProvider, type EnterpriseTokenProvider, type WorkSyncProvider } from './work-sync-config';
 import * as svc from './work-sync.service';
 
 function userIdOf(req: AuthRequest, res: Response): string | null {
@@ -41,7 +42,7 @@ export async function status(req: AuthRequest, res: Response, next: NextFunction
 
 export async function enable(req: AuthRequest, res: Response, next: NextFunction) {
   const userId = userIdOf(req, res); if (!userId) return;
-  try { res.json({ success: true, data: await svc.enablePersonal(userId, req.body.provider, req.body.label ?? null) }); } catch (e) { fail(res, next, e); }
+  try { res.json({ success: true, data: await svc.enablePersonal(userId, req.body.provider, req.body.label ?? null, req.body.target) }); } catch (e) { fail(res, next, e); }
 }
 
 export async function update(req: AuthRequest, res: Response, next: NextFunction) {
@@ -64,11 +65,48 @@ export async function adminList(req: AuthRequest, res: Response, next: NextFunct
   try { res.json({ success: true, data: await svc.adminOverview(adminId) }); } catch (e) { fail(res, next, e); }
 }
 
+export async function saveEnterpriseCred(req: AuthRequest, res: Response, next: NextFunction) {
+  const userId = userIdOf(req, res); if (!userId) return;
+  try {
+    res.json({
+      success: true,
+      data: await svc.saveEnterpriseCredential(userId, {
+        provider: req.body.provider as EnterpriseTokenProvider,
+        token: req.body.token,
+        baseUrl: req.body.baseUrl ?? null,
+      }),
+    });
+  } catch (e) { fail(res, next, e); }
+}
+
+export async function testEnterpriseCred(req: AuthRequest, res: Response, next: NextFunction) {
+  const userId = userIdOf(req, res); if (!userId) return;
+  try {
+    res.json({
+      success: true,
+      data: await svc.testEnterpriseCredential(userId, {
+        provider: req.body.provider as EnterpriseTokenProvider,
+        token: req.body.token,
+        baseUrl: req.body.baseUrl ?? null,
+      }),
+    });
+  } catch (e) { fail(res, next, e); }
+}
+
+export async function deleteEnterpriseCred(req: AuthRequest, res: Response, next: NextFunction) {
+  const userId = userIdOf(req, res); if (!userId) return;
+  try {
+    await svc.removeEnterpriseCredential(userId, req.params.provider as EnterpriseTokenProvider);
+    res.json({ success: true });
+  } catch (e) { fail(res, next, e); }
+}
+
 export async function adminTargets(req: AuthRequest, res: Response, next: NextFunction) {
   const adminId = await adminOnly(req, res); if (!adminId) return;
   try {
     const q = req.query as Record<string, string | undefined>;
-    res.json({ success: true, data: await svc.listTargets(adminId, { provider: q.provider === 'google' ? 'google' : 'microsoft', search: q.q, siteId: q.siteId, googleLabel: q.label ?? null }) });
+    const prov: WorkSyncProvider = isProvider(q.provider) ? q.provider : 'microsoft';
+    res.json({ success: true, data: await svc.listTargets(adminId, { provider: prov, search: q.q, siteId: q.siteId, googleLabel: q.label ?? null }) });
   } catch (e) { fail(res, next, e); }
 }
 

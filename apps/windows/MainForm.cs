@@ -144,7 +144,7 @@ internal sealed partial class MainForm : Form
             ShellLog.Error("WebView2 environment creation failed: " + ex.Message);
             _startupPanel.ShowError(
                 "Digby needs the Microsoft Edge WebView2 runtime",
-                "Digby uses the Microsoft Edge WebView2 runtime to display digby.ai.\n\n" +
+                $"Digby uses the Microsoft Edge WebView2 runtime to display {ServerConfig.Host}.\n\n" +
                 "Most Windows 10/11 PCs already have it (it ships with Edge). If this keeps " +
                 "happening, install the Evergreen WebView2 runtime from Microsoft, then start " +
                 "Digby again.\n\n" + ex.Message);
@@ -500,9 +500,12 @@ internal sealed partial class MainForm : Form
             MaximizeBox = false,
             MinimizeBox = false,
         };
+        var envOverride = Environment.GetEnvironmentVariable("DIGBY_SERVER_URL");
         var label = new Label
         {
-            Text = "Enter the https:// URL of your Digby server (leave blank for https://digby.ai):",
+            Text = string.IsNullOrWhiteSpace(envOverride)
+                ? $"Enter the https:// URL of your Digby server (leave blank for {ServerConfig.DefaultOrigin}):"
+                : "Note: DIGBY_SERVER_URL env overrides saved URL while set. Enter server URL:",
             Left = 14,
             Top = 14,
             Width = 400,
