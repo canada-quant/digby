@@ -29,7 +29,7 @@ import { taskOfPart } from '@/lib/task-card';
 import { groupToolActivityItems, pairToolActions, toolActivityLabel, type ToolActivityItem } from '@/lib/tool-activity-grouping';
 import { formatMessageTime } from '@/lib/format-message-time';
 import { GHOST_READ_ALOUD_TOOLTIP } from '@/lib/ghost-mode';
-import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type FeedbackReason } from '@/lib/api/digby';
+import { googleApi, voiceApi, feedbackApi, filesApi, type GoogleAccount, type FeedbackReason, type ChatBranchSlotSummary } from '@/lib/api/digby';
 import {
   unlockSpeechAudio, createAudioClip, playbackFailureKey, ttsStreamErrorKey, withoutDeviceVoiceOffer,
   speakWithBrowserTts, cancelBrowserTts, browserTtsAvailable, type SpeechClipHandle,
@@ -46,7 +46,7 @@ import { useLocale, useT } from '@/lib/i18n/client';
 import { intlLocale } from '@/lib/i18n/config';
 
 import {
-  Github, Wrench, Terminal, FileEdit, Search, Users, ChevronDown, ChevronRight,
+  Github, Wrench, Terminal, FileEdit, Search, Users, ChevronDown, ChevronLeft, ChevronRight,
   ListChecks, CheckCheck, Play, Square, Activity,
   CheckCircle2, XCircle, AlertCircle, Globe, Mail, MailCheck, Send, Pencil, Check, X, Loader2, Brain, Zap,
   Copy, CopyCheck, Volume2, VolumeX, ThumbsDown, ThumbsUp, RotateCcw, CornerDownRight, Download, ExternalLink,
@@ -2328,7 +2328,53 @@ let stopPlainReadAloud: (() => void) | null = null;
  * live here. Used by the unified plain transcript; page.tsx can adopt it in a
  * later pass (its own copy is untouched for now).
  */
-export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, onSaveRoutine, trailing, autoReadToken, ghost, ghostReadAloudAllowed }: {
+/** Compact `< 1 / 2 >` sibling branch switcher pill. */
+export function BranchSwitcher({
+  slot,
+  busy,
+  onSwitch,
+}: {
+  slot: ChatBranchSlotSummary;
+  busy?: boolean;
+  onSwitch: (nextIndex: number) => void;
+}) {
+  const t = useT('chat');
+  if (!slot || slot.total < 2) return null;
+  const canPrev = !busy && slot.activeIndex > 0;
+  const canNext = !busy && slot.activeIndex < slot.total - 1;
+  const btn = 'inline-flex size-5 items-center justify-center rounded transition-colors text-ink-3 hover:text-ink hover:bg-hover disabled:opacity-35 disabled:cursor-default';
+  return (
+    <span
+      data-branch-switcher
+      data-anchor-id={slot.anchorMessageId}
+      className="inline-flex items-center gap-0.5 rounded-md px-1 text-[11.5px] font-medium text-ink-3 tabular-nums select-none"
+    >
+      <button
+        type="button"
+        onClick={() => canPrev && onSwitch(slot.activeIndex - 1)}
+        disabled={!canPrev}
+        aria-label={t('branchPrevVersion')}
+        title={t('branchPrevVersion')}
+        className={btn}
+      >
+        <ChevronLeft className="size-3.5" strokeWidth={1.75} />
+      </button>
+      <span>{`${slot.activeIndex + 1} / ${slot.total}`}</span>
+      <button
+        type="button"
+        onClick={() => canNext && onSwitch(slot.activeIndex + 1)}
+        disabled={!canNext}
+        aria-label={t('branchNextVersion')}
+        title={t('branchNextVersion')}
+        className={btn}
+      >
+        <ChevronRight className="size-3.5" strokeWidth={1.75} />
+      </button>
+    </span>
+  );
+}
+
+export function PlainMessageActions({ content, chatId, modelSet, messageId, isKid, timeLabel, alwaysVisible, onRetry, onRegenerate, onBranch, onSaveRoutine, trailing, autoReadToken, ghost, ghostReadAloudAllowed, branchSlot, onSwitchBranch, branchSwitching }: {
   content: string;
   chatId: string;
   /** Ghost mode (2026-11-19, docs/GHOST_MODE.md): the conversation is in ghost
@@ -2368,6 +2414,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
       token is claimed once across every row instance, so a remount never
       reads the same reply twice. */
   autoReadToken?: number;
+  branchSlot?: ChatBranchSlotSummary;
+  onSwitchBranch?: (nextIndex: number) => void;
+  branchSwitching?: boolean;
 }) {
   const t = useT('chat');
   const tCommon = useT('common');
@@ -2716,7 +2765,7 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   // pinned open while a state is worth seeing (copied / speaking / form).
   // Labels stay in the DOM as sr-only text + title, so screen readers and
   // the render pins (plain-message-actions.test.tsx) read the same words.
-  const pinned = copied || speaking || ttsLoading || fbOpen || !!alwaysVisible;
+  const pinned = copied || speaking || ttsLoading || fbOpen || !!alwaysVisible || (!!branchSlot && branchSlot.total >= 2);
   // Digby Frontier action row: 30px radius-8 icon buttons in ink-3, 15px
   // icons at stroke 1.75 — Copy (→ Check for 1.4s), ThumbsUp, ThumbsDown
   // (Report issue), Volume2 (read aloud), RotateCcw (retry), then a 1×16px
@@ -2730,6 +2779,9 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
         'md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100',
         pinned && 'md:opacity-100',
       )}>
+        {branchSlot && onSwitchBranch && (
+          <BranchSwitcher slot={branchSlot} busy={branchSwitching} onSwitch={onSwitchBranch} />
+        )}
         <button
           onClick={handleCopy}
           className={iconBtn}
@@ -2948,15 +3000,28 @@ export function UserMessageCopyButton({ content }: { content: string }) {
  * of crowding it. Touch: always visible; pointer: hover/focus-revealed (the
  * audit 2026-09-15 idiom). Renders nothing when neither action is offered.
  */
-export function UserMessageActions({ onEdit, onBranch }: { onEdit?: () => void; onBranch?: () => void }) {
+export function UserMessageActions({ onEdit, onBranch, branchSlot, onSwitchBranch, branchSwitching }: {
+  onEdit?: () => void;
+  onBranch?: () => void;
+  branchSlot?: ChatBranchSlotSummary;
+  onSwitchBranch?: (nextIndex: number) => void;
+  branchSwitching?: boolean;
+}) {
   const t = useT('chat');
-  if (!onEdit && !onBranch) return null;
+  const hasBranch = !!branchSlot && branchSlot.total >= 2 && !!onSwitchBranch;
+  if (!onEdit && !onBranch && !hasBranch) return null;
   const btn = 'inline-flex size-6 items-center justify-center rounded-md transition text-muted-foreground/70 hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring';
   return (
     <div
       data-user-msg-actions
-      className="absolute right-full bottom-0 mr-1 flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100"
+      className={cn(
+        'absolute right-full bottom-0 mr-1 flex items-center gap-0.5 transition-opacity',
+        hasBranch ? 'opacity-100' : 'md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100',
+      )}
     >
+      {hasBranch && branchSlot && onSwitchBranch && (
+        <BranchSwitcher slot={branchSlot} busy={branchSwitching} onSwitch={onSwitchBranch} />
+      )}
       {onBranch && (
         <button onClick={onBranch} className={btn} aria-label={t('branchFromHere')} title={t('branchTitle')} data-msg-action="branch">
           <GitBranch className="size-3.5" /><span className="sr-only">{t('branchFromHere')}</span>

@@ -26,6 +26,7 @@ import {
   type StreamQueryRegistration,
 } from '../stream-registration';
 import { prepareChatRerun, branchChatFromMessage } from './message-actions.service';
+import { listChatBranches, switchChatBranch } from './chat-branches.service';
 import type { ChatRerunKind } from '../chat-agent/chat-rerun';
 
 async function mintRerunToken(req: AuthRequest, res: Response, next: NextFunction, kind: ChatRerunKind) {
@@ -89,6 +90,35 @@ export async function branchFromMessage(req: AuthRequest, res: Response, next: N
       messageId: String(req.params.messageId),
     });
     res.status(201).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /chats/:id/branches — list non-destructive in-chat sibling branch slots (`< 1 / 2 >`). */
+export async function getChatBranches(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const slots = await listChatBranches({
+      userId: req.user!.id,
+      chatId: String(req.params.id),
+    });
+    res.json({ success: true, data: { slots } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /chats/:id/branches/:anchorMessageId/switch — atomically swap an anchor slot to sibling branch `index`. */
+export async function switchBranch(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const index = Number((req.body || {}).index);
+    const data = await switchChatBranch({
+      userId: req.user!.id,
+      chatId: String(req.params.id),
+      anchorMessageId: String(req.params.anchorMessageId),
+      index,
+    });
+    res.json({ success: true, data });
   } catch (error) {
     next(error);
   }

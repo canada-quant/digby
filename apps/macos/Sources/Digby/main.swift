@@ -3,13 +3,12 @@ import WebKit
 
 // The app opens here. Hosts in `keepInApp` load INSIDE the window; anything else
 // the user clicks opens in their default browser.
-private let homeURL = URL(string: "https://digby.ai/")!  // the chat lives at the root (2026-10-14; /crossmodel 308s here)
-private let updateFeedURL = URL(string: "https://digby.ai/desktop-latest.json")!
+private var homeURL: URL { DigbyServerConfig.shared.homeURL }
+private var updateFeedURL: URL { DigbyServerConfig.shared.origin.appendingPathComponent("desktop-latest.json") }
 private let downloadExtensions: Set<String> = ["pkg", "dmg", "zip", "exe", "msi"]
 
 private func keepInApp(_ host: String) -> Bool {
-    return host == "digby.ai"
-        || host.hasSuffix(".digby.ai")
+    return DigbyServerConfig.shared.isAppHost(host)
         || host.contains("google.com")            // sign-in / Workspace OAuth
         || host.contains("github.com")             // sign-in OAuth
         || host.contains("githubusercontent.com")
@@ -164,6 +163,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func goForward() { if webView.canGoForward { webView.goForward() } }
     @objc private func goHome() { webView.load(URLRequest(url: homeURL)) }
 
+    @objc private func promptChangeServer() {
+        let alert = NSAlert()
+        alert.messageText = "Change Digby Server URL"
+        alert.informativeText = "Enter the https:// URL of your self-hosted Digby instance (or leave blank to reset to https://digby.ai)."
+        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        input.stringValue = DigbyServerConfig.shared.originString
+        input.placeholderString = DigbyServerConfig.defaultOriginString
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Connect")
+        alert.addButton(withTitle: "Reset to Default")
+        alert.addButton(withTitle: "Cancel")
+        let response = alert.runModal()
+        if response == .alertThirdButtonReturn { return }
+        if response == .alertSecondButtonReturn {
+            DigbyServerConfig.shared.setServerOrigin(nil)
+            webView.load(URLRequest(url: homeURL))
+            return
+        }
+        let raw = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard DigbyServerConfig.shared.setServerOrigin(raw) else {
+            let err = NSAlert()
+            err.alertStyle = .warning
+            err.messageText = "Invalid Server URL"
+            err.informativeText = "Use an https:// URL (or http://localhost for local development)."
+            err.runModal()
+            return
+        }
+        webView.load(URLRequest(url: homeURL))
+    }
+
     // Ticket ce014662: when the web view is showing an OFF-Digby host (an
     // allowlisted OAuth host the user navigated into — github.com above all,
     // ubiquitous in coding sessions), the plain "Digby" title lied about where
@@ -173,7 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // keeps its suffix on the Digby host only — off-host the host wins.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let host = webView.url?.host, !host.isEmpty else { window.title = "Digby"; return }
-        let isDigby = host == "digby.ai" || host.hasSuffix(".digby.ai")
+        let isDigby = DigbyServerConfig.shared.isAppHost(host)
         window.title = isDigby ? "Digby" : "Digby — \(host)"
     }
 
@@ -275,7 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         switch type {
         case "setupIMessage":
             let code = (body["pairingCode"] as? String) ?? ""
-            let apiBase = (body["apiBase"] as? String) ?? "https://digby.ai/api"
+            let apiBase = (body["apiBase"] as? String) ?? DigbyServerConfig.shared.apiBaseString
             setupIMessageAgent(pairingCode: code, apiBase: apiBase)
         case "disconnectIMessage":
             disconnectIMessageAgent()
@@ -493,6 +522,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let appItem = NSMenuItem(); mainMenu.addItem(appItem)
         let appMenu = NSMenu(); appItem.submenu = appMenu
         appMenu.addItem(withTitle: "About Digby", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let changeServerItem = NSMenuItem(title: "Change Server…", action: #selector(promptChangeServer), keyEquivalent: ""); changeServerItem.target = self
+        appMenu.addItem(changeServerItem)
         let checkUpdates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdateManual), keyEquivalent: ""); checkUpdates.target = self
         appMenu.addItem(checkUpdates)
         appMenu.addItem(.separator())

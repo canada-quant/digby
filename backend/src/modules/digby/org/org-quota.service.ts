@@ -41,6 +41,7 @@ import { assertEmailVerifiedForSend } from './email-verification.service';
 // concurrent sends both pass at the same remaining headroom, so the guard reserves a
 // per-send hold under a per-user Postgres advisory lock instead.
 import { admitWithinLifetimeSpendCap } from './spend-cap.service';
+import { assertWithinOrgSpendBudgets } from './spend-budget.service';
 
 /** Refusal carrying HTTP 429 so the error handler answers a real status, not a 500. */
 export class OrgQuotaExceededError extends AppError {
@@ -264,6 +265,9 @@ export async function guardOrgSend(userId: string): Promise<{ organizationId: st
     });
   }
   await assertOrgTokensAvailable(decision.organizationId);
+  if (decision.organizationId) {
+    await assertWithinOrgSpendBudgets(userId, decision.organizationId);
+  }
   return { organizationId: decision.organizationId };
 }
 

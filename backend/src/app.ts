@@ -56,6 +56,8 @@ import pluginRoutes from './modules/digby/plugins/plugins.routes';
 import workspaceTargetRoutes from './modules/digby/coding/workspace/workspace-targets.routes';
 import codingPublicRoutes from './modules/digby/coding/coding-public.routes';
 import platformRoutes from './modules/digby/platform/platform.routes';
+import { createRootOpenAiGatewayRouter } from './modules/digby/platform/platform-openai.routes';
+import { a2aWellKnownRoutes, a2aJsonRpcRoutes } from './modules/digby/platform/a2a.routes';
 import fleetRoutes from './modules/digby/fleet/fleet.routes';
 import modelEndpointsRoutes from './modules/digby/model-endpoints/model-endpoints.routes';
 import memoryStudioRoutes from './modules/digby/memory/memory-studio.routes';
@@ -88,6 +90,7 @@ import { auditRoutes } from './modules/digby/org/audit.routes';
 import { auditSinkRoutes } from './modules/digby/org/audit-sink.routes';
 import { licenceRoutes } from './modules/digby/org/licence.routes';
 import { orgBrandingRoutes } from './modules/digby/org/org-branding.routes';
+import { orgSpendBudgetRoutes } from './modules/digby/org/org-spend-budget.routes';
 import { brandingPackPublicRoutes, brandingPackAdminRoutes } from './modules/digby/branding/branding-pack.routes';
 import { clientIpForHash } from './modules/digby/visitors/visitor.service';
 import { hashIp } from './modules/digby/visitors/ip-hash';
@@ -647,6 +650,13 @@ mountApi(app, '', instancesOpenRoutes); // Digby Edge Phase 3 — instance pair/
 // OPEN section: the router self-authenticates per-route (user JWT OR scoped
 // dgt_ agent token — see middleware/agent-auth.ts), so the single guard
 // (user-JWT-only) never sees — and never rejects — an agent token.
+// Root OpenAI-compatible Gateway API (SOTA Phase 2A): serves /v1/models,
+// /v1/chat/completions, and /v1/responses behind IP denylist + authenticatePlatform
+// (`dgt_` scoped API keys or user JWT) so OpenAI SDKs & IDEs work with zero custom path.
+app.use('/v1', denylistIpGuard, createRootOpenAiGatewayRouter());
+// External A2A Protocol (SOTA Phase 5B): Agent Card discovery + authenticated JSON-RPC task endpoint.
+app.use('/.well-known', denylistIpGuard, a2aWellKnownRoutes);
+app.use('/a2a', denylistIpGuard, a2aJsonRpcRoutes);
 mountApi(app, '/platform', platformRoutes);
 mountApi(app, '', authenticate); // ── THE single guard ──
 // ── Security denylist: the IDENTIFIED half ──────────────────────────────────
@@ -749,6 +759,8 @@ mountApi(app, '', licenceRoutes);
 // entitlement, which was registered-but-unwired until this route file; reads stay
 // on `branding:read` so a lapsed contract cannot black out the settings page.
 mountApi(app, '', orgBrandingRoutes);
+// SOTA Phase 2B + 2C: per-org/team/member USD spend budgets, chargeback CSV/JSON export, and DLP egress policy.
+mountApi(app, '', orgSpendBudgetRoutes);
 // Phase 2 Cloud branding packs (todo 61dc8aaf) — ADMIN half: upload → validate →
 // preview → activate → rollback. Behind the guard AND gated per handler on
 // isAdminViewer (the owner-email fallback never applies on a self-host instance).

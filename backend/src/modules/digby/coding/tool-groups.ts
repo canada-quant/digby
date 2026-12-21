@@ -66,6 +66,7 @@ import { MEMORY_TOOL_NAMES } from '../platform/memory-tools';
 import { SUPERVISOR_ONLY_TOOLS, TRIAGE_TOOLS, TRIAGE_TOOL_GROUP } from './tool-scope';
 import { SKILL_TOOL_NAMES } from '../skills/skill-tool-names';
 import { isPluginToolName } from '../plugins/plugin-tool-names';
+import { ToolSearchIndex, extractMcpServerSlug, type ToolSchemaLike } from './tool-search-index';
 
 // ── Gateway tools ────────────────────────────────────────────────────────────
 
@@ -349,6 +350,8 @@ export class ToolGroupSession {
   /** build 2026-10-08 A2b: core tools HELD BACK (not in view) — empty unless a lane-aware starting set deferred
    *  them (deferCore / seedView). Empty = every core tool in view, byte-identical to before. */
   private deferred = new Set<string>();
+  /** BM25F schema search index populated when tool schemas are supplied via setToolSchemas(). */
+  private searchIndex = new ToolSearchIndex();
   private tick = 0;
   /** Every eviction this run, in order (a group may appear more than once). */
   readonly evictedLog: ToolGroupId[] = [];
@@ -378,6 +381,21 @@ export class ToolGroupSession {
       if (!lg.names.size) this.loaded.delete(g);
     }
     this.fitToCap();
+  }
+
+  /** Register tool schemas so loadQuery() can perform BM25F search over descriptions & parameter schemas. */
+  setToolSchemas(schemas: readonly ToolSchemaLike[]): void {
+    this.searchIndex.indexSchemas(schemas);
+  }
+
+  /** Distinct MCP server slugs present in connector_mcp (`mcp_<slug>_*`). */
+  mcpServerSlugs(): string[] {
+    const out = new Set<string>();
+    for (const n of this.members.get('connector_mcp') ?? []) {
+      const slug = extractMcpServerSlug(n);
+      if (slug) out.add(slug);
+    }
+    return [...out].sort();
   }
 
   /** The cap in force (undefined = unlimited). Lowering it evicts LRU groups. */
@@ -474,8 +492,15 @@ export class ToolGroupSession {
     };
   }
 
-  /** Load a whole group (the rest of it when partially loaded). */
-  load(group: string): LoadResult {
+  /** Load a whole group (the rest of it when partially loaded). Supports per-server MCP filtering via `group: "mcp:<slug>"` or `{ server: "<slug>" }`. */
+  load(group: string, opts?: { server?: string }): LoadResult {
+    // Per-server lazy MCP loading: load("mcp:linear") or load("connector_mcp", { server: "linear" })
+    const rawGroup = String(group ?? '').trim();
+    const mcpColonSlug = rawGroup.startsWith('mcp:') ? rawGroup.slice(4).trim().toLowerCase() : '';
+    const serverSlug = (opts?.server ? String(opts.server).trim().toLowerCase() : '') || mcpColonSlug;
+    if (serverSlug && (rawGroup === 'connector_mcp' || rawGroup.startsWith('mcp:'))) {
+      return this.loadMcpServer(serverSlug);
+    }
     // build 2026-10-08 A2b: 'core' is loadable only while a lane holds core tools back (it brings them all back).
     if (group === 'core' && this.deferredCount()) return this.loadDeferredCore();
     if (!isToolGroupId(group) || group === 'core') {
@@ -499,27 +524,90 @@ export class ToolGroupSession {
     return { ok: true, group, loaded: missing, evicted, message: `Loaded ${missing.length} "${group}" tools — in your tool list from the next round on${evictedNote(evicted)}.` };
   }
 
-  /** Load the tools matching a keyword query (name tokens, group id or description words). */
-  loadQuery(query: string): LoadResult {
-    const tokens = String(query ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
-    if (!tokens.length) return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: 'Give a keyword query of at least 3 characters, or a group id.' };
-    // Pass 1: tool NAMES that carry a token ("gmail" ⇒ gmail_*). Pass 2, only
-    // when no name matched: groups whose id / description carries a token
-    // ("banking" ⇒ connector_plaid) — the whole group.
+  /** Load ONLY the tools of a single MCP server (`mcp_<slug>_*`) without pulling every other MCP server into context. */
+  private loadMcpServer(serverSlug: string): LoadResult {
+    const slug = serverSlug.replace(/[^a-z0-9]/g, '');
+    const allMcp = this.members.get('connector_mcp') ?? [];
+    if (!allMcp.length) {
+      return { ok: false, group: 'connector_mcp', loaded: [], evicted: [], reason: 'empty_group', message: 'Group "connector_mcp" carries no tools in this run.' };
+    }
+    const matching = allMcp.filter((n) => extractMcpServerSlug(n) === slug);
+    if (!matching.length) {
+      const slugs = this.mcpServerSlugs();
+      return { ok: false, group: 'connector_mcp', loaded: [], evicted: [], reason: 'no_match', message: `No MCP server "${serverSlug}" found. Available MCP servers: ${slugs.join(', ') || 'none'}.` };
+    }
+    const missing = matching.filter((n) => !this.isVisible(n));
+    if (!missing.length) {
+      return { ok: true, group: 'connector_mcp', loaded: [], evicted: [], already: true, message: `MCP server "${slug}" tools are already in your tool list (${matching.length} tools).` };
+    }
+    const evicted = this.makeRoom(missing.length, new Set(['connector_mcp']));
+    if (this.cap !== undefined && this.headroom() < missing.length) {
+      const fit = Math.max(0, this.headroom());
+      if (fit === 0) return { ok: false, group: 'connector_mcp', loaded: [], evicted, reason: 'too_large', message: `MCP server "${slug}" has ${missing.length} tools but no headroom under the ${this.cap}-tool cap. Narrow with load_tools({query, server: "${slug}"}).` };
+      const subset = missing.slice(0, fit);
+      this.put('connector_mcp', subset);
+      this.loads += 1;
+      return { ok: true, group: 'connector_mcp', loaded: subset, evicted, partial: true, message: `Loaded ${subset.length} of ${missing.length} tools from MCP server "${slug}" (the cap of ${this.cap} binds)${evictedNote(evicted)}.` };
+    }
+    this.put('connector_mcp', missing);
+    this.loads += 1;
+    return { ok: true, group: 'connector_mcp', loaded: missing, evicted, message: `Loaded ${missing.length} tools from MCP server "${slug}" — in your tool list from the next round on${evictedNote(evicted)}.` };
+  }
+
+  /** Load tools matching a keyword/natural-language query (name tokens → BM25F description/parameter search → group id/description). */
+  loadQuery(query: string, opts?: { server?: string; limit?: number }): LoadResult {
+    const serverFilter = opts?.server ? String(opts.server).trim().toLowerCase().replace(/[^a-z0-9]/g, '') : undefined;
+    const rawQuery = String(query ?? '').trim();
+    const tokens = rawQuery.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+    if (!tokens.length && !(this.searchIndex.size > 0 && rawQuery.length >= 2)) {
+      return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: 'Give a keyword query of at least 3 characters, or a group id.' };
+    }
+    // Pass 1: tool NAMES that carry a token ("gmail" ⇒ gmail_*).
     const wanted = new Map<ToolGroupId, string[]>();
-    const want = (g: ToolGroupId, n: string) => { const arr = wanted.get(g) ?? []; arr.push(n); wanted.set(g, arr); };
+    const want = (g: ToolGroupId, n: string) => { const arr = wanted.get(g) ?? []; if (!arr.includes(n)) arr.push(n); wanted.set(g, arr); };
     let nameMatches = 0;
-    for (const g of this.available()) {
-      for (const n of g.names) {
-        if (!tokens.some((t) => n.includes(t))) continue;
-        nameMatches += 1;
-        if (!this.isVisible(n)) want(g.id, n);
+    if (tokens.length) {
+      for (const g of this.available()) {
+        for (const n of g.names) {
+          if (serverFilter && extractMcpServerSlug(n) !== serverFilter) continue;
+          if (!tokens.some((t) => n.includes(t))) continue;
+          nameMatches += 1;
+          if (!this.isVisible(n)) want(g.id, n);
+        }
       }
     }
     if (nameMatches && !wanted.size) {
       return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: `Every tool matching "${query}" is already in your tool list.` };
     }
-    if (!wanted.size) {
+    // Pass 2 (SOTA BM25F schema search): when no name matched directly and
+    // schemas are indexed, search descriptions, server slugs, and parameter
+    // names/descriptions — returns top ranked tools without flooding context.
+    if (!wanted.size && this.searchIndex.size > 0) {
+      const candidateNames = new Set<string>();
+      for (const g of this.available()) {
+        for (const n of g.names) {
+          if (serverFilter && extractMcpServerSlug(n) !== serverFilter) continue;
+          candidateNames.add(n);
+        }
+      }
+      const hits = this.searchIndex.search(rawQuery, {
+        limit: opts?.limit ?? 12,
+        serverSlug: serverFilter,
+        restrictTo: candidateNames,
+      });
+      let bm25AlreadyVisible = 0;
+      for (const hit of hits) {
+        const g = this.groupOf.get(hit.name);
+        if (!g) continue;
+        if (this.isVisible(hit.name)) { bm25AlreadyVisible += 1; continue; }
+        want(g, hit.name);
+      }
+      if (!wanted.size && bm25AlreadyVisible > 0) {
+        return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: `Every tool matching "${query}" is already in your tool list.` };
+      }
+    }
+    // Pass 3: groups whose id / description carries a token ("banking" ⇒ connector_plaid).
+    if (!wanted.size && tokens.length && !serverFilter) {
       for (const g of this.available()) {
         if (!tokens.some((t) => g.id.includes(t) || g.description.toLowerCase().includes(t))) continue;
         for (const n of g.names) if (!this.isVisible(n)) want(g.id, n);
@@ -583,7 +671,13 @@ export class ToolGroupSession {
       this.autoLoads += 1;
       return { ok: true, group: g, loaded: [name], evicted, partial: true, message: `Auto-loaded ${name} (a core tool held back for this turn) on your call${evictedNote(evicted)}.` };
     }
-    const names = (this.members.get(g) ?? []).filter((n) => !this.isVisible(n));
+    // For user-added MCP servers (connector_mcp), scope auto-load to ONLY the
+    // called tool's server (`mcp_<slug>_*`) so invoking one Linear tool does
+    // not dump 100 tools from unrelated MCP servers into the context.
+    const calledMcpSlug = g === 'connector_mcp' ? extractMcpServerSlug(name) : undefined;
+    const names = (this.members.get(g) ?? []).filter(
+      (n) => !this.isVisible(n) && (!calledMcpSlug || extractMcpServerSlug(n) === calledMcpSlug),
+    );
     const evicted = this.makeRoom(names.length, new Set([g]));
     const whole = this.cap === undefined || this.headroom() >= names.length;
     if (whole) {
@@ -730,12 +824,13 @@ export const LOAD_TOOLS_SCHEMA = {
   type: 'function' as const,
   function: {
     name: LOAD_TOOLS_TOOL,
-    description: 'Load a tool group (by id from list_tool_groups) or the tools matching a keyword query (e.g. "gmail", "asana task", "webhook") into your tool list for the rest of this run. Under the model\'s tool cap the least-recently-used loaded group is evicted to make room and the result says so. A tool you call by name that is not loaded is loaded automatically on first call — you never need this to call a tool you already know the name of.',
+    description: 'Load a tool group (by id from list_tool_groups) or search deferred tools by keyword/capability query (matched against names, descriptions, and parameters) into your tool list for the rest of this run. Under a tool cap the least-recently-used loaded group is evicted. Calling a tool by name auto-loads it.',
     parameters: {
       type: 'object',
       properties: {
-        group: { type: 'string', description: 'A group id from list_tool_groups (e.g. connector_google, account, platform_actions).' },
-        query: { type: 'string', description: 'A keyword query matched against tool names and group descriptions (used when no group is given).' },
+        group: { type: 'string', description: 'A group id from list_tool_groups (e.g. connector_google, account, connector_mcp, or "mcp:<slug>" for one MCP server).' },
+        query: { type: 'string', description: 'A keyword or capability query ranked against tool names, descriptions, and parameters (used when no group is given).' },
+        server: { type: 'string', description: 'Optional MCP server slug (e.g. "linear") to narrow connector_mcp loading or query search to one server.' },
       },
     },
   },

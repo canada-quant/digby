@@ -152,25 +152,56 @@ export type RerunTruncationResult =
 export async function applyChatRerunTruncation(args: { chatId: string; userId: string; rerun: ChatRerun }): Promise<RerunTruncationResult> {
   const { chatId, userId, rerun } = args;
   let result: RerunTruncationResult;
+  interface BranchArchivePayload {
+    ghostMode: boolean;
+    anchorMessageId: string;
+    previousAnchorContent: string;
+    previousAnchorMetadata: Record<string, unknown> | null;
+    nextAnchorContent: string;
+    nextAnchorMetadata: Record<string, unknown> | null;
+    outgoingTail: Array<{ id: string; role?: string; content?: string; metadata?: unknown; createdAt?: Date }>;
+  }
+  const archiveHolder: { payload: BranchArchivePayload | null } = { payload: null };
   try {
     result = await prisma.$transaction(async (tx: any) => {
       const kept = await tx.crossModelMessage.findUnique({
         where: { id: rerun.userMessageId },
-        select: { id: true, chatId: true, role: true, createdAt: true, metadata: true },
+        select: { id: true, chatId: true, role: true, content: true, createdAt: true, metadata: true },
       });
       if (!kept || kept.chatId !== chatId || kept.role !== 'user') return { ok: false as const, reason: 'message_gone' as const };
       const newest = await tx.crossModelMessage.findFirst({ where: { chatId }, orderBy: NEWEST_FIRST, select: { id: true } });
       if (!newest || newest.id !== rerun.expectLastMessageId) return { ok: false as const, reason: 'stale' as const };
-      const doomed: Array<{ id: string }> = await tx.crossModelMessage.findMany({
+      const doomed: Array<{ id: string; role?: string; content?: string; metadata?: unknown; createdAt?: Date }> = await tx.crossModelMessage.findMany({
         where: { chatId, ...strictlyAfter(kept) },
-        select: { id: true },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        select: { id: true, role: true, content: true, metadata: true, createdAt: true },
       });
       const meta = asRecord(kept.metadata);
       const { branchedFrom: _branchedFrom, recovery: _recovery, ...keptMeta } = meta;
+      const nextContent = rerun.kind === 'edit' && typeof rerun.content === 'string'
+        ? sanitizePgText(rerun.content)
+        : (typeof kept.content === 'string' ? kept.content : '');
+      const nextMeta = rerun.kind === 'edit'
+        ? sanitizePgJson({ ...keptMeta, editedAt: new Date().toISOString() })
+        : sanitizePgJson(keptMeta);
+      const chatRow = typeof tx.crossModelChat?.findUnique === 'function'
+        ? await tx.crossModelChat.findUnique({ where: { id: chatId }, select: { ghostMode: true } }).catch(() => null)
+        : null;
+      if (doomed.length > 0 && typeof kept.content === 'string') {
+        archiveHolder.payload = {
+          ghostMode: Boolean(chatRow?.ghostMode),
+          anchorMessageId: kept.id,
+          previousAnchorContent: kept.content,
+          previousAnchorMetadata: Object.keys(meta).length ? meta : null,
+          nextAnchorContent: nextContent,
+          nextAnchorMetadata: nextMeta && typeof nextMeta === 'object' ? (nextMeta as Record<string, unknown>) : null,
+          outgoingTail: doomed,
+        };
+      }
       if (rerun.kind === 'edit' && typeof rerun.content === 'string') {
         await tx.crossModelMessage.update({
           where: { id: kept.id },
-          data: { content: sanitizePgText(rerun.content), metadata: sanitizePgJson({ ...keptMeta, editedAt: new Date().toISOString() }) },
+          data: { content: sanitizePgText(rerun.content), metadata: nextMeta },
         });
       } else if (_branchedFrom !== undefined || _recovery !== undefined) {
         await tx.crossModelMessage.update({ where: { id: kept.id }, data: { metadata: sanitizePgJson(keptMeta) } });
@@ -186,6 +217,18 @@ export async function applyChatRerunTruncation(args: { chatId: string; userId: s
     return { ok: false, reason: 'error' };
   }
   if (result.ok) {
+    if (archiveHolder.payload && !archiveHolder.payload.ghostMode) {
+      try {
+        const { archiveBranchSnapshot } = await import('../message-actions/chat-branches.service');
+        await archiveBranchSnapshot({
+          chatId,
+          kind: rerun.kind,
+          ...archiveHolder.payload,
+        });
+      } catch (err: any) {
+        logger.warn(`chat-rerun: branch archive failed for chat ${chatId}: ${err?.message ?? err}`);
+      }
+    }
     // ONE audit row per applied rerun (the crossmodel / platform Activity shape).
     // Best-effort: an audit hiccup never fails a turn that already committed.
     try {

@@ -333,6 +333,21 @@ export interface MessageBranchResult {
   branchedFromMessageId: string;
 }
 
+/** In-chat non-destructive sibling branch slot (`< 1 / 2 >`). */
+export interface ChatBranchSlotSummary {
+  anchorMessageId: string;
+  targetMessageId: string;
+  kind: 'regenerate' | 'edit';
+  activeIndex: number;
+  total: number;
+  versions: Array<{
+    versionId: string;
+    index: number;
+    savedAt: string;
+    preview: string;
+  }>;
+}
+
 export const digbyApi = {
   // P4: 'auto' is accepted on create — the server never persists it (stores the
   // L2 'thinking' default); it only steers the first message's routing.
@@ -446,6 +461,22 @@ export const digbyApi = {
    *  and including `messageId`. The source chat is never changed. */
   branchFromMessage: async (chatId: string, messageId: string): Promise<MessageBranchResult> => {
     const response = await apiClient.post(`/digby/chats/${chatId}/messages/${messageId}/branch`);
+    return response.data.data;
+  },
+
+  /** List non-destructive in-chat sibling branch slots (`< 1 / 2 >`). */
+  getChatBranches: async (chatId: string): Promise<ChatBranchSlotSummary[]> => {
+    const response = await apiClient.get(`/digby/chats/${chatId}/branches`);
+    return response.data.data?.slots || [];
+  },
+
+  /** Switch an anchor branch slot to sibling version `index`. */
+  switchChatBranch: async (
+    chatId: string,
+    anchorMessageId: string,
+    index: number,
+  ): Promise<{ slot: ChatBranchSlotSummary; restoredCount: number }> => {
+    const response = await apiClient.post(`/digby/chats/${chatId}/branches/${anchorMessageId}/switch`, { index });
     return response.data.data;
   },
 
@@ -1441,6 +1472,16 @@ export interface CanvasDocumentFull extends CanvasDocumentSummary {
   userId: string;
 }
 
+export interface CanvasRevisionEntry {
+  version: number;
+  title: string;
+  type: string;
+  language: string | null;
+  content: string;
+  savedAt: string;
+  savedBy: 'user' | 'assistant' | 'restore';
+}
+
 export interface CanvasDocumentWithChat extends CanvasDocumentFull {
   chat: {
     id: string;
@@ -1493,6 +1534,18 @@ export const canvasApi = {
   /** Delete a canvas */
   delete: async (id: string): Promise<void> => {
     await apiClient.delete(`/digby/canvases/${id}`);
+  },
+
+  /** List recorded version snapshots for a canvas (newest first). */
+  listRevisions: async (id: string): Promise<{ canvasId: string; currentVersion: number; revisions: CanvasRevisionEntry[] }> => {
+    const response = await apiClient.get(`/digby/canvases/${id}/revisions`);
+    return response.data.data;
+  },
+
+  /** Restore a prior canvas snapshot as a new monotonic version. */
+  restoreRevision: async (id: string, version: number): Promise<CanvasDocumentFull> => {
+    const response = await apiClient.post(`/digby/canvases/${id}/revisions/${version}/restore`);
+    return response.data.data;
   },
 
   // ── Public sharing: the artifact becomes a real web page ANYONE can open ──

@@ -12,6 +12,7 @@ import { loginCommand, logoutCommand } from './commands/login';
 import { statusCommand } from './commands/status';
 import { sessionsCommand } from './commands/sessions';
 import { codeCommand } from './commands/code';
+import { acpCommand } from './commands/acp';
 
 export async function main(argv: string[], io: Io): Promise<number> {
   const write = (s: string) => io.stderr.write(`${s}\n`);
@@ -29,6 +30,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       case 'status': return await statusCommand(cmd, io);
       case 'sessions': return await sessionsCommand(cmd, io);
       case 'code': return await codeCommand(cmd, io);
+      case 'acp': return await acpCommand(cmd, io);
     }
   } catch (err: any) {
     if (err instanceof UsageError) { write(`digby: ${err.message}`); return EXIT.usage; }

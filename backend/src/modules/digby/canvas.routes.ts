@@ -18,6 +18,8 @@ router.post('/chats/:id/canvases', canvasController.createCanvas.bind(canvasCont
 router.get('/canvases/:id', canvasController.getCanvas.bind(canvasController));
 router.put('/canvases/:id', canvasController.updateCanvas.bind(canvasController));
 router.delete('/canvases/:id', canvasController.deleteCanvas.bind(canvasController));
+router.get('/canvases/:id/revisions', canvasController.listRevisions.bind(canvasController));
+router.post('/canvases/:id/revisions/:version/restore', canvasController.restoreRevision.bind(canvasController));
 
 // Public sharing (the public GET lives in public-share.routes.ts — no auth)
 router.get('/canvases/:id/share', canvasController.getCanvasShareStatus.bind(canvasController));

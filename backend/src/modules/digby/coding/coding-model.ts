@@ -29,7 +29,7 @@ import logger from '../../../utils/logger';
 import { logHandled } from '../../../utils/log-level';
 import { parseCachedPromptTokens } from './prompt-cache-usage';
 import { toParts, hasImageParts, downgradeImagePartsForTextOnly } from './chat-images';
-import { applyMoonshotCache, isCacheParamRejection, latchCacheParamsOff } from './moonshot-cache';
+import { applyPromptCache, isCacheParamRejection, latchPromptCacheOff } from './prompt-cache';
 import { providerToolLimit, trimToolsToLimit, type ProviderClass } from './provider-limits';
 import { noteRegistryPrice } from './cost';
 import { traceModelCall } from '../../../utils/telemetry/telemetry';
@@ -2549,14 +2549,12 @@ async function runModelTurnUntraced(
   }
   let payload: any = buildTurnPayload(provider, wire, tools);
 
-  // ── Moonshot context caching (audit #4; see moonshot-cache.ts for the
-  // researched mechanism + doc URLs). Server-side prefix caching is automatic;
-  // this adds the documented `prompt_cache_key` routing hint (per-run identity
-  // hashed off the stable system prefix) and restores stream_options so
-  // usage.cached_tokens is observable. `payload` above stays untouched — on a
-  // param-shape rejection we retry with that EXACT legacy payload once and
-  // latch the cache params off for this model (single warn, loop unaffected).
-  let cacheApp = applyMoonshotCache(provider, payload, wire);
+  // ── Universal prompt caching (prompt-cache.ts: Moonshot prompt_cache_key,
+  // Anthropic / Bedrock / OpenRouter Claude cache_control breakpoints, OpenAI
+  // prompt_cache_key). `payload` stays untouched — on a param-shape 4xx we
+  // retry with that EXACT uncached payload once and latch caching off for
+  // this (url, model) seat (single warn, loop unaffected).
+  let cacheApp = applyPromptCache(provider, payload, wire);
 
   // STOP DURING THINKING: a reasoning model streams for 100+ seconds; without an
   // abort the run only halts at the NEXT step boundary, so Stop felt dead while
@@ -2746,8 +2744,9 @@ async function runModelTurnUntraced(
         // the params off for this model, and retry without them so the coding
         // loop never sees a cache-side failure.
         if (useCache && cacheApp && isCacheParamRejection(err)) {
-          latchCacheParamsOff(provider.model);
-          logger.warn(`moonshot context-cache params rejected (HTTP ${err?.response?.status}) [${provider.model}] — retrying uncached, cache params latched off for this model (added: ${cacheApp.addedKeys.join(', ')})`, { source: 'run-model-turn' });
+          latchPromptCacheOff(provider, cacheApp.strategy);
+          const prefix = cacheApp.strategy === 'moonshot' ? 'moonshot context-cache' : `${cacheApp.strategy} prompt-cache`;
+          logger.warn(`${prefix} params rejected (HTTP ${err?.response?.status}) [${provider.model}] — retrying uncached, cache params latched off for this model (added: ${cacheApp.addedKeys.join(', ')})`, { source: 'run-model-turn' });
           useCache = false;
           continue;
         }
@@ -2773,7 +2772,7 @@ async function runModelTurnUntraced(
             latchSystemFirst(provider);
             wire = hoisted.messages;
             payload = buildTurnPayload(provider, wire, tools);
-            cacheApp = applyMoonshotCache(provider, payload, wire);
+            cacheApp = applyPromptCache(provider, payload, wire);
             systemFirstApplied = true;
             // Taxo­nomy (ticket 5809b75f, 2026-10-29): the merge below REPAIRED
             // the turn — the product working as designed, not a fault. It was an

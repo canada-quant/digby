@@ -44,7 +44,8 @@
 import { graphRequest, graphDownload, GraphApiError } from '../microsoft/graph-client';
 import { DIRECTORY_API, DRIVE_API, googleRequest } from './google-http';
 import { ProviderHttpError } from './errors';
-import { GOOGLE_DOC, GOOGLE_FOLDER, GOOGLE_SHEET, GOOGLE_SLIDES, WORK_SYNC_LIMITS, type WorkSyncKind } from './work-sync-config';
+import { GOOGLE_DOC, GOOGLE_FOLDER, GOOGLE_SHEET, GOOGLE_SLIDES, WORK_SYNC_LIMITS, isProvider, type WorkSyncKind, type WorkSyncProvider } from './work-sync-config';
+import { confluenceAdapter, jiraAdapter, linearAdapter, notionAdapter } from './enterprise-providers';
 
 export interface NormalizedItem {
   externalId: string;
@@ -429,6 +430,28 @@ export async function directoryGroupsOf(token: string, memberKey: string): Promi
   return out;
 }
 
+/** Extensible Work-Sync provider registry (SOTA Phase 5C): Microsoft, Google, Jira, Confluence, Notion, Linear. */
+export const providerRegistry = new Map<WorkSyncProvider, ProviderAdapter>([
+  ['microsoft', microsoftAdapter],
+  ['google', googleAdapter],
+  ['jira', jiraAdapter],
+  ['confluence', confluenceAdapter],
+  ['notion', notionAdapter],
+  ['linear', linearAdapter],
+]);
+
+export function registerProviderAdapter(provider: WorkSyncProvider, adapter: ProviderAdapter): void {
+  providerRegistry.set(provider, adapter);
+}
+
+export function registeredProviders(): WorkSyncProvider[] {
+  return [...providerRegistry.keys()];
+}
+
 export function adapterFor(provider: string): ProviderAdapter {
-  return provider === 'google' ? googleAdapter : microsoftAdapter;
+  if (isProvider(provider)) {
+    const hit = providerRegistry.get(provider);
+    if (hit) return hit;
+  }
+  return microsoftAdapter;
 }

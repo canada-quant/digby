@@ -48,7 +48,7 @@ command -v swiftc >/dev/null || { echo "✗ swiftc not found — run: xcode-sele
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-SRCS=("$HERE/Sources/Digby/main.swift" "$HERE/Sources/Digby/VoiceMode.swift")
+SRCS=("$HERE/Sources/Digby/main.swift" "$HERE/Sources/Digby/DigbyServerConfig.swift" "$HERE/Sources/Digby/VoiceMode.swift")
 BUILD="$(mktemp -d)"
 APP="$BUILD/Digby.app"
 OUT_DMG="$ROOT/Digby.dmg"

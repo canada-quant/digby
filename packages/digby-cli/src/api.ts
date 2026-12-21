@@ -167,7 +167,17 @@ export class DigbyApi {
           if (err?.name === 'AbortError' || opts.signal?.aborted) return;
           throw err;
         }
-        if (chunk.done) break;
+        if (chunk.done) {
+          const tail = decoder.decode();
+          if (tail) {
+            for (const msg of parser.feed(tail)) {
+              if (msg.id) opts.onId?.(msg.id);
+              const ev = toRunEvent(msg);
+              if (ev) yield ev;
+            }
+          }
+          break;
+        }
         for (const msg of parser.feed(decoder.decode(chunk.value, { stream: true }))) {
           if (msg.id) opts.onId?.(msg.id);
           const ev = toRunEvent(msg);

@@ -12,7 +12,7 @@ namespace Digby.Shell;
 internal sealed partial class MainForm : Form
 {
     // ── Constants (main.swift:7-8) ───────────────────────────────────────────
-    private const string HomeUrl = "https://digby.ai/"; // the chat lives at the root (2026-10-14; /crossmodel 308s here)
+    private static string HomeUrl => ServerConfig.HomeUrl;
     // Chrome-like UA WITHOUT the "Edg/" token (brief item 11) — plain Chrome,
     // so sites don't take Edge-specific paths. 2026-10-09 fix: the major was
     // FROZEN at 131 (≈2 years stale) — a stale major is a first-class bot-detection
@@ -279,9 +279,9 @@ internal sealed partial class MainForm : Form
             var reason = e.WebErrorStatus.ToString();
             ShellLog.Error("boot: first navigation FAILED — " + reason);
             _startupPanel.ShowError(
-                "Digby couldn't reach digby.ai",
+                $"Digby couldn't reach {ServerConfig.Host}",
                 $"The first page load failed ({reason}).\n\n" +
-                "Check your internet connection and try again.");
+                "Check your internet connection or File → Change Server… and try again.");
         }
     }
 
@@ -465,6 +465,7 @@ internal sealed partial class MainForm : Form
         var menu = new MenuStrip { Dock = DockStyle.Top };
 
         var file = new ToolStripMenuItem("File");
+        file.DropDownItems.Add("Change Server…", null, (_, _) => PromptChangeServer());
         file.DropDownItems.Add("Check for Updates…", null, async (_, _) =>
             await CheckForUpdateAsync(manual: true).ConfigureAwait(true));
         file.DropDownItems.Add(new ToolStripSeparator());
@@ -485,6 +486,61 @@ internal sealed partial class MainForm : Form
 
         MainMenuStrip = menu;
         Controls.Add(menu);
+    }
+
+    private void PromptChangeServer()
+    {
+        using var dialog = new Form
+        {
+            Text = "Change Digby Server URL",
+            Width = 440,
+            Height = 180,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            MaximizeBox = false,
+            MinimizeBox = false,
+        };
+        var label = new Label
+        {
+            Text = "Enter the https:// URL of your Digby server (leave blank for https://digby.ai):",
+            Left = 14,
+            Top = 14,
+            Width = 400,
+            Height = 32,
+        };
+        var input = new TextBox
+        {
+            Text = ServerConfig.Origin,
+            Left = 14,
+            Top = 52,
+            Width = 396,
+        };
+        var okBtn = new Button { Text = "Connect", Left = 166, Top = 94, Width = 80, DialogResult = DialogResult.OK };
+        var resetBtn = new Button { Text = "Default", Left = 252, Top = 94, Width = 74, DialogResult = DialogResult.Retry };
+        var cancelBtn = new Button { Text = "Cancel", Left = 332, Top = 94, Width = 78, DialogResult = DialogResult.Cancel };
+        dialog.Controls.AddRange(new Control[] { label, input, okBtn, resetBtn, cancelBtn });
+        dialog.AcceptButton = okBtn;
+        dialog.CancelButton = cancelBtn;
+
+        var res = dialog.ShowDialog(this);
+        if (res == DialogResult.Cancel) return;
+        if (res == DialogResult.Retry)
+        {
+            ServerConfig.SaveOrigin(null);
+            _webView.CoreWebView2?.Navigate(HomeUrl);
+            return;
+        }
+        if (!ServerConfig.SaveOrigin(input.Text))
+        {
+            MessageBox.Show(
+                this,
+                "Please enter a valid https:// URL (or http://localhost for local development).",
+                "Invalid Server URL",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            return;
+        }
+        _webView.CoreWebView2?.Navigate(HomeUrl);
     }
 
     // ── Close-to-tray (brief item 10; main.swift:95-100) ────────────────────

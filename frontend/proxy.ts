@@ -38,7 +38,7 @@ const MOVED_PAGES: Record<string, string> = {
   '/crossmodel/terms': '/terms',
 };
 
-const SKIP_PREFIXES = ['/login', '/setup', '/api', '/_next', '/help'];
+const SKIP_PREFIXES = ['/login', '/setup', '/api', '/v1', '/a2a', '/.well-known', '/_next', '/help'];
 
 function matchesSegment(pathname: string, segment: string): boolean {
   return pathname === `/${segment}` || pathname.startsWith(`/${segment}/`);

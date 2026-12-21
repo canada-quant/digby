@@ -95,12 +95,68 @@ export interface McpToolDef {
   description?: string;
   inputSchema?: Record<string, unknown>;
   annotations?: McpToolAnnotations;
+  _meta?: Record<string, unknown>;
+}
+
+export interface McpResourceDef {
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+  _meta?: Record<string, unknown>;
+}
+
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text?: string;
+  blob?: string;
+}
+
+export interface McpPromptArgument {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+export interface McpPromptDef {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: McpPromptArgument[];
+}
+
+export interface McpPromptMessage {
+  role: 'user' | 'assistant';
+  content: Record<string, unknown>;
+}
+
+export interface McpElicitationRequest {
+  message: string;
+  requestedSchema?: Record<string, unknown>;
+}
+
+export interface McpElicitationResponse {
+  action: 'accept' | 'decline' | 'cancel';
+  content?: Record<string, unknown>;
+}
+
+export type McpElicitationHandler = (req: McpElicitationRequest) => Promise<McpElicitationResponse> | McpElicitationResponse;
+
+/** MCP Apps (AAIF 2026): a `ui://` resource safe to render inside a sandboxed iframe. */
+export interface McpAppUiResource {
+  uri: string;
+  title: string;
+  mimeType: string;
+  html: string;
 }
 
 export interface McpCallResult {
   content?: Array<Record<string, any>>;
   structuredContent?: unknown;
   isError?: boolean;
+  _meta?: Record<string, unknown>;
 }
 
 export interface McpSessionInfo {
@@ -110,12 +166,18 @@ export interface McpSessionInfo {
   serverVersion: string | null;
   instructions: string | null;
   hasTools: boolean;
+  hasResources?: boolean;
+  hasPrompts?: boolean;
 }
 
 export interface McpConnection {
   info: McpSessionInfo;
   listTools(opts?: { timeoutMs?: number }): Promise<{ tools: McpToolDef[]; truncated: boolean }>;
   callTool(name: string, args: Record<string, unknown>, opts?: { timeoutMs?: number }): Promise<McpCallResult>;
+  listResources?(opts?: { timeoutMs?: number }): Promise<{ resources: McpResourceDef[]; truncated: boolean }>;
+  readResource?(uri: string, opts?: { timeoutMs?: number }): Promise<{ contents: McpResourceContent[] }>;
+  listPrompts?(opts?: { timeoutMs?: number }): Promise<{ prompts: McpPromptDef[]; truncated: boolean }>;
+  getPrompt?(name: string, args?: Record<string, string>, opts?: { timeoutMs?: number }): Promise<{ description?: string; messages: McpPromptMessage[] }>;
   close(): Promise<void>;
 }
 
@@ -345,9 +407,33 @@ function asMessages(parsed: unknown): JsonRpcMessage[] {
   return parsed && typeof parsed === 'object' ? [parsed as JsonRpcMessage] : [];
 }
 
-/** The answer we owe a server→client request (ping → {}, everything else → method not found). */
-function replyForServerRequest(m: JsonRpcMessage): JsonRpcMessage {
+/** Answer a server→client request (`ping`, `elicitation/create`, or -32601 for unsupported methods). */
+async function replyForServerRequest(
+  m: JsonRpcMessage,
+  onElicitation?: McpElicitationHandler,
+): Promise<JsonRpcMessage> {
   if (m.method === 'ping') return { jsonrpc: '2.0', id: m.id, result: {} };
+  if (m.method === 'elicitation/create') {
+    if (!onElicitation) {
+      return { jsonrpc: '2.0', id: m.id, result: { action: 'decline' } };
+    }
+    try {
+      const p = m.params && typeof m.params === 'object' ? (m.params as Record<string, unknown>) : {};
+      const message = typeof p.message === 'string' ? p.message.slice(0, 1000) : '';
+      const requestedSchema = p.requestedSchema && typeof p.requestedSchema === 'object' && !Array.isArray(p.requestedSchema)
+        ? (p.requestedSchema as Record<string, unknown>)
+        : undefined;
+      const ans = await onElicitation({ message, requestedSchema });
+      const action = ans?.action === 'accept' || ans?.action === 'cancel' ? ans.action : 'decline';
+      if (action === 'accept') {
+        const content = ans.content && typeof ans.content === 'object' && !Array.isArray(ans.content) ? ans.content : {};
+        return { jsonrpc: '2.0', id: m.id, result: { action: 'accept', content } };
+      }
+      return { jsonrpc: '2.0', id: m.id, result: { action } };
+    } catch {
+      return { jsonrpc: '2.0', id: m.id, result: { action: 'decline' } };
+    }
+  }
   return { jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `Digby does not support ${String(m.method)}` } };
 }
 
@@ -361,7 +447,7 @@ class StreamableHttpSession {
   sessionId: string | null = null;
   protocolVersion: string | null = null;
   private nextId = 1;
-  constructor(private readonly url: URL, private readonly extra: Record<string, string>) {}
+  constructor(private readonly url: URL, private readonly extra: Record<string, string>, private readonly onElicitation?: McpElicitationHandler) {}
 
   private headers(): Record<string, string> {
     return {
@@ -430,7 +516,7 @@ class StreamableHttpSession {
           let parsed: unknown;
           try { parsed = JSON.parse(ev.data); } catch { continue; }
           for (const m of asMessages(parsed)) {
-            if (isServerRequest(m)) { void this.notify(replyForServerRequest(m), Date.now() + 5_000); continue; }
+            if (isServerRequest(m)) { void replyForServerRequest(m, this.onElicitation).then((reply) => this.notify(reply, Date.now() + 5_000)); continue; }
             if (m.id === id && (m.result !== undefined || m.error)) {
               try { finish(null, rpcResultOrThrow(m)); } catch (e) { finish(e as Error); }
               return;
@@ -462,7 +548,7 @@ class LegacySseSession {
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private closed = false;
   private closeError: Error | null = null;
-  constructor(private readonly url: URL, private readonly extra: Record<string, string>) {}
+  constructor(private readonly url: URL, private readonly extra: Record<string, string>, private readonly onElicitation?: McpElicitationHandler) {}
 
   async open(deadline: number): Promise<void> {
     const r = await sendRequest(this.url, { method: 'GET', headers: { accept: 'text/event-stream', ...this.extra }, deadline });
@@ -508,7 +594,7 @@ class LegacySseSession {
   }
 
   private dispatch(m: JsonRpcMessage): void {
-    if (isServerRequest(m)) { void this.post(replyForServerRequest(m), Date.now() + 5_000).catch(() => { /* ignore */ }); return; }
+    if (isServerRequest(m)) { void replyForServerRequest(m, this.onElicitation).then((reply) => this.post(reply, Date.now() + 5_000)).catch(() => { /* ignore */ }); return; }
     if (typeof m.id !== 'number') return;
     const p = this.pending.get(m.id);
     if (!p) return;
@@ -752,10 +838,10 @@ class StdioSession {
 
 type AnySession = StreamableHttpSession | LegacySseSession | StdioSession;
 
-async function handshake(session: AnySession, transport: McpTransport, deadline: number): Promise<McpSessionInfo> {
+async function handshake(session: AnySession, transport: McpTransport, deadline: number, opts?: { hasElicitation?: boolean }): Promise<McpSessionInfo> {
   const result = await session.request('initialize', {
     protocolVersion: MCP_CLIENT_PROTOCOL_VERSION,
-    capabilities: {},
+    capabilities: opts?.hasElicitation ? { elicitation: {} } : {},
     clientInfo: MCP_CLIENT_INFO,
   }, deadline);
   if (!result || typeof result !== 'object' || typeof (result as any).protocolVersion !== 'string') {
@@ -771,6 +857,8 @@ async function handshake(session: AnySession, transport: McpTransport, deadline:
     serverVersion: typeof r.serverInfo?.version === 'string' ? r.serverInfo.version.slice(0, 60) : null,
     instructions: typeof r.instructions === 'string' ? r.instructions.slice(0, 2000) : null,
     hasTools: !!(r.capabilities && typeof r.capabilities === 'object' && 'tools' in r.capabilities),
+    hasResources: !!(r.capabilities && typeof r.capabilities === 'object' && 'resources' in r.capabilities),
+    hasPrompts: !!(r.capabilities && typeof r.capabilities === 'object' && 'prompts' in r.capabilities),
   };
 }
 
@@ -787,7 +875,10 @@ function shouldFallBackToSse(err: unknown): boolean {
  * Open a connection: validate the URL, pick / detect the transport, run the
  * initialize handshake. `timeoutMs` bounds the whole handshake.
  */
-export async function connectMcp(target: McpServerTarget, opts: { timeoutMs: number }): Promise<McpConnection> {
+export async function connectMcp(
+  target: McpServerTarget,
+  opts: { timeoutMs: number; onElicitation?: McpElicitationHandler },
+): Promise<McpConnection> {
   // AGT-7: an automation bridge spoken over the tool's REST API (Node-RED)
   // presents the same connection surface — flows as tools.
   if (target.rest) {
@@ -820,11 +911,13 @@ export async function connectMcp(target: McpServerTarget, opts: { timeoutMs: num
   let firstErr: unknown = null;
   for (let i = 0; i < order.length; i++) {
     const transport = order[i];
-    const session: AnySession = transport === 'sse' ? new LegacySseSession(url, extra) : new StreamableHttpSession(url, extra);
+    const session: AnySession = transport === 'sse'
+      ? new LegacySseSession(url, extra, opts.onElicitation)
+      : new StreamableHttpSession(url, extra, opts.onElicitation);
     try {
       if (session instanceof LegacySseSession) await session.open(deadline);
-      const info = await handshake(session, transport, deadline);
-      return makeConnection(session, info, url, extra);
+      const info = await handshake(session, transport, deadline, { hasElicitation: !!opts.onElicitation });
+      return makeConnection(session, info, url, extra, opts.onElicitation);
     } catch (err) {
       if (i === 0) firstErr = err;
       lastErr = err;
@@ -850,7 +943,13 @@ function isWrongTransportAnswer(err: unknown): boolean {
     || (err.kind === 'protocol' && /content type/i.test(err.message));
 }
 
-function makeConnection(initial: AnySession, info: McpSessionInfo, url: URL, extra: Record<string, string>): McpConnection {
+function makeConnection(
+  initial: AnySession,
+  info: McpSessionInfo,
+  url: URL,
+  extra: Record<string, string>,
+  onElicitation?: McpElicitationHandler,
+): McpConnection {
   let session = initial;
   const DEFAULT_OP_MS = 30_000;
   /** Streamable HTTP: an expired session (404 on a session'd request) re-initializes ONCE and retries. */
@@ -860,8 +959,8 @@ function makeConnection(initial: AnySession, info: McpSessionInfo, url: URL, ext
       return await op(session, deadline);
     } catch (err) {
       if (session instanceof StreamableHttpSession && err instanceof McpClientError && err.extra?.sessionExpired) {
-        const fresh = new StreamableHttpSession(url, extra);
-        await handshake(fresh, 'streamable_http', deadline);
+        const fresh = new StreamableHttpSession(url, extra, onElicitation);
+        await handshake(fresh, 'streamable_http', deadline, { hasElicitation: !!onElicitation });
         session = fresh;
         return op(session, deadline);
       }
@@ -911,6 +1010,110 @@ function makeConnection(initial: AnySession, info: McpSessionInfo, url: URL, ext
         return result as McpCallResult;
       }, opts?.timeoutMs ?? DEFAULT_OP_MS);
     },
+    async listResources(opts) {
+      return withSession(async (s, deadline) => {
+        const resources: McpResourceDef[] = [];
+        let cursor: string | undefined;
+        let truncated = false;
+        for (let page = 0; page < MCP_MAX_LIST_PAGES; page++) {
+          let result: any;
+          try {
+            result = await s.request('resources/list', cursor ? { cursor } : {}, deadline);
+          } catch (err) {
+            if (page === 0 && err instanceof McpClientError && err.kind === 'rpc' && err.extra?.rpcCode === -32601) {
+              return { resources: [], truncated: false };
+            }
+            throw err;
+          }
+          const list = Array.isArray(result?.resources) ? result.resources : null;
+          if (!list) throw new McpClientError('protocol', 'resources/list answered without a resources array');
+          for (const r of list) {
+            if (!r || typeof r !== 'object' || typeof r.uri !== 'string' || !r.uri.trim()) continue;
+            if (resources.length >= MCP_MAX_LISTED_TOOLS) { truncated = true; break; }
+            resources.push({
+              uri: r.uri.trim(),
+              name: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : r.uri.trim(),
+              ...(typeof r.title === 'string' ? { title: r.title } : {}),
+              ...(typeof r.description === 'string' ? { description: r.description } : {}),
+              ...(typeof r.mimeType === 'string' ? { mimeType: r.mimeType } : {}),
+              ...(r._meta && typeof r._meta === 'object' ? { _meta: r._meta } : {}),
+            });
+          }
+          cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
+          if (!cursor || truncated) break;
+          if (page === MCP_MAX_LIST_PAGES - 1) truncated = true;
+        }
+        return { resources, truncated };
+      }, opts?.timeoutMs ?? DEFAULT_OP_MS);
+    },
+    async readResource(uri, opts) {
+      const cleanUri = String(uri ?? '').trim();
+      if (!cleanUri) throw new McpClientError('protocol', 'resources/read requires a non-empty uri');
+      return withSession(async (s, deadline) => {
+        const result = await s.request('resources/read', { uri: cleanUri }, deadline);
+        const contents = Array.isArray(result?.contents) ? result.contents : null;
+        if (!contents) throw new McpClientError('protocol', 'resources/read answered without a contents array');
+        return {
+          contents: contents
+            .filter((c: any) => c && typeof c === 'object' && typeof c.uri === 'string')
+            .map((c: any) => ({
+              uri: c.uri,
+              ...(typeof c.mimeType === 'string' ? { mimeType: c.mimeType } : {}),
+              ...(typeof c.text === 'string' ? { text: c.text } : {}),
+              ...(typeof c.blob === 'string' ? { blob: c.blob } : {}),
+            })),
+        };
+      }, opts?.timeoutMs ?? DEFAULT_OP_MS);
+    },
+    async listPrompts(opts) {
+      return withSession(async (s, deadline) => {
+        const prompts: McpPromptDef[] = [];
+        let cursor: string | undefined;
+        let truncated = false;
+        for (let page = 0; page < MCP_MAX_LIST_PAGES; page++) {
+          let result: any;
+          try {
+            result = await s.request('prompts/list', cursor ? { cursor } : {}, deadline);
+          } catch (err) {
+            if (page === 0 && err instanceof McpClientError && err.kind === 'rpc' && err.extra?.rpcCode === -32601) {
+              return { prompts: [], truncated: false };
+            }
+            throw err;
+          }
+          const list = Array.isArray(result?.prompts) ? result.prompts : null;
+          if (!list) throw new McpClientError('protocol', 'prompts/list answered without a prompts array');
+          for (const p of list) {
+            if (!p || typeof p !== 'object' || typeof p.name !== 'string' || !p.name.trim()) continue;
+            if (prompts.length >= MCP_MAX_LISTED_TOOLS) { truncated = true; break; }
+            prompts.push({
+              name: p.name.trim(),
+              ...(typeof p.title === 'string' ? { title: p.title } : {}),
+              ...(typeof p.description === 'string' ? { description: p.description } : {}),
+              ...(Array.isArray(p.arguments) ? { arguments: p.arguments } : {}),
+            });
+          }
+          cursor = typeof result?.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
+          if (!cursor || truncated) break;
+          if (page === MCP_MAX_LIST_PAGES - 1) truncated = true;
+        }
+        return { prompts, truncated };
+      }, opts?.timeoutMs ?? DEFAULT_OP_MS);
+    },
+    async getPrompt(name, args, opts) {
+      const cleanName = String(name ?? '').trim();
+      if (!cleanName) throw new McpClientError('protocol', 'prompts/get requires a non-empty name');
+      return withSession(async (s, deadline) => {
+        const result = await s.request('prompts/get', { name: cleanName, ...(args ? { arguments: args } : {}) }, deadline);
+        const messages = Array.isArray(result?.messages) ? result.messages : null;
+        if (!messages) throw new McpClientError('protocol', 'prompts/get answered without a messages array');
+        return {
+          ...(typeof result.description === 'string' ? { description: result.description } : {}),
+          messages: messages
+            .filter((m: any) => m && typeof m === 'object' && (m.role === 'user' || m.role === 'assistant'))
+            .map((m: any) => ({ role: m.role, content: m.content ?? {} })),
+        };
+      }, opts?.timeoutMs ?? DEFAULT_OP_MS);
+    },
     async close() {
       if (session instanceof StreamableHttpSession) await session.terminate(Date.now() + 3_000);
       else await session.terminate();
@@ -944,6 +1147,41 @@ export async function probeMcpServer(target: McpServerTarget, opts: { timeoutMs:
   } finally {
     if (conn) await conn.close().catch(() => { /* best-effort */ });
   }
+}
+
+/** True when a resource URI uses the MCP Apps `ui://` scheme (AAIF 2026). */
+export function isMcpAppUiUri(uri: string): boolean {
+  return typeof uri === 'string' && /^ui:\/\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+$/.test(uri.trim());
+}
+
+/**
+ * Extract safe HTML MCP App UI resources (`ui://`) from `resources/read` contents.
+ * Only `ui://` URIs with HTML/text payloads are surfaced (for rendering inside
+ * Digby's strict `sandbox="allow-scripts"` iframe).
+ */
+export function extractMcpAppUiFromContents(
+  contents: McpResourceContent[],
+  fallbackTitle = 'MCP App',
+): McpAppUiResource[] {
+  const out: McpAppUiResource[] = [];
+  for (const c of contents) {
+    if (!c || !isMcpAppUiUri(c.uri)) continue;
+    const mime = String(c.mimeType || 'text/html').toLowerCase();
+    if (!mime.startsWith('text/html') && !mime.includes('html+mcp')) continue;
+    const html = typeof c.text === 'string' && c.text.trim()
+      ? c.text
+      : typeof c.blob === 'string' && c.blob.trim()
+        ? Buffer.from(c.blob, 'base64').toString('utf8')
+        : '';
+    if (!html.trim()) continue;
+    out.push({
+      uri: c.uri,
+      title: fallbackTitle,
+      mimeType: c.mimeType || 'text/html',
+      html,
+    });
+  }
+  return out;
 }
 
 export { netErrorToMcp as toMcpClientError };

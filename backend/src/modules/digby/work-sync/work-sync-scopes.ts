@@ -59,6 +59,11 @@ export const WORK_SYNC_SCOPE_NEEDS: Readonly<Record<WorkSyncProvider, Readonly<R
       },
     ],
   }),
+  // Enterprise API-token / scoped connectors (SOTA Phase 5C — token permissions validated at resolveTarget).
+  jira: Object.freeze({ personal: [], org: [] }),
+  confluence: Object.freeze({ personal: [], org: [] }),
+  notion: Object.freeze({ personal: [], org: [] }),
+  linear: Object.freeze({ personal: [], org: [] }),
 });
 
 function normalize(provider: WorkSyncProvider, s: string): string {
