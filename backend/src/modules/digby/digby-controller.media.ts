@@ -192,7 +192,8 @@ export class CrossModelMediaHandlers {
         import('./speech'),
         import('./voice-realtime-ws'),
       ]);
-      res.json({ success: true, data: { ...(await speechCapabilities()), realtimeVoice: isVoiceRealtimeWsAttached() } });
+      const caps = await speechCapabilities();
+      res.json({ success: true, data: isVoiceRealtimeWsAttached() ? { ...caps, realtimeVoice: true } : caps });
     } catch (error) {
       next(error);
     }
