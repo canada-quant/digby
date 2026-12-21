@@ -51,6 +51,18 @@ export function isExecTransportFailure(stderr: string | undefined | null): boole
   // exec helper) is the same class of death: the command never ran. Anchored
   // `[exec failed]` by the tool wrapper that catches it (ticket 0c6a47de).
   if (/\[exec failed\][^\n]*(?:spawn|ENOENT|EACCES|command not found)/i.test(s)) return true;
+  // The SHELL NEVER RAN sentinel (family tool-failure-streak, ticket a3035a63):
+  // every execShell early return that refused to run the command — chat mode
+  // ("Shell is not available in chat mode."), a local checkout ("[local
+  // checkout] harness shell commands do not run on the user's machine"), an
+  // isolation refusal (`isolationUnavailableText`), an unhealthy container —
+  // carries an explicit `[exit: 126]` (agent.ts, ticket 937a6f07). It is the
+  // same class as a dead container: the shell never ran, so it is INFRA. Only
+  // the "temporarily unavailable" wording matched above, so four of the five
+  // never-ran texts fell through to the grep branch's non-INFRA message
+  // ("Narrow the scope/path"), which sent the lane rewriting a VALID pattern
+  // (3× streak) while the derail breaker charged the death to the model.
+  if (/\[exit: 126\b/.test(s)) return true;
   // The runtime killed the wrapper (SIGKILL/OOM) — never the command's verdict.
   return /\[exit: (?:137|143|error)\b/.test(s);
 }
