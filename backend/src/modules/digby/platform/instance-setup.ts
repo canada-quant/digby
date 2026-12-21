@@ -380,8 +380,8 @@ interface SeatRule {
 
 const SEAT_RULES: SeatRule[] = [
   { seat: 'chat_orchestrator', key: 'lead_seat', label: 'Digby (lead model)', group: 'models', required: true, help: HELP_ANCHORS.models, gap: 'Chat cannot answer: the lead seat has no servable model.' },
-  { seat: 'double_checker', key: 'double_checker', label: 'Double Checker', group: 'models', required: false, help: HELP_ANCHORS.models, gap: 'Ensemble answers run on the lead alone; the cross-check is skipped with a note.' },
-  { seat: 'triple_checker', key: 'triple_checker', label: 'Triple Checker (research council)', group: 'models', required: false, help: HELP_ANCHORS.models, gap: 'Deep Research councils run short one colleague.' },
+  { seat: 'double_checker', key: 'double_checker', label: 'Checker fallback (legacy)', group: 'models', required: false, optional: true, help: HELP_ANCHORS.models, gap: 'Optional fallback when no Checker models pool is configured.' },
+  { seat: 'triple_checker', key: 'triple_checker', label: 'Deep Research fallback (legacy)', group: 'models', required: false, optional: true, help: HELP_ANCHORS.models, gap: 'Optional fallback when no Checker models pool is configured.' },
   { seat: 'utility', key: 'utility', label: 'Utility (titles, follow-ups, memory)', group: 'models', required: false, help: HELP_ANCHORS.models, gap: 'Chat titles, follow-up chips and memory extraction are skipped.' },
   { seat: 'embeddings', key: 'embeddings', label: 'Embeddings (Files, knowledge, memory search)', group: 'models', required: false, help: HELP_ANCHORS.models, gap: 'Uploads and memory use full-text search; add an embedding model for semantic vector recall.' },
   { seat: 'rerank', key: 'rerank', label: 'Reranker', group: 'models', required: false, help: HELP_ANCHORS.models, gap: 'Retrieval falls back to the fused keyword + vector order.' },
