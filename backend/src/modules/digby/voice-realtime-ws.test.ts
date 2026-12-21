@@ -119,4 +119,31 @@ describe('voice-realtime-ws (SOTA Phase 4C)', () => {
     expect(isAllowedVoiceWsOrigin({ headers: { host: 'digby.ai', origin: 'https://evil.example' } })).toBe(false);
     expect(isAllowedVoiceWsOrigin({ headers: { host: 'digby.ai', origin: 'https://digby.ai' } })).toBe(true);
   });
+
+  it('recovers state to listening when a text turn returns empty reply and enforces quota/DLP preflight', async () => {
+    const { EventEmitter } = await import('events');
+    const fakeWs = Object.assign(new EventEmitter(), {
+      sent: [] as any[],
+      send(data: string) { this.sent.push(JSON.parse(data)); },
+      close: jest.fn(),
+    });
+    const { bridgeVoiceRealtimeSocket } = await import('./voice-realtime-ws');
+    bridgeVoiceRealtimeSocket(fakeWs as any, 'u1', {
+      checkQuotaAndDlp: async (_uid, text) =>
+        text.includes('123-45-6789')
+          ? { ok: false, code: 'dlp_policy_blocked', message: 'Blocked by DLP' }
+          : { ok: true, text },
+      generateReply: async () => '',
+      synthesize: async () => undefined,
+    });
+    fakeWs.emit('message', JSON.stringify({ type: 'text', text: 'SSN 123-45-6789' }), false);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fakeWs.sent.some((m) => m.type === 'error' && m.code === 'dlp_policy_blocked')).toBe(true);
+
+    fakeWs.sent = [];
+    fakeWs.emit('message', JSON.stringify({ type: 'text', text: 'Hello' }), false);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fakeWs.sent.some((m) => m.type === 'state' && m.state === 'listening')).toBe(true);
+    fakeWs.emit('close');
+  });
 });

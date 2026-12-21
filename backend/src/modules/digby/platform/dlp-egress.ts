@@ -32,6 +32,7 @@
  */
 
 import { storeGet, storePut } from '../memory/context-store';
+import prisma from '../../../config/database';
 
 export type DlpMode = 'off' | 'audit' | 'redact' | 'block';
 
@@ -378,19 +379,40 @@ export function validateOrgDlpPolicyInput(raw: any): { ok: true; policy: OrgDlpP
 
 export async function getOrgDlpPolicy(orgId: string): Promise<OrgDlpPolicy> {
   if (!orgId) return defaultOrgDlpPolicy();
-  try {
-    const stored = await storeGet<OrgDlpPolicy>([DLP_NS_PREFIX, orgId], DLP_CONFIG_KEY);
-    if (!stored) return defaultOrgDlpPolicy();
-    return {
-      mode: stored.mode ?? 'off',
-      categories: Array.isArray(stored.categories) ? stored.categories : [...DLP_DEFAULT_CATEGORIES],
-      customRules: Array.isArray(stored.customRules) ? stored.customRules : [],
-      ...(stored.updatedAt ? { updatedAt: stored.updatedAt } : {}),
-      ...(stored.updatedBy !== undefined ? { updatedBy: stored.updatedBy } : {}),
-    };
-  } catch {
-    return defaultOrgDlpPolicy();
+  // Propagate DB/store failures instead of silently downgrading to `mode: 'off'`
+  // so fail-closed callers (OpenAI /v1, A2A, chat-agent, outbound channels) never
+  // bypass a configured `block` or `redact` policy during a store outage.
+  const stored = await storeGet<OrgDlpPolicy>([DLP_NS_PREFIX, orgId], DLP_CONFIG_KEY);
+  if (!stored) return defaultOrgDlpPolicy();
+  return {
+    mode: stored.mode ?? 'off',
+    categories: Array.isArray(stored.categories) ? stored.categories : [...DLP_DEFAULT_CATEGORIES],
+    customRules: Array.isArray(stored.customRules) ? stored.customRules : [],
+    ...(stored.updatedAt ? { updatedAt: stored.updatedAt } : {}),
+    ...(stored.updatedBy !== undefined ? { updatedBy: stored.updatedBy } : {}),
+  };
+}
+
+/**
+ * Look up the active org DLP policy for a user (mock-safe for partial-Prisma unit tests,
+ * fail-closed on real DB/store errors when `membership.findFirst` is wired).
+ */
+export async function resolveUserOrgDlpPolicy(
+  userId: string | null | undefined,
+): Promise<{ orgId: string | null; policy: OrgDlpPolicy }> {
+  if (!userId) return { orgId: null, policy: defaultOrgDlpPolicy() };
+  const findFirst = (prisma as any)?.membership?.findFirst;
+  if (typeof findFirst !== 'function') {
+    return { orgId: null, policy: defaultOrgDlpPolicy() };
   }
+  const membership = await prisma.membership.findFirst({
+    where: { userId },
+    select: { organizationId: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  if (!membership?.organizationId) return { orgId: null, policy: defaultOrgDlpPolicy() };
+  const policy = await getOrgDlpPolicy(membership.organizationId);
+  return { orgId: membership.organizationId, policy };
 }
 
 export async function saveOrgDlpPolicy(

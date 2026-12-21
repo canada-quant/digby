@@ -127,9 +127,10 @@ export function modeForModel(model?: string | null): { mode: OpenAiCompatMode; m
 
 const messageContentSchema = z.union([
   z.string(),
+  z.null(),
   z.array(z.union([
     z.string(),
-    z.object({ type: z.string().optional(), text: z.string().optional() }).passthrough(),
+    z.object({ type: z.string().optional(), text: z.string().optional(), image_url: z.any().optional() }).passthrough(),
   ])),
 ]);
 
@@ -139,6 +140,8 @@ export const chatCompletionRequestSchema = z.object({
     role: z.string().min(1),
     content: messageContentSchema.optional(),
     name: z.string().optional(),
+    tool_call_id: z.string().optional(),
+    tool_calls: z.array(z.any()).optional(),
   }).passthrough()).min(1, 'messages must contain at least one message'),
   stream: z.boolean().optional(),
   stream_options: z.object({ include_usage: z.boolean().optional() }).passthrough().optional(),
@@ -146,10 +149,22 @@ export const chatCompletionRequestSchema = z.object({
   max_tokens: z.number().int().positive().max(200_000).optional(),
   max_completion_tokens: z.number().int().positive().max(200_000).optional(),
   stop: z.union([z.string(), z.array(z.string()).max(8)]).optional(),
+  tools: z.array(z.any()).max(64).optional(),
+  tool_choice: z.any().optional(),
   response_format: z.object({
     type: z.string(),
     json_schema: z.any().optional(),
   }).passthrough().optional(),
+}).passthrough();
+
+export const embeddingsRequestSchema = z.object({
+  model: z.string().min(1).max(200).optional(),
+  input: z.union([
+    z.string().min(1).max(32_000),
+    z.array(z.string().min(1).max(32_000)).min(1).max(64),
+  ]),
+  encoding_format: z.enum(['float', 'base64']).optional(),
+  dimensions: z.number().int().positive().max(4096).optional(),
 }).passthrough();
 
 export type ChatCompletionRequest = z.infer<typeof chatCompletionRequestSchema>;
@@ -196,11 +211,41 @@ export function flattenMessageContent(content: unknown): string {
   return '';
 }
 
-/** Build caller-supplied formatting constraint note (response_format / max_tokens / stop). */
+/** Extract inline base64 data-URI images (up to 4) from OpenAI multimodal message content. */
+function extractInlineImages(
+  messages: ReadonlyArray<{ content?: unknown }>,
+): Array<{ dataUrl: string; mimeType: string }> {
+  const out: Array<{ dataUrl: string; mimeType: string }> = [];
+  const DATA_IMG_RE = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,[A-Za-z0-9+/=]{16,}$/i;
+  for (const m of messages) {
+    if (!Array.isArray(m?.content)) continue;
+    for (const part of m.content) {
+      if (out.length >= 4) return out;
+      if (!part || typeof part !== 'object') continue;
+      const p = part as any;
+      const url = typeof p.image_url === 'string'
+        ? p.image_url
+        : typeof p.image_url?.url === 'string'
+          ? p.image_url.url
+          : typeof p.url === 'string' && p.type === 'input_image'
+            ? p.url
+            : '';
+      const match = DATA_IMG_RE.exec(url.trim());
+      if (match && url.length <= 8 * 1024 * 1024) {
+        out.push({ dataUrl: url.trim(), mimeType: match[1].toLowerCase() });
+      }
+    }
+  }
+  return out;
+}
+
+/** Build caller-supplied formatting constraint note (response_format / max_tokens / stop / tools). */
 function buildCallerConstraintsNote(opts: {
   responseFormat?: { type: string; json_schema?: any };
   maxTokens?: number;
   stop?: string | string[];
+  tools?: unknown[];
+  toolChoice?: unknown;
 }): string {
   const lines: string[] = [];
   if (opts.responseFormat?.type === 'json_object') {
@@ -216,6 +261,16 @@ function buildCallerConstraintsNote(opts: {
     const stops = Array.isArray(opts.stop) ? opts.stop : [opts.stop];
     if (stops.length) lines.push(`Stop generating before emitting: ${stops.slice(0, 4).map((s) => JSON.stringify(s)).join(', ')}.`);
   }
+  if (Array.isArray(opts.tools) && opts.tools.length > 0) {
+    const toolNames = opts.tools
+      .map((t: any) => String(t?.function?.name ?? t?.name ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    if (toolNames.length) {
+      const choiceNote = opts.toolChoice ? ` (tool_choice: ${JSON.stringify(opts.toolChoice).slice(0, 120)})` : '';
+      lines.push(`Caller declared external tool schema(s): ${toolNames.join(', ')}${choiceNote}. Digby executes its own server-side tools; reference caller tools only when answering the user's coding/API context.`);
+    }
+  }
   return lines.join('\n');
 }
 
@@ -223,7 +278,7 @@ function buildCallerConstraintsNote(opts: {
  * Turn an OpenAI `messages` array into ONE Digby turn. Pure — exported for tests.
  */
 export function buildTurnFromMessages(
-  messages: Array<{ role: string; content?: unknown; name?: string }>,
+  messages: Array<{ role: string; content?: unknown; name?: string; tool_call_id?: string; tool_calls?: unknown[] }>,
   extraSystemNote?: string,
 ): { message: string; additionalContext?: string; hasUserTurn: boolean; promptChars: number } {
   const systemBlocks: string[] = [];
@@ -231,12 +286,26 @@ export function buildTurnFromMessages(
   let hasUserTurn = false;
   for (const m of messages) {
     const text = flattenMessageContent(m.content).trim();
-    if (!text) continue;
     const role = String(m.role || '').toLowerCase();
-    if (role === 'system' || role === 'developer') { systemBlocks.push(text); continue; }
+    // Preserve assistant tool_calls history even when content is empty/null.
+    let toolCallsText = '';
+    if (role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      const calls = m.tool_calls.slice(0, 12).map((tc: any) => {
+        const fn = String(tc?.function?.name ?? tc?.name ?? 'tool');
+        const args = typeof tc?.function?.arguments === 'string'
+          ? tc.function.arguments.slice(0, 400)
+          : JSON.stringify(tc?.function?.arguments ?? {}).slice(0, 400);
+        return `${fn}(${args})`;
+      });
+      toolCallsText = `[tool_calls: ${calls.join('; ')}]`;
+    }
+    const combined = [text, toolCallsText].filter(Boolean).join(' ').trim();
+    if (!combined) continue;
+    if (role === 'system' || role === 'developer') { systemBlocks.push(combined); continue; }
     if (role === 'user') hasUserTurn = true;
-    const who = role === 'assistant' ? 'Assistant' : role === 'tool' ? `Tool (${m.name || 'tool'})` : 'User';
-    turns.push(`${who}: ${text}`);
+    const toolTag = m.tool_call_id ? `${m.name || 'tool'}#${String(m.tool_call_id).slice(0, 24)}` : (m.name || 'tool');
+    const who = role === 'assistant' ? 'Assistant' : role === 'tool' ? `Tool (${toolTag})` : 'User';
+    turns.push(`${who}: ${combined}`);
   }
   if (extraSystemNote && extraSystemNote.trim()) systemBlocks.push(extraSystemNote.trim());
   const additionalContext = systemBlocks.length
@@ -416,11 +485,18 @@ export function createCleanStreamEmitter(onDelta: (delta: string) => void): {
 
 // ── Shared quota + DLP preflight ────────────────────────────────────────────
 
+type OpenAiInputMsg = { role: string; content?: unknown; name?: string; tool_call_id?: string; tool_calls?: unknown[] };
+
 async function runQuotaAndDlpPreflight(
   userId: string,
-  messages: Array<{ role: string; content?: unknown; name?: string }>,
+  messages: OpenAiInputMsg[],
   res: Response,
-): Promise<{ ok: true; messages: Array<{ role: string; content?: unknown; name?: string }> } | { ok: false }> {
+): Promise<{
+  ok: true;
+  messages: OpenAiInputMsg[];
+  orgId?: string;
+  dlpPolicy?: import('./dlp-egress').OrgDlpPolicy | null;
+} | { ok: false }> {
   let orgId: string | undefined;
   try {
     const { guardOrgSend } = await import('../org/org-quota.service');
@@ -438,6 +514,7 @@ async function runQuotaAndDlpPreflight(
     logger.warn(`openai-compat: quota guard failed, proceeding: ${err?.message ?? err}`);
   }
 
+  let dlpPolicy: import('./dlp-egress').OrgDlpPolicy | null = null;
   try {
     if (!orgId) {
       const { orgForUser } = await import('../org/org-quota.service');
@@ -447,7 +524,7 @@ async function runQuotaAndDlpPreflight(
       throw new Error('Could not resolve user organization for DLP policy check');
     }
     const { getOrgDlpPolicy, applyDlpToMessages } = await import('./dlp-egress');
-    const dlpPolicy = await getOrgDlpPolicy(orgId);
+    dlpPolicy = await getOrgDlpPolicy(orgId);
     if (dlpPolicy && dlpPolicy.mode !== 'off') {
       const scanned = applyDlpToMessages(messages, dlpPolicy);
       if (scanned.hits.length) {
@@ -460,7 +537,7 @@ async function runQuotaAndDlpPreflight(
         });
         return { ok: false };
       }
-      return { ok: true, messages: scanned.messages };
+      return { ok: true, messages: scanned.messages, orgId, dlpPolicy };
     }
   } catch (err: any) {
     // Fail closed when org or DLP policy verification fails so an outage never
@@ -473,7 +550,29 @@ async function runQuotaAndDlpPreflight(
     return { ok: false };
   }
 
-  return { ok: true, messages };
+  return { ok: true, messages, orgId, dlpPolicy };
+}
+
+async function applyOpenAiEgressDlp(
+  text: string,
+  orgId: string | undefined,
+  dlpPolicy: import('./dlp-egress').OrgDlpPolicy | null | undefined,
+): Promise<{ blocked: boolean; reason?: string; text: string }> {
+  if (!orgId || !dlpPolicy || dlpPolicy.mode === 'off' || !text) {
+    return { blocked: false, text };
+  }
+  const { applyDlpEgress } = await import('./dlp-egress');
+  const res = applyDlpEgress(text, dlpPolicy);
+  if (res.hits.length) {
+    logger.info(
+      `openai-compat: egress DLP (${dlpPolicy.mode}) matched ${res.hits.map((h) => `${h.category}:${h.count}`).join(', ')} for org ${orgId}`,
+      { source: 'dlp' },
+    );
+  }
+  if (res.action === 'blocked') {
+    return { blocked: true, reason: res.reason || 'Response blocked by organization DLP policy.', text };
+  }
+  return { blocked: false, text: res.text };
 }
 
 // ── Routes ──────────────────────────────────────────────────────────────────
@@ -500,8 +599,11 @@ const handleChatCompletions = async (req: PlatformRequest, res: Response): Promi
       responseFormat: body.response_format,
       maxTokens: body.max_completion_tokens ?? body.max_tokens,
       stop: body.stop,
+      tools: body.tools,
+      toolChoice: body.tool_choice,
     });
     const turn = buildTurnFromMessages(preflight.messages, constraintsNote);
+    const inlineImages = extractInlineImages(preflight.messages);
     if (!turn.hasUserTurn || !turn.message.trim()) {
       sendOpenAiError(res, 400, 'messages must include at least one non-empty user message.');
       return;
@@ -546,7 +648,14 @@ const handleChatCompletions = async (req: PlatformRequest, res: Response): Promi
     let answer = '';
     let failed: string | null = null;
     let reportedUsage: { promptTokens?: number; completionTokens?: number; cachedTokens?: number } | null = null;
-    const liveStreamer = stream ? createCleanStreamEmitter((delta) => writeChunk({ content: delta }, null)) : null;
+    // Buffer stream deltas until egress DLP completes when redact/block policy is active
+    // so sensitive PII never streams unredacted before the egress scan runs.
+    const bufferStreamForDlp = Boolean(
+      stream && preflight.dlpPolicy && (preflight.dlpPolicy.mode === 'redact' || preflight.dlpPolicy.mode === 'block'),
+    );
+    const liveStreamer = stream && !bufferStreamForDlp
+      ? createCleanStreamEmitter((delta) => writeChunk({ content: delta }, null))
+      : null;
 
     try {
       const { runChatAgentTurn } = await import('../chat-agent/chat-agent.service');
@@ -558,6 +667,15 @@ const handleChatCompletions = async (req: PlatformRequest, res: Response): Promi
         mode,
         userTurnAt: new Date(),
         ...(turn.additionalContext ? { additionalContext: turn.additionalContext } : {}),
+        ...(inlineImages.length
+          ? {
+              attachments: inlineImages.map((img, i) => ({
+                filename: `image-${i + 1}.${img.mimeType.split('/')[1] || 'png'}`,
+                mimeType: img.mimeType,
+                dataUrl: img.dataUrl,
+              })) as any,
+            }
+          : {}),
         send: (type: string, data: any) => {
           if (type === 'chunk' && typeof data?.content === 'string') {
             answer += data.content;
@@ -571,7 +689,24 @@ const handleChatCompletions = async (req: PlatformRequest, res: Response): Promi
         isCancelled: () => aborted,
       });
 
-      const finalText = await cleanAssistantAnswer(answer);
+      const cleanedAnswer = await cleanAssistantAnswer(answer);
+      const egress = await applyOpenAiEgressDlp(cleanedAnswer, preflight.orgId, preflight.dlpPolicy);
+      if (egress.blocked) {
+        if (stream) {
+          if (!res.writableEnded) {
+            res.write(`data: ${JSON.stringify(openAiErrorBody(egress.reason || 'Response blocked by organization DLP policy.', { type: 'invalid_request_error', code: 'dlp_policy_blocked' }))}\n\n`);
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        } else {
+          sendOpenAiError(res, 400, egress.reason || 'Response blocked by organization DLP policy.', {
+            type: 'invalid_request_error',
+            code: 'dlp_policy_blocked',
+          });
+        }
+        return;
+      }
+      const finalText = egress.text;
       const usage = resolveUsage(reportedUsage, turn.promptChars, finalText.length);
 
       if (failed && !finalText) {
@@ -590,7 +725,13 @@ const handleChatCompletions = async (req: PlatformRequest, res: Response): Promi
 
       if (stream) {
         if (!res.writableEnded) {
-          liveStreamer?.flushRemainder(finalText);
+          if (liveStreamer) {
+            liveStreamer.flushRemainder(finalText);
+          } else if (finalText) {
+            for (let i = 0; i < finalText.length; i += 800) {
+              writeChunk({ content: finalText.slice(i, i + 800) }, null);
+            }
+          }
           writeChunk({}, 'stop');
           if (includeUsage) {
             res.write(`data: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', created, model: requestedModel, choices: [], usage })}\n\n`);
@@ -633,6 +774,8 @@ const RESPONSES_TTL_MS = 24 * 60 * 60 * 1000;
 
 interface StoredResponseThread {
   turns: Array<{ role: string; content: string }>;
+  response?: Record<string, unknown>;
+  inputItems?: Array<{ id: string; type: 'message'; role: string; content: Array<{ type: 'input_text'; text: string }> }>;
 }
 
 const handleResponses = async (req: PlatformRequest, res: Response): Promise<void> => {
@@ -658,8 +801,12 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
           return;
         }
         priorTurns = prev.turns.slice(-24);
-      } catch {
-        priorTurns = [];
+      } catch (err: any) {
+        logger.warn(`openai-compat: failed to load previous_response_id for user ${userId.slice(0, 8)}: ${err?.message ?? err}`);
+        sendOpenAiError(res, 503, 'Response state store is temporarily unavailable. Please retry.', {
+          type: 'server_error', code: 'response_store_unavailable',
+        });
+        return;
       }
     }
 
@@ -674,8 +821,8 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
       return;
     }
     const totalPromptChars = turn.message.length + (turn.additionalContext?.length ?? 0);
-    if (totalPromptChars > 60_000) {
-      sendOpenAiError(res, 400, 'The input is too long for one request — keep it under 60,000 characters.', {
+    if (totalPromptChars > 240_000) {
+      sendOpenAiError(res, 400, 'The input is too long for one request — keep it under 240,000 characters.', {
         code: 'context_length_exceeded',
       });
       return;
@@ -729,7 +876,10 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
     let answer = '';
     let failed: string | null = null;
     let reportedUsage: { promptTokens?: number; completionTokens?: number; cachedTokens?: number } | null = null;
-    const liveStreamer = stream
+    const bufferStreamForDlp = Boolean(
+      stream && preflight.dlpPolicy && (preflight.dlpPolicy.mode === 'redact' || preflight.dlpPolicy.mode === 'block'),
+    );
+    const liveStreamer = stream && !bufferStreamForDlp
       ? createCleanStreamEmitter((delta) => emitSse('response.output_text.delta', { item_id: itemId, output_index: 0, content_index: 0, delta }))
       : null;
 
@@ -756,7 +906,30 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
         isCancelled: () => aborted,
       });
 
-      const finalText = await cleanAssistantAnswer(answer);
+      const cleanedAnswer = await cleanAssistantAnswer(answer);
+      const egress = await applyOpenAiEgressDlp(cleanedAnswer, preflight.orgId, preflight.dlpPolicy);
+      if (egress.blocked) {
+        if (stream) {
+          emitSse('response.failed', {
+            response: {
+              id: responseId,
+              object: 'response',
+              created_at: createdAt,
+              status: 'failed',
+              model: requestedModel,
+              error: { code: 'dlp_policy_blocked', message: egress.reason || 'Response blocked by organization DLP policy.' },
+            },
+          });
+          res.end();
+        } else {
+          sendOpenAiError(res, 400, egress.reason || 'Response blocked by organization DLP policy.', {
+            type: 'invalid_request_error',
+            code: 'dlp_policy_blocked',
+          });
+        }
+        return;
+      }
+      const finalText = egress.text;
       const usage = resolveUsage(reportedUsage, turn.promptChars, finalText.length);
       const responseUsage = {
         input_tokens: usage.prompt_tokens,
@@ -776,17 +949,6 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
         }
         return;
       }
-
-      // Persist thread state for stateful `previous_response_id` follow-ups (24h TTL, user-scoped).
-      const nextTurns = [
-        ...preflight.messages
-          .filter((m) => m.role !== 'system' && m.role !== 'developer')
-          .map((m) => ({ role: String(m.role), content: flattenMessageContent(m.content) })),
-        { role: 'assistant', content: finalText },
-      ].slice(-24);
-      void import('../memory/context-store')
-        .then(({ storePut }) => storePut(['openai-responses', userId], responseId, { turns: nextTurns }, { ttlMs: RESPONSES_TTL_MS } as any))
-        .catch(() => undefined);
 
       const outputItem = {
         id: itemId,
@@ -808,9 +970,40 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
         ...(body.metadata ? { metadata: body.metadata } : {}),
       };
 
+      // Await persistence BEFORE returning so immediate `previous_response_id` or `GET /v1/responses/:id` follow-ups never race.
+      const inputItems = preflight.messages
+        .filter((m) => m.role !== 'system' && m.role !== 'developer')
+        .map((m, idx) => ({
+          id: `item_${responseId.slice(5, 13)}_${idx}`,
+          type: 'message' as const,
+          role: String(m.role),
+          content: [{ type: 'input_text' as const, text: flattenMessageContent(m.content) }],
+        }));
+      const nextTurns = [
+        ...inputItems.map((it) => ({ role: it.role, content: it.content[0].text })),
+        { role: 'assistant', content: finalText },
+      ].slice(-24);
+      try {
+        const { storePut } = await import('../memory/context-store');
+        await storePut(
+          ['openai-responses', userId],
+          responseId,
+          { turns: nextTurns, response: completedEnvelope, inputItems },
+          { ttlMs: RESPONSES_TTL_MS } as any,
+        );
+      } catch (err: any) {
+        logger.warn(`openai-compat: failed to persist response ${responseId}: ${err?.message ?? err}`);
+      }
+
       if (stream) {
         if (!res.writableEnded) {
-          liveStreamer?.flushRemainder(finalText);
+          if (liveStreamer) {
+            liveStreamer.flushRemainder(finalText);
+          } else if (finalText) {
+            for (let i = 0; i < finalText.length; i += 800) {
+              emitSse('response.output_text.delta', { item_id: itemId, output_index: 0, content_index: 0, delta: finalText.slice(i, i + 800) });
+            }
+          }
           emitSse('response.output_text.done', { item_id: itemId, output_index: 0, content_index: 0, text: finalText });
           emitSse('response.content_part.done', { item_id: itemId, output_index: 0, content_index: 0, part: outputItem.content[0] });
           emitSse('response.output_item.done', { output_index: 0, item: outputItem });
@@ -840,9 +1033,146 @@ const handleResponses = async (req: PlatformRequest, res: Response): Promise<voi
     }
   };
 
+// ── GET / DELETE /v1/responses/:id & input_items ───────────────────────────
+
+const handleGetResponse = async (req: PlatformRequest, res: Response): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) { sendOpenAiError(res, 401, 'Unauthorized', { type: 'authentication_error' }); return; }
+  const id = String(req.params?.id ?? '').trim();
+  if (!id || id.length > 120) { sendOpenAiError(res, 400, 'Invalid response id.'); return; }
+  try {
+    const { storeGet } = await import('../memory/context-store');
+    const stored = await storeGet<StoredResponseThread>(['openai-responses', userId], id);
+    if (!stored?.response) {
+      sendOpenAiError(res, 404, `Response "${id}" not found or expired.`, { type: 'invalid_request_error', code: 'response_not_found' });
+      return;
+    }
+    res.status(200).json(stored.response);
+  } catch (err: any) {
+    logger.warn(`openai-compat: GET /v1/responses/${id} failed: ${err?.message ?? err}`);
+    sendOpenAiError(res, 503, 'Response state store is temporarily unavailable.', { type: 'server_error', code: 'response_store_unavailable' });
+  }
+};
+
+const handleGetResponseInputItems = async (req: PlatformRequest, res: Response): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) { sendOpenAiError(res, 401, 'Unauthorized', { type: 'authentication_error' }); return; }
+  const id = String(req.params?.id ?? '').trim();
+  if (!id || id.length > 120) { sendOpenAiError(res, 400, 'Invalid response id.'); return; }
+  try {
+    const { storeGet } = await import('../memory/context-store');
+    const stored = await storeGet<StoredResponseThread>(['openai-responses', userId], id);
+    if (!stored) {
+      sendOpenAiError(res, 404, `Response "${id}" not found or expired.`, { type: 'invalid_request_error', code: 'response_not_found' });
+      return;
+    }
+    const items = stored.inputItems ?? [];
+    res.status(200).json({
+      object: 'list',
+      data: items,
+      first_id: items[0]?.id ?? null,
+      last_id: items[items.length - 1]?.id ?? null,
+      has_more: false,
+    });
+  } catch (err: any) {
+    logger.warn(`openai-compat: GET /v1/responses/${id}/input_items failed: ${err?.message ?? err}`);
+    sendOpenAiError(res, 503, 'Response state store is temporarily unavailable.', { type: 'server_error', code: 'response_store_unavailable' });
+  }
+};
+
+const handleDeleteResponse = async (req: PlatformRequest, res: Response): Promise<void> => {
+  const userId = req.user?.id;
+  if (!userId) { sendOpenAiError(res, 401, 'Unauthorized', { type: 'authentication_error' }); return; }
+  const id = String(req.params?.id ?? '').trim();
+  if (!id || id.length > 120) { sendOpenAiError(res, 400, 'Invalid response id.'); return; }
+  try {
+    const { storeGet, storeDelete } = await import('../memory/context-store');
+    const stored = await storeGet<StoredResponseThread>(['openai-responses', userId], id);
+    if (!stored) {
+      sendOpenAiError(res, 404, `Response "${id}" not found or expired.`, { type: 'invalid_request_error', code: 'response_not_found' });
+      return;
+    }
+    await storeDelete(['openai-responses', userId], id);
+    res.status(200).json({ id, object: 'response.deleted', deleted: true });
+  } catch (err: any) {
+    logger.warn(`openai-compat: DELETE /v1/responses/${id} failed: ${err?.message ?? err}`);
+    sendOpenAiError(res, 503, 'Response state store is temporarily unavailable.', { type: 'server_error', code: 'response_store_unavailable' });
+  }
+};
+
+// ── POST /v1/embeddings ─────────────────────────────────────────────────────
+
+const handleEmbeddings = async (req: PlatformRequest, res: Response): Promise<void> => {
+  const parsed = embeddingsRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    const detail = parsed.error.issues.map((i) => `${i.path.join('.') || 'body'}: ${i.message}`).join('; ');
+    sendOpenAiError(res, 400, `Invalid request — ${detail}`);
+    return;
+  }
+  const body = parsed.data;
+  const userId = req.user?.id;
+  if (!userId) { sendOpenAiError(res, 401, 'Unauthorized', { type: 'authentication_error' }); return; }
+
+  const rawInputs = Array.isArray(body.input) ? body.input : [body.input];
+  const preflight = await runQuotaAndDlpPreflight(
+    userId,
+    rawInputs.map((text) => ({ role: 'user', content: text })),
+    res,
+  );
+  if (!preflight.ok) return;
+
+  const texts = preflight.messages.map((m) => flattenMessageContent(m.content));
+  const totalChars = texts.reduce((n, t) => n + t.length, 0);
+  if (totalChars > 120_000) {
+    sendOpenAiError(res, 400, 'Total embeddings input exceeds 120,000 characters.', { code: 'context_length_exceeded' });
+    return;
+  }
+
+  try {
+    const { embedTexts } = await import('../rag.service');
+    const vectors = await embedTexts(texts, 'dashscope', { bucket: 'query', timeoutMs: 25_000 });
+    const data = vectors.map((vec, index) => {
+      let arr = Array.isArray(vec) ? vec : [];
+      if (body.dimensions && body.dimensions < arr.length) {
+        arr = arr.slice(0, body.dimensions);
+        let norm = 0;
+        for (const v of arr) norm += v * v;
+        if (norm > 0) {
+          const inv = 1 / Math.sqrt(norm);
+          arr = arr.map((v) => v * inv);
+        }
+      }
+      const embedding = body.encoding_format === 'base64'
+        ? Buffer.from(Float32Array.from(arr).buffer).toString('base64')
+        : arr;
+      return { object: 'embedding', index, embedding };
+    });
+    const promptTokens = Math.max(1, Math.ceil(totalChars / 4));
+    res.status(200).json({
+      object: 'list',
+      data,
+      model: body.model || 'digby-embed',
+      usage: { prompt_tokens: promptTokens, total_tokens: promptTokens },
+    });
+  } catch (err: any) {
+    logger.warn(`openai-compat: /v1/embeddings failed for user ${userId.slice(0, 8)}: ${err?.message ?? err}`);
+    const isUnconfigured = /no embeddings backend configured/i.test(String(err?.message ?? ''));
+    sendOpenAiError(
+      res,
+      isUnconfigured ? 503 : 502,
+      isUnconfigured ? 'No embeddings backend is configured on this Digby instance.' : 'Embeddings generation failed. Please retry.',
+      { type: 'server_error', code: isUnconfigured ? 'embeddings_unconfigured' : 'embeddings_failed' },
+    );
+  }
+};
+
 router.get('/v1/models', requireModelListScope, handleListModels);
 router.post('/v1/chat/completions', rejectChild, requireCompletionScope, openAiCompletionsRateLimit, handleChatCompletions);
 router.post('/v1/responses', rejectChild, requireCompletionScope, openAiCompletionsRateLimit, handleResponses);
+router.get('/v1/responses/:id', rejectChild, requireModelListScope, handleGetResponse);
+router.get('/v1/responses/:id/input_items', rejectChild, requireModelListScope, handleGetResponseInputItems);
+router.delete('/v1/responses/:id', rejectChild, requireCompletionScope, handleDeleteResponse);
+router.post('/v1/embeddings', rejectChild, requireModelListScope, openAiCompletionsRateLimit, handleEmbeddings);
 
 /**
  * Root `/v1` mount for `app.ts`: lets OpenAI SDKs, Cursor, Continue, and Cline
@@ -854,6 +1184,10 @@ export function createRootOpenAiGatewayRouter(): Router {
   root.get('/models', requireModelListScope, handleListModels);
   root.post('/chat/completions', rejectChild, requireCompletionScope, openAiCompletionsRateLimit, handleChatCompletions);
   root.post('/responses', rejectChild, requireCompletionScope, openAiCompletionsRateLimit, handleResponses);
+  root.get('/responses/:id', rejectChild, requireModelListScope, handleGetResponse);
+  root.get('/responses/:id/input_items', rejectChild, requireModelListScope, handleGetResponseInputItems);
+  root.delete('/responses/:id', rejectChild, requireCompletionScope, handleDeleteResponse);
+  root.post('/embeddings', rejectChild, requireModelListScope, openAiCompletionsRateLimit, handleEmbeddings);
   return root;
 }
 

@@ -93,6 +93,10 @@ export interface StoredMcpHealth {
   tools: CachedMcpTool[];
   toolsAt: string | null;
   toolsTruncated: boolean;
+  /** True when the server advertised MCP resources capability (`resources/list`, incl. `ui://` MCP Apps). */
+  hasResources?: boolean;
+  /** True when the server advertised MCP prompts capability (`prompts/list`, `prompts/get`). */
+  hasPrompts?: boolean;
   callsOk: number;
   callsFailed: number;
   lastCallAt: string | null;
@@ -103,7 +107,7 @@ export function emptyHealth(): StoredMcpHealth {
     status: 'unknown', consecutiveFailures: 0, lastError: null, lastErrorClass: null,
     lastCheckAt: null, lastOkAt: null, nextCheckAt: null, lastLatencyMs: null,
     transport: null, serverName: null, serverVersion: null, protocolVersion: null,
-    tools: [], toolsAt: null, toolsTruncated: false, callsOk: 0, callsFailed: 0, lastCallAt: null,
+    tools: [], toolsAt: null, toolsTruncated: false, hasResources: false, hasPrompts: false, callsOk: 0, callsFailed: 0, lastCallAt: null,
   };
 }
 

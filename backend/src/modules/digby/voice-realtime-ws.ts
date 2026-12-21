@@ -303,6 +303,11 @@ export interface VoiceRealtimeDeps {
     opts: { voice?: string; ghost: boolean; signal: AbortSignal },
     onChunk: (part: { index: number; audio: Buffer; mimeType: string }, total: number) => Promise<void> | void,
   ) => Promise<void>;
+  /** Optional quota + DLP preflight override for unit tests. */
+  checkQuotaAndDlp?: (
+    userId: string,
+    text: string,
+  ) => Promise<{ ok: true; text: string; orgId?: string | null; dlpPolicy?: any } | { ok: false; code: string; message: string }>;
   vadOptions?: PcmVadOptions;
 }
 
@@ -319,11 +324,92 @@ async function defaultTranscribe(wav: Buffer, opts: { ghost: boolean }): Promise
   });
 }
 
+async function defaultCheckQuotaAndDlp(
+  userId: string,
+  text: string,
+): Promise<{ ok: true; text: string; orgId?: string | null; dlpPolicy?: any } | { ok: false; code: string; message: string }> {
+  let orgId: string | null = null;
+  try {
+    const { guardOrgSend } = await import('./org/org-quota.service');
+    const guard = await guardOrgSend(userId);
+    orgId = guard?.organizationId ?? null;
+  } catch (err: any) {
+    const name = String(err?.name || '');
+    if (
+      name === 'OrgQuotaExceededError' ||
+      name === 'SpendCapReachedError' ||
+      name === 'EmailVerificationRequiredError' ||
+      name === 'BillingAdmissionRefusedError'
+    ) {
+      return { ok: false, code: 'quota_exceeded', message: err?.message || 'Usage limit reached for this account.' };
+    }
+  }
+  if (orgId) {
+    try {
+      const { getOrgDlpPolicy, applyDlpEgress } = await import('./platform/dlp-egress');
+      const policy = await getOrgDlpPolicy(orgId);
+      if (policy.mode !== 'off') {
+        const scanned = applyDlpEgress(text, policy);
+        if (scanned.action === 'blocked') {
+          return { ok: false, code: 'dlp_policy_blocked', message: scanned.reason || 'Blocked by organization DLP policy.' };
+        }
+        return { ok: true, text: scanned.text, orgId, dlpPolicy: policy };
+      }
+      return { ok: true, text, orgId, dlpPolicy: policy };
+    } catch {
+      return { ok: false, code: 'dlp_unavailable', message: 'Organization DLP policy check temporarily unavailable.' };
+    }
+  }
+  return { ok: true, text, orgId: null, dlpPolicy: null };
+}
+
+async function generateGhostSelfHostedReply(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  userId: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const { GhostSpeechRefusedError } = await import('./speech');
+  const { resolveProviderForRun, runModelTurn } = await import('./coding/coding-model');
+  const { resolveGhostEndpointForRun } = await import('./model-endpoints/ghost-endpoint.service');
+  const { getModelRoleOverrides } = await import('./model-endpoints/model-roles.service');
+  const { isSelfHostedModelHost } = await import('../../config/model-profile');
+
+  const ghost = await resolveGhostEndpointForRun().catch(() => null);
+  let spec = ghost?.spec || '';
+  if (!spec) {
+    const overrides = await getModelRoleOverrides().catch(() => null);
+    spec = (overrides as Record<string, string> | null)?.chat_orchestrator
+      || (overrides as Record<string, string> | null)?.utility_fast
+      || '';
+  }
+  if (!spec) {
+    throw new GhostSpeechRefusedError('tts');
+  }
+  const provider = await resolveProviderForRun(spec, userId, { fastSeat: true }).catch(() => null);
+  let hostSelfHosted = false;
+  if (provider?.url) {
+    try { hostSelfHosted = isSelfHostedModelHost(new URL(provider.url).hostname); } catch { hostSelfHosted = false; }
+  }
+  if (!provider || !hostSelfHosted) {
+    throw new GhostSpeechRefusedError('tts');
+  }
+  const turn = await runModelTurn(
+    provider,
+    messages,
+    undefined,
+    {},
+    18_000,
+    () => signal.aborted,
+  );
+  if (signal.aborted) return '';
+  return String(turn.content ?? '');
+}
+
 async function defaultGenerateReply(
   history: Array<{ role: 'user' | 'assistant'; content: string }>,
   opts: { userId: string; ghost: boolean; signal: AbortSignal },
 ): Promise<string> {
-  const { utilityLLM } = await import('../../utils/utility-llm');
+  if (opts.signal.aborted) return '';
   const systemPrompt = [
     'You are Digby in a live, natural spoken voice conversation.',
     'Respond concisely in 1 to 3 clear conversational sentences suitable for text-to-speech.',
@@ -334,14 +420,47 @@ async function defaultGenerateReply(
     { role: 'system', content: systemPrompt },
     ...history.slice(-MAX_HISTORY_TURNS),
   ];
-  const res = await utilityLLM(messages as any, {
-    maxTokens: 320,
-    temperature: 0.4,
-    timeout: 18_000,
-    contentOnly: true,
-  });
+
+  let rawContent = '';
+  if (opts.ghost) {
+    // Hard privacy invariant: Ghost live voice NEVER calls cloud utilityLLM.
+    rawContent = await generateGhostSelfHostedReply(messages, opts.userId, opts.signal);
+  } else {
+    const { utilityLLM } = await import('../../utils/utility-llm');
+    const llmPromise = utilityLLM(messages as any, {
+      maxTokens: 320,
+      temperature: 0.4,
+      timeout: 18_000,
+      contentOnly: true,
+    });
+    const res = await new Promise<Awaited<typeof llmPromise> | null>((resolve, reject) => {
+      if (opts.signal.aborted) { resolve(null); return; }
+      const onAbort = () => resolve(null);
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+      llmPromise.then(
+        (v) => { opts.signal.removeEventListener('abort', onAbort); resolve(v); },
+        (e) => { opts.signal.removeEventListener('abort', onAbort); reject(e); },
+      );
+    });
+    if (!res || opts.signal.aborted) return '';
+    rawContent = String(res.content ?? '');
+    // Record metered voice turn spend attribution (billUserId) for org spend budgets & chargeback.
+    try {
+      const { recordLoopMetric, LOOP_METRIC_KINDS } = await import('./platform/loop-metrics.service');
+      const inChars = messages.reduce((n, m) => n + m.content.length, 0);
+      const estCostUsd = ((inChars / 4) * 0.15 + (rawContent.length / 4) * 0.6) / 1_000_000;
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.RUN_SPEND,
+        sessionId: `chatless-voice:${opts.userId}`,
+        value: Number(estCostUsd.toFixed(6)),
+        unit: 'usd',
+        meta: { billUserId: opts.userId, surface: 'voice_realtime', profile: 'voice' },
+      });
+    } catch { /* telemetry best-effort */ }
+  }
+
   if (opts.signal.aborted) return '';
-  return String(res.content ?? '')
+  return rawContent
     .replace(/[*_`#>]+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
@@ -376,6 +495,7 @@ export function bridgeVoiceRealtimeSocket(
   let sampleRate = DEFAULT_SAMPLE_RATE;
   let voice: string | undefined;
   let ghost = false;
+  let boundChatId: string | null = null;
   let vad = new Pcm16TurnDetector({ sampleRate, ...deps.vadOptions });
   const history: Array<{ role: 'user' | 'assistant'; content: string }> = [];
   let activeTurn: { id: number; ac: AbortController } | null = null;
@@ -384,6 +504,27 @@ export function bridgeVoiceRealtimeSocket(
   const transcribe = deps.transcribe ?? defaultTranscribe;
   const generateReply = deps.generateReply ?? defaultGenerateReply;
   const synthesize = deps.synthesize ?? defaultSynthesize;
+  const checkQuotaAndDlp = deps.checkQuotaAndDlp ?? (deps.generateReply ? undefined : defaultCheckQuotaAndDlp);
+
+  const persistVoiceTurn = async (userText: string, assistantText: string) => {
+    if (ghost || !boundChatId) return;
+    try {
+      const prisma = (await import('../../config/database')).default;
+      const owned = await prisma.crossModelChat.findFirst({
+        where: { id: boundChatId, userId, ghostMode: false },
+        select: { id: true },
+      });
+      if (!owned) return;
+      const now = Date.now();
+      await prisma.crossModelMessage.createMany({
+        data: [
+          { chatId: boundChatId, role: 'user', content: userText, metadata: { origin: 'voice_realtime' } as any, createdAt: new Date(now) },
+          { chatId: boundChatId, role: 'assistant', content: assistantText, metadata: { origin: 'voice_realtime' } as any, createdAt: new Date(now + 1) },
+        ],
+      });
+      await prisma.crossModelChat.update({ where: { id: boundChatId }, data: { updatedAt: new Date(now + 1), lastHumanActivityAt: new Date(now) } });
+    } catch { /* best-effort transcript persistence */ }
+  };
 
   const safeSend = (payload: Record<string, unknown>) => {
     if (closed) return;
@@ -426,6 +567,70 @@ export function bridgeVoiceRealtimeSocket(
     }
   };
 
+  const executeUserUtterance = async (rawText: string, myId: number, ac: AbortController) => {
+    let userText = rawText.trim();
+    if (!userText) {
+      safeSend({ type: 'state', state: 'listening', turnId: myId });
+      return;
+    }
+    let dlpPolicy: any = null;
+    if (checkQuotaAndDlp) {
+      const pre = await checkQuotaAndDlp(userId, userText);
+      if (closed || ac.signal.aborted) return;
+      if (!pre.ok) {
+        safeSend({ type: 'error', code: pre.code, message: pre.message });
+        safeSend({ type: 'state', state: 'listening', turnId: myId });
+        return;
+      }
+      userText = pre.text;
+      dlpPolicy = pre.dlpPolicy ?? null;
+    }
+    history.push({ role: 'user', content: userText });
+    if (history.length > MAX_HISTORY_TURNS) history.splice(0, history.length - MAX_HISTORY_TURNS);
+    safeSend({ type: 'transcript', role: 'user', text: userText, turnId: myId });
+
+    let reply = (await generateReply(history, { userId, ghost, signal: ac.signal })).trim();
+    if (closed || ac.signal.aborted) return;
+    if (!reply) {
+      safeSend({ type: 'state', state: 'listening', turnId: myId });
+      return;
+    }
+    if (dlpPolicy && dlpPolicy.mode !== 'off') {
+      const { applyDlpEgress } = await import('./platform/dlp-egress');
+      const scanned = applyDlpEgress(reply, dlpPolicy);
+      if (scanned.action === 'blocked') {
+        safeSend({ type: 'error', code: 'dlp_policy_blocked', message: scanned.reason || 'Response blocked by organization DLP policy.' });
+        safeSend({ type: 'state', state: 'listening', turnId: myId });
+        return;
+      }
+      if (scanned.action === 'redacted') reply = scanned.text;
+    }
+    history.push({ role: 'assistant', content: reply });
+    if (history.length > MAX_HISTORY_TURNS) history.splice(0, history.length - MAX_HISTORY_TURNS);
+    void persistVoiceTurn(userText, reply);
+    safeSend({ type: 'transcript', role: 'assistant', text: reply, turnId: myId });
+    safeSend({ type: 'state', state: 'speaking', turnId: myId });
+
+    await synthesize(
+      reply,
+      { voice, ghost, signal: ac.signal },
+      async (part, total) => {
+        if (closed || ac.signal.aborted) return;
+        safeSend({
+          type: 'audio_chunk',
+          turnId: myId,
+          seq: part.index,
+          total,
+          mimeType: part.mimeType,
+          base64: part.audio.toString('base64'),
+        });
+      },
+    );
+    if (closed || ac.signal.aborted) return;
+    safeSend({ type: 'turn_complete', turnId: myId, text: reply });
+    safeSend({ type: 'state', state: 'listening', turnId: myId });
+  };
+
   const runTurnFromPcm = async (pcm: Buffer) => {
     if (closed) return;
     if (activeTurn) {
@@ -441,43 +646,7 @@ export function bridgeVoiceRealtimeSocket(
       const wav = pcm16ToWav(pcm, sampleRate);
       const userText = (await transcribe(wav, { ghost })).trim();
       if (closed || ac.signal.aborted) return;
-      if (!userText) {
-        safeSend({ type: 'state', state: 'listening', turnId: myId });
-        return;
-      }
-      history.push({ role: 'user', content: userText });
-      if (history.length > MAX_HISTORY_TURNS) history.splice(0, history.length - MAX_HISTORY_TURNS);
-      safeSend({ type: 'transcript', role: 'user', text: userText, turnId: myId });
-
-      const reply = (await generateReply(history, { userId, ghost, signal: ac.signal })).trim();
-      if (closed || ac.signal.aborted) return;
-      if (!reply) {
-        safeSend({ type: 'state', state: 'listening', turnId: myId });
-        return;
-      }
-      history.push({ role: 'assistant', content: reply });
-      if (history.length > MAX_HISTORY_TURNS) history.splice(0, history.length - MAX_HISTORY_TURNS);
-      safeSend({ type: 'transcript', role: 'assistant', text: reply, turnId: myId });
-      safeSend({ type: 'state', state: 'speaking', turnId: myId });
-
-      await synthesize(
-        reply,
-        { voice, ghost, signal: ac.signal },
-        async (part, total) => {
-          if (closed || ac.signal.aborted) return;
-          safeSend({
-            type: 'audio_chunk',
-            turnId: myId,
-            seq: part.index,
-            total,
-            mimeType: part.mimeType,
-            base64: part.audio.toString('base64'),
-          });
-        },
-      );
-      if (closed || ac.signal.aborted) return;
-      safeSend({ type: 'turn_complete', turnId: myId, text: reply });
-      safeSend({ type: 'state', state: 'listening', turnId: myId });
+      await executeUserUtterance(userText, myId, ac);
     } catch (err: any) {
       if (closed || ac.signal.aborted) return;
       safeSend({
@@ -534,11 +703,15 @@ export function bridgeVoiceRealtimeSocket(
       case 'config': {
         if (typeof msg.voice === 'string' && msg.voice.trim()) voice = msg.voice.trim().slice(0, 64);
         if (typeof msg.ghost === 'boolean') ghost = msg.ghost;
+        if (typeof msg.chatId === 'string') {
+          const cid = msg.chatId.trim();
+          boundChatId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cid) ? cid : null;
+        }
         if (typeof msg.sampleRate === 'number' && msg.sampleRate >= 8000 && msg.sampleRate <= 48000) {
           sampleRate = Math.round(msg.sampleRate);
           vad = new Pcm16TurnDetector({ sampleRate, ...deps.vadOptions });
         }
-        safeSend({ type: 'configured', sampleRate, voice: voice ?? null, ghost });
+        safeSend({ type: 'configured', sampleRate, voice: voice ?? null, ghost, chatId: boundChatId });
         return;
       }
       case 'audio_chunk': {
@@ -566,35 +739,17 @@ export function bridgeVoiceRealtimeSocket(
         if (activeTurn) activeTurn.ac.abort();
         const ac = new AbortController();
         activeTurn = { id: myId, ac };
+        safeSend({ type: 'state', state: 'thinking', turnId: myId });
         void (async () => {
           try {
-            history.push({ role: 'user', content: t });
-            if (history.length > MAX_HISTORY_TURNS) history.splice(0, history.length - MAX_HISTORY_TURNS);
-            safeSend({ type: 'transcript', role: 'user', text: t, turnId: myId });
-            safeSend({ type: 'state', state: 'thinking', turnId: myId });
-            const reply = (await generateReply(history, { userId, ghost, signal: ac.signal })).trim();
-            if (closed || ac.signal.aborted || !reply) return;
-            history.push({ role: 'assistant', content: reply });
-            safeSend({ type: 'transcript', role: 'assistant', text: reply, turnId: myId });
-            safeSend({ type: 'state', state: 'speaking', turnId: myId });
-            await synthesize(reply, { voice, ghost, signal: ac.signal }, async (part, total) => {
-              if (closed || ac.signal.aborted) return;
-              safeSend({
-                type: 'audio_chunk',
-                turnId: myId,
-                seq: part.index,
-                total,
-                mimeType: part.mimeType,
-                base64: part.audio.toString('base64'),
-              });
-            });
-            if (!closed && !ac.signal.aborted) {
-              safeSend({ type: 'turn_complete', turnId: myId, text: reply });
-              safeSend({ type: 'state', state: 'listening', turnId: myId });
-            }
+            await executeUserUtterance(t, myId, ac);
           } catch (err: any) {
             if (!closed && !ac.signal.aborted) {
-              safeSend({ type: 'error', code: 'turn_failed', message: String(err?.message ?? err).slice(0, 300) });
+              safeSend({
+                type: 'error',
+                code: err?.name === 'GhostSpeechRefusedError' ? 'ghost_speech_refused' : 'turn_failed',
+                message: String(err?.message ?? err).slice(0, 300),
+              });
               safeSend({ type: 'state', state: 'listening', turnId: myId });
             }
           } finally {

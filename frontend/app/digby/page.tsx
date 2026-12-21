@@ -3726,6 +3726,9 @@ export default function DigbyPage() {
                   canvases={canvases}
                   activeCanvasId={activeCanvasId}
                   onUpdateCanvas={handleCanvasUpdate}
+                  onSyncCanvas={(id, content, title, version) => {
+                    setCanvases((prev) => prev.map((c) => (c.id === id ? { ...c, content, ...(title ? { title } : {}), ...(version ? { version } : {}) } : c)));
+                  }}
                   onDeleteCanvas={handleCanvasDelete}
                   onSaveToProject={currentProjectId ? saveCanvasToProject : undefined}
                   onSelectCanvas={setActiveCanvasId}

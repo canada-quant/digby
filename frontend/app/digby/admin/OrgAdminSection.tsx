@@ -33,7 +33,7 @@
  * flipping the badge back.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, Fragment } from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -47,8 +47,9 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Loader2, RefreshCw, Search, Ban, CheckCircle2, Gauge } from 'lucide-react';
+import { Loader2, RefreshCw, Search, Ban, CheckCircle2, Gauge, Shield, ChevronDown, ChevronRight } from 'lucide-react';
 import { absoluteDate } from '@/lib/relative-time';
+import { OrgGovernancePanel } from './OrgGovernancePanel';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
 
@@ -80,6 +81,7 @@ export function OrgAdminSection({ token }: { token: string }) {
   const [reasonDraft, setReasonDraft] = useState<Record<string, string>>({});
   const [quotaDraft, setQuotaDraft] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  const [expandedGovOrgId, setExpandedGovOrgId] = useState<string | null>(null);
 
   const load = useCallback(async (search: string) => {
     setError(null);
@@ -248,7 +250,8 @@ export function OrgAdminSection({ token }: { token: string }) {
             </TableHeader>
             <TableBody>
               {orgs.map((org) => (
-                <TableRow key={org.id} className="text-xs align-top hover:bg-muted/30">
+                <Fragment key={org.id}>
+                <TableRow className="text-xs align-top hover:bg-muted/30">
                   <TableCell className="pl-4 py-2">
                     <div className="font-medium">{org.name}</div>
                     <div className="text-[10px] text-muted-foreground font-mono">{org.slug}</div>
@@ -348,9 +351,28 @@ export function OrgAdminSection({ token }: { token: string }) {
                           Set
                         </Button>
                       </div>
+                      <Button
+                        size="sm"
+                        variant={expandedGovOrgId === org.id ? 'secondary' : 'ghost'}
+                        className="h-6 px-2 text-[11px] gap-1 text-muted-foreground"
+                        aria-expanded={expandedGovOrgId === org.id}
+                        onClick={() => setExpandedGovOrgId((cur) => (cur === org.id ? null : org.id))}
+                      >
+                        <Shield className="size-3" />
+                        Governance
+                        {expandedGovOrgId === org.id ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+                      </Button>
                     </div>
                   </TableCell>
                 </TableRow>
+                {expandedGovOrgId === org.id && (
+                  <TableRow>
+                    <TableCell colSpan={5} className="p-0">
+                      <OrgGovernancePanel orgId={org.id} orgName={org.name} token={token} />
+                    </TableCell>
+                  </TableRow>
+                )}
+                </Fragment>
               ))}
             </TableBody>
           </Table>

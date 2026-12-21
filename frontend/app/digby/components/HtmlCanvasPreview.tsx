@@ -43,11 +43,19 @@ import {
   CANVAS_PREVIEW_SETTLE_MS,
   CANVAS_PREVIEW_SHELL_HTML,
   CanvasPreviewCoalescer,
+  MCP_APP_REPLY_MESSAGE_TYPE,
+  MCP_APP_REQUEST_MESSAGE_TYPE,
   type CanvasPreviewMessage,
 } from '@/lib/canvas-iframe-preview';
 import { resolveCanvasImages } from '@/lib/canvas-image-resolve';
 
-export function HtmlCanvasPreview({ html }: { html: string }) {
+export function HtmlCanvasPreview({
+  html,
+  onMcpAppMessage,
+}: {
+  html: string;
+  onMcpAppMessage?: (message: { method: string; params?: Record<string, unknown> }) => void;
+}) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const coalescerRef = useRef<CanvasPreviewCoalescer | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -120,6 +128,53 @@ export function HtmlCanvasPreview({ html }: { html: string }) {
   // Closing/hiding the preview drops queued work — a repaint into an unmounted
   // frame is pure waste and would make the next open flash the old content.
   useEffect(() => () => { coalescerRef.current?.reset(); }, []);
+
+  // Safe MCP Apps (`ui://`) JSON-RPC postMessage host bridge — keeps the iframe
+  // strictly sandbox="allow-scripts" (opaque origin, zero JWT access) while
+  // answering ui/initialize and safe https:// ui/open-link calls.
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (!frameRef.current?.contentWindow || ev.source !== frameRef.current.contentWindow) return;
+      const envelope = ev.data;
+      if (!envelope || envelope.type !== MCP_APP_REQUEST_MESSAGE_TYPE) return;
+      const rpc = envelope.message;
+      if (!rpc || rpc.jsonrpc !== '2.0' || typeof rpc.method !== 'string') return;
+      const reply = (payload: Record<string, unknown>) => {
+        frameRef.current?.contentWindow?.postMessage(
+          { type: MCP_APP_REPLY_MESSAGE_TYPE, message: payload },
+          '*',
+        );
+      };
+      if (rpc.method === 'ui/initialize' && rpc.id !== undefined) {
+        reply({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            protocolVersion: '2026-01-26',
+            hostInfo: { name: 'Digby', version: '1.0.0' },
+            hostCapabilities: { openLinks: {} },
+          },
+        });
+        return;
+      }
+      if (rpc.method === 'ui/open-link') {
+        const rawUrl = typeof rpc.params?.url === 'string' ? rpc.params.url.trim() : '';
+        if (/^https?:\/\//i.test(rawUrl)) {
+          window.open(rawUrl, '_blank', 'noopener,noreferrer');
+          if (rpc.id !== undefined) reply({ jsonrpc: '2.0', id: rpc.id, result: {} });
+        } else if (rpc.id !== undefined) {
+          reply({ jsonrpc: '2.0', id: rpc.id, error: { code: -32602, message: 'Only http(s) URLs are allowed' } });
+        }
+        return;
+      }
+      onMcpAppMessage?.({ method: rpc.method, params: rpc.params && typeof rpc.params === 'object' ? rpc.params : undefined });
+      if (rpc.id !== undefined) {
+        reply({ jsonrpc: '2.0', id: rpc.id, result: {} });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [onMcpAppMessage]);
 
   return (
     <iframe

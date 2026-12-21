@@ -42,7 +42,12 @@ export interface SlashCommandItem {
   command: string;
   name: string;
   body: string;
-  source: 'builtin' | 'saved';
+  description?: string;
+  source: 'builtin' | 'saved' | 'mcp';
+  /** MCP prompt provenance (source === 'mcp'). */
+  mcpServerId?: string;
+  mcpServerName?: string;
+  mcpPromptName?: string;
   /** A saved prompt whose command a built-in already uses: listed, not choosable. */
   shadowed?: boolean;
 }

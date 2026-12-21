@@ -235,7 +235,18 @@ export interface ToolContext {
     names: ReadonlySet<string>;
     /** false = the tool changes data (permission mode applies); undefined / true = read-only or unknown. */
     isReadOnly?(name: string): boolean | undefined;
-    execute(name: string, args: unknown, ctx: { userTurnAt?: Date; machineTriggered?: boolean; sessionId?: string; runId?: string | null }): Promise<string>;
+    execute(
+      name: string,
+      args: unknown,
+      ctx: {
+        userTurnAt?: Date;
+        machineTriggered?: boolean;
+        sessionId?: string;
+        runId?: string | null;
+        askUser?: (question: string, options?: string[]) => Promise<string | null>;
+        emit?: (event: string, data: Record<string, unknown>) => void;
+      },
+    ): Promise<string>;
   };
   /**
    * SKILL.md skills (ENG-6): the run's load_skill / read_skill_file executor

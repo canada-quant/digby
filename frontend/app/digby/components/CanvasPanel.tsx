@@ -167,6 +167,8 @@ interface CanvasPanelProps {
       no X buttons render here. */
   onClose?: () => void;
   onUpdateCanvas: (id: string, content: string, title?: string) => void;
+  /** Sync an already-persisted server mutation (e.g. revision restore) into local state without firing another PUT. */
+  onSyncCanvas?: (id: string, content: string, title?: string, version?: number) => void;
   onDeleteCanvas: (id: string) => void;
   /** One-Digby C5: commit this canvas to the chat's project repo (knowledge branch). */
   onSaveToProject?: (canvas: CanvasItem) => Promise<void>;
@@ -247,6 +249,7 @@ function Segmented<T extends string>({ value, options, onChange }: {
 function CanvasEditor({
   canvas,
   onUpdate,
+  onSyncRestored,
   onBack,
   onDownload,
   downloadBusy,
@@ -256,6 +259,7 @@ function CanvasEditor({
 }: {
   canvas: CanvasItem;
   onUpdate: (content: string, title?: string) => void;
+  onSyncRestored?: (content: string, title?: string, version?: number) => void;
   onBack?: () => void;
   onDownload: () => void;
   downloadBusy?: boolean;
@@ -300,7 +304,14 @@ function CanvasEditor({
     setRestoringVersion(version);
     try {
       const restored = await canvasApi.restoreRevision(canvas.id, version);
-      onUpdate(restored.content, restored.title);
+      // restoreRevision already persisted the restored version on the server —
+      // sync local state directly instead of firing a duplicate PUT /canvases/:id.
+      if (onSyncRestored) {
+        onSyncRestored(restored.content, restored.title, restored.version);
+      } else {
+        setEditContent(restored.content);
+        setEditTitle(restored.title);
+      }
       toast.success(tChat('canvasRestored', { version }));
       void loadRevisions();
     } catch {
@@ -308,7 +319,7 @@ function CanvasEditor({
     } finally {
       setRestoringVersion(null);
     }
-  }, [canvas.id, isPersistedCanvas, restoringVersion, onUpdate, tChat, loadRevisions]);
+  }, [canvas.id, isPersistedCanvas, restoringVersion, onSyncRestored, tChat, loadRevisions]);
 
   // Keep local state in sync when canvas content changes externally (AI refine)
   useEffect(() => {
@@ -697,6 +708,7 @@ function CanvasPanel({
   activeCanvasId,
   onClose,
   onUpdateCanvas,
+  onSyncCanvas,
   onDeleteCanvas,
   onSaveToProject,
   onSelectCanvas,
@@ -845,6 +857,7 @@ function CanvasPanel({
         key={activeCanvas.id}
         canvas={activeCanvas}
         onUpdate={(content, title) => onUpdateCanvas(activeCanvas.id, content, title)}
+        onSyncRestored={onSyncCanvas ? (content, title, version) => onSyncCanvas(activeCanvas.id, content, title, version) : undefined}
         onBack={() => onSelectCanvas(null)}
         onDownload={() => void handleDownload()}
         downloadBusy={downloadBusy}

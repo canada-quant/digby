@@ -122,6 +122,9 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       render.line(`  ${render.paint('dim', 'runs as ')}  ${user} on ${os.hostname()} — edits and commands happen on THIS machine with your permissions`);
       render.line(`  ${render.paint('dim', 'mode    ')}  ${render.paint(mode === 'auto' ? 'yellow' : 'bold', mode)} — ${MODE_BLURB[mode]}`);
       render.line(`  ${render.paint('dim', 'sandbox ')}  ${executor.sandboxStatus.active ? render.paint('green', executor.sandboxStatus.reason) : render.paint('dim', executor.sandboxStatus.reason)}`);
+      if (sandboxMode === 'auto' && !executor.sandboxStatus.active) {
+        render.info(`warning: OS sandbox unavailable (${executor.sandboxStatus.reason}) — running local shell commands without kernel isolation.`);
+      }
       render.line(`  ${render.paint('dim', 'policy  ')}  deny ${deny.length} pattern(s)${allow.length ? `, allow only ${allow.length} pattern(s)` : ', any other command allowed'}; ${opTimeoutSec}s per command`);
     }
     if (!cmd.yes) {
@@ -237,11 +240,19 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       if (!line) continue;
       if (line === '/exit' || line === '/quit') break;
       if (line === '/help') {
-        render.line('/session  show session · /diff  working-tree diff · /rewind [n]  restore pre-turn files · /sandbox  OS sandbox status · /exit  quit');
+        render.line('/status  session & sandbox status · /mode  permission mode · /hooks  project hooks status · /diff  working-tree diff · /rewind [n|list]  restore pre-turn files · /sandbox  OS sandbox status · /exit  quit');
         continue;
       }
-      if (line === '/session') {
-        render.line(`${s.id}  ${s.permissionMode} mode${local ? `  local ${local.binding.root}` : ''}`);
+      if (line === '/session' || line === '/status') {
+        render.line(`${s.id}  ${s.permissionMode} mode${local ? `  local ${local.binding.root}  sandbox=${local.executor.sandboxStatus.active ? local.executor.sandboxStatus.reason : 'off'}` : '  server workspace'}`);
+        continue;
+      }
+      if (line === '/mode') {
+        render.line(`Permission mode: ${s.permissionMode} (restart with --mode plan|ask|auto to change).`);
+        continue;
+      }
+      if (line === '/hooks') {
+        render.line(local ? `Local project hooks: ${s.permissionMode === 'plan' ? 'disabled in plan mode' : (cmd.trustProjectHooks || config?.local?.trustProjectHooks ? 'trusted' : 'untrusted (pass --trust-hooks to enable .digby/hooks.json)')}` : 'Server-side .digby/hooks.json active in worktree.');
         continue;
       }
       if (line === '/sandbox') {
@@ -250,7 +261,12 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       }
       if (line === '/diff') {
         if (!snapshots) { render.info('/diff is available in --local mode.'); continue; }
-        render.line(await snapshots.diff());
+        const rawDiff = await snapshots.diff();
+        const colored = rawDiff
+          .split('\n')
+          .map((l) => (l.startsWith('+') && !l.startsWith('+++') ? render.paint('green', l) : l.startsWith('-') && !l.startsWith('---') ? render.paint('red', l) : l.startsWith('@@') ? render.paint('cyan', l) : l))
+          .join('\n');
+        render.line(colored);
         continue;
       }
       if (line === '/rewind' || line.startsWith('/rewind ')) {

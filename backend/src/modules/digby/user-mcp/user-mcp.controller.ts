@@ -217,9 +217,10 @@ class UserMcpController {
 
   /** GET /mcp-servers/:id/resources — list MCP resources (incl. `ui://` MCP Apps). */
   async listResources(req: AuthRequest, res: Response, next: NextFunction) {
+    const userId = userIdOf(req, res); if (!userId) return;
     try {
       const s = await svc();
-      const data = await s.listServerResources(req.user!.id, String(req.params.id));
+      const data = await s.listServerResources(userId, String(req.params.id));
       if (!data) { res.status(404).json({ error: 'MCP server not found' }); return; }
       res.json({ success: true, data });
     } catch (err) { next(err); }
@@ -227,9 +228,10 @@ class UserMcpController {
 
   /** POST /mcp-servers/:id/resources/read — read an MCP resource by URI (extracting `ui://` app payloads). */
   async readResource(req: AuthRequest, res: Response, next: NextFunction) {
+    const userId = userIdOf(req, res); if (!userId) return;
     try {
       const s = await svc();
-      const data = await s.readServerResource(req.user!.id, String(req.params.id), String(req.body?.uri ?? ''));
+      const data = await s.readServerResource(userId, String(req.params.id), String(req.body?.uri ?? ''));
       if (!data) { res.status(404).json({ error: 'MCP server not found' }); return; }
       res.json({ success: true, data });
     } catch (err) { next(err); }
@@ -237,9 +239,10 @@ class UserMcpController {
 
   /** GET /mcp-servers/:id/prompts — list reusable prompts advertised by the MCP server. */
   async listPrompts(req: AuthRequest, res: Response, next: NextFunction) {
+    const userId = userIdOf(req, res); if (!userId) return;
     try {
       const s = await svc();
-      const data = await s.listServerPrompts(req.user!.id, String(req.params.id));
+      const data = await s.listServerPrompts(userId, String(req.params.id));
       if (!data) { res.status(404).json({ error: 'MCP server not found' }); return; }
       res.json({ success: true, data });
     } catch (err) { next(err); }
@@ -247,10 +250,11 @@ class UserMcpController {
 
   /** POST /mcp-servers/:id/prompts/get — render a named prompt template with arguments. */
   async getPrompt(req: AuthRequest, res: Response, next: NextFunction) {
+    const userId = userIdOf(req, res); if (!userId) return;
     try {
       const s = await svc();
       const data = await s.getServerPrompt(
-        req.user!.id,
+        userId,
         String(req.params.id),
         String(req.body?.name ?? ''),
         req.body?.arguments,

@@ -412,6 +412,10 @@ export class CanvasController {
       res.setHeader('Cache-Control', 'public, max-age=60');
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       if (c.type === 'html') return res.send(c.content);
+      const { isReactCanvas, buildReactCanvasHtml } = await import('./react-canvas-ssr');
+      if (isReactCanvas(c.type, c.language)) {
+        return res.send(buildReactCanvasHtml(c.content, c.title));
+      }
       const body = c.type === 'document'
         ? `<div style="white-space:pre-wrap;font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px">${esc(c.content)}</div>`
         : `<pre style="font:13px/1.5 ui-monospace,Menlo,monospace;max-width:920px;margin:40px auto;padding:16px;background:#f6f6f4;border-radius:8px;overflow-x:auto">${esc(c.content)}</pre>`;

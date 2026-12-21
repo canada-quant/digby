@@ -417,4 +417,22 @@ describe('the lsp group (ENG-13)', () => {
     const t = new ToolGroupSession([...CORE_TOOL_NAMES, ...LSP_TOOLS]);
     expect(t.loadQuery('lsp')).toMatchObject({ ok: true, loaded: LSP_TOOLS });
   });
+
+  it('BM25F ranks multi-token queries cleanly without Pass 1 generic-verb substring shadowing', () => {
+    const names = [
+      ...CORE_TOOL_NAMES,
+      'github_create_issue',
+      'asana_create_task',
+      'mcp_billing_issue_bill',
+    ];
+    const s = new ToolGroupSession(names);
+    s.setToolSchemas([
+      { function: { name: 'github_create_issue', description: 'Open a new GitHub issue on a repository', parameters: { properties: { repo: { type: 'string' }, title: { type: 'string' } } } } },
+      { function: { name: 'asana_create_task', description: 'Create a task in an Asana workspace', parameters: { properties: { workspace: { type: 'string' } } } } },
+      { function: { name: 'mcp_billing_issue_bill', description: 'Create a customer invoice and compute tax line items', parameters: { properties: { customer_id: { type: 'string' }, invoice_amount: { type: 'number' } } } } },
+    ]);
+    const res = s.loadQuery('create customer invoice', { limit: 1 });
+    expect(res.ok).toBe(true);
+    expect(res.loaded).toEqual(['mcp_billing_issue_bill']);
+  });
 });

@@ -33,7 +33,14 @@ import type { MessageKey } from '@/lib/i18n/translate';
 import { workSyncApi, workSyncConsentUrl, type PersonalStatus, type ScopeNeed, type WorkSource, type WorkSyncProvider } from '@/lib/api/work-sync';
 
 type Key = MessageKey<'workSync'>;
-const PROVIDER_NAME: Record<WorkSyncProvider, string> = { microsoft: 'Microsoft', google: 'Google' };
+const PROVIDER_NAME: Record<WorkSyncProvider, string> = {
+  microsoft: 'Microsoft',
+  google: 'Google',
+  jira: 'Jira',
+  confluence: 'Confluence',
+  notion: 'Notion',
+  linear: 'Linear',
+};
 
 /** The status line's key for a source. */
 export function sourceStateKey(s: WorkSource): Key {
@@ -225,6 +232,7 @@ export default function WorkSyncPanel({ provider }: { provider: WorkSyncProvider
   }
   // Air-gapped instance: cloud sync is off and hidden.
   if (status.airgap || !status.available) return null;
+  if (provider !== 'microsoft' && provider !== 'google') return null;
   const view = status[provider];
   const connected = provider === 'microsoft' ? status.microsoft.connected : status.google.accounts.length > 0;
   if (!connected) return null;

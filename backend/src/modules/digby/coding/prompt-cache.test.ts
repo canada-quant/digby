@@ -17,6 +17,7 @@ import {
   resetPromptCacheLatchForTests,
 } from './prompt-cache';
 import { runModelTurn, type ProviderConfig } from './coding-model';
+import { __resetSystemFirstLatchForTests, latchSystemFirst } from './system-first';
 
 const mockPost = (axios as any).post as jest.Mock;
 
@@ -30,6 +31,7 @@ const okStream = () => ({
 beforeEach(() => {
   jest.clearAllMocks();
   resetPromptCacheLatchForTests();
+  __resetSystemFirstLatchForTests();
   delete process.env.MOONSHOT_CONTEXT_CACHE;
 });
 
@@ -39,7 +41,9 @@ describe('prompt-cache — provider strategy detection', () => {
     expect(detectPromptCacheStrategy({ url: 'https://api.anthropic.com/v1/chat/completions', model: 'claude-sonnet-4-5' })).toBe('anthropic');
     expect(detectPromptCacheStrategy({ url: 'https://openrouter.ai/api/v1/chat/completions', model: 'anthropic/claude-opus-4-1' })).toBe('anthropic');
     expect(detectPromptCacheStrategy({ url: 'https://litellm.example.test/v1/chat/completions', model: 'global.anthropic.claude-sonnet-4-5' })).toBe('anthropic');
+    expect(detectPromptCacheStrategy({ url: 'https://litellm.example.test/v1/chat/completions', model: 'vertex_ai/claude-sonnet-4' })).toBe('anthropic');
     expect(detectPromptCacheStrategy({ url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-5' })).toBe('openai');
+    expect(detectPromptCacheStrategy({ url: 'https://openrouter.ai/api/v1/chat/completions', model: 'openai/gpt-5' })).toBe('openai');
 
     expect(detectPromptCacheStrategy({ url: 'https://api.z.ai/api/paas/v4/chat/completions', model: 'glm-5.3' })).toBe('none');
     expect(detectPromptCacheStrategy({ url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-flash' })).toBe('none');
@@ -114,6 +118,60 @@ describe('prompt-cache — Anthropic cache_control breakpoints & prefix stabilit
       { type: 'text', text: 'First prompt', cache_control: { type: 'ephemeral' } },
     ]);
     expect(applied.payload.messages[2].content).toBe('');
+  });
+
+  it('skips multiple trailing demoted transient system notes so Breakpoint #3 anchors on stable history', () => {
+    const basePayload = {
+      model: 'claude-sonnet-4-5',
+      messages: [
+        { role: 'system', content: 'Static doctrine' },
+        { role: 'user', content: 'Inspect server.ts' },
+        { role: 'assistant', content: 'Checked server.ts.' },
+        { role: 'user', content: 'Apply the fix' },
+        { role: 'system', content: '[HARNESS CLOCK] 2026-12-21T18:00:00Z' },
+        { role: 'system', content: '<plan>step 1 pending</plan>' },
+        { role: 'system', content: '[EVIDENCE LEDGER] 2 reads' },
+      ],
+    };
+    const applied = applyAnthropicCacheControl(basePayload)!;
+    // Indices 4, 5, 6 are demoted to user and skipped for Breakpoint #3
+    expect(applied.payload.messages[4].role).toBe('user');
+    expect(typeof applied.payload.messages[4].content).toBe('string');
+    expect(applied.payload.messages[5].role).toBe('user');
+    expect(typeof applied.payload.messages[5].content).toBe('string');
+    expect(applied.payload.messages[6].role).toBe('user');
+    // Stable historical user turn at index 3 receives Breakpoint #3
+    expect(applied.payload.messages[3].content).toEqual([
+      { type: 'text', text: 'Apply the fix', cache_control: { type: 'ephemeral' } },
+    ]);
+  });
+
+  it('system-first latch does not hoist volatile notes into messages[0] on an active Anthropic cache seat', async () => {
+    const claudeProxy: ProviderConfig = {
+      url: 'https://proxy.example.test/v1/chat/completions',
+      apiKey: 'sk-test',
+      model: 'anthropic/claude-sonnet-4-5',
+      label: 'proxy (custom endpoint)',
+      extra: {},
+      reasoningEffort: 'auto',
+    };
+    latchSystemFirst(claudeProxy);
+    mockPost.mockResolvedValueOnce(okStream());
+
+    const msgs = [
+      { role: 'system', content: 'Byte-stable static doctrine' },
+      { role: 'user', content: 'Hello' },
+      { role: 'system', content: '[HARNESS CLOCK] 2026-12-21T18:00:00Z' },
+    ];
+    await runModelTurn(claudeProxy, msgs, undefined, {});
+    const sent = mockPost.mock.calls[0][1];
+    // Leading system block stayed byte-stable (clock note was demoted to user, not merged into messages[0])
+    expect(sent.messages[0]).toEqual({
+      role: 'system',
+      content: [{ type: 'text', text: 'Byte-stable static doctrine', cache_control: { type: 'ephemeral' } }],
+    });
+    expect(sent.messages[2].role).toBe('user');
+    expect(sent.messages[2].content).toContain('[HARNESS CLOCK]');
   });
 });
 

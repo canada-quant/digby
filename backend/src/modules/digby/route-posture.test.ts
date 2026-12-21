@@ -294,7 +294,7 @@ jest.mock('./telephony/telephony-webhooks', () => ({
 // purge paths are covered by work-sync/work-sync.routes.agt8.test.ts).
 jest.mock('./work-sync/work-sync.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
-  return { __esModule: true, status: ok, enable: ok, update: ok, remove: ok, resync: ok, adminList: ok, adminTargets: ok, adminCreate: ok, adminUpdate: ok, adminRecrawl: ok, adminRemove: ok };
+  return { __esModule: true, status: ok, enable: ok, update: ok, remove: ok, resync: ok, saveEnterpriseCred: ok, testEnterpriseCred: ok, deleteEnterpriseCred: ok, adminList: ok, adminTargets: ok, adminCreate: ok, adminUpdate: ok, adminRecrawl: ok, adminRemove: ok };
 });
 
 jest.mock('./notes/notes.controller', () => {

@@ -55,6 +55,9 @@
 
 /** `postMessage` discriminator for "here is the canvas HTML to repaint". */
 export const CANVAS_PREVIEW_MESSAGE_TYPE = 'digby-canvas-preview';
+/** `postMessage` bridge discriminators for sandboxed MCP Apps (`ui://`) JSON-RPC messages. */
+export const MCP_APP_REQUEST_MESSAGE_TYPE = 'digby-mcp-app-request';
+export const MCP_APP_REPLY_MESSAGE_TYPE = 'digby-mcp-app-reply';
 
 /**
  * Quiet period (ms) after the last content change before the preview repaints.
@@ -168,10 +171,22 @@ html,body{margin:0;padding:0;height:100%;background:#fff}
   var host = document.getElementById('digby-canvas-preview-host');
   var applied = null;
   window.addEventListener('message', function (ev) {
-    // Only the embedding window may drive this preview.
-    if (ev.source !== window.parent) return;
     var data = ev.data;
-    if (!data || data.type !== ${JSON.stringify(CANVAS_PREVIEW_MESSAGE_TYPE)}) return;
+    if (!data || typeof data !== 'object') return;
+    // Relay MCP Apps (ui://) JSON-RPC requests from the nested sandboxed app up to the host.
+    if (ev.source === host.contentWindow) {
+      if (data.jsonrpc === '2.0' && typeof data.method === 'string' && data.method.indexOf('ui/') === 0) {
+        window.parent.postMessage({ type: ${JSON.stringify(MCP_APP_REQUEST_MESSAGE_TYPE)}, message: data }, '*');
+      }
+      return;
+    }
+    // Only the embedding window may drive this preview or answer MCP App requests.
+    if (ev.source !== window.parent) return;
+    if (data.type === ${JSON.stringify(MCP_APP_REPLY_MESSAGE_TYPE)} && host.contentWindow) {
+      host.contentWindow.postMessage(data.message, '*');
+      return;
+    }
+    if (data.type !== ${JSON.stringify(CANVAS_PREVIEW_MESSAGE_TYPE)}) return;
     var html = typeof data.html === 'string' ? data.html : '';
     // A repaint with unchanged content is pure cost — skip it.
     if (html === applied) return;

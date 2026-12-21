@@ -89,4 +89,17 @@ describe('CLI OS sandbox (Seatbelt & bubblewrap)', () => {
     expect(unwrapped.sandboxed).toBe(false);
     expect(unwrapped.file).toBe('/bin/sh');
   });
+
+  it('degrades cleanly when Linux bwrap exists on disk but kernel user namespaces are restricted', () => {
+    const restricted = detectSandbox({
+      mode: 'auto',
+      platform: 'linux',
+      envPath: '/usr/bin',
+      exists: (p) => p === '/usr/bin/bwrap',
+      probe: () => ({ ok: false, error: 'bwrap: setting up uid map: Permission denied' }),
+    });
+    expect(restricted.active).toBe(false);
+    expect(restricted.backend).toBe('none');
+    expect(restricted.reason).toContain('Permission denied');
+  });
 });

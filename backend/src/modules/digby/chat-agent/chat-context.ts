@@ -1968,6 +1968,11 @@ export async function persistAndEmitCanvases(args: {
             },
             select: { id: true, version: true },
           });
+          void import('../canvas-revisions.service')
+            .then((m) => m.recordCanvasRevisions(updated.id, [
+              { version: updated.version, title: canvas.title, type: canvas.type, language: canvas.language || null, content: canvas.content, savedBy: 'assistant' as const },
+            ]))
+            .catch(() => undefined);
           saved.push({ id: updated.id, version: updated.version, created: false });
         } else {
           const created = await prisma.canvasDocument.create({
@@ -1982,6 +1987,11 @@ export async function persistAndEmitCanvases(args: {
             },
             select: { id: true, version: true },
           });
+          void import('../canvas-revisions.service')
+            .then((m) => m.recordCanvasRevisions(created.id, [
+              { version: created.version, title: canvas.title, type: canvas.type, language: canvas.language || null, content: canvas.content, savedBy: 'assistant' as const },
+            ]))
+            .catch(() => undefined);
           saved.push({ id: created.id, version: created.version, created: true });
         }
       } catch (err) {

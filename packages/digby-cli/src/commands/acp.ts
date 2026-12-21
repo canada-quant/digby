@@ -323,6 +323,9 @@ export async function acpCommand(opts: AcpOptions, io: Io, deps: { connect?: typ
         trustProjectHooks: opts.trustProjectHooks === true,
         hooksDisabled: sessionMode === 'plan',
       });
+      if ((opts.sandbox ?? 'auto') === 'on' && !executor.sandboxStatus.active) {
+        throw new UsageError(`--sandbox on requested, but no kernel OS sandbox is available: ${executor.sandboxStatus.reason}`);
+      }
     } catch (err: any) {
       throw new UsageError(err?.message ?? String(err));
     }
@@ -414,6 +417,34 @@ export async function acpCommand(opts: AcpOptions, io: Io, deps: { connect?: typ
     if (s.current) throw Object.assign(new Error('a prompt is already running in this session — cancel it first'), { rpcCode: -32000 });
     const text = promptText(params?.prompt);
     if (!text) return { stopReason: 'end_turn' };
+    // Handle advertised ACP slash commands locally instead of forwarding them to the LLM.
+    const trimmedCmd = text.trim();
+    if (trimmedCmd === '/status') {
+      const statusText = [
+        `Session: ${s.id}`,
+        `Mode: ${s.mode}`,
+        `Workspace: ${s.local.binding.root}`,
+        `Sandbox: ${s.local.executor.sandboxStatus.reason} (active=${s.local.executor.sandboxStatus.active})`,
+      ].join('\n');
+      wire.notify('session/update', {
+        sessionId: s.id,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: statusText } },
+      });
+      return { stopReason: 'end_turn' };
+    }
+    if (trimmedCmd === '/diff') {
+      const diffOut = await gitOut(s.local.executor.root, ['diff', '--stat', '--patch']);
+      const untracked = await gitOut(s.local.executor.root, ['ls-files', '--others', '--exclude-standard']);
+      const parts: string[] = [];
+      if (diffOut) parts.push(diffOut);
+      if (untracked) parts.push(`Untracked:\n${untracked}`);
+      const diffText = parts.length ? parts.join('\n\n') : '(working tree clean — no changes)';
+      wire.notify('session/update', {
+        sessionId: s.id,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: diffText } },
+      });
+      return { stopReason: 'end_turn' };
+    }
     const ac = new AbortController();
     const render = new AcpRenderer(wire, s.id, log, io.env, opts.verbose);
     const approver = new AcpApprover(render, wire, s.id, ac.signal);

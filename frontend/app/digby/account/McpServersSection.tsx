@@ -49,7 +49,8 @@ import {
   AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from '@/components/ui/alert-dialog';
 import { cn } from '@/lib/utils';
-import { mcpServersApi, type AutomationProvider, type AutomationProviderId, type McpProbe, type McpServer, type McpServerTemplate, type McpTransportPref } from '@/lib/api/mcp-servers';
+import { mcpServersApi, type AutomationProvider, type AutomationProviderId, type McpAppUiResource, type McpProbe, type McpPromptDef, type McpResourceDef, type McpServer, type McpServerTemplate, type McpTransportPref } from '@/lib/api/mcp-servers';
+import { HtmlCanvasPreview } from '../components/HtmlCanvasPreview';
 import { useT } from '@/lib/i18n/client';
 import { CONNECTOR_PICK_EVENT, type ConnectorPickDetail } from '@/lib/connectors';
 import AutomationBridgeDialog from './AutomationBridgeDialog';
@@ -140,6 +141,39 @@ export function McpServerCard(p: McpServerCardProps) {
   const toolLabel = (t: McpServer['tools'][number]) => (t.readOnly
     ? (t.readOnlySource === 'name' ? tc('mcpReadOnlyByName') : t.readOnlySource === 'declared' ? tc('readOnlyDeclared') : tc('mcpReadOnly'))
     : t.destructive ? tc('mcpDestructive') : tc('mcpChangesData'));
+  const hasCaps = Boolean(s.health.hasResources || s.health.hasPrompts);
+  const [capsOpen, setCapsOpen] = useState(false);
+  const [capsLoading, setCapsLoading] = useState(false);
+  const [resources, setResources] = useState<McpResourceDef[] | null>(null);
+  const [prompts, setPrompts] = useState<McpPromptDef[] | null>(null);
+  const [previewApp, setPreviewApp] = useState<McpAppUiResource | null>(null);
+
+  const toggleCaps = async () => {
+    const next = !capsOpen;
+    setCapsOpen(next);
+    if (!next || resources !== null || prompts !== null) return;
+    setCapsLoading(true);
+    try {
+      const [resOut, prOut] = await Promise.all([
+        s.health.hasResources ? mcpServersApi.listResources(s.id).catch(() => ({ resources: [], truncated: false })) : Promise.resolve({ resources: [], truncated: false }),
+        s.health.hasPrompts ? mcpServersApi.listPrompts(s.id).catch(() => ({ prompts: [], truncated: false })) : Promise.resolve({ prompts: [], truncated: false }),
+      ]);
+      setResources(resOut.resources ?? []);
+      setPrompts(prOut.prompts ?? []);
+    } finally {
+      setCapsLoading(false);
+    }
+  };
+
+  const openUiResource = async (uri: string) => {
+    try {
+      const res = await mcpServersApi.readResource(s.id, uri);
+      if (res.uiApps?.length) setPreviewApp(res.uiApps[0]);
+      else toast.info('Resource loaded (no interactive ui:// app payload).');
+    } catch (err) {
+      toast.error(errText(err, 'Could not load MCP resource.'));
+    }
+  };
   return (
     <div data-mcp-server={s.slug} className={cn('min-w-0 rounded-xl border p-3 space-y-2', !s.enabled && 'opacity-70')}>
       <div className="flex items-start justify-between gap-2 min-w-0">
@@ -226,6 +260,77 @@ export function McpServerCard(p: McpServerCardProps) {
                 </li>
               ))}
             </ul>
+          )}
+        </div>
+      )}
+
+      {hasCaps && s.enabled && (
+        <div className="pt-0.5" data-mcp-caps>
+          <button
+            type="button"
+            className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground"
+            aria-expanded={capsOpen}
+            onClick={() => void toggleCaps()}
+          >
+            {capsOpen ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : <ChevronRight className="size-3 shrink-0" aria-hidden="true" />}
+            {[s.health.hasResources ? tc('mcpResourcesAndApps') : '', s.health.hasPrompts ? tc('mcpPrompts') : ''].filter(Boolean).join(' · ')}
+          </button>
+          {capsOpen && (
+            <div className="mt-1.5 space-y-2 rounded-lg bg-muted/25 p-2 text-[11px]">
+              {capsLoading && <p className="text-muted-foreground flex items-center gap-1"><Loader2 className="size-3 animate-spin" /> {tc('mcpLoading')}</p>}
+              {!capsLoading && s.health.hasResources && (
+                <div className="space-y-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{tc('mcpResourcesCount', { count: resources?.length ?? 0 })}</p>
+                  {resources && resources.length > 0 ? (
+                    <ul className="space-y-1 max-h-36 overflow-y-auto">
+                      {resources.slice(0, 25).map((r) => (
+                        <li key={r.uri} className="flex items-center justify-between gap-2 rounded bg-background/70 px-2 py-1">
+                          <div className="min-w-0">
+                            <p className="font-medium truncate">{r.title || r.name}</p>
+                            <p className="text-[10px] font-mono text-muted-foreground truncate">{r.uri}</p>
+                          </div>
+                          {r.uri.startsWith('ui://') && (
+                            <Button size="sm" variant="outline" className="h-6 px-2 text-[10px]" onClick={() => void openUiResource(r.uri)}>
+                              {tc('mcpPreviewApp')}
+                            </Button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[10px] text-muted-foreground">{tc('mcpNoResources')}</p>
+                  )}
+                </div>
+              )}
+              {!capsLoading && s.health.hasPrompts && (
+                <div className="space-y-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{tc('mcpSlashPromptsCount', { count: prompts?.length ?? 0 })}</p>
+                  {prompts && prompts.length > 0 ? (
+                    <ul className="space-y-1 max-h-36 overflow-y-auto">
+                      {prompts.slice(0, 25).map((pr) => (
+                        <li key={pr.name} className="rounded bg-background/70 px-2 py-1">
+                          <code className="text-[10px] font-mono">/{s.slug}-{pr.name.toLowerCase().replace(/[^a-z0-9-]+/g, '-')}</code>
+                          {pr.description && <p className="text-[10px] text-muted-foreground line-clamp-1">{pr.description}</p>}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[10px] text-muted-foreground">{tc('mcpNoPrompts')}</p>
+                  )}
+                </div>
+              )}
+              {previewApp && (
+                <div className="rounded-lg border border-line overflow-hidden">
+                  <div className="flex items-center justify-between px-2 py-1 bg-muted/50 text-[10px]">
+                    <span className="font-medium truncate">{previewApp.title}</span>
+                    <button type="button" className="underline text-muted-foreground hover:text-foreground" onClick={() => setPreviewApp(null)}>{tc('mcpClose')}</button>
+                  </div>
+                  <div className="h-64 w-full">
+                    <HtmlCanvasPreview html={previewApp.html} />
+                  </div>
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

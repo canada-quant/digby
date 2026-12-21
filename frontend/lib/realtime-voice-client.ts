@@ -35,6 +35,8 @@ export interface RealtimeVoiceClientOptions {
   accessToken?: string;
   voice?: string;
   ghost?: boolean;
+  /** Optional chat ID so non-ghost voice turns persist to the conversation transcript. */
+  chatId?: string | null;
   onStateChange?: (state: RealtimeVoiceState) => void;
   onTranscript?: (entry: RealtimeVoiceTranscript) => void;
   onMicLevel?: (rms: number) => void;
@@ -111,8 +113,11 @@ export class RealtimeVoiceClient {
   private mediaStream: MediaStream | null = null;
   private workletNode: AudioNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
-  private playbackQueue: Array<{ seq: number; bytes: ArrayBuffer }> = [];
+  private playbackQueue: Array<{ turnId: number; seq: number; bytes: ArrayBuffer }> = [];
+  private activeTurnId = 0;
+  private nextExpectedSeq = 0;
   private currentSource: AudioBufferSourceNode | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private playing = false;
   private state: RealtimeVoiceState = 'disconnected';
   private muted = false;
@@ -157,17 +162,21 @@ export class RealtimeVoiceClient {
           type: 'config',
           sampleRate: 16_000,
           ...(this.opts.voice ? { voice: this.opts.voice } : {}),
+          ...(this.opts.chatId ? { chatId: this.opts.chatId } : {}),
           ghost: Boolean(this.opts.ghost),
         }));
+        this.startPing();
         this.setState('listening');
         resolve();
       };
       ws.onerror = () => {
+        this.stopPing();
         this.setState('error');
         this.opts.onError?.('Realtime voice connection failed.');
         reject(new Error('Realtime voice WebSocket connection failed'));
       };
       ws.onclose = () => {
+        this.stopPing();
         this.stopPlayback();
         this.stopMicCapture();
         this.ws = null;
@@ -185,11 +194,19 @@ export class RealtimeVoiceClient {
     try { msg = JSON.parse(raw); } catch { return; }
     switch (msg.type) {
       case 'state':
+        if (typeof msg.turnId === 'number' && msg.turnId > this.activeTurnId) {
+          this.activeTurnId = msg.turnId;
+          this.nextExpectedSeq = 0;
+        }
         if (msg.state === 'listening' || msg.state === 'thinking' || msg.state === 'speaking') {
           this.setState(msg.state);
         }
         break;
       case 'transcript':
+        if (typeof msg.turnId === 'number' && msg.turnId > this.activeTurnId) {
+          this.activeTurnId = msg.turnId;
+          this.nextExpectedSeq = 0;
+        }
         if ((msg.role === 'user' || msg.role === 'assistant') && typeof msg.text === 'string') {
           this.opts.onTranscript?.({
             id: `${msg.role}-${msg.turnId ?? Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -201,12 +218,21 @@ export class RealtimeVoiceClient {
         }
         break;
       case 'barge_in':
+        this.activeTurnId += 1;
+        this.nextExpectedSeq = 0;
         this.stopPlayback();
         this.setState('listening');
         break;
       case 'audio_chunk':
         if (typeof msg.base64 === 'string' && msg.base64) {
-          this.enqueueAudioBase64(msg.base64, typeof msg.seq === 'number' ? msg.seq : 0);
+          const chunkTurnId = typeof msg.turnId === 'number' ? msg.turnId : this.activeTurnId;
+          if (chunkTurnId < this.activeTurnId) break; // Drop stale chunk from aborted turn after barge-in
+          if (chunkTurnId > this.activeTurnId) {
+            this.activeTurnId = chunkTurnId;
+            this.nextExpectedSeq = 0;
+            this.stopPlayback();
+          }
+          this.enqueueAudioBase64(msg.base64, typeof msg.seq === 'number' ? msg.seq : 0, chunkTurnId);
         }
         break;
       case 'error':
@@ -219,6 +245,8 @@ export class RealtimeVoiceClient {
 
   /** Send an explicit barge-in signal and drop any queued audio immediately. */
   bargeIn(): void {
+    this.activeTurnId += 1;
+    this.nextExpectedSeq = 0;
     this.stopPlayback();
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'barge_in' }));
@@ -232,7 +260,16 @@ export class RealtimeVoiceClient {
     }
   }
 
+  /** Inject a typed utterance into the active realtime voice session. */
+  sendText(text: string): void {
+    const t = text.trim();
+    if (t && this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: 'text', text: t }));
+    }
+  }
+
   disconnect(): void {
+    this.stopPing();
     this.stopPlayback();
     this.stopMicCapture();
     if (this.ws) {
@@ -240,6 +277,22 @@ export class RealtimeVoiceClient {
       this.ws = null;
     }
     this.setState('disconnected');
+  }
+
+  private startPing(): void {
+    this.stopPing();
+    this.pingTimer = setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        try { this.ws.send(JSON.stringify({ type: 'ping' })); } catch { /* ignore */ }
+      }
+    }, 30_000);
+  }
+
+  private stopPing(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
   }
 
   private async startMicCapture(): Promise<void> {
@@ -312,12 +365,12 @@ export class RealtimeVoiceClient {
     }
   }
 
-  private enqueueAudioBase64(base64: string, seq: number): void {
+  private enqueueAudioBase64(base64: string, seq: number, turnId = this.activeTurnId): void {
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    this.playbackQueue.push({ seq, bytes: bytes.buffer });
-    this.playbackQueue.sort((a, b) => a.seq - b.seq);
+    this.playbackQueue.push({ turnId, seq, bytes: bytes.buffer });
+    this.playbackQueue.sort((a, b) => a.turnId - b.turnId || a.seq - b.seq);
     if (!this.playing) void this.drainPlaybackQueue();
   }
 
@@ -326,8 +379,19 @@ export class RealtimeVoiceClient {
     this.playing = true;
     try {
       while (this.playbackQueue.length > 0 && this.audioCtx) {
+        // Wait briefly for an earlier seq if chunks arrived slightly out of order
+        if (this.playbackQueue[0].turnId === this.activeTurnId && this.playbackQueue[0].seq > this.nextExpectedSeq) {
+          await new Promise((r) => setTimeout(r, 40));
+          if (!this.playbackQueue.length || !this.audioCtx) break;
+        }
         const next = this.playbackQueue.shift()!;
+        if (next.turnId < this.activeTurnId) continue;
+        this.nextExpectedSeq = Math.max(this.nextExpectedSeq, next.seq + 1);
+        if (this.audioCtx.state === 'suspended') {
+          await this.audioCtx.resume().catch(() => undefined);
+        }
         const decoded = await this.audioCtx.decodeAudioData(next.bytes.slice(0));
+        if (next.turnId < this.activeTurnId) continue;
         await new Promise<void>((resolve) => {
           if (!this.audioCtx) { resolve(); return; }
           const src = this.audioCtx.createBufferSource();

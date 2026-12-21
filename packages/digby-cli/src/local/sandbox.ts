@@ -24,6 +24,7 @@
  *       - `'off'`:  runs unsandboxed (legacy direct spawn).
  */
 
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -72,12 +73,43 @@ export function findBinary(
   return null;
 }
 
+const bwrapProbeCache = new Map<string, { ok: boolean; error?: string }>();
+
+/**
+ * Probe whether Linux `bwrap` can actually create a mount/user namespace on
+ * this kernel (Ubuntu 24.04 AppArmor `restrict_unprivileged_userns=1` and
+ * unprivileged containers often have `/usr/bin/bwrap` installed while rejecting
+ * `uid map: Permission denied`). Cached per binary path for the process.
+ */
+function probeBwrapUsable(binaryPath: string): { ok: boolean; error?: string } {
+  const cached = bwrapProbeCache.get(binaryPath);
+  if (cached) return cached;
+  try {
+    const res = spawnSync(
+      binaryPath,
+      ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--', '/bin/true'],
+      { timeout: 2_000, stdio: 'pipe', encoding: 'utf8' },
+    );
+    const ok = res.status === 0 && !res.error;
+    const errText = (res.stderr || res.error?.message || '').trim().replace(/\s+/g, ' ').slice(0, 160);
+    const out = ok ? { ok: true } : { ok: false, error: errText || `exit ${res.status ?? 'error'}` };
+    bwrapProbeCache.set(binaryPath, out);
+    return out;
+  } catch (err: any) {
+    const out = { ok: false, error: String(err?.message ?? err).slice(0, 160) };
+    bwrapProbeCache.set(binaryPath, out);
+    return out;
+  }
+}
+
 /** Detect the available kernel sandbox backend on this host. */
 export function detectSandbox(opts: {
   mode: SandboxMode;
   platform?: NodeJS.Platform;
   envPath?: string;
   exists?: (p: string) => boolean;
+  /** Optional runtime capability probe seam for tests (defaults to live bwrap self-test when `exists` is not mocked). */
+  probe?: (binaryPath: string) => { ok: boolean; error?: string };
 }): SandboxStatus {
   const platform = opts.platform ?? process.platform;
   const exists = opts.exists ?? existsSync;
@@ -97,6 +129,20 @@ export function detectSandbox(opts: {
   if (platform === 'linux') {
     const bin = findBinary('bwrap', ['/usr/bin/bwrap', '/usr/local/bin/bwrap'], opts.envPath, exists);
     if (bin) {
+      // Only probe the live host kernel when callers didn't inject a fake `exists` seam (unless they also passed `probe`).
+      const shouldProbe = opts.probe !== undefined || opts.exists === undefined;
+      if (shouldProbe) {
+        const res = (opts.probe ?? probeBwrapUsable)(bin);
+        if (!res.ok) {
+          return {
+            mode: opts.mode,
+            backend: 'none',
+            binaryPath: null,
+            active: false,
+            reason: `bubblewrap (bwrap) unavailable on this kernel (${res.error ?? 'user namespaces restricted'})`,
+          };
+        }
+      }
       return { mode: opts.mode, backend: 'bwrap', binaryPath: bin, active: true, reason: 'Linux bubblewrap (bwrap)' };
     }
     return { mode: opts.mode, backend: 'none', binaryPath: null, active: false, reason: 'bubblewrap (bwrap) not installed' };

@@ -113,13 +113,12 @@ export async function storePruneNamespace(namespace: string[], before: Date): Pr
   return res.count;
 }
 
-/** Upsert a value under [namespace, key]. */
-export async function storePut(
+function storePutArgs(
   namespace: string[],
   key: string,
   value: Record<string, unknown>,
   opts: { ttlMs?: number } = {},
-): Promise<void> {
+) {
   const namespacePath = stripPgUnsafe(nsPath(namespace));
   const safeKey = stripPgUnsafe(key);
   const safeValue = pgSafeDeep(value);
@@ -127,11 +126,49 @@ export async function storePut(
     ? new Date(Date.now() + (opts.ttlMs as number))
     : null;
   const expiresAt = candidate && Number.isFinite(candidate.getTime()) ? candidate : null;
-  await prisma.contextStoreEntry.upsert({
+  return {
     where: { namespacePath_key: { namespacePath, key: safeKey } },
     create: { namespacePath, key: safeKey, value: safeValue as any, ...(expiresAt ? { expiresAt } : {}) },
     update: { value: safeValue as any, updatedAt: new Date(), expiresAt },
+  };
+}
+
+/** Upsert a value under [namespace, key]. */
+export async function storePut(
+  namespace: string[],
+  key: string,
+  value: Record<string, unknown>,
+  opts: { ttlMs?: number } = {},
+): Promise<void> {
+  await prisma.contextStoreEntry.upsert(storePutArgs(namespace, key, value, opts));
+}
+
+/** Transaction-scoped counterpart of storePut (commits/rolls back atomically with caller tx). */
+export async function storePutTx(
+  tx: Prisma.TransactionClient,
+  namespace: string[],
+  key: string,
+  value: Record<string, unknown>,
+  opts: { ttlMs?: number } = {},
+): Promise<void> {
+  await tx.contextStoreEntry.upsert(storePutArgs(namespace, key, value, opts));
+}
+
+/** Transaction-scoped counterpart of storeGet. */
+export async function storeGetTx<T>(
+  tx: Prisma.TransactionClient,
+  namespace: string[],
+  key: string,
+): Promise<T | null> {
+  const namespacePath = nsPath(namespace);
+  if (namespacePath.includes('\u0000') || key.includes('\u0000')) return null;
+  const row = await tx.contextStoreEntry.findUnique({
+    where: { namespacePath_key: { namespacePath, key } },
+    select: { value: true, expiresAt: true },
   });
+  if (!row) return null;
+  if (row.expiresAt && row.expiresAt.getTime() < Date.now()) return null;
+  return row.value as T;
 }
 
 /**

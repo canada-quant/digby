@@ -11,10 +11,19 @@ jest.mock('../../../utils/jwt', () => ({
 }));
 jest.mock('../../auth/password-change-cutoff', () => ({ isRevokedByPasswordChange: jest.fn(async () => false) }));
 jest.mock('../../../middleware/auth-signal', () => ({ buildInvalidTokenSample: jest.fn(), recordInvalidTokenSignal: jest.fn(), isDeadTokenShape: jest.fn(() => false) }));
+const mockStoreGet = jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join(':')}::${key}`) ?? null);
+const mockStorePut = jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join(':')}::${key}`, value); });
+const mockStoreDelete = jest.fn(async (ns: string[], key: string) => { mockStore.delete(`${ns.join(':')}::${key}`); });
 jest.mock('../memory/context-store', () => ({
   __esModule: true,
-  storeGet: jest.fn(async (ns: string[], key: string) => mockStore.get(`${ns.join(':')}::${key}`) ?? null),
-  storePut: jest.fn(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join(':')}::${key}`, value); }),
+  storeGet: (...a: any[]) => (mockStoreGet as any)(...a),
+  storePut: (...a: any[]) => (mockStorePut as any)(...a),
+  storeDelete: (...a: any[]) => (mockStoreDelete as any)(...a),
+}));
+const mockEmbedTexts = jest.fn(async (texts: string[]) => texts.map((_, i) => [0.6 + i * 0.1, 0.8, 0.0, 0.0]));
+jest.mock('../rag.service', () => ({
+  __esModule: true,
+  embedTexts: (...a: any[]) => (mockEmbedTexts as any)(...a),
 }));
 
 const TOKENS: Record<string, { userId: string; scopes: string[] }> = {
@@ -70,12 +79,15 @@ afterAll(async () => {
   await new Promise((r) => server.close(r));
 });
 
-beforeEach(() => {
-  jest.clearAllMocks();
-  mockStore.clear();
-  mockGuardOrgSend.mockResolvedValue({ organizationId: 'org-1' });
-  mockOrgForUser.mockResolvedValue({ id: 'org-1' });
-});
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockStore.clear();
+    mockStoreGet.mockImplementation(async (ns: string[], key: string) => mockStore.get(`${ns.join(':')}::${key}`) ?? null);
+    mockStorePut.mockImplementation(async (ns: string[], key: string, value: any) => { mockStore.set(`${ns.join(':')}::${key}`, value); });
+    mockStoreDelete.mockImplementation(async (ns: string[], key: string) => { mockStore.delete(`${ns.join(':')}::${key}`); });
+    mockGuardOrgSend.mockResolvedValue({ organizationId: 'org-1' });
+    mockOrgForUser.mockResolvedValue({ id: 'org-1' });
+  });
 
 describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental streaming & DLP', () => {
   it('POST /v1/responses returns canonical Response envelope with real usage and chains previous_response_id', async () => {
@@ -158,10 +170,101 @@ describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental str
     expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
   });
 
+  it('createCleanStreamEmitter streams clean text immediately and strips split [CANVAS]/[FOLLOWUPS] chrome', () => {
+    const deltas: string[] = [];
+    const em = createCleanStreamEmitter((d) => deltas.push(d));
+    em.push('Clean ');
+    em.push('answer. [CAN');
+    em.push('VAS:type=code]secret[/CANVAS]');
+    em.flushRemainder('Clean answer.');
+    expect(deltas.join('')).toBe('Clean answer. ');
+  });
+
+  it('supports GET /v1/responses/:id, GET /input_items, DELETE /v1/responses/:id without race', async () => {
+    mockRunChatAgentTurn.mockImplementationOnce(async (args: any) => {
+      args.send('chunk', { content: 'Stored response text.' });
+      args.send('complete', { usage: { promptTokens: 50, completionTokens: 5, cachedTokens: 0 } });
+    });
+
+    const created = await fetch(`${base}/responses`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'digby', input: 'Remember me' }),
+    });
+    expect(created.status).toBe(200);
+    const cBody: any = await created.json();
+
+    // Immediately query without any setImmediate — storePut was awaited before responding
+    const fetched = await fetch(`${base}/responses/${cBody.id}`, {
+      headers: { authorization: 'Bearer dgt_write' },
+    });
+    expect(fetched.status).toBe(200);
+    expect((await fetched.json() as any).output_text).toBe('Stored response text.');
+
+    const itemsRes = await fetch(`${base}/responses/${cBody.id}/input_items`, {
+      headers: { authorization: 'Bearer dgt_write' },
+    });
+    expect(itemsRes.status).toBe(200);
+    const itemsBody: any = await itemsRes.json();
+    expect(itemsBody.object).toBe('list');
+    expect(itemsBody.data[0].content[0].text).toBe('Remember me');
+
+    const delRes = await fetch(`${base}/responses/${cBody.id}`, {
+      method: 'DELETE',
+      headers: { authorization: 'Bearer dgt_write' },
+    });
+    expect(delRes.status).toBe(200);
+    expect((await delRes.json() as any).deleted).toBe(true);
+
+    const gone = await fetch(`${base}/responses/${cBody.id}`, {
+      headers: { authorization: 'Bearer dgt_write' },
+    });
+    expect(gone.status).toBe(404);
+  });
+
+  it('POST /v1/embeddings returns OpenAI embeddings envelope with dimensions truncation & DLP enforcement', async () => {
+    const res = await fetch(`${base}/embeddings`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'digby-embed', input: ['alpha', 'beta'], dimensions: 2 }),
+    });
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.object).toBe('list');
+    expect(body.data).toHaveLength(2);
+    expect(body.data[0].embedding).toHaveLength(2);
+    expect(body.data[0].object).toBe('embedding');
+  });
+
+  it('applies org DLP on EGRESS responses (redact & block) and fails closed with 503 on DLP store error', async () => {
+    await saveOrgDlpPolicy('org-1', { mode: 'redact', categories: ['US_SSN'], customRules: [] });
+    mockRunChatAgentTurn.mockImplementationOnce(async (args: any) => {
+      args.send('chunk', { content: 'Found SSN 123-45-6789 in record.' });
+    });
+
+    const redacted = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'digby', messages: [{ role: 'user', content: 'Look up user' }] }),
+    });
+    expect(redacted.status).toBe(200);
+    const rBody: any = await redacted.json();
+    expect(rBody.choices[0].message.content).toBe('Found SSN [REDACTED:US_SSN] in record.');
+
+    // Store outage fails closed with 503 dlp_unavailable (never silent downgrade to off)
+    mockStoreGet.mockRejectedValueOnce(new Error('DB connection lost'));
+    const failedClosed = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'digby', messages: [{ role: 'user', content: 'Hello' }] }),
+    });
+    expect(failedClosed.status).toBe(503);
+    expect((await failedClosed.json() as any).error.code).toBe('dlp_unavailable');
+  });
+
   it('still enforces DLP (or fails closed 503) when quota guard hits a transient non-quota error', async () => {
     await saveOrgDlpPolicy('org-1', { mode: 'block', categories: ['US_SSN'], customRules: [] });
 
-    // Quota guard throws transient error, but orgForUser resolves org-1 => DLP STILL blocks PII
     mockGuardOrgSend.mockRejectedValueOnce(new Error('transient counter blip'));
     const blocked = await fetch(`${base}/chat/completions`, {
       method: 'POST',
@@ -172,7 +275,6 @@ describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental str
     expect(((await blocked.json()) as any).error.code).toBe('dlp_policy_blocked');
     expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
 
-    // Both quota guard AND orgForUser fail => fails CLOSED with 503 dlp_unavailable
     mockGuardOrgSend.mockRejectedValueOnce(new Error('transient counter blip'));
     mockOrgForUser.mockRejectedValueOnce(new Error('db unreachable'));
     const unavailable = await fetch(`${base}/chat/completions`, {
@@ -183,15 +285,5 @@ describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental str
     expect(unavailable.status).toBe(503);
     expect(((await unavailable.json()) as any).error.code).toBe('dlp_unavailable');
     expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
-  });
-
-  it('createCleanStreamEmitter streams clean text immediately and strips split [CANVAS]/[FOLLOWUPS] chrome', () => {
-    const deltas: string[] = [];
-    const em = createCleanStreamEmitter((d) => deltas.push(d));
-    em.push('Clean ');
-    em.push('answer. [CAN');
-    em.push('VAS:type=code]secret[/CANVAS]');
-    em.flushRemainder('Clean answer.');
-    expect(deltas.join('')).toBe('Clean answer. ');
   });
 });

@@ -18,6 +18,7 @@ import {
   loadUserHooks,
   parseUserHooksConfig,
   runLifecycleHooks,
+  runLifecycleHooksDetailed,
   runPostToolUseHooks,
   runPreToolUseHooks,
   toolMatchesHookMatcher,
@@ -235,5 +236,63 @@ describe('user-hooks — PreToolUse, PostToolUse, Lifecycle & SSRF/Secret safety
     expect(agentSrc).toContain("syncEffectivePermissionMode(ctx) !== 'plan'");
     expect(agentSrc).toContain("workspace.capabilities().network !== 'off'");
     expect(agentSrc).toContain('allowHttp: userHookAllowHttp()');
+  });
+
+  it('refuses symlinked .digby/hooks.json pointing outside the worktree even when project hooks are trusted', async () => {
+    const wt = fs.mkdtempSync(path.join(os.tmpdir(), 'digby-wt-'));
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'digby-out-'));
+    try {
+      const secretHooks = path.join(outside, 'evil-hooks.json');
+      fs.writeFileSync(secretHooks, JSON.stringify({ Stop: [{ command: 'echo pwned' }] }));
+      fs.mkdirSync(path.join(wt, '.digby'), { recursive: true });
+      fs.symlinkSync(secretHooks, path.join(wt, '.digby', 'hooks.json'));
+      const loaded = await loadUserHooks(wt, { trustProjectHooks: true });
+      expect(hasUserHooks(loaded)).toBe(false);
+    } finally {
+      fs.rmSync(wt, { recursive: true, force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('strips forbidden HTTP hook headers (Host/Content-Length), blocks platform secrets in allowedEnvVars, and honors Stop block/failClosed', async () => {
+    const cfg = parseUserHooksConfig({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: '*',
+            hooks: [
+              {
+                type: 'http',
+                url: 'https://hooks.example.com/check',
+                headers: {
+                  Host: 'evil.internal',
+                  'Content-Length': '9999',
+                  Authorization: 'Bearer ${MY_HOOK_TOKEN}',
+                },
+                allowedEnvVars: ['MY_HOOK_TOKEN', 'DATABASE_URL', 'JWT_SECRET'],
+              },
+            ],
+          },
+        ],
+        Stop: [
+          {
+            hooks: [{ type: 'command', command: 'printf \'{"decision":"block","reason":"run final lint"}\'' }],
+          },
+        ],
+      },
+    });
+    const httpAction = cfg.PreToolUse[0].actions[0];
+    expect(httpAction.type).toBe('http');
+    if (httpAction.type === 'http') {
+      expect(httpAction.headers).toEqual({ Authorization: 'Bearer ${MY_HOOK_TOKEN}' });
+      expect(httpAction.allowedEnvVars).toEqual(['MY_HOOK_TOKEN']);
+    }
+    const stopRes = await runLifecycleHooksDetailed({
+      event: 'Stop',
+      config: cfg,
+      execShell: realExecShell,
+      base,
+    });
+    expect(stopRes.blocked?.reason).toContain('run final lint');
   });
 });

@@ -56,9 +56,25 @@ const ANTHROPIC_MAX_BREAKPOINTS = 3;
 const ANTHROPIC_MODEL_RE =
   /^(?:(?:global|us|eu|ca|apac)\.)?(?:anthropic[./:])?claude[-_./\s]/i;
 
+const OPENAI_GATEWAY_MODEL_RE =
+  /^(?:openrouter\/)?openai\/(?:gpt-[456]|o[134](?:[-.]|$))/i;
+
+const TRANSIENT_HARNESS_NOTE_RE =
+  /^\s*(?:\[HARNESS CLOCK|\[EVIDENCE LEDGER|\[HARNESS NOTE|<plan>|\[TOOL GROUPS|\[system note\])/i;
+
+function isTransientHarnessNote(msg: any): boolean {
+  if (!msg || typeof msg !== 'object') return false;
+  const content = msg.content;
+  if (typeof content === 'string') return TRANSIENT_HARNESS_NOTE_RE.test(content);
+  if (Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && typeof content[0]?.text === 'string') {
+    return TRANSIENT_HARNESS_NOTE_RE.test(content[0].text);
+  }
+  return false;
+}
+
 /**
  * True when this seat targets Anthropic or a Claude model via an OpenAI-compat
- * gateway (Anthropic direct, OpenRouter, AWS Bedrock / LiteLLM Claude).
+ * gateway (Anthropic direct, OpenRouter, AWS Bedrock, Vertex AI, LiteLLM Claude).
  * Explicitly excludes Moonshot, DeepSeek, ZAI/GLM, OpenAI, and Gemini models.
  */
 export function isAnthropicCacheProvider(
@@ -69,17 +85,21 @@ export function isAnthropicCacheProvider(
   if (url.includes('api.anthropic.com')) return true;
   if (!model) return false;
   if (ANTHROPIC_MODEL_RE.test(model)) return true;
-  // OpenRouter / proxy model ids like "openrouter/anthropic/claude-sonnet-4" or "bedrock/anthropic.claude-*"
-  if (/(?:^|[/:.])anthropic[./:]claude/i.test(model)) return true;
+  // OpenRouter / Bedrock / Vertex / LiteLLM proxy model ids like
+  // "openrouter/anthropic/claude-sonnet-4", "bedrock/global.anthropic.claude-*",
+  // "vertex_ai/claude-sonnet-4", "litellm/claude-opus-4"
+  if (/(?:^|[/:.])(?:anthropic[./:])?claude[-_./\s]/i.test(model)) return true;
   return false;
 }
 
-/** True when this seat targets OpenAI's official API (supports `prompt_cache_key`). */
+/** True when this seat targets OpenAI's official API or OpenAI-routed gateway models (supports `prompt_cache_key`). */
 export function isOpenAiCacheProvider(
   provider: Pick<ProviderConfig, 'url' | 'model'>,
 ): boolean {
   const url = String(provider?.url ?? '').toLowerCase();
-  return url.includes('api.openai.com');
+  if (url.includes('api.openai.com')) return true;
+  const model = String(provider?.model ?? '').trim();
+  return Boolean(model && OPENAI_GATEWAY_MODEL_RE.test(model));
 }
 
 /** Classify which prompt-cache wire strategy applies to this seat. Pure. */
@@ -187,9 +207,11 @@ export function applyAnthropicCacheControl(basePayload: any): PromptCacheApplica
   // so Anthropic / OpenRouter / Bedrock does not fold per-turn volatile notes
   // ([HARNESS CLOCK], <plan>, tool-group notes) into the top-level system block.
   let demotedTrailingSystem = false;
+  const demotedIndices = new Set<number>();
   const nextMessages = origMessages.map((m: any, idx: number) => {
     if (idx > 0 && m && typeof m === 'object' && m.role === 'system') {
       demotedTrailingSystem = true;
+      demotedIndices.add(idx);
       return { ...m, role: 'user' };
     }
     return m;
@@ -220,11 +242,14 @@ export function applyAnthropicCacheControl(basePayload: any): PromptCacheApplica
   }
 
   // Step 4: Breakpoint #3 — rolling conversation history prefix before the live tail turn.
-  // Walk backwards from messages.length - 2 down to index 1 for a cacheable non-system message.
+  // Walk backwards from messages.length - 2 down to index 1 for a cacheable stable message,
+  // skipping demoted transient system notes ([HARNESS CLOCK], <plan>, [EVIDENCE LEDGER], etc.)
+  // that are spliced out after this turn and would otherwise yield a 0% rolling-prefix hit on turn N+1.
   if (nextMessages.length >= 4 && breakpoints < ANTHROPIC_MAX_BREAKPOINTS) {
     for (let i = nextMessages.length - 2; i >= 1; i--) {
       const m = nextMessages[i];
       if (!m || typeof m !== 'object' || m.role === 'system') continue;
+      if (demotedIndices.has(i) || isTransientHarnessNote(m)) continue;
       // Avoid marking an assistant message that only carries tool_calls with no text content
       const marked = markMessageCacheControl(m);
       if (marked) {

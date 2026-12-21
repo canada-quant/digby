@@ -12,9 +12,14 @@ import { purgePrincipalCache } from './principals.service';
 import { reapplyPathRules, requestRecrawl, runSource, type RunSummary } from './sync-engine';
 import { googleDirectoryGranted, missingWorkSyncScopes, scopeLabel, WORK_SYNC_SCOPE_NEEDS, type ScopeNeed } from './work-sync-scopes';
 import {
-  WORK_SYNC_LIMITS, cleanPathRules, isPermissionMode, workSyncAvailable,
-  type PermissionMode, type WorkSyncKind, type WorkSyncProvider,
+  WORK_SYNC_LIMITS, cleanPathRules, isEnterpriseTokenProvider, isPermissionMode, providerDisplayName, workSyncAvailable,
+  type EnterpriseTokenProvider, type PermissionMode, type WorkSyncKind, type WorkSyncProvider,
 } from './work-sync-config';
+import {
+  deleteEnterpriseConnectorToken, listEnterpriseConnectorMeta, listEnterpriseTargets,
+  loadEnterpriseConnectorMeta, loadEnterpriseConnectorToken, safeEnterpriseOrigin,
+  saveEnterpriseConnectorToken, verifyEnterpriseIdentity, type EnterpriseConnectorMeta,
+} from './enterprise-providers';
 
 export class WorkSyncError extends Error {
   constructor(public readonly status: number, public readonly code: string, message: string) {
@@ -105,17 +110,23 @@ export interface PersonalStatus {
     configured: boolean; accounts: Array<{ label: string; email: string | null }>;
     source: SourceView | null; missingScopes: ScopeNeedView[]; requiredScopes: ScopeNeedView[];
   };
+  enterprise: Record<EnterpriseTokenProvider, EnterpriseConnectorMeta & { source: SourceView | null }>;
 }
 
 export async function personalStatus(userId: string): Promise<PersonalStatus> {
   const airgap = !workSyncAvailable();
-  const [ms, gw, sources] = await Promise.all([
+  const [ms, gw, entMeta, sources] = await Promise.all([
     microsoftConnection(userId),
     googleConnections(userId),
+    listEnterpriseConnectorMeta(userId),
     prisma.workSyncSource.findMany({ where: { ownerUserId: userId, kind: 'personal' } }),
   ]);
   const msSource = sources.find((s) => s.provider === 'microsoft') ?? null;
   const gwSource = sources.find((s) => s.provider === 'google') ?? null;
+  const jiraSource = sources.find((s) => s.provider === 'jira') ?? null;
+  const confSource = sources.find((s) => s.provider === 'confluence') ?? null;
+  const notionSource = sources.find((s) => s.provider === 'notion') ?? null;
+  const linearSource = sources.find((s) => s.provider === 'linear') ?? null;
   const gwAccount = gw.accounts.find((a) => a.label === gwSource?.googleLabel) ?? gw.accounts[0];
   // A pending consent that has since been granted resumes on its own (the cron picks it up; kick it now too).
   for (const s of [msSource, gwSource]) {
@@ -136,6 +147,12 @@ export async function personalStatus(userId: string): Promise<PersonalStatus> {
       missingScopes: gwAccount ? missingWorkSyncScopes('google', 'personal', gwAccount.scopes).map(viewNeed) : [],
       requiredScopes: WORK_SYNC_SCOPE_NEEDS.google.personal.map(viewNeed),
     },
+    enterprise: {
+      jira: { ...entMeta.jira, source: jiraSource ? await toView(jiraSource) : null },
+      confluence: { ...entMeta.confluence, source: confSource ? await toView(confSource) : null },
+      notion: { ...entMeta.notion, source: notionSource ? await toView(notionSource) : null },
+      linear: { ...entMeta.linear, source: linearSource ? await toView(linearSource) : null },
+    },
   };
 }
 
@@ -144,33 +161,136 @@ export async function personalStatus(userId: string): Promise<PersonalStatus> {
  * needsConsent + the exact scopes (and why) when the connection lacks one —
  * the UI shows them and only then sends the user to the provider.
  */
-export async function enablePersonal(userId: string, provider: WorkSyncProvider, label?: string | null): Promise<{ source: SourceView; needsConsent: boolean; missingScopes: ScopeNeedView[] }> {
+export async function enablePersonal(
+  userId: string,
+  provider: WorkSyncProvider,
+  label?: string | null,
+  rawTarget?: OrgSourceInput['target'],
+): Promise<{ source: SourceView; needsConsent: boolean; missingScopes: ScopeNeedView[] }> {
   refuseAirgap();
   let scopes: string[] = [];
   let googleLabel: string | null = null;
-  let name = provider === 'microsoft' ? 'OneDrive' : 'Google Drive';
+  let name = providerDisplayName(provider);
+  let target: Record<string, string> | undefined;
   if (provider === 'microsoft') {
+    name = 'OneDrive';
     const ms = await microsoftConnection(userId);
     if (!ms.configured) throw new WorkSyncError(409, 'NOT_CONFIGURED', 'Microsoft 365 is not set up on this instance.');
     if (!ms.connected) throw new WorkSyncError(409, 'NOT_CONNECTED', 'Connect Microsoft 365 first.');
     scopes = ms.scopes;
-  } else {
+  } else if (provider === 'google') {
     const gw = await googleConnections(userId);
     const account = label ? gw.accounts.find((a) => a.label === label) : gw.accounts[0];
     if (!account) throw new WorkSyncError(409, 'NOT_CONNECTED', label ? `No connected Google account is labelled "${label}".` : 'Connect a Google account first.');
     scopes = account.scopes;
     googleLabel = account.label;
     name = `Google Drive (${account.label})`;
+  } else {
+    const [tok, meta] = await Promise.all([
+      loadEnterpriseConnectorToken(userId, provider),
+      loadEnterpriseConnectorMeta(userId, provider),
+    ]);
+    if (!tok) throw new WorkSyncError(409, 'NOT_CONNECTED', `Save your ${providerDisplayName(provider)} API token first.`);
+    const mergedTarget: OrgSourceInput['target'] = {
+      ...(meta.baseUrl ? { baseUrl: meta.baseUrl } : {}),
+      ...(rawTarget ?? {}),
+    };
+    target = cleanTarget(provider, mergedTarget, { allowEmptyScopeForPersonal: true });
+    if (provider === 'jira' && target.projectKey) name = `Jira · ${target.projectKey}`;
+    else if (provider === 'confluence' && target.spaceKey) name = `Confluence · ${target.spaceKey}`;
+    else name = providerDisplayName(provider);
   }
   const missing = missingWorkSyncScopes(provider, 'personal', scopes);
   const existing = await prisma.workSyncSource.findFirst({ where: { ownerUserId: userId, kind: 'personal', provider } });
   const status = missing.length ? 'needs_consent' : 'active';
   const row = existing
-    ? await prisma.workSyncSource.update({ where: { id: existing.id }, data: { status, ...(googleLabel && googleLabel !== existing.googleLabel ? { googleLabel, name, phase: 'crawl', cursor: null, generation: { increment: 1 } } : {}), backoffUntil: null, consecutiveFailures: 0 } })
-    : await prisma.workSyncSource.create({ data: { kind: 'personal', provider, ownerUserId: userId, googleLabel, name, status, maxItems: WORK_SYNC_LIMITS.maxItemsPersonal, maxFileBytes: WORK_SYNC_LIMITS.maxFileBytesDefault } });
+    ? await prisma.workSyncSource.update({
+        where: { id: existing.id },
+        data: {
+          status,
+          ...(googleLabel && googleLabel !== existing.googleLabel ? { googleLabel, name, phase: 'crawl', cursor: null, generation: { increment: 1 } } : {}),
+          ...(target ? { target, name, phase: 'crawl', cursor: null, generation: { increment: 1 } } : {}),
+          backoffUntil: null,
+          consecutiveFailures: 0,
+        },
+      })
+    : await prisma.workSyncSource.create({
+        data: {
+          kind: 'personal',
+          provider,
+          ownerUserId: userId,
+          googleLabel,
+          name,
+          ...(target ? { target } : {}),
+          status,
+          maxItems: WORK_SYNC_LIMITS.maxItemsPersonal,
+          maxFileBytes: WORK_SYNC_LIMITS.maxFileBytesDefault,
+        },
+      });
   logger.info(`work-sync: personal ${provider} source ${row.id} ${existing ? 'resumed' : 'created'} for userId=${userId} (${status})`);
   if (!missing.length) void runSourceLocked(row.id).catch(() => {});
   return { source: await toView(row), needsConsent: missing.length > 0, missingScopes: missing.map(viewNeed) };
+}
+
+// ── Enterprise SaaS Credentials (Jira, Confluence, Notion, Linear) ──────────
+
+export async function saveEnterpriseCredential(
+  userId: string,
+  input: { provider: EnterpriseTokenProvider; token: string; baseUrl?: string | null },
+): Promise<EnterpriseConnectorMeta & { scopesCount: number }> {
+  refuseAirgap();
+  const { provider, token } = input;
+  const baseUrl = input.baseUrl ? input.baseUrl.trim() : null;
+  if ((provider === 'jira' || provider === 'confluence') && !baseUrl) {
+    throw new WorkSyncError(400, 'INVALID_TARGET', `${providerDisplayName(provider)} requires your Atlassian site URL (e.g. https://your-org.atlassian.net).`);
+  }
+  let verified;
+  try {
+    verified = await verifyEnterpriseIdentity(provider, token, baseUrl);
+  } catch (err: any) {
+    const status = Number(err?.status) === 401 || Number(err?.status) === 403 ? 400 : 502;
+    throw new WorkSyncError(status, 'PROVIDER_AUTH_FAILED', `Could not verify ${providerDisplayName(provider)} credentials: ${String(err?.message ?? 'authentication failed').slice(0, 160)}`);
+  }
+  const account = verified.emails[0] ?? verified.displayName ?? verified.accountId ?? null;
+  const saved = await saveEnterpriseConnectorToken(userId, provider, token, {
+    baseUrl: verified.baseUrl ?? baseUrl,
+    account,
+  });
+  await purgePrincipalCache(userId);
+  logger.info(`work-sync: saved verified ${provider} credential for userId=${userId} (${verified.scopes?.length ?? 0} scope(s))`);
+  return { ...saved, scopesCount: verified.scopes?.length ?? 0 };
+}
+
+export async function testEnterpriseCredential(
+  userId: string,
+  input: { provider: EnterpriseTokenProvider; token?: string; baseUrl?: string | null },
+): Promise<{ ok: boolean; account: string | null; scopesCount: number; error?: string }> {
+  const { provider } = input;
+  const meta = await loadEnterpriseConnectorMeta(userId, provider);
+  const token = input.token?.trim() || (await loadEnterpriseConnectorToken(userId, provider));
+  const baseUrl = input.baseUrl?.trim() || meta.baseUrl;
+  if (!token) return { ok: false, account: null, scopesCount: 0, error: `No ${providerDisplayName(provider)} API token saved.` };
+  if ((provider === 'jira' || provider === 'confluence') && !baseUrl) {
+    return { ok: false, account: null, scopesCount: 0, error: `${providerDisplayName(provider)} requires a site URL.` };
+  }
+  try {
+    const verified = await verifyEnterpriseIdentity(provider, token, baseUrl);
+    return {
+      ok: true,
+      account: verified.emails[0] ?? verified.displayName ?? verified.accountId ?? null,
+      scopesCount: verified.scopes?.length ?? 0,
+    };
+  } catch (err: any) {
+    return { ok: false, account: null, scopesCount: 0, error: String(err?.message ?? 'Connection failed').slice(0, 160) };
+  }
+}
+
+export async function removeEnterpriseCredential(
+  userId: string,
+  provider: EnterpriseTokenProvider,
+): Promise<void> {
+  await deleteEnterpriseConnectorToken(userId, provider);
+  await purgeForDisconnect(userId, provider);
 }
 
 async function ownPersonal(userId: string, sourceId: string) {
@@ -206,7 +326,20 @@ export async function resyncPersonal(userId: string, sourceId: string): Promise<
 export interface OrgSourceInput {
   provider: WorkSyncProvider;
   name?: string;
-  target: { driveId?: string; siteId?: string; sharedDriveId?: string; webUrl?: string };
+  target: {
+    driveId?: string;
+    siteId?: string;
+    sharedDriveId?: string;
+    webUrl?: string;
+    baseUrl?: string;
+    projectKey?: string;
+    spaceKey?: string;
+    spaceId?: string;
+    workspaceId?: string;
+    workspaceName?: string;
+    orgId?: string;
+    orgKey?: string;
+  };
   googleLabel?: string | null;
   organizationId?: string | null;
   includePaths?: string[];
@@ -216,7 +349,11 @@ export interface OrgSourceInput {
   maxItems?: number;
 }
 
-function cleanTarget(provider: WorkSyncProvider, t: OrgSourceInput['target']): Record<string, string> {
+function cleanTarget(
+  provider: WorkSyncProvider,
+  t: OrgSourceInput['target'],
+  opts: { allowEmptyScopeForPersonal?: boolean } = {},
+): Record<string, string> {
   const id = (v: unknown) => (typeof v === 'string' && /^[A-Za-z0-9!,._:-]{1,300}$/.test(v.trim()) ? v.trim() : null);
   const out: Record<string, string> = {};
   if (provider === 'microsoft') {
@@ -224,10 +361,37 @@ function cleanTarget(provider: WorkSyncProvider, t: OrgSourceInput['target']): R
     if (!driveId && !siteId) throw new WorkSyncError(400, 'INVALID_TARGET', 'Pick a SharePoint site or document library.');
     if (driveId) out.driveId = driveId;
     if (siteId) out.siteId = siteId;
-  } else {
+  } else if (provider === 'google') {
     const shared = id(t.sharedDriveId);
     if (!shared) throw new WorkSyncError(400, 'INVALID_TARGET', 'Pick a shared drive.');
     out.sharedDriveId = shared;
+  } else if (provider === 'jira') {
+    let baseUrl: string;
+    try { baseUrl = safeEnterpriseOrigin(t.baseUrl); } catch { throw new WorkSyncError(400, 'INVALID_TARGET', 'Jira requires a valid HTTPS site URL.'); }
+    const pk = typeof t.projectKey === 'string' ? t.projectKey.trim().toUpperCase() : '';
+    if (!/^[A-Z][A-Z0-9_]{0,31}$/.test(pk)) throw new WorkSyncError(400, 'INVALID_TARGET', 'Pick a valid Jira project key (e.g. ENG).');
+    out.baseUrl = baseUrl;
+    out.projectKey = pk;
+  } else if (provider === 'confluence') {
+    let baseUrl: string;
+    try { baseUrl = safeEnterpriseOrigin(t.baseUrl); } catch { throw new WorkSyncError(400, 'INVALID_TARGET', 'Confluence requires a valid HTTPS site URL.'); }
+    const sk = typeof t.spaceKey === 'string' ? t.spaceKey.trim() : '';
+    if (!/^[A-Za-z0-9~_.-]{1,128}$/.test(sk)) throw new WorkSyncError(400, 'INVALID_TARGET', 'Pick a valid Confluence space key.');
+    out.baseUrl = baseUrl;
+    out.spaceKey = sk;
+    const sid = id(t.spaceId);
+    if (sid) out.spaceId = sid;
+  } else if (provider === 'notion') {
+    const wsId = id(t.workspaceId);
+    if (wsId) out.workspaceId = wsId;
+    else if (!opts.allowEmptyScopeForPersonal) {
+      // Notion adapter resolves workspaceId from `/users/me` if omitted on connect
+    }
+    if (typeof t.workspaceName === 'string' && t.workspaceName.trim()) out.workspaceName = t.workspaceName.trim().slice(0, 120);
+  } else if (provider === 'linear') {
+    const orgId = id(t.orgId);
+    if (orgId) out.orgId = orgId;
+    if (typeof t.orgKey === 'string' && t.orgKey.trim()) out.orgKey = t.orgKey.trim().slice(0, 120);
   }
   if (typeof t.webUrl === 'string' && /^https:\/\/[^\s]{1,500}$/.test(t.webUrl)) out.webUrl = t.webUrl;
   return out;
@@ -241,14 +405,19 @@ const clampInt = (v: unknown, min: number, max: number, dflt: number) => {
 export async function adminOverview(adminId: string): Promise<{
   available: boolean; airgap: boolean; sources: SourceView[];
   orgs: Array<{ id: string; name: string }>;
-  connections: { microsoft: { configured: boolean; connected: boolean; account: string | null; missingScopes: ScopeNeedView[]; enabledFeatures: string[] }; google: { configured: boolean; accounts: Array<{ label: string; email: string | null; missingScopes: ScopeNeedView[]; directory: boolean }> } };
+  connections: {
+    microsoft: { configured: boolean; connected: boolean; account: string | null; missingScopes: ScopeNeedView[]; enabledFeatures: string[] };
+    google: { configured: boolean; accounts: Array<{ label: string; email: string | null; missingScopes: ScopeNeedView[]; directory: boolean }> };
+    enterprise: Record<EnterpriseTokenProvider, EnterpriseConnectorMeta>;
+  };
   requiredScopes: { microsoft: ScopeNeedView[]; google: ScopeNeedView[] };
 }> {
   const airgap = !workSyncAvailable();
-  const [rows, ms, gw, orgs] = await Promise.all([
+  const [rows, ms, gw, enterprise, orgs] = await Promise.all([
     prisma.workSyncSource.findMany({ where: { kind: 'org' }, orderBy: { createdAt: 'asc' } }),
     microsoftConnection(adminId),
     googleConnections(adminId),
+    listEnterpriseConnectorMeta(adminId),
     prisma.organization.findMany({ where: { personal: false }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }).catch(() => []),
   ]);
   return {
@@ -266,6 +435,7 @@ export async function adminOverview(adminId: string): Promise<{
           directory: googleDirectoryGranted(a.scopes),
         })),
       },
+      enterprise,
     },
     requiredScopes: { microsoft: WORK_SYNC_SCOPE_NEEDS.microsoft.org.map(viewNeed), google: WORK_SYNC_SCOPE_NEEDS.google.org.map(viewNeed) },
   };
@@ -273,31 +443,50 @@ export async function adminOverview(adminId: string): Promise<{
 
 export async function createOrgSource(adminId: string, input: OrgSourceInput): Promise<{ source: SourceView; needsConsent: boolean; missingScopes: ScopeNeedView[] }> {
   refuseAirgap();
-  const target = cleanTarget(input.provider, input.target);
   let scopes: string[] = [];
   let googleLabel: string | null = null;
+  let mergedTarget = input.target;
   if (input.provider === 'microsoft') {
     const ms = await microsoftConnection(adminId);
     if (!ms.configured) throw new WorkSyncError(409, 'NOT_CONFIGURED', 'Microsoft 365 is not set up on this instance.');
     if (!ms.connected) throw new WorkSyncError(409, 'NOT_CONNECTED', 'Connect your Microsoft 365 account first (Account → Integrations).');
     scopes = ms.scopes;
-  } else {
+  } else if (input.provider === 'google') {
     const gw = await googleConnections(adminId);
     const account = input.googleLabel ? gw.accounts.find((a) => a.label === input.googleLabel) : gw.accounts[0];
     if (!account) throw new WorkSyncError(409, 'NOT_CONNECTED', 'Connect your Google account first (Account → Integrations).');
     scopes = account.scopes;
     googleLabel = account.label;
+  } else {
+    const [tok, meta] = await Promise.all([
+      loadEnterpriseConnectorToken(adminId, input.provider),
+      loadEnterpriseConnectorMeta(adminId, input.provider),
+    ]);
+    if (!tok) throw new WorkSyncError(409, 'NOT_CONNECTED', `Connect your ${providerDisplayName(input.provider)} API token first.`);
+    if (meta.baseUrl && !input.target.baseUrl) {
+      mergedTarget = { ...input.target, baseUrl: meta.baseUrl };
+    }
   }
+  const target = cleanTarget(input.provider, mergedTarget);
   if (input.organizationId) {
     const org = await prisma.organization.findFirst({ where: { id: input.organizationId, personal: false }, select: { id: true } });
     if (!org) throw new WorkSyncError(400, 'INVALID_ORG', 'That organization does not exist.');
   }
   const missing = missingWorkSyncScopes(input.provider, 'org', scopes);
+  const defaultName = input.provider === 'microsoft'
+    ? 'SharePoint library'
+    : input.provider === 'google'
+      ? 'Shared drive'
+      : input.provider === 'jira' && target.projectKey
+        ? `Jira · ${target.projectKey}`
+        : input.provider === 'confluence' && target.spaceKey
+          ? `Confluence · ${target.spaceKey}`
+          : providerDisplayName(input.provider);
   const row = await prisma.workSyncSource.create({
     data: {
       kind: 'org', provider: input.provider, ownerUserId: adminId, googleLabel,
       organizationId: input.organizationId || null,
-      name: String(input.name ?? '').trim().slice(0, 120) || (input.provider === 'microsoft' ? 'SharePoint library' : 'Shared drive'),
+      name: String(input.name ?? '').trim().slice(0, 120) || defaultName,
       target,
       includePaths: cleanPathRules(input.includePaths), excludePaths: cleanPathRules(input.excludePaths),
       permissionMode: isPermissionMode(input.permissionMode) ? input.permissionMode : 'standard',
@@ -382,9 +571,31 @@ export async function deleteOrgSource(id: string): Promise<void> {
  * libraries, or the Google shared drives the admin's account can see. Ids and
  * display names only, from the ADMIN's own delegated token.
  */
-export async function listTargets(adminId: string, q: { provider: WorkSyncProvider; search?: string; siteId?: string; googleLabel?: string | null }): Promise<Array<{ kind: 'site' | 'library' | 'shared_drive'; id: string; name: string; webUrl: string | null; siteId?: string }>> {
+export async function listTargets(
+  adminId: string,
+  q: { provider: WorkSyncProvider; search?: string; siteId?: string; googleLabel?: string | null },
+): Promise<Array<{
+  kind: 'site' | 'library' | 'shared_drive' | 'jira_project' | 'confluence_space' | 'notion_workspace' | 'linear_org';
+  id: string;
+  name: string;
+  webUrl: string | null;
+  siteId?: string;
+  target?: Record<string, string>;
+}>> {
   refuseAirgap();
   const search = String(q.search ?? '').trim().slice(0, 100);
+  if (isEnterpriseTokenProvider(q.provider)) {
+    const [tok, meta] = await Promise.all([
+      loadEnterpriseConnectorToken(adminId, q.provider),
+      loadEnterpriseConnectorMeta(adminId, q.provider),
+    ]);
+    if (!tok) throw new WorkSyncError(409, 'NOT_CONNECTED', `Save your ${providerDisplayName(q.provider)} API token first.`);
+    try {
+      return await listEnterpriseTargets(q.provider, tok, { baseUrl: meta.baseUrl, search });
+    } catch (err: any) {
+      throw new WorkSyncError(502, 'PROVIDER_ERROR', `${providerDisplayName(q.provider)} did not answer: ${String(err?.message ?? 'try again').slice(0, 120)}`);
+    }
+  }
   if (q.provider === 'microsoft') {
     const { getValidMicrosoftToken } = await import('../microsoft/token-manager');
     const { graphRequest } = await import('../microsoft/graph-client');

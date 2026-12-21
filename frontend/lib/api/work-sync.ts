@@ -7,8 +7,18 @@
 
 import apiClient from '../api-client';
 
-export type WorkSyncProvider = 'microsoft' | 'google';
+export type WorkSyncProvider = 'microsoft' | 'google' | 'jira' | 'confluence' | 'notion' | 'linear';
+export type EnterpriseTokenProvider = 'jira' | 'confluence' | 'notion' | 'linear';
 export type PermissionMode = 'standard' | 'exclude_links' | 'direct_only';
+
+export interface EnterpriseConnectorMeta {
+  provider: EnterpriseTokenProvider;
+  connected: boolean;
+  baseUrl: string | null;
+  account: string | null;
+  preview: string | null;
+  updatedAt: string | null;
+}
 export type SourceStatus = 'active' | 'paused' | 'needs_consent' | 'error';
 export type WorkSyncErrorCode =
   | 'not_connected' | 'token_refresh' | 'needs_consent' | 'not_configured' | 'target_not_found'
@@ -49,6 +59,7 @@ export interface PersonalStatus {
   airgap: boolean;
   microsoft: { configured: boolean; connected: boolean; account: string | null; enabledFeatures: string[]; source: WorkSource | null; missingScopes: ScopeNeed[]; requiredScopes: ScopeNeed[] };
   google: { configured: boolean; accounts: Array<{ label: string; email: string | null }>; source: WorkSource | null; missingScopes: ScopeNeed[]; requiredScopes: ScopeNeed[] };
+  enterprise?: Record<EnterpriseTokenProvider, EnterpriseConnectorMeta & { source: WorkSource | null }>;
 }
 
 export interface EnableResult { source: WorkSource; needsConsent: boolean; missingScopes: ScopeNeed[] }
@@ -61,16 +72,37 @@ export interface AdminOverview {
   connections: {
     microsoft: { configured: boolean; connected: boolean; account: string | null; missingScopes: ScopeNeed[]; enabledFeatures: string[] };
     google: { configured: boolean; accounts: Array<{ label: string; email: string | null; missingScopes: ScopeNeed[]; directory: boolean }> };
+    enterprise?: Record<EnterpriseTokenProvider, EnterpriseConnectorMeta>;
   };
   requiredScopes: { microsoft: ScopeNeed[]; google: ScopeNeed[] };
 }
 
-export interface WorkTarget { kind: 'site' | 'library' | 'shared_drive'; id: string; name: string; webUrl: string | null; siteId?: string }
+export interface WorkTarget {
+  kind: 'site' | 'library' | 'shared_drive' | 'jira_project' | 'confluence_space' | 'notion_workspace' | 'linear_org';
+  id: string;
+  name: string;
+  webUrl: string | null;
+  siteId?: string;
+  target?: Record<string, string>;
+}
 
 export interface OrgSourceInput {
   provider: WorkSyncProvider;
   name?: string;
-  target: { driveId?: string; siteId?: string; sharedDriveId?: string; webUrl?: string };
+  target: {
+    driveId?: string;
+    siteId?: string;
+    sharedDriveId?: string;
+    webUrl?: string;
+    baseUrl?: string;
+    projectKey?: string;
+    spaceKey?: string;
+    spaceId?: string;
+    workspaceId?: string;
+    workspaceName?: string;
+    orgId?: string;
+    orgKey?: string;
+  };
   googleLabel?: string | null;
   organizationId?: string | null;
   includePaths?: string[];
@@ -95,6 +127,14 @@ export const workSyncApi = {
   adminUpdate: async (id: string, patch: OrgSourcePatch): Promise<WorkSource> => (await apiClient.patch(`/digby/work-sync/admin/sources/${id}`, patch)).data.data,
   adminRecrawl: async (id: string): Promise<WorkSource> => (await apiClient.post(`/digby/work-sync/admin/sources/${id}/recrawl`)).data.data,
   adminRemove: async (id: string): Promise<void> => { await apiClient.delete(`/digby/work-sync/admin/sources/${id}`); },
+
+  saveEnterpriseCredential: async (input: { provider: EnterpriseTokenProvider; token: string; baseUrl?: string | null }): Promise<EnterpriseConnectorMeta & { scopesCount: number }> =>
+    (await apiClient.post('/digby/work-sync/enterprise/credentials', input)).data.data,
+  testEnterpriseCredential: async (input: { provider: EnterpriseTokenProvider; token?: string; baseUrl?: string | null }): Promise<{ ok: boolean; account: string | null; scopesCount: number; error?: string }> =>
+    (await apiClient.post('/digby/work-sync/enterprise/test', input)).data.data,
+  deleteEnterpriseCredential: async (provider: EnterpriseTokenProvider): Promise<void> => {
+    await apiClient.delete(`/digby/work-sync/enterprise/credentials/${provider}`);
+  },
 };
 
 function apiBase(): string {

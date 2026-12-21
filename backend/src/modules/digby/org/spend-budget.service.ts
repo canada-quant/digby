@@ -34,6 +34,7 @@ const BILL_USER_KEY_SQL = `lm."meta"->>'billUserId'`;
 import { SpendCapReachedError, formatUsd } from './spend-cap.service';
 import { isAdminViewer } from '../view/view-mode';
 import { assertUserMcpUrl, guardedLookup } from '../user-mcp/url-guard';
+import { recordAuditEvent } from './audit-log';
 
 const BUDGET_NS = 'org-spend-budget';
 const BUDGET_CONFIG_KEY = 'config';
@@ -303,11 +304,11 @@ export async function usersPeriodSpendUsd(
            UNION ALL
            SELECT NULLIF(${BILL_USER_KEY_SQL}, '') AS sid, COALESCE(lm."value", 0)::float AS usd
              FROM "loop_metrics" lm
-             JOIN "crossmodel_chats" c ON c."id" = lm."sessionId"
+             LEFT JOIN "crossmodel_chats" c ON c."id" = lm."sessionId"
             WHERE NULLIF(${BILL_USER_KEY_SQL}, '') = ANY(${pUids}::text[])
               AND lm."kind" = 'run_spend'
               AND lm."createdAt" >= ${pFrom} AND lm."createdAt" < ${pTo}
-              AND c."userId" IS NOT NULL
+              AND (c."id" IS NULL OR c."userId" IS NOT NULL)
          ) t
         GROUP BY t.sid`,
       ...p.values,
@@ -407,6 +408,20 @@ async function maybeEmitSoftThresholdAlert(opts: {
         capUsd: opts.capUsd,
       },
     );
+    await recordAuditEvent({
+      organizationId: opts.orgId,
+      action: 'billing.spend_budget.threshold_crossed',
+      category: 'billing',
+      actor: { type: 'system', label: 'spend-budget' },
+      target: { type: 'spend_budget', id: opts.scope },
+      detail: {
+        scope: opts.scope,
+        window: opts.window,
+        thresholdPct: highest,
+        spentUsd: Number(opts.spentUsd.toFixed(4)),
+        capUsd: opts.capUsd,
+      },
+    }).catch(() => undefined);
     if (opts.webhookUrl) {
       await postAlertWebhook(opts.webhookUrl, {
         event: 'spend_budget.threshold_crossed',

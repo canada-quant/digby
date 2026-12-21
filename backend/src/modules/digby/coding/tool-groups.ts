@@ -554,7 +554,7 @@ export class ToolGroupSession {
     return { ok: true, group: 'connector_mcp', loaded: missing, evicted, message: `Loaded ${missing.length} tools from MCP server "${slug}" — in your tool list from the next round on${evictedNote(evicted)}.` };
   }
 
-  /** Load tools matching a keyword/natural-language query (name tokens → BM25F description/parameter search → group id/description). */
+  /** Load tools matching a keyword/natural-language query (BM25F schema search + name/group matching). */
   loadQuery(query: string, opts?: { server?: string; limit?: number }): LoadResult {
     const serverFilter = opts?.server ? String(opts.server).trim().toLowerCase().replace(/[^a-z0-9]/g, '') : undefined;
     const rawQuery = String(query ?? '').trim();
@@ -562,27 +562,12 @@ export class ToolGroupSession {
     if (!tokens.length && !(this.searchIndex.size > 0 && rawQuery.length >= 2)) {
       return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: 'Give a keyword query of at least 3 characters, or a group id.' };
     }
-    // Pass 1: tool NAMES that carry a token ("gmail" ⇒ gmail_*).
     const wanted = new Map<ToolGroupId, string[]>();
     const want = (g: ToolGroupId, n: string) => { const arr = wanted.get(g) ?? []; if (!arr.includes(n)) arr.push(n); wanted.set(g, arr); };
-    let nameMatches = 0;
-    if (tokens.length) {
-      for (const g of this.available()) {
-        for (const n of g.names) {
-          if (serverFilter && extractMcpServerSlug(n) !== serverFilter) continue;
-          if (!tokens.some((t) => n.includes(t))) continue;
-          nameMatches += 1;
-          if (!this.isVisible(n)) want(g.id, n);
-        }
-      }
-    }
-    if (nameMatches && !wanted.size) {
-      return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: `Every tool matching "${query}" is already in your tool list.` };
-    }
-    // Pass 2 (SOTA BM25F schema search): when no name matched directly and
-    // schemas are indexed, search descriptions, server slugs, and parameter
-    // names/descriptions — returns top ranked tools without flooding context.
-    if (!wanted.size && this.searchIndex.size > 0) {
+    let anyAlreadyVisible = false;
+
+    const runBm25Pass = () => {
+      if (this.searchIndex.size === 0) return;
       const candidateNames = new Set<string>();
       for (const g of this.available()) {
         for (const n of g.names) {
@@ -595,16 +580,51 @@ export class ToolGroupSession {
         serverSlug: serverFilter,
         restrictTo: candidateNames,
       });
-      let bm25AlreadyVisible = 0;
       for (const hit of hits) {
         const g = this.groupOf.get(hit.name);
         if (!g) continue;
-        if (this.isVisible(hit.name)) { bm25AlreadyVisible += 1; continue; }
+        if (this.isVisible(hit.name)) { anyAlreadyVisible = true; continue; }
         want(g, hit.name);
       }
-      if (!wanted.size && bm25AlreadyVisible > 0) {
-        return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: `Every tool matching "${query}" is already in your tool list.` };
+    };
+
+    const runNamePass = () => {
+      if (!tokens.length) return;
+      // Avoid letting bare generic action verbs ("create", "list", "get", "send", ...)
+      // flood unrelated tools when a richer BM25F schema index is available.
+      const GENERIC_VERBS = new Set([
+        'create', 'list', 'get', 'send', 'read', 'write', 'update', 'delete',
+        'remove', 'search', 'find', 'check', 'fetch', 'show', 'make', 'run',
+        'add', 'set', 'put', 'post', 'new', 'all', 'open', 'close', 'edit', 'view',
+      ]);
+      const specificTokens = this.searchIndex.size > 0
+        ? tokens.filter((t) => !GENERIC_VERBS.has(t))
+        : tokens;
+      if (!specificTokens.length) return;
+      for (const g of this.available()) {
+        for (const n of g.names) {
+          if (serverFilter && extractMcpServerSlug(n) !== serverFilter) continue;
+          if (!specificTokens.some((t) => n.includes(t))) continue;
+          if (this.isVisible(n)) { anyAlreadyVisible = true; continue; }
+          want(g.id, n);
+        }
       }
+    };
+
+    // Multi-token natural-language queries ("create customer invoice") run BM25F
+    // FIRST when schemas are indexed so IDF weighting + descriptions + parameters
+    // rank the exact right tools instead of Pass 1 substring matching generic verbs.
+    // Single-token queries ("gmail", "skill", "lsp") keep fast name-prefix recall
+    // and fall through to BM25F if all name hits are already visible or empty.
+    if (tokens.length >= 2 && this.searchIndex.size > 0) {
+      runBm25Pass();
+      if (!wanted.size) runNamePass();
+    } else {
+      runNamePass();
+      if (!wanted.size) runBm25Pass();
+    }
+    if (!wanted.size && anyAlreadyVisible) {
+      return { ok: false, loaded: [], evicted: [], reason: 'no_match', message: `Every tool matching "${query}" is already in your tool list.` };
     }
     // Pass 3: groups whose id / description carries a token ("banking" ⇒ connector_plaid).
     if (!wanted.size && tokens.length && !serverFilter) {

@@ -28,10 +28,10 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { graphRequest } from '../microsoft/graph-client';
-import { principalsForGoogle, principalsForMicrosoft, normalizeEmail, emailDomain, orgDomain, type MicrosoftIdentity, type GoogleIdentity } from './acl';
+import { principalsForEnterprise, principalsForGoogle, principalsForMicrosoft, normalizeEmail, emailDomain, orgDomain, type EnterpriseIdentity, type MicrosoftIdentity, type GoogleIdentity } from './acl';
 import { tenantFromAccessToken, directoryGroupsOf } from './providers';
 import { googleDirectoryGranted } from './work-sync-scopes';
-import { WORK_SYNC_LIMITS, type WorkSyncProvider } from './work-sync-config';
+import { ENTERPRISE_TOKEN_PROVIDERS, WORK_SYNC_LIMITS, type EnterpriseTokenProvider, type WorkSyncProvider } from './work-sync-config';
 
 export type GroupLookup = 'ok' | 'failed' | 'not_available' | 'not_needed';
 export type IdentityState = 'ok' | 'no_identity';
@@ -50,6 +50,8 @@ export interface PrincipalDeps {
   googleAccounts(userId: string): Promise<Array<{ email: string | null; label: string }>>;
   /** A token able to read Directory groups for `domain` (an org source admin's), or null. */
   directoryToken(domain: string): Promise<string | null>;
+  /** Verified identity for an enterprise SaaS connector (Jira/Confluence/Notion/Linear), or null if unconnected/failed. */
+  enterpriseIdentity?(userId: string, provider: EnterpriseTokenProvider): Promise<EnterpriseIdentity | null>;
   /** Which providers have org sources at all (no org source = no lookup). */
   orgProviders(): Promise<Set<WorkSyncProvider>>;
   cacheGet(key: string): Promise<string | null>;
@@ -91,6 +93,21 @@ const defaultDeps: PrincipalDeps = {
       }
       return null;
     } catch { return null; }
+  },
+  async enterpriseIdentity(userId, provider) {
+    try {
+      const { loadEnterpriseConnectorMeta, loadEnterpriseConnectorToken, verifyEnterpriseIdentity } = await import('./enterprise-providers');
+      const [token, meta] = await Promise.all([
+        loadEnterpriseConnectorToken(userId, provider),
+        loadEnterpriseConnectorMeta(userId, provider),
+      ]);
+      if (!token) return null;
+      if ((provider === 'jira' || provider === 'confluence') && !meta.baseUrl) return null;
+      return await verifyEnterpriseIdentity(provider, token, meta.baseUrl);
+    } catch (err: any) {
+      logger.warn(`work-sync: ${provider} identity read failed for userId=${userId} (${String(err?.message ?? err).slice(0, 60)}) — no ${provider} org results`);
+      return null;
+    }
   },
   async orgProviders() {
     try {
@@ -236,6 +253,15 @@ export async function resolvePrincipals(userId: string, opts: { fresh?: boolean 
     if (providers.has('google')) {
       const gw = await googleIdentity(userId);
       if (gw.id) { out.google = { identity: 'ok', groups: gw.groups }; for (const p of principalsForGoogle(gw.id)) all.add(p); }
+    }
+    for (const ep of ENTERPRISE_TOKEN_PROVIDERS) {
+      if (!providers.has(ep)) continue;
+      const resolveEnt = deps.enterpriseIdentity ?? defaultDeps.enterpriseIdentity;
+      if (!resolveEnt) continue;
+      const eid = await resolveEnt(userId, ep).catch(() => null);
+      if (eid) {
+        for (const p of principalsForEnterprise(ep, eid)) all.add(p);
+      }
     }
     out.principals = [...all].sort();
     out.resolvedAt = deps.now();

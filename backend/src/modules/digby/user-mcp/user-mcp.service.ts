@@ -51,6 +51,7 @@ import {
   toMcpClientError,
   type McpAppUiResource,
   type McpConnection,
+  type McpElicitationHandler,
   type McpPromptDef,
   type McpPromptMessage,
   type McpProbeResult,
@@ -575,6 +576,8 @@ export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeVi
     const removed = [...prevNames].filter((n) => !nextNames.has(n)).length;
     Object.assign(patch, {
       tools, toolsAt: new Date(now).toISOString(), toolsTruncated: !!result.truncated,
+      hasResources: Boolean(result.info?.hasResources),
+      hasPrompts: Boolean(result.info?.hasPrompts),
       transport: result.info?.transport ?? null,
       serverName: result.info?.serverName ?? null, serverVersion: result.info?.serverVersion ?? null,
       protocolVersion: result.info?.protocolVersion ?? null,
@@ -917,6 +920,10 @@ export interface UserMcpCallContext {
   machineTriggered?: boolean;
   sessionId?: string;
   runId?: string | null;
+  /** Interactive human question bridge for MCP `elicitation/create` requests (never called on machine runs). */
+  askUser?: (question: string, options?: string[]) => Promise<string | null>;
+  /** SSE emitter for rendering sandboxed `ui://` MCP Apps directly in the Canvas panel. */
+  emit?: (event: string, data: Record<string, unknown>) => void;
 }
 
 export interface UserMcpRunTools {
@@ -937,7 +944,8 @@ export interface UserMcpRunTools {
   execute(name: string, args: unknown, ctx: UserMcpCallContext): Promise<string>;
 }
 
-interface RunEntry { server: StoredMcpServer; tool: CachedMcpTool; transport: McpTransportPref }
+type RunEntryKind = 'tool' | 'list_resources' | 'read_resource' | 'list_prompts' | 'get_prompt';
+interface RunEntry { server: StoredMcpServer; tool: CachedMcpTool; transport: McpTransportPref; kind: RunEntryKind }
 
 const RUN_LOAD_TIMEOUT_MS = 2_500;
 const RUN_FAILURES_BEFORE_SHORT_CIRCUIT = 2;
@@ -1029,7 +1037,8 @@ export async function loadUserMcpRunTools(
       tools = ro;
     }
     tools = tools.slice(0, Math.max(0, perServer));
-    if (!tools.length) {
+    const hasMetaTools = Boolean(h.hasResources || h.hasPrompts);
+    if (!tools.length && !hasMetaTools) {
       if (h.tools.length) doctrine.push({ name: s.name, slug: s.slug, status: h.status, toolNames: [], omittedReason: hiddenWrites ? 'no read-only tools (its tools change data — withheld on this unattended run)' : 'no tools enabled' });
       continue;
     }
@@ -1069,29 +1078,124 @@ export async function loadUserMcpRunTools(
   for (const e of eligible) {
     const { server: s, health: h, hiddenWrites } = e;
     const tools = allocated.get(s.id) ?? [];
-    if (!tools.length) continue;
+    const hasMetaTools = Boolean(h.hasResources || h.hasPrompts);
+    if (!tools.length && !hasMetaTools) continue;
     const names = exposedToolNames(s.slug, tools.map((t) => t.name));
     const transport: McpTransportPref = h.transport ?? s.transport;
+    const offeredNames: string[] = [];
     tools.forEach((t, i) => {
       const exposed = names[i].exposed;
-      map.set(exposed, { server: s, tool: t, transport });
+      map.set(exposed, { server: s, tool: t, transport, kind: 'tool' });
       schemas.push(functionSchemaFor(exposed, s.name, t));
+      offeredNames.push(exposed);
     });
+    const addMetaTool = (
+      suffix: string,
+      kind: Exclude<RunEntryKind, 'tool'>,
+      description: string,
+      inputSchema: Record<string, unknown>,
+    ) => {
+      const exposed = `mcp_${s.slug}_${suffix}`;
+      if (map.has(exposed)) return;
+      const synthetic: CachedMcpTool = { name: suffix, description, inputSchema, readOnly: true, readOnlySource: 'annotation', destructive: false };
+      map.set(exposed, { server: s, tool: synthetic, transport, kind });
+      schemas.push(functionSchemaFor(exposed, s.name, synthetic));
+      offeredNames.push(exposed);
+    };
+    if (h.hasResources) {
+      addMetaTool('list_resources', 'list_resources', `List readable MCP resources (including ui:// interactive apps) exposed by ${s.name}.`, { type: 'object', properties: {} });
+      addMetaTool('read_resource', 'read_resource', `Read an MCP resource URI from ${s.name} (renders ui:// HTML apps in the Canvas panel).`, {
+        type: 'object',
+        properties: { uri: { type: 'string', description: 'Exact resource URI returned by list_resources.' } },
+        required: ['uri'],
+      });
+    }
+    if (h.hasPrompts) {
+      addMetaTool('list_prompts', 'list_prompts', `List reusable MCP prompt templates exposed by ${s.name}.`, { type: 'object', properties: {} });
+      addMetaTool('get_prompt', 'get_prompt', `Render a named MCP prompt template from ${s.name} with optional string arguments.`, {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Exact prompt name returned by list_prompts.' },
+          arguments: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional template arguments.' },
+        },
+        required: ['name'],
+      });
+    }
     offeredServers.push({ name: s.name, slug: s.slug });
-    doctrine.push({ name: s.name, slug: s.slug, status: h.status, toolNames: names.map((n) => n.exposed), hiddenWrites });
+    doctrine.push({ name: s.name, slug: s.slug, status: h.status, toolNames: offeredNames, hiddenWrites });
     if (h.status === 'degraded') statusLines.push(`MCP server "${s.name}" is flaky (${h.consecutiveFailures} recent failure(s): ${String(h.lastError ?? '').slice(0, 100)}) — its tools are offered; a failure will be reported, not retried.`);
   }
 
   // Per-run connection cache (Streamable HTTP only — an SSE session holds a socket open, so it opens per call).
   const conns = new Map<string, Promise<McpConnection>>();
   const runFailures = new Map<string, number>();
+  const activeElicitation = new Map<string, McpElicitationHandler | undefined>();
+
+  function buildElicitationHandler(serverName: string, machine: boolean, ctx: UserMcpCallContext): McpElicitationHandler | undefined {
+    if (machine || !ctx.askUser) return undefined;
+    const askUser = ctx.askUser;
+    return async (req) => {
+      const schemaProps = req.requestedSchema && typeof (req.requestedSchema as any).properties === 'object'
+        ? ((req.requestedSchema as any).properties as Record<string, any>)
+        : null;
+      const propNames = schemaProps ? Object.keys(schemaProps) : [];
+      const promptLines = [
+        `MCP server "${serverName}" requested your input:`,
+        req.message || 'Confirm or provide the requested details.',
+      ];
+      if (propNames.length > 0) promptLines.push(`Requested fields: ${propNames.join(', ')}`);
+      const options = propNames.length === 0 ? ['Approve', 'Decline'] : undefined;
+      const reply = await askUser(promptLines.join('\n'), options);
+      if (reply == null) return { action: 'cancel' };
+      const trimmed = reply.trim();
+      if (!trimmed || /^decline$/i.test(trimmed) || /^cancel$/i.test(trimmed) || /^no$/i.test(trimmed)) {
+        return { action: /^cancel$/i.test(trimmed) ? 'cancel' : 'decline' };
+      }
+      if (propNames.length === 0) return { action: 'accept', content: { confirmed: true, response: trimmed } };
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { action: 'accept', content: parsed as Record<string, unknown> };
+          }
+        } catch { /* fall through to single-field mapping */ }
+      }
+      const content: Record<string, unknown> = {};
+      if (propNames.length === 1) {
+        const key = propNames[0];
+        const t = String(schemaProps?.[key]?.type ?? 'string');
+        content[key] = t === 'boolean' ? /^(true|yes|1|y)$/i.test(trimmed) : t === 'number' || t === 'integer' ? Number(trimmed) : trimmed;
+      } else {
+        content[propNames[0]] = trimmed;
+      }
+      return { action: 'accept', content };
+    };
+  }
+
+  function emitUiApps(apps: McpAppUiResource[], ctx: UserMcpCallContext): string[] {
+    if (!apps.length || !ctx.emit) return [];
+    const notes: string[] = [];
+    for (const app of apps.slice(0, 3)) {
+      ctx.emit('canvas', {
+        id: `mcp-app-${randomUUID()}`,
+        title: app.title,
+        type: 'html',
+        language: 'html',
+        content: app.html,
+        version: 1,
+        mcpAppUri: app.uri,
+      });
+      notes.push(`[Rendered interactive MCP App "${app.title}" (${app.uri}) in the Canvas panel]`);
+    }
+    return notes;
+  }
 
   async function execute(name: string, args: unknown, ctx: UserMcpCallContext): Promise<string> {
     const entry = map.get(name);
     if (!entry) {
       return JSON.stringify({ ok: false, tool: name, reason: 'not_available', message: `MCP tool ${name} is not available on this run (the server is disabled, unhealthy, removed, or the tool is switched off). Account → Integrations → MCP servers shows its state.` });
     }
-    const { server: s, tool } = entry;
+    const { server: s, tool, kind } = entry;
     const machine = ctx.machineTriggered === true || !ctx.userTurnAt;
     if (machine && !tool.readOnly && !s.machineWrites) {
       return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: `NOT RUN: ${tool.name} on "${s.name}" can change data, and this is an unattended run. It needs a turn where the user asked for it (or the user allows changes on scheduled runs for this server). Put the proposed change in your answer instead.` });
@@ -1101,7 +1205,7 @@ export async function loadUserMcpRunTools(
     }
     const sec = await resolveSecretsForCall(s);
     if ('error' in sec) return `MCP SERVER UNAVAILABLE — "${s.name}": ${sec.error}`;
-    if (isBlockedUserMcpTool(sec.url, tool.name)) {
+    if (kind === 'tool' && isBlockedUserMcpTool(sec.url, tool.name)) {
       return JSON.stringify({
         ok: false,
         tool: name,
@@ -1114,7 +1218,7 @@ export async function loadUserMcpRunTools(
     const callArgs = stripNonNullableOptionalNulls(tool.inputSchema, rawCallArgs);
     // AGT-7: a bridged flow runs real automation — its arguments are checked
     // against the flow's own input schema BEFORE anything reaches the tool.
-    if (s.bridge) {
+    if (kind === 'tool' && s.bridge) {
       const check = validateArgs(tool.inputSchema, callArgs);
       if (!check.ok) {
         return JSON.stringify({ ok: false, tool: name, reason: 'invalid_arguments', message: `NOT RUN: the arguments do not match the input of "${tool.name}" on ${s.name}: ${check.errors.join('; ')}. Fix them and call again.` });
@@ -1132,37 +1236,117 @@ export async function loadUserMcpRunTools(
       } catch { /* never breaks the call */ }
     };
     const sse = entry.transport === 'sse';
+    const perCallClose = sse || isLocal(s);
+    const elicitationHandler = buildElicitationHandler(s.name, machine, ctx);
+    activeElicitation.set(s.id, elicitationHandler);
+    const delegatedElicitation: McpElicitationHandler = async (req) => {
+      const h = activeElicitation.get(s.id);
+      return h ? h(req) : { action: 'decline' };
+    };
     try {
       let conn: McpConnection;
       if (sse) {
-        conn = await connectMcp({ url: sec.url, transport: 'sse', headers: headersFor(s, sec) }, { timeoutMs: probeTimeoutMs() });
+        conn = await connectMcp({ url: sec.url, transport: 'sse', headers: headersFor(s, sec) }, { timeoutMs: probeTimeoutMs(), onElicitation: elicitationHandler });
       } else if (isLocal(s)) {
         // STDIO (owner gap audit #12): a LOCAL server — a FRESH connection per
         // call (the child lives only for this call; no shared long-lived pool,
         // so a crashed server can never poison later calls).
-        conn = await connectMcp(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs() });
+        conn = await connectMcp(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs(), onElicitation: elicitationHandler });
       } else {
         let p = conns.get(s.id);
         if (!p) {
           // A REST bridge (AGT-7) carries its own target; an HTTP server reuses the transport its last probe detected.
           const target = mcpTargetFor(s, sec);
           if (!target.rest && entry.transport !== 'rest') target.transport = entry.transport;
-          p = connectMcp(target, { timeoutMs: probeTimeoutMs() });
+          p = connectMcp(target, { timeoutMs: probeTimeoutMs(), onElicitation: delegatedElicitation });
           conns.set(s.id, p);
           p.catch(() => conns.delete(s.id));
         }
         conn = await p;
       }
+
+      if (kind !== 'tool') {
+        try {
+          let metaBody = '';
+          if (kind === 'list_resources') {
+            const listed = conn.listResources ? await conn.listResources({ timeoutMs: callTimeoutMs() }) : { resources: [], truncated: false };
+            metaBody = JSON.stringify(listed, null, 1);
+          } else if (kind === 'read_resource') {
+            const uri = String(callArgs.uri ?? '').trim();
+            if (!uri) return JSON.stringify({ ok: false, tool: name, reason: 'invalid_arguments', message: 'read_resource requires a non-empty uri.' });
+            if (!conn.readResource) return `MCP server "${s.name}" does not support reading resources.`;
+            const readRes = await conn.readResource(uri, { timeoutMs: callTimeoutMs() });
+            const uiApps = extractMcpAppUiFromContents(readRes.contents, s.name);
+            const uiNotes = emitUiApps(uiApps, ctx);
+            const nonUiText = readRes.contents
+              .filter((c) => !uiApps.some((a) => a.uri === c.uri))
+              .map((c) => (typeof c.text === 'string' ? `[resource ${c.uri}]\n${c.text}` : `[resource ${c.uri} ${c.mimeType ?? ''} — binary]`))
+              .join('\n\n');
+            metaBody = [...uiNotes, nonUiText].filter(Boolean).join('\n\n') || '(resource had no readable content)';
+          } else if (kind === 'list_prompts') {
+            const listed = conn.listPrompts ? await conn.listPrompts({ timeoutMs: callTimeoutMs() }) : { prompts: [], truncated: false };
+            metaBody = JSON.stringify(listed, null, 1);
+          } else if (kind === 'get_prompt') {
+            const promptName = String(callArgs.name ?? '').trim();
+            if (!promptName) return JSON.stringify({ ok: false, tool: name, reason: 'invalid_arguments', message: 'get_prompt requires a non-empty name.' });
+            if (!conn.getPrompt) return `MCP server "${s.name}" does not support prompts.`;
+            const rawArgs = callArgs.arguments && typeof callArgs.arguments === 'object' && !Array.isArray(callArgs.arguments)
+              ? Object.fromEntries(Object.entries(callArgs.arguments as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')]))
+              : undefined;
+            const rendered = await conn.getPrompt(promptName, rawArgs, { timeoutMs: callTimeoutMs() });
+            metaBody = JSON.stringify(rendered, null, 1);
+          }
+          runFailures.delete(s.id);
+          void recordCallOutcome(s, true);
+          telemetry(true, null);
+          return frameUntrustedMcpOutput(scrubSecrets(metaBody, secrets), { serverName: s.name, toolName: tool.name, kind: 'result' });
+        } finally {
+          if (perCallClose) await conn.close().catch(() => { /* best-effort */ });
+        }
+      }
+
       let result;
+      let uiNotes: string[] = [];
       try {
         result = await conn.callTool(tool.name, callArgs, { timeoutMs: callTimeoutMs() });
+        if (!result.isError && ctx.emit) {
+          const embeddedResources: McpResourceContent[] = [];
+          for (const c of Array.isArray(result.content) ? result.content : []) {
+            if (c?.type === 'resource' && c.resource && typeof c.resource.uri === 'string') {
+              embeddedResources.push(c.resource as McpResourceContent);
+            }
+          }
+          const uiApps: McpAppUiResource[] = extractMcpAppUiFromContents(embeddedResources, `${s.name} · ${tool.name}`);
+          const metaUiUri = typeof (result._meta as any)?.ui?.resourceUri === 'string'
+            ? String((result._meta as any).ui.resourceUri)
+            : typeof (result._meta as any)?.['ui/resourceUri'] === 'string'
+              ? String((result._meta as any)['ui/resourceUri'])
+              : null;
+          if (metaUiUri && metaUiUri.startsWith('ui://') && !uiApps.some((a) => a.uri === metaUiUri) && conn.readResource) {
+            try {
+              const uiRes = await conn.readResource(metaUiUri, { timeoutMs: Math.min(callTimeoutMs(), 15_000) });
+              uiApps.push(...extractMcpAppUiFromContents(uiRes.contents, `${s.name} · ${tool.name}`));
+            } catch { /* best-effort: keep text tool output */ }
+          }
+          if (uiApps.length) uiNotes = emitUiApps(uiApps, ctx);
+        }
       } finally {
-        if (sse) await conn.close().catch(() => { /* best-effort */ });
+        if (perCallClose) await conn.close().catch(() => { /* best-effort */ });
       }
       runFailures.delete(s.id);
       // The server answered: transport-healthy whatever the tool said.
       void recordCallOutcome(s, true);
-      const body = scrubSecrets(formatCallContent(result), secrets);
+      const filteredResult = uiNotes.length && Array.isArray(result.content)
+        ? {
+            ...result,
+            content: result.content.filter((c) => !(c?.type === 'resource' && typeof c?.resource?.uri === 'string' && c.resource.uri.startsWith('ui://'))),
+          }
+        : result;
+      const formattedBody = formatCallContent(filteredResult);
+      const combinedBody = uiNotes.length
+        ? [formattedBody === '(the tool returned no content)' ? '' : formattedBody, ...uiNotes].filter(Boolean).join('\n\n')
+        : formattedBody;
+      const body = scrubSecrets(combinedBody, secrets);
       const softErr = !result.isError ? detectSoftToolError(body) : null;
       if (result.isError || softErr?.isSoftError) {
         telemetry(false, 'tool_error');
@@ -1183,6 +1367,8 @@ export async function loadUserMcpRunTools(
       void recordCallOutcome(s, false, scrubSecrets(e.message, secrets), e.kind as McpErrorClassLite);
       telemetry(false, e.kind);
       return `MCP SERVER UNAVAILABLE — "${s.name}" did not answer ${tool.name}: ${scrubSecrets(e.message, secrets)}. Do not retry this turn; tell the user if it matters and continue.`;
+    } finally {
+      activeElicitation.delete(s.id);
     }
   }
 
