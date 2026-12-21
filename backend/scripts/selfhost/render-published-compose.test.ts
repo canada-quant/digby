@@ -326,6 +326,19 @@ describe('publish workflow and render script agree', () => {
     expect(wf).toContain('target: production');
     expect(wf).toContain('target: build');
   });
+
+  it('publishes multi-arch (linux/amd64 + linux/arm64) manifests for Apple Silicon & ARM64 hosts', () => {
+    const code = read(WORKFLOW)
+      .split('\n')
+      .filter((l) => !/^\s*#/.test(l))
+      .join('\n');
+    // All four build families (backend, frontend, images, lite) must build both
+    // native linux/amd64 and linux/arm64 slices and merge them via imagetools.
+    expect((code.match(/platform:\s*linux\/amd64/g) ?? []).length).toBe(4);
+    expect((code.match(/platform:\s*linux\/arm64/g) ?? []).length).toBe(4);
+    expect((code.match(/runner:\s*ubuntu-24\.04-arm/g) ?? []).length).toBe(4);
+    expect((code.match(/docker buildx imagetools create/g) ?? []).length).toBe(4);
+  });
 });
 
 describe('env example survives Docker Compose parsing', () => {
