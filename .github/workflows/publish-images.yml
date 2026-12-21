@@ -1,8 +1,18 @@
 name: Publish self-host images
 
 # Builds the self-host container images from THIS (the public) source tree and
-# pushes them to GitHub Container Registry, so a stranger can run Digby with
-# `docker compose pull` and never needs the source at all.
+# pushes multi-architecture (linux/amd64 + linux/arm64) OCI manifests to GitHub
+# Container Registry, so a stranger on x86_64 Linux, Apple Silicon macOS, or
+# ARM64 Linux can run Digby with `docker compose pull` without cloning the repo.
+#
+# ── MULTI-ARCH STRATEGY (native split runners, zero QEMU) ───────────────────
+# Each image family builds linux/amd64 natively on `ubuntu-latest` and
+# linux/arm64 natively on GitHub's free public `ubuntu-24.04-arm` runner in
+# parallel, pushing each slice by digest (`push-by-digest=true`). A fast merge
+# job then combines both digests into one multi-arch OCI manifest index via
+# `docker buildx imagetools create`. Native runners avoid 60–120 min QEMU
+# builds and SWC/PyTorch emulation crashes while producing true multi-arch
+# manifests for every published image.
 #
 # ── WHY THIS BUILDS HERE AND NOT IN THE PRIVATE REPO ────────────────────────
 # The owner ruling of 2026-11-05T18:07Z is that this public repo carries ZERO
@@ -75,8 +85,14 @@ jobs:
   # install cannot apply schema migrations — the stack would come up with no
   # tables. That is why this is not simply "build the production stage".
   backend:
-    name: backend (production + build)
-    runs-on: ubuntu-latest
+    name: backend (${{ matrix.arch.slug }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - { platform: linux/amd64, runner: ubuntu-latest,    slug: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64 }
+    runs-on: ${{ matrix.arch.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -89,27 +105,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Image tag
-        id: tag
-        run: |
-          set -euo pipefail
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${{ inputs.tag || 'latest' }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build + push production stage
+      - name: Build + push production stage (by digest)
+        id: build-prod
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           file: ./backend/Dockerfile
           target: production
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository }}-backend:${{ steps.tag.outputs.value }}
-            ${{ env.REGISTRY }}/${{ github.repository }}-backend:sha-${{ github.sha }}
-            ${{ github.ref_type == 'tag' && format('{0}/{1}-backend:latest', env.REGISTRY, github.repository) || '' }}
+          platforms: ${{ matrix.arch.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}-backend,push-by-digest=true,name-canonical=true,push=true
           # Source revision provenance (ticket b37bf85f): the EXACT commit this
           # workflow checked out, stamped as org.opencontainers.image.revision
           # on the image and baked in as the backend's DEPLOY_SHA, which
@@ -120,24 +124,111 @@ jobs:
             DEPLOY_SHA=${{ github.sha }}
           # Layer cache only — buildx pushes these to the registry's cache
           # backend, not into the published image.
-          cache-from: type=gha,scope=backend-prod
-          cache-to: type=gha,mode=max,scope=backend-prod
+          cache-from: type=gha,scope=backend-prod-${{ matrix.arch.slug }}
+          cache-to: type=gha,mode=max,scope=backend-prod-${{ matrix.arch.slug }}
 
       - name: Build + push build stage (prisma CLI, for the migrate service)
+        id: build-stage
         uses: docker/build-push-action@v6
         with:
           context: ./backend
           file: ./backend/Dockerfile
           target: build
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository }}-backend:${{ steps.tag.outputs.value }}-build
-            ${{ env.REGISTRY }}/${{ github.repository }}-backend:sha-${{ github.sha }}-build
-            ${{ github.ref_type == 'tag' && format('{0}/{1}-backend:latest-build', env.REGISTRY, github.repository) || '' }}
+          platforms: ${{ matrix.arch.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}-backend,push-by-digest=true,name-canonical=true,push=true
           build-args: |
             DEPLOY_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=backend-build
-          cache-to: type=gha,mode=min,scope=backend-build
+          cache-from: type=gha,scope=backend-build-${{ matrix.arch.slug }}
+          cache-to: type=gha,mode=min,scope=backend-build-${{ matrix.arch.slug }}
+
+      - name: Export digests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests-prod /tmp/digests-build
+          d_prod="${{ steps.build-prod.outputs.digest }}"
+          d_build="${{ steps.build-stage.outputs.digest }}"
+          [ -n "$d_prod" ] && [ -n "$d_build" ] || { echo "Missing digest output from build-push-action" >&2; exit 1; }
+          printf '%s\n' "$d_prod" > "/tmp/digests-prod/${{ matrix.arch.slug }}.digest"
+          printf '%s\n' "$d_build" > "/tmp/digests-build/${{ matrix.arch.slug }}.digest"
+
+      - name: Upload production digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-backend-prod-${{ matrix.arch.slug }}
+          path: /tmp/digests-prod/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload build-stage digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-backend-build-${{ matrix.arch.slug }}
+          path: /tmp/digests-build/*
+          if-no-files-found: error
+          retention-days: 1
+
+  backend-manifest:
+    name: backend (multi-arch manifest)
+    needs: backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download production digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests-prod
+          pattern: digests-backend-prod-*
+          merge-multiple: true
+
+      - name: Download build-stage digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests-build
+          pattern: digests-backend-build-*
+          merge-multiple: true
+
+      - name: Image tag
+        id: tag
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${{ inputs.tag || 'latest' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge & push backend manifests (amd64 + arm64)
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}-backend
+          TAG_VALUE: ${{ steps.tag.outputs.value }}
+          LATEST_PROD: ${{ github.ref_type == 'tag' && format('{0}/{1}-backend:latest', env.REGISTRY, github.repository) || '' }}
+          LATEST_BUILD: ${{ github.ref_type == 'tag' && format('{0}/{1}-backend:latest-build', env.REGISTRY, github.repository) || '' }}
+        run: |
+          set -euo pipefail
+          merge() {
+            local dir="$1" suffix="$2" latest_tag="$3"
+            local refs=()
+            for f in "$dir"/*.digest; do
+              d="$(tr -d '[:space:]' < "$f")"
+              [ -n "$d" ] || { echo "Empty digest in $f" >&2; exit 1; }
+              refs+=("${IMAGE}@${d}")
+            done
+            [ "${#refs[@]}" -eq 2 ] || { echo "Expected 2 arch digests in $dir, found ${#refs[@]}" >&2; exit 1; }
+            local tags=(-t "${IMAGE}:${TAG_VALUE}${suffix}" -t "${IMAGE}:sha-${GITHUB_SHA}${suffix}")
+            [ -n "$latest_tag" ] && tags+=(-t "$latest_tag")
+            docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+            docker buildx imagetools inspect "${IMAGE}:${TAG_VALUE}${suffix}"
+          }
+          merge /tmp/digests-prod "" "${LATEST_PROD}"
+          merge /tmp/digests-build "-build" "${LATEST_BUILD}"
 
   # ── frontend: hostname-PORTABLE by design ─────────────────────────────────
   # `NEXT_PUBLIC_API_URL` is baked into the client bundle at build time, which
@@ -151,14 +242,6 @@ jobs:
   # therefore correct on http://localhost:8080, on a LAN IP, and on a real
   # domain, with no rebuild.
   #
-  # Verified before publishing (2026-11-06): a full `next build` with
-  # NEXT_PUBLIC_API_URL=/api completed exit 0, left ZERO absolute
-  # `localhost:4000/api` fallbacks in the client chunks, and emitted `"/api"`
-  # across 11 chunks. The one `new URL(...)` consumer
-  # (components/ui/custom/prompt/file-link-card.tsx) is wrapped in try/catch and
-  # already pushes `window.location.origin` first, so a relative base costs it
-  # nothing.
-  #
   # Unless an operator deliberately overrides it, a published frontend carries
   # the SHIPPED Digby identity: every DIGBY_BRAND_* default below is empty, and
   # an empty value resolves to the shipped identity byte-for-byte
@@ -167,8 +250,14 @@ jobs:
   # /branding/asset/*), and by rebuilding only if the operator wants different
   # *text* — documented in docs/SELF_HOST.md § Branding.
   frontend:
-    name: frontend
-    runs-on: ubuntu-latest
+    name: frontend (${{ matrix.arch.slug }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - { platform: linux/amd64, runner: ubuntu-latest,    slug: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64 }
+    runs-on: ${{ matrix.arch.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -181,6 +270,62 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build + push (by digest)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          target: production
+          platforms: ${{ matrix.arch.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}-frontend,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            DEPLOY_SHA=${{ github.sha }}
+            NEXT_PUBLIC_API_URL=/api
+            DIGBY_INSTANCE=selfhost
+            NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED=1
+            NEXT_PUBLIC_GOOGLE_ANALYTICS_DISABLED=1
+            NEXT_PUBLIC_META_PIXEL_DISABLED=1
+          cache-from: type=gha,scope=frontend-${{ matrix.arch.slug }}
+          cache-to: type=gha,mode=max,scope=frontend-${{ matrix.arch.slug }}
+
+      - name: Export digest
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          d="${{ steps.build.outputs.digest }}"
+          [ -n "$d" ] || { echo "Missing digest output from build-push-action" >&2; exit 1; }
+          printf '%s\n' "$d" > "/tmp/digests/${{ matrix.arch.slug }}.digest"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-frontend-${{ matrix.arch.slug }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend-manifest:
+    name: frontend (multi-arch manifest)
+    needs: frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-frontend-*
+          merge-multiple: true
+
       - name: Image tag
         id: tag
         run: |
@@ -191,46 +336,42 @@ jobs:
             echo "value=${{ inputs.tag || 'latest' }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build + push
-        uses: docker/build-push-action@v6
-        with:
-          context: ./frontend
-          file: ./frontend/Dockerfile
-          target: production
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository }}-frontend:${{ steps.tag.outputs.value }}
-            ${{ env.REGISTRY }}/${{ github.repository }}-frontend:sha-${{ github.sha }}
-            ${{ github.ref_type == 'tag' && format('{0}/{1}-frontend:latest', env.REGISTRY, github.repository) || '' }}
-          build-args: |
-            DEPLOY_SHA=${{ github.sha }}
-            NEXT_PUBLIC_API_URL=/api
-            DIGBY_INSTANCE=selfhost
-            NEXT_PUBLIC_GOOGLE_ADS_TAG_DISABLED=1
-            NEXT_PUBLIC_GOOGLE_ANALYTICS_DISABLED=1
-            NEXT_PUBLIC_META_PIXEL_DISABLED=1
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend
+      - name: Merge & push frontend manifest (amd64 + arm64)
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}-frontend
+          TAG_VALUE: ${{ steps.tag.outputs.value }}
+          LATEST_TAG: ${{ github.ref_type == 'tag' && format('{0}/{1}-frontend:latest', env.REGISTRY, github.repository) || '' }}
+        run: |
+          set -euo pipefail
+          refs=()
+          for f in /tmp/digests/*.digest; do
+            d="$(tr -d '[:space:]' < "$f")"
+            [ -n "$d" ] || { echo "Empty digest in $f" >&2; exit 1; }
+            refs+=("${IMAGE}@${d}")
+          done
+          [ "${#refs[@]}" -eq 2 ] || { echo "Expected 2 arch digests, found ${#refs[@]}" >&2; exit 1; }
+          tags=(-t "${IMAGE}:${TAG_VALUE}" -t "${IMAGE}:sha-${GITHUB_SHA}")
+          [ -n "${LATEST_TAG}" ] && tags+=(-t "${LATEST_TAG}")
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${IMAGE}:${TAG_VALUE}"
 
   # ── the optional-profile images, and the Digby-built infrastructure ────────
-  # Each of these is a `build:` block in docker-compose.selfhost.yml. They are
-  # optional to run, but publishing them is what lets a source-free install
-  # enable `--profile mcp` and `--profile browser` at all: without an image, a
-  # profile that only has a `build:` block cannot start on a machine with no
-  # source tree.
+  # Each of these is a `build:` block in docker-compose.selfhost.yml or an
+  # infrastructure image under docker/images/*. Publishing both amd64 and arm64
+  # lets source-free installs on x86_64 and Apple Silicon / ARM64 enable every
+  # profile and air-gap bundle natively.
   images:
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-latest
+    name: ${{ matrix.image.name }} (${{ matrix.arch.slug }})
     strategy:
       fail-fast: false
       matrix:
-        include:
+        image:
           # All six provider connectors (Google, GitHub, X, Slack, Asana, Discord)
           # in one image and one process (docs/MCP_GATEWAY.md).
-          - { name: mcp-connectors,  context: ., file: mcp/connectors/Dockerfile }
-          - { name: digby-mcp,       context: mcp/digby }
-          - { name: mcp-gateway,     context: mcp/gateway }
-          - { name: browser-service, context: services/browser }
+          - { name: mcp-connectors,      context: ., file: mcp/connectors/Dockerfile }
+          - { name: digby-mcp,           context: mcp/digby }
+          - { name: mcp-gateway,         context: mcp/gateway }
+          - { name: browser-service,     context: services/browser }
           # Digby-built infrastructure (docker/images/*) — replaces the
           # third-party postgres/redis/caddy/socket-proxy/STT images and the
           # node:20 coding-session sandbox (CODING_RUNNER_IMAGE).
@@ -240,6 +381,10 @@ jobs:
           - { name: docker-socket-proxy, context: docker/images/docker-socket-proxy }
           - { name: stt,                 context: docker/images/stt }
           - { name: coding-runner,       context: docker/images/coding-runner }
+        arch:
+          - { platform: linux/amd64, runner: ubuntu-latest,    slug: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64 }
+    runs-on: ${{ matrix.arch.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -247,12 +392,17 @@ jobs:
       # build: ~15 GB of disk, and an int8 quantisation that peaks above a
       # hosted runner's RAM (own-images.yml measured the OOM). Make room first.
       - name: Free disk and add swap (stt only)
-        if: matrix.name == 'stt'
+        if: matrix.image.name == 'stt'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
           docker system prune -af >/dev/null || true
           sudo swapoff -a || true
-          sudo fallocate -l 16G /swapfile-digby && sudo chmod 600 /swapfile-digby && sudo mkswap /swapfile-digby >/dev/null && sudo swapon /swapfile-digby
+          for sz in 16G 12G 8G; do
+            if sudo fallocate -l "$sz" /swapfile-digby 2>/dev/null; then
+              sudo chmod 600 /swapfile-digby && sudo mkswap /swapfile-digby >/dev/null && sudo swapon /swapfile-digby && break
+            fi
+            sudo rm -f /swapfile-digby
+          done
           free -h; df -h /
 
       - uses: docker/setup-buildx-action@v3
@@ -264,6 +414,68 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build + push (by digest)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.image.context }}
+          file: ./${{ matrix.image.file || format('{0}/Dockerfile', matrix.image.context) }}
+          platforms: ${{ matrix.arch.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.image.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.image.name }}-${{ matrix.arch.slug }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image.name }}-${{ matrix.arch.slug }}
+
+      - name: Export digest
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          d="${{ steps.build.outputs.digest }}"
+          [ -n "$d" ] || { echo "Missing digest output from build-push-action" >&2; exit 1; }
+          printf '%s\n' "$d" > "/tmp/digests/${{ matrix.arch.slug }}.digest"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-img-${{ matrix.image.name }}-${{ matrix.arch.slug }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  images-manifest:
+    name: ${{ matrix.name }} (multi-arch manifest)
+    needs: images
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        name:
+          - mcp-connectors
+          - digby-mcp
+          - mcp-gateway
+          - browser-service
+          - postgres
+          - redis
+          - caddy
+          - docker-socket-proxy
+          - stt
+          - coding-runner
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-img-${{ matrix.name }}-*
+          merge-multiple: true
+
       - name: Image tag
         id: tag
         run: |
@@ -274,27 +486,39 @@ jobs:
             echo "value=${{ inputs.tag || 'latest' }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build + push
-        uses: docker/build-push-action@v6
-        with:
-          context: ./${{ matrix.context }}
-          file: ./${{ matrix.file || format('{0}/Dockerfile', matrix.context) }}
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.name }}:${{ steps.tag.outputs.value }}
-            ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.name }}:sha-${{ github.sha }}
-            ${{ github.ref_type == 'tag' && format('{0}/{1}-{2}:latest', env.REGISTRY, github.repository, matrix.name) || '' }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: Merge & push manifest (amd64 + arm64)
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}-${{ matrix.name }}
+          TAG_VALUE: ${{ steps.tag.outputs.value }}
+          LATEST_TAG: ${{ github.ref_type == 'tag' && format('{0}/{1}-{2}:latest', env.REGISTRY, github.repository, matrix.name) || '' }}
+        run: |
+          set -euo pipefail
+          refs=()
+          for f in /tmp/digests/*.digest; do
+            d="$(tr -d '[:space:]' < "$f")"
+            [ -n "$d" ] || { echo "Empty digest in $f" >&2; exit 1; }
+            refs+=("${IMAGE}@${d}")
+          done
+          [ "${#refs[@]}" -eq 2 ] || { echo "Expected 2 arch digests for ${{ matrix.name }}, found ${#refs[@]}" >&2; exit 1; }
+          tags=(-t "${IMAGE}:${TAG_VALUE}" -t "${IMAGE}:sha-${GITHUB_SHA}")
+          [ -n "${LATEST_TAG}" ] && tags+=(-t "${LATEST_TAG}")
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${IMAGE}:${TAG_VALUE}"
 
   # ── Digby Lite: the whole product in one image (roadmap SEC-5) ────────────
   # Built from the REPOSITORY ROOT (it compiles the backend and the frontend),
-  # so it is not a matrix entry above; same tags, same cache scheme. The
+  # so it is not a matrix entry above; same tags, same multi-arch split. The
   # docs/DIGBY_LITE.md one-liner pulls :latest. own-images.yml smoke-tests the
   # same Dockerfile on every change to it.
   lite:
-    name: lite
-    runs-on: ubuntu-latest
+    name: lite (${{ matrix.arch.slug }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - { platform: linux/amd64, runner: ubuntu-latest,    slug: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, slug: arm64 }
+    runs-on: ${{ matrix.arch.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -307,6 +531,57 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Build + push (by digest)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/images/lite/Dockerfile
+          platforms: ${{ matrix.arch.platform }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ github.repository }}-lite,push-by-digest=true,name-canonical=true,push=true
+          # Source revision provenance (ticket b37bf85f): GET /api/health reports it as `revision`.
+          build-args: |
+            DEPLOY_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=lite-${{ matrix.arch.slug }}
+          cache-to: type=gha,mode=max,scope=lite-${{ matrix.arch.slug }}
+
+      - name: Export digest
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/digests
+          d="${{ steps.build.outputs.digest }}"
+          [ -n "$d" ] || { echo "Missing digest output from build-push-action" >&2; exit 1; }
+          printf '%s\n' "$d" > "/tmp/digests/${{ matrix.arch.slug }}.digest"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-lite-${{ matrix.arch.slug }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  lite-manifest:
+    name: lite (multi-arch manifest)
+    needs: lite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-lite-*
+          merge-multiple: true
+
       - name: Image tag
         id: tag
         run: |
@@ -317,34 +592,37 @@ jobs:
             echo "value=${{ inputs.tag || 'latest' }}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build + push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ./docker/images/lite/Dockerfile
-          push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ github.repository }}-lite:${{ steps.tag.outputs.value }}
-            ${{ env.REGISTRY }}/${{ github.repository }}-lite:sha-${{ github.sha }}
-            ${{ github.ref_type == 'tag' && format('{0}/{1}-lite:latest', env.REGISTRY, github.repository) || '' }}
-          # Source revision provenance (ticket b37bf85f): GET /api/health reports it as `revision`.
-          build-args: |
-            DEPLOY_SHA=${{ github.sha }}
-          cache-from: type=gha,scope=lite
-          cache-to: type=gha,mode=max,scope=lite
+      - name: Merge & push lite manifest (amd64 + arm64)
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ github.repository }}-lite
+          TAG_VALUE: ${{ steps.tag.outputs.value }}
+          LATEST_TAG: ${{ github.ref_type == 'tag' && format('{0}/{1}-lite:latest', env.REGISTRY, github.repository) || '' }}
+        run: |
+          set -euo pipefail
+          refs=()
+          for f in /tmp/digests/*.digest; do
+            d="$(tr -d '[:space:]' < "$f")"
+            [ -n "$d" ] || { echo "Empty digest in $f" >&2; exit 1; }
+            refs+=("${IMAGE}@${d}")
+          done
+          [ "${#refs[@]}" -eq 2 ] || { echo "Expected 2 arch digests for lite, found ${#refs[@]}" >&2; exit 1; }
+          tags=(-t "${IMAGE}:${TAG_VALUE}" -t "${IMAGE}:sha-${GITHUB_SHA}")
+          [ -n "${LATEST_TAG}" ] && tags+=(-t "${LATEST_TAG}")
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${IMAGE}:${TAG_VALUE}"
 
   # ── the release note a stranger actually reads ────────────────────────────
   # Emits the exact pull refs + digests into the run summary, so the artifact is
   # receipted in the workflow log rather than only living in the registry.
   summary:
     name: release summary
-    needs: [backend, frontend, images, lite]
+    needs: [backend-manifest, frontend-manifest, images-manifest, lite-manifest]
     runs-on: ubuntu-latest
     steps:
       - name: Write image summary
         run: |
           {
-            echo "## Published self-host images"
+            echo "## Published self-host images (linux/amd64 + linux/arm64)"
             echo
             echo "Registry: \`${REGISTRY}/${{ github.repository }}-*\`"
             echo "Commit: \`${{ github.sha }}\`"
