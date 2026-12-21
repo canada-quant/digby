@@ -700,10 +700,10 @@ describe('SOURCE PINS — the properties no runtime assertion can make', () => {
   //
   // Pinned per agent, on the REAL source, so a future refactor that drops the
   // pump fails HERE rather than in the field.
-  const MACOS_API = SRC('imessage-agent/src/api.ts');
-  const MACOS_INDEX = SRC('imessage-agent/src/index.ts');
-  const WIN_API = SRC('windows-agent/src/api.ts');
-  const WIN_INDEX = SRC('windows-agent/src/index.ts');
+  const MACOS_API = SRC('agents/macos/src/api.ts');
+  const MACOS_INDEX = SRC('agents/macos/src/index.ts');
+  const WIN_API = SRC('agents/windows/src/api.ts');
+  const WIN_INDEX = SRC('agents/windows/src/index.ts');
 
   it.each([
     ['macOS', MACOS_API, MACOS_INDEX],

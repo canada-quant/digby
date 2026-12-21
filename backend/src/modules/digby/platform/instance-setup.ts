@@ -815,7 +815,7 @@ export function computeInstanceSetup(env: NodeJS.ProcessEnv = process.env, enric
       help: HELP_ANCHORS.integrations,
       missing: [],
       present: [],
-      hint: 'To ship your own desktop build, point the home / update URLs in macos-app/Sources/Digby/main.swift at this instance and rebuild (macos-app/README.md); the Integrations tab and the public site hide the download links on a self-host.',
+      hint: 'To ship your own desktop build, point the home / update URLs in apps/macos/Sources/Digby/main.swift at this instance and rebuild (apps/macos/README.md); the Integrations tab and the public site hide the download links on a self-host.',
     });
   }
 

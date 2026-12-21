@@ -1192,7 +1192,7 @@ services:
     profiles: ["mcp"]
     build:
       context: .
-      dockerfile: mcp-connectors/Dockerfile
+      dockerfile: mcp/connectors/Dockerfile
     container_name: digby-mcp-connectors
     ports:
       - "127.0.0.1:8201:8000"
@@ -1204,7 +1204,7 @@ services:
       - MCP_DIGBY_TOKEN=${MCP_DIGBY_TOKEN:-}
       - BRIGHTDATA_MCP_URL=${BRIGHTDATA_MCP_URL:-http://brightdata-mcp:8000/mcp}
       # Self-host, never the hosted gateway: with BRIGHTDATA_MCP_URL unset the
-      # X connector fails fast instead of defaulting to Digby's own (x-mcp/src/brightdata-client.ts).
+      # X connector fails fast instead of defaulting to Digby's own (mcp/servers/x/src/brightdata-client.ts).
       - DIGBY_INSTANCE=selfhost
       - SLACK_MCP_API_KEY=${SLACK_MCP_API_KEY:-}
       - ASANA_MCP_API_KEY=${ASANA_MCP_API_KEY:-}
@@ -1249,7 +1249,7 @@ services:
   digby-mcp:
     profiles: ["mcp-platform"]
     build:
-      context: ./digby-mcp
+      context: ./mcp/digby
       dockerfile: Dockerfile
     container_name: digby-digby-mcp
     ports:
@@ -1273,7 +1273,7 @@ services:
   brightdata-mcp:
     profiles: ["mcp"]
     build:
-      context: ./mcp-gateway
+      context: ./mcp/gateway
       dockerfile: Dockerfile
     container_name: digby-brightdata-mcp
     ports:
@@ -1300,7 +1300,7 @@ services:
   browser-service:
     profiles: ["browser"]
     build:
-      context: ./browser-service
+      context: ./services/browser
       dockerfile: Dockerfile
     container_name: digby-browser-service
     environment:

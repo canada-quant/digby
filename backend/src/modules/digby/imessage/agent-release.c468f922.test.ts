@@ -87,7 +87,7 @@ import { isExportTree } from '../../../utils/export-mode';
 
 const ROOT = path.join(__dirname, '..', '..', '..', '..', '..');
 const TARBALL = path.join(ROOT, 'frontend', 'public', 'digby-imessage-agent.tar.gz');
-const SRC_DIR = path.join(ROOT, 'imessage-agent', 'src');
+const SRC_DIR = path.join(ROOT, 'agents', 'macos', 'src');
 
 /** Every `imessage-agent/src/*.ts` entry inside the committed artifact.
  *  Lazy (not a module-level call) so a missing/unreadable tarball fails the
@@ -206,7 +206,7 @@ artifactSuite('served agent artifact is a build of the CURRENT source tree (tick
     // And the SOURCE tree is at that same version — a publish that bumped the
     // artifact without the source (or vice versa) is how a release drifts.
     const diskPkg = JSON.parse(
-      fs.readFileSync(path.join(ROOT, 'imessage-agent', 'package.json'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'agents', 'macos', 'package.json'), 'utf8'),
     ) as { version: string };
     expect(diskPkg.version).toBe(AGENT_RELEASE.version);
     const diskConfig = fs.readFileSync(path.join(SRC_DIR, 'config.ts'), 'utf8');

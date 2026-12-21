@@ -1,7 +1,7 @@
 # The MCP gateway — one surface, connector options
 
 > **Status:** current as of 2026-11-24 (Stage-2 consolidation complete). This is the doc to read
-> before changing anything under `mcp-gateway/`, `mcp-connectors/`, the `*-mcp/` packages, or the
+> before changing anything under `mcp/` (`mcp/gateway/`, `mcp/connectors/`, `mcp/servers/*`, `mcp/digby/`), or the
 > MCP section of a compose file.
 
 ## What the product is
@@ -12,11 +12,11 @@ separately.
 
 **Precisely how that surface is built — read this before quoting the doc.** The topology is:
 
-- **`mcp-gateway/`** is a real HTTP gateway, and it fronts **Bright Data only**
+- **`mcp/gateway/`** is a real HTTP gateway, and it fronts **Bright Data only**
   (`auth-proxy.js` routes to exactly two upstreams: `SUPERGATEWAY_PORT` 8001
   stateless and `SUPERGATEWAY_BROWSER_PORT` 8002 stateful — see "The two mounts"
   below). It is the only MCP service a stranger's MCP client points at.
-- **`mcp-connectors/`** hosts **all six provider connectors** (`github`, `google`,
+- **`mcp/connectors/`** hosts **all six provider connectors** (`github`, `google`,
   `slack`, `asana`, `discord`, `x`) inside **one image and one process**
   (`ghcr.io/canada-quant/digby-mcp-connectors`), dialled directly by the backend
   over the compose / cluster network (`http://mcp-connectors:8000/<name>/mcp`),
@@ -30,19 +30,19 @@ one doc, and one release.
 
 | Connector option | Env key | Package (internal) | Reached how |
 |---|---|---|---|
-| GitHub | `GITHUB_MCP_API_KEY` | `github-mcp/` | backend → `mcp-connectors:8000/github/mcp` |
-| Google (Gmail/Calendar/Drive) | `GOOGLE_MCP_API_KEY` | `google-mcp/` | backend → `mcp-connectors:8000/google/mcp` |
-| Slack | `SLACK_MCP_API_KEY` | `slack-mcp/` | backend → `mcp-connectors:8000/slack/mcp` |
-| Asana | `ASANA_MCP_API_KEY` | `asana-mcp/` | backend → `mcp-connectors:8000/asana/mcp` |
-| Discord | `DISCORD_MCP_API_KEY` | `discord-mcp/` | backend → `mcp-connectors:8000/discord/mcp` |
-| X (Twitter) | `X_MCP_API_KEY` | `x-mcp/` | backend → `mcp-connectors:8000/x/mcp` |
-| Web search (Bright Data) | `MCP_DIGBY_TOKEN` | `mcp-gateway/` | **public** — the gateway itself |
+| GitHub | `GITHUB_MCP_API_KEY` | `mcp/servers/github/` | backend → `mcp-connectors:8000/github/mcp` |
+| Google (Gmail/Calendar/Drive) | `GOOGLE_MCP_API_KEY` | `mcp/servers/google/` | backend → `mcp-connectors:8000/google/mcp` |
+| Slack | `SLACK_MCP_API_KEY` | `mcp/servers/slack/` | backend → `mcp-connectors:8000/slack/mcp` |
+| Asana | `ASANA_MCP_API_KEY` | `mcp/servers/asana/` | backend → `mcp-connectors:8000/asana/mcp` |
+| Discord | `DISCORD_MCP_API_KEY` | `mcp/servers/discord/` | backend → `mcp-connectors:8000/discord/mcp` |
+| X (Twitter) | `X_MCP_API_KEY` | `mcp/servers/x/` | backend → `mcp-connectors:8000/x/mcp` |
+| Web search (Bright Data) | `MCP_DIGBY_TOKEN` | `mcp/gateway/` | **public** — the gateway itself |
 
-The `*-mcp/` directories are **implementation detail of the connector** — internal
-packages compiled into `mcp-connectors/Dockerfile`. They are not separate products
+The `mcp/servers/*` directories are **implementation detail of the connector** — internal
+packages compiled into `mcp/connectors/Dockerfile`. They are not separate products
 or standalone container images.
 
-## One process for the six connectors: `mcp-connectors/`
+## One process for the six connectors: `mcp/connectors/`
 
 The six connector packages are the same stack: a small Express server on the
 MCP SDK. **None of them holds a provider credential of its own.** The user's
@@ -53,7 +53,7 @@ Measured locally with all six enabled: **one host process ≈ 216 MB RSS against
 588 MB for six standalone processes**, before counting the second process (the
 auth proxy) inside the standalone Google image.
 
-`mcp-connectors/` runs them in one process:
+`mcp/connectors/` runs them in one process:
 
 | Request | Goes to |
 |---|---|
@@ -69,18 +69,18 @@ auth proxy) inside the standalone Google image.
   Google's never did (its standalone image runs `auth-proxy.ts` in front), so
   the host applies the same check to Google, fail closed: `X-API-Key` or
   `Authorization: Bearer`, and no start without `GOOGLE_MCP_API_KEY`.
-- **How it's built:** each connector's routes live in `<name>-mcp/src/app.ts`
-  as an exported Express router. `<name>-mcp/src/server.ts` is now a thin
+- **How it's built:** each connector's routes live in `mcp/servers/<name>/src/app.ts`
+  as an exported Express router. `mcp/servers/<name>/src/server.ts` is now a thin
   standalone entry, so each per-connector image behaves exactly as before.
-  `mcp-connectors/Dockerfile` (built from the repository root) compiles each
+  `mcp/connectors/Dockerfile` (built from the repository root) compiles each
   package with its own lockfile and ships one production `node_modules`.
-  `mcp-connectors/src/deps.test.ts` keeps that in step with every connector's
+  `mcp/connectors/src/deps.test.ts` keeps that in step with every connector's
   dependency ranges.
 - **Tests:**
-  - `mcp-connectors/src/*.test.ts`: routing, legacy hostnames, Google's key
+  - `mcp/connectors/src/*.test.ts`: routing, legacy hostnames, Google's key
     check, and every real connector's `tools/list` through the host (CI job
     `mcp-connectors · build + tests`);
-  - `mcp-connectors/smoke.sh`: the same against the built image
+  - `mcp/connectors/smoke.sh`: the same against the built image
     (`own-images.yml`).
 
 **Consolidation history (completed 2026-11-24):**
@@ -125,7 +125,7 @@ why the six keyed connectors stay bound to all interfaces inside the VPC.
 
 ### The one exception, and why it is separate
 
-`digby-mcp/` re-exports the **hosted** Digby platform REST API as MCP tools, so
+`mcp/digby/` re-exports the **hosted** Digby platform REST API as MCP tools, so
 an external agent can drive a Digby account as a specific user. It is a
 different kind of thing from a connector:
 
@@ -204,7 +204,7 @@ probe deliberately does not count it as a leak.
 
 ## The two mounts (why there are two supergateways)
 
-`mcp-gateway/entrypoint.sh` runs **two** supergateways behind the one auth
+`mcp/gateway/entrypoint.sh` runs **two** supergateways behind the one auth
 proxy, and this is intentional (ticket `5f69fdc4`):
 
 - `/mcp` → stateless. Serves search/scrape and the `x-mcp` reads. A stateless
@@ -215,7 +215,7 @@ proxy, and this is intentional (ticket `5f69fdc4`):
   "Ref e12 not found").
 
 They cannot be merged: a stateful gateway answers a session-less POST with
-`400 No valid session ID provided`, and `x-mcp/src/brightdata-client.ts` posts
+`400 No valid session ID provided`, and `mcp/servers/x/src/brightdata-client.ts` posts
 session-less to `/mcp` by design. Merging would `400` every X read.
 
 ## Images
@@ -234,10 +234,10 @@ loopback binding (prod) decide that, and both are tested.
 
 | Path | Role |
 |---|---|
-| `mcp-gateway/` | the gateway: `auth-proxy.js` (key gate + routing), `entrypoint.sh` (two supergateways + supervision), `Dockerfile` |
-| `mcp-connectors/` | the unified connector host (`Dockerfile`, `src/host.ts`, `src/server.ts`, `smoke.sh`) |
-| `github-mcp/`, `google-mcp/`, `slack-mcp/`, `asana-mcp/`, `discord-mcp/`, `x-mcp/` | connector packages compiled into `mcp-connectors` (internal) |
-| `digby-mcp/` | hosted platform API re-export (own profile; loopback in prod) |
+| `mcp/gateway/` | the gateway: `auth-proxy.js` (key gate + routing), `entrypoint.sh` (two supergateways + supervision), `Dockerfile` |
+| `mcp/connectors/` | the unified connector host (`Dockerfile`, `src/host.ts`, `src/server.ts`, `smoke.sh`) |
+| `mcp/servers/{github,google,slack,asana,discord,x}/` | connector packages compiled into `mcp-connectors` (internal) |
+| `mcp/digby/` | hosted platform API re-export (own profile; loopback in prod) |
 | `backend/src/modules/digby/mcp-session.ts` | the backend's gateway client (sessions, re-init on `404`) |
 | `backend/scripts/mcp-surface.test.ts` | the listener/auth regression suite |
 | `scripts/mcp/probe-public-mcp-surface.sh` | the anonymous denial probe |

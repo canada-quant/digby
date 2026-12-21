@@ -396,7 +396,7 @@ not from you. Digby's answer goes out from your Mac as you, after your
 "Direct messages" approval rule.
 
 This needs a Mac agent release that includes the inbound forwarder
-(`imessage-agent/src/inbound.ts`). Older agents keep working and forward
+(`agents/macos/src/inbound.ts`). Older agents keep working and forward
 nothing.
 
 ## Environment variables

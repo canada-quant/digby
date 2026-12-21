@@ -92,8 +92,8 @@ function loadAgentModule(relPath: string, deps: Record<string, unknown> = {}): a
 }
 
 // The PRODUCTION Windows-agent modules — the ones that carry the fix.
-const RFB_CLIENT = loadAgentModule('windows-agent/src/rfb-client.ts');
-const RELAY_RFB = loadAgentModule('windows-agent/src/relay-rfb.ts', {
+const RFB_CLIENT = loadAgentModule('agents/windows/src/rfb-client.ts');
+const RELAY_RFB = loadAgentModule('agents/windows/src/relay-rfb.ts', {
   './rfb-client': RFB_CLIENT,
 });
 
@@ -766,7 +766,7 @@ describe('B2 — a real RFB server’s bytes reach the operator decoder', () => 
 // ── B2b: the PRODUCTION pump actually drives it ────────────────────────────
 
 describe('B2b — the production pump has a real caller (the exact thing that was missing)', () => {
-  const INDEX_SRC = SRC('windows-agent/src/index.ts');
+  const INDEX_SRC = SRC('agents/windows/src/index.ts');
 
   it('queueRelayFrame is called from production code, not only defined', () => {
     // THE BLOCKING FINDING, PINNED AS A SHAPE. Before this fix a grep for
@@ -905,7 +905,7 @@ describe('D1 — the carrier keeps asking for frames (RFC 6143 §7.5.1)', () => 
 });
 
 describe('D2 — the carrier start is guarded SYNCHRONOUSLY (no thundering herd)', () => {
-  const INDEX = SRC('windows-agent/src/index.ts');
+  const INDEX = SRC('agents/windows/src/index.ts');
 
   it('sets an in-flight flag BEFORE the first await', () => {
     // ── THE DEFECT THIS PINS ───────────────────────────────────────────────
@@ -951,8 +951,8 @@ describe('D2 — the carrier start is guarded SYNCHRONOUSLY (no thundering herd)
 // ── D3: the new config is documented, and the defaults match the code ──────
 
 describe('D3 — DIGBY_RFB_HOST / DIGBY_RFB_PORT are documented and truthful', () => {
-  const README = SRC('windows-agent/README.md');
-  const INDEX = SRC('windows-agent/src/index.ts');
+  const README = SRC('agents/windows/README.md');
+  const INDEX = SRC('agents/windows/src/index.ts');
 
   it('the README documents both env vars with the port the code actually uses', () => {
     // The carrier introduced two env vars. Undocumented config is a defect of
@@ -979,7 +979,7 @@ describe('D3 — DIGBY_RFB_HOST / DIGBY_RFB_PORT are documented and truthful', (
 // ── D3b: the documented ENCODING LIST matches what the code actually does ───
 
 describe('D3b — the README documents the encodings the code really decodes', () => {
-  const README = SRC('windows-agent/README.md');
+  const README = SRC('agents/windows/README.md');
   const UNATTENDED = SRC('docs/UNATTENDED_DEVICES.md');
   const VIEWER = SRC('backend/src/modules/digby/imessage/relay-operator-viewer.ts');
 

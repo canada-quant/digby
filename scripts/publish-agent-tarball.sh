@@ -17,13 +17,13 @@
 # What it changes (git add these together — never one without the other):
 #   frontend/public/digby-imessage-agent.tar.gz       the artifact agents download
 #   backend/src/modules/digby/imessage/agent-release.ts   the manifest (version+sha256)
-#   imessage-agent/src/config.ts                      AGENT_VERSION (must equal the manifest)
-#   imessage-agent/package.json                       version (must equal the manifest)
+#   agents/macos/src/config.ts                        AGENT_VERSION (must equal the manifest)
+#   agents/macos/package.json                         version (must equal the manifest)
 #
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-AGENT="$ROOT/imessage-agent"
+AGENT="$ROOT/agents/macos"
 TARBALL="$ROOT/frontend/public/digby-imessage-agent.tar.gz"
 MANIFEST="$ROOT/backend/src/modules/digby/imessage/agent-release.ts"
 
@@ -77,7 +77,7 @@ fi
 LOCK_CHECK="$(tar -xzOf "$TARBALL" imessage-agent/package-lock.json | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const l=JSON.parse(s);console.log(l.version+' '+l.packages[''].version)})")"
 if [[ "$LOCK_CHECK" != "$VERSION $VERSION" ]]; then
   echo "✗ tarball package-lock.json versions are [$LOCK_CHECK], expected [$VERSION $VERSION]." >&2
-  echo "  Bump imessage-agent/package-lock.json (both the root \"version\" and" >&2
+  echo "  Bump agents/macos/package-lock.json (both the root \"version\" and" >&2
   echo "  packages[\"\"].version) alongside package.json — the lock ships in the tarball." >&2
   exit 1
 fi
@@ -140,4 +140,4 @@ echo "✓ Published agent $VERSION (tarball + manifest, verified consistent)."
 echo "  Review + commit TOGETHER:"
 echo "    git add frontend/public/digby-imessage-agent.tar.gz \\"
 echo "        backend/src/modules/digby/imessage/agent-release.ts \\"
-echo "        imessage-agent/src/config.ts imessage-agent/package.json"
+echo "        agents/macos/src/config.ts agents/macos/package.json"

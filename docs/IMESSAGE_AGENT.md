@@ -49,7 +49,7 @@ Computer-use wire vocabulary (`backend/src/modules/digby/computer-agent/`): the 
 - macOS resolves a **LEFT mouse-down carrying the Control flag as a SECONDARY (right) click**. A latched Control therefore turns every left-click into a context menu (the report: Discord's channel list opening Mark As Read / Add to Favorites / Invite / Pin / Copy Link / Mute instead of selecting the channel), and turns a Dock click into the Dock's own menu instead of activating the app (the report's "cannot re-front").
 - A chord posted as **flag bits on a single keydown**, with no modifier-key transition, is not a chord to the target app: apps that key off `modifierKeyDown` (Discord included) see a bare `k`, and whatever owns the global handler eats it — Finder (the report's "Cmd+K goes to Finder").
 
-Since 0.9.16: `click` calls `clearModifiers()` (every modifier key-UP) **before** the move+click; `key` posts a real modifier-key **DOWN** before the char and **UP** after it, released in **reverse** press order, then sweeps clean again so the next action starts from a known state. The flags read back *before* the sweep ride out on every result as `clearedModifiers` — device-side proof that an event was corrupted, without a trace. Shift is deliberately **not** in the pre-click sweep (shift-click selection must survive). Modifier keycodes now come from one unit-tested source (`computer-keymap.ts` → `modifierKeyTableJson()`/`ALL_MODIFIER_KEYCODES`), not hand-typed literals in the JXA runner. Regression replay: `imessage-agent/test/computer-input-focus.746c4d4f.test.mjs`.
+Since 0.9.16: `click` calls `clearModifiers()` (every modifier key-UP) **before** the move+click; `key` posts a real modifier-key **DOWN** before the char and **UP** after it, released in **reverse** press order, then sweeps clean again so the next action starts from a known state. The flags read back *before* the sweep ride out on every result as `clearedModifiers` — device-side proof that an event was corrupted, without a trace. Shift is deliberately **not** in the pre-click sweep (shift-click selection must survive). Modifier keycodes now come from one unit-tested source (`computer-keymap.ts` → `modifierKeyTableJson()`/`ALL_MODIFIER_KEYCODES`), not hand-typed literals in the JXA runner. Regression replay: `agents/macos/test/computer-input-focus.746c4d4f.test.mjs`.
 **Display topology + new tool-result surfaces (agent 0.6.2, 2026-09-26 — shipped in DMG 0.1.10 with agent 0.6.3 the same day; see the v0.6.3 onboarding note under Setup):** the 2026-09-25 "dead input" was NOT permissions — the tccd log showed every DigbyHelper PostEvent / ScreenCapture / Accessibility request ALLOWED. The agent captured only display index 1 (`screencapture -D 1`) and mapped clicks through `CGMainDisplayID` while focus lived on another display (lid-closed MBP with the built-in LCD still "main" + the Dell at x=1728; each macOS Screen Sharing connect/disconnect collapsed the topology to one 1920×1080 virtual display), so input landed off-camera → identical frames → the watchdog blamed input delivery. 0.6.2 captures the display that owns the FRONTMOST window (pointer, then main, as fallbacks; `displays` JXA action; PNG pixel-size verification; `DIGBY_CAPTURE_DISPLAY=main` restores the old behaviour), translates clicks through the CAPTURED display's origin, and stamps `{displayId, displayIndex, displayCount, imageWidth, imageHeight, frontmostWindowDisplayId, pointerDisplayId, hidIdleSeconds (own events excluded), remoteSession}` on every `computer_screenshot`. The backend (`computer-agent/`) forwards them into `screenshotFrame` + `browser_observation` and adds these result surfaces: `[FOCUS ON UNCAPTURED DISPLAY]` instead of a dead-input strike (`FOCUS_SPLIT_NOTICE_DISABLED`); a harness-stated diff after every action ("bytes identical / N% pixels changed / frontmost A→B / display M of K", `COMPUTER_HARNESS_DIFF_DISABLED`) + harness counters in the tool-result header; a frontmost-app change is POSITIVE input evidence ("INPUT DELIVERED"); a MULTI-LEG positive-control probe at 2 strikes before any abort (Cmd+Space then Cmd+Tab, PASS if ANY leg changes the screen; an inconclusive leg stops the probe rather than dispatching the next one blind, and a probe that never produced a compared frame pair does not spend the attempt budget; `COMPUTER_WATCHDOG_PROBE_DISABLED`; the abort copy names the real agentVersion + "the app may be on a display I am not capturing", and a PASSED probe whose note says a leg "changed nothing on this Mac" means that shortcut is remapped, not that the keyboard is dead); `[COMPUTER_TASK — BUSY]` naming the holder chat/lane after `COMPUTER_LOCK_WAIT_MS` 60 s (also `get_account_overview.pairedMac.devices[].busy`); the OWNER-PRESENCE GATE — a MACHINE-triggered run is camera-only while a human typed in the last `OWNER_PRESENCE_IDLE_SEC`=120 s or a Screen Sharing / TeamViewer session is active (`OWNER_PRESENCE_GATE_DISABLED=1`; reported on the result, never silent); settle 600 ms / 1.5 s after `open` or Spotlight-Return (`COMPUTER_SETTLE_MS` / `_LONG_MS`); a bounded `wait` tool (≤10 s, `COMPUTER_WAIT_TOOL_DISABLED`); decoded frame readability (jpeg-js, `COMPUTER_FRAME_READABILITY_DISABLED`); one corrective retry on a DSML/tool-call leak in the vision seat's final text (`COMPUTER_LEAK_RETRY_DISABLED`); the degeneration signature ignores screenshots/reads and honours modifiers (`COMPUTER_DEGENERATION_GUARD_LEGACY`). Owner steps until the new DMG: run the target Mac with ONE display, expect topology flips on Screen Sharing connect/disconnect, do not toggle TCC for this symptom; after the REAL reinstall re-grant Accessibility + Screen Recording once (tccd keys DigbyHelper by path).
 
 Plus: `IMessageAgent` Prisma model (`imessage_agents` table), chat-context injection in `digby.controller.ts`, optional env vars in `config/env.ts`.
@@ -58,8 +58,8 @@ Plus: `IMessageAgent` Prisma model (`imessage_agents` table), chat-context injec
 - `lib/api/digby.ts` → `imessageApi` + types.
 - `app/digby/account/IMessageCard.tsx` → pairing, status, read recent chats, send a message. Rendered in `IntegrationsTab.tsx`.
 
-### Agent (`imessage-agent/`)
-Node/TypeScript. `index.ts` (CLI `pair|run|status` + the command dispatch switch), `config.ts` (pairing config at `~/.config/digby-agent/config.json`), `api.ts` (outbound HTTP), `chatdb.ts` (read-only chat.db + `attributedBody` decode), `contacts.ts` (handle → name resolution via the macOS AddressBook store), `sender.ts` (AppleScript), `browser.ts` (Playwright — the 8 `browser_*` commands, v0.2.0+), `computer.ts` (CGEvent screen control — the 7 `computer_*` commands, v0.3.0+). launchd service + `install.sh`. See `imessage-agent/README.md`.
+### Agent (`agents/macos/`)
+Node/TypeScript. `index.ts` (CLI `pair|run|status` + the command dispatch switch), `config.ts` (pairing config at `~/.config/digby-agent/config.json`), `api.ts` (outbound HTTP), `chatdb.ts` (read-only chat.db + `attributedBody` decode), `contacts.ts` (handle → name resolution via the macOS AddressBook store), `sender.ts` (AppleScript), `browser.ts` (Playwright — the 8 `browser_*` commands, v0.2.0+), `computer.ts` (CGEvent screen control — the 7 `computer_*` commands, v0.3.0+). launchd service + `install.sh`. See `agents/macos/README.md`.
 
 ---
 
@@ -154,7 +154,7 @@ The installer lives at `frontend/public/install-digby-agent.sh` (served at
 ### Option B — fully local (no production needed)
 1. Run the stack locally (`docker-compose up` dev) so the backend is at
    `http://localhost:4000`. Open the frontend, sign in, generate a pairing code.
-2. `cd imessage-agent && npm install && npm run build`
+2. `cd agents/macos && npm install && npm run build`
 3. `node dist/index.js pair` → enter `http://localhost:4000/api` and the code.
 4. `node dist/index.js run` (foreground). Grant Full Disk Access to your terminal's
    node, allow Automation on first send.
@@ -175,10 +175,10 @@ curl -s -X POST https://digby.ai/api/digby/imessage/send -H "Authorization: Bear
 
 ## Native signed installer (.pkg) — zero-Terminal path
 
-For non-technical users, `macos-pkg/` builds a **signed + notarized `DigbyAgent.pkg`**
+For non-technical users, `agents/macos/pkg/` builds a **signed + notarized `DigbyAgent.pkg`**
 that bundles its own Node runtime (no prerequisites) and self-pairs via a **native
-popup** (no Terminal). Build it on a Mac (`cd macos-pkg && ./build-pkg.sh` — needs the
-Developer ID Application + Developer ID Installer certs, Team ID `Z5U9T5PUJ3`, and a
+popup** (no Terminal). Build it on a Mac (`cd agents/macos/pkg && TEAM_ID=YOUR_TEAM_ID ./build-pkg.sh` — needs the
+Developer ID Application + Developer ID Installer certs and a
 `notarytool` credential profile), then publish `frontend/public/DigbyAgent.pkg`
 together with its `DigbyAgent.pkg.json` freshness stamp (build-pkg.sh stages both
 into `frontend/public/`). The iMessage card features the .pkg download flow ONLY
@@ -186,7 +186,7 @@ while the stamp says the served pkg bundles the current agent release (405927c9
 interim, 2026-10-25) — an unstamped or stale pkg falls back to the one-line
 installer, so publish both files or neither.
 The build is macOS-only (codesign/notarytool) and can't run in CI/Linux. See
-`macos-pkg/README.md`.
+`agents/macos/pkg/README.md`.
 
 Installer identity + fleet rules: the distribution carries the title
 **"Digby iMessage Agent"** (no more nameless `Installer installed ""`), the pkg version
@@ -199,7 +199,7 @@ self-managed install instead of polling beside it.
 ## Removing an old install (cleanup)
 
 Every install shape and how to remove it (see also the component table in
-`imessage-agent/README.md`):
+`agents/macos/README.md`):
 
 - **Self-managed agent** (the one-line installer's; label `com.digby.agent`):
   `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.digby.agent.plist && rm ~/Library/LaunchAgents/com.digby.agent.plist`
@@ -224,8 +224,8 @@ model can act on an element **by a short id**, and finding the element a descrip
 refers to has its **own model seat**.
 
 **How it works.**
-- **`digby-ax`** is a small Swift helper (`macos-app/Sources/DigbyAX/main.swift`).
-  `macos-app/build-app.sh` compiles it (universal where possible), places it next to
+- **`digby-ax`** is a small Swift helper (`apps/macos/Sources/DigbyAX/main.swift`).
+  `apps/macos/build-app.sh` compiles it (universal where possible), places it next to
   the bundled agent (`Digby.app/Contents/Resources/imessage-agent/bin/digby-ax`) and
   signs it with the app's identity and the hardened runtime. It walks the frontmost
   app's focused window (`AXUIElementCreateApplication` → `AXFocusedWindow` →
@@ -240,7 +240,7 @@ refers to has its **own model seat**.
   `DIGBY_AX_MAX_ELEMENTS`, `DIGBY_AX_MAX_DEPTH`, `DIGBY_AX_MAX_VISITED`,
   `DIGBY_AX_TIMEOUT_MS`, `DIGBY_AX_MAX_TEXT`. Containers that clip (windows, scroll
   areas, web areas) hide children scrolled out of view.
-- The agent (`imessage-agent/src/computer-ax.ts`) runs the walk **in parallel** with
+- The agent (`agents/macos/src/computer-ax.ts`) runs the walk **in parallel** with
   the screenshot's other probes and projects each frame onto the returned image
   (`box`, in image pixels). Image pixels per point are `imageWidth / screenWidth`
   whatever the Retina backing scale, and the captured display's CG origin is
@@ -509,5 +509,5 @@ Group-chat sends, attachments, inbound "new message" triggers + push, chat-drive
 send-with-confirmation card, WebSocket transport for lower latency.
 
 (Shipped since v1: browser automation via Playwright — v0.2.0; computer use via
-CGEvent — v0.3.0; the Swift menu-bar app + notarized `.dmg` — `macos-app/`,
+CGEvent — v0.3.0; the Swift menu-bar app + notarized `.dmg` — `apps/macos/`,
 published at `frontend/public/Digby.dmg`.)

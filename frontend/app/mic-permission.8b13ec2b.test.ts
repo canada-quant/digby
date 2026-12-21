@@ -32,19 +32,19 @@ import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 const VOICE = readFileSync(
-  fileURLToPath(new URL('../../macos-app/Sources/Digby/VoiceMode.swift', import.meta.url)),
+  fileURLToPath(new URL('../../apps/macos/Sources/Digby/VoiceMode.swift', import.meta.url)),
   'utf8',
 );
 const MAIN = readFileSync(
-  fileURLToPath(new URL('../../macos-app/Sources/Digby/main.swift', import.meta.url)),
+  fileURLToPath(new URL('../../apps/macos/Sources/Digby/main.swift', import.meta.url)),
   'utf8',
 );
 const PLIST = readFileSync(
-  fileURLToPath(new URL('../../macos-app/Info.plist', import.meta.url)),
+  fileURLToPath(new URL('../../apps/macos/Info.plist', import.meta.url)),
   'utf8',
 );
 const BUILD_SH = readFileSync(
-  fileURLToPath(new URL('../../macos-app/build-app.sh', import.meta.url)),
+  fileURLToPath(new URL('../../apps/macos/build-app.sh', import.meta.url)),
   'utf8',
 );
 const FEED = JSON.parse(readFileSync(

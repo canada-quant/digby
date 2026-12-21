@@ -45,11 +45,11 @@ import { fileURLToPath } from 'url';
 const read = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 
-const CSPROJ = read('../../windows-shell/Digby.Shell.csproj');
-const PROGRAM = read('../../windows-shell/Program.cs');
-const BRIDGE = read('../../windows-shell/Bridge.cs');
-const UPDATE_CHECK = read('../../windows-shell/UpdateCheck.cs');
-const NSI = read('../../windows-shell/installer/digby.nsi');
+const CSPROJ = read('../../apps/windows/Digby.Shell.csproj');
+const PROGRAM = read('../../apps/windows/Program.cs');
+const BRIDGE = read('../../apps/windows/Bridge.cs');
+const UPDATE_CHECK = read('../../apps/windows/UpdateCheck.cs');
+const NSI = read('../../apps/windows/installer/digby.nsi');
 const CI = read('../../.github/workflows/windows.yml');
 const FEED = JSON.parse(read('../public/windows-latest.json')) as {
   version: string;
