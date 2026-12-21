@@ -312,7 +312,7 @@ curl -fsS http://localhost:8080/v1/responses \
 | Area | Endpoints |
 |---|---|
 | **Streaming & Runs** | `GET /api/digby/stream`, `POST /api/digby/stream/register`, `GET /api/digby/chats/:id/stream`, `POST /api/digby/agent/stop`, `POST /api/digby/chats/:id/steer` |
-| **OpenAI & A2A Gateways** | `GET /v1/models`, `POST /v1/chat/completions`, `POST /v1/responses`, `GET /.well-known/agent-card.json`, `POST /a2a` |
+| **OpenAI & A2A Gateways** | `GET /v1/models`, `POST /v1/chat/completions`, `POST/GET/DELETE /v1/responses`, `POST /v1/embeddings`, `GET /.well-known/agent-card.json`, `POST /a2a` |
 | **Chats, Branches & Memory** | `GET/POST /api/digby/chats`, `/api/digby/chats/:id/branches`, `/api/digby/projects`, `/api/digby/memory`, `/api/digby/canvases`, `/api/digby/notes` |
 | **Files & Media** | `POST /api/digby/upload`, `POST /api/digby/transcribe`, `POST /api/digby/tts`, `POST /api/digby/images/generate`, `POST /api/digby/videos/generate` |
 | **Approvals & Async Q&A** | `GET /api/digby/confirmations/pending`, `POST /api/digby/chats/:id/approvals/:approvalId`, `POST /api/digby/chats/:chatId/questions/:questionId` |
@@ -390,7 +390,7 @@ curl -fsS http://localhost:8080/api/health
 ### Security Highlights
 - **Authentication & Enterprise IAM:** Short-lived JWT access tokens + httpOnly refresh tokens with atomic single-use rotation, SAML 2.0 / OIDC SSO, SCIM 2.0 provisioning, built-in LDAPS / StartTLS directory sign-in, org-scoped RBAC, and SIEM audit export
 - **Sovereign Egress Control:** `MODEL_PROFILE=sovereign` strips hosted-vendor credentials at boot and blocks outbound inference calls to hosted model APIs
-- **Fail-Closed Agent Boundaries:** Repo-supplied `.digby/hooks.json` is disabled by default (`--trust-hooks` on CLI, `DIGBY_TRUST_PROJECT_HOOKS=1` on worker), never runs in `plan` mode, and disables worker-host HTTP callbacks when workspace `network: 'off'` isolation is active; indirect prompt-injection framing guards untrusted MCP/tool results; org DLP egress checks fail closed (`503`) on policy lookup faults
+- **Fail-Closed Agent Boundaries:** Repo-supplied `.digby/hooks.json` is disabled by default (`--trust-hooks` on CLI, `DIGBY_TRUST_PROJECT_HOOKS=1` on worker), never runs in `plan` mode, and disables worker-host HTTP callbacks when workspace `network: 'off'` isolation is active; indirect prompt-injection framing guards untrusted web, work-sync, inbound, and MCP results; org DLP input/egress checks cover chat, `/v1/*`, `/a2a`, inbound replies, and realtime voice and fail closed (`503`) on policy lookup faults
 - **Input & Data Protection:** Zod validation across routes, Prisma ORM parameterized queries, Helmet security headers, Redis-backed O(1) rate limiting & login lockout, SSRF-guarded outbound HTTP (`assertUserMcpUrl` + `guardedLookup`), and AES-256-GCM encryption at rest for OAuth tokens and endpoint credentials
 - **Network & Sandbox Isolation:** Caddy terminates TLS as the sole public port; coding containers talk to Docker only through a filtering `docker-socket-proxy`; MCP gateway auth fails closed; `digby-mcp` binds to `127.0.0.1:8206` only with per-caller rate limits
 - **Self-Host Isolation Boundary:** `DIGBY_INSTANCE=selfhost` prevents autonomous maintenance loops from targeting external repositories or infrastructure
