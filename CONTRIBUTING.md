@@ -162,4 +162,4 @@ grant that.
 ## Code of conduct
 
 Participation is governed by the [Contributor Covenant](./CODE_OF_CONDUCT.md).
-Report unacceptable behaviour to `conduct@canaquantlabs.com`.
+Report unacceptable behaviour to `conduct@canadaquantlabs.com`.
