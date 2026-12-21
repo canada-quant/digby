@@ -286,4 +286,35 @@ describe('root /v1 OpenAI Gateway — /v1/responses, real usage, incremental str
     expect(((await unavailable.json()) as any).error.code).toBe('dlp_unavailable');
     expect(mockRunChatAgentTurn).not.toHaveBeenCalled();
   });
+
+  it('attaches inline base64 images cleanly without falsely claiming the endpoint is text-only', async () => {
+    const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    mockRunChatAgentTurn.mockImplementationOnce(async (args: any) => {
+      expect(args.attachments).toHaveLength(1);
+      expect(args.attachments[0].mimeType).toBe('image/png');
+      expect(args.message).toContain('[inline image attached]');
+      expect(args.message).not.toContain('endpoint accepts text only');
+      expect(args.message).toContain('send an inline base64 data URI');
+      args.send('chunk', { content: 'Saw the PNG.' });
+    });
+
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer dgt_write', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'digby',
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Describe these images.' },
+            { type: 'image_url', image_url: { url: dataUrl } },
+            { type: 'image_url', image_url: { url: 'https://example.com/remote.png' } },
+          ],
+        }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body: any = await res.json();
+    expect(body.choices[0].message.content).toBe('Saw the PNG.');
+  });
 });

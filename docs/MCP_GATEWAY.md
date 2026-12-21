@@ -85,7 +85,7 @@ auth proxy) inside the standalone Google image.
 
 **Consolidation history (completed 2026-11-24):**
 
-1. **Stage 1:** added `mcp-connectors/`, its CI and smoke test, and the
+1. **Stage 1:** added `mcp/connectors/`, its CI and smoke test, and the
    `publish-images.yml` entry; published `digby-mcp-connectors` alongside the
    six legacy images.
 2. **Stage 2 (complete):**
