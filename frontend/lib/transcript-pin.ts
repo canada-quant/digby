@@ -32,15 +32,21 @@
 export const NEAR_BOTTOM_PX = 80;
 /** How long after the last upward user move a near-bottom landing may NOT re-pin. */
 export const UP_GESTURE_WINDOW_MS = 400;
+/** How long after a programmatic scrollTo trailing native scroll events must not unpin. */
+export const PROGRAMMATIC_SCROLL_WINDOW_MS = 180;
 /** dist ≤ this counts as "at the bottom" (fractional-scroll noise). */
 const AT_BOTTOM_EPSILON_PX = 1;
 
 export interface TranscriptPinState {
   pinned: boolean;
-  /** scrollTop seen at the previous scroll event. */
+  /** Clamped scrollTop seen at the previous scroll event. */
   lastTop: number;
   /** Timestamp (ms) until which near-bottom landings must not re-pin. */
   upGestureUntil: number;
+  /** Optional viewport height seen at the previous scroll event (resize immunity: keyboard / split view). */
+  lastClientHeight?: number;
+  /** Optional timestamp (ms) until which trailing scroll events came from our own programmatic scrollTo. */
+  programmaticUntil?: number;
 }
 
 export interface TranscriptScrollSample {
@@ -58,13 +64,37 @@ export interface TranscriptPinDecision {
 }
 
 export function initialTranscriptPinState(pinned = true): TranscriptPinState {
-  return { pinned, lastTop: 0, upGestureUntil: 0 };
+  return { pinned, lastTop: 0, upGestureUntil: 0, programmaticUntil: 0 };
+}
+
+/** Sync pin state after a programmatic scrollTo so trailing native scroll events never read as a user scroll-up. */
+export function markProgrammaticScroll(
+  state: TranscriptPinState,
+  targetTop: number,
+  now: number,
+  opts?: { pinned?: boolean; clientHeight?: number },
+): TranscriptPinState {
+  return {
+    pinned: opts?.pinned ?? state.pinned,
+    lastTop: Math.max(0, targetTop),
+    upGestureUntil: opts?.pinned ? 0 : state.upGestureUntil,
+    ...(opts?.clientHeight !== undefined ? { lastClientHeight: opts.clientHeight } : state.lastClientHeight !== undefined ? { lastClientHeight: state.lastClientHeight } : {}),
+    programmaticUntil: now + PROGRAMMATIC_SCROLL_WINDOW_MS,
+  };
 }
 
 export function decideTranscriptPin(state: TranscriptPinState, s: TranscriptScrollSample): TranscriptPinDecision {
-  const dist = s.scrollHeight - s.scrollTop - s.clientHeight;
-  const atBottom = dist <= AT_BOTTOM_EPSILON_PX;
-  const movedUp = s.scrollTop < state.lastTop - 1;
+  // Clamp against elastic rubber-band overscroll on macOS WKWebView & iOS Safari
+  // (where scrollTop bounces < 0 at the top or > maxScroll at the bottom and then
+  // rebounds — an unclamped rebound looked like an upward user scroll and unpinned).
+  const maxScroll = Math.max(0, s.scrollHeight - s.clientHeight);
+  const effectiveTop = Math.max(0, Math.min(s.scrollTop, maxScroll));
+  const dist = maxScroll - effectiveTop;
+  const nonScrollable = maxScroll <= AT_BOTTOM_EPSILON_PX;
+  const atBottom = nonScrollable || dist <= AT_BOTTOM_EPSILON_PX;
+  const viewportResized = state.lastClientHeight !== undefined && Math.abs(s.clientHeight - state.lastClientHeight) > 2;
+  const inProgrammatic = state.programmaticUntil !== undefined && s.now < state.programmaticUntil;
+  const movedUp = !viewportResized && !inProgrammatic && effectiveTop < state.lastTop - 1;
   const inUpGesture = s.now < state.upGestureUntil;
 
   let pinned = state.pinned;
@@ -74,12 +104,56 @@ export function decideTranscriptPin(state: TranscriptPinState, s: TranscriptScro
   } else if (movedUp) {
     pinned = false;
     upGestureUntil = s.now + UP_GESTURE_WINDOW_MS;
-  } else if (dist < NEAR_BOTTOM_PX && !inUpGesture) {
+  } else if (dist < NEAR_BOTTOM_PX && !inUpGesture && !viewportResized && !inProgrammatic) {
     pinned = true;
   }
   return {
-    next: { pinned, lastTop: s.scrollTop, upGestureUntil },
-    showJump: !pinned,
+    next: {
+      pinned,
+      lastTop: effectiveTop,
+      upGestureUntil,
+      lastClientHeight: s.clientHeight,
+      programmaticUntil: inProgrammatic ? state.programmaticUntil : 0,
+    },
+    showJump: !nonScrollable && !pinned,
+  };
+}
+
+/**
+ * Explicit user upward-scroll intent (wheel up, upward touch drag, PageUp /
+ * ArrowUp / Home key). Immediately clears any active `programmaticUntil`
+ * window and unpins when the scroller overflows so rapid streaming chunks
+ * (~50 ms apart) never swallow a reader's upward scroll inside
+ * `PROGRAMMATIC_SCROLL_WINDOW_MS`.
+ */
+export function unpinOnUserUpwardIntent(
+  state: TranscriptPinState,
+  s: TranscriptScrollSample,
+): TranscriptPinDecision {
+  const maxScroll = Math.max(0, s.scrollHeight - s.clientHeight);
+  const nonScrollable = maxScroll <= AT_BOTTOM_EPSILON_PX;
+  const effectiveTop = Math.max(0, Math.min(s.scrollTop, maxScroll));
+  if (nonScrollable) {
+    return {
+      next: {
+        ...state,
+        pinned: true,
+        lastTop: effectiveTop,
+        lastClientHeight: s.clientHeight,
+        programmaticUntil: 0,
+      },
+      showJump: false,
+    };
+  }
+  return {
+    next: {
+      pinned: false,
+      lastTop: effectiveTop,
+      upGestureUntil: s.now + UP_GESTURE_WINDOW_MS,
+      lastClientHeight: s.clientHeight,
+      programmaticUntil: 0,
+    },
+    showJump: true,
   };
 }
 
@@ -123,4 +197,213 @@ export function followTarget(s: { scrollHeight: number; clientHeight: number }, 
   const start = Math.max(anchor.top, anchor.top + anchor.height - TURN_ANCHOR_MAX_QUESTION_PX);
   const stop = Math.max(0, start - TURN_ANCHOR_GAP_PX);
   return stop < bottom ? { top: stop, capped: true } : { top: bottom, capped: false };
+}
+
+// ─── Consolidated turn-anchor hardening (transform-free, gesture-gated, per-turn) ──
+
+/** How long after an explicit downward user scroll gesture a near-bottom landing may release the turn anchor. */
+export const USER_DOWN_GESTURE_WINDOW_MS = 600;
+
+/**
+ * Extract the active CSS vertical translation (`translateY` in px) from a
+ * `getComputedStyle(el).transform` string (`matrix(...)` / `matrix3d(...)`).
+ * Pure so unit tests pin both 2D and 3D matrices.
+ */
+export function parseCssTranslateY(transform: string | null | undefined): number {
+  if (!transform || transform === 'none') return 0;
+  const m2d = /^matrix\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^)]+)\)$/.exec(transform.trim());
+  if (m2d) {
+    const ty = Number.parseFloat(m2d[1]);
+    return Number.isFinite(ty) ? ty : 0;
+  }
+  const m3d = /^matrix3d\(([^)]+)\)$/.exec(transform.trim());
+  if (m3d) {
+    const parts = m3d[1].split(',');
+    if (parts.length === 16) {
+      const ty = Number.parseFloat(parts[13]);
+      return Number.isFinite(ty) ? ty : 0;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Transform-free measurement of `row`'s box in `scroller` content coordinates.
+ * Subtracting the element's active CSS `translateY` prevents entrance animations
+ * (e.g. `.dg-rise` `translateY(8px) → none`) from shifting `anchor.top` downward
+ * while mounting and then dropping `capTop` beneath `scrollTop` 420ms later.
+ */
+export function readLayoutOffset(
+  scroller: Pick<HTMLElement, 'getBoundingClientRect' | 'scrollTop'>,
+  row: HTMLElement,
+): { top: number; height: number } {
+  const sr = scroller.getBoundingClientRect();
+  const rr = row.getBoundingClientRect();
+  let translateY = 0;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    try {
+      translateY = parseCssTranslateY(window.getComputedStyle(row).transform);
+    } catch {
+      translateY = 0;
+    }
+  }
+  const height = row.offsetHeight > 0 ? row.offsetHeight : rr.height;
+  return {
+    top: Math.max(0, rr.top - translateY - sr.top + scroller.scrollTop),
+    height,
+  };
+}
+
+/** Identity of a turn whose anchor the reader explicitly released (Jump to latest or scrolling down to bottom). */
+export interface TurnAnchorRelease {
+  key: string;
+  /** Row index returned by `turnAnchorIndex` when released. */
+  index: number;
+  /** True when `key` was an optimistic local echo (`tmp-*` / `live-run` / `pending-*`) that will swap to a persisted id. */
+  isTemp: boolean;
+}
+
+export function isTempTurnKey(key: string | null | undefined): boolean {
+  if (!key) return false;
+  return key === 'live-run' || key === '__live__' || key.startsWith('tmp-') || key.startsWith('a-') || key.startsWith('pending-') || key.startsWith('optimistic-') || key.startsWith('steer-');
+}
+
+/**
+ * Whether `current` belongs to the SAME turn that the reader explicitly released.
+ *  - Same key ⇒ still released.
+ *  - Optimistic echo (`tmp-*` / `live-run`) swapped to its persisted row at the
+ *    SAME anchor index ⇒ still released (no sudden re-cap on `complete`).
+ *  - A later turn (new user send, background continuation, spawned-child post,
+ *    or autonomous wake at a higher anchor index or distinct persisted key) ⇒
+ *    NOT released, so the new long response automatically anchors at its top.
+ */
+export function isTurnAnchorReleased(
+  released: TurnAnchorRelease | null,
+  current: { key: string; index: number } | null,
+): boolean {
+  if (!released || !current) return false;
+  if (current.key === released.key) return true;
+  if (released.isTemp && current.index === released.index) return true;
+  return false;
+}
+
+/**
+ * Whether an already-parked capped turn should stay parked while new content
+ * arrives below the fold.
+ *  - Same turn (including `tmp-*` → persisted UUID swap) ⇒ hold parked.
+ *  - A later standalone assistant/background/child post while the reader is
+ *    still reading the previous capped turn ⇒ hold parked so background posts
+ *    never yank the reader away mid-read (the Jump pill updates instead).
+ *  - A brand-new user turn (`role === 'user'` with a new key/index) ⇒ advance
+ *    so the reader immediately sees their new question & reply from Line 1.
+ */
+export function shouldHoldCappedTurnAnchor(
+  parked: TurnAnchorRelease | null,
+  current: { key: string; index: number; role: string } | null,
+): boolean {
+  if (!parked || !current) return false;
+  if (isTurnAnchorReleased(parked, current)) return true;
+  return current.role !== 'user';
+}
+
+/**
+ * True ONLY when a `pointerdown` lands on the scroller's own scrollbar gutter
+ * or trailing overlay-scrollbar edge — never when clicking buttons, links,
+ * disclosures, or selecting text inside transcript rows.
+ */
+export function isScrollbarPointerDown(e: {
+  target: EventTarget | null;
+  currentTarget: HTMLElement;
+  clientX: number;
+}): boolean {
+  const el = e.currentTarget;
+  if (e.target !== el) return false;
+  const rect = el.getBoundingClientRect();
+  const gutter = rect.width - el.clientWidth;
+  if (gutter > 0) return e.clientX >= rect.left + el.clientWidth;
+  return rect.right - e.clientX <= 18;
+}
+
+export interface CappedTurnScrollInput {
+  pinDecision: TranscriptPinDecision;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  /** Active turn-anchor stop line, or null when uncapped. */
+  capTop: number | null;
+  now: number;
+  programmaticUntil: number;
+  /** Timestamp (ms) until which a downward scroll is known to be an explicit user gesture. */
+  downGestureUntil: number;
+}
+
+export interface CappedTurnScrollOutcome {
+  pinned: boolean;
+  showJump: boolean;
+  /** True ONLY when the reader explicitly scrolled down past the cap to the live bottom. */
+  releaseAnchor: boolean;
+}
+
+/**
+ * Resolve the turn-anchor cap on a scroll event.
+ *
+ * Unlike the older unconditional `clampedTop > capTop + 2 ⇒ releaseTurnAnchor()`,
+ * layout shifts, entrance animations settling, thinking-block collapses, and
+ * trailing programmatic scrolls NEVER silently revoke the turn anchor. Only an
+ * explicit user downward gesture (`now < downGestureUntil`, outside
+ * `programmaticUntil`) that reaches near the bottom opts the turn into full
+ * tail-follow; scrolling partway into the reply parks the reader in place.
+ */
+export function decideCappedTurnScroll(input: CappedTurnScrollInput): CappedTurnScrollOutcome {
+  const { pinDecision, scrollTop, scrollHeight, clientHeight, capTop, now, programmaticUntil, downGestureUntil } = input;
+  if (capTop == null) {
+    return { pinned: pinDecision.next.pinned, showJump: pinDecision.showJump, releaseAnchor: false };
+  }
+  const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  const clampedTop = Math.max(0, Math.min(scrollTop, maxScroll));
+  const dist = maxScroll - clampedTop;
+  const inProgrammatic = now < programmaticUntil;
+  const inDownGesture = now < downGestureUntil;
+
+  if (clampedTop > capTop + 2) {
+    if (!inProgrammatic && inDownGesture) {
+      if (pinDecision.next.pinned && dist < NEAR_BOTTOM_PX) {
+        return { pinned: true, showJump: false, releaseAnchor: true };
+      }
+      return { pinned: false, showJump: dist > NEAR_BOTTOM_PX, releaseAnchor: false };
+    }
+    // Non-user drift (animation settle, height shift, trailing programmatic event):
+    // preserve the turn anchor instead of revoking it and yanking to the bottom.
+    return { pinned: pinDecision.next.pinned, showJump: dist > NEAR_BOTTOM_PX, releaseAnchor: false };
+  }
+
+  if (pinDecision.next.pinned) {
+    return { pinned: true, showJump: dist > NEAR_BOTTOM_PX, releaseAnchor: false };
+  }
+  return { pinned: false, showJump: true, releaseAnchor: false };
+}
+
+/**
+ * Self-collapsing bottom spacer height (px) that stages a freshly sent turn in
+ * a multi-turn conversation at the top of the viewport immediately on send,
+ * shrinking 1:1 as the response streams so Line 1 never crawls upward across
+ * the screen, and vanishing (`0px`) once the turn fills the viewport.
+ */
+export function turnStageSpacerHeight(s: {
+  clientHeight: number;
+  anchorTop: number;
+  /** Optional anchor row height so tall pasted prompts stage to the exact `followTarget` stop line. */
+  anchorHeight?: number;
+  /** Content height EXCLUDING the spacer itself. */
+  contentHeightWithoutSpacer: number;
+  /** True only for a freshly sent/staged turn; false on historic chat opens. */
+  active: boolean;
+}): number {
+  if (!s.active || s.clientHeight <= 0) return 0;
+  const anchorHeight = s.anchorHeight ?? 0;
+  const start = Math.max(s.anchorTop, s.anchorTop + anchorHeight - TURN_ANCHOR_MAX_QUESTION_PX);
+  // First turn (or already near the top of the scroller): no spacer needed.
+  if (start <= TURN_ANCHOR_GAP_PX + 24) return 0;
+  const turnTail = Math.max(0, s.contentHeightWithoutSpacer - start);
+  return Math.max(0, Math.round(s.clientHeight - TURN_ANCHOR_GAP_PX - turnTail));
 }

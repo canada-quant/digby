@@ -27,6 +27,11 @@ import {
   Text,
   TextInput,
   View,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
 import * as ExpoImagePicker from 'expo-image-picker';
@@ -45,6 +50,22 @@ import type { SseEvent, StreamHandle, ReportReason } from '@digby/api';
 import { translate, useT } from '../../lib/i18n';
 import { useTheme } from '../../lib/theme';
 import { takePendingSend } from '../../lib/pending-send';
+import {
+  decideCappedTurnScroll,
+  decideTranscriptPin,
+  followsContentGrowth,
+  followTarget,
+  initialTranscriptPinState,
+  isTempTurnKey,
+  isTurnAnchorReleased,
+  markProgrammaticScroll,
+  NEAR_BOTTOM_PX,
+  shouldHoldCappedTurnAnchor,
+  turnAnchorIndex,
+  USER_DOWN_GESTURE_WINDOW_MS,
+  type TranscriptPinState,
+  type TurnAnchorRelease,
+} from '../../lib/transcript-pin';
 
 /** Support contact (guideline 1.2/1.4 — reviewer-reachable contact surface). */
 const SUPPORT_EMAIL = 'digby@digby.ai';
@@ -103,6 +124,20 @@ export default function ChatDetail() {
 
   const streamRef = useRef<StreamHandle | null>(null);
   const listRef = useRef<FlatList<ChatRow>>(null);
+  const rowsRef = useRef<ChatRow[]>([]);
+  rowsRef.current = rows ?? [];
+  const pinRef = useRef<TranscriptPinState>(initialTranscriptPinState(true));
+  const [showJumpToEnd, setShowJumpToEnd] = useState(false);
+  const lastContentHeightRef = useRef(0);
+  const lastLayoutHeightRef = useRef(0);
+  const userDraggingRef = useRef(false);
+  const dragStartTopRef = useRef(0);
+  const downGestureUntilRef = useRef(0);
+  const cellLayoutsRef = useRef<Map<string, { top: number; height: number }>>(new Map());
+  const capTopRef = useRef<number | null>(null);
+  const capAnchorRef = useRef<TurnAnchorRelease | null>(null);
+  const capReleaseRef = useRef<TurnAnchorRelease | null>(null);
+  const followRafRef = useRef<number | null>(null);
   // True while a live run is expected on this screen (set on send, cleared on
   // terminal/background) — gates the foreground RE-ATTACH: no run → no attach.
   const chatRunActiveRef = useRef(false);
@@ -141,6 +176,10 @@ export default function ChatDetail() {
     })();
     return () => {
       cancelled = true;
+      if (followRafRef.current !== null) {
+        cancelAnimationFrame(followRafRef.current);
+        followRafRef.current = null;
+      }
       streamRef.current?.dispose();
     };
   }, [crossChats, id]);
@@ -278,6 +317,14 @@ export default function ChatDetail() {
         return;
       }
     }
+
+    // Reset turn-anchor & pin state for the new user turn.
+    pinRef.current = initialTranscriptPinState(true);
+    capTopRef.current = null;
+    capAnchorRef.current = null;
+    capReleaseRef.current = null;
+    downGestureUntilRef.current = 0;
+    setShowJumpToEnd(false);
 
     // 2. Render the user row immediately (optimistic).
     setRows((prev) => [
@@ -465,6 +512,175 @@ export default function ChatDetail() {
     }
   }, [t, tc]);
 
+  const readMobileTurnAnchor = useCallback((): {
+    key: string;
+    role: string;
+    top: number;
+    height: number;
+    index: number;
+  } | null => {
+    const list = rowsRef.current;
+    const i = turnAnchorIndex(list.map((r) => r.role));
+    if (i < 0) return null;
+    const row = list[i];
+    const box = cellLayoutsRef.current.get(row.key);
+    if (!box) return null;
+    return { key: row.messageId || row.key, role: row.role, top: box.top, height: box.height, index: i };
+  }, []);
+
+  const releaseMobileTurnAnchor = useCallback(() => {
+    const a = readMobileTurnAnchor();
+    capReleaseRef.current = a ? { key: a.key, index: a.index, isTemp: isTempTurnKey(a.key) } : null;
+    capTopRef.current = null;
+    capAnchorRef.current = null;
+  }, [readMobileTurnAnchor]);
+
+  const scheduleFollow = useCallback(() => {
+    if (followRafRef.current !== null) return;
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null;
+      if (AppState.currentState !== 'active' || userDraggingRef.current || !followsContentGrowth(pinRef.current)) {
+        return;
+      }
+      const contentH = lastContentHeightRef.current;
+      const layoutH = lastLayoutHeightRef.current;
+      if (layoutH <= 0 || contentH - layoutH <= 1) return;
+      const maxOffset = contentH - layoutH;
+      const anchor = readMobileTurnAnchor();
+      const released = isTurnAnchorReleased(capReleaseRef.current, anchor);
+      if (!released && capReleaseRef.current && anchor) capReleaseRef.current = null;
+      if (capTopRef.current != null && !released && shouldHoldCappedTurnAnchor(capAnchorRef.current, anchor)) {
+        setShowJumpToEnd(maxOffset - pinRef.current.lastTop > NEAR_BOTTOM_PX);
+        return;
+      }
+      const useAnchor = anchor && !released ? anchor : null;
+      const t = followTarget({ scrollHeight: contentH, clientHeight: layoutH }, useAnchor);
+      capTopRef.current = t.capped ? t.top : null;
+      capAnchorRef.current =
+        t.capped && anchor ? { key: anchor.key, index: anchor.index, isTemp: isTempTurnKey(anchor.key) } : null;
+      if (t.top > pinRef.current.lastTop + 1) {
+        pinRef.current = markProgrammaticScroll(pinRef.current, t.top, Date.now(), {
+          pinned: true,
+          clientHeight: layoutH,
+        });
+        listRef.current?.scrollToOffset({ offset: t.top, animated: false });
+      }
+      setShowJumpToEnd(t.capped && maxOffset - Math.max(pinRef.current.lastTop, t.top) > NEAR_BOTTOM_PX);
+    });
+  }, [readMobileTurnAnchor]);
+
+  const onListLayout = useCallback(
+    (ev: LayoutChangeEvent) => {
+      const h = ev.nativeEvent.layout.height;
+      if (h > 0 && Math.abs(h - lastLayoutHeightRef.current) > 0.5) {
+        lastLayoutHeightRef.current = h;
+        scheduleFollow();
+      }
+    },
+    [scheduleFollow]
+  );
+
+  const onListContentSizeChange = useCallback(
+    (_w: number, h: number) => {
+      lastContentHeightRef.current = h;
+      scheduleFollow();
+    },
+    [scheduleFollow]
+  );
+
+  const onListScrollBeginDrag = useCallback((ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+    userDraggingRef.current = true;
+    dragStartTopRef.current = ev.nativeEvent.contentOffset?.y ?? pinRef.current.lastTop;
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+  }, []);
+
+  const onListScrollEnd = useCallback(() => {
+    userDraggingRef.current = false;
+  }, []);
+
+  const onListScroll = useCallback(
+    (ev: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const ne = ev.nativeEvent;
+      const scrollTop = ne.contentOffset?.y ?? 0;
+      const scrollHeight = ne.contentSize?.height ?? 0;
+      const clientHeight = ne.layoutMeasurement?.height ?? 0;
+      const now = Date.now();
+      lastContentHeightRef.current = scrollHeight;
+      lastLayoutHeightRef.current = clientHeight;
+      if (userDraggingRef.current && scrollTop > dragStartTopRef.current + 2) {
+        downGestureUntilRef.current = now + USER_DOWN_GESTURE_WINDOW_MS;
+      }
+      const decision = decideTranscriptPin(pinRef.current, {
+        scrollTop,
+        scrollHeight,
+        clientHeight,
+        now,
+      });
+      const capped = decideCappedTurnScroll({
+        pinDecision: decision,
+        scrollTop,
+        scrollHeight,
+        clientHeight,
+        capTop: capTopRef.current,
+        now,
+        programmaticUntil: pinRef.current.programmaticUntil ?? 0,
+        downGestureUntil: downGestureUntilRef.current,
+      });
+      if (capped.releaseAnchor) releaseMobileTurnAnchor();
+      pinRef.current = { ...decision.next, pinned: capped.pinned };
+      setShowJumpToEnd(capped.showJump);
+    },
+    [releaseMobileTurnAnchor]
+  );
+
+  const jumpToLatest = useCallback(() => {
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+    userDraggingRef.current = false;
+    releaseMobileTurnAnchor();
+    const targetTop = Math.max(0, lastContentHeightRef.current - lastLayoutHeightRef.current);
+    pinRef.current = markProgrammaticScroll(initialTranscriptPinState(true), targetTop, Date.now(), {
+      pinned: true,
+      clientHeight: lastLayoutHeightRef.current || undefined,
+    });
+    setShowJumpToEnd(false);
+    listRef.current?.scrollToOffset({ offset: targetTop, animated: false });
+  }, [releaseMobileTurnAnchor]);
+
+  const renderTranscriptCell = useCallback(
+    ({
+      item,
+      onLayout,
+      children,
+      style,
+    }: Readonly<{
+      item: ChatRow;
+      index: number;
+      onLayout?: (e: LayoutChangeEvent) => void;
+      children: React.ReactNode;
+      style?: StyleProp<ViewStyle>;
+    }>) => (
+      <View
+        style={style}
+        onLayout={(e) => {
+          onLayout?.(e);
+          if (item?.key) {
+            const { y, height } = e.nativeEvent.layout;
+            cellLayoutsRef.current.set(item.key, { top: y, height });
+          }
+        }}
+      >
+        {children}
+      </View>
+    ),
+    []
+  );
+
   const data = rows ?? [];
 
   return (
@@ -483,13 +699,19 @@ export default function ChatDetail() {
           <ActivityIndicator size="large" color={colors.accent} accessibilityLabel={tc('loading')} />
         </View>
       ) : (
+        <View style={styles.listWrap}>
         <FlatList
           ref={listRef}
           data={data}
           keyExtractor={(item) => item.key}
-          onContentSizeChange={() =>
-            listRef.current?.scrollToEnd({ animated: true })
-          }
+          onLayout={onListLayout}
+          onContentSizeChange={onListContentSizeChange}
+          onScroll={onListScroll}
+          onScrollBeginDrag={onListScrollBeginDrag}
+          onScrollEndDrag={onListScrollEnd}
+          onMomentumScrollEnd={onListScrollEnd}
+          scrollEventThrottle={16}
+          CellRendererComponent={renderTranscriptCell}
           renderItem={({ item }) => (
             <Pressable
               onLongPress={() => reportMessage(item)}
@@ -532,6 +754,18 @@ export default function ChatDetail() {
           }
           contentContainerStyle={{ padding: 16, gap: 10 }}
         />
+        {showJumpToEnd ? (
+          <Pressable
+            style={[styles.jumpPill, { backgroundColor: colors.surface, borderColor: colors.border }]}
+            onPress={jumpToLatest}
+            accessibilityRole="button"
+            accessibilityLabel="Jump to latest"
+            hitSlop={10}
+          >
+            <Text style={[styles.jumpPillText, { color: colors.text }]}>↓ Jump to latest</Text>
+          </Pressable>
+        ) : null}
+        </View>
       )}
 
       {/* Composer */}
@@ -592,6 +826,22 @@ export default function ChatDetail() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#fff' },
+  listWrap: { flex: 1, position: 'relative' },
+  jumpPill: {
+    position: 'absolute',
+    bottom: 12,
+    alignSelf: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  jumpPillText: { fontSize: 12, fontWeight: '600' },
   menuDot: { color: '#fff', fontSize: 22, fontWeight: '600', lineHeight: 26, paddingHorizontal: 4 },
   empty: {
     flex: 1,

@@ -7,13 +7,13 @@ import { Spinner } from '@/components/ui/spinner';
 import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { toast } from 'sonner';
-import { Paperclip, PanelRight, ArrowUp, Mic, MicOff, Loader2 } from 'lucide-react';
+import { Paperclip, PanelRight, ArrowUp, ChevronDown, Mic, MicOff, Loader2 } from 'lucide-react';
 import { fleetApi, type FleetSupervisor, type FleetThreadMessage, type FleetThreadPage } from '@/lib/api/fleet';
 import type { MessagePart } from '@/lib/api/coding';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
 import { buildPlainAttachUrl, makeLegacyNormalizer } from '../plain-session';
 import { mergeDeltaIntoParts } from '@/lib/reasoning-merge';
-import { decideTranscriptPin } from '@/lib/transcript-pin';
+import { decideCappedTurnScroll, decideTranscriptPin, followTarget, isScrollbarPointerDown, isTempTurnKey, isTurnAnchorReleased, markProgrammaticScroll, NEAR_BOTTOM_PX, PROGRAMMATIC_SCROLL_WINDOW_MS, readLayoutOffset, shouldHoldCappedTurnAnchor, turnAnchorIndex, turnStageSpacerHeight, unpinOnUserUpwardIntent, USER_DOWN_GESTURE_WINDOW_MS, type TurnAnchorRelease } from '@/lib/transcript-pin';
 import { AssistantParts } from '../components/code-transcript';
 import ChatComposer, { COMPOSER_TOOL_BTN } from '../components/ChatComposer';
 import type { ChatComposerHandle } from '../components/ChatComposerTextarea';
@@ -591,54 +591,242 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
   // moves far from the bottom (anchoring bumps, programmatic scrolls) still
   // never change the pin (PR #100).
   const upGestureUntilRef = useRef(0);
+  const downGestureUntilRef = useRef(0);
+  const scrollbarDraggingRef = useRef(false);
+  const lastClientHeightRef = useRef<number | undefined>(undefined);
+  const programmaticScrollUntilRef = useRef(0);
+  const capTopRef = useRef<number | null>(null);
+  const capAnchorRef = useRef<TurnAnchorRelease | null>(null);
+  const capReleaseRef = useRef<TurnAnchorRelease | null>(null);
+  const turnSpacerRef = useRef<HTMLDivElement | null>(null);
+  const stageActiveTurnRef = useRef(false);
+  const [showJumpToEnd, setShowJumpToEnd] = useState(false);
+
+  const syncThreadSpacer = useCallback((el: HTMLElement, anchor: { top: number; height: number } | null) => {
+    const spacer = turnSpacerRef.current;
+    if (!spacer) return;
+    if (!stageActiveTurnRef.current || !anchor) {
+      if (spacer.style.height !== '0px' && spacer.style.height !== '') spacer.style.height = '0px';
+      return;
+    }
+    const currentSpacer = spacer.offsetHeight || 0;
+    const contentWithout = Math.max(0, el.scrollHeight - currentSpacer);
+    const next = turnStageSpacerHeight({
+      clientHeight: el.clientHeight,
+      anchorTop: anchor.top,
+      anchorHeight: anchor.height,
+      contentHeightWithoutSpacer: contentWithout,
+      active: stageActiveTurnRef.current,
+    });
+    if (next <= 0) stageActiveTurnRef.current = false;
+    const px = `${next}px`;
+    if (spacer.style.height !== px) spacer.style.height = px;
+  }, []);
+
+  const readThreadTurnAnchor = useCallback((): { key: string; role: string; top: number; height: number; index: number } | null => {
+    const scroller = threadRef.current;
+    const content = threadContentRef.current;
+    if (!scroller || !content) return null;
+    const rows = Array.from(content.querySelectorAll<HTMLElement>('[data-row-role]'));
+    const i = turnAnchorIndex(rows.map((r) => r.dataset.rowRole || ''));
+    if (i < 0) return null;
+    const row = rows[i];
+    const box = readLayoutOffset(scroller, row);
+    return { key: row.dataset.msgId || `row-${i}`, role: row.dataset.rowRole || '', top: box.top, height: box.height, index: i };
+  }, []);
+
+  const releaseThreadTurnAnchor = useCallback(() => {
+    const a = readThreadTurnAnchor();
+    capReleaseRef.current = a ? { key: a.key, index: a.index, isTemp: isTempTurnKey(a.key) } : null;
+    capTopRef.current = null;
+    capAnchorRef.current = null;
+    stageActiveTurnRef.current = false;
+    if (turnSpacerRef.current) turnSpacerRef.current.style.height = '0px';
+  }, [readThreadTurnAnchor]);
+
+  const programmaticThreadScroll = useCallback((el: HTMLElement, top: number, pinned = true) => {
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    const clamped = Math.max(0, Math.min(top, maxScroll));
+    const nextPin = markProgrammaticScroll(
+      {
+        pinned: pinnedRef.current,
+        lastTop: lastScrollTopRef.current,
+        upGestureUntil: upGestureUntilRef.current,
+        lastClientHeight: lastClientHeightRef.current,
+        programmaticUntil: programmaticScrollUntilRef.current,
+      },
+      clamped,
+      Date.now(),
+      { pinned, clientHeight: el.clientHeight },
+    );
+    pinnedRef.current = nextPin.pinned;
+    lastScrollTopRef.current = nextPin.lastTop;
+    upGestureUntilRef.current = nextPin.upGestureUntil;
+    lastClientHeightRef.current = nextPin.lastClientHeight;
+    programmaticScrollUntilRef.current = nextPin.programmaticUntil ?? 0;
+    el.scrollTo({ top: clamped });
+  }, []);
+
+  const followThreadLatest = useCallback(() => {
+    const el = threadRef.current;
+    if (!el || !pinnedRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    const anchor = readThreadTurnAnchor();
+    const released = isTurnAnchorReleased(capReleaseRef.current, anchor);
+    if (!released && capReleaseRef.current && anchor) capReleaseRef.current = null;
+    syncThreadSpacer(el, anchor && !released ? anchor : null);
+    if (capTopRef.current != null && !released && shouldHoldCappedTurnAnchor(capAnchorRef.current, anchor)) {
+      setShowJumpToEnd(el.scrollHeight - el.clientHeight - el.scrollTop > NEAR_BOTTOM_PX);
+      return;
+    }
+    const useAnchor = anchor && !released ? anchor : null;
+    const t = followTarget(el, useAnchor);
+    capTopRef.current = t.capped ? t.top : null;
+    capAnchorRef.current = t.capped && anchor ? { key: anchor.key, index: anchor.index, isTemp: isTempTurnKey(anchor.key) } : null;
+    if (t.top > el.scrollTop + 1) programmaticThreadScroll(el, t.top, true);
+    setShowJumpToEnd(t.capped && el.scrollHeight - el.clientHeight - Math.max(el.scrollTop, t.top) > NEAR_BOTTOM_PX);
+  }, [programmaticThreadScroll, readThreadTurnAnchor, syncThreadSpacer]);
+  const followThreadLatestRef = useRef(followThreadLatest);
+  followThreadLatestRef.current = followThreadLatest;
+
   const onThreadScroll = useCallback(() => {
     const el = threadRef.current;
     if (!el) return;
-    const { next } = decideTranscriptPin(
-      { pinned: pinnedRef.current, lastTop: lastScrollTopRef.current, upGestureUntil: upGestureUntilRef.current },
+    const now = Date.now();
+    const decision = decideTranscriptPin(
+      {
+        pinned: pinnedRef.current,
+        lastTop: lastScrollTopRef.current,
+        upGestureUntil: upGestureUntilRef.current,
+        lastClientHeight: lastClientHeightRef.current,
+        programmaticUntil: programmaticScrollUntilRef.current,
+      },
+      { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, now },
+    );
+    const { next } = decision;
+    const capped = decideCappedTurnScroll({
+      pinDecision: decision,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      capTop: capTopRef.current,
+      now,
+      programmaticUntil: programmaticScrollUntilRef.current,
+      downGestureUntil: scrollbarDraggingRef.current ? now + USER_DOWN_GESTURE_WINDOW_MS : downGestureUntilRef.current,
+    });
+    if (capped.releaseAnchor) releaseThreadTurnAnchor();
+    pinnedRef.current = capped.pinned;
+    lastScrollTopRef.current = next.lastTop;
+    upGestureUntilRef.current = next.upGestureUntil;
+    lastClientHeightRef.current = next.lastClientHeight;
+    programmaticScrollUntilRef.current = next.programmaticUntil ?? 0;
+    setShowJumpToEnd(capped.showJump);
+  }, [releaseThreadTurnAnchor]);
+
+  const threadTouchStartYRef = useRef<number | null>(null);
+  const handleThreadUpwardIntent = useCallback(() => {
+    const el = threadRef.current;
+    if (!el || !pinnedRef.current) return;
+    const { next, showJump } = unpinOnUserUpwardIntent(
+      {
+        pinned: pinnedRef.current,
+        lastTop: lastScrollTopRef.current,
+        upGestureUntil: upGestureUntilRef.current,
+        lastClientHeight: lastClientHeightRef.current,
+        programmaticUntil: programmaticScrollUntilRef.current,
+      },
       { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, now: Date.now() },
     );
     pinnedRef.current = next.pinned;
     lastScrollTopRef.current = next.lastTop;
     upGestureUntilRef.current = next.upGestureUntil;
+    lastClientHeightRef.current = next.lastClientHeight;
+    programmaticScrollUntilRef.current = next.programmaticUntil ?? 0;
+    setShowJumpToEnd(showJump);
   }, []);
+  const markThreadDownwardIntent = useCallback(() => {
+    downGestureUntilRef.current = Date.now() + USER_DOWN_GESTURE_WINDOW_MS;
+  }, []);
+  const onThreadWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < -1) handleThreadUpwardIntent();
+    else if (e.deltaY > 1) markThreadDownwardIntent();
+  }, [handleThreadUpwardIntent, markThreadDownwardIntent]);
+  const onThreadTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    threadTouchStartYRef.current = e.touches[0]?.clientY ?? null;
+  }, []);
+  const onThreadTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    const startY = threadTouchStartYRef.current;
+    const y = e.touches[0]?.clientY;
+    if (startY != null && y != null) {
+      if (y - startY > 4) {
+        handleThreadUpwardIntent();
+        threadTouchStartYRef.current = y;
+      } else if (startY - y > 4) {
+        markThreadDownwardIntent();
+        threadTouchStartYRef.current = y;
+      }
+    }
+  }, [handleThreadUpwardIntent, markThreadDownwardIntent]);
+  const onThreadPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isScrollbarPointerDown(e)) return;
+    scrollbarDraggingRef.current = true;
+    markThreadDownwardIntent();
+    const clear = () => {
+      scrollbarDraggingRef.current = false;
+      downGestureUntilRef.current = Date.now() + USER_DOWN_GESTURE_WINDOW_MS;
+    };
+    window.addEventListener('pointerup', clear, { once: true });
+    window.addEventListener('pointercancel', clear, { once: true });
+  }, [markThreadDownwardIntent]);
+  const onThreadKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') {
+      handleThreadUpwardIntent();
+    } else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'End' || e.key === ' ') {
+      markThreadDownwardIntent();
+    }
+  }, [handleThreadUpwardIntent, markThreadDownwardIntent]);
 
-  // Pinned-only autoscroll + stick: keep the view glued to the newest content
-  // through async growth (markdown render, image loads) via a ResizeObserver on
-  // the CONTENT (heights change without any state update) — instant scrolls,
-  // and only while pinned, so a reader who scrolled up is never yanked down.
+  const jumpToLatest = useCallback(() => {
+    const el = threadRef.current;
+    releaseThreadTurnAnchor();
+    setShowJumpToEnd(false);
+    if (el) programmaticThreadScroll(el, el.scrollHeight, true);
+  }, [programmaticThreadScroll, releaseThreadTurnAnchor]);
+
+  // Pinned-only autoscroll + stick via consolidated turn-anchor rule.
   useEffect(() => {
     const vp = threadRef.current;
     const content = threadContentRef.current;
     if (!vp || !content) return;
-    const stick = () => { if (pinnedRef.current) vp.scrollTo({ top: vp.scrollHeight }); };
+    const stick = () => followThreadLatestRef.current();
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(stick);
       ro.observe(content);
       ro.observe(vp);
     }
-    stick(); // first load lands on the newest message (pinned starts true)
+    stick();
     return () => ro?.disconnect();
   }, [threadLoaded]);
 
-  // New messages/pending bubbles: scroll to bottom while pinned (the RO above
-  // covers later async growth; this lands the initial jump).
   useEffect(() => {
-    const el = threadRef.current;
-    if (el && pinnedRef.current) el.scrollTo({ top: el.scrollHeight });
-  }, [messages, pending]);
+    followThreadLatest();
+  }, [messages, pending, running, liveParts, followThreadLatest]);
 
-  // "Load earlier" prepend restore — useLayoutEffect, NOT useEffect: the shift
-  // must land before the browser paints the prepended frame (Safari/iOS have no
-  // native scroll anchoring; a passive effect visibly jumps). One-shot: armed
-  // synchronously with the prepend, consumed by the commit that contains it.
+  // "Load earlier" prepend restore — useLayoutEffect, NOT useEffect.
   useLayoutEffect(() => {
     const snap = prependScrollRef.current;
     if (!snap) return;
     prependScrollRef.current = null;
     const vp = threadRef.current;
-    if (vp) vp.scrollTo({ top: snap.top + (vp.scrollHeight - snap.height) });
+    if (vp) {
+      const delta = vp.scrollHeight - snap.height;
+      const target = snap.top + delta;
+      if (capTopRef.current != null) capTopRef.current += delta;
+      vp.scrollTo({ top: target });
+      lastScrollTopRef.current = target;
+      programmaticScrollUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
+    }
   }, [messages]);
 
   // The live region is transient and small — always pin it to the newest
@@ -766,6 +954,11 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
           : {}),
       }]);
       pinnedRef.current = true;
+      capTopRef.current = null;
+      capAnchorRef.current = null;
+      capReleaseRef.current = null;
+      stageActiveTurnRef.current = true;
+      setShowJumpToEnd(false);
       if (result.queued) {
         setQueuedCount((q) => Math.max(q, result.position ?? q + 1));
         // Optimistic: the next thread poll reconciles with the server count.
@@ -977,7 +1170,16 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
           the right-edge MessageNavigator tick rail (the main chat's
           jump-to-your-message control) overlays the scroller. */}
       <div className="relative flex flex-1 min-h-[160px] min-w-0 flex-col">
-      <div ref={threadRef} onScroll={onThreadScroll} className="flex-1 min-h-0 overflow-y-auto rounded-md border border-border bg-muted/20 px-3 py-3 scrollbar-stable">
+      <div
+        ref={threadRef}
+        onScroll={onThreadScroll}
+        onWheel={onThreadWheel}
+        onTouchStart={onThreadTouchStart}
+        onTouchMove={onThreadTouchMove}
+        onPointerDown={onThreadPointerDown}
+        onKeyDown={onThreadKeyDown}
+        className="flex-1 min-h-0 overflow-y-auto rounded-md border border-border bg-muted/20 px-3 py-3 scrollbar-stable [overflow-anchor:none]"
+      >
         <div ref={threadContentRef}>
         {/* Defensive: only render when a usable cursor exists (an all-noise
             page CAN report hasMore with an empty messages window). */}
@@ -1044,6 +1246,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
               <div key={m.id}
                 id={`msg-${m.id}`}
                 data-msg-id={m.id}
+                data-row-role={m.role === 'user' && !sysKind ? 'user' : 'assistant'}
                 {...(m.role === 'user' && !sysKind ? { 'data-nav-msg': m.id, 'data-nav-preview': navPreview(m.content) || '(attachment)' } : {})}
                 className={cn('flex', m.role === 'user' && !sysKind ? 'justify-end' : 'justify-start')}>
                 {sysKind ? (
@@ -1123,7 +1326,6 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             })()}
           </div>
         )}
-        </div>
         {/* Live run — INLINE at the end of the message flow (owner report
             2026-09-03: as a shrink-0 sibling OUTSIDE the scroller this pinned
             a sticky panel that ate up to half the chat viewport while the
@@ -1131,7 +1333,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             never shrinks the viewport; on completion the parts collapse to
             the one-line status indicator until the reply lands in the thread. */}
         {(running || liveParts.length > 0) && (
-          <div className="mt-3 rounded-md border border-brand-border/70 bg-brand-soft/50 px-3 py-2 dark:border-brand-border/40 dark:bg-brand-deep/20">
+          <div data-row-role="assistant" data-msg-id="live-run" className="mt-3 rounded-md border border-brand-border/70 bg-brand-soft/50 px-3 py-2 dark:border-brand-border/40 dark:bg-brand-deep/20">
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <DigbyLoader size={24} label="Supervisor is working" />
               <span className="truncate">
@@ -1145,10 +1347,22 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             )}
           </div>
         )}
+        <div ref={turnSpacerRef} aria-hidden="true" data-turn-spacer="" className="pointer-events-none shrink-0" style={{ height: 0 }} />
+        </div>
       </div>
       {/* Right-edge tick rail over the owner rows (data-nav-msg stamped
           above) — the jump-to-your-message control the main chat has. */}
       <MessageNavigator scrollerRef={threadRef} contentRef={threadContentRef} />
+      {showJumpToEnd && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1.5 text-xs shadow-md hover:bg-muted transition-opacity animate-in fade-in slide-in-from-bottom-1"
+        >
+          {running && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary animate-pulse" />}
+          <ChevronDown className="size-3.5" /> Jump to latest
+        </button>
+      )}
       {/* Mobile jump-to-your-message (owner report 2026-09-03: the rail's
           2px ticks are effectively invisible/untappable on a phone) — a real
           button, mobile only, scrolling your latest message into view. */}

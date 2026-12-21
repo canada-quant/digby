@@ -19,6 +19,7 @@ import AppRail, { useRailOpen } from '@/components/ui/custom/app-rail';
 import { PageBackButton } from '@/components/ui/page-back-button';
 import Image from 'next/image';
 import {
+  ChevronDown,
   Send,
   Loader2,
   User2,
@@ -28,6 +29,7 @@ import {
   PanelLeftOpen,
   CheckCircle2,
 } from 'lucide-react';
+import { useTranscriptScroll } from '@/lib/use-transcript-scroll';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -117,7 +119,6 @@ export default function ProfilePage() {
   const [sidebarOpen, setSidebarOpen] = useRailOpen();
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
 
   // Keep ref in sync with state
@@ -131,10 +132,19 @@ export default function ProfilePage() {
     }
   }, [input]);
 
-  // Scroll to bottom on new messages
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, currentStream]);
+  // Consolidated turn-anchor + pin scroll discipline (shared with CodeSessionView).
+  const {
+    scrollerRef: chatScrollerRef,
+    contentRef: chatContentRef,
+    spacerRef: chatSpacerRef,
+    showJumpToEnd,
+    armNewTurn,
+    jumpToEnd,
+    scrollerHandlers,
+  } = useTranscriptScroll({
+    resetKey: profileMode,
+    deps: [messages.length, currentStream, isStreaming],
+  });
 
   // Load user auth + existing facts — detect returning vs new user
   useEffect(() => {
@@ -176,6 +186,7 @@ export default function ProfilePage() {
     if (!messageToSend) setInput('');
 
     const userMsg: ChatMessage = { role: 'user', content: msg };
+    armNewTurn();
     setMessages(prev => [...prev, userMsg]);
     setIsStreaming(true);
     setCurrentStream('');
@@ -242,7 +253,7 @@ export default function ProfilePage() {
       setCurrentStream('');
       eventSource.close();
     };
-  }, [input, isStreaming, profileMode]);
+  }, [input, isStreaming, profileMode, armNewTurn]);
 
   // ── Start interview (new users) ────────────────────────────────────────────
   const startInterview = useCallback(() => {
@@ -475,8 +486,13 @@ export default function ProfilePage() {
         {/* ── Right: Digby chat ── */}
         <div className="flex flex-col flex-1 overflow-hidden min-w-0">
           {/* Messages */}
-          <ScrollArea className="flex-1 min-h-0">
-            <div className="max-w-2xl mx-auto px-4 py-6 space-y-4">
+          <div className="relative flex-1 min-h-0 flex flex-col">
+          <div
+            ref={chatScrollerRef}
+            {...scrollerHandlers}
+            className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden scrollbar-stable [overflow-anchor:none]"
+          >
+            <div ref={chatContentRef} className="max-w-2xl mx-auto px-4 py-6 space-y-4">
 
               {/* ── Welcome state — new user (idle, no messages) ── */}
               {profileMode === 'idle' && messages.length === 0 && (
@@ -505,7 +521,7 @@ export default function ProfilePage() {
 
               {/* ── Chat messages ── */}
               {messages.map((msg, i) => (
-                <div key={i} className={cn('flex gap-2', msg.role === 'user' ? 'justify-end' : 'justify-start')}>
+                <div key={i} data-row-role={msg.role} data-msg-id={`profile-${i}`} className={cn('flex gap-2', msg.role === 'user' ? 'justify-end' : 'justify-start')}>
                   {msg.role === 'assistant' && (
                     <div className="size-7 rounded-full overflow-hidden flex-shrink-0 mt-0.5 shadow-sm">
                       <Image src="/digbyhat.png" alt="Digby" width={28} height={28} className="w-full h-full object-cover" />
@@ -530,7 +546,7 @@ export default function ProfilePage() {
 
               {/* Streaming message */}
               {isStreaming && (
-                <div className="flex gap-2 justify-start">
+                <div data-row-role="assistant" data-msg-id="live-run" className="flex gap-2 justify-start">
                   <div className="size-7 rounded-full overflow-hidden flex-shrink-0 mt-0.5 shadow-sm">
                     <Image src="/digbyhat.png" alt="Digby" width={28} height={28} className="w-full h-full object-cover" />
                   </div>
@@ -569,9 +585,20 @@ export default function ProfilePage() {
                 </div>
               )}
 
-              <div ref={messagesEndRef} />
+              <div ref={chatSpacerRef} aria-hidden="true" data-turn-spacer="" className="pointer-events-none shrink-0" style={{ height: 0 }} />
             </div>
-          </ScrollArea>
+          </div>
+          {showJumpToEnd && (
+            <button
+              type="button"
+              onClick={jumpToEnd}
+              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1.5 text-xs shadow-md hover:bg-muted transition-opacity animate-in fade-in slide-in-from-bottom-1"
+            >
+              {isStreaming && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary animate-pulse" />}
+              <ChevronDown className="size-3.5" /> Jump to latest
+            </button>
+          )}
+          </div>
 
           {/* Input area — shown for continuation (always) or after setup starts */}
           {isActive && (
