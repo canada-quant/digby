@@ -580,7 +580,11 @@ export class ToolGroupSession {
         serverSlug: serverFilter,
         restrictTo: candidateNames,
       });
+      // Prune weak single-token tail noise (e.g. generic "task" matches across
+      // unrelated groups when "asana task" scored strongly on connector_asana).
+      const minScore = opts?.limit === undefined && hits.length > 0 ? hits[0].score * 0.35 : 0;
       for (const hit of hits) {
+        if (hit.score < minScore) continue;
         const g = this.groupOf.get(hit.name);
         if (!g) continue;
         if (this.isVisible(hit.name)) { anyAlreadyVisible = true; continue; }
