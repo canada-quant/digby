@@ -30,7 +30,7 @@ obligations attach to **modifications you distribute or operate for others**.
 
 **MIT exceptions.** The client packages and device agents are licensed under the
 MIT License, not the AGPL: `packages/api`, `packages/digby-cli`, `apps/mobile`,
-`macos-app`, `windows-shell`, `windows-agent` and `imessage-agent`. Each carries
+`apps/macos`, `apps/windows`, `agents/windows` and `agents/macos`. Each carries
 its own `LICENSE`. You need no commercial licence to embed or redistribute them.
 
 ## 2. The commercial licence (what the AGPL does not allow)
