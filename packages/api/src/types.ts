@@ -13,6 +13,7 @@ export interface User {
   lastName?: string;
   role: string;
   avatar?: string;
+  isChild?: boolean;
 }
 
 export interface LoginCredentials {
@@ -149,6 +150,8 @@ export interface DigbyMessage {
     totalTime?: number;
     /** Attachment chips on USER rows: filename + type + staged uploadId. */
     attachments?: Array<{ filename?: string; type?: string; uploadId?: string; fileId?: string; mimeType?: string }>;
+    /** Post-turn self-improvement review receipts persisted on assistant turns. */
+    selfImprovementReviews?: SelfImprovementReviewEntry[];
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -159,4 +162,39 @@ export interface ListDigbyChatsParams {
   limit?: number;
   /** true = the Archived browse view. */
   archived?: boolean;
+}
+
+/** Post-turn self-improvement review receipt kinds persisted on assistant turns. */
+export type SelfImprovementActionKind =
+  | 'user_profile'
+  | 'memory'
+  | 'procedural_learning'
+  | 'skill_created'
+  | 'skill_patched'
+  | 'skill_reference_patched';
+
+export interface SelfImprovementActionReceipt {
+  kind: SelfImprovementActionKind;
+  label: string;
+  skillName?: string;
+  skillId?: string;
+  referencePath?: string;
+  revId?: string;
+  reason?: string;
+}
+
+export interface SelfImprovementReviewEntry {
+  id: string;
+  at: string;
+  actions: SelfImprovementActionReceipt[];
+}
+
+export type SkillRollbackMode = 'undo' | 'restore_next';
+
+export interface SkillRollbackResult {
+  restored?: unknown;
+  preRollbackRevId?: string;
+  safetyRevId?: string;
+  rolledBackRevId?: string;
+  rollbackRevId: string;
 }

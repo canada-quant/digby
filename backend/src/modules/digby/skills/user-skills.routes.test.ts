@@ -40,6 +40,9 @@ let seq = 0;
 // ENG-20: the scan record of each skill (skill_scans.userSkillId), and the registry installs the name check reads.
 let scans = new Map<string, any>();
 let installedNames: Array<{ userId: string; name: string }> = [];
+type StoreRow = { namespacePath: string; key: string; value: any; createdAt: Date; updatedAt: Date; expiresAt: Date | null };
+let storeRows = new Map<string, StoreRow>();
+const storeKey = (ns: string, key: string) => `${ns}::${key}`;
 const nextId = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
 const pick = (r: Row, select: Record<string, unknown>) => Object.fromEntries(Object.keys(select).map((k) => [k, k === 'scan' ? (scans.get(r.id) ?? null) : (r as any)[k]]));
 const prismaError = (code: string) => Object.assign(new Error(`prisma ${code}`), { code });
@@ -54,7 +57,12 @@ const mockPrisma: any = {
         .slice(0, take)
         .map((r) => pick(r, select))),
     findFirst: jest.fn(async ({ where, select }: any) => {
-      const r = rows.find((x) => x.id === where.id && x.userId === where.userId);
+      const r = rows.find((x) => {
+        if (where.userId && x.userId !== where.userId) return false;
+        if (where.id && x.id !== where.id) return false;
+        if (where.name && x.name !== where.name) return false;
+        return true;
+      });
       return r ? pick(r, select) : null;
     }),
     count: jest.fn(async ({ where }: any) => rows.filter((r) => r.userId === where.userId).length),
@@ -88,6 +96,46 @@ const mockPrisma: any = {
   },
   registrySkillInstall: {
     findFirst: jest.fn(async ({ where }: any) => (installedNames.some((i) => i.userId === where.userId && i.name === where.skill?.name) ? { id: 'install-1' } : null)),
+  },
+  contextStoreEntry: {
+    findUnique: jest.fn(async ({ where }: any) => {
+      const r = storeRows.get(storeKey(where.namespacePath_key.namespacePath, where.namespacePath_key.key));
+      return r ? { value: r.value, expiresAt: r.expiresAt } : null;
+    }),
+    findMany: jest.fn(async ({ where, take }: any) =>
+      [...storeRows.values()].filter((r) => r.namespacePath === where?.namespacePath).slice(0, take ?? 200)),
+    upsert: jest.fn(async ({ where, create, update }: any) => {
+      const k = storeKey(where.namespacePath_key.namespacePath, where.namespacePath_key.key);
+      const prev = storeRows.get(k);
+      const now = new Date();
+      const row: StoreRow = prev
+        ? { ...prev, value: update.value, updatedAt: now, expiresAt: update.expiresAt ?? null }
+        : { namespacePath: create.namespacePath, key: create.key, value: create.value, createdAt: now, updatedAt: now, expiresAt: create.expiresAt ?? null };
+      storeRows.set(k, row);
+      return row;
+    }),
+    deleteMany: jest.fn(async ({ where }: any) => {
+      let count = 0;
+      if (where?.namespacePath && typeof where.namespacePath === 'string' && typeof where.key === 'string') {
+        if (storeRows.delete(storeKey(where.namespacePath, where.key))) count += 1;
+      } else if (where?.namespacePath && typeof where.namespacePath === 'string') {
+        for (const [k, r] of [...storeRows.entries()]) {
+          if (r.namespacePath === where.namespacePath) {
+            storeRows.delete(k);
+            count += 1;
+          }
+        }
+      } else if (Array.isArray(where?.namespacePath?.in)) {
+        const targets = new Set<string>(where.namespacePath.in);
+        for (const [k, r] of [...storeRows.entries()]) {
+          if (targets.has(r.namespacePath)) {
+            storeRows.delete(k);
+            count += 1;
+          }
+        }
+      }
+      return { count };
+    }),
   },
   $executeRawUnsafe: (...a: unknown[]) => mockExecuteRaw(...a),
   $transaction: jest.fn(async (fn: (tx: any) => Promise<unknown>) => fn(mockPrisma)),
@@ -149,6 +197,7 @@ beforeEach(() => {
   seq = 0;
   scans = new Map();
   installedNames = [];
+  storeRows = new Map();
 });
 
 const json = (res: { json(): Promise<unknown> }): Promise<any> => res.json();
@@ -436,5 +485,91 @@ describe('ENG-20 — the scan on every save', () => {
     expect(res.status).toBe(409);
     expect((await json(res)).error).toMatch(/installed the registry skill release-notes/);
     expect((await call('POST', '/skills', { body: VALID, user: BOB })).status).toBe(201);
+  });
+});
+
+describe('Skill revisions, multi-file references & 1-click rollback REST API', () => {
+  it('GET /skills/revisions, GET /skills/:id/revisions, GET /skills/:id/references, and POST /skills/revisions/:revId/rollback work end-to-end with strict ownership', async () => {
+    const { upsertUserSkillReference } = await import('./skill-references.service');
+    const { recordSkillRevision } = await import('./skill-ledger.service');
+
+    // Create & update Alice's skill so ledger revisions exist
+    const createdRes = await call('POST', '/skills', { body: VALID });
+    expect(createdRes.status).toBe(201);
+    const created = (await json(createdRes)).data;
+
+    const patchRes = await call('PATCH', `/skills/${created.id}`, {
+      body: { body: '# Updated Steps\n\n1. Run tests\n2. Ship notes\n' },
+    });
+    expect(patchRes.status).toBe(200);
+
+    // Attach a reference and record a reference revision
+    await upsertUserSkillReference(ALICE, created.id, created.name, 'references/pitfalls.md', '# Pitfalls\nCheck edge cases.');
+    const refRev = await recordSkillRevision({
+      userId: ALICE,
+      skillName: created.name,
+      skillId: created.id,
+      previousDescription: created.description,
+      nextDescription: created.description,
+      previousBody: '# Updated Steps\n\n1. Run tests\n2. Ship notes\n',
+      nextBody: '# Updated Steps\n\n1. Run tests\n2. Ship notes\n',
+      previousReferences: null,
+      references: { 'references/pitfalls.md': '# Pitfalls\nCheck edge cases.' },
+      reason: 'Added pitfalls reference',
+      source: 'background_review',
+      now: new Date(Date.now() + 1_000),
+    });
+
+    // GET /skills/revisions (filtered and unfiltered)
+    const allRevsRes = await call('GET', '/skills/revisions?skillName=release-notes&limit=10');
+    expect(allRevsRes.status).toBe(200);
+    const allRevs = (await json(allRevsRes)).data.revisions;
+    expect(allRevs.length).toBeGreaterThanOrEqual(3);
+    expect(allRevs[0].revId).toBe(refRev.revId);
+
+    // GET /skills/:id/revisions
+    const skillRevsRes = await call('GET', `/skills/${created.id}/revisions?limit=5`);
+    expect(skillRevsRes.status).toBe(200);
+    const skillRevsBody = (await json(skillRevsRes)).data;
+    expect(skillRevsBody.skillId).toBe(created.id);
+    expect(skillRevsBody.skillName).toBe('release-notes');
+    expect(skillRevsBody.revisions.length).toBeGreaterThanOrEqual(3);
+
+    // GET /skills/:id/references
+    const refsRes = await call('GET', `/skills/${created.id}/references`);
+    expect(refsRes.status).toBe(200);
+    const refsBody = (await json(refsRes)).data;
+    expect(refsBody.references.map((r: any) => r.path)).toEqual(['references/pitfalls.md']);
+
+    // Cross-tenant isolation: Bob gets 404 on Alice's skill revisions/references & rollback
+    expect((await call('GET', `/skills/${created.id}/revisions`, { user: BOB })).status).toBe(404);
+    expect((await call('GET', `/skills/${created.id}/references`, { user: BOB })).status).toBe(404);
+    expect((await call('POST', `/skills/revisions/${refRev.revId}/rollback`, { user: BOB, body: { mode: 'undo' } })).status).toBe(404);
+
+    // Child account is 403d on all 4 new routes
+    expect((await call('GET', '/skills/revisions', { child: true })).status).toBe(403);
+    expect((await call('POST', `/skills/revisions/${refRev.revId}/rollback`, { child: true, body: { mode: 'undo' } })).status).toBe(403);
+    expect((await call('GET', `/skills/${created.id}/revisions`, { child: true })).status).toBe(403);
+    expect((await call('GET', `/skills/${created.id}/references`, { child: true })).status).toBe(403);
+
+    // POST /skills/revisions/:revId/rollback (undo) removes the reference added by refRev
+    const undoRes = await call('POST', `/skills/revisions/${refRev.revId}/rollback`, { body: { mode: 'undo' } });
+    expect(undoRes.status).toBe(200);
+    const undoBody = (await json(undoRes)).data;
+    expect(undoBody.mode).toBe('undo');
+    expect((await json(await call('GET', `/skills/${created.id}/references`))).data.references).toEqual([]);
+
+    // POST /skills/revisions/:revId/rollback (restore_next) brings the reference back
+    const restoreRes = await call('POST', `/skills/revisions/${refRev.revId}/rollback`, { body: { mode: 'restore_next' } });
+    expect(restoreRes.status).toBe(200);
+    expect((await json(restoreRes)).data.mode).toBe('restore');
+    expect((await json(await call('GET', `/skills/${created.id}/references`))).data.references.map((r: any) => r.path)).toEqual([
+      'references/pitfalls.md',
+    ]);
+
+    // DELETE /skills/:id cleans up attached references
+    expect((await call('DELETE', `/skills/${created.id}`)).status).toBe(200);
+    const remainingRefRows = [...storeRows.values()].filter((r) => r.namespacePath.startsWith('skill-refs:'));
+    expect(remainingRefRows).toEqual([]);
   });
 });

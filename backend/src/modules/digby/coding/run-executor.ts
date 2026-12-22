@@ -3536,6 +3536,49 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
           void trackBackground(import('../langgraph/memory.graph')
             .then(({ updateContextAsync }) => updateContextAsync(pipelineInput))
             .catch(() => {}), 'project-decisions'); // fire-and-forget: memory must never break finalize
+          // Autonomous post-turn self-improvement review for completed adult owner coding runs
+          // (non-ghost, non-child, non-webhook; includes owner-armed scheduled watch runs).
+          const selfImprovePrompt = stripMachineFiringHeader(claimed.input?.message ?? '');
+          const selfImproveUntrusted = claimed.input?.origin === 'webhook';
+          if (userId && !selfImproveUntrusted) {
+            const toolCallParts = completedResult.parts.filter((p) => p.type === 'tool_call');
+            const toolNames = toolCallParts.map((p) => p.name).filter(Boolean);
+            const loadedSkills = Array.from(new Set(
+              toolCallParts
+                .filter((p) => p.name === 'load_skill' && typeof (p as any).args?.name === 'string')
+                .map((p) => String((p as any).args.name).trim().toLowerCase())
+                .filter(Boolean),
+            ));
+            const assistId = persistedFinalMsgId ?? assistantMsgId ?? null;
+            void trackBackground(import('../skills/self-improvement-executor.service')
+              .then(async (m) => {
+                const chatFlags = typeof (prisma as any)?.crossModelChat?.findUnique === 'function'
+                  ? await prisma.crossModelChat.findUnique({
+                      where: { id },
+                      select: { ghostMode: true, isSupervisor: true, isProjectSupervisor: true },
+                    }).catch(() => null)
+                  : null;
+                if (chatFlags?.ghostMode === true) return;
+                const isSup = chatFlags?.isSupervisor === true || chatFlags?.isProjectSupervisor === true;
+                const ownerWatchTurn = !humanTyped && claimed.input?.origin === 'schedule' && !isSup;
+                if (!humanTyped && !ownerWatchTurn) return;
+                m.scheduleSelfImprovementReview({
+                  userId,
+                  chatId: id,
+                  assistantMessageId: assistId,
+                  userMessage: selfImprovePrompt,
+                  assistantReply: acceptedFinal,
+                  toolNames,
+                  loadedSkills,
+                  ghostMode: false,
+                  untrustedExternalOrigin: false,
+                  unattended: !humanTyped,
+                  ownerWatchTurn,
+                  projectId: session.projectId,
+                });
+              })
+              .catch(() => {}), 'self-improvement-review');
+          }
         }
       }
       const journalParts = agentResult?.parts ?? partial;

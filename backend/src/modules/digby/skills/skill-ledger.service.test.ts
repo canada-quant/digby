@@ -35,9 +35,26 @@ const mockPrisma: any = {
       return row;
     }),
     deleteMany: jest.fn(async ({ where }: any) => {
-      const k = storeKey(where.namespacePath, where.key);
-      const existed = storeRows.delete(k);
-      return { count: existed ? 1 : 0 };
+      let count = 0;
+      if (where?.namespacePath && typeof where.namespacePath === 'string' && typeof where.key === 'string') {
+        if (storeRows.delete(storeKey(where.namespacePath, where.key))) count += 1;
+      } else if (where?.namespacePath && typeof where.namespacePath === 'string') {
+        for (const [k, r] of [...storeRows.entries()]) {
+          if (r.namespacePath === where.namespacePath) {
+            storeRows.delete(k);
+            count += 1;
+          }
+        }
+      } else if (Array.isArray(where?.namespacePath?.in)) {
+        const targets = new Set<string>(where.namespacePath.in);
+        for (const [k, r] of [...storeRows.entries()]) {
+          if (targets.has(r.namespacePath)) {
+            storeRows.delete(k);
+            count += 1;
+          }
+        }
+      }
+      return { count };
     }),
   },
   userSkill: {
@@ -241,5 +258,44 @@ describe('skill-ledger.service — SHA-256 revisions & atomic rollback', () => {
     stored.value = { ...stored.value, nextBody: 'TAMPERED' };
     await expect(rollbackSkillRevision(ALICE, rev.revId)).rejects.toMatchObject({ statusCode: 409 });
     expect(userSkillRows[0].body).toBe('Current body');
+  });
+
+  it('atomically restores previousReferences on undo rollback and next references on restore rollback', async () => {
+    const { listUserSkillReferences, upsertUserSkillReference } = await import('./skill-references.service');
+    const now = new Date('2026-12-20T10:00:00Z');
+    userSkillRows.push({
+      id: 'sk-1',
+      userId: ALICE,
+      name: 'release-notes',
+      description: 'Write notes.',
+      body: 'Body v1',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await upsertUserSkillReference(ALICE, 'sk-1', 'release-notes', 'references/pitfalls.md', 'New v2 pitfalls');
+    const rev = await recordSkillRevision({
+      userId: ALICE,
+      skillName: 'release-notes',
+      skillId: 'sk-1',
+      previousBody: 'Body v1',
+      nextBody: 'Body v1',
+      previousReferences: { 'references/format.md': 'Original v1 format' },
+      references: { 'references/pitfalls.md': 'New v2 pitfalls' },
+      reason: 'Updated reference',
+      source: 'background_review',
+    });
+
+    // Undo restores previousReferences
+    const undoRes = await rollbackSkillRevision(ALICE, rev.revId, { mode: 'undo' });
+    expect(undoRes.mode).toBe('undo');
+    const afterUndo = await listUserSkillReferences(ALICE, 'sk-1');
+    expect(afterUndo.map((r) => [r.path, r.content])).toEqual([['references/format.md', 'Original v1 format']]);
+
+    // Restore jumps back to rev.references
+    const restoreRes = await rollbackSkillRevision(ALICE, rev.revId, { mode: 'restore' });
+    expect(restoreRes.mode).toBe('restore');
+    const afterRestore = await listUserSkillReferences(ALICE, 'sk-1');
+    expect(afterRestore.map((r) => [r.path, r.content])).toEqual([['references/pitfalls.md', 'New v2 pitfalls']]);
   });
 });

@@ -61,6 +61,67 @@ describe('shouldTriggerBackgroundReview', () => {
       reason: 'disabled',
     });
   });
+
+  it('allows ownerWatchTurn on unattended scheduled watch runs when toolCallsInTurn >= 2, while preserving ghost/child/unattended guards', () => {
+    expect(
+      shouldTriggerBackgroundReview({
+        turnCount: 3,
+        unattended: true,
+        ownerWatchTurn: true,
+        toolCallsInTurn: 2,
+      }),
+    ).toEqual({
+      trigger: true,
+      reason: 'multi_step_tool_loop',
+    });
+    expect(
+      shouldTriggerBackgroundReview({
+        turnCount: 3,
+        unattended: true,
+        ownerWatchTurn: true,
+        toolCallsInTurn: 1,
+      }),
+    ).toEqual({
+      trigger: false,
+      reason: 'too_early',
+    });
+    expect(
+      shouldTriggerBackgroundReview({
+        turnCount: 3,
+        lastReviewedTurn: 3,
+        unattended: true,
+        ownerWatchTurn: true,
+        toolCallsInTurn: 4,
+      }),
+    ).toEqual({
+      trigger: false,
+      reason: 'too_early',
+    });
+    expect(
+      shouldTriggerBackgroundReview({
+        turnCount: 3,
+        ghostMode: true,
+        unattended: true,
+        ownerWatchTurn: true,
+        toolCallsInTurn: 4,
+      }),
+    ).toEqual({
+      trigger: false,
+      reason: 'ghost_chat',
+    });
+    expect(
+      shouldTriggerBackgroundReview({
+        turnCount: 3,
+        isChild: true,
+        unattended: true,
+        ownerWatchTurn: true,
+        toolCallsInTurn: 4,
+      }),
+    ).toEqual({
+      trigger: false,
+      reason: 'child_account',
+    });
+  });
 });
 
 describe('buildCombinedReviewPrompt & enforceSingleHomeActions', () => {

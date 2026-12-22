@@ -11,6 +11,7 @@
  * Zero backend changes. See docs/ONE_SESSION_PLATFORM.md (Phase P2).
  */
 import type { CodingMessage, PlainMessageMeta } from '@/lib/api/coding';
+import { parseSelfImprovementReviews } from '@/lib/api/skills';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
 import { mergeDeltaIntoParts, splitSummaryLabel } from '@/lib/reasoning-merge';
 import { imagePartFromFrame, videoPartFromFrame } from '@/lib/image-frame-part';
@@ -104,9 +105,17 @@ export function mapPlainMessages(full: any): CodingMessage[] {
     // 'teammate'. Shallow-copied so the fetched payload is never mutated.
     const stamped = !!(base && m.role === 'user' && typeof base.authorId === 'string' && base.authorId);
     const resolvedName = stamped ? full?.messageAuthors?.[base!.authorId!] : undefined;
-    const plainMeta = stamped
+    const hasRawReviews = !!(base && 'selfImprovementReviews' in base);
+    const parsedReviews = hasRawReviews ? parseSelfImprovementReviews(base) : [];
+    let plainMeta = stamped
       ? { ...base!, ...(typeof resolvedName === 'string' && resolvedName ? { authorName: resolvedName } : {}) }
       : base;
+    if (plainMeta && hasRawReviews) {
+      const next = { ...plainMeta };
+      if (parsedReviews.length > 0) next.selfImprovementReviews = parsedReviews;
+      else delete next.selfImprovementReviews;
+      plainMeta = next;
+    }
     return {
       // The paged getChatById DTO now carries the DB row id (React keys + the
       // paging cursor family). Legacy/unpaged payloads omit it — synthesize a
@@ -470,7 +479,8 @@ export function buildPlainMeta(data: any, requestMode: string): PlainMessageMeta
   const check = parseCheckState(data?.check) ?? undefined;
   const depth = data?.depth && typeof data.depth === 'object' ? data.depth : undefined;
   const chips = parseChips(data?.chips);
-  if (!followUps.length && !models && !sources && !check && !depth && !chips.length && data?.pendingCrossCheck !== true) return undefined;
+  const selfImprovementReviews = parseSelfImprovementReviews(data);
+  if (!followUps.length && !models && !sources && !check && !depth && !chips.length && !selfImprovementReviews.length && data?.pendingCrossCheck !== true) return undefined;
   // Under Auto the displayed mode is the level the router actually picked
   // (never 'auto') — same fallback chain as page.tsx's complete handler.
   const mode = requestMode === 'auto' ? (data?.routing?.level ?? 'thinking') : requestMode;
@@ -495,6 +505,7 @@ export function buildPlainMeta(data: any, requestMode: string): PlainMessageMeta
     ...(check ? { check } : {}),
     ...(depth ? { depth } : {}),
     ...(chips.length ? { chips } : {}),
+    ...(selfImprovementReviews.length ? { selfImprovementReviews } : {}),
   };
 }
 

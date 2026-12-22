@@ -39,6 +39,8 @@ import {
   curateSkillsReport,
   recordSkillOutcome,
 } from './skill-roi.service';
+import { listSkillRevisions, rollbackSkillRevision } from './skill-ledger.service';
+import { listUserSkillReferences } from './skill-references.service';
 
 /** GET /skills — every skill of the caller (no bodies), alphabetical, plus the cap. */
 export async function listSkills(req: AuthRequest, res: Response, next: NextFunction) {
@@ -175,6 +177,57 @@ export async function learnSkillFromChat(req: AuthRequest, res: Response, next: 
     res.status(201).json({ success: true, data: result });
   } catch (error) {
     if (sendScanError(res, error)) return;
+    next(error);
+  }
+}
+
+/** GET /skills/revisions — list SHA-256 revision snapshots for the caller (optional skillName & limit). */
+export async function listSkillRevisionsHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const skillName = typeof req.query.skillName === 'string' && req.query.skillName.trim()
+      ? req.query.skillName.trim()
+      : undefined;
+    const limit = typeof req.query.limit === 'number' ? req.query.limit : undefined;
+    const revisions = await listSkillRevisions(req.user!.id, { skillName, limit });
+    res.json({ success: true, data: { revisions } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /skills/revisions/:revId/rollback — atomically roll back a skill (and its attached references). */
+export async function rollbackSkillRevisionHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const rawMode = req.body?.mode as 'undo' | 'restore_next' | 'restore' | undefined;
+    const mode: 'undo' | 'restore' | undefined = rawMode === 'restore_next' ? 'restore' : rawMode;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    const result = await rollbackSkillRevision(req.user!.id, String(req.params.revId), { mode, reason });
+    res.json({ success: true, data: result });
+  } catch (error) {
+    if (sendScanError(res, error)) return;
+    next(error);
+  }
+}
+
+/** GET /skills/:id/revisions — list SHA-256 revisions for one owned skill (404 if foreign/missing). */
+export async function listRevisionsForSkillHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const skill = await getUserSkill(req.user!.id, String(req.params.id));
+    const limit = typeof req.query.limit === 'number' ? req.query.limit : undefined;
+    const revisions = await listSkillRevisions(req.user!.id, { skillName: skill.name, limit });
+    res.json({ success: true, data: { skillId: skill.id, skillName: skill.name, revisions } });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /skills/:id/references — list attached multi-file references for one owned skill (404 if foreign/missing). */
+export async function listReferencesForSkillHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const skill = await getUserSkill(req.user!.id, String(req.params.id));
+    const references = await listUserSkillReferences(req.user!.id, skill.id);
+    res.json({ success: true, data: { skillId: skill.id, skillName: skill.name, references } });
+  } catch (error) {
     next(error);
   }
 }

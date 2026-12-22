@@ -1102,6 +1102,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     }
   }
   const { userId, chatId, message, send: rawSend } = args;
+  // Foreground priority: immediately preempt any in-flight post-turn self-improvement
+  // review for this chat when a new human turn arrives.
+  if (chatId && !args.machineWake) {
+    void import('../skills/background-review.service')
+      .then((m) => m.cancelForLiveTurn(chatId))
+      .catch(() => {});
+  }
   // Run-level Level 3 floor for MACHINE-triggered runs (audit 2026-09-26
   // routing-unify-8 / supervisors-auto-3, defence in depth behind
   // platform/send-mode.ts): the council is keyed on `mode` alone, so a
@@ -8006,6 +8013,39 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // audit 2026-10-08 W4-2: what backed this answer (memory/answer-grounding.ts) — an answer no tool result backed is
       // extracted as UNVERIFIED (only the user's statements are stored; nothing becomes "confirmed").
       updateContextAsync({ userId, projectId: ctx.projectId, chatId, userMessage: message, synthesis: finalText, machineRun, supervisorChat: isSupervisorChat, answerGrounding: answerGroundingFromParts(result.parts), ...(ctx.projectMemoryIsolated ? { skipProjectState: true } : {}) });
+      // Autonomous post-turn self-improvement review (preemptible, fail-closed on
+      // ghost / child / shared participant / readsUserMemory=false / external webhooks).
+      const ownerMemoryRestricted = !!(runNamedAgent && !runNamedAgent.agent.readsUserMemory) || !!phoneLineRequester || channelFrameFence;
+      const untrustedExternalOrigin = args.messageOrigin === 'webhook' || !!phoneLineRequester || channelFrameFence;
+      if (chatId && assistantRowId && !ownerMemoryRestricted && !untrustedExternalOrigin) {
+        const toolCallParts = (result.parts ?? []).filter((p: any) => p?.type === 'tool_call');
+        const toolNames = toolCallParts.map((p: any) => String(p?.name ?? '')).filter(Boolean);
+        const loadedSkills = Array.from(new Set(
+          toolCallParts
+            .filter((p: any) => p?.name === 'load_skill' && typeof p?.args?.name === 'string')
+            .map((p: any) => String(p.args.name).trim().toLowerCase())
+            .filter(Boolean),
+        ));
+        const ownerWatchTurn = machineRun && args.messageOrigin === 'schedule' && !isSupervisorChat;
+        void import('../skills/self-improvement-executor.service')
+          .then((m) => m.scheduleSelfImprovementReview({
+            userId,
+            chatId,
+            assistantMessageId: assistantRowId,
+            userMessage: args.machineWakeOriginalMessage ?? message,
+            assistantReply: finalText,
+            toolNames,
+            loadedSkills,
+            ghostMode: ghostRun,
+            sharedParticipantTurn,
+            readsUserMemory: !ownerMemoryRestricted,
+            untrustedExternalOrigin,
+            unattended: machineRun,
+            ownerWatchTurn,
+            projectId: ctx.projectId,
+          }))
+          .catch(() => {});
+      }
     }
     }
   }

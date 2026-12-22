@@ -44,9 +44,11 @@ import {
   uploadImage,
   ApiError,
   fetchReports,
+  parseSelfImprovementReviews,
 } from '@digby/api';
 import { REPORT_REASONS } from '@digby/api';
-import type { SseEvent, StreamHandle, ReportReason } from '@digby/api';
+import type { SseEvent, StreamHandle, ReportReason, DigbyMessage } from '@digby/api';
+import { SelfImprovementReviewsPill } from '../../components/chat/SelfImprovementReviewsPill';
 import { translate, useT } from '../../lib/i18n';
 import { useTheme } from '../../lib/theme';
 import { takePendingSend } from '../../lib/pending-send';
@@ -92,6 +94,8 @@ interface ChatRow {
   text: string;
   /** The DB message id — set for rows loaded from the transcript (reporting). */
   messageId?: string;
+  /** Persisted message metadata (self-improvement review receipts, etc.). */
+  metadata?: DigbyMessage['metadata'];
   /** Pending image attachments shown as thumbnails (user rows). */
   images?: { uri: string }[];
 }
@@ -106,7 +110,7 @@ interface PendingImage {
 }
 
 export default function ChatDetail() {
-  const { crossChats, api } = useAuth();
+  const { crossChats, api, user } = useAuth();
   const { id, draft: draftParam } = useLocalSearchParams<{ id: string; draft?: string }>();
   const navigation = useNavigation();
   const t = useT('chat');
@@ -168,6 +172,7 @@ export default function ChatDetail() {
             role: m.role === 'user' ? 'user' : 'assistant',
             text: m.content,
             messageId: m.id,
+            metadata: m.metadata,
           }))
         );
       } catch (err) {
@@ -212,6 +217,8 @@ export default function ChatDetail() {
                 key: m.id ?? `${m.role}-${i}`,
                 role: m.role === 'user' ? 'user' : 'assistant',
                 text: m.content,
+                messageId: m.id,
+                metadata: m.metadata,
               }))
             );
           } catch { /* offline — the next foreground retries */ }
@@ -712,7 +719,11 @@ export default function ChatDetail() {
           onMomentumScrollEnd={onListScrollEnd}
           scrollEventThrottle={16}
           CellRendererComponent={renderTranscriptCell}
-          renderItem={({ item }) => (
+          renderItem={({ item }) => {
+            const selfImprovementReviews =
+              item.role === 'assistant' ? parseSelfImprovementReviews(item.metadata) : [];
+            return (
+            <View>
             <Pressable
               onLongPress={() => reportMessage(item)}
               delayLongPress={350}
@@ -743,7 +754,15 @@ export default function ChatDetail() {
                 )}
               </View>
             </Pressable>
-          )}
+            {selfImprovementReviews.length > 0 ? (
+              <SelfImprovementReviewsPill
+                reviews={selfImprovementReviews}
+                isKid={user?.isChild === true}
+              />
+            ) : null}
+            </View>
+            );
+          }}
           ListFooterComponent={
             liveProgress ? (
               <View style={styles.progressRow}>

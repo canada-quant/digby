@@ -84,6 +84,40 @@ export const skillsApi = {
   remove: async (id: string): Promise<void> => {
     await apiClient.delete(`/digby/skills/${encodeURIComponent(id)}`);
   },
+
+  listRevisions: async (id: string, limit?: number): Promise<SkillIdRevisionListResponse> => {
+    const query = typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+      ? `?limit=${encodeURIComponent(String(Math.floor(limit)))}`
+      : '';
+    const response = await apiClient.get(`/digby/skills/${encodeURIComponent(id)}/revisions${query}`);
+    return response.data.data;
+  },
+
+  listAllRevisions: async (opts?: { skillName?: string; limit?: number }): Promise<SkillRevisionListResponse> => {
+    const params: string[] = [];
+    if (opts?.skillName && opts.skillName.trim()) {
+      params.push(`skillName=${encodeURIComponent(opts.skillName.trim())}`);
+    }
+    if (typeof opts?.limit === 'number' && Number.isFinite(opts.limit) && opts.limit > 0) {
+      params.push(`limit=${encodeURIComponent(String(Math.floor(opts.limit)))}`);
+    }
+    const suffix = params.length ? `?${params.join('&')}` : '';
+    const response = await apiClient.get(`/digby/skills/revisions${suffix}`);
+    return response.data.data;
+  },
+
+  listReferences: async (id: string): Promise<SkillReferenceListResponse> => {
+    const response = await apiClient.get(`/digby/skills/${encodeURIComponent(id)}/references`);
+    return response.data.data;
+  },
+
+  rollbackRevision: async (revId: string, mode?: SkillRollbackMode): Promise<SkillRollbackResult> => {
+    const response = await apiClient.post(
+      `/digby/skills/revisions/${encodeURIComponent(revId)}/rollback`,
+      mode ? { mode } : {},
+    );
+    return response.data.data;
+  },
 };
 
 /** The bounds the server enforces (user-skills.service.ts), mirrored for instant feedback. */
@@ -445,3 +479,147 @@ export const skillRoiApi = {
   curatorAction: async (skillKey: string, action: SkillCuratorDecision): Promise<SkillCuratorActionResult> =>
     (await apiClient.post('/digby/skills/curator/action', { skillKey, action })).data.data,
 };
+
+// ── Self-improvement review receipts & Skill revision history / rollback ────
+
+export type SelfImprovementActionKind =
+  | 'user_profile'
+  | 'memory'
+  | 'procedural_learning'
+  | 'skill_created'
+  | 'skill_patched'
+  | 'skill_reference_patched';
+
+export interface SelfImprovementActionReceipt {
+  kind: SelfImprovementActionKind;
+  label: string;
+  skillName?: string;
+  skillId?: string;
+  referencePath?: string;
+  revId?: string;
+  reason?: string;
+}
+
+export interface SelfImprovementReviewEntry {
+  id: string;
+  at: string;
+  actions: SelfImprovementActionReceipt[];
+}
+
+export type SkillRevisionSource =
+  | 'user_create'
+  | 'user_edit'
+  | 'suggestion_accept'
+  | 'patch_accept'
+  | 'rollback'
+  | 'pre_rollback'
+  | 'background_review'
+  | string;
+
+export interface SkillRevisionRecord {
+  revId: string;
+  sha256: string;
+  skillName: string;
+  skillId: string | null;
+  previousDescription: string | null;
+  nextDescription: string | null;
+  previousBody: string | null;
+  nextBody: string;
+  references: Record<string, string> | null;
+  previousReferences: Record<string, string> | null;
+  reason: string;
+  createdAt: string;
+  source: SkillRevisionSource;
+  rollbackOfRevId: string | null;
+}
+
+export interface SkillReferenceFile {
+  path: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface SkillRevisionListResponse {
+  revisions: SkillRevisionRecord[];
+}
+
+export interface SkillIdRevisionListResponse {
+  skillId: string;
+  skillName: string;
+  revisions: SkillRevisionRecord[];
+}
+
+export interface SkillReferenceListResponse {
+  skillId: string;
+  skillName: string;
+  references: SkillReferenceFile[];
+}
+
+export type SkillRollbackMode = 'undo' | 'restore_next';
+
+export interface SkillRollbackResult {
+  restored?: unknown;
+  preRollbackRevId?: string;
+  safetyRevId?: string;
+  rolledBackRevId?: string;
+  rollbackRevId: string;
+  skill?: UserSkill;
+  revision?: SkillRevisionRecord;
+}
+
+const VALID_SELF_IMPROVEMENT_KINDS: ReadonlySet<string> = new Set<SelfImprovementActionKind>([
+  'user_profile',
+  'memory',
+  'procedural_learning',
+  'skill_created',
+  'skill_patched',
+  'skill_reference_patched',
+]);
+
+/**
+ * Defensive parser for persisted `metadata.selfImprovementReviews` (or a raw
+ * review array). Silently ignores malformed entries and actions so bad wire
+ * data never crashes a transcript row.
+ */
+export function parseSelfImprovementReviews(meta: unknown): SelfImprovementReviewEntry[] {
+  const rawList = Array.isArray(meta)
+    ? meta
+    : meta && typeof meta === 'object'
+      ? (meta as Record<string, unknown>).selfImprovementReviews
+      : null;
+  if (!Array.isArray(rawList) || rawList.length === 0) return [];
+
+  const out: SelfImprovementReviewEntry[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    const at = typeof rec.at === 'string' ? rec.at.trim() : '';
+    if (!id || !at || !Array.isArray(rec.actions) || rec.actions.length === 0) continue;
+
+    const actions: SelfImprovementActionReceipt[] = [];
+    for (const rawAction of rec.actions) {
+      if (!rawAction || typeof rawAction !== 'object') continue;
+      const a = rawAction as Record<string, unknown>;
+      const kind = typeof a.kind === 'string' ? a.kind : '';
+      const label = typeof a.label === 'string' ? a.label.trim() : '';
+      if (!VALID_SELF_IMPROVEMENT_KINDS.has(kind) || !label) continue;
+
+      const receipt: SelfImprovementActionReceipt = {
+        kind: kind as SelfImprovementActionKind,
+        label,
+      };
+      if (typeof a.skillName === 'string' && a.skillName.trim()) receipt.skillName = a.skillName.trim();
+      if (typeof a.skillId === 'string' && a.skillId.trim()) receipt.skillId = a.skillId.trim();
+      if (typeof a.referencePath === 'string' && a.referencePath.trim()) receipt.referencePath = a.referencePath.trim();
+      if (typeof a.revId === 'string' && a.revId.trim()) receipt.revId = a.revId.trim();
+      if (typeof a.reason === 'string' && a.reason.trim()) receipt.reason = a.reason.trim();
+      actions.push(receipt);
+    }
+
+    if (actions.length > 0) {
+      out.push({ id, at, actions });
+    }
+  }
+  return out;
+}

@@ -56,6 +56,12 @@ import { LOAD_SKILL_TOOL, PROPOSE_SKILL_TOOL, READ_SKILL_FILE_TOOL } from './ski
 import { buildSkillIndex, resolveSkillPrecedence, skillCatalog, type SkillIndexEntry } from './skill-index';
 import { discoverRepoSkills, listSkillFiles, readRepoSkillFile, readSkillMd, type RepoSkill } from './repo-skills';
 import { userSkillBodyForRun, userSkillIndexForRun } from './user-skills.service';
+import {
+  getUserSkillReference,
+  hasAnyUserSkillReferences,
+  listUserSkillReferences,
+  normalizeSkillReferencePath,
+} from './skill-references.service';
 import { registrySkillBodyForRun, registrySkillIndexForRun } from './skill-registry.service';
 import { scanSkill, scanSummaryLine } from './skill-scan';
 import { createSuggestionFromRun, normaliseProposal, type SuggestionTrigger } from './skill-suggestions.service';
@@ -76,12 +82,12 @@ export const READ_SKILL_FILE_SCHEMA = {
   type: 'function' as const,
   function: {
     name: READ_SKILL_FILE_TOOL,
-    description: 'Read a text file shipped inside a REPOSITORY skill\'s folder (a reference, template or example its instructions point to), up to 64 KB. The path is relative to the skill folder; it cannot leave the folder.',
+    description: 'Read a supporting text file from a REPOSITORY skill\'s folder or an attached reference file of one of the owner\'s USER skills (e.g. "references/pitfalls.md"), up to 64 KB. The path is relative to the skill and cannot escape.',
     parameters: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'The repository skill\'s name.' },
-        path: { type: 'string', description: 'A path inside that skill\'s folder, e.g. "reference.md" or "templates/report.md".' },
+        name: { type: 'string', description: 'The skill\'s name (a repository skill or a user skill with attached references).' },
+        path: { type: 'string', description: 'A relative path inside that skill, e.g. "references/pitfalls.md", "reference.md", or "templates/report.md".' },
       },
       required: ['name', 'path'],
     },
@@ -238,7 +244,7 @@ function textArg(args: unknown, key: string): string {
  * each scope degrades to empty on its own failure.
  */
 export async function loadRunSkills(opts: { userId?: string | null; worktree?: string | null; proposal?: SkillProposalRunContext | null }): Promise<RunSkills | null> {
-  let userRows: Array<{ name: string; description: string }> = [];
+  let userRows: Array<{ id?: string; name: string; description: string }> = [];
   let userKnownAdult = false;
   if (opts.userId) {
     try {
@@ -280,9 +286,16 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
     return null;
   }
   const byName = new Map<string, SkillIndexEntry>(skills.map((s) => [s.name, s]));
+  const userSkillIdByName = new Map<string, string>();
+  for (const r of userRows) {
+    if (r.id) userSkillIdByName.set(r.name, r.id);
+  }
   const hasRepo = repoByName.size > 0;
+  const hasUserRefs = !hasRepo && opts.userId && userKnownAdult && userSkillIdByName.size > 0
+    ? await hasAnyUserSkillReferences(opts.userId, [...userSkillIdByName.values()]).catch(() => false)
+    : false;
   const schemas: RunSkills['schemas'] = [
-    ...(skills.length ? (hasRepo ? [LOAD_SKILL_SCHEMA, READ_SKILL_FILE_SCHEMA] : [LOAD_SKILL_SCHEMA]) : []),
+    ...(skills.length ? (hasRepo || hasUserRefs ? [LOAD_SKILL_SCHEMA, READ_SKILL_FILE_SCHEMA] : [LOAD_SKILL_SCHEMA]) : []),
     ...(facts ? [PROPOSE_SKILL_SCHEMA] : []),
   ];
   const index = `${skills.length ? `\n\n${buildSkillIndex(skills, { shadowed })}` : ''}${facts ? `\n\n${PROPOSAL_GUIDE}` : ''}`;
@@ -379,15 +392,30 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
 
   const loadUser = async (name: string): Promise<string> => {
     if (!opts.userId) return `Skill "${name}" is not available in this run.`;
-    let row: { name: string; description: string; body: string } | null = null;
+    let row: { id?: string; name: string; description: string; body: string } | null = null;
     try { row = await userSkillBodyForRun(opts.userId, name); } catch (err: any) {
       return `Skill "${name}" could not be loaded right now (${err?.message || 'storage error'}). Carry on without it.`;
     }
     if (!row) return `Skill "${name}" is no longer in the owner's Account → Skills (deleted or renamed during this run).`;
+    if (row.id) userSkillIdByName.set(row.name, row.id);
     if (!loadedUserSkillMap.has(row.name)) {
       loadedUserSkillMap.set(row.name, Date.now());
     }
-    return [`[SKILL "${row.name}" — the owner's skill]`, USER_OPEN(row.name), row.body, USER_CLOSE, USER_SKILL_RULES].join('\n');
+    const skillId = row.id ?? userSkillIdByName.get(row.name);
+    const refs = skillId
+      ? await listUserSkillReferences(opts.userId, skillId).catch(() => [])
+      : [];
+    const refsLine = refs.length
+      ? `Attached references: ${refs.map((r) => r.path).join(', ')} — call ${READ_SKILL_FILE_TOOL}(name, path) to inspect`
+      : '';
+    return [
+      `[SKILL "${row.name}" — the owner's skill]`,
+      USER_OPEN(row.name),
+      row.body,
+      USER_CLOSE,
+      USER_SKILL_RULES,
+      ...(refsLine ? [refsLine] : []),
+    ].join('\n');
   };
 
   const execute = async (tool: string, args: unknown): Promise<string> => {
@@ -409,8 +437,45 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
         const asked = textArg(args, 'name').toLowerCase();
         const repo = repoByName.get(asked);
         if (!repo) {
-          return byName.has(asked)
-            ? `${READ_SKILL_FILE_TOOL} reads files of REPOSITORY skills only; "${asked}" is one of the owner's skills and has no folder — ${LOAD_SKILL_TOOL} returns all of it.`
+          const known = byName.get(asked);
+          if (known?.scope === 'user' && opts.userId) {
+            const rawPath = (args as Record<string, unknown> | null)?.path;
+            let normalizedPath: string;
+            try {
+              normalizedPath = normalizeSkillReferencePath(typeof rawPath === 'string' ? rawPath : '');
+            } catch (pathErr: any) {
+              const reason = String(pathErr?.message || 'invalid path').replace(/[\r\n\u0000-\u001f]+/g, ' ').trim().slice(0, 200);
+              return `Could not read reference file of skill "${known.name}": ${reason}.`;
+            }
+            let skillId = userSkillIdByName.get(known.name);
+            if (!skillId) {
+              const found = await userSkillBodyForRun(opts.userId, known.name).catch(() => null);
+              if (found?.id) {
+                skillId = found.id;
+                userSkillIdByName.set(known.name, found.id);
+              }
+            }
+            if (!skillId) {
+              return `Skill "${known.name}" has no attached reference files — ${LOAD_SKILL_TOOL}({"name": "${known.name}"}) returns all of it.`;
+            }
+            const ref = await getUserSkillReference(opts.userId, skillId, normalizedPath).catch(() => null);
+            if (!ref) {
+              const avail = await listUserSkillReferences(opts.userId, skillId).catch(() => []);
+              if (avail.length > 0) {
+                return `No attached reference "${normalizedPath}" on skill "${known.name}". Available references: ${avail.map((r) => r.path).join(', ')}.`;
+              }
+              return `Skill "${known.name}" has no attached reference files — ${LOAD_SKILL_TOOL}({"name": "${known.name}"}) returns all of it.`;
+            }
+            return [
+              `───── BEGIN FILE ${ref.path} of user skill "${known.name}" (saved by the owner in Account → Skills) ─────`,
+              ref.content,
+              FILE_CLOSE,
+              USER_SKILL_RULES,
+            ].join('\n');
+          }
+          const what = known?.scope === 'registry' ? 'a registry skill' : 'one of the owner\'s skills';
+          return known
+            ? `${READ_SKILL_FILE_TOOL} reads files of repository skills and user skills with attached references; "${asked}" is ${what} and has no attached files — ${LOAD_SKILL_TOOL} returns all of it.`
             : `No repository skill named "${asked.slice(0, 80)}" in this run. Repository skills: ${[...repoByName.keys()].slice(0, 50).join(', ')}.`;
         }
         const r = await readRepoSkillFile(repo.dir, (args as Record<string, unknown> | null)?.path);

@@ -257,6 +257,29 @@ const skills: NamespaceTranslation<typeof en> = {
   teachSavedToast: 'Ébauche de compétence {title} capturée',
   teachSavedRedactedToast: 'Ébauche de compétence {title} capturée (identifiants retirés)',
   teachFailed: 'Impossible de capturer cette compétence. Réessayez.',
+
+  // Historique des révisions et références jointes
+  history: 'Historique',
+  historyAria: 'Historique des révisions de {name}',
+  historyLoading: 'Chargement de l’historique de la compétence',
+  historyLoadError: 'Impossible de charger l’historique des révisions.',
+  historyReferencesHeading: 'Références jointes',
+  historyRevisionsHeading: 'Révisions récentes',
+  historyEmpty: 'Aucune révision enregistrée pour l’instant. Les modifications que vous ou les révisions d’amélioration continue de Digby apportez apparaîtront ici.',
+  historyRestore: 'Restaurer',
+  historyRestoreAria: 'Restaurer une révision de {name}',
+  historyRestoring: 'Restauration…',
+  historyRestoredToast: '{name} restaurée',
+  historyRestoreFailed: 'Impossible de restaurer cette révision. Réessayez.',
+  historyPreviewClose: 'Masquer l’aperçu',
+  revSource_background_review: 'Révision auto',
+  revSource_user_edit: 'Modifiée',
+  revSource_user_create: 'Créée',
+  revSource_patch_accept: 'Correctif',
+  revSource_suggestion_accept: 'Acceptée',
+  revSource_rollback: 'Restauration',
+  revSource_pre_rollback: 'Copie de sécurité',
+  revSource_other: 'Mise à jour',
 };
 
 export default skills;

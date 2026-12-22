@@ -56,8 +56,14 @@ export interface BackgroundReviewTriggerInput {
   enabled?: boolean;
   ghostMode?: boolean;
   isChild?: boolean;
-  /** True for cron, schedule, hook, or machine-triggered runs (never auto-reviewed). */
+  /** True for cron, schedule, hook, or machine-triggered runs (never auto-reviewed unless ownerWatchTurn is true). */
   unattended?: boolean;
+  /**
+   * True ONLY for the owner's own scheduled/recurring watch run (never noisy
+   * supervisor sweeps or untrusted external webhooks). Allows review when
+   * `unattended: true` and `toolCallsInTurn >= 2`.
+   */
+  ownerWatchTurn?: boolean;
   /** 1-based human turn count in this chat. */
   turnCount: number;
   /** Turn number of the previous completed review (default 0). */
@@ -88,11 +94,24 @@ export function shouldTriggerBackgroundReview(
   if (opts.enabled === false) return { trigger: false, reason: 'disabled' };
   if (opts.ghostMode === true) return { trigger: false, reason: 'ghost_chat' };
   if (opts.isChild === true) return { trigger: false, reason: 'child_account' };
-  if (opts.unattended === true) return { trigger: false, reason: 'unattended' };
 
   const turnCount = Math.max(0, Math.floor(Number(opts.turnCount) || 0));
   const lastReviewed = Math.max(0, Math.floor(Number(opts.lastReviewedTurn) || 0));
   const toolCalls = Math.max(0, Math.floor(Number(opts.toolCallsInTurn) || 0));
+
+  if (opts.unattended === true) {
+    if (opts.ownerWatchTurn !== true) {
+      return { trigger: false, reason: 'unattended' };
+    }
+    if (turnCount <= lastReviewed && turnCount > 0) {
+      return { trigger: false, reason: 'too_early' };
+    }
+    if (toolCalls >= 2) {
+      return { trigger: true, reason: 'multi_step_tool_loop' };
+    }
+    return { trigger: false, reason: 'too_early' };
+  }
+
   const minTools = Math.max(
     1,
     Math.floor(opts.minToolCalls ?? BACKGROUND_REVIEW_DEFAULTS.minToolCallsForImmediateReview),

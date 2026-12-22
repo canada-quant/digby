@@ -186,6 +186,13 @@ export const frCA: Translation = {
     reasonIllegal: 'Contenu illégal',
     reasonSpam: 'Pourriel ou contenu trompeur',
     reasonOther: 'Autre chose',
+    selfImprovementSingleTitle: 'Révision d’amélioration continue',
+    selfImprovementCount: { one: '{count} révision d’amélioration continue', other: '{count} révisions d’amélioration continue' },
+    selfImprovementUndo: 'Annuler',
+    selfImprovementUndoAria: 'Annuler {label}',
+    selfImprovementUndoing: 'Annulation…',
+    selfImprovementReverted: 'Annulé',
+    selfImprovementRevertFailed: 'Impossible d’annuler cette modification de compétence. Réessayez.',
   },
   settings: {
     title: 'Réglages',

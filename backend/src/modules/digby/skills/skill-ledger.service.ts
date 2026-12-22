@@ -27,6 +27,12 @@ import { storeDelete, storeGet, storeListNamespace, storePut, storePutTx } from 
 import { redactInboundSecrets } from '../platform/secret-scan';
 import { scanSkill } from './skill-scan';
 import { SkillScanError, blockedMessage, scanResultDto, scanRowData, type ScanSummaryDto } from './skill-scan-records';
+import {
+  listUserSkillReferences,
+  prepareSkillReferencesForRestore,
+  replaceUserSkillReferencesTx,
+  toReferenceMap,
+} from './skill-references.service';
 
 export const SKILL_LEDGER_NAMESPACE_PREFIX = 'skill-ledger' as const;
 
@@ -385,6 +391,14 @@ export async function rollbackSkillRevision(
   const rollbackNow = new Date(now.getTime() + 1);
   const ns = skillLedgerNamespace(userId);
 
+  const touchesReferences = rev.references !== null || rev.previousReferences !== null;
+  const currentReferences = touchesReferences
+    ? toReferenceMap(await listUserSkillReferences(userId, current.id))
+    : null;
+  const preparedTargetRefs = touchesReferences
+    ? prepareSkillReferencesForRestore(current.name, targetReferences, rollbackNow)
+    : [];
+
   const safetyRecord = buildRevisionRecord(
     {
       userId,
@@ -394,7 +408,7 @@ export async function rollbackSkillRevision(
       nextDescription: current.description,
       previousBody: current.body,
       nextBody: current.body,
-      references: null,
+      references: currentReferences,
       previousReferences: null,
       reason: `Pre-rollback safety capture before rolling back ${revId}`,
       source: 'pre_rollback',
@@ -413,7 +427,7 @@ export async function rollbackSkillRevision(
       previousBody: current.body,
       nextBody: targetBody,
       references: targetReferences ?? null,
-      previousReferences: null,
+      previousReferences: currentReferences,
       reason: opts.reason || `Rolled back ${rev.skillName} (${mode} ${revId})`,
       source: 'rollback',
       rollbackOfRevId: revId,
@@ -433,7 +447,11 @@ export async function rollbackSkillRevision(
       },
       select: { id: true, name: true, description: true, body: true, createdAt: true, updatedAt: true },
     });
-    // 3. Record the rollback revision in the ledger.
+    // 3. Restore attached reference files atomically when the revision tracks references.
+    if (touchesReferences) {
+      await replaceUserSkillReferencesTx(tx, userId, current.id, preparedTargetRefs);
+    }
+    // 4. Record the rollback revision in the ledger.
     await storePutTx(tx, ns, rollbackRecord.revId, rollbackRecord as unknown as Record<string, unknown>);
     return updated;
   });

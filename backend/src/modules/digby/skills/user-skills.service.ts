@@ -33,6 +33,7 @@ import { scanSkill, type ScanResult } from './skill-scan';
 import { SCAN_SELECT, SkillScanError, blockedMessage, scanResultDto, scanRowData, scanRowDto, type ScanSummaryDto } from './skill-scan-records';
 import { hasInstalledRegistrySkillNamed } from './skill-registry.service';
 import { recordSkillRevisionBestEffort, type SkillRevisionSource } from './skill-ledger.service';
+import { deleteUserSkillReferencesForSkill } from './skill-references.service';
 
 export const USER_SKILL_LIMITS = Object.freeze({
   /** Skills per user. */
@@ -247,6 +248,9 @@ export async function updateUserSkill(
 export async function deleteUserSkill(userId: string, id: string): Promise<void> {
   const { count } = await prisma.userSkill.deleteMany({ where: { id, userId } });
   if (count === 0) throw notFound();
+  await deleteUserSkillReferencesForSkill(userId, id).catch((err: any) => {
+    logger.warn(`skills: reference cleanup failed for deleted skill (non-fatal): ${err?.code || err?.message || err}`);
+  });
 }
 
 /**
@@ -282,12 +286,12 @@ export async function importUserSkill(userId: string, content: string, opts: { n
  * description) — or null for a child account, which has no skills (Digby Kids
  * follows the CHAT-9 posture: no skill library, no skill tools).
  */
-export async function userSkillIndexForRun(userId: string): Promise<{ isChild: boolean; skills: Array<{ name: string; description: string }> } | null> {
+export async function userSkillIndexForRun(userId: string): Promise<{ isChild: boolean; skills: Array<{ id?: string; name: string; description: string }> } | null> {
   const row = await prisma.user.findUnique({
     where: { id: userId },
     select: {
       isChild: true,
-      userSkills: { select: { name: true, description: true }, orderBy: [{ name: 'asc' }], take: USER_SKILL_LIMITS.maxPerUser },
+      userSkills: { select: { id: true, name: true, description: true }, orderBy: [{ name: 'asc' }], take: USER_SKILL_LIMITS.maxPerUser },
     },
   });
   if (!row) return null;
@@ -295,6 +299,6 @@ export async function userSkillIndexForRun(userId: string): Promise<{ isChild: b
 }
 
 /** The run-time body read for load_skill — scoped to the caller; null when gone. */
-export async function userSkillBodyForRun(userId: string, name: string): Promise<{ name: string; description: string; body: string } | null> {
-  return prisma.userSkill.findFirst({ where: { userId, name, user: { isChild: false } }, select: { name: true, description: true, body: true } });
+export async function userSkillBodyForRun(userId: string, name: string): Promise<{ id?: string; name: string; description: string; body: string } | null> {
+  return prisma.userSkill.findFirst({ where: { userId, name, user: { isChild: false } }, select: { id: true, name: true, description: true, body: true } });
 }

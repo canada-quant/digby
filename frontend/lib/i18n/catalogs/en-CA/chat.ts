@@ -231,6 +231,17 @@ const chat = {
   canvasHistoryEmpty: 'No saved revisions yet.',
   canvasRestored: 'Restored version {version}',
   canvasRestoreFailed: 'Could not restore that version.',
+
+  // Self-improvement review transcript pill
+  selfImprovementSingleTitle: 'Self-improvement review',
+  selfImprovementCount: { one: '{count} self-improvement review', other: '{count} self-improvement reviews' },
+  selfImprovementUndo: 'Undo',
+  selfImprovementUndoAria: 'Undo {label}',
+  selfImprovementUndoing: 'Reverting…',
+  selfImprovementReverted: 'Reverted',
+  selfImprovementRevertedToast: 'Reverted skill change',
+  selfImprovementRevertFailed: 'Could not revert that skill change. Try again.',
+  selfImprovementManageSkills: 'Manage skills',
 } as const;
 
 export default chat;

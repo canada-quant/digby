@@ -232,6 +232,17 @@ const chat: NamespaceTranslation<typeof en> = {
   canvasHistoryEmpty: 'Aucune version enregistrée.',
   canvasRestored: 'Version {version} restaurée',
   canvasRestoreFailed: 'Impossible de restaurer cette version.',
+
+  // Pastille de révision d’amélioration continue dans la transcription
+  selfImprovementSingleTitle: 'Révision d’amélioration continue',
+  selfImprovementCount: { one: '{count} révision d’amélioration continue', other: '{count} révisions d’amélioration continue' },
+  selfImprovementUndo: 'Annuler',
+  selfImprovementUndoAria: 'Annuler {label}',
+  selfImprovementUndoing: 'Annulation…',
+  selfImprovementReverted: 'Annulé',
+  selfImprovementRevertedToast: 'Modification de la compétence annulée',
+  selfImprovementRevertFailed: 'Impossible d’annuler cette modification de compétence. Réessayez.',
+  selfImprovementManageSkills: 'Gérer les compétences',
 };
 
 export default chat;
