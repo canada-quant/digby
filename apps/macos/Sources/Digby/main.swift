@@ -26,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var pendingDownloadDest: URL?
     // Voice conversation mode (push-to-talk STT → web chat → spoken reply).
     private var voice: VoiceController!
+    // Dedicated isolated GUI window for zero-Terminal local self-host setup & updates.
+    private var setupWindowController: SelfHostSetupWindowController?
     // Disabled menu item at the bottom of the Voice menu showing live status.
     private let voiceStatusItem = NSMenuItem()
     // ⌃⇧Space alias monitor (ticket 8b13ec2b) — see applicationDidFinishLaunching.
@@ -50,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         // the "Download for Mac" button and offer one-click in-app iMessage setup
         // (canSetupIMessage) instead of the separate .pkg download.
         let flag = WKUserScript(
-            source: "window.__digbyDesktop = { version: \"\(appVersion())\", platform: \"mac\", canSetupIMessage: true, canDictate: true };",
+            source: "window.__digbyDesktop = { version: \"\(appVersion())\", platform: \"mac\", canSetupIMessage: true, canDictate: true, canManageSelfHost: true };",
             injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(flag)
         // JS → native bridge: window.webkit.messageHandlers.digby.postMessage({...})
@@ -86,7 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
         buildMenu()
         installCtrlShiftSpaceAlias()
-        webView.load(URLRequest(url: homeURL))
+        if DigbyServerConfig.shared.hasConfiguredServer {
+            webView.load(URLRequest(url: homeURL))
+        } else {
+            openSelfHostSetup(focusUpdate: false)
+        }
         NSApp.activate(ignoringOtherApps: true)
         checkForUpdate()
     }
@@ -163,6 +169,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     @objc private func goForward() { if webView.canGoForward { webView.goForward() } }
     @objc private func goHome() { webView.load(URLRequest(url: homeURL)) }
 
+    @objc private func openSelfHostSetupAction() {
+        openSelfHostSetup(focusUpdate: false)
+    }
+
+    @objc private func updateLocalServerAction() {
+        openSelfHostSetup(focusUpdate: true)
+    }
+
+    @objc private func startLocalServerAction() {
+        SelfHostManager.shared.controlStack(action: "start") { [weak self] result in
+            switch result {
+            case .success:
+                if DigbyServerConfig.shared.isLoopbackOrigin {
+                    self?.webView.load(URLRequest(url: homeURL))
+                }
+            case .failure(let err):
+                self?.showAlert("Could not start local Digby server", err.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func stopLocalServerAction() {
+        SelfHostManager.shared.controlStack(action: "stop") { [weak self] result in
+            if case .failure(let err) = result {
+                self?.showAlert("Could not stop local Digby server", err.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func restartLocalServerAction() {
+        SelfHostManager.shared.controlStack(action: "restart") { [weak self] result in
+            switch result {
+            case .success:
+                if DigbyServerConfig.shared.isLoopbackOrigin {
+                    self?.webView.load(URLRequest(url: homeURL))
+                }
+            case .failure(let err):
+                self?.showAlert("Could not restart local Digby server", err.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func openInstallFolderAction() {
+        SelfHostManager.shared.openInstallFolderInFinder()
+    }
+
+    private func openSelfHostSetup(focusUpdate: Bool) {
+        if setupWindowController == nil {
+            setupWindowController = SelfHostSetupWindowController { [weak self] targetURL in
+                guard let self = self else { return }
+                self.window.makeKeyAndOrderFront(nil)
+                self.webView.load(URLRequest(url: targetURL))
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+        setupWindowController?.show(focusUpdate: focusUpdate)
+    }
+
     @objc private func promptChangeServer() {
         let alert = NSAlert()
         alert.messageText = "Change Digby Server URL"
@@ -204,6 +268,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         guard let host = webView.url?.host, !host.isEmpty else { window.title = "Digby"; return }
         let isDigby = DigbyServerConfig.shared.isAppHost(host)
         window.title = isDigby ? "Digby" : "Digby — \(host)"
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain,
+           nsErr.code == NSURLErrorCannotConnectToHost || nsErr.code == NSURLErrorTimedOut,
+           DigbyServerConfig.shared.isLoopbackOrigin {
+            openSelfHostSetup(focusUpdate: false)
+        }
     }
 
     // Downloads (.pkg/.dmg/the iMessage helper) are handled by WKWebView's OWN native
@@ -308,6 +381,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             setupIMessageAgent(pairingCode: code, apiBase: apiBase)
         case "disconnectIMessage":
             disconnectIMessageAgent()
+        case "openSelfHostManager":
+            // Only opens the isolated local setup window — never runs shell commands silently from remote JS.
+            DispatchQueue.main.async { [weak self] in
+                self?.openSelfHostSetup(focusUpdate: true)
+            }
         case "voice":   // VoiceMode.swift: reply-watcher events (replyStarted/Timeout/Failed)
                         // + the composer mic's `dictate` toggle (2026-10-20 —
                         // the web mic button hands its gesture to the native
@@ -474,19 +552,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     // ── Lightweight self-update check ──────────────────────────────────────────
-    // Fetches digby.ai/desktop-latest.json; if it advertises a newer version than
-    // this build, offers to download the new .dmg. (Web-app content always updates
-    // live — this only covers the native shell, which changes rarely.)
+    // Checks <origin>/desktop-latest.json first, then falls back to GitHub Releases
+    // (canada-quant/digby) so self-hosted users on localhost always receive native
+    // macOS app updates without hosting desktop-latest.json themselves.
+    private func fetchLatestDesktopRelease(completion: @escaping ((version: String, url: String)?) -> Void) {
+        URLSession.shared.dataTask(with: updateFeedURL) { data, _, _ in
+            if let data = data,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let latest = json["version"] as? String,
+               let dmg = json["url"] as? String,
+               !latest.isEmpty, !dmg.isEmpty {
+                completion((version: latest, url: dmg))
+                return
+            }
+            var req = URLRequest(url: SelfHostManager.releasesApiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            req.setValue("Digby-macOS/\(appVersion())", forHTTPHeaderField: "User-Agent")
+            URLSession.shared.dataTask(with: req) { ghData, _, _ in
+                guard let ghData = ghData,
+                      let json = try? JSONSerialization.jsonObject(with: ghData) as? [String: Any],
+                      let rawTag = json["tag_name"] as? String else {
+                    completion(nil)
+                    return
+                }
+                let cleanVer = rawTag.hasPrefix("v") ? String(rawTag.dropFirst()) : rawTag
+                let assets = (json["assets"] as? [[String: Any]]) ?? []
+                let dmgAsset = assets.first { asset in
+                    let name = (asset["name"] as? String ?? "").lowercased()
+                    return name.hasSuffix(".dmg") && name.contains("digby")
+                }
+                if let url = dmgAsset?["browser_download_url"] as? String, !url.isEmpty {
+                    completion((version: cleanVer, url: url))
+                } else {
+                    completion(nil)
+                }
+            }.resume()
+        }.resume()
+    }
+
     private func checkForUpdate() {
         let current = appVersion()
-        URLSession.shared.dataTask(with: updateFeedURL) { [weak self] data, _, _ in
-            guard let self = self, let data = data,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let latest = json["version"] as? String,
-                  let dmg = json["url"] as? String,
-                  self.isNewer(latest, than: current) else { return }
-            DispatchQueue.main.async { self.promptUpdate(latest: latest, url: dmg) }
-        }.resume()
+        fetchLatestDesktopRelease { [weak self] release in
+            guard let self = self, let release = release,
+                  self.isNewer(release.version, than: current) else { return }
+            DispatchQueue.main.async { self.promptUpdate(latest: release.version, url: release.url) }
+        }
     }
 
     private func isNewer(_ a: String, than b: String) -> Bool {
@@ -539,6 +649,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+
+        let serverItem = NSMenuItem(); mainMenu.addItem(serverItem)
+        let serverMenu = NSMenu(title: "Server"); serverItem.submenu = serverMenu
+        let manageLocal = NSMenuItem(title: "Local Server & Installer…", action: #selector(openSelfHostSetupAction), keyEquivalent: "l")
+        manageLocal.keyEquivalentModifierMask = [.option, .command]
+        manageLocal.target = self
+        serverMenu.addItem(manageLocal)
+        let updateLocal = NSMenuItem(title: "Update Local Digby Now…", action: #selector(updateLocalServerAction), keyEquivalent: "")
+        updateLocal.target = self
+        serverMenu.addItem(updateLocal)
+        serverMenu.addItem(.separator())
+        let startLocal = NSMenuItem(title: "Start Local Server", action: #selector(startLocalServerAction), keyEquivalent: "")
+        startLocal.target = self
+        serverMenu.addItem(startLocal)
+        let restartLocal = NSMenuItem(title: "Restart Local Server", action: #selector(restartLocalServerAction), keyEquivalent: "")
+        restartLocal.target = self
+        serverMenu.addItem(restartLocal)
+        let stopLocal = NSMenuItem(title: "Stop Local Server", action: #selector(stopLocalServerAction), keyEquivalent: "")
+        stopLocal.target = self
+        serverMenu.addItem(stopLocal)
+        let openFolder = NSMenuItem(title: "Open Install Folder in Finder", action: #selector(openInstallFolderAction), keyEquivalent: "")
+        openFolder.target = self
+        serverMenu.addItem(openFolder)
+        serverMenu.addItem(.separator())
+        let changeServerMenu = NSMenuItem(title: "Change Server URL…", action: #selector(promptChangeServer), keyEquivalent: "")
+        changeServerMenu.target = self
+        serverMenu.addItem(changeServerMenu)
 
         let voiceItem = NSMenuItem(); mainMenu.addItem(voiceItem)
         let voiceMenu = NSMenu(title: "Voice"); voiceItem.submenu = voiceMenu
@@ -598,20 +735,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     @objc private func checkForUpdateManual() {
         let current = appVersion()
-        URLSession.shared.dataTask(with: updateFeedURL) { [weak self] data, _, _ in
+        fetchLatestDesktopRelease { [weak self] release in
             guard let self = self else { return }
-            let json = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
             DispatchQueue.main.async {
-                if let json = json, let latest = json["version"] as? String, let dmg = json["url"] as? String,
-                   self.isNewer(latest, than: current) {
-                    self.promptUpdate(latest: latest, url: dmg)
+                if let release = release, self.isNewer(release.version, than: current) {
+                    self.promptUpdate(latest: release.version, url: release.url)
                 } else {
                     let a = NSAlert(); a.messageText = "You're up to date"
                     a.informativeText = "Digby \(current) is the latest version."
                     a.runModal()
                 }
             }
-        }.resume()
+        }
     }
 }
 

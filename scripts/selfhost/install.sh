@@ -33,20 +33,28 @@ RAW="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 NONINTERACTIVE="${DIGBY_NONINTERACTIVE:-0}"
 NO_START="${DIGBY_NO_START:-0}"
 WITH_STT="${DIGBY_WITH_STT:-0}"
+ENABLE_DEPLOY_BUTTON="${DIGBY_ENABLE_DEPLOY_BUTTON:-auto}"
+AUTO_UPDATE="${DIGBY_AUTO_UPDATE:-ask}"
 
 for _arg in "$@"; do
   case "$_arg" in
     --non-interactive|--ci) NONINTERACTIVE=1 ;;
     --no-start) NO_START=1 ;;
     --with-stt) WITH_STT=1 ;;
+    --no-deploy-button) ENABLE_DEPLOY_BUTTON=0 ;;
+    --with-auto-update) AUTO_UPDATE=1 ;;
+    --no-auto-update) AUTO_UPDATE=0 ;;
     -h|--help)
       printf '%s\n' \
-        "Usage: sh install.sh [--non-interactive] [--no-start] [--with-stt]" \
+        "Usage: sh install.sh [--non-interactive] [--no-start] [--with-stt] [--no-deploy-button] [--with-auto-update|--no-auto-update]" \
         "  DIGBY_DIR=./digby         Target install directory" \
         "  DIGBY_IMAGE_TAG=latest    Pin a specific release tag (e.g. 1.3.2)" \
         "  --non-interactive         Skip prompts & secret generation (pull only)" \
         "  --no-start                Configure and pull images without starting" \
-        "  --with-stt                Also start optional local CPU speech-to-text (~3-4 GB RAM)"
+        "  --with-stt                Also start optional local CPU speech-to-text (~3-4 GB RAM)" \
+        "  --no-deploy-button        Do not auto-enable the 1-click in-app Update button watcher" \
+        "  --with-auto-update        Enable nightly automatic updates (04:00) without prompting" \
+        "  --no-auto-update          Skip automatic nightly updates"
       exit 0
       ;;
   esac
@@ -201,9 +209,10 @@ else
   say "  wrote .env from selfhost.env.example"
 fi
 
-# ── 4. branding directory & stock-image updater ──────────────────────────────
-mkdir -p branding
-say "  ensured branding/"
+# ── 4. branding directory, deploy-state & stock-image updater ────────────────
+mkdir -p branding deploy-state
+chmod 0775 deploy-state 2>/dev/null || true
+say "  ensured branding/ and deploy-state/"
 
 if [ -f update.sh ]; then
   say "  keeping existing update.sh"
@@ -305,6 +314,39 @@ if [ "$IS_INTERACTIVE" = "1" ] && [ "$ENV_IS_NEW" = "1" ]; then
   if [ "$WITH_STT" = "1" ]; then
     set_env_key "STT_BASE_URL" "http://stt:5092/v1"
   fi
+
+  if [ "$AUTO_UPDATE" = "ask" ]; then
+    say ""
+    prompt_read _auto_choice "Enable automatic nightly updates at 04:00? [Y/n]: "
+    case "${_auto_choice:-y}" in
+      n|N|no|NO) AUTO_UPDATE=0 ;;
+      *) AUTO_UPDATE=1 ;;
+    esac
+  fi
+fi
+
+# Enable 1-click in-app updates (macOS launchd / Linux systemd --user watcher)
+# out of the box on interactive installs — zero extra terminal setup needed.
+# Strictly skipped in --non-interactive / CI runs unless explicitly requested.
+DEPLOY_BUTTON_READY=0
+AUTO_UPDATE_READY=0
+if [ -f update.sh ] && [ -f .env ]; then
+  if [ "$ENABLE_DEPLOY_BUTTON" = "1" ] || { [ "$ENABLE_DEPLOY_BUTTON" = "auto" ] && [ "$IS_INTERACTIVE" = "1" ]; }; then
+    say ""
+    say "Enabling 1-click in-app updates..."
+    if DIGBY_DIR="$(pwd)" DIGBY_SKIP_DOCKER_RELOAD=1 sh ./update.sh --enable-deploy-button; then
+      DEPLOY_BUTTON_READY=1
+    else
+      say "  (note: could not register host update watcher automatically; run ./update.sh --enable-deploy-button later)"
+    fi
+  fi
+  if [ "$AUTO_UPDATE" = "1" ]; then
+    if DIGBY_DIR="$(pwd)" sh ./update.sh --enable-auto; then
+      AUTO_UPDATE_READY=1
+    else
+      say "  (note: could not enable automatic nightly updates; run ./update.sh --enable-auto later)"
+    fi
+  fi
 fi
 
 # ── 6. pull images ───────────────────────────────────────────────────────────
@@ -401,8 +443,15 @@ if [ "$IS_INTERACTIVE" = "1" ] && [ "$NO_START" != "1" ]; then
     say ""
     say "  Create your account and the interactive Setup Wizard will open"
     say "  automatically to connect Ollama, LM Studio, vLLM, or any API key."
+    if [ "$DEPLOY_BUTTON_READY" = "1" ]; then
+      say "  Updates: 1-click Update button enabled (Admin -> Framework)"
+    fi
+    if [ "$AUTO_UPDATE_READY" = "1" ]; then
+      say "           Automatic nightly updates enabled (04:00)"
+    fi
     say ""
     say "  Useful commands (from $(pwd)):"
+    say "    Update:  ./update.sh"
     say "    Status:  docker compose -f $COMPOSE ps"
     say "    Logs:    docker compose -f $COMPOSE logs -f backend"
     say "    Stop:    docker compose -f $COMPOSE down"

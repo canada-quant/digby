@@ -311,4 +311,33 @@ describe('DeployCardView — Smart Upstream Sync & fork-aware Deployment card', 
     expect(html).toContain('./update.sh --enable-deploy-button');
     expect(html).toContain('Running published images directly');
   });
+
+  it('shows friendly Update to <tag> CTA and native macOS manager button when enabled in stock published mode', () => {
+    const html = renderCard({
+      deployState: {
+        enabled: true,
+        pending: false,
+        status: null,
+        running: { revision: '6368a021', mode: 'pull' },
+      },
+      upstream: baseUpstream({
+        targets: {
+          upstreamRepo: 'canada-quant/digby',
+          upstreamBranch: 'main',
+          forkRepo: null,
+          forkBranch: 'main',
+          isFork: false,
+          blockedReason: null,
+        },
+        canSmartSync: false,
+        smartSyncUnavailableReason: null,
+        deployEnabled: true,
+        deployDefaultMode: 'pull',
+      }),
+      canManageSelfHost: true,
+      onOpenSelfHostManager: () => {},
+    });
+    expect(html).toContain('Update to v1.1.0');
+    expect(html).toContain('Manage local server');
+  });
 });

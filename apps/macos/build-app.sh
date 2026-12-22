@@ -7,7 +7,9 @@
 #     Application cert + the `digby-notary` notarytool profile (same setup as
 #     agents/macos/pkg). It cannot run in CI/Linux.
 #
-# Usage:  cd apps/macos && TEAM_ID=<YOUR_APPLE_TEAM_ID> ./build-app.sh
+# Usage:
+#   Signed + notarized:  cd apps/macos && TEAM_ID=<YOUR_APPLE_TEAM_ID> ./build-app.sh
+#   Ad-hoc / CI smoke:   cd apps/macos && SIGN_MODE=adhoc CI=true STAGE_PUBLIC=0 ./build-app.sh
 #
 set -euo pipefail
 
@@ -35,32 +37,54 @@ BUNDLE_ID="${BUNDLE_ID:-ai.digby.desktop}"
 # 0.1.11 (ticket ce014662, never published) also carries: target=_blank /
 # window.open to an external host opens the default browser instead of
 # replacing the app's only web view.
-# Owner step: build + notarize on the mini, then publish Digby.dmg and bump
-# frontend/public/desktop-latest.json to 0.1.13 (left at 0.1.12 until the DMG exists).
+# Pass VERSION=<release> (e.g. VERSION=1.3.2) when packaging a release DMG.
 VERSION="${VERSION:-0.1.14}"
 NODE_VERSION="${NODE_VERSION:-v24.22.3}"
 APP_IDENTITY="${APP_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-digby-notary}"
+SIGN_MODE="${SIGN_MODE:-auto}"       # auto | developer-id | adhoc
+CI="${CI:-false}"
+SKIP_AGENT="${SKIP_AGENT:-0}"
+STAGE_PUBLIC="${STAGE_PUBLIC:-1}"
 
 [ "$(uname)" = "Darwin" ] || { echo "✗ Run this on macOS." >&2; exit 1; }
-[ -n "$TEAM_ID" ] || [ -n "$APP_IDENTITY" ] || { echo "✗ Set TEAM_ID=<YOUR_APPLE_TEAM_ID> or APP_IDENTITY='Developer ID Application: ...'." >&2; exit 1; }
 command -v swiftc >/dev/null || { echo "✗ swiftc not found — run: xcode-select --install" >&2; exit 1; }
+
+if [ "$SIGN_MODE" = "auto" ]; then
+  if [ -n "$TEAM_ID" ] || [ -n "$APP_IDENTITY" ]; then
+    SIGN_MODE="developer-id"
+  else
+    echo "✗ Set TEAM_ID=<YOUR_APPLE_TEAM_ID>, APP_IDENTITY='Developer ID Application: ...', or SIGN_MODE=adhoc for unsigned local/CI builds." >&2
+    exit 1
+  fi
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-SRCS=("$HERE/Sources/Digby/main.swift" "$HERE/Sources/Digby/DigbyServerConfig.swift" "$HERE/Sources/Digby/VoiceMode.swift")
+SRCS=(
+  "$HERE/Sources/Digby/main.swift"
+  "$HERE/Sources/Digby/DigbyServerConfig.swift"
+  "$HERE/Sources/Digby/SelfHostManager.swift"
+  "$HERE/Sources/Digby/SelfHostSetupWindow.swift"
+  "$HERE/Sources/Digby/VoiceMode.swift"
+)
 BUILD="$(mktemp -d)"
 APP="$BUILD/Digby.app"
-OUT_DMG="$ROOT/Digby.dmg"
+OUT_DMG="${OUT_DMG:-$ROOT/Digby.dmg}"
 trap 'rm -rf "$BUILD"' EXIT
 
-if [ -n "$APP_IDENTITY" ]; then
-  APP_HASH="$(security find-identity -v -p codesigning | awk -v n="$APP_IDENTITY" 'index($0,n){print $2; exit}')"
+APP_HASH="-"
+if [ "$SIGN_MODE" = "developer-id" ]; then
+  if [ -n "$APP_IDENTITY" ]; then
+    APP_HASH="$(security find-identity -v -p codesigning | awk -v n="$APP_IDENTITY" 'index($0,n){print $2; exit}')"
+  else
+    APP_HASH="$(security find-identity -v -p codesigning | awk -v t="($TEAM_ID)" 'index($0,"Developer ID Application:") && index($0,t){print $2; exit}')"
+  fi
+  [ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: ${APP_IDENTITY:-Developer ID Application ($TEAM_ID)}"; echo "  (see agents/macos/pkg/README.md → Troubleshooting if codesign misbehaves)"; exit 1; }
+  echo "▶ Signing identity: $APP_HASH"
 else
-  APP_HASH="$(security find-identity -v -p codesigning | awk -v t="($TEAM_ID)" 'index($0,"Developer ID Application:") && index($0,t){print $2; exit}')"
+  echo "▶ Signing mode: ad-hoc (unsigned distribution — skips Apple notarization)"
 fi
-[ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: ${APP_IDENTITY:-Developer ID Application ($TEAM_ID)}"; echo "  (see agents/macos/pkg/README.md → Troubleshooting if codesign misbehaves)"; exit 1; }
-echo "▶ Signing identity: $APP_HASH"
 
 # ── Staleness guard (ticket 405927c9) ────────────────────────────────────────
 # The DMG's BUNDLED helper is frozen at this build and never self-updates; a
@@ -87,8 +111,8 @@ echo "  Bundled agent $AGENT_TREE_VERSION matches the release manifest ✓"
 echo "▶ Compiling (universal: arm64 + x86_64)…"
 # Deployment target is macOS 12.0 — WKDownloadDelegate (native in-app downloads)
 # requires 11.3+, and 12.0 is a safe modern floor.
-swiftc -O -target arm64-apple-macos12.0 "${SRCS[@]}" -o "$BUILD/Digby-arm64" -framework Cocoa -framework WebKit -framework Speech -framework AVFoundation
-if swiftc -O -target x86_64-apple-macos12.0 "${SRCS[@]}" -o "$BUILD/Digby-x86_64" -framework Cocoa -framework WebKit -framework Speech -framework AVFoundation 2>/dev/null; then
+swiftc -O -target arm64-apple-macos12.0 "${SRCS[@]}" -o "$BUILD/Digby-arm64" -framework Cocoa -framework WebKit -framework Speech -framework AVFoundation -framework Security
+if swiftc -O -target x86_64-apple-macos12.0 "${SRCS[@]}" -o "$BUILD/Digby-x86_64" -framework Cocoa -framework WebKit -framework Speech -framework AVFoundation -framework Security 2>/dev/null; then
   UNIVERSAL=1
 else
   echo "  (x86_64 cross-compile unavailable — building arm64-only)"
@@ -116,6 +140,7 @@ if [ -f "$ICON_SRC" ]; then
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Digby.icns" 2>/dev/null || echo "  (icon generation skipped)"
 fi
 
+if [ "$SKIP_AGENT" != "1" ]; then
 # ── Bundle the iMessage helper agent INTO the app ─────────────────────────────
 # One download: the app ships the Node agent and sets it up in-place (writes a
 # LaunchAgent) from "Set up on this Mac" — no separate .pkg, no Installer GUI.
@@ -174,6 +199,7 @@ else
   cp "$BUILD/digby-ax-arm64" "$AGENT_DEST/bin/digby-ax"
 fi
 chmod +x "$AGENT_DEST/bin/digby-ax"
+fi
 
 echo "▶ Signing app (inside-out: agent binaries → app)…"
 # V8 (node) needs JIT entitlements under the hardened runtime, or it crashes at launch.
@@ -186,34 +212,39 @@ cat > "$NODE_ENT" <<'ENT'
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
 </dict></plist>
 ENT
-# Native libs first (no entitlements), then node (with JIT entitlements), then the app.
-# The APP itself needs com.apple.security.device.audio-input (Digby.entitlements,
-# ticket 61823826): under the hardened runtime the mic request APIs
-# (AVAudioApplication.requestRecordPermission / AVCaptureDevice.requestAccess)
-# auto-deny WITHOUT a TCC prompt when the entitlement is missing — Digby never
-# landed in Privacy & Security → Microphone on any entitlement-less build
-# (≤0.1.12) no matter how often the app asked.
-while IFS= read -r -d '' f; do
-  codesign --force --options runtime --timestamp --sign "$APP_HASH" "$f"
-done < <(find "$AGENT_DEST" \( -name '*.node' -o -name '*.dylib' \) -type f -print0)
-codesign --force --options runtime --timestamp --entitlements "$NODE_ENT" --sign "$APP_HASH" "$AGENT_DEST/DigbyHelper"
-# AGT-6: the AX helper — hardened runtime, no entitlements (the AX API needs
-# none; the TCC Accessibility grant is DigbyHelper's, inherited as its parent).
-codesign --force --options runtime --timestamp --sign "$APP_HASH" "$AGENT_DEST/bin/digby-ax"
-codesign --force --options runtime --timestamp --entitlements "$HERE/Digby.entitlements" --sign "$APP_HASH" "$APP"
-# Prove the entitlement actually landed in the signature (ticket 61823826): the
-# whole bug was an invisible build-config gap, so the build refuses to finish
-# without printing the audio-input entitlement from the signed binary.
+
+if [ "$SIGN_MODE" = "developer-id" ]; then
+  if [ "$SKIP_AGENT" != "1" ]; then
+    while IFS= read -r -d '' f; do
+      codesign --force --options runtime --timestamp --sign "$APP_HASH" "$f"
+    done < <(find "$AGENT_DEST" \( -name '*.node' -o -name '*.dylib' \) -type f -print0)
+    codesign --force --options runtime --timestamp --entitlements "$NODE_ENT" --sign "$APP_HASH" "$AGENT_DEST/DigbyHelper"
+    codesign --force --options runtime --timestamp --sign "$APP_HASH" "$AGENT_DEST/bin/digby-ax"
+  fi
+  codesign --force --options runtime --timestamp --entitlements "$HERE/Digby.entitlements" --sign "$APP_HASH" "$APP"
+else
+  if [ "$SKIP_AGENT" != "1" ]; then
+    while IFS= read -r -d '' f; do
+      codesign --force --sign - "$f"
+    done < <(find "$AGENT_DEST" \( -name '*.node' -o -name '*.dylib' \) -type f -print0)
+    codesign --force --entitlements "$NODE_ENT" --sign - "$AGENT_DEST/DigbyHelper"
+    codesign --force --sign - "$AGENT_DEST/bin/digby-ax"
+  fi
+  codesign --force --entitlements "$HERE/Digby.entitlements" --sign - "$APP"
+fi
+# Prove the entitlement actually landed in the signature (ticket 61823826).
 ENT_DUMP="$(codesign -d --entitlements :- "$APP" 2>/dev/null || true)"
 echo "$ENT_DUMP" | grep -q "com.apple.security.device.audio-input" \
   || { echo "✗ App signature lacks com.apple.security.device.audio-input — mic would auto-deny (ticket 61823826)."; exit 1; }
 echo "  App entitlement com.apple.security.device.audio-input present ✓"
 codesign --verify --strict --verbose=2 "$APP"
 
-echo "▶ Notarizing app (a few minutes)…"
-ditto -c -k --keepParent "$APP" "$BUILD/Digby.zip"
-xcrun notarytool submit "$BUILD/Digby.zip" --keychain-profile "$NOTARY_PROFILE" --wait
-xcrun stapler staple "$APP"
+if [ "$SIGN_MODE" = "developer-id" ]; then
+  echo "▶ Notarizing app (a few minutes)…"
+  ditto -c -k --keepParent "$APP" "$BUILD/Digby.zip"
+  xcrun notarytool submit "$BUILD/Digby.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$APP"
+fi
 
 echo "▶ Building drag-to-Applications DMG…"
 rm -f "$OUT_DMG"
@@ -223,11 +254,12 @@ cp -R "$APP" "$STAGE/Digby.app"
 ln -s /Applications "$STAGE/Applications"          # the drag target
 DMG_RW="$BUILD/Digby-rw.dmg"
 hdiutil create -volname "Digby" -srcfolder "$STAGE" -fs HFS+ -format UDRW -ov "$DMG_RW" >/dev/null
-MNT="$(mktemp -d)"
-hdiutil attach "$DMG_RW" -mountpoint "$MNT" -nobrowse -noverify >/dev/null
-# Lay the window out so Digby sits next to the Applications folder ("drag me there").
-# Best-effort — the Applications symlink alone already makes it a drag-install.
-osascript <<'OSA' >/dev/null 2>&1 || echo "  (Finder layout skipped — symlink still present)"
+if [ "$CI" != "true" ]; then
+  MNT="$(mktemp -d)"
+  hdiutil attach "$DMG_RW" -mountpoint "$MNT" -nobrowse -noverify >/dev/null
+  # Lay the window out so Digby sits next to the Applications folder ("drag me there").
+  # Best-effort — the Applications symlink alone already makes it a drag-install.
+  osascript <<'OSA' >/dev/null 2>&1 || echo "  (Finder layout skipped — symlink still present)"
 tell application "Finder"
   tell disk "Digby"
     open
@@ -246,31 +278,25 @@ tell application "Finder"
   end tell
 end tell
 OSA
-sync
-hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+  sync
+  hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+fi
 hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$OUT_DMG" >/dev/null
 rm -f "$DMG_RW"
-echo "▶ Signing DMG…"
-codesign --force --timestamp --sign "$APP_HASH" "$OUT_DMG"
-echo "▶ Notarizing DMG…"
-xcrun notarytool submit "$OUT_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
-xcrun stapler staple "$OUT_DMG"
+if [ "$SIGN_MODE" = "developer-id" ]; then
+  echo "▶ Signing DMG…"
+  codesign --force --timestamp --sign "$APP_HASH" "$OUT_DMG"
+  echo "▶ Notarizing DMG…"
+  xcrun notarytool submit "$OUT_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple "$OUT_DMG"
+fi
 
-# Stage the published artifacts so the served .dmg and the update feed ALWAYS
-# advertise the same version (a mismatched feed = perpetual update prompts).
-# Pass NOTES="…" describing THIS release — the update prompt shows it verbatim.
-# The fallback is deliberately generic: a stale feature blurb here shipped as the
-# 0.1.8 notes (2026-09-08) because the builder forgot to set NOTES.
-NOTES="${NOTES:-Bug fixes and improvements.}"
-echo "▶ Staging frontend/public (Digby.dmg + desktop-latest.json @ $VERSION)…"
-cp "$OUT_DMG" "$ROOT/frontend/public/Digby.dmg"
-# 31fd8440: stamp WHICH Mac agent this DMG bundles (from the source tree that
-# was just bundled above). The web UI renders it next to the download button
-# ("bundles Mac agent vX") — the owner's "re-downloaded but still an older
-# agent" report was exactly this being invisible: the DMG bundles 0.6.3 while
-# the current release is 0.8.1, and nothing said so.
-AGENT_VERSION="$(node -p "require('$ROOT/agents/macos/package.json').version")"
-cat > "$ROOT/frontend/public/desktop-latest.json" <<EOF
+if [ "$STAGE_PUBLIC" = "1" ]; then
+  NOTES="${NOTES:-Bug fixes and improvements.}"
+  echo "▶ Staging frontend/public (Digby.dmg + desktop-latest.json @ $VERSION)…"
+  cp "$OUT_DMG" "$ROOT/frontend/public/Digby.dmg"
+  AGENT_VERSION="$(node -p "require('$ROOT/agents/macos/package.json').version")"
+  cat > "$ROOT/frontend/public/desktop-latest.json" <<EOF
 {
   "version": "$VERSION",
   "url": "https://digby.ai/Digby.dmg",
@@ -278,10 +304,10 @@ cat > "$ROOT/frontend/public/desktop-latest.json" <<EOF
   "notes": "$NOTES"
 }
 EOF
-
-echo ""
-echo "✓ Built + notarized: $OUT_DMG"
-echo "✓ Staged: frontend/public/Digby.dmg + desktop-latest.json (v$VERSION)"
-echo "  Publish so digby.ai serves it:"
-echo "    git add frontend/public/Digby.dmg frontend/public/desktop-latest.json"
-echo "    git commit -m 'chore: publish Digby.dmg $VERSION' && git push origin main"
+  echo ""
+  echo "✓ Built: $OUT_DMG (mode=$SIGN_MODE)"
+  echo "✓ Staged: frontend/public/Digby.dmg + desktop-latest.json (v$VERSION)"
+else
+  echo ""
+  echo "✓ Built: $OUT_DMG (mode=$SIGN_MODE, v$VERSION)"
+fi
