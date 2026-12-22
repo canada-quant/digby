@@ -3,7 +3,7 @@
  */
 import {
   candidateFits, costPrice, expectedWaitMs, pickForRole, pickModel, rankForRole, pickAvoidingFamily, quickThinkingOffCapable, turnCostUsd, utilityOf, waitPrice,
-  PICK_TURN_TOKENS_IN, PICK_TURN_TOKENS_OUT, SWITCH_MARGIN, UNKNOWN_FRONTIER_PRICE, UNKNOWN_OPEN_PRICE, type ModelEvidence, type PickCandidate,
+  PICK_TURN_TOKENS_IN, PICK_TURN_TOKENS_OUT, SWITCH_MARGIN, UNMEASURED_SEAT_MIN_QUALITY, UNKNOWN_FRONTIER_PRICE, UNKNOWN_OPEN_PRICE, type ModelEvidence, type PickCandidate,
   kindSwitchMargin, KIND_MARGIN_Z, RANK_QUALITY_SD,
 } from './model-pick';
 
@@ -70,6 +70,64 @@ describe('pickModel', () => {
     expect(pickModel({ ...base, candidates: cands, evidence: (s) => (s === 'seat' ? ev(4, 60) : null) }).reason).toMatch(/no measured alternative/);
     const close = (s: string) => ({ seat: ev(4.0, 60), fast: ev(4.0, 60 - (SWITCH_MARGIN / 0.6) * 60 * 0.5) } as Record<string, ModelEvidence>)[s] ?? null;
     expect(pickModel({ ...base, candidates: cands, evidence: close }).changed).toBe(false);
+  });
+
+  // Ticket 4e74f0bb (sighting 14, 2026-12-21): the live standard-lane seat was pointed at an unbenchmarked model
+  // (prod latency evidence n 586, quality null) and the pick returned "seat ... unmeasured on standard — no
+  // comparison, seat stands" on 77/77 turns — the pick was INERT while bench-measured candidates sat unused. An
+  // unbenchmarked seat must not freeze the pick: adopt the best measured candidate at/above the absolute floor that
+  // is not slower than the seat, and keep the old rail whenever nothing clears it.
+  it('ticket 4e74f0bb — an unbenchmarked seat (prod latency known, quality null) does not freeze the pick', () => {
+    const evidence = (s: string) => ({
+      seat: ev(null, 9, { n: 586, ttftP90Ms: 37_400, failRate: 0.007 }), // the observed unbenchmarked-seat shape
+      fast: ev(3.83, 7), // clears the floor and is faster than the seat ⇒ leads
+      below: ev(2.9, 5), // faster still but under the floor ⇒ never adopted
+      slower: ev(4.3, 30), // clears the floor but slower than the seat ⇒ never adopted
+    } as Record<string, ModelEvidence>)[s] ?? null;
+    const c = [card('seat'), card('fast'), card('below'), card('slower')];
+    const p = pickModel({ ...base, candidates: c, evidence });
+    expect(p).toMatchObject({ spec: 'fast', changed: true, seat: 'seat', seatUtility: null });
+    expect(p.reason).toMatch(/seat has no bench quality/);
+    expect(UNMEASURED_SEAT_MIN_QUALITY).toBe(3.5);
+  });
+
+  it('ticket 4e74f0bb — blind-seat rail: no candidate clears the floor/faster test, or the seat has no evidence at all ⇒ seat stands', () => {
+    const onlyLowOrSlow = (s: string) => ({
+      seat: ev(null, 9, { n: 586 }), below: ev(3.2, 5), slower: ev(4.2, 30),
+    } as Record<string, ModelEvidence>)[s] ?? null;
+    const p1 = pickModel({ ...base, candidates: [card('seat'), card('below'), card('slower')], evidence: onlyLowOrSlow });
+    expect(p1).toMatchObject({ spec: 'seat', changed: false });
+    expect(p1.reason).toMatch(/^seat seat unmeasured on standard/);
+    // a seat with NO evidence (or too thin: n < MIN_EVIDENCE_N) keeps the original rail — nothing to compare
+    const thin = (s: string) => (s === 'seat' ? ev(null, 9, { n: 2 }) : s === 'fast' ? ev(4, 7) : null);
+    expect(pickModel({ ...base, candidates: [card('seat'), card('fast')], evidence: thin })).toMatchObject({ spec: 'seat', changed: false });
+    const none = (s: string) => (s === 'fast' ? ev(4, 7) : null);
+    expect(pickModel({ ...base, candidates: [card('seat'), card('fast')], evidence: none }).changed).toBe(false);
+  });
+
+  it('ticket 4e74f0bb — a blind pick still honours the Double Checker family rule: another-family candidate over the floor, never slower than the seat and within QUALITY_SLACK of the pick', () => {
+    const fam = (s: string) => (s.startsWith('ds') ? 'deepseek' : 'glm');
+    const evidence = (s: string) => ({
+      seat: ev(null, 9, { n: 586 }), 'ds-fast': ev(3.83, 7), 'glm-ok': ev(3.7, 8), 'glm-slow': ev(4.2, 30),
+    } as Record<string, ModelEvidence>)[s] ?? null;
+    const p = pickModel({ ...base, candidates: [card('seat'), card('ds-fast'), card('glm-ok'), card('glm-slow')], evidence });
+    expect(p).toMatchObject({ spec: 'ds-fast', changed: true, seatTtftP50Ms: 9000 });
+    // glm-slow ranks above ds-fast by utility but is 30 s vs the 9 s seat → never adopted (reviewer B1)
+    expect(pickAvoidingFamily(p, 'deepseek', fam)).toMatchObject({ spec: 'glm-ok', changed: true });
+    // no other-family candidate clears the floor AND the seat's latency → the seat stands (never the same-family blind pick)
+    const slowOnly = (s: string) => ({ seat: ev(null, 9, { n: 586 }), 'ds-fast': ev(3.9, 7), 'glm-slow': ev(4.2, 30) } as Record<string, ModelEvidence>)[s] ?? null;
+    const p2 = pickModel({ ...base, candidates: [card('seat'), card('ds-fast'), card('glm-slow')], evidence: slowOnly });
+    expect(p2).toMatchObject({ spec: 'ds-fast', changed: true });
+    expect(pickAvoidingFamily(p2, 'deepseek', fam)).toMatchObject({ spec: 'seat', changed: false });
+    // an other-family candidate far below the blind-picked candidate's quality is never adopted (reviewer M1):
+    // ds-best q 4.6 → floor max(3.5, 4.6 − QUALITY_SLACK 0.25) = 4.35 → glm-weak q 3.5 is rejected
+    const weakAlt = (s: string) => ({ seat: ev(null, 9, { n: 586 }), 'ds-best': ev(4.6, 7), 'glm-weak': ev(3.5, 8) } as Record<string, ModelEvidence>)[s] ?? null;
+    const p3 = pickModel({ ...base, candidates: [card('seat'), card('ds-best'), card('glm-weak')], evidence: weakAlt });
+    expect(p3).toMatchObject({ spec: 'ds-best', changed: true });
+    expect(pickAvoidingFamily(p3, 'deepseek', fam)).toMatchObject({ spec: 'seat', changed: false });
+    const onlySame = (s: string) => (s === 'seat' ? ev(null, 9, { n: 586 }) : s === 'ds-fast' ? ev(3.9, 7) : null);
+    const p4 = pickModel({ ...base, candidates: [card('seat'), card('ds-fast')], evidence: onlySame });
+    expect(pickAvoidingFamily(p4, 'deepseek', fam)).toMatchObject({ spec: 'seat', changed: false });
   });
 
   it('images restrict the field to vision models; thin evidence never counts', () => {
