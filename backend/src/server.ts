@@ -188,6 +188,11 @@ const startServer = async () => {
     import('./modules/digby/telephony/media-server')
       .then((m) => m.attachTelephonyMediaServer(httpServer))
       .catch((err) => logger.warn(`telephony media server did not attach: ${err?.message || err}`));
+    // SOTA Phase 4C: full-duplex browser realtime voice WebSocket (/api/digby/voice/realtime/ws).
+    // Only claims that path; requires valid non-child auth (Bearer / subprotocol / same-origin cookie).
+    import('./modules/digby/voice-realtime-ws')
+      .then((m) => m.attachVoiceRealtimeWsServer(httpServer))
+      .catch((err) => logger.warn(`voice realtime ws server did not attach: ${err?.message || err}`));
 
     const gracefulShutdown = async (signal: string) => {
       logger.info(`${signal} received, shutting down gracefully`);

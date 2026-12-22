@@ -73,5 +73,8 @@
 	# to 10 minutes) needs no extra matcher here. Calls need a TLS site block
 	# (Twilio and Telnyx only stream to wss://).
 	reverse_proxy /api/* backend:4000
+	# OpenAI-compatible Gateway (/v1/*) & External A2A Protocol (/a2a, /.well-known/agent*.json)
+	@gatewayApi path /v1/* /a2a /.well-known/agent.json /.well-known/agent-card.json
+	reverse_proxy @gatewayApi backend:4000
 	reverse_proxy frontend:3000
 }
