@@ -564,6 +564,172 @@ export function computeAutoSeatPlan(
   return { roles, fallbacks, checkerPool, notes };
 }
 
+const VISION_SEAT_KEYS = new Set(['vision_describe', 'pdf_ocr', 'computer_vision', 'grounding']);
+const IMAGE_SEAT_KEYS = new Set(['image_generate']);
+const VIDEO_SEAT_KEYS = new Set(['video_generate']);
+const NON_CHAT_SEAT_KEYS = new Set(['embeddings', 'rerank', 'asr', 'tts', 'decision']);
+
+function isSavedModelChatCapable(m: EndpointModel): boolean {
+  if (m.unservable === true) return false;
+  if (m.kind) return m.kind === 'chat';
+  if (m.image === true || m.video === true || Boolean(m.decision)) return false;
+  return m.coding !== false;
+}
+
+function isSavedModelCompatibleWithSeat(seatKey: string, m: EndpointModel): boolean {
+  if (m.unservable === true) return false;
+  if (IMAGE_SEAT_KEYS.has(seatKey)) return m.image === true;
+  if (VIDEO_SEAT_KEYS.has(seatKey)) return m.video === true;
+  if (NON_CHAT_SEAT_KEYS.has(seatKey)) return true;
+  if (VISION_SEAT_KEYS.has(seatKey)) return isSavedModelChatCapable(m) && m.vision === true;
+  return isSavedModelChatCapable(m);
+}
+
+/**
+ * Rewrite `<oldLabel>:<modelId>` specs in roles, fallbacks, and checkerPool
+ * when the operator renames an endpoint label during Step 2 so Step 3 never
+ * keeps stale specs referencing the previous slug.
+ */
+export function rewriteSeatPlanEndpointLabel(
+  oldLabel: string,
+  newLabel: string,
+  roles: Record<string, string>,
+  fallbacks: Record<string, string>,
+  checkerPool: string[],
+): { roles: Record<string, string>; fallbacks: Record<string, string>; checkerPool: string[] } {
+  const from = slugifyEndpointLabel(oldLabel);
+  const to = slugifyEndpointLabel(newLabel);
+  if (!from || !to || from === to) return { roles, fallbacks, checkerPool };
+  const prefix = `${from}:`;
+  const rewrite = (spec: string) => (spec.startsWith(prefix) ? `${to}:${spec.slice(prefix.length)}` : spec);
+
+  const nextRoles: Record<string, string> = {};
+  for (const [k, v] of Object.entries(roles)) nextRoles[k] = v ? rewrite(v) : v;
+  const nextFallbacks: Record<string, string> = {};
+  for (const [k, v] of Object.entries(fallbacks)) nextFallbacks[k] = v ? rewrite(v) : v;
+  const nextCheckerPool = checkerPool.map(rewrite);
+
+  return { roles: nextRoles, fallbacks: nextFallbacks, checkerPool: nextCheckerPool };
+}
+
+export interface ReconciledSeatPlan {
+  roles: Record<string, string>;
+  fallbacks: Record<string, string>;
+  checkerPool: string[];
+  /** Human-readable notes describing any seat swapped or skipped after live capability detection. */
+  adjustments: string[];
+}
+
+/**
+ * Reconcile a wizard seat blueprint against the endpoint's ACTUAL persisted
+ * `EndpointModel[]` entries (for example right after `POST /detect` updates
+ * `[vision]`, `[image]`, `[video]`, `kind`, or `unservable`).
+ *
+ * Prevents provisioning from deadlocking with a 400 when heuristic pre-mapping
+ * assumed `[vision]` (or another optional flag) on a model whose live probe
+ * returned `false`: incompatible optional seats are swapped to another
+ * verified model on the same endpoint or cleanly omitted with a clear note.
+ */
+export function reconcileSeatPlanWithEndpointModels(input: {
+  endpointLabel: string;
+  models: EndpointModel[];
+  roles: Record<string, string>;
+  fallbacks: Record<string, string>;
+  checkerPool: string[];
+}): ReconciledSeatPlan {
+  const label = slugifyEndpointLabel(input.endpointLabel);
+  const prefix = `${label}:`;
+  const byId = new Map(input.models.map((m) => [m.id, m]));
+  const specOf = (id: string) => `${label}:${id}`;
+
+  const verifiedVision = input.models.filter((m) => isSavedModelCompatibleWithSeat('vision_describe', m));
+  const verifiedChats = input.models.filter((m) => isSavedModelChatCapable(m));
+  const verifiedImages = input.models.filter((m) => isSavedModelCompatibleWithSeat('image_generate', m));
+  const verifiedVideos = input.models.filter((m) => isSavedModelCompatibleWithSeat('video_generate', m));
+
+  const roles: Record<string, string> = {};
+  const fallbacks: Record<string, string> = {};
+  const adjustments: string[] = [];
+  const droppedVisionModels = new Set<string>();
+  const swappedVisionNotes = new Set<string>();
+
+  const findReplacement = (seatKey: string, excludeId?: string): EndpointModel | null => {
+    const pool = VISION_SEAT_KEYS.has(seatKey)
+      ? verifiedVision
+      : IMAGE_SEAT_KEYS.has(seatKey)
+        ? verifiedImages
+        : VIDEO_SEAT_KEYS.has(seatKey)
+          ? verifiedVideos
+          : NON_CHAT_SEAT_KEYS.has(seatKey)
+            ? []
+            : verifiedChats;
+    return pool.find((m) => m.id !== excludeId) ?? null;
+  };
+
+  for (const [seatKey, rawSpec] of Object.entries(input.roles)) {
+    const spec = rawSpec?.trim();
+    if (!spec) continue;
+    if (!spec.startsWith(prefix)) {
+      roles[seatKey] = spec;
+      continue;
+    }
+    const modelId = spec.slice(prefix.length);
+    const entry = byId.get(modelId);
+    if (entry && isSavedModelCompatibleWithSeat(seatKey, entry)) {
+      roles[seatKey] = spec;
+      continue;
+    }
+    const replacement = findReplacement(seatKey, modelId);
+    if (replacement) {
+      roles[seatKey] = specOf(replacement.id);
+      if (VISION_SEAT_KEYS.has(seatKey)) {
+        swappedVisionNotes.add(`Vision seats switched to ${replacement.id} (${modelId} did not pass [vision] check).`);
+      } else {
+        adjustments.push(`Swapped ${seatKey} to ${replacement.id} (${modelId} was not eligible after detection).`);
+      }
+    } else if (VISION_SEAT_KEYS.has(seatKey)) {
+      droppedVisionModels.add(modelId);
+    } else {
+      adjustments.push(`Skipped optional seat "${seatKey}" (${modelId} did not pass capability checks).`);
+    }
+  }
+
+  for (const note of swappedVisionNotes) adjustments.push(note);
+  if (droppedVisionModels.size > 0) {
+    const names = [...droppedVisionModels].join(', ');
+    adjustments.push(
+      `Skipped Vision seats (${names} did not pass live [vision] detection — you can toggle [vision] later in Admin → Models & endpoints).`,
+    );
+  }
+
+  for (const [seatKey, rawSpec] of Object.entries(input.fallbacks)) {
+    const spec = rawSpec?.trim();
+    if (!spec || !roles[seatKey] || spec === roles[seatKey]) continue;
+    if (!spec.startsWith(prefix)) {
+      fallbacks[seatKey] = spec;
+      continue;
+    }
+    const modelId = spec.slice(prefix.length);
+    const entry = byId.get(modelId);
+    if (entry && isSavedModelCompatibleWithSeat(seatKey, entry)) {
+      fallbacks[seatKey] = spec;
+    } else {
+      const replacement = findReplacement(seatKey, roles[seatKey].startsWith(prefix) ? roles[seatKey].slice(prefix.length) : undefined);
+      if (replacement && specOf(replacement.id) !== roles[seatKey]) {
+        fallbacks[seatKey] = specOf(replacement.id);
+      }
+    }
+  }
+
+  const checkerPool = input.checkerPool.filter((spec) => {
+    if (!spec.startsWith(prefix)) return true;
+    const entry = byId.get(spec.slice(prefix.length));
+    return Boolean(entry && isSavedModelChatCapable(entry));
+  });
+
+  return { roles, fallbacks, checkerPool, adjustments };
+}
+
 export type OptionalEnvExtraId = 'google' | 'github' | 'microsoft' | 'telegram' | 'tls_domain';
 
 export interface OptionalEnvExtraMeta {
