@@ -23,6 +23,8 @@
  * own kill switch (documented in .env.example).
  */
 
+import { scanSchedulePrompt } from './schedule-resilience';
+
 const onFlag = (v: unknown): boolean => {
   const s = String(v ?? '').trim().toLowerCase();
   return s === '1' || s === 'true' || s === 'on';
@@ -300,10 +302,36 @@ export function latestIntervalAttribution(metasNewestFirst: Array<Record<string,
 /** A lane-authored "successor / hand-off at the cap" clause (the tt-rd 480/500 SUCCESSOR protocol). */
 export const CAP_HANDOFF_CLAUSE_RE = /(?:(?:successor|hand-?off).{0,80}(?:exhaust|\bcap\b|\b4[5-9]\d\b|\b500\b)|(?:exhaust|\bcap\b|\b4[5-9]\d\b|\b500\b).{0,80}(?:successor|hand-?off))/is;
 
-export interface PromptLintFinding { rule: 'cap_handoff'; notice: string }
+export interface PromptLintFinding {
+  rule: 'cap_handoff' | 'threat';
+  notice: string;
+  threatId?: string;
+  blocked?: boolean;
+}
 
-/** Lint a MACHINE-authored schedule prompt. Never refuses — returns a notice to append to the tool result. Pure. */
-export function lintSchedulePrompt(prompt: string, promptSetBy: string | null | undefined): PromptLintFinding | null {
+/**
+ * Lint a schedule prompt:
+ *  1. Always runs `scanSchedulePrompt` for prompt-injection, secret-exfiltration,
+ *     and invisible-Unicode threats (strict on raw prompts, prose-safe when
+ *     `opts.isSkillAssembled` is true).
+ *  2. For MACHINE-authored prompts, also checks the observe-only cap-handoff
+ *     clause (never refuses).
+ * Pure.
+ */
+export function lintSchedulePrompt(
+  prompt: string,
+  promptSetBy: string | null | undefined,
+  opts?: { isSkillAssembled?: boolean },
+): PromptLintFinding | null {
+  const threat = scanSchedulePrompt(String(prompt ?? ''), { isSkillAssembled: opts?.isSkillAssembled });
+  if (!threat.safe) {
+    return {
+      rule: 'threat',
+      threatId: threat.threatId,
+      blocked: threat.blocked,
+      notice: `[SCHEDULE PROMPT THREAT] ${threat.reason ?? `matched threat pattern '${threat.threatId ?? 'unknown'}'`}`,
+    };
+  }
   if (promptSetBy !== 'machine') return null;
   if (!CAP_HANDOFF_CLAUSE_RE.test(String(prompt ?? ''))) return null;
   return {

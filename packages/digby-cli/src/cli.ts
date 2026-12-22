@@ -10,6 +10,7 @@ import { VERSION } from './version';
 import { AuthError, EXIT, type Io } from './commands/common';
 import { loginCommand, logoutCommand } from './commands/login';
 import { statusCommand } from './commands/status';
+import { doctorCommand } from './commands/doctor';
 import { sessionsCommand } from './commands/sessions';
 import { codeCommand } from './commands/code';
 import { acpCommand } from './commands/acp';
@@ -28,6 +29,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       case 'login': return await loginCommand(cmd, io);
       case 'logout': return await logoutCommand(cmd, io);
       case 'status': return await statusCommand(cmd, io);
+      case 'doctor': return await doctorCommand(cmd, io);
       case 'sessions': return await sessionsCommand(cmd, io);
       case 'code': return await codeCommand(cmd, io);
       case 'acp': return await acpCommand(cmd, io);

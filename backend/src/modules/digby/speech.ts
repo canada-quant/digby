@@ -580,6 +580,139 @@ export function splitForSpeech(text: string, chunkChars = TTS_CHUNK_CHARS, maxCh
   return chunks;
 }
 
+/** Reasoning XML tag names stripped incrementally by `SentenceChunker` before TTS synthesis. */
+export const THINK_TAG_NAMES: readonly string[] = [
+  'think',
+  'thinking',
+  'thought',
+  'reasoning',
+  'reasoning_scratchpad',
+];
+
+const THINK_NAMES_ALT = THINK_TAG_NAMES.join('|');
+const THINK_COMPLETE_BLOCK_RE = new RegExp(`<(${THINK_NAMES_ALT})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1>`, 'gi');
+const THINK_OPEN_TAG_RE = new RegExp(`<(${THINK_NAMES_ALT})(?:\\s[^>]*)?>`, 'i');
+const PARTIAL_OPEN_TAG_TAIL_RE = /<[a-z_]*$/i;
+const STREAM_SENTENCE_BOUNDARY_RE = /(?:[.!?]["')\]]*(?:\s+|\n+)|[。！？]["'）】」』]*|\n\s*\n)/g;
+
+/**
+ * Incremental `<think>...</think>`-stripping sentence chunker for low-latency
+ * streaming sentence-by-sentence TTS synthesis.
+ *
+ * Handles reasoning tags that straddle chunk deltas (`"<thi"` + `"nk>...</th"`
+ * + `"ink>"`), merges short fragments (`< minChars`) into the following sentence,
+ * discards unterminated reasoning blocks on `flush()`, and supports instant
+ * `reset()` on voice barge-in.
+ */
+export class SentenceChunker {
+  private readonly minChars: number;
+  private readonly maxChars: number;
+  private buf = '';
+
+  constructor(opts: { minChars?: number; maxChars?: number } = {}) {
+    this.minChars = Math.max(1, Math.floor(opts.minChars ?? 20));
+    this.maxChars = Math.max(this.minChars, Math.floor(opts.maxChars ?? TTS_CHUNK_CHARS));
+  }
+
+  /** True when the chunker currently holds an unclosed `<think>` (or partial tag) buffer. */
+  get insideThink(): boolean {
+    return THINK_OPEN_TAG_RE.test(this.buf);
+  }
+
+  /** Barge-in reset: immediately clear all buffered text and reasoning-tag state. */
+  reset(): void {
+    this.buf = '';
+  }
+
+  /** Absorb one streamed LLM text delta and return every complete sentence ready to speak. */
+  feed(delta: string): string[] {
+    if (!delta) return [];
+    this.buf = (this.buf + delta).replace(THINK_COMPLETE_BLOCK_RE, '');
+
+    // If a reasoning block is currently open, emit any complete sentences BEFORE it,
+    // keep the open block buffered until its closing tag arrives.
+    const openMatch = THINK_OPEN_TAG_RE.exec(this.buf);
+    if (openMatch) {
+      const prefix = this.buf.slice(0, openMatch.index);
+      const rest = this.buf.slice(openMatch.index);
+      const extracted = this.extractSentences(prefix, false);
+      this.buf = extracted.remainder + rest;
+      return extracted.sentences;
+    }
+
+    // Hold a trailing partial `<...` that could be the start of a `<think>` opening tag!
+    let heldTail = '';
+    let scanTarget = this.buf;
+    const partial = PARTIAL_OPEN_TAG_TAIL_RE.exec(this.buf);
+    if (partial) {
+      const frag = partial[0].slice(1).toLowerCase();
+      if (!frag || THINK_TAG_NAMES.some((name) => name.startsWith(frag))) {
+        scanTarget = this.buf.slice(0, partial.index);
+        heldTail = partial[0];
+      }
+    }
+
+    const extracted = this.extractSentences(scanTarget, false);
+    this.buf = extracted.remainder + heldTail;
+    return extracted.sentences;
+  }
+
+  /** Drain remaining speakable text at end-of-turn (discarding any unterminated `<think>` block). */
+  flush(): string[] {
+    let tail = this.buf.replace(THINK_COMPLETE_BLOCK_RE, '');
+    this.buf = '';
+    const openMatch = THINK_OPEN_TAG_RE.exec(tail);
+    if (openMatch) {
+      tail = tail.slice(0, openMatch.index);
+    }
+    const cleaned = tail.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return [];
+    if (cleaned.length <= this.maxChars) return [cleaned];
+    return splitForSpeech(cleaned, this.maxChars, 32);
+  }
+
+  private extractSentences(text: string, allowShort: boolean): { sentences: string[]; remainder: string } {
+    const out: string[] = [];
+    let cur = text;
+
+    for (;;) {
+      STREAM_SENTENCE_BOUNDARY_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      let splitAt = -1;
+      while ((match = STREAM_SENTENCE_BOUNDARY_RE.exec(cur)) !== null) {
+        const end = match.index + match[0].length;
+        const headClean = cur.slice(0, end).replace(/\s+/g, ' ').trim();
+        if (allowShort || headClean.length >= this.minChars) {
+          splitAt = end;
+          break;
+        }
+      }
+      if (splitAt > 0) {
+        const piece = cur.slice(0, splitAt).replace(/\s+/g, ' ').trim();
+        cur = cur.slice(splitAt);
+        if (piece) {
+          if (piece.length > this.maxChars) out.push(...splitForSpeech(piece, this.maxChars, 32));
+          else out.push(piece);
+        }
+        continue;
+      }
+      // Hard-split a run-on clause exceeding maxChars even without terminal punctuation.
+      if (cur.length > this.maxChars) {
+        const slice = cur.slice(0, this.maxChars);
+        const ws = slice.lastIndexOf(' ');
+        const cut = ws > this.minChars ? ws : this.maxChars;
+        const piece = cur.slice(0, cut).replace(/\s+/g, ' ').trim();
+        if (piece) out.push(piece);
+        cur = cur.slice(cut).replace(/^\s+/, '');
+        continue;
+      }
+      break;
+    }
+
+    return { sentences: out, remainder: cur };
+  }
+}
+
 /** Concatenate same-format 16-bit PCM WAV buffers into one WAV (headers merged). */
 export function concatWav(parts: Buffer[]): Buffer {
   if (!parts.length) throw new Error('No TTS audio chunks to join');

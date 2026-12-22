@@ -12,7 +12,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { DigbyApi } from '../src/api';
-import { acpCommand, acpToolKind, promptText, nullStream } from '../src/commands/acp';
+import {
+  acpCommand, acpToolKind, promptText, extractPromptBlocks, nullStream,
+  buildEditDiffContent, isSensitiveAutoApprovePath, shouldAutoApproveEdit,
+  clientSupportsFormElicitation, buildElicitationRequest, parseElicitationResponse,
+} from '../src/commands/acp';
 import { parseCommandLine, UsageError } from '../src/args';
 import { AuthError, type Io } from '../src/commands/common';
 
@@ -335,4 +339,280 @@ describe('digby acp — helpers and argv', () => {
     expect(() => parseCommandLine(['acp', 'extra'])).toThrow(UsageError);
     expect(() => parseCommandLine(['acp', '--mode', 'yolo'])).toThrow(UsageError);
   });
+
+  it('guards sensitive auto-approve paths literally AND through symlinks (fail-closed)', async () => {
+    const sshDir = path.join(root, '.ssh');
+    await fsp.mkdir(sshDir, { recursive: true });
+    await fsp.writeFile(path.join(sshDir, 'id_ed25519'), 'PRIVATE');
+    await fsp.writeFile(path.join(root, '.env.production'), 'SECRET=1');
+    // Symlink with innocuous name pointing to .ssh/id_ed25519
+    await fsp.symlink(path.join(sshDir, 'id_ed25519'), path.join(root, 'notes.txt'));
+    // Symlinked directory pointing to .ssh
+    await fsp.symlink(sshDir, path.join(root, 'docs'));
+    // Dangling symlink
+    await fsp.symlink(path.join(root, 'nonexistent-target'), path.join(root, 'dangling.txt'));
+
+    expect(isSensitiveAutoApprovePath('app.ts', root)).toBe(false);
+    expect(isSensitiveAutoApprovePath('src/new-file.ts', root)).toBe(false);
+    expect(isSensitiveAutoApprovePath('.env', root)).toBe(true);
+    expect(isSensitiveAutoApprovePath('.env.production', root)).toBe(true);
+    expect(isSensitiveAutoApprovePath('.git/config', root)).toBe(true);
+    expect(isSensitiveAutoApprovePath('.ssh/id_rsa', root)).toBe(true);
+    expect(isSensitiveAutoApprovePath('notes.txt', root)).toBe(true); // symlink → .ssh/id_ed25519
+    expect(isSensitiveAutoApprovePath('docs/authorized_keys', root)).toBe(true); // symlinked parent dir
+    expect(isSensitiveAutoApprovePath('dangling.txt', root)).toBe(true); // dangling symlink fails closed
+
+    expect(shouldAutoApproveEdit({ tool: 'edit_file', args: { path: 'app.ts' } }, 'auto', root)).toBe(true);
+    expect(shouldAutoApproveEdit({ tool: 'write_file', args: { path: 'notes.txt', content: 'x' } }, 'auto', root)).toBe(false);
+    expect(shouldAutoApproveEdit({ tool: 'edit_file', args: { path: '.env' } }, 'accept_edits', root)).toBe(false);
+    expect(shouldAutoApproveEdit({ tool: 'edit_file', args: { path: 'app.ts' } }, 'ask', root)).toBe(false);
+  });
+
+  it('builds pre-edit inline diff payloads for write_file and edit_file', () => {
+    const editDiff = buildEditDiffContent('edit_file', { path: 'app.ts', old_string: '41', new_string: '42' }, root);
+    expect(editDiff).toEqual({
+      type: 'diff',
+      path: path.join(root, 'app.ts'),
+      oldText: 'export const answer = 41;\n',
+      newText: 'export const answer = 42;\n',
+    });
+
+    const writeNew = buildEditDiffContent('write_file', { path: 'fresh.ts', content: 'export const ok = true;\n' }, root);
+    expect(writeNew).toEqual({
+      type: 'diff',
+      path: path.join(root, 'fresh.ts'),
+      oldText: null,
+      newText: 'export const ok = true;\n',
+    });
+
+    expect(buildEditDiffContent('run_command', { command: 'ls' }, root)).toBeNull();
+  });
+
+  it('detects form elicitation capability and builds/parses JSON Schema elicitation', () => {
+    expect(clientSupportsFormElicitation({ clientCapabilities: { elicitation: { form: {} } } })).toBe(true);
+    expect(clientSupportsFormElicitation({ capabilities: { elicitation: { form: {} } } })).toBe(true);
+    expect(clientSupportsFormElicitation({ clientCapabilities: {} })).toBe(false);
+    const req = buildElicitationRequest('s1', { questionId: 'q1', question: 'Pick env', options: ['staging', 'prod'] });
+    expect(req).toMatchObject({
+      sessionId: 's1',
+      mode: 'form',
+      message: 'Pick env',
+      requestedSchema: { type: 'object', properties: { answer: { type: 'string', enum: ['staging', 'prod'] } }, required: ['answer'] },
+    });
+    expect(parseElicitationResponse({ action: 'accept', content: { answer: 'staging' } })).toBe('staging');
+    expect(parseElicitationResponse({ action: 'decline' })).toBe('');
+    expect(parseElicitationResponse({ action: 'unknown' })).toBeNull();
+  });
+
+  it('extracts image content blocks alongside text', () => {
+    const res = extractPromptBlocks([
+      { type: 'text', text: 'check screenshot' },
+      { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+    ]);
+    expect(res.text).toBe('check screenshot');
+    expect(res.images).toEqual([{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }]);
+  });
+});
+
+describe('digby acp — Wave 3D full-spec lifecycle, diffs, elicitation, images & prompt queueing', () => {
+  it('supports session/list (cursor pagination + cwd filter), session/resume, session/fork, session/set_model, and session/close', async () => {
+    let createdCount = 0;
+    const otherDir = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'digby-acp-other-')));
+    try {
+      const srv = fakeServer(() => undefined, () => undefined);
+      const customFetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+        const u = new URL(url);
+        const p = u.pathname.replace('/api/digby/platform/code', '');
+        if (p === '/sessions' && init.method === 'POST') {
+          createdCount++;
+          const body = JSON.parse(String(init.body));
+          return new Response(JSON.stringify({
+            id: `sess-w3d-${createdCount}`,
+            title: body.title,
+            status: 'ready',
+            permissionMode: body.permissionMode,
+            model: body.model || 'glm-5.3',
+            updatedAt: new Date(Date.now() + createdCount * 1000).toISOString(),
+          }), { status: 201 });
+        }
+        if (p.startsWith('/sessions') && (!init.method || init.method === 'GET') && !/^\/sessions\/[^/?]+$/.test(p)) {
+          return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+        }
+        return srv.fetch(url, init);
+      };
+      const api = new DigbyApi('https://digby.test', 'dgt_t', customFetch);
+      const ed = editor();
+      const done = acpCommand({ yes: false, allow: [], deny: [], noDefaultDeny: false, verbose: false }, io(ed), {
+        connect: async () => ({ api, config: {}, file: '', url: 'https://digby.test', token: 'dgt_t' }),
+      });
+
+      ed.send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } } } });
+      const initRes = await ed.waitFor((m) => m.id === 1);
+      expect(initRes.result.agentCapabilities.promptCapabilities.image).toBe(true);
+      expect(initRes.result.agentCapabilities.sessionCapabilities).toMatchObject({ list: {}, resume: {}, fork: {}, close: {} });
+
+      ed.send({ id: 2, method: 'session/new', params: { cwd: root } });
+      const s1 = await ed.waitFor((m) => m.id === 2);
+      expect(s1.result.sessionId).toBe('sess-w3d-1');
+      const cmds = await ed.waitFor((m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'available_commands_update');
+      expect(cmds.params.update.availableCommands.map((c: any) => c.name)).toEqual(
+        expect.arrayContaining(['help', 'model', 'mode', 'diff', 'rewind', 'status', 'steer', 'queue']),
+      );
+
+      ed.send({ id: 3, method: 'session/new', params: { cwd: otherDir } });
+      await ed.waitFor((m) => m.id === 3);
+
+      // Fork session 1
+      ed.send({ id: 4, method: 'session/fork', params: { sessionId: 'sess-w3d-1' } });
+      const forked = await ed.waitFor((m) => m.id === 4);
+      expect(forked.result).toMatchObject({ sessionId: 'sess-w3d-3', parentSessionId: 'sess-w3d-1' });
+
+      // session/list with cwd filter & cursor pagination (limit 1)
+      ed.send({ id: 5, method: 'session/list', params: { cwd: root, limit: 1 } });
+      const page1 = await ed.waitFor((m) => m.id === 5);
+      expect(page1.result.sessions).toHaveLength(1);
+      expect(page1.result.nextCursor).toBe('1');
+
+      ed.send({ id: 6, method: 'session/list', params: { cwd: root, limit: 1, cursor: page1.result.nextCursor } });
+      const page2 = await ed.waitFor((m) => m.id === 6);
+      expect(page2.result.sessions).toHaveLength(1);
+      expect(page2.result.nextCursor).toBeUndefined();
+
+      // session/set_model
+      ed.send({ id: 7, method: 'session/set_model', params: { sessionId: 'sess-w3d-1', modelId: 'kimi-k3' } });
+      const setModel = await ed.waitFor((m) => m.id === 7);
+      expect(setModel.result).toEqual({ modelId: 'kimi-k3' });
+      const modelUpd = await ed.waitFor((m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'current_model_update');
+      expect(modelUpd.params.update.currentModelId).toBe('kimi-k3');
+
+      // session/resume
+      ed.send({ id: 8, method: 'session/resume', params: { sessionId: 'sess-resumed-9', cwd: root } });
+      const resumed = await ed.waitFor((m) => m.id === 8);
+      expect(resumed.result.sessionId).toBe('sess-resumed-9');
+
+      // session/close
+      ed.send({ id: 9, method: 'session/close', params: { sessionId: 'sess-w3d-3' } });
+      const closedRes = await ed.waitFor((m) => m.id === 9);
+      expect(closedRes.result).toEqual({ closed: true });
+
+      ed.stdin.end();
+      await done;
+    } finally {
+      await fsp.rm(otherDir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('sends pre-edit inline diff on permission_request, uses elicitation/create when supported, emits usage_update, accepts images, and queues concurrent prompts', async () => {
+    let runCount = 0;
+    const activeStreams: Array<{ push: (f: Frame) => void; close: () => void }> = [];
+    const receivedMessages: string[] = [];
+    const answeredQuestions: any[] = [];
+    const enc = new TextEncoder();
+
+    const customFetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+      const u = new URL(url);
+      const p = u.pathname.replace('/api/digby/platform/code', '');
+      const body = init.body ? JSON.parse(String(init.body)) : undefined;
+      if (p === '/sessions' && init.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'sess-q-1', title: 'q', status: 'ready', permissionMode: 'ask', model: 'glm-5.3' }), { status: 201 });
+      }
+      if (p.endsWith('/run')) {
+        runCount++;
+        receivedMessages.push(body.message);
+        return new Response(JSON.stringify({ started: true, runId: `run-${runCount}` }), { status: 202 });
+      }
+      if (p.endsWith('/stream')) {
+        const idx = runCount;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            let closed = false;
+            const push = (f: Frame) => { if (!closed) controller.enqueue(enc.encode(`${f.id ? `id: ${f.id}\n` : ''}data: ${JSON.stringify({ type: f.type, data: f.data })}\n\n`)); };
+            const close = () => { if (!closed) { closed = true; controller.close(); } };
+            activeStreams.push({ push, close });
+            if (idx === 1) {
+              push({ id: '1:1', type: 'permission_request', data: { approvalId: 'ap-diff', tool: 'edit_file', args: { path: 'app.ts', old_string: '41', new_string: '42' } } });
+            } else {
+              push({ id: `${idx}:1`, type: 'context', data: { usedTokens: 1200, contextSize: 128000 } });
+              push({ id: `${idx}:2`, type: 'complete', data: { finalText: `Reply #${idx}` } });
+              close();
+            }
+          },
+        });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      if (p.startsWith('/approvals/')) {
+        setTimeout(() => {
+          activeStreams[0].push({ id: '1:2', type: 'ask_user', data: { questionId: 'q-elic', question: 'Confirm branch?', options: ['main', 'dev'] } });
+        }, 5);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (p.startsWith('/questions/')) {
+        answeredQuestions.push(body);
+        setTimeout(() => {
+          activeStreams[0].push({ id: '1:3', type: 'complete', data: { finalText: 'Turn 1 done', usage: { inputTokens: 400, outputTokens: 100, contextSize: 128000 } } });
+          activeStreams[0].close();
+        }, 5);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const api = new DigbyApi('https://digby.test', 'dgt_t', customFetch);
+    const ed = editor();
+    const done = acpCommand({ yes: false, allow: [], deny: [], noDefaultDeny: false, verbose: false }, io(ed), {
+      connect: async () => ({ api, config: {}, file: '', url: 'https://digby.test', token: 'dgt_t' }),
+    });
+
+    ed.send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } } } });
+    await ed.waitFor((m) => m.id === 1);
+    ed.send({ id: 2, method: 'session/new', params: { cwd: root } });
+    await ed.waitFor((m) => m.id === 2);
+
+    // Send prompt #1 with image block
+    ed.send({
+      id: 10,
+      method: 'session/prompt',
+      params: {
+        sessionId: 'sess-q-1',
+        prompt: [
+          { type: 'text', text: 'turn one' },
+          { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo=' },
+        ],
+      },
+    });
+
+    const perm = await ed.waitFor((m) => m.method === 'session/request_permission');
+    expect(perm.params.toolCall.content).toEqual([
+      { type: 'diff', path: path.join(root, 'app.ts'), oldText: 'export const answer = 41;\n', newText: 'export const answer = 42;\n' },
+    ]);
+
+    // While turn 1 is blocked on permission, send prompt #2 (queued) AND prompt #3 (/steer → prioritized ahead of #2!)
+    ed.send({ id: 11, method: 'session/prompt', params: { sessionId: 'sess-q-1', prompt: [{ type: 'text', text: 'turn two normal' }] } });
+    ed.send({ id: 12, method: 'session/prompt', params: { sessionId: 'sess-q-1', prompt: [{ type: 'text', text: '/steer urgent fix' }] } });
+
+    // Approve permission → triggers elicitation/create
+    ed.send({ id: perm.id, result: { outcome: { outcome: 'selected', optionId: 'allow' } } });
+    const elic = await ed.waitFor((m) => m.method === 'elicitation/create');
+    expect(elic.params).toMatchObject({ sessionId: 'sess-q-1', mode: 'form', message: 'Confirm branch?' });
+    ed.send({ id: elic.id, result: { action: 'accept', content: { answer: 'dev' } } });
+
+    const r10 = await ed.waitFor((m) => m.id === 10);
+    const r12 = await ed.waitFor((m) => m.id === 12);
+    const r11 = await ed.waitFor((m) => m.id === 11);
+    expect(r10.result).toEqual({ stopReason: 'end_turn' });
+    expect(r12.result).toEqual({ stopReason: 'end_turn' });
+    expect(r11.result).toEqual({ stopReason: 'end_turn' });
+    expect(answeredQuestions).toEqual([{ answer: 'dev' }]);
+    // Verify image was carried in turn 1, and /steer ran BEFORE queued normal turn 2!
+    expect(receivedMessages[0]).toContain('[image 1: image/png');
+    expect(receivedMessages[1]).toBe('[Steering note] urgent fix');
+    expect(receivedMessages[2]).toBe('turn two normal');
+
+    const usageUpdates = ed.out.filter((m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'usage_update');
+    expect(usageUpdates.length).toBeGreaterThanOrEqual(2);
+    expect(usageUpdates[0].params.update).toMatchObject({ used: 500, size: 128000 });
+
+    ed.stdin.end();
+    await done;
+  }, 15_000);
 });

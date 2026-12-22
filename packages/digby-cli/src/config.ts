@@ -4,6 +4,11 @@
  * owner-only (0600, directory 0700) atomically — a temp file in the same
  * directory, chmod, then rename — and its permissions are re-asserted on every
  * save. DIGBY_URL / DIGBY_TOKEN override the file (CI, containers).
+ *
+ * Named profiles (`--profile <name>` or `DIGBY_PROFILE`) live under
+ * `config.profiles[name]` with isolated `url`, `token`, and `local` defaults.
+ * Top-level `url`/`token`/`local` remain the default profile for full backward
+ * compatibility with single-instance configs.
  */
 
 import { promises as fsp } from 'node:fs';
@@ -16,18 +21,37 @@ export interface LocalDefaults {
   deny?: string[];
   opTimeoutSec?: number;
   trustProjectHooks?: boolean;
+  trustedProjectHookRoots?: string[];
 }
 
-export interface CliConfig {
+export interface CliProfile {
   url?: string;
   token?: string;
   local?: LocalDefaults;
+}
+
+export interface CliConfig extends CliProfile {
+  /** Optional active named profile used when `--profile` / `DIGBY_PROFILE` is omitted. */
+  activeProfile?: string;
+  /** Named profiles (`digby login --profile work`, `digby code --profile work`). */
+  profiles?: Record<string, CliProfile>;
 }
 
 export interface ConfigEnv {
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   home: string;
+}
+
+export const DEFAULT_PROFILE_NAME = 'default';
+const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export function validateProfileName(name: string): string {
+  const trimmed = String(name ?? '').trim();
+  if (!trimmed || !PROFILE_NAME_RE.test(trimmed)) {
+    throw new Error(`invalid profile name "${trimmed}" (use 1-64 letters, digits, ".", "_" or "-")`);
+  }
+  return trimmed;
 }
 
 const defaultEnv = (): ConfigEnv => ({ env: process.env, platform: process.platform, home: os.homedir() });
@@ -41,6 +65,31 @@ export function configDir(e: ConfigEnv = defaultEnv()): string {
 
 export function configPath(e: ConfigEnv = defaultEnv()): string {
   return path.join(configDir(e), 'config.json');
+}
+
+function parseLocalDefaults(raw: unknown): LocalDefaults | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const local = raw as Record<string, unknown>;
+  const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
+  const out: LocalDefaults = {
+    ...(strs(local.allow) ? { allow: strs(local.allow) } : {}),
+    ...(strs(local.deny) ? { deny: strs(local.deny) } : {}),
+    ...(typeof local.opTimeoutSec === 'number' ? { opTimeoutSec: local.opTimeoutSec } : {}),
+    ...(typeof local.trustProjectHooks === 'boolean' ? { trustProjectHooks: local.trustProjectHooks } : {}),
+    ...(strs(local.trustedProjectHookRoots) ? { trustedProjectHookRoots: strs(local.trustedProjectHookRoots) } : {}),
+  };
+  return Object.keys(out).length ? out : {};
+}
+
+function parseProfile(raw: unknown): CliProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const c = raw as Record<string, unknown>;
+  const local = parseLocalDefaults(c.local);
+  return {
+    ...(typeof c.url === 'string' ? { url: c.url } : {}),
+    ...(typeof c.token === 'string' ? { token: c.token } : {}),
+    ...(local ? { local } : {}),
+  };
 }
 
 export async function loadConfig(file: string = configPath()): Promise<CliConfig> {
@@ -59,19 +108,25 @@ export async function loadConfig(file: string = configPath()): Promise<CliConfig
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
   const c = parsed as Record<string, unknown>;
-  const local = c.local && typeof c.local === 'object' ? c.local as Record<string, unknown> : undefined;
-  const strs = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
+  const base = parseProfile(c) ?? {};
+  let profiles: Record<string, CliProfile> | undefined;
+  if (c.profiles && typeof c.profiles === 'object' && !Array.isArray(c.profiles)) {
+    const out: Record<string, CliProfile> = {};
+    for (const [k, v] of Object.entries(c.profiles as Record<string, unknown>)) {
+      if (!PROFILE_NAME_RE.test(k) || k === DEFAULT_PROFILE_NAME) continue;
+      const p = parseProfile(v);
+      if (p) out[k] = p;
+    }
+    if (Object.keys(out).length) profiles = out;
+  }
+  const activeProfile =
+    typeof c.activeProfile === 'string' && PROFILE_NAME_RE.test(c.activeProfile)
+      ? c.activeProfile
+      : undefined;
   return {
-    ...(typeof c.url === 'string' ? { url: c.url } : {}),
-    ...(typeof c.token === 'string' ? { token: c.token } : {}),
-    ...(local ? {
-      local: {
-        ...(strs(local.allow) ? { allow: strs(local.allow) } : {}),
-        ...(strs(local.deny) ? { deny: strs(local.deny) } : {}),
-        ...(typeof local.opTimeoutSec === 'number' ? { opTimeoutSec: local.opTimeoutSec } : {}),
-        ...(typeof local.trustProjectHooks === 'boolean' ? { trustProjectHooks: local.trustProjectHooks } : {}),
-      },
-    } : {}),
+    ...base,
+    ...(activeProfile ? { activeProfile } : {}),
+    ...(profiles ? { profiles } : {}),
   };
 }
 
@@ -111,21 +166,141 @@ export function modeTooOpen(mode: number | null): boolean {
   return mode !== null && (mode & 0o077) !== 0;
 }
 
+export interface ResolvedProfile extends CliProfile {
+  profile: string;
+}
+
+/**
+ * Resolve the effective profile view (`default` or a named entry in `config.profiles`).
+ * Named profiles stay isolated for `url` / `token` (never leaking the default token into
+ * another instance), while inheriting `local` defaults only if the profile omits `local`.
+ */
+export function resolveProfileConfig(
+  config: CliConfig,
+  profileName?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedProfile {
+  const requested = (profileName ?? env.DIGBY_PROFILE ?? '').trim();
+  const effective = requested || config.activeProfile || DEFAULT_PROFILE_NAME;
+  if (effective === DEFAULT_PROFILE_NAME) {
+    return {
+      profile: DEFAULT_PROFILE_NAME,
+      ...(config.url ? { url: config.url } : {}),
+      ...(config.token ? { token: config.token } : {}),
+      ...(config.local ? { local: config.local } : {}),
+    };
+  }
+  const entry = config.profiles?.[effective];
+  if (!entry) {
+    // Explicit named profile not found → isolated empty credentials (do NOT fall back to default token).
+    if (requested) {
+      return {
+        profile: effective,
+        ...(config.local ? { local: config.local } : {}),
+      };
+    }
+    // Stale activeProfile pointer → fall back to default profile cleanly.
+    return {
+      profile: DEFAULT_PROFILE_NAME,
+      ...(config.url ? { url: config.url } : {}),
+      ...(config.token ? { token: config.token } : {}),
+      ...(config.local ? { local: config.local } : {}),
+    };
+  }
+  return {
+    profile: effective,
+    ...(entry.url ? { url: entry.url } : {}),
+    ...(entry.token ? { token: entry.token } : {}),
+    ...(entry.local ? { local: entry.local } : config.local ? { local: config.local } : {}),
+  };
+}
+
+/** Return an updated config with `patch` applied to `profileName` (or top-level default). Pure. */
+export function withProfileUpdate(
+  config: CliConfig,
+  profileName: string | undefined,
+  patch: Partial<CliProfile>,
+  opts: { setActive?: boolean } = {},
+): CliConfig {
+  const target = profileName?.trim();
+  if (!target || target === DEFAULT_PROFILE_NAME) {
+    const next: CliConfig = { ...config, ...patch };
+    if (opts.setActive) delete next.activeProfile;
+    return next;
+  }
+  const name = validateProfileName(target);
+  const existing = config.profiles?.[name] ?? {};
+  const merged: CliProfile = { ...existing, ...patch };
+  return {
+    ...config,
+    ...(opts.setActive ? { activeProfile: name } : {}),
+    profiles: { ...(config.profiles ?? {}), [name]: merged },
+  };
+}
+
+/** Remove the saved token from `profileName` (or default). Pure. */
+export function removeProfileToken(config: CliConfig, profileName?: string): { next: CliConfig; removed: boolean; profile: string } {
+  const target = (profileName ?? '').trim() || config.activeProfile || DEFAULT_PROFILE_NAME;
+  if (target === DEFAULT_PROFILE_NAME) {
+    if (!config.token) return { next: config, removed: false, profile: DEFAULT_PROFILE_NAME };
+    const { token: _drop, ...rest } = config;
+    void _drop;
+    return { next: rest, removed: true, profile: DEFAULT_PROFILE_NAME };
+  }
+  const entry = config.profiles?.[target];
+  if (!entry?.token) return { next: config, removed: false, profile: target };
+  const { token: _drop, ...restEntry } = entry;
+  void _drop;
+  const profiles = { ...(config.profiles ?? {}), [target]: restEntry };
+  return { next: { ...config, profiles }, removed: true, profile: target };
+}
+
+/** List all configured profiles (default + named) for status/doctor output. Pure. */
+export function listProfiles(config: CliConfig): Array<{ name: string; active: boolean; url?: string; hasToken: boolean }> {
+  const active = config.activeProfile && config.profiles?.[config.activeProfile] ? config.activeProfile : DEFAULT_PROFILE_NAME;
+  const rows: Array<{ name: string; active: boolean; url?: string; hasToken: boolean }> = [];
+  if (config.url || config.token || !config.profiles || !Object.keys(config.profiles).length) {
+    rows.push({
+      name: DEFAULT_PROFILE_NAME,
+      active: active === DEFAULT_PROFILE_NAME,
+      ...(config.url ? { url: config.url } : {}),
+      hasToken: Boolean(config.token),
+    });
+  }
+  for (const [name, p] of Object.entries(config.profiles ?? {})) {
+    rows.push({
+      name,
+      active: active === name,
+      ...(p.url ? { url: p.url } : {}),
+      hasToken: Boolean(p.token),
+    });
+  }
+  return rows;
+}
+
 export interface Credentials {
   url: string | null;
   token: string | null;
   urlSource: 'env' | 'config' | 'none';
   tokenSource: 'env' | 'config' | 'none';
+  profile?: string;
 }
 
-export function resolveCredentials(config: CliConfig, env: NodeJS.ProcessEnv = process.env): Credentials {
+export function resolveCredentials(
+  config: CliConfig,
+  env: NodeJS.ProcessEnv = process.env,
+  profileName?: string,
+): Credentials {
   const envUrl = env.DIGBY_URL?.trim();
   const envToken = env.DIGBY_TOKEN?.trim();
+  const hasNamedSelection = Boolean(profileName?.trim() || env.DIGBY_PROFILE?.trim() || config.activeProfile);
+  const view = hasNamedSelection ? resolveProfileConfig(config, profileName, env) : { profile: DEFAULT_PROFILE_NAME, url: config.url, token: config.token };
   return {
-    url: envUrl || config.url || null,
-    token: envToken || config.token || null,
-    urlSource: envUrl ? 'env' : config.url ? 'config' : 'none',
-    tokenSource: envToken ? 'env' : config.token ? 'config' : 'none',
+    url: envUrl || view.url || null,
+    token: envToken || view.token || null,
+    urlSource: envUrl ? 'env' : view.url ? 'config' : 'none',
+    tokenSource: envToken ? 'env' : view.token ? 'config' : 'none',
+    ...(hasNamedSelection ? { profile: view.profile } : {}),
   };
 }
 

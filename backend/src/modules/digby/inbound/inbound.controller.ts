@@ -24,11 +24,11 @@
 import type { Request, Response, NextFunction } from 'express';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
-import { DISCORD_USAGE, EPHEMERAL, ResponseType, discordInboundConfig, discordReply, parseDiscordInteraction } from './channels/discord';
+import { DISCORD_USAGE, EPHEMERAL, ResponseType, discordInboundConfig, discordReply, enrichDiscordInboundMedia, parseDiscordInteraction } from './channels/discord';
 import { emailInboundConfig, emailReply, parseInboundEmail } from './channels/email';
 import { IMESSAGE_INBOUND_POLL_SECONDS, parseAgentInbound } from './channels/imessage';
-import { parseSlackEvent, slackInboundConfig, slackPostMessage } from './channels/slack';
-import { parseWhatsAppWebhook, whatsappInboundConfig, whatsappSend } from './channels/whatsapp';
+import { enrichSlackInboundMedia, parseSlackEvent, slackInboundConfig, slackPostMessage } from './channels/slack';
+import { enrichWhatsAppInboundMedia, parseWhatsAppWebhook, whatsappInboundConfig, whatsappSend } from './channels/whatsapp';
 import { processInbound, type PipelineResult } from './inbound-pipeline';
 import { CHANNEL_LABEL, INBOUND_CHANNELS, isInboundChannel, type InboundChannel, type InboundOutcome } from './inbound.types';
 import { notices } from './notices';
@@ -72,7 +72,9 @@ export async function slackEvents(req: Request, res: Response) {
       .then((m) => m.routeSlackEventBody(body))
       .catch(() => 'fallback' as const);
     if (teammate === 'handled' || parsed.kind !== 'message') return;
-    const msg = parsed.message;
+    const msg = parsed.message.attachments?.length && typeof enrichSlackInboundMedia === 'function'
+      ? await enrichSlackInboundMedia(parsed.message).catch(() => parsed.message)
+      : parsed.message;
     const r = await processInbound(msg);
     if (r.notice && msg.replyTarget.channel === 'slack') {
       await slackPostMessage({ channelId: msg.replyTarget.channelId, threadTs: msg.replyTarget.threadTs || undefined }, r.notice);
@@ -104,6 +106,8 @@ export function discordFallbackLine(outcome: InboundOutcome): string {
     case 'duplicate': return 'Already received.';
     case 'empty': return DISCORD_USAGE;
     case 'unknown_sender': return notices.pairingInstruction('discord');
+    case 'muted': return 'This thread is currently muted. Send /mute off to resume.';
+    case 'command': return 'Done.';
     default: return notices.failed();
   }
 }
@@ -138,11 +142,18 @@ export async function discordInteractions(req: Request, res: Response) {
   }
   // Inside Discord's 3-second window: DEFER, then answer by editing the deferred message.
   res.status(200).json({ type: ResponseType.DEFERRED_CHANNEL_MESSAGE, data: { flags: parsed.pairing ? EPHEMERAL : 0 } });
-  void processInbound(msg)
-    .then(async (r: PipelineResult) => {
-      if (r.outcome.status === 'queued' && !r.notice) return; // the run's answer edits the deferred message (inbound-reply)
-      await discordReply(target, r.notice ?? discordFallbackLine(r.outcome));
-    })
+  void (async () => {
+    const enriched = msg.attachments?.length && typeof enrichDiscordInboundMedia === 'function'
+      ? await enrichDiscordInboundMedia(msg).catch(() => msg)
+      : msg;
+    const r: PipelineResult = await processInbound(enriched);
+    if (r.outcome.status === 'queued' && !r.notice) return; // the run's answer edits the deferred message (inbound-reply)
+    if (r.outcome.status === 'muted' && !r.notice) {
+      await discordReply(target, discordFallbackLine(r.outcome));
+      return;
+    }
+    await discordReply(target, r.notice ?? discordFallbackLine(r.outcome));
+  })()
     .catch(async (err) => {
       logFailure('discord', err);
       await discordReply(target, notices.failed()).catch(() => false);
@@ -174,8 +185,11 @@ export async function whatsappWebhook(req: Request, res: Response) {
   res.status(200).json({ ok: true });
   const messages = parseWhatsAppWebhook(body, cfg.phoneNumberId);
   void (async () => {
-    for (const msg of messages) {
+    for (const rawMsg of messages) {
       try {
+        const msg = rawMsg.attachments?.length && typeof enrichWhatsAppInboundMedia === 'function'
+          ? await enrichWhatsAppInboundMedia(rawMsg).catch(() => rawMsg)
+          : rawMsg;
         const r = await processInbound(msg);
         if (r.notice && msg.replyTarget.channel === 'whatsapp') await whatsappSend(msg.replyTarget, r.notice);
       } catch (err) {

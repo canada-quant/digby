@@ -65,6 +65,9 @@ export interface BrowserAction {
   message?: string;
   /** the model's own short rationale for this step (shown to the user for transparency) */
   reasoning?: string;
+  /** Optional tab pinning for multi-tab credential fills. */
+  tabId?: string;
+  tabIndex?: number;
 }
 
 export interface BrowserObservation {

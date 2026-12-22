@@ -198,6 +198,11 @@ export class LocalBrowserDriver implements BrowserDriver {
     }
   }
 
+  /** Model-blind vault credential fill supported on the user's local Playwright browser. */
+  credentialFillCapable(): boolean {
+    return true;
+  }
+
   async close(): Promise<void> {
     // capability (W1, 2026-09-25): same claiming gate; best-effort as before.
     try { await agentBroker.dispatch(this.agentId, 'browser_close', {}, 10000, { capability: 'browser' }); } catch { /* best-effort */ }

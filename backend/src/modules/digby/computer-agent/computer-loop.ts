@@ -27,6 +27,7 @@
 
 import logger from "../../../utils/logger";
 import { randomBytes } from "crypto";
+import { createHash } from "crypto";
 import { selectComputerDriver } from "./driver";
 import { UIA_DISPATCH_MIN_AGENT_VERSION, PASTE_DISPATCH_MIN_AGENT_VERSION } from "./availability";
 import {
@@ -47,6 +48,7 @@ import {
   ComputerAction,
   ComputerAgentInput,
   ComputerAgentResult,
+  ComputerDriver,
   ComputerHarnessCounters,
   ComputerObservation,
 } from "./types";
@@ -3260,4 +3262,359 @@ export async function runComputerAgentSession(
     // successor's lock (taken after our TTL lapsed) safe from us.
     await releaseComputerUseLock(userId, lockToken, drivenDeviceId ?? undefined);
   }
+}
+
+// ── Wave 3D: Screenshot Frame Dedup, Hard-Blocked Actions & Atomic runSteps ──
+
+/** Maximum consecutive identical screenshots skipped before delivering full pixels again. */
+export const SCREENSHOT_DEDUP_MAX_STREAK = 2;
+
+export interface ScreenshotDedupState {
+  lastHash: string | null;
+  lastTargetKey: string;
+  streak: number;
+}
+
+export interface ScreenshotDedupVerdict {
+  duplicate: boolean;
+  digest: string;
+  streak: number;
+  capReached?: boolean;
+  note?: string;
+}
+
+export function createScreenshotDedupState(): ScreenshotDedupState {
+  return { lastHash: null, lastTargetKey: 'default', streak: 0 };
+}
+
+/**
+ * SHA-256 screenshot frame dedup helper (streak cap = 2) to save vision tokens
+ * on static screens while guaranteeing pixels are re-sent after 2 skipped frames
+ * or whenever the target display/window changes.
+ */
+export function checkScreenshotDedup(
+  state: ScreenshotDedupState,
+  frameBase64: string | Buffer | null | undefined,
+  targetKey = 'default',
+): ScreenshotDedupVerdict {
+  if (!frameBase64 || (typeof frameBase64 === 'string' && !frameBase64.length)) {
+    return { duplicate: false, digest: '', streak: 0 };
+  }
+  const digest = createHash('sha256')
+    .update(Buffer.isBuffer(frameBase64) ? frameBase64 : frameBase64)
+    .digest('hex');
+
+  if (state.lastTargetKey !== targetKey || state.lastHash !== digest) {
+    state.lastHash = digest;
+    state.lastTargetKey = targetKey;
+    state.streak = 0;
+    return { duplicate: false, digest, streak: 0 };
+  }
+
+  if (state.streak < SCREENSHOT_DEDUP_MAX_STREAK) {
+    state.streak += 1;
+    return {
+      duplicate: true,
+      digest,
+      streak: state.streak,
+      note: `[screenshot unchanged (dedup ${state.streak}/${SCREENSHOT_DEDUP_MAX_STREAK}) — identical to previous frame]`,
+    };
+  }
+
+  // Cap reached: deliver full pixels so compaction/context drift never starves the vision model.
+  state.streak = 0;
+  return { duplicate: false, digest, streak: 0, capReached: true };
+}
+
+export function resetScreenshotDedup(state: ScreenshotDedupState): void {
+  state.lastHash = null;
+  state.streak = 0;
+}
+
+const EXTRA_SHELL_INJECTION_PATTERNS: ReadonlyArray<{ category: string; rx: RegExp; reason: string }> = [
+  { category: 'shell_pipe_exec', rx: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z|da|a)?sh\b/i, reason: 'piped remote shell execution is hard-blocked' },
+  { category: 'shell_obfuscation', rx: /\$\{?IFS\}?|\bbase64\s+(?:-d|--decode)\b[^\n|]*\|\s*(?:ba|z|da|a)?sh\b/i, reason: 'shell obfuscation payload is hard-blocked' },
+  { category: 'destructive_shell', rx: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:\/(?:\s|$|\*)|~(?:\/|\s|$))|\bmkfs(?:\.[a-z0-9]+)?\b|\bdd\b[^\n]*\bof=\/dev\//i, reason: 'destructive shell command is hard-blocked' },
+  { category: 'reverse_shell', rx: /\/dev\/(?:tcp|udp)\/[^\s]+|\b(?:nc|ncat|netcat)\b[^\n]*\s(?:-e|-c)\s/i, reason: 'reverse shell payload is hard-blocked' },
+  { category: 'powershell_encoded', rx: /\b(?:powershell|pwsh)\b[^\n]*(?:-enc|-encodedcommand|-e\s+[A-Za-z0-9+/=]{20,})/i, reason: 'encoded PowerShell execution is hard-blocked' },
+  { category: 'subshell_remote_exec', rx: /(?:\$\(|`)[^)`\n]*\b(?:curl|wget)\b[^)`\n]*(?:\)|`)/i, reason: 'subshell remote download/execution is hard-blocked' },
+  { category: 'python_socket_shell', rx: /\bpython[23]?\s+-c\s+[^\n]*\bimport\s+socket\b/i, reason: 'inline Python socket shell is hard-blocked' },
+  { category: 'sudo_destructive', rx: /\bsudo\s+(?:rm\s+-[a-z]*r[a-z]*f|shutdown|reboot|halt|poweroff|mkfs|dd\b)/i, reason: 'privileged destructive command is hard-blocked' },
+];
+
+class TypedLineTracker {
+  private buffer = '';
+  private readonly maxLen = 1024;
+
+  observe(action: Pick<ComputerAction, 'name' | 'text' | 'key' | 'modifiers'>): string {
+    if (action.name === 'type' || action.name === 'paste' || action.name === 'set_value') {
+      const chunk = String(action.text || '');
+      const lines = chunk.split(/\r?\n/);
+      if (lines.length > 1) {
+        const lastNonEmpty = [...lines].reverse().find((l) => l.trim().length > 0) ?? '';
+        this.buffer = (this.buffer + chunk).slice(-this.maxLen);
+        return lastNonEmpty || this.buffer;
+      }
+      this.buffer = (this.buffer + chunk).slice(-this.maxLen);
+      return this.buffer;
+    }
+    if (action.name === 'key') {
+      const k = String(action.key || '').trim().toLowerCase();
+      const mods = new Set((action.modifiers || []).map((m) => m.trim().toLowerCase()));
+      if (k === 'backspace' || k === 'delete') {
+        this.buffer = this.buffer.slice(0, -1);
+      } else if (k === 'return' || k === 'enter') {
+        const committed = this.buffer;
+        this.buffer = '';
+        return committed;
+      } else if (mods.has('ctrl') && k === 'c') {
+        this.buffer = '';
+      }
+    } else if (action.name === 'open') {
+      this.buffer = '';
+    }
+    return this.buffer;
+  }
+}
+
+function isBlockedCrossPlatformChord(keyRaw: string, mods: Set<string>): { category: string; reason: string } | null {
+  const k = keyRaw.trim().toLowerCase();
+  const hasCtrl = mods.has('ctrl') || mods.has('control');
+  const hasAlt = mods.has('alt') || mods.has('option') || mods.has('opt');
+  const hasCmd = mods.has('cmd') || mods.has('command') || mods.has('meta');
+  const hasWin = mods.has('win') || mods.has('super') || mods.has('meta');
+  const hasShift = mods.has('shift');
+
+  if (hasCtrl && hasCmd && k === 'q') {
+    return { category: 'blocked_os_chord', reason: 'Ctrl+Cmd+Q (Lock Screen) is hard-blocked' };
+  }
+  if (hasCmd && hasShift && k === 'q') {
+    return { category: 'blocked_os_chord', reason: 'Cmd+Shift+Q (Log Out) is hard-blocked' };
+  }
+  if (hasCmd && hasAlt && (k === 'escape' || k === 'esc')) {
+    return { category: 'blocked_os_chord', reason: 'Cmd+Option+Esc (Force Quit) is hard-blocked' };
+  }
+  if (hasCtrl && hasAlt && (k === 'delete' || k === 'del')) {
+    return { category: 'blocked_os_chord', reason: 'Ctrl+Alt+Delete is hard-blocked' };
+  }
+  if (hasWin && !hasCtrl && !hasAlt && k === 'l') {
+    return { category: 'blocked_os_chord', reason: 'Win+L (Lock Screen) is hard-blocked' };
+  }
+  if (hasCtrl && hasAlt && /^f(?:[1-9]|1[0-2])$/.test(k)) {
+    return { category: 'blocked_os_chord', reason: `Ctrl+Alt+${k.toUpperCase()} (VT switch) is hard-blocked` };
+  }
+  if (hasAlt && (k === 'sysrq' || k === 'printscreen')) {
+    return { category: 'blocked_os_chord', reason: 'Alt+SysRq is hard-blocked' };
+  }
+  if (hasCtrl && hasCmd && (k === 'power' || k === 'eject')) {
+    return { category: 'blocked_os_chord', reason: 'System reboot/power chord is hard-blocked' };
+  }
+  if (hasCtrl && hasShift && hasAlt && k === 'q') {
+    return { category: 'blocked_os_chord', reason: 'Session terminate chord is hard-blocked' };
+  }
+  return null;
+}
+
+/**
+ * Hard-block dangerous cross-platform OS key combos (Lock/LogOut/Ctrl+Alt+Del/
+ * VT-switch/Force-Quit) AND shell-injection typing payloads (single-turn or
+ * accumulated across turns). Pure.
+ */
+export function isBlockedComputerAction(
+  action: ComputerAction,
+  ctx: { frontmostApp?: string | null; focusedIsSecure?: boolean; accumulatedTypedLine?: string } = {},
+): { blocked: boolean; category?: string; reason?: string } {
+  // 1. Refuse typing or pressing Return into a focused secure password field
+  if (ctx.focusedIsSecure && (action.name === 'type' || action.name === 'paste' || action.name === 'set_value' || (action.name === 'key' && /^(?:return|enter)$/i.test(String(action.key || '').trim())))) {
+    return { blocked: true, category: 'secure_text_field', reason: 'Typing into a focused secure password field is hard-blocked.' };
+  }
+
+  // 2. Cross-platform OS-destroying key chords
+  if (action.name === 'key' || (action as any).name === 'hold') {
+    const mods = new Set((action.modifiers || []).map((m) => m.trim().toLowerCase()));
+    const chord = isBlockedCrossPlatformChord(String(action.key || ''), mods);
+    if (chord) return { blocked: true, ...chord };
+  }
+
+  // 3. Additional shell-injection typing / pasting guards
+  const combined = [ctx.accumulatedTypedLine || '', action.text || ''].filter(Boolean).join('\n');
+  if (combined && (action.name === 'type' || action.name === 'paste' || action.name === 'set_value')) {
+    for (const rule of EXTRA_SHELL_INJECTION_PATTERNS) {
+      if (rule.rx.test(combined)) {
+        return { blocked: true, category: rule.category, reason: `Hard-blocked (${rule.category}): ${rule.reason}.` };
+      }
+    }
+  }
+
+  return { blocked: false };
+}
+
+export const RUN_STEPS_MIN = 1;
+export const RUN_STEPS_MAX = 16;
+
+const RUN_STEPS_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
+  'click',
+  'type',
+  'key',
+  'paste',
+  'scroll',
+  'wait',
+  'hover',
+  'press',
+  'click_element',
+  'set_value',
+  'drag',
+]);
+
+export const RUN_STEPS_TOOL: VisionToolDef = {
+  type: 'function',
+  name: 'run_steps',
+  description: `Execute an ordered atomic batch of ${RUN_STEPS_MIN}–${RUN_STEPS_MAX} input actions (click, type, key, scroll, wait, hover) without waiting for intermediate screenshots. Preflights every step against safety guards before executing; stops on first error.`,
+  parameters: {
+    type: 'object',
+    properties: {
+      steps: {
+        type: 'array',
+        minItems: RUN_STEPS_MIN,
+        maxItems: RUN_STEPS_MAX,
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', enum: [...RUN_STEPS_ALLOWED_ACTIONS] },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            button: { type: 'string', enum: ['left', 'right'] },
+            clicks: { type: 'number', enum: [1, 2] },
+            text: { type: 'string' },
+            key: { type: 'string' },
+            modifiers: { type: 'array', items: { type: 'string' } },
+            direction: { type: 'string', enum: ['up', 'down'] },
+            amount: { type: 'number' },
+            seconds: { type: 'number' },
+          },
+          required: ['name'],
+        },
+      },
+      reasoning: { type: 'string' },
+    },
+    required: ['steps'],
+  },
+};
+
+export interface RunStepsResult {
+  ok: boolean;
+  executed: number;
+  total: number;
+  blockedAt?: number;
+  failedAt?: number;
+  reason?: string;
+  observations: ComputerObservation[];
+  lastObservation: ComputerObservation | null;
+}
+
+/**
+ * Execute 1–16 atomic computer-use input steps in sequence.
+ * Preflights ALL steps (including cross-step `TypedLineTracker` accumulation)
+ * against `isBlockedComputerAction` BEFORE dispatching step 0, so a split shell
+ * injection or blocked OS chord never partially mutates the desktop.
+ */
+export async function runSteps(
+  driver: ComputerDriver,
+  steps: readonly ComputerAction[],
+  opts: {
+    frontmostApp?: string | null;
+    focusedIsSecure?: boolean;
+    signal?: AbortSignal;
+    sleep?: (ms: number) => Promise<void>;
+  } = {},
+): Promise<RunStepsResult> {
+  if (!Array.isArray(steps) || steps.length < RUN_STEPS_MIN || steps.length > RUN_STEPS_MAX) {
+    return {
+      ok: false,
+      executed: 0,
+      total: Array.isArray(steps) ? steps.length : 0,
+      reason: `run_steps requires between ${RUN_STEPS_MIN} and ${RUN_STEPS_MAX} input steps`,
+      observations: [],
+      lastObservation: null,
+    };
+  }
+
+  // Atomic preflight across the entire batch using TypedLineTracker.
+  const tracker = new TypedLineTracker();
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object' || !RUN_STEPS_ALLOWED_ACTIONS.has(step.name)) {
+      return {
+        ok: false,
+        executed: 0,
+        total: steps.length,
+        blockedAt: i,
+        reason: `step[${i}] action "${String((step as any)?.name ?? '')}" is not allowed inside run_steps`,
+        observations: [],
+        lastObservation: null,
+      };
+    }
+    const accumulatedTypedLine = tracker.observe(step);
+    const verdict = isBlockedComputerAction(step, {
+      frontmostApp: opts.frontmostApp,
+      focusedIsSecure: opts.focusedIsSecure,
+      accumulatedTypedLine,
+    });
+    if (verdict.blocked) {
+      return {
+        ok: false,
+        executed: 0,
+        total: steps.length,
+        blockedAt: i,
+        reason: verdict.reason || `step[${i}] blocked (${verdict.category ?? 'safety'})`,
+        observations: [],
+        lastObservation: null,
+      };
+    }
+  }
+
+  const wait = opts.sleep ?? sleep;
+  const observations: ComputerObservation[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    if (opts.signal?.aborted) {
+      return {
+        ok: false,
+        executed: i,
+        total: steps.length,
+        failedAt: i,
+        reason: 'aborted',
+        observations,
+        lastObservation: observations[observations.length - 1] ?? null,
+      };
+    }
+    const step = steps[i];
+    if (step.name === 'wait') {
+      const secs = clampWaitSeconds(step.seconds, WAIT_MAX_SECONDS * 1000);
+      await wait(Math.round(secs * 1000));
+      const obs: ComputerObservation = { ok: true, action: 'wait' };
+      observations.push(obs);
+      continue;
+    }
+    const obs = await driver.execute(step);
+    observations.push(obs);
+    if (!obs.ok) {
+      return {
+        ok: false,
+        executed: i + 1,
+        total: steps.length,
+        failedAt: i,
+        reason: obs.error || `step[${i}] (${step.name}) failed`,
+        observations,
+        lastObservation: obs,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    executed: steps.length,
+    total: steps.length,
+    observations,
+    lastObservation: observations[observations.length - 1] ?? null,
+  };
 }

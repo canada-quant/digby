@@ -52,7 +52,7 @@
  * internet like any other HTTPS host). No new env var.
  */
 
-import { createHash, createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { Readable } from 'stream';
 import type { Request, Response } from 'express';
 import { userSwitchSetting, userSwitchAppliesTo } from './workspace-layout';
@@ -702,4 +702,439 @@ export function ghProxyShellPrefix(env: Record<string, string> | null | undefine
     ' };',
     ' __digby_gh_kit; unset -f __digby_gh_kit; unset DIGBY_GH_KIT_DIR DIGBY_GH_KIT_GH DIGBY_GH_KIT_GIT DIGBY_GH_KIT_FW; ',
   ].join('');
+}
+
+// ── Host-Side Token-Swapping Egress Firewall for Arbitrary User-Vaulted Secrets ──
+
+export const VAULT_DUMMY_TOKEN_PREFIX = 'digby_proxy_';
+const VAULT_DUMMY_TOKEN_RE = /digby_proxy_[0-9a-f]{32}/g;
+const VALID_HOST_PATTERN_RE = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+
+export interface VaultSecretRoute {
+  id: string;
+  sessionId: string;
+  userId: string;
+  envName: string;
+  dummyToken: string;
+  realSecret: string;
+  allowedHosts: string[];
+  headerName: string;
+  headerPrefix: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface RegisterVaultSecretOptions {
+  sessionId: string;
+  userId: string;
+  envName: string;
+  realSecret: string;
+  allowedHosts: string[];
+  /** HTTP header carrying the secret (default `'authorization'`). */
+  headerName?: string;
+  /** Optional prefix prepended to the real secret when synthesizing the header (default `'Bearer '` for authorization, `''` otherwise). */
+  headerPrefix?: string;
+  /** Route lifetime in ms (default `CAP_TTL_MS`). */
+  ttlMs?: number;
+  nowMs?: number;
+}
+
+/** Reject loopback, RFC1918, link-local/IMDS, CGNAT, and IPv6 ULA literals so vaulted secrets can never target internal infrastructure. */
+export function isDisallowedEgressHost(rawHost: string): boolean {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/:\d+$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) return true;
+  // IPv4 dotted-quad check
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // cloud IMDS / link-local
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    return false;
+  }
+  // IPv6 literals: block loopback, link-local, ULA, and IPv4-mapped addresses
+  if (host.includes(':')) {
+    if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('::ffff:')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when `targetHost` matches one of `patterns` (exact hostname or `*.domain.tld` wildcard) and is not a private/IMDS host. Pure. */
+export function matchAllowedHost(targetHost: string, patterns: readonly string[]): boolean {
+  const host = String(targetHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/:\d+$/, '').replace(/\.+$/, '');
+  if (!host || isDisallowedEgressHost(host)) return false;
+  for (const raw of patterns) {
+    const p = String(raw || '').trim().toLowerCase().replace(/\.+$/, '');
+    if (!p) continue;
+    if (p.startsWith('*.')) {
+      const suffix = p.slice(2);
+      if (suffix && host.endsWith(`.${suffix}`) && host.length > suffix.length + 1) return true;
+    } else if (host === p) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export class VaultSecretRegistry {
+  private readonly byDummy = new Map<string, VaultSecretRoute>();
+
+  register(opts: RegisterVaultSecretOptions): VaultSecretRoute {
+    const sessionId = String(opts.sessionId || '').trim();
+    const userId = String(opts.userId || '').trim();
+    const envName = String(opts.envName || '').trim();
+    const realSecret = String(opts.realSecret ?? '');
+    if (!sessionId || !userId || !envName || !realSecret) {
+      throw new Error('registerVaultSecretRoute requires sessionId, userId, envName, and realSecret');
+    }
+    const allowedHosts = (opts.allowedHosts ?? [])
+      .map((h) => String(h || '').trim().toLowerCase().replace(/\.+$/, ''))
+      .filter(Boolean);
+    if (!allowedHosts.length) {
+      throw new Error('registerVaultSecretRoute requires at least one allowlisted destination host');
+    }
+    for (const h of allowedHosts) {
+      const checkHost = h.startsWith('*.') ? h.slice(2) : h;
+      if (!VALID_HOST_PATTERN_RE.test(h) || isDisallowedEgressHost(checkHost)) {
+        throw new Error(`Invalid or disallowed vault secret destination host "${h}"`);
+      }
+    }
+    const now = opts.nowMs ?? Date.now();
+    const ttlMs = typeof opts.ttlMs === 'number' && opts.ttlMs > 0 ? opts.ttlMs : CAP_TTL_MS;
+    const headerName = (opts.headerName || 'authorization').trim().toLowerCase();
+    const headerPrefix = opts.headerPrefix !== undefined ? opts.headerPrefix : (headerName === 'authorization' ? 'Bearer ' : '');
+    const dummyToken = `${VAULT_DUMMY_TOKEN_PREFIX}${randomBytes(16).toString('hex')}`;
+    const route: VaultSecretRoute = {
+      id: randomBytes(8).toString('hex'),
+      sessionId,
+      userId,
+      envName,
+      dummyToken,
+      realSecret,
+      allowedHosts,
+      headerName,
+      headerPrefix,
+      createdAt: now,
+      expiresAt: now + ttlMs,
+    };
+    this.byDummy.set(dummyToken, route);
+    return route;
+  }
+
+  lookup(dummyToken: string, now = Date.now()): VaultSecretRoute | null {
+    const r = this.byDummy.get(dummyToken);
+    if (!r) return null;
+    if (r.expiresAt <= now) {
+      this.byDummy.delete(dummyToken);
+      return null;
+    }
+    return r;
+  }
+
+  revoke(dummyToken: string): boolean {
+    return this.byDummy.delete(dummyToken);
+  }
+
+  revokeForSession(sessionId: string): number {
+    let removed = 0;
+    for (const [k, v] of this.byDummy.entries()) {
+      if (v.sessionId === sessionId) {
+        this.byDummy.delete(k);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  clear(): void {
+    this.byDummy.clear();
+  }
+}
+
+const defaultVaultRegistry = new VaultSecretRegistry();
+
+/** Test seam. */
+export function __resetVaultSecretRoutesForTest(): void {
+  defaultVaultRegistry.clear();
+}
+
+/**
+ * Register a user-vaulted HTTP Bearer/API-key secret on the host-side egress
+ * firewall. Returns an opaque `digby_proxy_<hex>` dummy token safe to inject
+ * into the sandbox container env; the real secret never enters the sandbox.
+ */
+export function registerVaultSecretRoute(
+  opts: RegisterVaultSecretOptions,
+  registry: VaultSecretRegistry = defaultVaultRegistry,
+): {
+  id: string;
+  dummyToken: string;
+  envName: string;
+  allowedHosts: string[];
+  headerName: string;
+  headerPrefix: string;
+  expiresAt: number;
+  revoke: () => boolean;
+} {
+  const r = registry.register(opts);
+  return {
+    id: r.id,
+    dummyToken: r.dummyToken,
+    envName: r.envName,
+    allowedHosts: [...r.allowedHosts],
+    headerName: r.headerName,
+    headerPrefix: r.headerPrefix,
+    expiresAt: r.expiresAt,
+    revoke: () => registry.revoke(r.dummyToken),
+  };
+}
+
+export function revokeVaultSecretRoutesForSession(
+  sessionId: string,
+  registry: VaultSecretRegistry = defaultVaultRegistry,
+): number {
+  return registry.revokeForSession(sessionId);
+}
+
+export type VaultEgressSwapResult =
+  | { ok: true; swapped: boolean; envNames: string[]; headers: Record<string, string> }
+  | { ok: false; blocked: true; reason: 'host_not_allowlisted' | 'invalid_url' | 'session_mismatch' | 'unknown_or_expired_token'; envName?: string; host?: string };
+
+/**
+ * Host-side egress token swap: inspects outgoing HTTP headers for any
+ * `digby_proxy_<hex>` dummy token and swaps it for the real vaulted secret ONLY
+ * when `targetUrl`'s host matches that route's `allowedHosts`. Any attempt to
+ * send a dummy token to a non-allowlisted host is hard-blocked (`blocked: true`).
+ */
+export function swapVaultSecretOnEgress(
+  opts: {
+    targetUrl: string;
+    headers: Record<string, string>;
+    sessionId?: string;
+    nowMs?: number;
+  },
+  registry: VaultSecretRegistry = defaultVaultRegistry,
+): VaultEgressSwapResult {
+  let targetHost = '';
+  try {
+    const parsed = new URL(opts.targetUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, blocked: true, reason: 'invalid_url' };
+    }
+    targetHost = parsed.hostname.toLowerCase();
+  } catch {
+    return { ok: false, blocked: true, reason: 'invalid_url' };
+  }
+
+  const now = opts.nowMs ?? Date.now();
+  const outHeaders: Record<string, string> = {};
+  const swappedEnvNames: string[] = [];
+
+  for (const [k, rawVal] of Object.entries(opts.headers)) {
+    const val = String(rawVal ?? '');
+    const tokens = val.match(VAULT_DUMMY_TOKEN_RE);
+    if (!tokens || !tokens.length) {
+      outHeaders[k] = val;
+      continue;
+    }
+    let nextVal = val;
+    for (const dummy of new Set(tokens)) {
+      const route = registry.lookup(dummy, now);
+      if (!route) {
+        return { ok: false, blocked: true, reason: 'unknown_or_expired_token', host: targetHost };
+      }
+      if (opts.sessionId && route.sessionId !== opts.sessionId) {
+        return { ok: false, blocked: true, reason: 'session_mismatch', envName: route.envName, host: targetHost };
+      }
+      if (!matchAllowedHost(targetHost, route.allowedHosts)) {
+        return { ok: false, blocked: true, reason: 'host_not_allowlisted', envName: route.envName, host: targetHost };
+      }
+      nextVal = nextVal.split(dummy).join(route.realSecret);
+      if (!swappedEnvNames.includes(route.envName)) swappedEnvNames.push(route.envName);
+    }
+    outHeaders[k] = nextVal;
+  }
+
+  return { ok: true, swapped: swappedEnvNames.length > 0, envNames: swappedEnvNames, headers: outHeaders };
+}
+
+/**
+ * Express handler for vaulted HTTP egress (`/vault/<host>/<path>`): verifies
+ * session capability, swaps `digby_proxy_<hex>` dummy tokens only on allowlisted
+ * hosts, blocks exfiltration attempts with 403, and streams upstream response.
+ */
+export async function handleVaultSecretProxy(
+  req: Request,
+  res: Response,
+  deps: {
+    fetchImpl?: typeof fetch;
+    loadSession?: ProxyDeps['loadSession'];
+    record?: ProxyDeps['record'];
+    registry?: VaultSecretRegistry;
+  } = {},
+): Promise<void> {
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const loadSession = deps.loadSession ?? defaultLoadSession;
+  const record = deps.record ?? recordCredentialProxyMetric;
+  const registry = deps.registry ?? defaultVaultRegistry;
+
+  const claims = verifyCapability(capFrom(req));
+  if (!claims) { res.status(401).json({ error: 'invalid or expired Digby credential-proxy capability' }); return; }
+  const session = await loadSession(claims.sessionId).catch(() => null);
+  if (!session || session.userId !== claims.userId || session.status === 'archived') {
+    res.status(401).json({ error: 'invalid or expired Digby credential-proxy capability' });
+    return;
+  }
+  const parts = splatParts(req);
+  const targetHost = String((req.params as any)?.host ?? parts[0] ?? '').trim().toLowerCase();
+  const pathParts = (req.params as any)?.host ? parts : parts.slice(1);
+  if (!targetHost || !VALID_HOST_PATTERN_RE.test(targetHost) || isDisallowedEgressHost(targetHost)) {
+    res.status(400).json({ error: 'invalid or disallowed destination host' });
+    return;
+  }
+  if (pathParts.some((p) => p === '.' || p === '..' || p.includes('\\') || p.includes('/') || /[\r\n\0]/.test(p))) {
+    res.status(400).json({ error: 'bad path' });
+    return;
+  }
+  const targetUrl = `https://${targetHost}/${pathParts.map(encSeg).join('/')}${searchOf(req)}`;
+
+  const incoming: Record<string, string> = {};
+  for (const [k, v] of Object.entries(req.headers)) {
+    const key = k.toLowerCase();
+    if ((HOP_BY_HOP.has(key) && key !== 'authorization') || key.startsWith('x-forwarded-') || v === undefined) continue;
+    incoming[key] = Array.isArray(v) ? v.join(', ') : String(v);
+  }
+  // Never leak capability token if it was placed in Authorization instead of X-Digby-Cap.
+  if (incoming.authorization && /^Bearer\s+dcp1\./i.test(incoming.authorization)) {
+    delete incoming.authorization;
+  }
+
+  const swap = swapVaultSecretOnEgress({ targetUrl, headers: incoming, sessionId: claims.sessionId }, registry);
+  if (!swap.ok) {
+    record({ phase: 'vault_egress', ok: false, status: 403, reason: swap.reason, host: targetHost }, claims.sessionId);
+    res.status(403).json({ error: `vault egress blocked: ${swap.reason}` });
+    return;
+  }
+  if (!swap.swapped) {
+    res.status(403).json({ error: 'vault egress requires a registered digby_proxy_ secret token' });
+    return;
+  }
+  swap.headers['accept-encoding'] = 'identity';
+  try {
+    const upstream = await fetchImpl(targetUrl, {
+      method: req.method,
+      headers: swap.headers,
+      redirect: 'manual',
+      ...bodyFor(req),
+    } as any);
+    record({ phase: 'vault_egress', ok: upstream.status < 400, status: upstream.status, host: targetHost, envs: swap.envNames }, claims.sessionId);
+    res.status(upstream.status);
+    upstream.headers.forEach((value, key) => { if (!RESP_DROP.has(key.toLowerCase())) res.setHeader(key, value); });
+    if (!upstream.body || req.method === 'HEAD') {
+      void upstream.body?.cancel?.().catch(() => {});
+      res.end();
+      return;
+    }
+    Readable.fromWeb(upstream.body as any).pipe(res);
+  } catch {
+    res.status(502).json({ error: 'upstream unreachable through vault egress firewall' });
+  }
+}
+
+// ── Docker / Container Env-Forward Collision Detector (pflag-aware) ──────────
+
+/** Docker `run` boolean shorthand flags that may precede `-e` in a single-dash chain (e.g. `-iteNAME=val`). */
+const DOCKER_RUN_BOOL_SHORTHANDS = new Set(['d', 'i', 't', 'P', 'q']);
+
+/** Proxy/egress control vars that must never be overridden by user extra-args. */
+export const DEFAULT_PROTECTED_EGRESS_ENVS: readonly string[] = [
+  'DIGBY_CREDENTIAL_PROXY',
+  'DIGBY_CREDENTIAL_PROXY_TOKEN',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'NODE_OPTIONS',
+];
+
+function parsePflagEnvArg(arg: string): { kind: 'env' | 'env-file'; inlineValue: string | null } | null {
+  if (arg.startsWith('--')) {
+    const eq = arg.indexOf('=');
+    const flag = eq >= 0 ? arg.slice(0, eq) : arg;
+    const inlineValue = eq >= 0 ? arg.slice(eq + 1) : null;
+    if (flag === '--env') return { kind: 'env', inlineValue };
+    if (flag === '--env-file') return { kind: 'env-file', inlineValue };
+    return null;
+  }
+  if (!arg.startsWith('-') || arg === '-') return null;
+  for (let i = 1; i < arg.length; i++) {
+    const ch = arg[i];
+    if (DOCKER_RUN_BOOL_SHORTHANDS.has(ch)) continue;
+    if (ch === 'e') {
+      let rest = arg.slice(i + 1);
+      if (rest.startsWith('=')) rest = rest.slice(1);
+      return { kind: 'env', inlineValue: rest.length ? rest : null };
+    }
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Inspect container extra-args (Docker / Podman pflag CLI syntax) for flags
+ * that could bypass the host-side token-swapping egress firewall:
+ *   - `-e NAME`, `-e NAME=val`, `-eNAME=val`, `-e=NAME=val`
+ *   - `--env NAME`, `--env=NAME=val`
+ *   - pflag joined boolean chains: `-iteNAME=val`, `-dit -e NAME`
+ *   - `--env-file <path>` / `--env-file=<path>` (uninspectable file injection)
+ *   - `--network` / `--net` overrides
+ * Stops parsing flags at `--` (standard pflag terminator). Case-insensitive on
+ * env var names to prevent Windows/case-folding bypasses. Pure.
+ */
+export function detectEnvForwardCollisions(
+  extraArgs: readonly string[],
+  protectedEnvNames: Iterable<string> = [],
+): { collisions: string[]; blocked: boolean } {
+  const foldedProtected = new Set<string>(DEFAULT_PROTECTED_EGRESS_ENVS.map((n) => n.toUpperCase()));
+  for (const name of protectedEnvNames) {
+    const clean = String(name || '').trim().toUpperCase();
+    if (clean) foldedProtected.add(clean);
+  }
+
+  const hits = new Set<string>();
+  for (let i = 0; i < extraArgs.length; i++) {
+    const arg = String(extraArgs[i] ?? '');
+    if (arg === '--') break; // pflag stops flag parsing at "--"
+
+    const parsed = parsePflagEnvArg(arg);
+    if (parsed) {
+      if (parsed.kind === 'env-file') {
+        hits.add('--env-file');
+      } else {
+        const val = parsed.inlineValue !== null ? parsed.inlineValue : String(extraArgs[i + 1] ?? '');
+        const eq = val.indexOf('=');
+        const envName = (eq >= 0 ? val.slice(0, eq) : val).trim();
+        if (envName && foldedProtected.has(envName.toUpperCase())) {
+          hits.add(envName);
+        }
+      }
+      if (parsed.inlineValue === null) i++; // consumed next argv element
+      continue;
+    }
+
+    const eq = arg.indexOf('=');
+    const flagOnly = eq >= 0 ? arg.slice(0, eq) : arg;
+    if (flagOnly === '--network' || flagOnly === '--net') {
+      hits.add(flagOnly);
+      if (eq < 0) i++;
+    }
+  }
+
+  const collisions = [...hits].sort();
+  return { collisions, blocked: collisions.length > 0 };
 }

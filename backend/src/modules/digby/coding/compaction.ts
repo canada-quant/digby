@@ -21,6 +21,9 @@ import { storeFindings } from './coding-retrieval.service';
 // compact error record instead. Pure + kill-switched inside the module.
 import { sanitizeForMemoryEmbed, failedSearchCompactRecord } from './serp-memory-sanitize';
 import { imagePlaceholder } from './chat-images';
+import { effectiveContextChars, extractSpillPointers, SPILL_LIST_HEADING } from './tool-spillover';
+
+export { effectiveContextChars };
 
 export const CONTEXT_CHAR_BUDGET = 90_000; // ~22k tokens — the LEGACY fixed budget (= CODING_PROFILE.contextCharBudget); a run compacts against its seat's budget (agent-profiles.codingContextCharBudget, ENG-4) and this binds only for a seat that carries none
 export const KEEP_RECENT_MSGS = 8;         // most-recent turns kept verbatim on compaction
@@ -177,6 +180,14 @@ export function messagesChars(messages: LoopMessage[]): number {
   let n = 0;
   for (const m of messages) n += messageChars(m);
   return n;
+}
+
+/**
+ * Effective transcript size in chars, floored at `lastRealPromptTokens * 4` so
+ * CJK / dense code token-estimation drift never under-triggers compaction. Pure.
+ */
+export function messagesCharsEffective(messages: LoopMessage[], lastRealPromptTokens?: number | null): number {
+  return effectiveContextChars(messagesChars(messages), lastRealPromptTokens);
 }
 
 /** Clip marker shared by the string and text-part clipping paths. */
@@ -457,6 +468,8 @@ export function extractPriorRecapBody(content: string): string {
     /\nPARTIAL detail of these turns[\s\S]*$/,
     /\nDetail from earlier compacted phases[\s\S]*$/,
     /\nEarlier tool outputs above were omitted from the context window[\s\S]*$/,
+    /\nThe original turns are not stored anywhere searchable[\s\S]*$/,
+    /\n\nArchived tool output \(inspect with read_file\):[\s\S]*$/,
   ];
   for (const re of footerPatterns) {
     text = text.replace(re, '');
@@ -612,9 +625,9 @@ function contentToText(content: any): string {
 export async function compactMessages(
   messages: LoopMessage[],
   sessionId?: string,
-  opts?: { mode?: 'early' | 'full' },
+  opts?: { mode?: 'early' | 'full'; triggerChars?: number; lastRealPromptTokens?: number | null },
 ): Promise<LoopMessage[] | null> {
-  return compactMessagesV2(messages, sessionId, opts?.mode ?? 'early');
+  return compactMessagesV2(messages, sessionId, opts?.mode ?? 'early', opts?.lastRealPromptTokens);
 }
 
 /**
@@ -640,6 +653,7 @@ async function compactMessagesV2(
   messages: LoopMessage[],
   sessionId: string | undefined,
   mode: 'early' | 'full',
+  lastRealPromptTokens?: number | null,
 ): Promise<LoopMessage[] | null> {
   if (messages.length <= KEEP_RECENT_MSGS + 3) return null;
   const head = messages[0]; // system prompt
@@ -653,7 +667,7 @@ async function compactMessagesV2(
   if (mode === 'full') {
     cut = messages.length - KEEP_RECENT_MSGS;
   } else {
-    const target = messagesChars(messages) * COMPACT_OLDEST_FRACTION;
+    const target = effectiveContextChars(messagesChars(messages), lastRealPromptTokens) * COMPACT_OLDEST_FRACTION;
     let acc = 0;
     cut = 1;
     for (let i = 1; i < messages.length; i++) {
@@ -856,9 +870,20 @@ async function compactMessagesV2(
   const preservedPrior = !summary && priorRecapBodies.length
     ? `\n\n[Preserved prior anchor summary]\n${priorRecapBodies.join('\n\n').slice(-PRIOR_RECAP_CARRY_CHARS)}`
     : '';
+  // Preserve every disk spillover file pointer from the compacted span so the
+  // model can always recover exact archived tool output via read_file even when
+  // the summarizer drops a file path.
+  const middleSpillPointers = extractSpillPointers(middleAll);
+  const alreadyReferencedPointers = new Set(
+    extractSpillPointers([summary, preservedPrior, ...pinnedSteers, ...rest]),
+  );
+  const missingSpillPointers = middleSpillPointers.filter((p) => !alreadyReferencedPointers.has(p));
+  const spillPointersBlock = missingSpillPointers.length
+    ? `\n\n${SPILL_LIST_HEADING}\n${missingSpillPointers.map((p) => `- ${p}`).join('\n')}`
+    : '';
   const recap: LoopMessage = { role: 'system', content: summary
-    ? `[EARLIER IN THIS RUN — summarized to fit the context window]\n${summary}${retrieveGuide}`
-    : `[Earlier steps in this run were omitted to fit the context window.]${preservedPrior}${retrieveGuide}` };
+    ? `[EARLIER IN THIS RUN — summarized to fit the context window]\n${summary}${spillPointersBlock}${retrieveGuide}`
+    : `[Earlier steps in this run were omitted to fit the context window.]${preservedPrior}${spillPointersBlock}${retrieveGuide}` };
   // One durable row per compaction (2026-09-22 audit: the primary context
   // compactor emitted only SSE progress events — nothing to query afterwards).
   try {

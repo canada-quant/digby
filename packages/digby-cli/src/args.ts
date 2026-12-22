@@ -5,6 +5,7 @@
  */
 
 import { parseArgs } from 'node:util';
+import { validateProfileName } from './config';
 import { SANDBOX_MODES, type SandboxMode } from './local/sandbox';
 
 export type { SandboxMode };
@@ -24,6 +25,8 @@ export interface GlobalFlags {
   /** --no-color (NO_COLOR / non-TTY are handled by the renderer). */
   noColor: boolean;
   verbose: boolean;
+  /** Named config profile (`--profile <name>`). */
+  profile?: string;
 }
 
 export interface CodeOptions extends GlobalFlags {
@@ -51,9 +54,10 @@ export interface CodeOptions extends GlobalFlags {
 export type Command =
   | ({ kind: 'help'; topic?: string } & GlobalFlags)
   | ({ kind: 'version' } & GlobalFlags)
-  | ({ kind: 'login'; url?: string; token?: string } & GlobalFlags)
+  | ({ kind: 'login'; url?: string; token?: string; browser?: boolean } & GlobalFlags)
   | ({ kind: 'logout' } & GlobalFlags)
   | ({ kind: 'status' } & GlobalFlags)
+  | ({ kind: 'doctor'; fix: boolean } & GlobalFlags)
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
   | ({ kind: 'code' } & CodeOptions)
   | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
@@ -62,6 +66,7 @@ const GLOBAL_OPTIONS = {
   json: { type: 'boolean' },
   'no-color': { type: 'boolean' },
   verbose: { type: 'boolean', short: 'v' },
+  profile: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } as const;
 
@@ -84,7 +89,20 @@ const CODE_OPTIONS = {
 } as const;
 
 function globals(v: Record<string, unknown>): GlobalFlags {
-  return { json: v.json === true, noColor: v['no-color'] === true, verbose: v.verbose === true };
+  let profile: string | undefined;
+  if (typeof v.profile === 'string') {
+    try {
+      profile = validateProfileName(v.profile);
+    } catch (err: any) {
+      throw new UsageError(String(err?.message ?? err));
+    }
+  }
+  return {
+    json: v.json === true,
+    noColor: v['no-color'] === true,
+    verbose: v.verbose === true,
+    ...(profile ? { profile } : {}),
+  };
 }
 
 type OptionSpec = Record<string, { type: 'string' | 'boolean'; short?: string; multiple?: boolean }>;
@@ -192,10 +210,21 @@ export function parseCommandLine(argv: string[]): Command {
   if (sub === '--version' || sub === '-V' || sub === 'version') return { kind: 'version', json: false, noColor: false, verbose: false };
   switch (sub) {
     case 'login': {
-      const { values: v, positionals } = parse(rest, { ...GLOBAL_OPTIONS, url: { type: 'string' }, token: { type: 'string' } });
+      const { values: v, positionals } = parse(rest, {
+        ...GLOBAL_OPTIONS,
+        url: { type: 'string' },
+        token: { type: 'string' },
+        browser: { type: 'boolean' },
+      });
       if (v.help) return { kind: 'help', topic: 'login', ...globals(v) };
       if (positionals.length) throw new UsageError(`unexpected argument: ${positionals[0]}`);
-      return { kind: 'login', ...globals(v), ...(typeof v.url === 'string' ? { url: v.url } : {}), ...(typeof v.token === 'string' ? { token: v.token } : {}) };
+      return {
+        kind: 'login',
+        ...globals(v),
+        ...(typeof v.url === 'string' ? { url: v.url } : {}),
+        ...(typeof v.token === 'string' ? { token: v.token } : {}),
+        ...(v.browser === true ? { browser: true } : {}),
+      };
     }
     case 'logout': {
       const { values: v } = parse(rest, GLOBAL_OPTIONS);
@@ -207,6 +236,12 @@ export function parseCommandLine(argv: string[]): Command {
       if (v.help) return { kind: 'help', topic: 'status', ...globals(v) };
       if (positionals.length) throw new UsageError(`unexpected argument: ${positionals[0]}`);
       return { kind: 'status', ...globals(v) };
+    }
+    case 'doctor': {
+      const { values: v, positionals } = parse(rest, { ...GLOBAL_OPTIONS, fix: { type: 'boolean' } });
+      if (v.help) return { kind: 'help', topic: 'doctor', ...globals(v) };
+      if (positionals.length) throw new UsageError(`unexpected argument: ${positionals[0]}`);
+      return { kind: 'doctor', ...globals(v), fix: v.fix === true };
     }
     case 'sessions': {
       // `digby sessions resume <id> [code flags…]` is `digby code --resume <id> …`.
@@ -226,8 +261,8 @@ export function parseCommandLine(argv: string[]): Command {
     case 'code':
       return parseCode(rest);
     case 'acp': {
-      // Agent Client Protocol adapter: an editor spawns `digby acp` and speaks
-      // JSON-RPC 2.0 on stdio; its cwd becomes a local-checkout session.
+      // The Agent Client Protocol adapter: an editor spawns `digby acp` and
+      // speaks JSON-RPC on stdio; its cwd becomes a local-checkout session.
       const { values: v, positionals } = parse(rest, {
         ...GLOBAL_OPTIONS, mode: { type: 'string' }, yes: { type: 'boolean', short: 'y' },
         allow: { type: 'string', multiple: true }, deny: { type: 'string', multiple: true },
@@ -263,18 +298,19 @@ export const HELP: Record<string, string> = {
   main: `digby — Digby Code from your terminal
 
 Usage:
-  digby login [--url <instance>] [--token <dgt_…|->]   save your instance URL and agent token
-  digby logout                                         forget the saved token
-  digby status [--json]                                check the connection, token and server
-  digby code [prompt]                                  interactive session (REPL)
-  digby code --once "<prompt>"                         one turn, non-interactive; exit code = outcome
-  digby code --local [path] [prompt]                   work on a LOCAL checkout (tools run on this machine)
-  digby sessions [--local] [--limit N] [--json]        list your coding sessions
-  digby sessions resume <id> [--local [path]]          continue a session
-  digby acp [--mode ask|plan|auto]                     Agent Client Protocol on stdio (Zed, JetBrains)
+  digby login [--url <instance>] [--token <dgt_…|->] [--browser]   save your instance URL and agent token
+  digby logout [--profile <name>]                                  forget the saved token
+  digby status [--profile <name>] [--json]                         check the connection, token and server
+  digby doctor [--fix] [--profile <name>] [--json]                 diagnose config, sandbox, tools, hooks and snapshots
+  digby code [prompt]                                              interactive session (REPL)
+  digby code --once "<prompt>"                                     one turn, non-interactive; exit code = outcome
+  digby code --local [path] [prompt]                               work on a LOCAL checkout (tools run on this machine)
+  digby sessions [--local] [--limit N] [--json]                    list your coding sessions
+  digby sessions resume <id> [--local [path]]                      continue a session
+  digby acp [--mode ask|plan|auto]                                 Agent Client Protocol on stdio (Zed, JetBrains)
 
-Global flags: --json (NDJSON events on stdout), --no-color, -v/--verbose, -h/--help
-Environment:  DIGBY_URL, DIGBY_TOKEN override the saved config; NO_COLOR disables colors.
+Global flags: --profile <name>, --json (NDJSON events on stdout), --no-color, -v/--verbose, -h/--help
+Environment:  DIGBY_URL, DIGBY_TOKEN, DIGBY_PROFILE override the saved config; NO_COLOR disables colors.
 Run "digby help code" for the session flags.`,
   code: `digby code [prompt] [flags]
 
@@ -286,6 +322,7 @@ Session:
   --once               run one prompt and exit (0 = completed, 1 = failed, 130 = interrupted)
   --title <t>          session title
   --model <id>         coding model
+  --profile <name>     use a named config profile
   -y, --yes            skip the start-of-session confirmation (needed for --local without a TTY)
 
 Local checkout safety (--local):
@@ -294,28 +331,36 @@ Local checkout safety (--local):
   --no-default-deny    drop the built-in deny list (sudo, rm -rf /, force-push, …)
   --op-timeout <sec>   kill any single command after this many seconds (default 300, max 600)
 
-In the REPL: type a prompt; Ctrl-C stops the running turn (again to exit); /help, /session, /exit.`,
-  login: `digby login [--url <instance>] [--token <token>|-]
+In the REPL: type a prompt (end a line with \\ for multiline, Tab completes /commands & @file); Ctrl-C stops the running turn (again to exit); /help for all commands.`,
+  login: `digby login [--url <instance>] [--token <token>|-] [--browser] [--profile <name>]
 
 Saves the instance URL and an agent token to ~/.config/digby/config.json (mode 0600).
 Create the token in Digby: Account → Developer → Agent tokens, with the code:run scope.
---token - reads the token from stdin. DIGBY_URL / DIGBY_TOKEN override the file.`,
-  logout: 'digby logout — remove the saved token from the config file.',
-  status: 'digby status [--json] — show the instance, the token (masked), its scopes, and whether the server speaks this CLI\'s protocol.',
-  acp: `digby acp [--mode ask|plan|auto] [--yes] [--allow p] [--deny p] [--op-timeout sec]
+--browser opens <instance>/account?tab=developer in your browser (or prints the URL).
+--profile <name> stores credentials under a separate named profile.
+--token - reads the token from stdin. DIGBY_URL / DIGBY_TOKEN / DIGBY_PROFILE override the file.`,
+  logout: 'digby logout [--profile <name>] — remove the saved token from the config file (or named profile).',
+  status: 'digby status [--profile <name>] [--json] — show the instance, profile, token (masked), scopes, and protocol compatibility.',
+  doctor: `digby doctor [--fix] [--profile <name>] [--json]
+
+Checks config existence and 0600 permissions, server URL & protocol health, local toolchain
+(git, rg, OS kernel sandbox bwrap / sandbox-exec), .digby/hooks.json trust & syntax, and
+stale temporary snapshot index files. Pass --fix to tighten open config permissions and clean
+stale snapshot index files automatically.`,
+  acp: `digby acp [--mode ask|plan|auto] [--yes] [--profile <name>] [--allow p] [--deny p] [--op-timeout sec]
 
 Speaks the Agent Client Protocol (agentclientprotocol.com) on stdin/stdout so an editor
-(Zed, JetBrains) can drive Digby Code. The project the editor opens becomes a local-checkout
-session: Digby's file and shell tools run there, on this machine, with the same safety rails
-as "digby code --local". Uses the token saved by "digby login" (or DIGBY_URL / DIGBY_TOKEN),
-always in the Authorization header.
+(Zed, JetBrains) can drive Digby Code. Supports full session lifecycle (session/new,
+session/load, session/list, session/resume, session/fork, session/close, session/set_mode,
+session/set_model, session/prompt with images & queueing, session/cancel), inline diff
+approvals with sensitive-path protection, and JSON Schema form elicitation.
 
   --mode <m>   ask (default: the editor approves every edit and command) | plan (read-only) | auto
   --yes        required with --mode auto (edits and commands run without asking)
 
 Zed settings.json:
   "agent_servers": { "Digby": { "command": "digby", "args": ["acp"] } }`,
-  sessions: `digby sessions [--local] [--limit N] [--json]
+  sessions: `digby sessions [--local] [--limit N] [--profile <name>] [--json]
 digby sessions resume <id> [--local [path]] [prompt]
 
 Lists your coding sessions, newest first. Sessions on a local checkout carry a "client" badge.`,

@@ -33,6 +33,12 @@ import { git } from './workspace.service';
 import { applyPlan, PlanUpdate, validatePlanUpdate, renderPlanValidationFailure } from './plan.service';
 import { readDigbyConfig, readDigbyConfigDetailed, resolveVerifyChain, runVerifyChain, loopConfig, type DigbyConfig, type VerifyChainEntry, type VerifyResult } from './verify.service';
 import { stageTimeoutAdvice, killedAtMsFromTail } from './loop-defaults';
+import {
+  checkHardlineCommand,
+  hasAllowlistShellOperator,
+  deriveCommandPatternKey,
+  ConsecutiveDenialBreaker,
+} from './command-hardline-guard';
 import { prGateAutoVerifyDeadlineMs, withDeadline, classifyDocsOnly, listPrDiffFiles, docsOnlyPrBodyNote, prHeadMismatchBodyNote } from './pr-gate-docs-only';
 // NOTE: imported from the PURE LEAF `exec-transport`, never from
 // container.service — importing that module here would put
@@ -2951,7 +2957,31 @@ export function detectPublishIntent(command: string, depth = 0): { what: string;
 }
 
 // ── Permission gate ──────────────────────────────────────────────────────────────
+// Per-session consecutive-denial breaker keyed by `ctx.alwaysAllow` (WeakMap so
+// it adds zero fields to ToolContext and garbage-collects with the session).
+const sessionDenialBreakers = new WeakMap<Set<string>, ConsecutiveDenialBreaker>();
+function denialBreakerFor(ctx: ToolContext): ConsecutiveDenialBreaker {
+  let b = sessionDenialBreakers.get(ctx.alwaysAllow);
+  if (!b) {
+    b = new ConsecutiveDenialBreaker();
+    sessionDenialBreakers.set(ctx.alwaysAllow, b);
+  }
+  return b;
+}
+
 async function checkPermission(ctx: ToolContext, tool: string, args: any): Promise<{ ok: boolean; message?: string }> {
+  // Unbypassable hardline floor for `run_command` — runs BEFORE `permissionMode === 'auto'`
+  // and before any session allowlist shortcut. Non-string commands flow through to the
+  // explicit type-refusal handler in `case 'run_command'`.
+  if (tool === 'run_command' && typeof args?.command === 'string') {
+    const hardline = checkHardlineCommand(args.command);
+    if (hardline.blocked) {
+      return {
+        ok: false,
+        message: `BLOCKED (hardline): ${hardline.reason}. This command is on the unconditional safety floor and cannot be executed by the agent (even in AUTO mode).`,
+      };
+    }
+  }
   // verify executes project code — allowed in auto/ask, blocked in plan (read-only).
   if (EXECUTES_CODE.has(tool)) {
     if (ctx.permissionMode === 'plan') {
@@ -2994,6 +3024,44 @@ async function checkPermission(ctx: ToolContext, tool: string, args: any): Promi
     return { ok: false, message: `Blocked in PLAN mode: ${tool} makes changes. Present your plan; the user will switch to auto/ask to apply it.` };
   }
   // ask mode
+  if (tool === 'run_command' && typeof args?.command === 'string') {
+    const cmdStr = args.command;
+    const hasShellOp = hasAllowlistShellOperator(cmdStr);
+    const patternKey = !hasShellOp ? deriveCommandPatternKey(cmdStr) : null;
+    if (!hasShellOp && patternKey !== null && ctx.alwaysAllow.has(patternKey)) {
+      denialBreakerFor(ctx).recordSuccess();
+      return { ok: true };
+    }
+    if (!ctx.userTurnAt) {
+      return { ok: false, message: `AUTO-DENIED: ${tool} needs a human approval click, but this is an unattended machine-triggered run in ASK mode (the approval would stall then auto-deny anyway). Read-only tools still work — do what you can read-only, and tell the owner in your final summary that this session must be switched to AUTO mode for autonomous work. Do not retry mutating tools this run.` };
+    }
+    const breaker = denialBreakerFor(ctx);
+    if (breaker.isTripped()) {
+      return {
+        ok: false,
+        message: `CIRCUIT BREAKER OPEN: ${breaker.count} consecutive ${tool} approvals were denied (limit ${breaker.limit}). Stop retrying denied commands and ask the user how they would like to proceed.`,
+      };
+    }
+    const decision = await ctx.requestApproval(tool, args);
+    if (decision === 'always') {
+      breaker.recordSuccess();
+      // Store only the derived safe pattern key (never blanket `'run_command'`),
+      // and only when the command has no compound shell operators.
+      if (!hasShellOp && patternKey !== null) {
+        ctx.alwaysAllow.add(patternKey);
+      }
+      return { ok: true };
+    }
+    if (decision === 'allow') {
+      breaker.recordSuccess();
+      return { ok: true };
+    }
+    const outcome = breaker.recordDenial(tool);
+    if (outcome.tripped && outcome.message) {
+      return { ok: false, message: outcome.message };
+    }
+    return { ok: false, message: `The user DENIED this ${tool} action. Do not retry it; adjust your approach or ask what they'd prefer.` };
+  }
   if (ctx.alwaysAllow.has(tool)) return { ok: true };
   // Unattended (machine-triggered) run: nobody is watching to click, and the
   // registry auto-denies after 14 min anyway — fail fast with the real reason

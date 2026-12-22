@@ -32,6 +32,21 @@
  */
 
 import { LOAD_SKILL_TOOL, READ_SKILL_FILE_TOOL } from './skill-tool-names';
+import {
+  computeSkillsIndexDelta,
+  type FrozenSkillsBaseline,
+  type SkillDeltaEntry,
+  type SkillsIndexDeltaResult,
+  type SkillsIndexDeltaState,
+} from '../coding/prompt-cache-lifecycle';
+import { neutraliseUntrustedToken } from '../untrusted-text-guard';
+
+const SKILL_SMUGGLE_STRIP_RE = /[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/gu;
+const SKILL_SPOOFED_HARNESS_RE = /\[((?:HARNESS\s+(?:NOTICE|INDEPENDENT\s+REVIEW|SELF-AUDIT|CHECK|TIME\s+BUDGET|CONTINUATION|AUTO-CONTINUE|CLOCK|EVIDENCE\s+GUARD|INJECTION)|MACHINE-TRIGGERED\s+RUN|AGENT-SENT\s+MESSAGE|(?:END\s+)?UNTRUSTED\s+(?:MCP|SLACK|DISCORD|ASANA|MICROSOFT|X|GOOGLE|GITHUB|WEB|FILE\s+CONTENT))[^\]]*)\]/gi;
+
+function nameToken(s: string): string {
+  return neutraliseUntrustedToken(String(s ?? ''), 80);
+}
 
 /**
  * ENG-20 adds `registry`: a skill the owner INSTALLED from this Digby's signed
@@ -83,8 +98,13 @@ const DESCRIPTION_STEPS = [160, 120, 80, 48, 32] as const;
 
 /** One line, control characters dropped, cut to `max` characters with "…". Pure. */
 export function clipDescription(s: string, max: number): string {
-  const one = String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return one.length > max ? `${one.slice(0, Math.max(1, max - 1)).trimEnd()}…` : one;
+  const cleaned = String(s ?? '')
+    .replace(SKILL_SMUGGLE_STRIP_RE, '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(SKILL_SPOOFED_HARNESS_RE, '($1)')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > max ? `${cleaned.slice(0, Math.max(1, max - 1)).trimEnd()}…` : cleaned;
 }
 
 /**
@@ -255,4 +275,24 @@ export function buildSkillIndex(
 export function skillCatalog(skills: readonly SkillIndexEntry[], max = 200): string {
   const lines = skills.slice(0, max).map((e) => entryLine(e, 120));
   return `${lines.join('\n')}${skills.length > max ? `\n(+${skills.length - max} more)` : ''}`;
+}
+
+/**
+ * Format a compact per-turn user-channel delta note when available skills
+ * changed after the frozen system prompt was built, sanitizing untrusted
+ * skill names and descriptions through the same index guardrails. Pure.
+ */
+export function formatSkillsIndexDeltaNote(
+  frozenNames: FrozenSkillsBaseline,
+  currentEntries: ReadonlyArray<SkillIndexEntry & { fingerprint?: string; updated?: boolean }>,
+  alreadyAnnounced?: SkillsIndexDeltaState | ReadonlySet<string> | null,
+): SkillsIndexDeltaResult {
+  const sanitized: SkillDeltaEntry[] = (currentEntries ?? []).map((entry) => ({
+    name: nameToken(entry.name),
+    description: clipDescription(entry.description, 100),
+    scope: entry.scope,
+    ...(entry.fingerprint !== undefined ? { fingerprint: entry.fingerprint } : {}),
+    ...(entry.updated !== undefined ? { updated: entry.updated } : {}),
+  }));
+  return computeSkillsIndexDelta(frozenNames, sanitized, alreadyAnnounced);
 }

@@ -45,6 +45,13 @@ import { whatsappSend } from './channels/whatsapp';
 import { inboundRefOf, steeredTitleOf } from './frame';
 import type { ReplyTarget } from './inbound.types';
 import { notices } from './notices';
+import {
+  classifyDeadDeliveryError,
+  clearDeadTarget,
+  deadTargetIdOfReplyTarget,
+  isDeadTarget,
+  markDeadTarget,
+} from './slash-commands';
 
 export type ReplyOutcome = 'skipped' | 'sent' | 'held' | 'failed';
 
@@ -229,10 +236,22 @@ export async function deliverInboundReplyForRun(args: {
       await finish('held');
       return 'held';
     }
+    const deadId = deadTargetIdOfReplyTarget(target);
+    if (deadId && isDeadTarget(target.channel, deadId)) {
+      logger.info(`inbound: skipping ${target.channel} reply to confirmed-dead target ${deadId.slice(0, 24)} for chat ${args.chatId.slice(0, 8)}`);
+      await finish('failed');
+      return 'failed';
+    }
     const ok = await sendOnChannel(target, outbound, args.chatId, args.userId);
+    if (ok && deadId) clearDeadTarget(target.channel, deadId);
     await finish(ok ? 'replied' : 'failed');
     return ok ? 'sent' : 'failed';
   } catch (err: any) {
+    const deadKind = classifyDeadDeliveryError(err);
+    const deadId = deadTargetIdOfReplyTarget(target);
+    if (deadKind && deadId) {
+      markDeadTarget(target.channel, deadId, err?.message ?? String(err), deadKind);
+    }
     logger.warn(`inbound: reply on ${target.channel} for chat ${args.chatId.slice(0, 8)} failed: ${err?.message ?? err}`);
     await finish('failed');
     return 'failed';

@@ -677,3 +677,33 @@ describe('C-3 offload stopped (default)', () => {
     expect((storeFindings as jest.Mock).mock.calls.find((c: any[]) => String(c[2]?.[0]?.ref || '').startsWith('compacted earlier-run transcript'))).toBeDefined();
   });
 });
+
+describe('Wave 3B — disk spillover pointer preservation & lastRealPromptTokens floor', () => {
+  test('preserves archived spill-file pointers in the compaction recap and applies lastRealPromptTokens floor', async () => {
+    const { messagesCharsEffective } = require('./compaction');
+    const msgs: any[] = [sys, user('analyze CJK logs')];
+    for (let i = 0; i < 6; i++) {
+      msgs.push(asstCall(`tool_${i}`));
+      msgs.push(
+        toolRes(
+          `[cleared to save context: tool_${i}({}) returned 40,000 chars. Full output archived at: /tmp/spills/tool_${i}-abcdef123456.txt (inspect with read_file).]`,
+        ),
+      );
+    }
+    for (let i = 0; i < KEEP_RECENT_MSGS; i++) msgs.push(asstText(`recent ${i}`));
+
+    // Floor: rough char estimate is small, but provider billed 30,000 tokens -> 120,000 effective chars
+    expect(messagesCharsEffective(msgs, 30_000)).toBe(120_000);
+
+    const out = await compactMessages(msgs, undefined, {
+      mode: 'full',
+      lastRealPromptTokens: 30_000,
+    });
+    expect(out).not.toBeNull();
+    const recap = String(out!.find((m) => m.role === 'system' && String(m.content).includes('EARLIER IN THIS RUN'))!.content);
+    expect(recap).toContain('Archived tool output (inspect with read_file):');
+    expect(recap).toContain('/tmp/spills/tool_0-abcdef123456.txt');
+    expect(recap).toContain('/tmp/spills/tool_5-abcdef123456.txt');
+  });
+
+});

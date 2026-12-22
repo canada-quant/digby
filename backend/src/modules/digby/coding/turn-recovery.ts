@@ -20,11 +20,19 @@
  * checked 2026-09-13), so doubling to the 65,536 floor is well inside the cap.
  */
 
+export interface TurnToolCallLike {
+  id?: string;
+  name?: string | null;
+  arguments?: string | null;
+}
+
 export interface TurnLike {
   content?: string | null;
   reasoning?: string | null;
   finishReason?: string | null;
-  toolCalls?: unknown[];
+  toolCalls?: ReadonlyArray<TurnToolCallLike | unknown>;
+  /** Optional remaining prompt headroom (tokens) for length-truncated prose continuations. */
+  promptHeadroomTokens?: number | null;
 }
 
 /** An answer-less turn whose budget went to thinking: no tool calls, no prose,
@@ -139,4 +147,195 @@ export function buildStepBudgetWrapUpNotice(
     return `[HARNESS STEP BUDGET — not typed by the user] Only ${n} tool-calling ${stepWord} before tool calls close. Stop further exploration and immediately write, verify, and finalize your requested deliverables now.`;
   }
   return `[HARNESS STEP BUDGET — not typed by the user] Only ${n} tool-calling ${stepWord} before tool calls close. Stop redundant read/search/pagination loops and immediately execute any remaining required actions (writes, edits, messages, or replies) now.`;
+}
+
+/** Max output-cap boost retries on `finish_reason='length'` (exponential 2^attempt up to ceiling). */
+export const MAX_OUTPUT_CAP_RETRIES = 3;
+
+/** Minimum remaining prompt headroom (tokens) required to safely request a prose continuation. */
+export const TRUNCATED_PROSE_MIN_HEADROOM_TOKENS = 512;
+
+/** Default minimum character overlap considered a duplicated seam between truncated prose parts. */
+export const DEFAULT_MIN_CONTINUATION_OVERLAP = 32;
+
+/**
+ * True when a `finish_reason === 'length'` turn emitted one or more tool calls whose
+ * arguments or structure were truncated/incomplete (missing name, empty args, or
+ * unparseable/non-object JSON arguments). Pure.
+ */
+export function isTruncatedToolCallTurn(turn: TurnLike): boolean {
+  if (turn.finishReason !== 'length') return false;
+  const calls = turn.toolCalls;
+  if (!Array.isArray(calls) || calls.length === 0) return false;
+  for (const tc of calls) {
+    if (!tc || typeof tc !== 'object') return true;
+    const rec = tc as TurnToolCallLike;
+    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+    if (!name) return true;
+    if (typeof rec.arguments !== 'string') return true;
+    const trimmed = rec.arguments.trim();
+    if (!trimmed) return true;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a `finish_reason === 'length'` turn produced non-empty prose with zero
+ * tool calls and enough remaining prompt headroom (`>= 512` tokens) to continue
+ * seamlessly. Pure.
+ */
+export function isTruncatedProseTurn(
+  turn: TurnLike,
+  optsOrHeadroom?: number | null | { promptHeadroomTokens?: number | null; minHeadroomTokens?: number },
+): boolean {
+  if (turn.finishReason !== 'length') return false;
+  if ((turn.toolCalls?.length ?? 0) > 0) return false;
+  if (!(turn.content ?? '').trim()) return false;
+
+  const minHeadroom =
+    optsOrHeadroom && typeof optsOrHeadroom === 'object' && typeof optsOrHeadroom.minHeadroomTokens === 'number' && Number.isFinite(optsOrHeadroom.minHeadroomTokens)
+      ? Math.max(0, Math.floor(optsOrHeadroom.minHeadroomTokens))
+      : TRUNCATED_PROSE_MIN_HEADROOM_TOKENS;
+
+  const headroom =
+    typeof optsOrHeadroom === 'number' || optsOrHeadroom === null
+      ? optsOrHeadroom
+      : optsOrHeadroom && typeof optsOrHeadroom === 'object' && optsOrHeadroom.promptHeadroomTokens !== undefined
+        ? optsOrHeadroom.promptHeadroomTokens
+        : turn.promptHeadroomTokens;
+
+  if (headroom === null) return false;
+  if (headroom !== undefined) {
+    if (typeof headroom !== 'number' || !Number.isFinite(headroom) || headroom < minHeadroom) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * KMP prefix-function seam-overlap finder: returns the length of the longest
+ * prefix of `next` that matches a suffix of `prev` (or `0` if shorter than
+ * `minOverlap`, default 32). Runs in O(|prev| + |next|) time. Pure.
+ */
+export function findContinuationOverlap(
+  prev: string,
+  next: string,
+  minOverlap = DEFAULT_MIN_CONTINUATION_OVERLAP,
+): number {
+  const min = Number.isFinite(minOverlap) && minOverlap > 0 ? Math.floor(minOverlap) : DEFAULT_MIN_CONTINUATION_OVERLAP;
+  if (!prev || !next || prev.length < min || next.length < min) return 0;
+
+  const prevTail = prev.length > next.length ? prev.slice(prev.length - next.length) : prev;
+  const m = next.length;
+  const pi = new Int32Array(m);
+
+  let matched = 0;
+  for (let i = 1; i < m; i++) {
+    while (matched > 0 && next.charCodeAt(i) !== next.charCodeAt(matched)) {
+      matched = pi[matched - 1];
+    }
+    if (next.charCodeAt(i) === next.charCodeAt(matched)) {
+      matched += 1;
+      pi[i] = matched;
+    }
+  }
+
+  matched = 0;
+  const lastIdx = prevTail.length - 1;
+  for (let i = 0; i <= lastIdx; i++) {
+    const ch = prevTail.charCodeAt(i);
+    while (matched > 0 && ch !== next.charCodeAt(matched)) {
+      matched = pi[matched - 1];
+    }
+    if (ch === next.charCodeAt(matched)) {
+      matched += 1;
+      if (matched === m) {
+        if (i === lastIdx) return matched;
+        matched = pi[matched - 1];
+      }
+    }
+  }
+
+  return matched >= min ? matched : 0;
+}
+
+/**
+ * Cleanly stitch two partial prose fragments produced across a `finish_reason='length'`
+ * continuation, removing duplicated seam text via `findContinuationOverlap`. Pure.
+ */
+export function joinTruncatedParts(
+  prev: string,
+  next: string,
+  minOverlap = DEFAULT_MIN_CONTINUATION_OVERLAP,
+): string {
+  if (!prev) return next || '';
+  if (!next) return prev;
+
+  const overlap = findContinuationOverlap(prev, next, minOverlap);
+  if (overlap > 0) {
+    const tail = next.slice(overlap);
+    return tail ? prev + tail : prev;
+  }
+
+  if (/\s$/.test(prev) || /^\s/.test(next)) {
+    return prev + next;
+  }
+  if (/[.!?:;]$/.test(prev) || /^(?:#|\*|-|\d+\.|```|\|)/.test(next)) {
+    return `${prev}\n${next}`;
+  }
+  return prev + next;
+}
+
+/**
+ * Exponential `2^attempt` output-cap escalation up to `ceiling`, bounded at
+ * `MAX_OUTPUT_CAP_RETRIES` (3). Pure.
+ */
+export function boostedOutputCap(currentCap: number, attempt: number, ceiling: number): number {
+  const safeCeiling =
+    typeof ceiling === 'number' && Number.isFinite(ceiling) && ceiling > 0
+      ? Math.floor(ceiling)
+      : TRUNCATION_RECOVERY_MIN_MAX_TOKENS;
+  const safeCap =
+    typeof currentCap === 'number' && Number.isFinite(currentCap) && currentCap > 0
+      ? Math.floor(currentCap)
+      : 16_384;
+  if (!Number.isFinite(attempt) || attempt <= 0) {
+    return Math.min(safeCap, safeCeiling);
+  }
+  const boundedAttempt = Math.min(MAX_OUTPUT_CAP_RETRIES, Math.floor(attempt));
+  const escalated = safeCap * Math.pow(2, boundedAttempt);
+  return Math.min(safeCeiling, Math.floor(escalated));
+}
+
+/**
+ * Whether a `finish_reason='length'` retry should disable thinking (where the seat
+ * supports it) so the full output ceiling is available for tool calls / prose.
+ * True once the cap is already at/above `ceiling` on retry >= 2, or on the final
+ * retry attempt (`>= MAX_OUTPUT_CAP_RETRIES`). Pure.
+ */
+export function shouldDisableThinkingOnRetry(
+  attempt: number,
+  currentCap: number,
+  ceiling: number,
+): boolean {
+  if (!Number.isFinite(attempt) || attempt <= 0) return false;
+  const a = Math.floor(attempt);
+  if (a >= MAX_OUTPUT_CAP_RETRIES) return true;
+  if (
+    a >= 2 &&
+    Number.isFinite(currentCap) &&
+    Number.isFinite(ceiling) &&
+    ceiling > 0 &&
+    currentCap >= ceiling
+  ) {
+    return true;
+  }
+  return false;
 }

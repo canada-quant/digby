@@ -1,12 +1,13 @@
 /**
- * AGT-4 — saved browser logins (persistence).
+ * AGT-4 — saved browser logins (persistence) + optional model-blind TOTP secret.
  *
  * A row exists only because the user ticked "Save this login" on the private
  * credential form. One row per user + site origin (saving again for the same
- * site replaces it). The password is encrypted at rest with the helper that
- * protects stored API keys (coding/credentials.service encryptValue — AES-256-GCM,
- * key derived from JWT_SECRET) and is never returned by any API: the list shows
- * the site, the username and when it was last used.
+ * site replaces it). The password (and optional RFC 6238 TOTP secret) is
+ * encrypted at rest with the helper that protects stored API keys
+ * (coding/credentials.service encryptValue — AES-256-GCM, key derived from
+ * JWT_SECRET) and is never returned by any API: the list shows the site, the
+ * username and when it was last used.
  *
  * TENANCY: every query is keyed on the caller's user id, and the ownership test
  * is part of the query itself, so another user's id behaves like a missing one
@@ -17,10 +18,17 @@
  * switch for ghost mode does not relax it: a chat the user marked private never
  * writes a credential.
  *
+ * TOTP STORAGE: plain password saves keep raw encrypted password in `secretEnc`
+ * (100% backward compatible). When a TOTP secret is attached, we store an
+ * encrypted versioned JSON envelope inside `secretEnc` (or read an explicit
+ * `totpSecretEnc` field when supplied), and `generateSavedLoginTotp()` mints
+ * live codes without ever returning the raw secret to any LLM surface.
+ *
  * Jest-safe: prisma and the credentials helper load lazily.
  */
 
 import { AppError } from '../../../middleware/app-error';
+import { generateTotp, resolveTotpInput, type GeneratedTotp, type TotpOptions } from './totp';
 
 type Prisma = typeof import('../../../config/database').default;
 let _db: Prisma | null = null;
@@ -40,7 +48,48 @@ export interface SavedLoginDto {
   lastUsedAt: Date | null;
 }
 
+export interface SavedLoginSecretRecord {
+  id: string;
+  origin: string;
+  username: string;
+  secretEnc: string;
+  /** Optional separate encrypted TOTP secret ciphertext (or carried inside v2 secretEnc envelope). */
+  totpSecretEnc?: string | null;
+}
+
 const PUBLIC_FIELDS = { id: true, origin: true, username: true, createdAt: true, lastUsedAt: true } as const;
+const SECRET_ENVELOPE_PREFIX = 'digby_saved_login_v2:';
+
+interface SecretEnvelopeV2 {
+  password: string;
+  totpSecret?: string;
+}
+
+function encodeSecretPayload(password: string, totpSecret?: string | null): string {
+  const cleanTotp = typeof totpSecret === 'string' ? totpSecret.trim() : '';
+  if (!cleanTotp) return password;
+  // Validate the TOTP secret/URI before persisting so malformed secrets fail fast.
+  resolveTotpInput(cleanTotp);
+  const env: SecretEnvelopeV2 = { password, totpSecret: cleanTotp };
+  return `${SECRET_ENVELOPE_PREFIX}${JSON.stringify(env)}`;
+}
+
+function decodeSecretPayload(plaintext: string): SecretEnvelopeV2 {
+  if (plaintext.startsWith(SECRET_ENVELOPE_PREFIX)) {
+    try {
+      const parsed = JSON.parse(plaintext.slice(SECRET_ENVELOPE_PREFIX.length));
+      if (parsed && typeof parsed === 'object' && typeof parsed.password === 'string') {
+        return {
+          password: parsed.password,
+          ...(typeof parsed.totpSecret === 'string' && parsed.totpSecret.trim()
+            ? { totpSecret: parsed.totpSecret.trim() }
+            : {}),
+        };
+      }
+    } catch { /* fall through to legacy raw password */ }
+  }
+  return { password: plaintext };
+}
 
 /** Saved logins per user — far above any real use; bounds the list read. */
 export const SAVED_LOGIN_MAX_PER_USER = 200;
@@ -77,25 +126,97 @@ export async function deleteSavedLogin(userId: string, id: string): Promise<void
 }
 
 /** The caller's saved login for one origin (internal — carries the ciphertext). */
-export async function findSavedLogin(userId: string, origin: string): Promise<{ id: string; origin: string; username: string; secretEnc: string } | null> {
+export async function findSavedLogin(userId: string, origin: string): Promise<SavedLoginSecretRecord | null> {
   return (await db()).savedLogin.findFirst({
     where: { userId, origin },
     select: { id: true, origin: true, username: true, secretEnc: true },
   });
 }
 
+/** Encrypt a validated Base32 / otpauth://totp secret at rest. */
+export async function encryptTotpSecret(totpSecret: string): Promise<string> {
+  const clean = String(totpSecret ?? '').trim();
+  resolveTotpInput(clean);
+  return (await crypto()).encryptValue(clean);
+}
+
 /** Decrypt a saved login's password, or null when the key rotated (re-enter it). */
 export async function revealSavedLoginSecret(secretEnc: string): Promise<string | null> {
   try {
-    return (await crypto()).decryptValue(secretEnc);
+    const raw = (await crypto()).decryptValue(secretEnc);
+    return decodeSecretPayload(raw).password;
   } catch {
     return null;
   }
 }
 
-/** Save (or replace) the login for user + origin. The password is encrypted here. */
-export async function saveLogin(input: { userId: string; origin: string; username: string; password: string }): Promise<SavedLoginDto> {
-  const secretEnc = (await crypto()).encryptValue(input.password);
+/** Decrypt a saved login's optional TOTP secret (from `totpSecretEnc` or v2 `secretEnc` envelope), or null. */
+export async function revealSavedLoginTotpSecret(
+  record: { secretEnc?: string | null; totpSecretEnc?: string | null },
+): Promise<string | null> {
+  try {
+    const c = await crypto();
+    if (typeof record.totpSecretEnc === 'string' && record.totpSecretEnc) {
+      const dec = c.decryptValue(record.totpSecretEnc).trim();
+      return dec || null;
+    }
+    if (typeof record.secretEnc === 'string' && record.secretEnc) {
+      const dec = c.decryptValue(record.secretEnc);
+      return decodeSecretPayload(dec).totpSecret ?? null;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Mint a live RFC 6238 TOTP code model-blind from a saved login record (reading
+ * either `totpSecretEnc` or a v2 `secretEnc` envelope). Returns `null` when no
+ * TOTP secret is configured or decryption fails.
+ */
+export async function generateSavedLoginTotp(
+  record: { secretEnc?: string | null; totpSecretEnc?: string | null },
+  opts: TotpOptions = {},
+): Promise<GeneratedTotp | null> {
+  const secret = await revealSavedLoginTotpSecret(record);
+  if (!secret) return null;
+  try {
+    return generateTotp(secret, opts);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Attach, replace, or clear the encrypted TOTP secret on one of the caller's
+ * saved logins (scoped by `userId`, 404 when missing). Preserves the existing
+ * encrypted password cleanly.
+ */
+export async function setSavedLoginTotp(userId: string, id: string, totpSecret: string | null): Promise<void> {
+  const prisma = await db();
+  const existing = await prisma.savedLogin.findFirst({
+    where: { id, userId },
+    select: { id: true, secretEnc: true },
+  });
+  if (!existing) throw new AppError(404, 'Saved login not found');
+  const password = await revealSavedLoginSecret(existing.secretEnc);
+  if (password === null) throw new AppError(409, 'Saved login secret cannot be read — re-save the login first');
+  const nextSecretEnc = (await crypto()).encryptValue(encodeSecretPayload(password, totpSecret));
+  const r = await prisma.savedLogin.updateMany({ where: { id, userId }, data: { secretEnc: nextSecretEnc } });
+  if (r.count === 0) throw new AppError(404, 'Saved login not found');
+}
+
+/** Save (or replace) the login for user + origin. The password (and optional TOTP secret) is encrypted here. */
+export async function saveLogin(input: {
+  userId: string;
+  origin: string;
+  username: string;
+  password: string;
+  totpSecret?: string | null;
+}): Promise<SavedLoginDto> {
+  const payload = encodeSecretPayload(input.password, input.totpSecret);
+  const secretEnc = (await crypto()).encryptValue(payload);
   const prisma = await db();
   return prisma.savedLogin.upsert({
     where: { userId_origin: { userId: input.userId, origin: input.origin } },

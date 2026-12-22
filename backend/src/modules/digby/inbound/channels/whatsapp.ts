@@ -158,3 +158,32 @@ export async function whatsappSend(
   }
   return true;
 }
+
+/**
+ * Fail-open enrichment of WhatsApp Cloud API voice/audio attachments into
+ * transcripts via Graph media resolution + ASR. No-ops when no audio attachments
+ * or token/ASR unavailable.
+ */
+export async function enrichWhatsAppInboundMedia(
+  msg: InboundMessage,
+  deps?: import('../inbound-media').InboundMediaDeps,
+): Promise<InboundMessage> {
+  if (!msg.attachments?.length) return msg;
+  const { isAudioAttachment, mergeVoiceTranscriptIntoText, transcribeInboundAudioAttachments } = await import('../inbound-media');
+  if (!msg.attachments.some(isAudioAttachment)) return msg;
+  const { token } = whatsappInboundConfig();
+  if (!token && !deps?.fetchWhatsAppMeta) return msg;
+  try {
+    const res = await transcribeInboundAudioAttachments({
+      channel: 'whatsapp',
+      attachments: msg.attachments,
+      authToken: token || 'injected',
+      deps,
+    });
+    if (!res.combinedText) return msg;
+    return { ...msg, text: mergeVoiceTranscriptIntoText(msg.text, res.combinedText) };
+  } catch (err: any) {
+    logger.warn(`inbound whatsapp: voice media enrichment failed (fail-open): ${err?.message ?? err}`);
+    return msg;
+  }
+}

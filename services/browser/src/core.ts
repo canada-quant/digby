@@ -28,8 +28,22 @@ import {
   type ProxyResolver,
   type ResolvedProxyConfig,
 } from './brightdata-proxy';
+import {
+  assertSafeBrowserUrl,
+  checkBrowserUrlSync,
+  UnsafeBrowserUrlError,
+  type DnsResolver,
+} from './url-safety';
 
 export { detectBotBlock, isRetriableBlockedNavError, extractHostname } from './brightdata-proxy';
+export {
+  assertSafeBrowserUrl,
+  checkBrowserUrlSync,
+  expandIpv6Groups,
+  UnsafeBrowserUrlError,
+  type DnsLookupAddress,
+  type DnsResolver,
+} from './url-safety';
 
 export interface ServiceConfig {
   port: number;
@@ -41,6 +55,8 @@ export interface ServiceConfig {
   playwright: PlaywrightModule;
   /** Optional smart escalation proxy resolver (defaults to BrightData via BRIGHTDATA_API_TOKEN). */
   proxyResolver?: ProxyResolver;
+  /** Optional DNS resolver for async pre-navigation SSRF checks (defaults to dns.promises.lookup). */
+  dnsResolver?: DnsResolver;
 }
 
 export interface PlaywrightModule {
@@ -99,6 +115,7 @@ export interface PlaywrightPage {
   bringToFront?(): Promise<void>;
   isClosed?(): boolean;
   on?(event: string, listener: (...args: any[]) => void): void;
+  off?(event: string, listener: (...args: any[]) => void): void;
   /** Optional so a test fake need not implement it. Real Playwright always
    *  does — `settleAfterNavigate` uses it for the network-idle leg and falls
    *  back to the DOM-stability poll when it is absent or times out. */
@@ -125,69 +142,121 @@ export interface BrowserTabInfo {
   active: boolean;
 }
 
-// ── SSRF / internal-network egress guard ─────────────────────────────────────
-const INTERNAL_HOSTNAMES = new Set([
-  'localhost',
-  'localhost.localdomain',
-  'ip6-localhost',
-  'ip6-loopback',
-  'metadata.google.internal',
-  'metadata',
-  'browser-service',
-  'digby-browser-service',
-  'redis',
-  'postgres',
-  'mcp-connectors',
-  'digby-mcp',
-  'brightdata-mcp',
-  'docker-socket-proxy',
-  'stt',
-]);
+// ── SSRF / internal-network egress guard (delegated to ./url-safety) ─────────
 
-function isPrivateIpv4(host: string): boolean {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (!m) return false;
-  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
-  if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 169 && b === 254) return true; // AWS/cloud IMDS + link-local
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
-  return false;
-}
-
-function isPrivateIpv6(host: string): boolean {
-  const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
-  if (!clean.includes(':')) return false;
-  if (clean === '::1' || clean === '::' || clean === '0:0:0:0:0:0:0:1') return true;
-  if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
-  if (clean.startsWith('::ffff:')) return isPrivateIpv4(clean.slice('::ffff:'.length));
-  return false;
-}
-
-/** Returns a refusal reason if a URL targets a non-http(s) or private/internal
- *  destination (SSRF guard), or null if allowed. */
+/** Returns a refusal reason if a URL targets a non-http(s), parser-differential,
+ *  or private/internal destination (SSRF guard), or null if allowed. */
 export function isBlockedBrowserUrl(rawUrl: string): string | null {
   if (process.env.BS_SSRF_GUARD_DISABLED === '1') return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return 'invalid URL';
+  return checkBrowserUrlSync(rawUrl);
+}
+
+// ── Headless JS dialog auto-capture helper (prevents alert/confirm/prompt hangs) ─
+
+export interface PlaywrightDialogLike {
+  type(): string;
+  message(): string;
+  defaultValue?(): string;
+  accept(promptText?: string): Promise<void>;
+  dismiss(): Promise<void>;
+}
+
+export interface CapturedDialog {
+  type: string;
+  message: string;
+  defaultValue: string;
+  action: 'accepted' | 'dismissed';
+  timestamp: number;
+}
+
+export interface DialogAutoCaptureOptions {
+  /** Max captured dialog entries kept in memory per page (default 20). */
+  maxBuffered?: number;
+  /** Auto-accept `beforeunload` dialogs so navigations never hang (default true). */
+  acceptBeforeUnload?: boolean;
+  /** Optional text submitted when auto-handling `prompt` dialogs (default dismiss). */
+  promptText?: string;
+}
+
+export interface DialogCaptureHandle {
+  readonly dialogs: CapturedDialog[];
+  drain(): CapturedDialog[];
+  detach(): void;
+}
+
+const attachedDialogHandles = new WeakMap<PlaywrightPage, DialogCaptureHandle>();
+
+/**
+ * Attach an idempotent JS dialog listener (`alert` / `confirm` / `prompt` / `beforeunload`)
+ * to a Playwright page so unexpected modal dialogs are captured cleanly instead of
+ * hanging headless navigations and clicks indefinitely.
+ */
+export function attachDialogAutoCapture(
+  page: PlaywrightPage,
+  opts?: DialogAutoCaptureOptions,
+): DialogCaptureHandle {
+  const existing = attachedDialogHandles.get(page);
+  if (existing) return existing;
+
+  const maxBuffered = Math.max(1, Math.floor(opts?.maxBuffered ?? 20));
+  const acceptBeforeUnload = opts?.acceptBeforeUnload !== false;
+  const promptText = opts?.promptText;
+  const dialogs: CapturedDialog[] = [];
+  let detached = false;
+
+  const onDialog = (dialog: PlaywrightDialogLike): void => {
+    if (detached || !dialog) return;
+    let type = 'alert';
+    let message = '';
+    let defaultValue = '';
+    try { type = String(dialog.type?.() ?? 'alert'); } catch { /* ignore */ }
+    try { message = String(dialog.message?.() ?? ''); } catch { /* ignore */ }
+    try { defaultValue = String(dialog.defaultValue?.() ?? ''); } catch { /* ignore */ }
+
+    const shouldAccept =
+      (type === 'beforeunload' && acceptBeforeUnload) ||
+      (type === 'prompt' && promptText !== undefined);
+
+    const entry: CapturedDialog = {
+      type,
+      message: message.slice(0, 1000),
+      defaultValue: defaultValue.slice(0, 500),
+      action: shouldAccept ? 'accepted' : 'dismissed',
+      timestamp: Date.now(),
+    };
+    dialogs.push(entry);
+    if (dialogs.length > maxBuffered) {
+      dialogs.splice(0, dialogs.length - maxBuffered);
+    }
+
+    if (shouldAccept) {
+      void Promise.resolve(type === 'prompt' ? dialog.accept?.(promptText) : dialog.accept?.()).catch(() => {});
+    } else {
+      void Promise.resolve(dialog.dismiss?.()).catch(() => {});
+    }
+  };
+
+  if (typeof page.on === 'function') {
+    page.on('dialog', onDialog);
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return 'only http(s) URLs are allowed';
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!host) return 'missing hostname';
-  if (INTERNAL_HOSTNAMES.has(host) || host.endsWith('.internal') || host.endsWith('.local') || host.endsWith('.localhost')) {
-    return `blocked internal host: ${host}`;
-  }
-  if (isPrivateIpv4(host) || isPrivateIpv6(host)) {
-    return `blocked private or metadata IP: ${host}`;
-  }
-  return null;
+
+  const handle: DialogCaptureHandle = {
+    dialogs,
+    drain(): CapturedDialog[] {
+      return dialogs.splice(0, dialogs.length);
+    },
+    detach(): void {
+      if (detached) return;
+      detached = true;
+      if (typeof page.off === 'function') {
+        try { page.off('dialog', onDialog); } catch { /* ignore */ }
+      }
+      attachedDialogHandles.delete(page);
+    },
+  };
+
+  attachedDialogHandles.set(page, handle);
+  return handle;
 }
 
 const STEALTH_INIT_SCRIPT = `(() => {
@@ -252,6 +321,18 @@ export class BrowserContextManager {
 
   constructor(private readonly cfg: ServiceConfig) {
     this.proxyResolver = cfg.proxyResolver ?? createDefaultProxyResolver();
+  }
+
+  /** Async pre-navigation SSRF check (syntax + parser differentials + IPv6 + DNS). */
+  async checkBlockedUrlAsync(rawUrl: string): Promise<string | null> {
+    if (process.env.BS_SSRF_GUARD_DISABLED === '1') return null;
+    try {
+      await assertSafeBrowserUrl(rawUrl, { resolver: this.cfg.dnsResolver });
+      return null;
+    } catch (err: unknown) {
+      if (err instanceof UnsafeBrowserUrlError) return err.reason;
+      return err instanceof Error ? err.message : String(err);
+    }
   }
 
   pin(key: string): void { this.pinned.add(key); }
@@ -614,6 +695,7 @@ export class BrowserContextManager {
       live.pages.push(page);
       idx = live.pages.length - 1;
       if (typeof page.on === 'function') {
+        attachDialogAutoCapture(page);
         page.on('close', () => {
           const i = live.pages.indexOf(page);
           if (i >= 0) live.pages.splice(i, 1);
@@ -1362,7 +1444,7 @@ export async function executeAction(
       if (!a.url || !/^https?:\/\//i.test(a.url)) {
         return { ...base, error: 'navigate requires an http(s) url', errorCode: 'invalid_request' };
       }
-      const blocked = isBlockedBrowserUrl(a.url);
+      const blocked = await mgr.checkBlockedUrlAsync(a.url);
       if (blocked) {
         return { ...base, error: `blocked url: ${blocked}`, errorCode: 'invalid_request' };
       }

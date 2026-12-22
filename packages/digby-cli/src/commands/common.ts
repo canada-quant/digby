@@ -1,8 +1,10 @@
 /** Shared plumbing for the commands: process I/O, credentials → API client, small prompts. */
 
+import * as os from 'node:os';
 import * as readline from 'node:readline';
+import { execFile } from 'node:child_process';
 import { DigbyApi } from '../api';
-import { configPath, loadConfig, resolveCredentials, type CliConfig } from '../config';
+import { configPath, loadConfig, resolveCredentials, resolveProfileConfig, type CliConfig } from '../config';
 
 export interface Io {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?: (mode: boolean) => void };
@@ -14,6 +16,8 @@ export interface Io {
   fetch?: (input: string, init?: RequestInit) => Promise<Response>;
   /** Test seam: the config file path. */
   configFile?: string;
+  /** Test seam: open a URL in the user's browser (`digby login --browser`). */
+  openUrl?: (url: string) => Promise<boolean>;
 }
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, auth: 3, interrupted: 130 } as const;
@@ -25,14 +29,52 @@ export class AuthError extends Error {
   }
 }
 
-export async function connect(io: Io): Promise<{ api: DigbyApi; config: CliConfig; file: string; url: string; token: string }> {
-  const file = io.configFile ?? configPath();
-  const config = await loadConfig(file);
-  const creds = resolveCredentials(config, io.env);
+export function resolveConfigPath(io: Io): string {
+  return io.configFile ?? configPath({ env: io.env, platform: process.platform, home: os.homedir() });
+}
+
+export async function connect(
+  io: Io,
+  opts: { profile?: string } = {},
+): Promise<{ api: DigbyApi; config: CliConfig; file: string; url: string; token: string; profile: string }> {
+  const file = resolveConfigPath(io);
+  const rawConfig = await loadConfig(file);
+  const creds = resolveCredentials(rawConfig, io.env, opts.profile);
+  const profileView = resolveProfileConfig(rawConfig, opts.profile, io.env);
   if (!creds.url || !creds.token) {
-    throw new AuthError(`not logged in — run "digby login" (or set DIGBY_URL and DIGBY_TOKEN). Config: ${file}`);
+    const profHint = opts.profile ? ` --profile ${opts.profile}` : '';
+    throw new AuthError(`not logged in — run "digby login${profHint}" (or set DIGBY_URL and DIGBY_TOKEN). Config: ${file}`);
   }
-  return { api: new DigbyApi(creds.url, creds.token, io.fetch), config, file, url: creds.url, token: creds.token };
+  const effectiveConfig: CliConfig = {
+    ...rawConfig,
+    url: creds.url,
+    token: creds.token,
+    ...(profileView.local ? { local: profileView.local } : {}),
+  };
+  return {
+    api: new DigbyApi(creds.url, creds.token, io.fetch),
+    config: effectiveConfig,
+    file,
+    url: creds.url,
+    token: creds.token,
+    profile: profileView.profile,
+  };
+}
+
+/** Open an http(s) URL in the user's default browser (best-effort; never throws). */
+export function openExternalUrl(url: string, io?: Io): Promise<boolean> {
+  if (io?.openUrl) return io.openUrl(url).catch(() => false);
+  if (!/^https?:\/\//i.test(url)) return Promise.resolve(false);
+  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'cmd' : 'xdg-open';
+  const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+  return new Promise((resolve) => {
+    try {
+      const child = execFile(cmd, args, { timeout: 5_000 }, (err) => resolve(!err));
+      child.unref?.();
+    } catch {
+      resolve(false);
+    }
+  });
 }
 
 export function ask(io: Io, question: string): Promise<string> {

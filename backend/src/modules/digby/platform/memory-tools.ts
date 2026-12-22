@@ -32,11 +32,15 @@ export const MEMORY_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'recall_past_chats',
-      description: 'Search and filter the user\'s entire conversation history (semantic summaries + direct verbatim message transcripts). Supports topic queries, exact case-insensitive phrases (prices, names, quotes, URLs), date ranges, author role, chat title, chronological sorting, message-level results, and pagination. Read-only, owner-scoped, never gated.',
+      description: '5-shape conversation history recall (semantic summaries + direct verbatim message transcripts): DISCOVERY (topic query with automatic AND→OR relaxation, echo suppression, and schedule demotion), SCROLL (chatId + aroundMessageId ±window with nearest-anchor snapping), SEARCH-IN-CHAT (chatId + query/exactPhrase), READ (chatId alone), and BROWSE (date/role/title/project filters or recent browse). Redacts secrets before windowing. Read-only, owner-scoped, never gated.',
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Conceptual/topic search query. Optional when exactPhrase, dateFrom, dateTo, chatTitle, role, or projectId is given.' },
+          query: { type: 'string', description: 'Conceptual/topic search query. Optional when chatId, aroundMessageId, exactPhrase, dateFrom, dateTo, chatTitle, role, or projectId is given.' },
+          chatId: { type: 'string', description: 'Target chat id for SCROLL (with aroundMessageId), SEARCH-IN-CHAT (with query/exactPhrase), or READ (alone).' },
+          aroundMessageId: { type: 'string', description: 'Anchor message id for ±window scroll mode inside chatId (snaps to nearest surviving message if compacted or deleted).' },
+          anchorTimestamp: { type: 'string', description: 'Optional ISO-8601 timestamp hint for nearest-anchor snapping when aroundMessageId was compacted/deleted.' },
+          window: { type: 'number', description: 'Messages before and after aroundMessageId in scroll mode (default 5, range 1–20).' },
           exactPhrase: { type: 'string', description: 'Exact case-insensitive substring to find verbatim inside message text (e.g. a price, quote, brand, SKU, or URL).' },
           dateFrom: { type: 'string', description: 'Inclusive start date/timestamp (YYYY-MM-DD or ISO-8601).' },
           dateTo: { type: 'string', description: 'Inclusive end date/timestamp (YYYY-MM-DD or ISO-8601).' },
@@ -153,6 +157,14 @@ export async function executeMemoryTool(
   switch (name) {
     case 'recall_past_chats': {
       const query = typeof args?.query === 'string' ? stripPgUnsafe(args.query).trim() : '';
+      const chatId = typeof args?.chatId === 'string' && stripPgUnsafe(args.chatId).trim() ? stripPgUnsafe(args.chatId).trim() : null;
+      const aroundMessageId = typeof args?.aroundMessageId === 'string' && stripPgUnsafe(args.aroundMessageId).trim()
+        ? stripPgUnsafe(args.aroundMessageId).trim()
+        : null;
+      const anchorTimestamp = typeof args?.anchorTimestamp === 'string' && stripPgUnsafe(args.anchorTimestamp).trim()
+        ? stripPgUnsafe(args.anchorTimestamp).trim()
+        : null;
+      const scrollWindow = args?.window !== undefined ? Math.max(1, Math.min(20, Math.floor(Number(args.window) || 5))) : 5;
       const exactPhrase = typeof args?.exactPhrase === 'string' ? stripPgUnsafe(args.exactPhrase).trim() : '';
       const chatTitle = typeof args?.chatTitle === 'string' ? stripPgUnsafe(args.chatTitle).trim() : '';
       const dateFromRaw = typeof args?.dateFrom === 'string' ? stripPgUnsafe(args.dateFrom).trim() : '';
@@ -160,34 +172,80 @@ export async function executeMemoryTool(
       const role = args?.role === 'user' || args?.role === 'assistant' ? args.role : 'all';
       const projectId = typeof args?.projectId === 'string' && stripPgUnsafe(args.projectId).trim() ? stripPgUnsafe(args.projectId).trim() : null;
       const sortBy = args?.sortBy === 'newest' || args?.sortBy === 'oldest' || args?.sortBy === 'relevance' ? args.sortBy : undefined;
-      const dedupeByChat = args?.dedupeByChat !== false;
+      const dedupeByChat = chatId ? false : args?.dedupeByChat !== false;
       const includeCurrentChat = args?.includeCurrentChat === true;
       const includeArchived = args?.includeArchived === true;
       const limit = Math.max(1, Math.min(25, Math.floor(Number(args?.limit) || 8)));
       const offset = Math.max(0, Math.min(200, Math.floor(Number(args?.offset) || 0)));
 
-      const { searchPastChats, parseDateBound } = await import('../memory/episodic.service');
+      const { searchPastChatsWithMeta, scrollPastChatMessages, parseDateBound } = await import('../memory/episodic.service');
+
+      // Shape 1: SCROLL (aroundMessageId ±window with nearest-anchor snapping)
+      if (aroundMessageId) {
+        if (!chatId) {
+          return j({ ok: false, tool: name, reason: 'invalid', message: 'chatId is required alongside aroundMessageId for scroll mode.' });
+        }
+        if (anchorTimestamp && !parseDateBound(anchorTimestamp, false)) {
+          return j({ ok: false, tool: name, reason: 'invalid', message: `Invalid anchorTimestamp "${anchorTimestamp}" — use YYYY-MM-DD or ISO-8601.` });
+        }
+        const scrolled = await scrollPastChatMessages({
+          userId,
+          chatId,
+          aroundMessageId,
+          anchorTimestamp,
+          window: scrollWindow,
+          includeArchived,
+        });
+        if (!scrolled.ok) {
+          return j({ ok: false, tool: name, mode: 'scroll', reason: 'not_found', message: scrolled.error || 'Unable to scroll that conversation.' });
+        }
+        return j({
+          ok: true,
+          tool: name,
+          mode: 'scroll',
+          chatId: scrolled.chatId,
+          chatTitle: scrolled.chatTitle,
+          anchorMessageId: scrolled.anchorMessageId,
+          requestedAnchorId: scrolled.requestedAnchorId,
+          snapped: scrolled.snapped,
+          window: scrolled.window,
+          messagesBefore: scrolled.messagesBefore,
+          messagesAfter: scrolled.messagesAfter,
+          count: scrolled.messages.length,
+          messages: scrolled.messages,
+          ...(scrolled.warning ? { warning: scrolled.warning } : {}),
+          message: `Showing ${scrolled.messages.length} message(s) around ${scrolled.anchorMessageId} (±${scrolled.window}).`,
+        });
+      }
+
       if (dateFromRaw && !parseDateBound(dateFromRaw, false)) {
         return j({ ok: false, tool: name, reason: 'invalid', message: `Invalid dateFrom "${dateFromRaw}" — use YYYY-MM-DD or ISO-8601.` });
       }
       if (dateToRaw && !parseDateBound(dateToRaw, true)) {
         return j({ ok: false, tool: name, reason: 'invalid', message: `Invalid dateTo "${dateToRaw}" — use YYYY-MM-DD or ISO-8601.` });
       }
-      const hasAnyFilter = Boolean(exactPhrase || chatTitle || dateFromRaw || dateToRaw || role !== 'all' || projectId);
-      if (query.length < 2 && !hasAnyFilter) {
-        return j({ ok: false, tool: name, reason: 'invalid', message: 'Provide a search query (at least 2 characters) or a structured filter (exactPhrase, dateFrom, dateTo, chatTitle, role, or projectId).' });
+      if (query.length === 1) {
+        return j({ ok: false, tool: name, reason: 'invalid', message: 'Search query must be at least 2 characters.' });
       }
-      const hits = await searchPastChats({
+
+      const hasAnyFilter = Boolean(chatId || exactPhrase || chatTitle || dateFromRaw || dateToRaw || role !== 'all' || projectId);
+      const mode: 'discover' | 'search_in_chat' | 'read' | 'browse' = chatId
+        ? (query || exactPhrase ? 'search_in_chat' : 'read')
+        : (query ? 'discover' : 'browse');
+
+      const { hits, queryRelaxed, suppressedEchoes } = await searchPastChatsWithMeta({
         userId,
         query: query || null,
+        chatId,
+        browse: !query && !hasAnyFilter,
         exactPhrase: exactPhrase || null,
         dateFrom: dateFromRaw || null,
         dateTo: dateToRaw || null,
         role,
         chatTitle: chatTitle || null,
-        excludeChatId: includeCurrentChat ? null : (ctx.sessionId || null),
+        excludeChatId: includeCurrentChat || chatId ? null : (ctx.sessionId || null),
         projectId,
-        sortBy,
+        sortBy: sortBy ?? (mode === 'read' ? 'oldest' : undefined),
         dedupeByChat,
         limit,
         offset,
@@ -196,7 +254,11 @@ export async function executeMemoryTool(
       return j({
         ok: true,
         tool: name,
+        mode,
+        ...(chatId ? { chatId } : {}),
         ...(query ? { query } : {}),
+        ...(queryRelaxed ? { queryRelaxed: true } : {}),
+        ...(suppressedEchoes > 0 ? { suppressedEchoes } : {}),
         ...(exactPhrase ? { exactPhrase } : {}),
         ...(dateFromRaw ? { dateFrom: dateFromRaw } : {}),
         ...(dateToRaw ? { dateTo: dateToRaw } : {}),
@@ -205,7 +267,7 @@ export async function executeMemoryTool(
         count: hits.length,
         results: hits,
         message: hits.length
-          ? `Found ${hits.length} matching ${dedupeByChat ? 'conversation(s)' : 'message(s)'}. Use get_chat_messages({ chatId }) to inspect any chat verbatim.`
+          ? `Found ${hits.length} matching ${dedupeByChat ? 'conversation(s)' : 'message(s)'}. Use recall_past_chats({ chatId, aroundMessageId }) to scroll around a hit or get_chat_messages({ chatId }) to inspect verbatim.`
           : 'No matching past messages or conversations found.',
       });
     }

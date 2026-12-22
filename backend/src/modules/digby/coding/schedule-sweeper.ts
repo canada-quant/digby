@@ -49,6 +49,7 @@ import { extractScheduleTodoRefs, decideOwnerBlockedSchedule } from './owner-blo
 // recurring controls apply.
 import { evaluateDueOnceChain } from './schedule-once-chain';
 import { parseStoredDeltaGate, evaluateDeltaGate, type DeltaGate } from './delta-gate.service';
+import { evaluateMissedRuns, recordMissedRunLedgerEntry } from './schedule-resilience';
 import { isRetiring } from './retiring';
 // Supervisor OFF switch (owner 2026-09-26): a firing on a switched-off
 // supervisor chat is skipped at the sweeper (before triage / caps) and
@@ -586,6 +587,21 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
   }).catch(() => ({ count: 0 }));
   if (claim.count !== 1) return { outcome: 'lost_claim' }; // another instance claimed it
   if (cadence.intervalSec != null) (s as any).intervalSec = cadence.intervalSec;
+  // Missed-run evaluation & ledger bookkeeping (best-effort; never alters on-time claims).
+  if (s.nextRunAt) {
+    const missedEval = evaluateMissedRuns({
+      scheduledAt: s.nextRunAt,
+      nowMs: now.getTime(),
+      cronExpr: (s as any).cronExpr ?? null,
+      tz: (s as any).timezone ?? 'UTC',
+      intervalSec: claimIntervalSec,
+      kind: s.kind === 'once' ? 'once' : 'recurring',
+    });
+    if (missedEval.missedCount > 0 && missedEval.ledgerEntry) {
+      logger.info(`coding schedule: ${s.id} ${missedEval.ledgerEntry.label} (${missedEval.ledgerEntry.detail})`);
+      await recordMissedRunLedgerEntry(s.id, missedEval.ledgerEntry);
+    }
+  }
   // todo 27c215d6: the block-streak OBSERVED metric (+ opt-in card) fire even
   // when the cadence is already at the 24 h ceiling — no intervalSec change
   // lands there, but every claim the streak ≥ trigger still records one row,
@@ -849,6 +865,7 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
   // concurrent update_schedule replacement wins and a crash just re-fires
   // the delta next tick (fail-open).
   let deltaFireGate: { original: unknown; updated: DeltaGate } | null = null;
+  let deltaDiffSnippet: string | undefined;
   // WI-C (2026-09-25): a shadow delta_material decision that FIRES is no longer
   // closed with actual:null here — its stash rides the fired run and the
   // finalize labels it from what the run did (decision-outcome-labels.ts).
@@ -942,6 +959,7 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
           }
         }
         if (verdict.markersChanged) deltaFireGate = { original: (s as any).deltaGate, updated: verdict.gate };
+        if (verdict.diffSnippet) deltaDiffSnippet = verdict.diffSnippet;
         if (verdict.reason === 'error') {
           // Dead-source alarm (FO firing 9): count CONSECUTIVE error verdicts
           // (a thrown evaluation fails open in the catch below and does NOT
@@ -1114,6 +1132,7 @@ async function processDueScheduleRow(s: DueScheduleRow, now: Date): Promise<DueR
       ...(firingDecision ? { decision: firingDecision } : {}),
       ...(cadence.stretch ? { cadenceStretch: cadence.stretch } : {}),
       ...(cadence.blockBackoff ? { blockStreakBackoff: cadence.blockBackoff } : {}),
+      ...(deltaDiffSnippet ? { deltaDiffSnippet } : {}),
       // One-shot chain (finding B1): a recurring-like link takes the busy
       // re-arm + busySkips path, not queue-behind-busy.
       ...(onceChainRecurringLike ? { onceChainRecurringLike: true } : {}),

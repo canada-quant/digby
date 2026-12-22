@@ -32,6 +32,7 @@ import { foldLine, parseSkillMd, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md'
 import { scanSkill, type ScanResult } from './skill-scan';
 import { SCAN_SELECT, SkillScanError, blockedMessage, scanResultDto, scanRowData, scanRowDto, type ScanSummaryDto } from './skill-scan-records';
 import { hasInstalledRegistrySkillNamed } from './skill-registry.service';
+import { recordSkillRevisionBestEffort, type SkillRevisionSource } from './skill-ledger.service';
 
 export const USER_SKILL_LIMITS = Object.freeze({
   /** Skills per user. */
@@ -62,6 +63,12 @@ export interface UserSkillInput {
   name: string;
   description: string;
   body: string;
+}
+
+export interface UserSkillAuditMeta {
+  source?: SkillRevisionSource;
+  reason?: string;
+  references?: Record<string, string> | null;
 }
 
 /** The columns a caller may see — never userId (it is always the caller). */
@@ -151,7 +158,11 @@ export async function getUserSkill(userId: string, id: string): Promise<UserSkil
  * per-user cap, 409 on a name clash (with their own skill or an installed
  * registry skill). The result carries the scan (warnings included).
  */
-export async function createUserSkill(userId: string, input: UserSkillInput): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
+export async function createUserSkill(
+  userId: string,
+  input: UserSkillInput,
+  audit?: UserSkillAuditMeta,
+): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
   const result = scanForSave(input);
   if (await hasInstalledRegistrySkillNamed(userId, input.name).catch(() => false)) throw registryNameTaken(input.name);
   let saved: UserSkillDto;
@@ -173,6 +184,18 @@ export async function createUserSkill(userId: string, input: UserSkillInput): Pr
     throw err;
   }
   await recordUserSkillScan(saved.id, result);
+  await recordSkillRevisionBestEffort({
+    userId,
+    skillName: saved.name,
+    skillId: saved.id,
+    previousDescription: null,
+    nextDescription: saved.description,
+    previousBody: null,
+    nextBody: saved.body,
+    references: audit?.references ?? null,
+    reason: audit?.reason ?? 'Skill created',
+    source: audit?.source ?? 'user_create',
+  });
   return { ...saved, scan: scanResultDto(result) };
 }
 
@@ -182,7 +205,12 @@ export async function createUserSkill(userId: string, input: UserSkillInput): Pr
  * without an existence leak. The edited skill is scanned as a whole (422 on a
  * blocking finding). 409 when the new name clashes.
  */
-export async function updateUserSkill(userId: string, id: string, patch: Partial<UserSkillInput>): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
+export async function updateUserSkill(
+  userId: string,
+  id: string,
+  patch: Partial<UserSkillInput>,
+  audit?: UserSkillAuditMeta,
+): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
   const data: Partial<UserSkillInput> = {};
   if (patch.name !== undefined) data.name = patch.name;
   if (patch.description !== undefined) data.description = patch.description;
@@ -200,6 +228,18 @@ export async function updateUserSkill(userId: string, id: string, patch: Partial
     throw err;
   }
   await recordUserSkillScan(saved.id, result);
+  await recordSkillRevisionBestEffort({
+    userId,
+    skillName: saved.name,
+    skillId: saved.id,
+    previousDescription: current.description,
+    nextDescription: saved.description,
+    previousBody: current.body,
+    nextBody: saved.body,
+    references: audit?.references ?? null,
+    reason: audit?.reason ?? 'Skill updated',
+    source: audit?.source ?? 'user_edit',
+  });
   return { ...saved, scan: scanResultDto(result) };
 }
 

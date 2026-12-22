@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
-    "test": "node --test dist/core.test.js",
+    "test": "node --test dist/core.test.js dist/url-safety.test.js",
     "test:meetings": "node --test dist/meeting/meeting.test.js"
   },
   "dependencies": {

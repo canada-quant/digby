@@ -12,11 +12,22 @@ import { createHash, randomUUID } from 'node:crypto';
 import { ApiError, type DigbyApi, type ClientBinding, type SessionDetail } from '../api';
 import { UsageError, type CodeOptions, type PermissionMode } from '../args';
 import { Approver, type LineAsker } from '../approvals';
-import { Renderer } from '../render';
+import { Renderer, summarizeArgs, summarizeResult } from '../render';
 import { runTurn, type LocalContext, type TurnResult } from '../session-runner';
 import { LocalExecutor } from '../local/executor';
 import { DEFAULT_DENY, validatePatterns } from '../local/policy';
-import { TurnSnapshotStore, createReplCompleter } from '../local/snapshots';
+import { TurnSnapshotStore } from '../local/snapshots';
+import {
+  BRACKETED_PASTE_DISABLE,
+  BRACKETED_PASTE_ENABLE,
+  createInteractiveCompleter,
+  formatSlashHelp,
+  fuzzyMatchSlashCommands,
+  readMultilinePrompt,
+  selectRewindTurn,
+  ToolProgressTree,
+} from '../tui/interactive-composer';
+import type { RunEvent } from '../sse';
 import { connect, ask, EXIT, type Io } from './common';
 
 const MODE_BLURB: Record<PermissionMode, string> = {
@@ -62,11 +73,38 @@ async function waitReady(api: DigbyApi, id: string, render: Renderer): Promise<S
   return s;
 }
 
+/** Wraps Renderer to track live tool/subagent tree metrics for `/insights`. */
+class TrackingRenderer extends Renderer {
+  constructor(
+    opts: ConstructorParameters<typeof Renderer>[0],
+    readonly tree: ToolProgressTree,
+  ) {
+    super(opts);
+  }
+  override event(e: RunEvent): void {
+    const d = e.data ?? {};
+    if (e.type === 'tool_call') {
+      const name = String(d.name ?? 'tool');
+      this.tree.startTool(name, summarizeArgs(name, d.args));
+    } else if (e.type === 'tool_result') {
+      const name = String(d.name ?? 'tool');
+      const r = summarizeResult(d.result);
+      this.tree.finishTool(name, { failed: r.failed, preview: r.preview });
+    } else if (e.type === 'subagent_start') {
+      this.tree.startSubagent(String(d.role ?? 'worker'), String(d.title ?? d.task ?? '').slice(0, 80));
+    } else if (e.type === 'subagent_end') {
+      this.tree.finishSubagent(String(d.title ?? '').slice(0, 80));
+    }
+    super.event(e);
+  }
+}
+
 export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
-  const render = new Renderer({ out: io.stdout, err: io.stderr, env: io.env, json: cmd.json, noColor: cmd.noColor, verbose: cmd.verbose });
+  const tree = new ToolProgressTree();
+  const render = new TrackingRenderer({ out: io.stdout, err: io.stderr, env: io.env, json: cmd.json, noColor: cmd.noColor, verbose: cmd.verbose }, tree);
   const tty = !!io.stdin.isTTY;
   if (!cmd.once && !tty) throw new UsageError('the interactive session needs a terminal — use --once "<prompt>" for scripts');
-  const { api, config } = await connect(io);
+  const { api, config } = await connect(io, { profile: cmd.profile });
 
   // ── Resolve the session ──
   let session: SessionDetail | null = null;
@@ -165,7 +203,7 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     await api.releaseClient(s.id, local.binding.clientId).catch(() => undefined);
   };
 
-  // ── One turn (--once) ──
+  // ── One turn (--once) — fast path kept untouched ──
   if (cmd.once) {
     const approver = new Approver(render, tty ? { question: (q) => ask(io, q) } : null);
     const ac = new AbortController();
@@ -187,20 +225,23 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     }
   }
 
-  // ── REPL ──
+  // ── Interactive TTY REPL ──
   const snapshots = local ? new TurnSnapshotStore(local.executor.root) : null;
+  if (io.stdout.isTTY && !cmd.json) io.stdout.write(BRACKETED_PASTE_ENABLE);
   const rl = readline.createInterface({
     input: io.stdin,
     output: io.stdout,
     terminal: true,
     historySize: 200,
-    completer: createReplCompleter(local?.executor.root ?? null),
+    completer: createInteractiveCompleter(local?.executor.root ?? null),
   });
   let closed = false;
   rl.on('close', () => { closed = true; });
   const asker: LineAsker = { question: (q) => new Promise((resolve) => { if (closed) resolve(''); else rl.question(q, resolve); }) };
   const approver = new Approver(render, asker);
   let current: AbortController | null = null;
+  let turnsRun = 0;
+  let totalOps = 0;
   rl.on('SIGINT', () => {
     if (current) {
       if (current.signal.aborted) { local?.executor.killAll(); rl.close(); return; }
@@ -209,19 +250,21 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     }
     rl.close();
   });
-  render.line(`${render.paint('bold', s.title)} ${render.paint('dim', `· ${s.id.slice(0, 8)} · ${s.permissionMode} mode${local ? ` · local ${local.binding.root}` : s.folder ? ` · ${s.folder.name}` : ''}`)}`);
+  render.line(`${render.paint('bold', s.title)} ${render.paint('dim', `· ${s.id.slice(0, 8)} · ${s.permissionMode} mode · ${s.model || 'default'}${local ? ` · local ${local.binding.root}` : s.folder ? ` · ${s.folder.name}` : ''}`)}`);
   if (cmd.resume && s.recent?.length) {
     const last = [...s.recent].reverse().find((m) => m.role === 'assistant' && m.content.trim());
     if (last) render.info(`last reply: ${last.content.trim().split('\n')[0].slice(0, 160)}`);
   }
-  render.info('Type a prompt (Tab completes @file paths). Ctrl-C stops a running turn (twice to quit); /help for commands.');
+  render.info('Type a prompt (\\ for multiline, Tab completes /commands & @file). Ctrl-C stops a turn (twice to quit); /help for commands.');
   const turn = async (message: string) => {
     if (snapshots) {
       await snapshots.capture(message).catch(() => undefined);
     }
     current = new AbortController();
+    turnsRun++;
     try {
       const r = await runTurn({ api, sessionId: s.id, message, render, approver, local, signal: current.signal });
+      totalOps += r.opsExecuted;
       if (!r.ok && r.message) render.error(r.message);
       else if (r.status === 'stopped') render.info('Stopped.');
       if (r.status === 'disconnected' && local) render.warn('the run stopped because this client lost its connection; nothing more runs locally');
@@ -235,20 +278,29 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
     if (cmd.prompt) await turn(cmd.prompt);
     for (;;) {
       if (closed) break;
-      const line = (await asker.question(render.paint('cyan', '> '))).trim();
-      if (closed) break;
+      const line = await readMultilinePrompt(
+        asker,
+        render.paint('cyan', '> '),
+        render.paint('dim', '… '),
+        () => closed,
+      );
+      if (line === null || closed) break;
       if (!line) continue;
       if (line === '/exit' || line === '/quit') break;
       if (line === '/help') {
-        render.line('/status  session & sandbox status · /mode  permission mode · /hooks  project hooks status · /diff  working-tree diff · /rewind [n|list]  restore pre-turn files · /sandbox  OS sandbox status · /exit  quit');
+        render.line(formatSlashHelp((st, t) => render.paint(st, t)));
         continue;
       }
       if (line === '/session' || line === '/status') {
-        render.line(`${s.id}  ${s.permissionMode} mode${local ? `  local ${local.binding.root}  sandbox=${local.executor.sandboxStatus.active ? local.executor.sandboxStatus.reason : 'off'}` : '  server workspace'}`);
+        render.line(`${s.id}  ${s.permissionMode} mode  model=${s.model || 'default'}${local ? `  local ${local.binding.root}  sandbox=${local.executor.sandboxStatus.active ? local.executor.sandboxStatus.reason : 'off'}` : '  server workspace'}`);
         continue;
       }
-      if (line === '/mode') {
+      if (line === '/mode' || line.startsWith('/mode ')) {
         render.line(`Permission mode: ${s.permissionMode} (restart with --mode plan|ask|auto to change).`);
+        continue;
+      }
+      if (line === '/model' || line.startsWith('/model ')) {
+        render.line(`Active model: ${s.model || 'default'} (start a new session with --model <id> to switch).`);
         continue;
       }
       if (line === '/hooks') {
@@ -257,6 +309,42 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       }
       if (line === '/sandbox') {
         render.line(local ? `OS sandbox: ${local.executor.sandboxStatus.reason} (active=${local.executor.sandboxStatus.active})` : 'Server workspace (container-isolated on server)');
+        continue;
+      }
+      if (line === '/branch') {
+        if (local) {
+          const b = await gitOut(local.executor.root, ['rev-parse', '--abbrev-ref', 'HEAD']);
+          const dirty = await gitOut(local.executor.root, ['status', '--short']);
+          const changedCount = dirty ? dirty.split('\n').filter(Boolean).length : 0;
+          render.line(`Git branch: ${b || '(not a git repo)'}${changedCount ? ` (${changedCount} changed path(s))` : ' (clean)'}`);
+        } else {
+          render.line(`Session branch: ${s.branch ?? '(server managed)'}`);
+        }
+        continue;
+      }
+      if (line === '/context') {
+        render.line([
+          `Session: ${s.id} (${s.title})`,
+          `Model: ${s.model || 'default'} · Mode: ${s.permissionMode}`,
+          `Workspace: ${local ? `local ${local.binding.root}` : s.folder ? s.folder.name : 'server'}`,
+          `Snapshots: ${snapshots ? snapshots.count : 0} · Turns: ${turnsRun}`,
+        ].join('\n'));
+        continue;
+      }
+      if (line === '/insights') {
+        const st = tree.stats;
+        render.line(`Turns: ${turnsRun} · Tools: ${st.totalTools} (${st.failedTools} failed) · Subagents: ${st.subagents} · Local ops: ${totalOps}`);
+        const treeLines = tree.renderLines((style, txt) => render.paint(style, txt));
+        if (treeLines.length) render.line(treeLines.slice(-12).join('\n'));
+        continue;
+      }
+      if (line === '/steer' || line.startsWith('/steer ')) {
+        const steerMsg = line.slice('/steer'.length).trim();
+        if (!steerMsg) {
+          render.error('Usage: /steer <instruction>');
+          continue;
+        }
+        await turn(`[Steering note] ${steerMsg}`);
         continue;
       }
       if (line === '/diff') {
@@ -277,19 +365,35 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
           render.line(items.length ? items.map((it) => `  #${it.turn}  ${it.createdAt}  ${it.label}`).join('\n') : '(no snapshots yet)');
           continue;
         }
-        const turnNum = arg ? Number(arg) : undefined;
-        if (arg && (!Number.isInteger(turnNum) || (turnNum as number) < 1)) {
-          render.error('Usage: /rewind [turn-number | list]');
-          continue;
+        let turnNum: number | undefined;
+        if (!arg) {
+          const items = snapshots.list();
+          if (items.length > 1) {
+            const chosen = await selectRewindTurn(items, asker, (l) => render.line(l), (st, t) => render.paint(st, t));
+            if (chosen === null) { render.info('Rewind cancelled.'); continue; }
+            turnNum = chosen;
+          }
+        } else {
+          turnNum = Number(arg);
+          if (!Number.isInteger(turnNum) || turnNum < 1) {
+            render.error('Usage: /rewind [turn-number | list]');
+            continue;
+          }
         }
         const res = await snapshots.rewind(turnNum);
         if (res.ok) render.info(res.message);
         else render.error(res.message);
         continue;
       }
+      if (line.startsWith('/')) {
+        const suggestions = fuzzyMatchSlashCommands(line).slice(0, 3).map((m) => m.command.name);
+        render.info(suggestions.length ? `Unknown command "${line.split(/\s+/)[0]}". Did you mean: ${suggestions.join(', ')}? (Type /help)` : `Unknown command "${line.split(/\s+/)[0]}". Type /help.`);
+        continue;
+      }
       await turn(line);
     }
   } finally {
+    if (io.stdout.isTTY && !cmd.json) io.stdout.write(BRACKETED_PASTE_DISABLE);
     rl.close();
     await cleanup();
   }

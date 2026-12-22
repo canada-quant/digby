@@ -35,7 +35,7 @@ jest.mock('./model-endpoints/model-endpoints.service', () => ({
 
 import axios from 'axios';
 import logger from '../../utils/logger';
-import { transcribeAudio, textToSpeech, synthesizeSpeechProgressively, splitForSpeech, concatWav, dashScopeVoice, sttConfigured, ghostSpeechPosture, GhostSpeechRefusedError, DASHSCOPE_ASR_MODEL, DASHSCOPE_TTS_MODEL } from './speech';
+import { transcribeAudio, textToSpeech, synthesizeSpeechProgressively, splitForSpeech, SentenceChunker, concatWav, dashScopeVoice, sttConfigured, ghostSpeechPosture, GhostSpeechRefusedError, DASHSCOPE_ASR_MODEL, DASHSCOPE_TTS_MODEL } from './speech';
 import { transcribeAudioDetailed, speechCapabilities, parseDiarizedResponse, parseDiarizeHints, resetSpeechCapabilityCache } from './speech';
 
 const mockedPost = axios.post as jest.Mock;
@@ -657,5 +657,51 @@ describe('parseDiarizedResponse / parseDiarizeHints (pure)', () => {
     for (const bad of [{ numSpeakers: 0 }, { numSpeakers: 17 }, { numSpeakers: 2.5 }, { maxSpeakers: 'many' }, { minSpeakers: 5, maxSpeakers: 2 }]) {
       expect(parseDiarizeHints(bad)).toHaveProperty('error');
     }
+  });
+});
+
+describe('SentenceChunker — streaming <think>-aware TTS sentence cutting (Wave 3D)', () => {
+  it('strips <think> blocks even when opening/closing tags straddle tiny chunk deltas', () => {
+    const chunker = new SentenceChunker({ minChars: 15 });
+    const deltas = [
+      '<th',
+      'ink>internal secret reasoning that must never be spoken.',
+      ' Still thinking...</th',
+      'ink>Hello there, welcome back! ',
+      'Here is your second sentence.',
+    ];
+    const emitted: string[] = [];
+    for (const d of deltas) emitted.push(...chunker.feed(d));
+    emitted.push(...chunker.flush());
+
+    expect(emitted).toEqual([
+      'Hello there, welcome back!',
+      'Here is your second sentence.',
+    ]);
+    expect(emitted.join(' ')).not.toContain('secret reasoning');
+  });
+
+  it('merges short fragments below minChars, handles CJK punctuation, discards unterminated <think>, and resets cleanly on barge-in', () => {
+    const chunker = new SentenceChunker({ minChars: 20 });
+    expect(chunker.feed('Hi. ')).toEqual([]); // too short on its own (< 20)
+    expect(chunker.feed('This completes the opening greeting cleanly. ')).toEqual([
+      'Hi. This completes the opening greeting cleanly.',
+    ]);
+
+    // Unterminated think block on flush is dropped — never spoken!
+    const preEmit = chunker.feed('Visible lead-in sentence is long enough. <THINK>unclosed private chain');
+    expect(preEmit).toEqual(['Visible lead-in sentence is long enough.']);
+    expect(chunker.insideThink).toBe(true);
+    expect(chunker.flush()).toEqual([]);
+
+    // Barge-in reset clears mid-sentence buffer immediately
+    chunker.feed('Halfway through an interrupted');
+    chunker.reset();
+    expect(chunker.flush()).toEqual([]);
+
+    // CJK sentence boundary support
+    const cjk = new SentenceChunker({ minChars: 4 });
+    expect(cjk.feed('你好世界，今天天气真好。下一句在这里')).toEqual(['你好世界，今天天气真好。']);
+    expect(cjk.flush()).toEqual(['下一句在这里']);
   });
 });

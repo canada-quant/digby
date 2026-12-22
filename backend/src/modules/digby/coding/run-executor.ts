@@ -34,6 +34,11 @@ import logger from '../../../utils/logger';
 import { trackBackground } from '../../../utils/background-tasks';
 import moonshotIntegration from '../integrations/moonshot.integration';
 import { runCodingAgent } from './agent';
+import {
+  MidTurnRedirectController,
+  registerMidTurnRedirectController,
+  requestForegroundYield,
+} from './mid-turn-redirect';
 import { buildCompleteEventPayload } from './complete-event-payload';
 import type { AgentRunInput, AgentRunResult, MessagePart } from './agent';
 import { writeRunJournalEntryAsync, writeAttemptsExhaustedEntryAsync, writeProbeMissEntryAsync } from './run-journal.service';
@@ -1499,6 +1504,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   }, 2_000);
   cancelPoll.unref?.();
 
+  const redirectController = new MidTurnRedirectController(id);
+  const unregisterRedirectController = registerMidTurnRedirectController(id, redirectController);
+
   let runError: string | undefined;
   // 954b7910: the persisted final-answer message id, captured in the try body
   // (where finalMessageId lives) and read by the finally-side hook emission —
@@ -2128,6 +2136,12 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
           }
         }
         const steer = await drainSteerMessages(id);
+        const midTurnRedirect = redirectController.drainRedirect();
+        if (steer?.entries?.some((e) => e && (e.origin === 'user' || !e.origin))) {
+          // If a human steer arrived while a foreground shell command is yieldable,
+          // let it hand off to background tracking cleanly.
+          void requestForegroundYield(id).catch(() => {});
+        }
         // wake-cadence-1 (3) (2026-09-27 tt-rd audit): a SCHEDULE-origin run
         // whose wall clock passes 2× its schedule's interval gets ONE
         // observe-only "wrap up at the next natural point" line on this
@@ -2146,7 +2160,10 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
             });
           }
         }
-        const harnessText = [memoryText, wrapupText].filter(Boolean).join('\n\n');
+        const redirectBlock = midTurnRedirect
+          ? `[MID-TURN REDIRECT from the user — incorporate this updated direction without discarding completed work]\n${midTurnRedirect}`
+          : '';
+        const harnessText = [memoryText, wrapupText, redirectBlock].filter(Boolean).join('\n\n');
         if (!steer) return harnessText || null;
         // audit 2026-10-08 W2-9 (steer-framing.ts): frame each steer by WHO sent
         // it — a peer agent / schedule / result hook / webhook is NOT the owner.
@@ -3223,6 +3240,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
     await persistPartial(true, crashMetadata); // don't lose the last few parts on a crash
     emit('error', { message: err.message });
   } finally {
+    unregisterRedirectController();
     clearInterval(lockRefresh);
     clearInterval(cancelPoll);
     // The controller only force-persists on the error path; mirror it for a

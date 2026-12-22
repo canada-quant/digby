@@ -2,7 +2,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import {
-  EditCheckpoints, renderCheckpointIndex, renderRewindResult,
+  EditCheckpoints, ShadowGitCheckpoints, isMutatingShellCommand, renderCheckpointIndex, renderRewindResult,
   EDIT_CHECKPOINT_MAX_FILE_BYTES, EDIT_CHECKPOINT_MAX_RECORDS,
 } from './edit-checkpoints';
 
@@ -71,5 +71,60 @@ describe('EditCheckpoints', () => {
     expect(idx).toMatch(/step 2: f0.ts, .*f7.ts \(\+2 more\)/);
     expect(renderRewindResult({ step: 3, restored: ['a.ts'], deleted: ['b.ts'], skipped: [], nothing: false })).toMatch(/Rewound to before step 3\. Restored: a.ts\. Removed \(created by this run\): b.ts\. Only your own file edits were undone/);
     expect(renderRewindResult({ step: 9, restored: [], deleted: [], skipped: [], nothing: true })).toMatch(/Nothing to rewind/);
+  });
+});
+
+describe('ShadowGitCheckpoints (content-addressable file edits + mutating run_command)', () => {
+  it('snapshots and rewinds both file edits AND mutating run_command side effects while keeping .env and node_modules untouched', async () => {
+    const ck = new ShadowGitCheckpoints({ worktreeDir: wt, sessionId: 'sess-sg-1', runId: 'run-sg-1', baseDir: store });
+    await write('src/index.ts', 'export const v = 1;\n');
+    await write('.env', 'TOP_SECRET=keep-me\n');
+    await write('node_modules/pkg/index.js', 'module.exports = 1;\n');
+
+    // Step 1: file edit
+    ck.setStep(1);
+    await ck.beforeWrite('src/index.ts', abs('src/index.ts'));
+    await write('src/index.ts', 'export const v = 2;\n');
+    await ck.recordAgentWrite('src/index.ts', 'export const v = 2;\n');
+
+    // Step 2: mutating shell command creating generated artifact and editing src/index.ts
+    ck.setStep(2);
+    expect(isMutatingShellCommand('cat src/index.ts')).toBe(false);
+    expect(isMutatingShellCommand('npm run generate > generated.txt')).toBe(true);
+    const cmdEntry = await ck.beforeCommand('npm run generate > generated.txt', { onlyIfMutating: true });
+    expect(cmdEntry).not.toBeNull();
+    expect(cmdEntry!.kind).toBe('command');
+    await write('generated.txt', 'generated output\n');
+    await write('src/index.ts', 'export const v = 3;\n');
+    await ck.recordAgentWrite('src/index.ts', 'export const v = 3;\n');
+
+    // No .git leaked into the user's worktree!
+    await expect(fs.stat(abs('.git'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Rewind to before step 2: undoes command artifact & step-2 edit, preserves .env & node_modules
+    const r2 = await ck.rewindTo(2);
+    expect(r2.nothing).toBe(false);
+    expect(r2.deleted).toContain('generated.txt');
+    expect(r2.restored).toContain('src/index.ts');
+    expect(await read('src/index.ts')).toBe('export const v = 2;\n');
+    await expect(fs.stat(abs('generated.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await read('.env')).toBe('TOP_SECRET=keep-me\n');
+    expect(await read('node_modules/pkg/index.js')).toBe('module.exports = 1;\n');
+
+    // Simulate a HUMAN hand-edit to src/index.ts (not in agent SHA-256 ledger):
+    await write('src/index.ts', 'export const v = 999; // human tweak\n');
+    const rHuman = await ck.rewindTo(1);
+    expect(rHuman.humanModified).toContain('src/index.ts');
+    expect(await read('src/index.ts')).toBe('export const v = 999; // human tweak\n');
+
+    // Force rewind overwrites even human edits when requested
+    ck.setStep(3);
+    await ck.beforeWrite('src/index.ts', abs('src/index.ts'));
+    await write('src/index.ts', 'export const v = 1000; // another human edit\n');
+    const rForce = await ck.rewindTo(3, { force: true });
+    expect(rForce.restored).toContain('src/index.ts');
+    expect(await read('src/index.ts')).toBe('export const v = 999; // human tweak\n');
+
+    await ck.dispose();
   });
 });

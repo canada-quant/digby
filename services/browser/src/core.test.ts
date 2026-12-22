@@ -16,8 +16,13 @@ import * as path from 'path';
 import { test } from 'node:test';
 import { BrowserContextManager, createServer, executeAction, extractLinks, htmlToText,
   classifyActionError, isBlockedBrowserUrl, settleAfterNavigate, settleAfterInteraction,
+  attachDialogAutoCapture,
   statusForResponse, STATUS_FOR_ERROR_CODE,
+  type DnsResolver,
   type PlaywrightBrowser, type PlaywrightContext, type PlaywrightModule, type PlaywrightPage } from './core';
+
+/** Hermetic public DNS stub for fake-Playwright tests (real DNS checks are tested explicitly below & in url-safety.test.ts). */
+const stubPublicDns: DnsResolver = async () => [{ address: '93.184.216.34', family: 4 }];
 
 // ── fake playwright ──────────────────────────────────────────────────────────
 
@@ -83,7 +88,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bsvc-'));
 
 function newMgr(over: Partial<ConstructorParameters<typeof BrowserContextManager>[0]> = {}) {
   return new BrowserContextManager({
-    port: 0, secret: SECRET, dataDir, contextsMax: 2, idleMs: 60_000, playwright: fakePlaywright, ...over,
+    port: 0, secret: SECRET, dataDir, contextsMax: 2, idleMs: 60_000, playwright: fakePlaywright, dnsResolver: stubPublicDns, ...over,
   });
 }
 
@@ -1180,6 +1185,7 @@ test('smart proxy escalation: unblocked stays direct; blocked auto-escalates, pr
     idleMs: 60_000,
     playwright: fakeMod,
     proxyResolver: fakeResolver,
+    dnsResolver: stubPublicDns,
   });
 
   try {
@@ -1248,4 +1254,88 @@ test('smart proxy escalation: unblocked stays direct; blocked auto-escalates, pr
   } finally {
     await m.closeAll();
   }
+});
+
+test('async pre-navigation SSRF guard blocks DNS rebinding to private/IMDS IPs and parser differentials', async () => {
+  const rebindResolver: DnsResolver = async (host) => {
+    if (host === 'rebind-imds.example') return [{ address: '169.254.169.254', family: 4 }];
+    if (host === 'rebind-v6.example') return [{ address: '::ffff:127.0.0.1', family: 6 }];
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  const m = newMgr({ dnsResolver: rebindResolver });
+  try {
+    const r1 = await executeAction(m, { sessionId: 'ssrf-dns-1', action: { name: 'navigate', url: 'https://rebind-imds.example/' } });
+    assert.strictEqual(r1.ok, false);
+    assert.strictEqual(r1.errorCode, 'invalid_request');
+    assert.match(String(r1.error), /169\.254\.169\.254/);
+
+    const r2 = await executeAction(m, { sessionId: 'ssrf-dns-1', action: { name: 'navigate', url: 'https://rebind-v6.example/' } });
+    assert.strictEqual(r2.ok, false);
+    assert.strictEqual(r2.errorCode, 'invalid_request');
+
+    const r3 = await executeAction(m, { sessionId: 'ssrf-dns-1', action: { name: 'navigate', url: 'http://127.0.0.1\\@example.com/' } });
+    assert.strictEqual(r3.ok, false);
+    assert.strictEqual(r3.errorCode, 'invalid_request');
+
+    const rOk = await executeAction(m, { sessionId: 'ssrf-dns-1', action: { name: 'navigate', url: 'https://public.example/' } });
+    assert.strictEqual(rOk.ok, true);
+  } finally {
+    await m.closeAll();
+  }
+});
+
+test('attachDialogAutoCapture captures and resolves alert/confirm/prompt/beforeunload without hanging', async () => {
+  const listeners = new Map<string, Array<(...args: any[]) => void>>();
+  const fakePage: any = {
+    on(ev: string, fn: (...args: any[]) => void) {
+      const arr = listeners.get(ev) ?? [];
+      arr.push(fn);
+      listeners.set(ev, arr);
+    },
+    off(ev: string, fn: (...args: any[]) => void) {
+      const arr = listeners.get(ev) ?? [];
+      listeners.set(ev, arr.filter((f) => f !== fn));
+    },
+  };
+
+  const handle = attachDialogAutoCapture(fakePage);
+  // Idempotent on second call
+  assert.strictEqual(attachDialogAutoCapture(fakePage), handle);
+
+  const actions: string[] = [];
+  const fire = (type: string, message: string, defaultValue = '') => {
+    const dlg = {
+      type: () => type,
+      message: () => message,
+      defaultValue: () => defaultValue,
+      accept: async (txt?: string) => { actions.push(`accept:${type}:${txt ?? ''}`); },
+      dismiss: async () => { actions.push(`dismiss:${type}`); },
+    };
+    for (const fn of listeners.get('dialog') ?? []) fn(dlg);
+  };
+
+  fire('alert', 'Session saved');
+  fire('confirm', 'Delete everything?');
+  fire('prompt', 'Enter code', '0000');
+  fire('beforeunload', 'Leave page?');
+
+  const captured = handle.drain();
+  assert.strictEqual(captured.length, 4);
+  assert.deepStrictEqual(
+    captured.map((d) => [d.type, d.message, d.action]),
+    [
+      ['alert', 'Session saved', 'dismissed'],
+      ['confirm', 'Delete everything?', 'dismissed'],
+      ['prompt', 'Enter code', 'dismissed'],
+      ['beforeunload', 'Leave page?', 'accepted'],
+    ],
+  );
+  assert.deepStrictEqual(actions, [
+    'dismiss:alert',
+    'dismiss:confirm',
+    'dismiss:prompt',
+    'accept:beforeunload:',
+  ]);
+  assert.strictEqual(handle.drain().length, 0);
+  handle.detach();
 });

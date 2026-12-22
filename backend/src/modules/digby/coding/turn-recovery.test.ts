@@ -7,6 +7,12 @@
 
 import {
   isEmptyTruncatedTurn,
+  isTruncatedToolCallTurn,
+  isTruncatedProseTurn,
+  findContinuationOverlap,
+  joinTruncatedParts,
+  boostedOutputCap,
+  shouldDisableThinkingOnRetry,
   recoveryExtras,
   truncationCapKey,
   TRUNCATION_RECOVERY_MIN_MAX_TOKENS,
@@ -131,5 +137,94 @@ describe('recoveryExtras', () => {
       expect(codingNotice).toContain('Only 1 tool-calling step remains');
       expect(codingNotice).toContain('write, verify, and finalize your requested deliverables');
     });
+  });
+});
+
+describe('finish_reason=length recovery: truncated tool calls, KMP prose continuation, cap escalation', () => {
+  it('isTruncatedToolCallTurn detects incomplete or unparseable tool calls on finish_reason=length', () => {
+    expect(isTruncatedToolCallTurn({
+      finishReason: 'length',
+      toolCalls: [{ id: 'c1', name: 'write_file', arguments: '{"path":"a.ts","content":"unterminated' }],
+    })).toBe(true);
+    expect(isTruncatedToolCallTurn({
+      finishReason: 'length',
+      toolCalls: [{ id: 'c1', name: 'write_file', arguments: '' }],
+    })).toBe(true);
+    expect(isTruncatedToolCallTurn({
+      finishReason: 'length',
+      toolCalls: [{ id: 'c1', name: '', arguments: '{}' }],
+    })).toBe(true);
+    // Complete JSON object arguments are executable, not truncated
+    expect(isTruncatedToolCallTurn({
+      finishReason: 'length',
+      toolCalls: [{ id: 'c1', name: 'read_file', arguments: '{"path":"a.ts"}' }],
+    })).toBe(false);
+    // Non-length finish reasons or 0 tool calls return false
+    expect(isTruncatedToolCallTurn({
+      finishReason: 'tool_calls',
+      toolCalls: [{ id: 'c1', name: 'write_file', arguments: '{"broken' }],
+    })).toBe(false);
+    expect(isTruncatedToolCallTurn({
+      finishReason: 'length',
+      toolCalls: [],
+    })).toBe(false);
+  });
+
+  it('isTruncatedProseTurn requires finish_reason=length, non-empty content, 0 tool calls, and >= 512 token headroom', () => {
+    expect(isTruncatedProseTurn({ content: 'Partial analysis...', finishReason: 'length', toolCalls: [] }, 1024)).toBe(true);
+    expect(isTruncatedProseTurn({ content: 'Partial analysis...', finishReason: 'length', toolCalls: [] }, 512)).toBe(true);
+    expect(isTruncatedProseTurn({ content: 'Partial analysis...', finishReason: 'length', toolCalls: [] }, 511)).toBe(false);
+    expect(isTruncatedProseTurn({ content: 'Partial analysis...', finishReason: 'length', toolCalls: [], promptHeadroomTokens: 200 })).toBe(false);
+    expect(isTruncatedProseTurn({ content: 'Partial analysis...', finishReason: 'length', toolCalls: [], promptHeadroomTokens: 800 })).toBe(true);
+    expect(isTruncatedProseTurn({ content: '   ', finishReason: 'length', toolCalls: [] }, 2048)).toBe(false);
+    expect(isTruncatedProseTurn({ content: 'Done.', finishReason: 'stop', toolCalls: [] }, 2048)).toBe(false);
+    expect(isTruncatedProseTurn({ content: 'Calling tool', finishReason: 'length', toolCalls: [{ name: 'x', arguments: '{}' }] }, 2048)).toBe(false);
+  });
+
+  it('findContinuationOverlap uses KMP prefix function to find exact seam overlap >= minOverlap', () => {
+    const seam = 'verifying that every database migration applies idempotently';
+    const prev = `Step 1 complete. Next, we proceed by ${seam}`;
+    const next = `${seam} across staging and production.`;
+    expect(findContinuationOverlap(prev, next)).toBe(seam.length);
+    // Below default minOverlap (32) returns 0
+    expect(findContinuationOverlap('hello world short overlap', 'short overlap tail')).toBe(0);
+    // Custom minOverlap works
+    expect(findContinuationOverlap('hello world short overlap', 'short overlap tail', 10)).toBe('short overlap'.length);
+    // Full duplicate continuation returns entire length of next
+    const dup = 'This entire paragraph was emitted identically at the seam boundary.';
+    expect(findContinuationOverlap(`Prefix. ${dup}`, dup)).toBe(dup.length);
+  });
+
+  it('joinTruncatedParts stitches prose seamlessly without duplicating seam text', () => {
+    const seam = 'the benchmark harness isolates every container cleanly';
+    const prev = `Summary: ${seam}`;
+    const next = `${seam} before recording final scores.`;
+    expect(joinTruncatedParts(prev, next)).toBe(
+      'Summary: the benchmark harness isolates every container cleanly before recording final scores.',
+    );
+    // Mid-word split with no overlap stitches directly
+    expect(joinTruncatedParts('The implement', 'ation finished cleanly.')).toBe('The implementation finished cleanly.');
+    // Sentence boundary with no overlap adds clean newline
+    expect(joinTruncatedParts('First section complete.', 'Second section begins.')).toBe(
+      'First section complete.\nSecond section begins.',
+    );
+  });
+
+  it('boostedOutputCap escalates exponentially (2^attempt) up to ceiling with max 3 retries', () => {
+    expect(boostedOutputCap(8_192, 0, 131_072)).toBe(8_192);
+    expect(boostedOutputCap(8_192, 1, 131_072)).toBe(16_384);
+    expect(boostedOutputCap(8_192, 2, 131_072)).toBe(32_768);
+    expect(boostedOutputCap(8_192, 3, 131_072)).toBe(65_536);
+    expect(boostedOutputCap(8_192, 4, 131_072)).toBe(65_536); // bounded at max 3 retries
+    expect(boostedOutputCap(65_536, 2, 131_072)).toBe(131_072); // clamped to model ceiling
+    expect(boostedOutputCap(131_072, 1, 131_072)).toBe(131_072);
+  });
+
+  it('shouldDisableThinkingOnRetry activates once cap is exhausted at ceiling (attempt >= 2) or on final attempt >= 3', () => {
+    expect(shouldDisableThinkingOnRetry(1, 16_384, 131_072)).toBe(false);
+    expect(shouldDisableThinkingOnRetry(2, 65_536, 131_072)).toBe(false);
+    expect(shouldDisableThinkingOnRetry(2, 131_072, 131_072)).toBe(true);
+    expect(shouldDisableThinkingOnRetry(3, 65_536, 131_072)).toBe(true);
+    expect(shouldDisableThinkingOnRetry(0, 131_072, 131_072)).toBe(false);
   });
 });

@@ -99,6 +99,11 @@ export function parseSlackEvent(body: any, now = new Date()): SlackParse {
           filename: String(f?.name ?? f?.title ?? 'file'),
           contentType: String(f?.mimetype ?? 'application/octet-stream'),
           ...(typeof f?.size === 'number' ? { size: f.size } : {}),
+          ...(typeof f?.url_private_download === 'string' && f.url_private_download.trim()
+            ? { downloadUrl: f.url_private_download.trim() }
+            : typeof f?.url_private === 'string' && f.url_private.trim()
+              ? { downloadUrl: f.url_private.trim() }
+              : {}),
         })),
       } : {}),
       receivedAt: now,
@@ -153,4 +158,127 @@ export async function slackPostMessage(target: { channelId: string; threadTs?: s
     }
   }
   return true;
+}
+
+export interface SlackMessageOpResult {
+  ok: boolean;
+  messageId?: string;
+  status?: number;
+  retryAfterMs?: number;
+  error?: string;
+  permanent?: boolean;
+}
+
+function parseSlackRetryAfterMs(headers: any): number | undefined {
+  const raw = headers?.['retry-after'] ?? headers?.['Retry-After'];
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n * 1000 : undefined;
+}
+
+/** Post a single Slack message and return its `ts` for `chat.update` streaming edits. */
+export async function slackPostMessageWithTs(
+  target: { channelId: string; threadTs?: string },
+  text: string,
+): Promise<SlackMessageOpResult> {
+  const { botToken } = slackInboundConfig();
+  if (!botToken) return { ok: false, error: 'SLACK_BOT_TOKEN not set' };
+  const chunks = splitForChannel(escapeSlackText(text), SLACK_CHUNK);
+  let lastTs: string | undefined;
+  for (const chunk of chunks) {
+    try {
+      const res = await axios.post(
+        `${SLACK_API}/chat.postMessage`,
+        { channel: target.channelId, text: chunk, ...(target.threadTs ? { thread_ts: target.threadTs } : {}), unfurl_links: false, unfurl_media: false },
+        { headers: { Authorization: `Bearer ${botToken}`, 'Content-Type': 'application/json; charset=utf-8' }, timeout: 15_000 },
+      );
+      if (!res.data?.ok) {
+        const errCode = String(res.data?.error ?? 'unknown');
+        const permanent = /^(channel_not_found|is_archived|not_in_channel|account_inactive|user_disabled)$/.test(errCode);
+        return {
+          ok: false,
+          error: errCode,
+          retryAfterMs: parseSlackRetryAfterMs(res.headers),
+          ...(errCode === 'ratelimited' ? { status: 429 } : {}),
+          ...(permanent ? { permanent: true } : {}),
+        };
+      }
+      if (typeof res.data.ts === 'string') lastTs = res.data.ts;
+    } catch (err: any) {
+      const status = typeof err?.response?.status === 'number' ? err.response.status : undefined;
+      return {
+        ok: false,
+        status,
+        retryAfterMs: parseSlackRetryAfterMs(err?.response?.headers),
+        error: String(err?.message ?? err),
+      };
+    }
+  }
+  return { ok: true, ...(lastTs ? { messageId: lastTs } : {}) };
+}
+
+/** Edit an existing Slack message in place via `chat.update` (used by `ChannelStreamConsumer`). */
+export async function slackUpdateMessage(
+  target: { channelId: string; ts: string },
+  text: string,
+): Promise<SlackMessageOpResult> {
+  const { botToken } = slackInboundConfig();
+  if (!botToken) return { ok: false, error: 'SLACK_BOT_TOKEN not set' };
+  const body = escapeSlackText(text).slice(0, SLACK_CHUNK);
+  try {
+    const res = await axios.post(
+      `${SLACK_API}/chat.update`,
+      { channel: target.channelId, ts: target.ts, text: body },
+      { headers: { Authorization: `Bearer ${botToken}`, 'Content-Type': 'application/json; charset=utf-8' }, timeout: 15_000 },
+    );
+    if (!res.data?.ok) {
+      const errCode = String(res.data?.error ?? 'unknown');
+      const permanent = /^(channel_not_found|is_archived|not_in_channel|account_inactive|user_disabled)$/.test(errCode);
+      logger.warn(`inbound slack: chat.update refused (${errCode})`);
+      return {
+        ok: false,
+        error: errCode,
+        retryAfterMs: parseSlackRetryAfterMs(res.headers),
+        ...(errCode === 'ratelimited' ? { status: 429 } : {}),
+        ...(permanent ? { permanent: true } : {}),
+      };
+    }
+    return { ok: true, messageId: String(res.data.ts ?? target.ts) };
+  } catch (err: any) {
+    const status = typeof err?.response?.status === 'number' ? err.response.status : undefined;
+    logger.warn(`inbound slack: chat.update failed: ${err?.message ?? err}`);
+    return {
+      ok: false,
+      status,
+      retryAfterMs: parseSlackRetryAfterMs(err?.response?.headers),
+      error: String(err?.message ?? err),
+    };
+  }
+}
+
+/**
+ * Fail-open enrichment of Slack audio attachments (`url_private_download`)
+ * into voice message transcripts. No-ops when no audio attachments or token/ASR unavailable.
+ */
+export async function enrichSlackInboundMedia(
+  msg: InboundMessage,
+  deps?: import('../inbound-media').InboundMediaDeps,
+): Promise<InboundMessage> {
+  if (!msg.attachments?.length) return msg;
+  const { isAudioAttachment, mergeVoiceTranscriptIntoText, transcribeInboundAudioAttachments } = await import('../inbound-media');
+  if (!msg.attachments.some(isAudioAttachment)) return msg;
+  const { botToken } = slackInboundConfig();
+  if (!botToken && !deps?.downloadMedia) return msg;
+  try {
+    const res = await transcribeInboundAudioAttachments({
+      channel: 'slack',
+      attachments: msg.attachments,
+      authToken: botToken || 'injected',
+      deps,
+    });
+    if (!res.combinedText) return msg;
+    return { ...msg, text: mergeVoiceTranscriptIntoText(msg.text, res.combinedText) };
+  } catch (err: any) {
+    logger.warn(`inbound slack: voice media enrichment failed (fail-open): ${err?.message ?? err}`);
+    return msg;
+  }
 }

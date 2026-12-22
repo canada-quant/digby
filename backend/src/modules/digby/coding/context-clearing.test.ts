@@ -4,6 +4,9 @@
  * (REPLAY of run 99b4f357's gateway 400).
  */
 
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import {
   clearOldToolResults,
   clearableToolResults,
@@ -126,5 +129,84 @@ describe('malformed tool-call history (run 99b4f357)', () => {
     expect(isValidToolArguments('')).toBe(false);
     expect(repairedToolArguments('')).toBe('{}');
     expect(repairMalformedToolCallArguments([sys, user('q'), call('a', 'x', '{}'), result('a', 'r')])).toBeNull();
+  });
+});
+
+describe('archive-before-clear & cold-cache opportunistic offload', () => {
+  it('archives cleared tool outputs to spillDir before replacing and fails closed when spillDir is a symlink', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'w3b-cc-'));
+    try {
+      const spillDir = path.join(tmp, 'spills');
+      const ms = chatTurn(5, 4_000);
+      const before = chars(ms);
+      const r = clearOldToolResults(ms, {
+        beforeChars: before,
+        targetChars: before - 8_000,
+        keepRecentRounds: 2,
+        minResultChars: 1_200,
+        headChars: 400,
+        spillDir,
+      })!;
+      expect(r).not.toBeNull();
+      expect(r.cleared).toBeGreaterThanOrEqual(2);
+      expect(r.archivedPaths?.length).toBe(r.cleared);
+      expect(r.archiveFailures).toBe(0);
+      for (const p of r.archivedPaths!) {
+        expect(fs.existsSync(p)).toBe(true);
+        expect(fs.readFileSync(p, 'utf8')).toContain('RESULT-');
+      }
+      expect(String(r.messages[3].content)).toContain('Full output archived at:');
+      expect(String(r.messages[3].content)).toContain('read_file');
+
+      // Symlinked spillDir fails closed: originals stay untouched
+      const realDir = path.join(tmp, 'real');
+      fs.mkdirSync(realDir);
+      const linkDir = path.join(tmp, 'link');
+      fs.symlinkSync(realDir, linkDir);
+      const blocked = clearOldToolResults(ms, {
+        beforeChars: before,
+        targetChars: 0,
+        keepRecentRounds: 2,
+        minResultChars: 1_200,
+        headChars: 400,
+        spillDir: linkDir,
+      });
+      expect(blocked).toBeNull();
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('coldCacheOffload runs lossless Pass-1 dedup and opportunistically trims old tool results even under warm targetChars', () => {
+    const dup = 'DUPLICATE_PAYLOAD '.repeat(150);
+    const ms: ContextMessage[] = [
+      sys,
+      user('run checks'),
+      call('c0', 'search_engine'),
+      result('c0', dup),
+      call('c1', 'scrape_as_markdown'),
+      result('c1', 'OLD_LARGE '.repeat(300)),
+      call('c2', 'search_engine'),
+      result('c2', dup),
+      call('c3', 'read_file'),
+      result('c3', 'recent file'),
+    ];
+    const before = chars(ms);
+    const out = clearOldToolResults(ms, {
+      beforeChars: before,
+      targetChars: before + 50_000, // already under warm target, but cache is cold!
+      keepRecentRounds: 2,
+      minResultChars: 1_200,
+      headChars: 200,
+      coldCacheOffload: true,
+      coldMinReclaimChars: 1_500,
+    })!;
+    expect(out).not.toBeNull();
+    expect(out.coldCacheOffload).toBe(true);
+    expect(out.deduplicated).toBe(1);
+    expect(out.cleared).toBe(1);
+    expect(out.freedChars).toBeGreaterThan(3_000);
+    expect(String(out.messages[3].content)).toContain('[duplicate tool output:');
+    expect(out.messages[7].content).toBe(dup); // newest copy preserved
   });
 });

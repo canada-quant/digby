@@ -47,6 +47,13 @@ import {
   sovereignStrictMode,
   sovereignStrictRefusalMessage,
 } from '../platform/sovereign-strict';
+import {
+  RunawayStreamWatch,
+  hasHighDistinctLineRatio,
+  getCodingHttpAgents,
+  defaultRejectedThinkingTracker,
+  isAnthropicThinkingSignatureRejection,
+} from './stream-hardening';
 
 /**
  * Ticket 5bdbb126 (review F2): handed to every tool call in a turn whose stream
@@ -1526,6 +1533,8 @@ export function looksReasoningLoop(reasoning: string): boolean {
   const unit = reasoning.slice(-REASONING_REPEAT_UNIT_CHARS);
   if (unit.length < REASONING_REPEAT_UNIT_CHARS || unit.trim().length < 24) return false;
   const window = reasoning.slice(-REASONING_REPEAT_WINDOW_CHARS);
+  // Multi-line table / SQL / CSV false-positive guard: distinct structured rows are never a loop.
+  if (hasHighDistinctLineRatio(window)) return false;
   let count = 0, idx = 0;
   while ((idx = window.indexOf(unit, idx)) !== -1) { count++; idx += unit.length; }
   return count >= REASONING_REPEAT_MIN_OCCURRENCES;
@@ -2336,6 +2345,8 @@ export interface ModelTurnOptions {
   /** Bounded completion grace (ms) granted while `cancelIsSoft` is true and
    *  argument bytes are actively streaming. 0/undefined ⇒ no grace. */
   toolArgCompletionGraceMs?: number;
+  /** Optional session identifier scoping rejected Anthropic thinking fingerprints. */
+  sessionKey?: string;
 }
 
 /**
@@ -2640,8 +2651,11 @@ async function runModelTurnUntraced(
     firstByteCtl.signal.addEventListener('abort', () => { try { abort.abort(); } catch { /* ignore */ } }, { once: true });
   }
 
+  const codingHttpAgents = getCodingHttpAgents();
   const postTurn = (body: any) => {
     assertSovereignProviderAllowed(provider, 'runModelTurn');
+    // Pre-turn sweep of dead / half-closed CLOSE-WAIT sockets before pool reuse.
+    codingHttpAgents.sweep();
     return axios.post(provider.url, body, {
       // Keyless custom endpoints (Ollama, llama.cpp) get NO Authorization
       // header — "Bearer undefined" can trip servers that do check auth.
@@ -2650,6 +2664,8 @@ async function runModelTurnUntraced(
       timeout: stallMs !== undefined ? Math.max(timeoutMs, stallMs) : timeoutMs,
       responseType: 'stream',
       signal: abort.signal,
+      httpAgent: codingHttpAgents.httpAgent,
+      httpsAgent: codingHttpAgents.httpsAgent,
     });
   };
 
@@ -2695,6 +2711,10 @@ async function runModelTurnUntraced(
     }
     let maxCompletionTokensRetried = false;
     let swapToCompletionTokens = false;
+    const thinkingSessionKey = opts?.sessionKey || `${provider.url}::${provider.model}`;
+    let anthropicThinkingRetried = false;
+    let stripAnthropicThinking = defaultRejectedThinkingTracker.hasRejected(thinkingSessionKey);
+    let stripAnthropicThinkingAllOnRetry = false;
     const capKey = outputCapKey(payload);
     const bodyNow = (): any => {
       const b: any = { ...(useCache && cacheApp ? cacheApp.payload : payload) };
@@ -2709,6 +2729,14 @@ async function runModelTurnUntraced(
       const activeCapKey = swapToCompletionTokens ? 'max_completion_tokens' : capKey;
       if (budgetOverride) b[activeCapKey] = budgetOverride;
       if (stripReasoning && Array.isArray(b.messages)) b.messages = stripReasoningContent(b.messages);
+      if (stripAnthropicThinking && Array.isArray(b.messages)) {
+        const stripped = defaultRejectedThinkingTracker.stripRejected(
+          thinkingSessionKey,
+          b.messages,
+          { stripAllIfEmpty: stripAnthropicThinkingAllOnRetry },
+        );
+        if (stripped.removed > 0) b.messages = stripped.messages;
+      }
       if (dropClearThinking && b.thinking && typeof b.thinking === 'object' && 'clear_thinking' in b.thinking) {
         const { clear_thinking: _ct, ...restThinking } = b.thinking;
         b.thinking = restThinking;
@@ -2746,6 +2774,32 @@ async function runModelTurnUntraced(
         if (firstByteExpired) { clearFirstByteTimer(); throw firstByteTimeoutError(provider, firstByteBound as number, firstByteCallerClamped); }
         const wasCancelled = abort.signal.aborted || err?.code === 'ERR_CANCELED' || err?.name === 'CanceledError';
         if (wasCancelled) throw err;
+        const errStatus = err?.response?.status;
+        const rawErrBody = errStatus === 400 ? await drainAxiosErrorBody(err) : '';
+        const detail = errStatus === 400 ? extractProviderErrorDetail(rawErrBody, 600) : '';
+        // Anthropic signed-thinking rejection (HTTP 400): runs BEFORE the status-only
+        // cache-param rung so a thinking-signature 400 never latches prompt caching off.
+        // Fingerprints rejected `thinking`/`redacted_thinking` blocks per session and
+        // retries cleanly copy-on-write without mutating canonical transcript history.
+        if (errStatus === 400 && !anthropicThinkingRetried && isAnthropicThinkingSignatureRejection(detail, rawErrBody)) {
+          const sentMessages = bodyNow().messages ?? wire;
+          const remembered = defaultRejectedThinkingTracker.rememberRejected(thinkingSessionKey, sentMessages);
+          const dryRun = defaultRejectedThinkingTracker.stripRejected(
+            thinkingSessionKey,
+            sentMessages,
+            { stripAllIfEmpty: remembered === 0 },
+          );
+          if (dryRun.removed > 0) {
+            anthropicThinkingRetried = true;
+            stripAnthropicThinking = true;
+            stripAnthropicThinkingAllOnRetry = remembered === 0;
+            logHandled(
+              `runModelTurn: ${provider.model} (${provider.label}) rejected signed Anthropic thinking block(s) (HTTP 400) — fingerprinted ${remembered} block(s), stripped ${dryRun.removed} block(s) copy-on-write, and retrying cleanly.`,
+              { source: 'run-model-turn' },
+            );
+            continue;
+          }
+        }
         // Cache-annotated payload rejected on shape (4xx) → single warn, latch
         // the params off for this model, and retry without them so the coding
         // loop never sees a cache-side failure.
@@ -2756,8 +2810,7 @@ async function runModelTurnUntraced(
           useCache = false;
           continue;
         }
-        if (err?.response?.status !== 400) throw err;
-        const detail = extractProviderErrorDetail(await drainAxiosErrorBody(err), 600);
+        if (errStatus !== 400) throw err;
         // ── SYSTEM-MESSAGE ORDER rejected (ticket 68167bbf, 2026-10-28): the
         //    backend requires every system message to precede the first user
         //    turn — "messages[2].role is system; the system message must be
@@ -3439,16 +3492,24 @@ async function runModelTurnUntraced(
       resolve({ content, reasoning, toolCalls, finishReason, usage, streamCompleted: sawDone, streamTrace });
     };
 
-    // Throttled wrapper around looksRepetitive (scan at most every ~400 chars).
+    // Throttled wrapper around looksRepetitive + RunawayStreamWatch (visible content channel).
+    const contentWatch = new RunawayStreamWatch();
+    const reasoningWatch = new RunawayStreamWatch();
+    let contentWatchTripped = false;
+    let reasoningWatchTripped = false;
     const degenerating = (): boolean => {
+      if (contentWatchTripped) return true;
       if (content.length - lastRepCheck < 400) return false;
       lastRepCheck = content.length;
+      if (hasHighDistinctLineRatio(content.slice(-REPEAT_WINDOW_CHARS))) return false;
       return looksRepetitive(content);
     };
-    // Stall mode only (see ModelTurnOptions): the reasoning twin, throttled to one probe per ~2,000 reasoning chars.
+    // Unconditional reasoning-loop detector (standard coding runs included — no stallMs gate),
+    // throttled to one probe per ~2,000 reasoning chars + dual-channel RunawayStreamWatch.
     let lastReasoningRepCheck = 0;
     const reasoningLooping = (): boolean => {
-      if (stallMs === undefined || reasoning.length - lastReasoningRepCheck < REASONING_REPEAT_CHECK_EVERY_CHARS) return false;
+      if (reasoningWatchTripped) return true;
+      if (reasoning.length - lastReasoningRepCheck < REASONING_REPEAT_CHECK_EVERY_CHARS) return false;
       lastReasoningRepCheck = reasoning.length;
       return looksReasoningLoop(reasoning);
     };
@@ -3524,14 +3585,17 @@ async function runModelTurnUntraced(
           }
           if (delta.reasoning_content) {
             reasoning += delta.reasoning_content;
+            if (reasoningWatch.feed(delta.reasoning_content)) reasoningWatchTripped = true;
             callbacks.onReasoning?.(delta.reasoning_content);
           } else if (stallMs !== undefined && typeof delta.reasoning === 'string' && delta.reasoning) {
             // Stall mode (see ModelTurnOptions): a gateway's `reasoning` field is reasoning like reasoning_content —
             // the watchdog above already counts it, so the run's events must carry it too.
             reasoning += delta.reasoning;
+            if (reasoningWatch.feed(delta.reasoning)) reasoningWatchTripped = true;
             callbacks.onReasoning?.(delta.reasoning);
           }
           if (delta.content) {
+            if (contentWatch.feed(delta.content)) contentWatchTripped = true;
             thinkRouter.feed(delta.content);
           }
           if (Array.isArray(delta.tool_calls)) {

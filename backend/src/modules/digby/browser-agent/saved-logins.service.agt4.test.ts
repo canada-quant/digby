@@ -14,13 +14,20 @@
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'jwt-secret-for-agt4-tests-only';
 
+const mockFindFirst = jest.fn();
 const mockUpsert = jest.fn();
 const mockDeleteMany = jest.fn();
+const mockUpdateMany = jest.fn();
 const mockChatFind = jest.fn();
 jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: {
-    savedLogin: { upsert: (...a: any[]) => mockUpsert(...a), deleteMany: (...a: any[]) => mockDeleteMany(...a) },
+    savedLogin: {
+      findFirst: (...a: any[]) => mockFindFirst(...a),
+      upsert: (...a: any[]) => mockUpsert(...a),
+      deleteMany: (...a: any[]) => mockDeleteMany(...a),
+      updateMany: (...a: any[]) => mockUpdateMany(...a),
+    },
     crossModelChat: { findFirst: (...a: any[]) => mockChatFind(...a) },
   },
 }));
@@ -29,7 +36,10 @@ jest.mock('../../../utils/logger', () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
 
-import { canonicalOrigin, chatAllowsSave, deleteSavedLogin, revealSavedLoginSecret, saveLogin } from './saved-logins.service';
+import {
+  canonicalOrigin, chatAllowsSave, deleteSavedLogin, encryptTotpSecret, generateSavedLoginTotp,
+  revealSavedLoginSecret, revealSavedLoginTotpSecret, saveLogin, setSavedLoginTotp,
+} from './saved-logins.service';
 import { decryptValue } from '../coding/credentials.service';
 import { TEST_EMAIL, TEST_PASSWORD } from './agt4.testkit';
 
@@ -96,5 +106,56 @@ describe('canonicalOrigin', () => {
     expect(canonicalOrigin('javascript:alert(1)')).toBeNull();
     expect(canonicalOrigin('')).toBeNull();
     expect(canonicalOrigin(undefined)).toBeNull();
+  });
+});
+
+describe('TOTP secret vault encryption & live RFC 6238 minting', () => {
+  const TEST_TOTP = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // RFC 6238 SHA1 test vector ("12345678901234567890")
+
+  it('encrypts password + TOTP secret inside versioned secretEnc envelope and mints valid RFC 6238 codes', async () => {
+    await saveLogin({
+      userId: 'user-a',
+      origin: 'https://2fa.example.test',
+      username: TEST_EMAIL,
+      password: TEST_PASSWORD,
+      totpSecret: TEST_TOTP,
+    });
+    const secretEnc = mockUpsert.mock.calls[0][0].create.secretEnc;
+    expect(secretEnc).not.toContain(TEST_PASSWORD);
+    expect(secretEnc).not.toContain(TEST_TOTP);
+    expect(await revealSavedLoginSecret(secretEnc)).toBe(TEST_PASSWORD);
+    expect(await revealSavedLoginTotpSecret({ secretEnc })).toBe(TEST_TOTP);
+    const minted = await generateSavedLoginTotp({ secretEnc }, { timestampMs: 59_000 });
+    expect(minted).toMatchObject({ code: '287082', periodSec: 30, digits: 6 });
+  });
+
+  it('rejects invalid TOTP secrets before writing to the database', async () => {
+    await expect(
+      saveLogin({
+        userId: 'user-a',
+        origin: 'https://2fa.example.test',
+        username: TEST_EMAIL,
+        password: TEST_PASSWORD,
+        totpSecret: 'not-valid-base32!!!',
+      }),
+    ).rejects.toThrow();
+    expect(mockUpsert).not.toHaveBeenCalled();
+  });
+
+  it('supports standalone totpSecretEnc and setSavedLoginTotp updates scoped by user', async () => {
+    const totpSecretEnc = await encryptTotpSecret(TEST_TOTP);
+    expect(totpSecretEnc).not.toContain(TEST_TOTP);
+    const minted = await generateSavedLoginTotp({ totpSecretEnc }, { timestampMs: 59_000 });
+    expect(minted?.code).toBe('287082');
+
+    // Attach TOTP onto an existing password-only row
+    await saveLogin({ userId: 'user-a', origin: 'https://login.example.test', username: TEST_EMAIL, password: TEST_PASSWORD });
+    const origSecretEnc = mockUpsert.mock.calls[0][0].create.secretEnc;
+    mockFindFirst.mockResolvedValueOnce({ id: 'sl_1', secretEnc: origSecretEnc });
+    mockUpdateMany.mockResolvedValueOnce({ count: 1 });
+    await setSavedLoginTotp('user-a', 'sl_1', TEST_TOTP);
+    const newEnc = mockUpdateMany.mock.calls[0][0].data.secretEnc;
+    expect(await revealSavedLoginSecret(newEnc)).toBe(TEST_PASSWORD);
+    expect((await generateSavedLoginTotp({ secretEnc: newEnc }, { timestampMs: 59_000 }))?.code).toBe('287082');
   });
 });
