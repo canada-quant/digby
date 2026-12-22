@@ -248,10 +248,12 @@ test('c44b19e9 pin: the preflight runs ONCE per process (never in a poll loop)',
   assert.match(indexSrc, /if \(!postUpdatePreflightDone\) \{\s*\n\s*postUpdatePreflightDone = true;/, 'the guard flips before the body runs');
 });
 
-test('c44b19e9 pin: the SR probe stays behind the 0.9.8 backoff gate — no regression of the 30787bc4 fix', () => {
-  // The sibling rule: computePermissionStatus may only probe via the
-  // backoff gate. Our change must not re-open an un-gated probe path.
-  assert.match(permissionsSrc, /shouldProbeScreenRecording\(\) \? await probeScreenRecording\(\) : false/, 'the gated probe call remains');
+test('c44b19e9 pin: the status poll NEVER invokes probeScreenRecording — tightened 30787bc4 rule (zero poll probes)', () => {
+  // The sibling rule: computePermissionStatus / preflightMacPermissions must be
+  // strictly non-requesting and never call probeScreenRecording() on the poll path.
+  const code = permissionsSrc.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');
+  assert.doesNotMatch(code, /\bprobeScreenRecording\s*\(/, 'permissions.ts never calls probeScreenRecording');
+  assert.match(permissionsSrc, /resolveScreenRecordingStatus\(lastCaptureTruth\(\),\s*p\.screen\)/, 'pure latch resolution stands');
 });
 
 test('c44b19e9 pin: the watchdog convictions come from REAL call outcomes only (never a probe)', () => {

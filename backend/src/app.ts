@@ -424,6 +424,7 @@ app.use('/api/auth/change-password', authRateLimit);
 app.use('/api/auth/forgot-password', authRateLimit);
 app.use('/api/auth/reset-password', authRateLimit);
 app.use('/api/auth/google/start', authRateLimit);
+app.use('/api/auth/claim-first-admin', authRateLimit);
 
 // Per-chat webhook fire rate limiting (2026-08-23): POST /webhooks/:chatId/fire
 // is public (per-chat `dgw_` bearer token, not a session JWT) and every fire can

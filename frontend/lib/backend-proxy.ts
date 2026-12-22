@@ -175,6 +175,13 @@ export async function proxyToBackendPath(
       });
     }
 
+    if (upstream.status === 204 || upstream.status === 205 || upstream.status === 304) {
+      return new Response(null, {
+        status: upstream.status,
+        headers: responseHeaders,
+      });
+    }
+
     const body = await upstream.arrayBuffer();
     return new Response(body, {
       status: upstream.status,

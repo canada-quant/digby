@@ -57,10 +57,30 @@ export function cleanPathFor(pathname: string): string | null {
   return null;
 }
 
+const INTERNAL_REWRITE_HEADER = 'x-digby-internal-rewrite';
+
+function internalRewrite(request: NextRequest, pathname: string): NextResponse {
+  const url = request.nextUrl.clone();
+  url.pathname = pathname;
+  // Next.js standalone on HOSTNAME=127.0.0.1 (e.g. Digby Lite) constructs
+  // nextUrl with hostname "localhost" while comparing against server hostname
+  // "127.0.0.1"; matching the bind host keeps the rewrite internal instead of
+  // looping back through proxy() as an external request.
+  if (process.env.HOSTNAME === '127.0.0.1' && url.hostname === 'localhost') {
+    url.hostname = '127.0.0.1';
+  }
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(INTERNAL_REWRITE_HEADER, '1');
+  return NextResponse.rewrite(url, { request: { headers: requestHeaders } });
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   if (INTERNAL_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+    if (request.headers.get(INTERNAL_REWRITE_HEADER) === '1') {
+      return NextResponse.next();
+    }
     const clean = cleanPathFor(pathname);
     const method = request.method.toUpperCase();
     if (clean && (method === 'GET' || method === 'HEAD')) {
@@ -77,16 +97,12 @@ export function proxy(request: NextRequest) {
 
   // Root → the chat home.
   if (pathname === '/') {
-    const url = request.nextUrl.clone();
-    url.pathname = '/digby';
-    return NextResponse.rewrite(url);
+    return internalRewrite(request, '/digby');
   }
 
   // App screens → their internal routes.
   if (APP_SUB_PATHS.some((seg) => matchesSegment(pathname, seg))) {
-    const url = request.nextUrl.clone();
-    url.pathname = `/digby${pathname}`;
-    return NextResponse.rewrite(url);
+    return internalRewrite(request, `/digby${pathname}`);
   }
 
   return NextResponse.next();

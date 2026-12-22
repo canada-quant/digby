@@ -37,6 +37,17 @@ const startServer = async () => {
     await prisma.$connect();
     logger.info('✅ Database connected');
 
+    // Self-host first-admin one-time Setup Code: when a non-production instance
+    // starts with zero usable admins, mint a single-use 120-bit code (hash stored
+    // in system_settings, plaintext logged once to server stdout) so operators
+    // can claim Administrator right inside /setup without editing .env or psql.
+    try {
+      const { ensureSelfhostSetupClaimCode } = await import('./modules/digby/platform/selfhost-setup-claim');
+      await ensureSelfhostSetupClaimCode();
+    } catch (err: any) {
+      logger.warn(`selfhost-setup-claim: startup code check skipped (${err?.message ?? err})`);
+    }
+
     // MODEL_PROFILE=sovereign (roadmap SEC-2): register the env-defined
     // self-hosted endpoints so unset seats resolve to them. Non-fatal — a
     // failure leaves the seats visibly unresolved in the admin panel, and the

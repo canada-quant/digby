@@ -4,6 +4,8 @@ import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { authApi } from '@/lib/auth';
+import { instanceSetupApi } from '@/lib/api/digby';
+import { shouldAutoLaunchSetupWizard } from '@/lib/setup-wizard';
 import { safeRedirectTarget } from '@/lib/safe-redirect';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -98,6 +100,24 @@ function LoginContent() {
   // same-origin path-absolute targets and is pinned by its own test.
   const redirectTo = safeRedirectTarget(searchParams.get('redirect'));
 
+  // On a freshly unpacked self-hosted instance, guide newly registered/signed-in
+  // admins (or the first user when no admin exists yet) straight into `/setup`
+  // instead of dropping them on an unconfigured home screen. Bounded & fail-open.
+  const resolvePostAuthTarget = async (fallback: string): Promise<string> => {
+    const isDefaultLanding = fallback === '/' || fallback === '/digby';
+    if (!isDefaultLanding) return fallback;
+    try {
+      const setup = await Promise.race([
+        instanceSetupApi.get(),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      ]);
+      if (shouldAutoLaunchSetupWizard(setup)) return '/setup';
+    } catch {
+      // Non-fatal — fall through to normal home screen
+    }
+    return fallback;
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loginEmail.trim() || !loginPassword) return;
@@ -106,7 +126,7 @@ function LoginContent() {
     try {
       await authApi.login({ email: loginEmail.trim(), password: loginPassword.trim() });
       toast.success(t('welcomeBackToast'));
-      router.push(redirectTo);
+      router.push(await resolvePostAuthTarget(redirectTo));
     } catch (error: any) {
       const msg = error.response?.data?.error || error.response?.data?.message || t('loginFailed');
       setFormError(msg);
@@ -180,7 +200,7 @@ function LoginContent() {
         acceptedTerms: true,
       });
       toast.success(t('accountCreatedToast', { brand: branding.name }));
-      router.push(redirectTo);
+      router.push(await resolvePostAuthTarget(redirectTo));
     } catch (error: any) {
       const msg = error.response?.data?.error || error.response?.data?.message || t('signupFailed');
       setFormError(msg);

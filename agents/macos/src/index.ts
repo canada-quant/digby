@@ -928,8 +928,9 @@ async function runLoop(): Promise<void> {
   // successor of a self-update / runtime swap attributes every lost grant
   // in ONE consolidated event. NON-REQUESTING ONLY: the grant state comes
   // from the permissions preflight (AXIsProcessTrusted / JXA CGPreflight /
-  // sqlite FDA check / capture-truth latch — the 0.9.8 backoff-gated probe
-  // class), plus calendarAuthStatus() (authorizationStatusForEntityType —
+  // sqlite FDA check / capture-truth latch — strictly non-requesting (never
+  // calls probeScreenRecording on the status poll), plus
+  // calendarAuthStatus() (authorizationStatusForEntityType —
   // the status API, never a request; it can NEVER raise a consent dialog).
   // NO path here calls probeScreenRecording() / requestAccessibilityPrompt()
   // / a read: the 0.9.8 invariant, pinned by the c44b19e9 suite.

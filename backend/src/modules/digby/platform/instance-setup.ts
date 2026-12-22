@@ -94,6 +94,17 @@ export function telegramWebhookUrl(publicUrl: string | null): string | null {
   return publicUrl ? `${publicUrl}/api/digby/telegram/webhook` : null;
 }
 
+export interface InstanceBootstrapStatus {
+  /** Whether at least one active, non-deleted ADMIN account exists on this instance. */
+  hasAdmin: boolean;
+  /** Whether a one-time startup Setup Code is available to claim the first ADMIN in /setup. */
+  canClaimWithCode: boolean;
+  /** Active env-based bootstrap mode ('configured-email' | 'first-signup' | 'off'). */
+  mode: SelfhostAdminBootstrapMode;
+  /** True when running Digby Lite (used to display the right `docker logs` container name). */
+  lite: boolean;
+}
+
 export interface InstanceSetup {
   instance: {
     kind: string;
@@ -110,6 +121,8 @@ export interface InstanceSetup {
     missingRequired: string[];
   };
   features: SetupFeature[];
+  /** Non-sensitive self-host first-admin state (non-prod only; strictly booleans & mode). */
+  bootstrap?: InstanceBootstrapStatus;
 }
 
 export const SELF_HOST_HELP = '/help/self-host';

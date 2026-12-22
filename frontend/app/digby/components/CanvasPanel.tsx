@@ -535,7 +535,7 @@ function CanvasEditor({
                 {readOnly && (
                   <p className="mb-3 text-[12px] text-ink-3">Read-only{canvas.language ? ` · ${canvas.language}` : ''}</p>
                 )}
-                <pre className="rounded-xl border border-line bg-bg-2 p-4 overflow-x-auto font-mono text-[13px] leading-relaxed whitespace-pre-wrap break-all">
+                <pre className="rounded-xl border border-line bg-bg-2 p-4 overflow-x-auto font-mono text-[13px] leading-relaxed whitespace-pre">
                   <code>{stripCodeFences(canvas.content)}</code>
                 </pre>
               </div>

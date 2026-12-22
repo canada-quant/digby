@@ -12,11 +12,12 @@
 import { useEffect, useState } from 'react';
 import NextLink from 'next/link';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, Sparkles, X } from 'lucide-react';
+import { ArrowRight, KeyRound, Sparkles, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { InstanceSetup } from '@/lib/api/digby';
 import {
   SETUP_WIZARD_BANNER_DISMISS_KEY,
+  shouldShowClaimFirstAdminPrompt,
   shouldShowFirstRunSetupBanner,
 } from '@/lib/setup-wizard';
 
@@ -38,7 +39,10 @@ export function SetupPromptBanner({ setup }: SetupPromptBannerProps) {
     }
   }, []);
 
-  if (!shouldShowFirstRunSetupBanner(setup, dismissed)) return null;
+  const showClaimPrompt = shouldShowClaimFirstAdminPrompt(setup, dismissed);
+  const showAdminSetup = shouldShowFirstRunSetupBanner(setup, dismissed);
+
+  if (!showClaimPrompt && !showAdminSetup) return null;
 
   const missingCount = setup!.summary.missingRequired.length;
 
@@ -53,8 +57,8 @@ export function SetupPromptBanner({ setup }: SetupPromptBannerProps) {
 
   return (
     <motion.section
-      aria-label="Finish self-hosted instance setup"
-      data-testid="setup-prompt-banner"
+      aria-label={showClaimPrompt ? 'Claim administrator access' : 'Finish self-hosted instance setup'}
+      data-testid={showClaimPrompt ? 'setup-claim-banner' : 'setup-prompt-banner'}
       initial={reducedMotion ? false : { opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={reducedMotion ? { duration: 0 } : { duration: 0.25, ease: [0.2, 0.8, 0.2, 1] }}
@@ -63,22 +67,34 @@ export function SetupPromptBanner({ setup }: SetupPromptBannerProps) {
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
           <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-ink">
-            <Sparkles className="size-4" aria-hidden />
+            {showClaimPrompt ? (
+              <KeyRound className="size-4" aria-hidden />
+            ) : (
+              <Sparkles className="size-4" aria-hidden />
+            )}
           </div>
           <div className="min-w-0 space-y-1">
             <h2 className="text-sm font-semibold text-ink">
-              Finish setting up your self-hosted Digby instance
+              {showClaimPrompt
+                ? 'Claim Administrator & launch the Setup Wizard'
+                : 'Finish setting up your self-hosted Digby instance'}
             </h2>
             <p className="text-xs leading-relaxed text-ink-2">
-              {missingCount === 1
-                ? '1 required capability still needs configuration before chats can answer.'
-                : `${missingCount} required capabilities still need configuration before chats can answer.`}{' '}
-              Run the interactive Setup Wizard to connect your models, auto-assign seats, and verify everything live.
+              {showClaimPrompt
+                ? 'No administrator has been set up on this instance yet. Enter your one-time Setup code from your server logs to unlock Admin access and connect your AI models.'
+                : (
+                  <>
+                    {missingCount === 1
+                      ? '1 required capability still needs configuration before chats can answer.'
+                      : `${missingCount} required capabilities still need configuration before chats can answer.`}{' '}
+                    Run the interactive Setup Wizard to connect your models, auto-assign seats, and verify everything live.
+                  </>
+                )}
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-1.5">
               <Button size="sm" asChild className="h-8 gap-1.5 text-xs">
                 <NextLink href="/setup" data-testid="setup-prompt-launch">
-                  Launch Setup Wizard
+                  {showClaimPrompt ? 'Claim Admin & Set Up' : 'Launch Setup Wizard'}
                   <ArrowRight className="size-3.5" aria-hidden />
                 </NextLink>
               </Button>
