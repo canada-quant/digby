@@ -681,6 +681,34 @@ export function shouldShowFirstRunSetupBanner(
   return (setup.summary.missingRequired?.length ?? 0) > 0;
 }
 
+/**
+ * Show the "Claim administrator & finish setup" home card when a signed-in
+ * non-admin opens a freshly unpacked self-hosted instance that has NO usable
+ * administrator yet.
+ */
+export function shouldShowClaimFirstAdminPrompt(
+  setup: InstanceSetup | null | undefined,
+  dismissed: boolean,
+): boolean {
+  if (dismissed || !setup) return false;
+  if (!setup.instance.selfHosted || setup.viewer.admin) return false;
+  return setup.bootstrap?.hasAdmin === false;
+}
+
+/**
+ * True when a newly authenticated self-host admin (or first user on an
+ * unclaimed self-hosted instance) should be guided straight into `/setup`.
+ */
+export function shouldAutoLaunchSetupWizard(
+  setup: InstanceSetup | null | undefined,
+): boolean {
+  if (!setup?.instance.selfHosted) return false;
+  if (setup.viewer.admin) {
+    return (setup.summary.missingRequired?.length ?? 0) > 0;
+  }
+  return setup.bootstrap?.hasAdmin === false;
+}
+
 /** Primary seats surfaced directly on Step 3 (with specialized seats inside Advanced). */
 export interface WizardSeatCardMeta {
   key: string;

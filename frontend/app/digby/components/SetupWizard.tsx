@@ -239,12 +239,28 @@ export function SetupWizard({
   const [verificationRows, setVerificationRows] = useState<VerificationProbeRow[]>([]);
   const [finalSetup, setFinalSetup] = useState<InstanceSetup | null>(null);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wizardRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
     };
   }, []);
+
+  // Scroll the host scroll container (#main on /setup and /admin) back to the
+  // top whenever the user advances or steps back so tall steps never open
+  // scrolled halfway down.
+  useEffect(() => {
+    if (stepIndex === 0) return;
+    try {
+      const scroller = wizardRootRef.current?.closest('main, [id="main"]');
+      if (scroller && typeof (scroller as HTMLElement).scrollTo === 'function') {
+        (scroller as HTMLElement).scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+      }
+    } catch {
+      // jsdom / non-scrollable test container — safe no-op
+    }
+  }, [stepIndex, reducedMotion]);
 
   // ── Hydrate live server context on mount ───────────────────────────────────
   const hydrateContext = useCallback(async () => {
@@ -929,6 +945,7 @@ export function SetupWizard({
 
   return (
     <div
+      ref={wizardRootRef}
       data-testid="setup-wizard"
       className={cn(
         'w-full rounded-2xl border border-line bg-raised text-ink shadow-sm',
@@ -2181,7 +2198,7 @@ export function SetupWizard({
                   </h3>
                   <p className="mx-auto max-w-lg text-sm text-ink-2">
                     Models are connected, seats are assigned, and your instance passed live verification. You can adjust
-                    anything anytime from <span className="font-medium text-ink">Account → Admin</span>.
+                    anything anytime from the <span className="font-medium text-ink">Admin Console</span>.
                   </p>
                 </div>
 
@@ -2254,7 +2271,7 @@ export function SetupWizard({
                     size="lg"
                     asChild
                   >
-                    <NextLink href="/digby/account?tab=admin" className="gap-2">
+                    <NextLink href="/admin" className="gap-2">
                       <Wrench className="size-4" aria-hidden />
                       Open Admin Console
                     </NextLink>

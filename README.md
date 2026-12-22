@@ -149,16 +149,16 @@ docker run -d --name digby --restart unless-stopped --stop-timeout 60 \
   ghcr.io/canada-quant/digby-lite:latest
 ```
 
-Open **http://localhost:8080** and register (the first account on localhost becomes administrator), then walk through **`/setup`** (or **Account → Admin → Models & endpoints**) to connect your OpenAI-compatible server. See [`docs/DIGBY_LITE.md`](docs/DIGBY_LITE.md) (or run `docker compose -f docker-compose.lite.yml up -d --build` from a clone).
+Open **http://localhost:8080/login?signup=true** and create your account — on localhost the first account automatically becomes Administrator and launches the interactive **`/setup` Setup Wizard** to connect Ollama, LM Studio, vLLM, or any API key in your browser. See [`docs/DIGBY_LITE.md`](docs/DIGBY_LITE.md) (or run `docker compose -f docker-compose.lite.yml up -d`).
 
-### B. Full Stack from Published Images (no clone)
+### B. Full Stack Guided Installer (recommended, no git clone)
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/canada-quant/digby/main/scripts/selfhost/install.sh
 sh install.sh
 ```
 
-`install.sh` downloads the compose file and seeds `.env` from [`selfhost.env.example`](selfhost.env.example) without overwriting an existing `.env` or inventing secrets, then pulls and starts the stack on **http://localhost:8080**. Pin a release with `DIGBY_IMAGE_TAG=<version> sh install.sh`.
+The guided installer generates unique local session/database secrets in `.env` (`chmod 600`, never overwriting an existing `.env`), asks two quick questions (localhost vs. LAN/domain and your admin email), pulls the multi-arch (`amd64` + `arm64`) images, and starts the stack automatically. Open **http://localhost:8080/login?signup=true** and the interactive **`/setup` Setup Wizard** opens right after signup. Pin a release with `DIGBY_IMAGE_TAG=<version> sh install.sh` (or pass `--non-interactive` in CI).
 
 ### C. Full Stack from Source
 
@@ -168,11 +168,11 @@ Prerequisites: Docker with the Compose v2 plugin.
 git clone https://github.com/canada-quant/digby.git
 cd digby
 
-cp selfhost.env.example .env    # configure secrets + your model server/keys
+cp selfhost.env.example .env    # set JWT_SECRET + JWT_REFRESH_SECRET (openssl rand -hex 32)
 docker compose -f docker-compose.selfhost.yml up -d --build
 ```
 
-Database schema migrations run automatically through the one-shot `migrate` service before `backend`, `worker`, and `relay` start.
+Database schema migrations run automatically through the one-shot `migrate` service before `backend`, `worker`, and `relay` start. If you did not set `SELFHOST_ADMIN_EMAIL` in `.env`, Digby prints a one-time **Setup code** in `docker logs digby-backend` — paste it at **`/setup`** after signing up to claim Administrator and launch the Setup Wizard without restarting. Optional bundled local CPU speech-to-text (Parakeet, ~3–4 GB RAM) can be added anytime with `STT_BASE_URL=http://stt:5092/v1 docker compose -f docker-compose.selfhost.yml --profile stt up -d`.
 
 ### D. Kubernetes & Air-Gapped Deployments
 

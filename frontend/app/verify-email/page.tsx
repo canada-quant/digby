@@ -117,7 +117,9 @@ function VerifyEmailInner() {
   }, [t]);
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-background px-5 py-12 text-ink">
+    // h-dvh + internal scroll: globals.css disables body scroll app-wide.
+    <div className="h-dvh overflow-y-auto bg-background text-ink pwa-viewport-fill">
+      <div className="flex min-h-full items-center justify-center px-5 py-12">
       <div className="w-full max-w-md text-center">
         {state.kind === 'verifying' && (
           <div role="status" aria-live="polite">
@@ -193,6 +195,7 @@ function VerifyEmailInner() {
             </div>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

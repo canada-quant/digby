@@ -67,5 +67,13 @@ export const resetPasswordSchema = z.object({
     .pipe(z.string().min(PASSWORD_MIN_LENGTH, PASSWORD_MIN_MESSAGE)),
 });
 
+export const claimFirstAdminSchema = z.object({
+  code: z
+    .string({ error: (iss) => (iss.input === undefined ? 'Setup code is required' : undefined) })
+    .transform(c => c.trim())
+    .pipe(z.string().min(1, 'Setup code is required')),
+});
+
 export type ForgotPasswordBody = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordBody = z.infer<typeof resetPasswordSchema>;
+export type ClaimFirstAdminBody = z.infer<typeof claimFirstAdminSchema>;

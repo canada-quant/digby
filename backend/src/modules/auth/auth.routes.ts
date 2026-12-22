@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import authController from './auth.controller';
-import { authenticate } from '../../middleware/auth';
+import { authenticate, rejectChild } from '../../middleware/auth';
 
 const router = Router();
 
@@ -227,5 +227,33 @@ router.get('/google/status', authController.googleStatus);
  *     tags: [Auth]
  */
 router.get('/google/start', authController.googleStart);
+
+/**
+ * @swagger
+ * /api/auth/claim-first-admin:
+ *   post:
+ *     summary: Claim the first Administrator seat on a self-hosted instance with the one-time startup Setup Code
+ *     description: >
+ *       Self-host only, rate-limited with login/register, and strictly one-time
+ *       while zero usable admins exist. Verifies the 120-bit code logged at
+ *       startup in constant time, promotes the signed-in adult user to ADMIN,
+ *       burns the code, and returns a fresh ADMIN token pair.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *       - cookieAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - code
+ *             properties:
+ *               code:
+ *                 type: string
+ */
+router.post('/claim-first-admin', authenticate, rejectChild, authController.claimFirstAdmin);
 
 export default router;

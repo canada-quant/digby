@@ -13,9 +13,19 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { isDigbyLite } from '../../../lite/edition';
 import { isAdminViewer } from '../view/view-mode';
-import { computeInstanceSetup, redactSetupForViewer, type SeatView } from './instance-setup';
+import { isProdInstance } from './instance-targets';
+import {
+  computeInstanceSetup,
+  redactSetupForViewer,
+  selfhostAdminBootstrapMode,
+  type InstanceBootstrapStatus,
+  type SeatView,
+} from './instance-setup';
+import { SETUP_CLAIM_SETTING_KEY } from './selfhost-setup-claim';
 import { probeTelegramWebhook } from './telegram-webhook-probe';
 
 const PROBE_TIMEOUT_MS = 4_000;
@@ -52,6 +62,28 @@ async function countEnabledEndpoints(): Promise<number | null> {
   return rows.filter((e) => e.enabled !== false).length;
 }
 
+async function loadSelfhostBootstrapStatus(): Promise<InstanceBootstrapStatus | null> {
+  if (isProdInstance()) return null;
+  const adminCount = await prisma.user.count({
+    where: { role: 'ADMIN', isActive: true, deletedAt: null },
+  });
+  const hasAdmin = adminCount > 0;
+  let canClaimWithCode = false;
+  if (!hasAdmin) {
+    const row = await prisma.systemSetting.findUnique({
+      where: { key: SETUP_CLAIM_SETTING_KEY },
+      select: { key: true },
+    });
+    canClaimWithCode = Boolean(row);
+  }
+  return {
+    hasAdmin,
+    canClaimWithCode,
+    mode: selfhostAdminBootstrapMode(),
+    lite: isDigbyLite(),
+  };
+}
+
 export async function getInstanceSetup(req: Request, res: Response, next: NextFunction) {
   try {
     const user = req.user as any;
@@ -59,14 +91,23 @@ export async function getInstanceSetup(req: Request, res: Response, next: NextFu
     // The seat / Docker / registry probes are ADMIN-grade (the viewer projection
     // only ever shows the env-derived booleans): a plain user's chat-page mount
     // must not spawn `docker info` or a registry read on production.
-    const [seats, dockerAvailable, registeredEndpoints, telegramWebhook] = await Promise.all([
+    const [seats, dockerAvailable, registeredEndpoints, telegramWebhook, bootstrap] = await Promise.all([
       admin ? withTimeout(loadSeats(user?.id), PROBE_TIMEOUT_MS, 'seats') : Promise.resolve(null),
       admin ? withTimeout(probeDocker(), PROBE_TIMEOUT_MS, 'docker') : Promise.resolve(null),
       admin ? withTimeout(countEnabledEndpoints(), PROBE_TIMEOUT_MS, 'endpoints') : Promise.resolve(null),
       probeTelegramWebhook(), // cached, non-prod only
+      !isProdInstance() ? withTimeout(loadSelfhostBootstrapStatus(), PROBE_TIMEOUT_MS, 'bootstrap') : Promise.resolve(null),
     ]);
     const setup = computeInstanceSetup(process.env, { seats, dockerAvailable, registeredEndpoints, telegramWebhook });
-    res.json({ success: true, data: { ...(admin ? setup : redactSetupForViewer(setup)), viewer: { admin } } });
+    const payload = admin ? setup : redactSetupForViewer(setup);
+    res.json({
+      success: true,
+      data: {
+        ...payload,
+        ...(bootstrap ? { bootstrap } : {}),
+        viewer: { admin },
+      },
+    });
   } catch (err) {
     next(err);
   }

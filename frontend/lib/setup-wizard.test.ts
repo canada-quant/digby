@@ -7,6 +7,8 @@ import {
   getSetupPreset,
   inferModelFamily,
   SETUP_PRESETS,
+  shouldAutoLaunchSetupWizard,
+  shouldShowClaimFirstAdminPrompt,
   shouldShowFirstRunSetupBanner,
   slugifyEndpointLabel,
   WIZARD_STEPS,
@@ -115,5 +117,25 @@ describe('setup-wizard pure engine', () => {
     expect(shouldShowFirstRunSetupBanner({ ...base, viewer: { admin: false } }, false)).toBe(false);
     expect(shouldShowFirstRunSetupBanner({ ...base, instance: { ...base.instance, selfHosted: false } }, false)).toBe(false);
     expect(shouldShowFirstRunSetupBanner({ ...base, summary: { ready: 10, total: 10, missingRequired: [] } }, false)).toBe(false);
+  });
+
+  it('shows the first-admin claim banner and auto-launches /setup when 0 admins exist on self-host', () => {
+    const unclaimed: InstanceSetup = {
+      instance: { kind: 'selfhost', selfHosted: true, publicUrl: 'http://localhost:8080', cookieSecure: false, nodeEnv: 'production' },
+      summary: { ready: 2, total: 10, missingRequired: ['lead_seat'] },
+      features: [],
+      bootstrap: { hasAdmin: false, canClaimWithCode: true, mode: 'off', lite: false },
+      viewer: { admin: false },
+    };
+    expect(shouldShowClaimFirstAdminPrompt(unclaimed, false)).toBe(true);
+    expect(shouldShowClaimFirstAdminPrompt(unclaimed, true)).toBe(false);
+    expect(shouldShowClaimFirstAdminPrompt({ ...unclaimed, bootstrap: { ...unclaimed.bootstrap!, hasAdmin: true } }, false)).toBe(false);
+    expect(shouldShowClaimFirstAdminPrompt({ ...unclaimed, viewer: { admin: true } }, false)).toBe(false);
+
+    expect(shouldAutoLaunchSetupWizard(unclaimed)).toBe(true);
+    expect(shouldAutoLaunchSetupWizard({ ...unclaimed, bootstrap: { ...unclaimed.bootstrap!, hasAdmin: true } })).toBe(false);
+    expect(shouldAutoLaunchSetupWizard({ ...unclaimed, viewer: { admin: true } })).toBe(true);
+    expect(shouldAutoLaunchSetupWizard({ ...unclaimed, viewer: { admin: true }, summary: { ready: 10, total: 10, missingRequired: [] } })).toBe(false);
+    expect(shouldAutoLaunchSetupWizard({ ...unclaimed, instance: { ...unclaimed.instance, selfHosted: false } })).toBe(false);
   });
 });

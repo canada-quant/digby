@@ -2,24 +2,26 @@
 # install.sh — install Digby on this machine from PUBLISHED images.
 # Phase 1 self-host, todo 9caf3230.
 #
-# This is the no-source-clone path: it writes the two files the stack needs
-# (the published compose file and a .env seeded from the documented example),
-# creates the branding directory, pulls the images, and starts the stack.
-# You never clone this repository.
+# No git clone needed: downloads the published compose file, Caddyfile, and .env
+# template, guides interactive users through 2 quick questions (generating fresh
+# local session/DB secrets on their own machine), pulls images, and starts Digby.
 #
-#   sh install.sh                 # install into ./digby
-#   DIGBY_DIR=/opt/digby sh install.sh
+#   sh install.sh                         # interactive guided setup into ./digby
+#   DIGBY_DIR=/opt/digby sh install.sh    # custom directory
+#   sh install.sh --non-interactive       # CI / headless mode (empty .env, pull only)
+#   sh install.sh --no-start              # configure & pull without running `up -d`
 #
-# WHAT THIS SCRIPT WILL NOT DO
-#   - It never writes a secret for you. `.env` starts with EMPTY placeholders;
-#     the two JWT secrets and one model key are yours to generate, and the
-#     script tells you the exact command for each.
-#   - It never overwrites an existing .env, compose file or branding directory.
-#     Re-running it is safe and idempotent.
-#   - It never touches this machine outside $DIGBY_DIR.
+# SECURITY & IDEMPOTENCY
+#   - Ships ZERO hardcoded credentials. In interactive mode, fresh random secrets
+#     are generated locally with `openssl rand -hex 32` (or /dev/urandom) and
+#     written strictly to a newly created `.env` (chmod 600).
+#   - In non-interactive / CI mode (`CI=true`, no TTY, or `--non-interactive`),
+#     `.env` stays with empty secret placeholders and the stack is not started.
+#   - Never overwrites an existing `.env`, compose file, Caddyfile, or branding/.
+#   - Never touches this machine outside $DIGBY_DIR.
 #
-# POSIX sh on purpose: this runs on a stranger's box where bash may be absent
-# (Alpine, minimal Debian). No bashisms, no arrays, no `local`.
+# POSIX sh on purpose: runs cleanly on macOS, Linux, Alpine, and minimal Debian.
+# No bashisms, no arrays, no `local`.
 
 set -eu
 
@@ -28,47 +30,112 @@ BRANCH="${DIGBY_REF:-main}"
 DIGBY_DIR="${DIGBY_DIR:-./digby}"
 RAW="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
 
+NONINTERACTIVE="${DIGBY_NONINTERACTIVE:-0}"
+NO_START="${DIGBY_NO_START:-0}"
+WITH_STT="${DIGBY_WITH_STT:-0}"
+
+for _arg in "$@"; do
+  case "$_arg" in
+    --non-interactive|--ci) NONINTERACTIVE=1 ;;
+    --no-start) NO_START=1 ;;
+    --with-stt) WITH_STT=1 ;;
+    -h|--help)
+      printf '%s\n' \
+        "Usage: sh install.sh [--non-interactive] [--no-start] [--with-stt]" \
+        "  DIGBY_DIR=./digby         Target install directory" \
+        "  DIGBY_IMAGE_TAG=latest    Pin a specific release tag (e.g. 1.3.2)" \
+        "  --non-interactive         Skip prompts & secret generation (pull only)" \
+        "  --no-start                Configure and pull images without starting" \
+        "  --with-stt                Also start optional local CPU speech-to-text (~3-4 GB RAM)"
+      exit 0
+      ;;
+  esac
+done
+
 say() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# ── preflight ────────────────────────────────────────────────────────────────
-have docker || die "docker is not installed. See https://docs.docker.com/engine/install/"
+# Detect a real human terminal (supports both `sh install.sh` and `curl ... | sh`),
+# while staying strictly non-interactive under CI / GitHub Actions / headless pipes.
+IS_INTERACTIVE=0
+TTY_IN=""
+if [ "$NONINTERACTIVE" != "1" ] && [ -z "${CI:-}" ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
+  if [ -t 0 ]; then
+    IS_INTERACTIVE=1
+  elif [ -r /dev/tty ] && ( : </dev/tty ) 2>/dev/null; then
+    IS_INTERACTIVE=1
+    TTY_IN=/dev/tty
+  fi
+fi
 
-# `docker compose` (v2 plugin) is what this stack is written for. `docker-compose`
-# (v1) understands the same file but not every v2 key, so we refuse it rather
-# than produce a confusing half-working install.
+prompt_read() {
+  _var="$1"
+  _msg="$2"
+  printf '%s' "$_msg"
+  if [ -n "$TTY_IN" ]; then
+    IFS= read -r "$_var" <"$TTY_IN" || eval "$_var=''"
+  else
+    IFS= read -r "$_var" || eval "$_var=''"
+  fi
+}
+
+gen_hex_secret() {
+  if have openssl; then
+    openssl rand -hex 32
+  elif [ -r /dev/urandom ] && have od; then
+    od -An -tx1 -N 32 /dev/urandom | tr -d ' \n'
+  else
+    die "need openssl (or /dev/urandom + od) to generate session secrets"
+  fi
+}
+
+# Atomically set KEY=VALUE in .env using ENVIRON so special chars never break sed/awk.
+set_env_key() {
+  _sk="$1"
+  _sv="$2"
+  _st=$(mktemp "./.digby-env.XXXXXX") || die "could not create temp .env file"
+  DIGBY_K="$_sk" DIGBY_V="$_sv" awk '
+    BEGIN { k = ENVIRON["DIGBY_K"]; v = ENVIRON["DIGBY_V"]; done = 0 }
+    {
+      if (!done && index($0, k "=") == 1) {
+        print k "=" v
+        done = 1
+      } else {
+        print $0
+      }
+    }
+    END {
+      if (!done) print k "=" v
+    }
+  ' .env >"$_st" || { rm -f "$_st"; die "failed updating $_sk in .env"; }
+  chmod 600 "$_st"
+  mv "$_st" .env
+}
+
+get_env_key() {
+  DIGBY_K="$1" awk '
+    BEGIN { k = ENVIRON["DIGBY_K"] }
+    index($0, k "=") == 1 {
+      print substr($0, length(k) + 2)
+      exit
+    }
+  ' .env 2>/dev/null || true
+}
+
+# ── preflight ────────────────────────────────────────────────────────────────
+have docker || die "Docker is not installed. Install Docker Desktop (Mac/Windows) or Docker Engine (Linux): https://docs.docker.com/get-docker/"
+
 if ! docker compose version >/dev/null 2>&1; then
   die "Docker Compose v2 is required (\`docker compose version\` failed).
       If you have the standalone v1 binary, install the compose plugin:
       https://docs.docker.com/compose/install/linux/"
 fi
 
-# `docker compose pull` needs the daemon reachable; a missing group membership
-# is the single most common first-install failure, so name it.
-docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon.
-      Start it, or add your user to the 'docker' group:
+docker info >/dev/null 2>&1 || die "Cannot talk to the Docker daemon.
+      Start Docker Desktop (or run \`sudo systemctl start docker\`), or add your user to the docker group:
         sudo usermod -aG docker \$USER   # then log out and back in"
 
-# Downloading a file needs one of curl/wget; prefer curl.
-#
-# A fetch must never leave a file behind on failure, because the caller guards
-# on `[ -f "$COMPOSE" ]` to stay idempotent — and that guard cannot tell a good
-# file from a poisoned one. Both transports can half-succeed, so BOTH need this:
-#   * an HTTP error — `curl -o` and `wget -qO` open the DESTINATION first, so a
-#     404 leaves a 0-byte file;
-#   * a TRUNCATED transfer — the server closes early, and what was already
-#     written stays on disk (reproduced: curl exits 18 leaving 65536 of a
-#     promised 1048576 bytes).
-# Either way the next run "keeps" the broken file and `docker compose -f
-# <broken>` dies opaquely. So: download to a temp path and rename into place
-# only on success.
-#
-# The temp file is created in the DESTINATION's own directory, so `mv` is an
-# atomic rename — a temp in /tmp would be copy+unlink across filesystems and a
-# reader could see a partial file. The explicit chmod restores the 0644 these
-# files had before (mktemp defaults to 0600); `.env` is separately chmod 600
-# below. `_ft`/`_dir` are deliberately globals: POSIX sh has no `local`.
 if have curl; then
   _get() { curl -fsSL "$1" -o "$2"; }
 elif have wget; then
@@ -76,6 +143,7 @@ elif have wget; then
 else
   die "need either curl or wget to download the install files"
 fi
+
 fetch() {
   _dir=$(dirname "$2")
   _ft=$(mktemp "$_dir/.digby-fetch.XXXXXX") || return 1
@@ -89,11 +157,19 @@ fetch() {
 # ── layout ───────────────────────────────────────────────────────────────────
 mkdir -p "$DIGBY_DIR"
 cd "$DIGBY_DIR"
-say "installing Digby into $(pwd)"
+
+if [ "$IS_INTERACTIVE" = "1" ]; then
+  say ""
+  say "=============================================================="
+  say "  Digby AI — Self-Hosted Guided Installer"
+  say "=============================================================="
+  say "  Install directory: $(pwd)"
+  say ""
+else
+  say "installing Digby into $(pwd)"
+fi
 
 # ── 1. the published compose file ────────────────────────────────────────────
-# A GENERATED file (scripts/selfhost/render-published-compose.mjs in the repo)
-# whose every service pulls an image instead of building one.
 COMPOSE=docker-compose.selfhost.published.yml
 if [ -f "$COMPOSE" ]; then
   say "  keeping existing $COMPOSE"
@@ -103,8 +179,6 @@ else
 fi
 
 # ── 2. Caddyfile ─────────────────────────────────────────────────────────────
-# The reverse proxy's config is a FILE the compose mounts, not something baked
-# into the image, so it has to be present on disk before the stack starts.
 mkdir -p deploy/selfhost
 if [ -f deploy/selfhost/Caddyfile ]; then
   say "  keeping existing deploy/selfhost/Caddyfile"
@@ -115,96 +189,227 @@ else
 fi
 
 # ── 3. .env ──────────────────────────────────────────────────────────────────
-# Seeded from the documented example, which ships EMPTY placeholders only.
-# Never overwritten: an operator's real secrets must survive a re-run.
+ENV_IS_NEW=0
 if [ -f .env ]; then
   say "  keeping existing .env (not overwritten)"
 else
   fetch "${RAW}/selfhost.env.example" .env || die "could not download selfhost.env.example"
-  # The example is documentation-shaped: it is entirely comments plus empty
-  # values, EXCEPT the handful of non-secret defaults the stack needs to boot.
-  # Those are safe to keep as-is; nothing here is a credential.
-  say "  wrote .env from selfhost.env.example"
   chmod 600 .env
+  ENV_IS_NEW=1
+  say "  wrote .env from selfhost.env.example"
 fi
 
-# ── 4. branding directory (mounted read-only into the frontend) ──────────────
-# The compose mounts ./branding; Docker would otherwise create it as root and a
-# later operator drop-in would fail on permissions.
+# ── 4. branding directory ────────────────────────────────────────────────────
 mkdir -p branding
 say "  ensured branding/"
 
-# ── 5. pull ──────────────────────────────────────────────────────────────────
-# ORDERING IS LOAD-BEARING (independent review, 2026-11-06 — this was a blocking
-# defect). `docker compose pull` interpolates the WHOLE project first, and the
-# backend services hard-require the two JWT secrets
-#     JWT_SECRET=${JWT_SECRET:?...}
-# so pulling against the empty .env we just seeded fails with Compose's
-# interpolation error — before the operator has ever been told to set them.
-# The first command a stranger runs must not fail. So: (a) TELL them, then
-# (b) fill those two variables for the pull only.
-#
-# The fill value is BUILT AT RUNTIME and passed via `env`, deliberately: this
-# file must never carry a literal `NAME=<value>` assignment of a secret-shaped
-# variable, because such a literal in a published installer reads as a shipped
-# credential (scripts/selfhost/render-published-compose.test.ts pins that).
-# It is never written to .env — we write no secrets — never starts a container,
-# and `pull` only fetches image layers, so nothing ever sees it.
-say ""
-say "──────────────────────────────────────────────────────────────"
-say " Before the stack can START, two values are yours to set in .env:"
-say ""
-say "   1. The two session secrets — generate each one separately:"
-say "        openssl rand -hex 32"
-say "      JWT_SECRET=<one value>"
-say "      JWT_REFRESH_SECRET=<a DIFFERENT value>"
-say ""
-say "   2. Your model server. The .env ships MODEL_PROFILE=sovereign: every"
-say "      model call stays on servers you run, and hosted model APIs are refused."
-say "        SOVEREIGN_BASE_URL=http://<your-vllm-host>:8000/v1"
-say "        SOVEREIGN_CHAT_MODEL=<the served model id>"
-say "      (Prefer hosted vendors? Set MODEL_PROFILE=hosted and at least one of"
-say "       DEEPSEEK_API_KEY / MOONSHOT_API_KEY / ZAI_API_KEY / DASHSCOPE_API_KEY.)"
-say ""
-say "   Optional: SELFHOST_ADMIN_EMAIL=you@example.com"
-say "   — that account becomes the first ADMIN. Promotion is FAIL-CLOSED by"
-say "     default: leave it blank and NOBODY is auto-promoted (you promote by"
-say "     hand after signing up). To let whoever registers FIRST become admin"
-say "     instead, set SELFHOST_ADMIN_FIRST_SIGNUP=1 (private box only)."
-say ""
-say " Downloading the images does NOT need those values — this next step fills"
-say " them for the pull alone, so it runs fine right now."
-say "──────────────────────────────────────────────────────────────"
+# ── 5. interactive guided configuration (new .env only) ──────────────────────
+CHOSEN_URL=""
+CHOSEN_ADMIN=""
+DOCKER_MEM_BYTES=$(docker info --format '{{.MemTotal}}' 2>/dev/null || printf '0')
+case "$DOCKER_MEM_BYTES" in
+  ''|*[!0-9]*) DOCKER_MEM_BYTES=0 ;;
+esac
+DOCKER_MEM_GB=$((DOCKER_MEM_BYTES / 1073741824))
 
+if [ "$IS_INTERACTIVE" = "1" ] && [ "$ENV_IS_NEW" = "1" ]; then
+  say ""
+  say "Generating unique local session & database secrets for this machine..."
+  _s_jwt=$(gen_hex_secret)
+  _s_ref=$(gen_hex_secret)
+  _s_pg=$(gen_hex_secret | cut -c1-32)
+  set_env_key "JWT_SECRET" "$_s_jwt"
+  set_env_key "JWT_REFRESH_SECRET" "$_s_ref"
+  set_env_key "POSTGRES_PASSWORD" "$_s_pg"
+  _s_jwt="" ; _s_ref="" ; _s_pg=""
+  say "  saved secrets into .env (chmod 600)"
+
+  say ""
+  say "Step 1 of 2 — How will you open Digby?"
+  say "  [1] This computer only — http://localhost:8080 (recommended)"
+  say "  [2] Other devices on my network / custom domain (0.0.0.0)"
+  prompt_read _access_choice "Choose [1/2] (default 1): "
+  case "${_access_choice:-1}" in
+    2)
+      set_env_key "SELFHOST_BIND_ADDR" "0.0.0.0"
+      prompt_read _pub_url "Public URL browsers will use (e.g. http://192.168.1.50:8080 or https://digby.example.com): "
+      _pub_url=$(printf '%s' "${_pub_url:-http://localhost:8080}" | sed 's:/*$::')
+      set_env_key "SELFHOST_PUBLIC_URL" "$_pub_url"
+      case "$_pub_url" in
+        https://*) set_env_key "COOKIE_SECURE" "true" ;;
+        *) set_env_key "COOKIE_SECURE" "false" ;;
+      esac
+      CHOSEN_URL="$_pub_url"
+      _localhost_only=0
+      ;;
+    *)
+      set_env_key "SELFHOST_BIND_ADDR" "127.0.0.1"
+      set_env_key "SELFHOST_PUBLIC_URL" "http://localhost:8080"
+      set_env_key "COOKIE_SECURE" "false"
+      CHOSEN_URL="http://localhost:8080"
+      _localhost_only=1
+      ;;
+  esac
+
+  say ""
+  say "Step 2 of 2 — Administrator account"
+  if [ "$_localhost_only" = "1" ]; then
+    say "  Enter your email so your account becomes Admin automatically on signup."
+    say "  (Or press Enter to make the very first signup on localhost Admin.)"
+    prompt_read _admin_email "Admin email (optional on localhost): "
+  else
+    say "  Enter your email so ONLY your account becomes Admin automatically on signup."
+    say "  (Leave blank to claim Admin with the one-time Setup code from container logs.)"
+    prompt_read _admin_email "Admin email: "
+  fi
+
+  _admin_email=$(printf '%s' "${_admin_email:-}" | tr -d ' \t\r\n')
+  if [ -n "$_admin_email" ]; then
+    set_env_key "SELFHOST_ADMIN_EMAIL" "$_admin_email"
+    set_env_key "SELFHOST_ADMIN_FIRST_SIGNUP" ""
+    CHOSEN_ADMIN="$_admin_email"
+  elif [ "$_localhost_only" = "1" ]; then
+    set_env_key "SELFHOST_ADMIN_EMAIL" ""
+    set_env_key "SELFHOST_ADMIN_FIRST_SIGNUP" "1"
+    CHOSEN_ADMIN="(first account registered on localhost)"
+  else
+    set_env_key "SELFHOST_ADMIN_EMAIL" ""
+    set_env_key "SELFHOST_ADMIN_FIRST_SIGNUP" ""
+    CHOSEN_ADMIN="(claim with one-time Setup code from docker logs)"
+  fi
+
+  if [ "$WITH_STT" != "1" ]; then
+    if [ "$DOCKER_MEM_BYTES" -gt 0 ] && [ "$DOCKER_MEM_BYTES" -lt 4294967296 ]; then
+      say ""
+      say "Note: Docker currently has ~${DOCKER_MEM_GB} GB RAM allocated."
+      say "  Skipping optional local CPU Speech-to-Text (Parakeet needs 4+ GB RAM)."
+      say "  You can connect any ASR server in the Setup Wizard or raise Docker RAM later."
+    else
+      say ""
+      prompt_read _stt_choice "Enable optional bundled local CPU Speech-to-Text (~3-4 GB RAM)? [y/N]: "
+      case "${_stt_choice:-n}" in
+        y|Y|yes|YES) WITH_STT=1 ;;
+      esac
+    fi
+  fi
+
+  if [ "$WITH_STT" = "1" ]; then
+    set_env_key "STT_BASE_URL" "http://stt:5092/v1"
+  fi
+fi
+
+# ── 6. pull images ───────────────────────────────────────────────────────────
 say ""
-say "pulling images (this is the step that needs no source tree)…"
-# WHICH TAG (2026-11-07, todo b05753aa). With DIGBY_IMAGE_TAG unset the compose
-# resolves `:latest`, and since the release path now also writes `latest` that
-# means the NEWEST RELEASE — the behaviour a stranger expects. Say it out loud so
-# nobody has to infer it from the compose default.
 if [ -n "${DIGBY_IMAGE_TAG:-}" ]; then
   IMAGE_TAG_NOTE="$DIGBY_IMAGE_TAG (pinned by you)"
 else
-  IMAGE_TAG_NOTE="latest — the newest release; claim pinning with DIGBY_IMAGE_TAG=<version>"
+  IMAGE_TAG_NOTE="latest — the newest release; pin with DIGBY_IMAGE_TAG=<version>"
 fi
-say "  image tag: ${IMAGE_TAG_NOTE}"
+
+# In non-interactive mode (CI / headless), explain the manual .env steps before pulling.
+if [ "$IS_INTERACTIVE" != "1" ]; then
+  say "──────────────────────────────────────────────────────────────"
+  say " Before the stack can START, set these values in .env:"
+  say ""
+  say "   1. Generate two separate session secrets:"
+  say "        openssl rand -hex 32"
+  say "      Set JWT_SECRET and JWT_REFRESH_SECRET in .env."
+  say ""
+  say "   2. Set SELFHOST_ADMIN_EMAIL=you@example.com (recommended), OR leave it"
+  say "      blank and use the one-time Setup code printed in \`docker logs digby-backend\`."
+  say "      (You can connect Ollama, LM Studio, vLLM, or cloud API keys right inside"
+  say "       the browser /setup wizard — no manual model env vars required.)"
+  say "──────────────────────────────────────────────────────────────"
+  say ""
+fi
+
+say "Pulling Digby images (${IMAGE_TAG_NOTE})..."
 PULL_FILL=$(printf '%s%s' 'pull-only' '-placeholder')
-env "JWT_SECRET=$PULL_FILL" "JWT_REFRESH_SECRET=$PULL_FILL" \
-  docker compose -f "$COMPOSE" pull || die "image pull failed.
+_has_jwt=$(get_env_key "JWT_SECRET")
+_has_ref=$(get_env_key "JWT_REFRESH_SECRET")
+_compose_args="-f $COMPOSE"
+if [ "$WITH_STT" = "1" ]; then
+  _compose_args="$_compose_args --profile stt"
+fi
+
+if [ -n "$_has_jwt" ] && [ -n "$_has_ref" ]; then
+  # shellcheck disable=SC2086
+  docker compose $_compose_args pull || die "image pull failed.
       Check that the release exists: https://github.com/${REPO}/pkgs/container/digby-backend
       and that DIGBY_IMAGE_TAG (if you set it) names a real published tag."
+else
+  # shellcheck disable=SC2086
+  env "JWT_SECRET=$PULL_FILL" "JWT_REFRESH_SECRET=$PULL_FILL" \
+    docker compose $_compose_args pull || die "image pull failed.
+      Check that the release exists: https://github.com/${REPO}/pkgs/container/digby-backend
+      and that DIGBY_IMAGE_TAG (if you set it) names a real published tag."
+fi
 
-# ── 6. what the operator still has to do ────────────────────────────────────
+# ── 7. start & wait for health (interactive mode) ────────────────────────────
+if [ "$IS_INTERACTIVE" = "1" ] && [ "$NO_START" != "1" ]; then
+  _has_jwt=$(get_env_key "JWT_SECRET")
+  _has_ref=$(get_env_key "JWT_REFRESH_SECRET")
+  if [ -n "$_has_jwt" ] && [ -n "$_has_ref" ]; then
+    say ""
+    say "Starting Digby..."
+    # shellcheck disable=SC2086
+    docker compose $_compose_args up -d || die "docker compose up -d failed — check the error above."
+
+    _port=$(get_env_key "SELFHOST_PORT")
+    _port="${_port:-8080}"
+    _final_url="${CHOSEN_URL:-$(get_env_key "SELFHOST_PUBLIC_URL")}"
+    _final_url="${_final_url:-http://localhost:${_port}}"
+
+    printf 'Waiting for Digby to become ready at http://127.0.0.1:%s/api/health ' "$_port"
+    _ready=0
+    _i=0
+    while [ "$_i" -lt 45 ]; do
+      if have curl && curl -fsS "http://127.0.0.1:${_port}/api/health" >/dev/null 2>&1; then
+        _ready=1
+        break
+      elif have wget && wget -qO- "http://127.0.0.1:${_port}/api/health" >/dev/null 2>&1; then
+        _ready=1
+        break
+      fi
+      printf '.'
+      sleep 2
+      _i=$((_i + 1))
+    done
+    say ""
+
+    say ""
+    say "=============================================================="
+    if [ "$_ready" = "1" ]; then
+      say "  Digby is running and healthy!"
+    else
+      say "  Digby containers started (still warming up — give it ~30s)."
+    fi
+    say "--------------------------------------------------------------"
+    say "  Open:   ${_final_url}/login?signup=true"
+    if [ -n "$CHOSEN_ADMIN" ]; then
+      say "  Admin:  ${CHOSEN_ADMIN}"
+    fi
+    say ""
+    say "  Create your account and the interactive Setup Wizard will open"
+    say "  automatically to connect Ollama, LM Studio, vLLM, or any API key."
+    say ""
+    say "  Useful commands (from $(pwd)):"
+    say "    Status:  docker compose -f $COMPOSE ps"
+    say "    Logs:    docker compose -f $COMPOSE logs -f backend"
+    say "    Stop:    docker compose -f $COMPOSE down"
+    say "=============================================================="
+    exit 0
+  fi
+fi
+
+# ── 8. non-interactive / manual-start summary ────────────────────────────────
 say ""
 say "──────────────────────────────────────────────────────────────"
-say " Images pulled. Now set the values from the list above in .env, then start:"
+say " Images pulled. Next:"
 say ""
 say "   cd $(pwd) && docker compose -f $COMPOSE up -d"
-say "   open http://localhost:8080"
+say "   open http://localhost:8080/login?signup=true"
 say ""
-say " If you skip the secrets, \`up -d\` stops with Compose's own error naming"
-say " JWT_SECRET — by design: this script never writes a secret for you."
-say ""
-say " Full operator guide (every credential, branding, TLS, backups):"
+say " Full operator guide (TLS, integrations, backups, upgrades):"
 say "   https://github.com/${REPO}/blob/${BRANCH}/docs/SELF_HOST.md"
 say "──────────────────────────────────────────────────────────────"

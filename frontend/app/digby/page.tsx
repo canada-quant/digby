@@ -80,6 +80,7 @@ import {
   ArrowUp,
   LayoutTemplate,
   NotebookPen,
+  Sparkles,
 } from 'lucide-react';
 import { authApi } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
@@ -4515,6 +4516,11 @@ export default function DigbyPage() {
                               {pendingOwnerDecisions.length}
                             </span>
                           )}
+                        </DropdownMenuItem>
+                      ) : instanceSetup?.instance.selfHosted && instanceSetup?.bootstrap?.hasAdmin === false ? (
+                        <DropdownMenuItem onClick={() => router.push('/setup')}>
+                          <Sparkles className="size-4 mr-2 text-brand-accent" strokeWidth={1.75} />
+                          <span className="flex-1">Finish setup</span>
                         </DropdownMenuItem>
                       ) : (
                         <DropdownMenuItem onClick={() => router.push('/management')}>

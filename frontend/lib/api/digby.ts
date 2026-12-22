@@ -3077,10 +3077,18 @@ export interface InstanceSetupFeature {
   note?: string;
 }
 
+export interface InstanceBootstrapStatus {
+  hasAdmin: boolean;
+  canClaimWithCode: boolean;
+  mode: 'configured-email' | 'first-signup' | 'off';
+  lite: boolean;
+}
+
 export interface InstanceSetup {
   instance: { kind: string; selfHosted: boolean; publicUrl: string | null; cookieSecure: boolean; nodeEnv: string };
   summary: { ready: number; total: number; missingRequired: string[] };
   features: InstanceSetupFeature[];
+  bootstrap?: InstanceBootstrapStatus;
   viewer: { admin: boolean };
 }
 
