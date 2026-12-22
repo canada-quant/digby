@@ -10,7 +10,8 @@ A real native Mac app: a lightweight **WKWebView** desktop client + built-in **z
    - Click **Install & Start Digby** (or **Update Digby & Enable 1-Click Updates** if an older install already exists in `~/digby`).
    - Downloads the published compose stack, generates unique local secrets via `SecRandomCopyBytes` (`.env` `chmod 600`), registers the macOS `launchd` update watchers (`ai.digby.deploy-watch` & `ai.digby.update`), pulls the multi-arch Apple Silicon / Intel images, waits for `/api/health`, and opens Digby straight inside the native app window.
 3. Anytime later, use **Server → Local Server & Installer… (`⌥⌘L`)**, **Server → Update Local Digby Now…**, or click **Update now** inside **Admin → Framework**.
-4. **Desktop app self-updates:** **Digby → Check for Updates…** checks both your server's `/desktop-latest.json` and the latest `canada-quant/digby` GitHub Release for newer `.dmg` builds.
+4. **Web UI ↔ Mac App interoperability:** Your browser and `Digby.app` talk to the exact same local or remote server, chats, models, and `/setup` wizard. Starting from the browser Web UI, click **Open in Mac App** (`digby://connect?server=<your-origin>`) in `/setup` or **Account → Integrations → Your Mac** to connect `Digby.app` to your instance in one click.
+5. **Desktop app self-updates:** **Digby → Check for Updates…** checks the latest `canada-quant/digby` GitHub Release (and self-hosted `<origin>/desktop-latest.json` when hosted on the same domain) for newer `.dmg` builds.
 
 Distribution is **direct download** (a signed + notarized `Digby.dmg` attached to GitHub Releases or served from your host). This is **not** an App Store build — see `../../agents/macos/pkg/README.md` notes; the App Store rejects pure web-wrappers and forbids the iMessage agent's Full Disk Access. Direct download avoids all of that.
 

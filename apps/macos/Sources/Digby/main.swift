@@ -114,6 +114,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         return true
     }
 
+    // ── Custom URL scheme handoff (digby://connect?server=... & digby://manage) ──
+    // Lets a user in Chrome/Safari on any self-hosted Web UI click "Open in Mac App"
+    // to hand their exact server origin directly to Digby.app. Always confirms with
+    // the user before switching servers so a stray link can never hijack the origin.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            handleDeepLink(url)
+        }
+    }
+
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme?.lowercased() == "digby" else { return }
+        let host = (url.host ?? "").lowercased()
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if host == "manage" || host == "setup" || host == "update" {
+            openSelfHostSetup(focusUpdate: host == "update")
+            return
+        }
+        if host == "connect" {
+            guard let rawServer = comps?.queryItems?.first(where: { $0.name == "server" })?.value,
+                  let normalized = DigbyServerConfig.normalizeOrigin(rawServer) else {
+                openSelfHostSetup(focusUpdate: false)
+                return
+            }
+            let targetOrigin = normalized.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            // Already pointing at this exact server — just bring the window forward.
+            if DigbyServerConfig.shared.hasConfiguredServer && DigbyServerConfig.shared.originString == targetOrigin {
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Connect Digby to this server?"
+            alert.informativeText = "Open your self-hosted Digby instance at \(targetOrigin) inside Digby for Mac?"
+            alert.addButton(withTitle: "Connect")
+            alert.addButton(withTitle: "Cancel")
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            if DigbyServerConfig.shared.setServerOrigin(targetOrigin) {
+                setupWindowController?.closeWindow()
+                window.makeKeyAndOrderFront(nil)
+                webView.load(URLRequest(url: DigbyServerConfig.shared.homeURL))
+            }
+        }
+    }
+
     // ── First-launch: move into /Applications ──────────────────────────────────
     // Copies Digby.app to /Applications, relaunches from there, ejects the DMG if we
     // came from one, and quits this copy. Returns true when it's taking over launch.
@@ -552,11 +598,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     // ── Lightweight self-update check ──────────────────────────────────────────
-    // Checks <origin>/desktop-latest.json first, then falls back to GitHub Releases
-    // (canada-quant/digby) so self-hosted users on localhost always receive native
-    // macOS app updates without hosting desktop-latest.json themselves.
+    // Self-hosted instances check GitHub Releases (canada-quant/digby) first so a
+    // bundled template desktop-latest.json pointing at digby.ai never hijacks a
+    // self-hosted user's update feed. Cloud/default origin checks <origin>/desktop-latest.json
+    // first, with GitHub Releases as fallback.
+    private func fetchGitHubDesktopRelease(completion: @escaping ((version: String, url: String)?) -> Void) {
+        var req = URLRequest(url: SelfHostManager.releasesApiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Digby-macOS/\(appVersion())", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: req) { ghData, _, _ in
+            guard let ghData = ghData,
+                  let json = try? JSONSerialization.jsonObject(with: ghData) as? [String: Any],
+                  let rawTag = json["tag_name"] as? String else {
+                completion(nil)
+                return
+            }
+            let cleanVer = rawTag.hasPrefix("v") ? String(rawTag.dropFirst()) : rawTag
+            let assets = (json["assets"] as? [[String: Any]]) ?? []
+            let dmgAsset = assets.first { asset in
+                let name = (asset["name"] as? String ?? "").lowercased()
+                return name.hasSuffix(".dmg") && name.contains("digby")
+            }
+            if let url = dmgAsset?["browser_download_url"] as? String, !url.isEmpty {
+                completion((version: cleanVer, url: url))
+            } else {
+                completion(nil)
+            }
+        }.resume()
+    }
+
     private func fetchLatestDesktopRelease(completion: @escaping ((version: String, url: String)?) -> Void) {
-        URLSession.shared.dataTask(with: updateFeedURL) { data, _, _ in
+        let isCustomSelfHost = DigbyServerConfig.shared.originString != DigbyServerConfig.defaultOriginString
+        if isCustomSelfHost {
+            fetchGitHubDesktopRelease { ghRelease in
+                if let ghRelease = ghRelease {
+                    completion(ghRelease)
+                    return
+                }
+                // Fallback: allow a self-hoster's own <origin>/desktop-latest.json ONLY if it
+                // serves a DMG from the same host (never redirecting a self-hoster to digby.ai).
+                URLSession.shared.dataTask(with: updateFeedURL) { data, _, _ in
+                    if let data = data,
+                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let latest = json["version"] as? String,
+                       let dmg = json["url"] as? String,
+                       let dmgURL = URL(string: dmg),
+                       let dmgHost = dmgURL.host,
+                       DigbyServerConfig.shared.isAppHost(dmgHost),
+                       !latest.isEmpty {
+                        completion((version: latest, url: dmg))
+                    } else {
+                        completion(nil)
+                    }
+                }.resume()
+            }
+            return
+        }
+
+        URLSession.shared.dataTask(with: updateFeedURL) { [weak self] data, _, _ in
             if let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let latest = json["version"] as? String,
@@ -565,28 +664,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 completion((version: latest, url: dmg))
                 return
             }
-            var req = URLRequest(url: SelfHostManager.releasesApiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("Digby-macOS/\(appVersion())", forHTTPHeaderField: "User-Agent")
-            URLSession.shared.dataTask(with: req) { ghData, _, _ in
-                guard let ghData = ghData,
-                      let json = try? JSONSerialization.jsonObject(with: ghData) as? [String: Any],
-                      let rawTag = json["tag_name"] as? String else {
-                    completion(nil)
-                    return
-                }
-                let cleanVer = rawTag.hasPrefix("v") ? String(rawTag.dropFirst()) : rawTag
-                let assets = (json["assets"] as? [[String: Any]]) ?? []
-                let dmgAsset = assets.first { asset in
-                    let name = (asset["name"] as? String ?? "").lowercased()
-                    return name.hasSuffix(".dmg") && name.contains("digby")
-                }
-                if let url = dmgAsset?["browser_download_url"] as? String, !url.isEmpty {
-                    completion((version: cleanVer, url: url))
-                } else {
-                    completion(nil)
-                }
-            }.resume()
+            self?.fetchGitHubDesktopRelease(completion: completion)
         }.resume()
     }
 
