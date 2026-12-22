@@ -36,7 +36,7 @@
 import { statSync } from 'fs';
 import { basename } from 'path';
 import { checkAccess } from './chatdb';
-import { preflightPermissions, probeScreenRecording, lastCaptureTruth, shouldProbeScreenRecording, probeInputMonitoring } from './computer';
+import { preflightPermissions, lastCaptureTruth, probeInputMonitoring } from './computer';
 
 /**
  * The name macOS TCC lists for this helper — the executable's basename
@@ -255,6 +255,31 @@ export function bundleReplaced(): boolean {
 // ── Status assembly ───────────────────────────────────────────────────────────
 
 /**
+ * Pure Screen Recording status resolver for the passive background poll
+ * (supersedes 30787bc4's 6 h backoff re-probe).
+ *
+ * macOS TCC binds kTCCServiceScreenCapture per running process: toggling
+ * Screen Recording ON in System Settings never heals an already-running
+ * process until it is quit & relaunched. Re-probing `screencapture` inside a
+ * denied process can therefore NEVER observe a newly granted toggle and only
+ * spams the native "would like to record this computer's screen and audio"
+ * modal every few hours forever.
+ *
+ * - truth === true  → true  (a real capture succeeded in this process)
+ * - truth === false → false (a real capture failed/convicted; never re-probe
+ *                            on the passive poll — wait for relaunch or an
+ *                            explicit computer_use screenshot)
+ * - truth === null  → preflightScreen (non-requesting CGPreflightScreenCaptureAccess
+ *                                      before any capture has run this process)
+ */
+export function resolveScreenRecordingStatus(
+  truth: boolean | null,
+  preflightScreen: boolean,
+): boolean {
+  return truth === null ? preflightScreen : truth;
+}
+
+/**
  * Fresh Accessibility + Screen Recording check — the SAME JXA preflight action
  * the computer-use guard runs (uncached; callers own the caching policy).
  * Inherits the guard's fail-open posture: the JXA preflight reports true when
@@ -264,33 +289,25 @@ export async function preflightMacPermissions(): Promise<{ ax: boolean; sr: bool
   const p = await preflightPermissions();
   // v0.6.3: Screen Recording ground truth beats the fail-open preflight (macOS
   // 26 cannot see it and reads "granted" — computer.ts lastCaptureTruth).
-  // 30787bc4 (2026-10-24): the OLD re-probe here — `await probeScreenRecording()`
-  // while the last capture was denied — fired a REAL `screencapture` on every
-  // status TTL. From a self-updated binary whose TCC grant was orphaned that
-  // capture RE-RAISED the native "DigbyAgent would like to record this
-  // computer's screen and audio" dialog, so the owner got a system modal every
-  // ~15-25 s that no toggle could dismiss (the visible toggle belongs to the
-  // STALE entry for the old binary). The status poll must NEVER drive a
-  // requesting API: the truth comes from (a) a real capture that already
-  // happened — onboarding fired one, and every computer_use screenshot feeds
-  // noteCaptureResult (a SUCCESS latches truth=true and this branch never
-  // runs again this process) — and (b) the probe RATE-LIMITED by
-  // shouldProbeScreenRecording() (computer.ts: exponential backoff 5min →
-  // 6h, advanced at the probe's single choke point). First-launch onboarding
-  // and computer-use commands remain the only prompt-armed paths.
-  const truth = lastCaptureTruth();
-  let sr: boolean;
-  if (truth === true) sr = true;
-  else if (truth === null) sr = p.screen;
-  else sr = shouldProbeScreenRecording() ? await probeScreenRecording() : false;
+  // 30787bc4 (2026-10-24) originally throttled the denied-branch re-probe to a
+  // 5 min → 6 h backoff ladder, which still fired `screencapture` every 6 h
+  // forever on any Mac whose Screen Recording grant was missing or orphaned.
+  // The status poll must NEVER call probeScreenRecording() / screencapture —
+  // macOS TCC binds Screen Recording per process so a passive re-probe inside
+  // a denied process can never self-heal and only spams the native consent
+  // modal ~4×/day forever. Return the latched truth directly; first-launch
+  // onboarding (once per binary + version) and explicit computer_use screenshot
+  // commands remain the only prompt-armed paths.
+  const sr = resolveScreenRecordingStatus(lastCaptureTruth(), p.screen);
   return { ax: p.accessibility, sr };
 }
 
 /** How long a preflight/FDA probe stays fresh. osascript + a sqlite open are
  *  too heavy to run on EVERY poll (polls are sub-second during active computer
- *  use); 15s caps them at ~4 checks/minute. The Screen Recording PROBE inside
- *  this TTL is separately backoff-gated (30787bc4 — see
- *  shouldProbeScreenRecording): the TTL alone was the re-prompt loop. */
+ *  use); 15s caps them at ~4 checks/minute. Screen Recording inside this TTL
+ *  is strictly NON-REQUESTING (30787bc4 tightened): it reads only the
+ *  capture-truth latch + CGPreflightScreenCaptureAccess and NEVER invokes
+ *  probeScreenRecording() / screencapture on the status poll path. */
 const STATUS_TTL_MS = 15_000;
 
 interface CachedProbe {

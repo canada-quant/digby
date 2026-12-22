@@ -823,87 +823,34 @@ export function isAutomationDenialText(msg: string | null | undefined): boolean 
   return /system events|apple\s?events?|not authorized to send/i.test(msg);
 }
 
-// ── Probe backoff (ticket 30787bc4, 2026-10-24) ──────────────────────────────
-// The incident: the 0.9.4→0.9.6 self-update swapped the DigbyAgent binary
-// (a new inode); macOS TCC grants attach to the exact file, so the new
-// binary's screen-capture requests were UN-granted while System Settings
-// still showed the old entry's toggle ON. The status poll then re-probed
-// with a REAL `screencapture` every 15 s TTL — each probe re-RAISED the
-// native "DigbyAgent would like to record this computer's screen and audio"
-// dialog, so the owner got a system modal roughly every minute that no
-// toggle could dismiss (the visible toggle belongs to the STALE entry for
-// the old binary). A consent REQUEST is not a status check: the status poll
-// may only read state (the JXA preflight, the latched truth), and the probe
-// — the only capture on that path — must clear a hard exponential backoff
-// first. First-launch onboarding (once per binary) and computer_use commands
-// (user-armed, one dialog per task at most) stay the prompt-bearing paths.
-
-/** Backoff ladder for the throwaway Screen Recording probe: 5 min, 20 min,
- *  80 min, then 6 h. A missing grant surfaces at most ~4 dialogs in the
- *  first ~105 minutes and ~4/day steady-state instead of ~60/hour. */
-export const SR_PROBE_BACKOFF_MS: readonly number[] = [
-  5 * 60_000,
-  20 * 60_000,
-  80 * 60_000,
-  6 * 60 * 60_000,
-];
-
-let srArmedAt: number | null = null;
-let srArmedCount = 0;
+// ── Throwaway Screen Recording probe (onboarding-only; 30787bc4 tightened) ───
+// History:
+//   - Pre-0.9.8: permissions.ts preflightMacPermissions() called
+//     probeScreenRecording() on every 15 s status TTL while denied, popping the
+//     native macOS modal roughly every minute from a TCC-orphaned binary.
+//   - 0.9.8 (30787bc4): throttled the status-poll re-probe to a 5 min → 6 h
+//     backoff ladder — which STILL popped the native modal every 6 hours forever
+//     on any Mac whose Screen Recording grant was missing or orphaned.
+//   - Permanent fix: macOS TCC binds kTCCServiceScreenCapture per process
+//     (toggling System Settings ON never grants an already-running process
+//     without a relaunch), so a passive status-poll re-probe can NEVER
+//     self-heal. The status poll now NEVER calls probeScreenRecording() at all —
+//     it returns lastCaptureTruth() directly (permissions.ts
+//     resolveScreenRecordingStatus). First-launch onboarding (once per binary +
+//     version, index.ts) and explicit computer_use screenshot commands remain
+//     the only prompt-armed paths.
 
 /**
- * Stamp that a prompt-armed capture fired NOW — probeScreenRecording calls
- * this at its top, the single choke point every armed throwaway capture goes
- * through (onboarding's first ask included). Pushing the window out on the
- * ATTEMPT rather than the verdict is what closes the incident's worst case:
- * a dialog the owner dismisses or ignores makes screencapture fail with an
- * UNCLASSIFIED error — no denial latches — and the pre-fix code re-armed
- * 15 s later anyway.
- */
-function armSrProbe(now: number = Date.now()): void {
-  srArmedAt = now;
-  srArmedCount++;
-}
-
-/** Test seam: reset the probe ladder state. */
-export function resetSrProbeBackoff(): void {
-  srArmedAt = null;
-  srArmedCount = 0;
-}
-
-/**
- * Pure (exported for the Linux-CI suite): may the STATUS poll fire the
- * throwaway capture NOW? True while no armed capture has happened yet this
- * process (the fresh-install path — the first probe IS the native prompt);
- * after one, only once the current backoff step has fully elapsed. The
- * armed state itself is stamped by probeScreenRecording (the choke point),
- * so onboarding's prompt is never echoed by a status probe 15 s later.
- */
-export function shouldProbeScreenRecording(
-  now: number = Date.now(),
-  armedAt: number | null = srArmedAt,
-  armedCount: number = srArmedCount,
-): boolean {
-  if (armedAt === null) return true;
-  const idx = Math.min(armedCount - 1, SR_PROBE_BACKOFF_MS.length - 1);
-  const wait = SR_PROBE_BACKOFF_MS[Math.max(idx, 0)];
-  return now - armedAt >= wait;
-}
-
-/**
- * One throwaway capture to a temp file (deleted immediately). Two jobs:
- *   - the native Screen Recording PROMPT: CGRequestScreenCaptureAccess is not
- *     bridged to JXA, but the first `screencapture` from a never-asked
- *     responsible process (this helper) raises the same system prompt
- *     ("DigbyAgent would like to record this computer's screen and audio");
- *   - the ground-truth PROBE — but ONLY when the 30787bc4 backoff ladder
- *     allows it (the status poll asks through shouldProbeScreenRecording;
- *     onboarding and computer_use commands are user-armed and may always
- *     fire, feeding the ladder via armSrProbe so their prompt is never
- *     echoed 15 s later). Resolves true iff the capture succeeded.
+ * One throwaway capture to a temp file (deleted immediately).
+ *
+ * Used strictly by first-launch onboarding (index.ts, once per binary +
+ * version) because CGRequestScreenCaptureAccess is not bridged to JXA and the
+ * first `screencapture` from a never-asked responsible process raises the
+ * native Screen Recording prompt while establishing captureTruth. NEVER call
+ * this from the passive status poll (permissions.ts preflightMacPermissions).
+ * Resolves true iff the capture succeeded.
  */
 export async function probeScreenRecording(): Promise<boolean> {
-  armSrProbe(); // 30787bc4: every armed throwaway capture advances the backoff ladder
   const tmp = join(tmpdir(), `digby-sr-probe-${process.pid}-${Date.now()}.png`);
   try {
     await runFile('screencapture', ['-x', '-t', 'png', tmp], 20000);
