@@ -156,7 +156,7 @@ const startServer = async () => {
     // the per-session Redis delivery lock).
     startFirstPromptRecoverySweeper();
 
-    // Web-process memory high-water watch: sample process.memoryUsage() every
+    // Web-process memory high-water watch: sample Node RSS / V8 memory every
     // 15 s and write ONE memory_high_water loop_metrics row per NEW peak >=
     // 1.2 GiB (+200 MB step) with heap/external/arrayBuffers/cgroup-anon
     // breakdown. Kill switch PRODUCT_WATCH_DISABLED=1; quiet processes write nothing.

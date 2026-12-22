@@ -56,7 +56,7 @@ const nav: NamespaceTranslation<typeof en> = {
   sharedFolderMenu: 'Options du dossier partagé',
   theProjectOwner: 'le propriétaire du projet',
   leaveProject: 'Quitter le projet',
-  leaveProjectTitle: 'Quitter {name} ?',
+  leaveProjectTitle: 'Quitter {name}\u00A0?',
   leaveProjectDescription: 'Vous perdrez l’accès à ce dossier et à ses discussions. Le propriétaire pourra vous inviter de nouveau.',
   leaveProjectConfirm: 'Quitter le projet',
   leftProject: 'Vous avez quitté {name}',
