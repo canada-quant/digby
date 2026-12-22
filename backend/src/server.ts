@@ -156,6 +156,14 @@ const startServer = async () => {
     // the per-session Redis delivery lock).
     startFirstPromptRecoverySweeper();
 
+    // Web-process memory high-water watch: sample process.memoryUsage() every
+    // 15 s and write ONE memory_high_water loop_metrics row per NEW peak >=
+    // 1.2 GiB (+200 MB step) with heap/external/arrayBuffers/cgroup-anon
+    // breakdown. Kill switch PRODUCT_WATCH_DISABLED=1; quiet processes write nothing.
+    import('./modules/digby/platform/memory-high-water-watch')
+      .then((m) => m.startMemoryHighWaterWatch())
+      .catch((err) => logger.warn(`memory high-water watch did not start: ${err?.message || err}`));
+
     // Digby Edge (Phase 3): if this instance is paired TO a cloud (a cloud_link
     // row with state='linked'), hold the outbound WSS tunnel to the cloud's
     // relay so the cloud can proxy requests down here. No-op when unpaired or

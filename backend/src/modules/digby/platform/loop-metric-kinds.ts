@@ -1923,6 +1923,11 @@ export const LOOP_METRIC_KINDS = {
   STALE_WORK_HYGIENE: 'stale_work_hygiene',
   REGISTRATION_ATTEMPT: 'registration_attempt',
   REGISTRATION_BLOCKED: 'registration_blocked',
+  /** Web-process RSS crossed a NEW high-water at or above 1.2 GiB
+   *  (platform/memory-high-water-watch.ts). value = rss MB, unit 'MB';
+   *  meta carries rssMb/heapTotalMb/heapUsedMb/externalMb/arrayBuffersMb/anonMb/uptimeMin/activeRuns.
+   *  Sampled every 15 s; writes only on a NEW peak >=200 MB above last report. */
+  MEMORY_HIGH_WATER: 'memory_high_water',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

@@ -1017,6 +1017,9 @@ export default function DigbyPage() {
   // ── Projects state ────────────────────────────────────────────────────────
   const [ownedProjects, setOwnedProjects] = useState<Project[]>([]);
   const [sharedProjects, setSharedProjects] = useState<SharedProject[]>([]);
+  const [leavingSharedProject, setLeavingSharedProject] = useState<SharedProject | null>(null);
+  const [leavingSharedProjectBusy, setLeavingSharedProjectBusy] = useState(false);
+  const [hidingSharedProjectId, setHidingSharedProjectId] = useState<string | null>(null);
   // Expanded folders in the sidebar tree — persisted so the tree survives reloads.
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => {
     if (typeof window === 'undefined') return new Set();
@@ -1753,6 +1756,39 @@ export default function DigbyPage() {
     dropDeletedChatFromView(chatId);
     refreshFolderLists(); // the folder's count badge must drop with the row
   }, [dropDeletedChatFromView, refreshFolderLists]);
+
+  const leaveSharedProject = useCallback(async (project: SharedProject) => {
+    if (!user?.id) return;
+    setLeavingSharedProjectBusy(true);
+    try {
+      await projectsApi.removeMember(project.id, user.id);
+      const droppedIds = chatsRef.current.filter((c) => c.projectId === project.id).map((c) => c.id);
+      setChats((prev) => prev.filter((c) => c.projectId !== project.id));
+      for (const id of droppedIds) dropDeletedChatFromView(id);
+      setSharedProjects((prev) => prev.filter((p) => p.id !== project.id));
+      setLeavingSharedProject(null);
+      toast.success(tNav('leftProject', { name: project.name }));
+      refreshFolderLists();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || tNav('leaveProjectFailed'));
+    } finally {
+      setLeavingSharedProjectBusy(false);
+    }
+  }, [user?.id, dropDeletedChatFromView, refreshFolderLists, tNav]);
+
+  const hideSharedProject = useCallback(async (project: SharedProject) => {
+    setHidingSharedProjectId(project.id);
+    try {
+      await projectsApi.archive(project.id);
+      setSharedProjects((prev) => prev.filter((p) => p.id !== project.id));
+      toast.success(tNav('hiddenFromSidebar'));
+      refreshFolderLists();
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || tNav('hideFolderFailed'));
+    } finally {
+      setHidingSharedProjectId(null);
+    }
+  }, [refreshFolderLists, tNav]);
 
   const { refresh: refreshChatChanges } = usePolling(
     async (signal) => {
@@ -3491,6 +3527,44 @@ export default function DigbyPage() {
               The Fleet sidebar entry point was removed (2026-08-11, PR #195);
               the Fleet Supervisor coding chat handles the fleet. */}
           <div className="flex items-center gap-0 md:opacity-0 md:group-hover/proj:opacity-100 transition-opacity" onClick={e => e.stopPropagation()}>
+            {node.isSharedFolder && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="p-1.5 md:p-1 rounded-md hover:bg-active text-ink-3 hover:text-ink transition-all flex-shrink-0"
+                    title={tNav('sharedFolderMenu')}
+                    aria-label={tNav('sharedFolderMenu')}
+                    data-shared-folder-menu
+                  >
+                    <MoreVertical className="size-3.5" strokeWidth={1.75} />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-44">
+                  <DropdownMenuItem
+                    disabled={hidingSharedProjectId === node.id}
+                    onClick={() => {
+                      const proj = sharedProjects.find((p) => p.id === node.id);
+                      if (proj) void hideSharedProject(proj);
+                    }}
+                  >
+                    <Archive className="size-3.5 mr-2" />
+                    {tNav('hideFromSidebar')}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onClick={() => {
+                      const proj = sharedProjects.find((p) => p.id === node.id);
+                      if (proj) setLeavingSharedProject(proj);
+                    }}
+                  >
+                    <LogOut className="size-3.5 mr-2" />
+                    {tNav('leaveProject')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             <button
               onClick={() => router.push(`/projects/${node.id}`)}
               className="p-1.5 md:p-1 rounded-md hover:bg-active text-ink-3 hover:text-ink transition-all flex-shrink-0"
@@ -5363,6 +5437,32 @@ export default function DigbyPage() {
           )}
         </footer>
       )}
+
+      {/* ── Leave Shared Folder Confirmation ── */}
+      <AlertDialog open={!!leavingSharedProject} onOpenChange={(open) => { if (!open && !leavingSharedProjectBusy) setLeavingSharedProject(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{tNav('leaveProjectTitle', { name: leavingSharedProject?.name ?? '' })}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {tNav('leaveProjectDescription')}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={leavingSharedProjectBusy}>{tCommon('cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={leavingSharedProjectBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                if (leavingSharedProject) void leaveSharedProject(leavingSharedProject);
+              }}
+              className="bg-destructive hover:bg-destructive/90"
+            >
+              {leavingSharedProjectBusy ? <Loader2 className="size-3.5 animate-spin mr-1" /> : null}
+              {tNav('leaveProjectConfirm')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* ── Delete Chat Confirmation ── */}
       <AlertDialog open={!!deletingChatId} onOpenChange={(open) => !open && setDeletingChatId(null)}>

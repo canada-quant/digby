@@ -226,7 +226,17 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       if (!projectId || typeof args?.archived !== 'boolean') return out({ ok: false, tool: name, reason: 'invalid', message: 'projectId and archived (boolean) are required.' });
       try {
         const r = await platform.archiveProject({ userId, projectId, archived: args.archived });
-        return out({ ok: true, tool: name, ids: { projectId }, archived: r.archived, message: r.archived ? `Project ${short(projectId)} archived — its subtree leaves the default lists; archive_project {archived:false} restores it.` : `Project ${short(projectId)} restored.` });
+        const member = r.scope === 'member';
+        return out({
+          ok: true,
+          tool: name,
+          ids: { projectId },
+          archived: r.archived,
+          scope: r.scope,
+          message: member
+            ? (r.archived ? `Shared folder ${short(projectId)} hidden from YOUR sidebar only — the owner and other members still see it; archive_project {archived:false} restores it.` : `Shared folder ${short(projectId)} restored to your sidebar.`)
+            : (r.archived ? `Project ${short(projectId)} archived — its subtree leaves the default lists; archive_project {archived:false} restores it.` : `Project ${short(projectId)} restored.`),
+        });
       } catch (err: any) {
         const status = Number(err?.statusCode ?? err?.status ?? 0);
         return out({ ok: false, tool: name, ids: { projectId }, reason: status === 404 ? 'not_found' : status === 409 ? 'busy' : status === 400 ? 'refused' : 'error', message: String(err?.message || err) });

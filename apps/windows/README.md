@@ -55,7 +55,7 @@ Two scripts are injected via `AddScriptToExecuteOnDocumentCreatedAsync` (the
 WebView2 equivalent of the macOS `WKUserScript` at `documentStart`):
 
 ```js
-window.__digbyDesktop = { version: "1.0.0", platform: "windows", canSetupIMessage: true };
+window.__digbyDesktop = { version: "1.0.0", platform: "windows", canSetupIMessage: true, canOpenExternal: true };
 
 window.webkit = window.webkit || { messageHandlers: { digby: {
   postMessage: (msg) => window.chrome.webview.postMessage(msg)
@@ -83,6 +83,7 @@ string `type`; anything else is **silently ignored** (parity with macOS).
 | `setupIMessage` | `{ pairingCode?: string, apiBase?: string }` | spawns the **bundled agent** (`Path.Combine(AppContext.BaseDirectory, "agent")`) with `DIGBY_PAIR_CODE` + `DIGBY_API_URL` env, hidden window, stdout/stderr → `%LOCALAPPDATA%\Digby\agent.log` | writes `~/Library/LaunchAgents/ai.digby.imessage-agent.plist` + `launchctl bootstrap` |
 | `disconnectIMessage` | *(none)* | accepted, logged no-op | `launchctl bootout` + delete plist |
 | `voice` | `{ event, phase?, reason? }` | accepted, ignored | routes to `VoiceMode.swift` |
+| `openExternal` | `{ url }` (http/https only) | opens the URL in the OS default browser (Google OAuth handoff — Google blocks embedded webviews) | macOS `openExternal` lives under the `sidebar` handler |
 | *(anything else)* | any | silently ignored | silently ignored |
 
 The web sends `setupIMessage` when the user submits the one-click setup form

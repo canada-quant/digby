@@ -28,7 +28,7 @@ const mockPrisma: any = {
   userFeatureRequest: { findMany: jest.fn(async () => []) },
   chatCodingState: { findFirst: jest.fn(), findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn(), deleteMany: jest.fn(), count: jest.fn() },
   agentRun: { findMany: jest.fn(), findFirst: jest.fn() },
-  projectMember: { findUnique: jest.fn(), findMany: jest.fn() },
+  projectMember: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
   userPreferences: { findUnique: jest.fn() },
   // Kid guards (User Space §4c): sendChatMessage's satellite branch + router
   // gate and convertChatToCoding read the sender's isChild here.
@@ -1289,7 +1289,7 @@ describe('archiveProject', () => {
     mockPrisma.crossModelProject.findMany.mockResolvedValue([]); // no descendants
     mockPrisma.crossModelProject.update.mockResolvedValue({});
     const r = await platform.archiveProject({ userId: OWNER, projectId: 'proj-1' });
-    expect(r).toEqual({ id: 'proj-1', archived: true });
+    expect(r).toEqual({ id: 'proj-1', archived: true, scope: 'owner' });
     expect(mockPrisma.crossModelProject.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'proj-1' }, data: { archivedAt: expect.any(Date) } }),
     );
@@ -1304,7 +1304,7 @@ describe('archiveProject', () => {
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJ_ROW });
     mockPrisma.crossModelProject.update.mockResolvedValue({});
     const r = await platform.archiveProject({ userId: OWNER, projectId: 'proj-1', archived: false });
-    expect(r).toEqual({ id: 'proj-1', archived: false });
+    expect(r).toEqual({ id: 'proj-1', archived: false, scope: 'owner' });
     expect(mockPrisma.crossModelProject.update).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 'proj-1' }, data: { archivedAt: null } }),
     );
@@ -1341,10 +1341,36 @@ describe('archiveProject', () => {
       .rejects.toMatchObject({ statusCode: 400 });
   });
 
-  it('is owner-only — a member/stranger gets 404 (matches deleteProject)', async () => {
+  it('a non-member stranger still gets 404 (owner-only archive / member-only hide)', async () => {
     mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJ_ROW });
+    mockPrisma.projectMember.findUnique.mockResolvedValue(null);
     await expect(platform.archiveProject({ userId: STRANGER, projectId: 'proj-1' }))
       .rejects.toMatchObject({ statusCode: 404 });
+    expect(mockPrisma.projectMember.update).not.toHaveBeenCalled();
+  });
+
+  it('a member archives FOR THEMSELVES — stamps member.hiddenAt, leaves the project row untouched', async () => {
+    mockPrisma.crossModelProject.findUnique.mockResolvedValue({ ...PROJ_ROW });
+    mockPrisma.projectMember.findUnique.mockResolvedValue({ id: 'pm-1' });
+    mockPrisma.projectMember.update.mockResolvedValue({});
+    const r = await platform.archiveProject({ userId: STRANGER, projectId: 'proj-1', archived: true });
+    expect(r).toEqual({ id: 'proj-1', archived: true, scope: 'member' });
+    expect(mockPrisma.projectMember.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { projectId_userId: { projectId: 'proj-1', userId: STRANGER } },
+        data: { hiddenAt: expect.any(Date) },
+      }),
+    );
+    expect(mockPrisma.crossModelProject.update).not.toHaveBeenCalled();
+
+    const restored = await platform.archiveProject({ userId: STRANGER, projectId: 'proj-1', archived: false });
+    expect(restored).toEqual({ id: 'proj-1', archived: false, scope: 'member' });
+    expect(mockPrisma.projectMember.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { projectId_userId: { projectId: 'proj-1', userId: STRANGER } },
+        data: { hiddenAt: null },
+      }),
+    );
   });
 });
 

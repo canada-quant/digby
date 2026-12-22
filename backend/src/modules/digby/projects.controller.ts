@@ -327,6 +327,7 @@ export async function getProject(req: Request, res: Response) {
       workspaceAt: project.workspaceAt,
       archivedAt: project.archivedAt, // archive state — direct loads keep working; the UI offers Restore
       role: result.role,
+      memberHidden: members.some((m) => m.userId === userId && (m as any).hiddenAt != null),
       crossProjectMemory: projectSettings.crossProjectMemory,
       codingModel: projectSettings.codingModel ?? null,
       // Gmail auto-ingest (ticket 99145890) — the settings tab's toggle reads
@@ -574,12 +575,18 @@ export async function removeProjectMember(req: Request, res: Response) {
     if (project.userId !== userId && memberId !== userId) {
       return res.status(403).json({ error: 'Only project owner can remove other members' });
     }
+    if (memberId === project.userId) {
+      return res.status(400).json({ error: 'The project owner cannot be removed' });
+    }
 
-    await prisma.projectMember.delete({
-      where: { projectId_userId: { projectId: id, userId: memberId } },
+    const removed = await prisma.projectMember.deleteMany({
+      where: { projectId: id, userId: memberId },
     });
+    if (removed.count === 0) {
+      return res.status(404).json({ error: 'Not a member of this project' });
+    }
 
-    res.json({ success: true });
+    res.json({ success: true, left: memberId === userId });
   } catch (err) {
     logger.error('removeProjectMember error:', err);
     res.status(500).json({ error: 'Failed to remove member' });

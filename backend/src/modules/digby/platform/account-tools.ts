@@ -640,7 +640,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       const [
         googleRow, googleCountRaw, githubRow, xRow, xeroRow, plaidRow, slackRow, asanaRow,
         telegramRow, tgSvc, agent, imessageSvc, schedules, shellCredNames, projectCount, docProjects,
-        memoryFacts, canvasCount, watchedRows, quota, chat, coding,
+        memoryFacts, canvasCount, watchedRows, quota, chat, coding, googleOAuthLastError,
       ] = await Promise.all([
         p.googleOAuthToken.findFirst({ where: { userId }, select: { email: true, label: true } }).catch(nul),
         p.googleOAuthToken.count({ where: { userId } }).catch(() => 0),
@@ -679,6 +679,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         // one place the user/model can SEE and therefore clear it).
         p.crossModelChat.findFirst({ where: { id: ctx.sessionId, userId }, select: { id: true, title: true, projectId: true, mode: true, isSupervisor: true, systemPrompt: true } }).catch(nul),
         p.chatCodingState.findUnique({ where: { id: ctx.sessionId }, select: { id: true } }).catch(nul),
+        import('../google/google-oauth-health').then((m) => m.getLastGoogleOAuthError(userId)).catch(nul),
       ]);
       const googleCount = typeof googleCountRaw === 'number' ? googleCountRaw : 0;
       // cu-diag 2026-09-25 fix #6: the computer-use BUSY state per paired
@@ -728,7 +729,12 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
         : [];
       const overview = {
         integrations: {
-          google: { connected: !!googleRow, accounts: googleRow ? Math.max(1, googleCount) : 0, label: googleRow?.label ?? googleRow?.email ?? null },
+          google: {
+            connected: !!googleRow,
+            accounts: googleRow ? Math.max(1, googleCount) : 0,
+            label: googleRow?.label ?? googleRow?.email ?? null,
+            ...(googleOAuthLastError ? { lastOAuthError: googleOAuthLastError } : {}),
+          },
           github: { connected: !!githubRow, username: githubRow?.username ?? null, repoScope: githubRow ? Array.isArray(githubRow.scopes) && githubRow.scopes.includes('repo') : null },
           x: { connected: !!xRow, screenName: xRow?.screenName ?? null },
           xero: { connected: !!xeroRow, orgName: xeroRow?.orgName ?? null },
