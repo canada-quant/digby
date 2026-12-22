@@ -253,6 +253,20 @@ export async function createSchedule(input: CreateScheduleInput): Promise<Create
   }
   if (input.kind !== 'once' && input.kind !== 'recurring') return { ok: false, error: "kind must be 'once' or 'recurring'" };
 
+  // Threat-scan enforcement: a prompt the schedule threat scanner blocks is
+  // REFUSED outright — threat patterns (prompt injection, secret reads,
+  // curl/wget exfiltration, SSH/sudoers backdoor, invisible Unicode) must
+  // never reach a stored schedule. Non-threat findings (cap_handoff) stay
+  // observe-only warnings below.
+  const lint = lintSchedulePrompt(prompt, input.promptSetBy);
+  if (lint?.blocked) {
+    logger.warn(`coding schedule: arm refused — prompt blocked by schedule threat scan (${lint.threatId ?? 'threat'}; chat ${input.sessionId.slice(0, 8)}, by ${input.promptSetBy ?? 'unspecified'})`);
+    return {
+      ok: false,
+      error: `${lint.notice} No schedule was created — rewrite the prompt without the flagged content (scheduled prompts must not contain injection or secret-exfiltration payloads) and call again.`,
+    };
+  }
+
   // ARCHIVED-TARGET-RETIRE (b, 2026-10-20): an archived chat never takes a
   // machine wake (autonomy loop #13), so a schedule armed on it would only be
   // refused at every firing — refuse the ARM with the actionable next step.
@@ -503,8 +517,8 @@ export async function createSchedule(input: CreateScheduleInput): Promise<Create
   const driftWarning = clockDriftWarningFor(input.kind, interval, now);
   // wake-cadence-4 (observe-only prompt lint): a machine-authored prompt that
   // carries a cap-driven successor/hand-off clause gets a notice on the tool
-  // result + one loop_metrics row — never a refusal.
-  const lint = lintSchedulePrompt(prompt, input.promptSetBy);
+  // result + one loop_metrics row — never a refusal. Threat findings were
+  // refused above; only non-blocked findings reach this point.
   if (lint) {
     recordLoopMetric({ kind: LOOP_METRIC_KINDS.SCHEDULE_PROMPT_LINT, sessionId: input.sessionId, meta: { rule: lint.rule, seam: 'create', kind: input.kind } });
   }
@@ -1239,6 +1253,16 @@ export async function updateScheduleForUser(
   if (updates.prompt !== undefined) {
     const prompt = updates.prompt.trim();
     if (!prompt) return { ok: false, error: 'Prompt cannot be empty.' };
+    // Threat-scan enforcement: a prompt rewrite the schedule threat scanner
+    // blocks is REFUSED — nothing written.
+    const promptThreat = lintSchedulePrompt(prompt, updates.promptSetBy);
+    if (promptThreat?.blocked) {
+      logger.warn(`coding schedule: prompt update refused — blocked by schedule threat scan (${promptThreat.threatId ?? 'threat'}; schedule ${row.id.slice(0, 8)}, by ${updates.promptSetBy ?? 'unspecified'})`);
+      return {
+        ok: false,
+        error: `${promptThreat.notice} Nothing was updated — rewrite the prompt without the flagged content (scheduled prompts must not contain injection or secret-exfiltration payloads) and call again.`,
+      };
+    }
     data.prompt = prompt;
     // A prompt rewrite re-stamps authorship (an interval-only tweak keeps it).
     if (updates.promptSetBy) data.promptSetBy = updates.promptSetBy;

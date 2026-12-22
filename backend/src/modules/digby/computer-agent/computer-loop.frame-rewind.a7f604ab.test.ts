@@ -134,9 +134,13 @@ const newestFrameCaption = (n: number): string => {
   for (let i = input.length - 1; i >= 0; i--) {
     const content = input[i]?.content;
     if (!Array.isArray(content)) continue;
-    if (!content.some((c: any) => c?.type === "input_image")) continue;
     const text = content.find((c: any) => c?.type === "input_text")?.text;
-    if (typeof text === "string") return text;
+    if (typeof text !== "string") continue;
+    // Wave 3D: an identical frame is deduped in the model input — the caption
+    // still arrives as a text placeholder (with the dedup note) and NO
+    // input_image part. Both shapes are the frame caption the model reads.
+    const hasImage = content.some((c: any) => c?.type === "input_image");
+    if (hasImage || /^(?:Screenshot after|STALE FRAME)/.test(text)) return text;
   }
   return "";
 };

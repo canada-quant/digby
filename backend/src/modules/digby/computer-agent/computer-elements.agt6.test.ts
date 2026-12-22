@@ -169,7 +169,7 @@ describe("macOS — labelled AX elements reach the model", () => {
     expect(sent).not.toBe(shot.screenshotBase64);
     expect(Buffer.from(sent, "base64").subarray(0, 2).toString("hex")).toBe("ffd8");
     // …tools + doctrine ride along…
-    expect(toolNames(0)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "wait", "click_element", "press", "set_value"]);
+    expect(toolNames(0)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "run_steps", "wait", "click_element", "press", "set_value"]);
     expect(req.instructions).toContain("LABELLED ELEMENTS");
     // …and the user sees why element actions are available.
     expect((input.sendEvent as jest.Mock).mock.calls).toContainEqual(["progress", { message: shot.axStatus }]);
@@ -277,7 +277,7 @@ describe("macOS — labelled AX elements reach the model", () => {
     expect(second).toContain(EARLIER_ELEMENT_LIST_PLACEHOLDER);
     expect(toolNames(1)).toContain("click_element");
     // Third call: the frame had no elements → no list, no element tools.
-    expect(toolNames(2)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "wait"]);
+    expect(toolNames(2)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "run_steps", "wait"]);
     expect(mockSnaps[2].instructions).not.toContain("LABELLED ELEMENTS");
   });
 });
@@ -347,7 +347,7 @@ describe("graceful degradation + observe-only", () => {
     mockVisionChat.mockResolvedValueOnce(done());
     const input = baseInput();
     await runComputerAgentSession(input);
-    expect(toolNames(0)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "wait"]);
+    expect(toolNames(0)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "run_steps", "wait"]);
     const first = mockSnaps[0].input[0];
     expect(first.content.map((c: any) => c.type)).toEqual(["input_text", "input_image"]);
     expect(first.content[1].image_url).toBe(`data:image/jpeg;base64,${shot.screenshotBase64}`);

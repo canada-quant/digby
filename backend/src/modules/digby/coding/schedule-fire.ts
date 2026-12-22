@@ -24,7 +24,7 @@ import {
 import { blockStreakStateLine, type BlockStreakBackoff } from './block-escalation';
 import { appendInfraBlockerNotice } from './infra-blockers.service';
 import { appendBatchTrainNotice } from './batch-train.service';
-import { defaultScheduleNotepad } from './schedule-resilience';
+import { defaultScheduleNotepad, frameDeltaDiffForPrompt } from './schedule-resilience';
 // Supervisor OFF switch (owner 2026-09-26): a firing on a switched-off
 // supervisor chat is skipped at the sweeper (before triage / caps) and
 // refused by fireScheduleTarget as the backstop for every other caller.
@@ -628,8 +628,15 @@ export async function fireScheduleTarget(s: {
 
   // ── Delta-gate unified diff snippet (when present) & per-schedule KV notepad ──
   // renderNotepadSection returns "" when empty → zero prompt-cache drift.
+  // The snippet is derived from an untrusted remote https body: scan it before
+  // embedding, frame a clean one as untrusted data, and omit a blocked one for
+  // a short safe notice (the firing proceeds).
   if (s.deltaDiffSnippet) {
-    prompt = `${prompt}\n\n${s.deltaDiffSnippet}`;
+    const framedDelta = frameDeltaDiffForPrompt(s.deltaDiffSnippet);
+    if (framedDelta.text) prompt = `${prompt}\n\n${framedDelta.text}`;
+    if (framedDelta.omitted) {
+      logger.warn(`coding schedule: ${s.id} delta-gate snippet omitted from firing prompt — matched threat rule '${framedDelta.threatId ?? 'threat'}'`);
+    }
   }
   if (origin === 'schedule') {
     const notepadSection = await defaultScheduleNotepad.renderNotepadSection(s.id);

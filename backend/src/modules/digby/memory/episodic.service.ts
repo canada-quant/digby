@@ -1011,7 +1011,7 @@ export async function buildEpisodicBlock(
       for (const u of unified.slice(0, MAX_EPISODES)) {
         const when = new Date(u.createdAt).toISOString().split('T')[0];
         const safeTitle = redactRecallText(u.title || "Untitled");
-        const safeContent = redactRecallText(u.content || "").replace(/s+/g, " ").trim();
+        const safeContent = redactRecallText(u.content || "").replace(/\s+/g, " ").trim();
         const snippet = safeContent.substring(0, SNIPPET_MAX_CHARS);
         lines.push(`• (${when}) "${safeTitle}" — ${snippet}${safeContent.length > SNIPPET_MAX_CHARS ? "…" : ""}`);
       }
@@ -1019,7 +1019,7 @@ export async function buildEpisodicBlock(
         const when = new Date(h.createdAt).toISOString().split('T')[0];
         const who = h.role === 'user' ? 'User' : 'Digby';
         const safeTitle = redactRecallText(h.chatTitle || "Untitled");
-        const safeContent = redactRecallText(h.content || "").replace(/s+/g, " ").trim();
+        const safeContent = redactRecallText(h.content || "").replace(/\s+/g, " ").trim();
         const snippet = safeContent.substring(0, SNIPPET_MAX_CHARS);
         lines.push(`• (${when}, chat "${safeTitle}") ${who}: "${snippet}${safeContent.length > SNIPPET_MAX_CHARS ? "…" : ""}"`);
       }

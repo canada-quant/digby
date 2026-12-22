@@ -448,7 +448,7 @@ describe('digby acp — Wave 3D full-spec lifecycle, diffs, elicitation, images 
 
       ed.send({ id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } } } });
       const initRes = await ed.waitFor((m) => m.id === 1);
-      expect(initRes.result.agentCapabilities.promptCapabilities.image).toBe(true);
+      expect(initRes.result.agentCapabilities.promptCapabilities).toEqual({ image: false, audio: false, embeddedContext: true });
       expect(initRes.result.agentCapabilities.sessionCapabilities).toMatchObject({ list: {}, resume: {}, fork: {}, close: {} });
 
       ed.send({ id: 2, method: 'session/new', params: { cwd: root } });

@@ -40,19 +40,23 @@ jest.mock('./channels/slack', () => ({
 import prismaDefault from '../../../config/database';
 import redisDefault from '../../../config/redis';
 import {
+  DEAD_TARGET_SKIP_WINDOW_MS,
   DeadTargetRegistry,
   classifyDeadDeliveryError,
   clearDeadTarget,
   executeInboundSlashCommand,
   formatMuteRemaining,
+  getDeadTarget,
   getHomeTarget,
   isChannelMuted,
   isDeadTarget,
+  listDeadTargets,
   markDeadTarget,
   parseInboundSlashCommand,
   parseMuteDuration,
   resetDeadTargetRegistryForTests,
 } from './slash-commands';
+import { storePut } from '../memory/context-store';
 import { processInbound } from './inbound-pipeline';
 import { deliverInboundReplyForRun } from './inbound-reply';
 import { mintPairCode } from './pairing';
@@ -286,5 +290,170 @@ describe('DeadTargetRegistry', () => {
 
     clearDeadTarget('slack', 'C_DEAD_1');
     expect(isDeadTarget('slack', 'C_DEAD_1')).toBe(false);
+  });
+
+  it('expires and purges stale marks after the skip window so a dead target is probed, not blackholed', () => {
+    const reg = new DeadTargetRegistry();
+    const t0 = 1_700_000_000_000;
+    expect(reg.markDeadTarget('telegram', '12345', '403 bot was blocked by the user', 'forbidden', t0)).toBe(true);
+
+    // Fresh within the window -> sends stay skipped.
+    expect(reg.isDeadTarget('telegram', '12345', t0)).toBe(true);
+    expect(reg.isDeadTarget('telegram', '12345', t0 + DEAD_TARGET_SKIP_WINDOW_MS - 1)).toBe(true);
+    expect(reg.getDeadTarget('telegram', '12345', t0 + DEAD_TARGET_SKIP_WINDOW_MS - 1)?.markedAt).toBe(t0);
+    expect(reg.list(t0 + DEAD_TARGET_SKIP_WINDOW_MS - 1)).toHaveLength(1);
+
+    // At the window boundary the mark expires and is purged -> the next reply probes a real send.
+    expect(reg.isDeadTarget('telegram', '12345', t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toBe(false);
+    expect(reg.getDeadTarget('telegram', '12345', t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toBeNull();
+    expect(reg.list(t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toHaveLength(0);
+
+    // A failed probe re-marks it with a fresh window.
+    expect(reg.markDeadTarget('telegram', '12345', '403 bot was blocked by the user', 'forbidden', t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toBe(true);
+    expect(reg.isDeadTarget('telegram', '12345', t0 + DEAD_TARGET_SKIP_WINDOW_MS + 1)).toBe(true);
+  });
+
+  it('purgeExpired drops only marks past their window', () => {
+    const reg = new DeadTargetRegistry();
+    const t0 = 2_000_000;
+    reg.markDeadTarget('slack', 'C_OLD', 'channel_not_found', 'not_found', t0);
+    reg.markDeadTarget('slack', 'C_NEW', 'channel_not_found', 'not_found', t0 + DEAD_TARGET_SKIP_WINDOW_MS);
+    expect(reg.purgeExpired(t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toBe(1);
+    expect(reg.list(t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toEqual([expect.objectContaining({ targetId: 'C_NEW' })]);
+    expect(reg.isDeadTarget('slack', 'C_NEW', t0 + DEAD_TARGET_SKIP_WINDOW_MS)).toBe(true);
+  });
+
+  it('hydrate ignores persisted marks whose skip window already expired', async () => {
+    const now = Date.now();
+    await storePut(['system', 'inbound-dead-targets'], 'registry', {
+      entries: {
+        'slack:C_STALE': { platform: 'slack', targetId: 'C_STALE', kind: 'not_found', reason: 'channel_not_found', markedAt: now - DEAD_TARGET_SKIP_WINDOW_MS - 1 },
+        'slack:C_FRESH': { platform: 'slack', targetId: 'C_FRESH', kind: 'not_found', reason: 'channel_not_found', markedAt: now },
+      },
+    });
+    const reg = new DeadTargetRegistry();
+    await reg.hydrate();
+    expect(reg.isDeadTarget('slack', 'C_STALE', now)).toBe(false);
+    expect(reg.isDeadTarget('slack', 'C_FRESH', now)).toBe(true);
+  });
+
+  it('after the skip window expires deliverInboundReplyForRun probes the send and a success clears the dead record', async () => {
+    const target: ReplyTarget = { channel: 'slack', teamId: 'T1', channelId: 'C_DEAD_PROBE_OK', threadTs: '', isDm: true };
+    const id = '11111111-2222-3333-4444-666666666661';
+    await prisma.crossModelChat.create({ data: { id: 'c-probe-ok', userId: 'u-probe-ok', ghostMode: false } });
+    await prisma.inboundMessage.create({
+      data: { id, channel: 'slack', providerMessageId: 'p-probe-ok', userId: 'u-probe-ok', chatId: 'c-probe-ok', status: 'queued', receivedAt: new Date(), replyTarget: target },
+    });
+
+    const t0 = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(t0);
+    try {
+      markDeadTarget('slack', 'C_DEAD_PROBE_OK', 'channel_not_found', 'not_found');
+      expect(isDeadTarget('slack', 'C_DEAD_PROBE_OK')).toBe(true);
+
+      // Still inside the window -> skipped (anti-spam preserved).
+      nowSpy.mockReturnValue(t0 + DEAD_TARGET_SKIP_WINDOW_MS - 1);
+      mockSlackPost.mockClear();
+      const skippedId = '11111111-2222-3333-4444-666666666660';
+      await prisma.inboundMessage.create({
+        data: { id: skippedId, channel: 'slack', providerMessageId: 'p-probe-ok-0', userId: 'u-probe-ok', chatId: 'c-probe-ok', status: 'queued', receivedAt: new Date(), replyTarget: target },
+      });
+      const skipped = await deliverInboundReplyForRun({ chatId: 'c-probe-ok', userId: 'u-probe-ok', message: `[INBOUND ref=${skippedId}] hi`, finalText: 'Skip me' });
+      expect(skipped).toBe('failed');
+      expect(mockSlackPost).not.toHaveBeenCalled();
+
+      // Window expired -> a real send is attempted; success clears the dead record.
+      nowSpy.mockReturnValue(t0 + DEAD_TARGET_SKIP_WINDOW_MS);
+      const outcome = await deliverInboundReplyForRun({
+        chatId: 'c-probe-ok',
+        userId: 'u-probe-ok',
+        message: `[INBOUND ref=${id}] hello again`,
+        finalText: 'Recovered reply',
+      });
+      expect(outcome).toBe('sent');
+      expect(mockSlackPost).toHaveBeenCalledWith({ channelId: 'C_DEAD_PROBE_OK', threadTs: undefined }, 'Recovered reply');
+      expect(prisma.inboundMessage.rows.find((r: any) => r.id === id)).toMatchObject({ status: 'replied' });
+      expect(isDeadTarget('slack', 'C_DEAD_PROBE_OK')).toBe(false);
+      expect(listDeadTargets()).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('after the skip window expires a failed probe re-marks the target and re-arms the skip', async () => {
+    const target: ReplyTarget = { channel: 'slack', teamId: 'T1', channelId: 'C_DEAD_PROBE_FAIL', threadTs: '', isDm: true };
+    const id1 = '11111111-2222-3333-4444-666666666662';
+    const id2 = '11111111-2222-3333-4444-666666666663';
+    await prisma.crossModelChat.create({ data: { id: 'c-probe-fail', userId: 'u-probe-fail', ghostMode: false } });
+    await prisma.inboundMessage.create({
+      data: { id: id1, channel: 'slack', providerMessageId: 'p-probe-fail-1', userId: 'u-probe-fail', chatId: 'c-probe-fail', status: 'queued', receivedAt: new Date(), replyTarget: target },
+    });
+
+    const t0 = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(t0);
+    try {
+      markDeadTarget('slack', 'C_DEAD_PROBE_FAIL', 'channel_not_found', 'not_found');
+      const tProbe = t0 + DEAD_TARGET_SKIP_WINDOW_MS + 1;
+      nowSpy.mockReturnValue(tProbe);
+      mockSlackPost.mockRejectedValueOnce(new Error('channel_not_found'));
+      const outcome = await deliverInboundReplyForRun({
+        chatId: 'c-probe-fail',
+        userId: 'u-probe-fail',
+        message: `[INBOUND ref=${id1}] hello again`,
+        finalText: 'Still dead',
+      });
+      expect(outcome).toBe('failed');
+      expect(mockSlackPost).toHaveBeenCalledTimes(1);
+      // The dead-classified failure re-marks the target with a fresh window.
+      expect(isDeadTarget('slack', 'C_DEAD_PROBE_FAIL')).toBe(true);
+      expect(getDeadTarget('slack', 'C_DEAD_PROBE_FAIL')?.markedAt).toBe(tProbe);
+
+      // The very next reply inside the fresh window skips again (no hammering).
+      await prisma.inboundMessage.create({
+        data: { id: id2, channel: 'slack', providerMessageId: 'p-probe-fail-2', userId: 'u-probe-fail', chatId: 'c-probe-fail', status: 'queued', receivedAt: new Date(), replyTarget: target },
+      });
+      mockSlackPost.mockClear();
+      nowSpy.mockReturnValue(tProbe + 1_000);
+      const skipped = await deliverInboundReplyForRun({
+        chatId: 'c-probe-fail',
+        userId: 'u-probe-fail',
+        message: `[INBOUND ref=${id2}] hello yet again`,
+        finalText: 'Should be skipped',
+      });
+      expect(skipped).toBe('failed');
+      expect(mockSlackPost).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('after the skip window expires a failed (false-returning) probe re-marks the target fresh', async () => {
+    const target: ReplyTarget = { channel: 'slack', teamId: 'T1', channelId: 'C_DEAD_PROBE_FALSE', threadTs: '', isDm: true };
+    const id = '11111111-2222-3333-4444-666666666664';
+    await prisma.crossModelChat.create({ data: { id: 'c-probe-false', userId: 'u-probe-false', ghostMode: false } });
+    await prisma.inboundMessage.create({
+      data: { id, channel: 'slack', providerMessageId: 'p-probe-false-1', userId: 'u-probe-false', chatId: 'c-probe-false', status: 'queued', receivedAt: new Date(), replyTarget: target },
+    });
+
+    const t0 = 1_800_000_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(t0);
+    try {
+      markDeadTarget('slack', 'C_DEAD_PROBE_FALSE', 'channel_not_found', 'not_found');
+      const tProbe = t0 + DEAD_TARGET_SKIP_WINDOW_MS + 1;
+      nowSpy.mockReturnValue(tProbe);
+      mockSlackPost.mockResolvedValueOnce(false);
+      const outcome = await deliverInboundReplyForRun({
+        chatId: 'c-probe-false',
+        userId: 'u-probe-false',
+        message: `[INBOUND ref=${id}] hello again`,
+        finalText: 'Still dead (soft failure)',
+      });
+      expect(outcome).toBe('failed');
+      expect(mockSlackPost).toHaveBeenCalledTimes(1);
+      expect(isDeadTarget('slack', 'C_DEAD_PROBE_FALSE')).toBe(true);
+      expect(getDeadTarget('slack', 'C_DEAD_PROBE_FALSE')?.markedAt).toBe(tProbe);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

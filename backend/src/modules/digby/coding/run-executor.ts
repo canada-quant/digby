@@ -3363,6 +3363,9 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
             status: agentResult.modelErrorStatus,
             kind: agentResult.modelErrorKind,
             runId: claimed.id,
+            // Provider error text can carry a Retry-After quota window hint —
+            // without it the schedule quota hold never fires.
+            errorMessage: agentResult.modelErrorMessage,
           }).catch(() => {});
         } else if (finalStatus === 'completed') {
           await resetScheduleProviderFail(firedScheduleId).catch(() => {});

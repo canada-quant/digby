@@ -305,6 +305,15 @@ async function resolveModelPick(pick: string, userId: string): Promise<string | 
 
 // ── DeadTargetRegistry ───────────────────────────────────────────────────────
 
+/**
+ * Bounded skip window for a dead-target mark. While a mark is fresh
+ * (`nowMs - markedAt < DEAD_TARGET_SKIP_WINDOW_MS`) outbound replies skip the
+ * send so a permanently dead channel is not hammered on every reply. Once the
+ * window expires the mark is purged and the next reply probes a real send:
+ * success clears the record, a dead-classified failure re-marks it fresh.
+ */
+export const DEAD_TARGET_SKIP_WINDOW_MS = 30 * 60_000; // 30 minutes
+
 export type DeadDeliveryErrorKind = 'forbidden' | 'not_found' | 'deactivated';
 
 export interface DeadTargetRecord {
@@ -375,6 +384,38 @@ export class DeadTargetRegistry {
   private readonly dead = new Map<string, DeadTargetRecord>();
   private hydrated = false;
 
+  /** A mark only suppresses sends while it is fresh; stale marks must not blackhole a target. */
+  private isFresh(rec: DeadTargetRecord, nowMs: number): boolean {
+    const markedAt = Number(rec.markedAt);
+    if (!Number.isFinite(markedAt)) return false; // unstamped legacy mark: treat as expired (probe)
+    return nowMs - markedAt < DEAD_TARGET_SKIP_WINDOW_MS;
+  }
+
+  private pruneIfExpired(key: string, nowMs: number): DeadTargetRecord | null {
+    const rec = this.dead.get(key);
+    if (!rec) return null;
+    if (this.isFresh(rec, nowMs)) return rec;
+    this.dead.delete(key);
+    logger.info(`dead-targets: skip window expired for ${key} — next reply will probe delivery`);
+    void this.persistBestEffort();
+    return null;
+  }
+
+  /** Drop every mark whose skip window has expired. Returns how many were purged. */
+  purgeExpired(nowMs = Date.now()): number {
+    let purged = 0;
+    for (const [key, rec] of [...this.dead.entries()]) {
+      if (this.isFresh(rec, nowMs)) continue;
+      this.dead.delete(key);
+      purged += 1;
+    }
+    if (purged > 0) {
+      logger.info(`dead-targets: purged ${purged} expired mark(s) — next reply will probe delivery`);
+      void this.persistBestEffort();
+    }
+    return purged;
+  }
+
   private async persistBestEffort(): Promise<void> {
     if (!hasContextStore()) return;
     try {
@@ -399,9 +440,20 @@ export class DeadTargetRegistry {
         DEAD_TARGETS_KEY,
       );
       if (stored?.entries && typeof stored.entries === 'object') {
+        const nowMs = Date.now();
         for (const [k, v] of Object.entries(stored.entries)) {
           if (v && typeof v === 'object' && typeof v.platform === 'string' && typeof v.targetId === 'string') {
-            if (!this.dead.has(k)) this.dead.set(k, v);
+            const markedAt = typeof v.markedAt === 'number' && Number.isFinite(v.markedAt) ? v.markedAt : 0;
+            const rec: DeadTargetRecord = {
+              platform: v.platform,
+              targetId: v.targetId,
+              kind: v.kind ?? 'forbidden',
+              reason: typeof v.reason === 'string' ? v.reason : '',
+              markedAt,
+            };
+            // A persisted mark past its skip window is stale: never hydrate it,
+            // so an expired dead target is probed on the first reply after a restart.
+            if (!this.dead.has(k) && this.isFresh(rec, nowMs)) this.dead.set(k, rec);
           }
         }
       }
@@ -434,12 +486,22 @@ export class DeadTargetRegistry {
     return !existed;
   }
 
-  isDeadTarget(platform: string, targetId: string | null | undefined): boolean {
+  isDeadTarget(platform: string, targetId: string | null | undefined, nowMs = Date.now()): boolean {
     if (!platform || !targetId) return false;
-    return this.dead.has(normalizeDeadKey(platform, targetId));
+    return this.pruneIfExpired(normalizeDeadKey(platform, targetId), nowMs) !== null;
   }
 
-  getDeadTarget(platform: string, targetId: string | null | undefined): DeadTargetRecord | null {
+  getDeadTarget(platform: string, targetId: string | null | undefined, nowMs = Date.now()): DeadTargetRecord | null {
+    if (!platform || !targetId) return null;
+    return this.pruneIfExpired(normalizeDeadKey(platform, targetId), nowMs);
+  }
+
+  /**
+   * Raw record lookup WITHOUT expiry pruning — lets the reply path remember
+   * what kind of death a target was marked with before it probes a send
+   * after the skip window expires.
+   */
+  peekDeadTarget(platform: string, targetId: string | null | undefined): DeadTargetRecord | null {
     if (!platform || !targetId) return null;
     return this.dead.get(normalizeDeadKey(platform, targetId)) ?? null;
   }
@@ -453,8 +515,8 @@ export class DeadTargetRegistry {
     return true;
   }
 
-  list(): DeadTargetRecord[] {
-    return [...this.dead.values()];
+  list(nowMs = Date.now()): DeadTargetRecord[] {
+    return [...this.dead.values()].filter((rec) => this.isFresh(rec, nowMs));
   }
 
   clearAll(): void {
@@ -470,20 +532,29 @@ export function markDeadTarget(
   targetId: string,
   reason: string,
   kind?: DeadDeliveryErrorKind,
+  nowMs?: number,
 ): boolean {
-  return defaultDeadTargetRegistry.markDeadTarget(platform, targetId, reason, kind);
+  return defaultDeadTargetRegistry.markDeadTarget(platform, targetId, reason, kind, nowMs);
 }
 
-export function isDeadTarget(platform: string, targetId: string | null | undefined): boolean {
-  return defaultDeadTargetRegistry.isDeadTarget(platform, targetId);
+export function isDeadTarget(platform: string, targetId: string | null | undefined, nowMs?: number): boolean {
+  return defaultDeadTargetRegistry.isDeadTarget(platform, targetId, nowMs);
+}
+
+export function getDeadTarget(platform: string, targetId: string | null | undefined, nowMs?: number): DeadTargetRecord | null {
+  return defaultDeadTargetRegistry.getDeadTarget(platform, targetId, nowMs);
+}
+
+export function peekDeadTarget(platform: string, targetId: string | null | undefined): DeadTargetRecord | null {
+  return defaultDeadTargetRegistry.peekDeadTarget(platform, targetId);
 }
 
 export function clearDeadTarget(platform: string, targetId: string | null | undefined): boolean {
   return defaultDeadTargetRegistry.clearDeadTarget(platform, targetId);
 }
 
-export function listDeadTargets(): DeadTargetRecord[] {
-  return defaultDeadTargetRegistry.list();
+export function listDeadTargets(nowMs?: number): DeadTargetRecord[] {
+  return defaultDeadTargetRegistry.list(nowMs);
 }
 
 export function resetDeadTargetRegistryForTests(): void {

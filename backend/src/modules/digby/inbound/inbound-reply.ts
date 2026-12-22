@@ -50,6 +50,7 @@ import {
   clearDeadTarget,
   deadTargetIdOfReplyTarget,
   isDeadTarget,
+  peekDeadTarget,
   markDeadTarget,
 } from './slash-commands';
 
@@ -237,13 +238,23 @@ export async function deliverInboundReplyForRun(args: {
       return 'held';
     }
     const deadId = deadTargetIdOfReplyTarget(target);
+    // A dead mark only skips sends while it is fresh (DEAD_TARGET_SKIP_WINDOW_MS).
+    // Once the window expires isDeadTarget purges the mark and we probe a real
+    // send below: success clears the record, failure re-marks it fresh.
+    const priorDead = deadId ? peekDeadTarget(target.channel, deadId) : null;
     if (deadId && isDeadTarget(target.channel, deadId)) {
       logger.info(`inbound: skipping ${target.channel} reply to confirmed-dead target ${deadId.slice(0, 24)} for chat ${args.chatId.slice(0, 8)}`);
       await finish('failed');
       return 'failed';
     }
+    const wasDeadProbe = Boolean(deadId && priorDead);
     const ok = await sendOnChannel(target, outbound, args.chatId, args.userId);
     if (ok && deadId) clearDeadTarget(target.channel, deadId);
+    else if (!ok && deadId && wasDeadProbe) {
+      // The probe after an expired mark failed again — re-arm the skip window
+      // so the next reply does not hammer the still-dead target.
+      markDeadTarget(target.channel, deadId, `probe delivery failed after skip window (${priorDead!.kind})`, priorDead!.kind);
+    }
     await finish(ok ? 'replied' : 'failed');
     return ok ? 'sent' : 'failed';
   } catch (err: any) {

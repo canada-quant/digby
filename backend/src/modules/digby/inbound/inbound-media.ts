@@ -245,7 +245,24 @@ export async function downloadWhatsAppMedia(
   }
 }
 
-/** Download a Slack `url_private_download` file using Bot Bearer auth. */
+/**
+ * Why a Slack private-file URL may NOT carry the bot Bearer token, or null.
+ * Strict: https only, no embedded credentials, no non-443 port, and the host
+ * must be `slack.com` or a subdomain (`*.slack.com`, e.g. `files.slack.com`).
+ * Prevents an attachment-supplied URL from sending SLACK_BOT_TOKEN off-host.
+ */
+function slackDownloadBlockedReason(raw: string): string | null {
+  let u: URL;
+  try { u = new URL(String(raw ?? '').trim()); } catch { return 'not a valid absolute URL'; }
+  if (u.protocol !== 'https:') return `unsupported scheme ${u.protocol}`;
+  if (u.username || u.password) return 'URL carries credentials';
+  const host = u.hostname.toLowerCase();
+  if (host !== 'slack.com' && !host.endsWith('.slack.com')) return `host ${host || '(empty)'} is not a Slack host`;
+  if (u.port && u.port !== '443') return `non-standard port ${u.port}`;
+  return null;
+}
+
+/** Download a Slack `url_private_download` file using Bot Bearer auth (Slack hosts only). */
 export async function downloadSlackPrivateFile(
   urlPrivateDownload: string,
   botToken: string,
@@ -253,6 +270,10 @@ export async function downloadSlackPrivateFile(
 ): Promise<MediaDownloadResult> {
   if (!botToken || !urlPrivateDownload) {
     return { ok: false, reason: 'not_configured', error: 'missing Slack bot token or file download URL' };
+  }
+  const blocked = slackDownloadBlockedReason(urlPrivateDownload);
+  if (blocked) {
+    return { ok: false, reason: 'blocked_ssrf', error: blocked };
   }
   const dl = opts.deps?.downloadMedia ?? downloadAuthenticatedMedia;
   return dl({

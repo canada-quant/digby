@@ -1173,6 +1173,10 @@ export interface AgentRunResult {
   modelErrorStatus?: number;
   /** Which failure class exhausted its budget. */
   modelErrorKind?: ModelErrorKind;
+  /** The provider's own error text on the killing turn (when one was carried),
+   *  e.g. a 429 body with a "Retry-After: N" hint — feeds the schedule
+   *  provider-fail quota-hold extraction (ticket ff196ae2). */
+  modelErrorMessage?: string;
   /**
    * Helper-SEAT health fallback (owner 2026-09-14): this WORKER started on the
    * admin's custom coding_helper seat, the endpoint rejected a turn (4xx) or
@@ -4194,6 +4198,7 @@ async function agentLoopBody(
   let modelErrored = false;        // the model API rejected the request and we gave up — NOT a clean finish
   let modelErrorStatus: number | undefined;   // HTTP status of the killing turn (surfaced on AgentRunResult, cff523e7)
   let modelErrorKind: ModelErrorKind | undefined; // which recovery class gave up
+  let modelErrorMessage: string | undefined; // provider error text of the killing turn (ff196ae2)
   let modelErrorRecoveries = 0;    // bounded compact-and-retry attempts (reset after any good turn)
   const MAX_MODEL_ERROR_RECOVERIES = 2;
   // Helper-SEAT health fallback (owner 2026-09-14): set ONCE when a helper-tier
@@ -5706,6 +5711,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = contentFilter.status;
           modelErrorKind = 'content_filter';
+          modelErrorMessage = contentFilter.detail;
           done = true;
           break;
         }
@@ -5837,6 +5843,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = turn.errorStatus;
           modelErrorKind = 'billing';
+          modelErrorMessage = turn.errorMessage;
           void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
@@ -5903,6 +5910,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = turn.errorStatus ?? 401;
           modelErrorKind = 'auth';
+          modelErrorMessage = safeProviderSummary || undefined;
           void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
@@ -6013,6 +6021,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = 400;
           modelErrorKind = 'capability';
+          modelErrorMessage = turn.errorMessage;
           void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
@@ -6060,6 +6069,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = 400;
           modelErrorKind = 'capability';
+          modelErrorMessage = turn.errorMessage;
           done = true;
           break;
         }
@@ -6409,6 +6419,7 @@ async function agentLoopBody(
         modelErrored = true;
         modelErrorStatus = turn.errorStatus;
         modelErrorKind = transient || spuriousSizeRejection ? 'transient' : 'size';
+        modelErrorMessage = turn.errorMessage;
         done = true;
         break;
       }
@@ -6464,6 +6475,7 @@ async function agentLoopBody(
         finalText = finalText ? `${finalText}\n\n${note}` : note;
         modelErrored = true;
         modelErrorKind = 'repetition';
+        modelErrorMessage = undefined;
         done = true;
         break;
       }
@@ -6476,6 +6488,7 @@ async function agentLoopBody(
       modelErrored = false;
       modelErrorStatus = undefined;
       modelErrorKind = undefined;
+      modelErrorMessage = undefined;
 
       // ── LEAKED-CALL LOOP BREAK (ticket 7345b333, 2026-11-02) ────────────────
       // The owner's chat UI carried ~50 near-identical
@@ -9837,7 +9850,7 @@ async function agentLoopBody(
     // cff523e7: the provider-gave-up signal only RIDES the result when set — a
     // clean finish carries no trace of it (schedule-failure counting keys off
     // its presence in the executor's finalize path).
-    ...(modelErrored ? { modelErrored, modelErrorStatus, modelErrorKind } : {}),
+    ...(modelErrored ? { modelErrored, modelErrorStatus, modelErrorKind, ...(modelErrorMessage !== undefined ? { modelErrorMessage } : {}) } : {}),
     // helperSeatFallback is fastSeat-exclusive; codingSeatFallback (budget-
     // exhaustion failover, fe6f0b0b) and leadSeatFallback (unreachable-endpoint
     // re-seat) can co-fire in one run — precedence names the LATER latch in

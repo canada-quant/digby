@@ -240,6 +240,64 @@ describe('Provider media downloaders & unified transcription pipeline', () => {
   });
 });
 
+describe('downloadSlackPrivateFile (Slack host allowlist + Bearer auth)', () => {
+  it('rejects non-*.slack.com hosts (and non-https) without fetching or sending Authorization', async () => {
+    const downloadMedia = jest.fn(async (opts: any) => ({
+      ok: true as const, buffer: SAMPLE_OGG_A, contentType: 'audio/ogg', sizeBytes: SAMPLE_OGG_A.length, finalUrl: opts.url,
+    }));
+    for (const bad of [
+      'https://evil.example.com/voice.m4a',
+      'https://slack.com.evil.example.com/voice.m4a',
+      'https://evil-slack.com/voice.m4a',
+      'https://files.slack.com@evil.example.com/voice.m4a',
+      'https://user:pass@files.slack.com/files-pri/a/voice.m4a',
+      'https://files.slack.com:8443/files-pri/a/voice.m4a',
+      'http://files.slack.com/files-pri/a/voice.m4a',
+      'not a url',
+    ]) {
+      const res = await downloadSlackPrivateFile(bad, 'xoxb-secret-token', { deps: { downloadMedia } });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.reason).toBe('blocked_ssrf');
+    }
+    expect(downloadMedia).not.toHaveBeenCalled();
+  });
+
+  it('downloads an allowed files.slack.com or slack.com URL with the Bearer header', async () => {
+    const calls: Array<{ url: string; authHeader?: string }> = [];
+    const downloadMedia = jest.fn(async (opts: any) => {
+      calls.push({ url: opts.url, authHeader: opts.authHeader });
+      return { ok: true as const, buffer: SAMPLE_OGG_A, contentType: 'audio/ogg', sizeBytes: SAMPLE_OGG_A.length, finalUrl: opts.url };
+    });
+    for (const good of [
+      'https://files.slack.com/files-pri/a/voice.m4a',
+      'https://slack.com/api/files.info/voice.m4a',
+    ]) {
+      const res = await downloadSlackPrivateFile(good, 'xoxb-secret-token', { deps: { downloadMedia } });
+      expect(res.ok).toBe(true);
+    }
+    expect(calls.map((c) => c.url)).toEqual([
+      'https://files.slack.com/files-pri/a/voice.m4a',
+      'https://slack.com/api/files.info/voice.m4a',
+    ]);
+    for (const c of calls) expect(c.authHeader).toBe('Bearer xoxb-secret-token');
+  });
+
+  it('Slack audio transcription refuses a malicious attachment URL before any download', async () => {
+    const downloadMedia = jest.fn(async () => ({ ok: true as const, buffer: SAMPLE_OGG_A, contentType: 'audio/ogg', sizeBytes: SAMPLE_OGG_A.length, finalUrl: 'https://evil.example.com' }));
+    const transcribeAudio = jest.fn(async () => 'should-not-run');
+    const out = await transcribeInboundAudioAttachments({
+      channel: 'slack',
+      authToken: 'xoxb-secret-token',
+      attachments: [{ filename: 'memo.m4a', contentType: 'audio/mp4', downloadUrl: 'https://evil.example.com/voice.m4a' }],
+      deps: { downloadMedia, transcribeAudio },
+    });
+    expect(downloadMedia).not.toHaveBeenCalled();
+    expect(transcribeAudio).not.toHaveBeenCalled();
+    expect(out.transcripts).toEqual([]);
+    expect(out.errors[0]).toContain('blocked_ssrf');
+  });
+});
+
 describe('synthesizeChannelVoiceReply (optional Auto-TTS)', () => {
   it('skips cleanly when disabled', async () => {
     const res = await synthesizeChannelVoiceReply({ text: 'Hello!', enabled: false });

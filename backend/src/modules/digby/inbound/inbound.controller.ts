@@ -33,6 +33,7 @@ import { processInbound, type PipelineResult } from './inbound-pipeline';
 import { CHANNEL_LABEL, INBOUND_CHANNELS, isInboundChannel, type InboundChannel, type InboundOutcome } from './inbound.types';
 import { notices } from './notices';
 import { findLinkedUser, mintPairCode } from './pairing';
+import { resolveInboundPersistedId } from '../untrusted-text-guard';
 import { rawBodyOf } from './raw-body';
 import { getChannelSettings, updateChannelSettings, type AllowlistEntry } from './settings';
 import { verifyDiscordSignature, verifyEmailSignature, verifyMetaChallenge, verifyMetaSignature, verifySlackSignature } from './signatures';
@@ -72,9 +73,18 @@ export async function slackEvents(req: Request, res: Response) {
       .then((m) => m.routeSlackEventBody(body))
       .catch(() => 'fallback' as const);
     if (teammate === 'handled' || parsed.kind !== 'message') return;
-    const msg = parsed.message.attachments?.length && typeof enrichSlackInboundMedia === 'function'
-      ? await enrichSlackInboundMedia(parsed.message).catch(() => parsed.message)
-      : parsed.message;
+    // SECURITY (ff196ae2): only a PAIRED sender may spend the bot Bearer token
+    // on a Slack attachment download. Resolve the sender exactly as the
+    // pipeline does (raw provider id through resolveInboundPersistedId) before
+    // enriching; an unpaired sender's message still goes to processInbound so
+    // the unknown-sender notice flow is unchanged.
+    let msg = parsed.message;
+    if (parsed.message.attachments?.length && typeof enrichSlackInboundMedia === 'function') {
+      const linked = await findLinkedUser('slack', resolveInboundPersistedId(parsed.message.externalUserId)).catch(() => null);
+      if (linked) {
+        msg = await enrichSlackInboundMedia(parsed.message).catch(() => parsed.message);
+      }
+    }
     const r = await processInbound(msg);
     if (r.notice && msg.replyTarget.channel === 'slack') {
       await slackPostMessage({ channelId: msg.replyTarget.channelId, threadTs: msg.replyTarget.threadTs || undefined }, r.notice);

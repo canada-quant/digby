@@ -82,6 +82,10 @@ const SHOT = {
   screenWidth: 1512,
   screenHeight: 982,
 };
+// Wave 3D: a CHANGED screen (distinct pixels). Identical frames are now
+// deduped in the model input by design, so a test that expects fresh pixels to
+// reach the model as an image must return a frame that actually differs.
+const SHOT2 = { ...SHOT, screenshotBase64: "RnJhbWUy".repeat(46000) };
 
 const TREE_RESULT = {
   ok: true,
@@ -495,7 +499,7 @@ describe("runComputerAgentSession — uia actions through the loop (windows plat
     mockDispatch
       .mockResolvedValueOnce(SHOT) // initial
       .mockResolvedValueOnce({ ok: true }) // computer_uia_invoke
-      .mockResolvedValueOnce(SHOT); // follow-up screenshot
+      .mockResolvedValueOnce(SHOT2); // follow-up screenshot (a CHANGED screen — Wave 3D dedups identical frames)
     mockVisionChat
       .mockResolvedValueOnce({
         functionCalls: [
@@ -554,7 +558,8 @@ describe("runComputerAgentSession — uia actions through the loop (windows plat
     await runComputerAgentSession(baseInput());
     const toolsArg = mockVisionChat.mock.calls[0][0].tools as { name: string }[];
     // cu-diag fix #3: + the harness `wait` tool (offered on every platform).
-    expect(toolsArg.map((t) => t.name)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "wait"]);
+    // Wave 3D: + `run_steps` (the atomic input batch, acting sessions only).
+    expect(toolsArg.map((t) => t.name)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "run_steps", "wait"]);
 
     // Windows agent row — RE-MOCK listAgents for the second half (resetAllMocks
     // in beforeEach nukes the macOS setup; each half owns its state).
@@ -573,6 +578,7 @@ describe("runComputerAgentSession — uia actions through the loop (windows plat
       ...COMPUTER_TOOLS.map((t) => t.name),
       "uia_tree",
       "uia_invoke",
+      "run_steps", // Wave 3D
       "wait", // cu-diag fix #3
     ]);
   });
@@ -586,7 +592,7 @@ describe("runComputerAgentSession — uia actions through the loop (windows plat
       .mockResolvedValueOnce({ functionCalls: [fnCall("done", { message: "ok" })], text: "" });
     await runComputerAgentSession(baseInput());
     const toolsArg = mockVisionChat.mock.calls[0][0].tools as { name: string }[];
-    expect(toolsArg.map((t) => t.name)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "wait"]); // + wait (cu-diag fix #3)
+    expect(toolsArg.map((t) => t.name)).toEqual([...COMPUTER_TOOLS.map((t) => t.name), "run_steps", "wait"]); // + run_steps (Wave 3D) + wait (cu-diag fix #3)
     // And the instructions for that session carry no uia_* sentence either.
     const ins = mockVisionChat.mock.calls[0][0].instructions as string;
     expect(ins).not.toContain("uia_tree");

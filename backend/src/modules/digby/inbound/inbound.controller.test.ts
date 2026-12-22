@@ -22,7 +22,12 @@ jest.mock('../../../middleware/auth', () => ({
 const mockProcess: jest.Mock = jest.fn(async () => ({ outcome: { status: 'queued', inboundId: 'i1', chatId: 'c1', delivery: 'started' } }));
 jest.mock('./inbound-pipeline', () => ({ __esModule: true, processInbound: (...a: any[]) => mockProcess(...a) }));
 const mockSlackPost: jest.Mock = jest.fn(async () => true);
-jest.mock('./channels/slack', () => ({ ...jest.requireActual('./channels/slack'), slackPostMessage: (...a: any[]) => mockSlackPost(...a) }));
+const mockSlackEnrich: jest.Mock = jest.fn(async (msg: any) => ({ ...msg, text: `${String(msg.text ?? '')} [enriched]` }));
+jest.mock('./channels/slack', () => ({
+  ...jest.requireActual('./channels/slack'),
+  slackPostMessage: (...a: any[]) => mockSlackPost(...a),
+  enrichSlackInboundMedia: (...a: any[]) => mockSlackEnrich(...a),
+}));
 const mockDiscordReply: jest.Mock = jest.fn(async () => true);
 jest.mock('./channels/discord', () => ({ ...jest.requireActual('./channels/discord'), discordReply: (...a: any[]) => mockDiscordReply(...a) }));
 const mockWhatsapp: jest.Mock = jest.fn(async () => true);
@@ -171,6 +176,49 @@ describe('Slack', () => {
     expect((await fetch(`${base}/slack/events`, { method: 'POST', headers: slackHeaders(body), body })).status).toBe(200);
     await flush();
     expect(mockProcess).not.toHaveBeenCalled();
+  });
+
+  const audioEventBody = () => {
+    const baseEvt = JSON.parse(fixtureText('slack-message-im.json'));
+    return JSON.stringify({
+      ...baseEvt,
+      event: {
+        ...baseEvt.event,
+        text: 'listen to this',
+        ts: '1763572905.000400',
+        event_ts: '1763572905.000400',
+        files: [{
+          name: 'memo.m4a',
+          mimetype: 'audio/mp4',
+          size: 2048,
+          url_private_download: 'https://files.slack.com/files-pri/T0TEAM001-F0FILE001/download/memo.m4a',
+        }],
+      },
+    });
+  };
+
+  it('does NOT enrich/download media for an UNPAIRED sender, but still passes the message to the pipeline', async () => {
+    const body = audioEventBody();
+    const res = await fetch(`${base}/slack/events`, { method: 'POST', headers: slackHeaders(body), body });
+    expect(res.status).toBe(200);
+    await flush();
+    expect(mockSlackEnrich).not.toHaveBeenCalled();
+    expect(mockProcess).toHaveBeenCalledWith(expect.objectContaining({
+      channel: 'slack',
+      externalUserId: 'T0TEAM001:U0USER001',
+      attachments: [expect.objectContaining({ downloadUrl: 'https://files.slack.com/files-pri/T0TEAM001-F0FILE001/download/memo.m4a' })],
+    }));
+  });
+
+  it('enriches media for a PAIRED sender (identity lookup mirrors the pipeline)', async () => {
+    await prisma.inboundChannelLink.create({ data: { channel: 'slack', externalUserId: 'T0TEAM001:U0USER001', userId: 'u-ana' } });
+    const body = audioEventBody();
+    const res = await fetch(`${base}/slack/events`, { method: 'POST', headers: slackHeaders(body), body });
+    expect(res.status).toBe(200);
+    await flush();
+    expect(mockSlackEnrich).toHaveBeenCalledTimes(1);
+    expect(mockSlackEnrich.mock.calls[0][0]).toMatchObject({ channel: 'slack', externalUserId: 'T0TEAM001:U0USER001' });
+    expect(mockProcess).toHaveBeenCalledWith(expect.objectContaining({ channel: 'slack', text: 'listen to this [enriched]' }));
   });
 });
 

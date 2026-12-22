@@ -2969,17 +2969,22 @@ function denialBreakerFor(ctx: ToolContext): ConsecutiveDenialBreaker {
   return b;
 }
 
+// Shell-exec tools whose `command` argument is supplied by the model and runs on
+// the session shell. Every one of them sits behind the unbypassable hardline floor.
+const SHELL_COMMAND_TOOLS = new Set(['run_command', 'start_background_process']);
+function hardlineRefusalMessage(reason: string): string {
+  return `BLOCKED (hardline): ${reason}. This command is on the unconditional safety floor and cannot be executed by the agent (even in AUTO mode).`;
+}
+
 async function checkPermission(ctx: ToolContext, tool: string, args: any): Promise<{ ok: boolean; message?: string }> {
-  // Unbypassable hardline floor for `run_command` — runs BEFORE `permissionMode === 'auto'`
-  // and before any session allowlist shortcut. Non-string commands flow through to the
-  // explicit type-refusal handler in `case 'run_command'`.
-  if (tool === 'run_command' && typeof args?.command === 'string') {
+  // Unbypassable hardline floor for every shell-exec tool whose command is
+  // model-supplied (`run_command`, `start_background_process`) — runs BEFORE
+  // `permissionMode === 'auto'` and before any session allowlist shortcut.
+  // Non-string commands flow through to the explicit type-refusal handler.
+  if (SHELL_COMMAND_TOOLS.has(tool) && typeof args?.command === 'string') {
     const hardline = checkHardlineCommand(args.command);
     if (hardline.blocked) {
-      return {
-        ok: false,
-        message: `BLOCKED (hardline): ${hardline.reason}. This command is on the unconditional safety floor and cannot be executed by the agent (even in AUTO mode).`,
-      };
+      return { ok: false, message: hardlineRefusalMessage(hardline.reason) };
     }
   }
   // verify executes project code — allowed in auto/ask, blocked in plan (read-only).
@@ -4973,6 +4978,14 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
       }
 
       case 'start_background_process': {
+        // DEFENSE-IN-DEPTH hardline floor: checkPermission already refuses a
+        // hardline command before AUTO/ASK/PLAN handling, but the handler is the
+        // last gate before the shell starts — re-check so no future dispatch path
+        // can reach startBackgroundProcess without clearing the floor.
+        {
+          const hardline = checkHardlineCommand(String(args.command || ''));
+          if (hardline.blocked) return hardlineRefusalMessage(hardline.reason);
+        }
         // WORKSPACE-SCOPE GUARD (audit 2026-10-06 T7-7): same pre-check as run_command.
         {
           const scopeRefusal = await workspaceScopeRefusal(ctx, String(args.command || ''), 'start_background_process');

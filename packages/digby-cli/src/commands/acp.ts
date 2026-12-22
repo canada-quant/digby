@@ -1053,7 +1053,10 @@ export async function acpCommand(opts: AcpOptions, io: Io, deps: { connect?: typ
           protocolVersion: ACP_PROTOCOL_VERSION,
           agentCapabilities: {
             loadSession: true,
-            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+            // Image blocks are only summarized as `[image N: meta]` text notes
+            // in session/prompt — image content is never forwarded to the model,
+            // so the capability is advertised truthfully as false.
+            promptCapabilities: { image: false, audio: false, embeddedContext: true },
             sessionCapabilities: { list: {}, resume: {}, fork: {}, close: {} },
           },
           agentInfo: { name: 'digby', title: 'Digby Code', version: VERSION },

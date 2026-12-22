@@ -634,7 +634,18 @@ function normalizeTargetPath(rawTarget: string): string {
   let t = rawTarget.trim();
   if (!t) return '';
   if (/^[a-zA-Z]:\\/.test(t)) t = t.replace(/\\/g, '/');
-  if (/^(?:~|\$HOME|\$\{HOME\})(?:\/+\*?)?$/i.test(t)) return '__HOME_ROOT__';
+  // Home expressions: `~`, `~/`, `~/*`, `~<user>`, `~<user>/`, `~<user>/*` (e.g.
+  // `~root`, `~alice`), `$HOME`, `${HOME}`, `$HOME/`, `$HOME/*` — AND the
+  // dot/glob-parent spellings (`~root/.`, `~root/..`, `~root/.*`, `~/..`,
+  // `$HOME/..`): expand the home expression to a sentinel absolute prefix so
+  // the SAME static `.`/`..`/glob collapse below resolves it (`~root/..` ->
+  // `/`, `~root/.` and `~root/.*` -> the home root).
+  let homePrefixed = false;
+  const homeMatch = /^(?:~[A-Za-z0-9._-]*|\$HOME|\$\{HOME\})(?=\/|$)/i.exec(t);
+  if (homeMatch) {
+    homePrefixed = true;
+    t = '/__HOME__' + t.slice(homeMatch[0].length);
+  }
   let hadStar = false;
   if (t.endsWith('*')) { hadStar = true; t = t.replace(/\*+$/, ''); }
   if (!t.startsWith('/') && !/^[a-zA-Z]:\//.test(t)) return t;
@@ -648,6 +659,7 @@ function normalizeTargetPath(rawTarget: string): string {
     else stack.push(part);
   }
   const collapsed = (isDrive ? prefix : '') + '/' + stack.join('/');
+  if (homePrefixed && collapsed === '/__HOME__') return '__HOME_ROOT__';
   return hadStar && stack.length === 0 ? (isDrive ? `${prefix}/` : '/') : collapsed;
 }
 

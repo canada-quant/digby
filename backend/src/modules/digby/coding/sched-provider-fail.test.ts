@@ -35,15 +35,17 @@ jest.mock('../../../config/env', () => ({
 
 // ── Prisma: the schedule lastStatus write + the fireScheduleTarget chat lookup. ──
 const mockScheduleUpdate = jest.fn(async (..._a: any[]) => ({}));
+// fbe65673: fireScheduleTarget's stale-firing guard re-reads the row at fire
+// time — default ENABLED so these fire-path tests proceed. ff196ae2: the
+// quota-hold planning read (recordScheduleProviderFail) uses the same seam.
+const mockScheduleFindUnique = jest.fn(async (..._a: any[]): Promise<any> => ({ enabled: true }));
 const mockChatFindUnique = jest.fn();
 jest.mock('../../../config/database', () => ({
   __esModule: true,
   default: {
     chatSchedule: {
       update: (...a: any[]) => mockScheduleUpdate(...a),
-      // fbe65673: fireScheduleTarget's stale-firing guard re-reads the row at
-      // fire time — default ENABLED so these fire-path tests proceed.
-      findUnique: jest.fn(async (..._a: any[]): Promise<any> => ({ enabled: true })),
+      findUnique: (...a: any[]) => mockScheduleFindUnique(...a),
     },
     crossModelChat: { findUnique: (...a: any[]) => mockChatFindUnique(...a) },
   },
@@ -339,6 +341,35 @@ describe('(c)+(d)+(e) recordScheduleProviderFail / resetScheduleProviderFail', (
     for (const call of mockScheduleUpdate.mock.calls) expect(call[0].data).not.toHaveProperty('enabled');
     expect(mockEmitHookEvent.mock.calls.map((c) => c[1])).toEqual(['attention_needed']);
   });
+
+  // ── ff196ae2 (defect 6): Retry-After error text reaches the quota-hold path ──
+  it('Retry-After error text parks an enabled recurring schedule on a quota hold (returns 0, no fail streak)', async () => {
+    mockScheduleFindUnique.mockResolvedValueOnce({
+      id: 'sch_q', kind: 'recurring', enabled: true, intervalSec: 3600, cronExpr: null, timezone: 'UTC',
+    });
+    const before = Date.now();
+    const n = await recordScheduleProviderFail('sch_q', 's1', {
+      status: 429, kind: 'transient', runId: 'rq',
+      errorMessage: 'HTTP 429 — quota window closed; Retry-After: 120',
+    });
+    expect(n).toBe(0);
+    const hold = mockScheduleUpdate.mock.calls.find((c: any[]) => c[0]?.data?.lastStatus === 'held:quota_window');
+    expect(hold).toBeTruthy();
+    expect(hold![0].where).toEqual({ id: 'sch_q' });
+    expect(hold![0].data.nextRunAt).toBeInstanceOf(Date);
+    expect(hold![0].data.nextRunAt.getTime()).toBeGreaterThanOrEqual(before + 180_000);
+    expect(hold![0].data.nextRunAt.getTime()).toBeLessThanOrEqual(Date.now() + 180_000 + 2000);
+    expect(mockStore.has('coding:sched:provfail:sch_q')).toBe(false);
+    expect(mockEmitHookEvent).not.toHaveBeenCalled();
+  });
+
+  it('a 429 without a Retry-After hint still counts normally (no quota hold)', async () => {
+    const n = await recordScheduleProviderFail('sch_q', 's1', {
+      status: 429, kind: 'transient', runId: 'rq2', errorMessage: 'HTTP 429 — rate limited',
+    });
+    expect(n).toBe(1);
+    expect(mockScheduleUpdate).not.toHaveBeenCalled();
+  });
 });
 
 describe('(b) agentLoop propagates the provider-gave-up signal on AgentRunResult', () => {
@@ -375,7 +406,30 @@ describe('(b) agentLoop propagates the provider-gave-up signal on AgentRunResult
       expect(result.modelErrored).toBe(true);
       expect(result.modelErrorStatus).toBe(429);
       expect(result.modelErrorKind).toBe('billing');
+      expect(result.modelErrorMessage).toContain('account suspended due to insufficient balance');
       expect(result.finalText).toContain('PROVIDER BILLING OUTAGE');
+    } finally {
+      if (savedKeys.ZAI_API_KEY !== undefined) process.env.ZAI_API_KEY = savedKeys.ZAI_API_KEY;
+      if (savedKeys.DEEPSEEK_API_KEY !== undefined) process.env.DEEPSEEK_API_KEY = savedKeys.DEEPSEEK_API_KEY;
+      if (savedKeys.MOONSHOT_API_KEY !== undefined) process.env.MOONSHOT_API_KEY = savedKeys.MOONSHOT_API_KEY;
+    }
+  });
+
+  it('surfaces the provider error text (Retry-After hint included) on modelErrorMessage (ff196ae2)', async () => {
+    const savedKeys = { ZAI_API_KEY: process.env.ZAI_API_KEY, DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY, MOONSHOT_API_KEY: process.env.MOONSHOT_API_KEY };
+    delete process.env.ZAI_API_KEY;
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.MOONSHOT_API_KEY;
+    try {
+      mockRunModelTurn.mockResolvedValue({
+        content: '', reasoning: '', toolCalls: [], finishReason: 'error',
+        errorMessage: 'Error code: 429 — account suspended due to insufficient balance; Retry-After: 120',
+        errorStatus: 429,
+      });
+      const result = await runCodingAgent(baseInput());
+      expect(result.modelErrored).toBe(true);
+      expect(result.modelErrorStatus).toBe(429);
+      expect(result.modelErrorMessage).toBe('Error code: 429 — account suspended due to insufficient balance; Retry-After: 120');
     } finally {
       if (savedKeys.ZAI_API_KEY !== undefined) process.env.ZAI_API_KEY = savedKeys.ZAI_API_KEY;
       if (savedKeys.DEEPSEEK_API_KEY !== undefined) process.env.DEEPSEEK_API_KEY = savedKeys.DEEPSEEK_API_KEY;
@@ -393,6 +447,7 @@ describe('(b) agentLoop propagates the provider-gave-up signal on AgentRunResult
     expect(result).not.toHaveProperty('modelErrored');
     expect(result).not.toHaveProperty('modelErrorStatus');
     expect(result).not.toHaveProperty('modelErrorKind');
+    expect(result).not.toHaveProperty('modelErrorMessage');
   });
 
   it('review B1 (ticket 63e9a3cb): checkpoint payloads never carry the transient [HARNESS CLOCK] note or <plan> reminder', async () => {

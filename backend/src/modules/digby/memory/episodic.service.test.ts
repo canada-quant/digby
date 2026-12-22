@@ -384,4 +384,22 @@ describe('Wave 3B — 5-shape recall_past_chats, echo suppression, schedule demo
       count: 5,
     });
   });
+
+  it('buildEpisodicBlock collapses whitespace without stripping the letter s', async () => {
+    const { buildEpisodicBlock } = await import('./episodic.service');
+    mockedPrisma.$queryRawUnsafe.mockResolvedValue([
+      {
+        messageId: 'msg-s1',
+        chatId: 'chat-s1',
+        chatTitle: 'Session Status',
+        role: 'user',
+        content: 'Discuss\n  servers   and   secrets   across   systems',
+        createdAt: new Date(Date.UTC(2026, 11, 10, 12, 0, 0)),
+        rank: 0.9,
+      },
+    ]);
+    const block = await buildEpisodicBlock('u1', 'remember what we discussed about servers yesterday', null);
+    expect(block).toContain('Discuss servers and secrets across systems');
+    expect(block).not.toContain('Di cu');
+  });
 });

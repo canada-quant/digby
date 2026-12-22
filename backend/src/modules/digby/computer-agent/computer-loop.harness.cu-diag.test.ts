@@ -731,7 +731,15 @@ describe("fix #5 — vision-seat hygiene", () => {
   });
 
   it("the earlier-frame placeholder says the CURRENT frame is attached below (never 'omitted')", async () => {
-    mockDispatch.mockResolvedValue(RICH_A);
+    // Wave 3D: a CHANGED screen per capture — identical consecutive frames are
+    // deduped in the model input by design, so the context-discipline contract
+    // this test pins (older images become placeholders, exactly one live image
+    // remains) is exercised over frames that are actually distinct.
+    const RICH_C = { ...RICH_A, screenshotBase64: "RnJhbWUz".repeat(46000) };
+    mockDispatch
+      .mockResolvedValueOnce(RICH_A) // initial
+      .mockResolvedValueOnce(RICH_B) // screenshot 1 (changed)
+      .mockResolvedValueOnce(RICH_C); // screenshot 2 (changed)
     mockVisionChat
       .mockResolvedValueOnce({ functionCalls: [fnCall("screenshot", {})], text: "" })
       .mockResolvedValueOnce({ functionCalls: [fnCall("screenshot", {})], text: "" })

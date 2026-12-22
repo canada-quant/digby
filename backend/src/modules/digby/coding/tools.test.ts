@@ -2499,6 +2499,18 @@ describe('run_command hardline floor & per-pattern session allowlist (tools.ts w
     expect(execShell).not.toHaveBeenCalled();
   });
 
+  it('blocks hardline commands through start_background_process in AUTO mode and never starts the process', async () => {
+    const { startBackgroundProcess } = jest.requireMock('./process.service');
+    (startBackgroundProcess as jest.Mock).mockClear();
+    const { ctx, execShell } = mkApprovalCtx('auto');
+    for (const cmd of ['rm -rf /', 'rm -rf ~', "sh -c 'rm -rf /etc'"]) {
+      const out = await executeCodingTool(ctx, 'start_background_process', { command: cmd });
+      expect(out).toMatch(/BLOCKED \(hardline\)/);
+    }
+    expect(startBackgroundProcess).not.toHaveBeenCalled();
+    expect(execShell).not.toHaveBeenCalled();
+  });
+
   it('stores tight per-pattern key on ask-mode always decision, never blanket run_command, and blocks compound reuse', async () => {
     const { ctx, requestApproval, alwaysAllow } = mkApprovalCtx('ask', 'always');
 
