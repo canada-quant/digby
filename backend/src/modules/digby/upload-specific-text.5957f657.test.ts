@@ -358,13 +358,14 @@ describe('processUpload — real multipart over the real uploadMiddleware (5957f
     expect(stored.extractedText).toContain('curl --no-type');
   });
 
-  it('a genuinely disallowed typed part (video/mp4) is still dropped by the fileFilter → "No file provided" 400', async () => {
+  it('a genuinely disallowed typed part (video/mp4) is still dropped by the fileFilter; the 400 names the refused type', async () => {
     const form = new FormData();
     form.append('file', new Blob([Buffer.alloc(64, 0x00)], { type: 'video/mp4' }), 'clip.mp4');
     const res = await fetch(`${baseUrl}/api/digby/upload`, { method: 'POST', body: form });
     expect(res.status).toBe(400);
     const err = (await res.json()) as { error: string };
-    expect(err.error).toContain('No file provided');
+    expect(err.error).toContain('Unsupported file type: video/mp4');
+    expect(err.error).toContain('Archives (.zip/.7z/.rar) are not accepted');
     expect(mockRedis.set).not.toHaveBeenCalled();
   });
 });

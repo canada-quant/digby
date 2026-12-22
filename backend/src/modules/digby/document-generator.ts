@@ -390,14 +390,118 @@ async function generateDocx(opts: GenerateOpts): Promise<GeneratedDoc> {
 
 // ── PDF ───────────────────────────────────────────────────────────────────────
 
+// Characters supported by pdf-lib's StandardFonts (WinAnsi / Windows-1252)
+// beyond ASCII + Latin-1 (\xA0-\xFF). Preserving these avoids turning real
+// typographic punctuation (—, –, ‘, ’, “, ”, •, …, €, ™) into '?'.
+const WINANSI_EXTRA_CODEPOINTS = new Set([
+  0x20AC, // €
+  0x201A, // ‚
+  0x0192, // ƒ
+  0x201E, // „
+  0x2026, // …
+  0x2020, // †
+  0x2021, // ‡
+  0x02C6, // ˆ
+  0x2030, // ‰
+  0x0160, // Š
+  0x2039, // ‹
+  0x0152, // Œ
+  0x017D, // Ž
+  0x2018, // ‘
+  0x2019, // ’
+  0x201C, // “
+  0x201D, // ”
+  0x2022, // •
+  0x2013, // –
+  0x2014, // —
+  0x02DC, // ˜
+  0x2122, // ™
+  0x0161, // š
+  0x203A, // ›
+  0x0153, // œ
+  0x017E, // ž
+  0x0178, // Ÿ
+]);
+
+const UNICODE_TO_WINANSI: Record<string, string> = {
+  '\u2192': '->',
+  '\u2190': '<-',
+  '\u2194': '<->',
+  '\u21D2': '=>',
+  '\u2265': '>=',
+  '\u2264': '<=',
+  '\u2248': '~',
+  '\u2260': '!=',
+  '\u2212': '-',
+  '\u2010': '-',
+  '\u2011': '-',
+  '\u2012': '-',
+  '\u2015': '\u2014',
+  '\u202F': ' ',
+  '\u2009': ' ',
+  '\u200A': ' ',
+  '\u200B': '',
+  '\uFEFF': '',
+  '\uFE0F': '',
+  // Checklist boxes: the □/☐ family sits inside the 0x2600–0x27BF pictograph
+  // range that is stripped below, so a generated checklist PDF would lose
+  // every checkbox glyph — render printable ASCII boxes instead of dropping
+  // them (or '?' for U+25A1).
+  '\u2610': '[ ]',
+  '\u2611': '[x]',
+  '\u2612': '[x]',
+  '\u25A1': '[ ]',
+  '\u25FB': '[ ]',
+  '\u2705': '[OK]',
+  '\u274C': '[X]',
+  '\u26A0': '[!]',
+  '\u2713': '[v]',
+  '\u2714': '[v]',
+  '\u2717': '[x]',
+  '\u2718': '[x]',
+  '\u25CF': '\u2022',
+  '\u25E6': '-',
+  '\u25AA': '-',
+  '\u25AB': '-',
+  '\u25B8': '>',
+  '\u25B6': '>',
+  '\u2032': "'",
+  '\u2033': '"',
+  '\u221E': 'inf',
+};
+
 /**
- * pdf-lib standard fonts are WinAnsi-encoded — any character outside that code
- * page makes encodeText throw. Replace unsupported chars with '?' so PDF
- * generation NEVER fails on emoji/CJK (the agent can always produce text).
+ * Normalize text for pdf-lib's StandardFonts (Windows-1252 / WinAnsi).
+ * Preserves WinAnsi typographic punctuation (em/en-dash, curly quotes, bullet,
+ * ellipsis, euro, trademark, Latin-1 accents), transliterates common arrows /
+ * math / checklist / status symbols cleanly, strips decorative emoji instead
+ * of turning them into '?', and only falls back to '?' for truly
+ * unrepresentable scripts.
  */
-function toWinAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex
-  return text.replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '?');
+export function toWinAnsi(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    const mapped = UNICODE_TO_WINANSI[ch];
+    if (mapped !== undefined) {
+      out += mapped;
+      continue;
+    }
+    const cp = ch.codePointAt(0) ?? 0;
+    if (
+      cp === 0x09 || cp === 0x0A || cp === 0x0D ||
+      (cp >= 0x20 && cp <= 0x7E) ||
+      (cp >= 0xA0 && cp <= 0xFF) ||
+      WINANSI_EXTRA_CODEPOINTS.has(cp)
+    ) {
+      out += ch;
+      continue;
+    }
+    // Strip surrogate-pair / pictographic emoji cleanly instead of emitting '?'.
+    if (cp >= 0x1F000 && cp <= 0x1FAFF) continue;
+    if (cp >= 0x2600 && cp <= 0x27BF) continue;
+    out += '?';
+  }
+  return out;
 }
 
 function wrapLine(line: string, maxChars: number): string[] {

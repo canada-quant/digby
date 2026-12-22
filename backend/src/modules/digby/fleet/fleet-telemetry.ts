@@ -66,6 +66,14 @@ export const TELEMETRY_MAX_LIMIT = 50;
 export const TELEMETRY_MAX_BUCKETS = 48;
 export const TELEMETRY_META_CHARS = 240;
 export const DEPLOY_RUNS_PER_PAGE = 6;
+/** A not-yet-concluded Actions run older than this is a zombie/orphan, never a
+ *  live wave: deploy waves conclude in minutes (even a chained queue drains
+ *  well under an hour). GitHub occasionally leaves orphaned queued/in_progress
+ *  runs un-concluded for days and refuses to cancel them (HTTP 409). Treating
+ *  runs older than 24 h as stale/ignored keeps `inFlight` honest while naming
+ *  the zombies in `staleRuns`. Unknown/unparseable `createdAt` stays in-flight
+ *  (fail-closed). */
+export const DEPLOY_WAVE_STALE_RUN_MS = 24 * 60 * 60 * 1000;
 /** view 'boxes' decisionGate tile (ticket e7b9521b): an episode with no latched/relatched row newer than this reads
  *  stale (inactive) instead of active — only the process that latched a backend can write its 'recovered' row
  *  (platform/decision-gate.ts noteBackendAuthRecovered early-returns on `if (!latch)`), so when that process dies
@@ -439,11 +447,16 @@ export interface DeployWaveStamp {
   /** true while a deploy run has not completed. null when the run state could not be read — NEVER false, because "unread" is not "no wave". */
   inFlight: boolean | null;
   /** The runs that are still executing — the coalescing wave, each named so a consumer can cite it. */
-  runs: Array<{ id: number; sha: string; status: string; ageMin: number | null }>;
+  runs: Array<{ id: number; sha: string; status: string; ageMin: number | null; workflow?: string }>;
+  /** Not-yet-concluded runs older than DEPLOY_WAVE_STALE_RUN_MS — zombie/orphaned
+   *  runs (GitHub may refuse to cancel them) that are NEVER a live wave: named
+   *  for the reading, never counted in `inFlight`. Always [] on a 'read' stamp
+   *  with no zombies; optional so pre-existing literals stay valid. */
+  staleRuns?: Array<{ id: number; sha: string; status: string; ageMin: number | null; workflow?: string }>;
   /** The newest run of ANY status — what this read is consistent with. */
-  newest: { id: number; sha: string; status: string; conclusion: string | null } | null;
+  newest: { id: number; sha: string; status: string; conclusion: string | null; workflow?: string } | null;
   /** The completed run whose sha each box is expected to reach (the newest completed run), or null. */
-  lastCompleted: { id: number; sha: string; conclusion: string | null } | null;
+  lastCompleted: { id: number; sha: string; conclusion: string | null; workflow?: string } | null;
 }
 
 /** Build the deploy-wave stamp from shaped runs (pure). */
@@ -452,21 +465,35 @@ export function deployWaveStamp(
   read: DeployWaveStamp['read'],
   now: Date,
 ): DeployWaveStamp {
-  if (read !== 'read') return { read, inFlight: null, runs: [], newest: null, lastCompleted: null };
+  if (read !== 'read') return { read, inFlight: null, runs: [], staleRuns: [], newest: null, lastCompleted: null };
   const running = runs.filter((r) => r.status !== 'completed');
-  const newest = runs[0];
+  const createdMs = (r: DeployRunView): number | null => {
+    const t = Date.parse(String(r.createdAt ?? ''));
+    return Number.isFinite(t) ? t : null;
+  };
+  const isZombie = (r: DeployRunView): boolean => {
+    if (r.status === 'completed') return false;
+    const t = createdMs(r);
+    return t !== null && now.getTime() - t > DEPLOY_WAVE_STALE_RUN_MS;
+  };
+  const liveRunning = running.filter((r) => !isZombie(r));
+  const zombieRuns = running.filter(isZombie);
+  const newest = runs.find((r) => !isZombie(r)) ?? null;
   const lastCompleted = runs.find((r) => r.status === 'completed');
+  const shapeRunning = (r: DeployRunView) => ({
+    id: r.id,
+    sha: r.sha,
+    status: r.status,
+    ageMin: r.createdAt && Number.isFinite(Date.parse(r.createdAt)) ? ageMin(new Date(r.createdAt), now) : null,
+    ...(r.workflow ? { workflow: r.workflow } : {}),
+  });
   return {
     read,
-    inFlight: running.length > 0,
-    runs: running.map((r) => ({
-      id: r.id,
-      sha: r.sha,
-      status: r.status,
-      ageMin: r.createdAt && Number.isFinite(Date.parse(r.createdAt)) ? ageMin(new Date(r.createdAt), now) : null,
-    })),
-    newest: newest ? { id: newest.id, sha: newest.sha, status: newest.status, conclusion: newest.conclusion } : null,
-    lastCompleted: lastCompleted ? { id: lastCompleted.id, sha: lastCompleted.sha, conclusion: lastCompleted.conclusion } : null,
+    inFlight: liveRunning.length > 0,
+    runs: liveRunning.map(shapeRunning),
+    staleRuns: zombieRuns.map(shapeRunning),
+    newest: newest ? { id: newest.id, sha: newest.sha, status: newest.status, conclusion: newest.conclusion, ...(newest.workflow ? { workflow: newest.workflow } : {}) } : null,
+    lastCompleted: lastCompleted ? { id: lastCompleted.id, sha: lastCompleted.sha, conclusion: lastCompleted.conclusion, ...(lastCompleted.workflow ? { workflow: lastCompleted.workflow } : {}) } : null,
   };
 }
 
@@ -684,13 +711,20 @@ export function readRepoDeployPicture(
   mainHead: { sha: string } | null,
   runs: DeployRunView[],
   buildReading?: string | null,
+  wave?: DeployWaveStamp | null,
 ): string {
   const parts: string[] = [];
   const head = mainHead ? short(mainHead.sha)! : null;
   if (head) parts.push(`${repo} ${ref} head is ${head}.`);
   else parts.push(`${repo} ${ref} head unavailable (deleted branch, or the connected account cannot read it).`);
-  const inFlight = runs.filter((r) => r.status !== 'completed');
-  if (inFlight.length) parts.push(`${inFlight.length} Actions run(s) in flight (${inFlight.map((r) => `${r.sha} ${r.workflow} ${r.status}`).join(', ')}) — a commit in one of them is NOT live yet; verify after the run concludes.`);
+  const inFlight = wave
+    ? wave.runs
+    : runs.filter((r) => r.status !== 'completed');
+  if (inFlight.length) parts.push(`${inFlight.length} Actions run(s) in flight (${inFlight.map((r) => `${r.sha} ${r.workflow ?? 'unknown'} ${r.status}`).join(', ')}) — a commit in one of them is NOT live yet; verify after the run concludes.`);
+  const staleWaveRuns = wave?.staleRuns ?? [];
+  if (staleWaveRuns.length) {
+    parts.push(`${staleWaveRuns.length} zombie run(s) IGNORED for inFlight — not-yet-concluded runs older than ${Math.round(DEPLOY_WAVE_STALE_RUN_MS / 3_600_000)} h (orphaned/wedged, never a live wave): ${staleWaveRuns.map((r) => `${r.sha} ${r.workflow ?? 'unknown'} ${r.status} (#${r.id}${r.ageMin !== null ? `, ${Math.round(r.ageMin / 60)} h old` : ''})`).join(', ')}. GitHub may refuse to cancel these (HTTP 409 on an orphaned pre-rewrite run) — they do NOT mean a commit is un-deployed and are NOT counted as in flight.`);
+  }
   const lastDone = runs.find((r) => r.status === 'completed');
   if (lastDone) parts.push(`Last completed Actions run: ${lastDone.sha} (${lastDone.workflow}) → ${lastDone.conclusion ?? 'unknown'}${lastDone.conclusion === 'cancelled' ? ' (cancelled runs are normally a coalesced wave — the newer sha carries the commit)' : ''}.`);
   const lastSuccess = runs.find((r) => r.conclusion === 'success');
@@ -1404,14 +1438,17 @@ export async function fleetTelemetry(rawArgs: any, deps: TelemetryDeps): Promise
     const head = await (deps.fetchRepoHead ?? fetchRepoHead)(token, repo, ref).catch(() => null);
     const runs = shapeDeployRuns(runsResult.runs).map((r) => ({ ...r, workflow: workflowName(runsResult.runs.find((x) => Number(x?.id) === r.id)) }));
     const mainHead = head ? { sha: short(head.sha)!, committedAt: head.committedAt, title: head.title } : null;
+    const wave = deployWaveStamp(runs, 'read', now);
     return {
       ...base,
       repo,
       ref,
       mainHead: mainHead ?? 'unavailable',
-      inFlight: runs.some((r) => r.status !== 'completed'),
+      inFlight: wave.inFlight === true,
+      ...(wave.staleRuns?.length ? { staleRuns: wave.staleRuns } : {}),
+      deployWave: wave,
       runs,
-      reading: readRepoDeployPicture(repo, ref, mainHead, runs, servingBuildLine(buildStamp, mainHead)),
+      reading: readRepoDeployPicture(repo, ref, mainHead, runs, servingBuildLine(buildStamp, mainHead), wave),
     };
   }
 
