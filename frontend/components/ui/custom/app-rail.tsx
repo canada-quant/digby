@@ -315,7 +315,7 @@ export default function AppRail({
           data-slot="rail-inner"
           className={cn(
             'flex flex-1 min-h-0 w-full flex-col transition-opacity duration-[220ms] md:w-[var(--rail-w)] md:flex-shrink-0',
-            open ? 'opacity-100' : 'opacity-0',
+            open ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none',
           )}
         >
           {children}

@@ -30,7 +30,8 @@ import { logHandled } from '../../../utils/log-level';
 import { parseCachedPromptTokens } from './prompt-cache-usage';
 import { toParts, hasImageParts, downgradeImagePartsForTextOnly } from './chat-images';
 import { applyPromptCache, detectPromptCacheStrategy, isCacheParamRejection, latchPromptCacheOff, promptCacheLatchedOff } from './prompt-cache';
-import { providerToolLimit, trimToolsToLimit, type ProviderClass } from './provider-limits';
+import { learnToolLimit, parseToolCapFromError, providerToolLimit, toolLimitKey, trimToolsToLimit, type ProviderClass } from './provider-limits';
+import { CONTENT_FILTER_RE, TOOLS_TOO_LONG_RE, classifyInvalidRequest } from './seat-invalid-request';
 import { noteRegistryPrice } from './cost';
 import { traceModelCall } from '../../../utils/telemetry/telemetry';
 import { servingPlanApply, servingPlanLastLeg, servingPlanNoteRequest, servingPlanRegistryDirectLeg, planSpecEnvKeyOf } from './serving-plans-hook';
@@ -1974,6 +1975,7 @@ const OUTPUT_CAP_RES: ReadonlyArray<RegExp> = [
   /\[\s*1\s*,\s*(\d{3,8})\s*\][^\n]{0,60}max[_ ]?tokens/i,
   /(?:supports at most|at most|no more than|less than or equal to|<=)\s*(\d{3,8})\s*(?:completion |output )?tokens?/i,
   /max[_ ]?(?:completion[_ ]?)?tokens:?\s*\d{3,9}\s*>\s*(\d{3,8})/i,               // Anthropic via LiteLLM: "max_tokens: 200000 > 128000"
+  /max[_ ]?(?:completion[_ ]?)?tokens(?![^\n]{0,80}context)[^\n]{0,80}?(?:<=|cannot exceed|must not exceed|exceeds? (?:the )?(?:max(?:imum)?|limit)(?: of)?|maximum(?: allowed)?(?: value)?(?: is|:)?|between \d+ and)\s*(\d{3,8})\b/i,
 ];
 const CONTEXT_MARGIN_TOKENS = 1_024;
 
@@ -2076,6 +2078,46 @@ export function capToolsForProvider(provider: ProviderConfig, tools: any[] | und
   const limit = providerToolLimit(provider);
   if (limit === undefined || tools.length <= limit) return tools;
   return trimToolsToLimit(tools, limit).tools;
+}
+
+const TOOL_CAP_NON_TOOL_400_RE = /insufficient balance|exceeded_current_quota|suspended due to|billing details|messages? parameter is illegal|invalid_api_key|authentication/i;
+
+/**
+ * Pure: ordered tool-count step-down candidates for a custom endpoint's HTTP 400
+ * when earlier shape/order/effort/budget rungs did not apply.
+ *  - Explicit `tools_too_long` naming a cap < sentTools → `[cap]`.
+ *  - Explicit `tools_too_long` with no number, OR an unclassified generic 400
+ *    (some gateways mask a 128/64 tool cap behind generic wording like "Only
+ *    text messages and function tools are supported by this model") when
+ *    sentTools > 64 → `[128, 64]` filtered to `< sentTools`.
+ *  - Any other deterministic invalid-request class (reasoning_effort,
+ *    tools_unsupported, model_not_found, context_too_long, unsupported_param),
+ *    content filter, billing/auth, or message-order/budget error → `[]`.
+ */
+export function toolCapCandidatesFor400(sentTools: number, detail: string): number[] {
+  if (!(sentTools > 0)) return [];
+  const d = String(detail ?? '').trim();
+  if (!d) return [];
+  if (TOOLS_TOO_LONG_RE.test(d)) {
+    const named = parseToolCapFromError(d);
+    if (named && named < sentTools) return [named];
+    return [128, 64].filter((n) => n < sentTools);
+  }
+  if (sentTools <= 64) return [];
+  if (
+    CONTENT_FILTER_RE.test(d)
+    || TOOL_CAP_NON_TOOL_400_RE.test(d)
+    || isSystemOrderRejection(d)
+    || isReasoningPassbackDemand(d)
+    || isReasoningContentRejection(d)
+    || REASONING_EFFORT_REJECTION_RE.test(d)
+    || OUTPUT_BUDGET_REJECTION_RE.test(d)
+  ) {
+    return [];
+  }
+  const cls = classifyInvalidRequest({ errorStatus: 400, providerError: d });
+  if (cls && cls.kind !== 'tools_too_long') return [];
+  return [128, 64].filter((n) => n < sentTools);
 }
 
 /** Google Gemini's documented sentinel for historical / cross-model function
@@ -2695,6 +2737,10 @@ async function runModelTurnUntraced(
     }
     let maxCompletionTokensRetried = false;
     let swapToCompletionTokens = false;
+    let budgetFallbackPendingCap: number | undefined;
+    let toolCapOverride: number | undefined;
+    let toolCapSteps: number[] | null = null;
+    let toolCapPendingCap: number | undefined;
     const capKey = outputCapKey(payload);
     const bodyNow = (): any => {
       const b: any = { ...(useCache && cacheApp ? cacheApp.payload : payload) };
@@ -2708,6 +2754,9 @@ async function runModelTurnUntraced(
       }
       const activeCapKey = swapToCompletionTokens ? 'max_completion_tokens' : capKey;
       if (budgetOverride) b[activeCapKey] = budgetOverride;
+      if (toolCapOverride !== undefined && Array.isArray(b.tools) && b.tools.length > toolCapOverride) {
+        b.tools = trimToolsToLimit(b.tools, toolCapOverride).tools;
+      }
       if (stripReasoning && Array.isArray(b.messages)) b.messages = stripReasoningContent(b.messages);
       if (dropClearThinking && b.thinking && typeof b.thinking === 'object' && 'clear_thinking' in b.thinking) {
         const { clear_thinking: _ct, ...restThinking } = b.thinking;
@@ -2735,6 +2784,24 @@ async function runModelTurnUntraced(
           logger.warn(`runModelTurn: ${provider.model} (${provider.label}) accepted the turn only WITHOUT the replayed reasoning_content / clear_thinking — reasoning replay latched OFF for this endpoint+model for the process (GLM_MINIMAX_REASONING_REPLAY_DISABLED=1 stops the replay everywhere).`, { source: 'run-model-turn' });
           void import('../platform/loop-metrics.service')
             .then((lm) => lm.recordLoopMetric({ kind: 'reasoning_replay', meta: { outcome: 'rejected_latched', via: 'generic_400', model: provider.model, label: provider.label, ...(provider.spec ? { spec: provider.spec } : {}) } }))
+            .catch(() => { /* telemetry never breaks a turn */ });
+        }
+        if (budgetFallbackPendingCap !== undefined) {
+          const verifiedBudgetCap = budgetFallbackPendingCap;
+          budgetFallbackPendingCap = undefined;
+          learnOutputCap(provider, verifiedBudgetCap);
+        }
+        if (toolCapPendingCap !== undefined) {
+          const verifiedCap = toolCapPendingCap;
+          toolCapPendingCap = undefined;
+          const learned = learnToolLimit(toolLimitKey(provider.url, provider.model), verifiedCap);
+          logHandled(`runModelTurn: ${provider.model} (${provider.label}) accepted the turn after trimming tools to ${verifiedCap} (rejected the larger list with HTTP 400) — tool cap ${learned} learned for this endpoint+model.`, { source: 'run-model-turn' });
+          void import('../platform/loop-metrics.service')
+            .then((lm) => lm.recordLoopMetric({
+              kind: lm.LOOP_METRIC_KINDS.PROVIDER_REJECTED,
+              value: verifiedCap, unit: 'tools',
+              meta: { lane: 'tool_limit_probe', outcome: 'repaired', model: provider.model, label: provider.label, cap: learned, ...(provider.spec ? { spec: provider.spec } : {}) },
+            }))
             .catch(() => { /* telemetry never breaks a turn */ });
         }
         break;
@@ -2901,6 +2968,7 @@ async function runModelTurnUntraced(
           const fix = outputBudgetFixForRejection(sentCap, detail);
           if (fix) {
             if (fix.learn === 'cap' || (fix.learn === 'fallback' && /max[_ ]?(completion[_ ]?)?tokens/i.test(detail) && !/context/i.test(detail))) learnOutputCap(provider, fix.cap);
+            else if (fix.learn === 'fallback' && isCustomEndpointProvider(provider) && sentCap >= 65_536 && estimatePromptTokens(wire) < 4_096) budgetFallbackPendingCap = fix.cap;
             if (fix.learn === 'window' && fix.window) learnContextWindow(provider, fix.window);
             budgetOverride = fix.cap;
             // Ticket c6af45ef (log-signal family, 2026-10-30): this is a REPAIR
@@ -2946,6 +3014,29 @@ async function runModelTurnUntraced(
             logHandled(`runModelTurn: ${provider.model} (${provider.label}) answered HTTP 400 ("${detail.slice(0, 160)}") on a turn carrying the replayed reasoning_content / clear_thinking — retrying once without them (latched off only if that retry succeeds; GLM_MINIMAX_REASONING_REPLAY_DISABLED=1 stops the replay).`, { source: 'run-model-turn' });
             continue;
           }
+        }
+        // ── Custom-endpoint tool-count step-down (LAST custom rung): some gateways
+        //    enforce a 128- or 64-tool cap behind an explicit tools_too_long body OR
+        //    a generic HTTP 400 ("Only text messages and function tools are supported
+        //    by this model"). Without this rung, a fresh custom endpoint with >128
+        //    tools enters agent.ts's ~88 s spurious-400 backoff+shrink storm on turn 1.
+        //    Step down across bounded candidates (0 ms backoff) and latch learnToolLimit
+        //    ONLY if the trimmed retry succeeds (HTTP 200).
+        if (isCustomEndpointProvider(provider)) {
+          const sentTools = Array.isArray(bodyNow().tools) ? bodyNow().tools.length : 0;
+          if (toolCapSteps === null) {
+            toolCapSteps = toolCapCandidatesFor400(sentTools, detail);
+          } else if (toolCapSteps.length > 0 && toolCapCandidatesFor400(sentTools, detail).length === 0) {
+            toolCapSteps = [];
+          }
+          const nextToolCap = toolCapSteps.shift();
+          if (nextToolCap !== undefined && nextToolCap < sentTools) {
+            toolCapOverride = nextToolCap;
+            toolCapPendingCap = nextToolCap;
+            logHandled(`runModelTurn: ${provider.model} (${provider.label}) answered HTTP 400 ("${detail.slice(0, 160)}") with ${sentTools} tool(s) — retrying immediately with ${nextToolCap} tool(s) (cap learned only if that retry succeeds).`, { source: 'run-model-turn' });
+            continue;
+          }
+          toolCapPendingCap = undefined;
         }
         throw err;
       }

@@ -52,11 +52,11 @@ export function dropCollisions(ticks: NavTick[], railHeightPx: number, minGapPx 
   return out;
 }
 
-/** Shallow compare so observer-driven rescans don't re-render on every fire. */
+/** Shallow compare so observer-driven rescans don't re-render or jitter on every streamed token. */
 function sameTicks(a: NavTick[], b: NavTick[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
-    if (a[i].id !== b[i].id || a[i].preview !== b[i].preview || Math.abs(a[i].pct - b[i].pct) > 0.0005) return false;
+    if (a[i].id !== b[i].id || a[i].preview !== b[i].preview || Math.abs(a[i].pct - b[i].pct) > 0.008) return false;
   }
   return true;
 }
@@ -100,19 +100,39 @@ export default function MessageNavigator({ scrollerRef, contentRef }: {
 
   // Rows added/removed (message send/receive, windowing) + ANY size change
   // (async render growth, live streaming, panel/keyboard/orientation resizes).
+  // Coalesced onto a 160ms trailing timer + rAF so rapid token streaming never
+  // forces synchronous layout reflows or 10Hz micro-bounce on the right rail.
   useEffect(() => {
     const scroller = scrollerRef.current;
     const content = contentRef.current;
     if (!scroller || !content) return;
-    const mo = new MutationObserver(scan);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let raf: number | null = null;
+    const scheduleScan = () => {
+      if (timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (typeof requestAnimationFrame === 'function') {
+          raf = requestAnimationFrame(() => {
+            raf = null;
+            scan();
+          });
+        } else {
+          scan();
+        }
+      }, 160);
+    };
+    const mo = new MutationObserver(scheduleScan);
     mo.observe(content, { childList: true, subtree: true });
     let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(scan);
+      ro = new ResizeObserver(scheduleScan);
       ro.observe(content);
       ro.observe(scroller);
     }
     return () => {
+      if (timer !== null) clearTimeout(timer);
+      if (raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
       mo.disconnect();
       ro?.disconnect();
     };

@@ -153,6 +153,15 @@ async function proxyRequest(request: NextRequest, path: string[]) {
       });
     }
 
+    // 204 / 205 / 304 responses must not pass a body to the Fetch Response constructor
+    // (Node/Undici throws TypeError: Invalid response status code 204 when given an ArrayBuffer).
+    if (response.status === 204 || response.status === 205 || response.status === 304) {
+      return new Response(null, {
+        status: response.status,
+        headers: responseHeaders,
+      });
+    }
+
     // arrayBuffer, not text(): binary responses (generated-file downloads)
     // must not round-trip through a UTF-8 string — that mangles bytes.
     const data = await response.arrayBuffer();

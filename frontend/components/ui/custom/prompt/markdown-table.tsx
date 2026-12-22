@@ -23,7 +23,7 @@ export function MarkdownTable({ children }: { children?: ReactNode }) {
     // Digby Frontier (2026-10-06): radius 14, 1px line, raised bg, hairline
     // rows, tabular figures — no tinted header, no shadow.
     <div className="my-4 rounded-[14px] border border-line bg-raised overflow-x-auto" style={{ WebkitOverflowScrolling: 'touch' }}>
-      <table className="w-full caption-bottom font-sans text-[13.5px] leading-normal tabular-nums min-w-[420px]">{children}</table>
+      <table className="w-full table-fixed caption-bottom font-sans text-[13.5px] leading-normal tabular-nums min-w-[420px]">{children}</table>
     </div>
   );
 }

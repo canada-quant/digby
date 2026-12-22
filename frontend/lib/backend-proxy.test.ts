@@ -105,4 +105,20 @@ describe('backend-proxy', () => {
     expect(r2.status).toBe(413);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('forwards 204 and 304 null-body responses without crashing the Response constructor', async () => {
+    process.env.BACKEND_URL = 'http://backend-internal:4000';
+    for (const status of [204, 205, 304] as const) {
+      global.fetch = vi.fn().mockResolvedValue(new Response(null, { status })) as unknown as typeof fetch;
+      const req = {
+        method: 'GET',
+        headers: new Headers({ host: 'digby.local' }),
+        nextUrl: new URL('http://digby.local/.well-known/agent-card.json'),
+      } as unknown as NextRequest;
+
+      const res = await proxyToBackendPath(req, '/.well-known/agent-card.json');
+      expect(res.status).toBe(status);
+      expect(res.body).toBeNull();
+    }
+  });
 });

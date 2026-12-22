@@ -180,6 +180,7 @@ export function DepthChipRow({ chip, quota, disabled, onEscalate, onSigninDeeper
   const blocked = quotaBlocksResearch(quota, chip.nextRung);
   const hint = quotaHintFor(quota, chip.nextRung);
   const eta = chip.etaText;
+  const etaDisplay = eta ? (/^(dig deeper|takes)\b/i.test(eta) ? eta : `Dig deeper takes ${eta}`) : '';
   return (
     <div className={inline ? 'contents' : 'pt-[18px] flex items-center gap-2 flex-wrap'} data-depth-chip="escalate" data-next-rung={chip.nextRung}>
       <button
@@ -192,9 +193,9 @@ export function DepthChipRow({ chip, quota, disabled, onEscalate, onSigninDeeper
         <Sparkles className="size-3.5 shrink-0" strokeWidth={1.75} />
         <span className="truncate">{chip.label}</span>
       </button>
-      {(eta || hint) && (
+      {(etaDisplay || hint) && (
         <span className="self-center text-[12px] text-ink-3 select-none">
-          {eta}{eta && hint ? ' · ' : ''}{hint}
+          {etaDisplay}{etaDisplay && hint ? ' · ' : ''}{hint}
         </span>
       )}
     </div>

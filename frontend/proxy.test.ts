@@ -65,4 +65,20 @@ describe('proxy', () => {
       expect(proxy(req(p)).status, p).not.toBe(308);
     }
   });
+
+  it('does not loop when standalone HOSTNAME=127.0.0.1 rewrites / to /digby or forwards internal rewrite header', () => {
+    const prev = process.env.HOSTNAME;
+    process.env.HOSTNAME = '127.0.0.1';
+    try {
+      const localReq = new NextRequest(new URL('/', 'http://localhost:3000'));
+      const rewritten = proxy(localReq);
+      expect(rewritten.headers.get('x-middleware-rewrite')).toBe('http://127.0.0.1:3000/digby');
+      // Even if a proxy loops /digby back with the internal rewrite marker, never 308.
+      const looped = proxy(req('/digby', { 'x-digby-internal-rewrite': '1' }));
+      expect(looped.status).not.toBe(308);
+    } finally {
+      if (prev === undefined) delete process.env.HOSTNAME;
+      else process.env.HOSTNAME = prev;
+    }
+  });
 });

@@ -98,6 +98,8 @@ export interface AdminTabProps {
   /** When hosted inside the dedicated /admin console, the parent controls which section is shown. */
   controlledSection?: AdminSection;
   onSectionChange?: (section: AdminSection) => void;
+  /** Optional initial sub-tab when landing directly on Models & endpoints (e.g. ?tab=roles). */
+  initialEndpointsTab?: EndpointsSubTab;
   /** Hide the inner header + tab bar when hosted inside /admin's grouped sidebar shell. */
   hideChrome?: boolean;
   /** Bubble up job error-spike state so the outer nav can show a live alert badge. */
@@ -107,12 +109,16 @@ export interface AdminTabProps {
 export function AdminTab({
   controlledSection,
   onSectionChange,
+  initialEndpointsTab = 'endpoints',
   hideChrome = false,
   onJobErrorSpikeChange,
 }: AdminTabProps = {}) {
   const tWorkSync = useT('workSync');
   const [internalSection, setInternalSection] = useState<AdminSection>('overview');
-  const [endpointsTab, setEndpointsTab] = useState<EndpointsSubTab>('endpoints');
+  const [endpointsTab, setEndpointsTab] = useState<EndpointsSubTab>(initialEndpointsTab);
+  useEffect(() => {
+    setEndpointsTab(initialEndpointsTab);
+  }, [initialEndpointsTab]);
   const section = controlledSection ?? internalSection;
   const setSection = useCallback((next: AdminSection) => {
     setInternalSection(next);

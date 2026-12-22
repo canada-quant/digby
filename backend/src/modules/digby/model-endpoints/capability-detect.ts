@@ -365,8 +365,30 @@ async function probeMaxTools(ctx: ProbeContext): Promise<DetectedCapabilityResul
     if (!TOOLS_TOO_LONG_RE.test(detail)) {
       const cls = classifyInvalidRequest({ errorStatus: 400, providerError: detail });
       const { REASONING_EFFORT_REJECTION_RE } = await import('../coding/coding-model');
-      if (REASONING_EFFORT_REJECTION_RE.test(detail)) ctx.signals.effortRejected = detail;
-      return row('max_tools', t0, { ok: true, value: null, evidence: `sent 200 stub tools → HTTP 400 not about the array length${cls ? ` (${cls.kind})` : ''}: ${detail}` });
+      const effortRejected = REASONING_EFFORT_REJECTION_RE.test(detail);
+      if (effortRejected) ctx.signals.effortRejected = detail;
+      // Known non-cap invalid-request rejection (reasoning_effort, tools_unsupported,
+      // model_not_found, context_too_long, unsupported_param) — report immediately.
+      if (cls || effortRejected) {
+        return row('max_tools', t0, { ok: true, value: null, evidence: `sent 200 stub tools → HTTP 400 not about the array length${cls ? ` (${cls.kind})` : ''}: ${detail}` });
+      }
+      // Generic / unclassified 400: some gateways enforce a tool-count cap behind a
+      // non-specific error body (e.g. "Only text messages and function tools are
+      // supported by this model"). Step down empirically across [128, 64] — HTTP 200
+      // on the exact same payload with fewer tools proves a tool-count cap.
+      for (const candidate of [128, 64]) {
+        try {
+          await send(candidate);
+          return row('max_tools', t0, {
+            ok: true,
+            value: candidate,
+            evidence: `sent 200 stub tools → HTTP 400 (generic body); sent ${candidate} → HTTP 200 — verified cap ${candidate}: ${detail}`,
+          });
+        } catch (errCandidate: any) {
+          if (httpStatus(errCandidate) !== 400) break;
+        }
+      }
+      return row('max_tools', t0, { ok: true, value: null, evidence: `sent 200 stub tools → HTTP 400 not about the array length: ${detail}` });
     }
     const cap = parseToolCapFromError(detail);
     if (cap) {

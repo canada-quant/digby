@@ -281,4 +281,34 @@ describe('DeployCardView — Smart Upstream Sync & fork-aware Deployment card', 
     expect(html).toContain('data-testid="deploy-provision-framework-button"');
     expect(html).toContain('Provision Framework project');
   });
+
+  it('shows stock-image update, auto-update, and Deploy-button commands when running published images read-only', () => {
+    const html = renderCard({
+      deployState: {
+        enabled: false,
+        pending: false,
+        status: null,
+        running: { revision: '6368a021', mode: 'pull' },
+      },
+      upstream: baseUpstream({
+        targets: {
+          upstreamRepo: 'canada-quant/digby',
+          upstreamBranch: 'main',
+          forkRepo: null,
+          forkBranch: 'main',
+          isFork: false,
+          blockedReason: null,
+        },
+        canSmartSync: false,
+        smartSyncUnavailableReason: 'Set SELF_REPO (or GITHUB_REPO_SLUG) to your fork slug and provision the Framework project workspace to enable Smart Sync.',
+        deployEnabled: false,
+        deployDefaultMode: 'pull',
+      }),
+    });
+    expect(html).toContain('data-testid="stock-update-guide"');
+    expect(html).toContain('./update.sh');
+    expect(html).toContain('./update.sh --enable-auto');
+    expect(html).toContain('./update.sh --enable-deploy-button');
+    expect(html).toContain('Running published images directly');
+  });
 });

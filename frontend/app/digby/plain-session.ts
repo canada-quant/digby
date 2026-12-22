@@ -85,6 +85,35 @@ export function stripLiveTags(text: string): string {
 }
 
 /**
+ * Inspect raw live text parts BEFORE stripLiveTags() to detect an actively
+ * streaming (unclosed) `[CANVAS…]` block. Large single-file apps can stream
+ * 15-30 KB inside a hidden `[CANVAS]` block — surfacing a quiet status line
+ * ("Writing canvas: Pomodoro Timer (6.4 KB)…") keeps the user informed instead
+ * of showing a silent spinner for minutes.
+ */
+export function describeLiveCanvasStream(
+  parts: Array<{ type: string; text?: string }>,
+): string | null {
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const p = parts[i];
+    if (p.type !== 'text' || !p.text) continue;
+    // Remove already-closed canvas blocks so only an unclosed tail remains.
+    const tail = p.text
+      .replace(/\[CANVAS:[^\]]+\][\s\S]*?\[\/CANVAS\]/gi, '')
+      .replace(/\[CANVAS\][\s\S]*?\[\/CANVAS\]/gi, '');
+    const m = tail.match(/\[CANVAS(?::([^\]]*))?\]([\s\S]*)$/i);
+    if (!m) continue;
+    const attrs = m[1] || '';
+    const bodyLen = (m[2] || '').length;
+    const titleMatch = attrs.match(/(?:^|,|\s)title\s*=\s*(?:"([^"]+)"|'([^']+)'|([^,\]]+))/i);
+    const title = (titleMatch?.[1] || titleMatch?.[2] || titleMatch?.[3] || '').trim();
+    const size = bodyLen >= 1024 ? ` (${(bodyLen / 1024).toFixed(1)} KB)` : '';
+    return title ? `Writing canvas: ${title}${size}…` : `Writing canvas${size}…`;
+  }
+  return null;
+}
+
+/**
  * Map a stored plain-chat GET payload (digbyApi.getChat) into the
  * CodingMessage rows CodeSessionView renders. Persisted `parts` (One-Digby
  * agent runs write them) pass through so the work trail renders via
