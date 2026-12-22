@@ -136,12 +136,13 @@ test('pin: the real screenshot path feeds the Screen Recording ground truth both
   assert.match(shot, /could not create image from display\/i\.test\(msg\)\) \{\n\s*noteCaptureResult\(false\);/);
 });
 
-test('pin: the advertised sr flag prefers the capture ground truth and re-probes while denied', () => {
+test('pin: the advertised sr flag prefers the capture ground truth and NEVER re-probes while denied', () => {
   const fn = permissionsSrc.split('export async function preflightMacPermissions(')[1].split('\n}\n')[0];
   assert.match(fn, /lastCaptureTruth\(\)/);
-  // 30787bc4: the re-probe while denied is now BACKOFF-GATED (the pre-fix
-  // unconditional re-probe was the every-minute permission dialog loop).
-  assert.match(fn, /shouldProbeScreenRecording\(\) \? await probeScreenRecording\(\) : false/);
+  // macOS TCC binds Screen Recording per process, so re-probing screencapture
+  // on the passive poll can never self-heal and only spams the native modal.
+  assert.match(fn, /resolveScreenRecordingStatus\(lastCaptureTruth\(\),\s*p\.screen\)/);
+  assert.doesNotMatch(fn.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' '), /probeScreenRecording\(/);
   assert.match(permissionsSrc, /export async function computePermissionStatus\(force = false\)/, 'onboarding forces a fresh probe');
   assert.match(permissionsSrc, /if \(force \|\| !probeCache \|\|/);
 });
