@@ -132,6 +132,35 @@ function isManagementSection(tab: AdminConsoleTab): tab is ManagementSection {
   return MANAGEMENT_SECTIONS.has(tab);
 }
 
+type EndpointsSubTab = 'endpoints' | 'roles' | 'plans' | 'decision';
+
+const ENDPOINTS_SUBTAB_ALIASES: Readonly<Record<string, EndpointsSubTab>> = {
+  roles: 'roles',
+  'model-roles': 'roles',
+  plans: 'plans',
+  'serving-plans': 'plans',
+  decision: 'decision',
+  'decision-gate': 'decision',
+};
+
+function resolveInitialAdminRoute(): { tab: AdminConsoleTab; endpointsSubTab: EndpointsSubTab } {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('tab') ?? params.get('section');
+    const sub = params.get('sub');
+    if (raw && raw in ENDPOINTS_SUBTAB_ALIASES) {
+      return { tab: 'endpoints', endpointsSubTab: ENDPOINTS_SUBTAB_ALIASES[raw] };
+    }
+    if (isValidConsoleTab(raw)) {
+      const subResolved = sub && (sub === 'endpoints' || sub in ENDPOINTS_SUBTAB_ALIASES)
+        ? (sub === 'endpoints' ? 'endpoints' : ENDPOINTS_SUBTAB_ALIASES[sub])
+        : 'endpoints';
+      return { tab: raw, endpointsSubTab: subResolved };
+    }
+  }
+  return { tab: 'overview', endpointsSubTab: 'endpoints' };
+}
+
 export default function AdminPage() {
   const router = useRouter();
   const routerRef = useRef(router);
@@ -145,14 +174,9 @@ export default function AdminPage() {
   const [jobErrorSpike, setJobErrorSpike] = useState(false);
   const [focusMessageId, setFocusMessageId] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<AdminConsoleTab>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const raw = params.get('tab') ?? params.get('section');
-      if (isValidConsoleTab(raw)) return raw;
-    }
-    return 'overview';
-  });
+  const initialRoute = useMemo(() => resolveInitialAdminRoute(), []);
+  const [activeTab, setActiveTab] = useState<AdminConsoleTab>(initialRoute.tab);
+  const [initialEndpointsSubTab, setInitialEndpointsSubTab] = useState<EndpointsSubTab>(initialRoute.endpointsSubTab);
   const [showMoreAdmin, setShowMoreAdmin] = useState<boolean>(() => isSecondaryAdminTab(activeTab));
 
   useEffect(() => {
@@ -163,10 +187,12 @@ export default function AdminPage() {
 
   const selectTab = useCallback((next: AdminConsoleTab) => {
     setActiveTab(next);
+    if (next !== 'endpoints') setInitialEndpointsSubTab('endpoints');
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('tab', next);
       url.searchParams.delete('section');
+      if (next !== 'endpoints') url.searchParams.delete('sub');
       window.history.replaceState({}, '', `${url.pathname}${url.search}`);
     }
   }, []);
@@ -490,6 +516,7 @@ export default function AdminPage() {
               <AdminTab
                 controlledSection={activeTab}
                 onSectionChange={selectTab}
+                initialEndpointsTab={initialEndpointsSubTab}
                 hideChrome
                 onJobErrorSpikeChange={setJobErrorSpike}
               />

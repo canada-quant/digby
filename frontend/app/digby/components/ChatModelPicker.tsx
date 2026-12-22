@@ -99,9 +99,21 @@ export default function ChatModelPicker({ chatId, ghost }: {
     }
   };
 
+  const selectedLabel = value
+    ? (currentOffered ? nameFor(view, value) : `${displayModelId(value)} (unavailable)`)
+    : 'Default';
+
   return (
-    <span className={cn('relative inline-flex min-w-0 items-center', ghostOn && 'opacity-60')} title={title}>
-      <Cpu className="pointer-events-none absolute left-2.5 size-[15px] text-ink-2" strokeWidth={1.75} aria-hidden="true" />
+    <span
+      className={cn(
+        'relative inline-flex h-[34px] max-w-[11rem] min-w-0 items-center gap-1.5 rounded-full px-2.5 text-[13px] text-ink-2 transition-colors duration-150 hover:bg-hover focus-within:ring-1 focus-within:ring-ring',
+        ghostOn && 'opacity-60',
+      )}
+      title={title}
+    >
+      <Cpu className="pointer-events-none size-[15px] shrink-0 text-ink-2" strokeWidth={1.75} aria-hidden="true" />
+      <span className="pointer-events-none truncate">{selectedLabel}</span>
+      <ChevronDown className="pointer-events-none size-3.5 shrink-0 text-ink-3" strokeWidth={1.75} aria-hidden="true" />
       <select
         aria-label={CHAT_MODEL_PICKER_LABEL}
         aria-busy={pending !== null || undefined}
@@ -109,13 +121,12 @@ export default function ChatModelPicker({ chatId, ghost }: {
         data-ghost-on={ghostOn ? 'true' : 'false'}
         value={value}
         onChange={(e) => void save(e.target.value)}
-        className="h-[34px] max-w-[11rem] min-w-0 cursor-pointer appearance-none truncate rounded-full border-0 bg-transparent pl-8 pr-7 text-[13px] text-ink-2 transition-colors duration-150 hover:bg-hover focus:outline-none focus-visible:ring-1 focus-visible:ring-ring touch-manipulation"
+        className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0 focus:outline-none touch-manipulation"
       >
         <option value="">Default</option>
         {!currentOffered && <option value={current}>{`${displayModelId(current)} (unavailable)`}</option>}
         {view.options.map(o => <option key={o.spec} value={o.spec}>{o.name}</option>)}
       </select>
-      <ChevronDown className="pointer-events-none absolute right-2.5 size-3.5 text-ink-3" strokeWidth={1.75} aria-hidden="true" />
     </span>
   );
 }

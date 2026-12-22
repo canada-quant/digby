@@ -136,6 +136,8 @@ docker info >/dev/null 2>&1 || die "Cannot talk to the Docker daemon.
       Start Docker Desktop (or run \`sudo systemctl start docker\`), or add your user to the docker group:
         sudo usermod -aG docker \$USER   # then log out and back in"
 
+# Downloading a file needs either curl or wget; stage into a temp file beside
+# the destination so a failed or truncated fetch never leaves a poisoned file.
 if have curl; then
   _get() { curl -fsSL "$1" -o "$2"; }
 elif have wget; then
@@ -199,9 +201,16 @@ else
   say "  wrote .env from selfhost.env.example"
 fi
 
-# ── 4. branding directory ────────────────────────────────────────────────────
+# ── 4. branding directory & stock-image updater ──────────────────────────────
 mkdir -p branding
 say "  ensured branding/"
+
+if [ -f update.sh ]; then
+  say "  keeping existing update.sh"
+elif fetch "${RAW}/scripts/selfhost/update.sh" update.sh; then
+  chmod 755 update.sh
+  say "  wrote update.sh (run ./update.sh to update or ./update.sh --enable-auto for daily auto-updates)"
+fi
 
 # ── 5. interactive guided configuration (new .env only) ──────────────────────
 CHOSEN_URL=""

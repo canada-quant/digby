@@ -41,7 +41,7 @@ import { dedupById } from '@/lib/transcript-dedup';
 import { draftOwnerUserId, onDraftOwnerChange, writeDraft } from '@/lib/draft-store';
 import { errorToastSignature, shouldToastError } from '@/lib/error-toast-dedup';
 import { usePreferences, TEXT_SIZE_MAP } from '@/lib/preferences';
-import { buildPlainStreamUrl, buildPlainTokenStreamUrl, buildPlainAttachUrl, buildPlainMeta, canvasEventToText, fetchPlainRunActive, isPlainTeammateMessage, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, markCheckInterrupted, plainRevisionPending, pollPlainRevision, settleRestoredRows, stripLiveTags } from '../plain-session';
+import { buildPlainStreamUrl, buildPlainTokenStreamUrl, buildPlainAttachUrl, buildPlainMeta, canvasEventToText, describeLiveCanvasStream, fetchPlainRunActive, isPlainTeammateMessage, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, markCheckInterrupted, plainRevisionPending, pollPlainRevision, settleRestoredRows, stripLiveTags } from '../plain-session';
 import { fetchGuestSessionState, guestResumeLiveState, guestResumeNeeded, guestResumeRowPick, resumeGuestSession } from '../guest-resume';
 import { applyEscalationRefusal, chipAnchorId, composerRunAffordance, escalationRefusalPlan, guestHydratedRow, pendingRowsToPoll, settleRowsInterrupted, type InFlightEscalation } from '../depth-ux-seams';
 import { ESCALATE_LABEL, countSpentEscalations, escalationChipFor, pillFromMeta, reduceCheckState } from '@/lib/depth-ux';
@@ -879,7 +879,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // persists per surface ('digby.panel.w'; pre-pass widths migrate from the
   // legacy key). Handle sits on the panel's LEFT edge — dragging left widens.
   const panelRail = useResizable({
-    storageKey: 'digby.panel.w', defaultWidth: 320, minWidth: 280, maxWidth: 720,
+    storageKey: 'digby.panel.w', defaultWidth: 460, minWidth: 280, maxWidth: 720,
     edge: 'left', legacyKeys: ['digby-code-panel-w'],
   });
   // The panel renders only when a coding session OR a plain session with
@@ -1799,8 +1799,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           // Same handler tick as the append above — React batches both into ONE
           // paint, so the answer swaps from live parts to the message seamlessly.
           setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, check: undefined }));
-          // Chatless guests have no plan/session endpoints — skip (C3).
-          if (sid) codingApi.getPlan(sid).then(p => { if (activeIdRef.current === sid) setPlan(p); }).catch(() => {});
+          // Plain chats and chatless guests have no coding plan endpoint — skip
+          // so plain chat completions never emit spurious 404 console errors.
+          if (sid && !plainRef.current) codingApi.getPlan(sid).then(p => { if (activeIdRef.current === sid) setPlan(p); }).catch(() => {});
         }
       } else if (type === 'error') {
         terminal = true;
@@ -2517,7 +2518,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     if (turnSpacerRef.current) turnSpacerRef.current.style.height = '0px';
   }, [readTurnAnchor]);
 
-  useEffect(() => {
+  // Pre-paint spacer + scroll follow so turnSpacer shrinks in the same frame as
+  // streamed content grows (avoids 1-frame height flashes and CLS during streaming).
+  useLayoutEffect(() => {
     if (replayActiveRef.current) return; // attach replay in flight — one landing scroll when it drains
     followLatest();
   }, [messages, live.parts, live.running, live.workers, live.verify, live.status, live.pendingApproval, followLatest]);
@@ -2565,14 +2568,26 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     const scroller = scrollRef.current;
     const content = transcriptContentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
+    let raf: number | null = null;
     const stick = () => {
       if (!pinnedRef.current) return;
-      followLatestRef.current();
+      if (typeof requestAnimationFrame !== 'function') {
+        followLatestRef.current();
+        return;
+      }
+      if (raf !== null) return;
+      raf = requestAnimationFrame(() => {
+        raf = null;
+        if (pinnedRef.current) followLatestRef.current();
+      });
     };
     const ro = new ResizeObserver(stick);
     ro.observe(content);
     ro.observe(scroller);
-    return () => ro.disconnect();
+    return () => {
+      if (raf !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
   }, []);
 
   // Pin discipline lives in lib/transcript-pin.ts (pure, unit-tested; shared
@@ -3949,6 +3964,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const liveRenderParts = plain
     ? live.parts.map(p => (p.type === 'text' ? { ...p, text: stripLiveTags(p.text || '') } : p))
     : live.parts;
+  const liveCanvasStatus = plain && live.running ? describeLiveCanvasStream(live.parts) : null;
   // Composer run chrome (owner, prod 2026-09-27: a reload mid-answer reopened
   // the guest chat with the calm resume line AND the red Stop + "Digby is
   // replying — … Stop ends it." footer, although nothing was attached in that
@@ -3980,7 +3996,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             onKeyDown={onTranscriptKeyDown}
             tabIndex={0}
             aria-label="Chat transcript"
-            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-10 [overflow-anchor:none]"
+            className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-16 [overflow-anchor:none]"
             style={{ paddingTop: '12px' }}
           >
           {/* Inner content wrapper — observed by the pin ResizeObserver so async
@@ -4599,7 +4615,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
 
             {/* Live run */}
             {live.running && (
-              <div className={cn('w-full min-w-0 clip-x text-sm', plain ? 'dg-answer dg-rise' : 'md:max-w-[85%]')}>
+              <div className={cn('w-full min-w-0 clip-x text-sm', plain ? 'dg-answer' : 'md:max-w-[85%]')}>
                 {/* Plain chats fold the LIVE tool run too (owner 2026-09-15 — the
                     ~30-row wall above the Double Checker chip); coding sessions
                     keep their expanded live edge (follow-along contract). */}
@@ -4656,8 +4672,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   ? <LiveRunStatus stopping={live.stopping} status="Working…" since={runStart} />
                   : plain && !live.pendingApproval
                   ? (liveHasText(liveRenderParts)
-                    ? <StreamingDot stopping={live.stopping} status={live.status} />
-                    : <ThinkingBlock steps={live.steps} status={live.status} stopping={live.stopping} since={runStart} />)
+                    ? <StreamingDot stopping={live.stopping} status={liveCanvasStatus ?? live.status} />
+                    : <ThinkingBlock steps={live.steps} status={liveCanvasStatus ?? live.status} stopping={live.stopping} since={runStart} />)
                   : !live.pendingApproval && <LiveRunStatus stopping={live.stopping} status={live.status} since={runStart} />}
                 {live.pendingApproval && (
                   <div className="dg-pop rounded-[14px] border border-line bg-raised shadow-(--shadow) p-3.5 mt-2 font-sans">
@@ -4913,11 +4929,17 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               message, hover for the first words, click/tap to jump there. */}
           <MessageNavigator scrollerRef={scrollRef} contentRef={transcriptContentRef} />
           {showJumpToEnd && (
-            <button type="button" onClick={jumpToEnd}
-              className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1 text-xs shadow-md hover:bg-muted animate-in fade-in slide-in-from-bottom-1">
-              {live.running && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary animate-pulse" />}
-              <ChevronDown className="size-3.5" /> Jump to latest
-            </button>
+            <>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-14 z-[5] bg-gradient-to-t from-background via-background/85 to-transparent"
+              />
+              <button type="button" onClick={jumpToEnd}
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 rounded-full border border-border bg-background/95 backdrop-blur px-3 py-1 text-xs shadow-md hover:bg-muted animate-in fade-in slide-in-from-bottom-1">
+                {live.running && <span aria-hidden="true" className="size-1.5 rounded-full bg-primary animate-pulse" />}
+                <ChevronDown className="size-3.5" /> Jump to latest
+              </button>
+            </>
           )}
           {/* Browser program (Phase 6a) — mobile reopen pill: browser activity
               exists but the sheet is closed (dismissed or landed mid-run).
@@ -5286,13 +5308,12 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               // from the layout-mounted hook) like every other drawer.
               ? 'flex fixed inset-y-0 right-0 z-(--z-overlay) w-[85vw] max-w-sm shadow-(--panel-shadow) max-md:h-[var(--app-height,100dvh)] max-md:top-[var(--app-top,0px)]'
               : 'hidden',
-            // Desktop: an in-flow column whose WIDTH animates open/closed
-            // (380ms ease-out, shadow with it); it stays mounted while closed
-            // (inert) so the close can animate. md:relative, never `static`
-            // (owner report 2026-09-09 "side panel still isn't resizable"): the
-            // ResizeHandle below is absolutely positioned against THIS aside.
+            // Desktop: in-flow column whose width settles in 1 frame (avoiding
+            // multi-frame flex-sibling text reflow & CLS when a canvas opens)
+            // while shadow + inner opacity ease smoothly. md:relative, never
+            // `static` so ResizeHandle anchors against THIS aside.
             'md:flex md:relative md:inset-auto md:z-(--z-raised) md:max-w-none',
-            'md:transition-[width,box-shadow] md:duration-[380ms] md:ease-(--ease-out)',
+            'md:transition-[box-shadow] md:duration-150 md:ease-(--ease-out)',
             panelOpen ? 'md:w-[var(--panel-eff-w)] md:shadow-(--panel-shadow)' : 'md:w-0 md:shadow-none',
             panelRail.resizing && 'md:transition-none',
           )}>
@@ -5309,8 +5330,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               71b1fec6, design D1) — the same table the page-level panel uses —
               so the two mounts can't drift on WHICH sections exist. The X lives
               in WorkspacePanel itself, for every section of every kind. */}
-          {/* Inner content keeps a fixed width so it never reflows mid-animation. */}
-          <div className="flex h-full min-h-0 w-full flex-col md:w-[var(--panel-eff-w)] md:flex-shrink-0">
+          {/* Inner content keeps a fixed width so it never reflows mid-open. */}
+          <div className={cn(
+            'flex h-full min-h-0 w-full flex-col transition-opacity duration-150 md:w-[var(--panel-eff-w)] md:flex-shrink-0',
+            panelOpen ? 'opacity-100' : 'opacity-0 pointer-events-none',
+          )}>
           <WorkspacePanel onClose={closePanel} sections={withLeadSection(supervisorSection, plain
             ? [...(plain.panelSections ?? []), ...(browserSection ? [browserSection] : []), ...(settingsSection ? [settingsSection] : [])]
             : workspaceSectionIds({ kind: 'coding', isKid, hasBrowserActivity: !!browserSection }).map((sid): WorkspaceSection | null => {

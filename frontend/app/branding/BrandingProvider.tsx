@@ -94,6 +94,17 @@ export function BrandingProvider({ value, children, runtimePack = true }: Brandi
    */
   useEffect(() => {
     if (!runtimePack) return;
+    // Signed-out / public auth pages have no tenant session — skip the authenticated
+    // overlay read so unauthenticated visits don't emit a spurious 401 console error.
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname;
+      if (p === '/login' || p === '/forgot-password' || p === '/reset-password' || p === '/verify-email') return;
+      try {
+        if (!window.localStorage.getItem('accessToken')) return;
+      } catch {
+        // Storage blocked — fall through to cookie auth check.
+      }
+    }
     let cancelled = false;
     fetch('/api/digby/branding/me', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.json() : null))

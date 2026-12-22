@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildPlainMeta, makeLegacyNormalizer, mapPlainMessages, pollPlainRevision, stripForStorage, stripLiveTags } from './plain-session';
+import { buildPlainMeta, describeLiveCanvasStream, makeLegacyNormalizer, mapPlainMessages, pollPlainRevision, stripForStorage, stripLiveTags } from './plain-session';
 
 describe('makeLegacyNormalizer — progress forwarding (C3 kid flip, D5 rail)', () => {
   it('forwards progress events with a message (kid status lines + adult parity)', () => {
@@ -508,5 +508,29 @@ describe('stripLiveTags — orphan FOLLOWUPS closer (ticket 7af42393)', () => {
 
   it('still strips SEND_EMAIL blocks live (unchanged contract)', () => {
     expect(stripLiveTags('[SEND_EMAIL to="a@b.c"]hi[/SEND_EMAIL]')).toBe('');
+  });
+});
+
+describe('describeLiveCanvasStream', () => {
+  it('returns null when no unclosed canvas block is streaming', () => {
+    expect(describeLiveCanvasStream([{ type: 'text', text: 'Hello world' }])).toBeNull();
+    expect(
+      describeLiveCanvasStream([{ type: 'text', text: 'Done [CANVAS:type=html,title=App]<h1>ok</h1>[/CANVAS]' }]),
+    ).toBeNull();
+  });
+
+  it('extracts title and formatted byte size while a canvas block is open', () => {
+    expect(
+      describeLiveCanvasStream([
+        { type: 'text', text: 'Here it is.\n[CANVAS:type=html,title=Pomodoro Timer]\n<!doctype html>' },
+      ]),
+    ).toBe('Writing canvas: Pomodoro Timer…');
+
+    const bigBody = 'x'.repeat(2560);
+    expect(
+      describeLiveCanvasStream([
+        { type: 'text', text: `[CANVAS:type=html,title=Pomodoro Timer]\n${bigBody}` },
+      ]),
+    ).toBe('Writing canvas: Pomodoro Timer (2.5 KB)…');
   });
 });
