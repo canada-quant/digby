@@ -30,7 +30,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from 'sonner';
-import { AlertTriangle, Bot, CheckCircle2, CircleDot, ExternalLink, FileCode2, GitBranch, GitMerge, GitPullRequest, RefreshCw, Sparkles, Target } from 'lucide-react';
+import { AlertTriangle, Bot, CheckCircle2, CircleDot, Copy, ExternalLink, FileCode2, GitBranch, GitMerge, GitPullRequest, RefreshCw, Sparkles, Target } from 'lucide-react';
 import {
   projectsApi,
   deployApi,
@@ -588,6 +588,29 @@ export interface DeployCardViewProps {
   onOpenChat: (chatId: string) => void;
 }
 
+const STOCK_UPDATE_NOW_CMD = 'curl -fsSL https://raw.githubusercontent.com/canada-quant/digby/main/scripts/selfhost/update.sh -o update.sh && chmod +x update.sh && ./update.sh';
+const STOCK_AUTO_UPDATE_CMD = './update.sh --enable-auto';
+const STOCK_DEPLOY_BUTTON_CMD = './update.sh --enable-deploy-button';
+
+function CopyableCommandRow({ label, command }: { label: string; command: string }) {
+  const handleCopy = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(command).then(() => toast.success(`Copied ${label} command`));
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-foreground">{label}</span>
+        <Button type="button" size="sm" variant="ghost" className="h-6 px-1.5 text-[11px]" onClick={handleCopy}>
+          <Copy className="mr-1 size-3" /> Copy
+        </Button>
+      </div>
+      <pre className="overflow-x-auto rounded bg-muted px-2 py-1.5 text-[11px] text-foreground select-all">{command}</pre>
+    </div>
+  );
+}
+
 export function DeployCardView({
   deployState,
   upstream,
@@ -858,25 +881,31 @@ export function DeployCardView({
                 </Button>
               </div>
             ) : upstream.smartSyncUnavailableReason ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <p className="text-[11px] text-muted-foreground">{upstream.smartSyncUnavailableReason}</p>
-                {!upstream.frameworkProjectId &&
-                upstream.targets.isFork &&
-                upstream.targets.forkRepo &&
-                onProvisionFrameworkProject ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    onClick={onProvisionFrameworkProject}
-                    disabled={busyProvision}
-                    data-testid="deploy-provision-framework-button"
-                  >
-                    <Sparkles className="mr-1.5 size-3.5" />
-                    {busyProvision ? 'Provisioning…' : 'Provision Framework project'}
-                  </Button>
-                ) : null}
-              </div>
+              !isForkMode && upstream.smartSyncUnavailableReason.includes('SELF_REPO') ? (
+                <p className="text-[11px] text-muted-foreground">
+                  Running published images directly from <code className="rounded bg-muted px-1">{upstream.targets.upstreamRepo}</code>. (Fork Smart Sync is optional — only needed if you maintain a custom fork.)
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <p className="text-[11px] text-muted-foreground">{upstream.smartSyncUnavailableReason}</p>
+                  {!upstream.frameworkProjectId &&
+                  upstream.targets.isFork &&
+                  upstream.targets.forkRepo &&
+                  onProvisionFrameworkProject ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      onClick={onProvisionFrameworkProject}
+                      disabled={busyProvision}
+                      data-testid="deploy-provision-framework-button"
+                    >
+                      <Sparkles className="mr-1.5 size-3.5" />
+                      {busyProvision ? 'Provisioning…' : 'Provision Framework project'}
+                    </Button>
+                  ) : null}
+                </div>
+              )
             ) : null}
           </div>
         ) : null}
@@ -903,6 +932,28 @@ export function DeployCardView({
             </Button>
           )}
         </div>
+
+        {/* Stock published-image update & auto-update helper (macOS + Linux, no sudo) */}
+        {!isForkMode && !deployState?.enabled ? (
+          <div className="rounded-md border bg-muted/20 p-3 space-y-2.5" data-testid="stock-update-guide">
+            <div className="text-xs">
+              <p className="font-medium text-foreground">Update &amp; auto-update (published images — macOS &amp; Linux)</p>
+              <p className="mt-0.5 text-muted-foreground">
+                Run these inside your Digby install folder. No git clone or sudo needed — your <code className="rounded bg-muted px-1">.env</code> and data volumes stay untouched.
+              </p>
+            </div>
+            <CopyableCommandRow label="1. Update now (restarts only if a newer image exists)" command={STOCK_UPDATE_NOW_CMD} />
+            <details className="text-xs">
+              <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
+                Turn on automatic daily updates or unlock the in-app Deploy button
+              </summary>
+              <div className="mt-2 space-y-2.5">
+                <CopyableCommandRow label="Enable automatic daily updates (macOS launchd / Linux systemd or cron)" command={STOCK_AUTO_UPDATE_CMD} />
+                <CopyableCommandRow label="Unlock the in-app Deploy now button on this machine" command={STOCK_DEPLOY_BUTTON_CMD} />
+              </div>
+            </details>
+          </div>
+        ) : null}
 
         {st?.logTail ? (
           <details>

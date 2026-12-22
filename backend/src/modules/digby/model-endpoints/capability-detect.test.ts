@@ -83,7 +83,7 @@ interface Fake {
   stream?: 'json' | 'raw' | 'empty' | 'error';
   reasoning?: boolean;           // the stream / plain answers carry reasoning_content
   toolCalls?: 'yes' | 'no' | 'effort400' | 'other400' | 500;
-  maxTools?: 'ok' | 'cap128' | 'noNumber' | 'below128' | 'effort400';
+  maxTools?: 'ok' | 'cap128' | 'noNumber' | 'below128' | 'effort400' | 'genericCap128' | 'genericCap64' | 'genericAlways400';
   effort?: 'ok' | 'unsupported' | 'other400';
   thinkingOff?: 'honoured' | 'ignored' | 'rejected';
   vision?: boolean;
@@ -119,11 +119,22 @@ function installFake(f: Fake) {
       if (fake.thinkingOff === 'ignored') return { data: { choices: [{ message: { role: 'assistant', content: 'OK', reasoning_content: 'still thinking' } }] } };
       return { data: { choices: [{ message: { role: 'assistant', content: 'OK' } }] } };
     }
-    if (tools >= 100) {
+    if (tools >= 64) {
       if (fake.maxTools === 'effort400') throw httpErr(400, EFFORT_400);
       if (fake.maxTools === 'cap128') throw httpErr(400, TOOLS_400);
       if (fake.maxTools === 'noNumber') { if (tools === 200) throw httpErr(400, 'too many tools in the request'); return { data: { choices: [{ message: { content: 'OK' } }] } }; }
       if (fake.maxTools === 'below128') throw httpErr(400, 'too many tools in the request');
+      if (fake.maxTools === 'genericCap128') {
+        if (tools > 128) throw httpErr(400, 'Only text messages and function tools are supported by this model.');
+        return { data: { choices: [{ message: { content: 'OK' } }] } };
+      }
+      if (fake.maxTools === 'genericCap64') {
+        if (tools > 64) throw httpErr(400, 'Only text messages and function tools are supported by this model.');
+        return { data: { choices: [{ message: { content: 'OK' } }] } };
+      }
+      if (fake.maxTools === 'genericAlways400') {
+        throw httpErr(400, 'Only text messages and function tools are supported by this model.');
+      }
       return { data: { choices: [{ message: { content: 'OK' } }] } };
     }
     if (tools === 1 && body.reasoning_effort) {
@@ -280,6 +291,30 @@ describe('probe 3 — max_tools', () => {
     const r = await detectEndpointCapabilities(ep.id, { capabilities: ['max_tools'] });
     expect(rowOf(r.models[0].results, 'max_tools')).toMatchObject({ ok: true, value: null });
     expect(rowOf(r.models[0].results, 'max_tools').evidence).toContain('reasoning_effort_unsupported');
+  });
+  it('generic unclassified 400 steps down empirically across [128, 64] and latches a verified cap', async () => {
+    installFake({ maxTools: 'genericCap128' });
+    const ep1 = await seed();
+    const r1 = await detectEndpointCapabilities(ep1.id, { capabilities: ['max_tools'] });
+    expect(rowOf(r1.models[0].results, 'max_tools')).toMatchObject({ ok: true, value: 128 });
+    expect(r1.models[0].entry.maxTools).toBe(128);
+    expect(seenPosts.map((b) => b.tools.length)).toEqual([200, 128]);
+
+    db.length = 0;
+    installFake({ maxTools: 'genericCap64' });
+    const ep2 = await seed();
+    const r2 = await detectEndpointCapabilities(ep2.id, { capabilities: ['max_tools'] });
+    expect(rowOf(r2.models[0].results, 'max_tools')).toMatchObject({ ok: true, value: 64 });
+    expect(r2.models[0].entry.maxTools).toBe(64);
+    expect(seenPosts.map((b) => b.tools.length)).toEqual([200, 128, 64]);
+
+    db.length = 0;
+    installFake({ maxTools: 'genericAlways400' });
+    const ep3 = await seed();
+    const r3 = await detectEndpointCapabilities(ep3.id, { capabilities: ['max_tools'] });
+    expect(rowOf(r3.models[0].results, 'max_tools')).toMatchObject({ ok: true, value: null });
+    expect(r3.models[0].entry.maxTools).toBeUndefined();
+    expect(seenPosts.map((b) => b.tools.length)).toEqual([200, 128, 64]);
   });
 });
 
