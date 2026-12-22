@@ -159,13 +159,15 @@ write_mock_docker "$D6/bin" "changed"
 PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" \
   DIGBY_LAUNCH_AGENTS_DIR="$D6/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
   sh "$D6/update.sh" --enable-auto --hour 3 >/dev/null
-check "creates macOS auto-update plist" "y" "$([ -f "$D6/launch-agents/ca.cql.digby.update.plist" ] && echo y || echo n)"
-check "auto-update plist sets Hour=3" "y" "$(grep -q '<integer>3</integer>' "$D6/launch-agents/ca.cql.digby.update.plist" && echo y || echo n)"
+check "creates macOS auto-update plist" "y" "$([ -f "$D6/launch-agents/ai.digby.update.plist" ] && echo y || echo n)"
+check "auto-update plist sets Hour=3" "y" "$(grep -q '<integer>3</integer>' "$D6/launch-agents/ai.digby.update.plist" && echo y || echo n)"
+check "auto-update plist uses neutral Label" "y" "$(grep -q '<string>ai.digby.update</string>' "$D6/launch-agents/ai.digby.update.plist" && echo y || echo n)"
 
 PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" \
   DIGBY_LAUNCH_AGENTS_DIR="$D6/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
   sh "$D6/update.sh" --enable-deploy-button >/dev/null
-check "creates macOS WatchPaths plist" "y" "$(grep -q '<key>WatchPaths</key>' "$D6/launch-agents/ca.cql.digby.deploy-watch.plist" && echo y || echo n)"
+check "creates macOS WatchPaths plist" "y" "$(grep -q '<key>WatchPaths</key>' "$D6/launch-agents/ai.digby.deploy-watch.plist" && echo y || echo n)"
+check "WatchPaths plist uses neutral Label" "y" "$(grep -q '<string>ai.digby.deploy-watch</string>' "$D6/launch-agents/ai.digby.deploy-watch.plist" && echo y || echo n)"
 check "sets DEPLOY_ENABLED=1 in .env" "y" "$(grep -qx 'DEPLOY_ENABLED=1' "$D6/.env" && echo y || echo n)"
 
 ST6="$(PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" DIGBY_LAUNCH_AGENTS_DIR="$D6/launch-agents" sh "$D6/update.sh" --status)"
@@ -177,7 +179,43 @@ PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" \
 PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" \
   DIGBY_LAUNCH_AGENTS_DIR="$D6/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" \
   sh "$D6/update.sh" --disable-deploy-button >/dev/null
-check "removes both plists on disable" "n" "$([ -f "$D6/launch-agents/ca.cql.digby.update.plist" ] || [ -f "$D6/launch-agents/ca.cql.digby.deploy-watch.plist" ] && echo y || echo n)"
+check "removes both plists on disable" "n" "$([ -f "$D6/launch-agents/ai.digby.update.plist" ] || [ -f "$D6/launch-agents/ai.digby.deploy-watch.plist" ] && echo y || echo n)"
+
+# 7b. An install from an older release (legacy label namespace) is migrated on
+# enable and retired by disable/status instead of lingering or reading disabled.
+D8="$TMP/t8"
+setup_fixture "$D8"
+write_mock_docker "$D8/bin" "changed"
+printf '<plist version="1.0"><dict><key>Label</key><string>ca.cql.digby.update</string></dict></plist>\n' > "$D8/launch-agents/ca.cql.digby.update.plist"
+printf '<plist version="1.0"><dict><key>Label</key><string>ca.cql.digby.deploy-watch</string></dict></plist>\n' > "$D8/launch-agents/ca.cql.digby.deploy-watch.plist"
+ST8="$(PATH="$D8/bin:$PATH" DIGBY_DIR="$D8" DIGBY_UPDATE_OS="Darwin" DIGBY_LAUNCH_AGENTS_DIR="$D8/launch-agents" sh "$D8/update.sh" --status)"
+check "--status reports a legacy auto-update plist as enabled" "y" "$(printf '%s' "$ST8" | grep -q 'Automatic updates:.*enabled (macOS LaunchAgent' && echo y || echo n)"
+check "--status reports a legacy watcher plist as enabled" "y" "$(printf '%s' "$ST8" | grep -q 'host watcher: enabled (macOS LaunchAgent WatchPaths)' && echo y || echo n)"
+PATH="$D8/bin:$PATH" DIGBY_DIR="$D8" DIGBY_UPDATE_OS="Darwin" \
+  DIGBY_LAUNCH_AGENTS_DIR="$D8/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
+  sh "$D8/update.sh" --enable-auto --hour 3 >/dev/null
+check "enable-auto retires the legacy update plist" "n" "$([ -f "$D8/launch-agents/ca.cql.digby.update.plist" ] && echo y || echo n)"
+check "enable-auto writes the neutral update plist" "y" "$([ -f "$D8/launch-agents/ai.digby.update.plist" ] && echo y || echo n)"
+PATH="$D8/bin:$PATH" DIGBY_DIR="$D8" DIGBY_UPDATE_OS="Darwin" \
+  DIGBY_LAUNCH_AGENTS_DIR="$D8/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
+  sh "$D8/update.sh" --enable-deploy-button >/dev/null
+check "enable-deploy-button retires the legacy watcher plist" "n" "$([ -f "$D8/launch-agents/ca.cql.digby.deploy-watch.plist" ] && echo y || echo n)"
+check "enable-deploy-button writes the neutral watcher plist" "y" "$([ -f "$D8/launch-agents/ai.digby.deploy-watch.plist" ] && echo y || echo n)"
+
+D9="$TMP/t9"
+setup_fixture "$D9"
+write_mock_docker "$D9/bin" "changed"
+printf '<plist version="1.0"/>
+' > "$D9/launch-agents/ca.cql.digby.update.plist"
+printf '<plist version="1.0"/>
+' > "$D9/launch-agents/ca.cql.digby.deploy-watch.plist"
+PATH="$D9/bin:$PATH" DIGBY_DIR="$D9" DIGBY_UPDATE_OS="Darwin" \
+  DIGBY_LAUNCH_AGENTS_DIR="$D9/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" \
+  sh "$D9/update.sh" --disable-auto >/dev/null
+PATH="$D9/bin:$PATH" DIGBY_DIR="$D9" DIGBY_UPDATE_OS="Darwin" \
+  DIGBY_LAUNCH_AGENTS_DIR="$D9/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" \
+  sh "$D9/update.sh" --disable-deploy-button >/dev/null
+check "disable removes legacy plists" "n" "$([ -f "$D9/launch-agents/ca.cql.digby.update.plist" ] || [ -f "$D9/launch-agents/ca.cql.digby.deploy-watch.plist" ] && echo y || echo n)"
 check "resets DEPLOY_ENABLED=0 on disable" "y" "$(grep -qx 'DEPLOY_ENABLED=0' "$D6/.env" && echo y || echo n)"
 
 echo "8. Linux systemd --user timer and path unit generation"
@@ -196,7 +234,24 @@ PATH="$D7/bin:$PATH" DIGBY_DIR="$D7" DIGBY_UPDATE_OS="Linux" \
   DIGBY_SYSTEMD_USER_DIR="$D7/systemd-user" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
   sh "$D7/update.sh" --enable-deploy-button >/dev/null
 check "creates systemd user timer (hourly)" "y" "$(grep -q 'OnCalendar=hourly' "$D7/systemd-user/digby-stock-update.timer" && echo y || echo n)"
+check "auto-update ExecStart quotes the script path" "y" "$(grep -qF "ExecStart=/bin/sh \"${D7}/update.sh\" --auto" "$D7/systemd-user/digby-stock-update.service" && echo y || echo n)"
 check "creates systemd user path unit" "y" "$(grep -q 'PathModified=' "$D7/systemd-user/digby-deploy-watch.path" && echo y || echo n)"
+check "deploy-watch ExecStart quotes the script path" "y" "$(grep -qF "ExecStart=/bin/sh \"${D7}/update.sh\" --from-request" "$D7/systemd-user/digby-deploy-watch.service" && echo y || echo n)"
+
+# 9. A systemd install path containing spaces stays a single ExecStart argv.
+D10="$TMP/t10 space"
+setup_fixture "$D10"
+mkdir -p "$D10/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$D10/bin/systemctl"
+chmod +x "$D10/bin/systemctl"
+PATH="$D10/bin:$PATH" DIGBY_DIR="$D10" DIGBY_UPDATE_OS="Linux" \
+  DIGBY_SYSTEMD_USER_DIR="$D10/systemd-user" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
+  sh "$D10/update.sh" --enable-auto --hourly >/dev/null
+PATH="$D10/bin:$PATH" DIGBY_DIR="$D10" DIGBY_UPDATE_OS="Linux" \
+  DIGBY_SYSTEMD_USER_DIR="$D10/systemd-user" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
+  sh "$D10/update.sh" --enable-deploy-button >/dev/null
+check "spaced path quoted in auto-update ExecStart" "y" "$(grep -qF "ExecStart=/bin/sh \"${D10}/update.sh\" --auto" "$D10/systemd-user/digby-stock-update.service" && echo y || echo n)"
+check "spaced path quoted in deploy-watch ExecStart" "y" "$(grep -qF "ExecStart=/bin/sh \"${D10}/update.sh\" --from-request" "$D10/systemd-user/digby-deploy-watch.service" && echo y || echo n)"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"

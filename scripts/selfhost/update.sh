@@ -57,8 +57,12 @@ LOCK_DIR="${DIR}/.digby-update.lock"
 HOST_OS="${DIGBY_UPDATE_OS:-$(uname -s 2>/dev/null || printf 'Linux')}"
 LAUNCH_AGENTS_DIR="${DIGBY_LAUNCH_AGENTS_DIR:-${HOME}/Library/LaunchAgents}"
 SYSTEMD_USER_DIR="${DIGBY_SYSTEMD_USER_DIR:-${HOME}/.config/systemd/user}"
-AUTO_PLIST="${LAUNCH_AGENTS_DIR}/ca.cql.digby.update.plist"
-WATCH_PLIST="${LAUNCH_AGENTS_DIR}/ca.cql.digby.deploy-watch.plist"
+AUTO_PLIST="${LAUNCH_AGENTS_DIR}/ai.digby.update.plist"
+WATCH_PLIST="${LAUNCH_AGENTS_DIR}/ai.digby.deploy-watch.plist"
+# Legacy plist paths from releases that used a non-neutral label namespace.
+# Kept only so enable/disable/status can retire or report an existing install.
+LEGACY_AUTO_PLIST="${LAUNCH_AGENTS_DIR}/ca.cql.digby.update.plist"
+LEGACY_WATCH_PLIST="${LAUNCH_AGENTS_DIR}/ca.cql.digby.deploy-watch.plist"
 
 ACTION="update"
 FORCE=0
@@ -549,6 +553,15 @@ launchctl_unload() {
     || true
 }
 
+# Unload and remove a LaunchAgent plist. Returns 1 when the file did not exist.
+remove_plist() {
+  _rp_plist="$1"
+  [ -f "$_rp_plist" ] || return 1
+  launchctl_unload "$_rp_plist"
+  rm -f "$_rp_plist"
+  return 0
+}
+
 enable_auto() {
   [ -f "$SCRIPT_ABS" ] || die "save update.sh inside your Digby directory before enabling automatic updates"
   validate_safe_path "$DIR"
@@ -557,6 +570,8 @@ enable_auto() {
 
   if [ "$HOST_OS" = "Darwin" ]; then
     mkdir -p "$LAUNCH_AGENTS_DIR"
+    # Retire a pre-rename LaunchAgent so the legacy label stops firing.
+    remove_plist "$LEGACY_AUTO_PLIST" || true
     if [ "$AUTO_SCHEDULE" = "hourly" ]; then
       _sched_xml="  <key>StartInterval</key>
   <integer>3600</integer>"
@@ -577,7 +592,7 @@ enable_auto() {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>ca.cql.digby.update</string>
+  <string>ai.digby.update</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
@@ -627,7 +642,7 @@ Description=Digby self-host published-image auto-update
 Type=oneshot
 WorkingDirectory=${DIR}
 Environment=DIGBY_DIR=${DIR}
-ExecStart=/bin/sh ${SCRIPT_ABS} --auto
+ExecStart=/bin/sh "${SCRIPT_ABS}" --auto
 EOF
     cat > "${SYSTEMD_USER_DIR}/digby-stock-update.timer" <<EOF
 [Unit]
@@ -676,11 +691,8 @@ EOF
 
 disable_auto() {
   _removed=0
-  if [ -f "$AUTO_PLIST" ]; then
-    launchctl_unload "$AUTO_PLIST"
-    rm -f "$AUTO_PLIST"
-    _removed=1
-  fi
+  if remove_plist "$AUTO_PLIST"; then _removed=1; fi
+  if remove_plist "$LEGACY_AUTO_PLIST"; then _removed=1; fi
   if [ -f "${SYSTEMD_USER_DIR}/digby-stock-update.timer" ] || [ -f "${SYSTEMD_USER_DIR}/digby-stock-update.service" ]; then
     if [ "${DIGBY_SKIP_SERVICE_RELOAD:-0}" != "1" ] && have systemctl; then
       systemctl --user disable --now digby-stock-update.timer >/dev/null 2>&1 || true
@@ -715,13 +727,15 @@ enable_deploy_button() {
 
   if [ "$HOST_OS" = "Darwin" ]; then
     mkdir -p "$LAUNCH_AGENTS_DIR"
+    # Retire a pre-rename watcher so the legacy label stops firing.
+    remove_plist "$LEGACY_WATCH_PLIST" || true
     cat > "$WATCH_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>ca.cql.digby.deploy-watch</string>
+  <string>ai.digby.deploy-watch</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
@@ -763,7 +777,7 @@ Description=Digby self-host in-app Deploy button runner (published images)
 Type=oneshot
 WorkingDirectory=${DIR}
 Environment=DIGBY_DIR=${DIR}
-ExecStart=/bin/sh ${SCRIPT_ABS} --from-request
+ExecStart=/bin/sh "${SCRIPT_ABS}" --from-request
 EOF
     cat > "${SYSTEMD_USER_DIR}/digby-deploy-watch.path" <<EOF
 [Unit]
@@ -801,10 +815,8 @@ disable_deploy_button() {
   if [ -f "${DIR}/.env" ]; then
     set_env_key "DEPLOY_ENABLED" "0"
   fi
-  if [ -f "$WATCH_PLIST" ]; then
-    launchctl_unload "$WATCH_PLIST"
-    rm -f "$WATCH_PLIST"
-  fi
+  remove_plist "$WATCH_PLIST" || true
+  remove_plist "$LEGACY_WATCH_PLIST" || true
   if [ -f "${SYSTEMD_USER_DIR}/digby-deploy-watch.path" ] || [ -f "${SYSTEMD_USER_DIR}/digby-deploy-watch.service" ]; then
     if [ "${DIGBY_SKIP_SERVICE_RELOAD:-0}" != "1" ] && have systemctl; then
       systemctl --user disable --now digby-deploy-watch.path >/dev/null 2>&1 || true
@@ -824,6 +836,8 @@ show_status() {
   _auto="disabled"
   if [ -f "$AUTO_PLIST" ]; then
     _auto="enabled (macOS LaunchAgent: ${AUTO_PLIST})"
+  elif [ -f "$LEGACY_AUTO_PLIST" ]; then
+    _auto="enabled (macOS LaunchAgent: ${LEGACY_AUTO_PLIST})"
   elif [ -f "${SYSTEMD_USER_DIR}/digby-stock-update.timer" ]; then
     _auto="enabled (systemd --user timer)"
   elif have crontab && crontab -l 2>/dev/null | grep -q '# digby-stock-auto-update'; then
@@ -831,6 +845,8 @@ show_status() {
   fi
   _watch="disabled"
   if [ -f "$WATCH_PLIST" ]; then
+    _watch="enabled (macOS LaunchAgent WatchPaths)"
+  elif [ -f "$LEGACY_WATCH_PLIST" ]; then
     _watch="enabled (macOS LaunchAgent WatchPaths)"
   elif [ -f "${SYSTEMD_USER_DIR}/digby-deploy-watch.path" ]; then
     _watch="enabled (systemd --user path unit)"
