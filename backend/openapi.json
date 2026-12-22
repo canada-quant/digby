@@ -506,6 +506,31 @@
         }
       }
     },
+    "/api/auth/claim-first-admin": {
+      "post": {
+        "summary": "Claim the first Administrator seat on a self-hosted instance with the one-time startup Setup Code",
+        "tags": [
+          "auth"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/users": {
       "get": {
         "summary": "List users",

@@ -63,9 +63,12 @@ services:
 
   # Self-hosted open-source STT (NVIDIA Parakeet-TDT-0.6B-v3, OpenAI-compatible
   # /v1/audio/transcriptions, CPU-only). Powers chat voice notes + the
-  # youtube_pipe audio fallback. Internal only — backend reaches it at
-  # http://stt:5092/v1. DashScope qwen3-asr-flash is the automatic fallback when unset.
+  # youtube_pipe audio fallback. Opt-in via `--profile stt` because loading the
+  # ONNX model requires ~2.5-4 GB RAM (which OOM-kills on 2-4 GB Docker VMs).
+  # Enable with: STT_BASE_URL=http://stt:5092/v1 docker compose --profile stt up -d
+  # Or assign any OpenAI-compatible ASR model in /setup or Admin -> Models.
   stt:
+    profiles: ["stt"]
     image: ghcr.io/achetronic/parakeet:latest
     container_name: digby-stt
     networks:
@@ -214,8 +217,8 @@ services:
       - DEPLOY_HEALTH_PROBE_BASE_URL=${DEPLOY_HEALTH_PROBE_BASE_URL:-http://digby-caddy:8080}
       # Plain-http LAN default: no Secure cookies (TLS mode sets this true).
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
-      # STT (self-hosted Parakeet) + youtube_pipe fallback
-      - STT_BASE_URL=${STT_BASE_URL:-http://stt:5092/v1}
+      # STT (optional --profile stt Parakeet, or set STT_BASE_URL to your own ASR server)
+      - STT_BASE_URL=${STT_BASE_URL:-}
       - STT_API_KEY=${STT_API_KEY:-}
       - STT_MODEL=${STT_MODEL:-whisper-1}
       - YTDLP_PATH=${YTDLP_PATH:-yt-dlp}
@@ -706,7 +709,7 @@ services:
       - SELFHOST_PUBLIC_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
       - FRONTEND_URL=${SELFHOST_PUBLIC_URL:-http://localhost:8080}
       - COOKIE_SECURE=${COOKIE_SECURE:-false}
-      - STT_BASE_URL=${STT_BASE_URL:-http://stt:5092/v1}
+      - STT_BASE_URL=${STT_BASE_URL:-}
       - STT_API_KEY=${STT_API_KEY:-}
       - STT_MODEL=${STT_MODEL:-whisper-1}
       - YTDLP_PATH=${YTDLP_PATH:-yt-dlp}

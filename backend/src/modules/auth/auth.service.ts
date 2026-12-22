@@ -26,6 +26,11 @@ import {
   selfhostAdminCandidateFor,
   selfhostAdminBootstrapMode,
 } from '../digby/platform/instance-setup';
+import { isProdInstance } from '../digby/platform/instance-targets';
+import {
+  SETUP_CLAIM_SETTING_KEY,
+  verifySetupClaimHash,
+} from '../digby/platform/selfhost-setup-claim';
 import logger from '../../utils/logger';
 import { recordPasswordChangeCutoff } from './password-change-cutoff';
 // Prisma-only leaf (the store table): chat-keyed rows of the account's chats (2026-10-23).
@@ -65,7 +70,7 @@ const SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY = 742019331;
 const USABLE_ADMIN_WHERE = { role: 'ADMIN' as const, isActive: true, deletedAt: null };
 
 /** Why an account was auto-promoted — recorded on the row and in the log line. */
-type BootstrapReason = 'configured-email' | 'first-signup' | 'sole-user';
+type BootstrapReason = 'configured-email' | 'first-signup' | 'sole-user' | 'setup-code';
 
 /**
  * Record a self-host admin promotion (review 2026-11-11: "log/audit every
@@ -1076,6 +1081,129 @@ export class AuthService {
       refreshToken,
       created: true,
     };
+  }
+
+  /**
+   * Best-effort one-time promotion check for an already-signed-in user whose
+   * operator just configured `SELFHOST_ADMIN_EMAIL` (or `SELFHOST_ADMIN_FIRST_SIGNUP`)
+   * and restarted the server — eliminates the confusing "log out and log back in"
+   * dance on fresh self-hosted installs while keeping the exact same fail-closed,
+   * advisory-locked `USABLE_ADMIN_WHERE === 0` invariant as `login()`.
+   */
+  async trySelfhostAdminBootstrapForUser(userId: string) {
+    const mode = selfhostAdminBootstrapMode();
+    if (mode === 'off') return null;
+
+    let promoted: { id: string; email: string; role: 'ADMIN' | 'USER' } | null = null;
+    let promotedReason: BootstrapReason | null = null;
+    try {
+      const outcome = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+        if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) > 0) return null;
+        const current = await tx.user.findUnique({ where: { id: userId } });
+        if (!current || !current.isActive || current.deletedAt || current.isChild || current.role === 'ADMIN') {
+          return null;
+        }
+        const eligible = mode === 'configured-email'
+          ? selfhostAdminEmailFor(current.email)
+          : (await tx.user.count()) === 1;
+        if (!eligible) return null;
+        const row = await tx.user.update({
+          where: { id: current.id },
+          data: { role: 'ADMIN' },
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+            role: true,
+            avatar: true,
+            createdAt: true,
+            isChild: true,
+            parentId: true,
+            childAge: true,
+          },
+        });
+        const reason: BootstrapReason = mode === 'configured-email' ? 'configured-email' : 'sole-user';
+        return { user: row, reason };
+      });
+      if (outcome) {
+        promoted = outcome.user;
+        promotedReason = outcome.reason;
+      }
+      if (promoted && promotedReason) {
+        logAdminBootstrap({ userId: promoted.id, email: promoted.email, reason: promotedReason, actor: promoted.id });
+      }
+      return outcome?.user ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Claim the first Administrator seat on a freshly unpacked self-hosted
+   * instance using the one-time Setup Code printed in the server startup logs.
+   *
+   * Fail-closed invariants:
+   *   - Refused on production (`isProdInstance()`).
+   *   - Refused for child accounts or inactive/deleted users.
+   *   - Runs under `pg_advisory_xact_lock` so two callers cannot both win.
+   *   - Refused (`409`) once ANY usable admin exists.
+   *   - Constant-time SHA-256 verification against `system_settings`; deletes
+   *     the hash atomically on success so the code is strictly single-use.
+   *   - Returns a fresh `issueSession()` token pair with `role: 'ADMIN'` so
+   *     the browser immediately enters `/setup` with zero logout/login dance.
+   */
+  async claimFirstAdmin(userId: string, rawCode: string) {
+    if (isProdInstance()) {
+      throw new AppError(403, 'First-admin claim is only available on self-hosted instances.');
+    }
+    if (!rawCode || !rawCode.trim()) {
+      throw new AppError(400, 'Setup code is required.');
+    }
+
+    const promoted = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SELFHOST_ADMIN_BOOTSTRAP_LOCK_KEY}::bigint)`;
+
+      const current = await tx.user.findUnique({ where: { id: userId } });
+      if (!current || !current.isActive || current.deletedAt) {
+        throw new AppError(401, 'User not found');
+      }
+      if (current.isChild) {
+        throw new AppError(403, 'Child accounts cannot claim administrator access.');
+      }
+
+      if ((await tx.user.count({ where: USABLE_ADMIN_WHERE })) > 0) {
+        await tx.systemSetting.deleteMany({ where: { key: SETUP_CLAIM_SETTING_KEY } });
+        throw new AppError(409, 'An administrator already exists on this instance.');
+      }
+
+      const setting = await tx.systemSetting.findUnique({
+        where: { key: SETUP_CLAIM_SETTING_KEY },
+      });
+      if (!setting?.value || !verifySetupClaimHash(rawCode, setting.value)) {
+        throw new AppError(
+          403,
+          'Invalid setup code. Check your server startup logs for the latest one-time Setup code.',
+        );
+      }
+
+      const updated = await tx.user.update({
+        where: { id: current.id },
+        data: { role: 'ADMIN' },
+      });
+      await tx.systemSetting.deleteMany({ where: { key: SETUP_CLAIM_SETTING_KEY } });
+      return updated;
+    });
+
+    logAdminBootstrap({
+      userId: promoted.id,
+      email: promoted.email,
+      reason: 'setup-code',
+      actor: promoted.id,
+    });
+
+    return this.issueSession(promoted);
   }
 
   async me(userId: string) {

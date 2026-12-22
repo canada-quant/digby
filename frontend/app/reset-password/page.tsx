@@ -79,7 +79,10 @@ function ResetPasswordInner() {
   const mismatch = !!confirmPassword && newPassword.trim() !== confirmPassword.trim();
 
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-center bg-background px-5 py-12 text-ink">
+    // h-dvh + internal scroll: globals.css disables body scroll app-wide, so a
+    // min-h-dvh root has no scroll container and short viewports clip the form.
+    <div className="h-dvh overflow-y-auto bg-background text-ink pwa-viewport-fill">
+      <div className="flex min-h-full flex-col items-center justify-center px-5 py-12">
       <div className="w-full max-w-md">
         <div className="mb-8 flex items-center justify-between gap-3">
           <Link
@@ -231,6 +234,7 @@ function ResetPasswordInner() {
             </form>
           </div>
         )}
+      </div>
       </div>
     </div>
   );

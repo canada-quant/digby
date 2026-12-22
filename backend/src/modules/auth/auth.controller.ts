@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import authService from './auth.service';
-import { registerSchema, loginSchema, refreshSchema, deleteAccountSchema, changePasswordSchema, forgotPasswordSchema, resetPasswordSchema } from './auth.validation';
+import { registerSchema, loginSchema, refreshSchema, deleteAccountSchema, changePasswordSchema, forgotPasswordSchema, resetPasswordSchema, claimFirstAdminSchema } from './auth.validation';
+import { generateAccessToken } from '../../utils/jwt';
+import { selfhostAdminCandidateFor } from '../digby/platform/instance-setup';
 import { requestPasswordReset, resetPasswordWithToken } from './password-reset.service';
 import { googleSigninConfigured, getGoogleSigninConfig, createGoogleSigninState, buildGoogleSigninAuthUrl } from './google-signin';
 import { AuthRequest } from '../../middleware/auth';
@@ -226,11 +228,72 @@ export class AuthController {
         return;
       }
 
-      const user = await authService.me(req.user.userId);
+      let user = await authService.me(req.user.userId);
+
+      // If the operator configured SELFHOST_ADMIN_EMAIL / SELFHOST_ADMIN_FIRST_SIGNUP
+      // and restarted while this user was already signed in, promote once under the
+      // same advisory-locked transaction without forcing a logout/login dance.
+      if (user.role !== 'ADMIN' && !user.isChild && selfhostAdminCandidateFor(user.email)) {
+        const promoted = await authService.trySelfhostAdminBootstrapForUser(user.id);
+        if (promoted) user = promoted;
+      }
+
+      // Whenever DB role differs from the JWT claim (freshly promoted via env,
+      // another admin, or setup claim), immediately issue a fresh access token +
+      // cookie so the UI and subsequent Admin API calls succeed on the spot.
+      let accessToken: string | undefined;
+      if (user.role !== req.user.role) {
+        accessToken = generateAccessToken({
+          userId: user.id,
+          email: user.email,
+          role: user.role,
+          isChild: user.isChild,
+          parentId: user.parentId,
+        });
+        issueAccessCookie(res, accessToken);
+      }
 
       res.json({
         success: true,
         data: user,
+        ...(accessToken ? { accessToken } : {}),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/auth/claim-first-admin — { code }.
+   * Authenticated non-child user claims the first Administrator seat on a
+   * self-hosted instance using the one-time Setup Code printed in server logs.
+   * Rate-limited with authRateLimit (app.ts). Mints fresh ADMIN cookies + token.
+   */
+  async claimFirstAdmin(req: AuthRequest, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Unauthorized' });
+        return;
+      }
+
+      const validated = claimFirstAdminSchema.parse(req.body);
+      const result = await authService.claimFirstAdmin(req.user.userId, validated.code);
+
+      res.cookie('refreshToken', result.refreshToken, {
+        httpOnly: true,
+        secure: cookieSecure(),
+        sameSite: 'strict',
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      issueAccessCookie(res, result.accessToken);
+
+      res.json({
+        success: true,
+        data: {
+          user: result.user,
+          accessToken: result.accessToken,
+        },
+        message: 'Administrator access claimed',
       });
     } catch (error) {
       next(error);

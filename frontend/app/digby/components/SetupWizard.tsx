@@ -72,6 +72,8 @@ import {
   computeAutoSeatPlan,
   getSetupPreset,
   OPTIONAL_ENV_EXTRAS,
+  reconcileSeatPlanWithEndpointModels,
+  rewriteSeatPlanEndpointLabel,
   SETUP_PRESETS,
   slugifyEndpointLabel,
   WIZARD_SEAT_CARDS,
@@ -239,12 +241,28 @@ export function SetupWizard({
   const [verificationRows, setVerificationRows] = useState<VerificationProbeRow[]>([]);
   const [finalSetup, setFinalSetup] = useState<InstanceSetup | null>(null);
   const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const wizardRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     return () => {
       if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
     };
   }, []);
+
+  // Scroll the host scroll container (#main on /setup and /admin) back to the
+  // top whenever the user advances or steps back so tall steps never open
+  // scrolled halfway down.
+  useEffect(() => {
+    if (stepIndex === 0) return;
+    try {
+      const scroller = wizardRootRef.current?.closest('main, [id="main"]');
+      if (scroller && typeof (scroller as HTMLElement).scrollTo === 'function') {
+        (scroller as HTMLElement).scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+      }
+    } catch {
+      // jsdom / non-scrollable test container — safe no-op
+    }
+  }, [stepIndex, reducedMotion]);
 
   // ── Hydrate live server context on mount ───────────────────────────────────
   const hydrateContext = useCallback(async () => {
@@ -347,6 +365,40 @@ export function SetupWizard({
       setSeatNotes(plan.notes);
     },
     [],
+  );
+
+  const handleEndpointLabelChange = useCallback(
+    (rawNext: string) => {
+      const prevSlug = slugifyEndpointLabel(endpointLabel, activePreset.defaultEndpointLabel);
+      const nextSlug = slugifyEndpointLabel(rawNext, activePreset.defaultEndpointLabel);
+      setEndpointLabel(rawNext);
+      // If the user typed a brand-new slug that no longer matches the previously
+      // selected endpoint, unlink selectedExistingId unless it matches another saved row.
+      const matchByLabel = existingEndpoints.find((e) => e.label === nextSlug);
+      if (matchByLabel) {
+        setSelectedExistingId(matchByLabel.id);
+      } else if (selectedExistingId) {
+        const currentExisting = existingEndpoints.find((e) => e.id === selectedExistingId);
+        if (currentExisting && currentExisting.label !== nextSlug) {
+          setSelectedExistingId(null);
+        }
+      }
+      if (prevSlug !== nextSlug) {
+        const rewritten = rewriteSeatPlanEndpointLabel(prevSlug, nextSlug, rolesMap, fallbacksMap, checkerPool);
+        setRolesMap(rewritten.roles);
+        setFallbacksMap(rewritten.fallbacks);
+        setCheckerPool(rewritten.checkerPool);
+      }
+    },
+    [
+      activePreset.defaultEndpointLabel,
+      checkerPool,
+      endpointLabel,
+      existingEndpoints,
+      fallbacksMap,
+      rolesMap,
+      selectedExistingId,
+    ],
   );
 
   // Live probe against POST /admin/model-endpoints/probe
@@ -609,12 +661,27 @@ export function SetupWizard({
     setProvisionTasks(tasks);
 
     try {
-      // 1. Create or update endpoint
+      // 1. Create or update endpoint (100% idempotent — refreshes live list first
+      //    so retrying after an error or reusing a slug updates cleanly in place
+      //    instead of failing with a duplicate-name 409).
       updateTask('endpoint', { status: 'running' });
       const parsedMaxTools = maxTools.trim() ? Number(maxTools.trim()) : undefined;
       const frontierEnvMatch = selectedFrontierId
         ? frontierProviders.find((fp) => fp.id === selectedFrontierId && fp.envKeyPresent && !apiKey.trim())
         : undefined;
+
+      const latestEndpoints = await modelEndpointsApi.list().catch(() => existingEndpoints);
+      const mergeEndpointModels = (target: ModelEndpoint) => {
+        const selectedById = new Map(selectedModelEntries.map((m) => [m.id, m]));
+        return [
+          ...(target.models ?? []).map((existing) => selectedById.get(existing.id) ?? existing),
+          ...selectedModelEntries.filter((m) => !(target.models ?? []).some((e) => e.id === m.id)),
+        ];
+      };
+      const buildSettingsPatch = (target?: ModelEndpoint) =>
+        parsedMaxTools && Number.isFinite(parsedMaxTools) && parsedMaxTools > 0
+          ? { ...(target?.settings ?? {}), maxTools: parsedMaxTools }
+          : target?.settings;
 
       let savedEndpoint: ModelEndpoint;
       if (frontierEnvMatch) {
@@ -624,54 +691,98 @@ export function SetupWizard({
         });
         savedEndpoint = reg.endpoint;
       } else {
-        const existingById = existingEndpoints.find((e) => e.id === selectedExistingId);
-        const existingByLabel = existingEndpoints.find((e) => e.label === normalizedSlug);
+        const existingById =
+          latestEndpoints.find((e) => e.id === selectedExistingId) ??
+          existingEndpoints.find((e) => e.id === selectedExistingId);
+        const existingByLabel =
+          latestEndpoints.find((e) => e.label === normalizedSlug) ??
+          existingEndpoints.find((e) => e.label === normalizedSlug);
         const target = existingById ?? existingByLabel;
 
-        const settingsPatch =
-          parsedMaxTools && Number.isFinite(parsedMaxTools) && parsedMaxTools > 0
-            ? { ...(target?.settings ?? {}), maxTools: parsedMaxTools }
-            : target?.settings;
+        const settingsPatch = buildSettingsPatch(target);
 
         if (target) {
-          // Merge selected entries into existing endpoint models so running the
-          // wizard over an existing endpoint never silently drops unselected rows.
-          const selectedById = new Map(selectedModelEntries.map((m) => [m.id, m]));
-          const mergedModels = [
-            ...(target.models ?? []).map((existing) => selectedById.get(existing.id) ?? existing),
-            ...selectedModelEntries.filter((m) => !(target.models ?? []).some((e) => e.id === m.id)),
-          ];
           savedEndpoint = await modelEndpointsApi.update(target.id, {
             label: normalizedSlug,
             baseUrl: baseUrl.trim(),
             providerShape,
             ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-            models: mergedModels,
+            models: mergeEndpointModels(target),
             ...(settingsPatch ? { settings: settingsPatch } : {}),
             enabled: true,
           });
         } else {
-          savedEndpoint = await modelEndpointsApi.create({
-            label: normalizedSlug,
-            baseUrl: baseUrl.trim(),
-            providerShape,
-            ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
-            models: selectedModelEntries,
-            ...(settingsPatch ? { settings: settingsPatch } : {}),
-            enabled: true,
-          });
+          try {
+            savedEndpoint = await modelEndpointsApi.create({
+              label: normalizedSlug,
+              baseUrl: baseUrl.trim(),
+              providerShape,
+              ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+              models: selectedModelEntries,
+              ...(settingsPatch ? { settings: settingsPatch } : {}),
+              enabled: true,
+            });
+          } catch (createErr: any) {
+            const status = createErr?.response?.status;
+            const msg = String(createErr?.response?.data?.error ?? createErr?.message ?? '');
+            if (status === 409 || /already exists|duplicate/i.test(msg)) {
+              const refreshedList = await modelEndpointsApi.list().catch(() => []);
+              const conflict = refreshedList.find((e) => e.label === normalizedSlug);
+              if (!conflict) throw createErr;
+              const patch = buildSettingsPatch(conflict);
+              savedEndpoint = await modelEndpointsApi.update(conflict.id, {
+                label: normalizedSlug,
+                baseUrl: baseUrl.trim(),
+                providerShape,
+                ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+                models: mergeEndpointModels(conflict),
+                ...(patch ? { settings: patch } : {}),
+                enabled: true,
+              });
+            } else {
+              throw createErr;
+            }
+          }
         }
       }
+
+      // Immediately remember the saved endpoint so any Retry updates in place
+      // rather than trying to create the same slug twice.
+      setSelectedExistingId(savedEndpoint.id);
+      setExistingEndpoints((prev) => {
+        const base = latestEndpoints.length > 0 ? latestEndpoints : prev;
+        const exists = base.some((e) => e.id === savedEndpoint.id);
+        return exists
+          ? base.map((e) => (e.id === savedEndpoint.id ? savedEndpoint : e))
+          : [...base, savedEndpoint];
+      });
+
       updateTask('endpoint', {
         status: 'done',
         detail: `"${savedEndpoint.label}" active with ${savedEndpoint.models.length} model${savedEndpoint.models.length === 1 ? '' : 's'}.`,
       });
 
-      // 2. Optional capability detection (non-fatal if an endpoint times out)
+      // 2. Optional capability detection (non-fatal if an endpoint times out).
+      //    Merge any detected model entries back into `savedEndpoint.models` so
+      //    Step 3 reconciles seats against the exact flags the server persisted.
       if (shouldDetect) {
         updateTask('detect', { status: 'running' });
         try {
           const det = await modelEndpointsApi.detect(savedEndpoint.id);
+          const detectedById = new Map(
+            (det.models ?? [])
+              .filter((r) => Boolean(r?.entry?.id))
+              .map((r) => [r.entry.id, r.entry]),
+          );
+          if (detectedById.size > 0) {
+            savedEndpoint = {
+              ...savedEndpoint,
+              models: savedEndpoint.models.map((m) => detectedById.get(m.id) ?? m),
+            };
+            setExistingEndpoints((prev) =>
+              prev.map((e) => (e.id === savedEndpoint.id ? savedEndpoint : e)),
+            );
+          }
           updateTask('detect', {
             status: 'done',
             detail: `Probed ${det.models?.length ?? selectedModelEntries.length} model(s).`,
@@ -684,40 +795,110 @@ export function SetupWizard({
         }
       }
 
-      // 3. Assign model roles, fallbacks & autonomous Checker models pool
+      // 3. Reconcile & assign model roles, fallbacks & autonomous Checker pool.
+      //    Syncs against `savedEndpoint.models` post-detect so an unverified
+      //    optional capability (e.g. [vision] returning false) never aborts setup.
       updateTask('roles', { status: 'running' });
-      const activeRoles: Record<string, string> = {};
+      const rawRoles: Record<string, string> = {};
       for (const [k, v] of Object.entries(rolesMap)) {
-        if (v && v.trim()) activeRoles[k] = v.trim();
+        if (v && v.trim()) rawRoles[k] = v.trim();
       }
-      const activeFallbacks: Record<string, string> = {};
+      const rawFallbacks: Record<string, string> = {};
       for (const [k, v] of Object.entries(fallbacksMap)) {
         const trimmed = v?.trim();
-        if (trimmed && trimmed !== activeRoles[k]) activeFallbacks[k] = trimmed;
+        if (trimmed && trimmed !== rawRoles[k]) rawFallbacks[k] = trimmed;
       }
+
+      const rewrittenForSaved = rewriteSeatPlanEndpointLabel(
+        normalizedSlug,
+        savedEndpoint.label,
+        rawRoles,
+        rawFallbacks,
+        checkerPool,
+      );
+      const reconciled = reconcileSeatPlanWithEndpointModels({
+        endpointLabel: savedEndpoint.label,
+        models: savedEndpoint.models,
+        roles: rewrittenForSaved.roles,
+        fallbacks: rewrittenForSaved.fallbacks,
+        checkerPool: rewrittenForSaved.checkerPool,
+      });
+
+      const activeRoles: Record<string, string> = { ...reconciled.roles };
+      const activeFallbacks: Record<string, string> = { ...reconciled.fallbacks };
+      const activeCheckerPool: string[] = [...reconciled.checkerPool];
+      const roleWarnings: string[] = [...reconciled.adjustments];
+
+      setRolesMap(activeRoles);
+      setFallbacksMap(activeFallbacks);
+      setCheckerPool(activeCheckerPool);
+
       if (Object.keys(activeRoles).length > 0) {
-        await modelRolesApi.update(activeRoles, activeFallbacks);
-      }
-      let acceptedCheckerCount = 0;
-      let checkerPoolWarning: string | null = null;
-      if (checkerPool.length > 0) {
         try {
-          const savedPools = await autoPoolsApi.update({ checker: checkerPool });
+          await modelRolesApi.update(activeRoles, activeFallbacks);
+        } catch (bulkErr: any) {
+          // If one optional seat failed a live server-side save gate (e.g.
+          // embeddings dimension mismatch), save the required Lead seat first
+          // and apply each optional seat individually so setup still finishes.
+          const leadSpec = activeRoles.chat_orchestrator;
+          if (!leadSpec) throw bulkErr;
+          const leadFallback: Record<string, string> = activeFallbacks.chat_orchestrator
+            ? { chat_orchestrator: activeFallbacks.chat_orchestrator }
+            : {};
+          try {
+            await modelRolesApi.update({ chat_orchestrator: leadSpec }, leadFallback);
+          } catch {
+            // Retry without fallback if only the fallback was rejected
+            await modelRolesApi.update({ chat_orchestrator: leadSpec }, {});
+            delete activeFallbacks.chat_orchestrator;
+          }
+          for (const [seatKey, spec] of Object.entries(activeRoles)) {
+            if (seatKey === 'chat_orchestrator') continue;
+            const fbPatch: Record<string, string> = activeFallbacks[seatKey]
+              ? { [seatKey]: activeFallbacks[seatKey] }
+              : {};
+            try {
+              await modelRolesApi.update({ [seatKey]: spec }, fbPatch);
+            } catch (seatErr: any) {
+              if (activeFallbacks[seatKey]) {
+                try {
+                  await modelRolesApi.update({ [seatKey]: spec }, {});
+                  delete activeFallbacks[seatKey];
+                  continue;
+                } catch {
+                  // Fall through and record the optional seat skip below
+                }
+              }
+              delete activeRoles[seatKey];
+              delete activeFallbacks[seatKey];
+              const reason = seatErr?.response?.data?.error || seatErr?.message || 'rejected by server';
+              roleWarnings.push(`Skipped "${seatKey}" (${reason})`);
+            }
+          }
+          setRolesMap({ ...activeRoles });
+          setFallbacksMap({ ...activeFallbacks });
+        }
+      }
+
+      let acceptedCheckerCount = 0;
+      if (activeCheckerPool.length > 0) {
+        try {
+          const savedPools = await autoPoolsApi.update({ checker: activeCheckerPool });
           acceptedCheckerCount = Array.isArray(savedPools?.config?.pools?.checker)
             ? savedPools.config.pools.checker.length
-            : checkerPool.length;
+            : activeCheckerPool.length;
         } catch (err: any) {
           const apiMsg = err?.response?.data?.error || err?.response?.data?.message || err?.message;
-          checkerPoolWarning = typeof apiMsg === 'string' && apiMsg.trim()
-            ? apiMsg.trim()
-            : 'checker pool rejected by server';
+          roleWarnings.push(
+            `checker pool skipped (${typeof apiMsg === 'string' && apiMsg.trim() ? apiMsg.trim() : 'rejected by server'})`,
+          );
         }
       }
       const seatCount = Object.keys(activeRoles).length;
-      if (checkerPoolWarning) {
+      if (roleWarnings.length > 0) {
         updateTask('roles', {
           status: 'warn',
-          detail: `${seatCount} seat${seatCount === 1 ? '' : 's'} assigned · checker pool skipped (${checkerPoolWarning}).`,
+          detail: `${seatCount} seat${seatCount === 1 ? '' : 's'} assigned${acceptedCheckerCount ? ` · ${acceptedCheckerCount} checker(s)` : ''} · ${roleWarnings.join(' ')}`,
         });
       } else {
         updateTask('roles', {
@@ -929,6 +1110,7 @@ export function SetupWizard({
 
   return (
     <div
+      ref={wizardRootRef}
       data-testid="setup-wizard"
       className={cn(
         'w-full rounded-2xl border border-line bg-raised text-ink shadow-sm',
@@ -1260,8 +1442,32 @@ export function SetupWizard({
                   </div>
                 )}
 
-                {/* URL + API key inputs */}
+                {/* Endpoint name + URL + API key inputs */}
                 <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="wizard-ep-name" className="text-xs font-medium text-ink">
+                        Endpoint name
+                      </label>
+                      {existingEndpoints.some((e) => e.id === selectedExistingId || e.label === normalizedSlug) ? (
+                        <span className="text-[11px] text-ink-3" data-testid="wizard-ep-update-badge">
+                          Will update existing <code className="font-mono text-ink-2">{normalizedSlug}</code>
+                        </span>
+                      ) : (
+                        <span className="font-mono text-[11px] text-ink-3">slug: {normalizedSlug}</span>
+                      )}
+                    </div>
+                    <input
+                      id="wizard-ep-name"
+                      data-testid="wizard-ep-name"
+                      type="text"
+                      value={endpointLabel}
+                      onChange={(e) => handleEndpointLabelChange(e.target.value)}
+                      placeholder="e.g. ollama or my-gpu-server"
+                      className="w-full rounded-xl border border-line bg-bg px-3.5 py-2 text-sm font-mono text-ink placeholder:text-ink-3 focus:border-ink focus:outline-none"
+                    />
+                  </div>
+
                   <div className="space-y-1.5 sm:col-span-2">
                     <label htmlFor="wizard-base-url" className="text-xs font-medium text-ink">
                       Server base URL (OpenAI-compatible <code className="font-mono text-[11px]">/v1</code>)
@@ -1459,7 +1665,7 @@ export function SetupWizard({
                             id="wizard-ep-label"
                             type="text"
                             value={endpointLabel}
-                            onChange={(e) => setEndpointLabel(e.target.value)}
+                            onChange={(e) => handleEndpointLabelChange(e.target.value)}
                             className="w-full rounded-lg border border-line bg-bg px-2.5 py-1.5 text-xs font-mono text-ink"
                           />
                         </div>
@@ -2140,9 +2346,26 @@ export function SetupWizard({
 
                     {provisionFailed && !provisioning && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <Button type="button" onClick={() => void runProvisioning()} className="gap-1.5 text-xs">
+                        <Button
+                          type="button"
+                          onClick={() => void runProvisioning()}
+                          data-testid="wizard-retry-provision-btn"
+                          className="gap-1.5 text-xs"
+                        >
                           <RefreshCw className="size-3.5" aria-hidden />
                           Retry Provisioning
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => {
+                            setProvisionTasks([]);
+                            setProvisionFailed(null);
+                            goToStep(2);
+                          }}
+                          className="text-xs"
+                        >
+                          Edit Seats
                         </Button>
                         <Button
                           type="button"
@@ -2181,7 +2404,7 @@ export function SetupWizard({
                   </h3>
                   <p className="mx-auto max-w-lg text-sm text-ink-2">
                     Models are connected, seats are assigned, and your instance passed live verification. You can adjust
-                    anything anytime from <span className="font-medium text-ink">Account → Admin</span>.
+                    anything anytime from the <span className="font-medium text-ink">Admin Console</span>.
                   </p>
                 </div>
 
@@ -2254,7 +2477,7 @@ export function SetupWizard({
                     size="lg"
                     asChild
                   >
-                    <NextLink href="/digby/account?tab=admin" className="gap-2">
+                    <NextLink href="/admin" className="gap-2">
                       <Wrench className="size-4" aria-hidden />
                       Open Admin Console
                     </NextLink>

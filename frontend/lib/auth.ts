@@ -97,6 +97,25 @@ export const authApi = {
 
   async getCurrentUser(): Promise<User> {
     const response = await apiClient.get('/auth/me');
+    // When an account's role changes (e.g. operator configured SELFHOST_ADMIN_EMAIL
+    // or another admin promoted them), /auth/me mints a fresh access token so the
+    // browser upgrades immediately without requiring a manual log-out / log-in.
+    if (response.data?.accessToken) {
+      localStorage.setItem('accessToken', response.data.accessToken);
+    }
+    return response.data.data;
+  },
+
+  /**
+   * POST /auth/claim-first-admin — redeem the one-time startup Setup Code on a
+   * freshly unpacked self-hosted instance with zero admins yet. Returns fresh
+   * ADMIN session tokens immediately.
+   */
+  async claimFirstAdmin(code: string): Promise<{ user: User; accessToken: string }> {
+    const response = await apiClient.post('/auth/claim-first-admin', { code });
+    if (response.data?.data?.accessToken) {
+      localStorage.setItem('accessToken', response.data.data.accessToken);
+    }
     return response.data.data;
   },
 
