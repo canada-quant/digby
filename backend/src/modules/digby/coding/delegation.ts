@@ -418,3 +418,372 @@ export function spliceCompletedDelegationsNote(messages: any[], items: Completed
   out.push(note);
   return out;
 }
+
+// ── Caller-defined output_schema validation & bounded correction retry ───────
+
+export type JsonSchemaTypeName = 'object' | 'array' | 'string' | 'number' | 'integer' | 'boolean' | 'null';
+
+export interface JsonSchemaObject {
+  type?: JsonSchemaTypeName | JsonSchemaTypeName[];
+  required?: string[];
+  properties?: Record<string, JsonSchemaObject>;
+  additionalProperties?: boolean | JsonSchemaObject;
+  enum?: unknown[];
+  items?: JsonSchemaObject;
+  minItems?: number;
+  maxItems?: number;
+  minLength?: number;
+  maxLength?: number;
+  minimum?: number;
+  maximum?: number;
+  description?: string;
+  [key: string]: unknown;
+}
+
+export interface WorkerOutputSchemaResult {
+  schemaValid: boolean;
+  schemaErrors: string[];
+  parsed?: unknown;
+}
+
+/**
+ * Coerce raw caller-provided `outputSchema` (object or JSON-encoded string)
+ * into a validated `JsonSchemaObject`, or `{ schema: null, error }`.
+ */
+export function coerceWorkerOutputSchema(
+  raw: unknown,
+): { schema: JsonSchemaObject | null; error: string | null } {
+  if (raw === undefined || raw === null) return { schema: null, error: null };
+  let val = raw;
+  if (typeof val === 'string') {
+    try {
+      val = JSON.parse(val);
+    } catch {
+      return { schema: null, error: 'outputSchema must be a JSON Schema object (got non-JSON string).' };
+    }
+  }
+  if (!val || typeof val !== 'object' || Array.isArray(val)) {
+    return { schema: null, error: `outputSchema must be a JSON Schema object (got ${Array.isArray(val) ? 'array' : typeof val}).` };
+  }
+  return { schema: val as JsonSchemaObject, error: null };
+}
+
+/** Append an explicit machine-validated OUTPUT CONTRACT block to a worker's task brief. */
+export function appendOutputSchemaContract(context: string | undefined, schema: JsonSchemaObject): string {
+  let schemaText: string;
+  try {
+    schemaText = JSON.stringify(schema, null, 2);
+  } catch {
+    schemaText = String(schema);
+  }
+  const block =
+    'OUTPUT CONTRACT (machine-validated):\n' +
+    'Your FINAL response must be ONLY a valid JSON value matching this JSON Schema — ' +
+    'no prose before or after it, no extra commentary. If validation fails, one bounded ' +
+    'correction retry will be issued.\n' +
+    schemaText;
+  const base = String(context ?? '').trimEnd();
+  return base ? `${base}\n\n${block}` : block;
+}
+
+/**
+ * Extract the outermost JSON object or array candidate from a worker's raw text,
+ * stripping optional markdown fences without slicing arrays down to inner objects.
+ */
+export function extractJsonCandidate(text: string): string {
+  let raw = String(text ?? '').trim();
+  if (raw.startsWith('```')) {
+    const firstNl = raw.indexOf('\n');
+    raw = firstNl >= 0 ? raw.slice(firstNl + 1) : raw.slice(3);
+    if (raw.trimEnd().endsWith('```')) {
+      raw = raw.trimEnd().slice(0, -3);
+    }
+    raw = raw.trim();
+  }
+  const spans: Array<{ start: number; text: string }> = [];
+  for (const [opener, closer] of [['{', '}'], ['[', ']']] as const) {
+    const start = raw.indexOf(opener);
+    const end = raw.lastIndexOf(closer);
+    if (start >= 0 && end > start) {
+      spans.push({ start, text: raw.slice(start, end + 1) });
+    }
+  }
+  spans.sort((a, b) => a.start - b.start);
+  for (const sp of spans) {
+    try {
+      JSON.parse(sp.text);
+      return sp.text;
+    } catch {
+      // keep scanning
+    }
+  }
+  return spans[0]?.text ?? raw;
+}
+
+function actualJsonType(val: unknown): JsonSchemaTypeName {
+  if (val === null) return 'null';
+  if (Array.isArray(val)) return 'array';
+  if (typeof val === 'boolean') return 'boolean';
+  if (typeof val === 'number') return Number.isInteger(val) ? 'integer' : 'number';
+  if (typeof val === 'string') return 'string';
+  return 'object';
+}
+
+function matchesSchemaType(val: unknown, expected: JsonSchemaTypeName | JsonSchemaTypeName[]): boolean {
+  const list = Array.isArray(expected) ? expected : [expected];
+  const actual = actualJsonType(val);
+  for (const t of list) {
+    if (t === actual) return true;
+    if (t === 'number' && actual === 'integer') return true;
+  }
+  return false;
+}
+
+function deepJsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    return a.length === b.length && a.every((item, idx) => deepJsonEqual(item, b[idx]));
+  }
+  if (typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
+    const ka = Object.keys(a as Record<string, unknown>);
+    const kb = Object.keys(b as Record<string, unknown>);
+    return ka.length === kb.length && ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) && deepJsonEqual((a as any)[k], (b as any)[k]));
+  }
+  return false;
+}
+
+const MAX_SCHEMA_ERRORS = 12;
+
+function validateNode(
+  val: unknown,
+  schema: JsonSchemaObject,
+  path: string,
+  errors: string[],
+  depth = 0,
+): void {
+  if (errors.length >= MAX_SCHEMA_ERRORS || depth > 24 || !schema || typeof schema !== 'object') return;
+
+  if (schema.type !== undefined && !matchesSchemaType(val, schema.type)) {
+    const expectedLabel = Array.isArray(schema.type) ? schema.type.join(' | ') : schema.type;
+    errors.push(`${path}: expected type ${expectedLabel}, got ${actualJsonType(val)}`);
+    return;
+  }
+
+  if (Array.isArray(schema.enum) && !schema.enum.some((allowed) => deepJsonEqual(val, allowed))) {
+    const preview = schema.enum.slice(0, 8).map((v) => JSON.stringify(v)).join(', ');
+    errors.push(`${path}: value ${JSON.stringify(val)} is not one of enum [${preview}]`);
+  }
+
+  if (typeof val === 'string') {
+    if (typeof schema.minLength === 'number' && val.length < schema.minLength) {
+      errors.push(`${path}: string length ${val.length} is less than minLength ${schema.minLength}`);
+    }
+    if (typeof schema.maxLength === 'number' && val.length > schema.maxLength) {
+      errors.push(`${path}: string length ${val.length} exceeds maxLength ${schema.maxLength}`);
+    }
+  }
+
+  if (typeof val === 'number') {
+    if (typeof schema.minimum === 'number' && val < schema.minimum) {
+      errors.push(`${path}: value ${val} is less than minimum ${schema.minimum}`);
+    }
+    if (typeof schema.maximum === 'number' && val > schema.maximum) {
+      errors.push(`${path}: value ${val} exceeds maximum ${schema.maximum}`);
+    }
+  }
+
+  if (Array.isArray(val)) {
+    if (typeof schema.minItems === 'number' && val.length < schema.minItems) {
+      errors.push(`${path}: array has ${val.length} item(s), expected at least ${schema.minItems}`);
+    }
+    if (typeof schema.maxItems === 'number' && val.length > schema.maxItems) {
+      errors.push(`${path}: array has ${val.length} item(s), expected at most ${schema.maxItems}`);
+    }
+    if (schema.items && typeof schema.items === 'object') {
+      for (let i = 0; i < val.length && errors.length < MAX_SCHEMA_ERRORS; i++) {
+        validateNode(val[i], schema.items, `${path}[${i}]`, errors, depth + 1);
+      }
+    }
+    return;
+  }
+
+  if (val && typeof val === 'object') {
+    const obj = val as Record<string, unknown>;
+    if (Array.isArray(schema.required)) {
+      for (const reqKey of schema.required) {
+        if (errors.length >= MAX_SCHEMA_ERRORS) break;
+        if (!Object.prototype.hasOwnProperty.call(obj, reqKey) || obj[reqKey] === undefined) {
+          errors.push(`${path}: missing required property "${reqKey}"`);
+        }
+      }
+    }
+    if (schema.properties && typeof schema.properties === 'object') {
+      for (const [propName, propSchema] of Object.entries(schema.properties)) {
+        if (errors.length >= MAX_SCHEMA_ERRORS) break;
+        if (Object.prototype.hasOwnProperty.call(obj, propName) && obj[propName] !== undefined) {
+          validateNode(obj[propName], propSchema, `${path}.${propName}`, errors, depth + 1);
+        }
+      }
+    }
+    if (schema.additionalProperties === false && schema.properties) {
+      for (const key of Object.keys(obj)) {
+        if (errors.length >= MAX_SCHEMA_ERRORS) break;
+        if (!Object.prototype.hasOwnProperty.call(schema.properties, key)) {
+          errors.push(`${path}.${key}: additional property not allowed`);
+        }
+      }
+    } else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+      const known = schema.properties ?? {};
+      for (const key of Object.keys(obj)) {
+        if (errors.length >= MAX_SCHEMA_ERRORS) break;
+        if (!Object.prototype.hasOwnProperty.call(known, key)) {
+          validateNode(obj[key], schema.additionalProperties, `${path}.${key}`, errors, depth + 1);
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Validate a worker's final response against a caller-defined JSON Schema
+ * (`type`, `required`, `properties`, `additionalProperties`, `enum`, `items`,
+ * bounds). Returns `{ schemaValid, schemaErrors, parsed? }`.
+ */
+export function validateWorkerOutputSchema(
+  text: string,
+  schema: JsonSchemaObject,
+): WorkerOutputSchemaResult {
+  const candidate = extractJsonCandidate(text);
+  if (!candidate.trim()) {
+    return { schemaValid: false, schemaErrors: ['$: response was empty — expected JSON matching outputSchema'] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch (err: any) {
+    return { schemaValid: false, schemaErrors: [`$: response is not valid JSON (${err?.message ?? err})`] };
+  }
+  const errors: string[] = [];
+  validateNode(parsed, schema, '$', errors);
+  return {
+    schemaValid: errors.length === 0,
+    schemaErrors: errors,
+    ...(errors.length === 0 ? { parsed } : {}),
+  };
+}
+
+/** Build the single bounded correction-retry message carrying schema validation errors verbatim. */
+export function buildSchemaRetryMessage(
+  errors: readonly string[],
+  schema?: JsonSchemaObject,
+): string {
+  const list = errors.slice(0, MAX_SCHEMA_ERRORS).map((e) => `- ${e}`).join('\n');
+  const body =
+    'Your previous final response did not satisfy the required output schema. Validation errors:\n' +
+    `${list}\n\n` +
+    'Reply with ONLY the corrected JSON value matching the OUTPUT CONTRACT schema. No prose, no explanations.';
+  return schema ? appendOutputSchemaContract(body, schema) : body;
+}
+
+/**
+ * Validate `initialText` against `schema` with at most ONE bounded correction
+ * retry. Raw output is ALWAYS returned alongside `{ schemaValid, schemaErrors }`.
+ */
+export async function runWithOutputSchemaRetry(args: {
+  initialText: string;
+  schema: JsonSchemaObject;
+  retry: (retryPrompt: string) => Promise<string>;
+}): Promise<{ finalText: string; schemaValid: boolean; schemaErrors: string[]; retriesUsed: number; parsed?: unknown }> {
+  const first = validateWorkerOutputSchema(args.initialText, args.schema);
+  if (first.schemaValid) {
+    return {
+      finalText: args.initialText,
+      schemaValid: true,
+      schemaErrors: [],
+      retriesUsed: 0,
+      parsed: first.parsed,
+    };
+  }
+  const retryPrompt = buildSchemaRetryMessage(first.schemaErrors, args.schema);
+  let retryText = '';
+  try {
+    retryText = String((await args.retry(retryPrompt)) ?? '');
+  } catch (err: any) {
+    return {
+      finalText: args.initialText,
+      schemaValid: false,
+      schemaErrors: [...first.schemaErrors, `retry failed: ${err?.message ?? err}`],
+      retriesUsed: 1,
+    };
+  }
+  const second = validateWorkerOutputSchema(retryText, args.schema);
+  const chosenText = retryText.trim() ? retryText : args.initialText;
+  return {
+    finalText: chosenText,
+    schemaValid: second.schemaValid,
+    schemaErrors: second.schemaErrors,
+    retriesUsed: 1,
+    ...(second.schemaValid ? { parsed: second.parsed } : {}),
+  };
+}
+
+// ── 5m Child Cache TTL downgrade helper ──────────────────────────────────────
+
+export type ChildCacheTtl = '5m' | '1h';
+export const DEFAULT_CHILD_CACHE_TTL: ChildCacheTtl = '5m';
+
+function rewriteCacheControlBlock(block: any, ttl: ChildCacheTtl): any {
+  if (!block || typeof block !== 'object') return block;
+  if (block.cache_control && typeof block.cache_control === 'object' && block.cache_control.type === 'ephemeral') {
+    return { ...block, cache_control: { ...block.cache_control, ttl } };
+  }
+  return block;
+}
+
+/**
+ * Downgrade prompt-cache TTL on short-lived delegated worker payloads or
+ * request options to `5m` (default), avoiding the 2x 1h extended-cache write
+ * surcharge on ephemeral subagents. Pure, non-mutating copy.
+ */
+export function applyChildCacheTtl<T extends Record<string, any>>(
+  payloadOrOpts: T,
+  ttl: ChildCacheTtl = DEFAULT_CHILD_CACHE_TTL,
+): T & { childCacheTtl?: ChildCacheTtl } {
+  if (!payloadOrOpts || typeof payloadOrOpts !== 'object') return payloadOrOpts;
+  const out: Record<string, any> = { ...payloadOrOpts };
+
+  if ('promptCacheTtl' in out || 'cacheTtl' in out || 'childCacheTtl' in out) {
+    out.childCacheTtl = ttl;
+    if ('promptCacheTtl' in out) out.promptCacheTtl = ttl;
+    if ('cacheTtl' in out) out.cacheTtl = ttl;
+  }
+
+  if (out.cache_control && typeof out.cache_control === 'object' && out.cache_control.type === 'ephemeral') {
+    out.cache_control = { ...out.cache_control, ttl };
+  }
+
+  if (Array.isArray(out.system)) {
+    out.system = out.system.map((b: any) => rewriteCacheControlBlock(b, ttl));
+  }
+
+  if (Array.isArray(out.tools)) {
+    out.tools = out.tools.map((t: any) => rewriteCacheControlBlock(t, ttl));
+  }
+
+  if (Array.isArray(out.messages)) {
+    out.messages = out.messages.map((msg: any) => {
+      if (!msg || typeof msg !== 'object') return msg;
+      let nextMsg = rewriteCacheControlBlock(msg, ttl);
+      if (Array.isArray(nextMsg.content)) {
+        nextMsg = {
+          ...nextMsg,
+          content: nextMsg.content.map((part: any) => rewriteCacheControlBlock(part, ttl)),
+        };
+      }
+      return nextMsg;
+    });
+  }
+
+  return out as T;
+}

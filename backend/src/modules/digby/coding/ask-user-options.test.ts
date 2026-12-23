@@ -1,4 +1,6 @@
-import { parseAskUserOptions } from './ask-user-options';
+import {
+  parseAskUserOptions, parseAskUserQuestions, formatAskUserBatchAnswers, ASK_USER_MAX_QUESTIONS,
+} from './ask-user-options';
 
 /** ask_user quick picks (2026-10-20): labels + optional one-line descriptions for creative-direction asks. */
 describe('parseAskUserOptions', () => {
@@ -23,5 +25,65 @@ describe('parseAskUserOptions', () => {
   it('returns nothing for a missing / non-array value', () => {
     expect(parseAskUserOptions(undefined)).toEqual({ labels: [], details: [] });
     expect(parseAskUserOptions('Yes')).toEqual({ labels: [], details: [] });
+  });
+});
+
+describe('parseAskUserQuestions — multi-question batches, (Recommended) tagging & collision-safe labels', () => {
+  it('keeps single-question calls backward-compatible', () => {
+    const res = parseAskUserQuestions({ question: 'Deploy target?', options: ['Staging', 'Prod'], multiSelect: false });
+    expect('error' in res).toBe(false);
+    if (!('error' in res)) {
+      expect(res.mode).toBe('single');
+      expect(res.questions).toHaveLength(1);
+      expect(res.questions[0].labels).toEqual(['Staging', 'Prod']);
+    }
+  });
+
+  it('parses 1–5 batched questions with automatic (Recommended) tagging (no double-tag) and collision-safe option labels', () => {
+    const res = parseAskUserQuestions({
+      questions: [
+        {
+          id: 'db',
+          header: 'Database',
+          question: 'Which DB?',
+          options: [
+            { label: 'Postgres (Recommended)', description: 'Primary relational store' },
+            { label: 'SQLite', description: 'Embedded local DB' },
+          ],
+        },
+        {
+          id: 'cache',
+          header: 'Cache',
+          question: 'Caching strategy?',
+          recommendedIndex: 1,
+          options: [
+            { label: 'Redis', description: 'Cluster mode' },
+            { label: 'redis', description: 'Single-node managed' },
+            { label: 'Redis', description: 'Sentinel HA' },
+          ],
+        },
+      ],
+    });
+    expect('error' in res).toBe(false);
+    if (!('error' in res)) {
+      expect(res.mode).toBe('batch');
+      expect(res.questions).toHaveLength(2);
+      // Already tagged "(Recommended)" is normalized without double-tagging!
+      expect(res.questions[0].labels).toEqual(['Postgres (Recommended)', 'SQLite']);
+      expect(res.questions[0].recommendedIndex).toBe(0);
+      // Case-insensitive collision disambiguated cleanly and index 1 tagged (Recommended)!
+      expect(res.questions[1].labels).toEqual(['Redis', 'redis (Recommended)', 'Redis (2)']);
+      expect(res.questions[1].recommendedIndex).toBe(1);
+
+      const formatted = formatAskUserBatchAnswers(res.questions, { db: 'Postgres (Recommended)', cache: ['redis (Recommended)'] });
+      expect(formatted).toContain('Database (Which DB?): Postgres (Recommended)');
+      expect(formatted).toContain('Cache (Caching strategy?): redis (Recommended)');
+    }
+  });
+
+  it('rejects empty or >5 question batches cleanly', () => {
+    expect(parseAskUserQuestions({ questions: [] })).toHaveProperty('error');
+    const tooMany = Array.from({ length: ASK_USER_MAX_QUESTIONS + 1 }, (_, i) => ({ question: `Q${i}?` }));
+    expect(parseAskUserQuestions({ questions: tooMany })).toHaveProperty('error');
   });
 });

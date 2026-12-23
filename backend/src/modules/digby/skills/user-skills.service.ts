@@ -32,6 +32,8 @@ import { foldLine, parseSkillMd, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md'
 import { scanSkill, type ScanResult } from './skill-scan';
 import { SCAN_SELECT, SkillScanError, blockedMessage, scanResultDto, scanRowData, scanRowDto, type ScanSummaryDto } from './skill-scan-records';
 import { hasInstalledRegistrySkillNamed } from './skill-registry.service';
+import { recordSkillRevisionBestEffort, type SkillRevisionSource } from './skill-ledger.service';
+import { deleteUserSkillReferencesForSkill } from './skill-references.service';
 
 export const USER_SKILL_LIMITS = Object.freeze({
   /** Skills per user. */
@@ -62,6 +64,12 @@ export interface UserSkillInput {
   name: string;
   description: string;
   body: string;
+}
+
+export interface UserSkillAuditMeta {
+  source?: SkillRevisionSource;
+  reason?: string;
+  references?: Record<string, string> | null;
 }
 
 /** The columns a caller may see — never userId (it is always the caller). */
@@ -151,7 +159,11 @@ export async function getUserSkill(userId: string, id: string): Promise<UserSkil
  * per-user cap, 409 on a name clash (with their own skill or an installed
  * registry skill). The result carries the scan (warnings included).
  */
-export async function createUserSkill(userId: string, input: UserSkillInput): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
+export async function createUserSkill(
+  userId: string,
+  input: UserSkillInput,
+  audit?: UserSkillAuditMeta,
+): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
   const result = scanForSave(input);
   if (await hasInstalledRegistrySkillNamed(userId, input.name).catch(() => false)) throw registryNameTaken(input.name);
   let saved: UserSkillDto;
@@ -173,6 +185,18 @@ export async function createUserSkill(userId: string, input: UserSkillInput): Pr
     throw err;
   }
   await recordUserSkillScan(saved.id, result);
+  await recordSkillRevisionBestEffort({
+    userId,
+    skillName: saved.name,
+    skillId: saved.id,
+    previousDescription: null,
+    nextDescription: saved.description,
+    previousBody: null,
+    nextBody: saved.body,
+    references: audit?.references ?? null,
+    reason: audit?.reason ?? 'Skill created',
+    source: audit?.source ?? 'user_create',
+  });
   return { ...saved, scan: scanResultDto(result) };
 }
 
@@ -182,7 +206,12 @@ export async function createUserSkill(userId: string, input: UserSkillInput): Pr
  * without an existence leak. The edited skill is scanned as a whole (422 on a
  * blocking finding). 409 when the new name clashes.
  */
-export async function updateUserSkill(userId: string, id: string, patch: Partial<UserSkillInput>): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
+export async function updateUserSkill(
+  userId: string,
+  id: string,
+  patch: Partial<UserSkillInput>,
+  audit?: UserSkillAuditMeta,
+): Promise<UserSkillDto & { scan: ScanSummaryDto | null }> {
   const data: Partial<UserSkillInput> = {};
   if (patch.name !== undefined) data.name = patch.name;
   if (patch.description !== undefined) data.description = patch.description;
@@ -200,6 +229,18 @@ export async function updateUserSkill(userId: string, id: string, patch: Partial
     throw err;
   }
   await recordUserSkillScan(saved.id, result);
+  await recordSkillRevisionBestEffort({
+    userId,
+    skillName: saved.name,
+    skillId: saved.id,
+    previousDescription: current.description,
+    nextDescription: saved.description,
+    previousBody: current.body,
+    nextBody: saved.body,
+    references: audit?.references ?? null,
+    reason: audit?.reason ?? 'Skill updated',
+    source: audit?.source ?? 'user_edit',
+  });
   return { ...saved, scan: scanResultDto(result) };
 }
 
@@ -207,6 +248,9 @@ export async function updateUserSkill(userId: string, id: string, patch: Partial
 export async function deleteUserSkill(userId: string, id: string): Promise<void> {
   const { count } = await prisma.userSkill.deleteMany({ where: { id, userId } });
   if (count === 0) throw notFound();
+  await deleteUserSkillReferencesForSkill(userId, id).catch((err: any) => {
+    logger.warn(`skills: reference cleanup failed for deleted skill (non-fatal): ${err?.code || err?.message || err}`);
+  });
 }
 
 /**
@@ -242,12 +286,12 @@ export async function importUserSkill(userId: string, content: string, opts: { n
  * description) — or null for a child account, which has no skills (Digby Kids
  * follows the CHAT-9 posture: no skill library, no skill tools).
  */
-export async function userSkillIndexForRun(userId: string): Promise<{ isChild: boolean; skills: Array<{ name: string; description: string }> } | null> {
+export async function userSkillIndexForRun(userId: string): Promise<{ isChild: boolean; skills: Array<{ id?: string; name: string; description: string }> } | null> {
   const row = await prisma.user.findUnique({
     where: { id: userId },
     select: {
       isChild: true,
-      userSkills: { select: { name: true, description: true }, orderBy: [{ name: 'asc' }], take: USER_SKILL_LIMITS.maxPerUser },
+      userSkills: { select: { id: true, name: true, description: true }, orderBy: [{ name: 'asc' }], take: USER_SKILL_LIMITS.maxPerUser },
     },
   });
   if (!row) return null;
@@ -255,6 +299,6 @@ export async function userSkillIndexForRun(userId: string): Promise<{ isChild: b
 }
 
 /** The run-time body read for load_skill — scoped to the caller; null when gone. */
-export async function userSkillBodyForRun(userId: string, name: string): Promise<{ name: string; description: string; body: string } | null> {
-  return prisma.userSkill.findFirst({ where: { userId, name, user: { isChild: false } }, select: { name: true, description: true, body: true } });
+export async function userSkillBodyForRun(userId: string, name: string): Promise<{ id?: string; name: string; description: string; body: string } | null> {
+  return prisma.userSkill.findFirst({ where: { userId, name, user: { isChild: false } }, select: { id: true, name: true, description: true, body: true } });
 }

@@ -187,6 +187,13 @@ const chat = {
   reasonIllegal: 'Illegal content',
   reasonSpam: 'Spam or misleading',
   reasonOther: 'Something else',
+  selfImprovementSingleTitle: 'Self-improvement review',
+  selfImprovementCount: { one: '{count} self-improvement review', other: '{count} self-improvement reviews' },
+  selfImprovementUndo: 'Undo',
+  selfImprovementUndoAria: 'Undo {label}',
+  selfImprovementUndoing: 'Reverting…',
+  selfImprovementReverted: 'Reverted',
+  selfImprovementRevertFailed: 'Could not revert that skill change. Try again.',
 };
 
 const settings = {

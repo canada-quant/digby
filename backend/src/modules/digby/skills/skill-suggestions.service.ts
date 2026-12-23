@@ -26,7 +26,9 @@ import { AppError } from '../../../middleware/app-error';
 import { foldLine, SKILL_LIMITS, SKILL_NAME_RE } from './skill-md';
 import { scanSkill } from './skill-scan';
 import { SCAN_SELECT, SkillScanError, blockedMessage, scanResultDto, scanRowData, scanRowDto, type ScanSummaryDto } from './skill-scan-records';
-import { createUserSkill, type UserSkillDto } from './user-skills.service';
+import { createUserSkill, updateUserSkill, type UserSkillDto } from './user-skills.service';
+import { storeDelete, storeGet, storePut } from '../memory/context-store';
+import { SKILL_LEDGER_LIMITS } from './skill-ledger.service';
 
 export const SUGGESTION_LIMITS = Object.freeze({
   /** Pending suggestions per user (a proposal past it is refused). */
@@ -41,6 +43,64 @@ export const SUGGESTION_LIMITS = Object.freeze({
 
 export type SuggestionTrigger = 'user_request' | 'reusable';
 export type SuggestionStatus = 'pending' | 'accepted' | 'rejected';
+export type ProposalMode = 'create' | 'patch';
+
+interface SuggestionMetaRecord {
+  mode: ProposalMode;
+  targetSkillId?: string | null;
+  references?: Record<string, string> | null;
+}
+
+const SUGGESTION_META_NAMESPACE = 'skill-suggestion-meta';
+const SUGGESTION_META_MEM_CAP = 500;
+const suggestionMetaMemFallback = new Map<string, SuggestionMetaRecord>();
+
+function suggestionMetaKey(userId: string, suggestionId: string): string {
+  return `${userId}:${suggestionId}`;
+}
+
+async function saveSuggestionMeta(userId: string, suggestionId: string, meta: SuggestionMetaRecord): Promise<void> {
+  if (suggestionMetaMemFallback.size >= SUGGESTION_META_MEM_CAP) {
+    const oldest = suggestionMetaMemFallback.keys().next().value;
+    if (oldest !== undefined) suggestionMetaMemFallback.delete(oldest);
+  }
+  suggestionMetaMemFallback.set(suggestionMetaKey(userId, suggestionId), meta);
+  const storeDelegate = (prisma as any)?.contextStoreEntry;
+  if (storeDelegate && typeof storeDelegate.upsert === 'function') {
+    try {
+      await storePut([SUGGESTION_META_NAMESPACE, 'user', userId], suggestionId, meta as unknown as Record<string, unknown>);
+    } catch {
+      // Best-effort durable mirror; in-memory entry remains available for this process.
+    }
+  }
+}
+
+async function loadSuggestionMeta(userId: string, suggestionId: string): Promise<SuggestionMetaRecord | null> {
+  const storeDelegate = (prisma as any)?.contextStoreEntry;
+  if (storeDelegate && typeof storeDelegate.findUnique === 'function') {
+    try {
+      const stored = await storeGet<SuggestionMetaRecord>([SUGGESTION_META_NAMESPACE, 'user', userId], suggestionId);
+      if (stored && (stored.mode === 'create' || stored.mode === 'patch')) {
+        return stored;
+      }
+    } catch {
+      // Fall through to in-memory map.
+    }
+  }
+  return suggestionMetaMemFallback.get(suggestionMetaKey(userId, suggestionId)) ?? null;
+}
+
+async function deleteSuggestionMeta(userId: string, suggestionId: string): Promise<void> {
+  suggestionMetaMemFallback.delete(suggestionMetaKey(userId, suggestionId));
+  const storeDelegate = (prisma as any)?.contextStoreEntry;
+  if (storeDelegate && typeof storeDelegate.deleteMany === 'function') {
+    try {
+      await storeDelete([SUGGESTION_META_NAMESPACE, 'user', userId], suggestionId);
+    } catch {
+      // non-fatal
+    }
+  }
+}
 
 export interface SuggestionSummaryDto {
   id: string;
@@ -60,6 +120,8 @@ export interface SuggestionSummaryDto {
 export interface SuggestionDto extends Omit<SuggestionSummaryDto, 'scan'> {
   body: string;
   scan: ScanSummaryDto | null;
+  mode?: ProposalMode;
+  references?: Record<string, string> | null;
 }
 
 const SUMMARY_SELECT = {
@@ -112,7 +174,13 @@ export async function countPendingSuggestions(userId: string): Promise<number> {
 export async function getSuggestion(userId: string, id: string): Promise<SuggestionDto> {
   const row = await prisma.skillSuggestion.findFirst({ where: { id, userId }, select: FULL_SELECT });
   if (!row) throw notFound();
-  return fullDto(row as Row);
+  const meta = await loadSuggestionMeta(userId, id);
+  const dto = fullDto(row as Row);
+  return {
+    ...dto,
+    ...(meta?.mode ? { mode: meta.mode } : {}),
+    ...(meta?.references ? { references: meta.references } : {}),
+  };
 }
 
 async function pendingRow(userId: string, id: string): Promise<Row & { body: string }> {
@@ -145,13 +213,42 @@ export async function updateSuggestion(userId: string, id: string, patch: Sugges
 
 /**
  * Accept: (optionally edited) the suggestion becomes one of the owner's skills
- * — createUserSkill applies the scan, the cap and the name rules — and only now
- * joins the agent's index.
+ * (for `mode === 'create'`) or updates an existing skill (for `mode === 'patch'`)
+ * — createUserSkill / updateUserSkill apply the scan, bounds, name rules, and
+ * record a SHA-256 revision snapshot in the skill ledger.
  */
 export async function acceptSuggestion(userId: string, id: string, patch: SuggestionEdit = {}): Promise<{ suggestion: SuggestionDto; skill: UserSkillDto & { scan: ScanSummaryDto | null } }> {
   const row = await pendingRow(userId, id);
+  const meta = await loadSuggestionMeta(userId, id);
   const input = { name: patch.name ?? row.name, description: patch.description ?? row.description, body: patch.body ?? row.body };
-  const skill = await createUserSkill(userId, input);
+  let skill: UserSkillDto & { scan: ScanSummaryDto | null };
+  if (meta?.mode === 'patch') {
+    const existing = await prisma.userSkill.findFirst({
+      where: meta.targetSkillId
+        ? { id: meta.targetSkillId, userId }
+        : { userId, name: input.name },
+      select: { id: true },
+    });
+    if (existing) {
+      skill = await updateUserSkill(userId, existing.id, input, {
+        source: 'patch_accept',
+        reason: row.rationale || `Accepted skill patch for ${input.name}`,
+        references: meta.references ?? null,
+      });
+    } else {
+      skill = await createUserSkill(userId, input, {
+        source: 'patch_accept',
+        reason: row.rationale || `Accepted skill patch for ${input.name}`,
+        references: meta.references ?? null,
+      });
+    }
+  } else {
+    skill = await createUserSkill(userId, input, {
+      source: 'suggestion_accept',
+      reason: row.rationale || `Accepted skill suggestion for ${input.name}`,
+      references: meta?.references ?? null,
+    });
+  }
   const { count } = await prisma.skillSuggestion.updateMany({
     where: { id, userId, status: 'pending' },
     data: { ...input, status: 'accepted', acceptedSkillId: skill.id, decidedAt: new Date() },
@@ -172,6 +269,7 @@ export async function rejectSuggestion(userId: string, id: string): Promise<Sugg
 export async function deleteSuggestion(userId: string, id: string): Promise<void> {
   const { count } = await prisma.skillSuggestion.deleteMany({ where: { id, userId } });
   if (count === 0) throw notFound();
+  await deleteSuggestionMeta(userId, id);
 }
 
 // ── From a run (propose_skill) ──────────────────────────────────────────────
@@ -182,6 +280,8 @@ export interface ProposalInput {
   body: string;
   rationale: string;
   trigger: SuggestionTrigger;
+  mode?: ProposalMode;
+  references?: Record<string, string>;
 }
 
 export interface ProposalContext {
@@ -191,8 +291,47 @@ export interface ProposalContext {
 }
 
 export type ProposalOutcome =
-  | { ok: true; suggestionId: string; duplicate: boolean; scan: ScanSummaryDto }
-  | { ok: false; reason: 'invalid' | 'name_taken' | 'pending_cap' | 'blocked'; message: string; scan?: ScanSummaryDto };
+  | { ok: true; suggestionId: string; duplicate: boolean; mode: ProposalMode; scan: ScanSummaryDto }
+  | { ok: false; reason: 'invalid' | 'name_taken' | 'not_found' | 'pending_cap' | 'blocked'; message: string; scan?: ScanSummaryDto };
+
+const REF_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$/;
+const REF_TOTAL_MAX_BYTES = 32 * 1024;
+
+function normaliseReferences(raw: unknown): { ok: true; value: Record<string, string> | undefined } | { ok: false; message: string } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'references must be a JSON object mapping relative file names to text content.' };
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return { ok: true, value: undefined };
+  if (entries.length > SKILL_LEDGER_LIMITS.maxReferences) {
+    return { ok: false, message: `references may contain at most ${SKILL_LEDGER_LIMITS.maxReferences} entries.` };
+  }
+  let totalBytes = 0;
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    const key = String(k ?? '').trim();
+    if (!REF_KEY_RE.test(key) || key.includes('..') || key.startsWith('/')) {
+      return { ok: false, message: `reference key "${key.slice(0, 40)}" must be a safe relative path without "..".` };
+    }
+    if (typeof v !== 'string') {
+      return { ok: false, message: `reference "${key}" must have string content.` };
+    }
+    if (v.includes('\u0000')) {
+      return { ok: false, message: `reference "${key}" contains an invalid character.` };
+    }
+    const bytes = Buffer.byteLength(v, 'utf8');
+    if (bytes > SKILL_LEDGER_LIMITS.maxReferenceBytes) {
+      return { ok: false, message: `reference "${key}" must be at most 16 KB.` };
+    }
+    totalBytes += bytes;
+    if (totalBytes > REF_TOTAL_MAX_BYTES) {
+      return { ok: false, message: 'total references size must be at most 32 KB.' };
+    }
+    out[key] = v.replace(/\r\n?/g, '\n');
+  }
+  return { ok: true, value: out };
+}
 
 /** Normalise and bound what the model sent. Pure. */
 export function normaliseProposal(args: unknown): { ok: true; input: Omit<ProposalInput, 'trigger'> } | { ok: false; message: string } {
@@ -201,32 +340,59 @@ export function normaliseProposal(args: unknown): { ok: true; input: Omit<Propos
   const description = foldLine(String(a.description ?? ''));
   const body = String(a.instructions ?? a.body ?? '').replace(/\r\n?/g, '\n').replace(/^\n+/, '').replace(/\s+$/, '');
   const rationale = foldLine(String(a.reason ?? a.rationale ?? '')).slice(0, SUGGESTION_LIMITS.rationaleMax);
+  const rawMode = a.mode === undefined || a.mode === null || a.mode === '' ? 'create' : String(a.mode).trim().toLowerCase();
+  if (rawMode !== 'create' && rawMode !== 'patch') {
+    return { ok: false, message: 'mode must be "create" or "patch".' };
+  }
+  const mode: ProposalMode = rawMode;
   if (!SKILL_NAME_RE.test(name)) return { ok: false, message: 'name must be 1–64 lowercase letters, digits and hyphens, starting with a letter or digit (e.g. "weekly-report").' };
   if (!description) return { ok: false, message: 'description is required: one line saying what the skill does and when to use it.' };
   if (description.length > SKILL_LIMITS.descriptionMax) return { ok: false, message: `description must be at most ${SKILL_LIMITS.descriptionMax} characters.` };
   if (!body.trim()) return { ok: false, message: 'instructions are required: the steps, as Markdown.' };
   if (Buffer.byteLength(body, 'utf8') > SKILL_LIMITS.fileMaxBytes) return { ok: false, message: 'instructions must be at most 64 KB.' };
   if (body.includes('\u0000') || description.includes('\u0000')) return { ok: false, message: 'the text contains an invalid character.' };
-  return { ok: true, input: { name, description, body, rationale } };
+  const refs = normaliseReferences(a.references);
+  if (!refs.ok) return refs;
+  return {
+    ok: true,
+    input: {
+      name,
+      description,
+      body,
+      rationale,
+      mode,
+      ...(refs.value ? { references: refs.value } : {}),
+    },
+  };
 }
 
 /**
- * Store a proposal as a pending suggestion. A blocking scan is refused (the
- * draft would store a credential); a pending suggestion with the same name is
- * a duplicate (nothing new is written); the owner's existing skill name is
- * refused; the pending cap is enforced.
+ * Store a proposal as a pending suggestion. Supports both `mode: 'create'`
+ * (default — refuses existing names with `name_taken`) and `mode: 'patch'`
+ * (requires an existing user skill with that name so the owner can review
+ * and accept an in-place improvement). A blocking scan in either the skill
+ * body or any reference entry is refused.
  */
 export async function createSuggestionFromRun(ctx: ProposalContext, input: ProposalInput): Promise<ProposalOutcome> {
-  const result = scanSkill(input);
+  const mode: ProposalMode = input.mode === 'patch' ? 'patch' : 'create';
+  const refBody = input.references
+    ? `\n\n${Object.entries(input.references).map(([k, v]) => `# Reference: ${k}\n${v}`).join('\n\n')}`
+    : '';
+  const result = scanSkill({ name: input.name, description: input.description, body: `${input.body}${refBody}` });
   const scan = scanResultDto(result);
-  if (result.verdict === 'block') return { ok: false, reason: 'blocked', message: blockedMessage(result, 'The proposed skill'), scan };
+  if (result.verdict === 'block') return { ok: false, reason: 'blocked', message: blockedMessage(result, mode === 'patch' ? 'The proposed skill patch' : 'The proposed skill'), scan };
   const [taken, duplicate, pending] = await Promise.all([
     prisma.userSkill.findFirst({ where: { userId: ctx.userId, name: input.name }, select: { id: true } }),
     prisma.skillSuggestion.findFirst({ where: { userId: ctx.userId, name: input.name, status: 'pending' }, select: { id: true } }),
     prisma.skillSuggestion.count({ where: { userId: ctx.userId, status: 'pending' } }),
   ]);
-  if (taken) return { ok: false, reason: 'name_taken', message: `The owner already has a skill named ${input.name}. Propose a different name, or tell the owner what you would change in theirs.` };
-  if (duplicate) return { ok: true, suggestionId: duplicate.id, duplicate: true, scan };
+  if (mode === 'create' && taken) {
+    return { ok: false, reason: 'name_taken', message: `The owner already has a skill named ${input.name}. Propose a different name, or load it and propose a patch with mode="patch".` };
+  }
+  if (mode === 'patch' && !taken) {
+    return { ok: false, reason: 'not_found', message: `The owner does not have a saved skill named ${input.name} to patch. Use mode="create" to propose a new skill.` };
+  }
+  if (duplicate) return { ok: true, suggestionId: duplicate.id, duplicate: true, mode, scan };
   if (pending >= SUGGESTION_LIMITS.pendingPerUser) {
     return { ok: false, reason: 'pending_cap', message: `The owner already has ${pending} suggestions waiting for review. Do not propose more until they review those.` };
   }
@@ -239,5 +405,12 @@ export async function createSuggestionFromRun(ctx: ProposalContext, input: Propo
     select: { id: true },
   });
   await prisma.skillScan.create({ data: { subjectType: 'suggestion', suggestionId: row.id, ...scanRowData(result) } });
-  return { ok: true, suggestionId: row.id, duplicate: false, scan };
+  if (mode === 'patch' || input.references) {
+    await saveSuggestionMeta(ctx.userId, row.id, {
+      mode,
+      targetSkillId: taken?.id ?? null,
+      references: input.references ?? null,
+    });
+  }
+  return { ok: true, suggestionId: row.id, duplicate: false, mode, scan };
 }

@@ -164,7 +164,8 @@ describe('workspace tools act on the local checkout', () => {
       expect(await executeCodingTool(ctx, 'run_command', { command: 'cat src/app.ts | head -1' })).toBe('[command OK]\nexport const answer = 41;\n[exit: 0]');
       expect(await executeCodingTool(ctx, 'run_command', { command: 'echo nope >&2; exit 7' })).toBe('[command FAILED — exit 7]\nnope\n[exit: 7]');
     }
-    expect(await executeCodingTool(ctx, 'run_command', { command: 'sudo rm -rf /var' })).toMatch(/^\[command REFUSED — local policy\] NOTHING was executed\./);
+    expect(await executeCodingTool(ctx, 'run_command', { command: 'sudo ls' })).toMatch(/^\[command REFUSED — local policy\] NOTHING was executed\./);
+    expect(await executeCodingTool(ctx, 'run_command', { command: 'sudo rm -rf /var' })).toMatch(/^BLOCKED \(hardline\):/);
   });
 
   (posix ? it : it.skip)('the CLI refuses symlink and .. escapes, and the tool reports it', async () => {

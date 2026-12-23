@@ -41,6 +41,7 @@ export { fetchInbox } from './inbox';
 export type { InboxKind, InboxEntry, InboxActionResult } from './inbox';
 export { fetchReports, REPORT_REASONS } from './reports';
 export type { ReportContentArgs, ReportReason } from './reports';
+export { parseSelfImprovementReviews, rollbackSkillRevision } from './account';
 export * from './types';
 export {
   SseParser,

@@ -8,6 +8,7 @@
 import apiClient from '../api-client';
 import type { CheckState, DepthChip, DepthMeta } from '../depth-ux';
 import type { TaskEventPayload } from '../task-card';
+import type { SelfImprovementReviewEntry } from './skills';
 
 /** Finite ceiling for the steer POST — apiClient itself carries no default
  * timeout, and a hung steer wedged the composer's `steering` state forever
@@ -303,6 +304,8 @@ export interface PlainMessageMeta {
    *  Absent on every row that is not the owner's paste — the button is gated on
    *  this flag alone, never on content sniffing in the browser. */
   credentialPaste?: { count: number; patterns: string[]; vaulted?: string[]; notStored?: string[] };
+  /** Post-turn self-improvement review receipts persisted on assistant turns. */
+  selfImprovementReviews?: SelfImprovementReviewEntry[];
 }
 
 export interface CodingMessage {

@@ -9,6 +9,13 @@ import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import type { ModelErrorKind } from './agent';
 import { emitHookEventSafe, emitScheduleDisabled } from './schedule-core';
+import {
+  clearQuotaHoldState,
+  extractRetryAfterSeconds,
+  persistQuotaHoldState,
+  planQuotaHold,
+  readQuotaHoldState,
+} from './schedule-resilience';
 
 /**
  * Cap-skip notice, so a session LEARNS its firings were skipped (previously the
@@ -168,17 +175,64 @@ export interface ScheduleProviderFailInfo {
   kind?: ModelErrorKind;
   /** The agent_runs row of the provider-killed run (forensics trail). */
   runId?: string;
+  /** Optional raw provider error message for Retry-After quota-window extraction. */
+  errorMessage?: string;
+  /** Explicit Retry-After seconds when already parsed by the caller. */
+  retryAfterSec?: number;
 }
 
 /**
  * Record ONE provider-killed scheduled run; returns the consecutive-failure
- * count (0 when Redis is unreachable — the run finalize never sees the error).
+ * count (0 when Redis is unreachable or when parked cleanly under a provider
+ * Retry-After quota hold — the run finalize never sees the error).
  * At the threshold crossing: flips lastStatus (idempotently re-asserted on every
  * failure at/past the threshold so the sweeper's fire-time 'started' stamp can't
  * hide it) and fires the ONE-SHOT attention event.
  */
 export async function recordScheduleProviderFail(scheduleId: string, sessionId: string, info: ScheduleProviderFailInfo = {}): Promise<number> {
   try {
+    // Quota-window hold: when the provider returned an explicit Retry-After wait
+    // hint (e.g. 429 quota window closed), park nextRunAt past windowEnd + 60s
+    // slack instead of hammering every cadence tick and tripping 3-fail alarms.
+    const retryAfterSec = info.retryAfterSec ?? extractRetryAfterSeconds(info.errorMessage);
+    if (retryAfterSec != null && retryAfterSec > 0) {
+      const sched = typeof (prisma as any)?.chatSchedule?.findUnique === 'function'
+        ? await prisma.chatSchedule
+            .findUnique({
+              where: { id: scheduleId },
+              select: { id: true, kind: true, enabled: true, intervalSec: true, cronExpr: true, timezone: true },
+            })
+            .catch(() => null)
+        : null;
+      if (sched && sched.enabled && sched.kind === 'recurring') {
+        const priorHold = await readQuotaHoldState(scheduleId);
+        const plan = planQuotaHold({
+          nowMs: Date.now(),
+          retryAfterSec,
+          cronExpr: (sched as any).cronExpr ?? null,
+          tz: (sched as any).timezone ?? 'UTC',
+          intervalSec: sched.intervalSec ?? null,
+          alreadyHeld: priorHold !== null,
+        });
+        if (plan.parked) {
+          await prisma.chatSchedule
+            .update({
+              where: { id: scheduleId },
+              data: { nextRunAt: plan.nextRunAt, lastStatus: 'held:quota_window' },
+            })
+            .catch(() => {});
+          await persistQuotaHoldState(scheduleId, {
+            parkedUntilIso: plan.nextRunAt.toISOString(),
+            isOffLatticeRecovery: plan.isOffLatticeRecovery,
+            cronExpr: (sched as any).cronExpr ?? null,
+            setAtIso: new Date().toISOString(),
+          });
+          logger.info(`coding schedule: ${scheduleId} quota-held (${plan.mode}) until ${plan.nextRunAt.toISOString()} — ${plan.notice}`);
+          return 0;
+        }
+      }
+    }
+
     const key = providerFailKey(scheduleId);
     const n = await redisClient.incr(key);
     if (n === 1) await redisClient.expire(key, PROVIDER_FAIL_TTL_SEC).catch(() => {});
@@ -265,6 +319,7 @@ export async function resetScheduleProviderFail(scheduleId: string): Promise<voi
   try {
     await redisClient.del(providerFailKey(scheduleId));
     await redisClient.del(providerFailAlertedKey(scheduleId));
+    await clearQuotaHoldState(scheduleId);
   } catch { /* best-effort — a stuck counter self-heals via the 7d TTL */ }
 }
 

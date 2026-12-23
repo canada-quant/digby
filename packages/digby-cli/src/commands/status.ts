@@ -1,27 +1,30 @@
-/** digby status — config, token, server reachability, protocol, scopes. */
+/** digby status — config, profile, token, server reachability, protocol, scopes. */
 
 import { DigbyApi, ApiError, type StatusInfo } from '../api';
-import { configPath, loadConfig, resolveCredentials, configMode, modeTooOpen, maskToken } from '../config';
+import { DEFAULT_PROFILE_NAME, loadConfig, resolveCredentials, listProfiles, configMode, modeTooOpen, maskToken } from '../config';
 import { Renderer } from '../render';
 import { PROTOCOL, VERSION } from '../version';
-import { EXIT, type Io } from './common';
+import { resolveConfigPath, EXIT, type Io } from './common';
 
-export async function statusCommand(cmd: { json: boolean; noColor: boolean }, io: Io): Promise<number> {
+export async function statusCommand(cmd: { profile?: string; json: boolean; noColor: boolean }, io: Io): Promise<number> {
   const render = new Renderer({ out: io.stdout, err: io.stderr, env: io.env, json: cmd.json, noColor: cmd.noColor });
-  const file = io.configFile ?? configPath();
+  const file = resolveConfigPath(io);
   const config = await loadConfig(file);
-  const creds = resolveCredentials(config, io.env);
+  const creds = resolveCredentials(config, io.env, cmd.profile);
   const mode = await configMode(file);
+  const profiles = listProfiles(config);
   const report: Record<string, unknown> = {
     cli: VERSION, protocol: PROTOCOL, config: file,
     configMode: mode === null ? null : `0${mode.toString(8)}`,
+    ...(creds.profile ? { profile: creds.profile } : {}),
+    ...(profiles.length > 1 ? { profiles: profiles.map((p) => p.name) } : {}),
     url: creds.url, urlSource: creds.urlSource, token: maskToken(creds.token), tokenSource: creds.tokenSource,
   };
   let exit: number = EXIT.ok;
   let server: StatusInfo | null = null;
   let problem: string | null = null;
   if (!creds.url || !creds.token) {
-    problem = 'not logged in — run digby login';
+    problem = `not logged in — run digby login${cmd.profile ? ` --profile ${cmd.profile}` : ''}`;
     exit = EXIT.auth;
   } else {
     try {
@@ -47,6 +50,7 @@ export async function statusCommand(cmd: { json: boolean; noColor: boolean }, io
   const row = (k: string, v: string) => render.line(`${render.paint('dim', k.padEnd(10))} ${v}`);
   row('cli', `${VERSION} (protocol ${PROTOCOL})`);
   row('config', `${file}${mode !== null ? ` (0${mode.toString(8)})` : ''}`);
+  if (creds.profile && creds.profile !== DEFAULT_PROFILE_NAME) row('profile', creds.profile);
   row('instance', creds.url ? `${creds.url}${creds.urlSource === 'env' ? ' (DIGBY_URL)' : ''}` : '(not set)');
   row('token', `${maskToken(creds.token)}${creds.tokenSource === 'env' ? ' (DIGBY_TOKEN)' : ''}`);
   if (server) {

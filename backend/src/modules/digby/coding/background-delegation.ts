@@ -54,6 +54,9 @@
  */
 
 import { UsageAccumulator, type TurnUsage } from './cost';
+import type { ChildCacheTtl, JsonSchemaObject } from './delegation';
+
+const DEFAULT_WORKER_CHILD_CACHE_TTL: ChildCacheTtl = '5m';
 
 // ── Switches + bounds ────────────────────────────────────────────────────────
 
@@ -113,6 +116,12 @@ export interface BackgroundTaskSpec {
   task: string;
   title: string;
   todoId?: number;
+  /** Optional delivery bucket: workers sharing a `group` are delivered together once all settle. */
+  group?: string;
+  /** Optional caller-defined JSON Schema for validating the worker's final response. */
+  outputSchema?: JsonSchemaObject;
+  /** Prompt-cache TTL downgrade for short-lived delegated workers (defaults to `'5m'`). */
+  childCacheTtl?: ChildCacheTtl;
   opts?: { model?: string; isolate?: boolean };
 }
 
@@ -426,10 +435,29 @@ export interface BackgroundWorker {
   role: string;
   title: string;
   todoId?: number;
+  /** Optional delivery bucket: workers in the same group deliver together when all in the group settle. */
+  group?: string;
+  /** Prompt-cache TTL for this delegated worker (default `'5m'`). */
+  childCacheTtl?: ChildCacheTtl;
+  /** Optional original task brief and worktree path retained for live `continue`. */
+  task?: string;
+  worktreePath?: string;
+  /** Optional caller-defined JSON Schema and validation outcome (raw output is always retained in `report`). */
+  outputSchema?: JsonSchemaObject;
+  schemaValid?: boolean;
+  schemaErrors?: string[];
+  /** Live steer mailbox drained by the worker between steps. */
+  steerMailbox?: string[];
+  /** Partial output captured before a graceful live `stop`. */
+  partialOutput?: string;
+  /** Prior handle when spawned by `delegateControl({ action: 'continue' })`. */
+  continuationOf?: string;
+  continuationCount?: number;
   startedAt: number;
   finishedAt?: number;
   state: 'running' | 'done' | 'cancelled';
   report?: string;
+  error?: string;
   delivery: BackgroundDelivery;
   cancelRequested: boolean;
   /** Settles when the worker settled AND its late post (if any) finished — never rejects. */
@@ -460,10 +488,26 @@ export interface BackgroundPoolDeps {
   spillReport?: (w: BackgroundWorker) => Promise<boolean>;
   /** Drop the spill rows of these handles (after the report became durable). Never throws into the pool. */
   clearSpills?: (ids: string[]) => Promise<unknown>;
+  /**
+   * Optional runner invoked by `continueWorker` / `delegateControl({ action: 'continue' })`
+   * to resume a finished/failed/cancelled worker with its prior summary + worktree context.
+   */
+  continueRunner?: (
+    ctx: {
+      prior: BackgroundWorker;
+      continuationPrompt: string;
+      message: string;
+      worktreePath?: string;
+    },
+    isCancelled: () => boolean,
+    worker: BackgroundWorker,
+  ) => Promise<string>;
 }
 
 export class BackgroundWorkerPool {
   private readonly workers: BackgroundWorker[] = [];
+  private readonly workerAbortControllers = new Map<string, AbortController>();
+  private readonly workerSteerHooks = new Map<string, (message: string) => void>();
   private open = true;
   private closedCancelled = false;
   private closedAt = 0;
@@ -499,30 +543,211 @@ export class BackgroundWorkerPool {
    * cancel flag OR the parent's) and resolves the worker's report text. The
    * caller has already checked role / cap — start() never refuses.
    */
-  start(meta: { role: string; title: string; todoId?: number }, run: (isCancelled: () => boolean, w: BackgroundWorker) => Promise<string>): BackgroundWorker {
+  start(
+    meta: {
+      role: string;
+      title: string;
+      todoId?: number;
+      group?: string;
+      task?: string;
+      worktreePath?: string;
+      outputSchema?: JsonSchemaObject;
+      childCacheTtl?: ChildCacheTtl;
+      continuationOf?: string;
+      continuationCount?: number;
+      onSteer?: (message: string) => void;
+      schemaRetry?: (retryPrompt: string) => Promise<string>;
+    },
+    run: (isCancelled: () => boolean, w: BackgroundWorker) => Promise<string>,
+  ): BackgroundWorker {
     this.seq += 1;
     const w: BackgroundWorker = {
       id: `bg${this.seq}-${this.suffix}`,
       role: meta.role,
       title: meta.title || meta.role,
       ...(meta.todoId != null ? { todoId: meta.todoId } : {}),
+      ...(meta.group ? { group: String(meta.group).trim() } : {}),
+      ...(meta.task ? { task: meta.task } : {}),
+      ...(meta.worktreePath ? { worktreePath: meta.worktreePath } : {}),
+      ...(meta.outputSchema ? { outputSchema: meta.outputSchema } : {}),
+      ...(meta.childCacheTtl ? { childCacheTtl: meta.childCacheTtl } : { childCacheTtl: DEFAULT_WORKER_CHILD_CACHE_TTL }),
+      ...(meta.continuationOf ? { continuationOf: meta.continuationOf } : {}),
+      ...(meta.continuationCount != null ? { continuationCount: meta.continuationCount } : {}),
       startedAt: this.now(),
       state: 'running',
       delivery: 'none',
       cancelRequested: false,
       settled: Promise.resolve(),
     };
+    const ac = new AbortController();
+    this.workerAbortControllers.set(w.id, ac);
+    if (meta.onSteer) this.workerSteerHooks.set(w.id, meta.onSteer);
     this.workers.push(w);
-    const isCancelled = () => w.cancelRequested || (this.deps.parentCancelled?.() ?? false);
+    const isCancelled = () => w.cancelRequested || ac.signal.aborted || (this.deps.parentCancelled?.() ?? false);
     this.safeMetric('start', w, { running: this.runningCount(), cap: this.cap });
     w.settled = Promise.resolve()
-      .then(() => run(isCancelled, w))
+      .then(async () => {
+        let text = await run(isCancelled, w);
+        text = typeof text === 'string' ? text : String(text ?? '');
+        if (meta.outputSchema && !isCancelled()) {
+          const { runWithOutputSchemaRetry, validateWorkerOutputSchema } = await import('./delegation');
+          if (meta.schemaRetry) {
+            const validated = await runWithOutputSchemaRetry({
+              initialText: text,
+              schema: meta.outputSchema,
+              retry: meta.schemaRetry,
+            });
+            w.schemaValid = validated.schemaValid;
+            w.schemaErrors = validated.schemaErrors;
+            text = validated.finalText;
+          } else {
+            const validated = validateWorkerOutputSchema(text, meta.outputSchema);
+            w.schemaValid = validated.schemaValid;
+            w.schemaErrors = validated.schemaErrors;
+          }
+        }
+        return text;
+      })
       .then(
-        (text) => this.settle(w, typeof text === 'string' ? text : String(text ?? ''), isCancelled()),
-        (err: any) => this.settle(w, `[background worker failed: ${err?.message ?? err}]`, isCancelled()),
+        (text) => this.settle(w, text, isCancelled()),
+        (err: any) => {
+          w.error = typeof err?.message === 'string' && err.message ? err.message : String(err ?? 'unknown error');
+          return this.settle(w, `[background worker failed: ${w.error}]`, isCancelled());
+        },
       )
+      .finally(() => {
+        this.workerAbortControllers.delete(w.id);
+        this.workerSteerHooks.delete(w.id);
+      })
       .catch(() => { /* the pool never rejects */ });
     return w;
+  }
+
+  /** AbortSignal for a live worker (for live `stop` / stream cancellation). */
+  workerSignal(handle: string): AbortSignal | undefined {
+    return this.workerAbortControllers.get(String(handle ?? '').trim())?.signal;
+  }
+
+  /** Record progressive partial output on a live worker so graceful `stop` can return it. */
+  notePartialOutput(handle: string, partial: string): void {
+    const w = this.get(handle);
+    if (!w) return;
+    const text = String(partial ?? '').trim();
+    if (text) w.partialOutput = text;
+  }
+
+  /** Queue a live course-correction message into a running worker's steer mailbox. */
+  steerWorker(handle: string, message: string): { ok: boolean; status: string; queuedCount?: number; error?: string } {
+    const w = this.get(handle);
+    if (!w) return { ok: false, status: 'not_found', error: `Unknown worker handle "${oneLine(handle, 40)}".` };
+    if (w.state !== 'running') {
+      return { ok: false, status: w.state, error: `Worker ${w.id} is already ${w.state} — use action="continue" to send a follow-up.` };
+    }
+    const cleaned = String(message ?? '').trim();
+    if (!cleaned) return { ok: false, status: 'invalid', error: 'message is required for action="steer".' };
+    if (!w.steerMailbox) w.steerMailbox = [];
+    w.steerMailbox.push(cleaned);
+    try { this.workerSteerHooks.get(w.id)?.(cleaned); } catch { /* best-effort */ }
+    return { ok: true, status: 'steered', queuedCount: w.steerMailbox.length };
+  }
+
+  /** Drain all queued steer messages for a running worker (called at worker step boundaries). */
+  drainWorkerSteers(handle: string): string[] {
+    const w = this.get(handle);
+    if (!w?.steerMailbox?.length) return [];
+    return w.steerMailbox.splice(0, w.steerMailbox.length);
+  }
+
+  /** Gracefully stop a running worker and capture any partial output it produced. */
+  async stopWorker(
+    handle: string,
+    opts: { reason?: string; settleWaitMs?: number } = {},
+  ): Promise<{ ok: boolean; status: string; partialOutput?: string; error?: string }> {
+    const w = this.get(handle);
+    if (!w) return { ok: false, status: 'not_found', error: `Unknown worker handle "${oneLine(handle, 40)}".` };
+    if (w.state !== 'running') {
+      const existing = w.report || w.partialOutput;
+      return {
+        ok: true,
+        status: w.state,
+        ...(existing ? { partialOutput: existing } : {}),
+      };
+    }
+    w.cancelRequested = true;
+    const ac = this.workerAbortControllers.get(w.id);
+    if (ac && !ac.signal.aborted) {
+      ac.abort(opts.reason || 'delegate_control_stop');
+    }
+    const waitMs = Math.max(0, Math.min(opts.settleWaitMs ?? 1500, 10_000));
+    if (waitMs > 0) {
+      await Promise.race([
+        w.settled,
+        new Promise<void>((r) => { const t = setTimeout(r, waitMs); (t as any)?.unref?.(); }),
+      ]);
+    }
+    const captured = w.partialOutput || w.report;
+    return {
+      ok: true,
+      status: w.state === 'running' ? 'stopping' : 'stopped',
+      ...(captured ? { partialOutput: captured } : {}),
+    };
+  }
+
+  /**
+   * Continue a finished, failed, or stopped worker with its prior task, report/partial
+   * output, and worktree context plus a new follow-up instruction.
+   */
+  continueWorker(
+    handle: string,
+    message: string,
+    opts: {
+      run?: (
+        ctx: { prior: BackgroundWorker; continuationPrompt: string; message: string; worktreePath?: string },
+        isCancelled: () => boolean,
+        worker: BackgroundWorker,
+      ) => Promise<string>;
+      outputSchema?: JsonSchemaObject;
+      group?: string;
+    } = {},
+  ): { ok: boolean; status: string; worker?: BackgroundWorker; continuationPrompt?: string; error?: string } {
+    const prior = this.get(handle);
+    if (!prior) return { ok: false, status: 'not_found', error: `Unknown worker handle "${oneLine(handle, 40)}".` };
+    if (prior.state === 'running') {
+      return { ok: false, status: 'running', error: `Worker ${prior.id} is still running — use action="steer" instead of "continue".` };
+    }
+    const cleaned = String(message ?? '').trim();
+    if (!cleaned) return { ok: false, status: 'invalid', error: 'message is required for action="continue".' };
+
+    const priorContextParts: string[] = [
+      `[CONTINUATION OF WORKER ${prior.id} (${prior.role}: "${oneLine(prior.title, 100)}", previous state: ${prior.state})]`,
+    ];
+    if (prior.worktreePath) priorContextParts.push(`Worktree: ${prior.worktreePath}`);
+    if (prior.task) priorContextParts.push(`Prior task:\n${prior.task.slice(0, 4000)}`);
+    const priorBody = prior.report || prior.partialOutput || (prior.error ? `Prior error: ${prior.error}` : '');
+    if (priorBody) priorContextParts.push(`Prior summary / partial output:\n${priorBody.slice(0, 6000)}`);
+    priorContextParts.push(`Follow-up instruction:\n${cleaned}`);
+    const continuationPrompt = priorContextParts.join('\n\n');
+
+    const runner = opts.run ?? this.deps.continueRunner;
+    if (!runner) {
+      return { ok: true, status: 'prepared', continuationPrompt };
+    }
+    const nextWorker = this.start(
+      {
+        role: prior.role,
+        title: `${prior.title} (cont.)`,
+        todoId: prior.todoId,
+        group: opts.group ?? prior.group,
+        task: continuationPrompt,
+        worktreePath: prior.worktreePath,
+        outputSchema: opts.outputSchema ?? prior.outputSchema,
+        childCacheTtl: prior.childCacheTtl ?? DEFAULT_WORKER_CHILD_CACHE_TTL,
+        continuationOf: prior.id,
+        continuationCount: (prior.continuationCount ?? 0) + 1,
+      },
+      (isCancelled, w) => runner({ prior, continuationPrompt, message: cleaned, worktreePath: prior.worktreePath }, isCancelled, w),
+    );
+    return { ok: true, status: 'continued', worker: nextWorker, continuationPrompt };
   }
 
   private async settle(w: BackgroundWorker, text: string, cancelled: boolean): Promise<void> {
@@ -575,9 +800,20 @@ export class BackgroundWorkerPool {
     try { await this.deps.clearSpills(ids); } catch { /* best-effort */ }
   }
 
-  /** Ready reports, marked injected (call at a turn boundary). */
+  /**
+   * Ready reports, marked injected (call at a turn boundary).
+   * Respects optional `group` delivery bucketing: workers sharing a `group`
+   * wait until EVERY worker in that group has finished running, then deliver
+   * together in one batch. Ungrouped workers deliver immediately as before.
+   */
   takeReady(): BackgroundWorker[] {
-    const ready = this.workers.filter(w => w.state === 'done' && w.delivery === 'none');
+    const runningGroups = new Set<string>();
+    for (const w of this.workers) {
+      if (w.group && w.state === 'running') runningGroups.add(w.group);
+    }
+    const ready = this.workers.filter(
+      (w) => w.state === 'done' && w.delivery === 'none' && (!w.group || !runningGroups.has(w.group)),
+    );
     for (const w of ready) {
       w.delivery = 'injected';
       this.safeMetric('injected', w, { ms: (w.finishedAt ?? this.now()) - w.startedAt, reportChars: (w.report ?? '').length, waitedMs: this.now() - (w.finishedAt ?? this.now()) });
@@ -742,4 +978,109 @@ export async function postBackgroundReportMessage(chatId: string, content: strin
 /** Sessions with no chat row (anonymous / chatless) cannot receive a late post. */
 export function sessionCanReceiveLatePost(sessionId: string): boolean {
   return !!sessionId && !sessionId.startsWith('anon-') && !sessionId.startsWith('chatless-');
+}
+
+// ── Live Subagent Control registry + `delegateControl` ───────────────────────
+
+const sessionBackgroundPools = new Map<string, BackgroundWorkerPool>();
+
+/** Register a live `BackgroundWorkerPool` for `sessionId` so `delegateControl` can steer/stop/continue workers. */
+export function registerSessionBackgroundPool(sessionId: string, pool: BackgroundWorkerPool): () => void {
+  const sid = String(sessionId ?? '').trim();
+  if (!sid) return () => {};
+  sessionBackgroundPools.set(sid, pool);
+  return () => {
+    if (sessionBackgroundPools.get(sid) === pool) sessionBackgroundPools.delete(sid);
+  };
+}
+
+export function getSessionBackgroundPool(sessionId: string): BackgroundWorkerPool | undefined {
+  return sessionBackgroundPools.get(String(sessionId ?? '').trim());
+}
+
+export type DelegateControlAction = 'steer' | 'stop' | 'continue';
+
+export interface DelegateControlInput {
+  sessionId: string;
+  handle: string;
+  action: DelegateControlAction;
+  message?: string;
+  /** Optional explicit pool (falls back to the registered session pool). */
+  pool?: BackgroundWorkerPool;
+  /** Optional continuation runner when `action === 'continue'`. */
+  run?: (
+    ctx: { prior: BackgroundWorker; continuationPrompt: string; message: string; worktreePath?: string },
+    isCancelled: () => boolean,
+    worker: BackgroundWorker,
+  ) => Promise<string>;
+}
+
+export interface DelegateControlResult {
+  ok: boolean;
+  action: DelegateControlAction;
+  handle: string;
+  newHandle?: string;
+  status: string;
+  queuedCount?: number;
+  partialOutput?: string;
+  continuationPrompt?: string;
+  error?: string;
+}
+
+/**
+ * Live subagent control surface:
+ *   - `steer`: queue course-correction text into a running worker's steer mailbox
+ *   - `stop`: gracefully stop a running worker and capture any partial output
+ *   - `continue`: resume a finished/failed/stopped worker with its prior summary + worktree context
+ */
+export async function delegateControl(input: DelegateControlInput): Promise<DelegateControlResult> {
+  const pool = input.pool ?? getSessionBackgroundPool(input.sessionId);
+  if (!pool) {
+    return {
+      ok: false,
+      action: input.action,
+      handle: input.handle,
+      status: 'no_active_pool',
+      error: `No active background worker pool found for session "${oneLine(input.sessionId, 40)}".`,
+    };
+  }
+
+  switch (input.action) {
+    case 'steer': {
+      const res = pool.steerWorker(input.handle, input.message ?? '');
+      return {
+        ok: res.ok,
+        action: 'steer',
+        handle: input.handle,
+        status: res.status,
+        ...(res.queuedCount != null ? { queuedCount: res.queuedCount } : {}),
+        ...(res.error ? { error: res.error } : {}),
+      };
+    }
+    case 'stop': {
+      const res = await pool.stopWorker(input.handle, { reason: input.message });
+      return {
+        ok: res.ok,
+        action: 'stop',
+        handle: input.handle,
+        status: res.status,
+        ...(res.partialOutput ? { partialOutput: res.partialOutput } : {}),
+        ...(res.error ? { error: res.error } : {}),
+      };
+    }
+    case 'continue': {
+      const res = pool.continueWorker(input.handle, input.message ?? '', {
+        ...(input.run ? { run: input.run } : {}),
+      });
+      return {
+        ok: res.ok,
+        action: 'continue',
+        handle: input.handle,
+        ...(res.worker ? { newHandle: res.worker.id } : {}),
+        status: res.status,
+        ...(res.continuationPrompt ? { continuationPrompt: res.continuationPrompt } : {}),
+        ...(res.error ? { error: res.error } : {}),
+      };
+    }
+  }
 }

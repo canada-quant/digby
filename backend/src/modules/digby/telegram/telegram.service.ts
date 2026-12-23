@@ -80,6 +80,122 @@ export interface SendMessageOptions {
   messageThreadId?: number;
 }
 
+export interface TelegramEditResult {
+  ok: boolean;
+  messageId?: string;
+  status?: number;
+  retryAfterMs?: number;
+  error?: string;
+  permanent?: boolean;
+}
+
+function parseTelegramApiError(err: any): { status?: number; retryAfterMs?: number; error: string; permanent?: boolean } {
+  const status = typeof err?.response?.status === 'number' ? err.response.status : undefined;
+  const data = err?.response?.data;
+  const retryAfterSec = Number(data?.parameters?.retry_after);
+  const retryAfterMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1000 : undefined;
+  const rawDetail = data ? JSON.stringify(data) : (err?.message ?? String(err));
+  const error = redactBotToken(rawDetail);
+  const permanent = status === 403 || /bot was blocked|user is deactivated|chat not found|bot was kicked/i.test(error);
+  return { status, retryAfterMs, error, ...(permanent ? { permanent: true } : {}) };
+}
+
+/**
+ * Send a single Telegram text message and return its `message_id` for
+ * progressive `editMessageText` streaming.
+ */
+export async function sendMessageWithId(
+  chatId: string | number,
+  text: string,
+  opts?: SendMessageOptions,
+): Promise<TelegramEditResult> {
+  if (!botToken()) {
+    logger.warn('Telegram sendMessageWithId: TELEGRAM_BOT_TOKEN not set');
+    return { ok: false, error: 'TELEGRAM_BOT_TOKEN not set' };
+  }
+  const chunks = splitMessage(text, TG_MSG_LIMIT);
+  let lastMessageId: string | undefined;
+  for (const chunk of chunks) {
+    try {
+      const res = await axios.post(
+        apiUrl('sendMessage'),
+        {
+          chat_id: chatId,
+          text: chunk,
+          disable_web_page_preview: true,
+          ...(opts?.messageThreadId ? { message_thread_id: opts.messageThreadId } : {}),
+        },
+        { timeout: 15000 },
+      );
+      const mid = res?.data?.result?.message_id;
+      if (mid !== undefined && mid !== null) lastMessageId = String(mid);
+    } catch (err: any) {
+      const parsed = parseTelegramApiError(err);
+      logger.warn(`Telegram sendMessageWithId failed: ${parsed.error}`);
+      return { ok: false, ...parsed };
+    }
+  }
+  return { ok: true, ...(lastMessageId ? { messageId: lastMessageId } : {}) };
+}
+
+/**
+ * Edit an existing Telegram message in place (used by `ChannelStreamConsumer`).
+ * Treats Telegram's "message is not modified" 400 as a benign no-op success.
+ */
+export async function editMessageText(
+  chatId: string | number,
+  messageId: string | number,
+  text: string,
+  opts?: SendMessageOptions,
+): Promise<TelegramEditResult> {
+  if (!botToken()) {
+    return { ok: false, error: 'TELEGRAM_BOT_TOKEN not set' };
+  }
+  const numericId = Number(messageId);
+  if (!Number.isFinite(numericId) || numericId <= 0) {
+    return { ok: false, error: 'invalid Telegram messageId' };
+  }
+  const body = String(text ?? '').slice(0, TG_MSG_LIMIT);
+  try {
+    await axios.post(
+      apiUrl('editMessageText'),
+      {
+        chat_id: chatId,
+        message_id: numericId,
+        text: body,
+        disable_web_page_preview: true,
+        ...(opts?.messageThreadId ? { message_thread_id: opts.messageThreadId } : {}),
+      },
+      { timeout: 15000 },
+    );
+    return { ok: true, messageId: String(numericId) };
+  } catch (err: any) {
+    const parsed = parseTelegramApiError(err);
+    if (/message is not modified/i.test(parsed.error)) {
+      return { ok: true, messageId: String(numericId) };
+    }
+    logger.warn(`Telegram editMessageText failed: ${parsed.error}`);
+    return { ok: false, ...parsed };
+  }
+}
+
+/** Best-effort delete of a stale Telegram preview message. */
+export async function deleteMessage(chatId: string | number, messageId: string | number): Promise<boolean> {
+  if (!botToken()) return false;
+  const numericId = Number(messageId);
+  if (!Number.isFinite(numericId) || numericId <= 0) return false;
+  try {
+    await axios.post(
+      apiUrl('deleteMessage'),
+      { chat_id: chatId, message_id: numericId },
+      { timeout: 10000 },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Send a text message to a Telegram chat. Splits messages over the size limit.
  *

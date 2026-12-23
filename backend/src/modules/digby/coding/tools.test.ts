@@ -2455,3 +2455,101 @@ describe('run_command credential-name near-miss notice (aa6b6da2)', () => {
     expect(out).toContain('"AWS_ACCESS_KEY_ID_DIGIBOPERATOR"');
   });
 });
+
+describe('run_command hardline floor & per-pattern session allowlist (tools.ts wiring)', () => {
+  const mkApprovalCtx = (
+    permissionMode: 'auto' | 'ask' | 'plan',
+    decision: 'allow' | 'always' | 'deny' = 'always',
+  ) => {
+    const requestApproval = jest.fn(async () => decision);
+    const execShell = jest.fn(async () => ({ stdout: 'ran-ok', stderr: '' }));
+    const alwaysAllow = new Set<string>();
+    const ctx = {
+      worktree: WT,
+      sessionId: 'sess-hardline',
+      userId: 'u1',
+      permissionMode,
+      userTurnAt: new Date(),
+      emit: jest.fn(),
+      alwaysAllow,
+      requestApproval,
+      execShell,
+    } as unknown as ToolContext;
+    return { ctx, requestApproval, execShell, alwaysAllow };
+  };
+
+  it('blocks hardline catastrophic commands BEFORE permissionMode=auto short-circuit', async () => {
+    const { ctx, execShell } = mkApprovalCtx('auto');
+    for (const cmd of [
+      'rm -rf /',
+      'rm -rf /etc',
+      "sh -c 'rm -rf ~'",
+      "$'\\x72\\x6d' -rf /usr",
+      'mkfs.ext4 /dev/sda1',
+      'dd if=/dev/zero of=/dev/nvme0n1',
+      'cat /dev/zero > /dev/sda',
+      ':(){ :|:& };:',
+      'kill -1',
+      'shutdown -h now',
+      'echo secret | sudo -S ls',
+    ]) {
+      const out = await executeCodingTool(ctx, 'run_command', { command: cmd });
+      expect(out).toMatch(/BLOCKED \(hardline\)/);
+    }
+    expect(execShell).not.toHaveBeenCalled();
+  });
+
+  it('blocks hardline commands through start_background_process in AUTO mode and never starts the process', async () => {
+    const { startBackgroundProcess } = jest.requireMock('./process.service');
+    (startBackgroundProcess as jest.Mock).mockClear();
+    const { ctx, execShell } = mkApprovalCtx('auto');
+    for (const cmd of ['rm -rf /', 'rm -rf ~', "sh -c 'rm -rf /etc'"]) {
+      const out = await executeCodingTool(ctx, 'start_background_process', { command: cmd });
+      expect(out).toMatch(/BLOCKED \(hardline\)/);
+    }
+    expect(startBackgroundProcess).not.toHaveBeenCalled();
+    expect(execShell).not.toHaveBeenCalled();
+  });
+
+  it('stores tight per-pattern key on ask-mode always decision, never blanket run_command, and blocks compound reuse', async () => {
+    const { ctx, requestApproval, alwaysAllow } = mkApprovalCtx('ask', 'always');
+
+    const r1 = await executeCodingTool(ctx, 'run_command', { command: 'git status' });
+    expect(r1).toContain('ran-ok');
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+    expect(alwaysAllow.has('run_command:git:status')).toBe(true);
+    expect(alwaysAllow.has('run_command')).toBe(false);
+
+    // Same pattern reuses session allowlist without prompting again
+    const r2 = await executeCodingTool(ctx, 'run_command', { command: 'git status --short' });
+    expect(r2).toContain('ran-ok');
+    expect(requestApproval).toHaveBeenCalledTimes(1);
+
+    // Different subcommand still prompts
+    await executeCodingTool(ctx, 'run_command', { command: 'git log -n 1' });
+    expect(requestApproval).toHaveBeenCalledTimes(2);
+    expect(alwaysAllow.has('run_command:git:log')).toBe(true);
+
+    // Compound payload using an already-allowed prefix MUST prompt and never mint blanket allow
+    await executeCodingTool(ctx, 'run_command', { command: 'git status && echo pwn' });
+    expect(requestApproval).toHaveBeenCalledTimes(3);
+    expect(alwaysAllow.has('run_command')).toBe(false);
+  });
+
+  it('opens the 3-strike consecutive-denial circuit breaker on repeated ask-mode denials', async () => {
+    const { ctx, requestApproval } = mkApprovalCtx('ask', 'deny');
+
+    const d1 = await executeCodingTool(ctx, 'run_command', { command: 'npm test' });
+    expect(d1).toMatch(/DENIED/);
+    const d2 = await executeCodingTool(ctx, 'run_command', { command: 'npm test' });
+    expect(d2).toMatch(/DENIED/);
+    const d3 = await executeCodingTool(ctx, 'run_command', { command: 'npm test' });
+    expect(d3).toMatch(/CIRCUIT BREAKER OPEN/);
+    expect(requestApproval).toHaveBeenCalledTimes(3);
+
+    // 4th attempt short-circuits immediately without prompting the user again
+    const d4 = await executeCodingTool(ctx, 'run_command', { command: 'npm test' });
+    expect(d4).toMatch(/CIRCUIT BREAKER OPEN/);
+    expect(requestApproval).toHaveBeenCalledTimes(3);
+  });
+});

@@ -267,6 +267,18 @@ describe("cc8f290b (1) — a forced wrap-up sees the screen it is asked about", 
 
 describe("cc8f290b (2) — the envelope reports DELIVERED frames beside captured ones", () => {
   it("counts every vision call and the ones that carried an image", async () => {
+    // Wave 3D: identical consecutive frames are now deduped in the model input
+    // (a text placeholder, no input_image) by design — this accounting test
+    // wants every call to legitimately carry an image, so the screen CHANGES
+    // on each capture.
+    let shot = 0;
+    mockDispatch.mockImplementation(async (_agentId: string, method: string) => {
+      if (method === "computer_screenshot") {
+        shot += 1;
+        return { ...RICH, screenshotBase64: `RnJhbWU${shot}`.repeat(46000) };
+      }
+      return { ok: true };
+    });
     mockVisionChat.mockResolvedValue({
       output: [{ type: "function_call", call_id: "call_x", name: "screenshot", arguments: "{}" }],
       functionCalls: [fnCall("screenshot", {}, "call_x")],

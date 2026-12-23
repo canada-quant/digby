@@ -36,8 +36,10 @@ export interface InboundAttachment {
   size?: number;
   /** Decoded text for small text/* attachments (capped by the parser); never binary. */
   text?: string;
-  /** Provider media id (WhatsApp) — the bytes were not downloaded. */
+  /** Provider media id (WhatsApp) — resolved via Graph media endpoint when downloading. */
   providerId?: string;
+  /** Provider media download URL (Slack url_private_download, Discord CDN attachment URL). */
+  downloadUrl?: string;
 }
 
 /**
@@ -113,6 +115,8 @@ export type InboundOutcome =
   | { status: 'empty' }
   | { status: 'queued'; inboundId: string; chatId: string; delivery: 'started' | 'queued' | 'coding'; steeredTitle?: string }
   | { status: 'steered'; action: 'approved' | 'cancelled' | 'disambiguate' | 'error'; confirmationId?: string; chatId?: string }
+  | { status: 'command'; command: string; chatId?: string }
+  | { status: 'muted' }
   | { status: 'failed'; error: string };
 
 /** Max characters of inbound text that reach a run (the rest is cut with a note). */

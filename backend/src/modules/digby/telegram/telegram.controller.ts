@@ -31,11 +31,16 @@ import {
   connectMissing,
   getBotUsername,
   sendMessage,
+  sendMessageWithId,
+  editMessageText,
+  deleteMessage,
   sendTyping,
   mintLinkToken,
   consumeLinkToken,
   buildConnectUrl,
 } from './telegram.service';
+import { ChannelStreamConsumer, createTelegramStreamTransport } from '../inbound/channel-stream';
+import { executeInboundSlashCommand, isChannelMuted, parseInboundSlashCommand } from '../inbound/slash-commands';
 import { instanceSiteLabel } from '../platform/instance-setup';
 import {
   formatOwnerSteeringAttribution,
@@ -481,6 +486,29 @@ async function handleUpdate(update: any): Promise<void> {
     }
   }
 
+  // Cross-channel slash commands (/resume, /branch, /stop, /mute, /model, /sethome, /status)
+  // and zero-token harness-level mute drop (strictly after /start, /help, /new, /reset).
+  if (!isGroupChat && !newCmd) {
+    const slashCmd = isTextMessage && promptText ? parseInboundSlashCommand(promptText) : null;
+    if (slashCmd) {
+      const cmdRes = await executeInboundSlashCommand(
+        {
+          userId: link.userId,
+          channel: 'telegram',
+          externalThreadId: threadKey,
+          threadLabel: message.chat?.title || message.from?.first_name || 'Telegram DM',
+          replyTarget: { channel: 'telegram', chatId, ...(messageThreadId ? { messageThreadId } : {}) },
+        },
+        slashCmd,
+      );
+      await reply(cmdRes.reply);
+      return;
+    }
+    if (await isChannelMuted(link.userId, 'telegram', threadKey)) {
+      return;
+    }
+  }
+
   // Owner-question answer pre-router (remediation P2 item 4): 'answer <ref|N>
   // <text>' — or a Telegram REPLY to the bot's decision DM — closes the flagged
   // question through the SAME answer path as the Inbox (option matching
@@ -656,6 +684,21 @@ async function handleUpdate(update: any): Promise<void> {
 
     let answer = '';
     let failed: string | null = null;
+    // Progressive edit-in-place streaming on private DMs when editMessageText is available.
+    // Public/group chats stay buffered so scanPublicContent always runs before any text leaves.
+    const streamConsumer =
+      !isGroupChat && typeof sendMessageWithId === 'function' && typeof editMessageText === 'function'
+        ? new ChannelStreamConsumer(
+            createTelegramStreamTransport({
+              chatId,
+              messageThreadId,
+              sendInitial: sendMessageWithId,
+              editMessage: editMessageText,
+              ...(typeof deleteMessage === 'function' ? { deleteMessage } : {}),
+            }),
+            { minEditIntervalMs: 900, freshFinalAfterMs: 45_000 },
+          )
+        : null;
     // Location (owner 2026-11-24): Telegram has no browser and no client
     // address of its own, so it reads what the user's web sessions recorded —
     // the last device fix while it is recent, else the last connection area.
@@ -691,8 +734,10 @@ async function handleUpdate(update: any): Promise<void> {
       ...(runRouting ? { routing: runRouting } : {}),
       ...(resolved.routingSource ? { routingSource: resolved.routingSource } : {}),
       send: (type, data) => {
-        if (type === 'chunk' && typeof data?.content === 'string') answer += data.content;
-        else if (type === 'error') failed = String(data?.message || 'error');
+        if (type === 'chunk' && typeof data?.content === 'string') {
+          answer += data.content;
+          streamConsumer?.onDelta(data.content);
+        } else if (type === 'error') failed = String(data?.message || 'error');
       },
     });
     answer = parseFollowUps(parseCanvasTags(answer).cleanText).cleanText;
@@ -716,7 +761,18 @@ async function handleUpdate(update: any): Promise<void> {
       answer = `${formatOwnerSteeringAttribution(steeredParent.title)}\n${answer.trim()}`;
     }
 
-    await reply(answer.trim() || (failed ? 'Sorry, something went wrong answering that. Please try again in a moment.' : 'Sorry, I couldn\'t generate a response just now. Please try again.'));
+    const finalReplyText =
+      answer.trim() ||
+      (failed
+        ? 'Sorry, something went wrong answering that. Please try again in a moment.'
+        : 'Sorry, I couldn\'t generate a response just now. Please try again.');
+    if (streamConsumer) {
+      const finalized = await streamConsumer.finalize(finalReplyText);
+      if (finalized.delivered && streamConsumer.deliveredFinalMatches(finalReplyText)) {
+        return;
+      }
+    }
+    await reply(finalReplyText);
   } catch (err: any) {
     logger.warn(`Telegram pipeline failed for chatId=${chatId}: ${err.message}`);
     await reply('Sorry, something went wrong answering that. Please try again in a moment.');

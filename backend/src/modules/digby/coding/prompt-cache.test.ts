@@ -230,4 +230,26 @@ describe('prompt-cache — OpenAI prompt_cache_key & per-seat rejection latch', 
     expect(mockPost).toHaveBeenCalledTimes(1);
     expect(typeof mockPost.mock.calls[0][1].messages[0].content).toBe('string');
   });
+
+  it('canonicalizes non-canonical tool_calls[].function.arguments on Anthropic and OpenAI wire payloads without mutating basePayload', () => {
+    const rawArgs = '{"z":2,"a":{"d":4,"b":1}}';
+    const basePayload = {
+      model: 'claude-sonnet-4-5',
+      messages: [
+        { role: 'system', content: 'Static doctrine' },
+        { role: 'user', content: 'Edit file' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'edit_file', arguments: rawArgs } }] },
+        { role: 'tool', tool_call_id: 'tc1', content: 'done' },
+      ],
+    };
+
+    const anthropic = applyAnthropicCacheControl(basePayload)!;
+    expect(anthropic.payload.messages[2].tool_calls[0].function.arguments).toBe('{"a":{"b":1,"d":4},"z":2}');
+    expect(basePayload.messages[2].tool_calls![0].function.arguments).toBe(rawArgs);
+
+    const oaiSeat = { url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-5' };
+    const oai = applyPromptCache(oaiSeat, { ...basePayload, model: 'gpt-5' }, basePayload.messages)!;
+    expect(oai.payload.messages[2].tool_calls[0].function.arguments).toBe('{"a":{"b":1,"d":4},"z":2}');
+    expect(basePayload.messages[2].tool_calls![0].function.arguments).toBe(rawArgs);
+  });
 });

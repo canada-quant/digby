@@ -16,7 +16,18 @@ import { act, createElement, type ReactElement } from 'react';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
-const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), create: vi.fn(), importSkillMd: vi.fn(), update: vi.fn(), remove: vi.fn() }));
+const api = vi.hoisted(() => ({
+  list: vi.fn(),
+  get: vi.fn(),
+  create: vi.fn(),
+  importSkillMd: vi.fn(),
+  update: vi.fn(),
+  remove: vi.fn(),
+  listRevisions: vi.fn(),
+  listAllRevisions: vi.fn(),
+  listReferences: vi.fn(),
+  rollbackRevision: vi.fn(),
+}));
 vi.mock('@/lib/api/skills', async (orig) => {
   const real = await orig<typeof import('@/lib/api/skills')>();
   // ENG-20: the Suggested badge reads the suggestion list at mount — an empty one here.
@@ -85,6 +96,8 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
   for (const fn of Object.values(mockToast)) fn.mockReset();
   api.list.mockResolvedValue({ skills: [REVIEW, STANDUP], limit: 50 });
+  api.listRevisions.mockResolvedValue({ skillId: REVIEW.id, skillName: REVIEW.name, revisions: [] });
+  api.listReferences.mockResolvedValue({ skillId: REVIEW.id, skillName: REVIEW.name, references: [] });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -337,5 +350,99 @@ describe('fr-CA', () => {
     expect($('[role="group"]')!.getAttribute('aria-label')).toBe('Confirmer la suppression de review');
     expect($('[role="group"]')!.textContent).toContain(`Supprimer review${NBSP}? Cette action est irréversible.`);
     expect(host.textContent).not.toMatch(/New skill|of 50 skills|Delete review|can't be undone/);
+  });
+});
+
+describe('Revision history & attached references (Account → Skills)', () => {
+  const REV_1 = {
+    revId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    sha256: 'deadbeef1234567890abcdef1234567890abcdef1234567890abcdef12345678',
+    skillName: 'review',
+    skillId: REVIEW.id,
+    previousDescription: 'Old desc',
+    nextDescription: REVIEW.description,
+    previousBody: 'Old body',
+    nextBody: 'New body',
+    references: { 'references/checklist.md': '# Checklist\n<img src=x onerror=alert(1)>' },
+    previousReferences: null,
+    reason: 'Added regression checklist after code review turn',
+    createdAt: '2026-12-20T14:30:00.000Z',
+    source: 'background_review' as const,
+    rollbackOfRevId: null,
+  };
+  const REV_2 = {
+    ...REV_1,
+    revId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    sha256: 'cafebabe1234567890abcdef1234567890abcdef1234567890abcdef12345678',
+    reason: 'Manual edit by owner',
+    createdAt: '2026-12-19T10:15:00.000Z',
+    source: 'user_edit' as const,
+  };
+  const REF_1 = {
+    path: 'references/checklist.md',
+    content: '# Checklist\n<img src=x onerror=alert(1)>',
+    updatedAt: '2026-12-20T14:30:00.000Z',
+  };
+
+  it('starts collapsed by default, loads revisions and references on demand, previews Markdown safely as text, and restores on click', async () => {
+    api.listRevisions.mockResolvedValue({ skillId: REVIEW.id, skillName: 'review', revisions: [REV_1, REV_2] });
+    api.listReferences.mockResolvedValue({ skillId: REVIEW.id, skillName: 'review', references: [REF_1] });
+    api.rollbackRevision.mockResolvedValue({
+      restored: { id: REVIEW.id, name: 'review' },
+      preRollbackRevId: 'pre-1',
+      rollbackRevId: 'rb-1',
+    });
+
+    await mount();
+    expect(api.listRevisions).not.toHaveBeenCalled();
+    expect(api.listReferences).not.toHaveBeenCalled();
+
+    const toggle = $('[data-skill-history-toggle="review"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect($('[data-skill-history-panel="review"]')).toBeNull();
+
+    await click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(api.listRevisions).toHaveBeenCalledWith(REVIEW.id);
+    expect(api.listReferences).toHaveBeenCalledWith(REVIEW.id);
+
+    const panel = $('[data-skill-history-panel="review"]')!;
+    expect(panel.textContent).toContain('Attached references');
+    expect(panel.textContent).toContain('references/checklist.md');
+    expect(panel.textContent).toContain('Auto-review');
+    expect(panel.textContent).toContain('Edited');
+    expect(panel.textContent).toContain('Added regression checklist after code review turn');
+    // Never leaks raw revId or SHA-256 hash into visible text
+    expect(panel.textContent).not.toContain(REV_1.revId);
+    expect(panel.textContent).not.toContain(REV_1.sha256);
+
+    // Click reference chip → renders Markdown as safe React text (no injected <img>)
+    await click($('[data-skill-reference-chip="references/checklist.md"]'));
+    const preview = $('[data-skill-reference-preview="references/checklist.md"]')!;
+    expect(preview.querySelector('img')).toBeNull();
+    expect(preview.textContent).toContain('<img src=x onerror=alert(1)>');
+
+    // Click 1-click Restore → calls rollbackRevision and refreshes skill list
+    const restoreBtn = panel.querySelector<HTMLButtonElement>('[data-skill-restore]')!;
+    await click(restoreBtn);
+    expect(api.rollbackRevision).toHaveBeenCalledWith(REV_1.revId);
+    expect(mockToast.success).toHaveBeenCalledWith('Restored review');
+    expect(api.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders revision history and references labels in fr-CA', async () => {
+    api.listRevisions.mockResolvedValue({ skillId: REVIEW.id, skillName: 'review', revisions: [REV_1] });
+    api.listReferences.mockResolvedValue({ skillId: REVIEW.id, skillName: 'review', references: [REF_1] });
+
+    await mount('fr-CA');
+    const toggle = $('[data-skill-history-toggle="review"]')!;
+    expect(toggle.getAttribute('title')).toBe('Historique');
+
+    await click(toggle);
+    const panel = $('[data-skill-history-panel="review"]')!;
+    expect(panel.textContent).toContain('Références jointes');
+    expect(panel.textContent).toContain('Révisions récentes');
+    expect(panel.textContent).toContain('Révision auto');
+    expect(panel.textContent).toContain('Restaurer');
   });
 });

@@ -25,12 +25,17 @@ import {
   getSkillRoi,
   importSkill,
   learnSkillFromChat,
+  listReferencesForSkillHandler,
+  listRevisionsForSkillHandler,
+  listSkillRevisionsHandler,
   listSkills,
   postSkillCuratorAction,
   recordSkillRoiOutcome,
+  rollbackSkillRevisionHandler,
   updateSkill,
 } from './user-skills.controller';
 import { SKILL_NAME_RE, USER_SKILL_LIMITS } from './user-skills.service';
+import { SKILL_LEDGER_LIMITS } from './skill-ledger.service';
 import {
   SKILL_CURATOR_ACTIONS,
   SKILL_ROI_LIMITS,
@@ -150,6 +155,49 @@ export const curatorActionSchema = z.object({
   }),
 });
 
+const revisionLimitQuery = z.preprocess(
+  (v) => (v === undefined || v === '' ? undefined : Number(v)),
+  z.number().int().min(1).max(SKILL_LEDGER_LIMITS.maxRevisionsPerUser).optional(),
+);
+
+const revIdParams = z.object({
+  revId: z
+    .string()
+    .trim()
+    .min(1, 'Revision ID is required')
+    .max(96, 'Invalid revision ID')
+    .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid revision ID'),
+});
+
+export const listSkillRevisionsSchema = z.object({
+  query: z.object({
+    skillName: nameField.optional(),
+    limit: revisionLimitQuery,
+  }),
+});
+
+export const rollbackSkillRevisionSchema = z.object({
+  params: revIdParams,
+  body: z
+    .object({
+      mode: z.enum(['undo', 'restore_next', 'restore']).optional(),
+      reason: z
+        .string()
+        .trim()
+        .max(SKILL_LEDGER_LIMITS.reasonMaxChars, `Reason must be at most ${SKILL_LEDGER_LIMITS.reasonMaxChars} characters`)
+        .refine(NO_NUL, 'Reason contains an invalid character')
+        .optional(),
+    })
+    .optional(),
+});
+
+export const listRevisionsForSkillSchema = z.object({
+  params: idParams,
+  query: z.object({
+    limit: revisionLimitQuery,
+  }),
+});
+
 const router = Router();
 
 // GET /skills — List the caller's skills (name, description), alphabetical by name
@@ -175,6 +223,18 @@ router.post('/skills/curator/action', rejectChild, validate(curatorActionSchema)
 
 // POST /skills/learn — Quick-capture a reusable workflow learning from chat (/learn) with secret scrubbing and initialized ROI baseline
 router.post('/skills/learn', rejectChild, validate(learnFromChatSchema), learnSkillFromChat);
+
+// GET /skills/revisions — List SHA-256 skill revision ledger snapshots for the caller (before /skills/:id)
+router.get('/skills/revisions', rejectChild, validate(listSkillRevisionsSchema), listSkillRevisionsHandler);
+
+// POST /skills/revisions/:revId/rollback — Atomically roll back a skill revision (and attached references)
+router.post('/skills/revisions/:revId/rollback', rejectChild, validate(rollbackSkillRevisionSchema), rollbackSkillRevisionHandler);
+
+// GET /skills/:id/revisions — List SHA-256 revisions for one owned skill
+router.get('/skills/:id/revisions', rejectChild, validate(listRevisionsForSkillSchema), listRevisionsForSkillHandler);
+
+// GET /skills/:id/references — List attached multi-file references for one owned skill
+router.get('/skills/:id/references', rejectChild, validate(skillIdSchema), listReferencesForSkillHandler);
 
 // GET /skills/:id — Get one of the caller's skills, with its instructions
 router.get('/skills/:id', rejectChild, validate(skillIdSchema), getSkill);

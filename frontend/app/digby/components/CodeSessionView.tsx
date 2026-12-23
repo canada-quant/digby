@@ -81,6 +81,8 @@ import {
   parseEmailDraft, extractEmailFromParts, extractGmailDraftFromParts, PlainEmailCard, PlainSourcesRow, PlainFollowUps, PlainModelCard, PlainMessageActions, UserMessageCopyButton, UserMessageVaultButton,
   UserMessageActions, UserMessageEditor,
 } from './code-transcript';
+import { SelfImprovementReviewsPill } from './SelfImprovementReviewsPill';
+import { parseSelfImprovementReviews } from '@/lib/api/skills';
 import { LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
 import { StreamingWordsContext } from '@/lib/stream-words-context';
 import WorkspacePanel, { openWorkspaceSection, type WorkspaceSection } from './WorkspacePanel';
@@ -4396,6 +4398,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                         );
                       })()
                     ) : <CodeTranscriptMarkdown text={m.content} meta={m.plainMeta} localizeTimes={supervisorChat} statusSuperseded={statusSupersededFor(m)} />}
+                    {!plain?.guest && !isKid && (() => {
+                      const selfImprovementReviews = parseSelfImprovementReviews(m.plainMeta);
+                      return selfImprovementReviews.length > 0 ? (
+                        <SelfImprovementReviewsPill
+                          reviews={selfImprovementReviews}
+                          isKid={isKid}
+                          readOnly={sharedViewOnly || memberViewOnly}
+                        />
+                      ) : null;
+                    })()}
                     {/* Coding sessions: the message's ONE stamp, underneath (owner 2026-09-17). A persisted
                         assistant answer carries it inside the SAME action row plain chats show — Copy · 👍 ·
                         👎 Report issue · Read aloud, same feedbackApi path (ticket bd5b95b5, lib/coding-feedback.ts). */}

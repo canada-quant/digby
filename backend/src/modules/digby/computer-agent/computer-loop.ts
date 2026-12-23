@@ -27,6 +27,7 @@
 
 import logger from "../../../utils/logger";
 import { randomBytes } from "crypto";
+import { createHash } from "crypto";
 import { selectComputerDriver } from "./driver";
 import { UIA_DISPATCH_MIN_AGENT_VERSION, PASTE_DISPATCH_MIN_AGENT_VERSION } from "./availability";
 import {
@@ -47,6 +48,7 @@ import {
   ComputerAction,
   ComputerAgentInput,
   ComputerAgentResult,
+  ComputerDriver,
   ComputerHarnessCounters,
   ComputerObservation,
 } from "./types";
@@ -255,6 +257,15 @@ export function clampWaitSeconds(requested: unknown, remainingMs: number): numbe
 export function withWaitTool(tools: VisionToolDef[]): VisionToolDef[] {
   if (tools.some((t) => t.name === "wait")) return tools;
   return [...tools, WAIT_TOOL];
+}
+
+/** Wave 3D: the tool list OFFERED to an ACTING session — the platform
+ *  vocabulary (plus `wait`) with the atomic `run_steps` batch tool appended.
+ *  Observe-only sessions never pass through here: they get observeOnlyTools()
+ *  only, so `run_steps` is never named to a camera-only model. */
+export function withRunStepsTool(tools: VisionToolDef[]): VisionToolDef[] {
+  if (tools.some((t) => t.name === "run_steps")) return tools;
+  return [...tools, RUN_STEPS_TOOL];
 }
 
 /** Instruction addendum that rides with the wait tool + the harness facts
@@ -888,6 +899,42 @@ function stripOlderImages(input: VisionInputItem[]): void {
         : c,
     );
   });
+}
+
+/** True when the input currently carries at least one user screenshot part. */
+function carriesUserImage(input: VisionInputItem[]): boolean {
+  return input.some(
+    (item) =>
+      "role" in item &&
+      item.role === "user" &&
+      item.content.some((c) => c.type === "input_image"),
+  );
+}
+
+/** Drop every screenshot EXCEPT the newest one. Used when the newest frame is
+ *  deduped to a text placeholder: the retained image is byte-identical to the
+ *  current screen, so keeping it guarantees the request still carries pixels
+ *  (a text-only request would blind the model at the moment it picks
+ *  coordinates — ff196ae2 review B2). */
+function stripOlderImagesKeepingLatest(input: VisionInputItem[]): boolean {
+  let keep: { item: VisionInputItem; idx: number } | null = null;
+  for (const item of input) {
+    if (!("role" in item) || item.role !== "user") continue;
+    for (let idx = 0; idx < item.content.length; idx++) {
+      if (item.content[idx].type === "input_image") keep = { item, idx };
+    }
+  }
+  if (!keep) return false;
+  const keepRef = keep;
+  for (const item of input) {
+    if (!("role" in item) || item.role !== "user") continue;
+    item.content = item.content.map((c, idx) =>
+      c.type === "input_image" && !(item === keepRef.item && idx === keepRef.idx)
+        ? { type: "input_text", text: EARLIER_FRAME_PLACEHOLDER }
+        : c,
+    );
+  }
+  return true;
 }
 
 /** W3 (Windows 0.9.0): same context discipline for uia_tree payloads — keep
@@ -1609,6 +1656,13 @@ export async function runComputerAgentSession(
     let freeWaitsLeft = MAX_FREE_WAITS;
     let leakRetried = false;
     let identicalShotRun = 0;
+    const typedLineTracker = new TypedLineTracker();
+    // Wave 3D: per-session SHA-256 screenshot dedup state. Consumed at the ONE
+    // seam where a frame's base64 is attached to the MODEL input (below), so
+    // identical pixels are sent as the dedup text placeholder instead of
+    // image bytes; the SSE computer-observation events still carry the real
+    // frame (the UI is unaffected).
+    const screenshotDedup = createScreenshotDedupState();
     // Ticket f2bcfdd4 — FINAL-FRAME COVERAGE tracking. `unframedDispatch` records
     // that the run's LAST device dispatch produced no pixels even though it was
     // expected to. That is the unobserved-output class this ticket is about (a
@@ -1897,12 +1951,46 @@ export async function runComputerAgentSession(
       }
     };
     await applyElements(first);
-    const firstMsg = frameMessageWithElements(
+    /** Wave 3D: build the user message that attaches a frame to the MODEL
+     *  input, with the session's screenshot dedup applied. Identical pixels
+     *  (within the streak cap) become the dedup TEXT placeholder instead of
+     *  image bytes; the element list (if any) still rides alongside so ids stay
+     *  readable. Only the MODEL input is deduped — SSE events are emitted
+     *  elsewhere and always carry the real frame. */
+    const dedupedFrameMessage = (
+      text: string,
+      obs: ComputerObservation,
+      set: ElementSet | null,
+    ): { message: VisionInputItem; sentBase64: string | null; duplicate: boolean } => {
+      const verdict = checkScreenshotDedup(screenshotDedup, obs.screenshotBase64, dedupTargetKey(obs));
+      if (verdict.duplicate) {
+        if (!carriesUserImage(inputItems)) {
+          screenshotDedup.streak = 0;
+          const builtNoImage = frameMessageWithElements(text, obs.screenshotBase64!, set);
+          return { message: builtNoImage.message, sentBase64: builtNoImage.sentBase64, duplicate: false };
+        }
+        const note =
+          verdict.note ||
+          `[screenshot unchanged (dedup ${verdict.streak}/${SCREENSHOT_DEDUP_MAX_STREAK}) — identical to previous frame]`;
+        const content: Array<{ type: "input_text"; text: string }> = [
+          { type: "input_text", text: `${text}\n\n${note}` },
+        ];
+        if (set) content.push({ type: "input_text", text: renderElementList(set) });
+        return {
+          message: { role: "user", content },
+          sentBase64: null,
+          duplicate: true,
+        };
+      }
+      const built = frameMessageWithElements(text, obs.screenshotBase64!, set);
+      return { message: built.message, sentBase64: built.sentBase64, duplicate: false };
+    };
+    const firstMsg = dedupedFrameMessage(
       `Task: ${taskLine}\n\nThis is the user's ${selection.platform === 'windows' ? 'Windows PC' : 'Mac'} screen right now (screenshot ${first.imageWidth}×${first.imageHeight} px — click in THIS pixel space).${frontmost}${displayLine}${degenerateCaution ? `\n\n${degenerateCaution}` : ""}${firstSplit}${presenceNote} Begin.`,
-      first.screenshotBase64!,
+      first,
       elementSet,
     );
-    groundingFrame = { b64: firstMsg.sentBase64, w: first.imageWidth, h: first.imageHeight };
+    if (firstMsg.sentBase64) groundingFrame = { b64: firstMsg.sentBase64, w: first.imageWidth, h: first.imageHeight };
     inputItems.push(firstMsg.message);
 
     try {
@@ -1937,11 +2025,14 @@ export async function runComputerAgentSession(
             // named to the model. The dispatch gate below is the enforcement.
             // cu-diag fix #3: + the `wait` tool (camera-safe, so observe-only
             // sessions get it too).
+            // Wave 3D: an ACTING session is also offered `run_steps` (atomic
+            // 1–16 input batch). Observe-only sessions get observeOnlyTools()
+            // only — run_steps is never named to a camera-only model.
             tools: withElementTools(
               withWaitTool(
                 observeOnly
                   ? observeOnlyTools(selection.platform, selection.agentVersion)
-                  : computerToolsForPlatform(selection.platform, selection.agentVersion),
+                  : withRunStepsTool(computerToolsForPlatform(selection.platform, selection.agentVersion)),
               ),
               offerElementTools,
             ),
@@ -2005,11 +2096,290 @@ export async function runComputerAgentSession(
             break;
           }
           let args: Record<string, any> = {};
+          let argsParseFailed = false;
           try {
             args = JSON.parse(call.arguments || "{}");
           } catch {
             args = {};
+            argsParseFailed = true;
           }
+
+          // ── Wave 3D: `run_steps` — atomic multi-step input batch ─────────
+          // Handled BEFORE the single-action path: a batch is not a
+          // ComputerAction, it is an ordered list of them. The atomic
+          // preflight inside runSteps refuses the WHOLE batch (blockedAt /
+          // reason, nothing dispatched) when any step is a blocked chord or
+          // completes a split shell-injection payload — so a refused batch
+          // never partially mutates the desktop. Off-list in observe-only
+          // sessions (refused here, same OBSERVE_ONLY_REFUSAL contract).
+          if (call.name === "run_steps") {
+            const echoCall = () =>
+              inputItems.push({
+                type: "function_call",
+                call_id: call.callId,
+                name: call.name,
+                arguments: call.arguments,
+              });
+            const refuseBatch = (output: Record<string, unknown>, warn: string) => {
+              inputRefused += 1;
+              logger.warn(warn);
+              echoCall();
+              inputItems.push({
+                type: "function_call_output",
+                call_id: call.callId,
+                output: JSON.stringify(output),
+              });
+            };
+            // Observe-only sessions never see run_steps offered; the dispatch
+            // gate still refuses an off-list call (ticket 8fe9429c).
+            if (observeOnly) {
+              refuseBatch(
+                { ok: false, error: OBSERVE_ONLY_REFUSAL },
+                `computer loop: refused run_steps in observe-only session (step ${steps}) — input action never dispatched (ticket 8fe9429c)`,
+              );
+              continue;
+            }
+            const mapped = computerActionsFromRunStepsArgs(args, argsParseFailed);
+            if (!mapped.ok) {
+              logger.warn(
+                `computer loop: refused malformed run_steps call at step ${steps} — ${mapped.error}`,
+              );
+              echoCall();
+              inputItems.push({
+                type: "function_call_output",
+                call_id: call.callId,
+                output: JSON.stringify({ ok: false, error: mapped.error }),
+              });
+              continue;
+            }
+            const batch = mapped.steps;
+            // Stamp every observation at the harness's driver seam exactly
+            // like a single action (`stampFrame(await driver.execute(...))`),
+            // so every frame of the batch carries honest provenance
+            // (seq/runNonce/capturedAt) into the model input and the envelope.
+            const stampingDriver: ComputerDriver = {
+              execute: async (a) => stampFrame(await driver.execute(a)),
+            };
+            // Respect the session deadline inside the batch too: the abort
+            // signal flips when the wall clock is spent, and runSteps checks
+            // it before each step (same deadline the step loop enforces).
+            const stepsAbort = new AbortController();
+            const stepsDeadlineTimer = setTimeout(
+              () => stepsAbort.abort(),
+              Math.max(0, deadline - Date.now()),
+            );
+            let batchRes: RunStepsResult;
+            try {
+              batchRes = await runSteps(stampingDriver, batch, {
+                frontmostApp: lastFrontmost,
+                signal: stepsAbort.signal,
+                sleep,
+                // ff196ae2 review B1/B3: a batch cannot present an
+                // ApprovalCard (pass the native-live flag so confirm-tier
+                // steps are refused), and the preflight is seeded with the
+                // session's current typed line so a payload split across a
+                // single action and this batch is seen as one command.
+                priorTypedLine: typedLineTracker.currentLine(),
+              });
+            } finally {
+              clearTimeout(stepsDeadlineTimer);
+            }
+            // Atomic preflight refusal (blocked step / disallowed action):
+            // NOTHING was dispatched, so it counts as a refused input like
+            // the safety-gate deny path above, with the structured reason.
+            if (batchRes.blockedAt !== undefined && batchRes.executed === 0) {
+              refuseBatch(
+                {
+                  ok: false,
+                  blockedAt: batchRes.blockedAt,
+                  reason: batchRes.reason,
+                  error: `RUN_STEPS_BLOCKED (step ${batchRes.blockedAt}): ${batchRes.reason ?? "safety"}`,
+                },
+                `computer loop: run_steps blocked at preflight step ${batchRes.blockedAt} (${batchRes.reason}) at step ${steps} — no action dispatched`,
+              );
+              continue;
+            }
+            // Bookkeeping mirrors the single-action post-execution path for
+            // what the batch actually produced.
+            const executedSteps = batch.slice(0, Math.max(0, batchRes.executed));
+            for (const s of executedSteps) {
+              if (OBSERVE_REFUSED_ACTIONS.has(s.name)) inputDispatched += 1;
+            }
+            // Keep the session's cross-turn typed-line tracker in sync with the
+            // executed batch (ff196ae2 review B3): a payload split across a
+            // batch and a later single action then accumulates into ONE
+            // logical line for the Tier-1d obfuscation rule too.
+            for (const s of executedSteps) typedLineTracker.observe(s);
+            const batchMutating = batch.some((s) => isMutatingInputAction(s));
+            const executedMutating = executedSteps.some((s) => isMutatingInputAction(s));
+            const lastExecObs = batchRes.lastObservation;
+            const lastFramedObs =
+              [...batchRes.observations].reverse().find((o) => !!o.screenshotBase64) ?? null;
+            lastDispatch = {
+              actionName: executedSteps.length ? executedSteps[executedSteps.length - 1].name : "run_steps",
+              previousFrontmostApp: lastFrontmost ?? null,
+              frontmostApp: lastExecObs?.frontmostApp ?? null,
+              mutatingInput: executedMutating,
+            };
+            // The LAST dispatch in the batch decides whether pixels were left
+            // unobserved (the run_steps analogue of `unframedDispatch`).
+            if (executedSteps.length > 0) {
+              const lastStepIsWait = executedSteps[executedSteps.length - 1].name === "wait";
+              unframedDispatch = lastStepIsWait ? !!lastFramedObs && !lastFramedObs.frame?.seq : !lastFramedObs || !lastFramedObs.frame?.seq;
+            }
+            // Adopt the batch's newest frame exactly like a single action's
+            // observation: it becomes the watchdog baseline and the facts
+            // (frontmost app, geometry, grade) the next step compares against.
+            // Capture the PRE-batch baseline first so the write-path watchdog
+            // judges this batch's input delivery (ff196ae2 review B4).
+            const prevBatchShotB64 = lastShotB64;
+            const prevBatchGrade = lastFrameGrade;
+            const prevBatchFrontmost = lastFrontmost;
+            const batchGrade = lastFramedObs?.screenshotBase64 ? gradeFrame(lastFramedObs) : null;
+            const batchHarnessDiff =
+              lastFramedObs?.screenshotBase64 && batchGrade
+                ? describeFrameDiff({
+                    prevB64: prevBatchShotB64,
+                    nextB64: lastFramedObs.screenshotBase64,
+                    prevMetrics: prevBatchGrade?.metrics ?? null,
+                    nextMetrics: batchGrade.metrics ?? null,
+                    prevApp: prevBatchFrontmost,
+                    nextApp: lastFramedObs.frontmostApp,
+                    ...obsGeometry(lastFramedObs),
+                    ...(obsGeometry(lastFramedObs).displayCount === undefined ? { displayCount: lastGeometry.displayCount } : {}),
+                  })
+                : "";
+            if (lastFramedObs?.screenshotBase64 && batchGrade) {
+              lastShotB64 = lastFramedObs.screenshotBase64;
+              lastShotBpp = batchGrade.bpp;
+              lastFrameGrade = batchGrade;
+              noteGeometry(lastFramedObs);
+              if (lastFramedObs.frontmostApp) lastFrontmost = lastFramedObs.frontmostApp;
+            } else if (lastExecObs?.frontmostApp) {
+              lastFrontmost = lastExecObs.frontmostApp;
+            }
+            // Write-path watchdog feed for the batch: a proven visible change
+            // resets the streak; a byte-identical verifiable frame after
+            // mutating batch input scores a strike (unless every executed step
+            // was advisory — click / element action / no-op-prone key) so a
+            // run_steps-only session still trips NO_CHANGE_LIMIT instead of
+            // spinning blind (ff196ae2 review B4).
+            if (executedMutating && batchRes.ok) {
+              if (!lastFramedObs?.screenshotBase64 || !batchGrade) {
+                noChangeStreak = 0; // camera did not capture — inconclusive
+              } else if (prevBatchShotB64) {
+                if (lastFramedObs.screenshotBase64 === prevBatchShotB64) {
+                  const frontmostChanged =
+                    !!lastFramedObs.frontmostApp &&
+                    !!prevBatchFrontmost &&
+                    lastFramedObs.frontmostApp !== prevBatchFrontmost;
+                  if (frontmostChanged) {
+                    counters.frontmostChanges += 1;
+                    noChangeStreak = 0;
+                  } else if (!(prevBatchGrade && prevBatchGrade.readable) || !batchGrade.readable) {
+                    noChangeStreak = 0;
+                  } else {
+                    const strikeEligible = executedSteps.some((s) => {
+                      if (s.name === "click" || ELEMENT_ACTION_NAMES.has(s.name)) return clickStrikesLegacy();
+                      if (s.name === "key" && noOpProneKey(s)) return false;
+                      return isMutatingInputAction(s);
+                    });
+                    if (strikeEligible) {
+                      noChangeStreak += 1;
+                      counters.noChangeStrikes += 1;
+                    }
+                  }
+                } else {
+                  noChangeStreak = 0; // proven visible change
+                }
+              }
+            }
+            if (noChangeStreak >= NO_CHANGE_LIMIT && !inputProven) {
+              const noun = selection.platform === "windows" ? "Windows PC" : "Mac";
+              const geometry = counters.frameGeometry ? ` (frames ${counters.frameGeometry})` : "";
+              finalText =
+                `Computer use stopped: ${noChangeStreak} consecutive input actions produced no visible change on your ${noun} — the screen was pixel-identical after each, on verifiable screenshots (last attempted: run_steps)${geometry}. ` +
+                "The actions were dispatched, but their effect on the screen could not be verified (input may not be landing, or the active window is on a display not being captured). " +
+                `Nothing on the ${noun} was verifiably changed by this run. Retry after checking the display layout and the Digby app's Accessibility permission.`;
+              sendEvent("progress", {
+                message: `Input watchdog: ${noChangeStreak} consecutive no-visible-change actions — stopping with a blocked report.`,
+              });
+              logger.warn(
+                `computer loop: write-path watchdog terminated the session at step ${steps} (${noChangeStreak} consecutive no-visible-change input actions via run_steps) — input delivery unverifiable`,
+              );
+              terminal = true;
+              break;
+            }
+            // SSE: the panel still gets the REAL frame (dedup only affects the
+            // model input), plus one summary row for the batch.
+            sendEvent("computer-observation", {
+              action: "run_steps",
+              ok: batchRes.ok,
+              driver: "computer",
+              app: lastExecObs?.frontmostApp,
+              preview: batchRes.ok
+                ? `run_steps: ${batchRes.executed}/${batchRes.total} steps executed`
+                : `run_steps stopped at step ${batchRes.failedAt ?? batchRes.executed}/${batchRes.total}: ${batchRes.reason || "failed"}`,
+              reasoning: typeof args.reasoning === "string" ? args.reasoning : undefined,
+              ...(lastFramedObs?.frame ? { frame: lastFramedObs.frame } : {}),
+            });
+            if (lastFramedObs?.screenshotBase64) {
+              sendEvent("computer-observation", screenshotFrame(lastFramedObs, true));
+            }
+            echoCall();
+            inputItems.push({
+              type: "function_call_output",
+              call_id: call.callId,
+              output: JSON.stringify({
+                ok: batchRes.ok,
+                executed: batchRes.executed,
+                total: batchRes.total,
+                ...(batchRes.failedAt !== undefined ? { failedAt: batchRes.failedAt } : {}),
+                ...(batchRes.reason ? { reason: batchRes.reason } : {}),
+                ...(lastExecObs
+                  ? {
+                      lastObservation: {
+                        ok: lastExecObs.ok,
+                        action: lastExecObs.action,
+                        ...(lastExecObs.error ? { error: lastExecObs.error } : {}),
+                        ...(lastExecObs.frontmostApp ? { frontmostApp: lastExecObs.frontmostApp } : {}),
+                      },
+                    }
+                  : {}),
+                ...(batchMutating ? { mutatingInput: true } : {}),
+              }),
+            });
+            // Push the batch's newest frame to the model the same way a single
+            // action's result does — with the Wave-3D screenshot dedup applied
+            // at the seam (identical pixels become the dedup text placeholder).
+            if (lastFramedObs?.screenshotBase64 && lastFramedObs.imageWidth && lastFramedObs.imageHeight) {
+              await applyElements(lastFramedObs);
+              const batchFrameSet = elementSet && elementSet.source === "ax" ? elementSet : null;
+              if (batchFrameSet || !elementSet) stripOlderElementLists(inputItems);
+              const batchFrameMsg = dedupedFrameMessage(
+                `Screenshot after run_steps (${batchRes.executed}/${batchRes.total} steps executed) (${lastFramedObs.imageWidth}×${lastFramedObs.imageHeight} px — click in THIS pixel space).` +
+                  (typeof lastFramedObs.displayId === "number" ? ` Captured display ${lastFramedObs.displayId}${typeof lastFramedObs.displayCount === "number" ? ` of ${lastFramedObs.displayCount}` : ""}.` : "") +
+                  (batchHarnessDiff ? ` Harness measured after run_steps: ${batchHarnessDiff}.` : "") +
+                  (lastFramedObs.frame ? ` Frame seq ${lastFramedObs.frame.seq}${lastFramedObs.frame.device ? ` from ${lastFramedObs.frame.device}` : ""}.` : ""),
+                lastFramedObs,
+                batchFrameSet,
+              );
+              // Same B2 discipline as the single-action path: a deduped frame
+              // keeps the newest byte-identical image rather than leaving the
+              // request with zero pixels.
+              if (batchFrameMsg.duplicate) {
+                stripOlderImagesKeepingLatest(inputItems);
+              } else {
+                stripOlderImages(inputItems);
+              }
+              if (batchFrameMsg.sentBase64) {
+                groundingFrame = { b64: batchFrameMsg.sentBase64, w: lastFramedObs.imageWidth, h: lastFramedObs.imageHeight };
+              }
+              inputItems.push(batchFrameMsg.message);
+            }
+            continue;
+          }
+
           const action: ComputerAction = {
             name: call.name as ComputerAction["name"],
             x: typeof args.x === "number" ? args.x : undefined,
@@ -2304,14 +2674,38 @@ export async function runComputerAgentSession(
           // Ticket f2bcfdd4 (adversarial review A4): `mutatingInput` is hoisted
           // here because the end-of-run honesty test needs it alongside the
           // frontmost-app trace — see finalFrameClaim in final-frame-claim.ts.
-          const mutatingInput =
-            action.name === "click" ||
-            action.name === "type" ||
-            action.name === "key" ||
-            action.name === "paste" ||
-            action.name === "scroll" ||
-            ELEMENT_ACTION_NAMES.has(action.name);
+          const mutatingInput = isMutatingInputAction(action);
           const prevFrontmost = lastFrontmost;
+          // ── Wave 3D: HARDLINE ACTION GUARD — every platform/session ────────
+          // Blocks cross-platform OS-destroying chords (Ctrl+Alt+Delete,
+          // Win+L, Ctrl+Alt+F*, Alt+SysRq, reboot chords) and shell-injection
+          // typing/pasting patterns (including split cross-turn payloads via
+          // TypedLineTracker) before dispatch to driver.execute.
+          const hardline = isBlockedComputerAction(action, {
+            frontmostApp: lastFrontmost,
+            accumulatedTypedLine: typedLineTracker.observe(action),
+          });
+          if (hardline.blocked) {
+            inputRefused += 1;
+            logger.warn(
+              `computer loop: hardline action guard BLOCKED ${action.name} (${hardline.category ?? "policy"}) at step ${steps}`,
+            );
+            inputItems.push({
+              type: "function_call",
+              call_id: call.callId,
+              name: call.name,
+              arguments: call.arguments,
+            });
+            inputItems.push({
+              type: "function_call_output",
+              call_id: call.callId,
+              output: JSON.stringify({
+                ok: false,
+                error: `SAFETY_TIER1_DENY (${hardline.category ?? "policy"}): ${hardline.reason}`,
+              }),
+            });
+            continue;
+          }
           // Ticket cc8f290b: this action IS about to reach the device. Counted
           // with the SAME vocabulary the observe-only gate refuses with, so the
           // envelope's "refused / dispatched" pair is measured at the only two
@@ -2968,7 +3362,6 @@ export async function runComputerAgentSession(
           const frameIsProbe = frameForModel === probeFrame;
           const frameIsReplay = frameForModel.frame?.replay === true;
           if (frameForModel.screenshotBase64 && frameForModel.imageWidth && frameForModel.imageHeight) {
-            stripOlderImages(inputItems);
             // AGT-6: this frame's labelled elements (a REPLAYED frame's ids
             // would describe a screen that is gone — they are dropped, and so
             // is any Mac set, until a fresh frame brings a new one).
@@ -2982,7 +3375,7 @@ export async function runComputerAgentSession(
             // read, so it is neither re-sent nor stripped here.
             const frameSet = elementSet && elementSet.source === "ax" ? elementSet : null;
             if (frameSet || !elementSet) stripOlderElementLists(inputItems);
-            const frameMsg = frameMessageWithElements(
+            const frameMsg = dedupedFrameMessage(
                 frameIsReplay
                   ? `STALE FRAME — REPLAY, NOT THE CURRENT SCREEN. The harness could not obtain a fresh capture after "${action.name}" and the harness probe (${frameForModel.frame?.replayReason || "the post-probe capture returned no frame"}; ${frameForModel.frame?.replayAgeMs ?? 0}ms old, captured ${frameForModel.frame?.capturedAt || "unknown"}). ` +
                     `Do NOT click in this image's pixel space — its coordinates may no longer match the screen. Take ONE screenshot to re-ground, or call done and report what you last verified.`
@@ -2992,10 +3385,22 @@ export async function runComputerAgentSession(
                     (frameForModel.frame ? ` Frame seq ${frameForModel.frame.seq}${frameForModel.frame.device ? ` from ${frameForModel.frame.device}` : ""}.` : "") +
                     (splitWarning ? `\n\n${splitWarning}` : "") +
                     (presenceGateWarning ? `\n\n${presenceGateWarning}` : ""),
-                frameForModel.screenshotBase64,
+                frameForModel,
                 frameSet,
             );
-            groundingFrame = { b64: frameMsg.sentBase64, w: frameForModel.imageWidth, h: frameForModel.imageHeight };
+            // Keep pixels in the request even when this frame is deduped to a
+            // text placeholder: the previous image is byte-identical to the
+            // current screen, so retain the newest one (a text-only request
+            // would blind the model when it picks coordinates — ff196ae2
+            // review B2). A non-duplicate frame replaces history as before.
+            if (frameMsg.duplicate) {
+              stripOlderImagesKeepingLatest(inputItems);
+            } else {
+              stripOlderImages(inputItems);
+            }
+            if (frameMsg.sentBase64) {
+              groundingFrame = { b64: frameMsg.sentBase64, w: frameForModel.imageWidth, h: frameForModel.imageHeight };
+            }
             inputItems.push(frameMsg.message);
           }
 
@@ -3260,4 +3665,475 @@ export async function runComputerAgentSession(
     // successor's lock (taken after our TTL lapsed) safe from us.
     await releaseComputerUseLock(userId, lockToken, drivenDeviceId ?? undefined);
   }
+}
+
+// ── Wave 3D: Screenshot Frame Dedup, Hard-Blocked Actions & Atomic runSteps ──
+
+/** Maximum consecutive identical screenshots skipped before delivering full pixels again. */
+export const SCREENSHOT_DEDUP_MAX_STREAK = 2;
+
+export interface ScreenshotDedupState {
+  lastHash: string | null;
+  lastTargetKey: string;
+  streak: number;
+}
+
+export interface ScreenshotDedupVerdict {
+  duplicate: boolean;
+  digest: string;
+  streak: number;
+  capReached?: boolean;
+  note?: string;
+}
+
+export function createScreenshotDedupState(): ScreenshotDedupState {
+  return { lastHash: null, lastTargetKey: 'default', streak: 0 };
+}
+
+/**
+ * SHA-256 screenshot frame dedup helper (streak cap = 2) to save vision tokens
+ * on static screens while guaranteeing pixels are re-sent after 2 skipped frames
+ * or whenever the target display/window changes.
+ */
+export function checkScreenshotDedup(
+  state: ScreenshotDedupState,
+  frameBase64: string | Buffer | null | undefined,
+  targetKey = 'default',
+): ScreenshotDedupVerdict {
+  if (!frameBase64 || (typeof frameBase64 === 'string' && !frameBase64.length)) {
+    return { duplicate: false, digest: '', streak: 0 };
+  }
+  const digest = createHash('sha256')
+    .update(Buffer.isBuffer(frameBase64) ? frameBase64 : frameBase64)
+    .digest('hex');
+
+  if (state.lastTargetKey !== targetKey || state.lastHash !== digest) {
+    state.lastHash = digest;
+    state.lastTargetKey = targetKey;
+    state.streak = 0;
+    return { duplicate: false, digest, streak: 0 };
+  }
+
+  if (state.streak < SCREENSHOT_DEDUP_MAX_STREAK) {
+    state.streak += 1;
+    return {
+      duplicate: true,
+      digest,
+      streak: state.streak,
+      note: `[screenshot unchanged (dedup ${state.streak}/${SCREENSHOT_DEDUP_MAX_STREAK}) — identical to previous frame]`,
+    };
+  }
+
+  // Cap reached: deliver full pixels so compaction/context drift never starves the vision model.
+  state.streak = 0;
+  return { duplicate: false, digest, streak: 0, capReached: true };
+}
+
+export function resetScreenshotDedup(state: ScreenshotDedupState): void {
+  state.lastHash = null;
+  state.streak = 0;
+}
+
+const EXTRA_SHELL_INJECTION_PATTERNS: ReadonlyArray<{ category: string; rx: RegExp; reason: string }> = [
+  { category: 'shell_pipe_exec', rx: /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba|z|da|a)?sh\b/i, reason: 'piped remote shell execution is hard-blocked' },
+  { category: 'shell_obfuscation', rx: /\$\{?IFS\}?|\bbase64\s+(?:-d|--decode)\b[^\n|]*\|\s*(?:ba|z|da|a)?sh\b/i, reason: 'shell obfuscation payload is hard-blocked' },
+  { category: 'destructive_shell', rx: /\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:\/(?:\s|$|\*)|~(?:\/|\s|$))|\bmkfs(?:\.[a-z0-9]+)?\b|\bdd\b[^\n]*\bof=\/dev\//i, reason: 'destructive shell command is hard-blocked' },
+  { category: 'reverse_shell', rx: /\/dev\/(?:tcp|udp)\/[^\s]+|\b(?:nc|ncat|netcat)\b[^\n]*\s(?:-e|-c)\s/i, reason: 'reverse shell payload is hard-blocked' },
+  { category: 'powershell_encoded', rx: /\b(?:powershell|pwsh)\b[^\n]*(?:-enc|-encodedcommand|-e\s+[A-Za-z0-9+/=]{20,})/i, reason: 'encoded PowerShell execution is hard-blocked' },
+  { category: 'subshell_remote_exec', rx: /(?:\$\(|`)[^)`\n]*\b(?:curl|wget)\b[^)`\n]*(?:\)|`)/i, reason: 'subshell remote download/execution is hard-blocked' },
+  { category: 'python_socket_shell', rx: /\bpython[23]?\s+-c\s+[^\n]*\bimport\s+socket\b/i, reason: 'inline Python socket shell is hard-blocked' },
+  { category: 'sudo_destructive', rx: /\bsudo\s+(?:rm\s+-[a-z]*r[a-z]*f|shutdown|reboot|halt|poweroff|mkfs|dd\b)/i, reason: 'privileged destructive command is hard-blocked' },
+];
+
+class TypedLineTracker {
+  private buffer = '';
+  private readonly maxLen = 1024;
+
+  constructor(initial = '') {
+    if (initial) this.buffer = initial.slice(-this.maxLen);
+  }
+
+  currentLine(): string {
+    return this.buffer;
+  }
+
+  observe(action: Pick<ComputerAction, 'name' | 'text' | 'key' | 'modifiers'>): string {
+    if (action.name === 'type' || action.name === 'paste' || action.name === 'set_value') {
+      const chunk = String(action.text || '');
+      const lines = chunk.split(/\r?\n/);
+      if (lines.length > 1) {
+        const lastNonEmpty = [...lines].reverse().find((l) => l.trim().length > 0) ?? '';
+        this.buffer = (this.buffer + chunk).slice(-this.maxLen);
+        return lastNonEmpty || this.buffer;
+      }
+      this.buffer = (this.buffer + chunk).slice(-this.maxLen);
+      return this.buffer;
+    }
+    if (action.name === 'key') {
+      const k = String(action.key || '').trim().toLowerCase();
+      const mods = new Set((action.modifiers || []).map((m) => m.trim().toLowerCase()));
+      if (k === 'backspace' || k === 'delete') {
+        this.buffer = this.buffer.slice(0, -1);
+      } else if (k === 'return' || k === 'enter') {
+        const committed = this.buffer;
+        this.buffer = '';
+        return committed;
+      } else if (mods.has('ctrl') && k === 'c') {
+        this.buffer = '';
+      }
+    } else if (action.name === 'open') {
+      this.buffer = '';
+    }
+    return this.buffer;
+  }
+}
+
+function isBlockedCrossPlatformChord(keyRaw: string, mods: Set<string>): { category: string; reason: string } | null {
+  const k = keyRaw.trim().toLowerCase();
+  const hasCtrl = mods.has('ctrl') || mods.has('control');
+  const hasAlt = mods.has('alt') || mods.has('option') || mods.has('opt');
+  const hasCmd = mods.has('cmd') || mods.has('command') || mods.has('meta');
+  const hasWin = mods.has('win') || mods.has('super') || mods.has('meta');
+  const hasShift = mods.has('shift');
+
+  if (hasCtrl && hasCmd && k === 'q') {
+    return { category: 'blocked_os_chord', reason: 'Ctrl+Cmd+Q (Lock Screen) is hard-blocked' };
+  }
+  if (hasCmd && hasShift && k === 'q') {
+    return { category: 'blocked_os_chord', reason: 'Cmd+Shift+Q (Log Out) is hard-blocked' };
+  }
+  if (hasCmd && hasAlt && (k === 'escape' || k === 'esc')) {
+    return { category: 'blocked_os_chord', reason: 'Cmd+Option+Esc (Force Quit) is hard-blocked' };
+  }
+  if (hasCtrl && hasAlt && (k === 'delete' || k === 'del')) {
+    return { category: 'blocked_os_chord', reason: 'Ctrl+Alt+Delete is hard-blocked' };
+  }
+  if (hasWin && !hasCtrl && !hasAlt && k === 'l') {
+    return { category: 'blocked_os_chord', reason: 'Win+L (Lock Screen) is hard-blocked' };
+  }
+  if (hasCtrl && hasAlt && /^f(?:[1-9]|1[0-2])$/.test(k)) {
+    return { category: 'blocked_os_chord', reason: `Ctrl+Alt+${k.toUpperCase()} (VT switch) is hard-blocked` };
+  }
+  if (hasAlt && (k === 'sysrq' || k === 'printscreen')) {
+    return { category: 'blocked_os_chord', reason: 'Alt+SysRq is hard-blocked' };
+  }
+  if (hasCtrl && hasCmd && (k === 'power' || k === 'eject')) {
+    return { category: 'blocked_os_chord', reason: 'System reboot/power chord is hard-blocked' };
+  }
+  if (hasCtrl && hasShift && hasAlt && k === 'q') {
+    return { category: 'blocked_os_chord', reason: 'Session terminate chord is hard-blocked' };
+  }
+  return null;
+}
+
+/**
+ * Hard-block dangerous cross-platform OS key combos (Lock/LogOut/Ctrl+Alt+Del/
+ * VT-switch/Force-Quit) AND shell-injection typing payloads (single-turn or
+ * accumulated across turns). Pure.
+ */
+export function isBlockedComputerAction(
+  action: ComputerAction,
+  ctx: { frontmostApp?: string | null; focusedIsSecure?: boolean; accumulatedTypedLine?: string } = {},
+): { blocked: boolean; category?: string; reason?: string } {
+  // 1. Refuse typing or pressing Return into a focused secure password field
+  if (ctx.focusedIsSecure && (action.name === 'type' || action.name === 'paste' || action.name === 'set_value' || (action.name === 'key' && /^(?:return|enter)$/i.test(String(action.key || '').trim())))) {
+    return { blocked: true, category: 'secure_text_field', reason: 'Typing into a focused secure password field is hard-blocked.' };
+  }
+
+  // 2. Cross-platform OS-destroying key chords
+  if (action.name === 'key' || (action as any).name === 'hold') {
+    const mods = new Set((action.modifiers || []).map((m) => m.trim().toLowerCase()));
+    const chord = isBlockedCrossPlatformChord(String(action.key || ''), mods);
+    if (chord) return { blocked: true, ...chord };
+  }
+
+  // 3. Additional shell-injection typing / pasting guards
+  const combined = [ctx.accumulatedTypedLine || '', action.text || ''].filter(Boolean).join('\n');
+  if (combined && (action.name === 'type' || action.name === 'paste' || action.name === 'set_value')) {
+    for (const rule of EXTRA_SHELL_INJECTION_PATTERNS) {
+      if (rule.rx.test(combined)) {
+        return { blocked: true, category: rule.category, reason: `Hard-blocked (${rule.category}): ${rule.reason}.` };
+      }
+    }
+  }
+
+  return { blocked: false };
+}
+
+export const RUN_STEPS_MIN = 1;
+export const RUN_STEPS_MAX = 16;
+
+const RUN_STEPS_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
+  'click',
+  'type',
+  'key',
+  'paste',
+  'scroll',
+  'wait',
+  'hover',
+  'press',
+  'click_element',
+  'set_value',
+  'drag',
+]);
+
+export const RUN_STEPS_TOOL: VisionToolDef = {
+  type: 'function',
+  name: 'run_steps',
+  description: `Execute an ordered atomic batch of ${RUN_STEPS_MIN}–${RUN_STEPS_MAX} input actions (click, type, key, scroll, wait, hover) without waiting for intermediate screenshots. Preflights every step against safety guards before executing; stops on first error.`,
+  parameters: {
+    type: 'object',
+    properties: {
+      steps: {
+        type: 'array',
+        minItems: RUN_STEPS_MIN,
+        maxItems: RUN_STEPS_MAX,
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', enum: [...RUN_STEPS_ALLOWED_ACTIONS] },
+            x: { type: 'number' },
+            y: { type: 'number' },
+            button: { type: 'string', enum: ['left', 'right'] },
+            clicks: { type: 'number', enum: [1, 2] },
+            text: { type: 'string' },
+            key: { type: 'string' },
+            modifiers: { type: 'array', items: { type: 'string' } },
+            direction: { type: 'string', enum: ['up', 'down'] },
+            amount: { type: 'number' },
+            seconds: { type: 'number' },
+          },
+          required: ['name'],
+        },
+      },
+      reasoning: { type: 'string' },
+    },
+    required: ['steps'],
+  },
+};
+
+/** Wave 3D: is this action a mutating input action? The single-action path
+ *  and the run_steps bookkeeping MUST agree on this fact (the end-of-run
+ *  honesty fields read it), so it lives in one place. */
+export function isMutatingInputAction(action: Pick<ComputerAction, "name">): boolean {
+  return (
+    action.name === "click" ||
+    action.name === "type" ||
+    action.name === "key" ||
+    action.name === "paste" ||
+    action.name === "scroll" ||
+    ELEMENT_ACTION_NAMES.has(action.name)
+  );
+}
+
+/** Wave 3D: the dedup target key for a frame — the display/window the pixels
+ *  came from when the observation reports one, 'default' otherwise. A target
+ *  change always re-delivers pixels (checkScreenshotDedup resets on it). */
+export function dedupTargetKey(
+  obs: Pick<ComputerObservation, "displayId" | "frontmostWindowDisplayId"> & { captureTarget?: string },
+): string {
+  const parts: string[] = [];
+  if (typeof obs.displayId === "number") parts.push(`display:${obs.displayId}`);
+  if (typeof obs.frontmostWindowDisplayId === "number") parts.push(`windowDisplay:${obs.frontmostWindowDisplayId}`);
+  if (typeof obs.captureTarget === "string" && obs.captureTarget) parts.push(`target:${obs.captureTarget}`);
+  return parts.length ? parts.join("|") : "default";
+}
+
+export type RunStepsArgsMapping =
+  | { ok: true; steps: ComputerAction[] }
+  | { ok: false; error: string };
+
+/** Wave 3D: map a `run_steps` call's parsed arguments into the typed
+ *  ComputerAction[] the atomic runner eats — the SAME defensive-shape
+ *  discipline the single-action parser uses, never trusting the model's JSON.
+ *  Pure. */
+export function computerActionsFromRunStepsArgs(
+  args: unknown,
+  argsParseFailed = false,
+): RunStepsArgsMapping {
+  if (argsParseFailed) {
+    return { ok: false, error: 'run_steps arguments were not valid JSON — pass {"steps": [...]}.' };
+  }
+  const rawSteps = (args as { steps?: unknown } | null | undefined)?.steps;
+  if (!Array.isArray(rawSteps)) {
+    return { ok: false, error: `run_steps requires a \`steps\` array of ${RUN_STEPS_MIN}–${RUN_STEPS_MAX} input actions.` };
+  }
+  if (rawSteps.length < RUN_STEPS_MIN || rawSteps.length > RUN_STEPS_MAX) {
+    return {
+      ok: false,
+      error: `run_steps requires between ${RUN_STEPS_MIN} and ${RUN_STEPS_MAX} input steps (got ${rawSteps.length}).`,
+    };
+  }
+  const steps: ComputerAction[] = [];
+  for (let i = 0; i < rawSteps.length; i++) {
+    const raw = rawSteps[i];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false, error: `run_steps step[${i}] must be an object with a name.` };
+    }
+    const o = raw as Record<string, any>;
+    if (typeof o.name !== "string" || !o.name.trim()) {
+      return { ok: false, error: `run_steps step[${i}] is missing a name.` };
+    }
+    steps.push({
+      name: o.name.trim() as ComputerAction["name"],
+      x: typeof o.x === "number" ? o.x : undefined,
+      y: typeof o.y === "number" ? o.y : undefined,
+      button: o.button === "right" ? "right" : "left",
+      clicks: o.clicks === 2 ? 2 : 1,
+      text: typeof o.text === "string" ? o.text : o.name === "set_value" && typeof o.value === "string" ? o.value : undefined,
+      key: typeof o.key === "string" ? o.key : undefined,
+      modifiers: Array.isArray(o.modifiers) ? o.modifiers.map(String) : undefined,
+      direction: o.direction === "up" ? "up" : "down",
+      amount: typeof o.amount === "number" ? o.amount : undefined,
+      seconds: typeof o.seconds === "number" ? o.seconds : undefined,
+      reasoning: typeof o.reasoning === "string" ? o.reasoning : undefined,
+    });
+  }
+  return { ok: true, steps };
+}
+
+export interface RunStepsResult {
+  ok: boolean;
+  executed: number;
+  total: number;
+  blockedAt?: number;
+  failedAt?: number;
+  reason?: string;
+  observations: ComputerObservation[];
+  lastObservation: ComputerObservation | null;
+}
+
+/**
+ * Execute 1–16 atomic computer-use input steps in sequence.
+ * Preflights ALL steps (including cross-step `TypedLineTracker` accumulation)
+ * against `isBlockedComputerAction` BEFORE dispatching step 0, so a split shell
+ * injection or blocked OS chord never partially mutates the desktop.
+ */
+export async function runSteps(
+  driver: ComputerDriver,
+  steps: readonly ComputerAction[],
+  opts: {
+    frontmostApp?: string | null;
+    focusedIsSecure?: boolean;
+    signal?: AbortSignal;
+    sleep?: (ms: number) => Promise<void>;
+    /** Seed for the cross-step typed-line accumulator: the session's current
+     *  rolling line, so a payload split across a single action and this batch
+     *  is inspected as ONE logical line (ff196ae2 review B3). */
+    priorTypedLine?: string;
+    /** Refuse `confirm`-tier steps — the owner-approval class. A batch cannot
+     *  present an ApprovalCard (and machine runs fail closed on it), so a
+     *  confirm-gated step must be issued as a single action (ff196ae2 review
+     *  B1). The loop passes `isNativeMacLive`, matching the single-action gate. */
+    blockConfirm?: boolean;
+  } = {},
+): Promise<RunStepsResult> {
+  if (!Array.isArray(steps) || steps.length < RUN_STEPS_MIN || steps.length > RUN_STEPS_MAX) {
+    return {
+      ok: false,
+      executed: 0,
+      total: Array.isArray(steps) ? steps.length : 0,
+      reason: `run_steps requires between ${RUN_STEPS_MIN} and ${RUN_STEPS_MAX} input steps`,
+      observations: [],
+      lastObservation: null,
+    };
+  }
+
+  // Atomic preflight across the entire batch using TypedLineTracker, seeded
+  // with the session's current line so a split payload is seen whole.
+  const tracker = new TypedLineTracker(opts.priorTypedLine ?? '');
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object' || !RUN_STEPS_ALLOWED_ACTIONS.has(step.name)) {
+      return {
+        ok: false,
+        executed: 0,
+        total: steps.length,
+        blockedAt: i,
+        reason: `step[${i}] action "${String((step as any)?.name ?? '')}" is not allowed inside run_steps`,
+        observations: [],
+        lastObservation: null,
+      };
+    }
+    const accumulatedTypedLine = tracker.observe(step);
+    const verdict = isBlockedComputerAction(step, {
+      frontmostApp: opts.frontmostApp,
+      focusedIsSecure: opts.focusedIsSecure,
+      accumulatedTypedLine,
+    });
+    if (verdict.blocked) {
+      return {
+        ok: false,
+        executed: 0,
+        total: steps.length,
+        blockedAt: i,
+        reason: verdict.reason || `step[${i}] blocked (${verdict.category ?? 'safety'})`,
+        observations: [],
+        lastObservation: null,
+      };
+    }
+    if (opts.blockConfirm && step.name === 'key') {
+      const k = String(step.key || '').trim().toLowerCase();
+      const mods = new Set((step.modifiers || []).map((m: string) => m.trim().toLowerCase()));
+      const isQuitChord =
+        ((mods.has('cmd') || mods.has('command') || mods.has('meta')) && k === 'q') ||
+        ((mods.has('alt') || mods.has('option')) && k === 'f4');
+      if (isQuitChord) {
+        return {
+          ok: false,
+          executed: 0,
+          total: steps.length,
+          blockedAt: i,
+          reason: `step[${i}] (${step.name}) requires owner approval (confirm: quit chord) — run_steps cannot present an ApprovalCard; issue this step as a single action`,
+          observations: [],
+          lastObservation: null,
+        };
+      }
+    }
+  }
+
+  const wait = opts.sleep ?? sleep;
+  const observations: ComputerObservation[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    if (opts.signal?.aborted) {
+      return {
+        ok: false,
+        executed: i,
+        total: steps.length,
+        failedAt: i,
+        reason: 'aborted',
+        observations,
+        lastObservation: observations[observations.length - 1] ?? null,
+      };
+    }
+    const step = steps[i];
+    if (step.name === 'wait') {
+      const secs = clampWaitSeconds(step.seconds, WAIT_MAX_SECONDS * 1000);
+      await wait(Math.round(secs * 1000));
+      const obs: ComputerObservation = { ok: true, action: 'wait' };
+      observations.push(obs);
+      continue;
+    }
+    const obs = await driver.execute(step);
+    observations.push(obs);
+    if (!obs.ok) {
+      return {
+        ok: false,
+        executed: i + 1,
+        total: steps.length,
+        failedAt: i,
+        reason: obs.error || `step[${i}] (${step.name}) failed`,
+        observations,
+        lastObservation: obs,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    executed: steps.length,
+    total: steps.length,
+    observations,
+    lastObservation: observations[observations.length - 1] ?? null,
+  };
 }

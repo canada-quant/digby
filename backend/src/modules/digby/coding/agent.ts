@@ -56,6 +56,7 @@ import {
   learnedContextWindow,
   isInferredContextSource,
   reasoningEffortLatch,
+  maxOutputTokensFor,
 } from './coding-model';
 import { enforceInputBudget, resolveInputBudget, seatInputWindow, messagesTokens, toolsTokens, INPUT_PREFLIGHT_TOOL_GROUPS_RATIO } from './input-budget';
 import { logHandled } from '../../../utils/log-level';
@@ -121,6 +122,11 @@ import { createLspSpawner, lspKillInsideScript, LSP_RUNNER_BUNDLED_TSSERVER } fr
 import { ChatImage, toImageContentParts } from './chat-images';
 import {
   isEmptyTruncatedTurn,
+  isTruncatedToolCallTurn,
+  isTruncatedProseTurn,
+  joinTruncatedParts,
+  boostedOutputCap,
+  shouldDisableThinkingOnRetry,
   recoveryExtras,
   truncationCapKey,
   shouldEmitStepBudgetWrapUpNotice,
@@ -1175,6 +1181,10 @@ export interface AgentRunResult {
   modelErrorStatus?: number;
   /** Which failure class exhausted its budget. */
   modelErrorKind?: ModelErrorKind;
+  /** The provider's own error text on the killing turn (when one was carried),
+   *  e.g. a 429 body with a "Retry-After: N" hint — feeds the schedule
+   *  provider-fail quota-hold extraction (ticket ff196ae2). */
+  modelErrorMessage?: string;
   /**
    * Helper-SEAT health fallback (owner 2026-09-14): this WORKER started on the
    * admin's custom coding_helper seat, the endpoint rejected a turn (4xx) or
@@ -4177,6 +4187,11 @@ async function agentLoopBody(
   // a stash); this id joins every one.
   let selfAuditRoundId: string | undefined;
   let truncationRecovered = false; // ONE retry of an answer-less turn whose budget went to thinking (turn-recovery.ts)
+  let truncatedToolCallRetries = 0; // bounded cap-boost retries when finish_reason='length' cuts tool JSON (max 2)
+  let proseContinuationRetries = 0; // bounded KMP-stitched continuations when finish_reason='length' cuts prose (max 2)
+  let proseContinuationAccum = '';  // accumulated prose across length-truncated continuations
+  const MAX_TRUNCATED_TOOL_CALL_RETRIES = 2;
+  const MAX_PROSE_CONTINUATION_RETRIES = 2;
   // efdb3d31: ONE re-emit of a tool-calling turn whose payload STOPS
   // MID-STRUCTURE — the gate is structural, NOT sentinel-keyed (see
   // severed-stream.ts; `streamCompleted` is only a discriminator over which
@@ -4201,6 +4216,7 @@ async function agentLoopBody(
   let modelErrored = false;        // the model API rejected the request and we gave up — NOT a clean finish
   let modelErrorStatus: number | undefined;   // HTTP status of the killing turn (surfaced on AgentRunResult, cff523e7)
   let modelErrorKind: ModelErrorKind | undefined; // which recovery class gave up
+  let modelErrorMessage: string | undefined; // provider error text of the killing turn (ff196ae2)
   let modelErrorRecoveries = 0;    // bounded compact-and-retry attempts (reset after any good turn)
   const MAX_MODEL_ERROR_RECOVERIES = 2;
   // Helper-SEAT health fallback (owner 2026-09-14): set ONCE when a helper-tier
@@ -5713,6 +5729,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = contentFilter.status;
           modelErrorKind = 'content_filter';
+          modelErrorMessage = contentFilter.detail;
           done = true;
           break;
         }
@@ -5844,6 +5861,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = turn.errorStatus;
           modelErrorKind = 'billing';
+          modelErrorMessage = turn.errorMessage;
           void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
@@ -5910,6 +5928,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = turn.errorStatus ?? 401;
           modelErrorKind = 'auth';
+          modelErrorMessage = safeProviderSummary || undefined;
           void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
@@ -6020,6 +6039,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = 400;
           modelErrorKind = 'capability';
+          modelErrorMessage = turn.errorMessage;
           void import('../feedback/feedback.service')
             .then((m) => m.fileFeedbackTicket({
               userId: input.userId,
@@ -6067,6 +6087,7 @@ async function agentLoopBody(
           modelErrored = true;
           modelErrorStatus = 400;
           modelErrorKind = 'capability';
+          modelErrorMessage = turn.errorMessage;
           done = true;
           break;
         }
@@ -6416,6 +6437,7 @@ async function agentLoopBody(
         modelErrored = true;
         modelErrorStatus = turn.errorStatus;
         modelErrorKind = transient || spuriousSizeRejection ? 'transient' : 'size';
+        modelErrorMessage = turn.errorMessage;
         done = true;
         break;
       }
@@ -6471,6 +6493,7 @@ async function agentLoopBody(
         finalText = finalText ? `${finalText}\n\n${note}` : note;
         modelErrored = true;
         modelErrorKind = 'repetition';
+        modelErrorMessage = undefined;
         done = true;
         break;
       }
@@ -6483,6 +6506,7 @@ async function agentLoopBody(
       modelErrored = false;
       modelErrorStatus = undefined;
       modelErrorKind = undefined;
+      modelErrorMessage = undefined;
 
       // ── LEAKED-CALL LOOP BREAK (ticket 7345b333, 2026-11-02) ────────────────
       // The owner's chat UI carried ~50 near-identical
@@ -6753,6 +6777,52 @@ async function agentLoopBody(
           grantRetryStep();
           continue;
         }
+        // ── TRUNCATED-PROSE CONTINUATION (finish_reason='length' with non-empty prose,
+        // 0 tool calls, >= 512 tokens prompt headroom). Stitch partial fragments cleanly
+        // via KMP seam-overlap dedup (`joinTruncatedParts`), bounded to max 2 continuations.
+        const totalWindowTokens = Math.floor((provider.contextChars ?? contextBudget) / 4);
+        const usedPromptTokens = turn.usage
+          ? (turn.usage.promptTokens || 0) + (turn.usage.completionTokens || 0)
+          : Math.ceil(messagesChars(messages) / 4);
+        const promptHeadroomTokens = Math.max(0, totalWindowTokens - usedPromptTokens);
+        if (
+          !looksLikeAttemptedToolCall(turn.content || '')
+          && isTruncatedProseTurn(turn, promptHeadroomTokens)
+          && proseContinuationRetries < MAX_PROSE_CONTINUATION_RETRIES
+          && !input.isCancelled?.()
+        ) {
+          proseContinuationRetries += 1;
+          proseContinuationAccum = proseContinuationAccum
+            ? joinTruncatedParts(proseContinuationAccum, cleanText)
+            : cleanText;
+          messages.push({ role: 'assistant', content: assistantStore, ...(reasoningStore ? { reasoning_content: reasoningStore } : {}) });
+          messages.push({
+            role: 'user',
+            content: '[HARNESS NOTICE — not typed by the user] Your previous response was cut off at the output token limit (finish_reason=length). Continue seamlessly from the exact point where you left off without repeating earlier text.',
+          });
+          emit('progress', { message: `Response hit output token limit — continuing seamlessly (${proseContinuationRetries}/${MAX_PROSE_CONTINUATION_RETRIES})…`, stage: 'truncation-recovery' });
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.TURN_TRUNCATION_RECOVERY,
+            sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+            meta: {
+              lane: 'truncated_prose_continuation',
+              model: provider.model,
+              finishReason: turn.finishReason ?? null,
+              contentChars: cleanText.length,
+              accumChars: proseContinuationAccum.length,
+              promptHeadroomTokens,
+              attempt: proseContinuationRetries,
+              lastStep,
+            },
+          });
+          grantRetryStep();
+          continue;
+        }
+        // If prior turns accumulated truncated prose fragments, stitch the closing piece cleanly.
+        const stitchedText = proseContinuationAccum
+          ? (cleanText ? joinTruncatedParts(proseContinuationAccum, cleanText) : proseContinuationAccum)
+          : cleanText;
+        proseContinuationAccum = '';
         // TOOL-CALL LEAK: the model wrote a tool call as PLAIN TEXT (native
         // special tokens) instead of using the structured channel — so NOTHING
         // ran, yet the prose may claim work was done ("All three figures
@@ -6875,8 +6945,8 @@ async function agentLoopBody(
         // be stored. `finalTextReceiptMark` is the anchor it compares against.
         finalText = (leakedUnexecuted
           ? '[HARNESS NOTICE] The following text described tool calls that were emitted as plain text and NEVER executed — treat any completion claims in it as UNVERIFIED.\n\n'
-          : '') + (cleanText || finalText);
-        if (cleanText.trim()) finalTextReceiptMark = receiptCollector.length;
+          : '') + (stitchedText || finalText);
+        if (stitchedText.trim()) finalTextReceiptMark = receiptCollector.length;
         // Record the assistant's answer so auto-verify feedback continues coherently.
         if (assistantStore) messages.push({ role: 'assistant', content: assistantStore, ...(reasoningStore ? { reasoning_content: reasoningStore } : {}) });
         // ── EVIDENCE-GUARD REJECT-BACK (ticket dc04deea — f8d68167 option (b)) ──
@@ -7039,6 +7109,64 @@ async function agentLoopBody(
       // whether its bytes ever arrived. Set here (not at the reject site) so it
       // is the TURN's measurement, identical on every rejection of it.
       ctx.turnStreamTrace = turn.streamTrace;
+      proseContinuationAccum = '';
+
+      // ── TRUNCATED TOOL-CALL RECOVERY (finish_reason='length' with incomplete/unparseable
+      // tool-call JSON). Escalate output cap via `boostedOutputCap` (2^attempt up to model
+      // ceiling, bounded max 2 retries) instead of dispatching a corrupted payload or
+      // re-rolling the same cap. Always-on thinking families (glm-5.3 / kimi-k3) step
+      // effort down rather than sending `thinking:{type:'disabled'}`.
+      if (
+        isTruncatedToolCallTurn(turn)
+        && truncatedToolCallRetries < MAX_TRUNCATED_TOOL_CALL_RETRIES
+        && !input.isCancelled?.()
+      ) {
+        truncatedToolCallRetries += 1;
+        const capKey = truncationCapKey(provider.extra, provider.omitParams);
+        const rawPrevCap = Number((provider.extra as any)?.[capKey]);
+        const currentCap = Number.isFinite(rawPrevCap) && rawPrevCap > 0 ? Math.floor(rawPrevCap) : 16_384;
+        const ceiling = maxOutputTokensFor(provider.model);
+        const nextCap = boostedOutputCap(currentCap, truncatedToolCallRetries, ceiling);
+        const disableThinking = shouldDisableThinkingOnRetry(truncatedToolCallRetries, currentCap, ceiling);
+        const nextExtra: Record<string, any> = {
+          ...(provider.extra ?? {}),
+          [capKey]: nextCap,
+        };
+        if (capKey === 'max_completion_tokens') delete nextExtra.max_tokens;
+        const alwaysOnThinkingModel = /^(?:glm-5|kimi-k)/i.test(provider.model);
+        const supervisorKeepsMax = Boolean(supervisorMaxEffort);
+        if (!supervisorKeepsMax) {
+          if (disableThinking && !alwaysOnThinkingModel) {
+            nextExtra.thinking = { type: 'disabled' };
+            delete nextExtra.reasoning_effort;
+          } else if (nextExtra.reasoning_effort === 'max') {
+            nextExtra.reasoning_effort = 'high';
+          } else if (disableThinking && !provider.omitParams?.includes('reasoning_effort') && nextExtra.reasoning_effort !== undefined) {
+            nextExtra.reasoning_effort = 'low';
+          }
+        }
+        provider = { ...provider, extra: nextExtra };
+        agentWarn(`coding agent: ${provider.model} truncated tool-call arguments on finish_reason='length' — retrying (${truncatedToolCallRetries}/${MAX_TRUNCATED_TOOL_CALL_RETRIES}) with ${capKey}=${nextCap}${disableThinking ? ' (thinking reduced/disabled)' : ''}`);
+        emit('progress', { message: `Tool call hit output token limit — retrying with larger budget (${truncatedToolCallRetries}/${MAX_TRUNCATED_TOOL_CALL_RETRIES})…`, stage: 'truncation-recovery' });
+        recordLoopMetric({
+          kind: LOOP_METRIC_KINDS.TURN_TRUNCATION_RECOVERY,
+          sessionId: input.sessionId, runId: input.runId, stamp: metricStamp,
+          meta: {
+            lane: 'truncated_tool_call',
+            model: provider.model,
+            finishReason: turn.finishReason ?? null,
+            toolCalls: turn.toolCalls.length,
+            prevCap: currentCap,
+            nextCap,
+            capKey,
+            disableThinking,
+            attempt: truncatedToolCallRetries,
+            lastStep,
+          },
+        });
+        grantRetryStep();
+        continue;
+      }
 
       const severedVerdict = severedStreamVerdict(turn, severedStreamRecovered, !!input.isCancelled?.());
       // efdb3d31 (2026-10-30): record WHICH arm decided this turn. Set for EVERY
@@ -9740,7 +9868,7 @@ async function agentLoopBody(
     // cff523e7: the provider-gave-up signal only RIDES the result when set — a
     // clean finish carries no trace of it (schedule-failure counting keys off
     // its presence in the executor's finalize path).
-    ...(modelErrored ? { modelErrored, modelErrorStatus, modelErrorKind } : {}),
+    ...(modelErrored ? { modelErrored, modelErrorStatus, modelErrorKind, ...(modelErrorMessage !== undefined ? { modelErrorMessage } : {}) } : {}),
     // helperSeatFallback is fastSeat-exclusive; codingSeatFallback (budget-
     // exhaustion failover, fe6f0b0b) and leadSeatFallback (unreachable-endpoint
     // re-seat) can co-fire in one run — precedence names the LATER latch in

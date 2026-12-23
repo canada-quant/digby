@@ -179,6 +179,7 @@ jest.mock('./skills/user-skills.controller', () => {
     __esModule: true,
     listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
     getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, learnSkillFromChat: ok,
+    listSkillRevisionsHandler: ok, rollbackSkillRevisionHandler: ok, listRevisionsForSkillHandler: ok, listReferencesForSkillHandler: ok,
   };
 });
 // Skill registry + suggestions + registry admin (ENG-20): the real router, zod
@@ -588,6 +589,10 @@ describe('app-level authenticate guard — authed posture preserved', () => {
     ['GET', '/api/digby/skills'],
     ['POST', '/api/digby/skills', { name: 'release-notes', description: 'Write release notes.', body: '1. List PRs' }],
     ['POST', '/api/digby/skills/import', { content: '---\nname: a\ndescription: d\n---\nbody\n' }],
+    ['GET', '/api/digby/skills/revisions'],
+    ['POST', '/api/digby/skills/revisions/srev_000000001_abcd1234_deadbeef/rollback', { mode: 'undo' }],
+    ['GET', `/api/digby/skills/${SKILL_ID}/revisions`],
+    ['GET', `/api/digby/skills/${SKILL_ID}/references`],
     ['GET', `/api/digby/skills/${SKILL_ID}`],
     ['PATCH', `/api/digby/skills/${SKILL_ID}`, { description: 'Renamed' }],
     ['DELETE', `/api/digby/skills/${SKILL_ID}`],

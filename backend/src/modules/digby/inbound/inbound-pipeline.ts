@@ -52,6 +52,7 @@ import {
 import { consumePairCode, findLinkedUser, hintOnce, linkIdentity, parsePairCommand, takePairAttempt } from './pairing';
 import { takeSenderSlot } from './rate-limit';
 import { getChannelSettings, getGroupPrivacySettings, handlesMatch, touchLastInbound } from './settings';
+import { executeInboundSlashCommand, isChannelMuted, parseInboundSlashCommand } from './slash-commands';
 
 export interface PipelineResult {
   outcome: InboundOutcome;
@@ -297,6 +298,42 @@ export async function processInbound(msg: InboundMessage): Promise<PipelineResul
   if (!msg.text.trim() && !(msg.attachments?.length)) {
     await setStatus(inboundId, { status: 'ignored', userId });
     return { outcome: { status: 'empty' } };
+  }
+
+  // 5a. Cross-channel slash commands (/resume, /branch, /stop, /mute, /model, /sethome, /status)
+  //     and zero-token harness-level mute drop for verified owners.
+  //     Slash commands always pierce an active mute so /mute off and /status keep working.
+  if (verifiedOwner && !isGroup) {
+    const threadKeyForCmd = msg.externalThreadId;
+    const slashCmd = msg.text.trim() ? parseInboundSlashCommand(msg.text) : null;
+    if (slashCmd) {
+      const cmdRes = await executeInboundSlashCommand(
+        {
+          userId,
+          channel: msg.channel,
+          externalThreadId: threadKeyForCmd,
+          threadLabel: msg.threadLabel,
+          replyTarget: msg.replyTarget,
+          nowMs: msg.receivedAt.getTime(),
+        },
+        slashCmd,
+      );
+      await setStatus(inboundId, {
+        status: 'replied',
+        userId,
+        ...(cmdRes.chatId ? { chatId: cmdRes.chatId } : {}),
+        repliedAt: new Date(),
+      });
+      void touchLastInbound(userId, msg.channel, msg.receivedAt);
+      return {
+        outcome: { status: 'command', command: slashCmd.name, ...(cmdRes.chatId ? { chatId: cmdRes.chatId } : {}) },
+        notice: cmdRes.reply,
+      };
+    }
+    if (await isChannelMuted(userId, msg.channel, threadKeyForCmd, msg.receivedAt.getTime())) {
+      await setStatus(inboundId, { status: 'ignored', userId });
+      return { outcome: { status: 'muted' } };
+    }
   }
 
   // 5b. Phase 2D (G13) — Verified-owner private DM steering (pending approvals & parent job steering).

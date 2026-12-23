@@ -55,4 +55,12 @@ describe('parseCommandLine', () => {
   it('rejects unknown commands', () => {
     expect(() => parseCommandLine(['deploy'])).toThrow(/unknown command/);
   });
+
+  it('parses doctor [--fix], login --browser, and --profile across commands', () => {
+    expect(parseCommandLine(['doctor'])).toMatchObject({ kind: 'doctor', fix: false });
+    expect(parseCommandLine(['doctor', '--fix', '--profile', 'work', '--json'])).toMatchObject({ kind: 'doctor', fix: true, profile: 'work', json: true });
+    expect(parseCommandLine(['login', '--browser', '--profile', 'work', '--url', 'https://d.test'])).toMatchObject({ kind: 'login', browser: true, profile: 'work', url: 'https://d.test' });
+    expect(parseCommandLine(['status', '--profile', 'staging'])).toMatchObject({ kind: 'status', profile: 'staging' });
+    expect(() => parseCommandLine(['doctor', '--profile', 'bad/name'])).toThrow(UsageError);
+  });
 });

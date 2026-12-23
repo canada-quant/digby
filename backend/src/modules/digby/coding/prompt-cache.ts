@@ -38,6 +38,10 @@ import {
   moonshotCacheEnabled,
   resetMoonshotCacheLatchForTests,
 } from './moonshot-cache';
+import {
+  canonicalizeMessageToolCalls,
+  canonicalizeToolCallArgs,
+} from './prompt-cache-lifecycle';
 
 export type PromptCacheStrategy = 'moonshot' | 'anthropic' | 'openai' | 'none';
 
@@ -203,12 +207,14 @@ export function applyAnthropicCacheControl(basePayload: any): PromptCacheApplica
   const addedKeys: string[] = [];
   let breakpoints = 0;
 
-  // Step 1: Demote non-leading role:'system' messages (idx > 0) to role:'user'
+  // Step 1: Canonicalize replayed tool_calls[].function.arguments (deterministic key-sorted
+  // JSON) and demote non-leading role:'system' messages (idx > 0) to role:'user'
   // so Anthropic / OpenRouter / Bedrock does not fold per-turn volatile notes
   // ([HARNESS CLOCK], <plan>, tool-group notes) into the top-level system block.
+  const canonicalMessages = canonicalizeMessageToolCalls(origMessages);
   let demotedTrailingSystem = false;
   const demotedIndices = new Set<number>();
-  const nextMessages = origMessages.map((m: any, idx: number) => {
+  const nextMessages = canonicalMessages.map((m: any, idx: number) => {
     if (idx > 0 && m && typeof m === 'object' && m.role === 'system') {
       demotedTrailingSystem = true;
       demotedIndices.add(idx);
@@ -302,8 +308,11 @@ export function applyPromptCache(
 
   if (strategy === 'openai') {
     if (!basePayload || typeof basePayload !== 'object') return null;
+    const origMsgs = Array.isArray(basePayload.messages) ? basePayload.messages : null;
+    const canonMsgs = origMsgs ? canonicalizeMessageToolCalls(origMsgs) : null;
     const payload = {
       ...basePayload,
+      ...(canonMsgs && canonMsgs !== origMsgs ? { messages: canonMsgs } : {}),
       prompt_cache_key: deriveCacheKey(provider.model, messages),
     };
     return { payload, addedKeys: ['prompt_cache_key'], strategy: 'openai' };
@@ -312,4 +321,9 @@ export function applyPromptCache(
   return null;
 }
 
-export { isCacheParamRejection, moonshotCacheEnabled };
+export {
+  isCacheParamRejection,
+  moonshotCacheEnabled,
+  canonicalizeToolCallArgs,
+  canonicalizeMessageToolCalls,
+};

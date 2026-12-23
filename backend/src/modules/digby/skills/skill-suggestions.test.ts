@@ -150,6 +150,58 @@ describe('propose_skill — triggers, cap, labels', () => {
     await (await import('./user-skills.service')).createUserSkill(ALICE, { name: 'weekly-report', description: 'd', body: 'b' });
     expect(await call(rs, { ...DRAFT, trigger: 'reusable' })).toMatchObject({ ok: false, reason: 'name_taken' });
   });
+
+  it('mode="patch" enforces read-before-patch guard, scans patched body & references, and acceptSuggestion updates existing skill in place', async () => {
+    const existing = await (await import('./user-skills.service')).createUserSkill(ALICE, {
+      name: 'weekly-report',
+      description: 'Original weekly report skill.',
+      body: '1. Export CRM.\n2. Email summary.',
+    });
+
+    const rs = await loadRunSkills({ userId: ALICE, proposal: ctx() });
+    // Before load_skill -> refused with read_before_patch_required
+    const refused = await call(rs, {
+      ...DRAFT,
+      mode: 'patch',
+      trigger: 'reusable',
+      instructions: '1. Export CRM.\n2. Pivot by region.\n3. Verify totals.',
+    });
+    expect(refused).toMatchObject({ ok: false, reason: 'read_before_patch_required' });
+
+    // Load the skill in this run -> read-before-patch guard is now satisfied
+    const loaded = await rs!.execute('load_skill', { name: 'weekly-report' });
+    expect(loaded).toContain('1. Export CRM.');
+    expect(rs!.loadedUserSkills().map((s) => s.name)).toContain('weekly-report');
+
+    // Secret hidden inside references is still blocked by skill-scan.ts
+    const blockedRef = await call(rs, {
+      ...DRAFT,
+      mode: 'patch',
+      trigger: 'reusable',
+      references: { 'references/auth.md': `Use ${tokenish()}` },
+    });
+    expect(blockedRef).toMatchObject({ ok: false, reason: 'blocked' });
+
+    // Valid patch proposal (with clean references) succeeds instead of name_taken
+    const patched = await call(rs, {
+      ...DRAFT,
+      mode: 'patch',
+      trigger: 'reusable',
+      instructions: '1. Export CRM.\n2. Pivot by region.\n3. Verify totals.',
+      references: { 'references/pitfalls.md': 'Always verify currency precision.' },
+    });
+    expect(patched).toMatchObject({ ok: true, mode: 'patch', status: 'pending', duplicate: false });
+
+    const detail = await getSuggestion(ALICE, patched.suggestionId);
+    expect(detail.mode).toBe('patch');
+    expect(detail.references).toEqual({ 'references/pitfalls.md': 'Always verify currency precision.' });
+
+    // Accepting the patch suggestion updates the existing skill row in place (same id!)
+    const { skill } = await acceptSuggestion(ALICE, patched.suggestionId);
+    expect(skill.id).toBe(existing.id);
+    expect(skill.body).toContain('3. Verify totals.');
+    expect(mockDb.tables.userSkill).toHaveLength(1);
+  });
 });
 
 describe('suggestion lifecycle', () => {

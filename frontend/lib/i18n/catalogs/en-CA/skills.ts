@@ -265,6 +265,29 @@ const skills = {
   teachSavedToast: 'Captured skill draft {title}',
   teachSavedRedactedToast: 'Captured skill draft {title} (credentials scrubbed)',
   teachFailed: 'Could not capture that skill. Try again.',
+
+  // Revision history & attached references
+  history: 'History',
+  historyAria: 'Revision history for {name}',
+  historyLoading: 'Loading skill history',
+  historyLoadError: 'Could not load revision history.',
+  historyReferencesHeading: 'Attached references',
+  historyRevisionsHeading: 'Recent revisions',
+  historyEmpty: 'No saved revisions yet. Changes made by you or Digby’s self-improvement reviews will appear here.',
+  historyRestore: 'Restore',
+  historyRestoreAria: 'Restore revision for {name}',
+  historyRestoring: 'Restoring…',
+  historyRestoredToast: 'Restored {name}',
+  historyRestoreFailed: 'Could not restore that revision. Try again.',
+  historyPreviewClose: 'Hide preview',
+  revSource_background_review: 'Auto-review',
+  revSource_user_edit: 'Edited',
+  revSource_user_create: 'Created',
+  revSource_patch_accept: 'Patch',
+  revSource_suggestion_accept: 'Accepted',
+  revSource_rollback: 'Rollback',
+  revSource_pre_rollback: 'Safety backup',
+  revSource_other: 'Updated',
 } as const;
 
 export default skills;

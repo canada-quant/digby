@@ -2993,11 +2993,12 @@ describe('provider-killed scheduled runs (cff523e7)', () => {
   const KEY = (sid: string) => `coding:sched:provfail:${sid}`;
   const schedClaim = (over: Partial<ClaimedRun> = {}) =>
     makeClaim({ input: { message: 'run the monitor', userId: 'u1', origin: 'schedule', scheduleId: 'sch_1' }, ...over });
-  const providerKilled = () =>
+  const providerKilled = (over: Record<string, unknown> = {}) =>
     mockRunCodingAgent.mockImplementationOnce(async () => ({
       finalText: '⚠︎ rate-limited: provider kept returning HTTP 429',
       parts: [{ type: 'text', text: 'rate-limited' }],
       modelErrored: true, modelErrorStatus: 429, modelErrorKind: 'transient' as const,
+      ...over,
     }));
 
   it('a schedule-fired provider-killed run INCREMENTS the consecutive counter — below the threshold stays silent', async () => {
@@ -3040,6 +3041,29 @@ describe('provider-killed scheduled runs (cff523e7)', () => {
     providerKilled(); await executeClaimedRun(schedClaim({ id: 'run4' }));
     expect(mockStore.get(KEY('sch_1'))).toBe('4');
     expect(mockEmitHookEvent).toHaveBeenCalledTimes(1);
+  });
+
+  // ff196ae2 (defect 6): the executor must pass the provider error text into
+  // recordScheduleProviderFail so a 429 carrying "Retry-After: N" parks the
+  // schedule past the quota window instead of hammering the provider / alarming.
+  it('passes modelErrorMessage through: a 429 with Retry-After parks the schedule on a quota hold', async () => {
+    const sched = { enabled: true, id: 'sch_1', kind: 'recurring', intervalSec: 3600, cronExpr: null, timezone: 'UTC' };
+    // every schedule-row read (run-start stale-firing guard + quota-hold planning)
+    // returns the recurring row.
+    mockPrisma.chatSchedule.findUnique.mockImplementation(async () => sched);
+    try {
+      providerKilled({ modelErrorMessage: 'HTTP 429 — quota window closed; Retry-After: 120' });
+      await executeClaimedRun(schedClaim({ id: 'run-q' }));
+
+      const hold = mockPrisma.chatSchedule.update.mock.calls.find((c: any[]) => c[0]?.data?.lastStatus === 'held:quota_window');
+      expect(hold).toBeTruthy();
+      expect(hold![0].where).toEqual({ id: 'sch_1' });
+      expect(hold![0].data.nextRunAt).toBeInstanceOf(Date);
+      expect(mockStore.has(KEY('sch_1'))).toBe(false); // parked, not counted as a failure
+      expect(mockEmitHookEvent).not.toHaveBeenCalled();
+    } finally {
+      mockPrisma.chatSchedule.findUnique.mockImplementation(async () => ({ enabled: true }));
+    }
   });
 
   it('a GENUINE SUCCESS on the schedule resets the streak (and re-arms the crossing gate)', async () => {

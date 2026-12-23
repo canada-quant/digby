@@ -28,6 +28,12 @@
  *    stub changes no fact the model relied on.
  */
 
+import {
+  dedupIdenticalToolResults,
+  SPILL_POINTER_LABEL,
+  writeSpillFileExclusive,
+} from './tool-spillover';
+
 export interface ContextMessage {
   role: string;
   content?: any;
@@ -84,14 +90,17 @@ export function argsBrief(raw: string, max = 120): string {
 
 /**
  * The restorable stub. `headChars` 0 ⇒ the tier-1 shape (no excerpt).
- * Says how to restore the result (re-run the call) — never search_memory:
- * nothing about a cleared result is stored anywhere but agent_events.
+ * Says how to restore the result (re-run the call, or read_file when archived
+ * to a disk spillover path) — never search_memory.
  */
-export function clearedResultStub(o: { tool: string; args: string; originalChars: number; head?: string }): string {
+export function clearedResultStub(o: { tool: string; args: string; originalChars: number; head?: string; spillPath?: string }): string {
   const call = `${o.tool}(${argsBrief(o.args)})`;
   const head = o.head ?? '';
   const kept = head ? ` — the first ${head.length} are kept below` : '';
-  return `${CLEARED_RESULT_PREFIX}: ${call} returned ${o.originalChars.toLocaleString('en-US')} chars${kept}. Re-run the call if you need the full result.]${head ? `\n${head}…` : ''}`;
+  const restore = o.spillPath
+    ? `${SPILL_POINTER_LABEL} ${o.spillPath} (inspect with read_file).`
+    : 'Re-run the call if you need the full result.';
+  return `${CLEARED_RESULT_PREFIX}: ${call} returned ${o.originalChars.toLocaleString('en-US')} chars${kept}. ${restore}]${head ? `\n${head}…` : ''}`;
 }
 
 export interface ClearableResult {
@@ -160,6 +169,14 @@ export interface ClearOutcome {
   firstClearedIndex: number;
   /** cleared result count per tool name */
   tools: Record<string, number>;
+  /** Disk paths archived via `tool-spillover` before clearing (when `spillDir` was set). */
+  archivedPaths?: string[];
+  /** Count of clearable items skipped because archive-before-clear failed. */
+  archiveFailures?: number;
+  /** Count of lossless Pass-1 identical-output deduplications performed. */
+  deduplicated?: number;
+  /** True when opportunistic cold-cache offload ran (expired TTL or route switch). */
+  coldCacheOffload?: boolean;
 }
 
 /**
@@ -170,44 +187,111 @@ export interface ClearOutcome {
  * role or a tool_call_id. `beforeChars` is the caller's own measure of the
  * transcript (compaction.ts messagesChars); the delta is exact because only
  * string tool contents change.
+ *
+ * When `opts.spillDir` is provided, every cleared tool result is archived to
+ * disk via `writeSpillFileExclusive` BEFORE replacement (fail-closed: a result
+ * whose archive write fails stays unmodified so no original is lost).
+ *
+ * When `opts.coldCacheOffload` is true (cache TTL expired or upstream route
+ * switched, so no warm prefix can be broken), runs lossless Pass-1 identical
+ * tool-result deduplication first and opportunistically clears eligible old
+ * tool outputs whenever total freed chars meet `coldMinReclaimChars`.
  */
 export function clearOldToolResults(
   messages: ReadonlyArray<ContextMessage>,
-  opts: { beforeChars: number; targetChars: number; keepRecentRounds: number; minResultChars: number; headChars: number; exemptTools?: ReadonlySet<string> },
+  opts: {
+    beforeChars: number;
+    targetChars: number;
+    keepRecentRounds: number;
+    minResultChars: number;
+    headChars: number;
+    exemptTools?: ReadonlySet<string>;
+    spillDir?: string;
+    coldCacheOffload?: boolean;
+    coldMinReclaimChars?: number;
+    dedupMinChars?: number;
+  },
 ): ClearOutcome | null {
-  const candidates = clearableToolResults(messages, opts);
-  if (!candidates.length) return null;
-  const out = messages.slice();
+  let working: ContextMessage[] = messages.slice();
   let after = opts.beforeChars;
   let freed = 0;
-  let cleared = 0;
+  let deduplicated = 0;
   let first = -1;
+
+  if (opts.coldCacheOffload) {
+    const dedup = dedupIdenticalToolResults(working, { minChars: opts.dedupMinChars });
+    if (dedup.deduplicated > 0) {
+      working = dedup.messages;
+      deduplicated = dedup.deduplicated;
+      freed += dedup.freedChars;
+      after -= dedup.freedChars;
+      for (let i = 0; i < working.length; i++) {
+        if (working[i] !== messages[i]) { first = i; break; }
+      }
+    }
+  }
+
+  const candidates = clearableToolResults(working, opts);
+  const out = working.slice();
+  let cleared = 0;
+  let archiveFailures = 0;
+  const archivedPaths: string[] = [];
   const tools: Record<string, number> = {};
+
   for (const c of candidates) {
-    if (after <= opts.targetChars) break;
+    if (!opts.coldCacheOffload && after <= opts.targetChars) break;
     const original = String(out[c.index].content);
+    let spillPath: string | undefined;
+    if (opts.spillDir) {
+      try {
+        const written = writeSpillFileExclusive(opts.spillDir, original, { prefix: c.tool });
+        spillPath = written.path;
+      } catch {
+        archiveFailures += 1;
+        continue; // fail-closed archive-before-clear: keep original intact
+      }
+    }
     const head = opts.headChars > 0 ? original.slice(0, opts.headChars) : '';
-    const stub = clearedResultStub({ tool: c.tool, args: c.args, originalChars: original.length, head });
+    const stub = clearedResultStub({ tool: c.tool, args: c.args, originalChars: original.length, head, spillPath });
     const delta = original.length - stub.length;
     if (delta <= 0) continue; // a stub that is not smaller is never written
     out[c.index] = { ...out[c.index], content: stub };
+    if (spillPath) archivedPaths.push(spillPath);
     after -= delta;
     freed += delta;
     cleared += 1;
-    if (first === -1) first = c.index;
+    if (first === -1 || c.index < first) first = c.index;
     tools[c.tool] = (tools[c.tool] ?? 0) + 1;
   }
-  if (!cleared) return null;
-  return { messages: out, cleared, freedChars: freed, beforeChars: opts.beforeChars, afterChars: after, firstClearedIndex: first, tools };
+
+  if (opts.coldCacheOffload) {
+    const minReclaim = Math.max(1, Math.floor(opts.coldMinReclaimChars ?? opts.minResultChars));
+    if (cleared === 0 && deduplicated === 0) return null;
+    if (opts.beforeChars <= opts.targetChars && freed < minReclaim) return null;
+  } else if (!cleared) {
+    return null;
+  }
+
+  return {
+    messages: out,
+    cleared,
+    freedChars: freed,
+    beforeChars: opts.beforeChars,
+    afterChars: after,
+    firstClearedIndex: first,
+    tools,
+    ...(opts.spillDir ? { archivedPaths, archiveFailures } : {}),
+    ...(opts.coldCacheOffload ? { deduplicated, coldCacheOffload: true } : {}),
+  };
 }
 
 /** One tool result chosen for clearing (a ClearableResult the caller decided to clear). */
 export type ClearPick = Pick<ClearableResult, 'index' | 'toolCallId' | 'tool' | 'args'>;
 
 /** The stub a result becomes (head kept when `headChars` > 0). Pure. */
-export function stubForResult(original: string, tool: string, args: string, headChars: number): string {
+export function stubForResult(original: string, tool: string, args: string, headChars: number, spillPath?: string): string {
   const head = headChars > 0 ? original.slice(0, headChars) : '';
-  return clearedResultStub({ tool, args, originalChars: original.length, head });
+  return clearedResultStub({ tool, args, originalChars: original.length, head, spillPath });
 }
 
 /**
@@ -218,32 +302,65 @@ export function stubForResult(original: string, tool: string, args: string, head
  * resume haystack (run-executor `guardPriorToolTexts`). A pick that is not a
  * string tool result, already a stub, or whose stub would not be smaller is
  * skipped. Never removes a message, never touches a role or a tool_call_id.
- * Pure.
+ * When `opts.spillDir` is provided, archives each original before replacing
+ * and skips any pick whose archive write fails.
  */
 export function applyToolResultClears(
   messages: ReadonlyArray<ContextMessage>,
   picks: ReadonlyArray<ClearPick>,
   headChars: number,
-): { messages: ContextMessage[]; originals: string[]; clearedIds: string[]; cleared: number; freedChars: number; firstClearedIndex: number; tools: Record<string, number> } {
+  opts?: { spillDir?: string },
+): {
+  messages: ContextMessage[];
+  originals: string[];
+  clearedIds: string[];
+  cleared: number;
+  freedChars: number;
+  firstClearedIndex: number;
+  tools: Record<string, number>;
+  archivedPaths?: string[];
+  archiveFailures?: number;
+} {
   const out = messages.slice();
   const originals: string[] = [];
   const clearedIds: string[] = [];
+  const archivedPaths: string[] = [];
   const tools: Record<string, number> = {};
   let freed = 0;
   let first = -1;
+  let archiveFailures = 0;
   for (const p of picks) {
     const m = out[p.index];
     if (m?.role !== 'tool' || typeof m.content !== 'string' || m.tool_call_id !== p.toolCallId || isClearedResult(m.content)) continue;
-    const stub = stubForResult(m.content, p.tool, p.args, headChars);
+    let spillPath: string | undefined;
+    if (opts?.spillDir) {
+      try {
+        spillPath = writeSpillFileExclusive(opts.spillDir, m.content, { prefix: p.tool }).path;
+      } catch {
+        archiveFailures += 1;
+        continue;
+      }
+    }
+    const stub = stubForResult(m.content, p.tool, p.args, headChars, spillPath);
     if (stub.length >= m.content.length) continue;
     originals.push(m.content);
     clearedIds.push(p.toolCallId);
+    if (spillPath) archivedPaths.push(spillPath);
     freed += m.content.length - stub.length;
     out[p.index] = { ...m, content: stub };
     if (first === -1 || p.index < first) first = p.index;
     tools[p.tool] = (tools[p.tool] ?? 0) + 1;
   }
-  return { messages: out, originals, clearedIds, cleared: originals.length, freedChars: freed, firstClearedIndex: first, tools };
+  return {
+    messages: out,
+    originals,
+    clearedIds,
+    cleared: originals.length,
+    freedChars: freed,
+    firstClearedIndex: first,
+    tools,
+    ...(opts?.spillDir ? { archivedPaths, archiveFailures } : {}),
+  };
 }
 
 /**

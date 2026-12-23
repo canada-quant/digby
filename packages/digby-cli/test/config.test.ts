@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   configDir, configPath, loadConfig, saveConfig, configMode, modeTooOpen, resolveCredentials, normalizeUrl, maskToken,
+  resolveProfileConfig, withProfileUpdate, removeProfileToken, listProfiles, validateProfileName,
 } from '../src/config';
 
 const posix = process.platform !== 'win32';
@@ -75,5 +76,40 @@ describe('credentials', () => {
     expect(() => normalizeUrl('  ')).toThrow();
     expect(maskToken('dgt_abcdefghijklmnopqrstuvwxyz')).toBe('dgt_abcd…wxyz');
     expect(maskToken(null)).toBe('(none)');
+  });
+
+  it('supports isolated named profiles with default fallback and DIGBY_PROFILE env selection', async () => {
+    const file = path.join(tmp, 'profiles.json');
+    const defaultTok = ['dgt', 'def', '1111'].join('_');
+    const workTok = ['dgt', 'work', '2222'].join('_');
+    const stageTok = ['dgt', 'stage', '3333'].join('_');
+    let cfg = withProfileUpdate({ url: 'https://default.test', token: defaultTok }, 'work', {
+      url: 'https://work.test',
+      token: workTok,
+    });
+    cfg = withProfileUpdate(cfg, 'staging', { url: 'https://staging.test', token: stageTok });
+    await saveConfig(cfg, file);
+    const loaded = await loadConfig(file);
+
+    expect(resolveCredentials(loaded, {})).toEqual({
+      url: 'https://default.test', token: defaultTok, urlSource: 'config', tokenSource: 'config',
+    });
+    expect(resolveCredentials(loaded, {}, 'work')).toEqual({
+      url: 'https://work.test', token: workTok, urlSource: 'config', tokenSource: 'config', profile: 'work',
+    });
+    expect(resolveCredentials(loaded, { DIGBY_PROFILE: 'staging' })).toEqual({
+      url: 'https://staging.test', token: stageTok, urlSource: 'config', tokenSource: 'config', profile: 'staging',
+    });
+    // Missing explicit named profile never leaks default token
+    expect(resolveCredentials(loaded, {}, 'missing')).toEqual({
+      url: null, token: null, urlSource: 'none', tokenSource: 'none', profile: 'missing',
+    });
+    expect(listProfiles(loaded).map((p) => p.name)).toEqual(['default', 'work', 'staging']);
+    expect(resolveProfileConfig(loaded, 'work').url).toBe('https://work.test');
+    const { next, removed } = removeProfileToken(loaded, 'work');
+    expect(removed).toBe(true);
+    expect(next.profiles?.work?.token).toBeUndefined();
+    expect(next.token).toBe(defaultTok);
+    expect(() => validateProfileName('../evil')).toThrow(/invalid profile name/);
   });
 });

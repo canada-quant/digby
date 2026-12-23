@@ -1,5 +1,5 @@
 /**
- * Working-tree checkpoints (harness roadmap item 7, owner-approved 2026-09-19).
+ * Working-tree checkpoints (`EditCheckpoints` + content-addressable `ShadowGitCheckpoints`).
  *
  * Claude Code / Cursor snapshot the files an agent touches so a wrong turn is
  * undone in one move instead of by hand-reverting (or reaching for git and
@@ -25,8 +25,18 @@
  * the process that writes the worktree (the coding worker), never inside the
  * worktree. Never throws into the
  * tool path — a checkpoint failure must never fail an edit.
+ *
+ * - Legacy `EditCheckpoints` API stays 100% intact for file-level pre-write snapshots.
+ * - `ShadowGitCheckpoints` adds an isolated shadow-git object store using
+ *   `GIT_DIR` + `GIT_WORK_TREE` + per-session `GIT_INDEX_FILE` (never mutating
+ *   the repo's own `.git`), excluding `node_modules`/`.env*`/`.git`/build outputs,
+ *   plus a SHA-256 agent-write ledger distinguishing agent writes from human
+ *   hand-edits — capable of snapshotting & rewinding BOTH file edits AND mutating
+ *   `run_command` calls!
  */
 
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -198,4 +208,377 @@ export function renderRewindResult(r: RewindResult): string {
   if (r.skipped.length) parts.push(`Could NOT restore (over the size bound or unreadable): ${r.skipped.join(', ')} — fix these by hand.`);
   parts.push('Only your own file edits were undone — commands, verify runs, git operations and post-edit hooks were not. Re-read a file before editing it again.');
   return parts.join(' ');
+}
+
+// ── Content-Addressable Shadow-Git Checkpoints (file edits + run_command) ────
+
+export const SHADOW_GIT_DEFAULT_EXCLUDES: readonly string[] = [
+  'node_modules/',
+  'dist/',
+  'build/',
+  'target/',
+  '.next/',
+  '.nuxt/',
+  '__pycache__/',
+  '.venv/',
+  'venv/',
+  '.git/',
+  '.hg/',
+  '.svn/',
+  '.env',
+  '.env.*',
+  '.env.local',
+  '.env.*.local',
+  '*.log',
+  '.DS_Store',
+];
+
+const READONLY_SHELL_RE = /^\s*(?:ls|pwd|cat|head|tail|wc|grep|rg|find|git\s+(?:status|diff|log|show|branch|rev-parse)|echo|which|env|printenv|stat|file|uname|whoami|id|date)\b/;
+const SHELL_REDIRECT_OR_MUTATION_RE = /(?:>>?|<<?|\b(?:rm|mv|cp|mkdir|rmdir|touch|chmod|chown|sed\s+-i|perl\s+-i|tee|npm\s+(?:install|ci|run|exec)|npx|yarn|pnpm|pip\s+install|cargo|go\s+(?:build|generate|mod)|make|cmake|patch|git\s+(?:apply|checkout|reset|clean|commit|merge|rebase|cherry-pick))\b)/;
+
+/** Heuristic classifier distinguishing mutating shell commands from pure read-only inspections. Pure. */
+export function isMutatingShellCommand(command: string): boolean {
+  const cmd = String(command ?? '').trim();
+  if (!cmd) return false;
+  if (SHELL_REDIRECT_OR_MUTATION_RE.test(cmd)) return true;
+  if (READONLY_SHELL_RE.test(cmd) && !/[;&|`]|\$\(/.test(cmd)) return false;
+  return true;
+}
+
+export interface ShadowCheckpointEntry {
+  seq: number;
+  step: number;
+  kind: 'edit' | 'command';
+  label: string;
+  treeSha: string;
+  commitSha: string;
+  files: string[];
+  at: string;
+}
+
+export interface ShadowRewindResult extends RewindResult {
+  /** Files modified on disk outside the agent's SHA-256 write ledger (preserved unless `force: true`). */
+  humanModified: string[];
+  commitSha?: string;
+}
+
+function sha256Buf(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function execShadowGit(
+  args: string[],
+  env: Record<string, string>,
+  cwd: string,
+  encoding: 'utf8' | 'buffer' = 'utf8',
+): Promise<{ ok: boolean; stdout: string | Buffer; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      'git',
+      args,
+      {
+        cwd,
+        env: { ...process.env, ...env },
+        timeout: 15_000,
+        maxBuffer: 8 * 1024 * 1024,
+        ...(encoding === 'buffer' ? { encoding: 'buffer' as any } : {}),
+      },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: encoding === 'buffer'
+            ? (Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? '')))
+            : String(stdout ?? ''),
+          stderr: String(stderr ?? ''),
+        });
+      },
+    );
+  });
+}
+
+function normRelPath(rel: string): string {
+  return rel.replace(/\\/g, '/').replace(/^\.?\//, '');
+}
+
+/**
+ * Content-addressable shadow-git checkpoint store (`GIT_DIR` + `GIT_WORK_TREE`
+ * + per-session `GIT_INDEX_FILE`) capturing BOTH file edits (`beforeWrite`) AND
+ * mutating `run_command` executions (`beforeCommand`), with a SHA-256 ledger
+ * that distinguishes agent writes from human hand-edits.
+ */
+export class ShadowGitCheckpoints implements EditCheckpointSink {
+  private step = 0;
+  private seq = 0;
+  private readonly entries: ShadowCheckpointEntry[] = [];
+  /** Map of relative path -> set of SHA-256 hex digests known to have been written by the agent (or present at pre-step capture). */
+  private readonly agentWriteLedger = new Map<string, Set<string>>();
+  private readonly worktreeDir: string;
+  private readonly gitDir: string;
+  private readonly indexFile: string;
+  private readonly excludes: readonly string[];
+  private initPromise: Promise<boolean> | null = null;
+
+  constructor(opts: {
+    worktreeDir: string;
+    sessionId: string;
+    runId?: string | null;
+    baseDir?: string;
+    excludes?: readonly string[];
+  }) {
+    const safe = (s: string) => String(s || 'run').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'run';
+    const root = opts.baseDir ?? path.join(os.tmpdir(), 'digby-shadow-checkpoints');
+    this.worktreeDir = path.resolve(opts.worktreeDir);
+    this.gitDir = path.join(root, `${safe(opts.sessionId)}-store.git`);
+    this.indexFile = path.join(root, `${safe(opts.sessionId)}-${safe(opts.runId ?? `${Date.now()}`)}.index`);
+    this.excludes = opts.excludes ?? SHADOW_GIT_DEFAULT_EXCLUDES;
+  }
+
+  setStep(step: number): void {
+    if (Number.isFinite(step) && step >= 0) this.step = Math.floor(step);
+  }
+
+  get currentStep(): number { return this.step; }
+  get recordCount(): number { return this.entries.length; }
+
+  private gitEnv(): Record<string, string> {
+    return {
+      GIT_DIR: this.gitDir,
+      GIT_WORK_TREE: this.worktreeDir,
+      GIT_INDEX_FILE: this.indexFile,
+      GIT_AUTHOR_NAME: 'Digby Checkpoint',
+      GIT_AUTHOR_EMAIL: 'checkpoint@digby.local',
+      GIT_COMMITTER_NAME: 'Digby Checkpoint',
+      GIT_COMMITTER_EMAIL: 'checkpoint@digby.local',
+    };
+  }
+
+  private ensureStore(): Promise<boolean> {
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        try {
+          await fs.mkdir(path.dirname(this.gitDir), { recursive: true });
+          const headFile = path.join(this.gitDir, 'HEAD');
+          let exists = false;
+          try { await fs.access(headFile); exists = true; } catch { exists = false; }
+          if (!exists) {
+            const initRes = await execShadowGit(['init', '--bare', this.gitDir], {}, this.worktreeDir);
+            if (!initRes.ok) return false;
+          }
+          const infoDir = path.join(this.gitDir, 'info');
+          await fs.mkdir(infoDir, { recursive: true });
+          await fs.writeFile(path.join(infoDir, 'exclude'), `${this.excludes.join('\n')}\n`, 'utf8');
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+    }
+    return this.initPromise;
+  }
+
+  /** Record a file's SHA-256 digest in the agent-write ledger so later rewinds know the agent produced it. */
+  async recordAgentWrite(relPath: string, content?: string | Buffer): Promise<string | null> {
+    const rel = normRelPath(relPath);
+    if (!rel) return null;
+    try {
+      const buf = content !== undefined
+        ? (Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8'))
+        : await fs.readFile(path.join(this.worktreeDir, rel));
+      const digest = sha256Buf(buf);
+      let set = this.agentWriteLedger.get(rel);
+      if (!set) { set = new Set(); this.agentWriteLedger.set(rel, set); }
+      set.add(digest);
+      return digest;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Check whether a file on disk currently matches an agent-recorded digest (false = human hand-edited). */
+  async isHumanHandEdited(relPath: string, snapshotSha256?: string | null): Promise<boolean> {
+    const rel = normRelPath(relPath);
+    let currentDigest: string;
+    try {
+      const buf = await fs.readFile(path.join(this.worktreeDir, rel));
+      currentDigest = sha256Buf(buf);
+    } catch {
+      return false; // file deleted or unreadable
+    }
+    if (snapshotSha256 && currentDigest === snapshotSha256) return false;
+    const known = this.agentWriteLedger.get(rel);
+    if (!known || known.size === 0) return false; // never tracked as agent-written (e.g. command output)
+    return !known.has(currentDigest);
+  }
+
+  private async listTreeFiles(treeSha: string): Promise<string[]> {
+    const ls = await execShadowGit(['ls-tree', '-r', '-z', treeSha], this.gitEnv(), this.worktreeDir);
+    if (!ls.ok) return [];
+    const files: string[] = [];
+    for (const entry of String(ls.stdout).split('\0')) {
+      if (!entry) continue;
+      const tab = entry.indexOf('\t');
+      if (tab < 0) continue;
+      const mode = entry.slice(0, entry.indexOf(' '));
+      const rel = entry.slice(tab + 1);
+      if (rel && (mode === '100644' || mode === '100755')) files.push(rel);
+    }
+    return files;
+  }
+
+  private async captureTree(kind: 'edit' | 'command', label: string): Promise<ShadowCheckpointEntry | null> {
+    if (this.entries.length >= EDIT_CHECKPOINT_MAX_RECORDS) return null;
+    if (!(await this.ensureStore())) return null;
+    const env = this.gitEnv();
+    // Stage all non-excluded working-tree files into our isolated per-session index.
+    const add = await execShadowGit(['add', '-A'], env, this.worktreeDir);
+    if (!add.ok) return null;
+    const treeRes = await execShadowGit(['write-tree'], env, this.worktreeDir);
+    const treeSha = treeRes.ok ? String(treeRes.stdout).trim() : '';
+    if (!/^[0-9a-f]{40,64}$/i.test(treeSha)) return null;
+
+    const parent = this.entries.length ? this.entries[this.entries.length - 1].commitSha : null;
+    const commitArgs = ['commit-tree', treeSha, ...(parent ? ['-p', parent] : []), '-m', `[step ${this.step}] ${kind}: ${label.slice(0, 120)}`];
+    const commitRes = await execShadowGit(commitArgs, env, this.worktreeDir);
+    const commitSha = commitRes.ok ? String(commitRes.stdout).trim() : '';
+    if (!/^[0-9a-f]{40,64}$/i.test(commitSha)) return null;
+
+    const files = await this.listTreeFiles(treeSha);
+    const entry: ShadowCheckpointEntry = {
+      seq: ++this.seq,
+      step: this.step,
+      kind,
+      label: label.slice(0, 120),
+      treeSha,
+      commitSha,
+      files,
+      at: new Date().toISOString(),
+    };
+    this.entries.push(entry);
+    return entry;
+  }
+
+  /** Capture a full shadow-git snapshot before a file write and seed the pre-write digest in the ledger. Never throws. */
+  async beforeWrite(relPath: string, absPath: string, prior?: string | null): Promise<void> {
+    try {
+      const rel = normRelPath(relPath);
+      if (prior !== undefined && prior !== null) {
+        await this.recordAgentWrite(rel, prior);
+      } else {
+        await this.recordAgentWrite(rel);
+      }
+      await this.captureTree('edit', rel || path.basename(absPath));
+    } catch { /* never fail an edit over a checkpoint */ }
+  }
+
+  /**
+   * Capture a full shadow-git snapshot before a `run_command` call (returns the
+   * entry or `null` when `onlyIfMutating` is true and the command is read-only).
+   */
+  async beforeCommand(command: string, opts: { onlyIfMutating?: boolean } = {}): Promise<ShadowCheckpointEntry | null> {
+    try {
+      if (opts.onlyIfMutating && !isMutatingShellCommand(command)) return null;
+      return await this.captureTree('command', command);
+    } catch {
+      return null;
+    }
+  }
+
+  list(): ShadowCheckpointEntry[] {
+    return this.entries.map((e) => ({ ...e, files: [...e.files] }));
+  }
+
+  /**
+   * Rewind the working tree to the earliest snapshot captured at or after `step`.
+   * Restores modified/deleted files from the shadow-git object store and removes
+   * non-excluded files created after that snapshot (never deleting `node_modules`,
+   * `.env*`, or `.git`). Protects human hand-edited files unless `force: true`.
+   */
+  async rewindTo(step: number, opts: { force?: boolean } = {}): Promise<ShadowRewindResult> {
+    const targetStep = Math.max(0, Math.floor(Number(step) || 0));
+    const idx = this.entries.findIndex((e) => e.step >= targetStep);
+    if (idx < 0) {
+      return { step: targetStep, restored: [], deleted: [], skipped: [], humanModified: [], nothing: true };
+    }
+    const target = this.entries[idx];
+    const env = this.gitEnv();
+
+    // Capture current non-excluded file set via the same isolated index so excludes are respected identically!
+    await execShadowGit(['add', '-A'], env, this.worktreeDir);
+    const curTreeRes = await execShadowGit(['write-tree'], env, this.worktreeDir);
+    const curFiles = curTreeRes.ok ? await this.listTreeFiles(String(curTreeRes.stdout).trim()) : [];
+    const targetFileSet = new Set(target.files);
+
+    const restored: string[] = [];
+    const deleted: string[] = [];
+    const skipped: string[] = [];
+    const humanModified: string[] = [];
+
+    // 1. Remove non-excluded files created after the target snapshot
+    for (const rel of curFiles) {
+      if (targetFileSet.has(rel)) continue;
+      if (!opts.force && (await this.isHumanHandEdited(rel, null))) {
+        humanModified.push(rel);
+        continue;
+      }
+      const abs = path.resolve(this.worktreeDir, rel);
+      if (!abs.startsWith(this.worktreeDir + path.sep)) { skipped.push(rel); continue; }
+      try {
+        await fs.unlink(abs);
+        deleted.push(rel);
+      } catch {
+        skipped.push(rel);
+      }
+    }
+
+    // 2. Restore files from target.treeSha
+    for (const rel of target.files) {
+      const abs = path.resolve(this.worktreeDir, rel);
+      if (!abs.startsWith(this.worktreeDir + path.sep)) { skipped.push(rel); continue; }
+      const blobRes = await execShadowGit(['show', `${target.treeSha}:${rel}`], env, this.worktreeDir, 'buffer');
+      if (!blobRes.ok || !Buffer.isBuffer(blobRes.stdout)) {
+        skipped.push(rel);
+        continue;
+      }
+      const snapBuf = blobRes.stdout;
+      const snapDigest = sha256Buf(snapBuf);
+      let same = false;
+      try {
+        const curBuf = await fs.readFile(abs);
+        same = curBuf.equals(snapBuf);
+      } catch { same = false; }
+      if (same) continue;
+
+      if (!opts.force && (await this.isHumanHandEdited(rel, snapDigest))) {
+        humanModified.push(rel);
+        continue;
+      }
+      try {
+        await fs.mkdir(path.dirname(abs), { recursive: true });
+        await fs.writeFile(abs, snapBuf);
+        await this.recordAgentWrite(rel, snapBuf);
+        restored.push(rel);
+      } catch {
+        skipped.push(rel);
+      }
+    }
+
+    this.entries.splice(idx);
+    return {
+      step: targetStep,
+      commitSha: target.commitSha,
+      restored,
+      deleted,
+      skipped,
+      humanModified,
+      nothing: false,
+    };
+  }
+
+  /** Remove isolated shadow-git dir & index (never touches the user's worktree). */
+  async dispose(): Promise<void> {
+    this.entries.length = 0;
+    this.agentWriteLedger.clear();
+    await fs.rm(this.gitDir, { recursive: true, force: true }).catch(() => {});
+    await fs.unlink(this.indexFile).catch(() => {});
+  }
 }

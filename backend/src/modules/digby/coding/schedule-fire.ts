@@ -24,6 +24,7 @@ import {
 import { blockStreakStateLine, type BlockStreakBackoff } from './block-escalation';
 import { appendInfraBlockerNotice } from './infra-blockers.service';
 import { appendBatchTrainNotice } from './batch-train.service';
+import { defaultScheduleNotepad, frameDeltaDiffForPrompt } from './schedule-resilience';
 // Supervisor OFF switch (owner 2026-09-26): a firing on a switched-off
 // supervisor chat is skipped at the sweeper (before triage / caps) and
 // refused by fireScheduleTarget as the backstop for every other caller.
@@ -270,6 +271,8 @@ export async function fireScheduleTarget(s: {
    * refusal row names when it is not the origin itself — the owner-inbox
    * answer wake rides origin 'hook' but is its own surface ('owner_answer').
    */
+  /** Optional unified-diff snippet produced when a deltaGate probe changed. */
+  deltaDiffSnippet?: string;
   dispatchSurface?: 'owner_answer';
 }): Promise<{
   started: boolean; reason?: string; queued?: boolean; steered?: boolean; decisionDeferred?: boolean;
@@ -622,6 +625,25 @@ export async function fireScheduleTarget(s: {
   //    main — the merge gate refuses it, but the notice is the cheaper
   //    teacher. Same advisory/fail-open doctrine as the blocker notice. ──
   prompt = await appendBatchTrainNotice(prompt, s.id);
+
+  // ── Delta-gate unified diff snippet (when present) & per-schedule KV notepad ──
+  // renderNotepadSection returns "" when empty → zero prompt-cache drift.
+  // The snippet is derived from an untrusted remote https body: scan it before
+  // embedding, frame a clean one as untrusted data, and omit a blocked one for
+  // a short safe notice (the firing proceeds).
+  if (s.deltaDiffSnippet) {
+    const framedDelta = frameDeltaDiffForPrompt(s.deltaDiffSnippet);
+    if (framedDelta.text) prompt = `${prompt}\n\n${framedDelta.text}`;
+    if (framedDelta.omitted) {
+      logger.warn(`coding schedule: ${s.id} delta-gate snippet omitted from firing prompt — matched threat rule '${framedDelta.threatId ?? 'threat'}'`);
+    }
+  }
+  if (origin === 'schedule') {
+    const notepadSection = await defaultScheduleNotepad.renderNotepadSection(s.id);
+    if (notepadSection) {
+      prompt = `${prompt}\n\n${notepadSection}`;
+    }
+  }
 
   // ── Trigger-keyed sweep-doctrine rebuild (R&D stream 3 experiment #2,
   //    2026-09-18; placement fixed experiment #3 review finding C6): stock

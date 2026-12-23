@@ -83,14 +83,38 @@ export function parseDiscordInteraction(body: any, now = new Date()): DiscordPar
   const data = body.data ?? {};
   let text = '';
   let pairing = false;
+  let attachments: import('../inbound.types').InboundAttachment[] | undefined;
   if (data.type === 3) {
     const target = data.resolved?.messages?.[String(data.target_id ?? '')];
     text = typeof target?.content === 'string' ? target.content : '';
-    if (!text.trim()) return { kind: 'usage' };
+    const rawAtts = Array.isArray(target?.attachments) ? target.attachments : [];
+    if (rawAtts.length) {
+      attachments = rawAtts.slice(0, 10).map((a: any) => ({
+        filename: String(a?.filename ?? 'attachment'),
+        contentType: String(a?.content_type ?? 'application/octet-stream').split(';')[0].trim(),
+        ...(typeof a?.size === 'number' ? { size: a.size } : {}),
+        ...(typeof a?.url === 'string' && a.url.trim() ? { downloadUrl: a.url.trim() } : {}),
+      }));
+    }
+    if (!text.trim() && !attachments?.length) return { kind: 'usage' };
   } else {
     const pair = optionValue(data, 'pair').trim();
     const prompt = optionValue(data, 'prompt').trim();
-    if (pair) { text = `pair ${pair}`; pairing = true; } else if (prompt) { text = prompt; } else return { kind: 'usage' };
+    const resolvedAtts = data.resolved?.attachments && typeof data.resolved.attachments === 'object'
+      ? Object.values(data.resolved.attachments)
+      : [];
+    if (resolvedAtts.length) {
+      attachments = (resolvedAtts as any[]).slice(0, 10).map((a: any) => ({
+        filename: String(a?.filename ?? 'attachment'),
+        contentType: String(a?.content_type ?? 'application/octet-stream').split(';')[0].trim(),
+        ...(typeof a?.size === 'number' ? { size: a.size } : {}),
+        ...(typeof a?.url === 'string' && a.url.trim() ? { downloadUrl: a.url.trim() } : {}),
+      }));
+    }
+    if (pair) { text = `pair ${pair}`; pairing = true; }
+    else if (prompt) { text = prompt; }
+    else if (attachments?.length) { text = ''; }
+    else return { kind: 'usage' };
   }
   const guildId = body.guild_id ? String(body.guild_id) : null;
   const channelId = String(body.channel_id ?? body.channel?.id ?? '');
@@ -106,6 +130,7 @@ export function parseDiscordInteraction(body: any, now = new Date()): DiscordPar
       externalUserId: String(user.id),
       senderLabel: user.global_name || user.username ? `@${String(user.global_name || user.username)}` : undefined,
       text,
+      ...(attachments?.length ? { attachments } : {}),
       receivedAt: now,
       replyTarget: {
         channel: 'discord',
@@ -154,5 +179,78 @@ export async function discordReply(
   } catch (err: any) {
     logger.warn(`inbound discord: bot fallback failed: ${err?.message ?? err}`);
     return false;
+  }
+}
+
+export interface DiscordEditResult {
+  ok: boolean;
+  messageId?: string;
+  status?: number;
+  retryAfterMs?: number;
+  error?: string;
+  permanent?: boolean;
+}
+
+/**
+ * Edit an interaction webhook message in place via PATCH (used by `ChannelStreamConsumer`).
+ * Defaults to `@original` (the deferred response message).
+ */
+export async function discordEditMessage(
+  target: { applicationId: string; interactionToken: string; messageId?: string; tokenExpiresAt?: number },
+  text: string,
+): Promise<DiscordEditResult> {
+  if (!target.applicationId || !target.interactionToken) {
+    return { ok: false, error: 'missing Discord interaction credentials' };
+  }
+  if (typeof target.tokenExpiresAt === 'number' && Date.now() >= target.tokenExpiresAt - 5_000) {
+    return { ok: false, error: 'interaction token expired', permanent: true };
+  }
+  const msgId = target.messageId && target.messageId !== '@original'
+    ? encodeURIComponent(target.messageId)
+    : '@original';
+  const hook = `${DISCORD_API}/webhooks/${encodeURIComponent(target.applicationId)}/${encodeURIComponent(target.interactionToken)}`;
+  const body = String(text ?? '').slice(0, DISCORD_CHUNK);
+  try {
+    const res = await axios.patch(
+      `${hook}/messages/${msgId}`,
+      { content: body, allowed_mentions: noPings },
+      { timeout: 15_000 },
+    );
+    const id = typeof res?.data?.id === 'string' ? res.data.id : (target.messageId ?? '@original');
+    return { ok: true, messageId: id };
+  } catch (err: any) {
+    const status = typeof err?.response?.status === 'number' ? err.response.status : undefined;
+    const retrySec = Number(err?.response?.data?.retry_after ?? err?.response?.headers?.['retry-after']);
+    const retryAfterMs = Number.isFinite(retrySec) && retrySec > 0 ? retrySec * 1000 : undefined;
+    const code = Number(err?.response?.data?.code);
+    const permanent = status === 403 || code === 10003 || code === 50001 || code === 50007;
+    const detail = String(err?.response?.data?.message ?? err?.message ?? err);
+    logger.warn(`inbound discord: webhook edit failed (${status ?? detail})`);
+    return { ok: false, status, retryAfterMs, error: detail, ...(permanent ? { permanent: true } : {}) };
+  }
+}
+
+/**
+ * Fail-open enrichment of Discord CDN audio attachments into voice transcripts.
+ * No-ops when no audio attachments are present or ASR is unavailable.
+ */
+export async function enrichDiscordInboundMedia(
+  msg: InboundMessage,
+  deps?: import('../inbound-media').InboundMediaDeps,
+): Promise<InboundMessage> {
+  if (!msg.attachments?.length) return msg;
+  const { isAudioAttachment, mergeVoiceTranscriptIntoText, transcribeInboundAudioAttachments } = await import('../inbound-media');
+  if (!msg.attachments.some(isAudioAttachment)) return msg;
+  try {
+    const res = await transcribeInboundAudioAttachments({
+      channel: 'discord',
+      attachments: msg.attachments,
+      deps,
+    });
+    if (!res.combinedText) return msg;
+    return { ...msg, text: mergeVoiceTranscriptIntoText(msg.text, res.combinedText) };
+  } catch (err: any) {
+    logger.warn(`inbound discord: voice media enrichment failed (fail-open): ${err?.message ?? err}`);
+    return msg;
   }
 }

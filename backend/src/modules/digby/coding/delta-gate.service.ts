@@ -42,12 +42,14 @@ import {
   PREMISE_PATTERN_MAX,
   PREMISE_SOURCE_MAX,
 } from '../platform/premise-register';
+import { buildDeltaUnifiedDiff } from './schedule-resilience';
 
 export const DELTA_GATE_MAX_PROBES = 4;
 export const DELTA_GATE_DEFAULT_HEARTBEAT_HOURS = 6;
 export const DELTA_GATE_MAX_HEARTBEAT_HOURS = 168;
 export const DELTA_GATE_EVAL_TIMEOUT_MS = 25_000;
 export const DELTA_GATE_MARKER_MAX = 1000;
+export const DELTA_GATE_SNAPSHOT_MAX = 4096;
 export const DELTA_GATE_MAX_HEADERS = 8;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,60}$/;
 const HEADER_VALUE_MAX = 300;
@@ -70,6 +72,8 @@ export interface DeltaGateProbe {
   checkedAt?: string;
   /** Platform-maintained: the last probe failure (marker is preserved alongside). */
   lastError?: string;
+  /** Platform-maintained: bounded snapshot of the last fetched text/JSON body for unified-diff deltas. */
+  lastBodySnapshot?: string;
 }
 
 export interface DeltaGate {
@@ -83,6 +87,8 @@ export interface DeltaGateVerdict {
   fire: boolean;
   reason: DeltaGateFireReason;
   detail?: string;
+  /** Compact `## DELTA DETECTED` unified diff between previous and current snapshots on a delta fire. */
+  diffSnippet?: string;
   /** The updated gate to persist (markers/checkedAt/lastError maintained). */
   gate: DeltaGate;
   /** True when any marker/lastError changed (checkedAt alone does not set it). */
@@ -201,6 +207,9 @@ export function parseStoredDeltaGate(raw: unknown): DeltaGate | null {
     if (typeof (p as any).marker === 'string') probe.marker = (p as any).marker;
     if (typeof (p as any).checkedAt === 'string') probe.checkedAt = (p as any).checkedAt;
     if (typeof (p as any).lastError === 'string') probe.lastError = (p as any).lastError;
+    if (typeof (p as any).lastBodySnapshot === 'string') {
+      probe.lastBodySnapshot = String((p as any).lastBodySnapshot).slice(0, DELTA_GATE_SNAPSHOT_MAX);
+    }
     probes.push(probe);
     if (probes.length >= DELTA_GATE_MAX_PROBES) break;
   }
@@ -242,6 +251,9 @@ async function evaluateProbes(gate: DeltaGate, working: DeltaGate, nowIso: strin
       }
       const prev = gate.probes[i]?.marker;
       if (prev !== read.value) probe.marker = read.value; // set (baseline) or update (delta)
+      if (!(probe as any).contentHash && typeof fetched.body === 'string' && fetched.body.length > 0) {
+        probe.lastBodySnapshot = fetched.body.slice(0, DELTA_GATE_SNAPSHOT_MAX);
+      }
       if (probe.lastError !== undefined) delete probe.lastError;
     } catch (err: any) {
       probe.lastError = String(err?.message ?? err).slice(0, LAST_ERROR_MAX);
@@ -284,7 +296,7 @@ export async function evaluateDeltaGate(
     // heartbeat → unchanged. An ERRORED probe never counts as a baseline (no
     // value was read) — the error branch below catches it (fail-open).
     let baseline: DeltaGateProbe | null = null;
-    let delta: { probe: DeltaGateProbe; from: string } | null = null;
+    let delta: { probe: DeltaGateProbe; from: string; prevSnapshot?: string } | null = null;
     let errored: DeltaGateProbe | null = null;
     let markersChanged = false;
     for (let i = 0; i < working.probes.length; i++) {
@@ -293,14 +305,28 @@ export async function evaluateDeltaGate(
       if (probe.lastError) { if (!errored) errored = probe; if (stored?.lastError !== probe.lastError) markersChanged = true; continue; }
       if (stored?.lastError !== undefined && probe.lastError === undefined) markersChanged = true; // error cleared by a good read
       if (stored?.marker === undefined) { if (!baseline) baseline = probe; markersChanged = true; continue; }
-      if (probe.marker !== stored.marker) { if (!delta) delta = { probe, from: stored.marker! }; markersChanged = true; }
+      if (probe.marker !== stored.marker) {
+        if (!delta) delta = { probe, from: stored.marker!, prevSnapshot: stored.lastBodySnapshot };
+        markersChanged = true;
+      }
     }
     const clip = (s: string | undefined) => (s ?? '').length > 80 ? `${(s ?? '').slice(0, 80)}…` : (s ?? '');
     if (baseline) {
       return { fire: true, reason: 'baseline', detail: `baseline established for ${baseline.url} (marker "${clip(baseline.marker)}")`, gate: working, markersChanged };
     }
     if (delta) {
-      return { fire: true, reason: 'delta', detail: `${delta.probe.url} changed: "${clip(delta.from)}" → "${clip(delta.probe.marker)}"`, gate: working, markersChanged };
+      const diffSnippet =
+        delta.prevSnapshot !== undefined && delta.probe.lastBodySnapshot !== undefined
+          ? buildDeltaUnifiedDiff(delta.prevSnapshot, delta.probe.lastBodySnapshot)
+          : '';
+      return {
+        fire: true,
+        reason: 'delta',
+        detail: `${delta.probe.url} changed: "${clip(delta.from)}" → "${clip(delta.probe.marker)}"`,
+        ...(diffSnippet ? { diffSnippet } : {}),
+        gate: working,
+        markersChanged,
+      };
     }
     if (errored) {
       return { fire: true, reason: 'error', detail: `${errored.url}: ${errored.lastError}`, gate: working, markersChanged };

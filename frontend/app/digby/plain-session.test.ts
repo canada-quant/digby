@@ -511,6 +511,59 @@ describe('stripLiveTags — orphan FOLLOWUPS closer (ticket 7af42393)', () => {
   });
 });
 
+describe('selfImprovementReviews metadata preservation in plain-session', () => {
+  it('mapPlainMessages preserves valid selfImprovementReviews inside plainMeta and strips malformed entries', () => {
+    const rawReviews = [
+      { id: '', at: '2026-12-20T00:00:00Z', actions: [{ kind: 'memory', label: 'bad' }] },
+      {
+        id: 'rev-1',
+        at: '2026-12-20T12:00:00.000Z',
+        actions: [
+          { kind: 'user_profile', label: 'User profile updated' },
+          {
+            kind: 'skill_patched',
+            label: "Skill 'search-arbitrage' patched",
+            skillName: 'search-arbitrage',
+            skillId: 'sk-1',
+            revId: 'r-1',
+          },
+        ],
+      },
+    ];
+    const payload = {
+      messages: [
+        {
+          id: 'msg-1',
+          role: 'assistant',
+          content: 'Done.',
+          metadata: { mode: 'thinking', selfImprovementReviews: rawReviews },
+        },
+        {
+          id: 'msg-2',
+          role: 'assistant',
+          content: 'Malformed only.',
+          metadata: { mode: 'thinking', selfImprovementReviews: [{ bogus: true }] },
+        },
+      ],
+    };
+    const [m1, m2] = mapPlainMessages(payload);
+    expect(m1.plainMeta?.selfImprovementReviews).toEqual([rawReviews[1]]);
+    expect(m2.plainMeta?.selfImprovementReviews).toBeUndefined();
+    // Original payload is never mutated
+    expect(payload.messages[0].metadata.selfImprovementReviews).toHaveLength(2);
+  });
+
+  it('buildPlainMeta carries valid selfImprovementReviews from complete payloads', () => {
+    const entry = {
+      id: 'rev-2',
+      at: '2026-12-20T13:00:00.000Z',
+      actions: [{ kind: 'memory', label: 'Memory updated' }],
+    };
+    const meta = buildPlainMeta({ selfImprovementReviews: [entry] }, 'thinking');
+    expect(meta?.selfImprovementReviews).toEqual([entry]);
+  });
+});
+
 describe('describeLiveCanvasStream', () => {
   it('returns null when no unclosed canvas block is streaming', () => {
     expect(describeLiveCanvasStream([{ type: 'text', text: 'Hello world' }])).toBeNull();

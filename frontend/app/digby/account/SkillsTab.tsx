@@ -29,7 +29,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { FileUp, Loader2, Pencil, Plus, Puzzle, Trash2 } from 'lucide-react';
+import { FileText, FileUp, History, Loader2, Pencil, Plus, Puzzle, RotateCcw, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { LoadErrorState } from '@/components/ui/load-error-state';
@@ -44,6 +44,9 @@ import {
   skillsApi,
   utf8Bytes,
   type ScanSummary,
+  type SkillReferenceFile,
+  type SkillRevisionRecord,
+  type SkillRevisionSource,
   type UserSkill,
   type UserSkillInput,
   type UserSkillSummary,
@@ -351,7 +354,217 @@ function SectionTabs({ section, onChange, pending }: { section: SkillsSection; o
 }
 
 /** Which control gets focus back when a form or a delete confirm closes. */
-type FocusTarget = 'new' | 'import' | `edit:${string}` | `delete:${string}`;
+type FocusTarget = 'new' | 'import' | `history:${string}` | `edit:${string}` | `delete:${string}`;
+
+function revSourceBadgeKey(source: SkillRevisionSource):
+  | 'revSource_background_review'
+  | 'revSource_user_edit'
+  | 'revSource_user_create'
+  | 'revSource_patch_accept'
+  | 'revSource_suggestion_accept'
+  | 'revSource_rollback'
+  | 'revSource_pre_rollback'
+  | 'revSource_other' {
+  switch (source) {
+    case 'background_review': return 'revSource_background_review';
+    case 'user_edit': return 'revSource_user_edit';
+    case 'user_create': return 'revSource_user_create';
+    case 'patch_accept': return 'revSource_patch_accept';
+    case 'suggestion_accept': return 'revSource_suggestion_accept';
+    case 'rollback': return 'revSource_rollback';
+    case 'pre_rollback': return 'revSource_pre_rollback';
+    default: return 'revSource_other';
+  }
+}
+
+function revSourceBadgeClass(source: SkillRevisionSource): string {
+  if (source === 'background_review') return 'border-border bg-muted text-warning';
+  if (source === 'rollback') return 'border-success-border bg-success-soft text-success';
+  if (source === 'patch_accept') return 'border-border bg-muted text-foreground';
+  return 'border-border bg-muted text-muted-foreground';
+}
+
+function SkillHistoryPanel({
+  skillName,
+  loading,
+  error,
+  revisions,
+  references,
+  selectedRefPath,
+  restoringRevId,
+  onSelectRef,
+  onRetry,
+  onRestore,
+}: {
+  skillName: string;
+  loading: boolean;
+  error: boolean;
+  revisions: SkillRevisionRecord[];
+  references: SkillReferenceFile[];
+  selectedRefPath: string | null;
+  restoringRevId: string | null;
+  onSelectRef: (path: string | null) => void;
+  onRetry: () => void;
+  onRestore: (rev: SkillRevisionRecord) => void;
+}) {
+  const t = useT('skills');
+  const fmt = useFormat();
+  const selectedRef = selectedRefPath
+    ? references.find((r) => r.path === selectedRefPath) ?? null
+    : null;
+
+  const formatTimestamp = (iso: string): string => {
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return '';
+    try {
+      return fmt.dateTime(ms, { dateStyle: 'medium', timeStyle: 'short' });
+    } catch {
+      return '';
+    }
+  };
+
+  return (
+    <div
+      data-skill-history-panel={skillName}
+      className="mt-2.5 space-y-3 border-t border-border pt-2.5"
+    >
+      {loading && revisions.length === 0 && references.length === 0 ? (
+        <div
+          className="flex items-center justify-center py-3 text-muted-foreground"
+          role="status"
+          aria-label={t('historyLoading')}
+        >
+          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+        </div>
+      ) : error && revisions.length === 0 && references.length === 0 ? (
+        <LoadErrorState
+          message={t('historyLoadError')}
+          onRetry={onRetry}
+          retrying={loading}
+          className="py-2"
+        />
+      ) : (
+        <>
+          {references.length > 0 && (
+            <div className="space-y-1.5">
+              <h3 className="text-[11px] font-medium text-muted-foreground">
+                {t('historyReferencesHeading')}
+              </h3>
+              <div className="flex flex-wrap gap-1.5" data-skill-references>
+                {references.map((ref) => {
+                  const active = selectedRefPath === ref.path;
+                  return (
+                    <button
+                      key={ref.path}
+                      type="button"
+                      data-skill-reference-chip={ref.path}
+                      aria-pressed={active}
+                      onClick={() => onSelectRef(active ? null : ref.path)}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors',
+                        active
+                          ? 'border-brand-ring bg-muted text-foreground'
+                          : 'border-border bg-background/60 text-muted-foreground hover:bg-muted hover:text-foreground',
+                      )}
+                    >
+                      <FileText className="size-3 shrink-0" aria-hidden="true" />
+                      {ref.path}
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedRef && (
+                <div
+                  data-skill-reference-preview={selectedRef.path}
+                  className="space-y-1 rounded-lg border border-border bg-background/80 p-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="truncate font-mono text-[11px] font-medium text-foreground">
+                      {selectedRef.path}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => onSelectRef(null)}
+                      className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
+                    >
+                      {t('historyPreviewClose')}
+                    </button>
+                  </div>
+                  <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-foreground">
+                    {selectedRef.content}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            <h3 className="text-[11px] font-medium text-muted-foreground">
+              {t('historyRevisionsHeading')}
+            </h3>
+            {revisions.length === 0 ? (
+              <p data-skill-history-empty className="text-[11.5px] text-muted-foreground">
+                {t('historyEmpty')}
+              </p>
+            ) : (
+              <ul className="space-y-1.5" data-skill-revisions>
+                {revisions.map((rev) => {
+                  const isRestoring = restoringRevId === rev.revId;
+                  const stamp = formatTimestamp(rev.createdAt);
+                  return (
+                    <li
+                      key={rev.revId}
+                      data-skill-revision-row
+                      className="rounded-md border border-border/80 bg-muted/20 px-2.5 py-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          data-revision-source={rev.source}
+                          className={cn(
+                            'inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-medium',
+                            revSourceBadgeClass(rev.source),
+                          )}
+                        >
+                          {t(revSourceBadgeKey(rev.source))}
+                        </span>
+                        {stamp && (
+                          <span className="text-[11px] text-muted-foreground tabular-nums">
+                            {stamp}
+                          </span>
+                        )}
+                        <span className="flex-1" />
+                        <button
+                          type="button"
+                          data-skill-restore
+                          disabled={restoringRevId !== null}
+                          aria-label={t('historyRestoreAria', { name: skillName })}
+                          onClick={() => onRestore(rev)}
+                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+                        >
+                          {isRestoring ? (
+                            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw className="size-3" aria-hidden="true" />
+                          )}
+                          {isRestoring ? t('historyRestoring') : t('historyRestore')}
+                        </button>
+                      </div>
+                      {rev.reason && (
+                        <p className="mt-1 break-words text-[11.5px] text-muted-foreground">
+                          {rev.reason}
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 export function SkillsTab() {
   const t = useT('skills');
@@ -367,10 +580,76 @@ export function SkillsTab() {
   const [opening, setOpening] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [historyOpenId, setHistoryOpenId] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const [historyRevisions, setHistoryRevisions] = useState<SkillRevisionRecord[]>([]);
+  const [historyReferences, setHistoryReferences] = useState<SkillReferenceFile[]>([]);
+  const [selectedRefPath, setSelectedRefPath] = useState<string | null>(null);
+  const [restoringRevId, setRestoringRevId] = useState<string | null>(null);
+  const historyReqRef = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const confirmCancelRef = useRef<HTMLButtonElement>(null);
   const focusAfterRender = useRef<FocusTarget | null>(null);
+
+  const loadHistory = useCallback((skillId: string) => {
+    const seq = ++historyReqRef.current;
+    setHistoryLoading(true);
+    setHistoryError(false);
+    Promise.all([
+      skillsApi.listRevisions(skillId),
+      skillsApi.listReferences(skillId),
+    ])
+      .then(([revRes, refRes]) => {
+        if (historyReqRef.current !== seq) return;
+        setHistoryRevisions(Array.isArray(revRes?.revisions) ? revRes.revisions : []);
+        setHistoryReferences(Array.isArray(refRes?.references) ? refRes.references : []);
+      })
+      .catch(() => {
+        if (historyReqRef.current !== seq) return;
+        setHistoryError(true);
+      })
+      .finally(() => {
+        if (historyReqRef.current === seq) setHistoryLoading(false);
+      });
+  }, []);
+
+  const toggleHistory = (s: UserSkillSummary) => {
+    if (historyOpenId === s.id) {
+      historyReqRef.current += 1;
+      setHistoryOpenId(null);
+      setSelectedRefPath(null);
+      setHistoryLoading(false);
+      return;
+    }
+    setConfirmingDelete(null);
+    setHistoryOpenId(s.id);
+    setSelectedRefPath(null);
+    setHistoryRevisions([]);
+    setHistoryReferences([]);
+    loadHistory(s.id);
+  };
+
+  const restoreRevision = async (s: UserSkillSummary, rev: SkillRevisionRecord) => {
+    setRestoringRevId(rev.revId);
+    try {
+      await skillsApi.rollbackRevision(rev.revId);
+      toast.success(t('historyRestoredToast', { name: s.name }));
+      try {
+        const refreshed = await skillsApi.list();
+        setSkills(refreshed.skills);
+        setLimit(refreshed.limit);
+      } catch {
+        // best-effort list refresh
+      }
+      loadHistory(s.id);
+    } catch (err) {
+      toast.error(skillApiErrorMessage(err, t('historyRestoreFailed')));
+    } finally {
+      setRestoringRevId(null);
+    }
+  };
 
   const load = () => {
     setLoading(true);
@@ -431,6 +710,7 @@ export function SkillsTab() {
 
   const openEdit = async (s: UserSkillSummary) => {
     setConfirmingDelete(null);
+    if (historyOpenId === s.id) setHistoryOpenId(null);
     setOpening(s.id);
     try {
       const full = await skillsApi.get(s.id);
@@ -466,6 +746,7 @@ export function SkillsTab() {
     setDeleting(s.id);
     try {
       await skillsApi.remove(s.id);
+      if (historyOpenId === s.id) setHistoryOpenId(null);
       setSkills((cur) => (cur ?? []).filter((x) => x.id !== s.id));
       toast.message(t('deletedToast', { name: s.name }));
       returnFocusTo('new');
@@ -529,6 +810,18 @@ export function SkillsTab() {
                     <span className="flex-1" />
                     <button
                       type="button"
+                      data-focus-target={`history:${s.id}`}
+                      data-skill-history-toggle={s.name}
+                      onClick={() => toggleHistory(s)}
+                      aria-label={t('historyAria', { name: s.name })}
+                      aria-expanded={historyOpenId === s.id}
+                      title={t('history')}
+                      className={cn(ICON_BTN, historyOpenId === s.id && 'bg-muted text-foreground')}
+                    >
+                      <History className="size-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
                       data-focus-target={`edit:${s.id}`}
                       onClick={() => void openEdit(s)}
                       disabled={opening === s.id}
@@ -551,6 +844,20 @@ export function SkillsTab() {
                     </button>
                   </div>
                   <p className="mt-1 line-clamp-2 break-words text-[11.5px] text-muted-foreground">{s.description}</p>
+                  {historyOpenId === s.id && (
+                    <SkillHistoryPanel
+                      skillName={s.name}
+                      loading={historyLoading}
+                      error={historyError}
+                      revisions={historyRevisions}
+                      references={historyReferences}
+                      selectedRefPath={selectedRefPath}
+                      restoringRevId={restoringRevId}
+                      onSelectRef={setSelectedRefPath}
+                      onRetry={() => loadHistory(s.id)}
+                      onRestore={(rev) => void restoreRevision(s, rev)}
+                    />
+                  )}
                   {confirmingDelete === s.id && (
                     <div
                       role="group"

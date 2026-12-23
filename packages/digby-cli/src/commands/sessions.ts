@@ -3,9 +3,9 @@
 import { Renderer } from '../render';
 import { connect, relTime, EXIT, type Io } from './common';
 
-export async function sessionsCommand(cmd: { json: boolean; noColor: boolean; limit: number; localOnly: boolean }, io: Io): Promise<number> {
+export async function sessionsCommand(cmd: { profile?: string; json: boolean; noColor: boolean; limit: number; localOnly: boolean }, io: Io): Promise<number> {
   const render = new Renderer({ out: io.stdout, err: io.stderr, env: io.env, json: cmd.json, noColor: cmd.noColor });
-  const { api } = await connect(io);
+  const { api } = await connect(io, { profile: cmd.profile });
   const { sessions } = await api.listSessions({ limit: cmd.limit, local: cmd.localOnly });
   if (cmd.json) {
     render.emitJson({ sessions });

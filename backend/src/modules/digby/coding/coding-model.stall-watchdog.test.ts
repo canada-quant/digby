@@ -225,14 +225,14 @@ describe('runModelTurn — stall mode: reasoning is bounded and visible', () => 
     expect(settled.value.content).toBe('answer');
   });
 
-  it('NO stallMs ⇒ today byte-for-byte: a looping reasoning stream is not probed', async () => {
+  it('NO stallMs ⇒ reasoning-loop guard is unconditional: a looping reasoning stream is still cut as repetition', async () => {
     const { p, settled } = await start(undefined);
-    for (let i = 0; i < 200; i++) stream.write(rc(LOOP));
-    expect(settled.done).toBe(false);
-    stream.end();
+    for (let i = 0; i < 200 && !settled.done; i++) { stream.write(rc(LOOP)); await Promise.resolve(); }
     await p;
-    expect(settled.value.finishReason).toBeNull();
-    expect(settled.value.reasoning).toBe(LOOP.repeat(200));
+    expect(settled.error).toBeUndefined();
+    expect(settled.value.finishReason).toBe('repetition');
+    expect(settled.value.reasoning).toMatch(/\[Reasoning truncated — the model began repeating itself\.\]$/);
+    expect(stream.destroyed).toBe(true);
   });
 
   it('a gateway `reasoning` field reaches onReasoning + TurnResult.reasoning in stall mode (one liveness for every consumer)', async () => {
@@ -283,5 +283,66 @@ describe('looksReasoningLoop (pure)', () => {
     expect(looksReasoningLoop('short')).toBe(false);
     expect(looksReasoningLoop(' '.repeat(10_000))).toBe(false);
     expect(REASONING_REPEAT_WINDOW_CHARS).toBe(24_000);
+  });
+  it('SQL/CSV/table distinct multi-line rows never falsely trip looksReasoningLoop', () => {
+    const sqlRows = Array.from(
+      { length: 120 },
+      (_, i) => `INSERT INTO events (org, region, category, status, ref) VALUES ('cql', 'ca-central-1', 'audit', 'ok', 'row_${i}');`,
+    ).join('\n');
+    expect(looksReasoningLoop(sqlRows)).toBe(false);
+  });
+});
+
+describe('runModelTurn — Anthropic thinking-signature 400 recovery & liveness agents', () => {
+  it('retries cleanly copy-on-write on Anthropic thinking signature 400 without mutating caller messages', async () => {
+    const errStream = new FakeStream();
+    const err400: any = Object.assign(new Error('Request failed with status code 400'), {
+      response: { status: 400, data: errStream },
+    });
+    const okStream = new FakeStream();
+    mockPost
+      .mockRejectedValueOnce(err400)
+      .mockResolvedValueOnce({ data: okStream, request: { socket } });
+
+    const canonicalBlocks = [
+      { type: 'thinking', thinking: 'internal thought', signature: 'corrupt-sig-123' },
+      { type: 'text', text: 'earlier answer' },
+    ];
+    const msgs = [
+      { role: 'user', content: 'continue' },
+      { role: 'assistant', content: canonicalBlocks },
+      { role: 'user', content: 'next step' },
+    ];
+
+    const turnPromise = runModelTurn(
+      PROVIDER,
+      msgs,
+      undefined,
+      {},
+      290_000,
+      undefined,
+      { sessionKey: 'anthropic-sig-test-session' },
+    );
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    errStream.write(JSON.stringify({ error: { message: 'messages.1.content.0: Invalid signature in thinking block' } }));
+    errStream.end();
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    okStream.write(tok('recovered cleanly'));
+    okStream.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+    okStream.write('data: [DONE]\n\n');
+    okStream.end();
+    const res = await turnPromise;
+
+    expect(res.content).toBe('recovered cleanly');
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    // Retry payload stripped the rejected thinking block
+    const retryMsgs = mockPost.mock.calls[1][1].messages;
+    const retryAsst = retryMsgs.find((m: any) => m.role === 'assistant');
+    expect(retryAsst.content).toEqual([{ type: 'text', text: 'earlier answer' }]);
+    // Canonical caller messages remain unmutated
+    expect(canonicalBlocks).toHaveLength(2);
+    // Liveness httpAgent/httpsAgent attached on request
+    expect(mockPost.mock.calls[0][2].httpAgent).toBeDefined();
+    expect(mockPost.mock.calls[0][2].httpsAgent).toBeDefined();
   });
 });
