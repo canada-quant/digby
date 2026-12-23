@@ -277,12 +277,14 @@ export function labelTransition({ kind, decision, existingLabels = [], priorInta
   }
 
   // PARTIAL FILE LIST ⇒ NO LIFT (deepseek-flash review minor, 2026-11-22):
-  // getFiles() caps pagination, and a truncated list can understate a PR's
-  // security relevance — an "ordinary" classification drawn from partial data
-  // is not evidence enough to remove a security label. The lift is the only
-  // action that trusts an ordinary classification; parking/adding is
-  // unaffected, and the gate separately blocks truncated-list PRs from
-  // merging (changed_files_truncated).
+  // getFiles() may still return a truncated list when completeness cannot be
+  // proven (it now completes large lists from the git trees API; truncated is
+  // true only when that proof fails — see gh.mjs getFiles), and a truncated
+  // list can understate a PR's security relevance — an "ordinary"
+  // classification drawn from partial data is not evidence enough to remove a
+  // security label. The lift is the only action that trusts an ordinary
+  // classification; parking/adding is unaffected, and the gate separately
+  // blocks truncated-list PRs from merging (changed_files_truncated).
   if (policy.security_label && existing.includes(policy.security_label)) {
     if (filesTruncated) {
       note = 'files_truncated_lift_refused_partial_classification';

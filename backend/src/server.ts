@@ -8,6 +8,7 @@ import { cleanupStaleTmpFiles } from './modules/digby/upload.controller';
 import { startCodingScheduleSweeper } from './modules/digby/coding/schedule.service';
 import { startChatOrphanSweeper, drainDeployRequeue } from './modules/digby/chat-agent/orphan-recovery';
 import { startOwnerGateSweeper } from './modules/digby/platform/owner-gate-sweeper';
+import { startHeapPressureRelief } from './modules/digby/platform/heap-pressure-relief';
 import { startFirstPromptRecoverySweeper } from './modules/digby/platform/first-prompt-recovery';
 import { sweepOrphanedRunningSessions } from './modules/digby/coding/coding-data.service';
 import { reconcileOrphanedRuns } from './modules/digby/coding/run-state';
@@ -36,6 +37,13 @@ const startServer = async () => {
     // Test database connection
     await prisma.$connect();
     logger.info('✅ Database connected');
+
+    // Early-start heap pressure relief: during the first 10 min of a fresh web
+    // process, force a bounded full V8 GC once heapUsed crosses 1.2 GiB (max 3
+    // calls, 30 s apart) via --expose-gc so transient uncollected boot heap
+    // bursts cannot hit the 2560 MB cap. No-op without --expose-gc; kill switch
+    // PRODUCT_WATCH_DISABLED=1.
+    startHeapPressureRelief();
 
     // Self-host first-admin one-time Setup Code: when a non-production instance
     // starts with zero usable admins, mint a single-use 120-bit code (hash stored

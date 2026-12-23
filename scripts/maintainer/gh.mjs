@@ -137,15 +137,149 @@ export async function getComments(n) {
   return paginate(`/repos/${owner}/${repo}/issues/${n}/comments`);
 }
 
-/** Changed files, with the PR's own count so a truncated list is detectable. */
+/**
+ * Pure diff of two COMPLETE git tree listings (from GET /git/trees/{sha}?recursive=1)
+ * by path + blob sha (+ mode): the complete set of changed paths between the two
+ * trees. Renames appear as a removed old path plus an added new path — a superset
+ * of GitHub's changed-file entries (which collapse an unchanged rename into one
+ * `renamed` entry) and therefore never drops a path.
+ *
+ * Blob shas follow the PR files API's own convention (verified live on a removed
+ * file: the API returns the BASE blob sha for `removed`):
+ *   added/modified -> head blob sha; removed -> base blob sha.
+ */
+export function diffTrees(baseEntries = [], headEntries = []) {
+  const toMap = (entries) => {
+    const m = new Map();
+    for (const e of entries || []) {
+      if (!e || e.type === 'tree') continue;
+      m.set(String(e.path), { sha: e.sha, mode: e.mode, type: e.type });
+    }
+    return m;
+  };
+  const base = toMap(baseEntries);
+  const head = toMap(headEntries);
+  const files = [];
+  for (const [filename, h] of head) {
+    const b = base.get(filename);
+    if (!b) files.push({ filename, status: 'added', sha: h.sha });
+    else if (b.sha !== h.sha || b.mode !== h.mode) files.push({ filename, status: 'modified', sha: h.sha });
+  }
+  for (const [filename, b] of base) {
+    if (!head.has(filename)) files.push({ filename, status: 'removed', sha: b.sha });
+  }
+  files.sort((a, b) => (a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0));
+  return files;
+}
+
+async function getGitTree(owner, repo, sha) {
+  const { body } = await api(`/repos/${owner}/${repo}/git/trees/${sha}?recursive=1`);
+  if (!body || !Array.isArray(body.tree)) throw new Error(`git/trees/${sha}: response carries no tree array`);
+  return { sha: body.sha || null, tree: body.tree, truncated: body.truncated === true };
+}
+
+/**
+ * COMPLETE changed-file list for a PR from GITHUB METADATA ONLY (never a checkout):
+ * the recursive git trees of the merge base and the head, diffed in code by path +
+ * blob sha. Used when the PR files endpoint cannot supply the whole list — GitHub
+ * caps GET /pulls/{n}/files at 3,000 files, so any larger PR is truncated there no
+ * matter how far you paginate.
+ *
+ * FAIL-CLOSED: `complete: false` whenever a complete list cannot be PROVEN —
+ * missing refs, unreadable merge base, a tree the API reports as `truncated: true`,
+ * a prefix path the tree diff does not contain (wrong comparison base), a diff
+ * smaller than the PR's own declared count, or any API error. The caller must then
+ * keep the partial list marked truncated so the gate BLOCKS.
+ */
+export async function getCompleteChangedFiles(pr, apiPrefix = []) {
+  const { owner, repo } = repoRef();
+  const baseSha = pr && pr.base && pr.base.sha;
+  const headSha = pr && pr.head && pr.head.sha;
+  if (!baseSha || !headSha) return { complete: false, reason: 'missing_base_or_head_sha', files: [] };
+  try {
+    // The PR diff is the THREE-DOT diff (merge base -> head), not base tip -> head:
+    // a base that moved since the branch point must not show main's newer commits
+    // as changes of this PR.
+    const cmp = await getCompare(baseSha, headSha);
+    const mergeBase = cmp.merge_base_sha;
+    if (!mergeBase) return { complete: false, reason: 'merge_base_unreadable', files: [] };
+    const [baseTree, headTree] = await Promise.all([
+      getGitTree(owner, repo, mergeBase),
+      getGitTree(owner, repo, headSha),
+    ]);
+    if (baseTree.truncated || headTree.truncated) {
+      return { complete: false, reason: 'git_tree_truncated', files: [] };
+    }
+    const files = diffTrees(baseTree.tree, headTree.tree);
+    // Integrity cross-check: every path the PR files API did report (including a
+    // rename's previous_filename) must be in the tree diff. A miss means the tree
+    // diff compared a different base than GitHub's PR diff — so it cannot be
+    // trusted as THE PR's complete list: fail closed rather than pass on it.
+    const paths = new Set(files.map((f) => f.filename));
+    let mismatched = 0;
+    for (const f of apiPrefix) {
+      if (f && f.filename && !paths.has(f.filename)) mismatched += 1;
+      if (f && f.previous_filename && !paths.has(f.previous_filename)) mismatched += 1;
+    }
+    if (mismatched > 0) {
+      return { complete: false, reason: `tree_diff_prefix_mismatch:${mismatched}`, files: [] };
+    }
+    if (typeof pr.changed_files === 'number' && files.length < pr.changed_files) {
+      return { complete: false, reason: `tree_diff_below_declared:${files.length}/${pr.changed_files}`, files: [] };
+    }
+    return { complete: true, reason: null, files };
+  } catch (err) {
+    return { complete: false, reason: 'tree_enumeration_failed:' + String((err && err.message) || err).slice(0, 200), files: [] };
+  }
+}
+
+/**
+ * Changed files, with the PR's own count so a truncated list is detectable.
+ *
+ * GitHub documents GET /pulls/{n}/files as capped at 3,000 files (page 31
+ * returns [] with Link rel="last" = page 30), so for a PR over
+ * that cap the list is completed from the git trees API instead (metadata only —
+ * no checkout, no PR code executed). `truncated` stays true ONLY when completeness
+ * could not be proven; `source` says which route produced the list ('pulls-files'
+ * for a complete files-API list, 'git-trees' for the completed one). Every
+ * consumer (gate-run.mjs, approve.mjs, attest.mjs, intake-run.mjs) reads this ONE
+ * function, so the file set and its filesDigest stay identical across them.
+ */
 export async function getFiles(n) {
   const { owner, repo } = repoRef();
   const pr = await getPr(n);
-  const files = await paginate(`/repos/${owner}/${repo}/pulls/${n}/files`);
+  const raw = await paginate(`/repos/${owner}/${repo}/pulls/${n}/files`);
+  const mapFile = (f) => ({ filename: f.filename, status: f.status, sha: f.sha, additions: f.additions, deletions: f.deletions });
+  const declaredCount = typeof pr.changed_files === 'number' ? pr.changed_files : null;
+  const partial = (declaredCount !== null && declaredCount > raw.length) || (declaredCount === null && raw.length >= 3000);
+  if (!partial) {
+    return {
+      files: raw.map(mapFile),
+      declaredCount,
+      truncated: false,
+      complete: true,
+      source: 'pulls-files',
+      reason: null,
+    };
+  }
+  const complete = await getCompleteChangedFiles(pr, raw);
+  if (complete.complete) {
+    return {
+      files: complete.files.map((f) => ({ filename: f.filename, status: f.status, sha: f.sha, additions: 0, deletions: 0 })),
+      declaredCount,
+      truncated: false,
+      complete: true,
+      source: 'git-trees',
+      reason: null,
+    };
+  }
   return {
-    files: files.map((f) => ({ filename: f.filename, status: f.status, sha: f.sha, additions: f.additions, deletions: f.deletions })),
-    declaredCount: typeof pr.changed_files === 'number' ? pr.changed_files : null,
-    truncated: typeof pr.changed_files === 'number' ? pr.changed_files > files.length : false,
+    files: raw.map(mapFile),
+    declaredCount,
+    truncated: true,
+    complete: false,
+    source: 'pulls-files',
+    reason: complete.reason,
   };
 }
 

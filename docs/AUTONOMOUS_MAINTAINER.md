@@ -24,7 +24,7 @@ exact commit, and they cannot be satisfied by who you are.
 | Policy | `.github/maintainer/policy.json` | One machine-readable file: required checks, security-sensitive paths, priorities, attestation rules. Changing the rules is a reviewable diff. |
 | Gate logic | `.github/maintainer/gate.mjs` | Pure decision function. No network, no checkout. Deterministic: same inputs ⇒ same verdict. |
 | Intake logic | `.github/maintainer/intake.mjs` | Pure triage: priority, labels, route, and the next action for the lane. |
-| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 246 behavioural tests pinning how the gate *fails*, across the thirteen suites (re-counted 2026-12-08): gate 75, gate-arm 29, approval 21, intake 20, gate-run 17, gate-check-publication 13, postmerge 13, gate-signature 12, gate-base-currency 11, gate-workflow 10, attest-signing 10 (2026-12-08, stage-2 wiring: seed/PEM envelope parity, strict-seed refusal, public-half derivation → gate round trip, fail-closed CLI contract, no-leak), gate-fail-closed 8, gate-required-attestation 7. The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
+| Gate self-test | `.github/maintainer/*.test.mjs` | `node --test` — 264 behavioural tests pinning how the gate *fails*, across the fourteen suites (re-counted 2026-12-23): gate 75, gate-arm 29, approval 21, intake 20, gate-run 17, gate-large-pr 13 (complete changed-file enumeration past GitHub's 3,000-file files-API cap — see §4), gate-check-publication 13, postmerge 13, gate-signature 12, gate-base-currency 11, gate-workflow 10, attest-signing 10 (2026-12-08, stage-2 wiring: seed/PEM envelope parity, strict-seed refusal, public-half derivation → gate round trip, fail-closed CLI contract, no-leak), gate-fail-closed 8, gate-required-attestation 7. The gate must be green to be trusted. (Counts drift as pins are added — the durable fact is the suite runs in CI and every defect class named here has a fail-first test.) |
 | Gate workflow | `.github/workflows/maintainer-gate.yml` | Runs the gate on every PR event, on every PR comment, and on `workflow_run` completion of `ci.yml`; publishes the `maintainer · exact-head attestation` check (a branch-protection REQUIRED context on `main` since 2026-11-20 — see §6). The job id is `evaluate`, NOT `gate`: a job id becomes a check-run name on the evaluated head, and a non-required failing job check pins the PR at UNSTABLE (name-agnostic) — so the job's own exit code is delivery-coded (see `jobExitCode` in `gate.mjs`), not verdict-coded. |
 | Intake workflow | `.github/workflows/maintainer-intake.yml` | Triages a new issue/PR once, deterministically, with an evidence comment. |
 | Post-merge workflow | `.github/workflows/maintainer-postmerge.yml` | Verifies the *merge result*: required checks on the merge commit, and (REQUIRED, fail-closed since 2026-11-22) the deployment health/revision leg — unset `DOGFOOD_HEALTH_URL` ⇒ verdict `unverified`, exit 3. |
@@ -157,6 +157,21 @@ every change to `.github/workflows/**` and `.github/maintainer/**` (a change to 
 gate must be reviewed as a security change — that is the point), the Prisma schema,
 compose files, `deploy/**` and the publish scripts. Extending it is a one-line diff
 to `policy.json` and is itself a security-sensitive change.
+
+**The changed-file list is complete even past GitHub's 3,000-file cap.**
+`GET /pulls/{n}/files` is documented (and verified live) as capped at 3,000 entries —
+page 31 answers `[]` — so a larger PR could never satisfy the gate's own completeness
+check. `getFiles()` in `scripts/maintainer/gh.mjs` therefore completes any list over
+the cap from the recursive git-trees API: the merge-base tree and the head tree, diffed
+by path + blob sha in code (metadata only — no checkout, §7), with the files-API prefix
+cross-checked against the diff. If completeness cannot be **proven** — a
+`truncated: true` tree, an unreadable merge base, a prefix path missing from the diff,
+a diff smaller than the PR's declared `changed_files`, any API error — the list stays
+`truncated: true` and the gate BLOCKS with the unchanged
+`changed_files_truncated:<have>/<declared>` reason. Every consumer (`gate-run.mjs`,
+`approve.mjs`, `attest.mjs`, `intake-run.mjs`) reads this ONE `getFiles()` result, so
+`filesDigest` is computed over the same file set everywhere; the verdict evidence
+carries `changed_files_meta` (`source: 'pulls-files' | 'git-trees'`, `complete`).
 
 **SECURITY.md governs disclosure.** A security issue never gets a public plan, a
 public reproduction, or a public fix discussion. The lane's job on a P0 is to route

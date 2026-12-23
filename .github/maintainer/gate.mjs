@@ -576,6 +576,7 @@ export function evaluate({
   mergeBase = null,
   behindBy = null,
   hasMergeToken = false,
+  filesMeta = null,
 }) {
   if (!pr || !pr.head || !pr.head.sha) throw new Error('evaluate: pr.head.sha is required');
   if (!policy) throw new Error('evaluate: policy is required');
@@ -600,6 +601,13 @@ export function evaluate({
     waivable: cls.waivable,
     generated_at: now,
   };
+  if (filesMeta) {
+    evidence.changed_files_meta = {
+      source: filesMeta.source || null,
+      complete: filesMeta.complete !== false,
+      ...(filesMeta.reason ? { reason: filesMeta.reason } : {}),
+    };
+  }
 
   // 1. Legacy window. A FINITE list of pull request NUMBERS that were already open
   //    when this gate landed; their own binding wave rule governs them. A PR number
@@ -668,9 +676,13 @@ export function evaluate({
     notes.push('base_currency_not_evaluated');
   }
 
-  // 3. Truncation guard: the changed-file list is paginated, and a partial list
-  //    would silently drop a security-sensitive file — and with it the security
-  //    review requirement. The PR object carries the true count for free.
+  // 3. Truncation guard: a PARTIAL changed-file list would silently drop a
+  //    security-sensitive file — and with it the security review requirement. The
+  //    PR object carries the true count for free, and a caller that could not
+  //    prove completeness (scripts/maintainer/gh.mjs getFiles -> truncated) also
+  //    feeds a count above the entries here, so the gate blocks either way. For a
+  //    PR over GitHub's 3,000-file files-API cap, getFiles completes the list from
+  //    the git trees API (metadata only) and the count no longer exceeds the list.
   if (typeof pr.changed_files === 'number' && pr.changed_files > cls.entries.length) {
     reasons.push(`changed_files_truncated:${cls.entries.length}/${pr.changed_files}`);
   }
