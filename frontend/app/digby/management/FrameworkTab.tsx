@@ -317,28 +317,41 @@ export function FrameworkSurface({
   }
 
   if (!snapshot?.project) {
+    if (!configuredRepo) {
+      return (
+        <details className="rounded-lg border bg-card px-4 py-3 text-xs text-muted-foreground" data-testid="framework-project-optional">
+          <summary className="cursor-pointer select-none font-medium text-foreground/80 hover:text-foreground">
+            Developer fork workspace (optional)
+          </summary>
+          <div className="mt-3 flex flex-col items-center py-4 text-center">
+            <Bot className="mb-2 size-6 text-muted-foreground" />
+            <p className="text-sm font-medium text-foreground">No framework project on this instance</p>
+            <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
+              The framework surface appears here once this instance runs with its own repository configured via{' '}
+              <code className="rounded bg-muted px-1">SELF_REPO</code> (or{' '}
+              <code className="rounded bg-muted px-1">GITHUB_REPO_SLUG</code>). User projects are unaffected.
+            </p>
+            <div className="mt-3">
+              <Button variant="outline" size="sm" onClick={onRetry}>
+                <RefreshCw className="mr-2 size-4" /> Retry
+              </Button>
+            </div>
+          </div>
+        </details>
+      );
+    }
     return (
       <Card>
         <CardContent className="py-10 text-center">
           <Bot className="mx-auto mb-3 size-8 text-muted-foreground" />
           <p className="text-sm font-medium">No framework project on this instance</p>
           <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-            {configuredRepo ? (
-              <>
-                This instance is configured for <code className="rounded bg-muted px-1">{configuredRepo}</code>, but no
-                Framework project row exists yet. Provision it in one click to enable the Framework surface and Smart Sync.
-                User projects are unaffected.
-              </>
-            ) : (
-              <>
-                The framework surface appears here once this instance runs with its own repository configured via{' '}
-                <code className="rounded bg-muted px-1">SELF_REPO</code> (or{' '}
-                <code className="rounded bg-muted px-1">GITHUB_REPO_SLUG</code>). User projects are unaffected.
-              </>
-            )}
+            This instance is configured for <code className="rounded bg-muted px-1">{configuredRepo}</code>, but no
+            Framework project row exists yet. Provision it in one click to enable the Framework surface and Smart Sync.
+            User projects are unaffected.
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {configuredRepo && onProvisionFrameworkProject ? (
+            {onProvisionFrameworkProject ? (
               <Button
                 size="sm"
                 onClick={onProvisionFrameworkProject}
@@ -586,8 +599,12 @@ export interface DeployCardViewProps {
   onMergeAndDeploy: () => void;
   onProvisionFrameworkProject?: () => void;
   onOpenChat: (chatId: string) => void;
+  /** True when hosted inside the Digby macOS desktop app with native local-server controls. */
+  canManageSelfHost?: boolean;
+  onOpenSelfHostManager?: () => void;
 }
 
+const STOCK_ONE_TIME_SETUP_CMD = 'curl -fsSL https://raw.githubusercontent.com/canada-quant/digby/main/scripts/selfhost/update.sh -o update.sh && chmod +x update.sh && ./update.sh --refresh-compose && ./update.sh --enable-deploy-button && ./update.sh --enable-auto';
 const STOCK_UPDATE_NOW_CMD = 'curl -fsSL https://raw.githubusercontent.com/canada-quant/digby/main/scripts/selfhost/update.sh -o update.sh && chmod +x update.sh && ./update.sh';
 const STOCK_AUTO_UPDATE_CMD = './update.sh --enable-auto';
 const STOCK_DEPLOY_BUTTON_CMD = './update.sh --enable-deploy-button';
@@ -632,6 +649,8 @@ export function DeployCardView({
   onMergeAndDeploy,
   onProvisionFrameworkProject,
   onOpenChat,
+  canManageSelfHost = false,
+  onOpenSelfHostManager,
 }: DeployCardViewProps) {
   const st = deployState?.status;
   const running = deployState?.running;
@@ -912,24 +931,44 @@ export function DeployCardView({
 
         {message ? <p className="text-xs text-foreground">{message}</p> : null}
 
-        {/* Standard host Deploy now controls */}
+        {/* Standard host Deploy / Update now controls */}
         <div className="flex flex-wrap items-center gap-2">
           {!deployState?.enabled ? (
-            <Button size="sm" variant="outline" disabled>Deploy disabled (set DEPLOY_ENABLED=1)</Button>
+            canManageSelfHost && onOpenSelfHostManager && !isForkMode ? (
+              <Button size="sm" onClick={onOpenSelfHostManager} data-testid="mac-enable-updates-button">
+                <RefreshCw className="mr-1.5 size-3.5" /> Enable 1-click updates on this Mac
+              </Button>
+            ) : (
+              <Button size="sm" variant="outline" disabled>Deploy disabled (set DEPLOY_ENABLED=1)</Button>
+            )
           ) : confirmingDeploy ? (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs">
                 {isForkMode
                   ? 'Fast-forward your fork checkout and rebuild the stack now?'
-                  : 'Pull the pinned release and restart the stack now?'}
+                  : 'Pull the latest published release and restart cleanly? Your .env, models, and chats stay untouched (~30–60 s).'}
               </span>
-              <Button size="sm" onClick={onDeployNow} disabled={busyDeploy}>Yes, deploy</Button>
+              <Button size="sm" onClick={onDeployNow} disabled={busyDeploy}>
+                {isForkMode ? 'Yes, deploy' : 'Yes, update now'}
+              </Button>
               <Button size="sm" variant="outline" onClick={() => onSetConfirmingDeploy(false)} disabled={busyDeploy}>Cancel</Button>
             </div>
           ) : (
-            <Button size="sm" variant={upstream?.canSmartSync ? 'outline' : 'default'} onClick={() => onSetConfirmingDeploy(true)} disabled={deploying}>
-              <RefreshCw className="mr-1.5 size-3.5" /> Deploy now
-            </Button>
+            <>
+              <Button size="sm" variant={upstream?.canSmartSync ? 'outline' : 'default'} onClick={() => onSetConfirmingDeploy(true)} disabled={deploying} data-testid="deploy-now-button">
+                <RefreshCw className="mr-1.5 size-3.5" />{' '}
+                {isForkMode
+                  ? 'Deploy now'
+                  : commitsAhead > 0 && comp?.latestRelease?.tagName
+                    ? `Update to ${comp.latestRelease.tagName}`
+                    : 'Update now'}
+              </Button>
+              {canManageSelfHost && onOpenSelfHostManager && !isForkMode ? (
+                <Button size="sm" variant="outline" onClick={onOpenSelfHostManager} data-testid="mac-manage-server-button">
+                  Manage local server…
+                </Button>
+              ) : null}
+            </>
           )}
         </div>
 
@@ -939,17 +978,18 @@ export function DeployCardView({
             <div className="text-xs">
               <p className="font-medium text-foreground">Update &amp; auto-update (published images — macOS &amp; Linux)</p>
               <p className="mt-0.5 text-muted-foreground">
-                Run these inside your Digby install folder. No git clone or sudo needed — your <code className="rounded bg-muted px-1">.env</code> and data volumes stay untouched.
+                Run once inside your Digby install folder to update now and permanently unlock the 1-click Update button above plus automatic nightly updates. No git clone or sudo needed — your <code className="rounded bg-muted px-1">.env</code> and data stay untouched.
               </p>
             </div>
-            <CopyableCommandRow label="1. Update now (restarts only if a newer image exists)" command={STOCK_UPDATE_NOW_CMD} />
+            <CopyableCommandRow label="1-time setup: update now + enable 1-click UI updates & nightly auto-updates" command={STOCK_ONE_TIME_SETUP_CMD} />
             <details className="text-xs">
               <summary className="cursor-pointer select-none text-muted-foreground hover:text-foreground">
-                Turn on automatic daily updates or unlock the in-app Deploy button
+                Or run individual update commands
               </summary>
               <div className="mt-2 space-y-2.5">
+                <CopyableCommandRow label="Update now only (restarts only if a newer image exists)" command={STOCK_UPDATE_NOW_CMD} />
                 <CopyableCommandRow label="Enable automatic daily updates (macOS launchd / Linux systemd or cron)" command={STOCK_AUTO_UPDATE_CMD} />
-                <CopyableCommandRow label="Unlock the in-app Deploy now button on this machine" command={STOCK_DEPLOY_BUTTON_CMD} />
+                <CopyableCommandRow label="Unlock the in-app Update button on this machine" command={STOCK_DEPLOY_BUTTON_CMD} />
               </div>
             </details>
           </div>
@@ -1107,6 +1147,16 @@ function DeployCard({
     }
   }, [upstream?.sync?.record, state?.enabled, loadDeploy, loadUpstream]);
 
+  const canManageSelfHost =
+    typeof window !== 'undefined' && Boolean((window as any).__digbyDesktop?.canManageSelfHost);
+  const openSelfHostManager = useCallback(() => {
+    try {
+      (window as any).webkit?.messageHandlers?.digby?.postMessage({ type: 'openSelfHostManager' });
+    } catch {
+      /* ignore when outside desktop shell */
+    }
+  }, []);
+
   return (
     <DeployCardView
       deployState={state}
@@ -1129,6 +1179,8 @@ function DeployCard({
       onMergeAndDeploy={() => void mergeAndDeploy()}
       onProvisionFrameworkProject={onProvisionFrameworkProject}
       onOpenChat={onOpenChat}
+      canManageSelfHost={canManageSelfHost}
+      onOpenSelfHostManager={openSelfHostManager}
     />
   );
 }

@@ -1,19 +1,39 @@
 import Foundation
 
-/// Runtime-configurable server origin for Digby macOS Desktop (SOTA Phase 3B).
+/// Runtime-configurable server origin and local self-host paths for Digby macOS Desktop.
 ///
-/// Lets self-hosters download a signed GitHub Release `Digby.dmg` and point it
-/// at their own Digby instance (via `Digby → Change Server…`, `UserDefaults`,
+/// Lets self-hosters download `Digby.dmg` and either install & run Digby locally
+/// on their Mac (zero Terminal via `SelfHostManager`) or point the app at any
+/// remote self-hosted Digby instance (via `Digby → Change Server…`, `UserDefaults`,
 /// or `DIGBY_SERVER_URL`) without editing Swift sources or re-signing the app.
 ///
-/// Defaults cleanly to `https://digby.ai` when unset. Only `https://` URLs or
-/// loopback `http://localhost` / `http://127.0.0.1` URLs are accepted.
+/// Accepts `https://` URLs as well as loopback (`http://localhost`, `http://127.0.0.1`)
+/// and local-network (`http://*.local`, RFC1918 private LAN) URLs.
 final class DigbyServerConfig {
     static let shared = DigbyServerConfig()
     static let defaultOriginString = "https://digby.ai"
+    static let defaultLocalOriginString = "http://localhost:8080"
     private static let defaultsKey = "digbyServerOriginURL"
+    private static let localDirDefaultsKey = "digbyLocalInstallDir"
+    private static let onboardingDoneKey = "digbyOnboardingCompleted"
 
     private init() {}
+
+    /// True when the host is loopback (`localhost` / `127.0.0.1`) or a private LAN host.
+    static func isLocalOrLanHost(_ rawHost: String) -> Bool {
+        let host = rawHost.lowercased()
+        if host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local") {
+            return true
+        }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 && parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) {
+            if parts[0] == 10 { return true }
+            if parts[0] == 192 && parts[1] == 168 { return true }
+            if parts[0] == 172 && parts[1] >= 16 && parts[1] <= 31 { return true }
+            if parts[0] == 100 && parts[1] >= 64 && parts[1] <= 127 { return true } // Tailscale CGNAT
+        }
+        return false
+    }
 
     /// Validate and normalize a user-supplied server URL into a clean origin (`scheme://host[:port]`).
     static func normalizeOrigin(_ raw: String?) -> URL? {
@@ -22,9 +42,10 @@ final class DigbyServerConfig {
             return nil
         }
         if !trimmed.contains("://") {
-            let lowered = trimmed.lowercased()
-            let isLoopback = lowered.hasPrefix("localhost") || lowered.hasPrefix("127.0.0.1")
-            trimmed = (isLoopback ? "http://" : "https://") + trimmed
+            let hostPart = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
+            let bareHost = hostPart.split(separator: ":").first.map(String.init) ?? hostPart
+            let isLocal = isLocalOrLanHost(bareHost)
+            trimmed = (isLocal ? "http://" : "https://") + trimmed
         }
         guard var comps = URLComponents(string: trimmed),
               let scheme = comps.scheme?.lowercased(),
@@ -32,8 +53,8 @@ final class DigbyServerConfig {
               !host.isEmpty else {
             return nil
         }
-        let isLoopback = host == "localhost" || host == "127.0.0.1"
-        guard scheme == "https" || (scheme == "http" && isLoopback) else {
+        let allowHTTP = isLocalOrLanHost(host)
+        guard scheme == "https" || (scheme == "http" && allowHTTP) else {
             return nil
         }
         comps.scheme = scheme
@@ -44,6 +65,42 @@ final class DigbyServerConfig {
         comps.query = nil
         comps.fragment = nil
         return comps.url
+    }
+
+    /// True once the user has explicitly selected a local, remote, or cloud server (or env override is set).
+    var hasConfiguredServer: Bool {
+        if let envRaw = ProcessInfo.processInfo.environment["DIGBY_SERVER_URL"],
+           Self.normalizeOrigin(envRaw) != nil {
+            return true
+        }
+        if let stored = UserDefaults.standard.string(forKey: Self.defaultsKey),
+           Self.normalizeOrigin(stored) != nil {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: Self.onboardingDoneKey)
+    }
+
+    func markOnboardingCompleted() {
+        UserDefaults.standard.set(true, forKey: Self.onboardingDoneKey)
+    }
+
+    /// Persisted local self-host Docker Compose install directory (defaults to `~/digby`).
+    var localInstallDirectory: String {
+        get {
+            if let stored = UserDefaults.standard.string(forKey: Self.localDirDefaultsKey),
+               !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return stored
+            }
+            return FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("digby").path
+        }
+        set {
+            let clean = (newValue as NSString).expandingTildeInPath
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty {
+                UserDefaults.standard.set(clean, forKey: Self.localDirDefaultsKey)
+            }
+        }
     }
 
     /// The configured origin (`https://digby.ai` by default, or overridden via env / UserDefaults).
@@ -69,6 +126,11 @@ final class DigbyServerConfig {
 
     var host: String {
         (originURL.host ?? "digby.ai").lowercased()
+    }
+
+    var isLoopbackOrigin: Bool {
+        let h = host
+        return h == "localhost" || h == "127.0.0.1" || h == "::1"
     }
 
     var apiBaseString: String {
@@ -112,6 +174,7 @@ final class DigbyServerConfig {
         let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty {
             UserDefaults.standard.removeObject(forKey: Self.defaultsKey)
+            markOnboardingCompleted()
             return true
         }
         guard let normalized = Self.normalizeOrigin(trimmed) else {
@@ -123,6 +186,7 @@ final class DigbyServerConfig {
         } else {
             UserDefaults.standard.set(clean, forKey: Self.defaultsKey)
         }
+        markOnboardingCompleted()
         return true
     }
 }

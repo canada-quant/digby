@@ -162,12 +162,14 @@ PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" \
 check "creates macOS auto-update plist" "y" "$([ -f "$D6/launch-agents/ai.digby.update.plist" ] && echo y || echo n)"
 check "auto-update plist sets Hour=3" "y" "$(grep -q '<integer>3</integer>' "$D6/launch-agents/ai.digby.update.plist" && echo y || echo n)"
 check "auto-update plist uses neutral Label" "y" "$(grep -q '<string>ai.digby.update</string>' "$D6/launch-agents/ai.digby.update.plist" && echo y || echo n)"
+check "auto-update plist includes OrbStack and Rancher PATH" "y" "$(grep -q '\.orbstack/bin' "$D6/launch-agents/ai.digby.update.plist" && grep -q '\.rd/bin' "$D6/launch-agents/ai.digby.update.plist" && echo y || echo n)"
 
 PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" \
   DIGBY_LAUNCH_AGENTS_DIR="$D6/launch-agents" DIGBY_SKIP_SERVICE_RELOAD="1" DIGBY_SKIP_DOCKER_RELOAD="1" \
   sh "$D6/update.sh" --enable-deploy-button >/dev/null
 check "creates macOS WatchPaths plist" "y" "$(grep -q '<key>WatchPaths</key>' "$D6/launch-agents/ai.digby.deploy-watch.plist" && echo y || echo n)"
 check "WatchPaths plist uses neutral Label" "y" "$(grep -q '<string>ai.digby.deploy-watch</string>' "$D6/launch-agents/ai.digby.deploy-watch.plist" && echo y || echo n)"
+check "WatchPaths plist includes OrbStack and Rancher PATH" "y" "$(grep -q '\.orbstack/bin' "$D6/launch-agents/ai.digby.deploy-watch.plist" && grep -q '\.rd/bin' "$D6/launch-agents/ai.digby.deploy-watch.plist" && echo y || echo n)"
 check "sets DEPLOY_ENABLED=1 in .env" "y" "$(grep -qx 'DEPLOY_ENABLED=1' "$D6/.env" && echo y || echo n)"
 
 ST6="$(PATH="$D6/bin:$PATH" DIGBY_DIR="$D6" DIGBY_UPDATE_OS="Darwin" DIGBY_LAUNCH_AGENTS_DIR="$D6/launch-agents" sh "$D6/update.sh" --status)"

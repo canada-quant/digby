@@ -64,9 +64,10 @@ describe('IntegrationsTab — instance setup gates', () => {
     expect(TAB).toContain('data-testid="telegram-webhook-pending-copy"');
     expect(TAB).toContain("telegramFeature.configured && telegramFeature.state === 'partial'");
   });
-  it('self-host banner + the production desktop app hidden on a self-host', () => {
+  it('self-host banner + self-host Mac app download and digby://connect handoff', () => {
     expect(TAB).toContain('data-testid="instance-banner"');
     expect(TAB).toContain('data-testid="mac-app-selfhost"');
+    expect(TAB).toContain('digby://connect?server=');
   });
 });
 
