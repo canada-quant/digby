@@ -1072,6 +1072,13 @@ function parsePflagEnvArg(arg: string): { kind: 'env' | 'env-file'; inlineValue:
     return null;
   }
   if (!arg.startsWith('-') || arg === '-') return null;
+  // Podman / Go flag single-dash long spellings (`-env`, `-env=K=V`, `-env-file`, `-env-file=path`)
+  // must be checked before the single-character shorthand walk (`-e` would otherwise see `nv=...`).
+  const eq = arg.indexOf('=');
+  const singleLong = eq >= 0 ? arg.slice(0, eq) : arg;
+  const singleInline = eq >= 0 ? arg.slice(eq + 1) : null;
+  if (singleLong === '-env') return { kind: 'env', inlineValue: singleInline };
+  if (singleLong === '-env-file') return { kind: 'env-file', inlineValue: singleInline };
   for (let i = 1; i < arg.length; i++) {
     const ch = arg[i];
     if (DOCKER_RUN_BOOL_SHORTHANDS.has(ch)) continue;
@@ -1129,7 +1136,7 @@ export function detectEnvForwardCollisions(
 
     const eq = arg.indexOf('=');
     const flagOnly = eq >= 0 ? arg.slice(0, eq) : arg;
-    if (flagOnly === '--network' || flagOnly === '--net') {
+    if (flagOnly === '--network' || flagOnly === '--net' || flagOnly === '-network' || flagOnly === '-net') {
       hits.add(flagOnly);
       if (eq < 0) i++;
     }

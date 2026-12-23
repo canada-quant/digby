@@ -1339,3 +1339,50 @@ test('attachDialogAutoCapture captures and resolves alert/confirm/prompt/beforeu
   assert.strictEqual(handle.drain().length, 0);
   handle.detach();
 });
+
+test('network-level context.route SSRF guard blocks single-label compose redirects and async DNS-rebinding targets', async () => {
+  let installedHandler: ((route: any) => Promise<void>) | null = null;
+  class RoutedContext extends FakeContext {
+    async route(_pattern: string, handler: (route: any) => Promise<void>) {
+      installedHandler = handler;
+    }
+  }
+  class RoutedBrowser extends FakeBrowser {
+    override async newContext(_opts?: any) {
+      const ctx = new RoutedContext();
+      this.contexts.push(ctx);
+      return ctx as any;
+    }
+  }
+  const browser = new RoutedBrowser();
+  const rebindDns: DnsResolver = async (host) => {
+    if (host === 'rebind-v4.example') return [{ address: '10.0.0.5', family: 4 }];
+    if (host === 'rebind-v6.example') return [{ address: 'fd00:ec2::254', family: 6 }];
+    return [{ address: '93.184.216.34', family: 4 }];
+  };
+  const mgr = newMgr({
+    dnsResolver: rebindDns,
+    playwright: { chromium: { launch: async () => browser as any } } as unknown as PlaywrightModule,
+  });
+
+  const nav = await executeAction(mgr, { sessionId: 'ssrf-route', action: { name: 'navigate', url: 'https://public.example/' } });
+  assert.strictEqual(nav.ok, true);
+  assert.ok(installedHandler, 'context.route guard must be registered on non-meeting contexts');
+
+  const checkRoute = async (url: string): Promise<'aborted' | 'continued'> => {
+    let outcome: 'aborted' | 'continued' | null = null;
+    await installedHandler!({
+      request: () => ({ url: () => url }),
+      abort: async () => { outcome = 'aborted'; },
+      continue: async () => { outcome = 'continued'; },
+    });
+    return outcome!;
+  };
+
+  assert.strictEqual(await checkRoute('http://backend:4001/internal'), 'aborted');
+  assert.strictEqual(await checkRoute('http://custom-svc/secret'), 'aborted');
+  assert.strictEqual(await checkRoute('https://rebind-v4.example/hop'), 'aborted');
+  assert.strictEqual(await checkRoute('https://rebind-v6.example/hop'), 'aborted');
+  assert.strictEqual(await checkRoute('https://public.example/asset.js'), 'continued');
+  await mgr.closeAll();
+});

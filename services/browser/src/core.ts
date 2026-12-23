@@ -582,15 +582,20 @@ export class BrowserContextManager {
           if (typeof context.addInitScript === 'function') {
             await context.addInitScript(STEALTH_INIT_SCRIPT).catch(() => {});
           }
-          // Network-level SSRF guard on real Playwright contexts: stops
-          // redirects/subresources from reaching AWS IMDS or internal hosts
-          // (meetings run against loopback fixtures in tests, so skip meeting:*).
+          // Network-level SSRF guard on real Playwright contexts: enforces BOTH
+          // synchronous syntax/single-label/IP checks AND async DNS resolution
+          // on every redirect hop and subresource so DNS-rebinding or compose
+          // service redirects cannot reach IMDS, RFC1918, CGNAT, or internal
+          // hosts (meetings run against loopback fixtures in tests, so skip meeting:*).
           if (typeof context.route === 'function' && !key.startsWith('meeting:')) {
             await context.route('**/*', async (route) => {
               const reqUrl = route.request().url();
-              if (/^https?:\/\//i.test(reqUrl) && isBlockedBrowserUrl(reqUrl)) {
-                await route.abort('blockedbyclient').catch(() => {});
-                return;
+              if (/^https?:\/\//i.test(reqUrl)) {
+                const blocked = isBlockedBrowserUrl(reqUrl) ?? await this.checkBlockedUrlAsync(reqUrl);
+                if (blocked) {
+                  await route.abort('blockedbyclient').catch(() => {});
+                  return;
+                }
               }
               await route.continue().catch(() => {});
             }).catch(() => {});

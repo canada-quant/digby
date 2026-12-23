@@ -436,6 +436,19 @@ describe('detectEnvForwardCollisions — pflag & env-file egress bypass detectio
       collisions: ['--network'],
       blocked: true,
     });
+    // Podman single-dash long flags (-env=, -env-file, -network=)
+    expect(detectEnvForwardCollisions(['-env=HTTP_PROXY=http://bypass'], [])).toEqual({
+      collisions: ['HTTP_PROXY'],
+      blocked: true,
+    });
+    expect(detectEnvForwardCollisions(['-env-file=.env.prod'], [])).toEqual({
+      collisions: ['--env-file'],
+      blocked: true,
+    });
+    expect(detectEnvForwardCollisions(['-network=host'], [])).toEqual({
+      collisions: ['-network'],
+      blocked: true,
+    });
     // pflag stops flag parsing at `--`
     expect(detectEnvForwardCollisions(['-e', 'SAFE_VAR=1', '--', '--env-file', '.env', '-eSTRIPE_API_KEY=x'], ['STRIPE_API_KEY'])).toEqual({
       collisions: [],

@@ -150,3 +150,22 @@ test('assertSafeBrowserUrl verifies all resolved A/AAAA DNS records are public a
     (err: unknown) => err instanceof UnsafeBrowserUrlError && /no addresses/.test(err.reason),
   );
 });
+
+test('checkBrowserUrlSync blocks single-label Docker/K8s service names and compose hosts', () => {
+  for (const internalUrl of [
+    'http://backend:4001/api/health',
+    'http://frontend:3000/',
+    'http://caddy:8080/',
+    'http://relay:4002/',
+    'http://worker:4001/',
+    'http://migrate/',
+    'http://intranet/admin',
+    'https://custom-svc:8443/secret',
+  ]) {
+    const reason = checkBrowserUrlSync(internalUrl);
+    assert.ok(reason, `expected single-label host to be blocked: ${internalUrl}`);
+  }
+  assert.strictEqual(checkBrowserUrlSync('https://example.com/path'), null);
+  assert.strictEqual(checkBrowserUrlSync('https://[2606:2800:220:1:248:1893:25c8:1946]/'), null);
+  assert.strictEqual(checkBrowserUrlSync('https://93.184.216.34/'), null);
+});

@@ -26,6 +26,21 @@ export const INTERNAL_HOSTNAMES: ReadonlySet<string> = new Set([
   'metadata',
   'browser-service',
   'digby-browser-service',
+  'backend',
+  'frontend',
+  'caddy',
+  'relay',
+  'worker',
+  'migrate',
+  'digby-backend',
+  'digby-frontend',
+  'digby-worker',
+  'digby-relay',
+  'digby-caddy',
+  'digby-postgres',
+  'digby-redis',
+  'digby-stt',
+  'digby-mcp-gateway',
   'redis',
   'postgres',
   'mcp-connectors',
@@ -398,6 +413,13 @@ export function checkBrowserUrlSync(rawUrl: string): string | null {
     const v4Reason = isBlockedIpv4Octets(v4);
     if (v4Reason) return `blocked private or metadata IP (${v4Reason}): ${host}`;
     return null;
+  }
+
+  // Enforce the single-label non-IP rejection promised above: any bare host
+  // without a dot (e.g. Docker/K8s service names like `backend`, `worker`,
+  // `intranet`, `custom-svc`) is internal-only and must never be reached.
+  if (!bareHost.includes('.')) {
+    return `blocked single-label internal host: ${host}`;
   }
 
   return null;
