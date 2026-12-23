@@ -1,0 +1,135 @@
+name: macOS Self-Host Desktop App
+
+# Builds the universal macOS Digby Desktop + Zero-Terminal Self-Host Installer
+# app (apps/macos/ → Digby-SelfHost-macOS.dmg) on GitHub's native Apple Silicon
+# `macos-15` runner.
+#
+# Credential hygiene (scan-public-tree.sh leg C2):
+#   Uses ONLY GitHub's injected `secrets.GITHUB_TOKEN` (0 provisioned secrets).
+#   Produces an ad-hoc signed universal DMG for CI verification and GitHub
+#   Release attachment; operators with an Apple Developer ID certificate can
+#   additionally build and upload a Developer ID signed + Apple-notarized DMG
+#   via `cd apps/macos && TEAM_ID=<ID> VERSION=<X.Y.Z> STAGE_PUBLIC=0 ./build-app.sh`.
+
+on:
+  pull_request:
+    paths:
+      - 'apps/macos/**'
+      - 'agents/macos/**'
+      - '.github/workflows/macos-selfhost.yml'
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App version string to stamp into Info.plist (e.g. 1.3.3)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: macos-selfhost-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: macOS · build universal Digby.dmg
+    runs-on: macos-15
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve build version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INPUT_VERSION}" ]; then
+            V="${INPUT_VERSION}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            V="${GITHUB_REF#refs/tags/v}"
+          else
+            V="$(sed -n 's/^VERSION="${VERSION:-\([0-9.]*\)}"/\1/p' apps/macos/build-app.sh | head -1)"
+            V="${V:-1.3.3}"
+          fi
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "::error::Invalid version string: $V" >&2
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Building Digby macOS app version: $V"
+
+      - name: Build universal Digby.app and Digby-SelfHost-macOS.dmg
+        env:
+          CI: 'true'
+          SIGN_MODE: adhoc
+          STAGE_PUBLIC: '0'
+          VERSION: ${{ steps.ver.outputs.version }}
+          OUT_DMG: ${{ github.workspace }}/Digby-SelfHost-macOS.dmg
+        run: |
+          set -euo pipefail
+          bash -n apps/macos/build-app.sh
+          cd apps/macos
+          ./build-app.sh
+          cd "${{ github.workspace }}"
+          ls -lh Digby-SelfHost-macOS.dmg
+          shasum -a 256 Digby-SelfHost-macOS.dmg > Digby-SelfHost-macOS.dmg.sha256
+          cat Digby-SelfHost-macOS.dmg.sha256
+
+      - name: Verify mounted DMG bundle & Swift universal binary
+        run: |
+          set -euo pipefail
+          MNT="$(mktemp -d)"
+          hdiutil attach Digby-SelfHost-macOS.dmg -mountpoint "$MNT" -nobrowse -readonly
+          trap 'hdiutil detach "$MNT" -force >/dev/null 2>&1 || true; rmdir "$MNT" 2>/dev/null || true' EXIT
+          test -d "$MNT/Digby.app"
+          test -L "$MNT/Applications"
+          file "$MNT/Digby.app/Contents/MacOS/Digby"
+          codesign --verify --strict --verbose=2 "$MNT/Digby.app"
+          codesign -d --entitlements :- "$MNT/Digby.app" 2>/dev/null | grep -q "com.apple.security.device.audio-input"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Digby-SelfHost-macOS-${{ steps.ver.outputs.version }}
+          path: |
+            Digby-SelfHost-macOS.dmg
+            Digby-SelfHost-macOS.dmg.sha256
+          retention-days: 30
+
+  attach-release:
+    name: macOS · attach DMG to GitHub Release
+    needs: build-macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Digby-SelfHost-macOS-${{ needs.build-macos.outputs.version }}
+          path: release-assets
+
+      - name: Upload DMG to matching GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/Digby-SelfHost-macOS.dmg release-assets/Digby-SelfHost-macOS.dmg.sha256 --repo "${{ github.repository }}" --clobber
+          else
+            echo "Release $TAG does not exist yet — DMG remains attached as workflow artifact."
+          fi
