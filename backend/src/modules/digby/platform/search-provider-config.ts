@@ -959,8 +959,8 @@ async function saveWithProviders(input: SaveWebSearchConfigInput, by: string): P
   }
 
   // Pre-CHAT-6 Bright Data fields in the same body ride the unchanged path.
-  if (input.apiKey !== undefined || input.zone !== undefined || input.serpZone !== undefined || input.enabled !== undefined || input.clear !== undefined) {
-    await saveBrightDataConfig({ apiKey: input.apiKey, zone: input.zone, serpZone: input.serpZone, enabled: input.enabled, clear: input.clear }, by);
+  if (input.apiKey !== undefined || input.zone !== undefined || input.serpZone !== undefined || input.browserZone !== undefined || input.enabled !== undefined || input.clear !== undefined) {
+    await saveBrightDataConfig({ apiKey: input.apiKey, zone: input.zone, serpZone: input.serpZone, browserZone: input.browserZone, enabled: input.enabled, clear: input.clear }, by);
   }
 
   if (nextActive && nextActive !== currentActive) {

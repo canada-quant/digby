@@ -139,7 +139,11 @@ Digby never hard-wires a model to a feature. Every inference call in the platfor
 
 Full operator guide — LAN access, TLS, integrations, backups, auto-updates, branding, and every switch: **[`docs/SELF_HOST.md`](docs/SELF_HOST.md)**.
 
-### A. Digby Lite (one container, one volume — quickest start)
+### A. macOS Desktop App & Guided Installer (zero terminal)
+
+Download the universal (`arm64` + `x86_64`) **`Digby-SelfHost-macOS.dmg`** from **[GitHub Releases](https://github.com/canada-quant/digby/releases/latest)**, drag **Digby** to Applications, and open it. The guided macOS installer sets up your local self-hosted stack, enables 1-click updates in **Admin → Framework**, and walks you straight into the interactive **`/setup` Setup Wizard** — no terminal required.
+
+### B. Digby Lite (one container, one volume — quickest Docker start)
 
 Runs backend, web UI, embedded PostgreSQL, and an in-process store (no Redis, no `.env`, auto-generated secrets on first boot, ~300 MB idle):
 
@@ -151,16 +155,16 @@ docker run -d --name digby --restart unless-stopped --stop-timeout 60 \
 
 Open **http://localhost:8080/login?signup=true** and create your account — on localhost the first account automatically becomes Administrator and launches the interactive **`/setup` Setup Wizard** to connect Ollama, LM Studio, vLLM, or any API key in your browser. See [`docs/DIGBY_LITE.md`](docs/DIGBY_LITE.md) (or run `docker compose -f docker-compose.lite.yml up -d`).
 
-### B. Full Stack Guided Installer (recommended, no git clone)
+### C. Full Stack Guided Installer (macOS & Linux, no git clone)
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/canada-quant/digby/main/scripts/selfhost/install.sh
 sh install.sh
 ```
 
-The guided installer generates unique local session/database secrets in `.env` (`chmod 600`, never overwriting an existing `.env`), asks two quick questions (localhost vs. LAN/domain and your admin email), pulls the multi-arch (`amd64` + `arm64`) images, and starts the stack automatically. Open **http://localhost:8080/login?signup=true** and the interactive **`/setup` Setup Wizard** opens right after signup. Pin a release with `DIGBY_IMAGE_TAG=<version> sh install.sh` (or pass `--non-interactive` in CI).
+The guided installer generates unique local session/database secrets in `.env` (`chmod 600`, never overwriting an existing `.env`), asks two quick questions (localhost vs. LAN/domain and your admin email), pulls the multi-arch (`amd64` + `arm64`) images, enables **1-click updates in Admin → Framework** and optional automatic nightly updates out of the box, and starts the stack automatically. Open **http://localhost:8080/login?signup=true** and the interactive **`/setup` Setup Wizard** opens right after signup. Pin a release with `DIGBY_IMAGE_TAG=<version> sh install.sh` (or pass `--non-interactive` in CI).
 
-### C. Full Stack from Source
+### D. Full Stack from Source
 
 Prerequisites: Docker with the Compose v2 plugin.
 
@@ -174,7 +178,7 @@ docker compose -f docker-compose.selfhost.yml up -d --build
 
 Database schema migrations run automatically through the one-shot `migrate` service before `backend`, `worker`, and `relay` start. If you did not set `SELFHOST_ADMIN_EMAIL` in `.env`, Digby prints a one-time **Setup code** in `docker logs digby-backend` — paste it at **`/setup`** after signing up to claim Administrator and launch the Setup Wizard without restarting. Optional bundled local CPU speech-to-text (Parakeet, ~3–4 GB RAM) can be added anytime with `STT_BASE_URL=http://stt:5092/v1 docker compose -f docker-compose.selfhost.yml --profile stt up -d`.
 
-### D. Kubernetes & Air-Gapped Deployments
+### E. Kubernetes & Air-Gapped Deployments
 
 - **Helm chart (Kubernetes, air-gap-ready by default):** [`charts/digby/`](charts/digby/)
 - **Offline / air-gapped Compose bundle:** [`docker-compose.airgap.yml`](docker-compose.airgap.yml) and [`scripts/airgap/README.md`](scripts/airgap/README.md)

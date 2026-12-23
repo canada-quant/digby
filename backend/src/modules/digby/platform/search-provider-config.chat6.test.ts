@@ -202,6 +202,17 @@ describe('3. selection', () => {
     expect(tx).not.toHaveBeenCalled();
   });
 
+  it('browserZone rides the Bright Data path when the same save also selects a provider (browserZone-only + provider must not be silently dropped)', async () => {
+    table.findUnique.mockResolvedValue(row('brightdata', { browserZone: null }));
+    table.findMany.mockResolvedValue([]);
+    table.update.mockResolvedValue({});
+    await saveWebSearchConfig({ browserZone: 'scraping_browser1', activeProvider: 'brightdata' }, 'admin@x');
+    expect(table.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { provider: 'brightdata' },
+      data: expect.objectContaining({ browserZone: 'scraping_browser1' }),
+    }));
+  });
+
   it('selecting brightdata deactivates every alt row (back to the default)', async () => {
     table.findMany.mockResolvedValue([row('searxng', { active: true })]);
     await saveWebSearchConfig({ activeProvider: 'brightdata' }, 'a');

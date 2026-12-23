@@ -9,6 +9,7 @@ import prisma from '../../config/database';
 // digby-controller.<area>.ts files (pure moves; see the mixin call after the class). This file stays the public
 // entry: the default export is still `new DigbyController()` and the helpers it exported are re-exported here.
 export { getClientIp, quotaClientIp } from './digby-controller.shared';
+export { stripChatInlineImageData } from './digby-controller.chat';
 import { CrossModelChatHandlers } from './digby-controller.chat';
 import { CrossModelChatRunHandlers } from './digby-controller.chat-run';
 import { CrossModelStreamQueryHandlers } from './digby-controller.stream-query';

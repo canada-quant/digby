@@ -1704,6 +1704,29 @@
           }
         },
         "description": "Anonymous-capable: a Bearer JWT, cm_access cookie, or ?token= is honored when present but not required (handlers may still self-check → 401)."
+      },
+      "post": {
+        "summary": "Profile interview chat with Digby (POST SSE, no URL length limit)",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/upload": {
@@ -7518,6 +7541,54 @@
         }
       }
     },
+    "/api/digby/profile/history": {
+      "get": {
+        "summary": "Get the caller's saved profile interview transcript",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      },
+      "delete": {
+        "summary": "Clear profile history",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
     "/api/digby/chats": {
       "post": {
         "summary": "Create a new Digby chat",
@@ -8539,6 +8610,56 @@
         "parameters": [
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/chats/{id}/messages/{messageId}/image/{partIndex}": {
+      "get": {
+        "summary": "Lazy binary for an inline-base64 transcript image part stripped by getChat.",
+        "tags": [
+          "digby"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "partIndex",
             "in": "path",
             "required": true,
             "schema": {

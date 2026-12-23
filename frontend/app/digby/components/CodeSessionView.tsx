@@ -125,7 +125,6 @@ import { useHandsFree } from './use-hands-free';
 import { useGhostSpeech } from './use-ghost-speech';
 import { GHOST_MIC_TOOLTIP } from '@/lib/ghost-mode';
 import HandsFreeToggle from './HandsFreeToggle';
-import { RealtimeVoiceControl } from './RealtimeVoiceOverlay';
 import type { CodingChrome } from './FloatingChrome';
 import { reasoningVisible } from '@/lib/reasoning-visibility';
 import { replayedRunStart } from '@/lib/run-clock';
@@ -3991,6 +3990,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             Island itself), so the transcript starts right under it. */}
         {header}
         <div className="relative flex-1 min-h-0 flex flex-col">
+          {/* Top fade scrim mirroring the bottom composer gradient so scrolled
+              transcript lines dissolve softly underneath the header instead of
+              hard-cutting off (right-4 leaves the 16px scrollbar lane clear). */}
+          <div
+            aria-hidden="true"
+            data-transcript-top-fade
+            className="pointer-events-none absolute top-0 left-0 right-4 z-10 h-10 bg-gradient-to-b from-background via-background/85 to-transparent"
+          />
           <div
             ref={scrollRef}
             onScroll={onTranscriptScroll}
@@ -4002,7 +4009,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             tabIndex={0}
             aria-label="Chat transcript"
             className="flex-1 overflow-y-auto overflow-x-hidden scrollbar-stable scrollbar-lg px-4 sm:px-6 pb-16 [overflow-anchor:none]"
-            style={{ paddingTop: '12px' }}
+            style={{ paddingTop: '24px' }}
           >
           {/* Inner content wrapper — observed by the pin ResizeObserver so async
               growth (markdown/highlight/images) keeps the view glued while
@@ -5064,18 +5071,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             // No depth control in the composer (roster 2026-10-06 B-3: the plain picker slot is gone — Digby picks
             // depth and models per message); coding sessions keep permission mode in the ⋯ menu. The mic stays.
             rightActions={(<>
-              {/* CHAT-7 hands-free voice — renders only where it can work
-                  (signed-in plain chat, a browser with mic + Web Audio, never
-                  the desktop shell). While it is on, push-to-talk waits. */}
+              {/* SOTA 2-button voice layout (Voice Mode waveform + Dictate mic,
+                  matching Home screen parity — no redundant 3rd phone button). */}
               <HandsFreeToggle handsFree={handsFree} />
-              {/* SOTA Phase 4C full-duplex WebSocket live voice with barge-in */}
-              <RealtimeVoiceControl
-                available={Boolean(plain && !plain.guest && !isKid && voice.voiceInputSupported)}
-                chatId={chatId}
-                ghost={Boolean(plain?.ghost)}
-                disabled={handsFree.active || voice.isRecording}
-                onTranscriptSettled={() => { if (chatId) void reloadPlain(chatId); }}
-              />
               {/* Mic — voice input (0c256c3a): same shared hook as plain chat.
                   Rendered in the desktop shell too (2026-10-20: one UI for
                   chats and coding sessions; the tap goes to the native

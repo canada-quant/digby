@@ -1443,6 +1443,13 @@ export const worktreeApi = {
 
 // ── Profile API ───────────────────────────────────────────────────────────────
 
+export interface ProfileInterviewHistoryData {
+  mode: 'setup' | 'continuation';
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  profileComplete: boolean;
+  updatedAt: string | null;
+}
+
 export const profileApi = {
   consolidate: async (): Promise<{ facts: Record<string, string>; consolidated: number; message: string }> => {
     const response = await apiClient.post('/digby/memory/consolidate');
@@ -1451,6 +1458,19 @@ export const profileApi = {
       consolidated: response.data.data?.consolidated || 0,
       message: response.data.message || '',
     };
+  },
+  getHistory: async (): Promise<ProfileInterviewHistoryData> => {
+    const response = await apiClient.get('/digby/profile/history');
+    const data = response.data?.data;
+    return {
+      mode: data?.mode === 'continuation' ? 'continuation' : 'setup',
+      messages: Array.isArray(data?.messages) ? data.messages : [],
+      profileComplete: Boolean(data?.profileComplete),
+      updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : null,
+    };
+  },
+  clearHistory: async (): Promise<void> => {
+    await apiClient.delete('/digby/profile/history');
   },
 };
 

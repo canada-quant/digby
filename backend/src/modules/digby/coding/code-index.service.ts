@@ -410,10 +410,12 @@ function cacheStateView(projectId: string, view: CodeIndexStateView | null): voi
 // process (warn rows land in app_error_logs), debug after — the index_swept
 // row of every pass carries the count.
 const listingErrorWarned = new Set<string>();
+const staleBaseWarned = new Set<string>();
 /** Tests: forget every cached freshness view and the per-process warn dedupe. */
 export function resetCodeIndexStateCache(): void {
   stateViewCache.clear();
   listingErrorWarned.clear();
+  staleBaseWarned.clear();
 }
 
 /**
@@ -575,7 +577,14 @@ export async function syncCodeIndex(projectId: string, repoRoot: string, opts?: 
       stale = await decideStaleBase(repoRoot, { baseBranch: opts?.baseBranch });
       if (!stale.allowed) {
         const ageDays = stale.baseAgeMs != null && Number.isFinite(stale.baseAgeMs) ? ` (base ${Math.round(stale.baseAgeMs / 86_400_000)}d old)` : '';
-        logger.warn(`code-index: project ${projectId} sync REFUSED — ${stale.reason}${ageDays}${stale.baseBranch ? `, base ${stale.baseBranch}@${stale.baseSha?.slice(0, 7)}` : ''}; index rows untouched (CODE_INDEX_STALE_BASE_GUARD_DISABLED=1 restores the old behaviour)`);
+        const warnKey = `${projectId}:${stale.reason ?? ''}:${stale.mergeBaseSha ?? stale.baseSha ?? ''}`;
+        if (!staleBaseWarned.has(warnKey)) {
+          if (staleBaseWarned.size >= STATE_VIEW_CACHE_MAX) staleBaseWarned.clear();
+          staleBaseWarned.add(warnKey);
+          logger.warn(`code-index: project ${projectId} sync REFUSED — ${stale.reason}${ageDays}${stale.baseBranch ? `, base ${stale.baseBranch}@${stale.baseSha?.slice(0, 7)}` : ''}; index rows untouched (CODE_INDEX_STALE_BASE_GUARD_DISABLED=1 restores the old behaviour)`);
+        } else {
+          logger.debug(`code-index: project ${projectId} sync REFUSED — ${stale.reason}${ageDays}${stale.baseBranch ? `, base ${stale.baseBranch}@${stale.baseSha?.slice(0, 7)}` : ''}; index rows untouched (already warned)`);
+        }
         // Record the refusal on the freshness view: the index is FROZEN at an
         // older tree, and a search answer must not read lastSyncAt as fresh.
         const refusedState: CodeIndexState = {

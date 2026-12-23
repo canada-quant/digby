@@ -159,6 +159,35 @@ export async function resolveInstanceByToken(token: string): Promise<{
   }
 }
 
+const PRESENCE_READ_TIMEOUT_MS = 2_000;
+
+/**
+ * Bound Redis presence lookups on GET /instances so a Redis reconnect / offline
+ * queue never stalls the HTTP worker for minutes. Mock-safe: Jest Redis stubs
+ * omit `isReady`/`isOpen` and pass straight through.
+ */
+async function readInstancePresenceSafe(instanceId: string): Promise<boolean> {
+  const client = redisClient as any;
+  if ((typeof client?.isReady === 'boolean' && !client.isReady) || client?.isOpen === false) {
+    return false;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const val = await Promise.race([
+      Promise.resolve(redisClient.get(`${PRESENCE_KEY_PREFIX}${instanceId}`)).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), PRESENCE_READ_TIMEOUT_MS);
+        if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
+      }),
+    ]);
+    return !!val;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /** Owner-scoped list for the admin UI — NEVER carries tokenHash. Revoked
  *  rows are excluded by default (they're history); `includeRevoked` opts in. */
 export async function listInstances(
@@ -176,7 +205,7 @@ export async function listInstances(
     name: r.name,
     protocolVersion: r.protocolVersion,
     status: r.status,
-    online: !!(await redisClient.get(`${PRESENCE_KEY_PREFIX}${r.id}`).catch(() => null)),
+    online: await readInstancePresenceSafe(r.id),
     lastSeenAt: r.lastSeenAt,
     createdAt: r.createdAt,
     revokedAt: r.revokedAt,
