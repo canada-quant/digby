@@ -152,7 +152,9 @@ export type ContinuationReason =
   /** build 2026-10-08 A1 (owner-answer-first.ts): an OWNER turn on a supervisor chat was answered at the soft deadline; the rest is the follow-through. Since 2026-11-23 also a plain-chat turn answered at its time limit (foreground-budget.ts). */
   | 'answer_first_split'
   /** 2026-11-23 (foreground-budget.ts): a research turn answered with a quick take; this ONE round is the council, in the background. */
-  | 'research_handoff';
+  | 'research_handoff'
+  /** A handed-off background tool call finished AFTER the run that started it had ended and its late [BACKGROUND TOOL RESULT] row landed unanswered (late-tool-result-wake.ts). ONE bounded round delivers the user-facing answer. */
+  | 'late_tool_result';
 export type WaitingReason = 'clarifying_question' | 'credentials' | 'ambiguous_target';
 
 export type RunEndVerdict =
@@ -374,6 +376,7 @@ const reasonText: Record<ContinuationReason, string> = {
   unfinished_plan: 'the turn ended with plan steps still open',
   answer_first_split: 'the harness answered the owner first at the answer deadline and moved the remaining work to this follow-through',
   research_handoff: 'the user got a quick take and this run is the full research',
+  late_tool_result: 'a background tool call finished after the run that started it had ended and its result is in this chat',
 };
 
 /** The full question a research round carries (the stash keeps the ≤ 600-char head for marker recovery). */
@@ -448,6 +451,17 @@ export function continuationPrompt(input: ContinuationPromptInput): string {
   const stashFields = input.stash
     ? ` task=${input.stash.taskId} of=${input.stash.ofMessageId} reason=${input.stash.reason} since=${input.stash.startedAt}${input.stash.askMessageId ? ` ask=${input.stash.askMessageId}` : ''}${input.stash.answerFirst ? ` af=${Math.max(0, Math.floor(Number(input.stash.answerFirst.resumes) || 0))}` : ''}`
     : '';
+  if (input.reason === 'late_tool_result') {
+    return [
+      `${CONTINUATION_PROMPT_PREFIX} r${input.round}/${input.maxRounds}${stashFields}] — not typed by the user. This is the LATE-RESULT FOLLOW-UP for a background tool call that finished AFTER the run that started it had ended and AFTER the reply that told the user its result would be posted here. Its result row is now in this chat's transcript. Read it (get_chat_messages if needed) and deliver the user-facing answer it enables NOW — LEAD with the outcome the user asked for. If an earlier automatic reply said the call was still running or had not posted its result yet, correct that plainly: the result is in hand now. Do not re-run the background call unless its result says it failed; do not offer next steps. Nobody is on this turn: the user will NOT answer a question. If something genuinely requires information only the user can give, state the one precise thing needed after everything you could establish.`,
+      ask ? `Original ask: "${ask}"` : '',
+      ask ? continuationReplyLanguageLine(ask) : '',
+      tail ? `The promise that was posted: "${tail}"` : '',
+      String(input.extraNote ?? '').trim(),
+      CONTINUATION_AUTHORITY_BOUNDARY_LINE,
+      CONTINUATION_VOICE_LINE,
+    ].filter(Boolean).join('\n\n');
+  }
   if (input.reason === 'research_handoff') {
     // 2026-11-23 (foreground-budget.ts): the BACKGROUND RESEARCH round. Same marker (the cap regex, the stash
     // recovery and the "Original ask" line all read it), but the body is the research brief, never "your previous
@@ -547,6 +561,17 @@ export function isContinuationPrompt(prompt: string): boolean {
  * condition so the gate is pinned by unit tests; semantics byte-identical.
  * Pinned in turn-continuation.test.ts + message-queue.schedule-drain.3405e332.test.ts.
  */
+/**
+ * Whether a run carries USER PRESENCE for a turn-continuation round. A
+ * plain-chat continuation finishes a human ask the user is waiting on in this
+ * chat — presence-sensitive tools keep the user's device context instead of
+ * treating the machine row as an unattended schedule wake. Supervisor chats
+ * never qualify. Pure.
+ */
+export function userAttendedContinuationFor(args: { continuation?: unknown } | null | undefined, isSupervisorChat: boolean): boolean {
+  return !isSupervisorChat && !!args?.continuation;
+}
+
 export function drainedRowRunsAsMachineWake(input: { originKind?: string | null; pendingSource: string; continuation: unknown }): boolean {
   const kind = input.originKind ?? input.pendingSource;
   return kind === 'webhook' || (kind === 'schedule' && !input.continuation);

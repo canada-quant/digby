@@ -4920,7 +4920,7 @@ export default function DigbyPage() {
                   <input ref={fileInputRef} type="file" multiple
                     aria-hidden="true" tabIndex={-1}
                     className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
-                    accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.xls,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-excel,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
+                    accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.xls,.accdb,.mdb,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-excel,application/msaccess,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
                     onChange={handleFileSelect} />
                 )}
                 topContent={

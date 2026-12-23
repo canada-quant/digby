@@ -882,6 +882,14 @@ export interface AgentRunInput {
    */
   machineTriggered?: boolean;
   /**
+   * TRUE on a plain-chat turn-continuation of a human ask. The round runs as a
+   * machine row (`triggerKind: 'machine'`) while the user is actively waiting
+   * in the chat: presence-sensitive tools (browser_task desktop sidebar routing,
+   * attended budget, interactive sign-in flow; computer_task owner-presence
+   * gate) keep the user's device context rather than downgrading to hosted.
+   */
+  userAttendedContinuation?: boolean;
+  /**
    * Decision-gate cost stamp (E5, 2026-09-25): the `meta.id` of the shadow
    * decision that gated THIS run's existence (RunInput.decision — wake_triage /
    * delta_material), threaded by run-executor so the run's run_spend row
@@ -2808,6 +2816,7 @@ async function agentLoopBody(
   // a bare { getOrExecute } object.)
   toolCache.setRunContext?.({
     machineTriggered: input.machineTriggered === true,
+    ...(input.userAttendedContinuation === true ? { userAttendedContinuation: true } : {}),
     lane: `${opts.role ? `${opts.role} worker` : (profile.kind === 'coding' ? 'coding session' : 'chat')} ${input.sessionId}`,
     // SUP-1 (saved logins in browser_task): the SAME machine-run test the approval rules use, plus a delegate of an unattended parent.
     unattended: isMachineRun({ userTurnAt: input.userTurnAt, machineTriggered: input.machineTriggered }) || input.workerUnattended === true,
@@ -3314,7 +3323,15 @@ async function agentLoopBody(
         void postBackgroundReportMessage(runChatId, formatOwedToolResults([{ ...done, settled: true }]), {
           kind: 'background_tool_result', origin: 'background_tool', correlationId: done.correlationId, tool: done.tool, runId: input.runId ?? null, late: true,
         }).then((ok) => {
-          if (ok) return;
+          if (ok) {
+            // Arm ONE bounded synthesis round on a plain chat so the user gets
+            // a real answer after the late result row lands (and any earlier
+            // "still running" auto-reply is corrected). Fire-and-forget.
+            void import('../chat-agent/late-tool-result-wake')
+              .then((m) => m.notifyLateBackgroundToolResult({ chatId: runChatId, correlationId: done.correlationId, tool: done.tool }))
+              .catch(() => { /* a wake failure must never break the settle path */ });
+            return;
+          }
           agentWarn(`coding agent [${agentLabel}]: failed to post late background result ${done.tool} ${done.correlationId} to chat ${runChatId}`);
           try {
             recordLoopMetric({
@@ -3536,6 +3553,7 @@ async function agentLoopBody(
     // sending run threaded a userTurnAt. Conditional spread: user runs and
     // worker contexts (machineTriggered undefined) keep their exact shape.
     ...(input.machineTriggered === true ? { machineTriggered: true } : {}),
+    ...(input.userAttendedContinuation === true ? { userAttendedContinuation: true } : {}),
     // audit 2026-10-06 T4-5: an owner-DISPATCH run (user-classified, unattended)
     // rides the tool ctx so schedule provenance stamps its arms 'machine'.
     ...(input.ownerDispatch === true ? { ownerDispatch: true } : {}),

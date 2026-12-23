@@ -162,6 +162,7 @@ import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendi
 import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
   planUnfinishedCount, planTouchedSince, receiptCounts, turnContinuationDisabled, continuationMaxRounds,
+  userAttendedContinuationFor,
   closingText, CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE, CONTINUATION_LINE, CONTINUATION_CAP_LINE,
   CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, type ContinuationRun,
   type RunEndVerdict,
@@ -3878,6 +3879,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // → claimChatLiveRun) — machine wakes/schedule/hook/agent/webhook runs may
     // not finalize with zero executed tool calls; user turns are never gated.
     machineTriggered: args.machineWake === true || machineOriginRun(args),
+    // Plain-chat turn-continuations finish a human ask the user is waiting on
+    // in this chat — preserve user presence for browser_task/computer_task so
+    // the signed-in native desktop sidebar browser isn't downgraded to hosted.
+    ...(userAttendedContinuationFor(args, isSupervisorChat) ? { userAttendedContinuation: true } : {}),
     // Owner-dispatch (2026-10-01): user-classified but UNATTENDED — keys the
     // long transient-backoff table in the agent loop (unattendedRun), nothing else.
     ...(args.machineWake !== true && isOwnerDispatchRun({ origin: args.messageOrigin, ownerDispatch: args.ownerDispatch, userTurnAt: args.userTurnAt }) ? { ownerDispatch: true } : {}),

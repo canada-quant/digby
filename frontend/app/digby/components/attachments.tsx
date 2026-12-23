@@ -101,6 +101,10 @@ const EXT_MIME_MAP: Record<string, string> = {
   'svelte': 'text/plain',
   'docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  // Microsoft Access databases: browsers rarely map these — the backend
+  // accepts .accdb/.mdb as binary documents.
+  'accdb': 'application/msaccess', 'mdb': 'application/msaccess',
   // Audio (ticket 6c050917): several browsers report file.type = '' for
   // audio — the extension then decides the mime the backend stages.
   'wav': 'audio/wav', 'mp3': 'audio/mpeg', 'm4a': 'audio/mp4',
