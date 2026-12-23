@@ -45,7 +45,7 @@ import {
   claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun,
   requestChatRunStop, takeChatRunStopRequest,
   isChatBusy, isChatBusyLocally, isChatBusyStrict, getBusyChatIds, hasRemoteChatRun,
-  getMachineLockedChatIds,
+  getMachineLockedChatIds, getMachineLockedRuns, parseLiveRunClaimedAtMs,
 } from './chat-busy';
 import { startLiveRun, endLiveRun } from '../coding/live-runs';
 
@@ -130,6 +130,55 @@ describe('getMachineLockedChatIds — batched machine-lock read (zombie-run stop
   it('empty input skips Redis entirely', async () => {
     await expect(getMachineLockedChatIds([])).resolves.toEqual(new Set());
     expect(mockRedis.mGet).not.toHaveBeenCalled();
+  });
+});
+
+describe("ticket 1b00fbc5 — the live-run value carries the lock's own claim time (zombie silence anchor)", () => {
+  it('claimChatLiveRun embeds the claim epoch-ms before the :machine marker; user claims carry it unmarked', async () => {
+    const before = Date.now();
+    await claimChatLiveRun('c-m', { machineTriggered: true });
+    await claimChatLiveRun('c-u');
+    const mv = redisStore.get('cm:liverun:c-m')!;
+    const uv = redisStore.get('cm:liverun:c-u')!;
+    expect(mv).toMatch(/^\d+:\d{13}:machine$/);
+    expect(uv).toMatch(/^\d+:\d{13}$/);
+    const ms = parseLiveRunClaimedAtMs(mv);
+    expect(ms).toBeGreaterThanOrEqual(before);
+    expect(ms).toBeLessThanOrEqual(Date.now());
+    expect(parseLiveRunClaimedAtMs(uv)).toBeGreaterThanOrEqual(before);
+  });
+
+  it('parseLiveRunClaimedAtMs is tolerant: legacy values (no claim time) and junk answer undefined', () => {
+    expect(parseLiveRunClaimedAtMs('4242:machine')).toBeUndefined();
+    expect(parseLiveRunClaimedAtMs('4242:0123456789abcdef:machine')).toBeUndefined(); // nonce form without a claim time
+    expect(parseLiveRunClaimedAtMs('1:user')).toBeUndefined();
+    expect(parseLiveRunClaimedAtMs('4242')).toBeUndefined();
+    expect(parseLiveRunClaimedAtMs(null)).toBeUndefined();
+    expect(parseLiveRunClaimedAtMs('4242:1798035000000')).toBe(1798035000000);
+    expect(parseLiveRunClaimedAtMs('4242:0123456789abcdef:1798035000000:machine')).toBe(1798035000000);
+  });
+
+  it('getMachineLockedRuns returns each machine-locked chat with its OWN claim time (legacy → undefined), ONE MGET', async () => {
+    await claimChatLiveRun('c-machine', { machineTriggered: true });
+    await claimChatLiveRun('c-user');
+    redisStore.set('cm:liverun:c-legacy', '4242:machine'); // legacy value → no claim time
+    const runs = await getMachineLockedRuns(['c-machine', 'c-user', 'c-legacy', 'c-idle']);
+    expect([...runs.keys()]).toEqual(['c-machine', 'c-legacy']);
+    expect(runs.get('c-machine')!.claimedAtMs).toBeGreaterThan(0);
+    expect(runs.get('c-legacy')!.claimedAtMs).toBeUndefined();
+    expect(mockRedis.mGet).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshChatLiveRun preserves the claim's own start time (the heartbeat must not re-stamp the anchor)", async () => {
+    await claimChatLiveRun('c-ref', { machineTriggered: true });
+    const before = redisStore.get('cm:liverun:c-ref')!;
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 30_000);
+    try {
+      await refreshChatLiveRun('c-ref', true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    expect(redisStore.get('cm:liverun:c-ref')).toBe(before);
   });
 });
 

@@ -71,7 +71,8 @@ const mockPrisma: any = {
   // Supervisor OFF switch (owner 2026-09-26): null = no row = ON.
   systemSetting: { findUnique: jest.fn(async () => null) },
   // wake-cadence-5: a project lane's wake receipts (the report-up classifier).
-  runToolReceipt: { findMany: jest.fn(async () => []) },
+  // findFirst: the zombie sweep's tool-receipt activity anchor (ticket 1b00fbc5).
+  runToolReceipt: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
@@ -2025,6 +2026,7 @@ describe('zombie machine-run stop (live incident 2026-09-10)', () => {
     mockRedis.del.mockImplementation(async (k: string) => { delete plain[String(k)]; return 1; });
     mockRedis.mGet.mockImplementation(async (keys: string[]) => keys.map((k) => liveValues[String(k)] ?? null));
     mockPrisma.runJournalEntry = { findFirst: jest.fn(async () => null) };
+    mockPrisma.runToolReceipt.findFirst.mockResolvedValue(null); // ticket 1b00fbc5: no receipt activity by default
     mockPrisma.chatSchedule = { findMany: jest.fn(async () => []) }; // no cadences → the 3h fallback governs
     // The zombie chat IS the supervisor chat — the incident's exact shape.
     mockPrisma.crossModelChat.findMany.mockImplementation(async (args: any) =>
@@ -2065,6 +2067,36 @@ describe('zombie machine-run stop (live incident 2026-09-10)', () => {
   it('fresh JOURNAL activity alone also keeps the lane untouched (either activity source counts)', async () => {
     liveValues[`cm:liverun:${SUP}`] = '4242:machine';
     mockPrisma.runJournalEntry.findFirst.mockResolvedValue({ createdAt: new Date(NOW.getTime() - 20 * 60_000) });
+    await runAttentionWatchdogOnce({ now: NOW });
+    expect(stopFlagSets()).toHaveLength(0);
+    expect(zombieStrikes()).toHaveLength(0);
+  });
+
+  // ── ticket 1b00fbc5 (live false positive, 2026-12-23): a supervisor chat was
+  //    legitimately idle 991m (spend-cap skips); a brand-new machine run claimed
+  //    the lock and was killed 4.5 min later as a "991m zombie" because the
+  //    clock read the PRIOR note's timestamp. The CURRENT lock's own claim time
+  //    (embedded in the lock value) anchors the clock. ──
+  it("ticket 1b00fbc5: a FRESH machine run after a >360m idle gap is NOT a zombie — the lock's own claim time anchors the silence clock", async () => {
+    const claimedAtMs = NOW.getTime() - 4.5 * 60_000; // the live run is ~4.5 min old
+    liveValues[`cm:liverun:${SUP}`] = `4242:${claimedAtMs}:machine`;
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([machineNote(SUP, 991)]); // the PRIOR run's note, 991m ago
+    await runAttentionWatchdogOnce({ now: NOW });
+    expect(stopFlagSets()).toHaveLength(0);
+    expect(zombieStrikes()).toHaveLength(0);
+    expect(plain[NX_KEY]).toBeUndefined();
+  });
+
+  it('ticket 1b00fbc5: a lock genuinely held past the floor with only old notes still STOPS (the claim anchor only raises a stale clock)', async () => {
+    liveValues[`cm:liverun:${SUP}`] = `4242:${NOW.getTime() - 600 * 60_000}:machine`;
+    await runAttentionWatchdogOnce({ now: NOW });
+    expect(stopFlagSets()).toHaveLength(1);
+    expect(zombieStrikes()).toHaveLength(1);
+  });
+
+  it('ticket 1b00fbc5: a recent tool receipt is activity too — a long-held lock still executing tools is not zombie-silent', async () => {
+    liveValues[`cm:liverun:${SUP}`] = '4242:machine';
+    mockPrisma.runToolReceipt.findFirst.mockResolvedValue({ createdAt: new Date(NOW.getTime() - 2 * 60_000) });
     await runAttentionWatchdogOnce({ now: NOW });
     expect(stopFlagSets()).toHaveLength(0);
     expect(zombieStrikes()).toHaveLength(0);

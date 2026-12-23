@@ -47,14 +47,50 @@ const STOP_KEY = (chatId: string) => `cm:liverun:stop:${chatId}`;
  * Machine-origin marker on the liveness value (owner incident 2026-09-04,
  * supervisor chat c0e22e36): a user-typed message must be able to PREEMPT a
  * replayable machine run, which requires every busy surface to know WHO
- * triggered the active run — cross-process. The claim value carries it:
- * `<pid>` for user-triggered runs, `<pid>:machine` for machine-triggered ones
- * (machineWake / schedule / hook / agent / webhook origins). Readers that only
- * test existence (hasRemoteChatRun, getBusyChatIds) are unaffected — the value
- * stays a non-empty string either way.
+ * triggered the active run — cross-process. The claim value carries that AND
+ * the claim's own start time (ticket 1b00fbc5): `<pid>:<claimedAtMs>` for
+ * user-triggered runs, `<pid>:<claimedAtMs>:machine` for machine-triggered
+ * ones (machineWake / schedule / hook / agent / webhook origins). Readers that
+ * only test existence (hasRemoteChatRun, getBusyChatIds) or `.endsWith(':machine')`
+ * are unaffected — the value stays a non-empty string either way. `claimedAtMs`
+ * is what the attention-watchdog zombie sweep anchors its silence clock on — a
+ * fresh run that starts after a long idle gap must never be judged by the
+ * PRIOR run's note/journal timestamp (ticket 1b00fbc5).
  */
 const MACHINE_MARKER = ':machine';
-const liveValue = (machineTriggered: boolean) => `${process.pid}${machineTriggered ? MACHINE_MARKER : ''}`;
+const liveValue = (machineTriggered: boolean) => `${process.pid}:${Date.now()}${machineTriggered ? MACHINE_MARKER : ''}`;
+
+/**
+ * Parse the claim's own start time (epoch ms) out of a live-run lock value.
+ * Format: `<pid>:<claimedAtMs>[:machine]` (also tolerates the nonce-carrying
+ * `<pid>:<nonce>:<claimedAtMs>[:machine]` form). Legacy values written before
+ * ticket 1b00fbc5 (`<pid>` / `<pid>:machine` / `<pid>:<nonce>[:machine]`) carry
+ * no timestamp → undefined (callers fall back to their prior evidence). Pure.
+ */
+export function parseLiveRunClaimedAtMs(value: string | null | undefined): number | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const parts = value.split(':');
+  if (parts[parts.length - 1] === 'machine') parts.pop();
+  if (parts.length !== 2 && parts.length !== 3) return undefined;
+  if (!/^\d{13}$/.test(parts[parts.length - 1])) return undefined;
+  const ms = Number(parts[parts.length - 1]);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+/** This process's claimed lock values (bounded), so a heartbeat refresh reuses
+ *  the ORIGINAL claim value — preserving the claim's own start time (ticket
+ *  1b00fbc5) instead of re-stamping it on every refresh. */
+const OWNED_VALUES_MAX = 4096;
+const ownedLiveValues = new Map<string, string>();
+function rememberOwnedValue(chatId: string, value: string): void {
+  if (ownedLiveValues.has(chatId)) ownedLiveValues.delete(chatId);
+  ownedLiveValues.set(chatId, value);
+  while (ownedLiveValues.size > OWNED_VALUES_MAX) {
+    const oldest = ownedLiveValues.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    ownedLiveValues.delete(oldest);
+  }
+}
 
 /** Comfortably above the heartbeat so a live run never flickers idle; short
  *  enough that a hard-crashed run (SIGKILL — no finally) unblocks its chat in
@@ -84,8 +120,10 @@ export function isChatBusyLocally(chatId: string): boolean {
  */
 export async function claimChatLiveRun(chatId: string, opts?: { machineTriggered?: boolean }): Promise<boolean> {
   try {
-    const r = await redisClient.set(LIVE_KEY(chatId), liveValue(opts?.machineTriggered === true), { NX: true, EX: LIVE_RUN_TTL_SEC });
+    const token = liveValue(opts?.machineTriggered === true);
+    const r = await redisClient.set(LIVE_KEY(chatId), token, { NX: true, EX: LIVE_RUN_TTL_SEC });
     if (r !== 'OK') return false;
+    rememberOwnedValue(chatId, token);
     await redisClient.del(STOP_KEY(chatId)).catch(() => {});
     return true;
   } catch (err: any) {
@@ -98,7 +136,12 @@ export async function claimChatLiveRun(chatId: string, opts?: { machineTriggered
  *  `machineTriggered` must match the claim's — the refresh rewrites the value. */
 export async function refreshChatLiveRun(chatId: string, machineTriggered = false): Promise<void> {
   try {
-    await redisClient.set(LIVE_KEY(chatId), liveValue(machineTriggered), { EX: LIVE_RUN_TTL_SEC });
+    // Reuse THIS process's original claim value when it holds one — the value
+    // embeds the claim's own start time (ticket 1b00fbc5), which a refresh must
+    // keep so the attention-watchdog's silence clock stays anchored on the
+    // run's start, not on its latest heartbeat.
+    const token = ownedLiveValues.get(chatId);
+    await redisClient.set(LIVE_KEY(chatId), token ?? liveValue(machineTriggered), { EX: LIVE_RUN_TTL_SEC });
   } catch { /* best-effort — the TTL simply keeps its previous window */ }
 }
 
@@ -118,6 +161,37 @@ export async function isChatRunMachineTriggered(chatId: string): Promise<boolean
   }
 }
 
+export interface MachineLockedRun {
+  chatId: string;
+  /** The CURRENT lock's claim time (epoch ms) — undefined for legacy values. */
+  claimedAtMs?: number;
+}
+
+/**
+ * Batched machine-lock read WITH each lock's own claim time (ticket 1b00fbc5) —
+ * the attention-watchdog zombie sweep needs the CURRENT run's start so a fresh
+ * machine run that begins after a long idle gap is never measured against the
+ * PRIOR run's note/journal timestamp. ONE MGET, never per-chat. FAIL-SAFE like
+ * isChatRunMachineTriggered: an absent key, a user-triggered claim, or a Redis
+ * hiccup all keep a chat OUT of the result — a degraded read can never
+ * nominate a chat (least of all a user's own run) for a stop.
+ */
+export async function getMachineLockedRuns(chatIds: string[]): Promise<Map<string, MachineLockedRun>> {
+  const out = new Map<string, MachineLockedRun>();
+  if (chatIds.length === 0) return out;
+  try {
+    const values = await redisClient.mGet(chatIds.map((id) => LIVE_KEY(id)));
+    if (Array.isArray(values)) {
+      values.forEach((v, i) => {
+        if (typeof v === 'string' && v.endsWith(MACHINE_MARKER) && chatIds[i]) {
+          out.set(chatIds[i], { chatId: chatIds[i], claimedAtMs: parseLiveRunClaimedAtMs(v) });
+        }
+      });
+    }
+  } catch { /* fail-safe — see doc */ }
+  return out;
+}
+
 /**
  * Batched machine-lock read (attention-watchdog zombie-run stop, live incident
  * 2026-09-10): which of `chatIds` hold a live-run lock whose claim value
@@ -127,22 +201,13 @@ export async function isChatRunMachineTriggered(chatId: string): Promise<boolean
  * nominate a chat (least of all a user's own run) for a stop.
  */
 export async function getMachineLockedChatIds(chatIds: string[]): Promise<Set<string>> {
-  const out = new Set<string>();
-  if (chatIds.length === 0) return out;
-  try {
-    const values = await redisClient.mGet(chatIds.map((id) => LIVE_KEY(id)));
-    if (Array.isArray(values)) {
-      values.forEach((v, i) => {
-        if (typeof v === 'string' && v.endsWith(MACHINE_MARKER) && chatIds[i]) out.add(chatIds[i]);
-      });
-    }
-  } catch { /* fail-safe — see doc */ }
-  return out;
+  return new Set((await getMachineLockedRuns(chatIds)).keys());
 }
 
 /** Release the liveness key when the run ends (BEFORE the queue drain, so the
  *  drain's fresh start can re-claim it). */
 export async function releaseChatLiveRun(chatId: string): Promise<void> {
+  ownedLiveValues.delete(chatId);
   try {
     await redisClient.del(LIVE_KEY(chatId));
   } catch { /* best-effort — the key expires on its own within the TTL */ }
