@@ -74,7 +74,7 @@ import { recordLoopMetric } from '../platform/loop-metrics.service';
 // Supervisor OFF switch (owner 2026-09-26): the stuck-note nudge asks the
 // supervisor to act — pointless while its switch is off, so it is skipped.
 import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from '../platform/supervisor-switch';
-import { getMachineLockedChatIds, requestChatRunStop } from '../chat-agent/chat-busy';
+import { getMachineLockedRuns, requestChatRunStop } from '../chat-agent/chat-busy';
 import { isHarnessErrorNote } from '../coding/harness-error-notes';
 import { supervisorReportUpIsAction } from '../coding/schedule-cadence';
 import { archivedTargetRetireDisabled } from '../platform/archived-target-retire';
@@ -1636,8 +1636,13 @@ async function sweepUser(userId: string, supervisorChatId: string, now: Date): P
 // signature — due firings bouncing off a lock that never clears). A lane is a
 // ZOMBIE only when BOTH hold: its live-run lock carries the MACHINE marker (a
 // user-triggered run is NEVER stopped from here — fail-safe read), and its
-// newest machine note/journal activity is older than ZOMBIE_SILENCE_MULTIPLIER
-// × its shortest enabled schedule interval (no cadence → the 3h fallback).
+// newest activity — machine note, run-journal entry, tool receipt, OR the
+// CURRENT lock's own claim time — is older than ZOMBIE_SILENCE_MULTIPLIER × its
+// shortest enabled schedule interval (no cadence → the 3h fallback). The lock's
+// claim time is embedded in the claim value (chat-busy liveValue, ticket
+// 1b00fbc5): a fresh machine run that starts after a >floor idle gap is a NEW
+// run and must never be measured against the prior run's note/journal. Heartbeat
+// TTL refreshes do NOT count as activity — that was the 2026-09-10 zombie.
 // The remedy is the exact lever the manual incident fix used: the cross-process
 // stop flag (requestChatRunStop) the run's own heartbeat polls — graceful
 // cancel, honest finalize, lock released, the next firing gets the lane back.
@@ -1687,7 +1692,7 @@ async function sweepZombieMachineRuns(supervisorChatIds: string[], now: Date): P
 
   // Only MACHINE-locked lanes proceed: no lock, a user-triggered claim, or a
   // degraded Redis read all drop a lane here (fail-safe by construction).
-  const locked = await getMachineLockedChatIds([...candidates]);
+  const locked = await getMachineLockedRuns([...candidates]);
   if (locked.size === 0) return;
 
   // Shortest enabled cadence per locked lane — the lane's own expected pulse.
@@ -1701,7 +1706,7 @@ async function sweepZombieMachineRuns(supervisorChatIds: string[], now: Date): P
   const shortestIntervalSec = new Map<string, number>();
   try {
     const rows = await prisma.chatSchedule.findMany({
-      where: { sessionId: { in: [...locked] }, enabled: true, intervalSec: { not: null }, ...(recurringOnly ? { kind: 'recurring' } : {}) },
+      where: { sessionId: { in: [...locked.keys()] }, enabled: true, intervalSec: { not: null }, ...(recurringOnly ? { kind: 'recurring' } : {}) },
       select: { sessionId: true, intervalSec: true, ...(recurringOnly ? { kind: true } : {}) },
     });
     for (const r of rows ?? []) {
@@ -1713,11 +1718,12 @@ async function sweepZombieMachineRuns(supervisorChatIds: string[], now: Date): P
     }
   } catch { /* no cadence history → the 3h fallback governs */ }
 
-  for (const chatId of locked) {
+  for (const [chatId, lock] of locked) {
     try {
-      // Silence clock: newest machine-wake note OR run-journal entry, whichever
-      // is fresher. NO activity record at all → skip — the watchdog never
-      // fabricates a silence claim from absent evidence (fail-quiet, like the
+      // Silence clock: newest machine-wake note OR run-journal entry OR tool
+      // receipt OR the CURRENT lock's own claim time, whichever is freshest.
+      // NO activity record at all → skip — the watchdog never fabricates a
+      // silence claim from absent evidence (fail-quiet, like the
       // expired-unresolved leg).
       let lastActivityMs: number | undefined;
       const rows = await prisma.crossModelMessage.findMany({
@@ -1743,7 +1749,32 @@ async function sweepZombieMachineRuns(supervisorChatIds: string[], now: Date): P
       if (journalMs !== undefined && (lastActivityMs === undefined || journalMs > lastActivityMs)) {
         lastActivityMs = journalMs;
       }
+      // Ticket 1b00fbc5: recent tool receipts are activity too — a live run
+      // executing tools is not zombie-silent even before its next note/journal
+      // entry lands. Best-effort: a read failure falls back to the other anchors.
+      let receiptMs: number | undefined;
+      try {
+        const receipt = await (prisma as any).runToolReceipt?.findFirst?.({
+          where: { chatId }, orderBy: { createdAt: 'desc' }, select: { createdAt: true },
+        });
+        receiptMs = receipt?.createdAt ? new Date(receipt.createdAt).getTime() : undefined;
+      } catch { /* best-effort — the note/journal/lock-claim anchors still govern */ }
+      if (receiptMs !== undefined && (lastActivityMs === undefined || receiptMs > lastActivityMs)) {
+        lastActivityMs = receiptMs;
+      }
       if (lastActivityMs === undefined) continue;
+      // Ticket 1b00fbc5: the CURRENT lock's own claim time anchors the silence
+      // clock — a fresh machine run that starts after a >floor idle gap is a
+      // NEW run, never a silent one. A prior run's note/journal timestamp from
+      // BEFORE this lock was claimed must NOT count as silence of the current
+      // run (it is only allowed to raise an EXISTING anchor — the fail-quiet
+      // skip above still stands when there is no activity record at all, and
+      // legacy lock values carry no claim time → undefined → the prior-anchor
+      // behaviour stands).
+      const lockClaimedAtMs = lock.claimedAtMs;
+      if (lockClaimedAtMs !== undefined && lockClaimedAtMs > lastActivityMs) {
+        lastActivityMs = lockClaimedAtMs;
+      }
 
       const intervalSec = shortestIntervalSec.get(chatId);
       const silenceFloorMs = intervalSec
@@ -1774,7 +1805,7 @@ async function sweepZombieMachineRuns(supervisorChatIds: string[], now: Date): P
         meta: { seam: 'zombie_run_stop', chatId, silentMinutes, floorMinutes: Math.round(silenceFloorMs / 60000) },
       });
       logger.warn(
-        `attention-watchdog: ZOMBIE machine run stopped on chat ${chatId} — machine live-run lock held with no machine note/journal activity for ${silentMinutes}m (floor ${Math.round(silenceFloorMs / 60000)}m); stop flag set, the run's heartbeat will cancel it`,
+        `attention-watchdog: ZOMBIE machine run stopped on chat ${chatId} — machine live-run lock held with no machine note/journal/receipt activity for ${silentMinutes}m (floor ${Math.round(silenceFloorMs / 60000)}m); stop flag set, the run's heartbeat will cancel it`,
       );
     } catch (err: any) {
       logger.warn(`attention-watchdog: zombie check failed for chat ${chatId} (non-fatal): ${err?.message ?? err}`);
