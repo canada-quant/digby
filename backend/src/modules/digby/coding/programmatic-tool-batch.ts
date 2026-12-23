@@ -109,7 +109,8 @@ export const BATCH_READ_TOOLS_SCHEMA = {
     description:
       'Execute up to 12 independent READ-ONLY tool calls in parallel in a single turn. ' +
       'Accepts either a structured `calls` array (`[{ id?, tool, args? }]`) OR a short sandboxed JS `script` ' +
-      'with only `callTool(name, args)` and `Promise.all` (no require, fs, process, fetch, eval, or Function). ' +
+      'with only `callTool(name, args)` and `Promise.all` (no require, fs, process, fetch, eval, or Function) — ' +
+      'pass exactly ONE of `calls` or `script`, never both (a call with both is refused without running anything). ' +
       'Strictly read-only: only parallel-safe read tools are allowed; any write, send, delete, create, update, shell, or recursive batch call is rejected. ' +
       'Use when gathering multiple independent lookups across files, mail, calendar, Drive, Slack, memory, or platform reads in one round-trip.',
     parameters: {
@@ -132,8 +133,10 @@ export const BATCH_READ_TOOLS_SCHEMA = {
         script: {
           type: 'string',
           description:
-            'Short async JavaScript body (max 8000 chars) executed in a locked-down sandbox exposing only `callTool(name, args)` and `Promise.all`. ' +
-            'Example: `const [a, b] = await Promise.all([callTool("read_file", { path: "a.ts" }), callTool("grep", { pattern: "foo" })]); return { a, b };`',
+            'Async JS body (max 8000 chars), sandboxed to `callTool(name, args)` and `Promise.all`. ' +
+            'Each `callTool` resolves to `{ ok: true, result: <string> }` or `{ ok: false, error: <string> }` — read `.result`, never the raw tool string. ' +
+            'Use `return` to report the script result. ' +
+            'Ex: `const r = await callTool("read_file", { path: "a.ts" }); return r.result;`',
         },
       },
       required: [] as string[],
