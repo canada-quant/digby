@@ -52,7 +52,7 @@ describe('7b5ee09b — coding composer routes documents to the upload channel', 
   it('documents route to uploadChatFiles BEFORE the reject branch (a PDF can never hit rejected)', () => {
     // Ticket 6c050917: audio extensions join the doc set — an audio clip
     // picked in a coding session routes through the SAME upload channel.
-    expect(VIEW).toContain("const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm'])");
+    expect(VIEW).toContain("const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'xls', 'accdb', 'mdb', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm'])");
     const docRoute = VIEW.indexOf('docs.push(f)');
     const rejectRoute = VIEW.indexOf('rejected.push(f.name)');
     expect(docRoute).toBeGreaterThan(-1);

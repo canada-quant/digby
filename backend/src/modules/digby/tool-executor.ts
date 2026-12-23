@@ -1875,6 +1875,17 @@ export const TOOL_DEFINITIONS = [
  * When Model A calls web_search("TSLA stock price"), the result is cached.
  * When Model B calls the same, it gets the cached result instantly.
  */
+/**
+ * Effective machine provenance for presence-sensitive tools (browser_task,
+ * computer_task). A plain-chat turn-continuation runs as a machine row but
+ * finishes a human ask the user is waiting on in the chat; setting
+ * `userAttendedContinuation` preserves user presence for those tools while
+ * keeping raw `machineTriggered` intact for all other machine-run gates. Pure.
+ */
+export function effectiveMachineTriggered(ctx: { machineTriggered?: boolean; userAttendedContinuation?: boolean } | null | undefined): boolean {
+  return ctx?.machineTriggered === true && ctx?.userAttendedContinuation !== true;
+}
+
 export class ToolCache {
   private cache = new Map<string, string>();
   private pending = new Map<string, Promise<string>>();
@@ -1965,8 +1976,8 @@ export class ToolCache {
    *  byte-identical). SUP-1: `unattended` (no person's turn behind the run —
    *  action-gate isMachineRun, or a delegate of an unattended parent) reaches
    *  browser_task for the saved-login reuse. */
-  private runCtx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean } = {};
-  setRunContext(ctx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean }): void {
+  private runCtx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean; userAttendedContinuation?: boolean } = {};
+  setRunContext(ctx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean; userAttendedContinuation?: boolean }): void {
     this.runCtx = { ...this.runCtx, ...ctx };
   }
 
@@ -1990,7 +2001,7 @@ export class ToolCache {
   }
   private computerProvenance(): { machineTriggered?: boolean; holder?: { chatId: string | null; lane: string | null } } {
     return {
-      ...(this.runCtx.machineTriggered === true ? { machineTriggered: true } : {}),
+      ...(effectiveMachineTriggered(this.runCtx) ? { machineTriggered: true } : {}),
       holder: { chatId: this.chatId, lane: this.runCtx.lane ?? null },
     };
   }
