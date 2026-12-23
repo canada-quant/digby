@@ -346,6 +346,74 @@ router.get('/memory/rebuild', controller.rebuildMemoryStatus);
 
 /**
  * @swagger
+ * /api/digby/profile/stream:
+ *   post:
+ *     summary: Profile interview chat with Digby (POST SSE, no URL length limit)
+ *     description: >
+ *       Streams Digby's profile interview responses over SSE from a JSON body
+ *       ({ message, mode?, history? }), avoiding GET URL length ceilings on
+ *       multi-turn interviews and keeping auth tokens out of proxy access logs.
+ *     tags: [Digby]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [message]
+ *             properties:
+ *               message:
+ *                 type: string
+ *               mode:
+ *                 type: string
+ *                 enum: [setup, continuation]
+ *               history:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     role:
+ *                       type: string
+ *                       enum: [user, assistant]
+ *                     content:
+ *                       type: string
+ *     responses:
+ *       200:
+ *         description: SSE stream of Digby's profile interview responses
+ *       400:
+ *         description: Missing message
+ *       401:
+ *         description: Authentication required
+ */
+router.post('/profile/stream', rejectChild, controller.profileStream);
+
+/**
+ * @swagger
+ * /api/digby/profile/history:
+ *   get:
+ *     summary: Get the caller's saved profile interview transcript
+ *     tags: [Digby]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Saved profile interview transcript and mode
+ *   delete:
+ *     summary: Clear the caller's saved profile interview transcript
+ *     tags: [Digby]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Transcript cleared
+ */
+router.get('/profile/history', rejectChild, controller.getProfileHistory);
+router.delete('/profile/history', rejectChild, controller.clearProfileHistory);
+
+/**
+ * @swagger
  * /api/digby/chats:
  *   post:
  *     summary: Create a new Digby chat
@@ -505,6 +573,12 @@ router.get('/chats/search', controller.searchChats);
  *         description: Chat details
  */
 router.get('/chats/:id', validate(getChatSchema), controller.getChat);
+
+/**
+ * GET /api/digby/chats/:id/messages/:messageId/image/:partIndex
+ * Lazy binary for an inline-base64 transcript image part stripped by getChat.
+ */
+router.get('/chats/:id/messages/:messageId/image/:partIndex', controller.getChatMessageImage);
 
 /**
  * GET /api/digby/chats/:id/schedules

@@ -156,8 +156,10 @@ export class RealtimeVoiceClient {
       const ws = new WebSocket(url, protos);
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
+      let settled = false;
 
       ws.onopen = () => {
+        settled = true;
         ws.send(JSON.stringify({
           type: 'config',
           sampleRate: 16_000,
@@ -172,8 +174,12 @@ export class RealtimeVoiceClient {
       ws.onerror = () => {
         this.stopPing();
         this.setState('error');
-        this.opts.onError?.('Realtime voice connection failed.');
-        reject(new Error('Realtime voice WebSocket connection failed'));
+        if (settled) {
+          this.opts.onError?.('Realtime voice connection interrupted.');
+        } else {
+          settled = true;
+          reject(new Error('Realtime voice connection failed.'));
+        }
       };
       ws.onclose = () => {
         this.stopPing();

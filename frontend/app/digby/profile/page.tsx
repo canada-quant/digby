@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { authApi } from '@/lib/auth';
-import { isDefinitiveAuthFailure } from '@/lib/api-client';
+import { ensureFreshAuthCookie, isDefinitiveAuthFailure } from '@/lib/api-client';
 import { memoryApi, profileApi } from '@/lib/api/digby';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
@@ -16,8 +16,9 @@ import { rewriteFileSchemeLinks } from '@/components/ui/custom/prompt/file-link-
 import { cn } from '@/lib/utils';
 import { enterKeySubmits, isTouchPrimary } from '@/lib/composer-enter';
 import AppRail, { useRailOpen } from '@/components/ui/custom/app-rail';
+import { BrandLogo } from '@/components/ui/custom/BrandLogo';
 import { PageBackButton } from '@/components/ui/page-back-button';
-import Image from 'next/image';
+import { apiPrefix } from '@/lib/api-prefix';
 import {
   ChevronDown,
   Send,
@@ -28,13 +29,17 @@ import {
   Sparkles,
   PanelLeftOpen,
   CheckCircle2,
+  ArrowRight,
 } from 'lucide-react';
 import { useTranscriptScroll } from '@/lib/use-transcript-scroll';
+import {
+  parseProfileSseChunk,
+  resolveInitialProfileSession,
+  stripProfileStreamTags,
+  type ProfileChatMessage,
+} from './profile-stream';
 
-interface ChatMessage {
-  role: 'user' | 'assistant';
-  content: string;
-}
+type ChatMessage = ProfileChatMessage;
 
 // ─── Profile Keys (tracked for completion %) ─────────────────────────────────
 const PROFILE_KEYS = [
@@ -86,16 +91,16 @@ function buildReturnGreeting(facts: Record<string, string>, completionPct: numbe
   const missing = PROFILE_KEYS.filter(k => !facts[k] && k !== 'persona');
 
   if (completionPct >= 90) {
-    return `Welcome back${name ? `, ${name}` : ''}! 👋 Your profile is looking really solid — ${completionPct}% complete. Digby knows you well at this point.\n\nAnything you'd like to update or refine? New job, new city, new interests? Or just want to chat about how I respond to you?`;
+    return `Welcome back${name ? `, ${name}` : ''}. Your profile is looking solid — ${completionPct}% complete. Digby knows you well at this point.\n\nAnything you'd like to update or refine? New job, new city, new interests? Or just want to chat about how I respond to you?`;
   }
 
   if (missing.length > 0) {
     const gap = MISSING_LABELS[missing[0]] || missing[0];
     const gap2 = missing[1] ? ` and ${MISSING_LABELS[missing[1]] || missing[1]}` : '';
-    return `Hey${name ? ` ${name}` : ''}! 👋 Good to see you — your profile is ${completionPct}% done. We could still add ${gap}${gap2} to help me tailor responses better.\n\nWant to continue where we left off, or is there something specific you'd like to update?`;
+    return `Hey${name ? ` ${name}` : ''}, good to see you — your profile is ${completionPct}% done. We could still add ${gap}${gap2} to help me tailor responses better.\n\nWant to continue where we left off, or is there something specific you'd like to update?`;
   }
 
-  return `Hey${name ? ` ${name}` : ''}! 👋 Your profile is all set. What would you like to update today?`;
+  return `Hey${name ? ` ${name}` : ''}, your profile is all set. What would you like to update today?`;
 }
 
 export default function ProfilePage() {
@@ -120,6 +125,21 @@ export default function ProfilePage() {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const streamGenRef = useRef(0);
+
+  const abortStream = useCallback(() => {
+    streamGenRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+  }, []);
+
+  // Abort any in-flight SSE stream on unmount.
+  useEffect(() => () => {
+    streamGenRef.current += 1;
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+  }, []);
 
   // Keep ref in sync with state
   useEffect(() => { messagesRef.current = messages; }, [messages]);
@@ -146,28 +166,24 @@ export default function ProfilePage() {
     deps: [messages.length, currentStream, isStreaming],
   });
 
-  // Load user auth + existing facts — detect returning vs new user
+  // Load user auth + existing facts + persisted interview transcript
   useEffect(() => {
     authApi.getCurrentUser()
-      .then(() => memoryApi.getMemory())
-      .then((loadedFacts) => {
+      .then(() => Promise.all([
+        memoryApi.getMemory(),
+        profileApi.getHistory().catch(() => null),
+      ]))
+      .then(([loadedFacts, savedHistory]) => {
         setFacts(loadedFacts);
-
-        // Detect returning user: has name + at least 2 other key profile facts
-        const visibleKeys = PROFILE_KEYS.filter(k => k !== 'persona');
-        const filledCount = visibleKeys.filter(k => loadedFacts[k]).length;
-        const hasName = !!loadedFacts['name'];
-
-        if (hasName && filledCount >= 3) {
-          // Returning user — auto-start continuation mode with static greeting
-          const completionPct = Math.min(100, Math.round(
-            (PROFILE_KEYS.filter(k => loadedFacts[k]).length / PROFILE_KEYS.length) * 100
-          ));
-          const greeting = buildReturnGreeting(loadedFacts, completionPct);
-          setMessages([{ role: 'assistant', content: greeting }]);
-          setProfileMode('continuation');
-        }
-        // else: new/incomplete user — stay in 'idle', show setup screen
+        const initial = resolveInitialProfileSession({
+          loadedFacts,
+          savedHistory,
+          profileKeys: PROFILE_KEYS,
+          buildReturnGreeting,
+        });
+        if (initial.messages.length > 0) setMessages(initial.messages);
+        setProfileMode(initial.mode);
+        setProfileComplete(initial.profileComplete);
       })
       .catch((err) => {
         // 05303f58: bounce only on a definitive 401 (refresh already failed) —
@@ -179,97 +195,184 @@ export default function ProfilePage() {
       .finally(() => setLoading(false));
   }, []);  // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Core SSE send function ────────────────────────────────────────────────
-  const sendMessage = useCallback(async (messageToSend?: string) => {
+  // ── Core POST SSE send function (no GET URL length ceiling) ───────────────
+  const sendMessage = useCallback(async (
+    messageToSend?: string,
+    opts?: { mode?: 'setup' | 'continuation'; history?: ChatMessage[] },
+  ) => {
     const msg = (messageToSend ?? input).trim();
     if (!msg || isStreaming) return;
+    const prevMode = profileMode;
     if (!messageToSend) setInput('');
 
-    const userMsg: ChatMessage = { role: 'user', content: msg };
-    armNewTurn();
-    setMessages(prev => [...prev, userMsg]);
-    setIsStreaming(true);
-    setCurrentStream('');
-
-    const priorHistory = messagesRef.current.map(m => ({
+    const priorHistory = (opts?.history ?? messagesRef.current).map(m => ({
       role: m.role,
       content: m.content,
     }));
 
+    const userMsg: ChatMessage = { role: 'user', content: msg };
+    armNewTurn();
+    setMessages([...priorHistory, userMsg]);
+    setIsStreaming(true);
+    setCurrentStream('');
+
+    // Abort any prior stream and advance generation before awaiting auth refresh.
+    abortStream();
+    const gen = streamGenRef.current;
+
+    // Ensure the short-lived httpOnly cm_access cookie (and refreshed accessToken)
+    // are fresh before posting the stream request.
+    await ensureFreshAuthCookie();
+    if (streamGenRef.current !== gen) return;
+
     const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
 
-    // Determine current mode — if still idle when user types, default to setup
-    const currentMode = profileMode === 'continuation' ? 'continuation' : 'setup';
+    // Explicit mode override avoids stale closures when switching from continuation → setup.
+    const currentMode = opts?.mode ?? (profileMode === 'continuation' ? 'continuation' : 'setup');
 
-    const params = new URLSearchParams({
-      message: msg,
-      mode: currentMode,
-    });
-    if (priorHistory.length > 0) {
-      // Note: URLSearchParams.set() auto-encodes, so don't pre-encode with encodeURIComponent
-      params.set('history', JSON.stringify(priorHistory));
-    }
-    if (token) params.set('token', token);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
-    const eventSource = new EventSource(`${apiBase}/digby/profile/stream?${params}`);
-    let streamedText = '';
-
-    eventSource.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-
-        if (data.type === 'chunk') {
-          streamedText += data.data.content;
-          const displayText = streamedText
-            .replace(/\[MEMORY:[^\]]+\]/g, '')
-            .replace(/\[PROFILE_COMPLETE\]/g, '')
-            .trim();
-          setCurrentStream(displayText);
-
-        } else if (data.type === 'complete') {
-          const cleanMsg = data.data.message || '';
-          setMessages(prev => [...prev, { role: 'assistant', content: cleanMsg }]);
-          setCurrentStream('');
-          setIsStreaming(false);
-
-          if (data.data.factsExtracted && Object.keys(data.data.factsExtracted).length > 0) {
-            setFacts(prev => ({ ...prev, ...data.data.factsExtracted }));
-          }
-
-          if (data.data.profileComplete) {
-            setProfileComplete(true);
-            toast.success('Profile complete! 🎉 Digby knows you well now.');
-          }
-
-          eventSource.close();
-        }
-      } catch { /* ignore parse errors */ }
-    };
-
-    eventSource.onerror = () => {
-      toast.error('Connection error. Please try again.');
+    const rollbackFailedSend = (errorMessage: string) => {
+      if (streamGenRef.current !== gen) return;
+      setMessages(priorHistory);
+      if (priorHistory.length === 0 && prevMode === 'idle') {
+        setProfileMode('idle');
+      }
+      if (!messageToSend) setInput(msg);
       setIsStreaming(false);
       setCurrentStream('');
-      eventSource.close();
+      toast.error(errorMessage);
     };
-  }, [input, isStreaming, profileMode, armNewTurn]);
+
+    try {
+      const response = await fetch(`${apiPrefix(apiBase)}/profile/stream`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          message: msg,
+          mode: currentMode,
+          history: priorHistory,
+        }),
+        signal: controller.signal,
+      });
+
+      if (streamGenRef.current !== gen) return;
+
+      if (!response.ok || !response.body) {
+        if (response.status === 401) {
+          router.push('/login?redirect=/profile');
+          return;
+        }
+        let errText = 'Connection error. Please try again.';
+        try {
+          const errJson = await response.json();
+          if (typeof errJson?.error === 'string' && errJson.error.trim()) errText = errJson.error;
+        } catch { /* non-JSON error body */ }
+        rollbackFailedSend(errText);
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let streamedText = '';
+      let completed = false;
+
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (streamGenRef.current !== gen) return;
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const { events, rest } = parseProfileSseChunk(buffer);
+        buffer = rest;
+
+        for (const evt of events) {
+          if (evt.type === 'chunk') {
+            streamedText += evt.data?.content || '';
+            setCurrentStream(stripProfileStreamTags(streamedText));
+          } else if (evt.type === 'complete') {
+            completed = true;
+            const cleanMsg = evt.data?.message || stripProfileStreamTags(streamedText);
+            setMessages(prev => [...prev, { role: 'assistant', content: cleanMsg }]);
+            setCurrentStream('');
+            setIsStreaming(false);
+
+            if (evt.data?.factsExtracted && Object.keys(evt.data.factsExtracted).length > 0) {
+              setFacts(prev => ({ ...prev, ...evt.data.factsExtracted }));
+            }
+
+            if (evt.data?.profileComplete) {
+              setProfileComplete(true);
+              setProfileMode('continuation');
+              toast.success('Profile complete. Digby knows you well now.');
+            }
+          } else if (evt.type === 'error') {
+            throw new Error(evt.data?.message || 'Connection error. Please try again.');
+          }
+        }
+      }
+
+      // Flush any trailing line that lacked a final newline.
+      if (!completed && buffer.trim()) {
+        const { events } = parseProfileSseChunk(`${buffer}\n`);
+        for (const evt of events) {
+          if (evt.type === 'complete') {
+            completed = true;
+            const cleanMsg = evt.data?.message || stripProfileStreamTags(streamedText);
+            setMessages(prev => [...prev, { role: 'assistant', content: cleanMsg }]);
+            setCurrentStream('');
+            setIsStreaming(false);
+            if (evt.data?.factsExtracted && Object.keys(evt.data.factsExtracted).length > 0) {
+              setFacts(prev => ({ ...prev, ...evt.data.factsExtracted }));
+            }
+            if (evt.data?.profileComplete) {
+              setProfileComplete(true);
+              setProfileMode('continuation');
+              toast.success('Profile complete. Digby knows you well now.');
+            }
+          } else if (evt.type === 'error') {
+            throw new Error(evt.data?.message || 'Connection error. Please try again.');
+          }
+        }
+      }
+
+      if (!completed) {
+        rollbackFailedSend('Connection error. Please try again.');
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || streamGenRef.current !== gen) return;
+      rollbackFailedSend(err?.message || 'Connection error. Please try again.');
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+    }
+  }, [input, isStreaming, profileMode, abortStream, armNewTurn, router]);
 
   // ── Start interview (new users) ────────────────────────────────────────────
   const startInterview = useCallback(() => {
     setProfileMode('setup');
-    sendMessage("Hi! I'd like to set up my profile.");
+    void sendMessage("Hi! I'd like to set up my profile.", { mode: 'setup', history: [] });
   }, [sendMessage]);
 
   // ── Restart as new user ────────────────────────────────────────────────────
   const startFreshInterview = useCallback(() => {
+    if (isStreaming) return;
+    abortStream();
+    setProfileComplete(false);
+    messagesRef.current = [];
     setMessages([]);
     setProfileMode('setup');
-    // Small delay to let state settle before sending
-    setTimeout(() => {
-      sendMessage("Hi! I'd like to set up my profile from scratch.");
-    }, 50);
-  }, [sendMessage]);
+    void profileApi.clearHistory().catch(() => {});
+    void sendMessage("Hi! I'd like to set up my profile from scratch.", { mode: 'setup', history: [] });
+  }, [isStreaming, abortStream, sendMessage]);
 
   // ── Consolidate profile ───────────────────────────────────────────────────
   const handleConsolidate = async () => {
@@ -297,7 +400,7 @@ export default function ProfilePage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background">
+      <div className="flex min-h-dvh items-center justify-center bg-background">
         <Loader2 className="size-6 animate-spin text-muted-foreground" />
       </div>
     );
@@ -309,14 +412,14 @@ export default function ProfilePage() {
   const isActive = profileMode !== 'idle'; // whether chat is started
 
   return (
-    <div className="flex flex-col h-screen bg-background">
+    <div className="flex flex-col h-dvh bg-background">
       {/* ── Header ── */}
       <header className="border-b bg-card/80 backdrop-blur-sm sticky top-0 z-(--z-rail)" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="px-4 py-3 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <PageBackButton onClick={() => router.push('/')} label="Back to chats" />
             <div className="size-8 rounded-xl overflow-hidden shadow-md flex-shrink-0">
-              <Image src="/digbyhat.png" alt="Digby" width={32} height={32} className="w-full h-full object-cover" />
+              <BrandLogo compact size={32} className="w-full h-full object-cover" />
             </div>
             <div>
               <h1 className="text-base font-bold tracking-tight leading-none">
@@ -419,7 +522,7 @@ export default function ProfilePage() {
               {factEntries.length === 0 ? (
                 <div className="text-center py-10 px-3">
                   <div className="size-8 mx-auto mb-3 opacity-30 rounded-lg overflow-hidden">
-                    <Image src="/digbyhat.png" alt="Digby" width={32} height={32} className="w-full h-full object-cover" />
+                    <BrandLogo compact size={32} className="w-full h-full object-cover" />
                   </div>
                   <p className="text-xs text-muted-foreground">No profile facts yet</p>
                   <p className="text-xs text-muted-foreground/60 mt-1">
@@ -461,7 +564,8 @@ export default function ProfilePage() {
               <div className="px-3 pb-3">
                 <button
                   onClick={startFreshInterview}
-                  className="w-full text-xs text-muted-foreground/60 hover:text-muted-foreground py-1.5 rounded border border-dashed hover:border-muted-foreground/30 transition-colors"
+                  disabled={isStreaming}
+                  className="w-full text-xs text-muted-foreground/60 hover:text-muted-foreground py-1.5 rounded border border-dashed hover:border-muted-foreground/30 transition-colors disabled:opacity-50"
                 >
                   Start fresh interview →
                 </button>
@@ -471,14 +575,23 @@ export default function ProfilePage() {
 
           {/* Profile complete banner */}
           {profileComplete && (
-            <div className="p-3 border-t bg-gradient-to-r from-hover to-hover flex-shrink-0">
+            <div className="p-3 border-t bg-gradient-to-r from-hover to-hover flex-shrink-0 space-y-2">
               <div className="flex items-center gap-2 text-xs font-medium text-warn-ink">
                 <Sparkles className="size-3.5" />
                 Profile complete!
               </div>
-              <p className="text-[10px] text-muted-foreground mt-0.5">
-                Your AI memory is fully set up.
+              <p className="text-[10px] text-muted-foreground">
+                Your AI memory is ready — keep updating here anytime, or start a full chat.
               </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="w-full h-7 text-xs gap-1.5"
+                onClick={() => router.push('/')}
+              >
+                Start chatting with Digby
+                <ArrowRight className="size-3" />
+              </Button>
             </div>
           )}
         </AppRail>
@@ -498,7 +611,7 @@ export default function ProfilePage() {
               {profileMode === 'idle' && messages.length === 0 && (
                 <div className="flex flex-col items-center justify-center py-12 sm:py-16 text-center px-2">
                   <div className="size-16 rounded-2xl overflow-hidden shadow-lg mb-5">
-                    <Image src="/digbyhat.png" alt="Digby" width={64} height={64} className="w-full h-full object-cover" />
+                    <BrandLogo size={64} className="w-full h-full object-cover" />
                   </div>
                   <h2 className="text-xl font-bold mb-2">Meet Digby, your AI companion</h2>
                   <p className="text-muted-foreground text-sm max-w-sm mb-3">
@@ -524,7 +637,7 @@ export default function ProfilePage() {
                 <div key={i} data-row-role={msg.role} data-msg-id={`profile-${i}`} className={cn('flex gap-2', msg.role === 'user' ? 'justify-end' : 'justify-start')}>
                   {msg.role === 'assistant' && (
                     <div className="size-7 rounded-full overflow-hidden flex-shrink-0 mt-0.5 shadow-sm">
-                      <Image src="/digbyhat.png" alt="Digby" width={28} height={28} className="w-full h-full object-cover" />
+                      <BrandLogo compact size={28} className="w-full h-full object-cover" />
                     </div>
                   )}
                   <div className={cn(
@@ -548,7 +661,7 @@ export default function ProfilePage() {
               {isStreaming && (
                 <div data-row-role="assistant" data-msg-id="live-run" className="flex gap-2 justify-start">
                   <div className="size-7 rounded-full overflow-hidden flex-shrink-0 mt-0.5 shadow-sm">
-                    <Image src="/digbyhat.png" alt="Digby" width={28} height={28} className="w-full h-full object-cover" />
+                    <BrandLogo compact size={28} className="w-full h-full object-cover" />
                   </div>
                   <div className="max-w-[82%] rounded-2xl rounded-bl-sm bg-muted/70 px-4 py-2.5 text-sm">
                     {currentStream ? (
@@ -570,9 +683,9 @@ export default function ProfilePage() {
                 </div>
               )}
 
-              {/* Profile complete CTA — mobile only */}
+              {/* Profile complete CTAs */}
               {profileComplete && messages.length > 0 && (
-                <div className="flex justify-center py-2">
+                <div className="flex flex-wrap justify-center gap-2 py-2">
                   <Button
                     variant="outline"
                     size="sm"
@@ -581,6 +694,14 @@ export default function ProfilePage() {
                   >
                     <User2 className="size-3.5 text-ink" />
                     View your profile facts
+                  </Button>
+                  <Button
+                    size="sm"
+                    className="gap-1.5 text-xs h-8 bg-send text-send-ink hover:opacity-90 border-0"
+                    onClick={() => router.push('/')}
+                  >
+                    Start chatting with Digby
+                    <ArrowRight className="size-3.5" />
                   </Button>
                 </div>
               )}

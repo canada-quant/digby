@@ -155,6 +155,34 @@ async function ocrWithProvider(provider: ProviderConfig, buffer: Buffer, filenam
 }
 
 /**
+ * Ticket 4ae04941 — detect provider-side whole-PDF parse/format rejections
+ * (e.g. a native-PDF vision provider returning HTTP 400 "Failed to parse the
+ * file. Please check its accessibility and format." on scanned/non-standard
+ * PDFs). Inspects both `err.message` and Axios `err.response?.data` payloads so
+ * the same vision provider can automatically recover by transcribing rendered
+ * PNG pages instead of warning and dropping the document.
+ */
+export function isNativePdfParseFailure(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as any;
+  const status = Number(e?.response?.status ?? e?.status ?? 0);
+  const bodyMsg = String(
+    e?.response?.data?.error?.message ??
+    e?.response?.data?.message ??
+    (typeof e?.response?.data === 'string' ? e.response.data : '') ??
+    '',
+  );
+  const combined = `${String(e?.message || '')} ${bodyMsg}`;
+  if (status === 400 || status === 415 || status === 422) {
+    if (/api key|unauthorized|invalid_api_key|quota|balance|credit|rate.?limit|model.*not found/i.test(combined)) {
+      return false;
+    }
+    return true;
+  }
+  return /failed to parse the file|cannot parse.*pdf|unsupported.*pdf|invalid.*file.*format/i.test(combined);
+}
+
+/**
  * The rendered-pages leg of one provider's attempt, split out of
  * `ocrWithProvider` so its WARN CARDINALITY is testable without a real PDF
  * render (ticket d634e874).
@@ -251,8 +279,37 @@ export async function ocrPdfWithVision(buffer: Buffer, filename: string): Promis
   };
 
   for (const provider of usable) {
+    if (providerTakesPdfNatively(provider)) {
+      try {
+        const text = await ocrWithProvider(provider, buffer, filename, null);
+        if (text) return text;
+        const fallbackPages = await renderedPages();
+        if (fallbackPages?.length) {
+          const pageText = await ocrPagesWithProvider(provider, fallbackPages, filename);
+          if (pageText) {
+            logger.info(`PDF OCR: ${provider.model} returned empty native PDF transcription for ${filename} — recovered via ${fallbackPages.length} rendered page(s)`);
+            return pageText;
+          }
+        }
+        logger.warn(`PDF OCR: ${provider.model} returned no transcription for ${filename}`);
+      } catch (err: any) {
+        if (isNativePdfParseFailure(err)) {
+          const fallbackPages = await renderedPages();
+          if (fallbackPages?.length) {
+            const pageText = await ocrPagesWithProvider(provider, fallbackPages, filename);
+            if (pageText) {
+              logger.info(`PDF OCR: ${provider.model} rejected native PDF for ${filename} (${err?.response?.status ?? err?.status ?? 'parse error'}) — recovered via ${fallbackPages.length} rendered page(s)`);
+              return pageText;
+            }
+            continue;
+          }
+        }
+        warnSeatFailure(PDF_OCR_ROLE, provider, err);
+      }
+      continue;
+    }
     try {
-      const text = await ocrWithProvider(provider, buffer, filename, providerTakesPdfNatively(provider) ? null : await renderedPages());
+      const text = await ocrWithProvider(provider, buffer, filename, await renderedPages());
       if (text) return text;
       logger.warn(`PDF OCR: ${provider.model} returned no transcription for ${filename}`);
     } catch (err: any) {

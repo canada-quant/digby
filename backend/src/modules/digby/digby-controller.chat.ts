@@ -26,6 +26,49 @@ import prisma from '../../config/database';
 import { isSupportedUiLocale, SUPPORTED_UI_LOCALES } from './ui-locale';
 import { updateContextAsync } from './langgraph/memory.graph';
 import { humanizeCron, projectCronOccurrences, validateCronExpr, validateTimezone } from './coding/cron-next';
+import {
+  buildUpdatedProfileInterviewState,
+  clearProfileInterviewState,
+  loadProfileInterviewState,
+  normalizeProfileMode,
+  parseProfileHistoryQuery,
+  sanitizeProfileHistory,
+  sanitizeProfileMessageText,
+  saveProfileInterviewState,
+  windowProfileHistoryForModel,
+} from './profile-interview';
+
+const CANONICAL_API_PREFIX = '/api/digby';
+
+/**
+ * Rewrite persisted inline base64 image parts on a plain-chat GET response to
+ * lazy same-origin URLs (`/api/digby/chats/:id/messages/:messageId/image/:partIndex`)
+ * matching `stripInlineImageData` on the coding GET path. Prevents historical
+ * chats with multi-MB inline image parts from expanding V8 heap/JSON responses
+ * on every GET /chats/:id. Parts that already carry a `url` are left untouched.
+ */
+export function stripChatInlineImageData(
+  chatId: string,
+  messages: Array<{ id?: string; parts?: unknown }> | undefined,
+): void {
+  if (!Array.isArray(messages)) return;
+  for (const m of messages) {
+    if (!m || typeof m.id !== 'string' || !m.id || !Array.isArray(m.parts)) continue;
+    let changed = false;
+    const nextParts = (m.parts as any[]).map((p, i) => {
+      if (p && p.type === 'image' && typeof p.data === 'string' && p.data.length > 0 && !p.url) {
+        changed = true;
+        return {
+          ...p,
+          data: undefined,
+          url: `${CANONICAL_API_PREFIX}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(m.id!)}/image/${i}`,
+        };
+      }
+      return p;
+    });
+    if (changed) m.parts = nextParts;
+  }
+}
 
 export class CrossModelChatHandlers {
   // ── User Preferences (model set) ──────────────────────────────────────────
@@ -635,6 +678,7 @@ export class CrossModelChatHandlers {
 
       // Minimal view (2026-10-16, view/minimal-view.ts): machinery never leaves the server for this viewer.
       const viewChat: any = (await resolveViewModeForRequest(req as any)) === 'minimal' ? minimalChatDto(chat) : chat;
+      stripChatInlineImageData(id, viewChat?.messages);
       // CHAT-11: the chat's assistant (header chip + empty-chat starters) — only
       // while the caller may still see it; otherwise the chat reads as normal.
       const assistantId = (chat as { assistantId?: string | null }).assistantId ?? null;
@@ -651,6 +695,45 @@ export class CrossModelChatHandlers {
           hasWorkspaceState: cap?.hasWorkspaceState ?? false,
         },
       });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Lazy binary for a plain-chat transcript image part — `getChat` strips inline
+   * base64 into `/api/digby/chats/:id/messages/:messageId/image/:partIndex` so
+   * the transcript payload stays bounded while `<img>` fetches bytes on render
+   * under the same owner/member read access rule as `getChat`.
+   */
+  async getChatMessageImage(req: Request, res: Response, next: NextFunction) {
+    try {
+      const userId = req.user!.id;
+      const { id, messageId, partIndex } = req.params;
+      const { access, exists } = await digbyService.getChatAccess(id, userId);
+      if (!exists || access === 'none') {
+        return res.status(404).json({ error: 'Chat not found' });
+      }
+      const idx = Number.parseInt(partIndex, 10);
+      if (!Number.isInteger(idx) || idx < 0 || String(idx) !== partIndex) {
+        return res.status(400).json({ error: 'Invalid part index' });
+      }
+      const row = await prisma.crossModelMessage.findUnique({
+        where: { id: messageId },
+        select: { chatId: true, parts: true },
+      });
+      if (!row || row.chatId !== id) {
+        return res.status(404).json({ error: 'Message not found' });
+      }
+      const part = Array.isArray(row.parts) ? (row.parts as any[])[idx] : null;
+      if (!part || part.type !== 'image' || typeof part.data !== 'string' || !part.data) {
+        return res.status(404).json({ error: 'Image not found' });
+      }
+      const buf = Buffer.from(part.data, 'base64');
+      res.setHeader('Content-Type', typeof part.mediaType === 'string' && part.mediaType ? part.mediaType : 'application/octet-stream');
+      res.setHeader('Content-Length', buf.length);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(buf);
     } catch (error) {
       next(error);
     }
@@ -765,64 +848,129 @@ export class CrossModelChatHandlers {
   // ── Profile Chat ───────────────────────────────────────────────────────────
 
   /**
-   * GET /api/digby/profile/stream?message=...&history=...&token=...
+   * GET /api/digby/profile/history
+   *
+   * Returns the caller's persisted profile interview transcript so returning
+   * to /profile resumes the exact conversation instead of discarding it.
+   */
+  async getProfileHistory(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      const state = await loadProfileInterviewState(req.user.id);
+      res.json({
+        success: true,
+        data: state ?? {
+          mode: 'setup',
+          messages: [],
+          profileComplete: false,
+          updatedAt: null,
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * DELETE /api/digby/profile/history
+   *
+   * Clears the caller's saved profile interview transcript ("Start fresh
+   * interview"). Saved UserMemory facts are untouched.
+   */
+  async clearProfileHistory(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+      await clearProfileInterviewState(req.user.id);
+      res.json({ success: true });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * POST /api/digby/profile/stream  (JSON body: { message, mode?, history? })
+   * GET  /api/digby/profile/stream?message=...&history=...&token=... (legacy EventSource)
    *
    * SSE endpoint — Digby conducts a friendly profile interview.
    * Streams Digby's response, parses [MEMORY:key=value] tags inline,
-   * saves extracted facts to UserMemory, strips tags before displaying.
+   * saves extracted facts to UserMemory, strips tags before displaying, and
+   * persists the transcript so the user can always continue the interview.
    */
   async profileStream(req: Request, res: Response, next: NextFunction) {
+    let headersFlushed = false;
+    let clientClosed = false;
+    let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+
+    const sendEvent = (type: string, data: any) => {
+      if (clientClosed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify({ type, data })}\n\n`);
+    };
+
     try {
-      // Profile stream requires authentication (SSE uses ?token= since EventSource can't set headers)
       if (!req.user) {
         res.status(401).json({ error: 'Authentication required. Please log in to use the profile feature.' });
         return;
       }
       const userId = req.user.id;
-      const message = (req.query.message as string) || '';
-      const historyRaw = req.query.history as string | undefined;
-      // mode=continuation → Digby knows the user and helps update their profile
-      // mode=setup (default) → Digby runs the full profile interview
-      const profileMode = (req.query.mode as string) === 'continuation' ? 'continuation' : 'setup';
+      const isPost = req.method === 'POST';
+      const body = isPost && req.body && typeof req.body === 'object' ? req.body : {};
 
-      let conversationHistory: { role: 'user' | 'assistant'; content: string }[] = [];
-      if (historyRaw) {
-        try {
-          conversationHistory = JSON.parse(decodeURIComponent(historyRaw));
-        } catch { /* use empty history */ }
+      const message = sanitizeProfileMessageText(isPost ? body.message : req.query.message);
+      if (!message) {
+        res.status(400).json({ error: 'Message is required.' });
+        return;
       }
 
-      // Always load existing facts — needed for continuation mode, also useful for setup
-      // (Digby can skip questions whose answers are already known)
+      const profileMode = normalizeProfileMode(isPost ? body.mode : req.query.mode);
+      const conversationHistory = isPost
+        ? sanitizeProfileHistory(body.history)
+        : parseProfileHistoryQuery(req.query.history);
+      const modelHistory = windowProfileHistoryForModel(conversationHistory);
+
       let existingFacts: Record<string, string> = {};
       try {
         existingFacts = await contextService.getUserMemory(userId);
       } catch { /* non-critical */ }
 
+      const prevState = await loadProfileInterviewState(userId);
+
       // SSE headers
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Connection', 'keep-alive');
-      res.setHeader('X-Accel-Buffering', 'no'); // disable nginx/proxy buffering
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders();
+      headersFlushed = true;
 
-      const sendEvent = (type: string, data: any) => {
-        res.write(`data: ${JSON.stringify({ type, data })}\n\n`);
-      };
+      if (typeof res.on === 'function') {
+        res.on('close', () => { clientClosed = true; });
+      }
+      keepaliveTimer = setInterval(() => {
+        if (!clientClosed && !res.writableEnded) {
+          res.write(': keepalive\n\n');
+        }
+      }, 20_000);
+      keepaliveTimer.unref?.();
 
       let fullResponse = '';
 
       if (profileMode === 'continuation') {
-        // Continuation: Digby knows the user, casual update conversation
         for await (const chunk of moonshotIntegration.profileStreamContinuation(
-          message, existingFacts, conversationHistory
+          message, existingFacts, modelHistory
         )) {
+          if (clientClosed) break;
           fullResponse += chunk;
           sendEvent('chunk', { content: chunk });
         }
       } else {
-        // Setup: full profile interview
-        for await (const chunk of moonshotIntegration.profileStream(message, conversationHistory)) {
+        for await (const chunk of moonshotIntegration.profileStream(message, modelHistory)) {
+          if (clientClosed) break;
           fullResponse += chunk;
           sendEvent('chunk', { content: chunk });
         }
@@ -838,34 +986,40 @@ export class CrossModelChatHandlers {
         newFacts[key] = value;
       }
 
-      // Save extracted facts to UserMemory
       for (const [key, value] of Object.entries(newFacts)) {
         await contextService.updateMemoryFact(userId, key, value);
       }
 
-      // After saving profile facts, trigger LangGraph context update so the
-      // user's persona, tech_level, and response_style are reflected in all
-      // future chat responses immediately (fire-and-forget).
       if (Object.keys(newFacts).length > 0) {
         const factSummary = Object.entries(newFacts).map(([k, v]) => `${k}: ${v}`).join(', ');
         updateContextAsync({
           userId,
           projectId: null,
-          chatId: null,  // profile stream is not chat-specific
+          chatId: null,
           userMessage: `[Profile update] ${factSummary}`,
           synthesis: fullResponse.replace(/\[MEMORY:[^\]]+\]/g, '').replace(/\[PROFILE_COMPLETE\]/g, '').trim(),
         });
       }
 
       const isComplete = fullResponse.includes('[PROFILE_COMPLETE]');
-
-      // Clean response (strip all special tags)
       const cleanResponse = fullResponse
         .replace(/\[MEMORY:[^\]]+\]/g, '')
         .replace(/\[PROFILE_COMPLETE\]/g, '')
         .trim();
 
-      logger.info(`profileStream: userId=${userId}, mode=${profileMode}, extracted ${Object.keys(newFacts).length} facts, complete=${isComplete}`);
+      if (!clientClosed && cleanResponse) {
+        const updatedState = buildUpdatedProfileInterviewState({
+          history: conversationHistory,
+          userMessage: message,
+          assistantMessage: cleanResponse,
+          mode: profileMode,
+          profileComplete: isComplete,
+          previousProfileComplete: prevState?.profileComplete && conversationHistory.length > 0,
+        });
+        await saveProfileInterviewState(userId, updatedState);
+      }
+
+      logger.info(`profileStream: userId=${userId}, method=${req.method}, mode=${profileMode}, historyTurns=${conversationHistory.length}, extracted ${Object.keys(newFacts).length} facts, complete=${isComplete}`);
 
       sendEvent('complete', {
         message: cleanResponse,
@@ -873,9 +1027,17 @@ export class CrossModelChatHandlers {
         profileComplete: isComplete,
       });
 
-      res.end();
-    } catch (error) {
+      if (!res.writableEnded) res.end();
+    } catch (error: any) {
+      if (headersFlushed) {
+        logger.error(`profileStream post-flush error: ${error?.message ?? error}`);
+        sendEvent('error', { message: 'Profile interview stream failed. Please try again.' });
+        if (!res.writableEnded) res.end();
+        return;
+      }
       next(error);
+    } finally {
+      if (keepaliveTimer) clearInterval(keepaliveTimer);
     }
   }
 

@@ -230,7 +230,7 @@ export function TaskBoardView({
                   type="button"
                   onClick={() => onOpenChat(item.chatId)}
                   data-running-item={item.chatId}
-                  className="group flex w-full items-start justify-between gap-3 rounded-xl border border-line bg-raised p-3.5 text-left transition-colors hover:border-line-2 hover:bg-hover"
+                  className="group flex w-full items-start justify-between gap-3 rounded-2xl border border-line/85 bg-raised/95 p-3.5 text-left shadow-[0_1px_3px_rgba(0,0,0,0.03),0_4px_14px_rgba(0,0,0,0.025)] transition-all duration-150 hover:border-line-2 hover:bg-hover hover:shadow-[0_4px_18px_rgba(0,0,0,0.06)]"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -292,7 +292,7 @@ export function TaskBoardView({
                   <article
                     key={job.id}
                     data-scheduled-item={job.id}
-                    className="rounded-xl border border-line bg-raised p-3.5 space-y-2"
+                    className="rounded-2xl border border-line/85 bg-raised/95 p-3.5 space-y-2 shadow-[0_1px_3px_rgba(0,0,0,0.03),0_4px_14px_rgba(0,0,0,0.025)] transition-all duration-150 hover:border-line-2 hover:shadow-[0_4px_18px_rgba(0,0,0,0.06)]"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -406,7 +406,7 @@ export function TaskBoardView({
                     type="button"
                     onClick={() => onOpenChat(item.chatId!)}
                     data-done-item={item.id}
-                    className="group flex w-full items-start justify-between gap-3 rounded-xl border border-line bg-raised p-3.5 text-left transition-colors hover:border-line-2 hover:bg-hover"
+                    className="group flex w-full items-start justify-between gap-3 rounded-2xl border border-line/85 bg-raised/95 p-3.5 text-left shadow-[0_1px_3px_rgba(0,0,0,0.03),0_4px_14px_rgba(0,0,0,0.025)] transition-all duration-150 hover:border-line-2 hover:bg-hover hover:shadow-[0_4px_18px_rgba(0,0,0,0.06)]"
                   >
                     {content}
                   </button>
@@ -416,7 +416,7 @@ export function TaskBoardView({
                 <div
                   key={`${item.itemType}:${item.id}`}
                   data-done-item={item.id}
-                  className="flex w-full items-start justify-between gap-3 rounded-xl border border-line bg-raised p-3.5 text-left"
+                  className="flex w-full items-start justify-between gap-3 rounded-2xl border border-line/85 bg-raised/95 p-3.5 text-left shadow-[0_1px_3px_rgba(0,0,0,0.03),0_4px_14px_rgba(0,0,0,0.025)]"
                 >
                   {content}
                 </div>
