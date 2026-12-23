@@ -72,6 +72,8 @@ const mockGetQuestionPending: jest.Mock = jest.fn(async () => null);
 const mockPublishQuestionRes: jest.Mock = jest.fn(async () => {});
 jest.mock('./session-run-lock', () => ({
   isSessionRunLocked: (...a: any[]) => mockIsLocked(...a),
+  // f4cb2016: the stuck-running heal reads the strict lock variant lazily.
+  isSessionRunLockedStrict: (...a: any[]) => mockIsLocked(...a),
   requestRunCancel: (...a: any[]) => mockRequestCancel(...a),
   pushSteerMessage: (...a: any[]) => mockPushSteer(...a),
   getApprovalPendingSession: (...a: any[]) => mockGetApprovalPending(...a),
@@ -235,8 +237,9 @@ describe('dae56e70 — archived-session machine-dispatch heal', () => {
     expect(mockQueueAgentRun).toHaveBeenCalledTimes(1);
   });
 
-  it('a RUNNING session is NEVER flipped by the heal (stopRun/the orphan reaper own that state)', async () => {
+  it('a RUNNING session WITH a live/queued run row is NEVER flipped by the heal (fail-closed — the claim / reaper own it; f4cb2016 heals only a running session with no live executor)', async () => {
     mockGetSessionForUser.mockResolvedValue({ ...SESSION, status: 'running' });
+    mockPrisma.agentRun.findFirst.mockResolvedValue({ id: 'r-live' }); // a running/queued row exists
     mockQueueAgentRun.mockRejectedValue(new SessionBusyError());
     expect(await startScheduledRun('s1', 'tick')).toEqual({ started: false, reason: 'busy' });
     expect(mockUpdateSessionState).not.toHaveBeenCalled();
