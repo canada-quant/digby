@@ -50,6 +50,13 @@ const ALLOWED_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',       // XLSX
   'application/vnd.ms-excel',                                                  // XLS (legacy)
   'application/vnd.openxmlformats-officedocument.presentationml.presentation', // PPTX
+  // Microsoft Access databases — ACCDB ships as application/msaccess in the
+  // wild; MDB is registered as application/vnd.ms-access; some clients send
+  // application/x-msaccess. Stored as binary documents (bytes staged, pointer
+  // note in plain chat).
+  'application/msaccess',
+  'application/x-msaccess',
+  'application/vnd.ms-access',
   // Text-based
   'text/plain',
   'text/csv',
@@ -75,10 +82,10 @@ export const uploadMiddleware = multer({
   // 50 MB — generous for PDF/docx/xlsx while bounding the in-memory buffer an
   // anonymous caller can force us to allocate (was 200 MB → OOM-DoS risk).
   limits: { fileSize: 50 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
+  fileFilter: (req, file, cb) => {
     const allowed = ALLOWED_TYPES.has(file.mimetype)
       // Also accept by extension if MIME is generic
-      || /\.(pdf|docx|xlsx|xls|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(file.originalname)
+      || /\.(pdf|docx|xlsx|xls|pptx|accdb|mdb|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(file.originalname)
       // 5957f657: an explicitly-typed text/* part (curl -F file=@x.diff;type=text/x-diff,
       // some HTTP clients) used to be silently dropped HERE, long before the
       // controller's sniff could judge the bytes. Let text/* parts through —
@@ -87,6 +94,12 @@ export const uploadMiddleware = multer({
       // so the controller stays the enforcement point (same trust model as the
       // JSON path, where the client-chosen mimeType was always advisory).
       || file.mimetype.toLowerCase().startsWith('text/');
+    if (!allowed) {
+      // Remember what was dropped so processUpload can answer with the
+      // actionable unsupported-type message instead of the vague
+      // "No file provided or unsupported file type (max 50 MB)".
+      (req as unknown as { uploadRejected?: { mimetype: string } }).uploadRejected = { mimetype: file.mimetype };
+    }
     cb(null, allowed);
   },
 }).single('file');
@@ -249,6 +262,10 @@ function detectMimeByExtension(filename: string, declaredMime: string): string {
     'xlsx':     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'xls':      'application/vnd.ms-excel',
     'pptx':     'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    // Microsoft Access databases — browsers commonly declare the generic
+    // application/octet-stream (or nothing) for .accdb/.mdb.
+    'accdb':    'application/msaccess',
+    'mdb':      'application/msaccess',
     'txt':      'text/plain',
     'csv':      'text/csv',
     'json':     'application/json',
@@ -349,6 +366,29 @@ export function resolveUploadMime(filename: string, declaredMime: string, buffer
   );
 }
 
+/** Microsoft Access database mimes accepted as binary documents. ACCDB ships
+ *  as application/msaccess; MDB is registered as application/vnd.ms-access;
+ *  some clients send application/x-msaccess. */
+export const ACCESS_DB_MIMES = new Set([
+  'application/msaccess',
+  'application/x-msaccess',
+  'application/vnd.ms-access',
+]);
+
+/**
+ * The 400 body for a refused upload type. Names the rejected type, lists what
+ * IS supported (including Access databases, and explicitly saying archives are
+ * NOT accepted), and gives a concrete route forward for common binary/Office
+ * files instead of only the happy-path list. Pure. Exported for tests.
+ */
+export function unsupportedFileTypeMessage(mimetype: string): string {
+  return `Unsupported file type: ${mimetype}. ` +
+    `Supported: images, audio, PDF, DOCX, XLSX, XLS, PPTX, Microsoft Access databases (.accdb/.mdb), TXT, CSV, JSON, XML, Markdown, and other plain-text files (e.g. .log, .diff). ` +
+    `Archives (.zip/.7z/.rar) are not accepted — extract the files you need and attach them individually. ` +
+    `For another unsupported binary/Office file, export what you need first: Access tables → CSV or XLSX; ` +
+    `VBA modules → open the VBA editor (Alt+F11) and export them as .bas or .txt; older .doc/.ppt → re-save as .docx/.pptx.`;
+}
+
 // ─── Controller ───────────────────────────────────────────────────────────────
 
 export async function processUpload(req: AuthRequest, res: Response): Promise<void> {
@@ -378,11 +418,11 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
     originalname = filename;
     mimetype = resolveUploadMime(filename, mimeType, buffer);
     const allowed = ALLOWED_TYPES.has(mimetype)
-      || /\.(pdf|docx|xlsx|xls|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(filename)
+      || /\.(pdf|docx|xlsx|xls|pptx|accdb|mdb|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(filename)
       || mimetype.startsWith('image/')
       || mimetype.startsWith('audio/');
     if (!allowed) {
-      res.status(400).json({ error: `Unsupported file type: ${mimetype}. Supported: images, audio, PDF, DOCX, XLSX, TXT, CSV, JSON, XML, Markdown, and other plain-text files (e.g. .log, .diff).` });
+      res.status(400).json({ error: unsupportedFileTypeMessage(mimetype) });
       return;
     }
   }
@@ -394,6 +434,11 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
   }
   // ── No file
   else {
+    const rejected = (req as unknown as { uploadRejected?: { mimetype?: string } }).uploadRejected;
+    if (rejected) {
+      res.status(400).json({ error: unsupportedFileTypeMessage(String(rejected.mimetype || 'unknown')) });
+      return;
+    }
     res.status(400).json({ error: 'No file provided or unsupported file type (max 50 MB).' });
     return;
   }
@@ -511,8 +556,25 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
       attachment = { type: 'audio', filename: originalname, mimeType: mimetype, base64 };
       preview = `[Audio: ${originalname} — ${Math.round(buffer.length / 1024)}KB]`;
 
+    } else if (ACCESS_DB_MIMES.has(mimetype)) {
+      // ── Microsoft Access database: no server-side Access reader exists, so the
+      //   plain-chat copy is a pointer note while raw bytes (base64) ride along
+      //   to persist as a durable ChatFile and stage into coding sandboxes.
+      const safeName = originalname.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180);
+      attachment = {
+        type: 'document',
+        filename: originalname,
+        mimeType: mimetype,
+        base64,
+        extractedText:
+          `[User attached a Microsoft Access database: ${safeName} (${mimetype}, ${Math.round(buffer.length / 1024)}KB). ` +
+          `Digby cannot read Access tables directly in chat — the raw file bytes are staged for a coding session/sandbox. ` +
+          `To bring the data into chat, export each table to CSV or XLSX, or export VBA modules from the VBA editor (Alt+F11 → File ▸ Export) as .bas/.txt and attach those.]`,
+      };
+      preview = `[Access database: ${originalname} — ${Math.round(buffer.length / 1024)}KB]`;
+
     } else {
-      res.status(400).json({ error: `Unsupported file type: ${mimetype}. Supported: images, audio, PDF, DOCX, XLSX, TXT, CSV, JSON, XML, Markdown, and other plain-text files (e.g. .log, .diff).` });
+      res.status(400).json({ error: unsupportedFileTypeMessage(mimetype) });
       return;
     }
   } catch (err) {

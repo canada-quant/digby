@@ -206,9 +206,12 @@ const CODE_ATTACH_DOC_MIMES = new Set([
   'application/pdf',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // DOCX
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',       // XLSX
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation', // PPTX
   'application/vnd.ms-excel',                                                 // XLS (legacy)
+  // Microsoft Access databases — staged as binary documents.
+  'application/msaccess', 'application/x-msaccess', 'application/vnd.ms-access',
 ]);
-const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'xls', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm']);
+const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'xls', 'accdb', 'mdb', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm']);
 
 /** The supervisor dashboard section (if any) leads the side panel. */
 function withLeadSection(lead: WorkspaceSection | null, rest: WorkspaceSection[]): WorkspaceSection[] {
@@ -5217,7 +5220,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             ) : (
               <input ref={fileInputRef} type="file" multiple
                 aria-hidden="true" tabIndex={-1}
-                accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,text/*,.json,.md,.markdown,.csv,.xml,.yaml,.yml,.log,.out,.diff,.patch,.ts,.tsx,.js,.jsx,.py,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.kt,.sh,.sql,.html,.css,.scss,.toml,.ini,.cfg,.vue,.svelte,.pdf,.docx,.xlsx,.pptx,.xls,application/pdf"
+                accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,text/*,.json,.md,.markdown,.csv,.xml,.yaml,.yml,.log,.out,.diff,.patch,.ts,.tsx,.js,.jsx,.py,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.kt,.sh,.sql,.html,.css,.scss,.toml,.ini,.cfg,.vue,.svelte,.pdf,.docx,.xlsx,.pptx,.xls,.accdb,.mdb,application/pdf,application/msaccess"
                 className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
                 onChange={e => { if (e.target.files?.length) handleIncomingFiles(Array.from(e.target.files)); e.target.value = ''; }} />
             )}
