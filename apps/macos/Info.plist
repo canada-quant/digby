@@ -35,5 +35,16 @@
   <string>Digby uses the microphone for push-to-talk voice messages.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>Digby uses speech recognition to turn your push-to-talk voice messages into text.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>ai.digby.desktop.url</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>digby</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>

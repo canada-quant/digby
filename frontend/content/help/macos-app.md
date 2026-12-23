@@ -1,24 +1,29 @@
-# Digby — macOS desktop app
+# Digby — macOS desktop app & zero-Terminal self-host installer
 
-A real native Mac app: a thin **WKWebView** wrapper around **digby.ai**. It gives
-you a proper `.app` in /Applications, a dock icon, native window + menus
-(⌘C/⌘V/⌘R/⌘W), persistent login, and external links that open in your default
-browser. No Electron, no Chrome PWA — it uses Safari's engine, so the binary is tiny.
+A real native Mac app: a lightweight **WKWebView** desktop client + built-in **zero-Terminal self-host GUI installer & server manager** (`SelfHostManager.swift` / `SelfHostSetupWindow.swift`). It gives you a proper `.app` in `/Applications`, a dock icon, native menus (⌘C/⌘V/⌘R/⌘W + **Server** menu), persistent login, and 1-click installation & updates for a local self-hosted Digby instance — no Terminal required.
 
-Distribution is **direct download** (a signed + notarized `Digby.dmg` served from
-digby.ai). This is **not** an App Store build — see `../../agents/macos/pkg/README.md` notes;
-the App Store rejects pure web-wrappers and forbids the iMessage agent's Full Disk
-Access. Direct download avoids all of that.
+## Zero-Terminal Self-Hosted Install on macOS
+1. Open **`Digby.dmg`**, drag **Digby.app** into **Applications**, and launch it.
+2. On first launch, Digby opens the **Local Server & Setup** window:
+   - Detects **OrbStack**, **Docker Desktop**, or **Rancher Desktop** (offers 1-click **Start Docker** or download buttons if not installed yet).
+   - Lets you pick your install folder (default `~/digby`), optionally enter your admin email, and leaves **1-click in-app updates** and **nightly auto-updates (4:00 AM)** checked on by default.
+   - Click **Install & Start Digby** (or **Update Digby & Enable 1-Click Updates** if an older install already exists in `~/digby`).
+   - Downloads the published compose stack, generates unique local secrets via `SecRandomCopyBytes` (`.env` `chmod 600`), registers the macOS `launchd` update watchers (`ai.digby.deploy-watch` & `ai.digby.update`), pulls the multi-arch Apple Silicon / Intel images, waits for `/api/health`, and opens Digby straight inside the native app window.
+3. Anytime later, use **Server → Local Server & Installer… (`⌥⌘L`)**, **Server → Update Local Digby Now…**, or click **Update now** inside **Admin → Framework**.
+4. **Web UI ↔ Mac App interoperability:** Your browser and `Digby.app` talk to the exact same local or remote server, chats, models, and `/setup` wizard. Starting from the browser Web UI, click **Open in Mac App** (`digby://connect?server=<your-origin>`) in `/setup` or **Account → Integrations → Your Mac** to connect `Digby.app` to your instance in one click.
+5. **Desktop app self-updates:** **Digby → Check for Updates…** checks the latest `canada-quant/digby` GitHub Release (and self-hosted `<origin>/desktop-latest.json` when hosted on the same domain) for newer `.dmg` builds.
 
-## Prereqs (same as the iMessage installer)
-- Xcode **Command Line Tools** (`xcode-select --install`) — provides `swiftc`.
-- **Developer ID Application** cert in your login keychain.
-- notarytool profile: `xcrun notarytool store-credentials digby-notary --apple-id … --team-id YOUR_TEAM_ID --password …`
+Distribution is **direct download** (a signed + notarized `Digby.dmg` attached to GitHub Releases or served from your host). This is **not** an App Store build — see `../../agents/macos/pkg/README.md` notes; the App Store rejects pure web-wrappers and forbids the iMessage agent's Full Disk Access. Direct download avoids all of that.
 
 ## Build
 ```bash
+# Signed + Apple-notarized release build (requires Developer ID cert + notarytool profile):
 cd apps/macos
-TEAM_ID=YOUR_TEAM_ID ./build-app.sh   # → ../../Digby.dmg  (universal, signed, notarized, stapled)
+TEAM_ID=YOUR_APPLE_TEAM_ID ./build-app.sh   # → ../../Digby.dmg (universal, signed, notarized, stapled)
+
+# Local unsigned / CI verification build (no Apple Developer account required):
+cd apps/macos
+SIGN_MODE=adhoc CI=true STAGE_PUBLIC=0 ./build-app.sh
 ```
 It compiles a universal (arm64 + Intel) binary, assembles `Digby.app`, makes an icon
 from `frontend/public/icon-512x512.png`, signs with hardened runtime, notarizes the

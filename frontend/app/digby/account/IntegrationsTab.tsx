@@ -866,6 +866,17 @@ export function IntegrationsTab() {
   // copy the DMG still bundles — nothing anywhere said which agent a re-download
   // installs. The service worker bypasses this feed (never cached).
   const [dmgAgentVersion, setDmgAgentVersion] = useState<string | null>(null);
+  const [inMacDesktop, setInMacDesktop] = useState(false);
+  const [canManageSelfHost, setCanManageSelfHost] = useState(false);
+  const [pageOrigin, setPageOrigin] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setPageOrigin(window.location.origin);
+    const d = (window as any).__digbyDesktop;
+    setInMacDesktop(Boolean(d && d.platform === 'mac'));
+    setCanManageSelfHost(Boolean(d && d.canManageSelfHost));
+  }, []);
 
   // Ticket 31fd8440: read the SAME feed the app's own updater reads
   // (desktop-latest.json — never SW-cached) for the bundled-agent stamp, so
@@ -1278,10 +1289,53 @@ export function IntegrationsTab() {
             <span className="text-sm font-semibold">Your Mac</span>
           </div>
           {setup?.instance.selfHosted ? (
-            /* Self-host setup hardening (2026-10-20): the signed desktop app is built for
-               digby.ai (its home URL is fixed at build time) — on this instance use the
-               browser; the Mac agent below pairs against this instance's own API. */
-            <Badge variant="outline" className="text-[10px] h-5 px-1.5 text-muted-foreground" data-testid="mac-app-selfhost">Desktop app: built for digby.ai — use the browser here</Badge>
+            <div className="flex flex-wrap items-center gap-1.5" data-testid="mac-app-selfhost">
+              {inMacDesktop ? (
+                <>
+                  <Badge variant="outline" className="text-[10px] h-5 px-1.5 text-muted-foreground">
+                    Running in Digby for Mac
+                  </Badge>
+                  {canManageSelfHost && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs gap-1.5"
+                      onClick={() => {
+                        try {
+                          (window as any).webkit?.messageHandlers?.digby?.postMessage({ type: 'openSelfHostManager' });
+                        } catch { /* outside desktop shell */ }
+                      }}
+                    >
+                      <Laptop className="size-3.5" /> Manage Local Server…
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <a
+                    href="https://github.com/canada-quant/digby/releases/latest"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex-shrink-0"
+                  >
+                    <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5">
+                      <Download className="size-3.5" /> Download Mac App
+                    </Button>
+                  </a>
+                  {pageOrigin && (
+                    <a
+                      href={`digby://connect?server=${encodeURIComponent(pageOrigin)}`}
+                      className="flex-shrink-0"
+                      title="Open this self-hosted Digby server inside Digby for Mac"
+                    >
+                      <Button size="sm" variant="ghost" className="h-7 text-xs gap-1">
+                        <ExternalLink className="size-3" /> Open in Mac App
+                      </Button>
+                    </a>
+                  )}
+                </>
+              )}
+            </div>
           ) : (
             <a href="/Digby.dmg" download className="flex-shrink-0">
               <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5">
@@ -1291,13 +1345,23 @@ export function IntegrationsTab() {
           )}
         </div>
         <p className="text-[11px] text-muted-foreground leading-relaxed">
-          The Digby desktop app runs in its own window, stays signed in, and bundles the Mac agent
-          below — one click to set it up. macOS 11+ (Apple Silicon &amp; Intel).
-          {dmgAgentVersion && (
+          {setup?.instance.selfHosted ? (
             <>
-              {' '}
-              This download bundles <strong>Mac agent v{dmgAgentVersion}</strong> — the card below shows which agent
-              your Mac runs and how to update it.
+              The Digby macOS app works interchangeably with this web UI (same server, chats, models, and 1-click updates)
+              and bundles the Mac agent below. Click <strong>Open in Mac App</strong> after installing to connect straight to{' '}
+              <code className="rounded bg-muted px-1">{pageOrigin || 'this server'}</code>. macOS 12+ (Apple Silicon &amp; Intel).
+            </>
+          ) : (
+            <>
+              The Digby desktop app runs in its own window, stays signed in, and bundles the Mac agent
+              below — one click to set it up. macOS 12+ (Apple Silicon &amp; Intel).
+              {dmgAgentVersion && (
+                <>
+                  {' '}
+                  This download bundles <strong>Mac agent v{dmgAgentVersion}</strong> — the card below shows which agent
+                  your Mac runs and how to update it.
+                </>
+              )}
             </>
           )}
         </p>

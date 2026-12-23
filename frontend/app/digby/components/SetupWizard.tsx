@@ -29,6 +29,8 @@ import {
   Cloud,
   Copy,
   Cpu,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
@@ -2456,6 +2458,45 @@ export function SetupWizard({
                     <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-[10.5px] leading-relaxed text-ink-2">
                       {optionalEnvSnippet}
                     </pre>
+                  </div>
+                )}
+
+                {/* Native Mac desktop app companion handoff (hidden when already inside Digby.app) */}
+                {typeof window !== 'undefined' && !(window as any).__digbyDesktop && (
+                  <div
+                    className="mx-auto max-w-xl rounded-xl border border-line bg-surface/60 px-4 py-3 text-left flex flex-wrap items-center justify-between gap-3"
+                    data-testid="wizard-mac-app-handoff"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                        <Laptop className="size-3.5 text-ink-2 shrink-0" aria-hidden />
+                        <span>Use Digby as a native Mac app too</span>
+                      </div>
+                      <p className="text-[11px] text-ink-3 leading-relaxed">
+                        Your browser and the Mac app share this exact server, models, and chats — plus 1-click local updates and push-to-talk.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <a
+                        href="https://github.com/canada-quant/digby/releases/latest"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Button type="button" variant="outline" size="sm" className="h-7 gap-1 text-[11px]">
+                          <Download className="size-3" aria-hidden />
+                          Download Mac App
+                        </Button>
+                      </a>
+                      <a
+                        href={`digby://connect?server=${encodeURIComponent(window.location.origin)}`}
+                        title="Connect Digby for Mac directly to this server"
+                      >
+                        <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 text-[11px]">
+                          <ExternalLink className="size-3" aria-hidden />
+                          Open in Mac App
+                        </Button>
+                      </a>
+                    </div>
                   </div>
                 )}
 

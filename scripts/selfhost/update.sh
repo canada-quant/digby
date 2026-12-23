@@ -515,8 +515,12 @@ handle_from_request() {
   _req_mode="$(parse_request_field "$REQ_FILE" "mode")"
   _req_tag="$(parse_request_field "$REQ_FILE" "tag")"
   _req_by="$(parse_request_field "$REQ_FILE" "by")"
+  _req_refresh="$(parse_request_field "$REQ_FILE" "refreshCompose")"
   [ -n "$_req_mode" ] || _req_mode="pull"
   [ -n "$_req_by" ] || _req_by="ui"
+  case "$_req_refresh" in
+    1|true|True|TRUE) REFRESH_COMPOSE=1 ;;
+  esac
 
   if [ "$_req_mode" != "pull" ]; then
     mkdir -p "$STATE_DIR"
@@ -572,6 +576,9 @@ enable_auto() {
     mkdir -p "$LAUNCH_AGENTS_DIR"
     # Retire a pre-rename LaunchAgent so the legacy label stops firing.
     remove_plist "$LEGACY_AUTO_PLIST" || true
+    _mac_home="${HOME:-/Users/root}"
+    validate_safe_path "$_mac_home"
+    _mac_path="/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:${_mac_home}/.orbstack/bin:${_mac_home}/.rd/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     if [ "$AUTO_SCHEDULE" = "hourly" ]; then
       _sched_xml="  <key>StartInterval</key>
   <integer>3600</integer>"
@@ -606,7 +613,7 @@ enable_auto() {
     <key>DIGBY_DIR</key>
     <string>${DIR}</string>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>${_mac_path}</string>
   </dict>
 ${_sched_xml}
   <key>StandardOutPath</key>
@@ -729,6 +736,9 @@ enable_deploy_button() {
     mkdir -p "$LAUNCH_AGENTS_DIR"
     # Retire a pre-rename watcher so the legacy label stops firing.
     remove_plist "$LEGACY_WATCH_PLIST" || true
+    _mac_home="${HOME:-/Users/root}"
+    validate_safe_path "$_mac_home"
+    _mac_path="/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:${_mac_home}/.orbstack/bin:${_mac_home}/.rd/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     cat > "$WATCH_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -749,7 +759,7 @@ enable_deploy_button() {
     <key>DIGBY_DIR</key>
     <string>${DIR}</string>
     <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>${_mac_path}</string>
   </dict>
   <key>WatchPaths</key>
   <array>

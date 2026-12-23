@@ -245,6 +245,18 @@ class CodingStreamController {
     session: { status?: string; worktreePath?: string | null },
     opts: { machine?: boolean; origin?: string; dispatchSurface?: 'owner_answer' } = {},
   ): Promise<boolean | 'archived'> {
+    // f4cb2016: a session stuck at 'running' with NO live executor (no
+    // running/queued agent_runs row, no run lock) is the same phantom-busy
+    // class as 'error'/'archived': queueAgentRun's ready-gate can never match
+    // it, so send_chat_message 409s "A run is already in progress…" while
+    // isChatBusy (get_chat_status running:false, wait_for_chat idle) and
+    // stop_run read idle. A deploy/host replacement leaves exactly this shape:
+    // the run row is reconciled to 'interrupted' (resumable, no executor)
+    // while the session stays 'running'. An 'interrupted' row must NOT block
+    // this heal the way the fresh-claimable guard below does for the other
+    // branches — the retry's queueAgentRun supersedes it and adopts its
+    // checkpoint onto the new queued row ("send a new message to continue").
+    if (session.status === 'running') return this.healStuckRunningSession(sessionId);
     const stuckError = session.status === 'error';
     const neverProvisioned = session.status === 'provisioning' && !session.worktreePath;
     const archivedIdle = session.status === 'archived'; // dae56e70
@@ -329,6 +341,55 @@ class CodingStreamController {
       }
     }
     logger.info(`coding: healed unrunnable session ${sessionId.slice(0, 8)} ('${session.status}' → 'ready') so a machine dispatch could queue`);
+    return true;
+  }
+
+  /**
+   * f4cb2016 — heal a session left at 'running' with NO live executor.
+   *
+   * Incident (2026-12-22 ~21:43Z): a deploy/host replacement interrupted two
+   * lanes' runs; boot reconcile marked the rows 'interrupted' (finishedAt
+   * null, still resumable) but chatCodingState stayed 'running'. Every send
+   * 409'd "A run is already in progress for this chat…" while get_chat_status
+   * (running:false), wait_for_chat (idle) and stop_run (nothing to cancel) all
+   * said idle — the lane was deaf until a worker claimed the interrupted row
+   * ~45 min later. stop_run's own heal refused it too:
+   * healOrphanedRunningSession counts a FRESH (<15 min) interrupted row as
+   * 'owned' (boot reconcile had just stamped it).
+   *
+   * FAIL-CLOSED guard: ANY 'queued' row (work waiting for claim) or ANY
+   * 'running' row (live lease or lapsed — the claim / reaper own those)
+   * blocks the heal; a run lock that is held OR unreadable blocks it too.
+   * ONLY then is the status-guarded flip written. The retry's queueAgentRun
+   * then supersedes the interrupted row(s) and adopts the latest checkpoint
+   * onto the new queued row, so the send's message rides the resumed work.
+   */
+  private async healStuckRunningSession(sessionId: string): Promise<boolean> {
+    // Fail-closed: an unknown read (catch → placeholder row) never flips.
+    const live = await prisma.agentRun.findFirst({
+      where: { sessionId, status: { in: ['running', 'queued'] } },
+      select: { id: true },
+    }).catch(() => ({ id: 'unknown' }));
+    if (live) return false;
+    // Strict lock read, lazily imported like the orphan heal: a Redis error or
+    // a missing/mocked helper ⇒ treat as locked (do not flip).
+    let locked = true;
+    try {
+      const { isSessionRunLockedStrict } = await import('./session-run-lock');
+      locked = await isSessionRunLockedStrict(sessionId);
+    } catch { locked = true; }
+    if (locked) return false;
+    // Status-guarded flip: a concurrent heal/finalize that already moved the
+    // row wins (count 0) — report healed only when it now reads 'ready'.
+    const flipped = await prisma.chatCodingState.updateMany({
+      where: { id: sessionId, status: 'running' },
+      data: { status: 'ready', errorMessage: null },
+    }).catch(() => ({ count: 0 }));
+    if (!flipped.count) {
+      const row = await prisma.chatCodingState.findUnique({ where: { id: sessionId }, select: { status: true } }).catch(() => null);
+      return row?.status === 'ready';
+    }
+    logger.info(`coding: healed stuck-running session ${sessionId.slice(0, 8)} (no live run row, no run lock → 'ready') so the send could retry`);
     return true;
   }
 
@@ -830,8 +891,32 @@ class CodingStreamController {
   }): Promise<{ steered: boolean; reason?: string }> {
     // The worker owns the run now — "active" = a queued/in-flight ROW, not an
     // in-process registry entry.
-    const active = await getActiveRunForSession(sessionId).catch(() => null);
-    if (!active) return { steered: false, reason: 'no_active_run' };
+    let active = await getActiveRunForSession(sessionId).catch(() => null);
+    if (!active) {
+      // DEPLOY-BOUNCE WINDOW (ticket a0c41758): a shutdown-interrupted run stays
+      // RESUMABLE — row status 'interrupted' (claimable by the next worker,
+      // run-claim.ts claimableRowsSql) while the session row stays 'running'
+      // (run-executor keeps it for the re-claim). getActiveRunForSession reads
+      // running|queued only, so it reports no active run, steerActiveRun
+      // refuses ('no_active_run'), and the caller's fall-through — queueAgentRun
+      // — hits the ready-gate and answers 409 "A run is already in progress for
+      // this chat": the message is LOST and the sender is told to wait on a run
+      // that has no executor. Treat the resumable interrupted row as active:
+      // the steer rides the session mailbox and the resumed run drains it at
+      // its next step boundary (run-executor injectSystem → drainSteerMessages),
+      // the same fold a running row gets. A row finalized without draining is
+      // still recovered by stranded-steer recovery (steer-recovery.ts).
+      try {
+        active = await prisma.agentRun.findFirst({
+          where: { sessionId, status: 'interrupted' },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, status: true, leaseExpiresAt: true, startedAt: true, createdAt: true, attempts: true },
+        }) ?? null;
+      } catch {
+        active = null; // a read hiccup degrades to the existing no_active_run contract
+      }
+      if (!active) return { steered: false, reason: 'no_active_run' };
+    }
     // Message-as-answer (ticket 356d21bb, Gap C): a run PARKED in awaitAnswer
     // never reaches the steer drain's step boundary — an inbound message while
     // a question card is live IS the answer. Publish it on the RESOLUTION
