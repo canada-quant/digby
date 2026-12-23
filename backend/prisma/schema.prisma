@@ -1346,11 +1346,14 @@ model CrossModelProject {
 
 /// Who a project is shared with (viewer / editor / admin)
 model ProjectMember {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   projectId String
   userId    String
-  role      String   @default("viewer") // viewer | editor | admin
-  addedAt   DateTime @default(now())
+  role      String    @default("viewer") // viewer | editor | admin
+  addedAt   DateTime  @default(now())
+  /// Non-owner member's own "hide from my sidebar" (archive-for-me) — hides
+  /// the shared folder from this member's sidebar only; owner's row untouched.
+  hiddenAt  DateTime?
 
   project CrossModelProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
   user    User              @relation(fields: [userId], references: [id], onDelete: Cascade)

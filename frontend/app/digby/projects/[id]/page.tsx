@@ -32,6 +32,7 @@ import {
   RefreshCw,
   Archive,
   ArchiveRestore,
+  LogOut,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -137,6 +138,9 @@ export default function ProjectPage() {
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'viewer' | 'editor'>('viewer');
   const [inviting, setInviting] = useState(false);
+  const [leavingProject, setLeavingProject] = useState(false);
+  const [leavingProjectBusy, setLeavingProjectBusy] = useState(false);
+  const [hidingForMeBusy, setHidingForMeBusy] = useState(false);
 
   // ── Settings state ────────────────────────────────────────────────────────
   const [editName, setEditName] = useState('');
@@ -359,6 +363,38 @@ export default function ProjectPage() {
       toast.error('Failed to remove member');
     }
   }, [projectId]);
+
+  const handleLeaveProject = useCallback(async () => {
+    if (!user?.id) return;
+    setLeavingProjectBusy(true);
+    try {
+      await projectsApi.removeMember(projectId, user.id);
+      toast.success('You left the project');
+      router.push('/');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Could not leave the project');
+      setLeavingProjectBusy(false);
+      setLeavingProject(false);
+    }
+  }, [projectId, user?.id, router]);
+
+  const handleToggleHiddenForMe = useCallback(async () => {
+    const hidden = project?.memberHidden === true;
+    setHidingForMeBusy(true);
+    try {
+      if (hidden) {
+        await projectsApi.restore(projectId);
+      } else {
+        await projectsApi.archive(projectId);
+      }
+      setProject(prev => prev ? { ...prev, memberHidden: !hidden } : prev);
+      toast.success(hidden ? 'Shown in your sidebar again' : 'Hidden from your sidebar — restore it from Archived');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Could not update your sidebar');
+    } finally {
+      setHidingForMeBusy(false);
+    }
+  }, [project?.memberHidden, projectId]);
 
   const handleSaveSettings = useCallback(async () => {
     setSaving(true);
@@ -934,6 +970,28 @@ export default function ProjectPage() {
         {/* ── MEMBERS TAB ── */}
         {activeTab === 'members' && (
           <div className="space-y-4">
+            {!isOwner && (
+              <div className="rounded-xl border p-4 space-y-3">
+                <p className="text-sm font-semibold">Your membership</p>
+                <p className="text-xs text-muted-foreground">
+                  You have <span className="capitalize">{project.role}</span> access to this shared folder. Hide it from your own sidebar, or leave the project at any time — the owner and other members are not affected.
+                </p>
+                <div className="flex gap-2 flex-wrap">
+                  <Button size="sm" variant="outline" className="min-h-10" onClick={handleToggleHiddenForMe} disabled={hidingForMeBusy}>
+                    {hidingForMeBusy
+                      ? <Loader2 className="size-3.5 animate-spin mr-1" />
+                      : project.memberHidden
+                        ? <ArchiveRestore className="size-3.5 mr-1" />
+                        : <Archive className="size-3.5 mr-1" />}
+                    {project.memberHidden ? 'Show in my sidebar' : 'Hide from my sidebar'}
+                  </Button>
+                  <Button size="sm" variant="destructive" className="min-h-10" onClick={() => setLeavingProject(true)}>
+                    <LogOut className="size-3.5 mr-1" />
+                    Leave project
+                  </Button>
+                </div>
+              </div>
+            )}
             {/* Invite */}
             {(isOwner || project.role === 'admin') && (
               <div className="rounded-xl border p-4 space-y-3">
@@ -1286,6 +1344,29 @@ export default function ProjectPage() {
               className="bg-destructive hover:bg-destructive/90"
             >
               Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* ── Leave Shared Folder Confirmation ── */}
+      <AlertDialog open={leavingProject} onOpenChange={(open) => { if (!open && !leavingProjectBusy) setLeavingProject(false); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Leave &quot;{project.name}&quot;?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You will lose access to this folder and its chats. The owner can invite you again.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={leavingProjectBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => { e.preventDefault(); void handleLeaveProject(); }}
+              className="bg-destructive hover:bg-destructive/90"
+              disabled={leavingProjectBusy}
+            >
+              {leavingProjectBusy ? <Loader2 className="size-4 animate-spin mr-1" /> : null}
+              Leave project
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

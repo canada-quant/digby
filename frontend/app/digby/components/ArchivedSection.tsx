@@ -61,7 +61,11 @@ export function ArchivedSection({ refreshToken, onRestoredChat, onRestoredProjec
       ]);
       if (gen !== fetchGen.current) return;
       setChats(Array.isArray(chatsResult?.chats) ? chatsResult.chats : []);
-      setFolders(Array.isArray(foldersResult?.owned) ? foldersResult.owned : []);
+      const ownedFolders = Array.isArray(foldersResult?.owned) ? foldersResult.owned : [];
+      const sharedHidden = Array.isArray(foldersResult?.shared)
+        ? foldersResult.shared.filter((p) => p.memberHidden === true)
+        : [];
+      setFolders([...ownedFolders, ...sharedHidden]);
       setLoadError(false);
     } catch {
       if (gen !== fetchGen.current) return;

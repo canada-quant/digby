@@ -774,6 +774,8 @@ describe('LOOP_METRIC_KINDS', () => {
       STALE_WORK_HYGIENE: 'stale_work_hygiene',
       REGISTRATION_ATTEMPT: 'registration_attempt',
       REGISTRATION_BLOCKED: 'registration_blocked',
+      MEMORY_HIGH_WATER: 'memory_high_water',
+      HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
     });
   });
 });

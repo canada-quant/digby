@@ -2486,6 +2486,7 @@ export async function getFolderTree(opts: { userId: string; archived?: boolean; 
     ...m.project,
     memberRole: m.role,
     ownerName: m.project.user.name ?? m.project.user.email,
+    memberHidden: !!m.hiddenAt,
   }));
 
   // Archive visibility: a folder is hidden when it (or any path ancestor) is
@@ -2498,12 +2499,22 @@ export async function getFolderTree(opts: { userId: string; archived?: boolean; 
     const path = p.path || `/${p.id}`;
     return archivedPaths.some((a) => path === a || path.startsWith(`${a}/`));
   };
-  const visible = opts.archived
+  const memberHiddenPaths = sharedProjects
+    .filter((p: any) => p.memberHidden)
+    .map((p: any) => p.path || `/${p.id}`);
+  const underHiddenForMe = (p: any) => {
+    const path = p.path || `/${p.id}`;
+    return memberHiddenPaths.some((h) => path === h || path.startsWith(`${h}/`));
+  };
+  const visibleOwned = opts.archived
     ? (p: any) => !!p.archivedAt // Archived view: individually-stamped rows only
     : (p: any) => !underArchived(p); // default: hide archived subtrees entirely
+  const visibleShared = opts.archived
+    ? (p: any) => !!p.archivedAt || !!p.memberHidden // owner-archived OR hidden-for-me
+    : (p: any) => !underArchived(p) && !underHiddenForMe(p);
 
   return {
-    owned: ownedProjects.filter(visible).filter((p: any) => admin || !isFrameworkProject(p)).map((p: any) => ({
+    owned: ownedProjects.filter(visibleOwned).filter((p: any) => admin || !isFrameworkProject(p)).map((p: any) => ({
       id: p.id,
       name: p.name,
       description: p.description,
@@ -2541,7 +2552,7 @@ export async function getFolderTree(opts: { userId: string; archived?: boolean; 
       createdAt: p.createdAt,
       updatedAt: p.updatedAt,
     })),
-    shared: sharedProjects.filter(visible).map((p: any) => ({
+    shared: sharedProjects.filter(visibleShared).map((p: any) => ({
       id: p.id,
       name: p.name,
       description: p.description,
@@ -2564,6 +2575,7 @@ export async function getFolderTree(opts: { userId: string; archived?: boolean; 
       documentCount: p._count.documents,
       ownerName: p.ownerName,
       memberRole: p.memberRole,
+      memberHidden: p.memberHidden === true,
       archivedAt: p.archivedAt ?? null, // archive state — the Archived view renders it
       createdAt: p.createdAt,
       updatedAt: p.updatedAt,
@@ -3070,12 +3082,31 @@ export async function deleteProject(opts: { userId: string; projectId: string; r
  *   - ENABLED schedules (a cadence firing runs into a hidden folder is the
  *     surprise this blocks; pause or cancel them first).
  */
-export async function archiveProject(opts: { userId: string; projectId: string; archived?: boolean }) {
+export async function archiveProject(opts: { userId: string; projectId: string; archived?: boolean }): Promise<{ id: string; archived: boolean; scope: 'owner' | 'member' }> {
   const { userId, projectId } = opts;
   const archived = opts.archived !== false;
   const project = await prisma.crossModelProject.findUnique({ where: { id: projectId } });
-  if (!project || project.userId !== userId) {
-    throw new AppError(404, 'Project not found or not owner');
+  if (!project) throw new AppError(404, 'Project not found or not owner');
+
+  // Non-owner member's "hide from my sidebar" (archive-for-me): sets
+  // project_members.hiddenAt for this member only without touching the owner's
+  // project row or running owner-archive 409 guards.
+  if (project.userId !== userId) {
+    const member = await prisma.projectMember.findUnique({
+      where: { projectId_userId: { projectId, userId } },
+      select: { id: true },
+    });
+    if (!member) throw new AppError(404, 'Project not found or not owner');
+    if (isFrameworkProject(project)) {
+      throw new AppError(403, frameworkProjectRefusal('archive'));
+    }
+    await prisma.projectMember.update({
+      where: { projectId_userId: { projectId, userId } },
+      data: { hiddenAt: archived ? new Date() : null },
+    });
+    await audit(userId, archived ? 'project.hide' : 'project.unhide', { projectId, name: project.name, scope: 'member' });
+    publishChatListEvent(userId, { kind: archived ? 'project.archived' : 'project.restored', projectId });
+    return { id: projectId, archived, scope: 'member' };
   }
   if (project.isUserSpace) throw new AppError(400, 'The personal Workspace folder cannot be archived');
   // Framework surface (ticket 9471d338): never archivable — its lanes and
@@ -3127,7 +3158,7 @@ export async function archiveProject(opts: { userId: string; projectId: string; 
   // Owner 2026-10-27 (stale-list sweep, defect 2): the folder row left/returned
   // — every other open sidebar re-pulls the folder list.
   await publishProjectNotice(projectId, { kind: archived ? 'project.archived' : 'project.restored', projectId });
-  return { id: projectId, archived };
+  return { id: projectId, archived, scope: 'owner' };
 }
 
 // ── Coding sessions ───────────────────────────────────────────────────────────

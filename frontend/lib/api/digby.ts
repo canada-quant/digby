@@ -221,6 +221,8 @@ export interface Project {
 export interface SharedProject extends Project {
   ownerName: string;
   memberRole: 'viewer' | 'editor' | 'admin';
+  /** This member hid the shared folder for themselves (project_members.hiddenAt). */
+  memberHidden?: boolean;
 }
 
 export interface ProjectMember {
@@ -249,6 +251,8 @@ export interface ProjectDocument {
 export interface ProjectDetail extends Project {
   userId: string;
   role: 'owner' | 'viewer' | 'editor' | 'admin';
+  /** True when the caller hid this shared folder from their own sidebar. */
+  memberHidden?: boolean;
   /** When true, chats in this project may also draw relevant knowledge from the user's other projects. */
   crossProjectMemory?: boolean;
   /** Fleet-supervision opt-in (ticket 3217e287). Optional = old-backend deploy skew. False = opted out. */
@@ -880,16 +884,15 @@ export const projectsApi = {
     await apiClient.delete(`/digby/projects/${id}`);
   },
 
-  /** Archive a folder (owner-only): it and its chats/subfolders leave the
-   *  default lists; restore brings the whole subtree back losslessly. 409
-   *  while coding sessions run or schedules are enabled inside it. */
-  archive: async (id: string): Promise<{ id: string; archived: boolean }> => {
+  /** Archive a folder: owners archive it for everyone; non-owner members hide
+   *  the shared folder from their own sidebar only (scope 'member'). */
+  archive: async (id: string): Promise<{ id: string; archived: boolean; scope?: 'owner' | 'member' }> => {
     const response = await apiClient.post(`/digby/projects/${id}/archive`);
     return response.data.data;
   },
 
-  /** Restore an archived folder — its chats and subfolders reappear in place. */
-  restore: async (id: string): Promise<{ id: string; archived: boolean }> => {
+  /** Restore an archived folder — or for a member, clear hide-for-me. */
+  restore: async (id: string): Promise<{ id: string; archived: boolean; scope?: 'owner' | 'member' }> => {
     const response = await apiClient.post(`/digby/projects/${id}/restore`);
     return response.data.data;
   },
@@ -2205,6 +2208,15 @@ export interface HeldTicket {
 
 // ── Google Workspace API ──────────────────────────────────────────────────────
 
+export interface GoogleOAuthLastError {
+  /** Sanitized provider/flow error code, e.g. access_denied, invalid_grant. */
+  code: string;
+  /** Optional short provider description. */
+  detail?: string | null;
+  /** ISO timestamp of the failed attempt. */
+  at?: string | null;
+}
+
 export interface GoogleStatus {
   connected: boolean;
   email?: string | null;
@@ -2212,6 +2224,8 @@ export interface GoogleStatus {
   label?: string;
   expiresAt?: string;
   connectedAt?: string;
+  /** Last failed connect attempt for this user. */
+  lastOAuthError?: GoogleOAuthLastError | null;
 }
 
 export interface GoogleAccount {

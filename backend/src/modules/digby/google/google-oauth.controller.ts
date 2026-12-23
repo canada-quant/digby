@@ -36,6 +36,12 @@ import {
   verifyAndConsumeGoogleSigninState,
 } from '../../auth/google-signin';
 import logger from '../../../utils/logger';
+import {
+  getLastGoogleOAuthError,
+  recordGoogleOAuthFailure,
+  recordGoogleOAuthSuccess,
+  sanitizeOauthError,
+} from './google-oauth-health';
 
 // ── OAuth configuration ────────────────────────────────────────────────────────
 
@@ -124,6 +130,10 @@ export class GoogleOAuthController {
     try {
       // optionalAuthenticate reads ?token= query param (needed for browser redirect flows)
       if (!req.user) {
+        if (String(req.headers?.accept || '').includes('text/html')) {
+          res.redirect(`${getConfig().frontendUrl}/account?tab=integrations&google=error&reason=auth_required`);
+          return;
+        }
         res.status(401).json({ error: 'Authentication required. Please log in to connect Google.' });
         return;
       }
@@ -191,7 +201,13 @@ export class GoogleOAuthController {
     const { clientId, clientSecret, redirectUri, frontendUrl } = getConfig();
     const finishRedirect = (path: string, _isDesktop?: boolean) =>
       res.redirect(`${frontendUrl}${path}`);
+    const errorRedirect = (reason: string, isDesktop?: boolean) =>
+      finishRedirect(
+        `/account?tab=integrations&google=error&reason=${encodeURIComponent(sanitizeOauthError(reason))}`,
+        isDesktop,
+      );
     let isDesktopFlow = false;
+    let oauthUserId: string | undefined;
 
     try {
       if (oauthError) {
@@ -199,23 +215,29 @@ export class GoogleOAuthController {
         if (state) {
           const st = await validateAndConsumeOAuthState(state);
           isDesktopFlow = st?.desktop === true;
+          oauthUserId = st?.userId;
         }
-        return finishRedirect('/account?tab=integrations&google=error', isDesktopFlow);
+        const reason = sanitizeOauthError(oauthError);
+        if (reason !== 'access_denied') {
+          await recordGoogleOAuthFailure(oauthUserId, reason, `Google returned error=${reason} from the consent screen`);
+        }
+        return errorRedirect(reason, isDesktopFlow);
       }
 
       if (!code || !state) {
         logger.warn('Google OAuth callback: missing code or state');
-        return finishRedirect('/account?tab=integrations&google=error', false);
+        return errorRedirect('invalid_request', false);
       }
 
       // Validate CSRF state and extract userId + label
       const stateData = await validateAndConsumeOAuthState(state);
       if (!stateData) {
         logger.warn('Google OAuth callback: invalid or expired state');
-        return finishRedirect('/account?tab=integrations&google=error', false);
+        return errorRedirect('invalid_state', false);
       }
 
       const { userId, label } = stateData;
+      oauthUserId = userId;
       isDesktopFlow = stateData.desktop === true;
 
       // Exchange code for tokens
@@ -248,7 +270,8 @@ export class GoogleOAuthController {
         // Google only returns refresh_token on first authorization (or with prompt=consent).
         // This shouldn't happen since we set prompt=consent, but handle it gracefully.
         logger.error(`Google OAuth: no refresh_token in response for userId=${userId}`);
-        return finishRedirect('/account?tab=integrations&google=error', isDesktopFlow);
+        await recordGoogleOAuthFailure(userId, 'no_refresh_token', 'Google did not return a refresh_token');
+        return errorRedirect('no_refresh_token', isDesktopFlow);
       }
 
       // Get the user's Google email for display purposes
@@ -294,6 +317,7 @@ export class GoogleOAuthController {
       });
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
+      await recordGoogleOAuthSuccess(userId);
       logger.info(`Google OAuth: connected userId=${userId}, label=${label}, email=${googleEmail || 'unknown'}`);
       finishRedirect('/account?tab=integrations&google=connected', isDesktopFlow);
     } catch (error: any) {
@@ -301,10 +325,22 @@ export class GoogleOAuthController {
       // A completed consent that cannot be stored (no GOOGLE_TOKEN_ENCRYPTION_KEY on
       // this instance) is a configuration fact, not "try again" (2026-10-20).
       if (error instanceof EncryptionKeyError) {
+        await recordGoogleOAuthFailure(oauthUserId, 'encryption_key', 'The instance could not encrypt the Google token');
         finishRedirect('/account?tab=integrations&google=not_configured&reason=encryption_key', isDesktopFlow);
         return;
       }
-      finishRedirect('/account?tab=integrations&google=error', isDesktopFlow);
+      const providerData = error?.response?.data;
+      const providerError = sanitizeOauthError(
+        providerData && typeof providerData === 'object' && (providerData as any).error
+          ? (providerData as any).error
+          : 'token_exchange_failed',
+      );
+      const providerDetail =
+        providerData && typeof providerData === 'object' && typeof (providerData as any).error_description === 'string'
+          ? (providerData as any).error_description
+          : (typeof error?.message === 'string' ? error.message : undefined);
+      await recordGoogleOAuthFailure(oauthUserId, providerError, providerDetail);
+      return errorRedirect(providerError, isDesktopFlow);
     }
   }
 
@@ -449,6 +485,7 @@ export class GoogleOAuthController {
   async getStatus(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
+      const lastOAuthError = await getLastGoogleOAuthError(userId);
 
       const row = await (prisma as any).googleOAuthToken.findFirst({
         where:  { userId },
@@ -457,7 +494,7 @@ export class GoogleOAuthController {
       });
 
       if (!row) {
-        return res.json({ success: true, data: { connected: false, configured: oauthConfigured() } });
+        return res.json({ success: true, data: { connected: false, configured: oauthConfigured(), lastOAuthError } });
       }
 
       res.json({
@@ -469,6 +506,7 @@ export class GoogleOAuthController {
           label:      row.label,
           expiresAt:  row.expiresAt,
           connectedAt: row.createdAt,
+          lastOAuthError,
         },
       });
     } catch (error) {

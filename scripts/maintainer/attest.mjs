@@ -370,7 +370,10 @@ async function main() {
           (signing && payload.signature && publicKeyOf(signing.privateKey).fingerprint) || null,
         comment_id: posted && posted.id,
         checks_on_head: checks.filter((c) => c.head_sha === pr.head.sha).map((c) => `${c.name}=${c.conclusion}`),
-        changed_files: (await getFiles(n)).length,
+        // getFiles returns { files, declaredCount, truncated, source, ... } — the
+        // count is .files.length (the old `.length` on the INFO object read
+        // undefined on every attestation).
+        changed_files: (await getFiles(n)).files.length,
       },
       null,
       2,

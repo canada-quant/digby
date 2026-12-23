@@ -1923,6 +1923,20 @@ export const LOOP_METRIC_KINDS = {
   STALE_WORK_HYGIENE: 'stale_work_hygiene',
   REGISTRATION_ATTEMPT: 'registration_attempt',
   REGISTRATION_BLOCKED: 'registration_blocked',
+  /** Web-process RSS crossed a NEW high-water at or above 1.2 GiB
+   *  (platform/memory-high-water-watch.ts). value = rss MB, unit 'MB';
+   *  meta carries rssMb/heapTotalMb/heapUsedMb/externalMb/arrayBuffersMb/anonMb/uptimeMin/activeRuns.
+   *  Sampled every 15 s; writes only on a NEW peak >=200 MB above last report. */
+  MEMORY_HIGH_WATER: 'memory_high_water',
+  /** EARLY-START HEAP PRESSURE RELIEF (platform/heap-pressure-relief.ts):
+   *  the boot-pressure valve forced ONE full V8 GC during the early-start
+   *  window after heapUsed crossed 1.2 GiB to contain transient uncollected
+   *  boot heap bursts before hitting the 2560 MB V8 cap. value = heapUsed MB
+   *  before the GC, unit 'MB'; meta { heapUsedMbBefore, heapUsedMbAfter?,
+   *  rssMbAfter?, call, maxCalls, uptimeMin }. Max 3 calls per process, 30 s
+   *  apart, first 10 min only; needs --expose-gc in NODE_OPTIONS and is gated
+   *  by PRODUCT_WATCH_DISABLED=1. */
+  HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

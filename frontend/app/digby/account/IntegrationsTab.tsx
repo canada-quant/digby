@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import NextLink from 'next/link';
 import { absoluteDate } from '@/lib/relative-time';
 import { Button } from '@/components/ui/button';
@@ -67,7 +67,7 @@ import {
   Heart,
   Laptop,
 } from 'lucide-react';
-import { googleApi, githubApi, xApi, xeroApi, plaidApi, slackApi, asanaApi, telegramApi, instanceSetupApi, type GoogleAccount, type GitHubAccount, type GitHubStatus, type XAccount, type XStatus, type XeroAccount, type PlaidStatus, type SlackStatus, type AsanaStatus, type TelegramStatus, type InstanceSetup, type InstanceSetupFeature } from '@/lib/api/digby';
+import { googleApi, githubApi, xApi, xeroApi, plaidApi, slackApi, asanaApi, telegramApi, instanceSetupApi, type GoogleAccount, type GoogleStatus, type GitHubAccount, type GitHubStatus, type XAccount, type XStatus, type XeroAccount, type PlaidStatus, type SlackStatus, type AsanaStatus, type TelegramStatus, type InstanceSetup, type InstanceSetupFeature } from '@/lib/api/digby';
 // Self-host setup hardening (2026-10-20): which integrations are dark on THIS instance.
 import { featureByKey, integrationUnavailable, notConfiguredToast, notSetUpCopy, helpHref, SELF_HOST_HELP } from '@/lib/instance-setup';
 import { LoadErrorState } from '@/components/ui/load-error-state';
@@ -78,6 +78,7 @@ import ConnectorCatalogSection from './ConnectorCatalogSection';
 import MicrosoftCard from './MicrosoftCard';
 import WorkSyncPanel from './WorkSyncPanel';
 import InboundChannelsSection from './InboundChannelsSection';
+import { beginGoogleOAuth, googleOAuthErrorGuidance, googleOAuthErrorToast, EMBEDDED_WEBVIEW_GOOGLE_HELP } from '@/lib/oauth-connect';
 
 // ── Google icon (inline SVG — no external image dep) ─────────────────────────
 function GoogleIcon({ className }: { className?: string }) {
@@ -122,7 +123,33 @@ function getScopeLabel(scopeUrl: string) {
 function updateGooglePermissions(label: string) {
   const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
   const token   = localStorage.getItem('accessToken');
-  window.location.href = `${apiBase}/digby/google/auth?token=${token}&label=${encodeURIComponent(label)}`;
+  const authUrl = `${apiBase}/digby/google/auth?token=${token}&label=${encodeURIComponent(label)}`;
+  const action = beginGoogleOAuth(authUrl);
+  if (action === 'embedded-blocked') {
+    toast.error(EMBEDDED_WEBVIEW_GOOGLE_HELP);
+  } else if (action === 'system-browser') {
+    toast.success('Continue in your browser to update Google permissions.');
+  }
+}
+
+function GoogleOAuthErrorNote({ error }: { error: GoogleStatus['lastOAuthError'] }) {
+  if (!error) return null;
+  const g = googleOAuthErrorGuidance(error.code);
+  return (
+    <div
+      data-testid="google-oauth-last-error"
+      className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2.5"
+    >
+      <AlertCircle className="size-3.5 text-destructive flex-shrink-0 mt-0.5" />
+      <div className="text-[11px] leading-relaxed space-y-0.5">
+        <p className="font-medium text-foreground">{g.title}{g.code ? ` (${g.code})` : ''}</p>
+        <p className="text-muted-foreground">{g.detail}</p>
+        <p className="text-muted-foreground"><strong>Next step:</strong> {g.nextStep}</p>
+        {error.detail && <p className="text-muted-foreground/80">Provider detail: {error.detail}</p>}
+        {error.at && <p className="text-muted-foreground/80">Last attempt: {absoluteDate(error.at)}</p>}
+      </div>
+    </div>
+  );
 }
 
 // ── Label presets ─────────────────────────────────────────────────────────────
@@ -305,15 +332,49 @@ function AddAccountDialog({
   open,
   onClose,
   existingLabels,
+  onConnected,
 }: {
   open: boolean;
   onClose: () => void;
   existingLabels: string[];
+  onConnected: () => void;
 }) {
   const [selectedLabel, setSelectedLabel] = useState('Personal');
   const [customLabel, setCustomLabel]     = useState('');
   const [connecting, setConnecting]       = useState(false);
+  const [connectBlocked, setConnectBlocked] = useState(false);
+  const [browserHandoff, setBrowserHandoff] = useState(false);
+  const onConnectedRef = useRef(onConnected);
+  useEffect(() => { onConnectedRef.current = onConnected; });
   const isCustom = !LABEL_PRESETS.some(p => p.value === selectedLabel);
+
+  useEffect(() => {
+    if (!open) {
+      setConnecting(false);
+      setConnectBlocked(false);
+      setBrowserHandoff(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!browserHandoff || !open || typeof window === 'undefined') return;
+    let stopped = false;
+    const baseline = existingLabels.length;
+    const poll = async () => {
+      try {
+        const list = await googleApi.listAccounts();
+        if (!stopped && list.length > baseline) {
+          stopped = true;
+          toast.success('Google account connected.');
+          setBrowserHandoff(false);
+          setConnecting(false);
+          onConnectedRef.current();
+        }
+      } catch { /* keep waiting */ }
+    };
+    const timer = window.setInterval(poll, 4000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [browserHandoff, open, existingLabels.length]);
 
   const effectiveLabel = isCustom ? (customLabel.trim() || selectedLabel) : selectedLabel;
 
@@ -325,9 +386,19 @@ function AddAccountDialog({
       return;
     }
     setConnecting(true);
+    setConnectBlocked(false);
+    setBrowserHandoff(false);
     const apiBase = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
     const token   = localStorage.getItem('accessToken');
-    window.location.href = `${apiBase}/digby/google/auth?token=${token}&label=${encodeURIComponent(label)}`;
+    const authUrl = `${apiBase}/digby/google/auth?token=${token}&label=${encodeURIComponent(label)}`;
+    const action = beginGoogleOAuth(authUrl);
+    if (action === 'native' || action === 'navigate') return;
+    if (action === 'system-browser') {
+      setBrowserHandoff(true);
+      return;
+    }
+    setConnecting(false);
+    setConnectBlocked(true);
   };
 
   return (
@@ -391,6 +462,22 @@ function AddAccountDialog({
             You'll be redirected to Google to grant permissions. Gmail, Calendar, Drive,
             Docs, and Sheets access will be requested.
           </p>
+
+          {connectBlocked && (
+            <div data-testid="google-connect-embedded-blocked" className="flex items-start gap-2 rounded-lg border border-warning-accent/40 bg-warning-accent/10 px-3 py-2.5">
+              <AlertCircle className="size-3.5 text-warning-accent flex-shrink-0 mt-0.5" />
+              <p className="text-[11px] leading-relaxed">{EMBEDDED_WEBVIEW_GOOGLE_HELP}</p>
+            </div>
+          )}
+
+          {browserHandoff && (
+            <div data-testid="google-connect-browser-handoff" className="flex items-start gap-2 rounded-lg border border-line bg-hover/40 px-3 py-2.5">
+              <ExternalLink className="size-3.5 text-muted-foreground flex-shrink-0 mt-0.5" />
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Continue in your browser to approve access. This dialog updates automatically when the account is connected.
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="flex gap-2">
@@ -857,6 +944,7 @@ function InstanceBanner({ setup }: { setup: InstanceSetup }) {
 
 export function IntegrationsTab() {
   const [accounts, setAccounts]   = useState<GoogleAccount[]>([]);
+  const [googleLastError, setGoogleLastError] = useState<GoogleStatus['lastOAuthError']>(null);
   const [loading, setLoading]     = useState(true);
   const [showAddDialog, setShowAddDialog] = useState(false);
   // Ticket 31fd8440: which Mac agent the CURRENTLY-served Digby.dmg bundles
@@ -969,7 +1057,9 @@ export function IntegrationsTab() {
       toast.error(notConfiguredToast('Google Workspace', params.get('reason')));
       window.history.replaceState({}, '', '/account?tab=integrations');
     } else if (googleParam === 'error') {
-      toast.error('Failed to connect Google — please try again.');
+      const reason = params.get('reason');
+      if (reason) setGoogleLastError({ code: reason, detail: null, at: null });
+      toast.error(googleOAuthErrorToast(reason));
       window.history.replaceState({}, '', '/account?tab=integrations');
     }
     if (xeroParam === 'connected') {
@@ -1055,6 +1145,10 @@ export function IntegrationsTab() {
     } finally {
       setLoading(false);
     }
+    try {
+      const status = await googleApi.getStatus();
+      setGoogleLastError(status.lastOAuthError ?? null);
+    } catch { /* diagnostic only */ }
   };
 
   // Fetch all connected Xero accounts (ticket 64a25e8d — multi-account list)
@@ -1146,7 +1240,11 @@ export function IntegrationsTab() {
   // Telegram links complete in the Telegram app (no OAuth redirect back to us), so
   // re-check the connection whenever the user returns to this tab.
   useEffect(() => {
-    const onFocus = () => { fetchTelegramStatus(); };
+    const onFocus = () => {
+      fetchTelegramStatus();
+      googleApi.listAccounts().then(setAccounts).catch(() => { /* next mount retries */ });
+      googleApi.getStatus().then((s) => setGoogleLastError(s.lastOAuthError ?? null)).catch(() => { /* diagnostic only */ });
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);
@@ -1396,6 +1494,8 @@ export function IntegrationsTab() {
         </div>
 
         {gate('google') && <NotSetUpNotice feature={gate('google')!} label="Google Workspace" admin={!!setup?.viewer.admin} />}
+
+        {!gate('google') && <GoogleOAuthErrorNote error={googleLastError} />}
 
         {/* Connected accounts */}
         {hasAccounts ? (
@@ -2126,6 +2226,7 @@ export function IntegrationsTab() {
         open={showAddDialog}
         onClose={() => setShowAddDialog(false)}
         existingLabels={accounts.map(a => a.label)}
+        onConnected={() => { setShowAddDialog(false); fetchAccounts(); }}
       />
 
       {/* Add Xero account dialog */}

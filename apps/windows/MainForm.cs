@@ -421,7 +421,7 @@ internal sealed partial class MainForm : Form
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         // The shim posts objects → WebMessageAsJson carries the object JSON.
-        Bridge.HandleWebMessage(e.WebMessageAsJson);
+        Bridge.HandleWebMessage(e.WebMessageAsJson, OpenInDefaultBrowser);
     }
 
     // ── Update check (brief item 8; main.swift:390-428) ─────────────────────

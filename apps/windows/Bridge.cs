@@ -21,7 +21,7 @@ internal static class Bridge
     /// </summary>
     public static string DesktopFlagScript => string.Concat(
         "window.__digbyDesktop = { version: \"", Program.AppVersion,
-        "\", platform: \"windows\", canSetupIMessage: true };");
+        "\", platform: \"windows\", canSetupIMessage: true, canOpenExternal: true };");
 
     /// <summary>
     /// The WebKit shim — CRITICAL for zero frontend changes (brief item 6b):
@@ -41,7 +41,7 @@ internal static class Bridge
     /// parity — but voice is a no-op on Windows (VoiceMode is macOS-only;
     /// setupIMessage now spawns the bundled agent — see HandleSetupIMessage).
     /// </summary>
-    public static void HandleWebMessage(string webMessageAsJson)
+    public static void HandleWebMessage(string webMessageAsJson, Action<string>? openExternal = null)
     {
         try
         {
@@ -88,6 +88,17 @@ internal static class Bridge
                     // macOS routes to VoiceMode; Windows has no voice mode — accepted +
                     // ignored, the parity of macOS's accept-unknown-silently default.
                     ShellLog.Info("bridge voice accepted (no voice mode on Windows)");
+                    break;
+                case "openExternal":
+                    // Hand an http/https URL to the OS default browser (Google OAuth
+                    // handoff — Google blocks its consent screen inside WebView2).
+                    var externalUrl = ReadString(root, "url");
+                    if (Uri.TryCreate(externalUrl, UriKind.Absolute, out var parsed) &&
+                        (parsed.Scheme == Uri.UriSchemeHttps || parsed.Scheme == Uri.UriSchemeHttp))
+                    {
+                        ShellLog.Info("bridge openExternal: " + parsed.Host);
+                        openExternal?.Invoke(parsed.AbsoluteUri);
+                    }
                     break;
                 default:
                     break; // unknown types: silently ignored (main.swift default: break)

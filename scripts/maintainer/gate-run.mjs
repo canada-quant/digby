@@ -191,8 +191,18 @@ export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().
     };
   }
 
+  // A list whose completeness could NOT be proven must block even when the PR
+  // object carries no changed_files count: feed a count one above the entries so
+  // evaluate()'s own changed_files_truncated guard fires.
+  const gateDeclaredCount =
+    typeof fileInfo.declaredCount === 'number'
+      ? fileInfo.declaredCount
+      : fileInfo.complete === false
+        ? fileInfo.files.length + 1
+        : fileInfo.declaredCount;
+
   const result = evaluate({
-    pr: { ...pr, changed_files: fileInfo.declaredCount },
+    pr: { ...pr, changed_files: gateDeclaredCount },
     checks,
     comments,
     files,
@@ -206,6 +216,7 @@ export async function buildVerdict(n, { policy = loadPolicy(), now = new Date().
     // the default in evaluate() is false (unconfigured), so a caller that
     // forgets this line fails CLOSED, never open.
     hasMergeToken: Boolean(mergeToken()),
+    filesMeta: { source: fileInfo.source || null, complete: fileInfo.complete !== false, reason: fileInfo.reason || null },
   });
   return { pr, checks, comments, files, base, result };
 }
