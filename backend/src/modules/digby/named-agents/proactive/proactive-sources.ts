@@ -28,6 +28,7 @@ import logger from '../../../../utils/logger';
 import { normalizeAssistantToolGroups } from '../../assistants/assistant-tools';
 import { PROACTIVE_LIMITS, PROACTIVE_SOURCES, type ProactiveProvider, type ProactiveSource } from './proactive-limits';
 import { isPlatformSystemMailbox, platformSystemMailboxAddresses } from '../../email/system-mailbox';
+import { isGoogleAuthReadFailure, warnProactiveAuthReadOnce } from './proactive-read-warn';
 
 // ── Items ────────────────────────────────────────────────────────────────────
 
@@ -378,7 +379,11 @@ export interface ScanReaders {
   docText(ownerId: string, item: DocItem): Promise<string>;
 }
 
-class ReadFailed extends Error {}
+class ReadFailed extends Error {
+  constructor(message: string, readonly accounts: readonly string[] = []) {
+    super(message);
+  }
+}
 
 /** A connector answer that is a one-line failure, not a listing. */
 function looksLikeFailure(text: string): boolean {
@@ -408,6 +413,27 @@ export function gmailFailureDetail(text: string, max = 200): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
+/**
+ * The failing accounts' section labels from a multi-account Google fan-out
+ * answer (google-mcp failureSections: `[accounts <hex>]` then
+ * `--- Label (email) ---` per failed account; one account → no header, no
+ * token). Used ONLY as latch-key tokens for the auth read-warn latch
+ * (proactive-read-warn.ts) — never rendered into a log line. Bounded, deduped,
+ * line-anchored so an error body quoting a divider is not mistaken for one.
+ */
+export function gmailFailureAccounts(text: string, max = 20): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of String(text ?? '').matchAll(/^---\s+(.+?)\s+---\s*$/gm)) {
+    const acct = m[1].trim().slice(0, 120);
+    if (!acct || seen.has(acct)) continue;
+    seen.add(acct);
+    out.push(acct);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
 const epoch = (d: Date) => Math.floor(d.getTime() / 1000);
 
 /** The production readers: the Google MCP connector and Microsoft Graph. */
@@ -423,22 +449,24 @@ export const defaultScanReaders: ScanReaders = {
         const items: Omit<MailItem, 'ref'>[] = [];
         let failures = 0;
         const failed: string[] = [];
+        const failedAccounts: string[] = [];
         for (const lbl of acctFilter.allowedLabels) {
           const text = await getGmailMessages(ownerId, query, max, undefined, lbl);
           const parsed = parseGmailList(text, folder, w.ownerAddresses).map((it) => (it.account ? it : { ...it, account: lbl }));
           if (!parsed.length && looksLikeFailure(text)) {
             failures += 1;
             failed.push(`${lbl}: ${gmailFailureDetail(text)}`);
+            failedAccounts.push(lbl);
           } else {
             items.push(...parsed);
           }
         }
-        if (!items.length && failures > 0) throw new ReadFailed(`gmail list: ${failed.join(' | ')}`);
+        if (!items.length && failures > 0) throw new ReadFailed(`gmail list: ${failed.join(' | ')}`, failedAccounts);
         return items.slice(0, max);
       }
       const text = await getGmailMessages(ownerId, query, max);
       const items = parseGmailList(text, folder, w.ownerAddresses);
-      if (!items.length && looksLikeFailure(text)) throw new ReadFailed(`gmail list: ${gmailFailureDetail(text)}`);
+      if (!items.length && looksLikeFailure(text)) throw new ReadFailed(`gmail list: ${gmailFailureDetail(text)}`, gmailFailureAccounts(text));
       return items.slice(0, max);
     }
     if (await isMicrosoftSystemMailbox(ownerId)) return [];
@@ -585,7 +613,18 @@ export async function gatherScanItems(ownerId: string, plan: GatherPlan, readers
       return await fn();
     } catch (err: any) {
       errors.push(label);
-      logger.warn(`proactive: read failed (${label}): ${err instanceof ReadFailed ? err.message : (err?.name ?? 'error')}`);
+      const detail = err instanceof ReadFailed ? err.message : (err?.name ?? 'error');
+      const line = `proactive: read failed (${label}): ${detail}`;
+      // Tickets e68d9710 / 146026d6: a Google AUTH-class read failure is an
+      // external dependency state (standing OAuth rejection): emit it TAGGED
+      // external (object form — never logger.warn(line, meta)) and latched to
+      // <= 1 row / 24 h / account. The line text is byte-identical to the
+      // pre-fix warn so the sweep fingerprint and messagePattern keep matching.
+      if (err instanceof ReadFailed && isGoogleAuthReadFailure(label, detail)) {
+        await warnProactiveAuthReadOnce(label, err.accounts ?? [], line);
+      } else {
+        logger.warn(line);
+      }
       return [];
     }
   };
