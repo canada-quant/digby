@@ -48,6 +48,7 @@ let psExists = false;
 let tailnetJoins = true;
 let runError: string | null = null;
 let shimUp = true;         // the /dev/tcp auth-method probe answers [5,2]?
+let shimStartsOnNohup = false; // does the nohup start flip shimUp = true?
 let markerPresent = false; // the scoped marker file exists?
 let labelList = '';        // stdout of `ps --filter label=...` (the sweep)
 jest.mock('child_process', () => ({
@@ -66,6 +67,8 @@ jest.mock('child_process', () => ({
     else if (args[0] === 'exec' && args.includes('status')) {
       if (tailnetJoins) stdout = JSON.stringify({ BackendState: 'Running', Self: { TailscaleIPs: ['100.1.2.3'], HostName: 'digby-dev' } });
       else err = Object.assign(new Error('not running'), { stderr: 'no status' });
+    } else if (args[0] === 'exec' && joined.includes('nohup node /usr/local/lib/digby-egress/proxy.js')) {
+      if (shimStartsOnNohup) shimUp = true;
     } else if (args[0] === 'exec' && joined.includes('/dev/tcp')) {
       stdout = (markerPresent && joined.includes('echo MARKER') ? '' : '') + (markerPresent && joined.includes('echo MARKER') ? '' : '');
       stdout = (joined.includes('echo MARKER') && markerPresent ? 'MARKER\n' : '') + (shimUp ? '  5   2\n' : '');
@@ -96,7 +99,7 @@ beforeEach(() => {
   dockerCalls.length = 0;
   stdinWrites.length = 0;
   psRunning = false; psExists = false; tailnetJoins = true; runError = null;
-  shimUp = true; markerPresent = false; labelList = '';
+  shimUp = true; shimStartsOnNohup = false; markerPresent = false; labelList = '';
   mockPrisma.userPreferences.findUnique.mockResolvedValue({ devContainerEnabled: true });
   mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN' });
   mockPrisma.chatCodingState.findUnique.mockResolvedValue(null);
@@ -279,4 +282,29 @@ describe('dev-container egress: quiet upgrade sweep', () => {
     expect(j.some(x => x.startsWith('rm -f'))).toBe(false);
     expect(j.some(x => x.includes('nohup node /usr/local/lib/digby-egress/proxy.js'))).toBe(true);
   }, 20000);
+
+  it('ticket 26c4a160: restart kills argv-direct with a SHIM-ANCHORED pattern and starts in a shell that carries NO pkill pattern (prevents SIGTERMing sh or PID 1)', async () => {
+    process.env.CODING_EGRESS_SECRET = PEPPER;
+    shimUp = false;
+    shimStartsOnNohup = true;
+    const u = freshUid();
+    await ensureUserDevContainer(u);
+    const kill = dockerCalls.find(c => c.includes('pkill'));
+    expect(kill).toBeTruthy();
+    expect(kill!.slice(0, 4)).toEqual(['exec', devContainerName(u), 'pkill', '-f']);
+    expect(kill).not.toContain('sh');
+    const pattern = kill![4];
+    expect(pattern).toBe('^node /usr/local/lib/digby-egress/proxy[.]js$');
+    const re = new RegExp(pattern);
+    expect(re.test('node /usr/local/lib/digby-egress/proxy.js')).toBe(true);
+    expect(re.test('bash -lc set -e; [ -f /usr/local/lib/digby-egress/proxy.js ] && (nohup node /usr/local/lib/digby-egress/proxy.js >>/tmp/digby-egress.log 2>&1 &) || true')).toBe(false);
+    expect(re.test('/sbin/docker-init -- docker-entrypoint.sh bash -lc set -e nohup node /usr/local/lib/digby-egress/proxy.js')).toBe(false);
+    expect(re.test("sh -c '(nohup node /usr/local/lib/digby-egress/proxy.js >>/tmp/digby-egress.log 2>&1 &)'")).toBe(false);
+    for (const c of dockerCalls.map(x => x.join(' '))) {
+      expect(/pkill/.test(c) && /nohup/.test(c)).toBe(false);
+    }
+    const j = dockerCalls.map(c => c.join(' '));
+    expect(j.some(x => x.includes('nohup node /usr/local/lib/digby-egress/proxy.js'))).toBe(true);
+    expect(j.some(x => x.includes('echo scoped > /run/digby-egress/scoped'))).toBe(true);
+  });
 });

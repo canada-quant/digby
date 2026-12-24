@@ -38,7 +38,7 @@ describe('framework facts — the roll-out line', () => {
     expect(line).not.toMatch(/shadow: [^;]*wake_triage/);
     expect(line).toMatch(/off: tool_intent;/);
     expect(line).toMatch(/parked \(auto-demoted twice, held a week\): browser_driver;/);
-    expect(line).toMatch(/capped at shadow in code: checker_route, drafts_agree, drain_triage, self_audit, task_kind, tool_intent\./); // backlog E13 (2026-09-28): tool_intent retired ⇒ capped too
+    expect(line).toMatch(/capped at shadow in code: checker_route, drafts_agree, drain_triage, self_audit, supervisor_turn_noop, task_kind, tool_intent\./); // backlog E13 (2026-09-28): tool_intent retired ⇒ capped too; ticket c05ff707 (2026-12-24): supervisor_turn_noop retired on re-pose ⇒ capped too
     expect(line).toContain('Auto-rollout is on: ' + ROLLOUT_TIER_RULE);
     expect(line).toContain('Recent: wake_triage shadow → act (2 h ago).');
     expect(line).toContain(GATE_SELF_KNOWLEDGE_SENTENCE);
@@ -53,7 +53,7 @@ describe('framework facts — the roll-out line', () => {
     expect(r.autoRollout).toBeNull();
     expect(r.recent).toBeNull();
     expect([...r.shadow, ...r.off].sort()).toEqual([...ALL].sort());
-    expect(r.capped).toEqual(['checker_route', 'drafts_agree', 'drain_triage', 'self_audit', 'task_kind', 'tool_intent']); // backlog E13 (2026-09-28) + task_kind (task-aware pick 2026-10-20: a pure evidence key)
+    expect(r.capped).toEqual(['checker_route', 'drafts_agree', 'drain_triage', 'self_audit', 'supervisor_turn_noop', 'task_kind', 'tool_intent']); // backlog E13 (2026-09-28) + supervisor_turn_noop (ticket c05ff707: retired on re-pose) + task_kind (task-aware pick 2026-10-20: a pure evidence key)
     const f = frameworkFactsBlock({ actPurposes: [] });
     expect(f).toContain('Auto-rollout state unknown on this process');
   });

@@ -2,6 +2,14 @@
  * Supervisor turn pre-triage — decision-gate purpose `supervisor_turn_noop`
  * (agent-decisions program, area "supervisor", 2026-09-27; shipped SHADOW).
  *
+ * RETIRED (ticket c05ff707, 2026-12-24): the rollout automaton parked the
+ * purpose non-converging (AUROC 0.596 on n=259 labels over 13.8 d, accuracy
+ * 59.1 %) and the re-pose retired it for good in PURPOSE_RETIRED — the
+ * deterministic material-change wake gate (platform/wake-material-rule.ts)
+ * already owns the sweep + drain sites and acts; the bare default is off and
+ * act is refused (DECISION_GATE_SUPERVISOR_TURN_NOOP_RETIRE_LIFTED=1 lifts
+ * for a comparison corpus). Every consumer no-ops while the mode is off.
+ *
  * WHY: 14 days of prod (loop_metrics supervisor_noop / supervisor_action /
  * supervisor_note, verified 2026-09-27 via prodsql2.sh): the supervisors close
  * 4,914 turns as a no-op note — 2,988 hook wakes, 1,227 scheduled sweeps, 699
@@ -59,7 +67,7 @@
  * (fleet/attention-watchdog.service.ts) — regex-over-model-markers, not
  * harness receipts. They are FEATURES the gate may weigh, never labels.
  *
- * MODES (decisionMode('supervisor_turn_noop'); default shadow, NODE_ENV=test off):
+ * MODES (decisionMode('supervisor_turn_noop'); RETIRED — bare default off, NODE_ENV=test off):
  *   shadow — nothing changes; the stash rides the fired turn as a SIBLING of
  *            the origin's existing stash (DecisionStash.also) so both purposes
  *            are labelled from the same finalize.
