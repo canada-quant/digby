@@ -1,9 +1,13 @@
 /**
  * Early-start V8 heap-pressure relief valve pins.
  *
- * Guards: the valve fires only above the 1.2 GiB threshold and only inside the
- * early-start window; it obeys the cooldown and hard cap; it records the before/after
- * `heap_pressure_relief` loop metric; and it is a no-op without `global.gc` or with
+ * Steady-state extension (ticket 1298647f): the valve now samples for the whole
+ * process lifetime — 1.2 GiB inside the first 10 min, 1.8 GiB at any later uptime — with a
+ * rolling-hour cap of 3 forced GCs (30 s apart); see heap-pressure-relief.1298647f.test.ts
+ * for the mid-run high-water replay.
+ *
+ * Guards: the early-start threshold and window, the rolling budget, the before/after
+ * `heap_pressure_relief` loop metric, and the no-op without `global.gc` or with
  * PRODUCT_WATCH_DISABLED=1. The compose pin keeps `--expose-gc` armed alongside the
  * 2560 MB heap cap on self-host backend containers.
  */
@@ -24,9 +28,11 @@ import {
   startHeapPressureRelief,
   resolveGlobalGc,
   HEAP_PRESSURE_RELIEF_THRESHOLD_MB,
+  HEAP_PRESSURE_RELIEF_STEADY_THRESHOLD_MB,
   HEAP_PRESSURE_RELIEF_MAX_GC,
   HEAP_PRESSURE_RELIEF_COOLDOWN_MS,
   HEAP_PRESSURE_RELIEF_WINDOW_MS,
+  HEAP_PRESSURE_RELIEF_BUDGET_WINDOW_MS,
   HEAP_PRESSURE_RELIEF_INTERVAL_MS,
 } from './heap-pressure-relief';
 
@@ -40,9 +46,11 @@ const sample = (heapUsedMb: number, rssMb = heapUsedMb + 200) => ({
 describe('ticket c47ab94b — early-start heap pressure relief', () => {
   it('defaults are the documented bounded ones', () => {
     expect(HEAP_PRESSURE_RELIEF_THRESHOLD_MB).toBe(1_200);
+    expect(HEAP_PRESSURE_RELIEF_STEADY_THRESHOLD_MB).toBe(1_800);
     expect(HEAP_PRESSURE_RELIEF_MAX_GC).toBe(3);
     expect(HEAP_PRESSURE_RELIEF_COOLDOWN_MS).toBe(30_000);
     expect(HEAP_PRESSURE_RELIEF_WINDOW_MS).toBe(10 * 60_000);
+    expect(HEAP_PRESSURE_RELIEF_BUDGET_WINDOW_MS).toBe(60 * 60_000);
     expect(HEAP_PRESSURE_RELIEF_INTERVAL_MS).toBe(10_000);
   });
 
@@ -138,7 +146,7 @@ describe('ticket c47ab94b — early-start heap pressure relief', () => {
     w.stop();
   });
 
-  it('obeys the 30 s cooldown and the hard cap of 3 forced GCs', () => {
+  it('obeys the 30 s cooldown and the rolling-hour cap of 3 forced GCs', () => {
     let now = 5_000_000;
     const gc = jest.fn();
     const rows: any[] = [];
@@ -159,26 +167,48 @@ describe('ticket c47ab94b — early-start heap pressure relief', () => {
     expect(w.tick()).toBe(true);
     expect(gc).toHaveBeenCalledTimes(3);
     now += HEAP_PRESSURE_RELIEF_COOLDOWN_MS;
-    expect(w.tick()).toBe(false); // capped at 3 — never hammers the stop-the-world GC
+    expect(w.tick()).toBe(false); // budget exhausted (3/rolling hour) — never hammers the stop-the-world GC
     expect(gc).toHaveBeenCalledTimes(3);
     expect(rows).toHaveLength(3);
+    expect(rows[2].meta.callsInBudget).toBe(3);
     expect(w.calls()).toBe(3);
+    // The budget is rolling: once the oldest call ages out, the valve may fire again.
+    now += HEAP_PRESSURE_RELIEF_BUDGET_WINDOW_MS;
+    expect(w.tick()).toBe(true);
+    expect(gc).toHaveBeenCalledTimes(4);
+    expect(rows[3].meta.call).toBe(4);
     w.stop();
   });
 
-  it('is disarmed once the early-start window elapses (no late GC)', () => {
+  it('does not GC after the early-start window below the 1.8 GiB steady-state bar', () => {
     const gc = jest.fn();
-    const up = HEAP_PRESSURE_RELIEF_WINDOW_MS + 1;
     const w = startHeapPressureRelief({
       intervalMs: 60_000,
       gc,
-      sample: () => sample(2_300),
-      uptimeMs: () => up,
+      sample: () => sample(1_500), // past the 1.2 GiB early bar, under the 1.8 GiB steady bar
+      uptimeMs: () => HEAP_PRESSURE_RELIEF_WINDOW_MS + 1,
       record: () => { throw new Error('must not record'); },
     })!;
-    expect(gc).not.toHaveBeenCalled(); // immediate pass saw uptime > window → disarm
+    expect(gc).not.toHaveBeenCalled();
     expect(w.tick()).toBe(false);
     expect(gc).not.toHaveBeenCalled();
+    w.stop();
+  });
+
+  it('fires at the steady-state bar once the early-start window has elapsed', () => {
+    const gc = jest.fn();
+    const rows: any[] = [];
+    const w = startHeapPressureRelief({
+      intervalMs: 60_000,
+      gc,
+      sample: () => sample(2_085),
+      uptimeMs: () => 72 * 60_000,
+      record: (i) => rows.push(i),
+    })!;
+    expect(gc).toHaveBeenCalledTimes(1);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].meta.phase).toBe('steady');
+    expect(rows[0].meta.heapUsedMbBefore).toBe(2_085);
     w.stop();
   });
 
