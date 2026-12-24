@@ -6,17 +6,19 @@
 #   2. if up to date -> exit 0 (cheap; safe to run every few minutes)
 #   3. if behind     -> fast-forward pull, `docker compose up -d --build`
 #      (the one-shot `migrate` service applies new schema migrations on the way up)
-#   4. prune dangling build images
+#   4. prune dangling build images and bound BuildKit build cache
 #
 # Intended to be driven by deploy/selfhost/digby-selfhost-update.{service,timer},
 # but works standalone:  DIGBY_REPO_DIR=~/crossmodel ./auto-update.sh
 #
 # Env knobs:
-#   DIGBY_REPO_DIR         repo checkout on the host      (default: /opt/digby)
-#   DIGBY_BRANCH           branch to track                (default: main)
-#   DIGBY_INSTANCE         deployment kind                (default: prod)
-#   DIGBY_COMPOSE_PROFILES compose profiles, comma-sep    (default: none; e.g. "mcp,tools")
-#   DIGBY_UPDATE_FORCE=1   hard-reset a dirty checkout to origin instead of bailing
+#   DIGBY_REPO_DIR          repo checkout on the host      (default: /opt/digby)
+#   DIGBY_BRANCH            branch to track                (default: main)
+#   DIGBY_INSTANCE          deployment kind                (default: prod)
+#   DIGBY_COMPOSE_PROFILES  compose profiles, comma-sep    (default: none; e.g. "mcp,tools")
+#   DIGBY_UPDATE_FORCE=1    hard-reset a dirty checkout to origin instead of bailing
+#   DIGBY_BUILD_CACHE_MAX   max private BuildKit cache     (default: 8GB; 0 to skip prune)
+#   DIGBY_BUILD_CACHE_UNTIL evict BuildKit layers older    (default: 72h)
 #
 # ── ISOLATION BOUNDARY (ticket c75b5f34 / todo 844d1c7d) ──────────────────────
 # This script is the ONLY path by which a self-hosted/Edge box advances its own
@@ -268,6 +270,28 @@ if ! roll_stack; then
   exit 1
 fi
 
+# Bound BuildKit build cache after source rebuilds so repeated updates do not
+# grow /var/lib/docker unboundedly while preserving recent layers for fast
+# incremental rebuilds:
+#   1. `--all --filter until=<age>` evicts stale shared + private layers older
+#      than DIGBY_BUILD_CACHE_UNTIL (default 72h); size-only prune leaves stale
+#      `SHARED=true` cache entries behind.
+#   2. `--max-used-space` (Docker 28+) / `--keep-storage` (older Docker) caps
+#      remaining hot build cache to DIGBY_BUILD_CACHE_MAX (default 8GB).
+# Set DIGBY_BUILD_CACHE_MAX=0 to skip build-cache pruning.
+prune_build_cache() {
+  local cap="${DIGBY_BUILD_CACHE_MAX:-8GB}"
+  local age="${DIGBY_BUILD_CACHE_UNTIL:-72h}"
+  [ "$cap" = "0" ] && return 0
+  docker builder prune -a -f --filter "until=${age}" >/dev/null 2>&1 || true
+  if { docker builder prune --help 2>&1 || true; } | grep -q -- '--max-used-space'; then
+    docker builder prune -f --max-used-space "$cap" >/dev/null 2>&1 || true
+  else
+    docker builder prune -f --keep-storage "$cap" >/dev/null 2>&1 || true
+  fi
+}
+
 docker image prune -f >/dev/null 2>&1 || true
+prune_build_cache
 log "update complete; stack status:"
 "${compose[@]}" ps --format '  {{.Name}}\t{{.Status}}' || true
