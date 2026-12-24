@@ -35,13 +35,13 @@ export function LiveRunStatus({ stopping, status, since }: {
 }) {
   const branding = useBranding();
   return (
-    <div className="flex items-center gap-1.5 text-xs text-muted-foreground mt-1.5 min-w-0">
-      <DigbyLoader size={24} label={stopping ? 'Stopping' : `${branding.name} is working`} />
+    <div className="mt-1.5 flex h-6 items-center gap-2 text-xs leading-none text-muted-foreground min-w-0 select-none [contain:layout_style]">
+      <DigbyLoader size={22} label={stopping ? 'Stopping' : `${branding.name} is working`} />
       {/* Two spans (audit 2026-09-15): the sentence truncates, the clock never
           does — one truncating span used to swallow the timer on narrow
           viewports. */}
-      <span className="truncate min-w-0">{stopping ? 'Stopping…' : (status || `${branding.name} is on it`)}{since || status ? '' : '…'}</span>
-      {since && <span className="shrink-0 tabular-nums">· <ElapsedTimer since={since} /></span>}
+      <span className="truncate min-w-0 leading-5">{stopping ? 'Stopping…' : (status || `${branding.name} is on it`)}{since || status ? '' : '…'}</span>
+      {since && <span className="inline-block min-w-[3.2ch] shrink-0 leading-5 tabular-nums">· <ElapsedTimer since={since} /></span>}
     </div>
   );
 }
@@ -59,12 +59,34 @@ export function isHeartbeatStatus(msg: string | undefined | null): boolean {
   return !!msg && /^Still\b.*—\s*\d+:\d{2}\s+so far/i.test(msg.trim());
 }
 
+/** Bare "Thinking…" / "Thinking..." / "Digby is thinking it through…" lines
+ *  duplicate the ThinkingBlock header itself — suppress them as a standalone
+ *  subtitle/step so the UI never reads "Thinking 3s" with "Thinking..." right
+ *  underneath it. Pure. */
+export function isRedundantThinkingLabel(msg: string | undefined | null): boolean {
+  return !!msg && /^(?:digby\s+is\s+)?thinking(?:\s+it\s+through)?[.…]*$/i.test(msg.trim());
+}
+
+/** Pre-prose status lines that should not linger underneath an already-streaming
+ *  answer in StreamingDot once prose tokens are visibly arriving. Active
+ *  parallel checks, reconnects, and stopping notices still render. Pure. */
+const STALE_PRE_PROSE_STATUS_RE = /^(?:analyzing\s+your\s+request|reviewing\s+(?:files|results)|thinking|working|digby\s+is\s+(?:thinking|getting\s+oriented|working\s+on\s+it))[.…]*$/i;
+
+export function streamingStatusLabel(status: string | undefined | null, stopping?: boolean): string | null {
+  if (stopping) return 'Stopping…';
+  const t = (status || '').trim();
+  if (!t || isHeartbeatStatus(t)) return null;
+  if (STALE_PRE_PROSE_STATUS_RE.test(t)) return null;
+  return t;
+}
+
 /** Append a progress line to the step list: distinct lines only (a repeat of
- *  an earlier line is not a new step), heartbeat pulses skipped, capped. Pure. */
+ *  an earlier line is not a new step), heartbeat pulses and bare redundant
+ *  "Thinking…" echoes skipped, capped. Pure. */
 export function appendThinkingStep(steps: string[] | undefined, msg: string): string[] {
   const t = (msg || '').trim();
   const list = steps ?? [];
-  if (!t || list.includes(t) || isHeartbeatStatus(t)) return list;
+  if (!t || list.includes(t) || isHeartbeatStatus(t) || isRedundantThinkingLabel(t)) return list;
   const next = [...list, t];
   return next.length > THINKING_STEPS_MAX ? next.slice(next.length - THINKING_STEPS_MAX) : next;
 }
@@ -90,37 +112,42 @@ export function ThinkingBlock({ steps, status, stopping, since }: {
   since?: number | null;
 }) {
   const [open, setOpen] = useState(false);
-  const list = (steps && steps.length ? steps : (status ? [status] : [])).filter(t => !isHeartbeatStatus(t));
+  const list = (steps && steps.length ? steps : (status ? [status] : []))
+    .filter(t => !isHeartbeatStatus(t) && !isRedundantThinkingLabel(t));
   const current = list[list.length - 1];
   const earlier = list.length - 1;
   return (
-    <div className="dg-fade mt-1 font-sans" data-thinking role="status" aria-live="polite">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <div className="mt-1 font-sans [contain:layout_style]" data-thinking role="status" aria-live="polite">
+      <div className="flex h-7 items-center gap-2 min-w-0 select-none">
         {/* The owner's ANIMATED propeller hat (DigbyLoader → /digbyspin.gif):
             owner 2026-10-06, "the animated propeller spinning loader was way
             better" — never the static png. */}
-        <DigbyLoader size={26} label={stopping ? 'Stopping' : 'Digby is thinking'} />
-        <span className="dg-shimmer text-[14px] font-medium">{stopping ? 'Stopping' : 'Thinking'}</span>
-        {since ? <span className="text-[12px] text-ink-3 tabular-nums"><ElapsedTimer since={since} /></span> : null}
+        <DigbyLoader size={24} label={stopping ? 'Stopping' : 'Digby is thinking'} />
+        <span className="dg-shimmer shrink-0 text-[14px] font-medium leading-5">{stopping ? 'Stopping' : 'Thinking'}</span>
+        {since ? (
+          <span className="inline-block min-w-[3.2ch] shrink-0 text-[12px] leading-5 text-ink-3 tabular-nums">
+            <ElapsedTimer since={since} />
+          </span>
+        ) : null}
         {earlier > 0 && (
           <button
             type="button"
             onClick={() => setOpen(o => !o)}
             aria-expanded={open}
             data-thinking-toggle
-            className="ml-1 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[12px] text-ink-3 hover:bg-hover hover:text-ink-2 transition-colors"
+            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[12px] leading-none text-ink-3 tabular-nums hover:bg-hover hover:text-ink-2 transition-colors"
           >
-            {open ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}
-            {list.length} steps
+            {open ? <ChevronDown className="size-3 shrink-0" aria-hidden /> : <ChevronRight className="size-3 shrink-0" aria-hidden />}
+            <span>{list.length} steps</span>
           </button>
         )}
       </div>
       {open && earlier > 0 ? (
-        <div className="mt-2.5 ml-[9px] flex flex-col gap-[7px] border-l border-line pl-5" data-thinking-steps>
+        <div className="mt-1.5 ml-[11px] flex flex-col gap-1 border-l border-line pl-5" data-thinking-steps>
           {list.map((t, i) => {
             const done = i < list.length - 1;
             return (
-              <div key={t} className="flex items-center gap-2 text-[13px] text-ink-3">
+              <div key={t} className="flex h-5 items-center gap-2 text-[13px] leading-5 text-ink-3">
                 {done
                   ? <Check className="size-[13px] shrink-0" aria-hidden />
                   : <span className="flex w-[13px] shrink-0 justify-center" aria-hidden><span className="dg-pulse size-1.5 rounded-full bg-ink-2" /></span>}
@@ -130,21 +157,25 @@ export function ThinkingBlock({ steps, status, stopping, since }: {
           })}
         </div>
       ) : current ? (
-        <div key={current} className="dg-fade mt-1.5 ml-[36px] min-w-0 truncate text-[13px] text-ink-3" data-thinking-current>{current}</div>
-      ) : null}
+        <div className="mt-1 ml-[32px] h-5 min-w-0 truncate text-[13px] leading-5 text-ink-2" data-thinking-current>{current}</div>
+      ) : (
+        <div className="mt-1 ml-[32px] h-5" aria-hidden="true" />
+      )}
     </div>
   );
 }
 
 /** While words stream: the spinning propeller hat keeps turning after the text
- *  (owner 2026-10-06 — the animated loader, not a pulsing dot), plus the
- *  current harness status in quiet ink-3 (e.g. the Double Checker reviewing). */
+ *  (owner 2026-10-06 — the animated loader, not a pulsing dot), plus only
+ *  meaningful live status (stopping, reconnect, parallel checker) — stale
+ *  pre-prose tool labels never linger under already-streaming prose. */
 export function StreamingDot({ status, stopping }: { status?: string; stopping?: boolean }) {
   const branding = useBranding();
+  const label = streamingStatusLabel(status, stopping);
   return (
-    <div className="mt-1.5 flex items-center gap-2 font-sans" role="status" aria-live="polite">
+    <div className="mt-1.5 flex h-6 items-center gap-2 font-sans select-none [contain:layout_style]" role="status" aria-live="polite">
       <DigbyLoader size={20} label={stopping ? 'Stopping' : `${branding.name} is writing`} />
-      {(stopping || (status && !isHeartbeatStatus(status))) && <span className="min-w-0 truncate text-[12.5px] text-ink-3">{stopping ? 'Stopping…' : status}</span>}
+      {label && <span className="min-w-0 truncate text-[12.5px] leading-5 text-ink-3">{label}</span>}
     </div>
   );
 }

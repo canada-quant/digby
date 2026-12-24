@@ -166,7 +166,7 @@ export function DepthChipRow({ chip, quota, disabled, onEscalate, onSigninDeeper
   // label into horizontal overflow on a phone-width bubble. `min-w-0` lets the
   // flex child shrink and `truncate` ellipsises it; the full text stays
   // reachable via the title attribute (ticket e7be64e7 review, D2).
-  const cls = 'group inline-flex items-center gap-[7px] min-w-0 max-w-full whitespace-nowrap text-[13.5px] px-3.5 py-2 rounded-full border border-line bg-transparent text-ink-2 transition-colors duration-150 hover:bg-hover hover:border-line-2 hover:text-ink text-left leading-snug disabled:opacity-50 disabled:hover:bg-transparent';
+  const cls = 'group inline-flex items-center gap-[7px] min-w-0 max-w-full whitespace-nowrap text-[13px] px-3.5 py-1.5 rounded-full border border-line bg-transparent text-ink-2 transition-colors duration-150 hover:bg-hover hover:border-line-2 hover:text-ink text-left leading-snug disabled:opacity-50 disabled:hover:bg-transparent';
   if (chip.kind === 'signin_deeper') {
     return (
       <div className={inline ? 'contents' : 'pt-[18px]'} data-depth-chip="signin_deeper">
@@ -194,7 +194,7 @@ export function DepthChipRow({ chip, quota, disabled, onEscalate, onSigninDeeper
         <span className="truncate">{chip.label}</span>
       </button>
       {(etaDisplay || hint) && (
-        <span className="self-center text-[12px] text-ink-3 select-none">
+        <span className="self-center text-[12px] leading-5 tabular-nums text-ink-3 select-none">
           {etaDisplay}{etaDisplay && hint ? ' · ' : ''}{hint}
         </span>
       )}

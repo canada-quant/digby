@@ -4655,26 +4655,26 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 {!plain && !minimal && live.workers && live.workers.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 my-1.5">
                     {live.workers.map((w, i) => (
-                      <span key={i} className={cn('inline-flex items-center gap-1 rounded-full border border-line bg-raised px-2.5 py-0.5 text-[11.5px]',
+                      <span key={i} className={cn('inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-line bg-raised px-2.5 text-[11.5px] leading-none',
                         w.done ? 'text-ink-3' : 'text-ink-2')}>
-                        {w.done ? <Check className="size-3 text-ok" /> : <Loader2 className="size-3 animate-spin" />}
-                        <Users className="size-2.5" />{w.role}{w.title && w.title !== w.role ? ` · ${w.title}` : ''}
+                        {w.done ? <Check className="size-3 shrink-0 text-ok" /> : <Loader2 className="size-3 shrink-0 animate-spin" />}
+                        <Users className="size-2.5 shrink-0" />{w.role}{w.title && w.title !== w.role ? ` · ${w.title}` : ''}
                       </span>
                     ))}
                   </div>
                 )}
                 {live.verify && !minimal && (
                   <div className="flex flex-wrap items-center gap-1.5 my-1.5 text-[11px]">
-                    <span className="inline-flex items-center gap-1 rounded-full border border-line bg-raised px-2.5 py-0.5 text-ink-3">
-                      {live.verify.running ? <Loader2 className="size-2.5 animate-spin" /> : <CheckCheck className="size-2.5" />}
+                    <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-line bg-raised px-2.5 leading-none text-ink-3">
+                      {live.verify.running ? <Loader2 className="size-2.5 shrink-0 animate-spin" /> : <CheckCheck className="size-2.5 shrink-0" />}
                       verify
                     </span>
                     {live.verify.stages.map((s, i) => (
-                      <span key={i} className={cn('inline-flex items-center gap-1 rounded-full border bg-raised px-2.5 py-0.5',
+                      <span key={i} className={cn('inline-flex h-6 shrink-0 items-center gap-1 rounded-full border bg-raised px-2.5 leading-none',
                         live.verify!.running ? 'border-line text-ink-3'
                           : s.passed ? 'border-line text-ink-2'
                           : 'border-destructive/40 text-destructive')}>
-                        {!live.verify!.running && (s.passed ? <Check className="size-3 text-ok" /> : <X className="size-3" />)}
+                        {!live.verify!.running && (s.passed ? <Check className="size-3 shrink-0 text-ok" /> : <X className="size-3 shrink-0" />)}
                         {s.key}
                       </span>
                     ))}
