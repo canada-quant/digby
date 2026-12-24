@@ -25,7 +25,8 @@ import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
 // safe under the partial-mock rule above (search-config-state imports nothing,
 // so a jest.mock of ../mcp-search or ../platform/... never breaks it).
 import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from '../platform/search-config-state';
-import { unwrapSerpLinks } from '../serp-redirects';
+import { unwrapSerpLinks, isSerpRedirectWrapper } from '../serp-redirects';
+import { isYoutubeVideoUrl, youtubeEscalationEnabled } from './youtube-retrieval';
 import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, type SerpProviderError } from '../serp-provider-guard';
 import { storeFindings } from './coding-retrieval.service';
 import { pageRecallKey, pageRecallTtlSec, pageRecallDisabled, recallPageKeys, rememberPageKeys, pageRecallStoreIsShared } from './web-pipe-page-recall';
@@ -342,8 +343,28 @@ export function webPipeTimingMeta(timing: WebPipeTiming, ok: boolean): Record<st
 }
 
 /** Targets from one SERP text: organic[] (JSON) or the raw-URL fallback, the provider-host filter on the latter. */
-function serpTargets(serpText: string): { targets: Array<{ url: string; title?: string }>; nonJson: boolean; providerOnly: boolean } {
-  let targets = topLinks(serpText, MAX_SOURCES);
+const VIMEO_WATCH_RE = /^\/(?:video\/)?\d+(?:\/|$)/;
+
+/** True when a URL is a video watch page (YouTube watch/shorts/live/youtu.be or
+ *  Vimeo video page) whose plain HTML scrape yields only site chrome/cookie
+ *  footers instead of article text. Pure. */
+export function isVideoWatchUrl(url: string): boolean {
+  if (!url) return false;
+  if (isYoutubeVideoUrl(url)) return true;
+  try {
+    const u = new URL(url);
+    const h = u.hostname.toLowerCase();
+    return (h === 'vimeo.com' || h === 'www.vimeo.com' || h === 'player.vimeo.com') && VIMEO_WATCH_RE.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+const VIDEO_URL_SKIP_NOTE = 'YouTube/video watch page — plain HTML scrape yields only site footer chrome; use youtube_pipe for captions/transcripts instead';
+const UNRESOLVED_WRAPPER_NOTE = 'unresolved search redirect wrapper — pass the real destination URL instead';
+
+function serpTargets(serpText: string, limit: number = MAX_SOURCES): { targets: Array<{ url: string; title?: string }>; nonJson: boolean; providerOnly: boolean } {
+  let targets = topLinks(serpText, limit);
   if (serpCarriesOrganic(serpText)) return { targets, nonJson: false, providerOnly: false };
   const before = targets.length;
   targets = targets.filter(t => !isProviderSourceUrl(t.url));
@@ -1015,6 +1036,10 @@ type WebPipeOpts = {
   deadlineReserveMs?: number;
   /** Tests drive the batch leg-start floor (default WEB_PIPE_BATCH_LEG_START_FLOOR_MS). */
   batchLegStartFloorMs?: number;
+  /** Optional cap on sources scraped per query (1..MAX_SOURCES; default MAX_SOURCES = 4). */
+  maxSources?: number;
+  /** Optional cap on queries executed in a `queries` batch (1..MAX_BATCH_QUERIES; default 8). */
+  maxBatchQueries?: number;
 };
 
 /** Run a `queries` batch: K independent sub-pipes under one call (ticket b2cdf1a6).
@@ -1043,7 +1068,10 @@ async function runWebPipeBatch(
   const given = (Array.isArray(args.queries) ? args.queries : [])
     .map(q => (typeof q === 'string' ? q.trim() : ''))
     .filter(Boolean);
-  const queries = given.slice(0, MAX_BATCH_QUERIES);
+  const batchCap = opts?.maxBatchQueries != null && Number.isFinite(opts.maxBatchQueries)
+    ? Math.max(1, Math.min(MAX_BATCH_QUERIES, Math.floor(opts.maxBatchQueries)))
+    : MAX_BATCH_QUERIES;
+  const queries = given.slice(0, batchCap);
   if (!queries.length) {
     return { ok: false, summary: 'web_pipe batch: no valid queries given (pass 1-8 non-empty strings in `queries`).', sources: [], storedChunks: 0 };
   }
@@ -1267,10 +1295,16 @@ async function runWebPipeInner(
   const deadlineBounded = scrapeCutAt !== null;
   let deadlineCut = false;
   // ── 1. Resolve sources (deterministic) ─────────────────────────────────────
+  const effectiveMaxSources = opts?.maxSources != null && Number.isFinite(opts.maxSources)
+    ? Math.max(1, Math.min(MAX_SOURCES, Math.floor(opts.maxSources)))
+    : MAX_SOURCES;
+  // Pull a wider SERP candidate pool so skipping video watch pages and
+  // unresolved redirect wrappers backfills from real text articles (#5–#12).
+  const serpCandidateLimit = Math.max(effectiveMaxSources * 3, 12);
   let targets: Array<{ url: string; title?: string }> = [];
   const givenUrls = (Array.isArray(args.urls) ? args.urls : [])
     .filter(u => typeof u === 'string' && /^https?:\/\//.test(u))
-    .slice(0, MAX_SOURCES)
+    .slice(0, effectiveMaxSources)
     .map(u => ({ url: u }));
   targets = givenUrls;
 
@@ -1389,7 +1423,7 @@ async function runWebPipeInner(
       // provider keeps its organic hits; GIVEN urls are the model's own
       // explicit choice and are never filtered (reading the vendor's docs on
       // purpose is a legitimate ask). Only the unvalidated fallback path is.
-      const first = serpTargets(serpText);
+      const first = serpTargets(serpText, serpCandidateLimit);
       targets = first.targets;
       nonJsonSearchSerp = first.nonJson;
       if (targets.length && !first.nonJson) serpSnippets = extractSerpSnippets(serpText);
@@ -1421,7 +1455,7 @@ async function runWebPipeInner(
         // A tier callback fires per FAILED attempt — a later attempt (or the other tier) can still answer: a non-null
         // SERP is judged on its own body; the callback's diagnosis counts only when the retry returned nothing.
         const providerDetail = againText ? serpProviderErrorDetail(againText) : retryErr.d;
-        const second = againText && !providerDetail ? serpTargets(againText) : null;
+        const second = againText && !providerDetail ? serpTargets(againText, serpCandidateLimit) : null;
         if (second && second.targets.length) {
           targets = second.targets;
           nonJsonSearchSerp = second.nonJson;
@@ -1486,6 +1520,65 @@ async function runWebPipeInner(
   }
   targets = dedupeTargetsByUrl(unwrappedTargets);
 
+  // ── 1b0. Skip video watch pages & unresolved SERP redirect wrappers ────────
+  // Plain HTML scrapes of youtube.com/watch return ~800 chars of Terms/Privacy
+  // footer chrome after burning 30–46 s, and unresolved google.com/goto
+  // wrappers trigger BrightData 400 invalid_path + 18 s gateway walls. On
+  // search-derived queries, drop them and backfill from deeper organic links
+  // (up to effectiveMaxSources); on explicit caller-given URLs, fast-fail those
+  // slots immediately with an actionable note.
+  let skippedVideoCount = 0;
+  let skippedWrapperCount = 0;
+  const givenFastFailByIdx = new Map<number, string>();
+  const ytFilterOn = youtubeEscalationEnabled();
+  if (!givenUrls.length) {
+    const filtered: typeof targets = [];
+    for (const t of targets) {
+      if (isSerpRedirectWrapper(t.url)) {
+        skippedWrapperCount += 1;
+        continue;
+      }
+      if (ytFilterOn && isVideoWatchUrl(t.url)) {
+        skippedVideoCount += 1;
+        continue;
+      }
+      filtered.push(t);
+      if (filtered.length >= effectiveMaxSources) break;
+    }
+    if (skippedVideoCount > 0 || skippedWrapperCount > 0) {
+      logger.info(`web_pipe: filtered search targets (skippedVideo=${skippedVideoCount}, skippedWrapper=${skippedWrapperCount}, kept=${filtered.length})`);
+    }
+    if (!filtered.length) {
+      // Every organic link was a video page or unresolvable redirect wrapper.
+      // Preserve SERP snippets when available; otherwise steer fast to youtube_pipe.
+      if (!serpSnippets.length) {
+        timing.targets = 0;
+        const msg = skippedVideoCount > 0
+          ? `web_pipe skipped ${skippedVideoCount} video watch page(s) (YouTube/Vimeo HTML cannot be scraped as articles) and found no text article links — call youtube_pipe for video captions/transcripts, or refine your query for written guides.`
+          : `web_pipe found no readable links (${skippedWrapperCount} unresolved search redirect wrapper(s)) — retry with a different query or use search_engine directly.`;
+        return { ok: false, summary: msg, sources: [], storedChunks: 0 };
+      }
+      // Keep the raw targets empty-scrape-skipped below via givenFastFailByIdx
+      // so the existing SERP snippet digest fallback renders cleanly.
+      targets = targets.slice(0, effectiveMaxSources);
+      targets.forEach((t, i) => {
+        givenFastFailByIdx.set(i, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
+      });
+    } else {
+      targets = filtered;
+    }
+  } else {
+    targets.forEach((t, i) => {
+      if (isSerpRedirectWrapper(t.url)) {
+        skippedWrapperCount += 1;
+        givenFastFailByIdx.set(i, UNRESOLVED_WRAPPER_NOTE);
+      } else if (ytFilterOn && isYoutubeVideoUrl(t.url)) {
+        skippedVideoCount += 1;
+        givenFastFailByIdx.set(i, VIDEO_URL_SKIP_NOTE);
+      }
+    });
+  }
+
   // ── 1b'. Provider-host filter, POST-unwrap (ticket 9b944f30 review) ────────
   // The pre-unwrap filter above runs on the raw extracted link, so a
   // google.com/goto wrapper RESOLVING to a brightdata.com URL slipped it (the
@@ -1525,6 +1618,15 @@ async function runWebPipeInner(
       return { ok: false, summary: answerKeyBlockedMessage({ phase: 'pre', tool: 'web_pipe', label: 'every source deny-listed' }), sources: [], storedChunks: 0 };
     }
     targets = kept;
+  }
+
+  // Fast-failed slots (caller-given YouTube/video URLs or unresolved redirect
+  // wrappers): exclude from page-recall and scraping, then re-join at their
+  // original index so 0 ms are burned on doomed scrapes.
+  const targetsBeforeFastFail = targets;
+  const preFastFailCount = targets.length;
+  if (givenFastFailByIdx.size > 0) {
+    targets = targets.filter((_, i) => !givenFastFailByIdx.has(i));
   }
 
   // ── 1d. SESSION PAGE-RECALL (owner latency audit 2026-11-13) ───────────────
@@ -1682,6 +1784,21 @@ async function runWebPipeInner(
       if (recalledUrls.has(i)) {
         const t = recallOrder[i];
         merged[i] = { url: t.url, title: t.title, text: '', chars: 0, note: RECALLED_NOTE, recalled: true };
+      } else {
+        merged[i] = results[next++];
+      }
+    }
+    results.length = 0;
+    results.push(...merged);
+  }
+  if (givenFastFailByIdx.size > 0 && results.length < preFastFailCount) {
+    const merged: ScrapedSource[] = new Array(preFastFailCount);
+    let next = 0;
+    for (let i = 0; i < preFastFailCount; i++) {
+      const failNote = givenFastFailByIdx.get(i);
+      if (failNote) {
+        const t = targetsBeforeFastFail[i];
+        merged[i] = { url: t.url, title: t.title, text: '', chars: 0, note: failNote };
       } else {
         merged[i] = results[next++];
       }

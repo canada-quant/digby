@@ -37,7 +37,7 @@ import { extractPdfText } from './pdf-extract';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here without
 // touching any partial-factory mock contract on this module (module-mock rule).
 import { serpProviderErrorDetail, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
-import { unwrapSerpJsonText } from './serp-redirects';
+import { unwrapSerpJsonText, isSerpRedirectWrapper, unwrapSerpRedirect } from './serp-redirects';
 import { isProdInstance } from './platform/instance-targets';
 import { annotateIndirectPromptInjection } from './untrusted-text-guard';
 // Shared guarded-fetch leaf: the untrusted PDF retrieval path must never be a
@@ -646,7 +646,9 @@ export function safeDecodeUrlSegment(seg: string): string {
  * the socket to a guarded lookup (DNS-rebinding safe). A refusal throws, so the
  * catch below still emits exactly ONE warn per target naming the reason.
  */
-export async function extractPdfTextFromUrl(url: string): Promise<string | null> {
+const TLS_CERT_ERROR_RE = /Hostname\/IP does not match certificate|ERR_TLS_CERT|CERT_HAS_EXPIRED|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_VERIFY_LEAF_SIGNATURE|certificate has expired|unable to verify the first certificate/i;
+
+export async function extractPdfTextFromUrl(url: string, diag?: { tlsError?: boolean }): Promise<string | null> {
   try {
     const r = await safeFetchBuffer(url, {
       timeoutMs: PDF_FETCH_TIMEOUT_MS,
@@ -665,6 +667,10 @@ export async function extractPdfTextFromUrl(url: string): Promise<string | null>
       ? `${text.slice(0, PDF_TEXT_CHAR_CAP)}\n\n[PDF text truncated at ${PDF_TEXT_CHAR_CAP.toLocaleString()} characters]`
       : text;
   } catch (err: any) {
+    const msg = String(err?.message || err || '');
+    if (diag && (TLS_CERT_ERROR_RE.test(msg) || TLS_CERT_ERROR_RE.test(String(err?.code || '')))) {
+      diag.tlsError = true;
+    }
     logger.warn(`Digby Web Search: PDF fetch/extract failed for "${url.slice(0, 60)}": ${err?.message || err}`, { source: 'web-search' });
     return null;
   }
@@ -764,7 +770,21 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
   // Admin → Settings" text instead of the generic degraded wording.
   await noteSearchConfiguredState();
   if (toolName === 'scrape_as_markdown') {
-    const url = String(args.url || '');
+    let url = String(args.url || '');
+    // Unwrap SERP redirect wrappers (google.com/goto?url=CAES…, bing.com/ck/a,
+    // duckduckgo.com/l/?uddg=) BEFORE hitting BrightData. Sending an unresolved
+    // wrapper to BrightData returns HTTP 400 invalid_path ("this endpoint is not
+    // supported"), poisons the invalid_path host cache for google.com, and then
+    // hangs 18 s on the MCP gateway wall. Fast-fail to null when unresolvable.
+    if (url && isSerpRedirectWrapper(url)) {
+      const resolved = await unwrapSerpRedirect(url);
+      if (isSerpRedirectWrapper(resolved)) {
+        logger.info(`Digby Web Search: scrape_as_markdown("${url.slice(0, 60)}") — unresolved SERP redirect wrapper; skipping doomed BrightData scrape`);
+        return null;
+      }
+      url = resolved;
+      args = { ...args, url: resolved };
+    }
     // ticket 3d4a0774: whether the direct PDF fetch for THIS url already ran and
     // failed inside this call. A >20 MiB PDF fails safeFetchBuffer's
     // maxContentLength (20971520) — the incident's last log line before the V8
@@ -774,8 +794,13 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
     let pdfFetchFailed = false;
     // PDF target by URL — extract text instead of scraping bytes.
     if (isPdfUrl(url)) {
-      const pdfText = await extractPdfTextFromUrl(url);
+      const pdfDiag: { tlsError?: boolean } = {};
+      const pdfText = await extractPdfTextFromUrl(url, pdfDiag);
       if (pdfText) return pdfText;
+      if (pdfDiag.tlsError) {
+        logger.info(`Digby Web Search: scrape_as_markdown("${url.slice(0, 60)}") — direct PDF fetch failed on TLS certificate error; skipping doomed BrightData scrape`);
+        return null;
+      }
       pdfFetchFailed = true;
       // not actually a PDF, or fetch/extraction failed — try the normal scrape
     }

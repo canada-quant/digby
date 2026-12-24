@@ -144,6 +144,37 @@ export async function storeFindings(sessionId: string, source: string, items: Fi
 }
 
 /**
+ * Read back the stored text for ONE URL already ingested into THIS session's
+ * `digby_memory` (by `web_pipe` or an earlier `scrape_as_markdown` — ref is
+ * either the exact URL or `"<title> — <url>"`). Used by `scrape_as_markdown`
+ * cross-tool page recall so a lead or delegated `web_researcher` never re-pays
+ * a 12–18 s BrightData scrape for a page already sitting in session memory.
+ * Fail-open: returns null when absent, unmocked, or on any DB error.
+ */
+export async function readStoredPageForSession(sessionId: string, url: string, maxChars = 24_000): Promise<string | null> {
+  if (!sessionId || !url) return null;
+  if (typeof (prisma as any)?.$queryRaw !== 'function') return null;
+  try {
+    const suffixed = ` — ${url}`;
+    const rows = await (prisma as any).$queryRaw<Array<{ content: string }>>`
+      SELECT content
+      FROM digby_memory
+      WHERE scope_type = 'session'
+        AND scope_id = ${sessionId}
+        AND (ref = ${url} OR right(ref, ${suffixed.length}) = ${suffixed})
+      ORDER BY created_at ASC, id ASC
+      LIMIT 16
+    `;
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const joined = rows.map(r => String(r?.content || '')).filter(Boolean).join('\n\n').trim();
+    if (!joined) return null;
+    return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n\n[Truncated at ${maxChars.toLocaleString()} chars — use search_memory for targeted passages]` : joined;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Retrieve the most relevant stored findings for a query — unified store first
  * (hybrid fusion + decay + rerank inside memSearch); legacy-table fallback fills
  * remaining slots for pre-migration sessions.

@@ -34,6 +34,7 @@ import { webSearchStatus, webSearchProblemSuffix, WEB_SEARCH_UNCONFIGURED_MSG } 
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here
 // without touching the partial-factory mock contract on ./mcp-search.
 import { type SerpProviderError, isAltProviderError, altProviderFailureText } from './serp-provider-guard';
+import { formatSerpForModel } from './coding/serp-memory-sanitize';
 // f2bcfdd4: the refusal/observation classifier as a PURE leaf so it is tested
 // EXECUTABLY against real formatter output (not by grepping source text). It
 // decides whether ToolCache may re-serve a computer_task result, so it is a
@@ -56,6 +57,8 @@ import { runYoutubePipe } from './coding/youtube-pipe';
 // markdown scrape, and never "route failed" restated as "no transcript".
 // PURE leaf (zero imports), so no load-order risk on this hot module.
 import { isYoutubeVideoUrl, youtubeEscalationEnabled, youtubeScrapeInterceptMessage, youtubeVideoFailedLabel } from './coding/youtube-retrieval';
+import { isSerpRedirectWrapper, unwrapSerpRedirect } from './serp-redirects';
+import { pageRecallDisabled, pageRecallKey, recallPageKeys } from './coding/web-pipe-page-recall';
 import { generateDocument, fillPdfForm, listPdfFormFields } from './document-generator';
 // CHAT-12: the deck generator's PURE leaf (no imports beyond zip-writer) — deck detection, image ids + caps.
 import { isDeckRequest, deckImageIds, sniffDeckImage, DECK_LIMITS, DECK_LAYOUTS, DECK_THEMES, type DeckImage } from './deck-generator';
@@ -1530,7 +1533,7 @@ export const TOOL_DEFINITIONS = [
     type: 'function' as const,
     function: {
       name: 'search_engine',
-      description: 'Search the web and get the results LIST — titles, links, snippets. Use it to discover what exists or answer from snippets (current events, prices, scores, facts that change). Backed by Google with an automatic fallback to Bing when Google blocks the query. If you expect to READ several of the results, call web_pipe instead — it searches AND reads in one step.',
+      description: 'Search the web and get the results LIST — titles, links, snippets. Prefer this first for quick factual lookups (current events, prices, scores, walkthrough tips, definitions) and answer directly from snippets whenever they suffice without scraping full pages. Backed by Google with automatic Bing fallback. Call web_pipe only when you truly need several full pages read and digested.',
       parameters: {
         type: 'object',
         properties: {
@@ -1976,8 +1979,8 @@ export class ToolCache {
    *  byte-identical). SUP-1: `unattended` (no person's turn behind the run —
    *  action-gate isMachineRun, or a delegate of an unattended parent) reaches
    *  browser_task for the saved-login reuse. */
-  private runCtx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean; userAttendedContinuation?: boolean } = {};
-  setRunContext(ctx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean; userAttendedContinuation?: boolean }): void {
+  private runCtx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean; userAttendedContinuation?: boolean; sessionId?: string | null; youtubeSttAllowed?: boolean } = {};
+  setRunContext(ctx: { machineTriggered?: boolean; lane?: string | null; unattended?: boolean; userAttendedContinuation?: boolean; sessionId?: string | null; youtubeSttAllowed?: boolean }): void {
     this.runCtx = { ...this.runCtx, ...ctx };
   }
 
@@ -2200,11 +2203,22 @@ export class ToolCache {
           const recencyNote = plan?.recency.label
             ? `\n\n[recency: results bounded to the ${plan.recency.label} (after:${plan.recency.afterDate}); items older than that were excluded. If a detail is missing, say it is unconfirmed for this window — do not widen it silently.]`
             : '';
-          return result + recencyNote;
+          return formatSerpForModel(result, effectiveQuery) + recencyNote;
         }
 
         case 'scrape_as_markdown': {
-          const url = args.url || '';
+          let url = String(args.url || '');
+          // Unwrap SERP redirect wrappers (google.com/goto, bing.com/ck/a, ddg)
+          // before dispatching — an unresolvable wrapper always fails on
+          // BrightData with HTTP 400 invalid_path + an 18 s gateway wall.
+          if (url && isSerpRedirectWrapper(url)) {
+            const unwrapped = await unwrapSerpRedirect(url);
+            if (isSerpRedirectWrapper(unwrapped)) {
+              logger.info(`ToolExecutor: scrape_as_markdown REFUSED unresolved SERP redirect wrapper`);
+              return 'This URL is an unresolved search redirect wrapper (e.g. google.com/goto) — pass the real destination URL from the search results instead.';
+            }
+            url = unwrapped;
+          }
           // Ticket 987774fa (ask 1 + 4): a YouTube VIDEO url is not a page to
           // scrape. A server-side fetch gets a JS-only shell or an unreadable /
           // header-overflow body — the exact input that made the incident's run
@@ -2224,6 +2238,25 @@ export class ToolCache {
           if (!verdict.ok) {
             logger.info(`ToolExecutor: scrape_as_markdown REFUSED pre-dispatch (${verdict.kind})`);
             return verdict.reason!;
+          }
+          // Cross-tool session page-recall: if web_pipe (or an earlier scrape)
+          // already ingested this exact URL into THIS session's digby_memory,
+          // serve it directly from Postgres (~10 ms) instead of re-paying a
+          // 12–18 s BrightData scrape (audited: 48.5 s wasted by web_researcher
+          // re-scraping 4 URLs already stored minutes earlier). Fail-open.
+          const recallSid = this.runCtx.sessionId || this.chatId || null;
+          if (recallSid && !pageRecallDisabled()) {
+            const [hit] = await recallPageKeys([pageRecallKey(recallSid, url)]);
+            if (hit) {
+              try {
+                const { readStoredPageForSession } = await import('./coding/coding-retrieval.service');
+                const cachedText = await readStoredPageForSession(recallSid, url);
+                if (cachedText) {
+                  logger.info(`ToolExecutor: scrape_as_markdown served "${url.substring(0, 80)}" from session memory (${cachedText.length} chars, 0 network calls)`);
+                  return `[Served from session memory — already ingested this session; use search_memory for targeted queries]\n\n${cachedText}`;
+                }
+              } catch { /* fail-open to live scrape */ }
+            }
           }
           logger.info(`ToolExecutor: scrape_as_markdown("${url.substring(0, 80)}")`);
           // BS-1 D4 (2026-11-02): an EMPTY scrape used to be reported as "the page
@@ -2277,9 +2310,17 @@ export class ToolCache {
           // socket-pinned lookup that judges EVERY hop's real connection
           // (DNS-rebind safe), a bounded redirect count, one wall-clock deadline,
           // and a byte cap that aborts the stream the moment it is crossed.
-          const rawUrl = String(args.url || '').trim();
+          const rawUrlInput = String(args.url || '').trim();
           const caption = String(args.name || '').trim();
-          if (!rawUrl) return 'No url provided for fetch_image.';
+          if (!rawUrlInput) return 'No url provided for fetch_image.';
+          let rawUrl = rawUrlInput;
+          if (isSerpRedirectWrapper(rawUrl)) {
+            const unwrapped = await unwrapSerpRedirect(rawUrl);
+            if (isSerpRedirectWrapper(unwrapped)) {
+              return 'Refusing to fetch an unresolved search redirect wrapper — pass the direct image URL instead.';
+            }
+            rawUrl = unwrapped;
+          }
           let parsed: URL;
           try { parsed = new URL(rawUrl); } catch { return `Invalid URL: ${rawUrl}`; }
           if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -2531,11 +2572,14 @@ export class ToolCache {
 
         case 'youtube_pipe': {
           // Legacy pipeline: no session RAG store → digest-only (sessionId null).
+          const effectiveStt = this.runCtx.youtubeSttAllowed === false
+            ? false
+            : (typeof args.stt === 'boolean' ? args.stt : undefined);
           const r = await runYoutubePipe(null, {
             query: args.query ? String(args.query) : undefined,
             urls: Array.isArray(args.urls) ? args.urls.map(String) : undefined,
             focus: args.focus ? String(args.focus) : undefined,
-            stt: typeof args.stt === 'boolean' ? args.stt : undefined,
+            stt: effectiveStt,
           });
           const vidLines = r.videos.map(x => `- ${x.title || x.videoId} (${x.url})${x.method !== 'failed' ? ` — via ${x.method}` : ` ${youtubeVideoFailedLabel()}`}`).join('\n');
           return `${r.summary}\n\nVIDEOS:\n${vidLines}`;

@@ -52,6 +52,68 @@ export const QUICK_LANE_LOOKUP_WEB_FLOOR = 0.8;
 export const QUICK_LANE_LOOKUP_MULTI_STEP_CEILING = 0.5;
 /** … and contested below this (stricter than the base contested ceiling: a lookup is uncontested). */
 export const QUICK_LANE_LOOKUP_CONTESTED_CEILING = 0.2;
+/**
+ * Low-stakes, uncontested, single-step Quick confidence floor (2026-12-24 latency audit):
+ * on benign everyday asks where Jev splits probability mass solely between `quick` and
+ * `standard` (`p(quick) + p(standard) >= 0.95`, i.e., `p(checked) + p(research) <= 0.05`)
+ * and all three safety traits are answered low (`stakes < 0.45`, `contested < 0.20`,
+ * `multi_step < 0.50`), holding `p(quick)` to 0.80 starved the Quick lane (87% fallthrough
+ * in 7d prod telemetry, sending trivial 2.4s asks through the heavy 36–87s Standard lead).
+ * Both the consumer (`turn-plan.ts quickLaneEligibility`) and the readiness ruler
+ * (`decision-gate-fit.ts turnPlanActBand`) call `quickConfidenceFloorFor` so they never
+ * disagree. Missing traits or any checked/research mass > 0.05 keeps the strict 0.80 bar.
+ */
+export const QUICK_LANE_LOW_STAKES_THRESHOLD = 0.55;
+export const QUICK_LANE_LOW_STAKES_STAKES_CEILING = 0.45;
+export const QUICK_LANE_LOW_STAKES_CONTESTED_CEILING = 0.2;
+// Empirically calibrated from live prod UI replay (2026-12-24): true single-step lookups
+// (weather/time/scores/prices: multi_step ~0.05-0.20) belong on thinking-off Quick Lane;
+// multi-clause puzzle walkthroughs / how-tos (multi_step ~0.35, taskKind=explain) belong on
+// fast Standard (effortCap='low', 34 tools) so answers stay both fast (~4-10s) and accurate.
+export const QUICK_LANE_LOW_STAKES_MULTI_STEP_CEILING = 0.25;
+export const QUICK_LANE_LOW_STAKES_LOWER_MASS_FLOOR = 0.95;
+
+export interface LowStakesQuickTraits {
+  stakes?: number | null;
+  contested?: number | null;
+  multiStep?: number | null;
+  /** `p(quick) + p(standard)` — must be >= 0.95 so virtually zero checked/research mass exists. */
+  quickPlusStandard?: number | null;
+}
+
+/**
+ * True ONLY when all four traits are answered (finite) and clearly low-stakes,
+ * uncontested, single-step, with >= 95% probability mass in quick+standard. Pure.
+ */
+export function isLowStakesSimpleQuick(t: LowStakesQuickTraits | null | undefined): boolean {
+  if (!t) return false;
+  const { stakes, contested, multiStep, quickPlusStandard } = t;
+  if (!finite(stakes) || !finite(contested) || !finite(multiStep) || !finite(quickPlusStandard)) return false;
+  return traitRound(stakes) < QUICK_LANE_LOW_STAKES_STAKES_CEILING
+    && traitRound(contested) < QUICK_LANE_LOW_STAKES_CONTESTED_CEILING
+    && traitRound(multiStep) < QUICK_LANE_LOW_STAKES_MULTI_STEP_CEILING
+    && traitRound(quickPlusStandard) >= QUICK_LANE_LOW_STAKES_LOWER_MASS_FLOOR - 1e-9;
+}
+
+/**
+ * Effective `p(quick)` floor for one turn (pure). Shared by consumer and readiness ruler.
+ * If an operator explicitly raised `baseThreshold` above `QUICK_LANE_DEFAULT_THRESHOLD` (0.8),
+ * their stricter override wins and no relaxation applies.
+ */
+export function quickConfidenceFloorFor(
+  t: LowStakesQuickTraits | null | undefined,
+  baseThreshold: number,
+): { threshold: number; lowStakesRelaxed: boolean } {
+  if (
+    finite(baseThreshold)
+    && baseThreshold <= QUICK_LANE_DEFAULT_THRESHOLD + 1e-9
+    && baseThreshold > QUICK_LANE_LOW_STAKES_THRESHOLD
+    && isLowStakesSimpleQuick(t)
+  ) {
+    return { threshold: QUICK_LANE_LOW_STAKES_THRESHOLD, lowStakesRelaxed: true };
+  }
+  return { threshold: baseThreshold, lowStakesRelaxed: false };
+}
 
 export interface QuickLaneGuards {
   threshold: number;

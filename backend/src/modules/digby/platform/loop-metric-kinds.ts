@@ -1928,14 +1928,16 @@ export const LOOP_METRIC_KINDS = {
    *  meta carries rssMb/heapTotalMb/heapUsedMb/externalMb/arrayBuffersMb/anonMb/uptimeMin/activeRuns.
    *  Sampled every 15 s; writes only on a NEW peak >=200 MB above last report. */
   MEMORY_HIGH_WATER: 'memory_high_water',
-  /** EARLY-START HEAP PRESSURE RELIEF (platform/heap-pressure-relief.ts):
-   *  the boot-pressure valve forced ONE full V8 GC during the early-start
-   *  window after heapUsed crossed 1.2 GiB to contain transient uncollected
-   *  boot heap bursts before hitting the 2560 MB V8 cap. value = heapUsed MB
+  /** HEAP PRESSURE RELIEF (platform/heap-pressure-relief.ts): the bounded
+   *  forced-GC valve for the web process's ~2.2-2.4 GB un-collected V8 heap
+   *  peaks (post-GC live heap ~192 MB). Fires at heapUsed >= 1.2 GiB inside
+   *  the first 10 min (early-start burst) and >= 1.8 GiB at any later uptime
+   *  (mid-run high-water rows at heapUsed 2085/2110 MB). value = heapUsed MB
    *  before the GC, unit 'MB'; meta { heapUsedMbBefore, heapUsedMbAfter?,
-   *  rssMbAfter?, call, maxCalls, uptimeMin }. Max 3 calls per process, 30 s
-   *  apart, first 10 min only; needs --expose-gc in NODE_OPTIONS and is gated
-   *  by PRODUCT_WATCH_DISABLED=1. */
+   *  rssMbAfter?, call, callsInBudget, maxCalls, budgetWindowMin, phase,
+   *  uptimeMin } — `call` is the lifetime counter, `callsInBudget` the
+   *  rolling-hour count. Max 3 calls per rolling hour, 30 s apart; needs
+   *  --expose-gc in NODE_OPTIONS and is gated by PRODUCT_WATCH_DISABLED=1. */
   HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
 } as const;
 

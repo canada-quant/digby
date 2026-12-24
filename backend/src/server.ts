@@ -38,10 +38,11 @@ const startServer = async () => {
     await prisma.$connect();
     logger.info('✅ Database connected');
 
-    // Early-start heap pressure relief: during the first 10 min of a fresh web
-    // process, force a bounded full V8 GC once heapUsed crosses 1.2 GiB (max 3
-    // calls, 30 s apart) via --expose-gc so transient uncollected boot heap
-    // bursts cannot hit the 2560 MB cap. No-op without --expose-gc; kill switch
+    // Heap pressure relief valve: force a full V8 GC via --expose-gc once
+    // heapUsed crosses 1.2 GiB in the first 10 min of a fresh web process
+    // (early-start burst) or 1.8 GiB at any later uptime (steady-state rows) —
+    // max 3 calls per rolling hour, 30 s apart — so transient uncollected heap
+    // cannot hit the 2560 MB cap. No-op without --expose-gc; kill switch
     // PRODUCT_WATCH_DISABLED=1.
     startHeapPressureRelief();
 

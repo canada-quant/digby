@@ -287,6 +287,34 @@ describe('2026-10-20 — the lookup-conditioned stakes ceiling (quick-lane-guard
     expect(quickLaneEligibility(c, { ...ctx, codeIntent: true }, quickLaneGuards()).ok).toBe(false);
     expect(quickLaneEligibility({ ...c, followUp: 0.9 }, { ...ctx, priorLane: 'checked' }, quickLaneGuards())).toMatchObject({ ok: false, why: 'follow-up in a checked session' });
   });
+  it('2026-12-24 low-stakes simple Quick floor: admits single-step lookup (multi_step=0.09), keeps multi-step puzzle (0.35) on fast Standard, and agrees with readiness ruler', () => {
+    const { turnPlanActBand } = jest.requireActual('./decision-gate-fit');
+    const makeLow = (over: { q?: number; std?: number; chk?: number; res?: number; stakes?: number | null; contested?: number | null; multi?: number | null } = {}) => classFromAnswers({
+      lane: choice({ quick: over.q ?? 0.59, standard: over.std ?? 0.405, checked: over.chk ?? 0.003, research: over.res ?? 0.002 }) as any,
+      ...(over.stakes !== null ? { stakes: { type: 'noul', noul: over.stakes ?? 0.13 } } : {}),
+      ...(over.contested !== null ? { contested: { type: 'noul', noul: over.contested ?? 0.04 } } : {}),
+      ...(over.multi !== null ? { multi_step: { type: 'noul', noul: over.multi ?? 0.09 } } : {}),
+    } as any)!;
+
+    const lookupReplay = makeLow();
+    expect(quickLaneEligibility(lookupReplay, ctx, quickLaneGuards())).toMatchObject({ ok: true, lowStakesQuick: true });
+    expect(turnPlanActBand(
+      { choice: 'quick', confidence: lookupReplay.laneConfidence, probabilities: lookupReplay.laneProbs },
+      { stakes: { noul: 0.13 }, contested: { noul: 0.04 }, multi_step: { noul: 0.09 } },
+      {},
+    ).inBand).toBe(true);
+
+    // Multi-clause walkthrough/puzzle (multi_step=0.35) stays off thinking-off Quick (routes to fast Standard effortCap='low')
+    expect(quickLaneEligibility(makeLow({ q: 0.65, std: 0.335, stakes: 0.05, contested: 0.01, multi: 0.35 }), ctx, quickLaneGuards()).ok).toBe(false);
+    // Refuses when checked+research mass > 0.05, stakes >= 0.45, contested >= 0.20, multi_step >= 0.25, trait missing, or operator tightened threshold
+    expect(quickLaneEligibility(makeLow({ q: 0.65, std: 0.25, chk: 0.08, res: 0.02 }), ctx, quickLaneGuards()).ok).toBe(false);
+    expect(quickLaneEligibility(makeLow({ stakes: 0.45 }), ctx, quickLaneGuards()).ok).toBe(false);
+    expect(quickLaneEligibility(makeLow({ contested: 0.2 }), ctx, quickLaneGuards()).ok).toBe(false);
+    expect(quickLaneEligibility(makeLow({ multi: 0.25 }), ctx, quickLaneGuards()).ok).toBe(false);
+    expect(quickLaneEligibility(makeLow({ multi: null }), ctx, quickLaneGuards()).ok).toBe(false);
+    expect(quickLaneEligibility(makeLow({ q: 0.54, std: 0.45, chk: 0.005, res: 0.005 }), ctx, quickLaneGuards()).ok).toBe(false);
+    expect(quickLaneEligibility(lookupReplay, ctx, { ...quickLaneGuards(), threshold: 0.9 }).ok).toBe(false);
+  });
   it('the readiness ruler (decision-gate-fit turnPlanActBand) agrees with the consumer on every trait combination', () => {
     const { turnPlanActBand } = jest.requireActual('./decision-gate-fit');
     let compared = 0;

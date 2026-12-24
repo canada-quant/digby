@@ -129,7 +129,7 @@ import { chatProfile } from './agent-profiles';
 import {
   __resetToolDietConfigForTests, toolDietConfigFrom, chatToolGroupsInitialView, schemaChars,
   toolLaneHintFromPlan, readToolLaneHint, laneToolView, laneWouldMissTools, decideLaneToolSets, chatLaneDiet, laneDietMeta,
-  QUICK_LANE_TOOL_NAMES, CHECKED_LANE_TOOLS, RESEARCH_LANE_TOOLS, WEB_LANE_TOOLS, LANE_WEB_DROP_BELOW_DEFAULT,
+  QUICK_LANE_TOOL_NAMES, STANDARD_LANE_TOOL_NAMES, CHECKED_LANE_TOOLS, RESEARCH_LANE_TOOLS, WEB_LANE_TOOLS, LANE_WEB_DROP_BELOW_DEFAULT,
   type ToolLane, type ToolLaneHint,
 } from './tool-diet';
 import { TOOL_GROUP_META_TOOLS, ToolGroupSession, ACCOUNT_GROUP_TOOLS } from './tool-groups';
@@ -248,9 +248,17 @@ describe('pure pieces', () => {
     expect(view('quick', 'what is 15% of 80').view.has('remember_fact')).toBe(false);
   });
 
-  it("STANDARD = A2's view exactly; CHECKED adds the uploads; RESEARCH adds uploads + connector search reads", () => {
+  it('STANDARD uses the lean everyday starting set (~34 tools + text cues); CHECKED adds uploads to A2; RESEARCH adds uploads + connector reads', () => {
     const a2 = chatToolGroupsInitialView(NAMES, { text: 'explain recursion', triage: false });
-    expect([...view('standard', 'explain recursion').view].sort()).toEqual([...a2].sort());
+    const std = view('standard', 'explain recursion').view;
+    const expectedStd = [...STANDARD_LANE_TOOL_NAMES.filter((n) => FULL.has(n)), ...TOOL_GROUP_META_TOOLS];
+    expect([...std].sort()).toEqual([...new Set(expectedStd)].sort());
+    expect(std.size).toBeLessThan(a2.size * 0.5);
+    // Text cues bring in held-back platform/planning/workspace tools on demand
+    expect(view('standard', 'create a goal and todo list for my trip').view.has('goal_create')).toBe(true);
+    expect(view('standard', 'create a goal and todo list for my trip').view.has('todo_create')).toBe(true);
+    expect(view('standard', 'configure my workspace sandbox').view.has('configure_workspace')).toBe(true);
+    expect(view('standard', 'delegate these tasks in parallel').view.has('delegate')).toBe(true);
     const c = view('checked', 'explain recursion').view;
     expect([...c].sort()).toEqual([...new Set([...a2, ...CHECKED_LANE_TOOLS.filter((n) => FULL.has(n))])].sort());
     const r = view('research', 'explain recursion').view;
@@ -367,15 +375,26 @@ describe('the agent loop', () => {
     expect(rows('tool_diet')[0].meta).toMatchObject({ lane: 'standard', laneActed: true, webDropped: true, laneWouldMiss: ['search_engine'] });
   });
 
-  it('a STANDARD lane that acts offers exactly what A2 offers', async () => {
-    mockRunModelTurn.mockResolvedValue(FINAL);
+  it('a STANDARD lane that acts offers the lean starting set (< 40% of A2) and auto-loads any held-back tool by name', async () => {
+    mockRunModelTurn
+      .mockResolvedValueOnce(call('c1', 'goal_create', { title: 'Lean standard auto-load' }))
+      .mockResolvedValue(FINAL);
     await runCodingAgent(makeInput({ userMessage: 'explain recursion', toolLaneHint: () => ({ lane: 'standard', needsLiveWeb: 0.5 }) }));
-    const withLane = toolNames(mockRunModelTurn.mock.calls[0]).sort();
+    const withLane = toolNames(mockRunModelTurn.mock.calls[0]);
+    expect(withLane).toContain('search_engine');
+    expect(withLane).toContain('start_coding_session');
+    expect(withLane).not.toContain('goal_create');
+    expect(withLane.length).toBeLessThanOrEqual(40);
+    // Held-back tool still executes seamlessly via by-name auto-load (zero refusal)
+    expect(mockExecuteCodingTool).toHaveBeenCalledWith(expect.anything(), 'goal_create', expect.anything());
+    expect(toolNames(mockRunModelTurn.mock.calls[1])).toContain('goal_create');
+    expect(rows('tool_diet')[0].meta).toMatchObject({ lane: 'standard', laneActed: true, laneWouldMiss: ['goal_create'] });
+
     jest.clearAllMocks();
     __resetToolDietConfigForTests();
     mockRunModelTurn.mockResolvedValue(FINAL);
     await runCodingAgent(makeInput({ userMessage: 'explain recursion' }));
-    expect(toolNames(mockRunModelTurn.mock.calls[0]).sort()).toEqual(withLane);
+    expect(toolNames(mockRunModelTurn.mock.calls[0]).length).toBeGreaterThan(withLane.length * 2);
     expect(rows('tool_diet')[0].meta.lane).toBeUndefined(); // no hint ⇒ no lane fields
   });
 
@@ -477,8 +496,8 @@ describe('replay — 627 real human-chat turns: every called tool is offered or 
     // checked 0 %. The quick lane offers ~4 % of the full roster's schema bytes.
     expect(report.quick.vsFull).toBeLessThan(0.06);
     expect(report.quick.laneMissRate).toBeLessThanOrEqual(0.04);
-    expect(report.standard.laneMissRate).toBeLessThanOrEqual(0.015);
-    expect(report.standard.vsA2).toBeLessThan(1);
+    expect(report.standard.laneMissRate).toBeLessThanOrEqual(0.025);
+    expect(report.standard.vsA2).toBeLessThan(0.35);
     expect(report.checked.vsA2).toBeGreaterThan(1);
     expect(report.checked.laneMissRate).toBeLessThanOrEqual(report.checked.a2MissRate);
   });

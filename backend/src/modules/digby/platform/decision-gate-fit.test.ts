@@ -1037,4 +1037,24 @@ describe('turnPlanActBand — the Quick lane is the only act band (dynamic roste
     // the rollback env restores the base ceiling in the ruler too
     expect(turnPlanActBand({ choice: 'quick', confidence: 0.9 }, { ...lookup, stakes: { noul: 0.65 } }, { TURN_PLAN_QUICK_LOOKUP_STAKES_CEILING: '0.6' }).inBand).toBe(false);
   });
+
+  it('2026-12-24: matches consumer low-stakes Quick floor (single-step lookup admitted; multi_step >= 0.25 stays at 0.80)', () => {
+    const lowTraits = { stakes: { noul: 0.13 }, contested: { noul: 0.04 }, multi_step: { noul: 0.09 } };
+    expect(turnPlanActBand(
+      { choice: 'quick', confidence: 0.59, probabilities: { quick: 0.59, standard: 0.405, checked: 0.003, research: 0.002 } },
+      lowTraits,
+      {},
+    )).toMatchObject({ inBand: true, threshold: 0.55 });
+    // Checked/research mass > 0.05 or multi_step >= 0.25 stays at 0.80
+    expect(turnPlanActBand(
+      { choice: 'quick', confidence: 0.65, probabilities: { quick: 0.65, standard: 0.25, checked: 0.08, research: 0.02 } },
+      lowTraits,
+      {},
+    )).toMatchObject({ inBand: false, threshold: 0.8 });
+    expect(turnPlanActBand(
+      { choice: 'quick', confidence: 0.65, probabilities: { quick: 0.65, standard: 0.335, checked: 0.01, research: 0.005 } },
+      { ...lowTraits, multi_step: { noul: 0.35 } },
+      {},
+    )).toMatchObject({ inBand: false, threshold: 0.8 });
+  });
 });
