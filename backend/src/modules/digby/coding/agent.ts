@@ -29,6 +29,8 @@ import {
   recordAnswerKeyBlock,
 } from './tools';
 import { guardWebToolCall } from './answer-key-guard';
+import { webPipeDeadlineDisabled } from './web-pipe';
+import { pageRecallDisabled, pageRecallKey, pageRecallTtlSec, rememberPageKeys } from './web-pipe-page-recall';
 import { VIEW_IMAGE_TOOL, VIEW_IMAGE_PROMPT_LINE, viewImageToolDisabled } from './view-image';
 import { sessionBrowserToolEnabled } from './tools';
 // F2 (owner 2026-10-06 late): the frontier reflection council — repeated failures ⇒ reflect ⇒ consult frontier advisors.
@@ -740,6 +742,14 @@ export interface AgentRunInput {
    *  Omitted = today's shape, byte-identical. The chat agent derives it from the
    *  shared supervisor-chat predicate rather than from seat-key plumbing. */
   supervisorMaxEffort?: boolean;
+  /** Interactive plain-chat per-call source cap for web_pipe (undefined ⇒ full default). */
+  webPipeMaxSources?: number;
+  /** Interactive plain-chat per-call batch query cap for web_pipe (undefined ⇒ full default). */
+  webPipeMaxBatchQueries?: number;
+  /** Interactive plain-chat relative timeout cap (ms) for web_pipe. */
+  webPipeInteractiveTimeoutMs?: number;
+  /** When false, youtube_pipe stays on fast captions only (no slow local audio STT fallback). */
+  youtubeSttAllowed?: boolean;
   projectName: string;
   branch: string;
   // Publishing context (git_push / open_pull_request).
@@ -2820,6 +2830,8 @@ async function agentLoopBody(
     lane: `${opts.role ? `${opts.role} worker` : (profile.kind === 'coding' ? 'coding session' : 'chat')} ${input.sessionId}`,
     // SUP-1 (saved logins in browser_task): the SAME machine-run test the approval rules use, plus a delegate of an unattended parent.
     unattended: isMachineRun({ userTurnAt: input.userTurnAt, machineTriggered: input.machineTriggered }) || input.workerUnattended === true,
+    sessionId: input.sessionId,
+    ...(typeof input.youtubeSttAllowed === 'boolean' ? { youtubeSttAllowed: input.youtubeSttAllowed } : {}),
   });
   const alwaysAllow = new Set<string>();
 
@@ -3529,6 +3541,9 @@ async function agentLoopBody(
       }
     },
     toolCache,
+    ...(input.webPipeMaxSources ? { webPipeMaxSources: input.webPipeMaxSources } : {}),
+    ...(input.webPipeMaxBatchQueries ? { webPipeMaxBatchQueries: input.webPipeMaxBatchQueries } : {}),
+    ...(typeof input.youtubeSttAllowed === 'boolean' ? { youtubeSttAllowed: input.youtubeSttAllowed } : {}),
     alwaysAllow,
     // ENG-12: on a local checkout the tools' shell is the CLI round trip (gated per tool call).
     execShell: input.clientWorkspace ? input.clientWorkspace.execShell : execShell,
@@ -7360,6 +7375,14 @@ async function agentLoopBody(
       // consumes pre-started promises instead of starting its own. A turn with
       // ANY state-changing call keeps the strict sequential path (order is
       // load-bearing there). Kill switch PARALLEL_READ_TOOLS_DISABLED=1.
+      try {
+        ctx.webPipeDeadlineMs = !webPipeDeadlineDisabled()
+          && typeof input.webPipeInteractiveTimeoutMs === 'number'
+          && Number.isFinite(input.webPipeInteractiveTimeoutMs)
+          && input.webPipeInteractiveTimeoutMs > 0
+          ? Date.now() + input.webPipeInteractiveTimeoutMs
+          : undefined;
+      } catch { ctx.webPipeDeadlineMs = undefined; }
       const parallelReads = new Map<string, Promise<string>>();
       if (
         dispatchCalls.length > 1 &&
@@ -7902,6 +7925,9 @@ async function agentLoopBody(
             const n = await storeFindings(input.sessionId, opts.role || 'orchestrator', [{ ref, content: embedContent }]);
             if (n) {
               offloadedToMemory = true;
+              if (tc.name === 'scrape_as_markdown' && embedGate.action !== 'skip' && !pageRecallDisabled() && typeof argsPreview?.url === 'string' && /^https?:\/\//i.test(argsPreview.url)) {
+                void rememberPageKeys([pageRecallKey(input.sessionId, argsPreview.url)], pageRecallTtlSec());
+              }
               emit('progress', { message: `Large read stored to memory — search_memory("${ref}") for detail`, stage: 'offload' });
             }
           } catch { /* best effort — fall back to the excerpt below */ }
@@ -7921,7 +7947,12 @@ async function agentLoopBody(
           // Same item gate as ever (OFFLOAD_TOOLS results > 200 chars), so write
           // volume is unchanged — only the timing moved.
           offloadPending.push(
-            storeFindings(input.sessionId, opts.role!, [{ ref: offloadRef(tc.name, argsPreview), content: embedContent }]).catch(() => 0),
+            storeFindings(input.sessionId, opts.role!, [{ ref: offloadRef(tc.name, argsPreview), content: embedContent }]).then((n) => {
+              if (n > 0 && tc.name === 'scrape_as_markdown' && embedGate.action !== 'skip' && !pageRecallDisabled() && typeof argsPreview?.url === 'string' && /^https?:\/\//i.test(argsPreview.url)) {
+                void rememberPageKeys([pageRecallKey(input.sessionId, argsPreview.url)], pageRecallTtlSec());
+              }
+              return n;
+            }).catch(() => 0),
           );
           offloadedToMemory = true; // submitted; settled before the worker returns
         } else if (!!result && result.length > DISPLAY_RESULT_CAP && input.sessionId

@@ -79,12 +79,11 @@ export const TOOL_DIET_METRIC = 'tool_diet';
 export const GUEST_TOOL_NAMES: ReadonlySet<string> = new Set([
   // web
   'search_engine', 'scrape_as_markdown', 'fetch_image', 'web_pipe', 'youtube_pipe', 'browser_task',
-  // session memory (delegated workers offload their findings there)
+  // session memory (web_pipe / youtube_pipe / large-read offloads land here)
   'search_memory',
   // documents + image + video
   'create_document', 'read_document', 'update_document', 'list_files', 'fill_pdf_form', 'generate_image', 'generate_video',
-  // delegation
-  'delegate', 'delegate_parallel', 'delegate_status',
+  // NOT delegate* (interactive guest turns stay fast & bounded — no multi-minute sub-agent trees)
   // NOT run_python (CHAT-10): the code interpreter is never a guest's — agent.ts drops it for a guest even when
   // GUEST_TOOL_SUBSET_DISABLED=1 hands the guest the full list, and its executor refuses one by name.
 ]);
@@ -374,6 +373,41 @@ export const QUICK_LANE_TOOL_NAMES: readonly string[] = [
   'search_memory', 'read_document', 'list_files', 'list_memory', 'get_account_overview',
 ];
 
+/**
+ * The Standard lane's lean starting set (2026-12-24 latency audit):
+ * Previously `standard` offered the full A2 view (~104 tools / ~150 KB schema ≈ 34k tokens)
+ * even for ordinary questions, adding ~2–4 s of prompt-prefill latency on every turn while
+ * real-user telemetry (627-turn replay) showed 365 standard turns only touched everyday web,
+ * memory, document/canvas, upload, chat-history, coding-handoff, and account-overview tools.
+ * Everything else (goals, todos, hooks, schedules mutations, workspace config, connectors,
+ * delegation, admin/fleet ops) stays 100% reachable via text cues, `load_tools`, and by-name
+ * auto-load (`ToolGroupSession.ensureLoadedFor`).
+ */
+export const STANDARD_LANE_TOOL_NAMES: readonly string[] = [
+  // web
+  'search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe', 'fetch_image',
+  // memory + knowledge
+  'search_memory', 'list_memory', 'remember_fact', 'forget_fact', 'add_knowledge_note',
+  // files, uploads, documents, canvases, media, python
+  'list_files', 'read_document', 'create_document', 'update_document',
+  'list_chat_uploads', 'read_chat_upload',
+  'list_canvases', 'create_canvas', 'get_canvas', 'update_canvas', 'patch_canvas',
+  'generate_image', 'run_python',
+  // chat history + light account reads + coding handoff
+  'list_chats', 'search_chats', 'get_chat_messages', 'get_chat_instructions',
+  'get_account_overview', 'list_projects', 'list_schedules', 'list_pending_confirmations',
+  'start_coding_session', 'topology_check',
+];
+
+/** Standard-lane TEXT cues (in addition to QUICK_TEXT_CUES and tool-groups hint rules). */
+export const STANDARD_TEXT_CUES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/\b(?:goals?|objectives?|milestones?|todos?|to-?do|tasks?)\b/i, ['goal_list', 'goal_get', 'goal_create', 'goal_update', 'todo_list', 'todo_get', 'todo_create', 'todo_update']],
+  [/\b(?:workspace|worktree|branch|clone|sandbox|container)\b/i, ['configure_workspace', 'read_session_file', 'list_session_files', 'search_code_semantic']],
+  [/\b(?:autonomy|permission|confirm(?:ation)?|approve)\b/i, ['get_chat_autonomy', 'set_chat_autonomy', 'list_pending_confirmations']],
+  [/\b(?:pause|resume|cancel|update|edit)\b[^\n]{0,30}\b(?:schedule|reminder|cron)\b|\b(?:schedule|reminder|cron)\b[^\n]{0,30}\b(?:pause|resume|cancel|update|edit)\b/i, ['schedule_message', 'update_schedule', 'pause_schedule', 'resume_schedule', 'cancel_schedule']],
+  [/\b(?:share|sharing|public link|collaborat)\b/i, ['share_chat', 'unshare_chat', 'list_shared_chats']],
+];
+
 /** Checked lane extras: the user's own uploads (contracts, statements, records — what a second opinion checks). */
 export const CHECKED_LANE_TOOLS: readonly string[] = ['list_chat_uploads', 'read_chat_upload'];
 /** Research lane extras: the uploads + the connector SEARCH reads a broad ask reaches for (present only when connected). */
@@ -427,18 +461,24 @@ export function laneToolView(names: readonly string[], opts: {
   const known = new Set(names);
   const verbatim = new Set((text.match(VERBATIM_TOOL_NAME) ?? []).filter((n) => known.has(n)));
   let view: Set<string>;
-  if (opts.hint.lane === 'quick') {
-    // The groups the TEXT names (+ triage / the user's MCP group) — never the chat lane's habitual account group.
+  if (opts.hint.lane === 'quick' || opts.hint.lane === 'standard') {
+    // Lean starting set + whatever the TEXT names (hint-rule groups, cue tools, verbatim names) —
+    // never dumping all 100+ core/account/platform tools on ordinary quick/standard human turns.
+    // Every held-back tool stays 100% auto-loadable by name or via load_tools.
     const s = new ToolGroupSession(names);
     for (const g of hintGroupsForText(text, names)) s.load(g);
     if (opts.triage) s.load('triage');
     for (const g of opts.extraGroups ?? []) s.load(g);
     view = new Set(names.filter((n) => groupForTool(n) !== 'core' && s.isVisible(n)));
-    for (const n of QUICK_LANE_TOOL_NAMES) if (known.has(n)) view.add(n);
+    const baseTools = opts.hint.lane === 'quick' ? QUICK_LANE_TOOL_NAMES : STANDARD_LANE_TOOL_NAMES;
+    for (const n of baseTools) if (known.has(n)) view.add(n);
     for (const [re, tools] of QUICK_TEXT_CUES) if (re.test(text)) for (const n of tools) if (known.has(n)) view.add(n);
+    if (opts.hint.lane === 'standard') {
+      for (const [re, tools] of STANDARD_TEXT_CUES) if (re.test(text)) for (const n of tools) if (known.has(n)) view.add(n);
+    }
   } else {
     view = chatToolGroupsInitialView(names, { text, triage: opts.triage, extraGroups: opts.extraGroups });
-    const extra = opts.hint.lane === 'research' ? RESEARCH_LANE_TOOLS : opts.hint.lane === 'checked' ? CHECKED_LANE_TOOLS : [];
+    const extra = opts.hint.lane === 'research' ? RESEARCH_LANE_TOOLS : CHECKED_LANE_TOOLS;
     for (const n of extra) if (known.has(n)) view.add(n);
   }
   const below = opts.webDropBelow ?? LANE_WEB_DROP_BELOW_DEFAULT;

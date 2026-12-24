@@ -222,6 +222,14 @@ export interface ToolContext {
   getGithubToken?: () => Promise<string | null>;
   /** Emit a structured event to the SSE stream. */
   emit: (event: string, data: any) => void;
+  /** Interactive plain-chat deadline cutoff (epoch ms) for web_pipe. */
+  webPipeDeadlineMs?: number;
+  /** Interactive plain-chat per-call source cap for web_pipe (undefined ⇒ full default). */
+  webPipeMaxSources?: number;
+  /** Interactive plain-chat per-call batch query cap for web_pipe (undefined ⇒ full default). */
+  webPipeMaxBatchQueries?: number;
+  /** When false, youtube_pipe stays on fast captions only (no slow local audio STT fallback). */
+  youtubeSttAllowed?: boolean;
   /** Ask the user to approve a gated tool; resolves to the decision. */
   /** `note` (SUP-1): the approval rule that asked — appended to the prompt; absent = the permission mode's own ask. */
   requestApproval: (tool: string, args: any, note?: string) => Promise<'allow' | 'always' | 'deny'>;
@@ -1181,7 +1189,7 @@ const BASE_CODING_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'web_pipe',
-      description: 'Deterministic web ingestion in ONE call: searches (or takes your URLs), scrapes the top pages in parallel, embeds full text into session memory, and returns a digest + suggested search_memory queries. Much faster than chaining search_engine + scrape yourself when you just need pages read and remembered. Detail stays retrievable via search_memory.',
+      description: 'Deterministic web ingestion in ONE call: searches (or takes your URLs), scrapes the top text pages in parallel, embeds full text into session memory, and returns a digest + suggested search_memory queries. Use search_engine first when snippets alone answer a quick factual question; call web_pipe when you need multiple full pages read and remembered (never for YouTube videos — use youtube_pipe). Detail stays retrievable via search_memory.',
       parameters: {
         type: 'object',
         properties: {
@@ -4850,7 +4858,12 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           query: args.query ? String(args.query) : undefined,
           urls: Array.isArray(args.urls) ? args.urls.map(String) : undefined,
           focus: args.focus ? String(args.focus) : undefined,
-        }, msg => ctx.emit('progress', { message: msg, stage: 'web_pipe' }), { onAnswerKeyBlock: b => recordAnswerKeyBlock(ctx, b) });
+        }, msg => ctx.emit('progress', { message: msg, stage: 'web_pipe' }), {
+          onAnswerKeyBlock: b => recordAnswerKeyBlock(ctx, b),
+          ...(ctx.webPipeDeadlineMs ? { deadlineMs: ctx.webPipeDeadlineMs } : {}),
+          ...(ctx.webPipeMaxSources ? { maxSources: ctx.webPipeMaxSources } : {}),
+          ...(ctx.webPipeMaxBatchQueries ? { maxBatchQueries: ctx.webPipeMaxBatchQueries } : {}),
+        });
         // Stage timings (2026-10-20 real-user audit — web_pipe p50 69 s): where a call's time went, one row per call.
         if (r.timing) recordLoopMetric({ kind: LOOP_METRIC_KINDS.WEB_PIPE_TIMING, sessionId: ctx.sessionId, value: r.timing.totalMs, unit: 'ms', meta: r.timing });
         const srcLines = r.sources.map(s => `- ${s.title || s.url} (${s.url}) ${s.stored ? `— ${s.chars} chars ${r.storedChunks > 0 ? 'stored' : 'read'}` : `— ${s.note || 'unreadable'}`}`).join('\n');
@@ -4866,7 +4879,7 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           query: args.query ? String(args.query) : undefined,
           urls: Array.isArray(args.urls) ? args.urls.map(String) : undefined,
           focus: args.focus ? String(args.focus) : undefined,
-          stt: typeof args.stt === 'boolean' ? args.stt : undefined,
+          stt: ctx.youtubeSttAllowed === false ? false : (typeof args.stt === 'boolean' ? args.stt : undefined),
         }, msg => ctx.emit('progress', { message: msg, stage: 'youtube_pipe' }));
         const vidLines = r.videos.map(v => `- ${v.title || v.videoId} (${v.url}) ${v.method !== 'failed' ? `— ${v.chars} chars via ${v.method}${v.stored ? ' stored' : ''}` : youtubeVideoFailedLabel()}`).join('\n');
         return `${r.summary}\n\nVIDEOS:\n${vidLines}\n${r.ok && r.storedChunks > 0 ? `\n${r.storedChunks} chunks embedded to session memory — use search_memory for detail beyond this digest.` : r.ok ? '\nNOTE: session-memory store failed — the digest above is all that was kept; re-run youtube_pipe if you need the transcripts later.' : ''}${r.model ? `\nDigest by ${r.model}.` : ''}`;

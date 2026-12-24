@@ -61,3 +61,32 @@ describe('lead-effort A/B arm (2026-10-04)', () => {
     expect(leadEffortArm('', {})).toBeNull();
   });
 });
+
+describe('lowStakesStandardEffortCap (2026-12-24 latency audit)', () => {
+  const { lowStakesStandardEffortCap } = jest.requireActual('./human-turn-effort') as typeof import('./human-turn-effort');
+
+  it('caps straightforward, low-stakes, single-step standard/quick turns to low', () => {
+    expect(lowStakesStandardEffortCap({
+      lane: 'standard',
+      laneProbs: { quick: 0.25, standard: 0.70, checked: 0.03, research: 0.02 },
+      stakes: 0.1, contested: 0.05, multiStep: 0.2,
+    })).toBe('low');
+    expect(lowStakesStandardEffortCap({
+      lane: 'quick',
+      laneProbs: { quick: 0.65, standard: 0.335, checked: 0.01, research: 0.005 },
+      stakes: 0.05, contested: 0.01, multiStep: 0.35,
+    })).toBe('low');
+  });
+
+  it('keeps full effort on checked/research lanes, high stakes, contested, multi-step, or missing traits', () => {
+    const base = { lane: 'standard' as const, laneProbs: { quick: 0.2, standard: 0.75, checked: 0.03, research: 0.02 }, stakes: 0.1, contested: 0.05, multiStep: 0.2 };
+    expect(lowStakesStandardEffortCap({ ...base, lane: 'checked' })).toBeNull();
+    expect(lowStakesStandardEffortCap({ ...base, lane: 'research' })).toBeNull();
+    expect(lowStakesStandardEffortCap({ ...base, stakes: 0.4 })).toBeNull();
+    expect(lowStakesStandardEffortCap({ ...base, contested: 0.25 })).toBeNull();
+    expect(lowStakesStandardEffortCap({ ...base, multiStep: 0.55 })).toBeNull();
+    expect(lowStakesStandardEffortCap({ ...base, laneProbs: { quick: 0.1, standard: 0.7, checked: 0.15, research: 0.05 } })).toBeNull();
+    expect(lowStakesStandardEffortCap({ ...base, multiStep: null })).toBeNull();
+    expect(lowStakesStandardEffortCap(null)).toBeNull();
+  });
+});

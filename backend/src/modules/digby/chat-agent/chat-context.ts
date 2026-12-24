@@ -296,6 +296,7 @@ answer, so state your grounding and reasoning explicitly.
   return `[YOUR MODEL CONTEXT — DIRECT]
 You are answering this turn directly with live web tools available.
 Respond directly and thoroughly without waiting on a separate review pass.
+For well-known established facts, answer directly; when verifying a quick fact on the web, prefer search_engine snippets first and escalate to web_pipe only when multiple full pages must be read.
 [/YOUR MODEL CONTEXT]`;
 }
 

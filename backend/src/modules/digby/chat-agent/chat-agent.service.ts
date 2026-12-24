@@ -197,7 +197,7 @@ import { isOwnerDispatchRun } from '../platform/agent-send-header';
 // of 1757b07d): the same leaf the fleet read path uses, so one authority
 // decides "is this agent send my child reporting back?" on both sides.
 import { isChildSessionRelaySend } from '../platform/child-session-relay';
-import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm } from './human-turn-effort';
+import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm, lowStakesStandardEffortCap } from './human-turn-effort';
 import { readMachineCaps } from './machine-caps';
 // N9 (2026-09-25): type-only — the machine-wake effort gate itself is a dynamic import (decision-gate's static graph reaches config/env).
 import type { WakeEffortGate } from '../platform/wake-effort';
@@ -3325,7 +3325,20 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // step, so a step-starved wake NARRATED actions it never executed).
   // audit 2026-10-08 W4-1c: a harness-set Standard lane runs the 'thinking' BUDGET (8 steps / 480 s) with its checker
   // still off (platform/lane-depth.ts standardLaneThinkingBudget; STANDARD_LANE_THINKING_BUDGET_DISABLED=1 ⇒ Level 1).
-  const profile = isCouncil ? councilProfile('lead', councilDeadlineFor('lead')) : isFleetSupervisorChat ? supervisorProfile() : isProjectSupervisorChat ? projectSupervisorProfile() : quickLaneModel ? quickChatProfile() : chatProfile(mode === 'thinking' || standardLaneThinkingBudget(plan) ? 'thinking' : 'single_thinking', false);
+  let profile = isCouncil ? councilProfile('lead', councilDeadlineFor('lead')) : isFleetSupervisorChat ? supervisorProfile() : isProjectSupervisorChat ? projectSupervisorProfile() : quickLaneModel ? quickChatProfile() : chatProfile(mode === 'thinking' || standardLaneThinkingBudget(plan) ? 'thinking' : 'single_thinking', false);
+  // Guest plain-chat guardrails: anonymous visitors never spawn sub-agent trees
+  // (delegate* is already excluded from GUEST_TOOL_NAMES) and keep a bounded interactive
+  // wall-clock deadline so one guest question cannot stall for 5+ minutes.
+  if (!userId && !isCouncil && !isSupervisorChat) {
+    const guestCapMs = quickLaneModel ? 45_000 : spawnChecker ? 120_000 : 90_000;
+    profile = {
+      ...profile,
+      maxDelegations: 0,
+      runDeadlineMs: typeof profile.runDeadlineMs === 'number' && profile.runDeadlineMs > 0
+        ? Math.min(profile.runDeadlineMs, guestCapMs)
+        : guestCapMs,
+    };
+  }
   const deadlineNote = ownerAfAct ? answerFirstDoctrineLine(ownerAfObserver!.deadlineMs) : `- You have a hard time budget (~${Math.round((profile.runDeadlineMs || 120000) / 1000)}s) and at most ${profile.maxSteps} tool rounds — spot-check what matters, then ANSWER.`;
   // Compute policy (review 2026-09-26 H2): under answer-first the lead is told
   // NOT to wait for the draft and is never told to "answer now" — it reconciles
@@ -3653,13 +3666,39 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       .catch(() => null)
     : null;
   const wakeEffortActEffort = wakeEffortGate ? await wakeEffortGate.resolveActEffort().catch(() => null) : null;
-  // Lead-effort A/B (owner 2026-10-04): a HUMAN-typed turn the human-turn cut would apply to (not machine, not the
-  // Quick lane, not a stakes / escalation 'max' plan, not the council) gets a stable arm; null = not in the A/B.
+  // Lead-effort A/B (owner 2026-10-04) + low-stakes single-step standard cap:
+  // straightforward, low-stakes, single-step human standard turns cap reasoning_effort to 'low'
+  // while complex/multi-step/contested/checked/research/supervisor/machine turns keep high/max.
   const leadEffortAbArm = (isSupervisorChat
     || args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')
     || quickLaneModel || isCouncil || (plan.leadEffort === 'max' && plan.source !== 'preset'))
     ? null
     : leadEffortArm(`${chatId ?? runSessionId}:${args.userTurnAt ? new Date(args.userTurnAt as any).getTime() : startedAt}`);
+  const lowStakesEffortCap = (isSupervisorChat
+    || runIsMachineTriggered
+    || !!quickLaneModel
+    || isCouncil
+    || spawnChecker
+    || !!args.escalation
+    || (plan.leadEffort === 'max' && plan.source !== 'preset'))
+    ? null
+    : lowStakesStandardEffortCap(turnPlan?.cls);
+  const effectiveEffortCap: 'low' | 'high' | null = lowStakesEffortCap ?? (leadEffortAbArm === 'high' ? 'high' : null);
+  const interactivePlainHumanChat = !isSupervisorChat && !runIsMachineTriggered && !isCouncil && !args.continuation;
+  const userProvidedYoutubeUrl = /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i.test(String(args.message ?? ''));
+  const interactiveWebPipeTimeoutMs = interactivePlainHumanChat
+    ? (quickLaneModel ? 25_000 : spawnChecker ? 60_000 : 45_000)
+    : undefined;
+  const interactiveWebPipeMaxSources = interactivePlainHumanChat && !spawnChecker
+    ? (quickLaneModel ? 2 : 3)
+    : undefined;
+  const interactiveWebPipeMaxBatchQueries = interactivePlainHumanChat && !spawnChecker
+    ? (quickLaneModel ? 2 : 3)
+    : undefined;
+  // Lane-aware YouTube STT split: interactive quick/standard plain chats without an explicit
+  // user YouTube URL default to fast captions-only (no 60–120s local STT audio download);
+  // Deep Research, checked, coding, supervisors, machine runs, and explicit YouTube URLs keep full STT.
+  const youtubeSttAllowed = !(interactivePlainHumanChat && !spawnChecker && !userProvidedYoutubeUrl);
   // roster 2026-10-06 D-2: this turn's call_in tool (one call per turn, a bounded window inside the lead's own run
   // budget, other-family models from the Auto pools — the seats when the pools cannot be read; never throws). The
   // closure outlives an empty-answer / leak retry of the lead, so a replay sees the first report, never a second run.
@@ -3850,6 +3889,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ...(quickLaneModel ? { fastSeat: true } : {}),
     // roster 2026-10-06 C-4: the Quick lane's web budget (act refuses past it; shadow counts).
     ...(quickLaneModel && quickWebCaps ? { webToolCaps: quickWebCaps } : {}),
+    // Interactive plain-chat web_pipe bounds + lane-aware YouTube STT split (2026-12-24).
+    ...(interactiveWebPipeTimeoutMs ? { webPipeInteractiveTimeoutMs: interactiveWebPipeTimeoutMs } : {}),
+    ...(interactiveWebPipeMaxSources ? { webPipeMaxSources: interactiveWebPipeMaxSources } : {}),
+    ...(interactiveWebPipeMaxBatchQueries ? { webPipeMaxBatchQueries: interactiveWebPipeMaxBatchQueries } : {}),
+    youtubeSttAllowed,
     // build 2026-10-08 A2b: the turn plan's lane picks the starting tool set (the plan already computed — no new ask).
     toolLaneHint: () => toolLaneHintFromPlan(turnPlan ?? turnPlanSettled),
     userTurnAt,
@@ -3902,10 +3946,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // never apply the cut — so the lane keeps 'max' like any agent send.
     ...(quickLaneModel || (plan.leadEffort === 'max' && plan.source !== 'preset')
       ? {}
-      : humanTurnProviderExtra(orchestratorModel, args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user'))),
-    // Lead-effort A/B (owner 2026-10-04): arm 'high' caps the lead's already-sent effort (custom endpoints
-    // included — the cut above never reaches them); 'max' is the control. See human-turn-effort.ts leadEffortArm.
-    ...(leadEffortAbArm === 'high' ? { effortCap: 'high' as const } : {}),
+      : (lowStakesEffortCap === 'low'
+        ? effortProviderExtra(orchestratorModel, 'low')
+        : humanTurnProviderExtra(orchestratorModel, args.machineWake === true || (args.messageOrigin != null && args.messageOrigin !== 'user')))),
+    // Lead-effort A/B (owner 2026-10-04) + low-stakes standard cap: caps the lead's already-sent effort
+    // (custom endpoints included — the cut above never reaches them).
+    ...(effectiveEffortCap ? { effortCap: effectiveEffortCap } : {}),
     // (DELETED 2026-09-27 — owner: "no cost caps anywhere in the framework
     // unless set by a user at the project settings level".) The DepthBudget
     // USD rail — `forceFinalTurn` on the turn ledger crossing maxUsd ($0.25)
@@ -6725,7 +6771,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // webToolCalls (roster 2026-10-06 C-2): the tool-aware latency evidence (platform/model-evidence.ts V2).
       // taskKind (2026-10-20, task-aware pick): the turn's USABLE job type (platform/task-kind.ts) or null — the prod
       // rows a per-(model, kind) readout groups on.
-      meta: { mode, preset: plan.preset, leadModel: orchestratorModel, webToolCalls: countWebToolCalls(result.parts), ...(ttftLane.laneSource === 'legacy' ? (plan.lane ? { lane: plan.lane } : {}) : ttftLane), ...(pickedLeadModel ? { modelPicked: true } : {}), ...(leadEffortAbArm ? { effortArm: leadEffortAbArm } : {}), ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt } : { noChunk: true }), completionMs: turnCompletedAt - startedAt, guest: !userId, taskKind: turnPlanFinal?.taskKind?.usable ? turnPlanFinal.taskKind.kind : null, ...(isBenchUser ? { synthetic: true } : {}) },
+      meta: { mode, preset: plan.preset, leadModel: orchestratorModel, webToolCalls: countWebToolCalls(result.parts), ...(ttftLane.laneSource === 'legacy' ? (plan.lane ? { lane: plan.lane } : {}) : ttftLane), ...(pickedLeadModel ? { modelPicked: true } : {}), ...((effectiveEffortCap ?? leadEffortAbArm) ? { effortArm: effectiveEffortCap ?? leadEffortAbArm } : {}), ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt } : { noChunk: true }), completionMs: turnCompletedAt - startedAt, guest: !userId, taskKind: turnPlanFinal?.taskKind?.usable ? turnPlanFinal.taskKind.kind : null, ...(isBenchUser ? { synthetic: true } : {}) },
     });
   }
   // roster 2026-10-06 B-1: the record says what RAN — `modelPick.act` = the pick led this run
@@ -7253,7 +7299,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     // (labelDraftsAgreeFromMetadata) — the E12 auto-demote window was blind to
     // acted asks before this.
     ...(checkState ? { check: { ...checkState, at: new Date().toISOString(), ...inlineVerdictMeta(inlineRevisionVerdict as RevisionMaterialVerdict | null), ...draftsAgreeMeta(draftsAgreeResult, draftsAgreeActed) } } : {}),
-    ux: { ...(firstChunkAt ? { firstChunkAt: new Date(firstChunkAt).toISOString(), ttftMs: firstChunkAt - startedAt } : {}), completionMs: Date.now() - startedAt, ...(leadEffortAbArm ? { effortArm: leadEffortAbArm } : {}) },
+    ux: { ...(firstChunkAt ? { firstChunkAt: new Date(firstChunkAt).toISOString(), ttftMs: firstChunkAt - startedAt } : {}), completionMs: Date.now() - startedAt, ...((effectiveEffortCap ?? leadEffortAbArm) ? { effortArm: effectiveEffortCap ?? leadEffortAbArm } : {}) },
     ...(args.escalation ? { kind: DEEPER_FINDINGS_KIND, escalationOf: args.escalation.ofMessageId, escalationRung: args.escalation.rung, title: DEEPER_FINDINGS_TITLE } : {}),
     ...(chips.length ? { chips } : {}),
     // Spark B21: a machine wake cancelled mid-run (user preemption / Stop) is
