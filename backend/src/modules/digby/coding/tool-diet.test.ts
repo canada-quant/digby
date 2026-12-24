@@ -258,7 +258,10 @@ describe('A2-1 guest subset (prod: a guest turn was sent 208 tools; 1 platform c
     const offered = toolNames(mockRunModelTurn.mock.calls[0]);
     expect(offered.length).toBeLessThanOrEqual(GUEST_TOOL_NAMES.size);
     for (const n of offered) expect(GUEST_TOOL_NAMES.has(n)).toBe(true);
-    expect(offered).toEqual(expect.arrayContaining(['search_engine', 'scrape_as_markdown', 'web_pipe', 'create_document', 'delegate']));
+    expect(offered).toEqual(expect.arrayContaining(['search_engine', 'scrape_as_markdown', 'web_pipe', 'create_document']));
+    expect(offered).not.toContain('delegate');
+    expect(offered).not.toContain('delegate_parallel');
+    expect(offered).not.toContain('delegate_status');
     expect(offered).not.toContain('ask_user');
     expect(mockExecuteCodingTool).not.toHaveBeenCalledWith(expect.anything(), 'schedule_message', expect.anything());
     expect(rows('guard_strike').some((r) => r.meta?.reason === 'tool_not_offered' && r.meta?.tool === 'schedule_message')).toBe(true);

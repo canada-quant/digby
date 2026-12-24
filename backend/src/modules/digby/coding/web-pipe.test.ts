@@ -482,13 +482,61 @@ describe('SERP redirect wrappers are unwrapped BEFORE scraping (2026-09-14)', ()
     expect(r.sources).toHaveLength(1);
   });
 
-  test('an UNRESOLVABLE wrapper is kept as-is (status quo ante — the honest per-source note still fires)', async () => {
+  test('an UNRESOLVABLE wrapper is dropped pre-scrape instead of triggering doomed 400 invalid_path calls (backfills when real URLs exist)', async () => {
     mockMcp.mockImplementation(async (tool: string) => (tool === 'search_engine' ? GOTO_SERP : null));
     mockGet.mockRejectedValue(Object.assign(new Error('timeout of 5000ms exceeded'), { code: 'ECONNABORTED' }));
     const r = await runWebPipe('sess-goto-fail', { query: 'q' }, undefined, { sameHostGapMs: 0 });
     expect(r.ok).toBe(false);
-    expect(scrapedUrls()).toEqual([GOTO, GOTO_2]);
-    expect(r.summary).toContain('could not read any of the 2 source(s)');
+    expect(scrapedUrls()).toEqual([]);
+    expect(r.summary).toMatch(/unresolved|no text pages|could not read/i);
+  });
+
+  test('video watch pages (YouTube/Vimeo) and unresolved wrappers are skipped in SERP mode and backfilled from real text articles (#5-#12)', async () => {
+    const serp = JSON.stringify({
+      organic: [
+        { title: 'Walkthrough Video 1', link: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
+        { title: 'Shorts Guide', link: 'https://www.youtube.com/shorts/abc123XYZ99' },
+        { title: 'Short Link', link: 'https://youtu.be/abc123XYZ99' },
+        { title: 'Opaque Redirect', link: GOTO },
+        { title: 'Real Guide 1', link: 'https://ign.com/wikis/lego-marvel/level-5' },
+        { title: 'Real Guide 2', link: 'https://gamefaqs.gamespot.com/lego-marvel/guide' },
+      ],
+    });
+    mockMcp.mockImplementation(async (tool: string) => (tool === 'search_engine' ? serp : 'walkthrough text '.repeat(40)));
+    mockGet.mockRejectedValue(Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }));
+    const r = await runWebPipe('sess-yt-skip', { query: 'lego marvel level 5 walkthrough' }, undefined, { sameHostGapMs: 0, maxSources: 2 });
+    expect(r.ok).toBe(true);
+    expect(scrapedUrls()).toEqual([
+      'https://ign.com/wikis/lego-marvel/level-5',
+      'https://gamefaqs.gamespot.com/lego-marvel/guide',
+    ]);
+  });
+
+  test('urls mode: caller-given YouTube watch URL fast-fails at 0ms while sibling text URLs still scrape cleanly', async () => {
+    mockMcp.mockResolvedValue('article body '.repeat(40));
+    const r = await runWebPipe('sess-yt-urls', {
+      urls: ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://plain.example/guide'],
+    }, undefined, { sameHostGapMs: 0 });
+    expect(r.ok).toBe(true);
+    expect(scrapedUrls()).toEqual(['https://plain.example/guide']);
+    expect(r.sources).toHaveLength(2);
+    expect(r.sources[0].chars).toBe(0);
+    expect(r.sources[0].stored).toBe(false);
+    expect(r.sources[0].note).toMatch(/youtube_pipe/i);
+    expect(r.sources[1].chars).toBeGreaterThan(0);
+    expect(r.sources[1].stored).toBe(true);
+  });
+
+  test('interactive maxBatchQueries cap bounds queries[] fan-out', async () => {
+    mockMcp.mockImplementation(async (tool: string) => (tool === 'search_engine'
+      ? JSON.stringify({ organic: [{ title: 'Page', link: 'https://example.org/p1' }] })
+      : 'content '.repeat(60)));
+    const r = await runWebPipe('sess-batch-cap', {
+      queries: ['q1', 'q2', 'q3', 'q4', 'q5'],
+    }, undefined, { sameHostGapMs: 0, maxBatchQueries: 2, maxSources: 1 });
+    expect(r.ok).toBe(true);
+    const searches = mockMcp.mock.calls.filter((c: any[]) => c[0] === 'search_engine');
+    expect(searches).toHaveLength(2);
   });
 });
 

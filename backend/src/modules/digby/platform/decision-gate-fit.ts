@@ -22,7 +22,7 @@
  * does the prisma read + printing.
  */
 
-import { quickLaneCeilings, stakesCeilingFor } from './quick-lane-guards';
+import { quickConfidenceFloorFor, quickLaneCeilings, stakesCeilingFor } from './quick-lane-guards';
 import { createHash } from 'crypto';
 import { distributionFromLogits, wilsonInterval } from './decision-gate-math';
 import { decisionStallRecoveryDisabled, isStallRetryLegError } from './decision-gate-stall';
@@ -409,14 +409,18 @@ export function computePolicyActBand(predicted: PredictedView, answers: Record<s
  * bounds) is held to the lookup ceiling, anything else to the base one. Pure.
  */
 export function turnPlanActBand(predicted: PredictedView, answers: Record<string, PredictedView> | undefined, env: Record<string, string | undefined>): ActBandVerdict {
-  const t = purposeCutoff('turn_plan', env, 'quick');
+  const baseT = purposeCutoff('turn_plan', env, 'quick');
   const ceilings = quickLaneCeilings(env);
   const { contestedCeiling } = ceilings;
   const choice = typeof predicted.choice === 'string' ? predicted.choice : null;
   const conf = typeof predicted.confidence === 'number' && Number.isFinite(predicted.confidence) ? predicted.confidence : null;
   const trait = (k: string): number | null => (typeof answers?.[k]?.noul === 'number' && Number.isFinite(answers[k].noul as number) ? answers[k].noul as number : null);
-  const stakes = trait('stakes'); const contested = trait('contested');
-  const { ceiling: stakesCeiling } = stakesCeilingFor({ needsLiveWeb: trait('needs_live_web'), multiStep: trait('multi_step'), contested }, ceilings);
+  const stakes = trait('stakes'); const contested = trait('contested'); const multiStep = trait('multi_step');
+  const pQuick = typeof predicted.probabilities?.quick === 'number' && Number.isFinite(predicted.probabilities.quick) ? predicted.probabilities.quick : null;
+  const pStandard = typeof predicted.probabilities?.standard === 'number' && Number.isFinite(predicted.probabilities.standard) ? predicted.probabilities.standard : null;
+  const quickPlusStandard = pQuick !== null && pStandard !== null ? pQuick + pStandard : null;
+  const { threshold: t } = quickConfidenceFloorFor({ stakes, contested, multiStep, quickPlusStandard }, baseT);
+  const { ceiling: stakesCeiling } = stakesCeilingFor({ needsLiveWeb: trait('needs_live_web'), multiStep, contested }, ceilings);
   const inBand = choice === 'quick' && conf !== null && conf >= t - 1e-9 && (stakes === null || stakes < stakesCeiling) && (contested === null || contested < contestedCeiling);
   return { inBand, threshold: t, actKey: choice };
 }

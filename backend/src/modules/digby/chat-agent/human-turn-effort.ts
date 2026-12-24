@@ -73,3 +73,29 @@ export function leadEffortArm(turnKey: string, env: Record<string, string | unde
   if (env.CHAT_LEAD_EFFORT_AB_DISABLED === '1' || !turnKey) return null;
   return stableUnit(`lead-effort-ab:${turnKey}`) < leadEffortAbShare(env) ? 'high' : 'max';
 }
+
+/**
+ * Low-stakes single-step effort cap for straightforward human `standard` plain-chat turns:
+ * when the turn classifier answered all three safety traits low (`stakes < 0.35`,
+ * `contested < 0.20`, `multiStep < 0.50`) and placed >= 90% probability mass in
+ * `quick + standard` (no checked/research signal), capping reasoning_effort to `'low'`
+ * trims 6–12 s of hidden over-thinking while leaving complex, multi-step, contested,
+ * high-stakes, checked, research, supervisor, and machine turns untouched. Pure.
+ */
+export function lowStakesStandardEffortCap(cls: {
+  lane?: string | null;
+  laneProbs?: Partial<Record<'quick' | 'standard' | 'checked' | 'research', number>> | null;
+  stakes?: number | null;
+  contested?: number | null;
+  multiStep?: number | null;
+} | null | undefined): 'low' | null {
+  if (!cls || (cls.lane !== 'standard' && cls.lane !== 'quick')) return null;
+  const { stakes, contested, multiStep, laneProbs } = cls;
+  if (typeof stakes !== 'number' || !Number.isFinite(stakes)) return null;
+  if (typeof contested !== 'number' || !Number.isFinite(contested)) return null;
+  if (typeof multiStep !== 'number' || !Number.isFinite(multiStep)) return null;
+  const pQuick = typeof laneProbs?.quick === 'number' && Number.isFinite(laneProbs.quick) ? laneProbs.quick : 0;
+  const pStd = typeof laneProbs?.standard === 'number' && Number.isFinite(laneProbs.standard) ? laneProbs.standard : 0;
+  if (pQuick + pStd < 0.90 - 1e-9) return null;
+  return stakes < 0.35 && contested < 0.20 && multiStep < 0.50 ? 'low' : null;
+}

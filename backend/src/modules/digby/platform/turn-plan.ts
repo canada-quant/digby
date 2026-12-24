@@ -50,7 +50,7 @@ import {
 } from './decision-gate';
 import type { EffectivePool, PoolRole } from '../model-endpoints/auto-pools.service';
 import {
-  QUICK_LANE_DEFAULT_THRESHOLD, QUICK_LANE_FOLLOW_UP_CEILING, QUICK_LANE_MAX_MESSAGE_CHARS, quickLaneCeilings, stakesCeilingFor, traitRound, type QuickLaneGuards,
+  QUICK_LANE_DEFAULT_THRESHOLD, QUICK_LANE_FOLLOW_UP_CEILING, QUICK_LANE_MAX_MESSAGE_CHARS, quickConfidenceFloorFor, quickLaneCeilings, stakesCeilingFor, traitRound, type QuickLaneGuards,
 } from './quick-lane-guards';
 import type { ModelCard } from '../model-endpoints/model-catalog';
 import { pickModel, type ModelPick, type QualityKey } from './model-pick';
@@ -403,11 +403,19 @@ const DEFAULT_GUARDS: QuickLaneGuards = { threshold: QUICK_LANE_DEFAULT_THRESHOL
  * says so ("; lookup stakes 0.62 < 0.75") and `lookupStakes: true` rides the verdict, so readouts and labels can
  * isolate those acts.
  */
-export function quickLaneEligibility(cls: TurnClass | null, c: QuickLaneContext, guards: QuickLaneGuards | number = DEFAULT_GUARDS): { ok: boolean; why: string; lookupStakes?: true } {
+export function quickLaneEligibility(cls: TurnClass | null, c: QuickLaneContext, guards: QuickLaneGuards | number = DEFAULT_GUARDS): { ok: boolean; why: string; lookupStakes?: true; lowStakesQuick?: true } {
   const g: QuickLaneGuards = typeof guards === 'number' ? { ...DEFAULT_GUARDS, threshold: guards } : guards;
   if (!cls) return { ok: false, why: 'no classification' };
   if (cls.lane !== 'quick') return { ok: false, why: `lane ${cls.lane}` };
-  if (cls.laneConfidence < g.threshold - 1e-9) return { ok: false, why: `p(quick) ${cls.laneConfidence.toFixed(2)} < ${g.threshold}` };
+  const quickPlusStandard = (Number.isFinite(cls.laneProbs?.quick) && Number.isFinite(cls.laneProbs?.standard))
+    ? cls.laneProbs.quick + cls.laneProbs.standard
+    : null;
+  const confFloor = quickConfidenceFloorFor(
+    { stakes: cls.stakes, contested: cls.contested, multiStep: cls.multiStep, quickPlusStandard },
+    g.threshold,
+  );
+  if (cls.laneConfidence < confFloor.threshold - 1e-9) return { ok: false, why: `p(quick) ${cls.laneConfidence.toFixed(2)} < ${confFloor.threshold}` };
+  const lowStakesQuick = confFloor.lowStakesRelaxed && cls.laneConfidence < g.threshold - 1e-9;
   const stakes = traitRound(cls.stakes ?? 0); // the decision row's 3 dp — the readiness band reads the same number
   const sc = stakesCeilingFor(cls, g);
   if (stakes >= sc.ceiling) return { ok: false, why: `${sc.lookup ? 'lookup ' : ''}stakes ${stakes.toFixed(2)}` };
@@ -425,8 +433,10 @@ export function quickLaneEligibility(cls: TurnClass | null, c: QuickLaneContext,
   if (c.supervisor) return { ok: false, why: 'supervisor chat' };
   if (c.machine) return { ok: false, why: 'machine turn' };
   return {
-    ok: true, why: `p(quick) ${cls.laneConfidence.toFixed(2)} ≥ ${g.threshold}${relaxed ? `; lookup stakes ${stakes.toFixed(2)} < ${sc.ceiling}` : ''}`,
+    ok: true,
+    why: `p(quick) ${cls.laneConfidence.toFixed(2)} ≥ ${lowStakesQuick ? confFloor.threshold : g.threshold}${lowStakesQuick ? '; low-stakes quick' : ''}${relaxed ? `; lookup stakes ${stakes.toFixed(2)} < ${sc.ceiling}` : ''}`,
     ...(relaxed ? { lookupStakes: true as const } : {}),
+    ...(lowStakesQuick ? { lowStakesQuick: true as const } : {}),
   };
 }
 

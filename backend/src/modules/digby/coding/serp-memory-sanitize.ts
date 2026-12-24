@@ -37,6 +37,10 @@ export function serpMemorySanitizeDisabled(): boolean {
   return v === '1' || /^true$/i.test(v);
 }
 
+/** Pure redirect-wrapper URL check (keeps serp-memory-sanitize.ts a zero-import leaf for keyless tests). */
+const SERP_REDIRECT_WRAPPER_RE = /^https?:\/\/(?:(?:www\.)?google\.[^/]+\/(?:goto|url)\b|(?:www\.)?bing\.com\/ck\/a\b|(?:[a-z0-9-]+\.)?duckduckgo\.com\/l\/\b)/i;
+const isSerpRedirectWrapper = (u: string): boolean => SERP_REDIRECT_WRAPPER_RE.test(String(u || ''));
+
 /**
  * Failure-shaped tool-result heads that must NEVER be embedded. The
  * search tier (mcp-search.ts + serp-provider-guard.ts, tickets 9b944f30 /
@@ -410,4 +414,202 @@ export function failedSearchCompactRecord(result: string, toolName?: string): st
  *  (sxsrf / fbs / ei / ved…). Exported for tests. */
 export function carriesSerpNoiseTokens(u: string): boolean {
   return NOISE_URL_PARAM_RE.test(String(u || ''));
+}
+
+// ── Signal-first SERP formatter for live model tool responses (2026-12-24) ──
+//
+// BrightData Google SERP JSON is typically 80–130 KB and leads with ~5.3 KB of
+// `general` + `input` + `navigation` Google tab tracking links (sxsrf/fbs).
+// Returning raw JSON straight to the agent loop caused `LARGE_READ_CHARS` (6,000)
+// to chop off organic results #2–#10 AND instant widgets (Weather at byte 27,000,
+// Answer Box, Knowledge Graph, Finance, Sports), forcing redundant scrapes,
+// timeouts, and guesswork. Formatting to a compact <= 5,400-char signal-first
+// view guarantees zero truncation, zero wasted embedding offload latency, instant
+// live answers first, and clean unwrapped URLs (omitting unresolvable redirect
+// wrappers so models never feed them to scrape_as_markdown). Pure; fail-open.
+
+const MODEL_SERP_MAX_CHARS = 5_400;
+
+function formatWeatherWidget(w: any): string {
+  if (!w || typeof w !== 'object') return '';
+  const parts: string[] = [];
+  const subs = Array.isArray(w.subtitles) ? w.subtitles.filter((s: any) => typeof s === 'string' && s.trim()).join(' · ') : '';
+  const temps = [w.temperature_alt, w.temperature].filter((v) => typeof v === 'string' && v.trim());
+  const head = [subs, temps.join(' / ')].filter(Boolean).join(' — ');
+  if (head) parts.push(`Weather: ${head}`);
+  if (Array.isArray(w.additional_info)) {
+    const info = w.additional_info
+      .filter((x: any) => x && typeof x === 'object' && (x.type || x.label) && (x.text_alt || x.text))
+      .map((x: any) => {
+        const vals = [x.text_alt, x.text].filter((v: any) => typeof v === 'string' && v.trim());
+        const uniq = [...new Set(vals)];
+        return `${x.type || x.label}: ${uniq.join(' / ')}`;
+      });
+    if (info.length) parts.push(info.join(' · '));
+  }
+  const daily = Array.isArray(w.forecast) ? w.forecast : Array.isArray(w.daily_forecast) ? w.daily_forecast : [];
+  if (daily.length) {
+    const days = daily.slice(0, 5).map((d: any) => {
+      if (!d || typeof d !== 'object') return '';
+      const day = d.day || d.date || d.title || '';
+      const cond = d.condition || d.description || d.weather || '';
+      const hi = d.high_alt || d.high || d.temp_max || '';
+      const lo = d.low_alt || d.low || d.temp_min || '';
+      const range = hi || lo ? `${hi}${hi && lo ? '/' : ''}${lo}` : '';
+      return [day, range, cond].filter(Boolean).join(' ');
+    }).filter(Boolean);
+    if (days.length) parts.push(`Forecast: ${days.join(' | ')}`);
+  }
+  return parts.join('\n').slice(0, 700);
+}
+
+function summarizeShallowWidget(label: string, val: any, maxChars = 650): string {
+  if (!val) return '';
+  if (typeof val === 'string') return `${label}: ${val.trim()}`.slice(0, maxChars);
+  if (typeof val !== 'object') return '';
+  const pieces: string[] = [];
+  const skipKey = /(?:image|icon|thumb|svg|favicon|logo|link_id|rank|position|coordinates|hourly_forecast|chart)/i;
+  const walk = (obj: any, depth: number) => {
+    if (!obj || depth > 2 || pieces.join(' ').length > maxChars) return;
+    if (Array.isArray(obj)) {
+      for (const item of obj.slice(0, 6)) {
+        if (typeof item === 'string' && item.trim() && !BASE64_IMAGE_RE.test(item)) pieces.push(item.trim());
+        else if (item && typeof item === 'object') walk(item, depth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (skipKey.test(k)) continue;
+      if (typeof v === 'string' && v.trim() && !BASE64_IMAGE_RE.test(v) && !/^https?:\/\/encrypted-tbn/.test(v)) {
+        const clean = /^https?:\/\//.test(v) ? (cleanSerpUrl(v) || '') : v.trim();
+        if (clean && !isSerpRedirectWrapper(clean)) {
+          pieces.push(depth === 0 && !/^(title|subtitle|description|snippet|answer|text|value)$/i.test(k) ? `${k}: ${clean}` : clean);
+        }
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        pieces.push(`${k}: ${v}`);
+      } else if (v && typeof v === 'object' && depth < 2) {
+        walk(v, depth + 1);
+      }
+    }
+  };
+  walk(val, 0);
+  const uniq = [...new Set(pieces)].join(' · ').trim();
+  return uniq ? `${label}: ${uniq}`.slice(0, maxChars) : '';
+}
+
+/**
+ * Format a raw BrightData Google/Bing SERP JSON payload into a compact,
+ * signal-first response strictly under `LARGE_READ_CHARS` (6,000) for the LLM:
+ * instant widgets (weather, answer box, knowledge, finance, sports) first,
+ * followed by up to 10 clean organic results with unwrapped real URLs (omitting
+ * unresolvable redirect wrappers) and up to 4 People Also Ask entries.
+ * Non-JSON or non-SERP inputs pass through untouched. Pure; never throws.
+ */
+export function formatSerpForModel(raw: string, query?: string): string {
+  const text = String(raw ?? '');
+  if (!text || serpMemorySanitizeDisabled()) return text;
+  const parsed = parseSerpBody(text);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return text;
+
+  const organicArr: any[] = Array.isArray(parsed.organic) ? parsed.organic
+    : Array.isArray(parsed.results) ? parsed.results
+    : [];
+  const hasOrganic = organicArr.some((it: any) => it && typeof it === 'object' && (typeof it.link === 'string' || typeof it.url === 'string') && (typeof it.title === 'string' || typeof it.description === 'string' || typeof it.snippet === 'string'));
+  const hasWidget = Boolean(
+    parsed.weather || parsed.answer_box || parsed.featured_snippet || parsed.featured_snippets
+    || parsed.direct_answer || parsed.knowledge || parsed.knowledge_graph || parsed.finance
+    || parsed.currency || parsed.calculator || parsed.time || parsed.sports_results || parsed.dictionary,
+  );
+  if (!hasOrganic && !hasWidget) return text;
+
+  const sections: string[] = [];
+  const q = query || parsed.general?.query || parsed.search_parameters?.q || '';
+  if (q) sections.push(`Search results for: ${String(q).trim()}`);
+
+  // 1. Instant live widgets FIRST (never truncated away!)
+  const widgets: string[] = [];
+  if (parsed.weather) {
+    const w = formatWeatherWidget(parsed.weather);
+    if (w) widgets.push(w);
+  }
+  const widgetPairs: ReadonlyArray<readonly [string, string]> = [
+    ['answer_box', 'Answer'],
+    ['featured_snippet', 'Featured snippet'],
+    ['featured_snippets', 'Featured snippet'],
+    ['direct_answer', 'Direct answer'],
+    ['calculator', 'Calculator'],
+    ['currency', 'Currency'],
+    ['unit_converter', 'Conversion'],
+    ['time', 'Time'],
+    ['dictionary', 'Definition'],
+    ['finance', 'Finance'],
+    ['sports_results', 'Sports'],
+    ['knowledge', 'Knowledge'],
+    ['knowledge_graph', 'Knowledge'],
+  ];
+  for (const [key, label] of widgetPairs) {
+    if (!parsed[key]) continue;
+    const s = summarizeShallowWidget(label, parsed[key]);
+    if (s) widgets.push(s);
+  }
+  if (widgets.length) {
+    sections.push(`[Instant Answer]\n${widgets.join('\n')}`);
+  }
+
+  // 2. Top stories / news (if present, compact)
+  const newsArr: any[] = Array.isArray(parsed.top_stories) ? parsed.top_stories
+    : Array.isArray(parsed.news) ? parsed.news
+    : [];
+  if (newsArr.length) {
+    const newsLines = newsArr.slice(0, 4).map((n: any) => {
+      if (!n || typeof n !== 'object') return '';
+      const title = String(n.title || '').trim();
+      const rawUrl = cleanSerpUrl(n.link || n.url);
+      const url = rawUrl && !isSerpRedirectWrapper(rawUrl) ? rawUrl : '';
+      const meta = [n.source, n.date].filter((x) => typeof x === 'string' && x.trim()).join(', ');
+      return `- ${title}${meta ? ` (${meta})` : ''}${url ? ` — ${url}` : ''}`;
+    }).filter(Boolean);
+    if (newsLines.length) sections.push(`[News]\n${newsLines.join('\n')}`);
+  }
+
+  // 3. Organic results (up to 10, clean URLs + snippets)
+  if (organicArr.length) {
+    const orgLines: string[] = [];
+    for (let i = 0; i < Math.min(organicArr.length, 10); i++) {
+      const it = organicArr[i];
+      if (!it || typeof it !== 'object') continue;
+      const title = String(it.title || '').trim();
+      const rawUrl = cleanSerpUrl(it.link || it.url);
+      const urlLine = rawUrl
+        ? (isSerpRedirectWrapper(rawUrl) ? '(redirect URL omitted — use snippet)' : rawUrl)
+        : '';
+      const snippet = String(it.description || it.snippet || '').trim().slice(0, 380);
+      const meta = [it.source, it.date].filter((x) => typeof x === 'string' && x.trim()).join(' · ');
+      const lines = [
+        `${orgLines.length + 1}. ${title || urlLine}${meta ? ` (${meta})` : ''}`,
+        urlLine ? `   ${urlLine}` : '',
+        snippet ? `   ${snippet}` : '',
+      ].filter(Boolean);
+      if (lines.length) orgLines.push(lines.join('\n'));
+    }
+    if (orgLines.length) sections.push(`[Organic Results]\n${orgLines.join('\n')}`);
+  }
+
+  // 4. People Also Ask (up to 4, if space remains)
+  const paaArr: any[] = Array.isArray(parsed.people_also_ask) ? parsed.people_also_ask : [];
+  if (paaArr.length) {
+    const paaLines = paaArr.slice(0, 4).map((p: any) => {
+      if (!p || typeof p !== 'object') return '';
+      const pq = String(p.question || p.title || '').trim();
+      const pa = String(p.answer || p.snippet || p.description || '').trim().slice(0, 220);
+      return pq ? `- Q: ${pq}${pa ? `\n  A: ${pa}` : ''}` : '';
+    }).filter(Boolean);
+    if (paaLines.length) sections.push(`[Related Questions]\n${paaLines.join('\n')}`);
+  }
+
+  const combined = sections.join('\n\n').trim();
+  if (!combined) return text;
+  return combined.length > MODEL_SERP_MAX_CHARS
+    ? `${combined.slice(0, MODEL_SERP_MAX_CHARS - 24)}\n…[more results omitted]`
+    : combined;
 }

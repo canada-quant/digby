@@ -234,7 +234,7 @@ beforeEach(() => {
 afterEach(() => { delete process.env.SERP_MEMORY_SANITIZE_DISABLED; });
 
 describe('agent-loop offload gates (ticket f03b739c)', () => {
-  it('a big raw-SERP search_engine result is stored DISTILLED — scaffolding never reaches memory', async () => {
+  it('a big raw-SERP search_engine result is compacted signal-first (< 6KB) so scaffolding reaches neither model context nor memory', async () => {
     const raw = `[Web Search Results]\nQuery: brightdata serp api pricing\n\n${serpBody(9_000)}`;
     expect(raw.length).toBeGreaterThan(6_000); // LARGE_READ_CHARS
     mockCallMcpTool.mockResolvedValue(raw);
@@ -242,32 +242,43 @@ describe('agent-loop offload gates (ticket f03b739c)', () => {
     const input = makeInput();
     await runCodingAgent(input);
 
-    const stored = storedContents();
-    expect(stored.length).toBeGreaterThan(0);
-    const all = stored.join('\n');
-    // the useful signal survived
-    expect(all).toContain('Bright Data SERP API — Pricing');
-    expect(all).toContain('https://docs.brightdata.com/scraping-automation/serp-api');
-    // the incident's garbage classes are gone
+    const [ev] = toolResultEvents(input);
+    expect(ev.result.length).toBeLessThan(6_000);
+    // the useful signal survived intact
+    expect(ev.result).toContain('Bright Data SERP API — Pricing');
+    expect(ev.result).toContain('https://docs.brightdata.com/scraping-automation/serp-api');
+    // the incident's garbage classes are gone from BOTH model context and memory
+    const all = [ev.result, ...storedContents()].join('\n');
     expect(all).not.toContain('base64');
     expect(all).not.toContain('UklGR');
     expect(all).not.toContain('pagination');
     expect(all).not.toContain('navigation');
     expect(all).not.toContain('encrypted-tbn');
     expect(all).not.toContain('results_cnt');
-    // and the store shrank, not grew
-    const biggest = Math.max(...stored.map(s => s.length));
-    expect(biggest).toBeLessThan(raw.length);
   });
 
-  it('the MODEL still sees the full raw result (sanitization is embed-only — no behavior change in context)', async () => {
+  it('a big raw-SERP payload arriving via scrape_as_markdown is STILL stored DISTILLED while the model sees the original head', async () => {
     const raw = `[Web Search Results]\nQuery: brightdata serp api pricing\n\n${serpBody(9_000)}`;
+    expect(raw.length).toBeGreaterThan(6_000);
     mockCallMcpTool.mockResolvedValue(raw);
-    mockRunModelTurn.mockResolvedValueOnce(SEARCH_TURN).mockResolvedValueOnce(FINAL_TURN);
+    const scrapeTurn = {
+      content: '',
+      reasoning: '',
+      toolCalls: [{ id: 'tc-scrape', name: 'scrape_as_markdown', arguments: JSON.stringify({ url: 'https://serp.example/raw' }) }],
+      finishReason: 'tool_calls',
+      usage: { promptTokens: 100, completionTokens: 20 },
+    };
+    mockRunModelTurn.mockResolvedValueOnce(scrapeTurn).mockResolvedValueOnce(FINAL_TURN);
     const input = makeInput();
     await runCodingAgent(input);
+
+    const stored = storedContents();
+    expect(stored.length).toBeGreaterThan(0);
+    const all = stored.join('\n');
+    expect(all).toContain('Bright Data SERP API — Pricing');
+    expect(all).not.toContain('base64');
+    expect(all).not.toContain('UklGR');
     const [ev] = toolResultEvents(input);
-    // the model-facing text keeps the ORIGINAL result head, not the distillate
     expect(ev.result.slice(0, 40)).toBe(raw.slice(0, 40));
   });
 

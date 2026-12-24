@@ -120,11 +120,14 @@ describe('tool-executor search_engine — provider-error body surfaces as an exp
     expect(out).not.toMatch(/^No search results found/);
   });
 
-  test('a healthy SERP still returns the body verbatim', async () => {
+  test('a healthy SERP returns the formatted organic results (never a failure message)', async () => {
     const healthy = JSON.stringify({ organic: [{ link: 'https://a.example/one', title: 'A' }] });
     mockMcp.mockResolvedValue(healthy);
     const te = new ToolCache('user-1', 'chat-1');
-    expect(await te.getOrExecute('search_engine', { query: 'q' })).toBe(healthy);
+    const out = await te.getOrExecute('search_engine', { query: 'q' });
+    expect(out).toContain('A');
+    expect(out).toContain('https://a.example/one');
+    expect(out).not.toMatch(/Web search failed|No search results found/i);
   });
 });
 
