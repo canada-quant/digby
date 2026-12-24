@@ -1529,7 +1529,10 @@ async function runWebPipeInner(
   // slots immediately with an actionable note.
   let skippedVideoCount = 0;
   let skippedWrapperCount = 0;
-  const givenFastFailByIdx = new Map<number, string>();
+  // Keyed by target object identity (not pre-filter array index) so later
+  // post-unwrap filters (provider-host drop, answer-key guard) can remove
+  // targets without shifting fast-fail attribution onto unrelated URLs.
+  const fastFailByTarget = new Map<(typeof targets)[number], string>();
   const ytFilterOn = youtubeEscalationEnabled();
   if (!givenUrls.length) {
     const filtered: typeof targets = [];
@@ -1558,25 +1561,25 @@ async function runWebPipeInner(
           : `web_pipe found no readable links (${skippedWrapperCount} unresolved search redirect wrapper(s)) — retry with a different query or use search_engine directly.`;
         return { ok: false, summary: msg, sources: [], storedChunks: 0 };
       }
-      // Keep the raw targets empty-scrape-skipped below via givenFastFailByIdx
+      // Keep the raw targets empty-scrape-skipped below via fastFailByTarget
       // so the existing SERP snippet digest fallback renders cleanly.
       targets = targets.slice(0, effectiveMaxSources);
-      targets.forEach((t, i) => {
-        givenFastFailByIdx.set(i, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
-      });
+      for (const t of targets) {
+        fastFailByTarget.set(t, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
+      }
     } else {
       targets = filtered;
     }
   } else {
-    targets.forEach((t, i) => {
+    for (const t of targets) {
       if (isSerpRedirectWrapper(t.url)) {
         skippedWrapperCount += 1;
-        givenFastFailByIdx.set(i, UNRESOLVED_WRAPPER_NOTE);
+        fastFailByTarget.set(t, UNRESOLVED_WRAPPER_NOTE);
       } else if (ytFilterOn && isYoutubeVideoUrl(t.url)) {
         skippedVideoCount += 1;
-        givenFastFailByIdx.set(i, VIDEO_URL_SKIP_NOTE);
+        fastFailByTarget.set(t, VIDEO_URL_SKIP_NOTE);
       }
-    });
+    }
   }
 
   // ── 1b'. Provider-host filter, POST-unwrap (ticket 9b944f30 review) ────────
@@ -1622,11 +1625,14 @@ async function runWebPipeInner(
 
   // Fast-failed slots (caller-given YouTube/video URLs or unresolved redirect
   // wrappers): exclude from page-recall and scraping, then re-join at their
-  // original index so 0 ms are burned on doomed scrapes.
+  // original post-filter slot so 0 ms are burned on doomed scrapes.
   const targetsBeforeFastFail = targets;
   const preFastFailCount = targets.length;
-  if (givenFastFailByIdx.size > 0) {
-    targets = targets.filter((_, i) => !givenFastFailByIdx.has(i));
+  const fastFailCount = fastFailByTarget.size > 0
+    ? targets.reduce((n, t) => n + (fastFailByTarget.has(t) ? 1 : 0), 0)
+    : 0;
+  if (fastFailCount > 0) {
+    targets = targets.filter((t) => !fastFailByTarget.has(t));
   }
 
   // ── 1d. SESSION PAGE-RECALL (owner latency audit 2026-11-13) ───────────────
@@ -1791,13 +1797,13 @@ async function runWebPipeInner(
     results.length = 0;
     results.push(...merged);
   }
-  if (givenFastFailByIdx.size > 0 && results.length < preFastFailCount) {
+  if (fastFailCount > 0 && results.length < preFastFailCount) {
     const merged: ScrapedSource[] = new Array(preFastFailCount);
     let next = 0;
     for (let i = 0; i < preFastFailCount; i++) {
-      const failNote = givenFastFailByIdx.get(i);
+      const t = targetsBeforeFastFail[i];
+      const failNote = fastFailByTarget.get(t);
       if (failNote) {
-        const t = targetsBeforeFastFail[i];
         merged[i] = { url: t.url, title: t.title, text: '', chars: 0, note: failNote };
       } else {
         merged[i] = results[next++];
@@ -1895,7 +1901,7 @@ async function runWebPipeInner(
     const noteLines = results.filter(s => s.note).map(s => `- ${s.url}: ${s.note}`);
     return {
       ok: false,
-      summary: `web_pipe could not read any of the ${targets.length} source(s).${!webSearchStatus().configured ? ' Web page fetching is NOT configured on this Digby instance (no BrightData token or MCP gateway), so no URL can be read here — do not retry; an admin enables web search in Account → Admin → Setup.' : ''}${noteLines.length ? `\n${noteLines.join('\n')}` : ''}`,
+      summary: `web_pipe could not read any of the ${results.length} source(s).${!webSearchStatus().configured ? ' Web page fetching is NOT configured on this Digby instance (no BrightData token or MCP gateway), so no URL can be read here — do not retry; an admin enables web search in Account → Admin → Setup.' : ''}${noteLines.length ? `\n${noteLines.join('\n')}` : ''}`,
       sources: results.map(s => ({ url: s.url, title: s.title, chars: s.chars, stored: false, note: s.note, status: s.status })),
       storedChunks: 0,
     };
