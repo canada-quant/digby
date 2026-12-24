@@ -570,7 +570,7 @@ services:
       - DIGBY_VIDEO_LOCAL_URL=${DIGBY_VIDEO_LOCAL_URL:-}
       - DIGBY_VIDEO_LOCAL_MODEL=${DIGBY_VIDEO_LOCAL_MODEL:-}
       - DIGBY_VIDEO_LOCAL_ANIMATE=${DIGBY_VIDEO_LOCAL_ANIMATE:-}
-      # --expose-gc arms the early-start heap-pressure relief valve (no-op without it)
+      # --expose-gc arms the heap-pressure relief valve (no-op without it)
       - NODE_OPTIONS=--max-old-space-size=2560 --expose-gc
       # Digby Code — workspaces/env/feedback volumes (named explicitly below so
       # the worker mounts the SAME volumes).
@@ -1007,7 +1007,7 @@ services:
       - DIGBY_VIDEO_LOCAL_URL=${DIGBY_VIDEO_LOCAL_URL:-}
       - DIGBY_VIDEO_LOCAL_MODEL=${DIGBY_VIDEO_LOCAL_MODEL:-}
       - DIGBY_VIDEO_LOCAL_ANIMATE=${DIGBY_VIDEO_LOCAL_ANIMATE:-}
-      # --expose-gc arms the early-start heap-pressure relief valve (no-op without it)
+      # --expose-gc arms the heap-pressure relief valve (no-op without it)
       - NODE_OPTIONS=--max-old-space-size=2560 --expose-gc
       # 4 concurrent coding runs is a sane default for a home box; tune up/down.
       - CODING_WORKER_CONCURRENCY=${CODING_WORKER_CONCURRENCY:-4}
