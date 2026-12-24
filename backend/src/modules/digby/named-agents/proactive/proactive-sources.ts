@@ -393,6 +393,21 @@ async function msToken(ownerId: string, source: ProactiveSource): Promise<string
   return r.token;
 }
 
+/**
+ * A bounded, single-line excerpt of the connector answer that tripped
+ * `looksLikeFailure` — carried on the ReadFailed message so the guard's
+ * `proactive: read failed (...): gmail list: <detail>` warn NAMES the cause
+ * instead of discarding it (tickets e68d9710 / 146026d6: repeated passes
+ * logged only "gmail list" and the emitting text was unrecoverable).
+ * The "gmail list" prefix is kept verbatim — the log-signal fingerprint and
+ * the acceptance messagePattern match on it as a substring.
+ */
+export function gmailFailureDetail(text: string, max = 200): string {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '(empty answer)';
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+}
+
 const epoch = (d: Date) => Math.floor(d.getTime() / 1000);
 
 /** The production readers: the Google MCP connector and Microsoft Graph. */
@@ -407,18 +422,23 @@ export const defaultScanReaders: ScanReaders = {
       if (acctFilter.allowedLabels !== null) {
         const items: Omit<MailItem, 'ref'>[] = [];
         let failures = 0;
+        const failed: string[] = [];
         for (const lbl of acctFilter.allowedLabels) {
           const text = await getGmailMessages(ownerId, query, max, undefined, lbl);
           const parsed = parseGmailList(text, folder, w.ownerAddresses).map((it) => (it.account ? it : { ...it, account: lbl }));
-          if (!parsed.length && looksLikeFailure(text)) failures += 1;
-          else items.push(...parsed);
+          if (!parsed.length && looksLikeFailure(text)) {
+            failures += 1;
+            failed.push(`${lbl}: ${gmailFailureDetail(text)}`);
+          } else {
+            items.push(...parsed);
+          }
         }
-        if (!items.length && failures > 0) throw new ReadFailed('gmail list');
+        if (!items.length && failures > 0) throw new ReadFailed(`gmail list: ${failed.join(' | ')}`);
         return items.slice(0, max);
       }
       const text = await getGmailMessages(ownerId, query, max);
       const items = parseGmailList(text, folder, w.ownerAddresses);
-      if (!items.length && looksLikeFailure(text)) throw new ReadFailed('gmail list');
+      if (!items.length && looksLikeFailure(text)) throw new ReadFailed(`gmail list: ${gmailFailureDetail(text)}`);
       return items.slice(0, max);
     }
     if (await isMicrosoftSystemMailbox(ownerId)) return [];
