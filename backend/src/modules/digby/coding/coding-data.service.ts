@@ -929,7 +929,7 @@ async function codingDefaultsFor(userId: string, projectId?: string): Promise<{ 
  * authorizes). Returns null when no workspace can be resolved.
  */
 export async function ensureChatWorkspaceState(chat: {
-  id: string; userId: string; projectId: string | null; title: string;
+  id: string; userId: string; projectId: string | null; title: string; isChild?: boolean;
 }): Promise<CodingSessionShape | null> {
   const existing = await getSessionForUser(chat.id, chat.userId, 'owner', { includeProject: true });
   if (existing) {
@@ -943,23 +943,8 @@ export async function ensureChatWorkspaceState(chat: {
     return existing;
   }
   if (!chat.projectId) return null;
-  // Supervisor lanes (fleet or per-project) are plain chats BY DESIGN — they
-  // orchestrate workers, they are not workers. Every attach entry point
-  // (send-time router, attach_workspace tool, convertChatToCoding) funnels
-  // here, so this is the belt behind those braces (rollout watch 2026-09-14:
-  // two project supervisors were lazily attached by an agent send and woke
-  // as coding runs).
-  const flags = await prisma.crossModelChat
-    .findUnique({ where: { id: chat.id }, select: { isSupervisor: true, isProjectSupervisor: true } })
-    .catch(() => null);
-  if (flags?.isSupervisor === true || (flags as any)?.isProjectSupervisor === true) {
-    logger.info(`p5b: refusing to attach workspace state to supervisor lane ${chat.id.slice(0, 8)} (plain chat by design)`);
-    return null;
-  }
-
-  // Workspace resolution mirrors startCodingSession: the satellite is filed
-  // under the nearest workspace-owning folder (the whole run path reads
-  // session.project.repoUrl/provider off state.projectId).
+  // Resolve the project & defaults before acquiring the short chat-row lock
+  // (never hold FOR NO KEY UPDATE across unrelated project/preference lookups).
   let project = await getCodingProjectForUser(chat.projectId, chat.userId);
   let projectId = chat.projectId;
   if (!project) {
@@ -973,29 +958,75 @@ export async function ensureChatWorkspaceState(chat: {
   if (!project) return null;
 
   const { permissionMode, model } = await codingDefaultsFor(chat.userId, projectId);
-  const state = await prisma.chatCodingState.create({
-    data: {
-      id: chat.id, // satellite shares the chat id
-      projectId,
-      userId: chat.userId,
-      title: chat.title,
-      branch: sessionBranchName(chat.id),
-      baseBranch: project.defaultBranch,
-      permissionMode,
-      model,
-      // status stays 'provisioning' + worktreePath null: ensureRunnable (run
-      // start) re-provisions on demand — no eager clone for a maybe-never run.
-    },
-  });
-  logger.info(`p5b: lazily attached workspace state to chat ${chat.id} (folder ${projectId})`);
+  const { sessionBranchName } = await import('./workspace.service');
+  const { withChatPostureLock, hasActiveShareLinkForChat } = await import('../platform/chat-posture-lock');
+  const { assertCanAttachWorkspace } = await import('../platform/chat-settings-policy');
 
-  // Agent-mode auto-grant (owner 2026-09-07): a lazily-attached workspace whose
-  // resolved default mode is Auto is a session CREATED in Auto — materialize
-  // the grant (best-effort, same posture as createCodingChat).
-  if (permissionMode === 'auto') {
-    await import('../platform/autonomy.service')
-      .then((a) => a.syncAutonomyWithAgentMode({ chatId: chat.id, permissionMode: 'auto' }))
-      .catch((err: any) => logger.warn(`autonomy auto-grant failed (lazy attach ${chat.id.slice(0, 8)}): ${err?.message}`));
+  // Phase 4 atomic posture serialization: lock the chat row FOR NO KEY UPDATE,
+  // re-read authoritative supervisor / Ghost / Channels / Public-Share / archive
+  // flags on `tx`, and create the satellite in the same transaction.
+  const lockedResult = await withChatPostureLock(chat.id, async (tx) => {
+    const already = typeof tx?.chatCodingState?.findUnique === 'function'
+      ? await Promise.resolve(tx.chatCodingState.findUnique({ where: { id: chat.id } }))
+      : null;
+    const flags = await Promise.resolve(
+      tx.crossModelChat.findUnique({
+        where: { id: chat.id },
+        select: { isSupervisor: true, isProjectSupervisor: true, ghostMode: true, namedAgentId: true, archivedAt: true },
+      }),
+    );
+    // Explicitly null (not undefined from a bare test stub) means the parent chat row was deleted concurrently.
+    if (flags === null) return null;
+    const ownerIsChild = typeof chat.isChild === 'boolean'
+      ? chat.isChild
+      : (typeof tx?.user?.findUnique === 'function'
+          ? (await Promise.resolve(tx.user.findUnique({ where: { id: chat.userId }, select: { isChild: true } })))?.isChild === true
+          : false);
+    const activePublicLink = await hasActiveShareLinkForChat(chat.id, tx, { strict: true });
+    const verdict = assertCanAttachWorkspace({
+      isChild: ownerIsChild,
+      isSupervisor: flags?.isSupervisor === true,
+      isProjectSupervisor: (flags as any)?.isProjectSupervisor === true,
+      ghostMode: (flags as any)?.ghostMode === true,
+      namedAgentBound: Boolean((flags as any)?.namedAgentId),
+      activePublicLink,
+      isArchived: Boolean((flags as any)?.archivedAt),
+    });
+    if (!verdict.ok) {
+      logger.info(`p5b: refusing to attach workspace state to chat ${chat.id.slice(0, 8)} (${verdict.reason})`);
+      return null;
+    }
+    if (already) return { state: already, created: false };
+    const createdState = await tx.chatCodingState.create({
+      data: {
+        id: chat.id, // satellite shares the chat id
+        projectId,
+        userId: chat.userId,
+        title: chat.title,
+        branch: sessionBranchName(chat.id),
+        baseBranch: project!.defaultBranch,
+        permissionMode,
+        model,
+        // status stays 'provisioning' + worktreePath null: ensureRunnable (run
+        // start) re-provisions on demand — no eager clone for a maybe-never run.
+      },
+    });
+    return { state: createdState, created: true };
+  });
+
+  if (!lockedResult) return null;
+  const state = lockedResult.state;
+  if (lockedResult.created) {
+    logger.info(`p5b: lazily attached workspace state to chat ${chat.id} (folder ${projectId})`);
+
+    // Agent-mode auto-grant (owner 2026-09-07): a lazily-attached workspace whose
+    // resolved default mode is Auto is a session CREATED in Auto — materialize
+    // the grant (best-effort, same posture as createCodingChat).
+    if (permissionMode === 'auto') {
+      await import('../platform/autonomy.service')
+        .then((a) => a.syncAutonomyWithAgentMode({ chatId: chat.id, permissionMode: 'auto' }))
+        .catch((err: any) => logger.warn(`autonomy auto-grant failed (lazy attach ${chat.id.slice(0, 8)}): ${err?.message}`));
+    }
   }
 
   return toLegacySession(

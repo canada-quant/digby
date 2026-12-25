@@ -47,11 +47,11 @@ import {
   X,
   Copy,
   Settings,
-  GitBranch,
   Paperclip,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderUp,
   SquarePen,
   Share2,
   Users,
@@ -171,7 +171,15 @@ import type { ChatComposerHandle } from './components/ChatComposerTextarea';
 import { readPrefill, withoutPrefill } from '@/lib/chat-prefill';
 import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './components/ChatComposer';
 import { weatherIconFor } from '@/lib/weather-icon';
-import { AttachmentChips, AttachmentNotice, uploadChatFiles, type AttachmentInfo, type AttachmentRejection } from './components/attachments';
+import {
+  AttachmentChips,
+  AttachmentNotice,
+  uploadChatFiles,
+  resolveDroppedFilesAndFolders,
+  resolvePickedFolderInput,
+  type AttachmentInfo,
+  type AttachmentRejection,
+} from './components/attachments';
 import { usePreferences, TEXT_SIZE_MAP, loadPrefs, normalizePatienceMode, type PatienceMode } from '@/lib/preferences';
 import {
   DndContext,
@@ -1006,6 +1014,7 @@ export default function DigbyPage() {
   const [attachmentRejections, setAttachmentRejections] = useState<AttachmentRejection[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
 
   // ── TTS (text-to-speech) state ─────────────────────────────────────────────
@@ -2980,10 +2989,41 @@ export default function DigbyPage() {
     }
   }, [processFiles]);
 
+  const handleFolderSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files?.length) {
+      const input = e.target;
+      const picked = Array.from(e.target.files);
+      void (async () => {
+        attachBusyRef.current += 1;
+        setAttachBusy(true);
+        try {
+          const packed = await resolvePickedFolderInput(picked, (r) => setAttachmentRejections(prev => [...prev, ...r]));
+          if (packed.length) await processFiles(packed);
+        } finally {
+          attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
+          if (attachBusyRef.current === 0) setAttachBusy(false);
+          try { input.value = ''; } catch { /* ignore */ }
+        }
+      })();
+    }
+  }, [processFiles]);
+
   const handleDrop = useCallback((e: React.DragEvent) => {
     e.preventDefault(); e.stopPropagation();
     setDragOver(false);
-    if (e.dataTransfer.files.length > 0) processFiles(e.dataTransfer.files);
+    // Synchronously initiate directory traversal before the drop event expires.
+    const dropPromise = resolveDroppedFilesAndFolders(e.dataTransfer, (r) => setAttachmentRejections(prev => [...prev, ...r]));
+    void (async () => {
+      attachBusyRef.current += 1;
+      setAttachBusy(true);
+      try {
+        const files = await dropPromise;
+        if (files.length > 0) await processFiles(files);
+      } finally {
+        attachBusyRef.current = Math.max(0, attachBusyRef.current - 1);
+        if (attachBusyRef.current === 0) setAttachBusy(false);
+      }
+    })();
   }, [processFiles]);
 
   // ── Clipboard paste handler — captures images pasted via Ctrl+V ──────────
@@ -3655,10 +3695,7 @@ export default function DigbyPage() {
                     {chat.hasActiveSchedule && (
                       <span title={tNav('hasActiveSchedule')} className="flex-shrink-0 inline-flex"><CalendarClock className="size-3.5 text-muted-foreground" /></span>
                     )}
-                    {/* User Space P3 (spec §6.3): the thread HAS a workspace. */}
-                    {chat.hasWorkspaceState && (
-                      <span title={tNav('hasWorkspace')} className="flex-shrink-0 inline-flex"><GitBranch className="size-3.5 text-muted-foreground" /></span>
-                    )}
+                    {/* Worktree/workspace badges intentionally retired so every chat renders neutrally. */}
                     <ChatAttentionIndicator chat={chat} generating={effectiveGeneratingIds.has(chat.id)} isOpen={currentChatId === chat.id} />
                     <div className={cn(
                       "flex items-center gap-0 flex-shrink-0",
@@ -3878,6 +3915,7 @@ export default function DigbyPage() {
         coding={codeChrome}
         // ENG-11: the coding session's run target + network (owner-only server-side; plain chats have none).
         workspaceSessionId={user && !isKid && codeChatId && !codeChatPlain ? codeChatId : null}
+        includeSettingsPolicy
       />
     ),
   } : null;
@@ -4442,10 +4480,7 @@ export default function DigbyPage() {
                               {chat.hasActiveSchedule && (
                                 <span title={tNav('hasActiveSchedule')} className="flex-shrink-0 inline-flex"><CalendarClock className="size-3.5 text-muted-foreground" /></span>
                               )}
-                              {/* User Space P3 (spec §6.3): the thread HAS a workspace. */}
-                              {chat.hasWorkspaceState && (
-                                <span title={tNav('hasWorkspace')} className="flex-shrink-0 inline-flex"><GitBranch className="size-3.5 text-muted-foreground" /></span>
-                              )}
+                              {/* Worktree/workspace badges intentionally retired so every chat renders neutrally. */}
                               <ChatAttentionIndicator chat={chat} generating={effectiveGeneratingIds.has(chat.id)} isOpen={currentChatId === chat.id} />
                               {/* Actions: ONE ⋮ menu (Rename · Share · Move · Archive · Delete) — absolute overlay on desktop (no layout shift), inline on mobile */}
                               <div className={cn(
@@ -4987,15 +5022,22 @@ export default function DigbyPage() {
                   onDrop: handleDrop,
                 }}
                 hiddenFileInput={(
-                  /* Visually-hidden file input — rendered (NOT display:none): iOS
+                  /* Visually-hidden file + folder inputs — rendered (NOT display:none): iOS
                       Safari/PWA is flaky clicking display:none inputs and can paint
                       the native "Choose File" UI over the composer (owner report);
                       1px + opacity-0 keeps the gesture chain solid and invisible. */
-                  <input ref={fileInputRef} type="file" multiple
-                    aria-hidden="true" tabIndex={-1}
-                    className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
-                    accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.xls,.accdb,.mdb,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-excel,application/msaccess,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
-                    onChange={handleFileSelect} />
+                  <>
+                    <input ref={fileInputRef} type="file" multiple
+                      aria-hidden="true" tabIndex={-1}
+                      className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                      accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.xls,.accdb,.mdb,.zip,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.ms-excel,application/msaccess,application/zip,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
+                      onChange={handleFileSelect} />
+                    <input ref={folderInputRef} type="file" multiple
+                      {...({ webkitdirectory: '' } as Record<string, string>)}
+                      aria-hidden="true" tabIndex={-1}
+                      className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                      onChange={handleFolderSelect} />
+                  </>
                 )}
                 topContent={
                   /* Folder breadcrumb — small-text path shown whenever chatting inside a
@@ -5041,6 +5083,16 @@ export default function DigbyPage() {
                     aria-label={tComposer('attachFiles')}
                   >
                     {uploading ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-[17px]" strokeWidth={1.75} />}
+                  </button>
+                  <button
+                    type="button"
+                    className={COMPOSER_TOOL_BTN}
+                    onClick={() => folderInputRef.current?.click()}
+                    disabled={uploading}
+                    title={tComposer('addFolder')}
+                    aria-label={tComposer('attachFolder')}
+                  >
+                    <FolderUp className="size-[16px]" strokeWidth={1.75} />
                   </button>
                   {/* Ghost composer toggle (2026-10-22) — SIGNED-IN, home: ARMS
                       ghost for the chat the next send creates (createChatWithGhost

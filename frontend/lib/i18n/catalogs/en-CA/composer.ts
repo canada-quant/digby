@@ -1,10 +1,12 @@
 /** en-CA (source) — the chat composer (ChatComposer, the home composer's attach / mic / counter). */
 const composer = {
   placeholderHome: 'How can I help today?',
-  placeholderListening: '🎤 Listening… speak now',
-  placeholderDropFiles: '📎 Drop files here…',
+  placeholderListening: 'Listening… speak now',
+  placeholderDropFiles: 'Drop files or folders here…',
   addFiles: 'Add files',
   attachFiles: 'Attach files',
+  addFolder: 'Add folder',
+  attachFolder: 'Attach folder',
   transcribing: 'Transcribing',
   transcribingEllipsis: 'Transcribing…',
   stopRecording: 'Stop recording',
@@ -22,8 +24,8 @@ const composer = {
   sendFailed: 'Failed to send your message — please try again.',
   placeholderReply: 'Reply to Digby…',
   placeholderCoding: 'Describe what to build or fix…',
-  placeholderDropFilesCoding: '📎 Drop files to attach — images, text/code, or PDF/DOCX/XLSX…',
-  addFilesCoding: 'Add files — images, text/code files, or PDF/DOCX/XLSX documents',
+  placeholderDropFilesCoding: 'Drop files or folders to attach — images, text/code, folders, ZIP, or PDF/DOCX/XLSX…',
+  addFilesCoding: 'Add files — images, text/code files, ZIP archives, or PDF/DOCX/XLSX documents',
   waitForAnswer: 'Wait for this answer…',
   uploadingAttachments: 'Uploading attachment(s) — send in a moment…',
 

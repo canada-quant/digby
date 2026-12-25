@@ -88,6 +88,8 @@ const mockPrisma: any = {
     update: jest.fn(),
   },
   crossModelProject: { findFirst: jest.fn(), findUnique: jest.fn() },
+  chatShareLink: { findUnique: jest.fn(async () => null) },
+  user: { findUnique: jest.fn(async () => ({ isChild: false })) },
   userPreferences: { findUnique: jest.fn(async () => null) },
   projectMember: { findUnique: jest.fn(), findMany: jest.fn(async () => []) },
   crossModelMessage: { findMany: jest.fn(), count: jest.fn() },
@@ -123,10 +125,21 @@ function wireChat(opts: {
   state?: any;
   isSupervisor?: boolean;
   isProjectSupervisor?: boolean;
+  ghostMode?: boolean;
+  namedAgentId?: string | null;
+  shareLink?: { isActive: boolean; expiresAt?: Date | null } | null;
+  isChild?: boolean;
 } = {}): void {
+  mockPrisma.chatShareLink.findUnique.mockResolvedValue(opts.shareLink ?? null);
+  mockPrisma.user.findUnique.mockResolvedValue({ isChild: opts.isChild === true });
   mockPrisma.crossModelChat.findUnique.mockImplementation(async (args: any) => {
     if (args?.select?.isSupervisor !== undefined) {
-      return { isSupervisor: opts.isSupervisor === true, isProjectSupervisor: opts.isProjectSupervisor === true };
+      return {
+        isSupervisor: opts.isSupervisor === true,
+        isProjectSupervisor: opts.isProjectSupervisor === true,
+        ghostMode: opts.ghostMode === true,
+        namedAgentId: opts.namedAgentId ?? null,
+      };
     }
     return {
       id: CHAT_ID,
@@ -216,6 +229,57 @@ describe('ensureChatWorkspaceState — refusing to attach', () => {
 
     expect(session).toBeNull();
     expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+  });
+
+  it('Phase 4: a child account is refused inside ensureChatWorkspaceState — zero creates (kid gate belt)', async () => {
+    wireChat({ isChild: true });
+    mockPrisma.crossModelProject.findFirst.mockResolvedValue(RESOLVABLE);
+
+    const session = await ensureChatWorkspaceState(chat);
+
+    expect(session).toBeNull();
+    expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+
+    // Explicit caller-supplied isChild=true also refuses without creating.
+    wireChat({ isChild: false });
+    const sessionExplicit = await ensureChatWorkspaceState({ ...chat, isChild: true });
+    expect(sessionExplicit).toBeNull();
+    expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+  });
+
+  it('Phase 4: a GHOST chat is refused — zero creates (never bypasses private Ghost posture)', async () => {
+    wireChat({ ghostMode: true });
+    mockPrisma.crossModelProject.findFirst.mockResolvedValue(RESOLVABLE);
+
+    const session = await ensureChatWorkspaceState(chat);
+
+    expect(session).toBeNull();
+    expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+  });
+
+  it('Phase 4: a chat bound to a channel/team identity (namedAgentId) is refused — zero creates', async () => {
+    wireChat({ namedAgentId: 'agent-1' });
+    mockPrisma.crossModelProject.findFirst.mockResolvedValue(RESOLVABLE);
+
+    const session = await ensureChatWorkspaceState(chat);
+
+    expect(session).toBeNull();
+    expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+  });
+
+  it('Phase 4: a chat with an active public share link is refused — revoked/expired links still attach', async () => {
+    wireChat({ shareLink: { isActive: true, expiresAt: null } });
+    mockPrisma.crossModelProject.findFirst.mockResolvedValue(RESOLVABLE);
+
+    expect(await ensureChatWorkspaceState(chat)).toBeNull();
+    expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+
+    // Revoked share link does NOT block workspace attach.
+    wireChat({ shareLink: { isActive: false, expiresAt: null } });
+    mockPrisma.crossModelProject.findFirst.mockResolvedValue(RESOLVABLE);
+
+    expect(await ensureChatWorkspaceState(chat)).not.toBeNull();
+    expect(mockPrisma.chatCodingState.create).toHaveBeenCalledTimes(1);
   });
 
   it('a NON-supervisor chat in the SAME resolvable folder DOES attach (the control)', async () => {

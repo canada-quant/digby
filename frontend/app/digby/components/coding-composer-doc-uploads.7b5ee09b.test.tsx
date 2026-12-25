@@ -49,15 +49,17 @@ describe('7b5ee09b — coding composer routes documents to the upload channel', 
     expect(accept).toContain('application/pdf');
   });
 
-  it('documents route to uploadChatFiles BEFORE the reject branch (a PDF can never hit rejected)', () => {
-    // Ticket 6c050917: audio extensions join the doc set — an audio clip
-    // picked in a coding session routes through the SAME upload channel.
-    expect(VIEW).toContain("const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'xls', 'accdb', 'mdb', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm'])");
+  it('documents, zip/folder archives, and text/code files route to uploadChatFiles BEFORE the reject branch (no 200KB inline hack)', () => {
+    // Ticket 6c050917 + Phase 1 consolidation: audio and .zip folder archives
+    // sit in the doc set, and text/code files ALSO stage via uploadChatFiles as
+    // real files instead of pasting raw text into the composer textarea.
+    expect(VIEW).toContain("const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'xls', 'accdb', 'mdb', 'zip', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm'])");
     const docRoute = VIEW.indexOf('docs.push(f)');
     const rejectRoute = VIEW.indexOf('rejected.push(f.name)');
     expect(docRoute).toBeGreaterThan(-1);
     expect(rejectRoute).toBeGreaterThan(-1);
     expect(docRoute).toBeLessThan(rejectRoute);
+    expect(VIEW).not.toContain('too large to attach inline');
   });
 
   it('ticket 6c050917: audio picked in a coding session routes to the upload channel (never the reject branch)', () => {

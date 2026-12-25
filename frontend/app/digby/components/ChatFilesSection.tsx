@@ -32,18 +32,23 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { relativeTimeLong } from '@/lib/relative-time';
 import { toast } from 'sonner';
 import {
+  ChevronDown,
+  ChevronRight,
   Download,
   Eye,
   FileDown,
   FileJson,
   FileSpreadsheet,
   FileText,
+  Folder,
+  FolderOpen,
   Image as ImageIcon,
   Loader2,
   Paperclip,
   Plus,
   Presentation,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -147,15 +152,61 @@ async function handleDownloadGenerated(file: GeneratedFileMeta) {
 
 export type ChatFilesSectionStatus = 'idle' | 'loading' | 'error' | 'ready';
 
-function UploadRow({ file, onPreview, onDelete }: { file: ChatFileMeta; onPreview: (file: ChatFileMeta) => void; onDelete?: (file: ChatFileMeta) => void }) {
+function isZipUpload(file: Pick<ChatFileMeta, 'filename' | 'mimeType'>): boolean {
+  const m = mimeEssence(file.mimeType);
+  return m === 'application/zip' || m === 'application/x-zip-compressed' || file.filename.toLowerCase().endsWith('.zip');
+}
+
+function UploadRow({
+  file,
+  onPreview,
+  onPreviewArchiveEntry,
+  onDelete,
+}: {
+  file: ChatFileMeta;
+  onPreview: (file: ChatFileMeta) => void;
+  onPreviewArchiveEntry?: (file: ChatFileMeta, entryPath: string) => void;
+  onDelete?: (file: ChatFileMeta) => void;
+}) {
   const rel = relativeTimeLong(file.createdAt);
+  const isArchive = isZipUpload(file);
+  const [expanded, setExpanded] = useState(false);
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState(false);
+  const [treeData, setTreeData] = useState<{ rootName: string; fileCount: number; totalBytes: number; entries: Array<{ path: string; size: number; isText: boolean }> } | null>(null);
+
+  const toggleExpand = () => {
+    if (!isArchive) return;
+    const next = !expanded;
+    setExpanded(next);
+    if (next && !treeData && !treeLoading) {
+      setTreeLoading(true);
+      setTreeError(false);
+      chatFilesApi.getArchiveTree(file.id)
+        .then((data) => setTreeData(data))
+        .catch(() => setTreeError(true))
+        .finally(() => setTreeLoading(false));
+    }
+  };
+
   return (
-    <li className="group flex items-center gap-3 py-2.5">
+    <li className="py-2.5">
+      <div className="group flex items-center gap-3">
       {/* Image rows render a real thumbnail (authed, B1-gated, self-zooming —
-          its click opens the shared ImageLightbox); other types keep the icon.
-          The kind gate (not raw isBlobRenderableImage) also excludes heic/heif,
-          which browsers cannot decode. */}
-      {previewKindForMime(file.mimeType) === 'image' ? (
+          its click opens the shared ImageLightbox); uploaded folder/ZIP rows
+          render an expandable monochrome Folder icon; other types keep the icon. */}
+      {isArchive ? (
+        <button
+          type="button"
+          onClick={toggleExpand}
+          aria-expanded={expanded}
+          aria-label={expanded ? `Collapse ${file.filename}` : `Expand ${file.filename}`}
+          className="flex items-center gap-1 text-ink-2 hover:text-ink flex-shrink-0"
+        >
+          {expanded ? <ChevronDown className="size-3.5 text-ink-3" /> : <ChevronRight className="size-3.5 text-ink-3" />}
+          {expanded ? <FolderOpen className={cn(ICON_CLS, 'text-ink-2')} /> : <Folder className={cn(ICON_CLS, 'text-ink-2')} />}
+        </button>
+      ) : previewKindForMime(file.mimeType) === 'image' ? (
         <AuthedFileImage
           target={{ kind: 'chat-file', id: file.id, route: 'inline' }}
           alt={file.filename}
@@ -164,16 +215,20 @@ function UploadRow({ file, onPreview, onDelete }: { file: ChatFileMeta; onPrevie
       ) : (
         <UploadFileIcon mimeType={file.mimeType} />
       )}
-      <span className="flex-1 min-w-0">
+      <span
+        className={cn('flex-1 min-w-0', isArchive && 'cursor-pointer')}
+        onClick={isArchive ? toggleExpand : undefined}
+      >
         <span className="block text-sm font-medium text-foreground truncate" title={file.filename}>
-          {truncateMiddle(file.filename)}
+          {isArchive ? `${truncateMiddle(file.filename.replace(/\.zip$/i, ''), 32)}/` : truncateMiddle(file.filename)}
         </span>
         <span className="block text-[11px] text-muted-foreground truncate">
+          {treeData ? `${treeData.fileCount} ${treeData.fileCount === 1 ? 'file' : 'files'} · ` : ''}
           {formatSize(file.sizeBytes)}{rel ? ` · ${rel}` : ''}
         </span>
       </span>
       <span className="flex items-center gap-0.5 flex-shrink-0 opacity-60 md:opacity-0 md:group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-        {canPreview(file.mimeType) && (
+        {!isArchive && canPreview(file.mimeType) && (
           <Button
             variant="ghost" size="icon" className="size-7" title="Preview"
             onClick={() => onPreview(file)}
@@ -196,6 +251,45 @@ function UploadRow({ file, onPreview, onDelete }: { file: ChatFileMeta; onPrevie
           </Button>
         )}
       </span>
+      </div>
+      {isArchive && expanded && (
+        <div className="mt-2 ml-5 border-l border-border pl-2.5 space-y-1" data-archive-tree>
+          {treeLoading ? (
+            <div className="flex items-center gap-1.5 py-1 text-xs text-muted-foreground">
+              <Loader2 className="size-3 animate-spin" /> Loading folder contents…
+            </div>
+          ) : treeError ? (
+            <p className="py-1 text-xs text-destructive">Couldn&apos;t load folder contents.</p>
+          ) : treeData && treeData.entries.length > 0 ? (
+            <ul className="space-y-0.5 max-h-60 overflow-y-auto pr-1">
+              {treeData.entries.map((entry) => (
+                <li key={entry.path} className="group/entry flex items-center gap-2 rounded px-1.5 py-1 hover:bg-muted/50 text-xs">
+                  <FileText className="size-3 text-ink-3 flex-shrink-0" />
+                  <button
+                    type="button"
+                    onClick={() => entry.isText ? onPreviewArchiveEntry?.(file, entry.path) : void chatFilesApi.downloadArchiveEntry(file.id, entry.path).catch(() => toast.error('Download failed'))}
+                    className="flex-1 min-w-0 truncate text-left text-foreground hover:underline"
+                    title={entry.path}
+                  >
+                    {entry.path}
+                  </button>
+                  <span className="text-[10px] text-muted-foreground tabular-nums flex-shrink-0">{formatSize(entry.size)}</span>
+                  <button
+                    type="button"
+                    onClick={() => void chatFilesApi.downloadArchiveEntry(file.id, entry.path).catch(() => toast.error('Download failed'))}
+                    className="p-0.5 rounded opacity-60 md:opacity-0 md:group-hover/entry:opacity-100 hover:bg-muted text-muted-foreground hover:text-foreground"
+                    title={`Download ${entry.path}`}
+                  >
+                    <Download className="size-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="py-1 text-xs text-muted-foreground">Empty folder.</p>
+          )}
+        </div>
+      )}
     </li>
   );
 }
@@ -302,6 +396,7 @@ export function ChatFilesSectionView({
   docs = [],
   onOpenDoc,
   onNewFile,
+  compactEmpty = false,
   className,
 }: {
   uploads: ChatFileMeta[];
@@ -312,6 +407,8 @@ export function ChatFilesSectionView({
   onOpenDoc?: (id: string) => void;
   /** "New file" (persisted chats only) — omitted ⇒ no button. */
   onNewFile?: () => void;
+  /** When mounted above an inline Workspace files tree, keep the empty state compact so repo files stay above the fold. */
+  compactEmpty?: boolean;
   status: ChatFilesSectionStatus;
   onRetry?: () => void;
   /** Delete an upload (uploader-only backend route). Rows hide the trash when absent. */
@@ -323,6 +420,38 @@ export function ChatFilesSectionView({
   // SSR tests render with no clicks, so the modal never appears in static
   // markup — same collapsed-first-render discipline as ImageLightbox.
   const [previewFile, setPreviewFile] = useState<ChatFileMeta | null>(null);
+  // Uploaded folder archive entry text preview modal (safe JSON text, zero inline HTML/SVG XSS).
+  const [archiveEntryPreview, setArchiveEntryPreview] = useState<{
+    file: ChatFileMeta;
+    path: string;
+    loading: boolean;
+    text: string | null;
+    truncated: boolean;
+    error: string | null;
+  } | null>(null);
+  const openArchiveEntryPreview = useCallback((file: ChatFileMeta, entryPath: string) => {
+    setArchiveEntryPreview({ file, path: entryPath, loading: true, text: null, truncated: false, error: null });
+    chatFilesApi.getArchiveEntry(file.id, entryPath)
+      .then((res) => {
+        setArchiveEntryPreview({
+          file,
+          path: res.path,
+          loading: false,
+          text: res.text,
+          truncated: res.truncated,
+          error: res.isText ? null : 'Binary file — use Download to view locally.',
+        });
+      })
+      .catch(() => {
+        setArchiveEntryPreview({ file, path: entryPath, loading: false, text: null, truncated: false, error: 'Failed to load file preview.' });
+      });
+  }, []);
+  useEffect(() => {
+    if (!archiveEntryPreview) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setArchiveEntryPreview(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [archiveEntryPreview]);
   // Generated IMAGE preview (2026-09-24): the row's Preview action opens the
   // shared lightbox on the file's inline route (authed fetch, B1-gated).
   const [previewGenerated, setPreviewGenerated] = useState<GeneratedFileMeta | null>(null);
@@ -379,20 +508,31 @@ export function ChatFilesSectionView({
           )}
         </div>
       )}
-      <section className="px-3 sm:px-4 pb-3">
+      <section className={cn('px-3 sm:px-4', compactEmpty && entries.length === 0 ? 'py-2' : 'pb-3')}>
         {entries.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
-            <Paperclip className="size-7 text-ink-3/60" />
-            <p className="text-sm text-ink-2">No files yet</p>
-            <p className="text-xs text-ink-3 max-w-[22rem]">
-              Files you attach and anything Digby creates in this chat — documents, code, spreadsheets, images — appear here.
-            </p>
-            {onNewFile && (
-              <Button variant="outline" size="sm" className="mt-1" onClick={onNewFile}>
-                <Plus className="size-3.5 mr-1.5" /> New file
-              </Button>
-            )}
-          </div>
+          compactEmpty ? (
+            <div className="flex items-center justify-between gap-2 py-0.5" data-chat-files-compact-empty>
+              <span className="text-xs text-muted-foreground truncate">No chat files yet</span>
+              {onNewFile && (
+                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={onNewFile}>
+                  <Plus className="size-3.5 mr-1" /> New file
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2 px-4 py-12 text-center">
+              <Paperclip className="size-7 text-ink-3/60" />
+              <p className="text-sm text-ink-2">No files yet</p>
+              <p className="text-xs text-ink-3 max-w-[22rem]">
+                Files you attach and anything Digby creates in this chat — documents, code, spreadsheets, images — appear here.
+              </p>
+              {onNewFile && (
+                <Button variant="outline" size="sm" className="mt-1" onClick={onNewFile}>
+                  <Plus className="size-3.5 mr-1.5" /> New file
+                </Button>
+              )}
+            </div>
+          )
         ) : (
           <ul className="divide-y divide-border">
             {entries.map(e => e.kind === 'upload' ? (
@@ -400,6 +540,7 @@ export function ChatFilesSectionView({
                 key={`u:${e.file.id}`}
                 file={e.file}
                 onPreview={setPreviewFile}
+                onPreviewArchiveEntry={openArchiveEntryPreview}
                 onDelete={onDeleteFile ? setDeletingFile : undefined}
               />
             ) : e.kind === 'generated' ? (
@@ -415,6 +556,55 @@ export function ChatFilesSectionView({
       {previewFile && <FilePreviewModal file={previewFile} onClose={() => setPreviewFile(null)} />}
       {previewGeneratedDoc && (
         <FilePreviewModal file={previewGeneratedDoc} source="generated" onClose={() => setPreviewGeneratedDoc(null)} />
+      )}
+
+      {/* Safe JSON text preview for a file inside an uploaded folder archive. */}
+      {archiveEntryPreview && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={archiveEntryPreview.path}
+          onClick={() => setArchiveEntryPreview(null)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 border-b px-4 py-2.5">
+              <FileText className="size-4 text-ink-3 flex-shrink-0" />
+              <span className="flex-1 truncate font-mono text-xs text-foreground" title={archiveEntryPreview.path}>
+                {archiveEntryPreview.path}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-7"
+                title="Download"
+                onClick={() => void chatFilesApi.downloadArchiveEntry(archiveEntryPreview.file.id, archiveEntryPreview.path).catch(() => toast.error('Download failed'))}
+              >
+                <Download className="size-3.5" />
+              </Button>
+              <Button variant="ghost" size="icon" className="size-7" title="Close" onClick={() => setArchiveEntryPreview(null)}>
+                <X className="size-4" />
+              </Button>
+            </div>
+            <div className="flex-1 overflow-auto p-4">
+              {archiveEntryPreview.loading ? (
+                <div className="flex items-center justify-center py-12"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
+              ) : archiveEntryPreview.error ? (
+                <p className="text-sm text-muted-foreground">{archiveEntryPreview.error}</p>
+              ) : (
+                <>
+                  <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground">{archiveEntryPreview.text ?? ''}</pre>
+                  {archiveEntryPreview.truncated && (
+                    <p className="mt-3 text-[11px] text-muted-foreground">Preview truncated — download the file for the full contents.</p>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Generated image preview (2026-09-24) — the shared lightbox on the
@@ -462,6 +652,7 @@ function ChatFilesSection({
   docs,
   onOpenDoc,
   onNewFile,
+  compactEmpty = false,
   className,
 }: {
   chatId: string | null;
@@ -469,6 +660,8 @@ function ChatFilesSection({
   docs?: CanvasItem[];
   onOpenDoc?: (id: string) => void;
   onNewFile?: () => void;
+  /** Keep empty state compact when embedded above Workspace files. */
+  compactEmpty?: boolean;
   /** Bump to refetch (e.g. when a message send completes). */
   refreshKey?: number;
   className?: string;
@@ -540,6 +733,7 @@ function ChatFilesSection({
       docs={docs}
       onOpenDoc={onOpenDoc}
       onNewFile={onNewFile}
+      compactEmpty={compactEmpty}
       className={className}
     />
   );

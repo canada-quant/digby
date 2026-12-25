@@ -29,6 +29,7 @@
  */
 
 import { fleetNoticeBlockFor } from '../platform/fleet-notice';
+import { shouldSkipUserSpaceProjectState } from '../platform/user-space-policy';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { trackBackground } from '../../../utils/background-tasks';
@@ -838,7 +839,39 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
   // CLI) never provisions a server worktree — it runs only from the CLI that
   // started this run, while connected (client-workspace.ts clientWorkspaceGate);
   // its ctx.worktree is a server scratch dir that never holds the user's files.
-  const clientGate = await clientWorkspaceGate(session, claimed.input);
+  // Phase 4 defense-in-depth posture gate: fail closed BEFORE provisioning
+  // worktrees, mounting credentials, or invoking seats if a workspace chat
+  // carries a conflicting Ghost / Channel / Public-Share posture OR if posture
+  // verification itself errors operationally.
+  let postureNotRunnable: string | null = null;
+  if (typeof (prisma as any)?.crossModelChat?.findUnique === 'function') {
+    try {
+      const [chatPosture, { hasActiveShareLinkForChat }, { assertCanStartWorkspaceRun }] = await Promise.all([
+        Promise.resolve(
+          prisma.crossModelChat.findUnique({ where: { id }, select: { ghostMode: true, namedAgentId: true } }),
+        ),
+        import('../platform/chat-posture-lock'),
+        import('../platform/chat-settings-policy'),
+      ]);
+      const activePublicLink = await hasActiveShareLinkForChat(id, prisma, { strict: true });
+      const postureCheck = assertCanStartWorkspaceRun({
+        ghostMode: chatPosture?.ghostMode === true,
+        namedAgentBound: Boolean(chatPosture?.namedAgentId),
+        activePublicLink,
+      });
+      if (!postureCheck.ok) {
+        postureNotRunnable = postureCheck.message;
+        logger.warn(`run-executor: blocking coding run ${claimed.id.slice(0, 8)} on chat ${id.slice(0, 8)} (${postureCheck.reason})`);
+      }
+    } catch (err: any) {
+      postureNotRunnable = 'Workspace run paused: could not verify chat privacy posture. Please retry.';
+      logger.warn(`run-executor: fail-closed posture check error on chat ${id.slice(0, 8)}: ${err?.message ?? err}`);
+    }
+  }
+
+  const clientGate = postureNotRunnable
+    ? { kind: 'refuse' as const, message: postureNotRunnable }
+    : await clientWorkspaceGate(session, claimed.input);
   if (clientGate.kind === 'client') session.worktreePath = await ensureClientScratchDir(id);
   const { error: notRunnable, reprovisioned: worktreeReprovisioned } = clientGate.kind === 'none'
     ? await ensureRunnable(session, userId, claimed.checkpoint?.worktree ?? null)
@@ -3527,6 +3560,13 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
           // keeps it (its Dig-deeper turns run the chat agent, which reads it).
           const bornCoding = !!session.chatCreatedAt
             && Math.abs(new Date(session.createdAt).getTime() - new Date(session.chatCreatedAt).getTime()) < 60_000;
+          // Phase 3: never extract project state into the hidden User Space
+          // project from coding sessions (mirrors plain-chat User Space isolation).
+          const skipUserSpaceProjectState = session.projectId && typeof (prisma as any)?.crossModelProject?.findUnique === 'function'
+            ? await prisma.crossModelProject.findUnique({ where: { id: session.projectId }, select: { isUserSpace: true } })
+                .then((p) => shouldSkipUserSpaceProjectState(p))
+                .catch(() => false)
+            : false;
           const pipelineInput: UpdateContextInput = {
             userId,
             projectId: session.projectId,
@@ -3535,6 +3575,7 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
             synthesis: acceptedFinal,
             machineRun: !humanTyped,
             ...(humanTyped && bornCoding ? { skipThreadState: true } : {}),
+            ...(skipUserSpaceProjectState ? { skipProjectState: true } : {}),
           };
           void trackBackground(import('../langgraph/memory.graph')
             .then(({ updateContextAsync }) => updateContextAsync(pipelineInput))

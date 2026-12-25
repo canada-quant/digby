@@ -102,6 +102,8 @@ export function chatFileToolsFor(chatId: string, deps?: ChatFileToolDeps): Extra
             type: 'object',
             properties: {
               fileId: { type: 'string', description: 'The file id from list_chat_files.' },
+              archivePath: { type: 'string', description: 'Optional relative path inside an uploaded folder/ZIP archive.' },
+              search: { type: 'string', description: 'Optional case-insensitive text search across files inside an uploaded folder/ZIP archive.' },
               offset: { type: 'number', description: '0-based character offset (default 0).' },
             },
             required: ['fileId'],
@@ -120,10 +122,42 @@ export function chatFileToolsFor(chatId: string, deps?: ChatFileToolDeps): Extra
         const row = await d.readFile(chatId, fileId);
         if (!row) return `No file with id ${fileId} is attached in this conversation. Call list_chat_files to see the files.`;
         const mime = row.mimeType || 'application/octet-stream';
+        const essence = mime.split(';')[0].trim().toLowerCase();
+        const safeName = row.filename;
         if (mime.toLowerCase().startsWith('image/') || mime.toLowerCase().startsWith('audio/') || mime.toLowerCase().startsWith('video/')) {
           return `${row.filename} is ${mime.split('/')[0] === 'image' ? 'an image' : 'a media file'} (${mime}); it cannot be read as text. Images were shown to the assistant with the message that attached them.`;
         }
         const buffer = Buffer.from(row.data as Uint8Array);
+        if (essence === 'application/zip' || safeName.toLowerCase().endsWith('.zip')) {
+          const { listCleanArchiveEntries, readCleanArchiveEntry, searchCleanArchive } = await import('../archive-upload.service');
+          const archivePath = typeof args?.archivePath === 'string' ? args.archivePath.trim() : '';
+          const searchQuery = typeof args?.search === 'string' ? args.search.trim() : '';
+          if (searchQuery) {
+            const found = searchCleanArchive(buffer, searchQuery, 40);
+            if (!found.hits.length) return `${safeName}: no matches for ${JSON.stringify(searchQuery)} across ${found.filesScanned} text file(s).`;
+            return `${safeName} search ${JSON.stringify(searchQuery)} (${found.hits.length} hit(s)${found.truncated ? ', truncated' : ''}):\n`
+              + found.hits.map((h) => `- ${JSON.stringify(h.path)}:${h.line}: ${h.snippet}`).join('\n');
+          }
+          if (archivePath) {
+            const entry = readCleanArchiveEntry(buffer, archivePath);
+            if (!entry.ok) return `${safeName}: ${entry.error}`;
+            if (!entry.isText) return `${safeName} → ${JSON.stringify(entry.path)} is a binary file (${fmtSize(entry.bytes.length)}).`;
+            const entryText = entry.bytes.toString('utf8').replace(/\0/g, '');
+            const total = entryText.length;
+            if (offset >= total && total > 0) return `${safeName} → ${JSON.stringify(entry.path)}: offset ${offset} is past the end (${total} characters).`;
+            let end = Math.min(total, offset + CHAT_FILE_READ_MAX);
+            if (end < total && end > offset) {
+              const lastCode = entryText.charCodeAt(end - 1);
+              if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+            }
+            const slice = entryText.slice(offset, end);
+            const more = end < total ? `\n\n[… ${total - end} more characters — call read_chat_file with offset ${end} to continue]` : '';
+            return `${safeName} → ${JSON.stringify(entry.path)} (characters ${offset}–${end} of ${total}):\n\n${slice}${more}`;
+          }
+          const listing = listCleanArchiveEntries(buffer, safeName);
+          return `${safeName} (${listing.fileCount} files, ${fmtSize(listing.totalBytes)} — pass archivePath or search to inspect):\n`
+            + listing.entries.slice(0, 150).map((e) => `- ${JSON.stringify(e.path)} (${fmtSize(e.size)}${e.isText ? '' : ', binary'})`).join('\n');
+        }
         let text: string | null = null;
         if (isTextLike(mime)) text = buffer.toString('utf8');
         else text = await d.extractText(buffer, row.filename, mime).catch(() => null);

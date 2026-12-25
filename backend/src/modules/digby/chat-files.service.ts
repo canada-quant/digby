@@ -30,8 +30,9 @@ import logger from '../../utils/logger';
 import type { Attachment } from './upload.controller';
 import { sniffMime, sniffAudioMime } from './coding/chat-images';
 
-/** Above this many DECODED bytes a file is not persisted (logged + skipped). */
-export const CHAT_FILE_MAX_BYTES = 25 * 1024 * 1024; // 25 MB
+/** Above this many DECODED bytes a file is not persisted (logged + skipped).
+ *  32 MiB unified cap across plain and coding uploads (Phase 1 consolidation). */
+export const CHAT_FILE_MAX_BYTES = 32 * 1024 * 1024; // 32 MB
 
 export interface LoadedUpload {
   /** The staged upload id (Redis cm:upload:<id> key suffix). */

@@ -7,7 +7,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { LoadErrorState } from '@/components/ui/load-error-state';
 import { toast } from 'sonner';
-import { Paperclip, PanelRight, ArrowUp, ChevronDown, Mic, MicOff, Loader2 } from 'lucide-react';
+import { Paperclip, FolderUp, PanelRight, ArrowUp, ChevronDown, Mic, MicOff, Loader2 } from 'lucide-react';
 import { fleetApi, type FleetSupervisor, type FleetThreadMessage, type FleetThreadPage } from '@/lib/api/fleet';
 import type { MessagePart } from '@/lib/api/coding';
 import { ensureFreshAuthCookie } from '@/lib/api-client';
@@ -18,7 +18,15 @@ import { AssistantParts } from '../components/code-transcript';
 import ChatComposer, { COMPOSER_TOOL_BTN } from '../components/ChatComposer';
 import type { ChatComposerHandle } from '../components/ChatComposerTextarea';
 import { useVoiceComposer } from '../components/use-voice-composer';
-import { AttachmentChips, AttachmentNotice, uploadChatFiles, type AttachmentInfo, type AttachmentRejection } from '../components/attachments';
+import {
+  AttachmentChips,
+  AttachmentNotice,
+  uploadChatFiles,
+  resolveDroppedFilesAndFolders,
+  resolvePickedFolderInput,
+  type AttachmentInfo,
+  type AttachmentRejection,
+} from '../components/attachments';
 import { CodeTranscriptMarkdown } from '../components/code-transcript';
 import type { PlainMessageMeta } from '@/lib/api/coding';
 import { TranscriptAttachmentChips } from '@/components/ui/custom/prompt/transcript-attachment-chips';
@@ -133,6 +141,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
   const attachBusyRef = useRef(0);
   const [attachBusy, setAttachBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
   // Overview panel (collapsible; defaults open on wide screens — decided in
@@ -1419,7 +1428,8 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             onDrop: (e) => {
               e.preventDefault(); e.stopPropagation();
               setDragOver(false);
-              if (e.dataTransfer.files.length) void attachFiles(Array.from(e.dataTransfer.files));
+              const dropPromise = resolveDroppedFilesAndFolders(e.dataTransfer, (r) => setAttachmentRejections((prev) => [...prev, ...r]));
+              void dropPromise.then((files) => { if (files.length) void attachFiles(files); });
             },
           }}
           topContent={attachments.length > 0 || attachmentRejections.length > 0 ? (
@@ -1445,7 +1455,7 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
               {charCount > MAX_SUPERVISOR_MESSAGE_CHARS ? ' — too long to send' : ''}
             </p>
           ) : undefined}
-          leftActions={(
+          leftActions={(<>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -1459,7 +1469,19 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             >
               {uploading ? <Spinner className="size-4" /> : <Paperclip className="size-4" />}
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => folderInputRef.current?.click()}
+              className={cn(
+                'size-8 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 flex items-center justify-center rounded-full transition-colors touch-manipulation',
+                'text-muted-foreground hover:text-foreground hover:bg-muted',
+              )}
+              title="Attach folder"
+              aria-label="Attach folder"
+            >
+              <FolderUp className="size-4" />
+            </button>
+          </>)}
           rightActions={(<>
             {/* Mic — voice input (3dcb5b99): same shared hook + pattern as the
                 main chat (page.tsx) and coding sessions (CodeSessionView).
@@ -1491,23 +1513,42 @@ export function SupervisorChatTab({ onGoLogs, focusMessageId }: { onGoLogs: () =
             /* Visually-hidden (NOT display:none — iOS Safari/PWA is flaky
                clicking display:none inputs); 1px + opacity-0 keeps the gesture
                chain solid and invisible (page.tsx's pattern). */
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              aria-hidden="true"
-              tabIndex={-1}
-              className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
-              accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.accdb,.mdb,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/msaccess,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
-              onChange={(e) => {
-                const input = e.target;
-                const files = input.files?.length ? Array.from(input.files) : [];
-                if (!files.length) return;
-                // Clear AFTER the bytes are read — clearing input.value mid-read
-                // can invalidate File references in Chrome (page.tsx's lesson).
-                void attachFiles(files).finally(() => { input.value = ''; });
-              }}
-            />
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                aria-hidden="true"
+                tabIndex={-1}
+                className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,.pdf,.docx,.xlsx,.pptx,.accdb,.mdb,.zip,.txt,.csv,.json,.xml,.md,.markdown,.log,.out,.diff,.patch,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/msaccess,application/zip,text/plain,text/csv,text/markdown,application/json,text/xml,application/xml"
+                onChange={(e) => {
+                  const input = e.target;
+                  const files = input.files?.length ? Array.from(input.files) : [];
+                  if (!files.length) return;
+                  // Clear AFTER the bytes are read — clearing input.value mid-read
+                  // can invalidate File references in Chrome (page.tsx's lesson).
+                  void attachFiles(files).finally(() => { input.value = ''; });
+                }}
+              />
+              <input
+                ref={folderInputRef}
+                type="file"
+                multiple
+                {...({ webkitdirectory: '' } as Record<string, string>)}
+                aria-hidden="true"
+                tabIndex={-1}
+                className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                onChange={(e) => {
+                  const input = e.target;
+                  const picked = input.files?.length ? Array.from(input.files) : [];
+                  if (!picked.length) return;
+                  void resolvePickedFolderInput(picked, (r) => setAttachmentRejections((prev) => [...prev, ...r]))
+                    .then((packed) => { if (packed.length) return attachFiles(packed); })
+                    .finally(() => { input.value = ''; });
+                }}
+              />
+            </>
           )}
         />
       </div>

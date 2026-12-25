@@ -51,7 +51,7 @@ const NEXT_STATUS: Record<TodoStatus, TodoStatus> = {
 };
 
 function ProviderBadge({ provider }: { provider: string }) {
-  const label = provider === 'github' ? 'GitHub' : provider === 'blank' ? 'Blank' : provider === 'git' ? 'Git URL' : provider;
+  const label = provider === 'github' ? 'GitHub' : provider === 'local' || provider === 'blank' ? 'Workspace' : provider === 'git' ? 'Git URL' : provider;
   return <span className="text-[12px] border border-border rounded px-1.5 py-0.5 text-ink-3">{label}</span>;
 }
 

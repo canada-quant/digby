@@ -68,6 +68,7 @@ export const getChatSchema = z.object({
   query: z.object({
     messageLimit: z.coerce.number().int().min(1).max(CHAT_TRANSCRIPT_PAGE_MAX).optional(),
     messagesBefore: uuidString('Invalid before cursor').optional(),
+    include: z.enum(['settingsPolicy']).optional(),
   }),
 });
 
