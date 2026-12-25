@@ -68,6 +68,9 @@ export function buildChatUploadsBlock(rows: ChatUploadBrief[]): string {
     if (isInlineEmbeddableAudio(r.mimeType)) {
       return `- ${r.filename} (${meta}) — play inline: [${r.filename}](/api/digby/files/${r.id}/inline)`;
     }
+    if ((r.mimeType || '').toLowerCase().split(';', 1)[0].trim() === 'application/zip' || r.filename.toLowerCase().endsWith('.zip')) {
+      return `- ${r.filename} (uploaded folder/archive · ${size || 'zip'}, fileId: ${r.id}) — inspect files with read_document (fileId + archivePath/search) or run_python; download: [${r.filename}](/api/digby/files/${r.id}/download)`;
+    }
     return `- ${r.filename} (${meta}) — link: [${r.filename}](/api/digby/files/${r.id}/download)`;
   });
   const overflow = rows.length - listed.length;

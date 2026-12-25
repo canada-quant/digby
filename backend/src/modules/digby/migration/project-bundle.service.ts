@@ -21,6 +21,7 @@
 
 import { randomUUID } from 'crypto';
 import prisma from '../../../config/database';
+import { userSpaceBundleWarning } from '../platform/user-space-policy';
 import {
   BUNDLE_TABLES,
   DENYLIST_REASONS,
@@ -239,11 +240,9 @@ export async function exportProjectBundle(
     );
   }
   const projectSection = tables.project;
-  if (projectSection?.rows?.[0] && (projectSection.rows[0] as { isUserSpace?: boolean }).isUserSpace) {
-    warnings.push(
-      'This is a USER-SPACE project. The flag is intentionally NOT carried: the destination allows one ' +
-        'user-space project per owner, so importing it would collide.',
-    );
+  const userSpaceWarn = userSpaceBundleWarning(projectSection?.rows?.[0] as { isUserSpace?: boolean } | undefined);
+  if (userSpaceWarn) {
+    warnings.push(userSpaceWarn);
   }
 
   const rowCountsByTable = Object.fromEntries(

@@ -33,6 +33,7 @@ import { Prisma } from '@prisma/client';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { utilityChat } from '../../../utils/utility-llm';
+import { isUserSpaceProject } from '../platform/user-space-policy';
 import { getSidebarHiddenFleetArtifacts } from './fleet.service';
 import { CRON_LEASE_MS } from '../cron.service';
 import { isHarnessErrorNote } from '../coding/harness-error-notes';
@@ -1889,7 +1890,7 @@ async function digestUser(userId: string, windowStart: Date, windowEnd: Date): P
   // The bucket key is translated BEFORE the hidden/unsupervised filters: the
   // space is deliberately supervised:false, so without the translation EVERY
   // auto-filed chat would silently drop out of the digest.
-  const userSpaceProjectIds = new Set(projects.filter((p) => p.isUserSpace).map((p) => p.id));
+  const userSpaceProjectIds = new Set(projects.filter((p) => isUserSpaceProject(p)).map((p) => p.id));
 
   // Bucket by projectId (null bucket = UNGROUPED), hidden artifacts excluded.
   const buckets = new Map<string | null, BucketChat[]>();

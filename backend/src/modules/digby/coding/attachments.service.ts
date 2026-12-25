@@ -25,11 +25,15 @@
  * Staging is best-effort: a failure must never block or fail the run.
  */
 
+import { constants as fsConstants } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 import logger from '../../../utils/logger';
 import { ChatImage } from './chat-images';
 import { SessionFilePayload } from './chat-files';
+import { listCleanArchiveEntries, readCleanArchiveEntry, ARCHIVE_MIME } from '../archive-upload.service';
+import { normalizeUploadRelPath, classifyUploadPath } from '../upload-path-policy';
 
 export interface StagedAttachment {
   /** Sanitized filename as written (index-prefixed, collision-free). */
@@ -47,6 +51,14 @@ export interface StagedAttachment {
    * the extract is auxiliary and never fails the staging).
    */
   extractRelPath?: string;
+  /**
+   * Phase 1 folder/archive upload: when a `.zip` folder was unpacked with
+   * preserved subdirectories under `.digby/session/attachments/<folderName>/`,
+   * lists the unpacked root directory and sample relative paths.
+   */
+  unpackedDirRelPath?: string;
+  unpackedFileCount?: number;
+  unpackedSamplePaths?: string[];
 }
 
 const ATTACHMENTS_REL = path.join('.digby', 'session', 'attachments');
@@ -88,12 +100,50 @@ function withCollisionSuffix(name: string, n: number): string {
 type SanitizeStrategy = (raw: string | undefined, mediaType: string, index: number) => string;
 
 /**
- * Shared staging core (images 32bdde10 / all files 7f546b03): write each
- * item's decoded bytes into `<worktree>/.digby/session/attachments/` and
- * return what landed. Existing files on disk are never overwritten (a steer
- * batch staged mid-run must not clobber the opening turn's files) — a `-n`
- * suffix is appended on collision. Throws on mkdir/write failure (callers
- * catch and degrade to an empty list — staging must not fail the run).
+ * Assert that no existing path component from `baseDir` down to `targetPath` is
+ * a symbolic link (Frontier Council H1.3: prevents a hostile worktree symlink
+ * inside `.digby/session/attachments` from redirecting host writes outside the
+ * session worktree).
+ */
+async function assertNoSymlinkInChain(baseDir: string, relSegments: string[]): Promise<void> {
+  const rootAbs = path.resolve(baseDir);
+  let cur = rootAbs;
+  for (const seg of relSegments) {
+    cur = path.join(cur, seg);
+    try {
+      const st = await fs.lstat(cur);
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refused symlink inside attachments path: ${cur}`);
+      }
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') continue;
+      throw err;
+    }
+  }
+}
+
+/** Write a brand-new file with O_NOFOLLOW | O_EXCL so a racing symlink cannot hijack host writes. */
+async function writeNewFileNoFollow(filePath: string, data: Buffer | string, mode = 0o644): Promise<void> {
+  const fh = await fs.open(
+    filePath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+    mode,
+  );
+  try {
+    await fh.writeFile(data);
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Shared staging core (images 32bdde10 / all files 7f546b03 / folder archives
+ * Phase 1): write each item's decoded bytes into
+ * `<worktree>/.digby/session/attachments/` and return what landed. Existing
+ * files on disk are never overwritten (a steer batch staged mid-run must not
+ * clobber the opening turn's files) — a `-n` suffix is appended on collision.
+ * Throws on mkdir/write failure (callers catch and degrade to an empty list —
+ * staging must not fail the run).
  */
 async function stageIntoAttachmentsDir(
   worktree: string,
@@ -101,16 +151,23 @@ async function stageIntoAttachmentsDir(
   sanitize: SanitizeStrategy,
 ): Promise<StagedAttachment[]> {
   if (!items.length) return [];
+  await assertNoSymlinkInChain(worktree, ['.digby', 'session', 'attachments']);
   const dir = path.join(worktree, ATTACHMENTS_REL);
-  await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(dir, { recursive: true, mode: 0o755 });
+  // Realpath invariant: verify the resolved attachments directory truly lives
+  // at `<realWorktree>/.digby/session/attachments` (defeats TOCTOU parent swap).
+  const [realWorktree, realDir] = await Promise.all([fs.realpath(worktree), fs.realpath(dir)]);
+  if (realDir !== path.join(realWorktree, ATTACHMENTS_REL)) {
+    throw new Error(`Refused attachments directory outside worktree: ${realDir}`);
+  }
   // Git-ignore the whole scratch dir (idempotent; '*' alone — the .gitignore
   // itself stays ignored too, matching plan.service, so it can never ride
   // along on a user's `git add -A`). GitHub-backed worktrees use the REPO's
   // .gitignore, which knows nothing about .digby/ — without this the staged
   // bytes pollute git status/diff.
-  const gi = path.join(worktree, '.digby', 'session', '.gitignore');
-  await fs.writeFile(gi, '*\n', { encoding: 'utf8', flag: 'wx' }).catch(() => {});
-  const existing = new Set(await fs.readdir(dir).catch(() => [] as string[]));
+  const gi = path.join(realWorktree, '.digby', 'session', '.gitignore');
+  await writeNewFileNoFollow(gi, '*\n', 0o644).catch(() => {});
+  const existing = new Set(await fs.readdir(realDir).catch(() => [] as string[]));
 
   const staged: StagedAttachment[] = [];
   for (let i = 0; i < items.length; i++) {
@@ -123,7 +180,7 @@ async function stageIntoAttachmentsDir(
     // rewrite. A same-name file with DIFFERENT content (a later steer batch)
     // gets a -n suffix so the earlier turn's file is never clobbered.
     if (existing.has(name)) {
-      const same = await fs.readFile(path.join(dir, name)).then(b => b.equals(buf)).catch(() => false);
+      const same = await fs.readFile(path.join(realDir, name)).then(b => b.equals(buf)).catch(() => false);
       if (same) {
         skipWrite = true;
       } else {
@@ -134,7 +191,8 @@ async function stageIntoAttachmentsDir(
     }
     existing.add(name);
     const target = path.join(dir, name);
-    if (!skipWrite) await fs.writeFile(target, buf);
+    const realTarget = path.join(realDir, name);
+    if (!skipWrite) await writeNewFileNoFollow(realTarget, buf, 0o644);
     // 7b5ee09b: an upload-time text extract stages as a `<name>.extracted.txt`
     // sibling keyed to the FINAL (collision-suffixed) staged name, so the
     // pairing is obvious (`01-report-2.pdf` → `01-report-2.pdf.extracted.txt`).
@@ -145,10 +203,93 @@ async function stageIntoAttachmentsDir(
     if (item.extractedText) {
       const extractName = `${name}.extracted.txt`;
       try {
-        await fs.writeFile(path.join(dir, extractName), item.extractedText, 'utf8');
+        if (!skipWrite || !existing.has(extractName)) {
+          await writeNewFileNoFollow(path.join(realDir, extractName), item.extractedText, 0o644);
+        }
         extractRelPath = path.join(ATTACHMENTS_REL, extractName);
       } catch (err: any) {
         logger.warn(`coding attachments: text-extract sibling write failed for ${name} (file still staged): ${err?.message}`);
+      }
+    }
+    // Phase 1 folder/archive upload: when a sanitized `.zip` arrives, ALSO
+    // unpack its validated directory tree preserving relative paths under
+    // `.digby/session/attachments/<folderName>/` via an exclusive temp dir +
+    // O_NOFOLLOW|O_EXCL writes + atomic rename (closes TOCTOU symlink races and
+    // never overwrites tracked repo files).
+    let unpackedDirRelPath: string | undefined;
+    let unpackedFileCount: number | undefined;
+    let unpackedSamplePaths: string[] | undefined;
+    const isZip =
+      item.mediaType.split(';')[0].trim().toLowerCase() === ARCHIVE_MIME ||
+      name.toLowerCase().endsWith('.zip');
+    if (isZip) {
+      try {
+        const listing = listCleanArchiveEntries(buf, item.name || name);
+        if (listing.entries.length > 0) {
+          let folderDirName = listing.rootName;
+          const samplesAll: string[] = [];
+          for (const entry of listing.entries) {
+            const norm = normalizeUploadRelPath(entry.path);
+            if (!norm.ok || classifyUploadPath(norm.segments, false).action !== 'allow') continue;
+            const stripped = norm.segments.length > 1 && norm.segments[0] === listing.rootName
+              ? norm.segments.slice(1)
+              : norm.segments;
+            if (stripped.length && samplesAll.length < 25) samplesAll.push(stripped.join('/'));
+          }
+
+          if (skipWrite && existing.has(folderDirName)) {
+            // Idempotent re-stage of the exact same zip: reuse existing unpacked folder.
+            const st = await fs.lstat(path.join(realDir, folderDirName)).catch(() => null);
+            if (st && st.isDirectory() && !st.isSymbolicLink()) {
+              unpackedDirRelPath = path.join(ATTACHMENTS_REL, folderDirName);
+              unpackedFileCount = listing.entries.length;
+              unpackedSamplePaths = samplesAll;
+            }
+          } else {
+            if (existing.has(folderDirName)) {
+              for (let n = 2; existing.has(folderDirName); n++) {
+                folderDirName = `${listing.rootName}-${n}`;
+              }
+            }
+            existing.add(folderDirName);
+            const tmpDirName = `.unpack-${randomUUID().slice(0, 8)}`;
+            const tmpAbs = path.join(realDir, tmpDirName);
+            const folderAbs = path.join(realDir, folderDirName);
+            await fs.mkdir(tmpAbs, { mode: 0o755 });
+            try {
+              let count = 0;
+              const samples: string[] = [];
+              for (const entry of listing.entries) {
+                const norm = normalizeUploadRelPath(entry.path);
+                if (!norm.ok || classifyUploadPath(norm.segments, false).action !== 'allow') continue;
+                const decoded = readCleanArchiveEntry(buf, norm.relPath);
+                if (!decoded.ok) continue;
+                const parts = norm.segments;
+                const stripped = parts.length > 1 && parts[0] === listing.rootName ? parts.slice(1) : parts;
+                if (!stripped.length) continue;
+                const dest = path.resolve(tmpAbs, ...stripped);
+                if (!dest.startsWith(tmpAbs + path.sep)) continue;
+                await fs.mkdir(path.dirname(dest), { recursive: true, mode: 0o755 });
+                await writeNewFileNoFollow(dest, decoded.bytes, 0o644);
+                count++;
+                if (samples.length < 25) samples.push(stripped.join('/'));
+              }
+              if (count > 0) {
+                await fs.rename(tmpAbs, folderAbs);
+                unpackedDirRelPath = path.join(ATTACHMENTS_REL, folderDirName);
+                unpackedFileCount = count;
+                unpackedSamplePaths = samples;
+              } else {
+                await fs.rm(tmpAbs, { recursive: true, force: true }).catch(() => {});
+              }
+            } catch (innerErr) {
+              await fs.rm(tmpAbs, { recursive: true, force: true }).catch(() => {});
+              throw innerErr;
+            }
+          }
+        }
+      } catch (err: any) {
+        logger.warn(`coding attachments: archive unpack skipped for ${name} (zip still staged): ${err?.message}`);
       }
     }
     staged.push({
@@ -158,6 +299,7 @@ async function stageIntoAttachmentsDir(
       mediaType: item.mediaType,
       bytes: buf.length,
       ...(extractRelPath ? { extractRelPath } : {}),
+      ...(unpackedDirRelPath ? { unpackedDirRelPath, unpackedFileCount, unpackedSamplePaths } : {}),
     });
   }
   return staged;
@@ -240,9 +382,19 @@ export function buildFilesNote(staged: StagedAttachment[]): string {
   if (!staged.length) return '';
   // 7b5ee09b: a staged text extract gets its own pointer line — the agent
   // reads the .txt with read_file instead of needing a PDF/Office parser.
-  const lines = staged.map(s =>
-    `- ${s.relPath} (${s.mediaType}, ${fmtBytes(s.bytes)})`
-    + (s.extractRelPath ? `\n  text extract saved to ${s.extractRelPath} — read it with read_file.` : ''));
+  // Phase 1: an unpacked folder/ZIP archive points directly at its preserved
+  // directory tree so the agent can list_dir / grep / read_file on it.
+  const lines = staged.map(s => {
+    if (s.unpackedDirRelPath && s.unpackedFileCount) {
+      const sample = (s.unpackedSamplePaths ?? []).map(p => `    - ${JSON.stringify(p)}`).join('\n');
+      const more = s.unpackedFileCount > (s.unpackedSamplePaths?.length ?? 0)
+        ? `\n    - …and ${s.unpackedFileCount - (s.unpackedSamplePaths?.length ?? 0)} more files (use list_dir / glob / grep on ${s.unpackedDirRelPath}/)`
+        : '';
+      return `- ${s.unpackedDirRelPath}/ (uploaded folder, ${s.unpackedFileCount} files, ${fmtBytes(s.bytes)} — raw archive at ${s.relPath}):\n${sample}${more}`;
+    }
+    return `- ${s.relPath} (${s.mediaType}, ${fmtBytes(s.bytes)})`
+      + (s.extractRelPath ? `\n  text extract saved to ${s.extractRelPath} — read it with read_file.` : '');
+  });
   return `\n\n[ATTACHED FILES — saved to the session filesystem]\n`
     + `The user attached ${staged.length} file${staged.length === 1 ? '' : 's'} to this message. The raw bytes are on disk (git-ignored scratch dir):\n`
     + lines.join('\n')

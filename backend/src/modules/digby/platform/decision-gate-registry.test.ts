@@ -80,7 +80,9 @@ describe('decision-gate registry — one typed source of truth for every purpose
     const s = decisionRegistryRow('supervisor_turn_noop');
     expect(s.bars.controlGated).toBe(true);
     expect(s.bars.minActBandPrecision).toBe(0.95);
-    expect(s.actCap).toBeNull();
+    expect(s.actCap?.since).toBe('2026-12-24');
+    expect(s.actCap?.active).toBe(true);
+    expect(s.retired?.active).toBe(true);
     expect(listDecisionRegistry().map(x => x.purpose)).toEqual(DECISION_PURPOSES.map(p => p.purpose));
   });
 

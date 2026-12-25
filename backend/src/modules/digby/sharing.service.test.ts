@@ -103,6 +103,14 @@ describe('createOrReactivateChatShareLink', () => {
     prismaMock.chatCodingState.findUnique.mockRejectedValueOnce(new Error('boom'));
     expect((await createOrReactivateChatShareLink({ chatId: 'chat-1', userId: OWNER })).ok).toBe(true);
   });
+
+  it('Phase 4: refuses a Ghost mode chat — ghost_chat (never creates or reactivates a public link)', async () => {
+    prismaMock.crossModelChat.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'chat-1' ? { id: 'chat-1', userId: OWNER, ghostMode: true } : null);
+    expect(await createOrReactivateChatShareLink({ chatId: 'chat-1', userId: OWNER })).toEqual({ ok: false, reason: 'ghost_chat' });
+    expect(prismaMock.chatShareLink.create).not.toHaveBeenCalled();
+    expect(prismaMock.chatShareLink.update).not.toHaveBeenCalled();
+  });
 });
 
 describe('revokeChatShareLink', () => {

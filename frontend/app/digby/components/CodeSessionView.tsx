@@ -96,8 +96,7 @@ import {
 import CanvasPanel, { CanvasItem } from './CanvasPanel';
 import ChatFilesSection from './ChatFilesSection';
 import FilesPane from './FilesPane';
-import CodingFilesTabs from './CodingFilesTabs';
-import { WORKTREE_CANVAS_PREFIX } from './WorktreeTree';
+import WorktreeTree, { WORKTREE_CANVAS_PREFIX } from './WorktreeTree';
 import { WorktreeOpenContext } from '@/lib/worktree-open-context';
 import SchedulesSection from './SchedulesSection';
 import { ResizeHandle } from '@/components/ui/custom/resize-handle';
@@ -109,7 +108,13 @@ import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
 import { AttachNoteButton } from './notes/AttachNoteButton';
 import { AttachedNotesBar } from './notes/AttachedNotesBar';
-import { AttachmentChips, uploadChatFiles, type AttachmentInfo } from './attachments';
+import {
+  AttachmentChips,
+  uploadChatFiles,
+  resolveDroppedFilesAndFolders,
+  resolvePickedFolderInput,
+  type AttachmentInfo,
+} from './attachments';
 import MachineWakeBlock from './MachineWakeBlock';
 import MachineTurnGroup from './MachineTurnGroup';
 import MachineBundle from './MachineBundle';
@@ -151,7 +156,7 @@ import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } 
 import { MinimalNoteLine } from './MinimalNoteLine';
 
 import {
-  Plus, Loader2, FolderGit2, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, HelpCircle, CalendarClock,
+  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, HelpCircle, CalendarClock,
   FileText, Mic, MicOff, Brain, Globe, ArrowUp, LayoutDashboard, Network,
 } from 'lucide-react';
 
@@ -211,8 +216,10 @@ const CODE_ATTACH_DOC_MIMES = new Set([
   'application/vnd.ms-excel',                                                 // XLS (legacy)
   // Microsoft Access databases — staged as binary documents.
   'application/msaccess', 'application/x-msaccess', 'application/vnd.ms-access',
+  // Folder / ZIP archives (Phase 1 unified uploads)
+  'application/zip', 'application/x-zip-compressed', 'multipart/x-zip',
 ]);
-const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'xls', 'accdb', 'mdb', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm']);
+const CODE_ATTACH_DOC_EXTS = new Set(['pdf', 'docx', 'xlsx', 'pptx', 'xls', 'accdb', 'mdb', 'zip', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'flac', 'webm']);
 
 /** The supervisor dashboard section (if any) leads the side panel. */
 function withLeadSection(lead: WorkspaceSection | null, rest: WorkspaceSection[]): WorkspaceSection[] {
@@ -475,8 +482,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // panel above: the fetched content becomes a transient readOnly CanvasItem
   // (id + title = `worktree:<path>`, so the canvas header shows the
   // worktree-relative path). Phase 1 has no diff view / no edit-in-place.
-  // Resolves true when a preview was opened (CodingFilesTabs hops back to the
-  // "Files" sub-tab to show it); 413/415/400/404 open an inline NOTICE canvas
+  // Resolves true when a preview was opened (FilesPane swaps to the canvas
+  // panel while hiding the unified Files tree in place to preserve cache); 413/415/400/404 open an inline NOTICE canvas
   // instead of failing — only a transient error toasts + returns false.
   const openWorktreeFile = useCallback(async (path: string): Promise<boolean> => {
     if (!chatId) return false;
@@ -773,6 +780,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     setGuestQueueState(items);
   }, []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   // Gate violations toast PER GESTURE (2026-08-19) — the earlier one-shot-per-
   // mount guard made every second attempt a silent no-op, which read exactly
   // like the dead paperclip it was meant to fix.
@@ -832,23 +840,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       if (f.type.startsWith('image/')) { images.push(f); continue; }
       const ext = (f.name.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
       if (CODE_ATTACH_DOC_MIMES.has(f.type) || CODE_ATTACH_DOC_EXTS.has(ext)) { docs.push(f); continue; }
+      // Phase 1 consolidation: text/code files route through the SAME shared
+      // upload pipeline as plain chats (staged as real files in the worktree,
+      // no 200 KB inline-textarea ceiling or draft clutter).
       const isText = f.type.startsWith('text/') || f.type === 'application/json' || f.type.endsWith('+json')
         || f.type === 'application/xml' || f.type.endsWith('+xml') || CODE_ATTACH_TEXT_EXTS.has(ext);
-      if (!isText) { rejected.push(f.name); continue; }
-      if (f.size > CODE_ATTACH_MAX_INLINE_BYTES) {
-        toast.error(`"${f.name}" is over 200 KB — too large to attach inline.`);
-        continue;
-      }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const text = String(reader.result || '');
-        const cur = composerRef.current?.getValue() ?? '';
-        const block = `${cur.trim() ? '\n\n' : ''}--- ${f.name} ---\n\`\`\`\n${text}\n\`\`\`\n`;
-        composerRef.current?.setValue(cur + block);
-        composerRef.current?.focus();
-      };
-      reader.onerror = () => toast.error(`Couldn't read "${f.name}" — try again.`);
-      reader.readAsText(f);
+      if (isText) { docs.push(f); continue; }
+      rejected.push(f.name);
     }
     if (docs.length) {
       // Stage through the shared upload flow (attachments.tsx) — per-file
@@ -874,9 +872,22 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     }
     if (rejected.length) {
       const names = rejected.slice(0, 3).join(', ') + (rejected.length > 3 ? ` +${rejected.length - 3} more` : '');
-      toast.info(`Can't attach ${names} — images, audio, text/code files, and PDF/DOCX/XLSX documents work in a coding session.`);
+      toast.info(`Can't attach ${names} — images, audio, text/code files, folders/ZIP archives, and PDF/DOCX/XLSX documents work in a coding session.`);
     }
-  }, [activeSession?.model, addImageFiles]);
+  }, [activeSession?.model, addImageFiles, beginAttachIo, endAttachIo]);
+
+  const handlePickedFolder = useCallback((fileList: FileList | null) => {
+    if (!fileList?.length) return;
+    const picked = Array.from(fileList);
+    beginAttachIo();
+    void resolvePickedFolderInput(picked)
+      .then((packed) => {
+        if (!packed.length) return;
+        if (plainRef.current) plainRef.current.onAttachFiles?.(packed);
+        else handleIncomingFiles(packed);
+      })
+      .finally(endAttachIo);
+  }, [beginAttachIo, endAttachIo, handleIncomingFiles]);
   // Resizable workspace panel (md+ only; drawer keeps its width on
   // mobile) — the SHARED rail controller (lib/use-resizable.ts, owner UI pass
   // 2026-09-07): drag clamps 280–720, double-click resets to 320, width
@@ -5128,11 +5139,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               onDrop: e => {
                 e.preventDefault(); e.stopPropagation();
                 setDragOver(false);
-                if (!e.dataTransfer.files.length) return;
-                // Plain mode routes drops to the page's upload flow (P2
-                // increment 2); coding keeps the image/inline router.
-                if (plainRef.current) plainRef.current.onAttachFiles?.(Array.from(e.dataTransfer.files));
-                else handleIncomingFiles(e.dataTransfer.files);
+                // Synchronously snapshot directory entries before the drop event expires.
+                const dropPromise = resolveDroppedFilesAndFolders(e.dataTransfer);
+                beginAttachIo();
+                void dropPromise
+                  .then((files) => {
+                    if (!files.length) return;
+                    if (plainRef.current) plainRef.current.onAttachFiles?.(files);
+                    else handleIncomingFiles(files);
+                  })
+                  .finally(endAttachIo);
               },
             }}
             topContent={plain ? (
@@ -5183,6 +5199,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 aria-label={tComposer('attachFiles')}>
                 <Plus className="size-[17px]" strokeWidth={1.75} />
               </button>
+              <button type="button"
+                onClick={() => folderInputRef.current?.click()}
+                className={COMPOSER_TOOL_BTN}
+                title={tComposer('addFolder')}
+                aria-label={tComposer('attachFolder')}>
+                <FolderUp className="size-[16px]" strokeWidth={1.75} />
+              </button>
               {/* Ghost mode (2026-10-22) — the ONE ghost toggle beside the
                   composer (integ/ghost-composer: #1897's signed-in toggle and
                   the feat/ghost-composer-toggle branch merged into this one
@@ -5223,16 +5246,30 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               )}
             </>)}
             hiddenFileInput={plain ? (
-              <input ref={fileInputRef} type="file" multiple
-                aria-hidden="true" tabIndex={-1}
-                className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
-                onChange={e => { if (e.target.files?.length) plainRef.current?.onAttachFiles?.(Array.from(e.target.files)); e.target.value = ''; }} />
+              <>
+                <input ref={fileInputRef} type="file" multiple
+                  aria-hidden="true" tabIndex={-1}
+                  className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                  onChange={e => { if (e.target.files?.length) plainRef.current?.onAttachFiles?.(Array.from(e.target.files)); e.target.value = ''; }} />
+                <input ref={folderInputRef} type="file" multiple
+                  {...({ webkitdirectory: '' } as Record<string, string>)}
+                  aria-hidden="true" tabIndex={-1}
+                  className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                  onChange={e => { handlePickedFolder(e.target.files); e.target.value = ''; }} />
+              </>
             ) : (
-              <input ref={fileInputRef} type="file" multiple
-                aria-hidden="true" tabIndex={-1}
-                accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,text/*,.json,.md,.markdown,.csv,.xml,.yaml,.yml,.log,.out,.diff,.patch,.ts,.tsx,.js,.jsx,.py,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.kt,.sh,.sql,.html,.css,.scss,.toml,.ini,.cfg,.vue,.svelte,.pdf,.docx,.xlsx,.pptx,.xls,.accdb,.mdb,application/pdf,application/msaccess"
-                className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
-                onChange={e => { if (e.target.files?.length) handleIncomingFiles(Array.from(e.target.files)); e.target.value = ''; }} />
+              <>
+                <input ref={fileInputRef} type="file" multiple
+                  aria-hidden="true" tabIndex={-1}
+                  accept="image/*,audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac,text/*,.json,.md,.markdown,.csv,.xml,.yaml,.yml,.log,.out,.diff,.patch,.ts,.tsx,.js,.jsx,.py,.java,.go,.rs,.c,.h,.cpp,.hpp,.cs,.rb,.php,.swift,.kt,.sh,.sql,.html,.css,.scss,.toml,.ini,.cfg,.vue,.svelte,.pdf,.docx,.xlsx,.pptx,.xls,.accdb,.mdb,.zip,application/pdf,application/msaccess,application/zip"
+                  className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                  onChange={e => { if (e.target.files?.length) handleIncomingFiles(Array.from(e.target.files)); e.target.value = ''; }} />
+                <input ref={folderInputRef} type="file" multiple
+                  {...({ webkitdirectory: '' } as Record<string, string>)}
+                  aria-hidden="true" tabIndex={-1}
+                  className="pointer-events-none absolute h-px w-px overflow-hidden opacity-0"
+                  onChange={e => { handlePickedFolder(e.target.files); e.target.value = ''; }} />
+              </>
             )}
             // The ONE status line under the pill (owner 2026-09-17). The input
             // is never disabled by status: a send to a running session
@@ -5378,31 +5415,34 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               onSaveGoal={saveGoal}
             />
           ) };
-            // Files (59a4454e): the session chat's canvases as a file browser —
-            // same panel component the chat surface uses, fed per-chat.
-            // 999e3dbe (Phase 1): CodingFilesTabs splits the section into two
-            // labeled sub-tabs — "Files" (the unchanged uploads+canvases pane)
-            // and "Worktree" (the session's on-disk worktree as a lazy
-            // read-only tree; a file click opens it in the canvas panel via
-            // openWorktreeFile). Plain chats keep the page-built single-pane
-            // Files section (no tab strip).
+            // Files (Phase 3 consolidation): ONE unified Files pane for every chat —
+            // uploads, uploaded folder trees, generated files, and canvases sit in
+            // one scroll container above a collapsible "Workspace files" tree (no
+            // nested Files | Worktree sub-tab bar). FilesPane hides files-part via
+            // CSS while a document/worktree preview is open, preserving tree cache
+            // and expansion state automatically.
               case 'files': return { id: sid, label: WORKSPACE_SECTION_LABELS[sid], icon: <FileText className="size-3.5" />, node: (
-              <CodingFilesTabs
-                chatId={chatId}
-                onOpenWorktreeFile={openWorktreeFile}
-                activeWorktreePath={activeFileId && activeFileId.startsWith(WORKTREE_CANVAS_PREFIX) ? activeFileId.slice(WORKTREE_CANVAS_PREFIX.length) : null}
-                filesNode={(
               <FilesPane
                 docOpen={!!activeFileId}
                 docKey={activeFileId}
                 filesNode={(
-                  <ChatFilesSection
-                    chatId={chatId}
-                    refreshKey={filesRefreshKey}
-                    docs={chatFiles}
-                    onOpenDoc={setActiveFileId}
-                    onNewFile={createChatFile}
-                  />
+                  <div className="flex flex-col h-full min-h-0 overflow-y-auto" data-unified-files-pane>
+                    <ChatFilesSection
+                      chatId={chatId}
+                      refreshKey={filesRefreshKey}
+                      docs={chatFiles}
+                      onOpenDoc={setActiveFileId}
+                      onNewFile={createChatFile}
+                      compactEmpty
+                      className="shrink-0"
+                    />
+                    <WorktreeTree
+                      chatId={chatId}
+                      activePath={activeFileId && activeFileId.startsWith(WORKTREE_CANVAS_PREFIX) ? activeFileId.slice(WORKTREE_CANVAS_PREFIX.length) : null}
+                      onOpenFile={p => void openWorktreeFile(p)}
+                      embedded
+                    />
+                  </div>
                 )}
                 docNode={(
                   <CanvasPanel
@@ -5417,8 +5457,6 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     onCreateCanvas={createChatFile}
                     onDownloadReadOnly={downloadWorktreeCanvas}
                   />
-                )}
-              />
                 )}
               />
             ) };

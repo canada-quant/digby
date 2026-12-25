@@ -27,7 +27,7 @@ describe('E13 — registry lifecycle decisions', () => {
     const withLifecycle = Object.entries(DECISION_ROLE_REGISTRY).filter(([, s]) => s.lifecycle).map(([p]) => p).sort();
     // task-aware pick (2026-10-20): task_kind stays shadow (never retired — the ask must keep running) and names its next step.
     expect(DECISION_ROLE_REGISTRY.task_kind.lifecycle).toMatchObject({ decision: 'shadow', bar: expect.stringMatching(/label writer/), why: expect.stringMatching(/never retired/) });
-    expect(withLifecycle).toEqual(['checker_route', 'drafts_agree', 'self_audit', 'task_kind', 'tool_intent', 'wake_effort']);
+    expect(withLifecycle).toEqual(['checker_route', 'drafts_agree', 'self_audit', 'supervisor_turn_noop', 'task_kind', 'tool_intent', 'wake_effort']);
     for (const [, s] of Object.entries(DECISION_ROLE_REGISTRY)) {
       if (!s.lifecycle) continue;
       expect(['retire', 'shadow_review', 'shadow']).toContain(s.lifecycle.decision);
@@ -43,7 +43,7 @@ describe('E13 — registry lifecycle decisions', () => {
     process.env.DECISION_GATE_TOOL_INTENT_RETIRE_LIFTED = '1';
     expect(decisionRegistryRow('tool_intent').retired?.active).toBe(false);
     expect(decisionRegistryRow('wake_triage').retired).toBeNull();
-    expect(listDecisionRegistry().filter(x => x.retired).map(x => x.purpose).sort()).toEqual(['checker_route', 'drafts_agree', 'tool_intent']);
+    expect(listDecisionRegistry().filter(x => x.retired).map(x => x.purpose).sort()).toEqual(['checker_route', 'drafts_agree', 'supervisor_turn_noop', 'tool_intent']);
   });
 });
 

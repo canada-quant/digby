@@ -214,6 +214,20 @@ class CodingController {
     const { id } = req.params;
     const project = await getCodingProjectForUser(id, userId);
     if (!project) return res.status(404).json({ error: 'Project not found' });
+    // Phase 4 shim parity with platform.service.deleteProject: never delete
+    // the platform's own framework project or the hidden User Space via legacy /coding/projects/:id.
+    const rawProject = typeof (prisma as any)?.crossModelProject?.findUnique === 'function'
+      ? await Promise.resolve(
+          prisma.crossModelProject.findUnique({ where: { id }, select: { isUserSpace: true, repoUrl: true } }),
+        ).catch(() => null)
+      : null;
+    if (rawProject?.isUserSpace) {
+      return res.status(400).json({ error: 'The personal Workspace folder cannot be deleted' });
+    }
+    const { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage } = await import('../platform/framework-project');
+    if (rawProject && isFrameworkProjectRow(rawProject, instanceOwnRepoSlugSoft())) {
+      return res.status(403).json({ error: frameworkGuardMessage('delete') });
+    }
     // Best-effort cleanup for every coding chat: stop its container + background
     // processes, then remove the worktree. (Retrieval chunks cascade via delete.)
     const states = await prisma.chatCodingState.findMany({ where: { projectId: id }, select: { id: true } });

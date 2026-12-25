@@ -663,9 +663,8 @@ export class CrossModelChatHandlers {
     try {
       const userId = req.user!.id;
       const { id } = req.params as GetChatParams;
-      // Opt-in transcript paging (validated + coerced by getChatSchema; the
-      // validate middleware writes parsed values back onto req.query).
-      const { messageLimit, messagesBefore } = req.query as unknown as GetChatQuery;
+      // Opt-in transcript paging & Phase 4 settingsPolicy projection
+      const { messageLimit, messagesBefore, include } = req.query as unknown as GetChatQuery;
 
       const chat = await digbyService.getChatById(id, userId, 'read', {
         messageLimit: messageLimit ?? CHAT_TRANSCRIPT_PAGE_DEFAULT,
@@ -682,9 +681,22 @@ export class CrossModelChatHandlers {
       // CHAT-11: the chat's assistant (header chip + empty-chat starters) — only
       // while the caller may still see it; otherwise the chat reads as normal.
       const assistantId = (chat as { assistantId?: string | null }).assistantId ?? null;
-      const assistant = assistantId
-        ? await import('./assistants/assistant-runtime').then((m) => m.chatAssistantSummary(assistantId, userId)).catch(() => null)
-        : null;
+      const [assistant, settingsPolicy] = await Promise.all([
+        assistantId
+          ? import('./assistants/assistant-runtime').then((m) => m.chatAssistantSummary(assistantId, userId)).catch(() => null)
+          : Promise.resolve(null),
+        include === 'settingsPolicy'
+          ? import('./platform/chat-posture-lock')
+              .then((m) =>
+                m.loadEffectiveChatSettingsPolicy(
+                  chat as any,
+                  { userId, isChild: (req.user as any)?.isChild === true },
+                  { hasWorkspaceState: cap?.hasWorkspaceState ?? false, codeCapable: cap?.codeCapable ?? false },
+                ),
+              )
+              .catch(() => null)
+          : Promise.resolve(undefined),
+      ]);
 
       res.json({
         success: true,
@@ -693,6 +705,7 @@ export class CrossModelChatHandlers {
           assistant,
           codeCapable: cap?.codeCapable ?? false,
           hasWorkspaceState: cap?.hasWorkspaceState ?? false,
+          ...(settingsPolicy !== undefined && settingsPolicy !== null ? { settingsPolicy } : {}),
         },
       });
     } catch (error) {
