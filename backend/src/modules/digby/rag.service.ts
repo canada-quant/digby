@@ -22,6 +22,7 @@ import { randomUUID } from 'crypto';
 import { RecursiveCharacterTextSplitter } from '@langchain/textsplitters';
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
+import { excludeUserSpaceWhere } from './platform/user-space-policy';
 import { logExternal } from '../../utils/log-level';
 import { utilityChat } from '../../utils/utility-llm';
 import { stripNulBytes, stripPgUnsafe, pgSafeDeep } from './memory/text-utils';
@@ -1349,7 +1350,7 @@ export async function retrieveChunks(
       const owned = await prisma.crossModelProject.findMany({
         // Archived folders and hidden User Space leave the blended cross-project arm
         // (search-defaults rule; their docs stay retrievable in-scope when chatting inside them).
-        where: { userId, archivedAt: null, isUserSpace: false },
+        where: { userId, archivedAt: null, ...excludeUserSpaceWhere() },
         select: { id: true, name: true },
       });
       for (const p of owned) globalProjectNameById.set(p.id, p.name);
@@ -1600,7 +1601,7 @@ export async function retrieveGlobalChunks(
     if (!query) return [];
     const owned = await prisma.crossModelProject.findMany({
       // Archived folders and hidden User Space leave global knowledge search.
-      where: { userId, archivedAt: null, isUserSpace: false },
+      where: { userId, archivedAt: null, ...excludeUserSpaceWhere() },
       select: { id: true, name: true },
     });
     if (owned.length === 0) return [];

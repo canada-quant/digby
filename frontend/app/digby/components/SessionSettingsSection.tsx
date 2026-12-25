@@ -1,33 +1,21 @@
 'use client';
 
 /**
- * SessionSettingsSection — the workspace panel's "Settings" tab (owner
- * directive 2026-09-09: "shouldn't it be just the sidebar icon and then the
- * settings that show in the other icon should show in a tab within the
- * sidebar?"). Everything the floating ⋯ menu offered for a mounted session now
- * lives HERE, as a scrollable settings pane inside the right panel:
- *
- *   · Chat          — New chat · Attach a workspace (plain chats) · Autonomy…
- *   · Patience      — kids only: the "Kids mode" note (plain flavor). The level radios are gone
- *                     (roster 2026-10-06 B-3: Digby picks depth and models per message).
- *   · Workspace     — branch/model/status · Push branch · Open pull request ·
- *                     Agent mode (workspace-backed sessions only)
- *
- * The ⋯ pill itself disappears whenever this tab is mounted (FloatingChrome
- * hides it when a panel-capable session is open), so the top-right chrome is
- * ONE control — the panel toggle. The ⋯ menu still serves the surfaces that
- * have no panel: the home screen and guest sessions.
- *
- * Presentation is a plain vertical form (buttons + radio-style rows built on
- * the app's button styles) — no dropdown primitives, so it reads as a settings
- * page, not a menu pasted into a column.
+ * SessionSettingsSection — the workspace panel's "Settings" tab.
+ * Everything the floating ⋯ menu offered for a mounted session lives here as a
+ * scrollable settings pane inside the right panel, backed by a single shared
+ * GET /chats/:id?messageLimit=1(&include=settingsPolicy) read.
  */
 
-import { useEffect, useReducer, useRef, useState } from 'react';
-import { Check, GitBranch, Github, Ghost, Loader2, ShieldCheck } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Check, GitBranch, Github, Ghost, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { digbyApi } from '@/lib/api/digby';
+import {
+  digbyApi,
+  type ChatSettingLockedReason,
+  type EffectiveChatSettingsPolicy,
+} from '@/lib/api/digby';
 import { ghostRowReducer, GHOST_ROW_INITIAL } from '@/lib/ghost-composer';
 import type { PermissionMode } from '@/lib/api/coding';
 import { displayModelId } from '@/lib/model-alias';
@@ -51,85 +39,154 @@ export interface SessionSettingsProps {
   showPatience?: boolean;
   /** The ONE power gesture on a satellite-less plain chat (User Space P3 §6.3). */
   onAttachWorkspace?: () => void;
-  /** Per-chat Autonomy grant editor (ticket ba733210). */
+  /** Per-chat Autonomy grant editor. */
   onOpenAutonomy?: () => void;
   /** Workspace chrome pushed up by the mounted session (null = no satellite). */
   coding?: CodingChrome | null;
-  /** Standing-instructions editor (capability gap audit T3b, 2026-09-24): the
-   *  chat whose per-chat systemPrompt this pane edits (owner-only; omit to hide). */
+  /** Standing-instructions editor: the chat whose per-chat systemPrompt this pane edits (owner-only; omit to hide). */
   instructionsChatId?: string | null;
-  /** Ghost mode (2026-10-22): the owner's own PLAIN chat the switch edits.
-   *  Omit for coding sessions, supervisor/coding-flavored surfaces and kids —
-   *  ghost is a plain-chat control (supervisor/coding chats never offer it). */
+  /** Ghost mode: the owner's own PLAIN chat the switch edits. Omit for coding sessions, supervisors and kids. */
   ghostChatId?: string | null;
-  /** The host's view of that chat's posture (the sidebar row) — the switch
-   *  follows it when the composer's ghost toggle flips the same chat
-   *  (2026-10-22). Undefined = unknown; the row self-loads as before. */
+  /** The host's view of that chat's posture (the sidebar row). */
   ghostMode?: boolean;
-  /** Fired after a successful ghost-mode save so the host can patch its
-   *  sidebar row (the header badge reads it). `saved` is the PUT's answer (the
-   *  chat row) — its updatedAt orders the host's hold against a stale list row. */
+  /** Fired after a successful ghost-mode save so the host can patch its sidebar row. */
   onGhostChanged?: (chatId: string, ghostMode: boolean, saved?: unknown) => void;
   /** ENG-11: the coding session whose run target / network this pane edits (owner-only; omit to hide). */
   workspaceSessionId?: string | null;
-  /** Chat capabilities (F1, owner 2026-11-22 "everything is a chat"): the chat
-   *  whose Template / Let others reach / Watch my inbox & calendar / Share with
-   *  my team / Background sections this pane shows, right under its standing
-   *  instructions. Owner-only; omit for kids and guests. */
+  /** Chat capabilities: Template / Let others reach / Watch my inbox & calendar / Share with my team / Background. */
   capabilitiesChatId?: string | null;
+  /** Phase 4: request server-computed EffectiveChatSettingsPolicy on the shared GET /chats/:id fetch. */
+  includeSettingsPolicy?: boolean;
+}
+
+function lockedReasonText(setting: 'workspaceAttach' | 'ghostMode', reason: ChatSettingLockedReason | null): string | null {
+  if (!reason) return null;
+  if (setting === 'workspaceAttach') {
+    switch (reason) {
+      case 'ghost_mode_enabled':
+        return 'Turn off Ghost mode first — workspace sessions do not run on the private Ghost endpoint.';
+      case 'public_link_active':
+        return 'Revoke this chat’s public share link first — workspace sessions cannot be shared publicly.';
+      case 'channel_or_team_active':
+        return 'Unavailable while this chat is linked to channels, inbox watch, or team publishing — start a separate workspace chat instead.';
+      case 'supervisor_chat':
+        return 'Supervisor chats orchestrate work and cannot attach a workspace.';
+      case 'archived':
+        return 'Restore this chat from the archive to attach a workspace.';
+      default:
+        return 'Unavailable for this chat.';
+    }
+  }
+  switch (reason) {
+    case 'workspace_attached':
+      return 'Workspace-backed chats use the workspace model and cannot run in Ghost mode.';
+    case 'public_link_active':
+      return 'Revoke this chat’s public share link before turning on Ghost mode.';
+    case 'channel_or_team_active':
+      return 'Turn off channels, inbox watch, and team publishing before turning on Ghost mode.';
+    case 'supervisor_chat':
+      return 'Supervisor chats cannot run in Ghost mode.';
+    case 'archived':
+      return 'Restore this chat from the archive to change Ghost mode.';
+    default:
+      return 'Unavailable for this chat.';
+  }
 }
 
 const INSTRUCTIONS_MAX = 20000;
-/** Ghost mode — the honest one-liner (lib/ghost-mode.ts owns the exact copy;
- *  it names guarantees the backend really implements — keep them in sync). */
 const GHOST_HINT = 'Runs on the private endpoint and stays out of memory and learning.';
 
-/**
- * Ghost mode (2026-10-22) — the per-chat switch for the owner's own PLAIN
- * chat. Self-loads chat.ghostMode via getChat (the sidebar row carries it
- * too, but the panel may mount before the list refreshes) and saves with
- * updateChat — the backend applies the routing server-side, so nothing rides
- * the send. Kids never see it (adult surfaces); coding sessions don't take it
- * (the caller omits the chat id there).
- */
-function GhostModeRow({ chatId, hint, onChanged }: { chatId: string; hint?: boolean; onChanged?: (ghostMode: boolean, saved?: unknown) => void }) {
-  // lib/ghost-composer.ts ghostRowReducer: a hint or this row's own save
-  // SETTLES the value, so the mount-time read can never reset a newer flip;
-  // no hint (the composer toggle's kill switch) is the self-loading row as
-  // before — 'Loading…' and disabled until the read answers.
+interface SharedChatDetails {
+  targetChatId: string | null;
+  status: 'idle' | 'loading' | 'loaded' | 'error';
+  data: any;
+  generation: number;
+  retry: () => void;
+}
+
+const ChatDetailsContext = createContext<SharedChatDetails | null>(null);
+
+function useChatDetails(chatId: string): Omit<SharedChatDetails, 'targetChatId'> {
+  const shared = useContext(ChatDetailsContext);
+  const useShared = !!shared && shared.targetChatId === chatId;
+  const [local, setLocal] = useState<{ chatId: string | null; status: 'idle' | 'loading' | 'loaded' | 'error'; data: any; generation: number }>({
+    chatId: null, status: 'idle', data: null, generation: 0,
+  });
+  const [tick, setTick] = useState(0);
+  const localRetry = useCallback(() => setTick((n) => n + 1), []);
+
+  useEffect(() => {
+    if (useShared) return;
+    let alive = true;
+    setLocal((prev) => ({ chatId, status: 'loading', data: null, generation: prev.generation }));
+    digbyApi.getChat(chatId, { messageLimit: 1 })
+      .then((full: any) => {
+        if (alive) setLocal((prev) => ({ chatId, status: 'loaded', data: full, generation: prev.generation + 1 }));
+      })
+      .catch(() => {
+        if (alive) setLocal((prev) => ({ chatId, status: 'error', data: null, generation: prev.generation }));
+      });
+    return () => { alive = false; };
+  }, [useShared, chatId, tick]);
+
+  if (useShared) return shared;
+  const status = local.chatId === chatId ? local.status : 'loading';
+  const data = local.chatId === chatId ? local.data : null;
+  return { status, data, generation: local.generation, retry: localRetry };
+}
+
+function GhostModeRow({
+  chatId,
+  hint,
+  lockedReason,
+  onChanged,
+  onRefreshPolicy,
+}: {
+  chatId: string;
+  hint?: boolean;
+  lockedReason?: ChatSettingLockedReason | null;
+  onChanged?: (ghostMode: boolean, saved?: unknown) => void;
+  onRefreshPolicy?: () => void;
+}) {
   const [row, dispatch] = useReducer(ghostRowReducer, GHOST_ROW_INITIAL);
   const { value } = row;
   const [saving, setSaving] = useState(false);
   const chatIdRef = useRef(chatId);
+  const details = useChatDetails(chatId);
+
   useEffect(() => {
-    let alive = true;
     chatIdRef.current = chatId;
     dispatch({ type: 'open' });
-    digbyApi.getChat(chatId, { messageLimit: 1 })
-      .then((full: any) => {
-        if (alive) dispatch({ type: 'loaded', ghostMode: !!full?.ghostMode, supervisor: !!(full?.isSupervisor || full?.isProjectSupervisor) });
-      })
-      .catch(() => { if (alive) dispatch({ type: 'load_failed' }); }) // an older backend has no field — off
-      .finally(() => { /* the row's own state carries the loading look */ });
-    return () => { alive = false; };
   }, [chatId]);
-  // The composer's ghost toggle (2026-10-22) flips the same chat and patches
-  // the host's row — follow it so the two controls never disagree. Keyed on
-  // chatId too: declared after the self-load, so a new chat's 'open' never
-  // wipes the hint the host already holds for it.
+
+  useEffect(() => {
+    if (details.status !== 'loaded') return;
+    const full = details.data;
+    dispatch({ type: 'loaded', ghostMode: !!full?.ghostMode, supervisor: !!(full?.isSupervisor || full?.isProjectSupervisor) });
+  }, [chatId, details.status, details.data, details.generation]);
+
   useEffect(() => {
     dispatch({ type: 'hint', hint });
   }, [chatId, hint]);
+
+  const loadError = details.status === 'error' && value === null;
+  const lockedMessage = lockedReasonText('ghostMode', lockedReason ?? null);
+  const hardLockedBothDirections =
+    lockedReason === 'owner_required'
+    || lockedReason === 'kid_account'
+    || lockedReason === 'archived'
+    || lockedReason === 'supervisor_chat';
+  const blockedToggle = hardLockedBothDirections || (lockedReason != null && value !== true);
+
   const toggle = async (next: boolean) => {
-    if (saving || value === null) return;
+    if (saving || value === null || hardLockedBothDirections || (next && lockedReason != null)) return;
     const savingFor = chatId;
     setSaving(true);
     try {
       const saved: unknown = await digbyApi.updateChat(savingFor, { ghostMode: next });
-      // A save that lands after the panel moved to another chat must not
-      // paint that chat's switch (the host's row patch still goes out).
       if (chatIdRef.current === savingFor) dispatch({ type: 'saved', ghostMode: next });
       onChanged?.(next, saved);
+      onRefreshPolicy?.();
       toast.success(next ? 'Ghost mode on for this chat' : 'Ghost mode off');
     } catch (err: any) {
       toast.error(err?.response?.data?.error || err?.message || 'Could not change ghost mode');
@@ -137,48 +194,70 @@ function GhostModeRow({ chatId, hint, onChanged }: { chatId: string; hint?: bool
       setSaving(false);
     }
   };
-  // A supervisor chat (the row's own read — a minimal sidebar row may lack
-  // the flag) cannot run in ghost mode: the save would 400, so no switch.
   if (row.supervisor) return null;
   return (
     <Group title="Ghost mode" hint={GHOST_HINT}>
       <div className="flex items-center justify-between gap-2 px-2 py-1">
         <span className="text-xs text-muted-foreground inline-flex items-start gap-1.5" data-testid="ghost-mode-row-status">
           <Ghost className="size-3.5 shrink-0 mt-px text-muted-foreground" />
-          <span>
-            {value === null ? 'Loading…' : value ? 'On — this chat runs on the admin’s private endpoint and stays out of memory and learning.' : 'Off'}
-          </span>
+          {loadError ? (
+            <span className="text-destructive" role="alert">
+              Couldn&apos;t load ghost mode.{' '}
+              <button type="button" onClick={details.retry} className="underline underline-offset-2 hover:text-foreground" data-testid="ghost-mode-retry">
+                Retry
+              </button>
+            </span>
+          ) : (
+            <span>
+              {value === null ? 'Loading…' : value ? 'On — this chat runs on the admin’s private endpoint and stays out of memory and learning.' : 'Off'}
+            </span>
+          )}
         </span>
         <Switch
           aria-label="Ghost mode"
           checked={value === true}
-          disabled={saving || value === null}
+          disabled={saving || value === null || blockedToggle}
           onCheckedChange={(v) => void toggle(v)}
           data-testid="ghost-mode-switch"
         />
       </div>
+      {lockedMessage && (
+        <p className="px-2 pt-0.5 text-[11px] leading-snug text-muted-foreground" data-testid="ghost-mode-locked-reason">
+          {lockedMessage}
+        </p>
+      )}
     </Group>
   );
 }
 
-/** Standing instructions — the per-chat systemPrompt agents can also set via
- *  set_chat_instructions. Loads on mount, saves on demand (PUT /chats/:id). */
 function StandingInstructions({ chatId }: { chatId: string }) {
+  const details = useChatDetails(chatId);
   const [value, setValue] = useState('');
   const [saved, setSaved] = useState('');
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const syncedKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    digbyApi.getChat(chatId, { messageLimit: 1 })
-      .then((full: any) => { if (!alive) return; const v = typeof full?.systemPrompt === 'string' ? full.systemPrompt : ''; setValue(v); setSaved(v); })
-      .catch(() => { /* no editor state — the textarea stays empty */ })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
+    syncedKeyRef.current = null;
+    setValue('');
+    setSaved('');
   }, [chatId]);
-  const dirty = value.trim() !== saved.trim();
+
+  useEffect(() => {
+    if (details.status !== 'loaded') return;
+    const key = `${chatId}:${details.generation}`;
+    if (syncedKeyRef.current === key) return;
+    syncedKeyRef.current = key;
+    const v = typeof details.data?.systemPrompt === 'string' ? details.data.systemPrompt : '';
+    setValue(v);
+    setSaved(v);
+  }, [chatId, details.status, details.data, details.generation]);
+
+  const loading = details.status === 'loading' || details.status === 'idle';
+  const loadError = details.status === 'error';
+  const dirty = !loadError && value.trim() !== saved.trim();
   const save = async () => {
+    if (loadError || loading) return;
     setSaving(true);
     try {
       await digbyApi.updateChat(chatId, { systemPrompt: value.trim() ? value.trim() : null });
@@ -191,14 +270,22 @@ function StandingInstructions({ chatId }: { chatId: string }) {
   return (
     <Group
       title="Standing instructions"
-      hint="Applied to every future turn of this chat, after the project instructions. Agents can set these too (set_chat_instructions) — what you see here is what they wrote."
+      hint="Applied to every future turn of this chat, after the folder instructions. Digby can set these too when you ask — what you see here is what it wrote."
     >
+      {loadError && (
+        <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-[11px] text-destructive" role="alert" data-testid="standing-instructions-error">
+          <span>Couldn&apos;t load standing instructions.</span>
+          <button type="button" onClick={details.retry} className="underline underline-offset-2 hover:text-foreground shrink-0" data-testid="standing-instructions-retry">
+            Retry
+          </button>
+        </div>
+      )}
       <textarea
         id={`standing-instructions-${chatId}`}
         value={value}
         onChange={(e) => setValue(e.target.value.slice(0, INSTRUCTIONS_MAX))}
-        disabled={loading || saving}
-        placeholder={loading ? 'Loading…' : 'e.g. Always answer in French. Keep replies under 200 words.'}
+        disabled={loading || loadError || saving}
+        placeholder={loading ? 'Loading…' : loadError ? 'Unavailable until loaded' : 'e.g. Always answer in French. Keep replies under 200 words.'}
         rows={4}
         className="w-full resize-y rounded-md border border-border bg-background px-2 py-1.5 text-xs leading-snug text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50"
       />
@@ -207,7 +294,7 @@ function StandingInstructions({ chatId }: { chatId: string }) {
         <button
           type="button"
           onClick={save}
-          disabled={!dirty || loading || saving}
+          disabled={!dirty || loading || loadError || saving}
           className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-muted disabled:opacity-50 disabled:hover:bg-transparent transition-colors"
         >
           {saving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
@@ -266,93 +353,167 @@ function ChoiceRow({ label, hint, selected, onSelect }: { label: string; hint?: 
 }
 
 export default function SessionSettingsSection(props: SessionSettingsProps) {
-  // Minimal view (2026-10-16): no model id for a user.
   const minimal = useMinimalView();
   const {
     isLoggedIn, isKid, showPatience, onAttachWorkspace, onOpenAutonomy, coding, instructionsChatId, ghostChatId, ghostMode, onGhostChanged,
-    workspaceSessionId, capabilitiesChatId,
+    workspaceSessionId, capabilitiesChatId, includeSettingsPolicy,
   } = props;
   const showAutonomy = isLoggedIn && !isKid && !!onOpenAutonomy;
 
+  const sharedChatId = isLoggedIn && !isKid
+    ? (instructionsChatId || ghostChatId || capabilitiesChatId || null)
+    : null;
+  const [chatState, setChatState] = useState<{ chatId: string | null; status: 'idle' | 'loading' | 'loaded' | 'error'; data: any; generation: number }>({
+    chatId: null, status: 'idle', data: null, generation: 0,
+  });
+  const [reloadTick, setReloadTick] = useState(0);
+  const retryChat = useCallback(() => setReloadTick((n) => n + 1), []);
+
+  useEffect(() => {
+    if (!sharedChatId) {
+      setChatState({ chatId: null, status: 'idle', data: null, generation: 0 });
+      return;
+    }
+    let alive = true;
+    setChatState((prev) => ({ chatId: sharedChatId, status: 'loading', data: null, generation: prev.generation }));
+    const fetchOpts = includeSettingsPolicy
+      ? { messageLimit: 1, include: 'settingsPolicy' as const }
+      : { messageLimit: 1 };
+    digbyApi.getChat(sharedChatId, fetchOpts)
+      .then((full: any) => {
+        if (alive) setChatState((prev) => ({ chatId: sharedChatId, status: 'loaded', data: full, generation: prev.generation + 1 }));
+      })
+      .catch(() => {
+        if (alive) setChatState((prev) => ({ chatId: sharedChatId, status: 'error', data: null, generation: prev.generation }));
+      });
+    return () => { alive = false; };
+  }, [sharedChatId, includeSettingsPolicy, reloadTick]);
+
+  const sharedContext = useMemo<SharedChatDetails>(() => ({
+    targetChatId: sharedChatId,
+    status: !sharedChatId ? 'idle' : chatState.chatId === sharedChatId ? chatState.status : 'loading',
+    data: chatState.chatId === sharedChatId ? chatState.data : null,
+    generation: chatState.generation,
+    retry: retryChat,
+  }), [sharedChatId, chatState, retryChat]);
+
+  const policy: EffectiveChatSettingsPolicy | undefined = sharedContext.data?.settingsPolicy;
+  const attachLockedReason: ChatSettingLockedReason | null =
+    (policy?.workspaceAttach && !policy.workspaceAttach.editable ? policy.workspaceAttach.lockedReason : null)
+    ?? (ghostMode === true ? 'ghost_mode_enabled' : null);
+  const attachLockedMessage = lockedReasonText('workspaceAttach', attachLockedReason);
+  const ghostLockedReason: ChatSettingLockedReason | null =
+    policy?.ghostMode && !policy.ghostMode.editable ? policy.ghostMode.lockedReason : null;
+  const workspacePrivacyLocked = !!coding && (
+    policy?.ghostMode.lockedReason === 'workspace_attached'
+    || policy?.publicShare.lockedReason === 'workspace_attached'
+    || policy?.reachAndTeam.lockedReason === 'workspace_attached'
+  );
+  const hideCapabilitiesForWorkspace = policy?.reachAndTeam.lockedReason === 'workspace_attached';
+
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-background" data-slot="session-settings">
-      {/* New chat lives on the sidebar (+ the header while the rail is
-          closed) — one home per action (owner 2026-10-06). */}
-      {(onAttachWorkspace || showAutonomy) && (
-        <Group title="Chat">
-          {onAttachWorkspace && <ActionRow icon={<GitBranch />} label="Attach a workspace" onClick={onAttachWorkspace} />}
-          {showAutonomy && <ActionRow icon={<ShieldCheck />} label="Autonomy…" onClick={onOpenAutonomy!} />}
-        </Group>
-      )}
-
-      {isLoggedIn && !isKid && instructionsChatId && <StandingInstructions chatId={instructionsChatId} />}
-
-      {/* F1 (owner 2026-11-22): the chat's capabilities, in the owner's order, under its instructions. */}
-      {isLoggedIn && !isKid && capabilitiesChatId && <ChatCapabilitiesSection chatId={capabilitiesChatId} />}
-
-      {/* Ghost mode (2026-10-22): the owner's own PLAIN chats only — the
-          caller omits ghostChatId for coding sessions and kid accounts. */}
-      {isLoggedIn && !isKid && ghostChatId && (
-        <GhostModeRow chatId={ghostChatId} hint={ghostMode} onChanged={(v, saved) => onGhostChanged?.(ghostChatId, v, saved)} />
-      )}
-
-      {/* roster 2026-10-06 B-3: no Patience levels — Digby picks depth and models per message, and the
-          answer's own "Dig deeper" chip is the per-question control. Kids keep their note. */}
-      {showPatience && isKid && (
-        <Group title="Patience">
-          <p className="px-2 text-xs text-muted-foreground">🧒 Kids mode</p>
-        </Group>
-      )}
-
-      {coding && (
-        <>
-          <Group title="Workspace">
-            <div className="px-2 pb-1">
-              <span className="flex items-center gap-1.5 min-w-0">
-                <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="font-mono text-xs truncate">{coding.branch}</span>
-              </span>
-              {/* displayModelId: sessions stamped before a model cutover store
-                  the LEGACY id (e.g. glm-5.2) — show the current one. */}
-              <span className="block text-[11px] text-muted-foreground truncate mt-0.5">
-                {!minimal && displayModelId(coding.model)}
-                {coding.status === 'provisioning' && (minimal ? 'Setting up…' : ' · provisioning…')}
-                {coding.status === 'error' && ` · error: ${coding.errorMessage || 'provisioning failed'}`}
-              </span>
-            </div>
-            <ActionRow
-              icon={coding.publishing === 'push' ? <Loader2 className="animate-spin" /> : <GitBranch />}
-              label="Push branch"
-              disabled={coding.publishing !== null}
-              onClick={() => coding.actions.push()}
-            />
-            <ActionRow
-              icon={coding.publishing === 'pr' ? <Loader2 className="animate-spin" /> : <Github />}
-              label="Open pull request"
-              disabled={coding.publishing !== null}
-              onClick={() => coding.actions.openPr()}
-            />
-          </Group>
-          {/* ENG-11 / SEC-9: where the session's commands run + its network-off posture */}
-          {isLoggedIn && !isKid && workspaceSessionId && <SessionWorkspaceTargetGroup sessionId={workspaceSessionId} />}
-          <Group
-            title="Agent mode"
-            hint="Auto grants this chat’s Autonomy automatically while selected; leaving Auto revokes it. Plain chats use the Autonomy grant above instead."
-          >
-            <div role="radiogroup" aria-label="Agent mode">
-              {(['auto', 'plan', 'ask'] as PermissionMode[]).map((m) => (
-                <ChoiceRow
-                  key={m}
-                  label={AGENT_MODE_LABEL[m]}
-                  hint={AGENT_MODE_HINT[m]}
-                  selected={coding.permissionMode === m}
-                  onSelect={() => coding.actions.setPermissionMode(m)}
+    <ChatDetailsContext.Provider value={sharedContext}>
+      <div className="h-full min-h-0 overflow-y-auto bg-background" data-slot="session-settings">
+        {(onAttachWorkspace || showAutonomy) && (
+          <Group title="Chat">
+            {onAttachWorkspace && (
+              <>
+                <ActionRow
+                  icon={<GitBranch />}
+                  label="Attach a workspace"
+                  onClick={onAttachWorkspace}
+                  disabled={attachLockedReason !== null}
                 />
-              ))}
-            </div>
+                {attachLockedMessage && (
+                  <p className="px-2 pt-0.5 text-[11px] leading-snug text-muted-foreground" data-testid="workspace-attach-locked-reason">
+                    {attachLockedMessage}
+                  </p>
+                )}
+              </>
+            )}
+            {showAutonomy && <ActionRow icon={<ShieldCheck />} label="Autonomy…" onClick={onOpenAutonomy!} />}
           </Group>
-        </>
-      )}
-    </div>
+        )}
+
+        {isLoggedIn && !isKid && instructionsChatId && <StandingInstructions chatId={instructionsChatId} />}
+
+        {isLoggedIn && !isKid && capabilitiesChatId && !hideCapabilitiesForWorkspace && (
+          <ChatCapabilitiesSection chatId={capabilitiesChatId} />
+        )}
+
+        {isLoggedIn && !isKid && ghostChatId && (
+          <GhostModeRow
+            chatId={ghostChatId}
+            hint={ghostMode}
+            lockedReason={ghostLockedReason}
+            onChanged={(v, saved) => onGhostChanged?.(ghostChatId, v, saved)}
+            onRefreshPolicy={includeSettingsPolicy ? retryChat : undefined}
+          />
+        )}
+
+        {showPatience && isKid && (
+          <Group title="Patience">
+            <p className="px-2 text-xs text-muted-foreground">🧒 Kids mode</p>
+          </Group>
+        )}
+
+        {coding && (
+          <>
+            <Group title="Workspace">
+              <div className="px-2 pb-1">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="font-mono text-xs truncate">{coding.branch}</span>
+                </span>
+                <span className="block text-[11px] text-muted-foreground truncate mt-0.5">
+                  {!minimal && displayModelId(coding.model)}
+                  {coding.status === 'provisioning' && (minimal ? 'Setting up…' : ' · provisioning…')}
+                  {coding.status === 'error' && ` · error: ${coding.errorMessage || 'provisioning failed'}`}
+                </span>
+              </div>
+              <ActionRow
+                icon={coding.publishing === 'push' ? <Loader2 className="animate-spin" /> : <GitBranch />}
+                label="Push branch"
+                disabled={coding.publishing !== null}
+                onClick={() => coding.actions.push()}
+              />
+              <ActionRow
+                icon={coding.publishing === 'pr' ? <Loader2 className="animate-spin" /> : <Github />}
+                label="Open pull request"
+                disabled={coding.publishing !== null}
+                onClick={() => coding.actions.openPr()}
+              />
+            </Group>
+            {isLoggedIn && !isKid && workspaceSessionId && <SessionWorkspaceTargetGroup sessionId={workspaceSessionId} />}
+            <Group
+              title="Agent mode"
+              hint="Auto grants this chat’s Autonomy automatically while selected; leaving Auto revokes it. Plain chats use the Autonomy grant above instead."
+            >
+              <div role="radiogroup" aria-label="Agent mode">
+                {(['auto', 'plan', 'ask'] as PermissionMode[]).map((m) => (
+                  <ChoiceRow
+                    key={m}
+                    label={AGENT_MODE_LABEL[m]}
+                    hint={AGENT_MODE_HINT[m]}
+                    selected={coding.permissionMode === m}
+                    onSelect={() => coding.actions.setPermissionMode(m)}
+                  />
+                ))}
+              </div>
+            </Group>
+            {workspacePrivacyLocked && (
+              <Group title="Privacy & sharing">
+                <div className="flex items-start gap-2 px-2 py-1 text-xs text-muted-foreground" data-testid="settings-privacy-locked">
+                  <Lock className="size-3.5 shrink-0 mt-0.5 text-muted-foreground" />
+                  <span>
+                    Ghost mode, public share links, and channel or team publishing are unavailable on workspace-backed chats.
+                  </span>
+                </div>
+              </Group>
+            )}
+          </>
+        )}
+      </div>
+    </ChatDetailsContext.Provider>
   );
 }

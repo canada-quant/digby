@@ -1,6 +1,8 @@
 import { Response } from 'express';
 import multer from 'multer';
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { randomUUID } from 'crypto';
 import { AuthRequest } from '../../middleware/auth';
 import prisma from '../../config/database';
@@ -8,6 +10,12 @@ import { processDocument } from './ingestion.service';
 import redisClient from '../../config/redis';
 import { extractDocxText, extractPdfUploadText, extractPlainText, extractPptxText, extractXlsxText } from './text-extract';
 import { convertHeicToJpeg, isHeicMime } from './heic';
+import {
+  ARCHIVE_MIME,
+  ArchiveValidationError,
+  validateAndSanitizeZipArchiveAsync,
+  type ArchiveManifest,
+} from './archive-upload.service';
 import logger from '../../utils/logger';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -57,6 +65,10 @@ const ALLOWED_TYPES = new Set([
   'application/msaccess',
   'application/x-msaccess',
   'application/vnd.ms-access',
+  // ZIP / folder archives (Phase 1 unified uploads — hardened central-directory validation)
+  'application/zip',
+  'application/x-zip-compressed',
+  'multipart/x-zip',
   // Text-based
   'text/plain',
   'text/csv',
@@ -85,7 +97,7 @@ export const uploadMiddleware = multer({
   fileFilter: (req, file, cb) => {
     const allowed = ALLOWED_TYPES.has(file.mimetype)
       // Also accept by extension if MIME is generic
-      || /\.(pdf|docx|xlsx|xls|pptx|accdb|mdb|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(file.originalname)
+      || /\.(pdf|docx|xlsx|xls|pptx|accdb|mdb|zip|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(file.originalname)
       // 5957f657: an explicitly-typed text/* part (curl -F file=@x.diff;type=text/x-diff,
       // some HTTP clients) used to be silently dropped HERE, long before the
       // controller's sniff could judge the bytes. Let text/* parts through —
@@ -111,25 +123,39 @@ export const uploadMiddleware = multer({
 // across container restarts (e.g. after GitHub Actions deploys).
 // Called once from server.ts at startup — safe to run on every boot.
 
+const SAFE_UPLOAD_ID_RE = /^[0-9a-f-]{36}$/i;
+
+function tmpAttachmentPath(uploadId: string): string {
+  const safeId = SAFE_UPLOAD_ID_RE.test(uploadId) ? uploadId : path.basename(uploadId).replace(/[^0-9a-zA-Z_-]/g, '');
+  return path.join(os.tmpdir(), `cm_upload_${safeId}.json`);
+}
+
 export function cleanupStaleTmpFiles(): void {
   try {
-    const tmpDir = '/tmp';
+    const dirs = Array.from(new Set([os.tmpdir(), '/tmp']));
     const stalePattern = /^cm_upload_[0-9a-f-]{36}\.json$/;
     let cleaned = 0;
-    const files = fs.readdirSync(tmpDir);
-    for (const file of files) {
-      if (stalePattern.test(file)) {
-        try {
-          fs.unlinkSync(`${tmpDir}/${file}`);
-          cleaned++;
-        } catch { /* file may have just been deleted */ }
+    for (const tmpDir of dirs) {
+      let files: string[];
+      try {
+        files = fs.readdirSync(tmpDir);
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        if (stalePattern.test(file)) {
+          try {
+            fs.unlinkSync(path.join(tmpDir, file));
+            cleaned++;
+          } catch { /* file may have just been deleted */ }
+        }
       }
     }
     if (cleaned > 0) {
       logger.info(`Upload: cleaned up ${cleaned} stale temp file(s) from previous server instance`);
     }
   } catch (err: any) {
-    // Non-fatal — /tmp cleanup failure should never prevent startup
+    // Non-fatal — tmp cleanup failure should never prevent startup
     logger.warn(`Upload: stale tmp cleanup failed (non-fatal): ${err?.message}`);
   }
 }
@@ -150,21 +176,48 @@ export const attachmentKey = (uploadId: string) => `cm:upload:${uploadId}`;
 /** Above this, log a warning — large base64 images are legal but worth visibility. */
 const ATTACHMENT_WARN_BYTES = 8 * 1024 * 1024;
 
+/** Shorter TTL for large staged payloads (>8 MiB, e.g. folder .zip uploads)
+ *  on multi-instance deployments; allowlisted single-backend self-host instances
+ *  (`selfhost` / `lite`) spill >8 MiB blobs to owner-only (0600) tmp files so
+ *  bounded 256 MiB Redis (allkeys-lru) never evicts sessions, rate-limit counters,
+ *  or queues under concurrent folder uploads. */
+const LARGE_ATTACHMENT_TTL_SEC = 5 * 60;
+const MAX_CONCURRENT_ARCHIVE_VALIDATIONS = 2;
+const SINGLE_BACKEND_INSTANCES = new Set(['selfhost', 'lite']);
+let activeArchiveValidations = 0;
+
+function isSingleBackendSelfHost(): boolean {
+  const kind = (process.env.DIGBY_INSTANCE || '').trim().toLowerCase();
+  return SINGLE_BACKEND_INSTANCES.has(kind);
+}
+
+function writeTmpAttachment(uploadId: string, json: string, ttlSec: number): void {
+  const tmpPath = tmpAttachmentPath(uploadId);
+  fs.writeFileSync(tmpPath, json, { mode: 0o600 });
+  try { fs.chmodSync(tmpPath, 0o600); } catch { /* best-effort under strict umask */ }
+  setTimeout(() => {
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }, ttlSec * 1000).unref();
+}
+
 export async function saveAttachment(uploadId: string, attachment: Attachment): Promise<void> {
   const json = JSON.stringify(attachment);
-  if (json.length > ATTACHMENT_WARN_BYTES) {
-    logger.warn(`Upload ${uploadId}: large attachment payload (${(json.length / 1024 / 1024).toFixed(1)}MB) stored in Redis (15-min TTL)`);
+  const isLarge = json.length > ATTACHMENT_WARN_BYTES;
+  if (isLarge && isSingleBackendSelfHost()) {
+    logger.info(`Upload ${uploadId}: large attachment (${(json.length / 1024 / 1024).toFixed(1)}MB) staged to tmp (0600) on self-host (${ATTACHMENT_TTL_SEC / 60}-min TTL, sparing Redis maxmemory)`);
+    writeTmpAttachment(uploadId, json, ATTACHMENT_TTL_SEC);
+    return;
+  }
+  const ttlSec = isLarge ? LARGE_ATTACHMENT_TTL_SEC : ATTACHMENT_TTL_SEC;
+  if (isLarge) {
+    logger.warn(`Upload ${uploadId}: large attachment payload (${(json.length / 1024 / 1024).toFixed(1)}MB) stored in Redis (${ttlSec / 60}-min TTL)`);
   }
   try {
-    await redisClient.set(attachmentKey(uploadId), json, { EX: ATTACHMENT_TTL_SEC });
+    await redisClient.set(attachmentKey(uploadId), json, { EX: ttlSec });
   } catch (err) {
     // Redis down: keep the old single-instance behavior alive rather than fail the upload.
-    logger.error(`Upload ${uploadId}: Redis store failed — falling back to /tmp (same-instance only)`, err);
-    const tmpPath = `/tmp/cm_upload_${uploadId}.json`;
-    fs.writeFileSync(tmpPath, json);
-    setTimeout(() => {
-      try { fs.unlinkSync(tmpPath); } catch {}
-    }, ATTACHMENT_TTL_SEC * 1000).unref();
+    logger.error(`Upload ${uploadId}: Redis store failed — falling back to tmp (same-instance only)`, err);
+    writeTmpAttachment(uploadId, json, ttlSec);
   }
 }
 
@@ -173,9 +226,9 @@ export async function loadAttachment(uploadId: string): Promise<Attachment | nul
     const raw = await redisClient.get(attachmentKey(uploadId));
     if (raw) return JSON.parse(raw) as Attachment;
   } catch {
-    /* fall through to /tmp */
+    /* fall through to tmp */
   }
-  const tmpPath = `/tmp/cm_upload_${uploadId}.json`;
+  const tmpPath = tmpAttachmentPath(uploadId);
   try {
     if (!fs.existsSync(tmpPath)) return null;
     return JSON.parse(fs.readFileSync(tmpPath, 'utf-8')) as Attachment;
@@ -266,6 +319,7 @@ function detectMimeByExtension(filename: string, declaredMime: string): string {
     // application/octet-stream (or nothing) for .accdb/.mdb.
     'accdb':    'application/msaccess',
     'mdb':      'application/msaccess',
+    'zip':      ARCHIVE_MIME,
     'txt':      'text/plain',
     'csv':      'text/csv',
     'json':     'application/json',
@@ -375,20 +429,24 @@ export const ACCESS_DB_MIMES = new Set([
   'application/vnd.ms-access',
 ]);
 
+export const ZIP_ARCHIVE_MIMES = new Set([
+  'application/zip',
+  'application/x-zip-compressed',
+  'multipart/x-zip',
+]);
+
 /**
  * The 400 body for a refused upload type. Names the rejected type, lists what
- * IS supported (including Access databases, and explicitly saying archives are
- * NOT accepted), and gives a concrete route forward for common binary/Office
- * files instead of only the happy-path list. Pure. Exported for tests.
+ * IS supported (including Access databases and ZIP/folder archives), and gives
+ * a concrete route forward for unsupported binary/Office formats. Pure. Exported for tests.
  */
 export function unsupportedFileTypeMessage(mimetype: string): string {
   return `Unsupported file type: ${mimetype}. ` +
-    `Supported: images, audio, PDF, DOCX, XLSX, XLS, PPTX, Microsoft Access databases (.accdb/.mdb), TXT, CSV, JSON, XML, Markdown, and other plain-text files (e.g. .log, .diff). ` +
-    `Archives (.zip/.7z/.rar) are not accepted — extract the files you need and attach them individually. ` +
+    `Supported: images, audio, PDF, DOCX, XLSX, XLS, PPTX, Microsoft Access databases (.accdb/.mdb), ZIP/folder archives (.zip), TXT, CSV, JSON, XML, Markdown, and other plain-text files (e.g. .log, .diff). ` +
+    `Other archive formats (.7z/.rar) are not accepted — re-pack as .zip or upload the folder directly. ` +
     `For another unsupported binary/Office file, export what you need first: Access tables → CSV or XLSX; ` +
     `VBA modules → open the VBA editor (Alt+F11) and export them as .bas or .txt; older .doc/.ppt → re-save as .docx/.pptx.`;
 }
-
 // ─── Controller ───────────────────────────────────────────────────────────────
 
 export async function processUpload(req: AuthRequest, res: Response): Promise<void> {
@@ -418,7 +476,7 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
     originalname = filename;
     mimetype = resolveUploadMime(filename, mimeType, buffer);
     const allowed = ALLOWED_TYPES.has(mimetype)
-      || /\.(pdf|docx|xlsx|xls|pptx|accdb|mdb|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(filename)
+      || /\.(pdf|docx|xlsx|xls|pptx|accdb|mdb|zip|txt|csv|json|xml|md|markdown|wav|mp3|m4a|aac|ogg|oga|opus|flac|webm)$/i.test(filename)
       || mimetype.startsWith('image/')
       || mimetype.startsWith('audio/');
     if (!allowed) {
@@ -464,6 +522,7 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
   const base64 = buffer.toString('base64');
   let attachment: Attachment;
   let preview: string;
+  let archiveManifest: ArchiveManifest | undefined;
 
   try {
     if (mimetype.startsWith('image/')) {
@@ -573,11 +632,46 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
       };
       preview = `[Access database: ${originalname} — ${Math.round(buffer.length / 1024)}KB]`;
 
+    } else if (ZIP_ARCHIVE_MIMES.has(mimetype)) {
+      // ── Hardened ZIP / Folder archive upload (Phase 1 consolidation) ──────
+      // Validates central-directory + local headers, enforces path/secret/bomb
+      // security invariants, and rebuilds a clean sanitized .zip — raw archive
+      // bytes are never persisted or exposed. Atomic increment-then-check slot
+      // reservation + libuv threadpool async inflation prevent concurrent
+      // multi-MB archive uploads from blocking the event loop or OOMing self-host.
+      const slot = ++activeArchiveValidations;
+      if (slot > MAX_CONCURRENT_ARCHIVE_VALIDATIONS) {
+        activeArchiveValidations = Math.max(0, activeArchiveValidations - 1);
+        res.setHeader('Retry-After', '5');
+        res.status(429).json({ error: 'Too many folder uploads are being processed right now. Please retry in a few seconds.' });
+        return;
+      }
+      let validated;
+      try {
+        validated = await validateAndSanitizeZipArchiveAsync(buffer, originalname);
+      } finally {
+        activeArchiveValidations = Math.max(0, activeArchiveValidations - 1);
+      }
+      originalname = validated.filename;
+      mimetype = ARCHIVE_MIME;
+      archiveManifest = validated.manifest;
+      attachment = {
+        type: 'document',
+        filename: validated.filename,
+        mimeType: ARCHIVE_MIME,
+        base64: validated.cleanZip.toString('base64'),
+        extractedText: validated.contextText,
+      };
+      preview = validated.preview;
     } else {
       res.status(400).json({ error: unsupportedFileTypeMessage(mimetype) });
       return;
     }
   } catch (err) {
+    if (err instanceof ArchiveValidationError) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
     logger.error('Upload processing error:', err);
     res.status(500).json({ error: 'Failed to process file.' });
     return;
@@ -593,11 +687,12 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
   logger.info(`Upload processed: ${originalname} (${mimetype}) → uploadId ${uploadId}, hasBase64=${!!attachment.base64}, extractedTextLen=${attachment.extractedText?.length ?? 0}`);
 
   // ── Auto-ingest into ProjectDocuments for authenticated users ─────────────
-  // Images are AI-visual only — skip knowledge base ingestion for them
-  // PDFs and documents get ingested so they appear in /files and RAG search
+  // Images are AI-visual only and folder/ZIP archives are chat-scoped (never
+  // exploded into project-wide RAG chunks, preventing User Space leaks and
+  // index bloat — Frontier Council Phase 1 invariant H1.5).
   let documentId: string | null = null;
 
-  if (req.user && attachment.type !== 'image' && attachment.extractedText?.trim()) {
+  if (req.user && attachment.type !== 'image' && mimetype !== ARCHIVE_MIME && attachment.extractedText?.trim()) {
     const projectId = (req.body?.projectId as string | undefined) || null;
     try {
       const doc = await prisma.projectDocument.create({
@@ -625,5 +720,20 @@ export async function processUpload(req: AuthRequest, res: Response): Promise<vo
     }
   }
 
-  res.json({ uploadId, type: attachment.type, filename: originalname, preview, documentId });
+  res.json({
+    uploadId,
+    type: attachment.type,
+    filename: originalname,
+    preview,
+    documentId,
+    ...(archiveManifest ? {
+      archive: {
+        rootName: archiveManifest.rootName,
+        fileCount: archiveManifest.fileCount,
+        totalBytes: archiveManifest.totalBytes,
+        skippedCount: archiveManifest.skippedCount,
+        skipped: archiveManifest.skipped.slice(0, 20),
+      },
+    } : {}),
+  });
 }

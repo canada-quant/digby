@@ -460,13 +460,87 @@ async function runLocked(chatId: string, a: RunPythonArgs, deps: RunPythonDeps):
       continue;
     }
     let copyLostSandbox = false;
+    const unpackedNotes: string[] = [];
+    const takenUnpackDirs = new Set<string>();
     for (const f of inputs) {
       const w = await chatPythonExec(chatId, ['sh', '-c', 'cat > "$1"', 'sh', `/work/input/${f.name}`], { input: f.bytes, timeoutMs: 120_000, maxBytes: 64 * 1024 });
       if (w.code !== 0) {
         if (chatPythonContainerGone(w) && attempt === 0) { copyLostSandbox = true; break; }
         return `run_python: copying ${f.name} into the sandbox failed (${w.stderr.toString('utf8').trim().slice(0, 200) || `exit ${w.code}`}). The code was NOT run.`;
       }
+      // Phase 1 consolidation: auto-unpack sanitized uploaded folder/ZIP archives
+      // into /work/input/<folderName>/ inside the isolated sandbox so Python can
+      // walk the real directory tree directly without manual zipfile boilerplate.
+      if (f.name.toLowerCase().endsWith('.zip')) {
+        try {
+          const { listCleanArchiveEntries, readCleanArchiveEntry } = await import('./archive-upload.service');
+          const { normalizeUploadRelPath, classifyUploadPath } = await import('./upload-path-policy');
+          const listing = listCleanArchiveEntries(f.bytes, f.name);
+          const AUTO_UNPACK_MAX_FILES = 200;
+          const AUTO_UNPACK_MAX_BYTES = 32 * 1024 * 1024;
+          if (listing.entries.length > AUTO_UNPACK_MAX_FILES || listing.totalBytes > AUTO_UNPACK_MAX_BYTES) {
+            unpackedNotes.push(
+              `Uploaded archive /work/input/${f.name} (${listing.entries.length} files, ${humanSize(listing.totalBytes)}) was not auto-extracted (auto-extract cap: ${AUTO_UNPACK_MAX_FILES} files / 32 MB); read entries directly with Python's zipfile module.`,
+            );
+          } else if (listing.entries.length > 0) {
+            let dirName = listing.rootName;
+            if (takenUnpackDirs.has(dirName.toLowerCase())) {
+              let n = 2;
+              while (takenUnpackDirs.has(`${listing.rootName}-${n}`.toLowerCase())) n++;
+              dirName = `${listing.rootName}-${n}`;
+            }
+            takenUnpackDirs.add(dirName.toLowerCase());
+            const rootDir = `/work/input/${dirName}`;
+            const safeEntries: Array<{ relPath: string; stripped: string[] }> = [];
+            const dirSet = new Set<string>([rootDir]);
+            for (const entry of listing.entries) {
+              const norm = normalizeUploadRelPath(entry.path);
+              if (!norm.ok || classifyUploadPath(norm.segments, false).action !== 'allow') continue;
+              const stripped = norm.segments.length > 1 && norm.segments[0] === listing.rootName
+                ? norm.segments.slice(1)
+                : norm.segments;
+              if (!stripped.length) continue;
+              safeEntries.push({ relPath: norm.relPath, stripped });
+              if (stripped.length > 1) {
+                dirSet.add(`${rootDir}/${stripped.slice(0, -1).join('/')}`);
+              }
+            }
+            // Remove any pre-existing directory or symlink at rootDir (defeats
+            // symlink planted by an earlier run_python turn AND clears stale files).
+            await chatPythonExec(chatId, ['rm', '-rf', '--', rootDir], { timeoutMs: 15_000, maxBytes: 16 * 1024 });
+            const mk = await chatPythonExec(chatId, ['mkdir', '-p', '--', ...dirSet], { timeoutMs: 15_000, maxBytes: 16 * 1024 });
+            if (mk.code !== 0 && chatPythonContainerGone(mk) && attempt === 0) {
+              copyLostSandbox = true;
+              break;
+            }
+            if (mk.code === 0) {
+              let extracted = 0;
+              for (const entry of safeEntries) {
+                const decoded = readCleanArchiveEntry(f.bytes, entry.relPath);
+                if (!decoded.ok) continue;
+                const dest = `${rootDir}/${entry.stripped.join('/')}`;
+                const ew = await chatPythonExec(chatId, ['sh', '-c', 'cat > "$1"', 'sh', dest], { input: decoded.bytes, timeoutMs: 15_000, maxBytes: 16 * 1024 });
+                if (ew.code !== 0 && chatPythonContainerGone(ew) && attempt === 0) {
+                  copyLostSandbox = true;
+                  break;
+                }
+                if (ew.code === 0) extracted++;
+              }
+              if (copyLostSandbox) break;
+              if (extracted > 0) {
+                const partial = extracted < listing.entries.length ? `${extracted}/${listing.entries.length}` : `${extracted}`;
+                unpackedNotes.push(`Uploaded folder extracted to ${rootDir}/ (${partial} files).`);
+              } else {
+                unpackedNotes.push(`Uploaded archive /work/input/${f.name} could not be auto-extracted; read it directly with Python's zipfile module.`);
+              }
+            }
+          }
+        } catch {
+          unpackedNotes.push(`Uploaded archive /work/input/${f.name} was not auto-extracted; read it directly with Python's zipfile module.`);
+        }
+      }
     }
+    for (const n of unpackedNotes) notes.push(n);
     if (copyLostSandbox) {
       ensured = await ensureChatPythonContainer(chatId);
       if (!ensured.ok) return sandboxRefusal(ensured);

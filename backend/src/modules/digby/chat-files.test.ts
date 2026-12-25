@@ -69,6 +69,9 @@ import {
   downloadChatFile,
   inlineChatFile,
   previewTextChatFile,
+  archiveTreeChatFile,
+  archiveEntryPreviewChatFile,
+  archiveEntryDownloadChatFile,
   deleteChatFile,
   PREVIEW_TEXT_MAX_CHARS,
   mimeEssence,
@@ -76,6 +79,7 @@ import {
   needsInlineSandbox,
   isUnspecificStoredMime,
 } from './chat-files.controller';
+import { writeZip } from './zip-writer';
 import logger from '../../utils/logger';
 import type { Attachment } from './upload.controller';
 
@@ -781,5 +785,62 @@ describe('ChatFile schema (GC by cascade — model-level idiom)', () => {
   it('idempotency + read indexes are declared', () => {
     expect(modelBody).toContain('@@unique([uploadId, chatId])');
     expect(modelBody).toContain('@@index([chatId, createdAt])');
+  });
+});
+
+describe('Uploaded folder / ZIP archive inspection routes (Phase 1)', () => {
+  const zipData = writeZip([
+    { name: 'proj/README.md', data: '# Hello Folder\n' },
+    { name: 'proj/bin.dat', data: Buffer.from([0x00, 0x01, 0x02, 0x03]) },
+  ]);
+  const ZIP_FILE = {
+    id: 'f-zip',
+    chatId: 'c1',
+    userId: 'u-owner',
+    uploadId: 'up-zip',
+    filename: 'proj.zip',
+    mimeType: 'application/zip',
+    sizeBytes: zipData.length,
+    data: zipData,
+    createdAt: new Date(),
+  };
+
+  it('archiveTreeChatFile returns tree listing with private no-store caching and 404s non-members', async () => {
+    mockFindUnique.mockResolvedValue(ZIP_FILE);
+    const res = mkRes();
+    await archiveTreeChatFile(mkReq({ params: { fileId: 'f-zip' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('private, no-store');
+    expect(res.body.data.rootName).toBe('proj');
+    expect(res.body.data.fileCount).toBe(2);
+
+    mockGetChatAccess.mockResolvedValue({ access: 'none', exists: true });
+    const denied = mkRes();
+    await archiveTreeChatFile(mkReq({ params: { fileId: 'f-zip' } }), denied);
+    expect(denied.statusCode).toBe(404);
+  });
+
+  it('archiveEntryPreviewChatFile returns JSON text preview, rejects array ?path[]=a, and sets no-store', async () => {
+    mockFindUnique.mockResolvedValue(ZIP_FILE);
+    const res = mkRes();
+    await archiveEntryPreviewChatFile(mkReq({ params: { fileId: 'f-zip' }, query: { path: 'proj/README.md' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Cache-Control']).toBe('private, no-store');
+    expect(res.body.data).toMatchObject({ path: 'proj/README.md', isText: true, text: '# Hello Folder\n' });
+
+    const arrRes = mkRes();
+    await archiveEntryPreviewChatFile(mkReq({ params: { fileId: 'f-zip' }, query: { path: ['proj/README.md'] } }), arrRes);
+    expect(arrRes.statusCode).toBe(400);
+  });
+
+  it('archiveEntryDownloadChatFile forces attachment + nosniff + private no-store', async () => {
+    mockFindUnique.mockResolvedValue(ZIP_FILE);
+    const res = mkRes();
+    await archiveEntryDownloadChatFile(mkReq({ params: { fileId: 'f-zip' }, query: { path: 'proj/README.md' } }), res);
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['Content-Type']).toBe('application/octet-stream');
+    expect(res.headers['X-Content-Type-Options']).toBe('nosniff');
+    expect(res.headers['Cache-Control']).toBe('private, no-store');
+    expect(res.headers['Content-Disposition']).toContain('attachment;');
   });
 });

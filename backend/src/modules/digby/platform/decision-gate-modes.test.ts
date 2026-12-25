@@ -144,7 +144,7 @@ describe('registry ACT CAP — drain_triage runs shadow whatever the store says'
   it('PURPOSE_ACT_CAPS names drain_triage + self_audit (tt-rd audit 2026-09-27: Jev AUROC 0.232 — the receipt rule supersedes it); purposeActCap carries the lift env and lifts under DECISION_GATE_DRAIN_TRIAGE_ACT_CAP_DISABLED=1', () => {
     // backlog E13 (2026-09-28): tool_intent is RETIRED — capped too, so an 'act' PUT is refused.
     // task-aware pick (2026-10-20): task_kind is a pure evidence key — capped (act refused) but NOT retired.
-    expect(Object.keys(PURPOSE_ACT_CAPS)).toEqual(['drain_triage', 'self_audit', 'tool_intent', 'task_kind', 'checker_route', 'drafts_agree']);
+    expect(Object.keys(PURPOSE_ACT_CAPS)).toEqual(['drain_triage', 'self_audit', 'tool_intent', 'task_kind', 'checker_route', 'drafts_agree', 'supervisor_turn_noop']);
     expect(purposeActCap('self_audit')).toMatchObject({ since: '2026-09-27', liftEnv: 'DECISION_GATE_SELF_AUDIT_ACT_CAP_DISABLED', why: expect.stringMatching(/AUROC 0\.232/) });
     expect(capDecisionMode('self_audit', { mode: 'act', source: 'store' })).toEqual({ mode: 'shadow', source: 'registry_cap' });
     expect(capDecisionMode('self_audit', { mode: 'shadow', source: 'store' })).toEqual({ mode: 'shadow', source: 'store' });

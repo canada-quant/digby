@@ -18,6 +18,7 @@ import prisma from '../../../config/database';
 import { listTopScopeEntities } from './knowledge-graph.service';
 import { listProceduralLearnings } from './procedural-learnings.service';
 import { filterCrossProjectEnabledIds } from './memory-access';
+import { excludeUserSpaceWhere } from '../platform/user-space-policy';
 import { stripPgUnsafe } from './text-utils';
 import {
   broadcastMemoryCacheInvalidation,
@@ -196,7 +197,7 @@ export async function buildMemoryTocBlock(input: MemoryTocInput): Promise<string
               where: {
                 userId: input.userId,
                 archivedAt: null,
-                isUserSpace: false,
+                ...excludeUserSpaceWhere(),
                 ...(effectiveProjectIds.length ? { id: { notIn: effectiveProjectIds } } : {}),
               },
               orderBy: { updatedAt: 'desc' },

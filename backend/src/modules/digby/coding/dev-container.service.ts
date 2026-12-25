@@ -984,7 +984,16 @@ const shimAnswered = (stdout: string) => /5\s+2\s*$/.test(stdout);
 async function ensureShimRunning(name: string): Promise<boolean> {
   const probe = await docker(['exec', name, 'bash', '-c', SHIM_PROBE], 15_000).catch(() => null);
   if (probe && shimAnswered(probe.stdout)) return true;
-  await docker(['exec', name, 'sh', '-c', `pkill -f 'node ${EGRESS_LIB}/proxy.js' 2>/dev/null; (nohup node ${EGRESS_LIB}/proxy.js >>/tmp/digby-egress.log 2>&1 &)`], 15_000).catch(() => null);
+  // ticket 26c4a160: `pkill -f` matches the FULL command line of every process,
+  // including both any `sh -c` wrapper and container PID 1 (`/sbin/docker-init
+  // -- docker-entrypoint.sh bash -lc <bootScript>` whose argv contains the
+  // autostart line). Running an unanchored `pkill -f` or wrapping it in `sh -c`
+  // SIGTERMs the shell or PID 1 (exit 143). Run the kill argv-direct with a
+  // pattern anchored to the shim's exact command line, and start the shim in a
+  // separate shell carrying no kill pattern.
+  const shimCmdRe = `^node ${EGRESS_LIB}/proxy[.]js$`;
+  await docker(['exec', name, 'pkill', '-f', shimCmdRe], 15_000).catch(() => null);
+  await docker(['exec', name, 'sh', '-c', `(nohup node ${EGRESS_LIB}/proxy.js >>/tmp/digby-egress.log 2>&1 &)`], 15_000).catch(() => null);
   for (let i = 0; i < 10; i++) {
     await new Promise(r => setTimeout(r, 500));
     const p = await docker(['exec', name, 'bash', '-c', SHIM_PROBE], 15_000).catch(() => null);

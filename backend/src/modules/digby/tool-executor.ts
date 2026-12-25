@@ -1735,8 +1735,10 @@ export const TOOL_DEFINITIONS = [
       parameters: {
         type: 'object',
         properties: {
-          fileId: { type: 'string', description: 'id of a generated file (from create_document / list_files).' },
+          fileId: { type: 'string', description: 'id of a generated file or chat upload / folder archive (from create_document / list_files).' },
           documentId: { type: 'string', description: 'id of a knowledge-base document (from list_files).' },
+          archivePath: { type: 'string', description: 'Optional relative path inside an uploaded folder/ZIP archive (when fileId points to a .zip upload).' },
+          search: { type: 'string', description: 'Optional case-insensitive text search across files inside an uploaded folder/ZIP archive.' },
           offset: { type: 'number', description: '0-based character offset into the stored text (default 0).' },
           limit: { type: 'number', description: 'Max characters to return (default 50000, hard cap 50000).' },
         },
@@ -2724,6 +2726,66 @@ export class ToolCache {
           if (fileId) {
             const file = await prisma.generatedFile.findFirst({ where: { id: fileId, userId: this.userId } });
             if (!file) {
+              // Phase 1 consolidation: also resolve durable ChatFile uploads
+              // (including uploaded folder/ZIP archives!) under chatFileReadable.
+              const chatUploadMeta =
+                typeof (prisma as any)?.chatFile?.findUnique === 'function'
+                  ? await (prisma as any).chatFile.findUnique({
+                      where: { id: fileId },
+                      select: { id: true, chatId: true, filename: true, mimeType: true, sizeBytes: true },
+                    }).catch(() => null)
+                  : null;
+              if (chatUploadMeta && (await chatFileReadable(chatUploadMeta.chatId, this.userId))) {
+                const fullRow = await (prisma as any).chatFile.findUnique({
+                  where: { id: chatUploadMeta.id },
+                  select: { data: true },
+                }).catch(() => null);
+                if (fullRow?.data) {
+                  const buf = Buffer.from(fullRow.data);
+                  const m = String(chatUploadMeta.mimeType || '').split(';')[0].trim().toLowerCase();
+                  const isZip = m === 'application/zip' || String(chatUploadMeta.filename || '').toLowerCase().endsWith('.zip');
+                  if (isZip) {
+                    const { listCleanArchiveEntries, readCleanArchiveEntry, searchCleanArchive } = await import('./archive-upload.service');
+                    const archivePath = typeof args.archivePath === 'string' ? args.archivePath.trim() : '';
+                    const searchQuery = typeof args.search === 'string' ? args.search.trim() : '';
+                    if (searchQuery) {
+                      const found = searchCleanArchive(buf, searchQuery, 40);
+                      if (!found.hits.length) {
+                        return `[Uploaded folder: ${chatUploadMeta.filename}] No matches for ${JSON.stringify(searchQuery)} across ${found.filesScanned} text file(s).`;
+                      }
+                      const lines = found.hits.map((h) => `- ${JSON.stringify(h.path)}:${h.line}: ${h.snippet}`);
+                      return `[Uploaded folder: ${chatUploadMeta.filename} | search ${JSON.stringify(searchQuery)}: ${found.hits.length} hit(s)${found.truncated ? ' (truncated)' : ''} across ${found.filesScanned} files]\n${lines.join('\n')}`;
+                    }
+                    if (archivePath) {
+                      const entry = readCleanArchiveEntry(buf, archivePath);
+                      if (!entry.ok) return `[Uploaded folder: ${chatUploadMeta.filename}] ${entry.error}`;
+                      if (!entry.isText) {
+                        return `[Uploaded folder: ${chatUploadMeta.filename} | ${JSON.stringify(entry.path)} — binary file, ${entry.bytes.length} bytes; use run_python to inspect binary data]`;
+                      }
+                      const fullText = entry.bytes.toString('utf8').replace(/\0/g, '');
+                      const sha256 = createHash('sha256').update(fullText, 'utf8').digest('hex');
+                      return paged(
+                        `[Uploaded folder: ${chatUploadMeta.filename} | file: ${JSON.stringify(entry.path)}, ${entry.bytes.length} bytes | text: ${fullText.length} chars, sha256: ${sha256}]`,
+                        fullText,
+                        '(empty file)',
+                      );
+                    }
+                    const listing = listCleanArchiveEntries(buf, chatUploadMeta.filename);
+                    const lines = listing.entries.slice(0, 200).map((e) => `- ${JSON.stringify(e.path)} (${e.size} B${e.isText ? '' : ', binary'})`);
+                    const extra = listing.entries.length > 200 ? `\n…and ${listing.entries.length - 200} more files.` : '';
+                    return `[Uploaded folder: ${listing.rootName}/ — ${listing.fileCount} files, ${listing.totalBytes} bytes | pass archivePath or search to inspect]\n${lines.join('\n')}${extra}`;
+                  }
+                  if (m.startsWith('text/') || m === 'application/json' || m === 'application/xml') {
+                    const fullText = buf.toString('utf8').replace(/\0/g, '');
+                    const sha256 = createHash('sha256').update(fullText, 'utf8').digest('hex');
+                    return paged(
+                      `[Chat upload: ${chatUploadMeta.filename} — ${m}, ${buf.length} bytes | text: ${fullText.length} chars, sha256: ${sha256}]`,
+                      fullText,
+                      '(empty file)',
+                    );
+                  }
+                }
+              }
               return `No generated file with id ${fileId} belongs to this user. Call list_files to see the current files.`;
             }
             const fullText = file.textContent || '';

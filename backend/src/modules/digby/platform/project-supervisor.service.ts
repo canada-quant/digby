@@ -36,6 +36,7 @@ import {
   repairAutonomyIfMissing,
 } from './supervisor.service';
 import { DORMANT_LAST_STATUS, evaluateProjectDormancy } from '../coding/dormancy-gate.service';
+import { eligibleForOrdinaryProjectSurface, excludeUserSpaceWhere } from './user-space-policy';
 import { PROJECT_SWEEP_INTERVAL_SEC, PROJECT_SWEEP_MAX_INTERVAL_SEC, projectSweepFloorHealOwnerRowsEnabled, latestIntervalAttribution } from '../coding/schedule-cadence';
 
 /** Every stock project-supervisor prompt opens with this string — the
@@ -749,7 +750,7 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
       })
       .catch(() => null);
     if (!project || project.userId !== userId) return null;
-    if (project.isUserSpace || project.archivedAt || project.projectSupervisorEnabled !== true) return null;
+    if (!eligibleForOrdinaryProjectSurface(project, 'project-supervisor') || project.archivedAt || project.projectSupervisorEnabled !== true) return null;
 
     // Kid guard (mirrors ensureFleetSupervisor): child accounts are confined
     // to the locked-down kid pipeline — no autonomous agents for them.
@@ -1122,7 +1123,7 @@ export async function healProjectSupervisors(userId: string): Promise<void> {
 
     // 1. Scaffold missing lanes (flag ON).
     const eligible = await prisma.crossModelProject.findMany({
-      where: { userId, projectSupervisorEnabled: true, isUserSpace: false, archivedAt: null },
+      where: { userId, projectSupervisorEnabled: true, ...excludeUserSpaceWhere(), archivedAt: null },
       select: { id: true },
     });
     for (const p of eligible) {
@@ -1146,7 +1147,7 @@ export async function healProjectSupervisors(userId: string): Promise<void> {
       await stripStrayCodingState(userId, lane.id); // plain chat by design — never a coding satellite
       if (!lane.projectId) continue; // detached — the GC's job
       const proj = projectById.get(lane.projectId);
-      const stale = !proj || proj.userId !== userId || proj.isUserSpace || !!proj.archivedAt || proj.projectSupervisorEnabled !== true;
+      const stale = !proj || proj.userId !== userId || !eligibleForOrdinaryProjectSurface(proj, 'project-supervisor') || !!proj.archivedAt || proj.projectSupervisorEnabled !== true;
       if (stale) await pauseProjectSupervisor(userId, lane.projectId); // never throws
     }
 

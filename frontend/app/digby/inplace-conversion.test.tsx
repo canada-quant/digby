@@ -161,12 +161,13 @@ describe('User Space P3 (§5) — the hidden user-space project renders as ungro
     expect(PAGE).toContain('const ungroupedChats = visibleChats.filter(c => !c.projectId || c.projectId === userSpaceId);');
   });
 
-  it('sidebar chat rows badge a workspace-backed chat (GitBranch beside the schedule icon)', () => {
-    // Both row renderers (folder + ungrouped sections) carry the badge.
+  it('sidebar chat rows render neutrally with NO worktree/GitBranch badge (Phase 1 UI parity)', () => {
+    // Routing still keys on hasWorkspaceState (tested above), while sidebar
+    // rows never display worktree/GitBranch badges so every chat looks uniform.
     const badges = PAGE.match(/chat\.hasWorkspaceState && \(/g) || [];
-    expect(badges.length).toBe(2);
-    expect(PAGE).toContain("title={tNav('hasWorkspace')}"); // SEC-8: catalog key
-    expect(enCA.nav.hasWorkspace).toBe('Has a workspace');
+    expect(badges.length).toBe(0);
+    expect(PAGE).not.toContain("title={tNav('hasWorkspace')}");
+    expect(PAGE).not.toContain('<GitBranch');
   });
 });
 

@@ -42,6 +42,7 @@
  */
 
 import { execFile } from 'child_process';
+import { constants as fsConstants } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { Request, Response } from 'express';
@@ -112,6 +113,95 @@ export interface WorktreeTreeEntry {
    *  filenames) — the entry still LISTS (the tree stays honest about what
    *  exists) but every read/raw serve refuses it with 403. */
   isSecret?: true;
+}
+
+/**
+ * Descriptor-pinned, bounded regular-file read (Phase 3 ENG-11 hardening):
+ * opens the already-resolved realpath with O_NOFOLLOW | O_NONBLOCK so a
+ * concurrent symlink swap fails closed (ELOOP) and a FIFO/named pipe can never
+ * block the event loop; fstats the opened fd (not the pathname), rejects
+ * directories/special files/oversized files, and reads at most `maxBytes + 1`
+ * bytes directly from the SAME descriptor so concurrent file growth cannot OOM.
+ */
+async function openAndReadRegularFile(
+  rootReal: string,
+  abs: string,
+  maxBytes: number,
+  tooLargeMessage: (size: number) => string,
+): Promise<{ ok: true; buf: Buffer } | { ok: false; status: number; error: string }> {
+  const openFlags =
+    fsConstants.O_RDONLY
+    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+  let fh: fs.FileHandle | null = null;
+  try {
+    fh = await fs.open(abs, openFlags);
+    const st = await fh.stat();
+    if (st.isDirectory()) return { ok: false, status: 400, error: 'Path is a directory — use the tree endpoint.' };
+    if (!st.isFile()) return { ok: false, status: 400, error: 'Not a regular file' };
+    // Linux kernel fd-path containment re-check: closes ancestor-symlink swap races
+    // between realpath() and open() on the exact opened descriptor.
+    if (process.platform === 'linux') {
+      const fdPath = await fs.readlink(`/proc/self/fd/${fh.fd}`).catch(() => null);
+      if (fdPath) {
+        if (fdPath !== rootReal && !fdPath.startsWith(rootReal + path.sep)) {
+          return { ok: false, status: 400, error: 'Path escapes the worktree' };
+        }
+        const fdRel = path.relative(rootReal, fdPath).split(path.sep).join('/');
+        for (const seg of fdRel.split('/')) {
+          const low = seg.toLowerCase();
+          if (low === '.git' || low === 'node_modules') {
+            return { ok: false, status: 400, error: `Access to ${low} is not allowed` };
+          }
+        }
+        if (isDeniedSecretPath(fdRel)) {
+          return { ok: false, status: SECRET_PATH_STATUS, error: secretRefusalBody(fdRel).error };
+        }
+      }
+    }
+    const postStat = await fs.lstat(abs).catch(() => null);
+    if (!postStat || postStat.dev !== st.dev || postStat.ino !== st.ino) {
+      return { ok: false, status: 400, error: 'Path escapes the worktree' };
+    }
+    if (st.size > maxBytes) return { ok: false, status: 413, error: tooLargeMessage(st.size) };
+
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = Math.min(64 * 1024, Math.max(4096, maxBytes + 1));
+    while (total <= maxBytes) {
+      const want = Math.min(chunkSize, maxBytes - total + 1);
+      const scratch = Buffer.allocUnsafe(want);
+      const { bytesRead } = await fh.read(scratch, 0, want, null);
+      if (bytesRead === 0) break;
+      chunks.push(bytesRead === want ? scratch : scratch.subarray(0, bytesRead));
+      total += bytesRead;
+      if (total > maxBytes) {
+        return { ok: false, status: 413, error: tooLargeMessage(total) };
+      }
+    }
+    return { ok: true, buf: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total) };
+  } catch (err: any) {
+    if (err?.code === 'EISDIR') return { ok: false, status: 400, error: 'Path is a directory — use the tree endpoint.' };
+    if (err?.code === 'ENXIO' || err?.code === 'EOPNOTSUPP') return { ok: false, status: 400, error: 'Not a regular file' };
+    if (err?.code === 'ELOOP' || err?.code === 'ENAMETOOLONG') return { ok: false, status: 400, error: 'Path escapes the worktree' };
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return { ok: false, status: 404, error: 'Path not found in the worktree' };
+    if (err?.code === 'EACCES') return { ok: false, status: 403, error: 'Permission denied reading worktree file' };
+    throw err;
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
+
+function tooLargeTextMessage(size: number): string {
+  return `File is too large to view inline (${size} bytes — the limit is ${MAX_FILE_BYTES} bytes / 256 KB).`;
+}
+
+/** Private, non-cacheable, no-sniff headers on all user-code worktree routes. */
+function setWorktreeSecurityHeaders(res: Response): void {
+  if (typeof res.setHeader === 'function') {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+  }
 }
 
 /** git subprocess env, mirroring workspace.service's gitEnv hardening (no
@@ -268,7 +358,7 @@ function badgeFor(xy: string): 'M' | 'A' | 'D' | '?' | undefined {
 async function statusBadges(root: string, relDir: string): Promise<Map<string, 'M' | 'A' | 'D' | '?'>> {
   const map = new Map<string, 'M' | 'A' | 'D' | '?'>();
   const pathspec = relDir || '.';
-  const { code, stdout } = await execGit(['status', '--porcelain', '-z', '--', pathspec], root);
+  const { code, stdout } = await execGit(['--no-optional-locks', 'status', '--porcelain', '-z', '--', pathspec], root);
   if (code !== 0) return map; // unborn HEAD / git hiccup → no badges, not a failure
   const prefix = relDir ? `${relDir}/` : '';
   for (const { xy, path: p } of parsePorcelain(stdout)) {
@@ -294,7 +384,7 @@ async function statusBadges(root: string, relDir: string): Promise<Map<string, '
 async function lsTreeLevel(root: string, relDir: string): Promise<Map<string, { type: WorktreeEntryType; size?: number }>> {
   const map = new Map<string, { type: WorktreeEntryType; size?: number }>();
   const ref = relDir ? `HEAD:${relDir}` : 'HEAD';
-  const { code, stdout } = await execGit(['ls-tree', '-z', '-l', ref], root);
+  const { code, stdout } = await execGit(['--no-optional-locks', 'ls-tree', '-z', '-l', ref], root);
   if (code !== 0) return map;
   for (const rec of stdout.split('\0')) {
     if (!rec) continue;
@@ -321,7 +411,7 @@ async function ignoredSet(root: string, relPaths: string[]): Promise<Set<string>
   // -z requires --stdin: paths go in NUL-separated, matches come out the same
   // way (no core.quotePath C-quoting to undo).
   const input = relPaths.map((p) => p + '\0').join('');
-  const { code, stdout } = await execGit(['check-ignore', '-z', '--stdin'], root, input);
+  const { code, stdout } = await execGit(['--no-optional-locks', 'check-ignore', '-z', '--stdin'], root, input);
   if (code !== 0) return set; // 1 = nothing ignored; 128 = git error (fail open)
   for (const p of stdout.split('\0')) {
     if (!p) continue;
@@ -423,7 +513,7 @@ async function resolveOwnedWorktree(req: Request, res: Response): Promise<Resolv
   const chatId = (req.params as any).chatId ?? (req.params as any).id;
   const r = await resolveWorktreeForUser(chatId, userId, 'owner');
   if (!r.ok) {
-    res.status(r.status).json({ error: r.error });
+    res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
     return null;
   }
   return r.ctx;
@@ -439,7 +529,7 @@ export async function resolveWorktreeForUser(
   chatId: string,
   userId: string,
   minAccess: 'owner' | 'read' = 'owner',
-): Promise<{ ok: true; ctx: ResolvedWorktree } | { ok: false; status: number; error: string }> {
+): Promise<{ ok: true; ctx: ResolvedWorktree } | { ok: false; status: number; error: string; code?: 'ROOT_NOT_READY' }> {
   const session = await getSessionForUser(chatId, userId, minAccess).catch(() => null);
   if (!session) return { ok: false, status: 404, error: 'Session not found' };
   // The chatId-keyed path — NOT the persisted session.worktreePath string.
@@ -467,7 +557,12 @@ export async function resolveWorktreeForUser(
   // Not on THIS box's volume: the snapshot fills the hole (the reported bug —
   // Retry used to be the only way out because it re-rolled the ALB dice).
   if (snapshot) return { ok: true, ctx: { chatId, root: null, snapshot, disk: false } };
-  return { ok: false, status: 404, error: 'No coding worktree on disk for this chat — the worktree is provisioned when the first run starts.' };
+  return {
+    ok: false,
+    status: 404,
+    code: 'ROOT_NOT_READY',
+    error: 'No coding worktree on disk for this chat — the worktree is provisioned when the first run starts.',
+  };
 }
 
 function sendWorktreeError(res: Response, err: any, logCtx: string): Response {
@@ -549,7 +644,14 @@ export async function readWorktreeFileCore(
       const entry = snap.entries.find(e => e.path === rel && e.type === 'file');
       const b64 = entry ? snap.files?.[rel] : undefined;
       if (b64 !== undefined) {
-        return { status: 200, body: { path: rel, content: Buffer.from(b64, 'base64').toString('utf8'), truncated: false, snapshot: snapshotMeta(snap) } };
+        const decodedBuf = Buffer.from(b64, 'base64');
+        if (decodedBuf.length > MAX_FILE_BYTES) {
+          return {
+            status: 413,
+            body: { error: tooLargeTextMessage(decodedBuf.length) },
+          };
+        }
+        return { status: 200, body: { path: rel, content: decodedBuf.toString('utf8'), truncated: false, snapshot: snapshotMeta(snap) } };
       }
       // Live cross-box read (owner 2026-09-17 — "how come I can't view this
       // file?"): the snapshot carries at most 256 KB of content per session,
@@ -586,13 +688,14 @@ export async function readWorktreeFileCore(
     // applied here — this core also serves the owner's own Files tab; the soft
     // layer lives in readWorktreeFileCrossSessionCore below.
     if (isDeniedSecretPath(rel)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(rel) };
-    const st = await fs.stat(abs);
-    if (st.isDirectory()) return { status: 400, body: { error: 'Path is a directory — use the tree endpoint.' } };
-    if (!st.isFile()) return { status: 400, body: { error: 'Not a regular file' } };
-    if (st.size > MAX_FILE_BYTES) {
-      return { status: 413, body: { error: `File is too large to view inline (${st.size} bytes — the limit is ${MAX_FILE_BYTES} bytes / 256 KB).` } };
+    const rootReal = await fs.realpath(ctx.root!);
+    const readRes = await openAndReadRegularFile(rootReal, abs, MAX_FILE_BYTES, (sz) =>
+      tooLargeTextMessage(sz),
+    );
+    if (!readRes.ok) {
+      return { status: readRes.status, body: { error: readRes.error } };
     }
-    const buf = await fs.readFile(abs);
+    const buf = readRes.buf;
     if (isProbablyBinary(buf.subarray(0, SNIFF_BYTES))) {
       return { status: 415, body: { error: 'Binary file — only UTF-8 text files can be viewed inline.' } };
     }
@@ -642,6 +745,7 @@ export async function readWorktreeFileCrossSessionCore(ctx: ResolvedWorktree, re
  * (mounted in digby.routes.ts; ticket 999e3dbe)
  */
 export async function getWorktreeTree(req: Request, res: Response) {
+  setWorktreeSecurityHeaders(res);
   try {
     const ctx = await resolveOwnedWorktree(req, res);
     if (!ctx) return;
@@ -686,6 +790,7 @@ function rawContentDisposition(filename: string): string {
  * errors as the viewer path, never a partial/empty 200).
  */
 export async function getWorktreeRaw(req: Request, res: Response) {
+  setWorktreeSecurityHeaders(res);
   try {
     const ctx = await resolveOwnedWorktree(req, res);
     if (!ctx) return;
@@ -736,7 +841,11 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
       const entry = snap.entries.find(e => e.path === rel && e.type === 'file');
       const b64 = entry ? snap.files?.[rel] : undefined;
       if (b64 !== undefined) {
-        return { status: 200, buf: Buffer.from(b64, 'base64'), rel };
+        const decodedBuf = Buffer.from(b64, 'base64');
+        if (decodedBuf.length > MAX_RAW_BYTES) {
+          return { status: 413, body: { error: `File is too large to download (${decodedBuf.length} bytes — the limit is ${MAX_RAW_BYTES} bytes / 16 MB).` } };
+        }
+        return { status: 200, buf: decodedBuf, rel };
       }
       // Live cross-box read — the same escape hatch the viewer uses; the
       // remote op 'raw' (19fbd876) returns base64 bytes with no text guards.
@@ -745,8 +854,14 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
         if (remote.ok) {
           // op 'raw' replies carry b64; a defensive guard against a reply
           // shaped like op 'read' keeps a malformed payload from crashing.
-          const b64 = (remote as { b64?: string }).b64;
-          if (typeof b64 === 'string') return { status: 200, buf: Buffer.from(b64, 'base64'), rel: remote.path };
+          const remoteB64 = (remote as { b64?: string }).b64;
+          if (typeof remoteB64 === 'string') {
+            const decodedBuf = Buffer.from(remoteB64, 'base64');
+            if (decodedBuf.length > MAX_RAW_BYTES) {
+              return { status: 413, body: { error: `File is too large to download (${decodedBuf.length} bytes — the limit is ${MAX_RAW_BYTES} bytes / 16 MB).` } };
+            }
+            return { status: 200, buf: decodedBuf, rel: remote.path };
+          }
           return { status: 500, body: { error: 'The hosting box answered without file bytes — try again.' } };
         }
         return { status: remote.status, body: { error: remote.error } };
@@ -757,17 +872,14 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
     const { abs, rel } = await resolveSafeWorktreePath(ctx.root!, relParam);
     // Resolved-form check (see readWorktreeFileCore).
     if (isDeniedSecretPath(rel)) return { status: SECRET_PATH_STATUS, body: secretRefusalBody(rel) };
-    const st = await fs.stat(abs);
-    if (st.isDirectory()) return { status: 400, body: { error: 'Path is a directory — use the tree endpoint.' } };
-    if (!st.isFile()) return { status: 400, body: { error: 'Not a regular file' } };
-    if (st.size > MAX_RAW_BYTES) {
-      return { status: 413, body: { error: `File is too large to download (${st.size} bytes — the limit is ${MAX_RAW_BYTES} bytes / 16 MB).` } };
+    const rootReal = await fs.realpath(ctx.root!);
+    const readRes = await openAndReadRegularFile(rootReal, abs, MAX_RAW_BYTES, (sz) =>
+      `File is too large to download (${sz} bytes — the limit is ${MAX_RAW_BYTES} bytes / 16 MB).`,
+    );
+    if (!readRes.ok) {
+      return { status: readRes.status, body: { error: readRes.error } };
     }
-    const buf = await fs.readFile(abs);
-    if (buf.length > MAX_RAW_BYTES) {
-      return { status: 413, body: { error: `File is too large to download (${buf.length} bytes — the limit is ${MAX_RAW_BYTES} bytes / 16 MB).` } };
-    }
-    return { status: 200, buf, rel };
+    return { status: 200, buf: readRes.buf, rel };
   } catch (err: any) {
     if (err instanceof WorktreeFilesError) return { status: err.statusCode, body: { error: err.message } };
     throw err;
@@ -779,6 +891,7 @@ export async function readWorktreeRawCore(ctx: ResolvedWorktree, relParam: strin
  * (mounted in digby.routes.ts; ticket 999e3dbe)
  */
 export async function getWorktreeFile(req: Request, res: Response) {
+  setWorktreeSecurityHeaders(res);
   try {
     const ctx = await resolveOwnedWorktree(req, res);
     if (!ctx) return;

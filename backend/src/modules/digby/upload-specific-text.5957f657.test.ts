@@ -365,7 +365,7 @@ describe('processUpload — real multipart over the real uploadMiddleware (5957f
     expect(res.status).toBe(400);
     const err = (await res.json()) as { error: string };
     expect(err.error).toContain('Unsupported file type: video/mp4');
-    expect(err.error).toContain('Archives (.zip/.7z/.rar) are not accepted');
+    expect(err.error).toContain('Other archive formats (.7z/.rar) are not accepted');
     expect(mockRedis.set).not.toHaveBeenCalled();
   });
 });

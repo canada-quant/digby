@@ -4,10 +4,12 @@ import type en from '../en-CA/composer';
 /** fr-CA — la zone de saisie des discussions. */
 const composer: NamespaceTranslation<typeof en> = {
   placeholderHome: 'Comment puis-je vous aider aujourd’hui\u00a0?',
-  placeholderListening: '🎤 À l’écoute… parlez maintenant',
-  placeholderDropFiles: '📎 Déposez vos fichiers ici…',
+  placeholderListening: 'À l’écoute… parlez maintenant',
+  placeholderDropFiles: 'Déposez vos fichiers ou dossiers ici…',
   addFiles: 'Ajouter des fichiers',
   attachFiles: 'Joindre des fichiers',
+  addFolder: 'Ajouter un dossier',
+  attachFolder: 'Joindre un dossier',
   transcribing: 'Transcription',
   transcribingEllipsis: 'Transcription…',
   stopRecording: 'Arrêter l’enregistrement',
@@ -24,8 +26,8 @@ const composer: NamespaceTranslation<typeof en> = {
   sendFailed: 'Impossible d’envoyer votre message — veuillez réessayer.',
   placeholderReply: 'Répondre à Digby…',
   placeholderCoding: 'Décrivez ce qu’il faut créer ou corriger…',
-  placeholderDropFilesCoding: '📎 Déposez des fichiers à joindre — images, texte ou code, ou PDF, DOCX, XLSX…',
-  addFilesCoding: 'Ajouter des fichiers — images, fichiers texte ou de code, ou documents PDF, DOCX, XLSX',
+  placeholderDropFilesCoding: 'Déposez des fichiers ou dossiers à joindre — images, texte ou code, dossiers, ZIP, ou PDF, DOCX, XLSX…',
+  addFilesCoding: 'Ajouter des fichiers — images, fichiers texte ou de code, archives ZIP, ou documents PDF, DOCX, XLSX',
   waitForAnswer: 'Attendez la fin de cette réponse…',
   uploadingAttachments: 'Téléversement de la pièce jointe… envoyez dans un instant…',
 

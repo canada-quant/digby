@@ -20,7 +20,15 @@
  */
 
 import { toast } from 'sonner';
-import { Image as ImageIcon, FileText, X } from 'lucide-react';
+import { Image as ImageIcon, FileText, Folder, X } from 'lucide-react';
+import { apiPrefix } from '@/lib/api-prefix';
+import { cn } from '@/lib/utils';
+import {
+  collectDirectoryInputFiles,
+  extractDroppedPayload,
+  packFolderToZipFile,
+  type CollectedFolder,
+} from '@/lib/folder-upload';
 
 export interface AttachmentInfo {
   uploadId: string;
@@ -40,6 +48,13 @@ export interface AttachmentInfo {
    * Never set for PDFs/documents (they can be 200 MB).
    */
   base64?: string;
+  /** Present when this upload is a folder or ZIP archive (Phase 1 consolidation). */
+  archive?: {
+    rootName: string;
+    fileCount: number;
+    totalBytes: number;
+    skippedCount: number;
+  };
 }
 
 /** Attachment preview bar chips — every chat surface renders staged uploads
@@ -50,15 +65,31 @@ export function AttachmentChips({ attachments, onRemove }: { attachments: Attach
   return (
     <div className="flex flex-wrap gap-2">
       {attachments.map((a, i) => (
-        <div key={a.uploadId} className="flex items-center gap-1.5 rounded-xl border bg-muted/40 px-2.5 py-1.5 text-sm max-w-[200px]">
+        <div
+          key={a.uploadId}
+          data-attachment-kind={a.archive ? 'folder' : a.type}
+          title={a.archive
+            ? `${a.archive.rootName}/ — ${a.archive.fileCount} files${a.archive.skippedCount > 0 ? ` (${a.archive.skippedCount} excluded)` : ''}`
+            : a.filename}
+          className="flex items-center gap-1.5 rounded-xl border bg-muted/40 px-2.5 py-1.5 text-sm max-w-[240px]"
+        >
           {a.localPreview
             ? <img src={a.localPreview} alt={a.filename} className="size-7 rounded object-cover flex-shrink-0" />
+            : a.archive
+              ? <Folder className="size-3.5 text-ink-2 flex-shrink-0" />
             : (a.type === 'image'
               ? <ImageIcon className="size-3.5 text-ink-3 flex-shrink-0" />
               : <FileText className="size-3.5 text-ink-3 flex-shrink-0" />)
           }
-          <span className="flex-1 truncate text-xs font-medium min-w-0">{a.filename}</span>
-          <button onClick={() => onRemove(i)}
+          <span className="flex-1 truncate text-xs font-medium min-w-0">
+            {a.archive ? `${a.archive.rootName}/` : a.filename}
+          </span>
+          {a.archive && (
+            <span className="text-[10.5px] text-ink-3 flex-shrink-0 tabular-nums">
+              {a.archive.fileCount} {a.archive.fileCount === 1 ? 'file' : 'files'}
+            </span>
+          )}
+          <button type="button" onClick={() => onRemove(i)}
             className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-destructive flex-shrink-0" title="Remove">
             <X className="size-3" />
           </button>
@@ -105,6 +136,8 @@ const EXT_MIME_MAP: Record<string, string> = {
   // Microsoft Access databases: browsers rarely map these — the backend
   // accepts .accdb/.mdb as binary documents.
   'accdb': 'application/msaccess', 'mdb': 'application/msaccess',
+  // Folder / ZIP archives (Phase 1 consolidation)
+  'zip': 'application/zip',
   // Audio (ticket 6c050917): several browsers report file.type = '' for
   // audio — the extension then decides the mime the backend stages.
   'wav': 'audio/wav', 'mp3': 'audio/mpeg', 'm4a': 'audio/mp4',
@@ -232,28 +265,50 @@ export async function uploadChatFiles(
   for (const { file, buffer, localPreview } of readResults) {
     try {
       const bytes = new Uint8Array(buffer);
-      let binaryStr = '';
-      const chunkSize = 8192;
-      for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-        binaryStr += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
-      }
-      const base64 = btoa(binaryStr);
       // Generic declared types ('', 'application/octet-stream') defer to the
       // extension map — see resolveAttachmentMime (ticket 33a742c1).
       const effectiveMimeType = resolveAttachmentMime(file.name, file.type);
-      const res = await fetch(`${apiBase}/digby/upload`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          filename: file.name,
-          mimeType: effectiveMimeType,
-          base64,
-          ...(opts?.projectId ? { projectId: opts.projectId } : {}),
-        }),
-      });
+      const isZipArchive =
+        effectiveMimeType === 'application/zip' ||
+        effectiveMimeType === 'application/x-zip-compressed' ||
+        file.name.toLowerCase().endsWith('.zip');
+
+      let res: Response;
+      let base64 = '';
+      if (isZipArchive) {
+        // Send folder / ZIP archives as multipart FormData — avoids 3× base64
+        // JSON heap inflation and proxy JSON body caps.
+        const form = new FormData();
+        form.append('file', new Blob([bytes], { type: 'application/zip' }), file.name);
+        if (opts?.projectId) form.append('projectId', opts.projectId);
+        res = await fetch(`${apiBase}/digby/upload`, {
+          method: 'POST',
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: form,
+        });
+      } else {
+        let binaryStr = '';
+        const chunkSize = 8192;
+        for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+          binaryStr += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength)));
+        }
+        base64 = btoa(binaryStr);
+        res = await fetch(`${apiBase}/digby/upload`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            filename: file.name,
+            mimeType: effectiveMimeType,
+            base64,
+            ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+          }),
+        });
+      }
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         const reason = typeof err?.error === 'string' && err.error ? err.error : 'the upload was refused';
@@ -264,18 +319,27 @@ export async function uploadChatFiles(
       }
       const data = await res.json();
       newItems.push({
-        uploadId: data.uploadId, filename: data.filename, type: data.type, preview: data.preview, localPreview,
+        uploadId: data.uploadId,
+        filename: data.filename,
+        type: data.type,
+        preview: data.preview,
+        localPreview,
         // Images keep their bytes client-side for the coding-session handoff.
         ...(data.type === 'image' ? { mimeType: effectiveMimeType, base64 } : {}),
+        ...(data.archive ? { archive: data.archive } : {}),
       });
-      // 2026-07-08: clearer confirmation that the AI now has access to the file.
-      // Re-ask analysis (chat 713e636b) showed a user uploading a document mid-chat,
-      // then re-asking the same question because it wasn't obvious Digby could read it.
-      toast.success(
-        data.type === 'image'
-          ? `Attached: ${data.filename}`
-          : `📄 ${data.filename} ready — Digby will read it in your next message`
-      );
+      if (data.archive) {
+        const skipNote = data.archive.skippedCount > 0
+          ? ` (${data.archive.skippedCount} ignored/sensitive excluded)`
+          : '';
+        toast.success(`Attached folder ${data.archive.rootName}/ — ${data.archive.fileCount} files${skipNote}`);
+      } else {
+        toast.success(
+          data.type === 'image'
+            ? `Attached: ${data.filename}`
+            : `📄 ${data.filename} ready — Digby will read it in your next message`
+        );
+      }
     } catch (err: any) {
       const reason = err?.message || 'the upload failed';
       rejected.push({ filename: file.name, reason });
@@ -288,4 +352,67 @@ export async function uploadChatFiles(
   // multi-file pick yields one notice, not a toast storm.
   if (rejected.length) opts?.onRejected?.(rejected);
   return newItems;
+}
+
+/**
+ * Pack one collected client folder into a clean `.zip` File and stage it via
+ * `uploadChatFiles`. Reports skipped/truncated folder states loudly.
+ */
+export async function packCollectedFolderForUpload(
+  folder: CollectedFolder,
+  onRejected?: (rejections: AttachmentRejection[]) => void,
+): Promise<File | null> {
+  if (folder.truncatedError) {
+    toast.error(folder.truncatedError);
+    onRejected?.([{ filename: `${folder.rootName}/`, reason: folder.truncatedError }]);
+    return null;
+  }
+  if (folder.files.length === 0) {
+    const reason = folder.skippedCount > 0
+      ? `no uploadable files remained (${folder.skippedCount} excluded by security/ignore rules)`
+      : 'folder is empty';
+    toast.error(`${folder.rootName}/: ${reason}`);
+    onRejected?.([{ filename: `${folder.rootName}/`, reason }]);
+    return null;
+  }
+  try {
+    return await packFolderToZipFile(folder);
+  } catch (err: any) {
+    const reason = err?.message || 'could not pack folder for upload';
+    toast.error(`${folder.rootName}/: ${reason}`);
+    onRejected?.([{ filename: `${folder.rootName}/`, reason }]);
+    return null;
+  }
+}
+
+/**
+ * Shared drag-and-drop resolver for EVERY composer (home, plain chat, coding
+ * session, supervisor): walks dropped directories recursively (pruning .git,
+ * .env*, node_modules), packs each folder into a single .zip File, and returns
+ * the combined File[] ready for the normal upload pipeline.
+ */
+export async function resolveDroppedFilesAndFolders(
+  dataTransfer: DataTransfer,
+  onRejected?: (rejections: AttachmentRejection[]) => void,
+): Promise<File[]> {
+  const payload = await extractDroppedPayload(dataTransfer);
+  const out: File[] = [...payload.looseFiles];
+  for (const folder of payload.folders) {
+    const zip = await packCollectedFolderForUpload(folder, onRejected);
+    if (zip) out.push(zip);
+  }
+  return out;
+}
+
+/**
+ * Shared `<input type="file" webkitdirectory>` folder-picker resolver.
+ */
+export async function resolvePickedFolderInput(
+  fileList: FileList | File[],
+  onRejected?: (rejections: AttachmentRejection[]) => void,
+): Promise<File[]> {
+  const folder = collectDirectoryInputFiles(fileList);
+  if (!folder) return [];
+  const zip = await packCollectedFolderForUpload(folder, onRejected);
+  return zip ? [zip] : [];
 }

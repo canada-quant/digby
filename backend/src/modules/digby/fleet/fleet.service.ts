@@ -33,6 +33,7 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { AppError } from '../../../middleware/error-handler';
+import { eligibleForOrdinaryProjectSurface } from '../platform/user-space-policy';
 import type { AgentAttachment } from '../chat-agent/chat-gate';
 import type { Attachment } from '../upload.controller';
 import { resolveStagedUploads, attachmentDropAnnotation } from '../attachment-resolution';
@@ -500,7 +501,9 @@ export async function getFleetOverview(userId: string) {
   // "Workspace" card holding every chat would be a phantom here.
   const { SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER } = await import('../platform/supervisor.service');
   const hidden = deriveHiddenFleetArtifacts(chats, projects, SUPERVISOR_TITLE, SUPERVISOR_PROMPT_OPENER);
-  const visibleProjects = projects.filter((p) => !hidden.projectIds.has(p.id) && !p.isUserSpace && !isFrameworkProjectRow(p, instanceOwnRepoSlugSoft()));
+  const visibleProjects = projects.filter(
+    (p) => !hidden.projectIds.has(p.id) && eligibleForOrdinaryProjectSurface(p, 'fleet') && !isFrameworkProjectRow(p, instanceOwnRepoSlugSoft()),
+  );
 
   return {
     supervisor,
