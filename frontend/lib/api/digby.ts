@@ -270,7 +270,40 @@ export interface ProjectDetail extends Project {
  *  params (messageLimit/messagesBefore) the transcript is the NEWEST page and
  *  the envelope carries the paging state (the cursor travels in the envelope
  *  only — message objects keep their legacy shape, no id). */
+export type ChatSettingKey =
+  | 'standingInstructions'
+  | 'followUps'
+  | 'ghostMode'
+  | 'publicShare'
+  | 'reachAndTeam'
+  | 'autonomy'
+  | 'workspaceAttach'
+  | 'workspaceControls'
+  | 'isolation';
+
+export type ChatSettingLockedReason =
+  | 'owner_required'
+  | 'kid_account'
+  | 'archived'
+  | 'supervisor_chat'
+  | 'linked_chat'
+  | 'workspace_attached'
+  | 'ghost_mode_enabled'
+  | 'public_link_active'
+  | 'channel_or_team_active';
+
+export interface ChatSettingPolicy {
+  supported: boolean;
+  visible: boolean;
+  editable: boolean;
+  lockedReason: ChatSettingLockedReason | null;
+}
+
+export type EffectiveChatSettingsPolicy = Record<ChatSettingKey, ChatSettingPolicy>;
+
 export interface DigbyChatDetail extends DigbyChat {
+  /** Phase 4: server-computed settings & posture policy (present when requested via ?include=settingsPolicy). */
+  settingsPolicy?: EffectiveChatSettingsPolicy;
   access?: 'none' | 'read' | 'write' | 'owner';
   /**
    * A run is answering in this chat RIGHT NOW — the cross-process busy truth
@@ -380,11 +413,15 @@ export const digbyApi = {
     return response.data.data;
   },
 
-  getChat: async (id: string, opts?: { messageLimit?: number; messagesBefore?: string }): Promise<DigbyChatDetail> => {
+  getChat: async (
+    id: string,
+    opts?: { messageLimit?: number; messagesBefore?: string; include?: 'settingsPolicy' },
+  ): Promise<DigbyChatDetail> => {
     // Opt-in transcript paging: no opts = legacy full transcript (unchanged).
     const params: Record<string, string | number> = {};
     if (opts?.messageLimit !== undefined) params.messageLimit = opts.messageLimit;
     if (opts?.messagesBefore) params.messagesBefore = opts.messagesBefore;
+    if (opts?.include) params.include = opts.include;
     const response = await apiClient.get(`/digby/chats/${id}`, { params });
     return response.data.data;
   },
@@ -1266,6 +1303,37 @@ export const chatFilesApi = {
   /** Delete one upload (uploader only — 404 otherwise). */
   delete: async (id: string): Promise<void> => {
     await apiClient.delete(`/digby/files/${id}`);
+  },
+
+  /** List validated entries inside an uploaded folder/ZIP ChatFile. */
+  getArchiveTree: async (fileId: string): Promise<{ rootName: string; fileCount: number; totalBytes: number; entries: Array<{ path: string; size: number; isText: boolean }> }> => {
+    const response = await apiClient.get(`/digby/files/${encodeURIComponent(fileId)}/archive-tree`);
+    return response.data.data;
+  },
+
+  /** Safe JSON text preview for one file inside an uploaded folder/ZIP ChatFile. */
+  getArchiveEntry: async (fileId: string, entryPath: string): Promise<{ path: string; size: number; isText: boolean; text: string | null; truncated: boolean }> => {
+    const response = await apiClient.get(`/digby/files/${encodeURIComponent(fileId)}/archive-entry`, {
+      params: { path: entryPath },
+    });
+    return response.data.data;
+  },
+
+  /** Download one file from inside an uploaded folder/ZIP ChatFile (Bearer fetch). */
+  downloadArchiveEntry: async (fileId: string, entryPath: string): Promise<void> => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+    const url = `${chatFilesApiBase()}/digby/files/${encodeURIComponent(fileId)}/archive-entry/download?path=${encodeURIComponent(entryPath)}`;
+    const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error(`Download failed (${res.status})`);
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = entryPath.split('/').pop() || 'file';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
   },
 
   /** Absolute download URL (attachment) — needs a Bearer fetch, not a bare <a href>. */

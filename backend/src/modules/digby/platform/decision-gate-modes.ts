@@ -141,6 +141,13 @@ export const PURPOSE_RETIRED: Partial<Record<Exclude<DecisionPurpose, 'probe'>, 
     since: '2026-12-07',
     why: 'superseded by autonomous consult_checkers: the old hardcoded Double Checker reconciliation gate has no remaining act consumer',
   },
+  // ticket c05ff707 (2026-12-24): re-pose after non-converging park (AUROC 0.596,
+  // n=259 labels over 13.8 d, accuracy 59.1 %). The deterministic material-change
+  // wake gate (platform/wake-material-rule.ts) already owns both sites and acts.
+  supervisor_turn_noop: {
+    since: '2026-12-24',
+    why: 'retired on re-pose (ticket c05ff707): parked non-converging (AUROC 0.596 on n=259 labels, accuracy 59.1 %) — the deterministic material-change wake gate (platform/wake-material-rule.ts) already owns the sweep and drain sites and acts; bare default is off and act is refused',
+  },
 };
 
 /** The env that lifts a purpose's registry retirement on this process. */
@@ -272,6 +279,10 @@ export const PURPOSE_ACT_CAPS: Partial<Record<Exclude<DecisionPurpose, 'probe'>,
   drafts_agree: {
     since: '2026-12-07',
     why: 'retired with autonomous consult_checkers: hardcoded Double Checker reconciliation is gone',
+  },
+  supervisor_turn_noop: {
+    since: '2026-12-24',
+    why: 'retired on re-pose (ticket c05ff707): non-converging (AUROC 0.596) and superseded by the deterministic material-change wake gate (platform/wake-material-rule.ts) at the sweep + drain sites',
   },
 };
 

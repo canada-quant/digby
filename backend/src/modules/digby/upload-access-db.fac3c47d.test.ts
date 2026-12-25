@@ -74,11 +74,11 @@ describe('Access database mime resolution', () => {
 });
 
 describe('unsupportedFileTypeMessage', () => {
-  const msg = unsupportedFileTypeMessage('application/zip');
+  const msg = unsupportedFileTypeMessage('application/vnd.rar');
 
-  it('names the rejected type, explains archives are not accepted, and gives concrete alternatives', () => {
-    expect(msg).toContain('Unsupported file type: application/zip');
-    expect(msg).toContain('Archives (.zip/.7z/.rar) are not accepted');
+  it('names the rejected type, explains non-zip archives are not accepted, and gives concrete alternatives', () => {
+    expect(msg).toContain('Unsupported file type: application/vnd.rar');
+    expect(msg).toContain('Other archive formats (.7z/.rar) are not accepted');
     expect(msg).toContain('Microsoft Access databases (.accdb/.mdb)');
     expect(msg).toContain('Alt+F11');
   });
@@ -101,16 +101,16 @@ describe('processUpload — JSON body path', () => {
     expect(stored.extractedText).toContain('CSV or XLSX');
   });
 
-  it('returns actionable 400 for rejected archive uploads', async () => {
+  it('returns actionable 400 for rejected archive uploads (.rar)', async () => {
     const { res, status, json } = fakeRes();
     await processUpload(
-      { body: { base64: Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00]).toString('base64'), filename: 'bundle.zip', mimeType: 'application/zip' } } as any,
+      { body: { base64: Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a]).toString('base64'), filename: 'bundle.rar', mimeType: 'application/vnd.rar' } } as any,
       res,
     );
     expect(status).toHaveBeenCalledWith(400);
     const body = json.mock.calls[0][0] as { error: string };
-    expect(body.error).toContain('Unsupported file type: application/zip');
-    expect(body.error).toContain('Archives (.zip/.7z/.rar) are not accepted');
+    expect(body.error).toContain('Unsupported file type: application/vnd.rar');
+    expect(body.error).toContain('Other archive formats (.7z/.rar) are not accepted');
   });
 });
 
@@ -142,13 +142,13 @@ describe('processUpload — real multipart over uploadMiddleware', () => {
     expect(stored.base64).toBe(ACCDB_BYTES.toString('base64'));
   });
 
-  it('returns actionable 400 naming application/zip when multipart fileFilter rejects a .zip', async () => {
+  it('returns actionable 400 naming application/vnd.rar when multipart fileFilter rejects a .rar', async () => {
     const form = new FormData();
-    form.append('file', new Blob([Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00])], { type: 'application/zip' }), 'bundle.zip');
+    form.append('file', new Blob([Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a])], { type: 'application/vnd.rar' }), 'bundle.rar');
     const res = await fetch(`${baseUrl}/api/digby/upload`, { method: 'POST', body: form });
     expect(res.status).toBe(400);
     const body = (await res.json()) as { error: string };
-    expect(body.error).toContain('Unsupported file type: application/zip');
-    expect(body.error).toContain('Archives (.zip/.7z/.rar) are not accepted');
+    expect(body.error).toContain('Unsupported file type: application/vnd.rar');
+    expect(body.error).toContain('Other archive formats (.7z/.rar) are not accepted');
   });
 });

@@ -1505,6 +1505,54 @@ export function ownerCardHoldDisabled(env: NodeJS.ProcessEnv = process.env): boo
   return env.TICKET_LANE_OWNER_CARD_HOLD_DISABLED === '1';
 }
 
+/** Ticket 09bb4e1e: how recent a delegated task's activity must be for it to
+ *  still OWN the ticket it cites. Active states (submitted/working) bound the
+ *  hold in practice; this window only frees a stale row the reconcile never
+ *  terminalized (createdAt AND lastEventAt both silent for 2 h). */
+export const ACTIVE_DELEGATION_CITE_WINDOW_MS = 2 * 3600_000;
+/** Ceiling on the one-per-drain active-delegation ledger read. */
+export const ACTIVE_DELEGATION_SCAN_LIMIT = 200;
+
+/** Kill switch (ticket 09bb4e1e): '1' restores the pre-fix behavior — the
+ *  drain spawns a fresh lane for a ticket whose 8-char id prefix is cited by an
+ *  active delegated task (a supervisor-steered standing lane working it).
+ *  Read at CALL time. */
+export function activeDelegationGuardDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.TICKET_ACTIVE_DELEGATION_GUARD_DISABLED === '1';
+}
+
+export interface ActiveDelegationCite {
+  id: string;
+  kind: string;
+  state: string;
+  childChatId: string | null;
+  childRef: string | null;
+  brief: string | null;
+}
+
+/** The active delegated task that already owns ticket `t`, or null. A task
+ *  cites the ticket when its brief names the ticket's 8-char id prefix (a
+ *  supervisor's send_chat_message steer, a coding session prompt) or its
+ *  childRef IS the ticket id. Ticket-kind rows are EXCLUDED: they are the
+ *  queue's own dedicated-lane ledger (context.dispatchedTo already drives that
+ *  lane's eligibility, and a superseded lane's row can still read open while a
+ *  reopened ticket is due a fresh lane per the archive-gaps path). Pure. */
+export function activeDelegationOwnerFor(
+  t: { id: string },
+  tasks: readonly ActiveDelegationCite[],
+): ActiveDelegationCite | null {
+  const full = String(t?.id ?? '').toLowerCase();
+  const prefix = full.slice(0, 8);
+  if (!prefix) return null;
+  for (const task of tasks) {
+    if (!task || !task.id || task.kind === 'ticket') continue;
+    const brief = typeof task.brief === 'string' ? task.brief.toLowerCase() : '';
+    const childRef = typeof task.childRef === 'string' ? task.childRef.toLowerCase() : '';
+    if (brief.includes(prefix) || (childRef && (childRef === full || childRef.startsWith(prefix)))) return task;
+  }
+  return null;
+}
+
 /** How many open owner cards one drain reads to build its hold index. Cards are
  *  rare (a handful open at a time) and the read is ONE indexed query scoped to
  *  the owner; the bound only stops a pathological backlog from making every
@@ -3527,6 +3575,48 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
   // 05840607: rows held this drain because an OPEN owner card names them (the
   // remaining work is the owner's answer, not a lane's).
   let ownerCardWaits = 0;
+  // Ticket 09bb4e1e: rows held because an ACTIVE delegated task already cites
+  // them (a supervisor's send_chat_message steer to a standing lane never
+  // stamps context.dispatchedTo — without this hold the drain spawns a
+  // competing fresh lane seconds after the supervisor's dispatch).
+  let activeDelegationHolds = 0;
+  // One lazy ledger read per drain, FAIL-OPEN: an unreadable ledger (or a
+  // suite whose prisma mock has no delegationTask model) dispatches exactly
+  // as before.
+  let activeDelegationsMemo: ActiveDelegationCite[] | null | undefined;
+  const activeDelegationOwners = async (): Promise<readonly ActiveDelegationCite[]> => {
+    if (activeDelegationsMemo !== undefined) return activeDelegationsMemo ?? [];
+    activeDelegationsMemo = null;
+    try {
+      const model = (prisma as any).delegationTask;
+      if (typeof model?.findMany === 'function') {
+        const since = new Date(now - ACTIVE_DELEGATION_CITE_WINDOW_MS);
+        const rows: any = await model.findMany({
+          where: {
+            state: { in: ['submitted', 'working'] },
+            OR: [{ createdAt: { gte: since } }, { lastEventAt: { gte: since } }],
+          },
+          select: { id: true, kind: true, state: true, childChatId: true, childRef: true, brief: true },
+          take: ACTIVE_DELEGATION_SCAN_LIMIT,
+          orderBy: { createdAt: 'desc' },
+        });
+        if (Array.isArray(rows)) {
+          activeDelegationsMemo = rows.map((r: any) => ({
+            id: String(r?.id ?? ''),
+            kind: String(r?.kind ?? ''),
+            state: String(r?.state ?? ''),
+            childChatId: typeof r?.childChatId === 'string' ? r.childChatId : null,
+            childRef: typeof r?.childRef === 'string' ? r.childRef : null,
+            brief: typeof r?.brief === 'string' ? r.brief : null,
+          })).filter((r: ActiveDelegationCite) => r.id);
+        }
+      }
+    } catch (err: any) {
+      logger.warn(`ticket-dispatch: active-delegation ledger read failed — dispatching as before: ${err?.message ?? err}`, { source: SOURCE });
+      activeDelegationsMemo = null;
+    }
+    return activeDelegationsMemo ?? [];
+  };
   // fffacaee: holder-side collision writes, deferred past the spawn loop (a
   // same-drain claimant's spawn stamp rewrites its context from the scan
   // snapshot — writing collisions before the stamp would be wiped by it).
@@ -4026,6 +4116,22 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
       }
     }
     if (!eligible) continue;
+    // ── Ticket 09bb4e1e: an ACTIVE delegated task already owns this ticket ──
+    // A supervisor dispatches a standing lane with send_chat_message (a
+    // delegation_tasks `message_ask`, state submitted/working) citing the
+    // ticket id — that never writes context.dispatchedTo onto the ticket row,
+    // so the row still reads unclaimed and the drain spawned a competing fresh
+    // lane seconds later. While an active task cites the ticket's 8-char id
+    // prefix the row WAITS — no slot, no claim, no spawn — and the next drain
+    // after the task finishes/stalls re-reads.
+    if (!activeDelegationGuardDisabled()) {
+      const owner = activeDelegationOwnerFor(t, await activeDelegationOwners());
+      if (owner) {
+        activeDelegationHolds++;
+        logger.info(`ticket-dispatch: ticket ${t.id.slice(0, 8)} not dispatched — active delegated task ${owner.id.slice(0, 8)} (${owner.kind}/${owner.state}) already cites it`, { source: SOURCE });
+        continue;
+      }
+    }
     // ── Family batching (ticket 47397831): an eligible auto-filer family
     // row rides the family's lead lane — one lane per family, never one
     // lane per incident row. The FIRST eligible family row the scan claims
@@ -4483,7 +4589,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
     } catch { /* telemetry never blocks the drain */ }
   }
 
-  logger.info(`ticket-dispatch: fresh ticket lanes — spawned ${spawned.length}${spawned.length ? ` (${spawned.join(', ')})` : ''}, occupied ${Math.min(occupied, concurrency)}/${concurrency}, waiting ${waiting.length}, held by live filer ${heldByFiler.length}, archived ${archived}${slotsReleasedIdle || slotsReleasedCap ? `, slots released ${slotsReleasedIdle} idle + ${slotsReleasedCap} cap (d34f1d6a)` : ''}${dependencyWaits ? `, waiting on dependencies ${dependencyWaits} (9dacab1a)` : ''}${ownerCardWaits ? `, held on open owner cards ${ownerCardWaits} (05840607)` : ''}${capped ? ', daily cap reached' : ''}${!scoringDisabled ? ', drain-time scoring on (9dacab1a)' : ''}${!gapsDisabled && (archivedPrevious || archiveStats.healedRunning) ? `, previous lanes archived ${archivedPrevious} + running satellites healed ${archiveStats.healedRunning} (lane archive gaps)` : ''}`, { source: SOURCE });
+  logger.info(`ticket-dispatch: fresh ticket lanes — spawned ${spawned.length}${spawned.length ? ` (${spawned.join(', ')})` : ''}, occupied ${Math.min(occupied, concurrency)}/${concurrency}, waiting ${waiting.length}, held by live filer ${heldByFiler.length}, archived ${archived}${slotsReleasedIdle || slotsReleasedCap ? `, slots released ${slotsReleasedIdle} idle + ${slotsReleasedCap} cap (d34f1d6a)` : ''}${dependencyWaits ? `, waiting on dependencies ${dependencyWaits} (9dacab1a)` : ''}${ownerCardWaits ? `, held on open owner cards ${ownerCardWaits} (05840607)` : ''}${activeDelegationHolds ? `, held by active delegation ${activeDelegationHolds} (09bb4e1e)` : ''}${capped ? ', daily cap reached' : ''}${!scoringDisabled ? ', drain-time scoring on (9dacab1a)' : ''}${!gapsDisabled && (archivedPrevious || archiveStats.healedRunning) ? `, previous lanes archived ${archivedPrevious} + running satellites healed ${archiveStats.healedRunning} (lane archive gaps)` : ''}`, { source: SOURCE });
   // 47397831: family batching telemetry — how many of the drain's spawns
   // were family lanes and how many member rows rode them (the queue-depth
   // attributable to families is the number the ticket's acceptance names).

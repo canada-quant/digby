@@ -18,9 +18,14 @@
 import { randomUUID } from 'crypto';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import {
+  USER_SPACE_NAME,
+  parseUserSpaceFlags,
+  personalWorkspaceDefaults,
+  shouldIsolateUserSpaceChat,
+} from './user-space-policy';
 
-/** The user space's fixed display name (hidden from every project surface). */
-export const USER_SPACE_NAME = 'Workspace';
+export { USER_SPACE_NAME };
 
 export interface UserSpaceRef {
   id: string;
@@ -58,22 +63,13 @@ export async function ensureUserSpace(userId: string): Promise<UserSpaceRef | nu
     //    this find-then-create: a concurrent ensure loses with a P2002 and
     //    converges on the winner's row.
     const id = randomUUID();
+    const defaults = personalWorkspaceDefaults(Boolean(user.isChild));
     try {
       const created = await prisma.crossModelProject.create({
         data: {
           id,
           userId,
-          name: USER_SPACE_NAME,
-          isUserSpace: true,
-          isPublic: false,   // personal forever — never shareable (spec §2)
-          // supervised TRUE (2026-09-02 integration fix): false would deafen
-          // wildcard-hook emission (hooks.service.ts:252), delivery re-check
-          // (:516) and the attention watchdog (:360) for every auto-filed
-          // chat — most of the owner's fleet lives here. Digests + the fleet
-          // overview stay clean: their mappings key on isUserSpace, not
-          // supervised.
-          supervised: true,
-          repoProvider: user.isChild ? null : 'blank',
+          ...defaults,
           // P2 folder-tree invariants: roots carry depth 0 + a materialized
           // path (pre-P2 creates omitted path and broke subtree queries).
           depth: 0,
@@ -121,11 +117,10 @@ export function userSpaceChatIsolated(
   chat: { isUserSpace?: boolean | null; isSupervisorChat?: boolean },
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (userSpaceIsolationDisabled(env)) return false;
-  return chat.isUserSpace === true && chat.isSupervisorChat !== true;
+  return shouldIsolateUserSpaceChat(chat, env);
 }
 
 /** The kill switch for the whole isolation: also keeps the user space in other chats' owned-project learnings blend. */
 export function userSpaceIsolationDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.USER_SPACE_CHAT_ISOLATION_DISABLED === '1';
+  return parseUserSpaceFlags(env).disableChatIsolation;
 }
