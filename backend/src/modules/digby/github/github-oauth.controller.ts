@@ -17,7 +17,7 @@ import { randomBytes } from 'crypto';
 import axios from 'axios';
 import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
-import { encryptWith, decryptWith, EncryptionKeyError, assertEncryptionKey } from '../google/crypto';
+import { encryptWith, decryptWith, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
 import { classifyGitHubTokenKind, fingerprintGitHubToken } from './github-binding.service';
 import logger from '../../../utils/logger';

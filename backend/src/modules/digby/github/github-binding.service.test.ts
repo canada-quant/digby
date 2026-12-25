@@ -413,10 +413,10 @@ describe('resolveGitHubTokenForRepo (Phase 2 tri-state identity resolver)', () =
       call++;
       if (call === 1) {
         // First read populates positive cache with pinned repoId 999
-        return { status: 'ok', meta: { repoId: '999', ownerId: '50', fullName: 'alice/app', canPush: true } };
+        return { status: 'ok', meta: { repoId: '999', ownerId: '50', fullName: 'alice/app', defaultBranch: 'main', private: true, canPush: true } };
       }
       // Repo was deleted & recreated under new repoId 777 before write!
-      return { status: 'ok', meta: { repoId: '777', ownerId: '50', fullName: 'alice/app', canPush: true } };
+      return { status: 'ok', meta: { repoId: '777', ownerId: '50', fullName: 'alice/app', defaultBranch: 'main', private: true, canPush: true } };
     });
 
     const firstRead = await resolveGitHubTokenForRepo('u-1', {
