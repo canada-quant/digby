@@ -21,7 +21,7 @@ const mockPrisma: any = {
   ownerQuestion: { findFirst: jest.fn() },
   pendingConfirmation: { findFirst: jest.fn() },
   // …and (second review fixer 2026-10-21) a MACHINE archive's root rules on each child.
-  chatShareLink: { findMany: jest.fn(async () => []) },
+  chatShareLink: { findMany: jest.fn(async () => []), findUnique: jest.fn(async () => null) },
   chatWebhook: { findMany: jest.fn(async () => []) },
   eventHook: { findMany: jest.fn(async () => []) },
   delegationTask: { findMany: jest.fn(async () => []) },
@@ -589,6 +589,39 @@ describe('convertChatToCoding', () => {
     expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
   });
 
+  it('SUP-2: a named agent\'s conversation cannot be converted (400) — and nothing is written first (not even a ghost flip)', async () => {
+    const updateSpy = jest.spyOn(digbyService, 'updateChat');
+    try {
+      mockChatAccess({ ...CHAT, namedAgentId: 'ag-1', ghostMode: true }, null);
+      await expect(platform.convertChatToCoding({ userId: OWNER, chatId: CHAT.id }))
+        .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('others can reach') }); // F1: chat words
+      expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+      expect(updateSpy).not.toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('Phase 4: a Ghost chat cannot be converted to a workspace (400) — never silently strips Ghost mode', async () => {
+    const updateSpy = jest.spyOn(digbyService, 'updateChat');
+    try {
+      mockChatAccess({ ...CHAT, ghostMode: true }, null);
+      await expect(platform.convertChatToCoding({ userId: OWNER, chatId: CHAT.id }))
+        .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('Turn off Ghost mode') });
+      expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+      expect(updateSpy).not.toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('Phase 4: a chat with an active public share link cannot be converted to a workspace (400)', async () => {
+    mockChatAccess(CHAT, null);
+    mockPrisma.chatShareLink.findUnique.mockResolvedValueOnce({ isActive: true, expiresAt: null });
+    await expect(platform.convertChatToCoding({ userId: OWNER, chatId: CHAT.id }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('Revoke this chat’s public share link') });
+    expect(mockPrisma.chatCodingState.create).not.toHaveBeenCalled();
+  });
   it('a CHILD owner cannot convert (403 — coding stays an adult surface, User Space §4c)', async () => {
     mockChatAccess(CHAT, null);
     mockPrisma.user.findUnique.mockResolvedValue({ isChild: true });

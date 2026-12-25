@@ -18,6 +18,7 @@ import {
   stageSessionImages, buildAttachmentsNote, stageAndDescribe, sanitizeAttachmentName,
   stageSessionFiles, buildFilesNote, stageFilesAndDescribe,
 } from './attachments.service';
+import { writeZip } from '../zip-writer';
 import type { ChatImage } from './chat-images';
 import type { SessionFilePayload } from './chat-files';
 
@@ -332,5 +333,53 @@ describe('staged text extracts (7b5ee09b)', () => {
     expect(staged[0].extractRelPath).toBeDefined();
     expect(note).toContain('01-report.pdf.extracted.txt');
     await fs.rm(wt, { recursive: true, force: true });
+  });
+});
+
+/* ====================================================================
+ * Phase 1 consolidation — uploaded folder/ZIP unpacking + symlink defense.
+ * ==================================================================== */
+describe('folder/ZIP staging & symlink protection (Phase 1)', () => {
+  test('unpacks a sanitized .zip preserving subdirectories atomically and notes the folder tree', async () => {
+    const wt = await tmp();
+    const zipBuf = writeZip([
+      { name: 'demo/README.md', data: '# Demo\n' },
+      { name: 'demo/src/app.ts', data: 'export const x = 1;\n' },
+    ]);
+    const { staged, note } = await stageFilesAndDescribe(
+      wt,
+      [{ name: 'demo.zip', mediaType: 'application/zip', data: zipBuf.toString('base64') }],
+      'phase1-zip',
+    );
+    expect(staged).toHaveLength(1);
+    expect(staged[0].unpackedDirRelPath).toBe(path.join('.digby', 'session', 'attachments', 'demo'));
+    expect(staged[0].unpackedFileCount).toBe(2);
+    expect(await fs.readFile(path.join(wt, '.digby', 'session', 'attachments', 'demo', 'src', 'app.ts'), 'utf8'))
+      .toBe('export const x = 1;\n');
+    expect(note).toContain('uploaded folder, 2 files');
+    expect(note).toContain('"src/app.ts"');
+
+    // Idempotent re-stage reuses the existing unpacked folder without creating demo-2
+    const second = await stageSessionFiles(
+      wt,
+      [{ name: 'demo.zip', mediaType: 'application/zip', data: zipBuf.toString('base64') }],
+    );
+    expect(second[0].unpackedDirRelPath).toBe(path.join('.digby', 'session', 'attachments', 'demo'));
+    await expect(fs.access(path.join(wt, '.digby', 'session', 'attachments', 'demo-2'))).rejects.toThrow();
+
+    await fs.rm(wt, { recursive: true, force: true });
+  });
+
+  test('refuses to write when .digby/session/attachments is a symlink pointing outside the worktree', async () => {
+    const wt = await tmp();
+    const outside = await tmp();
+    await fs.mkdir(path.join(wt, '.digby', 'session'), { recursive: true });
+    await fs.symlink(outside, path.join(wt, '.digby', 'session', 'attachments'));
+
+    await expect(stageSessionFiles(wt, [file('escape.txt')])).rejects.toThrow(/symlink/i);
+    expect(await fs.readdir(outside)).toEqual([]);
+
+    await fs.rm(wt, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
   });
 });

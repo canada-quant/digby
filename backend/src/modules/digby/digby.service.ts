@@ -1136,10 +1136,12 @@ export class DigbyService {
       data = { ...data, systemPrompt: sp ? sp : null };
     }
 
-    // Moving a chat in/out of a project — and rewriting its standing
-    // instructions (a persistence primitive on every future turn) — are
-    // ownership-only operations.
-    const required: 'write' | 'owner' = data.projectId !== undefined || data.systemPrompt !== undefined ? 'owner' : 'write';
+    // Moving a chat in/out of a project, rewriting standing instructions, and
+    // changing Ghost mode posture are strictly ownership-only operations.
+    const required: 'write' | 'owner' =
+      data.projectId !== undefined || data.systemPrompt !== undefined || data.ghostMode !== undefined
+        ? 'owner'
+        : 'write';
     const existingChat = await this.getChatById(chatId, userId, required, { messageLimit: CHAT_TRANSCRIPT_PAGE_DEFAULT });
     if ((existingChat.isSupervisor || existingChat.isProjectSupervisor) && data.systemPrompt !== undefined) {
       throw new AppError(400, 'A supervisor chat\'s prompt is platform-managed and cannot be edited');
@@ -1174,17 +1176,29 @@ export class DigbyService {
         throw new AppError(400, 'This chat is a coding session — its agent model is set with set_session_model (or the session side panel), not a chat lead override');
       }
     }
-    // Ghost mode (owner 2026-10-22) is a PLAIN-chat posture, same rule as the
-    // lead override: a supervisor chat's models are its platform seats, a
-    // coding session's agent is the satellite's model. Flipping privacy on a
-    // supervisor row would also strip its own memory folds — never allowed.
+    // Ghost mode (owner 2026-10-22 + Phase 4 parity) is a PLAIN-chat posture:
+    // supervisor chats, workspace-backed chats, publicly shared chats, and
+    // channel/team-published chats cannot run in Ghost mode. Re-checked inside
+    // withChatPostureLock on the write path below too so concurrent flips serialize.
     if (data.ghostMode !== undefined) {
-      if (existingChat.isSupervisor || existingChat.isProjectSupervisor) {
-        throw new AppError(400, 'A supervisor chat cannot run in ghost mode — its models are platform seats and its memory is the fleet audit trail');
-      }
-      const codingState = await (prisma as any).chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } });
-      if (codingState) {
-        throw new AppError(400, 'A coding session cannot run in ghost mode — its agent is the satellite\'s model (set_session_model)');
+      const { assertCanSetGhostMode } = await import('./platform/chat-settings-policy');
+      const { hasActiveShareLinkForChat } = await import('./platform/chat-posture-lock');
+      const [codingState, activePublicLink] = await Promise.all([
+        (prisma as any).chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } }),
+        data.ghostMode === true ? hasActiveShareLinkForChat(chatId, prisma, { strict: true }) : Promise.resolve(false),
+      ]);
+      const verdict = assertCanSetGhostMode(
+        {
+          isSupervisor: existingChat.isSupervisor === true,
+          isProjectSupervisor: existingChat.isProjectSupervisor === true,
+          workspaceAttached: Boolean(codingState),
+          activePublicLink,
+          namedAgentBound: Boolean((existingChat as { namedAgentId?: string | null }).namedAgentId),
+        },
+        data.ghostMode === true,
+      );
+      if (!verdict.ok) {
+        throw new AppError(verdict.statusCode, verdict.message);
       }
     }
 
@@ -1325,6 +1339,12 @@ export class DigbyService {
     }
 
     if (codingMoveTarget) {
+      if (data.ghostMode !== undefined) {
+        throw new AppError(
+          400,
+          'A coding session cannot run in ghost mode — its agent is the satellite\'s model (set_session_model)',
+        );
+      }
       // Coding chat → plain folder: flip BOTH rows atomically so the sidebar
       // filing / prompt scope (chat row) and the coding engine's project
       // pointer (satellite row) can never diverge.
@@ -1335,6 +1355,38 @@ export class DigbyService {
           where: { id: chatId },
           data: { projectId: moveTarget },
         });
+      });
+    } else if (data.ghostMode === true) {
+      // Phase 4 atomic serialization: lock the chat row FOR UPDATE and re-verify
+      // no workspace satellite, public share link, or named identity committed
+      // concurrently before committing ghostMode: true.
+      const { withChatPostureLock, hasActiveShareLinkForChat } = await import('./platform/chat-posture-lock');
+      const { assertCanSetGhostMode } = await import('./platform/chat-settings-policy');
+      await withChatPostureLock(chatId, async (tx) => {
+        const [freshChat, freshCoding, freshLink] = await Promise.all([
+          typeof tx?.crossModelChat?.findUnique === 'function'
+            ? tx.crossModelChat.findUnique({
+                where: { id: chatId },
+                select: { isSupervisor: true, isProjectSupervisor: true, namedAgentId: true },
+              })
+            : Promise.resolve(existingChat),
+          typeof tx?.chatCodingState?.findUnique === 'function'
+            ? tx.chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } })
+            : Promise.resolve(null),
+          hasActiveShareLinkForChat(chatId, tx, { strict: true }),
+        ]);
+        const verdict = assertCanSetGhostMode(
+          {
+            isSupervisor: (freshChat?.isSupervisor ?? existingChat.isSupervisor) === true,
+            isProjectSupervisor: (freshChat?.isProjectSupervisor ?? existingChat.isProjectSupervisor) === true,
+            workspaceAttached: Boolean(freshCoding),
+            activePublicLink: freshLink,
+            namedAgentBound: Boolean(freshChat?.namedAgentId ?? (existingChat as { namedAgentId?: string | null }).namedAgentId),
+          },
+          true,
+        );
+        if (!verdict.ok) throw new AppError(verdict.statusCode, verdict.message);
+        await tx.crossModelChat.update({ where: { id: chatId }, data: updateData });
       });
     } else {
       await prisma.crossModelChat.update({

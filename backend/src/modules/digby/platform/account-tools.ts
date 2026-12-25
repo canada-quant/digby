@@ -1504,6 +1504,7 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       const r = await sharing.createOrReactivateChatShareLink({ chatId, userId, expiresInDays });
       if (!r.ok) {
         if (r.reason === 'coding_chat') return refuse(name, 'coding_chat', 'Coding chats cannot be shared publicly (their transcripts live in the coding session and may contain tool output from the owner\'s environment).');
+        if (r.reason === 'ghost_chat') return refuse(name, 'ghost_chat', 'Ghost mode chats cannot be shared publicly — turn off Ghost mode first if you want to create a public read-only link.');
         return refuse(name, 'not_found', `Chat "${chatId}" was not found among the chats you own — only the owner can share a chat. Copy the exact id from list_chats, or omit chatId for THIS chat.`);
       }
       return j({

@@ -22,6 +22,8 @@ jest.mock('./ingestion.service', () => ({ processDocument: jest.fn() }));
 jest.mock('./pdf-extract', () => ({ extractPdfText: jest.fn() }));
 
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { saveAttachment, loadAttachment, Attachment } from './upload.controller';
 
 const ATT: Attachment = { type: 'document', filename: 'a.txt', mimeType: 'text/plain', extractedText: 'hello' };
@@ -41,9 +43,11 @@ describe('saveAttachment', () => {
   it('falls back to /tmp when Redis is down (degrades to same-instance, never fails the upload)', async () => {
     mockRedis.set.mockRejectedValue(new Error('redis down'));
     const write = jest.spyOn(fs, 'writeFileSync').mockImplementation(() => {});
+    const chmod = jest.spyOn(fs, 'chmodSync').mockImplementation(() => {});
     await expect(saveAttachment('u2', ATT)).resolves.toBeUndefined();
-    expect(write).toHaveBeenCalledWith('/tmp/cm_upload_u2.json', JSON.stringify(ATT));
+    expect(write).toHaveBeenCalledWith(path.join(os.tmpdir(), 'cm_upload_u2.json'), JSON.stringify(ATT), { mode: 0o600 });
     write.mockRestore();
+    chmod.mockRestore();
   });
 });
 

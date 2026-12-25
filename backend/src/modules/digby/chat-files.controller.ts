@@ -28,6 +28,11 @@ import {
   extractPlainText,
   extractXlsxText,
 } from './text-extract';
+import {
+  ARCHIVE_MIME,
+  listCleanArchiveEntries,
+  readCleanArchiveEntry,
+} from './archive-upload.service';
 
 /**
  * Read-access gate: true iff the user may READ this chat (owner or any
@@ -295,11 +300,115 @@ export async function previewTextChatFile(req: AuthRequest, res: Response) {
   }
 }
 
+/**
+ * GET /api/crossmodel/files/:fileId/archive-tree
+ * List validated entries inside an uploaded folder/ZIP ChatFile for the
+ * expandable folder tree in the Files side panel. Same non-leaking 404 gate.
+ */
+export async function archiveTreeChatFile(req: AuthRequest, res: Response) {
+  try {
+    const userId = req.user!.id;
+    const file = await prisma.chatFile.findUnique({ where: { id: String(req.params.fileId || '') } });
+    if (!file || !(await chatReadAccess(file.chatId, userId))) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    if (mimeEssence(file.mimeType) !== ARCHIVE_MIME && !file.filename.toLowerCase().endsWith('.zip')) {
+      return res.status(415).json({ error: 'This file is not a folder archive.' });
+    }
+    const listing = listCleanArchiveEntries(Buffer.from(file.data), file.filename);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: listing });
+  } catch (err: any) {
+    logger.error(`archiveTreeChatFile error: ${err?.message ?? err}`);
+    return res.status(400).json({ error: 'Could not read folder archive contents.' });
+  }
+}
+
+/**
+ * GET /api/crossmodel/files/:fileId/archive-entry?path=<relPath>
+ * Read a safe JSON text preview of one file inside an uploaded folder/ZIP.
+ * Never serves raw active HTML/SVG bytes inline on the app origin (stored-XSS safe).
+ */
+export async function archiveEntryPreviewChatFile(req: AuthRequest, res: Response) {
+  try {
+    const userId = req.user!.id;
+    const rawPath = req.query.path;
+    const reqPath = typeof rawPath === 'string' ? rawPath.trim() : '';
+    if (!reqPath) return res.status(400).json({ error: 'path query parameter is required' });
+    const file = await prisma.chatFile.findUnique({ where: { id: String(req.params.fileId || '') } });
+    if (!file || !(await chatReadAccess(file.chatId, userId))) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    if (mimeEssence(file.mimeType) !== ARCHIVE_MIME && !file.filename.toLowerCase().endsWith('.zip')) {
+      return res.status(415).json({ error: 'This file is not a folder archive.' });
+    }
+    const entry = readCleanArchiveEntry(Buffer.from(file.data), reqPath);
+    if (!entry.ok) return res.status(404).json({ error: entry.error });
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!entry.isText) {
+      return res.json({
+        success: true,
+        data: { path: entry.path, size: entry.bytes.length, isText: false, text: null, truncated: false },
+      });
+    }
+    const fullText = extractPlainText(entry.bytes);
+    const truncated = fullText.length > PREVIEW_TEXT_MAX_CHARS;
+    return res.json({
+      success: true,
+      data: {
+        path: entry.path,
+        size: entry.bytes.length,
+        isText: true,
+        text: truncated ? fullText.slice(0, PREVIEW_TEXT_MAX_CHARS) : fullText,
+        truncated,
+      },
+    });
+  } catch (err: any) {
+    logger.error(`archiveEntryPreviewChatFile error: ${err?.message ?? err}`);
+    return res.status(500).json({ error: 'Failed to preview archive entry' });
+  }
+}
+
+/**
+ * GET /api/crossmodel/files/:fileId/archive-entry/download?path=<relPath>
+ * Download one file from inside an uploaded folder/ZIP as attachment + nosniff.
+ */
+export async function archiveEntryDownloadChatFile(req: AuthRequest, res: Response) {
+  try {
+    const userId = req.user!.id;
+    const rawPath = req.query.path;
+    const reqPath = typeof rawPath === 'string' ? rawPath.trim() : '';
+    if (!reqPath) return res.status(400).json({ error: 'path query parameter is required' });
+    const file = await prisma.chatFile.findUnique({ where: { id: String(req.params.fileId || '') } });
+    if (!file || !(await chatReadAccess(file.chatId, userId))) {
+      return res.status(404).json({ error: 'File not found' });
+    }
+    if (mimeEssence(file.mimeType) !== ARCHIVE_MIME && !file.filename.toLowerCase().endsWith('.zip')) {
+      return res.status(415).json({ error: 'This file is not a folder archive.' });
+    }
+    const entry = readCleanArchiveEntry(Buffer.from(file.data), reqPath);
+    if (!entry.ok) return res.status(404).json({ error: entry.error });
+    const leaf = entry.path.split('/').pop() || 'file';
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Length', entry.bytes.length);
+    res.setHeader('Content-Disposition', contentDisposition('attachment', leaf));
+    return res.send(entry.bytes);
+  } catch (err: any) {
+    logger.error(`archiveEntryDownloadChatFile error: ${err?.message ?? err}`);
+    return res.status(500).json({ error: 'Failed to download archive entry' });
+  }
+}
+
 export default {
   listChatFiles,
   listUserChatFiles,
   downloadChatFile,
   inlineChatFile,
   previewTextChatFile,
+  archiveTreeChatFile,
+  archiveEntryPreviewChatFile,
+  archiveEntryDownloadChatFile,
   deleteChatFile,
 };

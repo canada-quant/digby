@@ -26,6 +26,7 @@
 
 import { randomUUID } from 'crypto';
 import { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage, type FrameworkGuardAction } from './framework-project';
+import { eligibleForOrdinaryProjectSurface, isUserSpaceProject } from './user-space-policy';
 // TICKET d3d2ac90: framework-row visibility is ADMIN-only — the folder tree
 // must not carry the framework row (or any of its fields) to a non-admin.
 import { isFrameworkAdminUser } from './framework-admin';
@@ -2238,34 +2239,95 @@ export async function convertChatToCoding(opts: { userId: string; chatId: string
   const { userId, chatId } = opts;
   const chat = await prisma.crossModelChat.findUnique({
     where: { id: chatId },
-    select: { id: true, userId: true, projectId: true, title: true, isSupervisor: true, isProjectSupervisor: true, ghostMode: true },
+    select: { id: true, userId: true, projectId: true, title: true, isSupervisor: true, isProjectSupervisor: true, ghostMode: true, namedAgentId: true, archivedAt: true },
   });
   // 404-shaped like updateChat — a non-owner must not learn the chat exists.
   if (!chat || chat.userId !== userId) throw new AppError(404, 'Chat not found');
-  // Ghost mode (owner 2026-10-22): the satellite's agent model is set with
-  // set_session_model — the ghost posture cannot survive a conversion (the
-  // coding path never reads ghostMode). Clear it so the row never LIES about
-  // being private while the coding run streams through normal seats.
-  if (chat.ghostMode) {
-    await digbyService.updateChat(chatId, userId, { ghostMode: false });
-  }
-  if (chat.isSupervisor) throw new AppError(400, 'The Fleet Supervisor chat cannot be converted to a coding session');
-  if (chat.isProjectSupervisor) throw new AppError(400, 'A project supervisor chat cannot be converted to a coding session — it orchestrates workers, it is not one');
-  // Kids (User Space §4c): coding stays an adult surface — the same 403 as
-  // streamChatRun / streamCapabilityRun / sendChatMessage's satellite branch.
+  // Phase 4 posture parity: refuse named-agent, Ghost, public-share, supervisor,
+  // and child chats BEFORE any mutation (never silently disable Ghost mode or
+  // leave an active public link live on a workspace-backed chat).
   const sender = await prisma.user
     .findUnique({ where: { id: userId }, select: { isChild: true } })
     .catch(() => null);
-  if (sender?.isChild) throw new AppError(403, 'Coding is not available for child accounts');
+  const { hasActiveShareLinkForChat } = await import('./chat-posture-lock');
+  const { assertCanAttachWorkspace } = await import('./chat-settings-policy');
+  const activePublicLink = await hasActiveShareLinkForChat(chatId, prisma, { strict: true });
+  const posture = assertCanAttachWorkspace({
+    isChild: sender?.isChild === true,
+    isSupervisor: chat.isSupervisor === true,
+    isProjectSupervisor: chat.isProjectSupervisor === true,
+    ghostMode: chat.ghostMode === true,
+    namedAgentBound: Boolean((chat as { namedAgentId?: string | null }).namedAgentId),
+    activePublicLink,
+    isArchived: Boolean((chat as { archivedAt?: Date | null }).archivedAt),
+  });
+  if (!posture.ok) throw new AppError(posture.statusCode, posture.message);
 
-  const projectId = opts.projectId ?? chat.projectId;
+  let projectId = opts.projectId ?? chat.projectId;
   if (opts.projectId && opts.projectId !== chat.projectId) {
     await digbyService.updateChat(chatId, userId, { projectId: opts.projectId });
   }
 
   // Same lazy-attach helper sendChatMessage uses (dynamic import — see there).
   const { ensureChatWorkspaceState } = await import('../coding/coding-data.service');
-  const session = await ensureChatWorkspaceState({ id: chat.id, userId: chat.userId, projectId, title: chat.title });
+  let session = await ensureChatWorkspaceState({ id: chat.id, userId: chat.userId, projectId, title: chat.title });
+  if (!session) {
+    // Re-check fresh posture before attempting any User-Space filing or local
+    // workspace provisioning so a racing Ghost / Public-Share / Channel / Archive
+    // flip returns the exact 400 conflict rather than mutating folders or throwing
+    // a misleading "No workspace resolves" error.
+    const [freshChat, freshLink] = await Promise.all([
+      prisma.crossModelChat
+        .findUnique({
+          where: { id: chatId },
+          select: { isSupervisor: true, isProjectSupervisor: true, ghostMode: true, namedAgentId: true, archivedAt: true },
+        })
+        .catch(() => null),
+      hasActiveShareLinkForChat(chatId, prisma, { strict: true }),
+    ]);
+    if (freshChat) {
+      const recheck = assertCanAttachWorkspace({
+        isChild: sender?.isChild === true,
+        isSupervisor: freshChat.isSupervisor === true,
+        isProjectSupervisor: freshChat.isProjectSupervisor === true,
+        ghostMode: freshChat.ghostMode === true,
+        namedAgentBound: Boolean(freshChat.namedAgentId),
+        activePublicLink: freshLink,
+        isArchived: Boolean(freshChat.archivedAt),
+      });
+      if (!recheck.ok) throw new AppError(recheck.statusCode, recheck.message);
+    }
+  }
+  if (!session && !projectId) {
+    // Universal sandbox for legacy ungrouped chats (projectId null on an adult
+    // account — kids are already 403-blocked above): file into the user's hidden
+    // personal User Space ('blank' sandbox) so any ungrouped chat can attach a
+    // coding workspace on demand and call mount_repo for any repository.
+    const { ensureUserSpace } = await import('./user-space.service');
+    const space = await ensureUserSpace(userId);
+    if (space?.id && space.repoProvider) {
+      await digbyService.updateChat(chatId, userId, { projectId: space.id });
+      projectId = space.id;
+      session = await ensureChatWorkspaceState({ id: chat.id, userId: chat.userId, projectId, title: chat.title });
+    }
+  }
+  if (!session && projectId) {
+    // When the user/agent explicitly attaches a workspace to a chat inside a
+    // plain folder (repoProvider null, non-User-Space, non-framework),
+    // automatically provision a Digby-owned 'local' shared workspace on that folder.
+    const folder = await prisma.crossModelProject.findFirst({
+      where: { id: projectId, userId },
+      select: { id: true, repoProvider: true, isUserSpace: true, repoUrl: true },
+    }).catch(() => null);
+    if (folder && !folder.repoProvider && eligibleForOrdinaryProjectSurface(folder, 'auto-local-workspace')) {
+      const { isFrameworkProjectRow, instanceOwnRepoSlugSoft } = await import('./framework-project');
+      if (!isFrameworkProjectRow(folder, instanceOwnRepoSlugSoft())) {
+        const { configureWorkspace } = await import('../coding/project-workspace.service');
+        await configureWorkspace(folder.id, userId, { provider: 'local' });
+        session = await ensureChatWorkspaceState({ id: chat.id, userId: chat.userId, projectId, title: chat.title });
+      }
+    }
+  }
   if (!session) throw new AppError(400, 'No workspace resolves for this chat — attach one to its folder first.');
   await audit(userId, 'chat.convert-to-coding', { chatId, projectId });
   return session;
@@ -2527,7 +2589,7 @@ export async function getFolderTree(opts: { userId: string; archived?: boolean; 
       // User Space (P3 §5): the marker the frontend filters on — the hidden
       // user-space project never renders in the tree/pickers (its chats show
       // as the ungrouped section).
-      isUserSpace: p.isUserSpace ?? false,
+      isUserSpace: isUserSpaceProject(p),
       // Framework surface (ticket 9471d338): the marker the sidebar and the
       // Management tab filter on — the platform's own project leaves the
       // user-facing tree and renders under Management → Framework instead.
@@ -3108,7 +3170,7 @@ export async function archiveProject(opts: { userId: string; projectId: string; 
     publishChatListEvent(userId, { kind: archived ? 'project.archived' : 'project.restored', projectId });
     return { id: projectId, archived, scope: 'member' };
   }
-  if (project.isUserSpace) throw new AppError(400, 'The personal Workspace folder cannot be archived');
+  if (!eligibleForOrdinaryProjectSurface(project, 'archive')) throw new AppError(400, 'The personal Workspace folder cannot be archived');
   // Framework surface (ticket 9471d338): never archivable — its lanes and
   // schedules ARE the platform's own heartbeat (the same reason the hidden
   // user-space folder is refused above).

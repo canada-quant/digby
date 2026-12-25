@@ -14,22 +14,23 @@ import { minimalMessages } from './view/minimal-view';
 
 // ── Public share-link gate (shared by the page payload + the image bytes) ─────
 
-export type ShareLinkAccess = 'ok' | 'not_found' | 'revoked' | 'expired' | 'coding';
+export type ShareLinkAccess = 'ok' | 'not_found' | 'revoked' | 'expired' | 'coding' | 'ghost';
 
 /**
  * The public-read gate getSharedChat has always applied, factored so the
  * shared-chat image byte route applies the SAME checks: the link must exist,
- * be active, be unexpired, and never point at a coding chat (defense-in-depth,
- * amendment D1 / P5-B: the workspace satellite is the coding marker). Pure.
+ * be active, be unexpired, and never point at a coding or Ghost mode chat
+ * (defense-in-depth, amendment D1 / P5-B + Phase 4 parity). Pure.
  */
 export function shareLinkAccess(
-  link: { isActive: boolean; expiresAt: Date | null; chat?: { codingState?: unknown } | null } | null | undefined,
+  link: { isActive: boolean; expiresAt: Date | null; chat?: { codingState?: unknown; ghostMode?: boolean | null } | null } | null | undefined,
   now: Date = new Date()
 ): ShareLinkAccess {
-  if (!link) return 'not_found';
+  if (!link || !link.chat) return 'not_found';
   if (!link.isActive) return 'revoked';
-  if (link.expiresAt && link.expiresAt < now) return 'expired';
-  if (link.chat?.codingState) return 'coding';
+  if (link.expiresAt && link.expiresAt.getTime() <= now.getTime()) return 'expired';
+  if (link.chat.codingState) return 'coding';
+  if (link.chat.ghostMode === true) return 'ghost';
   return 'ok';
 }
 
@@ -140,6 +141,9 @@ export async function createChatShareLink(req: Request, res: Response) {
       if (result.reason === 'coding_chat') {
         return res.status(400).json({ error: 'Coding chats cannot be shared publicly' });
       }
+      if (result.reason === 'ghost_chat') {
+        return res.status(400).json({ error: 'Ghost mode chats cannot be shared publicly' });
+      }
       return res.status(404).json({ error: 'Chat not found' });
     }
 
@@ -216,10 +220,9 @@ export async function getSharedChat(req: Request, res: Response) {
     if (access === 'expired') {
       return res.status(410).json({ error: 'This share link has expired' });
     }
-    // Defense-in-depth (amendment D1): never serve a coding chat publicly, even
-    // if a link predates the creation-side gate. P5-B: the satellite is the
-    // marker (mode='code' is gone).
-    if (access === 'coding') {
+    // Defense-in-depth (amendment D1 + Phase 4 parity): never serve a coding or
+    // Ghost mode chat publicly, even if a link predates the creation-side gate.
+    if (access === 'coding' || access === 'ghost') {
       return res.status(404).json({ error: 'Share link not found' });
     }
 
@@ -289,7 +292,7 @@ export async function getSharedChatImage(req: Request, res: Response) {
 
     const shareLink = await prisma.chatShareLink.findUnique({
       where: { shareToken: token },
-      include: { chat: { select: { id: true, userId: true, codingState: { select: { id: true } } } } },
+      include: { chat: { select: { id: true, userId: true, ghostMode: true, codingState: { select: { id: true } } } } },
     });
     if (shareLinkAccess(shareLink) !== 'ok') return notFound();
     const { chat } = shareLink!;

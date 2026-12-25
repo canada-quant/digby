@@ -25,6 +25,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { excludeUserSpaceWhere } from '../platform/user-space-policy';
 
 const MAX_ANCESTOR_DEPTH = 12;
 
@@ -206,7 +207,7 @@ export async function ownedProjectIds(
         userId,
         ...(opts?.includeArchived ? {} : { archivedAt: null }),
         ...(opts?.exclude?.length ? { id: { notIn: opts.exclude } } : {}),
-        ...(opts?.excludeUserSpace ? { isUserSpace: false } : {}),
+        ...(opts?.excludeUserSpace ? excludeUserSpaceWhere() : {}),
       },
       select: { id: true },
       take: Math.min(500, Math.max(1, opts?.limit ?? 200)),

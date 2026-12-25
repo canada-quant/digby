@@ -41,7 +41,9 @@ export type CreateShareLinkResult =
   /** Unknown chat OR not owned by this user — one reason, no existence leak. */
   | { ok: false; reason: 'not_found' }
   /** One-Digby merge (amendment D1): coding chats are never publicly shareable. */
-  | { ok: false; reason: 'coding_chat' };
+  | { ok: false; reason: 'coding_chat' }
+  /** Phase 4 parity: Ghost mode chats are private and never publicly shareable. */
+  | { ok: false; reason: 'ghost_chat' };
 
 /**
  * Create a public read-only share link for a chat, or re-activate the chat's
@@ -56,57 +58,65 @@ export async function createOrReactivateChatShareLink(opts: {
   expiresInDays?: unknown;
 }): Promise<CreateShareLinkResult> {
   const { chatId, userId, expiresInDays } = opts;
+  const { withChatPostureLock } = await import('./platform/chat-posture-lock');
+  const { assertCanCreatePublicShare } = await import('./platform/chat-settings-policy');
 
-  // Verify the chat belongs to this user
-  const chat = await prisma.crossModelChat.findUnique({ where: { id: chatId } });
-  if (!chat || chat.userId !== userId) return { ok: false, reason: 'not_found' };
+  return withChatPostureLock(chatId, async (tx, inRealTx) => {
+    // Verify the chat belongs to this user
+    const chat = await tx.crossModelChat.findUnique({ where: { id: chatId } });
+    if (!chat || chat.userId !== userId) return { ok: false, reason: 'not_found' as const };
 
-  // One-Digby merge (amendment D1): coding chats are not shareable — their
-  // transcripts live in coding_messages (a public page would render empty)
-  // and can contain tool output from the owner's environment.
-  // P5-B: coding chats are known by their workspace satellite (mode='code'
-  // is gone — legacy coding chats all carry the satellite).
-  const codingState = await (prisma as any).chatCodingState
-    .findUnique({ where: { id: chatId }, select: { id: true } })
-    .catch(() => null);
-  if (codingState) return { ok: false, reason: 'coding_chat' };
-
-  // Calculate expiry
-  let expiresAt: Date | null = null;
-  if (expiresInDays && typeof expiresInDays === 'number') {
-    expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
-  }
-
-  // Create or re-activate existing share link
-  const existing = await prisma.chatShareLink.findUnique({ where: { chatId } });
-
-  let shareLink;
-  if (existing) {
-    // Re-activate and optionally update expiry
-    shareLink = await prisma.chatShareLink.update({
-      where: { chatId },
-      data: { isActive: true, expiresAt },
+    // One-Digby merge (amendment D1) + Phase 4 parity: neither coding chats nor
+    // Ghost mode chats may be publicly shared. Inside a real Postgres tx never
+    // swallow query errors into null (would leave the tx aborted / fail-open).
+    const codingState = inRealTx
+      ? await (tx as any).chatCodingState.findUnique({ where: { id: chatId }, select: { id: true } })
+      : await (tx as any).chatCodingState
+          .findUnique({ where: { id: chatId }, select: { id: true } })
+          .catch(() => null);
+    const guard = assertCanCreatePublicShare({
+      workspaceAttached: Boolean(codingState),
+      ghostMode: (chat as { ghostMode?: boolean }).ghostMode === true,
     });
-  } else {
-    shareLink = await prisma.chatShareLink.create({
-      data: {
-        chatId,
-        shareToken: randomBytes(20).toString('hex'),
-        isActive: true,
-        expiresAt,
-      },
-    });
-  }
+    if (!guard.ok) return { ok: false, reason: guard.reason };
 
-  return {
-    ok: true,
-    shareToken: shareLink.shareToken,
-    shareUrl: shareUrlForToken(shareLink.shareToken),
-    isActive: shareLink.isActive,
-    expiresAt: shareLink.expiresAt,
-    createdAt: shareLink.createdAt,
-    reactivated: !!existing,
-  };
+    // Calculate expiry
+    let expiresAt: Date | null = null;
+    if (expiresInDays && typeof expiresInDays === 'number') {
+      expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
+    }
+
+    // Create or re-activate existing share link
+    const existing = await tx.chatShareLink.findUnique({ where: { chatId } });
+
+    let shareLink;
+    if (existing) {
+      // Re-activate and optionally update expiry
+      shareLink = await tx.chatShareLink.update({
+        where: { chatId },
+        data: { isActive: true, expiresAt },
+      });
+    } else {
+      shareLink = await tx.chatShareLink.create({
+        data: {
+          chatId,
+          shareToken: randomBytes(20).toString('hex'),
+          isActive: true,
+          expiresAt,
+        },
+      });
+    }
+
+    return {
+      ok: true as const,
+      shareToken: shareLink.shareToken,
+      shareUrl: shareUrlForToken(shareLink.shareToken),
+      isActive: shareLink.isActive,
+      expiresAt: shareLink.expiresAt,
+      createdAt: shareLink.createdAt,
+      reactivated: !!existing,
+    };
+  });
 }
 
 export type RevokeShareLinkResult =
