@@ -20,6 +20,7 @@
 
 const mockFindMany = jest.fn();
 const mockUpdate = jest.fn();
+const mockUpdateMany = jest.fn();
 const mockExecuteRaw = jest.fn();
 const mockDecrypt = jest.fn((enc: string) => enc.replace(/^enc:/, ''));
 
@@ -29,6 +30,7 @@ jest.mock('../../../config/database', () => ({
     gitHubOAuthToken: {
       findMany: (...a: any[]) => mockFindMany(...a),
       update: (...a: any[]) => mockUpdate(...a),
+      updateMany: (...a: any[]) => mockUpdateMany(...a),
     },
     $executeRaw: (...a: any[]) => mockExecuteRaw(...a),
   },
@@ -374,5 +376,93 @@ describe('resolveGitHubTokenForRepo (Phase 2 tri-state identity resolver)', () =
       if (prevWorker !== undefined) process.env.JEST_WORKER_ID = prevWorker;
       if (prevNodeEnv !== undefined) process.env.NODE_ENV = prevNodeEnv;
     }
+  });
+
+  it('guards 200 OK identity backfill CAS against resurrecting an invalidated row (NULL-safe OR)', async () => {
+    mockFindMany.mockResolvedValue([
+      mkRow({ id: 'cred-1', label: 'Personal', username: 'alice', githubUserId: null, validatedFingerprint: null, plain: ALICE_OAUTH }),
+    ]);
+    const fetchSubject = jest.fn(async (): Promise<SubjectLookupResult> => ({
+      status: 'ok',
+      githubUserId: '1001',
+      login: 'alice',
+    }));
+
+    const res = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/alice/app.git',
+      mode: 'read',
+      __fetchSubject: fetchSubject,
+    });
+
+    expect(res.status).toBe('ok');
+    expect(mockUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        id: 'cred-1',
+        OR: [{ status: null }, { status: { not: 'invalid' } }],
+      }),
+    }));
+  });
+
+  it('bypasses stale positive probe cache on pinned writes and purges slug cache on repo_replaced', async () => {
+    mockFindMany.mockResolvedValue([
+      mkRow({ id: 'cred-1', label: 'Personal', username: 'alice', githubUserId: '1001', plain: ALICE_OAUTH }),
+      mkRow({ id: 'cred-2', label: 'Org PAT', username: 'alice', githubUserId: '1001', tokenKind: 'pat_fine_grained', plain: ALICE_PAT }),
+    ]);
+    let call = 0;
+    const probeRepo = jest.fn(async (): Promise<RepoProbeResult> => {
+      call++;
+      if (call === 1) {
+        // First read populates positive cache with pinned repoId 999
+        return { status: 'ok', meta: { repoId: '999', ownerId: '50', fullName: 'alice/app', canPush: true } };
+      }
+      // Repo was deleted & recreated under new repoId 777 before write!
+      return { status: 'ok', meta: { repoId: '777', ownerId: '50', fullName: 'alice/app', canPush: true } };
+    });
+
+    const firstRead = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/alice/app.git',
+      githubUserId: '1001',
+      githubRepoId: '999',
+      mode: 'read',
+      __probeRepo: probeRepo,
+    });
+    expect(firstRead.status).toBe('ok');
+    expect(probeRepo).toHaveBeenCalledTimes(1);
+
+    const writeCheck = await resolveGitHubTokenForRepo('u-1', {
+      repoUrl: 'https://github.com/alice/app.git',
+      githubUserId: '1001',
+      githubRepoId: '999',
+      mode: 'write',
+      __probeRepo: probeRepo,
+    });
+    expect(writeCheck.status).toBe('denied');
+    if (writeCheck.status === 'denied') expect(writeCheck.reason).toBe('repo_replaced');
+    expect(probeRepo).toHaveBeenCalledTimes(2);
+  });
+
+  it('never trusts unverified legacy githubUserId or calls selfHealProjectBinding when validatedFingerprint is null under skipRemoteProbe', async () => {
+    mockFindMany.mockResolvedValue([
+      mkRow({ id: 'cred-1', label: 'Personal', username: 'alice', githubUserId: '1001', validatedFingerprint: null, plain: ALICE_OAUTH }),
+    ]);
+    const pinnedRes = await resolveGitHubTokenForRepo('u-1', {
+      projectId: 'proj-1',
+      repoUrl: 'https://github.com/alice/app.git',
+      githubUserId: '1001',
+      mode: 'read',
+      skipRemoteProbe: true,
+    });
+    expect(pinnedRes.status).toBe('denied');
+    expect(mockExecuteRaw).not.toHaveBeenCalled();
+
+    const legacyLabelRes = await resolveGitHubTokenForRepo('u-1', {
+      projectId: 'proj-1',
+      repoUrl: 'https://github.com/alice/app.git',
+      githubLabel: 'Personal',
+      mode: 'read',
+      skipRemoteProbe: true,
+    });
+    expect(legacyLabelRes.status).toBe('ok');
+    expect(mockExecuteRaw).not.toHaveBeenCalled();
   });
 });

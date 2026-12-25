@@ -334,20 +334,30 @@ export async function probeGitHubRepoAccess(
   }
 }
 
+function purgeRepoProbeCacheForSlug(owner: string, repo: string): void {
+  const suffix = `:${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  for (const k of Array.from(repoProbeCache.keys())) {
+    if (k.endsWith(suffix)) repoProbeCache.delete(k);
+  }
+}
+
 async function cachedProbeRepo(
   row: DecryptedRow,
   owner: string,
   repo: string,
   probeFn: (token: string, owner: string, repo: string) => Promise<RepoProbeResult>,
+  opts?: { fresh?: boolean },
 ): Promise<RepoProbeResult> {
   const key = `${row.id}:${row.fingerprint}:${owner.toLowerCase()}/${repo.toLowerCase()}`;
   const now = Date.now();
-  const cached = repoProbeCache.get(key);
-  if (cached && cached.expiresAt > now) {
-    return cached.result;
+  if (!opts?.fresh) {
+    const cached = repoProbeCache.get(key);
+    if (cached && cached.expiresAt > now) {
+      return cached.result;
+    }
+    const existing = inflightRepoProbe.get(key);
+    if (existing) return existing;
   }
-  const existing = inflightRepoProbe.get(key);
-  if (existing) return existing;
 
   const work = probeFn(row.token, owner, repo)
     .then((res) => {
@@ -364,9 +374,9 @@ async function cachedProbeRepo(
       return res;
     })
     .finally(() => {
-      inflightRepoProbe.delete(key);
+      if (inflightRepoProbe.get(key) === work) inflightRepoProbe.delete(key);
     });
-  inflightRepoProbe.set(key, work);
+  if (!opts?.fresh) inflightRepoProbe.set(key, work);
   return work;
 }
 
@@ -389,13 +399,19 @@ async function ensureRowIdentity(
   if (res.status === 'invalid') {
     if (typeof (prisma as any)?.gitHubOAuthToken?.updateMany === 'function') {
       // CAS on exact encrypted accessToken so a delayed 401 never invalidates a freshly rotated secret!
-      void (prisma as any).gitHubOAuthToken
-        .updateMany({ where: { id: row.id, accessToken: row.rawAccessToken }, data: { status: 'invalid', lastValidatedAt: new Date() } })
-        .catch(() => undefined);
+      void Promise.resolve(
+        (prisma as any).gitHubOAuthToken.updateMany({
+          where: { id: row.id, accessToken: row.rawAccessToken },
+          data: { status: 'invalid', lastValidatedAt: new Date() },
+        }),
+      ).catch(() => undefined);
     } else if (typeof (prisma as any)?.gitHubOAuthToken?.update === 'function') {
-      void (prisma as any).gitHubOAuthToken
-        .update({ where: { id: row.id }, data: { status: 'invalid', lastValidatedAt: new Date() } })
-        .catch(() => undefined);
+      void Promise.resolve(
+        (prisma as any).gitHubOAuthToken.update({
+          where: { id: row.id },
+          data: { status: 'invalid', lastValidatedAt: new Date() },
+        }),
+      ).catch(() => undefined);
     }
     return { row: null };
   }
@@ -413,14 +429,23 @@ async function ensureRowIdentity(
       status: 'active',
     };
     if (typeof (prisma as any)?.gitHubOAuthToken?.updateMany === 'function') {
-      // CAS on exact encrypted accessToken so a concurrent rotation is never clobbered.
-      void (prisma as any).gitHubOAuthToken
-        .updateMany({ where: { id: row.id, accessToken: row.rawAccessToken }, data })
-        .catch(() => undefined);
+      // CAS on exact encrypted accessToken AND non-invalid status (NULL-safe OR)
+      // so a concurrent rotation is never clobbered and a slow 200 never resurrects
+      // a row that a concurrent 401 already marked invalid.
+      void Promise.resolve(
+        (prisma as any).gitHubOAuthToken.updateMany({
+          where: {
+            id: row.id,
+            accessToken: row.rawAccessToken,
+            OR: [{ status: null }, { status: { not: 'invalid' } }],
+          },
+          data,
+        }),
+      ).catch(() => undefined);
     } else if (typeof (prisma as any)?.gitHubOAuthToken?.update === 'function') {
-      void (prisma as any).gitHubOAuthToken
-        .update({ where: { id: row.id }, data })
-        .catch(() => undefined);
+      void Promise.resolve(
+        (prisma as any).gitHubOAuthToken.update({ where: { id: row.id }, data }),
+      ).catch(() => undefined);
     }
     return { row };
   }
@@ -443,26 +468,44 @@ async function selfHealProjectBinding(
     githubLabel?: string | null;
     githubRepoId?: string | null;
     githubRepoOwnerId?: string | null;
+    expectedRepoUrl?: string | null;
   },
 ): Promise<void> {
   if (!projectId) return;
-  if (!fields.githubUserId && !fields.githubCredentialId && !fields.githubRepoId) return;
+  // Never write identity-less credential/repo pins without a verified immutable githubUserId.
+  if (!fields.githubUserId) return;
   try {
     if (typeof (prisma as any).$executeRaw === 'function') {
-      // Atomic CAS predicate (Frontier Council audit): only backfill when the project's
-      // githubUserId is still NULL OR already matches the resolved githubUserId — never
-      // write a stale label/credential over a concurrent user account switch!
-      await (prisma as any).$executeRaw`
-        UPDATE "crossmodel_projects"
-        SET
-          "githubUserId"       = COALESCE("githubUserId", ${fields.githubUserId ?? null}),
-          "githubCredentialId" = COALESCE("githubCredentialId", ${fields.githubCredentialId ?? null}),
-          "githubLabel"        = COALESCE(${fields.githubLabel ?? null}, "githubLabel"),
-          "githubRepoId"       = COALESCE("githubRepoId", ${fields.githubRepoId ?? null}),
-          "githubRepoOwnerId"  = COALESCE("githubRepoOwnerId", ${fields.githubRepoOwnerId ?? null})
-        WHERE "id" = ${projectId}
-          AND ("githubUserId" IS NULL OR "githubUserId" = ${fields.githubUserId ?? null})
-      `;
+      // Atomic CAS predicate (Frontier Council audit):
+      // - Only fill NULL columns (never overwrite an existing label/pin).
+      // - Guard on matching/NULL githubUserId AND (when known) matching repoUrl so
+      //   a concurrent workspace re-bind or repo switch can never accept stale IDs.
+      if (fields.expectedRepoUrl) {
+        await (prisma as any).$executeRaw`
+          UPDATE "crossmodel_projects"
+          SET
+            "githubUserId"       = COALESCE("githubUserId", ${fields.githubUserId}),
+            "githubCredentialId" = COALESCE("githubCredentialId", ${fields.githubCredentialId ?? null}),
+            "githubLabel"        = COALESCE("githubLabel", ${fields.githubLabel ?? null}),
+            "githubRepoId"       = COALESCE("githubRepoId", ${fields.githubRepoId ?? null}),
+            "githubRepoOwnerId"  = COALESCE("githubRepoOwnerId", ${fields.githubRepoOwnerId ?? null})
+          WHERE "id" = ${projectId}
+            AND ("githubUserId" IS NULL OR "githubUserId" = ${fields.githubUserId})
+            AND ("repoUrl" IS NULL OR "repoUrl" = ${fields.expectedRepoUrl})
+        `;
+      } else {
+        await (prisma as any).$executeRaw`
+          UPDATE "crossmodel_projects"
+          SET
+            "githubUserId"       = COALESCE("githubUserId", ${fields.githubUserId}),
+            "githubCredentialId" = COALESCE("githubCredentialId", ${fields.githubCredentialId ?? null}),
+            "githubLabel"        = COALESCE("githubLabel", ${fields.githubLabel ?? null}),
+            "githubRepoId"       = COALESCE("githubRepoId", ${fields.githubRepoId ?? null}),
+            "githubRepoOwnerId"  = COALESCE("githubRepoOwnerId", ${fields.githubRepoOwnerId ?? null})
+          WHERE "id" = ${projectId}
+            AND ("githubUserId" IS NULL OR "githubUserId" = ${fields.githubUserId})
+        `;
+      }
     }
   } catch {
     /* best-effort lazy backfill — never blocks resolution */
@@ -544,8 +587,9 @@ async function selectWithinIdentity(
   let sawTransient: { reason: 'rate_limited' | 'transient_error'; retryAfterMs?: number } | null = null;
   let lastDeniedReason: string | null = null;
 
+  const freshWriteProbe = Boolean(opts.mode === 'write' && needsRepoIdCheck);
   for (const row of ordered) {
-    const probe = await cachedProbeRepo(row, slug.owner, slug.repo, probeFn);
+    const probe = await cachedProbeRepo(row, slug.owner, slug.repo, probeFn, { fresh: freshWriteProbe });
     if (probe.status === 'transient') {
       sawTransient = {
         reason: probe.reason === 'rate_limited' ? 'rate_limited' : 'transient_error',
@@ -571,6 +615,8 @@ async function selectWithinIdentity(
     // Probe returned 200 OK — verify immutable repo & owner IDs!
     const idCheck = verifyRepoIdentity(probe.meta, opts);
     if (!idCheck.ok) {
+      // Purge all cached entries for this slug so no sibling credential can hit stale metadata.
+      purgeRepoProbeCacheForSlug(slug.owner, slug.repo);
       return { status: 'denied', reason: 'repo_replaced', message: idCheck.message };
     }
     if (opts.mode === 'write' && !probe.meta.canPush) {
@@ -681,13 +727,17 @@ export async function resolveGitHubTokenForRepo(
         createdAt: r.createdAt instanceof Date ? r.createdAt : new Date(r.createdAt || 0),
       };
       if (opts.skipRemoteProbe) {
-        // Even in skipRemoteProbe fast-path, refuse a row whose stored fingerprint
-        // explicitly disagrees with the decrypted token (blue/green overwrite guard!).
+        // Even in skipRemoteProbe fast-path:
+        // 1. Refuse a row whose stored fingerprint explicitly disagrees with the decrypted token.
+        // 2. Never trust a stored githubUserId when validatedFingerprint is missing (unverified legacy row).
         if (item.validatedFingerprint && item.validatedFingerprint !== item.fingerprint) {
           const check = await ensureRowIdentity(item, fetchSubject);
           if (check.row) decrypted.push(check.row);
           else if (check.transient) transientIdentityCheck = check.transient;
         } else {
+          if (item.validatedFingerprint !== item.fingerprint) {
+            item.githubUserId = null;
+          }
           decrypted.push(item);
         }
       } else {
@@ -736,13 +786,14 @@ export async function resolveGitHubTokenForRepo(
       };
     }
     const res = await selectWithinIdentity(sameIdentity, opts, slug, probeFn);
-    if (res.status === 'ok' && opts.projectId) {
+    if (res.status === 'ok' && opts.projectId && res.githubUserId) {
       void selfHealProjectBinding(opts.projectId, {
         githubUserId: res.githubUserId,
         githubCredentialId: res.credentialId,
         githubLabel: res.label,
         githubRepoId: res.repoMeta?.repoId,
         githubRepoOwnerId: res.repoMeta?.ownerId,
+        expectedRepoUrl: opts.repoUrl ?? null,
       });
     }
     return res;
@@ -756,13 +807,14 @@ export async function resolveGitHubTokenForRepo(
         ? decrypted.filter((r) => r.githubUserId === exactCred.githubUserId)
         : [exactCred];
       const res = await selectWithinIdentity(sameIdentity, opts, slug, probeFn);
-      if (res.status === 'ok' && opts.projectId) {
+      if (res.status === 'ok' && opts.projectId && res.githubUserId) {
         void selfHealProjectBinding(opts.projectId, {
           githubUserId: res.githubUserId,
           githubCredentialId: res.credentialId,
           githubLabel: res.label,
           githubRepoId: res.repoMeta?.repoId,
           githubRepoOwnerId: res.repoMeta?.ownerId,
+          expectedRepoUrl: opts.repoUrl ?? null,
         });
       }
       return res;
@@ -777,13 +829,14 @@ export async function resolveGitHubTokenForRepo(
         ? decrypted.filter((r) => r.githubUserId === exactLabel.githubUserId)
         : [exactLabel];
       const res = await selectWithinIdentity(sameIdentity, opts, slug, probeFn);
-      if (res.status === 'ok' && opts.projectId) {
+      if (res.status === 'ok' && opts.projectId && res.githubUserId) {
         void selfHealProjectBinding(opts.projectId, {
           githubUserId: res.githubUserId,
           githubCredentialId: res.credentialId,
           githubLabel: res.label,
           githubRepoId: res.repoMeta?.repoId,
           githubRepoOwnerId: res.repoMeta?.ownerId,
+          expectedRepoUrl: opts.repoUrl ?? null,
         });
       }
       return res;
@@ -813,13 +866,14 @@ export async function resolveGitHubTokenForRepo(
     }
     const onlyGroup = [...byIdentity.values()][0];
     const res = await selectWithinIdentity(onlyGroup, opts, slug, probeFn);
-    if (res.status === 'ok' && opts.projectId) {
+    if (res.status === 'ok' && opts.projectId && res.githubUserId) {
       void selfHealProjectBinding(opts.projectId, {
         githubUserId: res.githubUserId,
         githubCredentialId: res.credentialId,
         githubLabel: res.label,
         githubRepoId: res.repoMeta?.repoId,
         githubRepoOwnerId: res.repoMeta?.ownerId,
+        expectedRepoUrl: opts.repoUrl ?? null,
       });
     }
     return res;
@@ -842,13 +896,14 @@ export async function resolveGitHubTokenForRepo(
     if (sawReplaced) return sawReplaced;
     if (winners.length === 1 && !sawTransient) {
       const win = winners[0];
-      if (opts.projectId) {
+      if (opts.projectId && win.githubUserId) {
         void selfHealProjectBinding(opts.projectId, {
           githubUserId: win.githubUserId,
           githubCredentialId: win.credentialId,
           githubLabel: win.label,
           githubRepoId: win.repoMeta?.repoId,
           githubRepoOwnerId: win.repoMeta?.ownerId,
+          expectedRepoUrl: opts.repoUrl ?? null,
         });
       }
       return win;

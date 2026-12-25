@@ -19,7 +19,13 @@ jest.mock('../../../utils/logger', () => ({
 }));
 
 const mockPrisma: any = {
-  gitHubOAuthToken: { upsert: jest.fn() },
+  gitHubOAuthToken: {
+    upsert: jest.fn(),
+    findMany: jest.fn(),
+    create: jest.fn(),
+    updateMany: jest.fn(),
+    deleteMany: jest.fn(),
+  },
 };
 jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
@@ -136,5 +142,77 @@ describe('connectPat — encryption-key error renders via the error handler taxo
     errorHandler(err, { method: 'POST', url: '/api/digby/github/pat', originalUrl: '/api/digby/github/pat' } as any, res, jest.fn());
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.json).toHaveBeenCalledWith({ error: 'GITHUB_TOKEN_ENCRYPTION_KEY is not set on the server' });
+  });
+});
+
+describe('Phase 2 Wave B — token-kind isolation, P2002 race retry & disconnect selector guard', () => {
+  it('connectPat allocates a "(PAT)" label via create instead of overwriting a same-identity OAuth App row', async () => {
+    (mockedAxios.get as jest.Mock).mockResolvedValue({
+      data: { id: 1001, login: 'alice' },
+      headers: { 'x-oauth-scopes': 'repo' },
+    });
+    mockPrisma.gitHubOAuthToken.findMany.mockResolvedValue([
+      { id: 'oauth-1', label: 'Personal', githubUserId: '1001', username: 'alice', tokenKind: 'oauth_app' },
+    ]);
+    mockPrisma.gitHubOAuthToken.create.mockResolvedValue({ id: 'pat-1', label: 'Personal (PAT)' });
+
+    const res = mockRes();
+    const next = jest.fn();
+    await new GitHubOAuthController().connectPat(reqFor({ token: GOOD_PAT, label: 'Personal' }), res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(mockPrisma.gitHubOAuthToken.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.gitHubOAuthToken.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        userId: 'u1',
+        label: 'Personal (PAT)',
+        githubUserId: '1001',
+        tokenKind: 'pat_classic',
+      }),
+    }));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      success: true,
+      data: expect.objectContaining({ id: 'pat-1', label: 'Personal (PAT)', githubUserId: '1001' }),
+    }));
+  });
+
+  it('connectPat retries with a fresh label on P2002 unique-constraint race instead of overwriting another identity', async () => {
+    (mockedAxios.get as jest.Mock).mockResolvedValue({
+      data: { id: 2002, login: 'bob' },
+      headers: { 'x-oauth-scopes': 'repo' },
+    });
+    mockPrisma.gitHubOAuthToken.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        { id: 'alice-1', label: 'Personal', githubUserId: '1001', username: 'alice', tokenKind: 'pat_classic' },
+      ]);
+    mockPrisma.gitHubOAuthToken.create
+      .mockRejectedValueOnce(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }))
+      .mockResolvedValueOnce({ id: 'bob-1', label: 'Personal (@bob)' });
+
+    const res = mockRes();
+    const next = jest.fn();
+    await new GitHubOAuthController().connectPat(reqFor({ token: GOOD_PAT, label: 'Personal' }), res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(mockPrisma.gitHubOAuthToken.create).toHaveBeenCalledTimes(2);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      success: true,
+      data: expect.objectContaining({ id: 'bob-1', label: 'Personal (@bob)', githubUserId: '2002' }),
+    }));
+  });
+
+  it('disconnect rejects empty or whitespace ?id= / ?label= with 400 instead of deleting all accounts', async () => {
+    const res1 = mockRes();
+    const next1 = jest.fn();
+    await new GitHubOAuthController().disconnect({ user: { id: 'u1' }, query: { id: '   ' } } as any, res1, next1);
+    expect(res1.status).toHaveBeenCalledWith(400);
+    expect(mockPrisma.gitHubOAuthToken.deleteMany).not.toHaveBeenCalled();
+
+    const res2 = mockRes();
+    const next2 = jest.fn();
+    await new GitHubOAuthController().disconnect({ user: { id: 'u1' }, query: { label: '' } } as any, res2, next2);
+    expect(res2.status).toHaveBeenCalledWith(400);
+    expect(mockPrisma.gitHubOAuthToken.deleteMany).not.toHaveBeenCalled();
   });
 });

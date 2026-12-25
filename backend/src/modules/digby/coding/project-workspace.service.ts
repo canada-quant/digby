@@ -149,6 +149,19 @@ export async function getWorkspace(
   };
 }
 
+function parseOptionalNumericGitHubId(value: unknown, fieldName: string): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') {
+    throw Object.assign(new Error(`Invalid ${fieldName}: expected a numeric GitHub ID`), { status: 400 });
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) {
+    throw Object.assign(new Error(`Invalid ${fieldName}: expected a numeric GitHub ID`), { status: 400 });
+  }
+  return trimmed;
+}
+
 /** Resolve user-owned GitHub credential metadata from explicit credentialId, githubUserId, or legacy label. */
 async function resolveOwnerCredentialPin(
   userId: string,
@@ -159,7 +172,8 @@ async function resolveOwnerCredentialPin(
   githubCredentialId: string | null;
 }> {
   const hasExplicitCred = typeof opts.githubCredentialId === 'string' && opts.githubCredentialId.trim().length > 0;
-  const hasExplicitUid = typeof opts.githubUserId === 'string' && opts.githubUserId.trim().length > 0;
+  const cleanUid = parseOptionalNumericGitHubId(opts.githubUserId, 'githubUserId');
+  const hasExplicitUid = cleanUid !== null;
   const hasExplicitLabel = typeof opts.githubLabel === 'string' && opts.githubLabel.trim().length > 0;
 
   if (typeof (prisma as any)?.gitHubOAuthToken?.findMany === 'function') {
@@ -177,22 +191,21 @@ async function resolveOwnerCredentialPin(
       if (!hit) {
         throw Object.assign(new Error('Selected GitHub connection was not found for your account'), { status: 400 });
       }
+      if (cleanUid && hit.githubUserId && String(hit.githubUserId) !== cleanUid) {
+        throw Object.assign(new Error('Selected GitHub connection does not match the specified GitHub user ID'), { status: 400 });
+      }
       return {
         githubCredentialId: hit.id,
-        githubUserId: hit.githubUserId ?? (hasExplicitUid ? opts.githubUserId!.trim() : null),
+        githubUserId: hit.githubUserId ?? cleanUid,
         githubLabel: hit.label,
       };
     }
     if (hasExplicitUid) {
-      const hit = active.find((r) => r.githubUserId === opts.githubUserId!.trim());
-      if (hit) {
-        return { githubCredentialId: hit.id, githubUserId: hit.githubUserId, githubLabel: hit.label };
+      const hit = active.find((r) => r.githubUserId === cleanUid);
+      if (!hit) {
+        throw Object.assign(new Error('Selected GitHub account was not found for your account'), { status: 400 });
       }
-      return {
-        githubCredentialId: null,
-        githubUserId: opts.githubUserId!.trim(),
-        githubLabel: hasExplicitLabel ? opts.githubLabel!.trim() : null,
-      };
+      return { githubCredentialId: hit.id, githubUserId: hit.githubUserId, githubLabel: hit.label };
     }
     if (hasExplicitLabel) {
       const hit = active.find((r) => r.label === opts.githubLabel!.trim());
@@ -211,7 +224,7 @@ async function resolveOwnerCredentialPin(
   }
   return {
     githubCredentialId: hasExplicitCred ? opts.githubCredentialId!.trim() : null,
-    githubUserId: hasExplicitUid ? opts.githubUserId!.trim() : null,
+    githubUserId: cleanUid,
     githubLabel: hasExplicitLabel ? opts.githubLabel!.trim() : null,
   };
 }
@@ -297,6 +310,8 @@ export async function configureWorkspace(
       const hasNewRepoId = typeof opts.githubRepoId === 'string' && opts.githubRepoId.trim().length > 0 && opts.githubRepoId.trim() !== (p.githubRepoId ?? null);
       if (hasAccountUpdate && (hasNewCred || hasNewUid || hasNewLabel || hasNewRepoId)) {
         const pin = await resolveOwnerCredentialPin(userId, opts);
+        const cleanRepoId = parseOptionalNumericGitHubId(opts.githubRepoId, 'githubRepoId');
+        const cleanRepoOwnerId = parseOptionalNumericGitHubId(opts.githubRepoOwnerId, 'githubRepoOwnerId');
         const updateData: Record<string, unknown> = {
           githubLabel: pin.githubLabel,
         };
@@ -304,11 +319,11 @@ export async function configureWorkspace(
           updateData.githubUserId = pin.githubUserId;
           updateData.githubCredentialId = pin.githubCredentialId;
         }
-        if (typeof opts.githubRepoId === 'string' && opts.githubRepoId.trim()) {
-          updateData.githubRepoId = opts.githubRepoId.trim();
+        if (cleanRepoId) {
+          updateData.githubRepoId = cleanRepoId;
         }
-        if (typeof opts.githubRepoOwnerId === 'string' && opts.githubRepoOwnerId.trim()) {
-          updateData.githubRepoOwnerId = opts.githubRepoOwnerId.trim();
+        if (cleanRepoOwnerId) {
+          updateData.githubRepoOwnerId = cleanRepoOwnerId;
         }
         await prisma.crossModelProject.update({ where: { id: projectId }, data: updateData as any });
         logger.info(`project workspace: GitHub account re-bound (label="${pin.githubLabel}", uid="${pin.githubUserId ?? 'legacy'}", cred="${pin.githubCredentialId ?? 'none'}") for ${projectId}`);
@@ -323,6 +338,8 @@ export async function configureWorkspace(
     ? await resolveOwnerCredentialPin(userId, opts)
     : { githubLabel: opts.githubLabel ?? null, githubUserId: null, githubCredentialId: null };
 
+  const cleanRepoId = provider === 'github' ? parseOptionalNumericGitHubId(opts.githubRepoId, 'githubRepoId') : null;
+  const cleanRepoOwnerId = provider === 'github' ? parseOptionalNumericGitHubId(opts.githubRepoOwnerId, 'githubRepoOwnerId') : null;
   const createData: Record<string, unknown> = {
     repoProvider: provider,
     repoUrl,
@@ -331,12 +348,8 @@ export async function configureWorkspace(
   };
   if (pin.githubUserId) createData.githubUserId = pin.githubUserId;
   if (pin.githubCredentialId) createData.githubCredentialId = pin.githubCredentialId;
-  if (typeof opts.githubRepoId === 'string' && opts.githubRepoId.trim()) {
-    createData.githubRepoId = opts.githubRepoId.trim();
-  }
-  if (typeof opts.githubRepoOwnerId === 'string' && opts.githubRepoOwnerId.trim()) {
-    createData.githubRepoOwnerId = opts.githubRepoOwnerId.trim();
-  }
+  if (cleanRepoId) createData.githubRepoId = cleanRepoId;
+  if (cleanRepoOwnerId) createData.githubRepoOwnerId = cleanRepoOwnerId;
 
   await prisma.crossModelProject.update({
     where: { id: projectId },

@@ -223,28 +223,46 @@ class CodingController {
         return res.status(400).json({ error: 'A project name is required for a blank project' });
       }
 
-      // Verify ownership when an explicit githubCredentialId is passed (Phase 2).
+      // Verify ownership and numeric ID format when explicit Phase 2 binding fields are passed.
+      const parseNumericId = (val: unknown, field: string): string | null => {
+        if (val === undefined || val === null || val === '') return null;
+        if (typeof val !== 'string' || !/^\d+$/.test(val.trim())) {
+          throw Object.assign(new Error(`Invalid ${field}: expected a numeric GitHub ID`), { status: 400 });
+        }
+        return val.trim();
+      };
       let resolvedLabel: string | null = isBlank ? null : (typeof githubLabel === 'string' && githubLabel.trim() ? githubLabel.trim() : null);
-      let resolvedUid: string | null = isBlank ? null : (typeof githubUserId === 'string' && githubUserId.trim() ? githubUserId.trim() : null);
+      let resolvedUid: string | null = null;
+      let resolvedRepoId: string | null = null;
+      let resolvedRepoOwnerId: string | null = null;
+      try {
+        if (!isBlank) {
+          resolvedUid = parseNumericId(githubUserId, 'githubUserId');
+          resolvedRepoId = parseNumericId(githubRepoId, 'githubRepoId');
+          resolvedRepoOwnerId = parseNumericId(githubRepoOwnerId, 'githubRepoOwnerId');
+        }
+      } catch (e: any) {
+        return res.status(400).json({ error: e.message });
+      }
       let resolvedCredId: string | null = null;
       if (!isBlank && typeof githubCredentialId === 'string' && githubCredentialId.trim()) {
         const credRow = await (prisma as any).gitHubOAuthToken
-          .findFirst({ where: { id: githubCredentialId.trim(), userId }, select: { id: true, label: true, githubUserId: true } })
+          .findFirst({ where: { id: githubCredentialId.trim(), userId }, select: { id: true, label: true, githubUserId: true, status: true } })
           .catch(() => null);
-        if (!credRow) {
+        if (!credRow || credRow.status === 'invalid') {
           return res.status(400).json({ error: 'Selected GitHub connection was not found for your account' });
+        }
+        if (resolvedUid && credRow.githubUserId && String(credRow.githubUserId) !== resolvedUid) {
+          return res.status(400).json({ error: 'Selected GitHub connection does not match the specified GitHub user ID' });
         }
         resolvedCredId = credRow.id;
         resolvedLabel = credRow.label;
-        if (credRow.githubUserId) resolvedUid = credRow.githubUserId;
+        if (credRow.githubUserId) resolvedUid = String(credRow.githubUserId);
       }
 
       const derivedName = isBlank
         ? String(name).trim()
         : ((name && String(name).trim()) || repoUrl.replace(/\.git$/, '').split('/').slice(-1)[0] || 'project');
-
-      const resolvedRepoId = !isBlank && typeof githubRepoId === 'string' && githubRepoId.trim() ? githubRepoId.trim() : null;
-      const resolvedRepoOwnerId = !isBlank && typeof githubRepoOwnerId === 'string' && githubRepoOwnerId.trim() ? githubRepoOwnerId.trim() : null;
 
       const project = await createCodingProject({
         userId,
