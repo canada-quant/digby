@@ -331,9 +331,19 @@ export async function executeCoordTool(ctx: Ctx, name: CoordToolName, args: any,
         if (bad) return out({ ok: false, tool: name, ids: { projectId }, reason: 'invalid', message: bad });
       }
       try {
-        await svc.configureWorkspace(targetProjectId, userId, { repoUrl, provider, defaultBranch, githubLabel });
-        const { getValidToken } = await import('../github/token-manager');
-        await svc.ensureProvisioned(targetProjectId, () => getValidToken(userId, githubLabel || undefined));
+        const wsConfigured = await svc.configureWorkspace(targetProjectId, userId, { repoUrl, provider, defaultBranch, githubLabel });
+        const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
+        await svc.ensureProvisioned(targetProjectId, () =>
+          resolveProjectGitHubToken(userId, {
+            id: targetProjectId,
+            repoUrl: wsConfigured?.repoUrl ?? repoUrl,
+            githubLabel: wsConfigured?.githubLabel ?? githubLabel,
+            githubUserId: wsConfigured?.githubUserId ?? null,
+            githubCredentialId: wsConfigured?.githubCredentialId ?? null,
+            githubRepoId: wsConfigured?.githubRepoId ?? null,
+            githubRepoOwnerId: wsConfigured?.githubRepoOwnerId ?? null,
+          }, { mode: 'read' }),
+        );
         const ws = await svc.getWorkspace(targetProjectId);
         return out({ ok: true, tool: name, ids: { projectId: targetProjectId }, workspace: ws, message: `Project ${short(targetProjectId)} is now ${ws?.provider ?? provider ?? 'local'}-backed${ws?.repoUrl ? ` (${ws.repoUrl})` : ''} and provisioned — start_coding_session {projectId} runs against it.` });
       } catch (err: any) {

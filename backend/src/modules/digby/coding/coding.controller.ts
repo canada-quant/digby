@@ -84,9 +84,17 @@ class CodingController {
       const userId = req.user!.id;
       const accounts = await getAllValidTokens(userId);
       if (accounts.length === 0) {
-        return res.json({ success: true, data: { connected: false, repos: [] } });
+        return res.json({ success: true, data: { connected: false, accounts: [], repos: [] } });
       }
-      // Merge repos across all connected accounts (dedupe by full_name).
+      const accountSummaries = accounts.map((a) => ({
+        id: a.id ?? null,
+        label: a.label,
+        username: a.username ?? null,
+        githubUserId: a.githubUserId ?? null,
+        tokenKind: a.tokenKind ?? null,
+      }));
+      // Merge repos across all connected accounts — preserve distinct credentials
+      // when a repo is visible under >1 account/token so the UI can offer an explicit choice.
       const byName = new Map<string, any>();
       for (const acct of accounts) {
         try {
@@ -96,15 +104,37 @@ class CodingController {
             timeout: 15000,
           });
           for (const r of resp.data as any[]) {
-            byName.set(r.full_name, {
-              fullName: r.full_name,
-              name: r.name,
-              cloneUrl: r.clone_url,
-              defaultBranch: r.default_branch || 'main',
-              private: r.private,
-              updatedAt: r.updated_at,
-              githubLabel: acct.label,
-            });
+            const credEntry = {
+              id: acct.id ?? null,
+              label: acct.label,
+              username: acct.username ?? null,
+              githubUserId: acct.githubUserId ?? null,
+              tokenKind: acct.tokenKind ?? null,
+            };
+            const existing = byName.get(r.full_name);
+            if (!existing) {
+              byName.set(r.full_name, {
+                fullName: r.full_name,
+                name: r.name,
+                cloneUrl: r.clone_url,
+                defaultBranch: r.default_branch || 'main',
+                private: r.private,
+                updatedAt: r.updated_at,
+                githubLabel: acct.label,
+                githubCredentialId: acct.id ?? null,
+                githubUserId: acct.githubUserId ?? null,
+                githubUsername: acct.username ?? null,
+                tokenKind: acct.tokenKind ?? null,
+                githubRepoId: r.id != null ? String(r.id) : null,
+                githubRepoOwnerId: r.owner?.id != null ? String(r.owner.id) : null,
+                availableCredentials: [credEntry],
+              });
+            } else {
+              const dup = existing.availableCredentials.some(
+                (c: any) => (c.id && credEntry.id && c.id === credEntry.id) || c.label === credEntry.label,
+              );
+              if (!dup) existing.availableCredentials.push(credEntry);
+            }
           }
         } catch (err: any) {
           logger.warn(`coding: repo list failed for account ${acct.label}: ${err.message}`);
@@ -112,7 +142,7 @@ class CodingController {
       }
       const repos = Array.from(byName.values()).sort((a, b) =>
         (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-      res.json({ success: true, data: { connected: true, repos } });
+      res.json({ success: true, data: { connected: true, accounts: accountSummaries, repos } });
     } catch (err: any) {
       logger.error(`coding.listGithubRepos error: ${err.message}`);
       res.status(500).json({ error: 'Failed to list repositories' });
@@ -172,7 +202,10 @@ class CodingController {
   async importProject(req: Request, res: Response) {
     try {
       const userId = req.user!.id;
-      const { name, repoUrl, defaultBranch, githubLabel, provider } = req.body || {};
+      const {
+        name, repoUrl, defaultBranch, githubLabel, provider,
+        githubCredentialId, githubUserId, githubRepoId, githubRepoOwnerId,
+      } = req.body || {};
       const isBlank = provider === 'blank';
 
       if (!isBlank) {
@@ -190,9 +223,28 @@ class CodingController {
         return res.status(400).json({ error: 'A project name is required for a blank project' });
       }
 
+      // Verify ownership when an explicit githubCredentialId is passed (Phase 2).
+      let resolvedLabel: string | null = isBlank ? null : (typeof githubLabel === 'string' && githubLabel.trim() ? githubLabel.trim() : null);
+      let resolvedUid: string | null = isBlank ? null : (typeof githubUserId === 'string' && githubUserId.trim() ? githubUserId.trim() : null);
+      let resolvedCredId: string | null = null;
+      if (!isBlank && typeof githubCredentialId === 'string' && githubCredentialId.trim()) {
+        const credRow = await (prisma as any).gitHubOAuthToken
+          .findFirst({ where: { id: githubCredentialId.trim(), userId }, select: { id: true, label: true, githubUserId: true } })
+          .catch(() => null);
+        if (!credRow) {
+          return res.status(400).json({ error: 'Selected GitHub connection was not found for your account' });
+        }
+        resolvedCredId = credRow.id;
+        resolvedLabel = credRow.label;
+        if (credRow.githubUserId) resolvedUid = credRow.githubUserId;
+      }
+
       const derivedName = isBlank
         ? String(name).trim()
         : ((name && String(name).trim()) || repoUrl.replace(/\.git$/, '').split('/').slice(-1)[0] || 'project');
+
+      const resolvedRepoId = !isBlank && typeof githubRepoId === 'string' && githubRepoId.trim() ? githubRepoId.trim() : null;
+      const resolvedRepoOwnerId = !isBlank && typeof githubRepoOwnerId === 'string' && githubRepoOwnerId.trim() ? githubRepoOwnerId.trim() : null;
 
       const project = await createCodingProject({
         userId,
@@ -200,7 +252,11 @@ class CodingController {
         repoUrl: isBlank ? '' : repoUrl,
         defaultBranch: (defaultBranch && String(defaultBranch)) || 'main',
         provider: isBlank ? 'blank' : (provider === 'git' ? 'git' : 'github'),
-        githubLabel: isBlank ? null : (githubLabel || null),
+        githubLabel: resolvedLabel,
+        ...(resolvedUid ? { githubUserId: resolvedUid } : {}),
+        ...(resolvedCredId ? { githubCredentialId: resolvedCredId } : {}),
+        ...(resolvedRepoId ? { githubRepoId: resolvedRepoId } : {}),
+        ...(resolvedRepoOwnerId ? { githubRepoOwnerId: resolvedRepoOwnerId } : {}),
       });
       res.json({ success: true, data: project });
     } catch (err: any) {
@@ -555,6 +611,13 @@ class CodingController {
       const session = await getSessionForUser(id, userId, 'owner', { includeProject: true });
       if (!session || !session.worktreePath || !session.project) return res.status(404).json({ error: 'Session not ready' });
       const { pushSessionBranch } = await import('./tools');
+      const { resolveProjectGitHubTokenDetailed } = await import('../github/github-binding.service');
+      const tokRes = session.project!.provider === 'github'
+        ? await resolveProjectGitHubTokenDetailed(userId, session.project!, { mode: 'write' })
+        : null;
+      if (tokRes && tokRes.status !== 'ok') {
+        return res.json({ success: false, data: { message: tokRes.message } });
+      }
       const result = await pushSessionBranch({
         worktree: worktreePath(session.id), sessionId: session.id, userId,
         permissionMode: 'auto', emit: () => {}, alwaysAllow: new Set(),
@@ -563,7 +626,7 @@ class CodingController {
         repoUrl: session.project!.repoUrl, provider: session.project!.provider,
         projectId: session.project!.id, projectName: session.project!.name,
         branch: session.branch, baseBranch: session.baseBranch,
-        getGithubToken: () => getValidToken(userId, session.project!.githubLabel || undefined),
+        getGithubToken: async () => (tokRes?.status === 'ok' ? tokRes.token : getValidToken(userId, session.project!.githubLabel || undefined)),
         // Explicit human "Push" click (mirrors prGateBypass on the PR button):
         // user-present, and the click itself is the base-push confirmation.
         userTurnAt: new Date(),
@@ -584,6 +647,13 @@ class CodingController {
       const session = await getSessionForUser(id, userId, 'owner', { includeProject: true });
       if (!session || !session.worktreePath || !session.project) return res.status(404).json({ error: 'Session not ready' });
       const { executeCodingTool } = await import('./tools');
+      const { resolveProjectGitHubTokenDetailed } = await import('../github/github-binding.service');
+      const tokRes = session.project!.provider === 'github'
+        ? await resolveProjectGitHubTokenDetailed(userId, session.project!, { mode: 'write' })
+        : null;
+      if (tokRes && tokRes.status !== 'ok') {
+        return res.json({ success: false, data: { message: tokRes.message } });
+      }
       const result = await executeCodingTool({
         worktree: worktreePath(session.id), sessionId: session.id, userId,
         permissionMode: 'auto', emit: () => {}, alwaysAllow: new Set(),
@@ -592,7 +662,7 @@ class CodingController {
         repoUrl: session.project!.repoUrl, provider: session.project!.provider,
         projectId: session.project!.id, projectName: session.project!.name,
         branch: session.branch, baseBranch: session.baseBranch,
-        getGithubToken: () => getValidToken(userId, session.project!.githubLabel || undefined),
+        getGithubToken: async () => (tokRes?.status === 'ok' ? tokRes.token : getValidToken(userId, session.project!.githubLabel || undefined)),
         prGateBypass: true, // explicit human "Open PR" click — not gated on verify (also skips the post-push CI poll: a UI click must not hang ~30s)
         userTurnAt: new Date(), // human click = user-present (base-push guard)
       }, 'open_pull_request', { title: title || `Digby Code: ${session.title}`, body: body || '' });

@@ -757,6 +757,10 @@ export interface AgentRunInput {
   provider?: string;
   baseBranch?: string;
   githubLabel?: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
   /** Engine profile (One-Digby Phase 2). Omitted = CODING_PROFILE (today's behavior). */
   profile?: AgentProfile;
   /** Helper-SEAT run (helper-tier worker / delegate({model:'helper'})): the
@@ -2887,7 +2891,16 @@ async function agentLoopBody(
   // aa6b6da2: a GATHER FAILURE must never read as "the user has no stored credentials" — log the named reason (the shell then runs with none, which IS the observable contract, but the cause is on record and alertable).
   // agentWarn (FO-48 convention, defined further down): every coding-loop warn carries { sessionId, runId, source } — reviewer F7.
   // ENG-12: a local-checkout run's shell is the user's own — server-stored credentials never ride it.
-  const credEnv = input.clientWorkspace ? {} as Record<string, string> : await gatherSessionCredentialEnv(input.userId, input.githubLabel, { sessionId: input.sessionId, shell: !!profile.workspaceTools }).catch((err: any) => {
+  const credEnv = input.clientWorkspace ? {} as Record<string, string> : await gatherSessionCredentialEnv(input.userId, input.githubLabel, {
+    sessionId: input.sessionId,
+    shell: !!profile.workspaceTools,
+    projectId: input.projectId,
+    repoUrl: input.repoUrl ?? null,
+    githubUserId: input.githubUserId ?? null,
+    githubCredentialId: input.githubCredentialId ?? null,
+    githubRepoId: input.githubRepoId ?? null,
+    githubRepoOwnerId: input.githubRepoOwnerId ?? null,
+  }).catch((err: any) => {
     logger.warn(`coding: session credential gather FAILED for user ${String(input.userId).slice(0, 8)} session ${input.sessionId} — reason: ${err?.message || err} — the session shell runs WITHOUT stored credentials this run (not "user has none")`, {
       sessionId: input.sessionId,
       ...(input.runId ? { runId: input.runId } : {}),
@@ -3523,7 +3536,22 @@ async function agentLoopBody(
     provider: input.provider,
     branch: input.branch,
     baseBranch: input.baseBranch,
-    getGithubToken: () => getValidToken(input.userId, input.githubLabel || undefined),
+    getGithubToken: async () => {
+      const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
+      return resolveProjectGitHubToken(
+        input.userId,
+        {
+          id: input.projectId,
+          repoUrl: input.repoUrl,
+          githubLabel: input.githubLabel,
+          githubUserId: input.githubUserId,
+          githubCredentialId: input.githubCredentialId,
+          githubRepoId: input.githubRepoId,
+          githubRepoOwnerId: input.githubRepoOwnerId,
+        },
+        { mode: 'write' },
+      );
+    },
     // A tool's own bounded harness-side wait (self-merge WAIT-ONCE, 2026-09-27)
     // leaves the run deadline — the awaitApproval / ask_user idiom below.
     onShieldedWait: (ms: number, opts?: { queued?: boolean }) => { if (Number.isFinite(ms) && ms > 0) { deadlineOffsetMs += ms; if (opts?.queued) toolQueuedMs += ms; } },
@@ -9362,6 +9390,7 @@ async function agentLoopBody(
               reviewMeta.reason = 'no_report';
               reviewMeta.detail = String(report || '').slice(0, 160);
             }
+
           }
           recordLoopMetric({ kind: LOOP_METRIC_KINDS.INDEPENDENT_REVIEW, sessionId: input.sessionId, runId: input.runId, stamp: roundStamp, meta: reviewMeta });
         } catch { /* fail open: the audit runs exactly as before */ }

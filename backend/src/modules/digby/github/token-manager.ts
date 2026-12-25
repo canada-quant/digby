@@ -177,11 +177,19 @@ export async function getValidToken(userId: string, label?: string): Promise<str
 
 /**
  * Returns valid access tokens for ALL connected GitHub accounts for the user.
- * Each entry contains the decrypted token plus its label and username.
+ * Each entry contains the decrypted token plus its label, username, and (Phase 2)
+ * immutable credential id / githubUserId / tokenKind metadata.
  */
 export async function getAllValidTokens(
   userId: string
-): Promise<Array<{ token: string; label: string; username?: string }>> {
+): Promise<Array<{
+  id?: string;
+  token: string;
+  label: string;
+  username?: string;
+  githubUserId?: string | null;
+  tokenKind?: string | null;
+}>> {
   try {
     const rows = await (prisma as any).gitHubOAuthToken.findMany({
       where: { userId },
@@ -190,15 +198,26 @@ export async function getAllValidTokens(
 
     if (!rows || rows.length === 0) return [];
 
-    const results: Array<{ token: string; label: string; username?: string }> = [];
+    const results: Array<{
+      id?: string;
+      token: string;
+      label: string;
+      username?: string;
+      githubUserId?: string | null;
+      tokenKind?: string | null;
+    }> = [];
 
     for (const row of rows) {
+      if (row.status === 'invalid') continue;
       try {
         const token = decryptWith(row.accessToken, 'GITHUB_TOKEN_ENCRYPTION_KEY');
         results.push({
+          id: row.id ? String(row.id) : undefined,
           token,
           label: row.label || 'Personal',
           username: row.username || undefined,
+          githubUserId: row.githubUserId ? String(row.githubUserId) : null,
+          tokenKind: row.tokenKind ? String(row.tokenKind) : null,
         });
       } catch (err: any) {
         logger.warn(
