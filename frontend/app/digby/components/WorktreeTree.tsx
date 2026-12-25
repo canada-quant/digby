@@ -44,7 +44,6 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  FolderGit2,
   Loader2,
   RefreshCw,
 } from 'lucide-react';
@@ -107,10 +106,15 @@ export interface WorktreeTreeProps {
   activePath?: string | null;
   /** A file row was activated — the host opens the read-only canvas preview. */
   onOpenFile: (path: string) => void;
+  /** Inline collapsible section mode inside the unified Files pane (single outer scroller). */
+  embedded?: boolean;
+  /** Initial expanded state in embedded mode (default true). */
+  defaultExpanded?: boolean;
   className?: string;
 }
 
-function WorktreeTree({ chatId, activePath, onOpenFile, className }: WorktreeTreeProps) {
+function WorktreeTree({ chatId, activePath, onOpenFile, embedded = false, defaultExpanded = true, className }: WorktreeTreeProps) {
+  const [sectionOpen, setSectionOpen] = useState(defaultExpanded);
   const [dirs, setDirs] = useState<Record<string, DirState>>({});
   const [expanded, setExpanded] = useState<Record<string, true>>({});
   const [showIgnored, setShowIgnored] = useState(false);
@@ -248,9 +252,9 @@ function WorktreeTree({ chatId, activePath, onOpenFile, className }: WorktreeTre
               <ChevronRight className="size-3.5 flex-shrink-0 text-muted-foreground" />
             )}
             {isOpen ? (
-              <FolderOpen className="size-4 flex-shrink-0 text-warn-ink" />
+              <FolderOpen className="size-4 flex-shrink-0 text-muted-foreground" />
             ) : (
-              <Folder className="size-4 flex-shrink-0 text-warn-ink" />
+              <Folder className="size-4 flex-shrink-0 text-muted-foreground" />
             )}
             <span className="flex-1 min-w-0 truncate text-sm text-foreground">{entry.name}</span>
             {typeof entry.mtime === 'number' && (
@@ -363,29 +367,96 @@ function WorktreeTree({ chatId, activePath, onOpenFile, className }: WorktreeTre
   let body: React.ReactNode;
   if (!root || root.status === 'loading') {
     body = (
-      <div className="flex items-center justify-center py-10">
+      <div className={cn('flex items-center justify-center', embedded ? 'py-6' : 'py-10')}>
         <Loader2 className="size-5 animate-spin text-muted-foreground" />
       </div>
     );
   } else if (root.status === 'error' && root.statusCode === 404) {
     // No worktree on disk: provisioned at the first run, reaped later — a
     // normal state for a not-yet-run or reaped session, not an error.
-    body = (
+    body = embedded ? (
+      <div className="px-3.5 py-4 text-xs text-muted-foreground" data-workspace-files-empty>
+        Workspace files appear here once a run starts.
+      </div>
+    ) : (
       <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-        <FolderGit2 className="size-8 text-muted-foreground/40" />
-        <p className="text-sm text-muted-foreground">No worktree yet.</p>
+        <Folder className="size-8 text-muted-foreground/40" />
+        <p className="text-sm text-muted-foreground">No workspace files yet.</p>
         <p className="text-xs text-muted-foreground/70">
           The session&apos;s working folder appears here once a run has started — browse it and open files read-only.
         </p>
       </div>
     );
   } else if (root.status === 'error') {
-    body = <LoadErrorState message="Couldn&apos;t load the worktree." onRetry={reloadAll} />;
+    body = <LoadErrorState message="Couldn&apos;t load workspace files." onRetry={reloadAll} />;
   } else {
     body = (
-      <ul role="tree" aria-label="Worktree files" className="py-1">
+      <ul role="tree" aria-label="Workspace files" className="py-1">
         {renderDirContents('', 0)}
       </ul>
+    );
+  }
+
+  const controls = (
+    <div className="ml-auto flex items-center gap-0.5">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-7"
+        onClick={toggleSort}
+        title={sortMode === 'recent' ? 'Sorted by last change — click for A–Z' : 'Sorted A–Z — click for most recent first'}
+        aria-label={sortMode === 'recent' ? 'Sort files A to Z' : 'Sort files by most recent change'}
+        data-worktree-sort={sortMode}
+      >
+        {sortMode === 'recent' ? <Clock className="size-3.5" /> : <ArrowDownAZ className="size-3.5" />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        className={cn('size-7', showIgnored && 'text-foreground bg-muted')}
+        onClick={() => setShowIgnored(v => !v)}
+        title={showIgnored ? 'Hide gitignored files' : 'Show gitignored files'}
+        aria-label={showIgnored ? 'Hide gitignored files' : 'Show gitignored files'}
+        aria-pressed={showIgnored}
+      >
+        {showIgnored ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="size-7"
+        onClick={reloadAll}
+        title="Refresh workspace files"
+        aria-label="Refresh workspace files"
+      >
+        <RefreshCw className="size-3.5" />
+      </Button>
+    </div>
+  );
+
+  if (embedded) {
+    return (
+      <section className={cn('border-t border-border/70', className)} data-workspace-files-section>
+        <div className="flex items-center gap-1 px-3 py-1.5 bg-card/40 border-b border-border/50">
+          <button
+            type="button"
+            onClick={() => setSectionOpen(v => !v)}
+            aria-expanded={sectionOpen}
+            className="flex items-center gap-1.5 min-w-0 text-left text-xs font-semibold text-foreground hover:text-foreground/80 transition-colors"
+            data-workspace-files-toggle
+          >
+            {sectionOpen ? (
+              <ChevronDown className="size-3.5 text-muted-foreground flex-shrink-0" />
+            ) : (
+              <ChevronRight className="size-3.5 text-muted-foreground flex-shrink-0" />
+            )}
+            <Folder className="size-3.5 text-muted-foreground flex-shrink-0" />
+            <span className="truncate">Workspace files</span>
+          </button>
+          {controls}
+        </div>
+        {sectionOpen && <div className="pb-3">{body}</div>}
+      </section>
     );
   }
 
@@ -394,42 +465,9 @@ function WorktreeTree({ chatId, activePath, onOpenFile, className }: WorktreeTre
       {/* Header: show-ignored toggle + manual refresh (the tree is a cache —
           the agent keeps writing files as it works). */}
       <div className="flex items-center gap-1 px-3 py-2 border-b bg-card/60 flex-shrink-0">
-        <FolderGit2 className="size-4 text-muted-foreground flex-shrink-0" />
-        <span className="text-xs font-semibold text-foreground">Worktree</span>
-        <div className="ml-auto flex items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            onClick={toggleSort}
-            title={sortMode === 'recent' ? 'Sorted by last change — click for A–Z' : 'Sorted A–Z — click for most recent first'}
-            aria-label={sortMode === 'recent' ? 'Sort files A to Z' : 'Sort files by most recent change'}
-            data-worktree-sort={sortMode}
-          >
-            {sortMode === 'recent' ? <Clock className="size-3.5" /> : <ArrowDownAZ className="size-3.5" />}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className={cn('size-7', showIgnored && 'text-foreground bg-muted')}
-            onClick={() => setShowIgnored(v => !v)}
-            title={showIgnored ? 'Hide gitignored files' : 'Show gitignored files'}
-            aria-label={showIgnored ? 'Hide gitignored files' : 'Show gitignored files'}
-            aria-pressed={showIgnored}
-          >
-            {showIgnored ? <Eye className="size-3.5" /> : <EyeOff className="size-3.5" />}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-7"
-            onClick={reloadAll}
-            title="Refresh the file tree"
-            aria-label="Refresh the file tree"
-          >
-            <RefreshCw className="size-3.5" />
-          </Button>
-        </div>
+        <Folder className="size-4 text-muted-foreground flex-shrink-0" />
+        <span className="text-xs font-semibold text-foreground">Workspace files</span>
+        {controls}
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto">{body}</div>
     </div>

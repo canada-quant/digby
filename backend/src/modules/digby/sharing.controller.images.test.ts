@@ -174,8 +174,10 @@ describe('shareLinkAccess (the one gate both public routes apply)', () => {
     expect(shareLinkAccess(undefined)).toBe('not_found');
     expect(shareLinkAccess({ isActive: false, expiresAt: null, chat: {} }, NOW)).toBe('revoked');
     expect(shareLinkAccess({ isActive: true, expiresAt: new Date(NOW.getTime() - 1), chat: {} }, NOW)).toBe('expired');
+    expect(shareLinkAccess({ isActive: true, expiresAt: new Date(NOW.getTime()), chat: {} }, NOW)).toBe('expired');
     expect(shareLinkAccess({ isActive: true, expiresAt: new Date(NOW.getTime() + 1), chat: {} }, NOW)).toBe('ok');
     expect(shareLinkAccess({ isActive: true, expiresAt: null, chat: { codingState: { id: CHAT } } }, NOW)).toBe('coding');
+    expect(shareLinkAccess({ isActive: true, expiresAt: null, chat: { ghostMode: true } }, NOW)).toBe('ghost');
     expect(shareLinkAccess({ isActive: true, expiresAt: null, chat: { codingState: null } }, NOW)).toBe('ok');
   });
 });

@@ -787,6 +787,9 @@ export async function configureProjectWorkspace(req: Request, res: Response) {
     const userId = req.user!.id;
     const { id } = req.params;
     const { repoUrl, provider, defaultBranch, githubLabel } = req.body || {};
+    if (typeof provider === 'string' && provider.trim().toLowerCase() === 'blank') {
+      return res.status(400).json({ error: "Blank workspaces are retired — use 'local' for a managed workspace." });
+    }
     // TICKET d3d2ac90 + review M1 on PR #24: the framework workspace (repo URL,
     // branch, mirror path) is an admin-only INTERNAL, and its SIBLINGS gate the
     // row — getProjectWorkspace above and syncProjectWorkspace below both do

@@ -9,6 +9,7 @@
  * separate generated-files routes.
  */
 import { Router } from 'express';
+import { rejectChild } from '../../middleware/auth';
 import * as controller from './chat-files.controller';
 
 const router = Router();
@@ -28,6 +29,11 @@ router.get('/files/:fileId/inline', controller.inlineChatFile);
 // not bytes: the /inline isInlineSafe byte allowlist (stored-XSS guard) stays
 // untouched. Same chat read-access gate.
 router.get('/files/:fileId/preview-text', controller.previewTextChatFile);
+
+// Uploaded folder / ZIP archive inspection — same chat read-access gate + adult-only.
+router.get('/files/:fileId/archive-tree', rejectChild, controller.archiveTreeChatFile);
+router.get('/files/:fileId/archive-entry', rejectChild, controller.archiveEntryPreviewChatFile);
+router.get('/files/:fileId/archive-entry/download', rejectChild, controller.archiveEntryDownloadChatFile);
 
 // Delete one upload — uploader only (non-leaking 404 otherwise).
 router.delete('/files/:fileId', controller.deleteChatFile);

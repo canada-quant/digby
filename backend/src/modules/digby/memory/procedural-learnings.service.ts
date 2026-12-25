@@ -28,6 +28,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { storeDelete, storeGet, storePut, storeListNamespace } from './context-store';
 import { filterCrossProjectEnabledIds } from './memory-access';
+import { excludeUserSpaceWhere } from '../platform/user-space-policy';
 import { stripPgUnsafe } from './text-utils';
 import { redactInboundSecrets } from '../platform/secret-scan';
 import {
@@ -658,7 +659,7 @@ export async function promoteCrossProjectLearnings(userId: string): Promise<numb
     // Wave-11 P1: exclude archived folders, archived subtrees, and
     // crossProjectMemory: false folders from nightly cross-project promotion.
     const rawProjects = await prisma.crossModelProject.findMany({
-      where: { userId, isUserSpace: false, archivedAt: null },
+      where: { userId, ...excludeUserSpaceWhere(), archivedAt: null },
       select: { id: true, name: true },
       take: 60,
     });

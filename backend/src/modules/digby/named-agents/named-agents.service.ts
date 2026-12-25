@@ -531,6 +531,31 @@ export async function createNamedAgent(viewer: NamedAgentViewer, input: NamedAge
     if (count >= NAMED_AGENT_LIMITS.maxPerUser) {
       throw new AppError(400, `You can have up to ${NAMED_AGENT_LIMITS.maxPerUser} agents. Delete one to add another.`);
     }
+    if (adopt) {
+      // Phase 4: serialize posture mutation against concurrent ghostMode / workspace attach
+      // on the same chat row using FOR NO KEY UPDATE (never blocks FK message/run inserts).
+      if (typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`SELECT id FROM "crossmodel_chats" WHERE id = ${adopt} FOR NO KEY UPDATE`;
+      }
+      const existingSat = typeof (tx as any).chatCodingState?.findUnique === 'function'
+        ? await Promise.resolve((tx as any).chatCodingState.findUnique({
+            where: { id: adopt },
+            select: { id: true },
+          }))
+        : null;
+      if (existingSat) {
+        throw new AppError(400, 'A workspace-backed chat cannot be shared via channels, inbox watch, or team publishing.');
+      }
+      const adoptRow = typeof (tx as any).crossModelChat?.findUnique === 'function'
+        ? await Promise.resolve((tx as any).crossModelChat.findUnique({
+            where: { id: adopt },
+            select: { ghostMode: true },
+          }))
+        : null;
+      if (adoptRow?.ghostMode === true) {
+        throw new AppError(400, 'Turn off Ghost mode before enabling channels, inbox watch, or team publishing.');
+      }
+    }
     const created = await tx.namedAgent.create({
       data: {
         ownerId: scope.userId,
@@ -555,9 +580,17 @@ export async function createNamedAgent(viewer: NamedAgentViewer, input: NamedAge
       throw err;
     });
     if (adopt) {
-      // The adopted chat must still be the caller's own plain chat, not yet linked.
+      // The adopted chat must still be the caller's own plain non-ghost chat, not yet linked.
       const { count: linked } = await tx.crossModelChat.updateMany({
-        where: { id: adopt, userId: scope.userId, namedAgentId: null, archivedAt: null, isSupervisor: false, isProjectSupervisor: false },
+        where: {
+          id: adopt,
+          userId: scope.userId,
+          namedAgentId: null,
+          archivedAt: null,
+          isSupervisor: false,
+          isProjectSupervisor: false,
+          ghostMode: false,
+        },
         data: { namedAgentId: created.id },
       });
       if (linked === 0) throw new AppError(409, 'This chat is already set up.');

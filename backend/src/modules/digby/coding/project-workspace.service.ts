@@ -112,6 +112,9 @@ export async function configureWorkspace(
   if (p.repoProvider === 'blank') {
     throw Object.assign(new Error('Legacy blank coding projects keep their session-chained workspaces'), { status: 409 });
   }
+  if (typeof opts.provider === 'string' && (opts.provider as string).trim().toLowerCase() === 'blank') {
+    throw Object.assign(new Error("Blank workspaces are retired — use 'local' for a managed workspace."), { status: 400 });
+  }
   const provider = opts.provider ?? (opts.repoUrl ? 'github' : 'local');
   const repoUrl = opts.repoUrl ?? null;
   if (repoUrl) {
