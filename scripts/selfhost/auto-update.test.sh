@@ -299,6 +299,15 @@ case "$1 $2" in
     esac
     ;;
   "inspect driftbackendid1") echo "$DRIFT_REV" ;;
+  "builder prune")
+    if [ "${3:-}" = "--help" ]; then
+      if [ "${STUB_DOCKER_MODERN_PRUNE:-1}" = "1" ]; then
+        echo "      --max-used-space bytes"
+      else
+        echo "      --keep-storage bytes"
+      fi
+    fi
+    ;;
 esac
 exit 0
 STUB
@@ -376,6 +385,41 @@ worker_ln="$(grep -n "up -d --no-build --no-deps worker$" "$SBX/phase.log" | hea
 [ -n "$build_ln" ] && [ -n "$web_ln" ] && [ -n "$worker_ln" ] && [ "$build_ln" -lt "$web_ln" ] && [ "$web_ln" -lt "$worker_ln" ] \
   && ok "two-phase order: build ($build_ln) < web/API up ($web_ln, no worker) < worker up --no-deps ($worker_ln)" \
   || { bad "two-phase order broken (build=$build_ln web=$web_ln worker=$worker_ln)"; cat "$SBX/phase.log"; }
+
+# ── 11. BUILDKIT BUILD-CACHE PRUNING AFTER SOURCE REBUILDS ──────────────────
+# Repeated source rebuilds leak gigabytes of BuildKit cache unless pruned.
+# Verify both age-based shared-layer eviction (`--filter until=...`) and size
+# cap (`--max-used-space` on Docker 28+, `--keep-storage` fallback on older
+# Docker), plus DIGBY_BUILD_CACHE_MAX=0 opt-out.
+grep -q "docker builder prune -a -f --filter until=72h$" "$SBX/phase.log" \
+  && ok "modern docker: evicts stale BuildKit cache layers (>72h)" \
+  || { bad "missing age-based builder prune"; cat "$SBX/phase.log"; }
+grep -q "docker builder prune -f --max-used-space 8GB$" "$SBX/phase.log" \
+  && ok "modern docker: caps BuildKit cache with --max-used-space 8GB" \
+  || { bad "missing --max-used-space builder prune"; cat "$SBX/phase.log"; }
+
+rm -f "$SBX/legacy_prune.log"
+( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
+    PATH="$driftbin:$PATH" STUB_LOG="$SBX/legacy_prune.log" DRIFT_REV="dead00dead00dead00" \
+    STUB_DOCKER_MODERN_PRUNE=0 DIGBY_BUILD_CACHE_MAX=4GB DIGBY_BUILD_CACHE_UNTIL=48h \
+    bash "$SCRIPT" > "$SBX/legacy_prune_out" 2>&1 )
+grep -q "docker builder prune -a -f --filter until=48h$" "$SBX/legacy_prune.log" \
+  && ok "legacy docker: honors DIGBY_BUILD_CACHE_UNTIL=48h" \
+  || { bad "legacy docker did not honor DIGBY_BUILD_CACHE_UNTIL"; cat "$SBX/legacy_prune.log"; }
+grep -q "docker builder prune -f --keep-storage 4GB$" "$SBX/legacy_prune.log" \
+  && ok "legacy docker: falls back to --keep-storage 4GB" \
+  || { bad "legacy docker did not fall back to --keep-storage"; cat "$SBX/legacy_prune.log"; }
+
+rm -f "$SBX/skip_prune.log"
+( cd / && env DIGBY_INSTANCE=selfhost DIGBY_REPO_DIR="$drift_co" \
+    PATH="$driftbin:$PATH" STUB_LOG="$SBX/skip_prune.log" DRIFT_REV="dead00dead00dead00" \
+    DIGBY_BUILD_CACHE_MAX=0 \
+    bash "$SCRIPT" > "$SBX/skip_prune_out" 2>&1 )
+if grep -q "docker builder prune" "$SBX/skip_prune.log"; then
+  bad "DIGBY_BUILD_CACHE_MAX=0 still invoked docker builder prune"
+else
+  ok "DIGBY_BUILD_CACHE_MAX=0 skips docker builder prune"
+fi
 
 rm -rf "$driftbin"
 
