@@ -48,11 +48,30 @@ final class SelfHostManager {
     struct InstallOptions {
         var installDir: String
         var adminEmail: String
+        var adminPassword: String
         var lanAccess: Bool
         var enableDeployButton: Bool
         var enableAutoUpdate: Bool
         var enableLocalSTT: Bool
         var refreshCompose: Bool
+    }
+
+    struct BootstrapSession {
+        let origin: String
+        let cookies: [HTTPCookie]
+        let accessToken: String?
+    }
+
+    struct LaunchTarget {
+        let url: URL
+        let session: BootstrapSession?
+    }
+
+    struct AdminProbe {
+        let known: Bool
+        let adminCount: Int
+        let userCount: Int
+        let nonAdminEmails: [String]
     }
 
     struct ProgressEvent {
@@ -93,6 +112,11 @@ final class SelfHostManager {
         let sttEnabled: Bool
         let latestReleaseTag: String?
         let isBusy: Bool
+        let adminKnown: Bool
+        let hasAdmin: Bool
+        let adminCount: Int
+        let userCount: Int
+        let nonAdminEmails: [String]
 
         func toDictionary() -> [String: Any] {
             var d: [String: Any] = [
@@ -112,6 +136,11 @@ final class SelfHostManager {
                 "autoUpdateEnabled": autoUpdateEnabled,
                 "sttEnabled": sttEnabled,
                 "isBusy": isBusy,
+                "adminKnown": adminKnown,
+                "hasAdmin": hasAdmin,
+                "adminCount": adminCount,
+                "userCount": userCount,
+                "nonAdminEmails": nonAdminEmails,
             ]
             if let rev = runningRevision { d["runningRevision"] = rev }
             if let tag = latestReleaseTag { d["latestReleaseTag"] = tag }
@@ -164,6 +193,7 @@ final class SelfHostManager {
         arguments: [String],
         cwd: String? = nil,
         extraEnv: [String: String] = [:],
+        stdinData: Data? = nil,
         onOutput: ((String) -> Void)? = nil
     ) -> (exitCode: Int32, output: String) {
         let process = Process()
@@ -177,6 +207,12 @@ final class SelfHostManager {
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
+        var stdinPipe: Pipe?
+        if stdinData != nil {
+            let p = Pipe()
+            process.standardInput = p
+            stdinPipe = p
+        }
 
         var collected = Data()
         let collectLock = NSLock()
@@ -200,8 +236,13 @@ final class SelfHostManager {
 
         do {
             try process.run()
+            if let data = stdinData, let inPipe = stdinPipe {
+                inPipe.fileHandleForWriting.write(data)
+                inPipe.fileHandleForWriting.closeFile()
+            }
             process.waitUntilExit()
         } catch {
+            stdinPipe?.fileHandleForWriting.closeFile()
             pipe.fileHandleForReading.readabilityHandler = nil
             return (-1, error.localizedDescription)
         }
@@ -312,6 +353,12 @@ final class SelfHostManager {
 
         let stackHealthy = checkLocalHealthSync(port: port, timeout: 1.5)
         let latestTag = fetchLatestReleaseTagSync()
+        let adminProbe: AdminProbe
+        if dockerRunning, let dockerBin = dockerBin, (stackRunning || stackHealthy) {
+            adminProbe = probeLocalAdminStateSync(dockerBin: dockerBin)
+        } else {
+            adminProbe = AdminProbe(known: false, adminCount: 0, userCount: 0, nonAdminEmails: [])
+        }
 
         return Status(
             installDir: expandedDir,
@@ -331,8 +378,401 @@ final class SelfHostManager {
             autoUpdateEnabled: autoPlistExists,
             sttEnabled: sttEnabled,
             latestReleaseTag: latestTag,
-            isBusy: isBusy
+            isBusy: isBusy,
+            adminKnown: adminProbe.known,
+            hasAdmin: adminProbe.known && adminProbe.adminCount > 0,
+            adminCount: adminProbe.adminCount,
+            userCount: adminProbe.userCount,
+            nonAdminEmails: adminProbe.nonAdminEmails
         )
+    }
+
+    // MARK: - Local Admin Bootstrap & Zero-Terminal Recovery
+
+    private func probeLocalAdminStateSync(dockerBin: String) -> AdminProbe {
+        let pgCheck = runCommand(dockerBin, arguments: ["ps", "--filter", "name=^/digby-postgres$", "--format", "{{.Names}}"])
+        let pgRunning = pgCheck.output.split(separator: "\n").contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines) == "digby-postgres"
+        }
+        guard pgRunning else {
+            return AdminProbe(known: false, adminCount: 0, userCount: 0, nonAdminEmails: [])
+        }
+        let sql = """
+        SELECT
+          (SELECT count(*) FROM users WHERE role = 'ADMIN' AND "isActive" = true AND "deletedAt" IS NULL),
+          (SELECT count(*) FROM users WHERE "isActive" = true AND "deletedAt" IS NULL AND "isChild" = false),
+          COALESCE((SELECT string_agg(email, ',') FROM (
+            SELECT email FROM users
+            WHERE role <> 'ADMIN' AND "isActive" = true AND "deletedAt" IS NULL AND "isChild" = false
+            ORDER BY "createdAt" ASC LIMIT 5
+          ) sub), '');
+        """
+        let res = runCommand(
+            dockerBin,
+            arguments: ["exec", "-i", "digby-postgres", "psql", "-U", "admin", "-d", "admin_db", "-At", "-F", "|", "-f", "-"],
+            stdinData: Data(sql.utf8)
+        )
+        guard res.exitCode == 0 else {
+            return AdminProbe(known: false, adminCount: 0, userCount: 0, nonAdminEmails: [])
+        }
+        let lines = res.output
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let row = lines.first else {
+            return AdminProbe(known: false, adminCount: 0, userCount: 0, nonAdminEmails: [])
+        }
+        let parts = row.components(separatedBy: "|")
+        guard parts.count >= 2,
+              let adminCount = Int(parts[0]),
+              let userCount = Int(parts[1]) else {
+            return AdminProbe(known: false, adminCount: 0, userCount: 0, nonAdminEmails: [])
+        }
+        let emails: [String]
+        if parts.count >= 3 && !parts[2].isEmpty {
+            emails = parts[2]
+                .split(separator: ",")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } else {
+            emails = []
+        }
+        return AdminProbe(known: true, adminCount: adminCount, userCount: userCount, nonAdminEmails: emails)
+    }
+
+    private func extractSetupCodeFromLogsSync(dockerBin: String) -> String? {
+        let res = runCommand(dockerBin, arguments: ["logs", "--tail", "500", "digby-backend"])
+        var found: String?
+        for raw in res.output.components(separatedBy: .newlines) {
+            if let range = raw.range(of: "Setup code:") {
+                let candidate = String(raw[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if candidate.hasPrefix("DIGBY-") && candidate.count >= 20 {
+                    found = candidate
+                }
+            }
+        }
+        return found
+    }
+
+    /// Promotes `email` to ADMIN inside the user's own local `digby-postgres` container
+    /// ONLY when zero usable administrators currently exist (atomic single-statement guard).
+    private func promoteUserViaLocalPostgresSync(dockerBin: String, email: String) -> Bool {
+        let clean = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !clean.isEmpty, clean.contains("@"), !clean.contains("\n"), !clean.contains("\r") else {
+            return false
+        }
+        let sql = """
+        WITH guard AS (
+          SELECT 1 AS ok
+          WHERE NOT EXISTS (
+            SELECT 1 FROM users
+            WHERE role = 'ADMIN' AND "isActive" = true AND "deletedAt" IS NULL
+          )
+        ),
+        promoted AS (
+          UPDATE users
+          SET role = 'ADMIN'
+          WHERE lower(email) = lower(:'target_email')
+            AND "isActive" = true
+            AND "deletedAt" IS NULL
+            AND "isChild" = false
+            AND EXISTS (SELECT 1 FROM guard)
+          RETURNING id
+        ),
+        cleanup AS (
+          DELETE FROM system_settings
+          WHERE key = 'selfhost_setup_claim_hash'
+            AND EXISTS (SELECT 1 FROM promoted)
+        )
+        SELECT count(*) FROM promoted;
+        """
+        let res = runCommand(
+            dockerBin,
+            arguments: [
+                "exec", "-i", "digby-postgres",
+                "psql", "-U", "admin", "-d", "admin_db",
+                "-v", "ON_ERROR_STOP=1",
+                "-v", "target_email=\(clean)",
+                "-At", "-f", "-",
+            ],
+            stdinData: Data(sql.utf8)
+        )
+        guard res.exitCode == 0 else { return false }
+        let lastVal = res.output
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .last
+        return lastVal == "1"
+    }
+
+    private struct LocalHTTPResponse {
+        let statusCode: Int
+        let json: [String: Any]
+        let cookies: [HTTPCookie]
+        let errorMessage: String?
+    }
+
+    private func localAPIRequestSync(
+        method: String,
+        url: URL,
+        body: [String: Any]? = nil,
+        bearerToken: String? = nil,
+        timeout: TimeInterval = 15.0
+    ) throws -> LocalHTTPResponse {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        let session = URLSession(configuration: cfg)
+        defer { session.invalidateAndCancel() }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.httpMethod = method
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let token = bearerToken, !token.isEmpty {
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body = body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let sem = DispatchSemaphore(value: 0)
+        var outData: Data?
+        var outResp: URLResponse?
+        var outErr: Error?
+        session.dataTask(with: req) { data, resp, err in
+            outData = data
+            outResp = resp
+            outErr = err
+            sem.signal()
+        }.resume()
+
+        if sem.wait(timeout: .now() + timeout + 2.0) == .timedOut {
+            throw NSError(domain: "DigbySelfHost", code: 30, userInfo: [
+                NSLocalizedDescriptionKey: "Timed out talking to local Digby API at \(url.path)."
+            ])
+        }
+        if let err = outErr { throw err }
+        guard let http = outResp as? HTTPURLResponse else {
+            throw NSError(domain: "DigbySelfHost", code: 31, userInfo: [
+                NSLocalizedDescriptionKey: "Unexpected response from local Digby API."
+            ])
+        }
+        let parsed = (outData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+        var headerMap: [String: String] = [:]
+        for (k, v) in http.allHeaderFields {
+            if let ks = k as? String, let vs = v as? String {
+                headerMap[ks] = vs
+            }
+        }
+        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerMap, for: url)
+        let errMsg = (parsed["error"] as? String) ?? (parsed["message"] as? String)
+        return LocalHTTPResponse(statusCode: http.statusCode, json: parsed, cookies: cookies, errorMessage: errMsg)
+    }
+
+    private func mergeCookies(_ existing: [HTTPCookie], with newer: [HTTPCookie]) -> [HTTPCookie] {
+        var byName: [String: HTTPCookie] = [:]
+        for c in existing { byName[c.name] = c }
+        for c in newer { byName[c.name] = c }
+        return Array(byName.values)
+    }
+
+    private func createOrClaimLocalAdminSync(
+        port: Int,
+        email rawEmail: String,
+        password rawPassword: String,
+        dockerBin: String
+    ) throws -> LaunchTarget {
+        let email = rawEmail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let password = rawPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !email.isEmpty, email.contains("@") else {
+            throw NSError(domain: "DigbySelfHost", code: 32, userInfo: [
+                NSLocalizedDescriptionKey: "Enter a valid administrator email address."
+            ])
+        }
+        guard password.count >= 8 else {
+            throw NSError(domain: "DigbySelfHost", code: 33, userInfo: [
+                NSLocalizedDescriptionKey: "Administrator password must be at least 8 characters."
+            ])
+        }
+
+        let origin = "http://localhost:\(port)"
+        guard let registerURL = URL(string: "\(origin)/api/auth/register"),
+              let loginURL = URL(string: "\(origin)/api/auth/login"),
+              let claimURL = URL(string: "\(origin)/api/auth/claim-first-admin"),
+              let meURL = URL(string: "\(origin)/api/auth/me"),
+              let setupURL = URL(string: "\(origin)/setup") else {
+            throw NSError(domain: "DigbySelfHost", code: 34, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid local Digby URL."
+            ])
+        }
+
+        var authResp = try localAPIRequestSync(
+            method: "POST",
+            url: registerURL,
+            body: ["email": email, "password": password, "acceptedTerms": true]
+        )
+        if authResp.statusCode == 400,
+           let msg = authResp.errorMessage?.lowercased(),
+           msg.contains("exists") {
+            authResp = try localAPIRequestSync(
+                method: "POST",
+                url: loginURL,
+                body: ["email": email, "password": password]
+            )
+        }
+        guard (200...299).contains(authResp.statusCode) else {
+            throw NSError(domain: "DigbySelfHost", code: authResp.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: authResp.errorMessage ?? "Could not create or sign in to administrator account (HTTP \(authResp.statusCode))."
+            ])
+        }
+
+        let dataObj = (authResp.json["data"] as? [String: Any]) ?? [:]
+        var userObj = (dataObj["user"] as? [String: Any]) ?? [:]
+        var accessToken = dataObj["accessToken"] as? String
+        var cookies = authResp.cookies
+        var role = (userObj["role"] as? String)?.uppercased() ?? "USER"
+
+        if role != "ADMIN" {
+            // Try the audited one-time startup Setup Code first.
+            if let token = accessToken, let code = extractSetupCodeFromLogsSync(dockerBin: dockerBin) {
+                if let claimResp = try? localAPIRequestSync(
+                    method: "POST",
+                    url: claimURL,
+                    body: ["code": code],
+                    bearerToken: token
+                ), (200...299).contains(claimResp.statusCode) {
+                    let cData = (claimResp.json["data"] as? [String: Any]) ?? [:]
+                    if let cUser = cData["user"] as? [String: Any] {
+                        userObj = cUser
+                        role = (cUser["role"] as? String)?.uppercased() ?? role
+                    }
+                    if let newTok = cData["accessToken"] as? String, !newTok.isEmpty {
+                        accessToken = newTok
+                    }
+                    cookies = mergeCookies(cookies, with: claimResp.cookies)
+                }
+            }
+        }
+
+        if role != "ADMIN" {
+            // Fallback when container logs rotated or .env predated the first-signup flag:
+            // promote strictly while zero usable admins exist, then let /api/auth/me mint a fresh ADMIN JWT.
+            if promoteUserViaLocalPostgresSync(dockerBin: dockerBin, email: email),
+               let token = accessToken,
+               let meResp = try? localAPIRequestSync(method: "GET", url: meURL, bearerToken: token),
+               (200...299).contains(meResp.statusCode) {
+                if let meData = meResp.json["data"] as? [String: Any] {
+                    role = (meData["role"] as? String)?.uppercased() ?? role
+                }
+                if let newTok = meResp.json["accessToken"] as? String, !newTok.isEmpty {
+                    accessToken = newTok
+                }
+                cookies = mergeCookies(cookies, with: meResp.cookies)
+            }
+        }
+
+        guard role == "ADMIN" else {
+            throw NSError(domain: "DigbySelfHost", code: 409, userInfo: [
+                NSLocalizedDescriptionKey: "Account signed in, but another administrator already exists on this instance. Sign in as that admin or ask them to promote \(email)."
+            ])
+        }
+
+        DigbyServerConfig.shared.setServerOrigin(origin)
+        return LaunchTarget(
+            url: setupURL,
+            session: BootstrapSession(origin: origin, cookies: cookies, accessToken: accessToken)
+        )
+    }
+
+    func createLocalAdmin(
+        installDir rawDir: String? = nil,
+        email: String,
+        password: String,
+        completion: @escaping (Result<LaunchTarget, Error>) -> Void
+    ) {
+        let dir = ((rawDir ?? DigbyServerConfig.shared.localInstallDirectory) as NSString).expandingTildeInPath
+        guard beginBusy() else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "DigbySelfHost", code: 10, userInfo: [
+                    NSLocalizedDescriptionKey: "Another server operation is already running."
+                ])))
+            }
+            return
+        }
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.endBusy() }
+            do {
+                guard let dockerBin = self.resolveExecutable("docker") else {
+                    throw NSError(domain: "DigbySelfHost", code: 12, userInfo: [
+                        NSLocalizedDescriptionKey: "Docker CLI not found."
+                    ])
+                }
+                let envPath = "\(dir)/.env"
+                let port = Int(self.readEnvKey("SELFHOST_PORT", envPath: envPath) ?? "") ?? 8080
+                guard self.checkLocalHealthSync(port: port, timeout: 2.0) else {
+                    throw NSError(domain: "DigbySelfHost", code: 17, userInfo: [
+                        NSLocalizedDescriptionKey: "Local Digby server is not responding yet. Start it first and try again."
+                    ])
+                }
+                let target = try self.createOrClaimLocalAdminSync(
+                    port: port,
+                    email: email,
+                    password: password,
+                    dockerBin: dockerBin
+                )
+                DispatchQueue.main.async { completion(.success(target)) }
+            } catch {
+                DispatchQueue.main.async { completion(.failure(error)) }
+            }
+        }
+    }
+
+    func promoteExistingUserToAdmin(
+        installDir rawDir: String? = nil,
+        email: String,
+        completion: @escaping (Result<LaunchTarget, Error>) -> Void
+    ) {
+        let dir = ((rawDir ?? DigbyServerConfig.shared.localInstallDirectory) as NSString).expandingTildeInPath
+        guard beginBusy() else {
+            DispatchQueue.main.async {
+                completion(.failure(NSError(domain: "DigbySelfHost", code: 10, userInfo: [
+                    NSLocalizedDescriptionKey: "Another server operation is already running."
+                ])))
+            }
+            return
+        }
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.endBusy() }
+            guard let dockerBin = self.resolveExecutable("docker") else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "DigbySelfHost", code: 12, userInfo: [
+                        NSLocalizedDescriptionKey: "Docker CLI not found."
+                    ])))
+                }
+                return
+            }
+            let promoted = self.promoteUserViaLocalPostgresSync(dockerBin: dockerBin, email: email)
+            guard promoted else {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "DigbySelfHost", code: 409, userInfo: [
+                        NSLocalizedDescriptionKey: "Could not promote \(email). Either an administrator already exists or that account was not found."
+                    ])))
+                }
+                return
+            }
+            let envPath = "\(dir)/.env"
+            let port = Int(self.readEnvKey("SELFHOST_PORT", envPath: envPath) ?? "") ?? 8080
+            let origin = "http://localhost:\(port)"
+            DigbyServerConfig.shared.setServerOrigin(origin)
+            let setupURL = URL(string: "\(origin)/setup") ?? DigbyServerConfig.shared.homeURL
+            DispatchQueue.main.async {
+                completion(.success(LaunchTarget(url: setupURL, session: nil)))
+            }
+        }
     }
 
     func checkLocalHealthSync(port: Int = 8080, timeout: TimeInterval = 2.0) -> Bool {
@@ -485,8 +925,29 @@ final class SelfHostManager {
     func installOrUpdate(
         options: InstallOptions,
         onProgress: @escaping (ProgressEvent) -> Void,
-        completion: @escaping (Result<URL, Error>) -> Void
+        completion: @escaping (Result<LaunchTarget, Error>) -> Void
     ) {
+        let cleanAdminEmail = options.adminEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanAdminPassword = options.adminPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanAdminPassword.isEmpty {
+            if cleanAdminEmail.isEmpty || !cleanAdminEmail.contains("@") {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "DigbySelfHost", code: 32, userInfo: [
+                        NSLocalizedDescriptionKey: "Enter your administrator email address along with your password."
+                    ])))
+                }
+                return
+            }
+            if cleanAdminPassword.count < 8 {
+                DispatchQueue.main.async {
+                    completion(.failure(NSError(domain: "DigbySelfHost", code: 33, userInfo: [
+                        NSLocalizedDescriptionKey: "Administrator password must be at least 8 characters."
+                    ])))
+                }
+                return
+            }
+        }
+
         guard beginBusy() else {
             DispatchQueue.main.async {
                 completion(.failure(NSError(domain: "DigbySelfHost", code: 10, userInfo: [
@@ -598,7 +1059,8 @@ final class SelfHostManager {
                 if (self.readEnvKey("JWT_REFRESH_SECRET", envPath: envPath) ?? "").isEmpty {
                     try self.setEnvKey("JWT_REFRESH_SECRET", value: try self.randomHex(byteCount: 32), envPath: envPath)
                 }
-                if (self.readEnvKey("POSTGRES_PASSWORD", envPath: envPath) ?? "").isEmpty {
+                let existingPgPass = self.readEnvKey("POSTGRES_PASSWORD", envPath: envPath) ?? ""
+                if existingPgPass.isEmpty || (isNewEnv && existingPgPass == "digby-local-password-change-me") {
                     try self.setEnvKey("POSTGRES_PASSWORD", value: try self.randomHex(byteCount: 16), envPath: envPath)
                 }
 
@@ -611,9 +1073,8 @@ final class SelfHostManager {
                         try self.setEnvKey("SELFHOST_PUBLIC_URL", value: "http://localhost:\(port)", envPath: envPath)
                         try self.setEnvKey("COOKIE_SECURE", value: "false", envPath: envPath)
                     }
-                    let cleanEmail = options.adminEmail.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleanEmail.isEmpty {
-                        try self.setEnvKey("SELFHOST_ADMIN_EMAIL", value: cleanEmail, envPath: envPath)
+                    if !cleanAdminEmail.isEmpty {
+                        try self.setEnvKey("SELFHOST_ADMIN_EMAIL", value: cleanAdminEmail, envPath: envPath)
                         try self.setEnvKey("SELFHOST_ADMIN_FIRST_SIGNUP", value: "", envPath: envPath)
                     } else if !options.lanAccess {
                         try self.setEnvKey("SELFHOST_ADMIN_EMAIL", value: "", envPath: envPath)
@@ -621,6 +1082,17 @@ final class SelfHostManager {
                     }
                     if options.enableLocalSTT && (memBytes == 0 || memGB >= 4) {
                         try self.setEnvKey("STT_BASE_URL", value: "http://stt:5092/v1", envPath: envPath)
+                    }
+                } else {
+                    // Self-heal partial/prior local installs where neither admin bootstrap key was set yet.
+                    let curEmail = (self.readEnvKey("SELFHOST_ADMIN_EMAIL", envPath: envPath) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let curFirst = (self.readEnvKey("SELFHOST_ADMIN_FIRST_SIGNUP", envPath: envPath) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if curEmail.isEmpty && curFirst.isEmpty && !options.lanAccess {
+                        if !cleanAdminEmail.isEmpty {
+                            try self.setEnvKey("SELFHOST_ADMIN_EMAIL", value: cleanAdminEmail, envPath: envPath)
+                        } else {
+                            try self.setEnvKey("SELFHOST_ADMIN_FIRST_SIGNUP", value: "1", envPath: envPath)
+                        }
                     }
                 }
 
@@ -692,11 +1164,33 @@ final class SelfHostManager {
 
                 let targetOrigin = "http://localhost:\(port)"
                 DigbyServerConfig.shared.setServerOrigin(targetOrigin)
-                let launchPath = isNewEnv ? "/login?signup=true" : "/"
-                let launchURL = URL(string: "\(targetOrigin)\(launchPath)") ?? DigbyServerConfig.shared.homeURL
+
+                let launchTarget: LaunchTarget
+                if !cleanAdminEmail.isEmpty && !cleanAdminPassword.isEmpty {
+                    emit(6, "Creating Administrator account", "Setting up \(cleanAdminEmail) as Admin…", "Creating administrator account…")
+                    launchTarget = try self.createOrClaimLocalAdminSync(
+                        port: port,
+                        email: cleanAdminEmail,
+                        password: cleanAdminPassword,
+                        dockerBin: dockerBin
+                    )
+                } else {
+                    let probe = self.probeLocalAdminStateSync(dockerBin: dockerBin)
+                    let needsAdmin = probe.known ? (probe.adminCount == 0) : isNewEnv
+                    let launchPath: String
+                    if needsAdmin {
+                        launchPath = (probe.known && probe.userCount > 0)
+                            ? "/setup"
+                            : "/login?signup=true&redirect=/setup"
+                    } else {
+                        launchPath = "/"
+                    }
+                    let launchURL = URL(string: "\(targetOrigin)\(launchPath)") ?? DigbyServerConfig.shared.homeURL
+                    launchTarget = LaunchTarget(url: launchURL, session: nil)
+                }
 
                 DispatchQueue.main.async {
-                    completion(.success(launchURL))
+                    completion(.success(launchTarget))
                 }
             } catch {
                 DispatchQueue.main.async {

@@ -75,13 +75,20 @@ trap 'rm -rf "$BUILD"' EXIT
 
 APP_HASH="-"
 if [ "$SIGN_MODE" = "developer-id" ]; then
+  IDENTITIES="$(security find-identity -v -p codesigning)"
   if [ -n "$APP_IDENTITY" ]; then
-    APP_HASH="$(security find-identity -v -p codesigning | awk -v n="$APP_IDENTITY" 'index($0,n){print $2; exit}')"
+    MATCHED_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v n="$APP_IDENTITY" 'index($0,n){print; exit}')"
+  elif [ -n "$TEAM_ID" ]; then
+    MATCHED_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v t="($TEAM_ID)" 'index($0,"Developer ID Application:") && index($0,t){print; exit}')"
   else
-    APP_HASH="$(security find-identity -v -p codesigning | awk -v t="($TEAM_ID)" 'index($0,"Developer ID Application:") && index($0,t){print $2; exit}')"
+    MATCHED_LINE="$(printf '%s\n' "$IDENTITIES" | awk 'index($0,"Developer ID Application:"){print; exit}')"
   fi
-  [ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: ${APP_IDENTITY:-Developer ID Application ($TEAM_ID)}"; echo "  (see agents/macos/pkg/README.md → Troubleshooting if codesign misbehaves)"; exit 1; }
-  echo "▶ Signing identity: $APP_HASH"
+  APP_HASH="$(printf '%s\n' "$MATCHED_LINE" | awk '{print $2}')"
+  [ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: ${APP_IDENTITY:-Developer ID Application (${TEAM_ID:-any})}"; echo "  (see agents/macos/pkg/README.md → Troubleshooting if codesign misbehaves)"; exit 1; }
+  if [ -z "$TEAM_ID" ]; then
+    TEAM_ID="$(printf '%s\n' "$MATCHED_LINE" | sed -n 's/.*(\([A-Z0-9]\{10\}\)).*/\1/p')"
+  fi
+  echo "▶ Signing identity: $APP_HASH${TEAM_ID:+ (Team $TEAM_ID)}"
 else
   echo "▶ Signing mode: ad-hoc (unsigned distribution — skips Apple notarization)"
 fi
@@ -239,11 +246,38 @@ echo "$ENT_DUMP" | grep -q "com.apple.security.device.audio-input" \
 echo "  App entitlement com.apple.security.device.audio-input present ✓"
 codesign --verify --strict --verbose=2 "$APP"
 
+# Headless CI notarization helper: prefers App Store Connect API Key (.p8),
+# falls back to Apple ID + app-specific password, or local macOS Keychain profile.
+notary_submit() {
+  local artifact="$1"
+  if [[ -n "${NOTARY_API_KEY_P8_BASE64:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER_ID:-}" ]]; then
+    local key_file="$BUILD/AuthKey.p8"
+    printf '%s' "$NOTARY_API_KEY_P8_BASE64" | base64 --decode > "$key_file"
+    chmod 600 "$key_file"
+    xcrun notarytool submit "$artifact" \
+      --key "$key_file" \
+      --key-id "$NOTARY_KEY_ID" \
+      --issuer "$NOTARY_ISSUER_ID" \
+      --wait
+  elif [[ -n "${NOTARY_APPLE_ID:-}" && -n "${NOTARY_APP_PASSWORD:-}" ]]; then
+    [[ -n "$TEAM_ID" ]] || { echo "✗ TEAM_ID is required with NOTARY_APPLE_ID/NOTARY_APP_PASSWORD." >&2; exit 1; }
+    xcrun notarytool submit "$artifact" \
+      --apple-id "$NOTARY_APPLE_ID" \
+      --team-id "$TEAM_ID" \
+      --password "$NOTARY_APP_PASSWORD" \
+      --wait
+  else
+    xcrun notarytool submit "$artifact" --keychain-profile "$NOTARY_PROFILE" --wait
+  fi
+}
+
 if [ "$SIGN_MODE" = "developer-id" ]; then
   echo "▶ Notarizing app (a few minutes)…"
   ditto -c -k --keepParent "$APP" "$BUILD/Digby.zip"
-  xcrun notarytool submit "$BUILD/Digby.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  notary_submit "$BUILD/Digby.zip"
   xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+  spctl -a -vvv -t exec "$APP"
 fi
 
 echo "▶ Building drag-to-Applications DMG…"
@@ -287,8 +321,9 @@ if [ "$SIGN_MODE" = "developer-id" ]; then
   echo "▶ Signing DMG…"
   codesign --force --timestamp --sign "$APP_HASH" "$OUT_DMG"
   echo "▶ Notarizing DMG…"
-  xcrun notarytool submit "$OUT_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  notary_submit "$OUT_DMG"
   xcrun stapler staple "$OUT_DMG"
+  xcrun stapler validate "$OUT_DMG"
 fi
 
 if [ "$STAGE_PUBLIC" = "1" ]; then

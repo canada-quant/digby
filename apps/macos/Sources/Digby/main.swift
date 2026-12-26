@@ -28,6 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var voice: VoiceController!
     // Dedicated isolated GUI window for zero-Terminal local self-host setup & updates.
     private var setupWindowController: SelfHostSetupWindowController?
+    // One-shot access token handoff from local first-admin bootstrap into WKWebView localStorage.
+    private var pendingBootstrapAccessToken: (origin: String, token: String)?
     // Disabled menu item at the bottom of the Voice menu showing live status.
     private let voiceStatusItem = NSMenuItem()
     // ⌃⇧Space alias monitor (ticket 8b13ec2b) — see applicationDidFinishLaunching.
@@ -263,14 +265,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func openSelfHostSetup(focusUpdate: Bool) {
         if setupWindowController == nil {
-            setupWindowController = SelfHostSetupWindowController { [weak self] targetURL in
-                guard let self = self else { return }
-                self.window.makeKeyAndOrderFront(nil)
-                self.webView.load(URLRequest(url: targetURL))
-                NSApp.activate(ignoringOtherApps: true)
+            setupWindowController = SelfHostSetupWindowController { [weak self] target in
+                self?.openServerTarget(target)
             }
         }
         setupWindowController?.show(focusUpdate: focusUpdate)
+    }
+
+    private func openServerTarget(_ target: SelfHostManager.LaunchTarget) {
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        guard let session = target.session else {
+            webView.load(URLRequest(url: target.url))
+            return
+        }
+        if let token = session.accessToken, !token.isEmpty {
+            pendingBootstrapAccessToken = (origin: session.origin, token: token)
+        }
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        let group = DispatchGroup()
+        for cookie in session.cookies {
+            group.enter()
+            store.setCookie(cookie) { group.leave() }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.webView.load(URLRequest(url: target.url))
+        }
     }
 
     @objc private func promptChangeServer() {
@@ -311,6 +331,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // key-equivalent-modifier optics by titling it explicitly. Voice status
     // keeps its suffix on the Digby host only — off-host the host wins.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let pending = pendingBootstrapAccessToken,
+           let url = webView.url,
+           let scheme = url.scheme,
+           let host = url.host {
+            let currentOrigin = url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+            if currentOrigin.lowercased() == pending.origin.lowercased() {
+                pendingBootstrapAccessToken = nil
+                if let tokenData = try? JSONSerialization.data(withJSONObject: [pending.token]),
+                   let tokenArr = String(data: tokenData, encoding: .utf8) {
+                    let js = "try { if (!localStorage.getItem('accessToken')) { localStorage.setItem('accessToken', (\(tokenArr))[0]); } } catch (_) {}"
+                    webView.evaluateJavaScript(js, completionHandler: nil)
+                }
+            }
+        }
         guard let host = webView.url?.host, !host.isEmpty else { window.title = "Digby"; return }
         let isDigby = DigbyServerConfig.shared.isAppHost(host)
         window.title = isDigby ? "Digby" : "Digby — \(host)"
