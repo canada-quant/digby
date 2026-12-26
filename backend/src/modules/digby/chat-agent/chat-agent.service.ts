@@ -167,7 +167,7 @@ import {
   CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, localizedContinuationLine,
   type ContinuationRun, type RunEndVerdict,
 } from './turn-continuation';
-import { resolveTurnReplyLocale } from './reply-language';
+import { resolveTurnReplyLocale, filterFollowUpsByTurnLanguage } from './reply-language';
 // Review fixes 4 + 5 (same wave): a lost origin stash is recovered from the row
 // (never run as a machine wake) and a user message supersedes a queued round.
 import { continuationSupersededByUser, type ContinuationSupersession } from './continuation-recovery';
@@ -5911,9 +5911,15 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // `let`, not const: the pre-delivery action guard below may REPLACE the
   // machine-wake final note before anything persists it (ticket fcc4dbb4).
   let finalText = parsedFinalText;
-  // `let` (ticket 4ac547de): the deterministic backstop below may fill this
-  // when the model emitted no block.
-  let followUps = parsedFollowUps;
+  // `let`: the deterministic backstop below may fill this when the model
+  // emitted no block — or when inline chips drifted into a different language
+  // than the turn (bilingual profile memory guard).
+  const followUpLangCtx = {
+    question: args.continuation?.askText || queryMessage,
+    answer: finalText,
+    uiLocale: ctx.uiLocale,
+  };
+  let followUps = filterFollowUpsByTurnLanguage(parsedFollowUps, followUpLangCtx);
   //   // ── Ticket 4ac547de: deterministic follow-ups backstop ──────────────────────────────────────────────
   // A zero-chip parse used to be final — but on a Level 2 HUMAN turn the
   // chips are a product contract (owner 2026-09-18 "what happened to the
@@ -5994,7 +6000,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           sessionId: runSessionId,
         },
       ).catch(() => ({ followUps: [] as string[], fired: false }));
-      if (backstop.followUps.length) followUps = backstop.followUps;
+      if (backstop.followUps.length) {
+        followUps = filterFollowUpsByTurnLanguage(backstop.followUps, followUpLangCtx);
+      }
     }
   }
 

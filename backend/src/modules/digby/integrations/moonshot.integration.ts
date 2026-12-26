@@ -31,14 +31,18 @@ import { rewriteFollowUp, retryOnModelNotFound, isLeakedReasoningFollowUp } from
 import { stripLeadingMachineHeaders } from '../platform/agent-send-header';
 import { stripParentContextDigest } from '../coding/parent-context-block';
 import { assertSovereignUrlAllowed, sovereignStrictMode } from '../platform/sovereign-strict';
-import { replyLanguageLine } from '../chat-agent/reply-language';
+import {
+  replyLanguageLine,
+  expectedFollowUpLanguage,
+  filterFollowUpsByTurnLanguage,
+} from '../chat-agent/reply-language';
 import type { FollowUpRichContext } from '../chat-agent/followups-backstop';
 import type { ProviderConfig } from '../coding/coding-model';
 
 export type { FollowUpRichContext };
 
 const FOLLOWUP_VALID_START_RE =
-  /^(?:show me|tell me|give me|list|draft|create|compare|check|research|find|summarize|explain|what|how|why|when|where|who|can you|help me|look up|search for|want me to|i could|i can|should i|let me|shall i|add |set |schedule |arm |save |send |update |fix |run |turn |build |design |generate |export |convert |translate |review |refine |polish |make |write |plan |prepare |analyze |audit |verify |crée|cree|génère|genere|rédige|redige|résume|resume|vérifie|verifie|ajoute|planifie|envoie|modifie|fais|montre|liste|ouvre|lance|traduis|explique|analyse|prépare|prepare|propose|dessine|construis|organise|trouve|cherche|calcule|convertis|transforme|exporte|adapte|aide-moi|dis-moi|donne-moi|peux-tu|pourrais-tu|quel|quelle|quels|quelles|comment|pourquoi|quand|où|combien)/i;
+  /^(?:show me|tell me|give me|walk me through|break down|list|draft|create|compare|check|research|find|summarize|explain|what|how|why|when|where|who|can you|help me|look up|search for|want me to|i could|i can|should i|let me|shall i|add |set |schedule |arm |save |send |update |fix |run |turn |build |design |generate |export |convert |translate |review |refine |polish |make |write |plan |prepare |analyze |audit |verify |draw |calculate |estimate |sketch |plot |chart |diagram |map |outline |debug |test |refactor |diagnose |optimize |recommend |suggest |open |start |monitor |track |remind |crée|cree|génère|genere|rédige|redige|résume|resume|vérifie|verifie|ajoute|planifie|envoie|modifie|fais|montre|liste|ouvre|lance|traduis|explique|analyse|prépare|prepare|propose|dessine|construis|organise|trouve|cherche|calcule|convertis|transforme|exporte|adapte|aide-moi|dis-moi|donne-moi|peux-tu|pourrais-tu|quel|quelle|quels|quelles|comment|pourquoi|quand|où|combien)/i;
 
 const ANTI_PRODUCT_TOOL_SHOPPING_RE =
   /\b(?:(?:best|top|good|free|online)\s+(?:tools?|apps?|software|websites?|platforms?|programs?)\s+(?:for|to)\s+(?:creating|making|designing|building|generating|editing|writing|drafting|formatting)|(?:which|what)\s+(?:apps?|tools?|software|websites?|platforms?)\s+(?:can|should)\s+i\s+use\s+to\s+(?:create|make|design|build|generate|edit|write|draft)|meilleurs?\s+(?:outils?|logiciels?|applications?|sites?)\s+pour\s+(?:cr[ée]er|faire|concevoir|g[ée]n[ée]rer|r[ée]diger))\b/i;
@@ -1146,12 +1150,21 @@ No other text — just the JSON object.`;
       ? `\n\nContext (use when directly relevant to predict the user's highest-value next step — never drag unrelated facts in):\n${contextParts.join('\n')}`
       : '';
 
-    const forceFrench = rich?.locale === 'fr-CA' && Boolean(replyLanguageLine('fr-CA', question));
+    const langCtx = { question, answer: synthesis, uiLocale: rich?.locale ?? null };
+    const expectedLang = expectedFollowUpLanguage(langCtx);
+    const forceFrench =
+      expectedLang === 'fr'
+      || (rich?.locale === 'fr-CA' && Boolean(replyLanguageLine('fr-CA', question)) && expectedLang !== 'en');
     const localeDirective = forceFrench
       ? '\nLANGUAGE: Write EVERY suggestion in natural Canadian French (fr-CA) matching the user.'
       : '\nLANGUAGE: Match the exact language of the user\'s question and assistant\'s reply. Even if User profile or memory mentions another language, NEVER switch languages unless the user explicitly asked for a translation.';
+    const tailLanguageLock = expectedLang === 'en'
+      ? '\nSTRICT OUTPUT LANGUAGE: Write EVERY suggestion in English ONLY (never French or another language, even if the user profile mentions another language).'
+      : expectedLang === 'fr'
+        ? '\nSTRICT OUTPUT LANGUAGE: Write EVERY suggestion in natural Canadian French (fr-CA) ONLY.'
+        : '';
 
-    const prompt = `Based on this exchange, generate 3-4 personalized predicted-intent follow-up suggestions that help the user move faster inside Digby.
+    const buildPrompt = (contextHint: string, extraReminder = ''): string => `Based on this exchange, generate 3-4 personalized predicted-intent follow-up suggestions that help the user move faster inside Digby.
 
 DIGBY NATIVE CAPABILITIES (you CAN do all of these directly right here):
 - Generate images, posters, diagrams, and interactive HTML/React canvases
@@ -1161,7 +1174,7 @@ DIGBY NATIVE CAPABILITIES (you CAN do all of these directly right here):
 RULES:
 - Mix 1-2 direct next-step ACTION requests Digby can execute right now (building on this turn's deliverable, project, or connected integrations) with 1-2 sharp follow-up QUESTIONS.
 - ANTI-COMPETITOR / ANTI-BOILERPLATE RULE: NEVER suggest leaving Digby or shopping for generic third-party tools/apps/websites (e.g. NEVER write "What are the best tools for creating a poster?" or "Which apps can I use to make...?") when Digby can build or execute it directly!
-- Put the single highest-probability next message the user would actually send FIRST.${localeDirective}${userContextHint}
+- Put the single highest-probability next message the user would actually send FIRST.${localeDirective}${contextHint}
 
 CRITICAL PHRASING RULE: Every suggestion MUST be written strictly in the USER's voice as a clickable prompt sent verbatim as the user's next message:
 ✅ CORRECT: "Generate two visual layout options for the poster in a canvas"
@@ -1175,41 +1188,59 @@ ONE FOCUSED INTENT PER LINE: Keep each suggestion concise (under ~90 characters)
 
 Question: ${String(question ?? '').substring(0, 600)}
 
-Answer: ${String(synthesis ?? '').substring(0, 1800)}
+Answer: ${String(synthesis ?? '').substring(0, 1800)}${tailLanguageLock}${extraReminder}
 
 Return ONLY the suggestions, one per line, no numbering, no bullets, no extra text:`;
 
-    try {
-      let raw = '';
+    const parseCandidateLines = (raw: string): string[] => raw
+      .split('\n')
+      .map((line: string) => line.replace(/^[-•*\d.)]+\s*/, '').trim())
+      .filter((line: string) => line.length > 10 && (line.includes('?') || FOLLOWUP_VALID_START_RE.test(line)))
+      .filter((line: string) => !isLeakedReasoningFollowUp(line))
+      .filter((line: string) => !isAntiProductToolShoppingFollowUp(line))
+      .map((line: string) => this._rewriteFollowUp(line))
+      .filter((line: string) => !AI_PERSPECTIVE_FOLLOWUP_RE.test(line))
+      .filter((line: string) => !isAntiProductToolShoppingFollowUp(line))
+      .slice(0, 5);
+
+    const runPrompt = async (promptText: string, timeoutMs: number): Promise<string> => {
       if (providerOverride) {
         const { runHelperCompletion } = await import('../coding/helper-completion');
         const ans = await runHelperCompletion(
           providerOverride,
-          [{ role: 'user', content: prompt }],
-          { maxTokens: 700, temperature: 0.7, timeoutMs: 8_000 },
+          [{ role: 'user', content: promptText }],
+          { maxTokens: 700, temperature: 0.7, timeoutMs: Math.min(timeoutMs, 8_000) },
         );
-        raw = ans?.text ?? '';
-      } else {
-        raw = (await utilityChat(
-          [{ role: 'user', content: prompt }],
-          { maxTokens: 700, temperature: 0.75, timeout: 12000, retryNotFound: true, contentOnly: true },
-        )) ?? '';
+        return ans?.text ?? '';
       }
+      return (await utilityChat(
+        [{ role: 'user', content: promptText }],
+        { maxTokens: 700, temperature: 0.75, timeout: timeoutMs, retryNotFound: true, contentOnly: true },
+      )) ?? '';
+    };
+
+    try {
+      const prompt = buildPrompt(userContextHint);
+      const raw = await runPrompt(prompt, 12000);
       if (!raw) {
         logger.warn(`generateFollowUps: ${providerOverride ? providerOverride.model : TITLE_MODEL} returned empty content`);
         return [];
       }
 
-      const questions = raw
-        .split('\n')
-        .map((line: string) => line.replace(/^[-•*\d.)]+\s*/, '').trim())
-        .filter((line: string) => line.length > 10 && (line.includes('?') || FOLLOWUP_VALID_START_RE.test(line)))
-        .filter((line: string) => !isLeakedReasoningFollowUp(line))
-        .filter((line: string) => !isAntiProductToolShoppingFollowUp(line))
-        .map((line: string) => this._rewriteFollowUp(line))
-        .filter((line: string) => !AI_PERSPECTIVE_FOLLOWUP_RE.test(line))
-        .filter((line: string) => !isAntiProductToolShoppingFollowUp(line))
-        .slice(0, 5);
+      const parsed = parseCandidateLines(raw);
+      let questions = filterFollowUpsByTurnLanguage(parsed, langCtx);
+
+      if (parsed.length > 0 && questions.length === 0 && expectedLang) {
+        const targetLabel = expectedLang === 'en' ? 'English' : 'Canadian French (fr-CA)';
+        logger.info(`generateFollowUps: all ${parsed.length} chips drifted from turn language (${expectedLang}) — retrying without profile context`);
+        const retryRaw = await runPrompt(
+          buildPrompt('', `\nCRITICAL RETRY: Your previous suggestions were in the wrong language. Return 3-4 concise suggestions strictly in ${targetLabel} ONLY.`),
+          6000,
+        ).catch(() => '');
+        if (retryRaw) {
+          questions = filterFollowUpsByTurnLanguage(parseCandidateLines(retryRaw), langCtx);
+        }
+      }
 
       logger.info(`generateFollowUps (${providerOverride ? providerOverride.model : TITLE_MODEL}): ${questions.length} questions`);
       return questions;
