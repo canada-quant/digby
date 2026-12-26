@@ -188,7 +188,7 @@ import { ContextGauge, contextGaugeDisabled, chatClearingDecision, chatFastPathC
 import { classifyMalformedToolHistory, repairMalformedToolCallArguments, historyRepairDisabled, MAX_HISTORY_REPAIRS_PER_RUN } from './context-clearing'; // build 2026-10-08 C-2
 import { groundingHaystack, findUngroundedIdArgs, detectIntendedToolChannels, ungroundedIdRefusal, toolNotOfferedRefusal, isNoopShellCommand, detectNarratedToolIntent, sameNarration, wakePromptHaystack, intentMismatchDiscount, intentMeasureSystemExcludeDisabled } from './tool-preflight';
 import { createToolIntentShadow } from './tool-intent-gate';
-import { parseToolArguments, toolArgumentRejection, classifyToolCallLoss, isUnrecoveredSeverance, isTransportSeveredRejection, type ToolCallTurnEvidence } from './tool-arguments'; // ticket 5bdbb126: lossless arg repair at the execution seam; ticket aa59535b: per-class rejection text; 8b62e61e: classify a cut from the TURN's own arithmetic (severed-in-transit vs unclassified); 1425001e: the LOSS-signal predicate for the acceptance metric; cffd0d0a: a never-executed (severed) call is exempt from the repeat-break loops
+import { parseToolArguments, toolArgumentRejection, classifyToolCallLoss, isUnrecoveredSeverance, isTransportSeveredRejection, sanitizeLeakedXmlToolName, type ToolCallTurnEvidence } from './tool-arguments'; // ticket 5bdbb126: lossless arg repair at the execution seam; ticket aa59535b: per-class rejection text; 8b62e61e: classify a cut from the TURN's own arithmetic (severed-in-transit vs unclassified); 1425001e: the LOSS-signal predicate for the acceptance metric; cffd0d0a: a never-executed (severed) call is exempt from the repeat-break loops
 import { createEvidenceLedger } from '../chat-agent/evidence-ledger';
 import { isAccountTool } from '../platform/account-tools';
 // Cause-level fix for the kimi-k3 wrong-tool emission class (owner 2026-09-22):
@@ -5623,6 +5623,12 @@ async function agentLoopBody(
       // tools) keys on internal names; the assistant record replays the name
       // the model actually emitted. A legacy alias emission is telemetered.
       for (const tc of turn.toolCalls) {
+        const sanitizedName = sanitizeLeakedXmlToolName(tc.name);
+        if (sanitizedName !== tc.name) {
+          logger.info(`coding agent: repaired leaked XML delimiter suffix in tool name "${tc.name.slice(0, 80)}" → "${sanitizedName}"`);
+          tc.emittedName = tc.name;
+          tc.name = sanitizedName;
+        }
         const internal = internalToolName(tc.name);
         if (isLegacyAliasEmission(tc.name)) {
           recordLoopMetric({
@@ -5631,7 +5637,7 @@ async function agentLoopBody(
             meta: { seam: 'tool_alias_used', outcome: 'observed', tool: tc.name, offeredAs: modelToolName(tc.name) },
           });
         }
-        if (internal !== tc.name) { tc.emittedName = tc.name; tc.name = internal; }
+        if (internal !== tc.name) { tc.emittedName = tc.emittedName ?? tc.name; tc.name = internal; }
       }
       // ENG-9 PLUGIN afterModelCall — observe only (a frozen summary of the turn; the answer is ignored).
       if (pluginHooks?.has('afterModelCall')) {

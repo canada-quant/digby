@@ -518,6 +518,37 @@ function validateFileInput(opts: FileFeedbackOpts): string | null {
   return null;
 }
 
+const RESIGHT_CHAT_IDS_MAX = 20;
+
+/**
+ * Pure re-sight helper: when a repeat sighting (e.g. nightly live-chat-audit or
+ * framework-signal-sweep) carries fresh `context.chatIds`, place the newest
+ * sighting's chat IDs FIRST, followed by prior `prevCtx.chatIds`, deduped and
+ * bounded to RESIGHT_CHAT_IDS_MAX. Returns `{}` when incoming carries no
+ * `chatIds` so legacy filings and exact-equality context pins stay untouched.
+ */
+export function resightChatIdsPatch(
+  prevCtx: Record<string, unknown>,
+  incomingCtx: Record<string, unknown>,
+): { chatIds?: string[] } {
+  const incoming = Array.isArray(incomingCtx.chatIds)
+    ? incomingCtx.chatIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+    : [];
+  if (incoming.length === 0) return {};
+  const prior = Array.isArray(prevCtx.chatIds)
+    ? prevCtx.chatIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+    : [];
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const id of [...incoming, ...prior]) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    merged.push(id);
+    if (merged.length >= RESIGHT_CHAT_IDS_MAX) break;
+  }
+  return { chatIds: merged };
+}
+
 async function bumpDedupedTicket(
   existing: { id: string; priority: number; description: string; context: unknown; status?: string },
   opts: { priority: number; description: string; context: Record<string, unknown> },
@@ -568,7 +599,7 @@ async function bumpDedupedTicket(
       // sighting being filed (the pre-fix fallback kept the OLD text, so the
       // newest evidence was lost while occurrences kept counting).
       description: fitBumpedDescription(existing.description, `${occurrences} ---\n${opts.description}`),
-      context: { ...prevCtx, occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+      context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, opts.context), occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
     },
   });
   logger.info(`feedback: deduped agent ticket ${existing.id} (occurrences=${occurrences}, match=${matchedBy})`);
@@ -1185,6 +1216,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         // reopen write below overwrites adminNote but spreads prevCtx).
         context: {
           ...prevCtx,
+          ...resightChatIdsPatch(prevCtx, context),
           ...(prevCtx.adjudicatedClass === true ? {} : { adjudicatedClass: true }),
           ...(bar !== null && typeof prevCtx.reopenBar !== 'number' ? { reopenBar: bar } : {}),
           occurrences,
@@ -1259,7 +1291,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         where: { id: closedMatch.id },
         data: {
           description: fitBumpedDescription(closedMatch.description, `${occurrences} (${handledWhy}) ---\n${bumpDescription}`),
-          context: { ...prevCtx, occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+          context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
         },
       });
       logger.info(`feedback: done ticket ${closedMatch.id} counter-bumped WITHOUT reopen (${context.deliveredRedacted === true ? 'delivered-redacted' : 'contained-pre-delivery'} sighting, occurrences=${occurrences})`);
@@ -1294,7 +1326,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         data: {
           adminNote: closedMatch.adminNote ? `${closedMatch.adminNote}\n${autoCloseNote}` : autoCloseNote,
           description: fitBumpedDescription(closedMatch.description, `${occurrences} (fix already live at sighting — ${mergedProof}, ${deployProof}; NOT a reopen) ---\n${bumpDescription}`),
-          context: { ...prevCtx, occurrences, sightings: sightingsLive, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+          context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings: sightingsLive, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
         },
       });
       logger.info(`feedback: done ticket ${closedMatch.id} counter-bumped WITHOUT reopen (fix already live — ${fixState.reason}; occurrences=${occurrences})`);
@@ -1372,6 +1404,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
             ),
             context: {
               ...prevCtx,
+              ...resightChatIdsPatch(prevCtx, context),
               occurrences,
               sightings: sightingsEsc,
               lastSeen: new Date().toISOString(),
@@ -1394,6 +1427,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
             description: fitBumpedDescription(closedMatch.description, `${occurrences} (withhold sighting; reopen SUPPRESSED — class saturated at ${prevReopens} reopens; counter-bump only, no dispatch release) ---\n${bumpDescription}`),
             context: {
               ...prevCtx,
+              ...resightChatIdsPatch(prevCtx, context),
               occurrences,
               sightings: sightingsSupp,
               lastSeen: new Date().toISOString(),
@@ -1421,7 +1455,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         adminNote: `Reopened automatically at ${new Date().toISOString()}: the defect recurred after closure (sighting ${occurrences}). Treat as a CLASS bug — fix the root cause, not this instance.`,
         description: fitBumpedDescription(closedMatch.description, `${occurrences} (recurrence AFTER closure — the fix did not hold) ---\n${bumpDescription}`),
         context: {
-          ...reopenBase, occurrences, sightings,
+          ...reopenBase, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings,
           lastSeen: new Date().toISOString(),
           reopenCount: (typeof prevCtx.reopenCount === 'number' ? prevCtx.reopenCount : 0) + 1,
         } as Prisma.InputJsonValue,
@@ -1706,7 +1740,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
           where: { id: adjudicatedMatch.id },
           data: {
             description: fitBumpedDescription(adjudicatedMatch.description, `${occurrences} (adjudicated class — model behavior, guard correct; suppressed, no dispatch) ---\n${bumpDescription}`),
-            context: { ...prevCtx, occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+            context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
           },
         });
         logger.info(`feedback: adjudicated-class dedupe — sighting merged into ${adjudicatedMatch.id} (occurrences=${occurrences}); no new ticket, no dispatch`);
