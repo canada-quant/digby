@@ -1447,3 +1447,91 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
     expect(r.summary).toContain('https://example.com/');
   });
 });
+
+describe('web_pipe fast-fail attribution across post-unwrap filters', () => {
+  const savedEnv: Record<string, string | undefined> = {};
+  const ENV_KEYS = ['ANSWER_KEY_GUARD', 'ANSWER_KEY_GUARD_DISABLED', 'ANSWER_KEY_DENY_PATTERNS', 'YOUTUBE_ESCALATION_DISABLED'];
+
+  beforeEach(() => {
+    for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
+    delete process.env.ANSWER_KEY_GUARD_DISABLED;
+    delete process.env.YOUTUBE_ESCALATION_DISABLED;
+  });
+
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  test('answer-key drop before a fast-failed YouTube URL does not shift fast-fail onto the real target or crash', async () => {
+    process.env.ANSWER_KEY_GUARD = '1';
+    process.env.ANSWER_KEY_DENY_PATTERNS = 'deny\\.example';
+    mockMcp.mockImplementation(async (tool: string, args: any) => {
+      if (tool === 'scrape_as_markdown') return `Article prose from ${args.url}. `.repeat(30);
+      return null;
+    });
+
+    const r = await runWebPipe(
+      'sess-ak-shift',
+      { urls: ['https://deny.example/a', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://good.example/b'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(r.ok).toBe(true);
+    const scrapedUrls = mockMcp.mock.calls.filter(c => c[0] === 'scrape_as_markdown').map(c => c[1]?.url);
+    expect(scrapedUrls).toEqual(['https://good.example/b']);
+    expect(r.sources).toHaveLength(2);
+    expect(r.sources[0]).toMatchObject({
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      chars: 0,
+      stored: false,
+      note: expect.stringMatching(/youtube_pipe/i),
+    });
+    expect(r.sources[1]).toMatchObject({
+      url: 'https://good.example/b',
+      stored: true,
+      note: undefined,
+    });
+  });
+
+  test('answer-key drop of the fast-failed URL itself does not fast-fail the surviving target', async () => {
+    process.env.ANSWER_KEY_GUARD = '1';
+    process.env.ANSWER_KEY_DENY_PATTERNS = 'youtube\\.com';
+    mockMcp.mockImplementation(async (tool: string, args: any) => {
+      if (tool === 'scrape_as_markdown') return `Clean prose from ${args.url}. `.repeat(30);
+      return null;
+    });
+
+    const r = await runWebPipe(
+      'sess-ak-drop-ff',
+      { urls: ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'https://good.example/b'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(r.ok).toBe(true);
+    const scrapedUrls = mockMcp.mock.calls.filter(c => c[0] === 'scrape_as_markdown').map(c => c[1]?.url);
+    expect(scrapedUrls).toEqual(['https://good.example/b']);
+    expect(r.sources).toHaveLength(1);
+    expect(r.sources[0]).toMatchObject({
+      url: 'https://good.example/b',
+      stored: true,
+      note: undefined,
+    });
+  });
+
+  test('all caller-given URLs fast-failed reports the accurate source count and performs zero scrapes', async () => {
+    const r = await runWebPipe(
+      'sess-all-ff',
+      { urls: ['https://www.youtube.com/watch?v=dQw4w9WgXcQ'] },
+      undefined,
+      { sameHostGapMs: 0 },
+    );
+    expect(r.ok).toBe(false);
+    expect(r.summary).toContain('could not read any of the 1 source(s)');
+    expect(r.sources).toHaveLength(1);
+    expect(r.sources[0].note).toMatch(/youtube_pipe/i);
+    expect(mockMcp).not.toHaveBeenCalled();
+  });
+});

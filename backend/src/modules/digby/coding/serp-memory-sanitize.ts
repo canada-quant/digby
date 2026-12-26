@@ -37,9 +37,28 @@ export function serpMemorySanitizeDisabled(): boolean {
   return v === '1' || /^true$/i.test(v);
 }
 
-/** Pure redirect-wrapper URL check (keeps serp-memory-sanitize.ts a zero-import leaf for keyless tests). */
-const SERP_REDIRECT_WRAPPER_RE = /^https?:\/\/(?:(?:www\.)?google\.[^/]+\/(?:goto|url)\b|(?:www\.)?bing\.com\/ck\/a\b|(?:[a-z0-9-]+\.)?duckduckgo\.com\/l\/\b)/i;
-const isSerpRedirectWrapper = (u: string): boolean => SERP_REDIRECT_WRAPPER_RE.test(String(u || ''));
+/** Pure redirect-wrapper URL check matching ../serp-redirects.ts host/query
+ *  semantics while keeping serp-memory-sanitize.ts a zero-import leaf for
+ *  keyless tests. */
+const SERP_GOOGLE_HOST_RE = /^(?:[a-z0-9-]+\.)*google\.(?:[a-z]{2,3}|[a-z]{2,3}\.[a-z]{2})$/i;
+const SERP_BING_HOST_RE = /^(?:[a-z0-9-]+\.)*bing\.com$/i;
+const SERP_DDG_HOST_RE = /^(?:[a-z0-9-]+\.)*duckduckgo\.com$/i;
+function isSerpRedirectWrapper(raw: string): boolean {
+  if (typeof raw !== 'string' || !raw) return false;
+  let u: URL;
+  try { u = new URL(raw); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = u.hostname.toLowerCase();
+  const path = u.pathname.replace(/\/+$/, '') || '/';
+  if (SERP_GOOGLE_HOST_RE.test(host)) {
+    if (path === '/goto' && u.searchParams.has('url')) return true;
+    if (path === '/url' && (u.searchParams.has('q') || u.searchParams.has('url'))) return true;
+    return false;
+  }
+  if (SERP_BING_HOST_RE.test(host)) return path === '/ck/a' && u.searchParams.has('u');
+  if (SERP_DDG_HOST_RE.test(host)) return path === '/l' && u.searchParams.has('uddg');
+  return false;
+}
 
 /**
  * Failure-shaped tool-result heads that must NEVER be embedded. The
