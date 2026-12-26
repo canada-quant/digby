@@ -200,6 +200,19 @@ import {
   registerEmbedCacheStore,
 } from '../memory/embed-cache-store';
 import { buildTurnToolSummary, classifyToolResultStatus } from '../chat-agent/tool-telemetry';
+import { isCutoffFragment } from '../chat-agent/intent-steering';
+import {
+  looksClearlyFrench,
+  resolveTurnReplyLocale,
+  turnLanguagePrecedenceLine,
+} from '../chat-agent/reply-language';
+import {
+  chatBudgetContinuationLine,
+  localizedResearchHandoffLine,
+} from '../chat-agent/foreground-budget';
+import { followThroughContinuationLine } from '../chat-agent/owner-answer-first';
+import { CONTINUATION_LINE_FR, localizedContinuationLine } from '../chat-agent/turn-continuation';
+import { splitCompoundFollowUp } from '../langgraph/pipeline-utils';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metric-kinds';
 import { detectRegressions, SEVERE_QUALITY_ISSUES, type AuditSummary } from '../platform/live-chat-audit';
 import { SEEN_REGRESSION_FINGERPRINTS_MAX } from '../feedback/feedback.service';
@@ -885,6 +898,134 @@ describe('Root-Design Harness Acceptance Evals (Domains 1-5)', () => {
         },
       });
       expect(holdWhenHarnessDefect).toBeNull();
+    });
+
+    it('real-session backtest regressions: curly-quote Quick escalation, web-tool failure telemetry, turn-language precedence, fr-CA continuations, quote/anaphora follow-up split, and cut-off fragment guard', () => {
+      // 1. Curly apostrophe Quick->Lead escalation ("I couldn’t verify ... failed before returning usable results")
+      const curlyEsc = evaluateQuickLaneEscalation({
+        finalText:
+          'I couldn’t verify a current named owner from public pages. A targeted web search failed before returning usable results and a direct attempt returned a 404. So I don’t have a verified public name.',
+        parts: [
+          { type: 'tool_call', name: 'search_engine', args: { query: 'affiliate lead' } } as any,
+          { type: 'tool_result', name: 'search_engine', result: 'Search failed: no usable results' } as any,
+        ],
+        webCapRefused: 0,
+        replayUnsafeToolFired: false,
+      });
+      expect(curlyEsc).toEqual({ escalate: true, reason: 'unproductive_retrieval_shrug' });
+
+      // 2. Structural web tool failure telemetry even when okForHygiene is true
+      const wpFail = classifyToolResultStatus(
+        'web_pipe found no sources: search responded but returned no parseable organic links',
+        true,
+        1200,
+        'web_pipe',
+      );
+      expect(wpFail.ok).toBe(false);
+      const wpDeadline = classifyToolResultStatus(
+        "NOT RUN — the caller's lookup time limit was reached before this leg started",
+        true,
+        1001,
+        'web_pipe',
+      );
+      expect(wpDeadline.ok).toBe(false);
+      expect(wpDeadline.errorClass).toBe('timeout');
+      const scrape404 = classifyToolResultStatus('[scrape failed: HTTP 404 Not Found]', true, 650, 'scrape_as_markdown');
+      expect(scrape404.ok).toBe(false);
+      expect(scrape404.errorClass).toBe('not_found');
+
+      // 3. Bilingual turn-language precedence over persisted profile language
+      expect(looksClearlyFrench('Au Québec, mes propriétaires veulent reprendre mon logement')).toBe(true);
+      expect(looksClearlyFrench('What is a tuffet')).toBe(false);
+      expect(resolveTurnReplyLocale('fr-CA', 'What is a tuffet')).toBe('en-CA');
+      expect(resolveTurnReplyLocale('en-CA', 'Peux-tu m’expliquer les règles du TAL au Québec ?')).toBe('fr-CA');
+      expect(
+        turnLanguagePrecedenceLine('Create a poster for an event.', {
+          uiLocale: 'en-CA',
+          memoryText: 'User language: French',
+        }),
+      ).toContain('current message is in English');
+      expect(
+        turnLanguagePrecedenceLine('Bonjour, peux-tu créer une affiche ?', {
+          uiLocale: 'fr-CA',
+          memoryText: 'User language: French',
+        }),
+      ).toBe('');
+
+      // 4. Localized fr-CA continuation & research handoff lines (never welding English onto French replies)
+      expect(localizedContinuationLine('fr-CA')).toBe(CONTINUATION_LINE_FR);
+      expect(chatBudgetContinuationLine('vérifier les délais du TAL', 'fr-CA')).toContain(
+        'Je continue de travailler dessus en arrière-plan — vérifier les délais du TAL. Je publierai le résultat ici.',
+      );
+      expect(followThroughContinuationLine('vérifier les délais du TAL', 'fr-CA')).toContain(
+        'Je publierai le résultat ici.',
+      );
+      expect(localizedResearchHandoffLine('fr-CA')).toContain('recherche plus approfondie en arrière-plan');
+      expect(chatBudgetContinuationLine('check transit')).toBe(
+        'Still working on this in the background — check transit. I will post the result here.',
+      );
+
+      // 5. Quote-aware and dependent-anaphora-safe splitCompoundFollowUp
+      const quoted = 'Which ending lands harder: "do I get a human?" or "this conversation has been logged"?';
+      expect(splitCompoundFollowUp(quoted)).toEqual([quoted]);
+      const dependent = 'Scan for new GTA RFPs every Monday and tell me what matches';
+      expect(splitCompoundFollowUp(dependent)).toEqual([dependent]);
+      expect(splitCompoundFollowUp('What are the typical implementation costs? What is the expected timeline?')).toEqual([
+        'What are the typical implementation costs?',
+        'What is the expected timeline?',
+      ]);
+      expect(splitCompoundFollowUp("What happened in the '90s? How does it compare today?")).toEqual([
+        "What happened in the '90s?",
+        'How does it compare today?',
+      ]);
+      expect(splitCompoundFollowUp('Should we ship "beta now? What tests are still missing?')).toEqual([
+        'Should we ship "beta now?',
+        'What tests are still missing?',
+      ]);
+
+      // 6. Cut-off fragment guard: never invoke blocking ask_user on incomplete fragment
+      //    and never misfire on complete everyday messages or machine turns
+      expect(isCutoffFragment('So I just want to.')).toBe(true);
+      expect(isCutoffFragment('Can you help me with')).toBe(true);
+      expect(isCutoffFragment('Design an event poster for our launch')).toBe(false);
+      for (const completeMsg of [
+        'Go ahead with that',
+        'Yes do that',
+        'Thanks for that',
+        'I agree with that',
+        'Tell me more about this',
+        'Can you help me with this',
+        'Where do I put this',
+        'Option A',
+        'Plan A',
+        "I'd love to",
+        'Kind of',
+        "It's been a while",
+        'Just because',
+      ]) {
+        expect(isCutoffFragment(completeMsg)).toBe(false);
+      }
+      const cutSteer = buildIntentSteering({
+        message: 'So I just want to.',
+        hasAttachments: false,
+        hasProject: false,
+        historyTurns: 0,
+      });
+      expect(cutSteer.posture).toBe('conversational');
+      expect(cutSteer.volatilityBlock).toContain('do NOT call ask_user');
+      const machineCutSteer = buildIntentSteering({
+        message: 'So I just want to.',
+        hasAttachments: false,
+        hasProject: false,
+        historyTurns: 0,
+        machineTriggered: true,
+      });
+      expect(machineCutSteer.volatilityBlock).not.toContain('appears cut off');
+
+      // 7. Spanish/German text never misclassifies as Canadian French
+      expect(resolveTurnReplyLocale(null, '¿Qué es esto? Gracias por todo.')).toBe('en-CA');
+      expect(resolveTurnReplyLocale(null, 'Hola, ¿qué tal la casa para el fin de semana?')).toBe('en-CA');
+      expect(resolveTurnReplyLocale(null, 'Wie ist das Wetter in München?')).toBe('en-CA');
     });
   });
 });

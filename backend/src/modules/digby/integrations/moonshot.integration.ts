@@ -1149,7 +1149,7 @@ No other text — just the JSON object.`;
     const forceFrench = rich?.locale === 'fr-CA' && Boolean(replyLanguageLine('fr-CA', question));
     const localeDirective = forceFrench
       ? '\nLANGUAGE: Write EVERY suggestion in natural Canadian French (fr-CA) matching the user.'
-      : '\nLANGUAGE: Match the exact language of the user\'s question and assistant\'s reply.';
+      : '\nLANGUAGE: Match the exact language of the user\'s question and assistant\'s reply. Even if User profile or memory mentions another language, NEVER switch languages unless the user explicitly asked for a translation.';
 
     const prompt = `Based on this exchange, generate 3-4 personalized predicted-intent follow-up suggestions that help the user move faster inside Digby.
 

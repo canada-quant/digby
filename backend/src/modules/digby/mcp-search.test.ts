@@ -732,7 +732,7 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
     mockPost.mockResolvedValue({
       headers: { 'content-type': 'text/event-stream' },
       data: require('stream').Readable.from([
-        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'GATEWAY-OK' }] } })}\n\n`,
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"organic":[{"link":"https://example.test/gateway-ok"}]}' }] } })}\n\n`,
       ]),
     });
     const { callMcpTool } = load();

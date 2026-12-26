@@ -308,7 +308,11 @@ export function ClarifyingQaCard({ question, remainMs = null, sizes, onSubmit }:
                 onClick={submitBatch}
                 className="inline-flex min-h-8 items-center gap-1.5 rounded-full bg-send px-4 py-1.5 text-[13px] font-medium text-send-ink transition-opacity disabled:opacity-40"
               >
-                <span>{t('askUserSubmitBatch', { count: Math.max(1, answeredCount) })}</span>
+                <span>
+                  {answeredCount === 0
+                    ? t('askUserSubmitBatchEmpty')
+                    : t('askUserSubmitBatch', { count: answeredCount })}
+                </span>
                 <ArrowUp className="size-3.5" strokeWidth={2.25} />
               </button>
             </div>
