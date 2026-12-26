@@ -4569,6 +4569,7 @@ async function agentLoopBody(
   let chatDeliveryToolExecuted = false;
   let deliveryReserveUsed = false;
   let deliveryReserveActiveThisStep = false;
+  let postAskUserSliceGranted = false;
   let hitStepBudgetForcedFinal = false;
   /** Hand-off polish (CT-2): the custom FINAL-TURN notice from `endTurnAfterToolRound`, once it fired. */
   let endTurnNotice: string | null = null;
@@ -8143,7 +8144,26 @@ async function agentLoopBody(
           !looksLikeToolFailure(rawStrForStatus) &&
           !detectSoftToolError(rawStrForStatus).isSoftError &&
           !isUnexecutedHarnessRefusal(rawStrForStatus);
-        const toolPartStatus = classifyToolResultStatus(rawStrForStatus, okForHygiene, Math.max(0, Date.now() - toolExecStartMs));
+        const toolPartStatus = classifyToolResultStatus(
+          rawStrForStatus,
+          okForHygiene,
+          Math.max(0, Date.now() - toolExecStartMs),
+          tc.name,
+        );
+        if (
+          tc.name === 'ask_user'
+          && profile.kind === 'chat'
+          && topLevel
+          && !postAskUserSliceGranted
+          && okForHygiene
+          && rawStrForStatus.trim().startsWith('User answered:')
+        ) {
+          postAskUserSliceGranted = true;
+          const postQaTarget = Math.min(opts.maxSteps + 4, step + 5);
+          if (postQaTarget > stepBudget) {
+            stepBudget = postQaTarget;
+          }
+        }
         if (tc.name !== 'ask_user' && isDeliveryOrSideEffectTool(tc.name) && okForHygiene) {
           chatDeliveryToolExecuted = true;
         } else if (!isDeliveryOrSideEffectTool(tc.name) && !stepHadReadSearchTool) {

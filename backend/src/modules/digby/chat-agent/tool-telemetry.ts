@@ -99,6 +99,39 @@ const NOT_FOUND_RE =
 const REFUSED_RE =
   /^(?:\[command REFUSED\b|BLOCKED\b|AUTO-DENIED\b|REFUSED\b|Blocked in PLAN mode\b|The user DENIED\b)|\b(?:do\s+not\s+retry\s+this\s+run|staged\s+for\s+confirmation|confirmation\s+required|cap\s+reached|policy\s+refus(?:ed|al)|command\s+refused)\b/i;
 
+/**
+ * Structural web/search failure envelopes that return cleanly as prose rather
+ * than throwing or matching generic JSON soft-error wrappers. Detecting these
+ * here keeps both `metadata.toolSummary` and sparse `plain_tool_failure`
+ * nightly telemetry honest when `web_pipe`, `search_engine`, or
+ * `scrape_as_markdown` fail or time out.
+ */
+const WEB_TOOL_FAILURE_HEAD_RE =
+  /^(?:\[(?:scrape failed|unfetchable target|error\b|INFRA\b)|web_pipe\s+(?:found no sources|could not read any|search backend failed)|NOT RUN\s+[—-]\s+the (?:caller's lookup time limit|batch hit its)|Search failed:|Scrape failed:|unreadable\s+[—-]\s+scrape timed out)/i;
+
+const WEB_TOOL_NAMES = new Set([
+  'web_pipe',
+  'search_engine',
+  'scrape_as_markdown',
+  'scrape_as_html',
+  'scrape_batch',
+  'fetch_url',
+  'web_fetch',
+  'youtube_pipe',
+]);
+
+function hasStructuralWebToolFailure(rawHead: string, toolName?: string): boolean {
+  if (!rawHead) return false;
+  if (WEB_TOOL_FAILURE_HEAD_RE.test(rawHead)) return true;
+  if (toolName === 'web_pipe' && /\bNOT RUN\s+[—-]\s+the (?:caller's lookup time limit|batch hit its)\b/i.test(rawHead) && !/\bSOURCES?\b|\bhttps?:\/\//i.test(rawHead)) {
+    return true;
+  }
+  if (toolName && WEB_TOOL_NAMES.has(toolName) && /^HTTP\s*(?:404|403|429|500|502|503|504)\b/i.test(rawHead)) {
+    return true;
+  }
+  return false;
+}
+
 function sanitizeIdentifier(raw: unknown, maxLen = 80): string {
   return String(raw ?? '')
     .replace(/\u0000/g, '')
@@ -124,18 +157,20 @@ export function classifyToolResultStatus(
   rawStr: string,
   okForHygiene: boolean,
   durationMs?: number,
+  toolName?: string,
 ): ToolPartStatus {
   const dur = normalizeDurationMs(durationMs);
-  if (okForHygiene) {
+  const head = String(rawStr ?? '').replace(/\u0000/g, '').trim().slice(0, 2000);
+  const webFail = hasStructuralWebToolFailure(head, toolName);
+  if (okForHygiene && !webFail) {
     return dur !== undefined ? { ok: true, durationMs: dur } : { ok: true };
   }
 
-  const head = String(rawStr ?? '').replace(/\u0000/g, '').trim().slice(0, 2000);
   const soft = detectSoftToolError(head);
   const sample = soft.extractedText ? soft.extractedText.slice(0, 2000) : head;
 
   let errorClass: ToolErrorClass = 'soft_error';
-  if (TIMEOUT_RE.test(head) || TIMEOUT_RE.test(sample)) {
+  if (TIMEOUT_RE.test(head) || TIMEOUT_RE.test(sample) || /\blookup time limit\b|\btime budget\b/i.test(head)) {
     errorClass = 'timeout';
   } else if (INFRA_RE.test(head) || INFRA_RE.test(sample) || soft.reason === 'mcp_server_unavailable') {
     errorClass = 'infra';
@@ -194,10 +229,13 @@ export function buildTurnToolSummary(
       }
     } else {
       const raw = String(p.result ?? '');
-      const inferredOk = !detectSoftToolError(raw).isSoftError && !isUnexecutedHarnessRefusal(raw);
+      const inferredOk =
+        !detectSoftToolError(raw).isSoftError
+        && !isUnexecutedHarnessRefusal(raw)
+        && !hasStructuralWebToolFailure(raw.trim().slice(0, 2000), tool);
       isOk = inferredOk;
       if (!isOk) {
-        errorClass = classifyToolResultStatus(raw, false).errorClass;
+        errorClass = classifyToolResultStatus(raw, false, undefined, tool).errorClass;
       }
     }
 

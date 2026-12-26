@@ -122,6 +122,8 @@ describe('ClarifyingQaCard', () => {
     expect(enHtml).toContain('data-use-defaults');
     expect(enHtml).toContain('Use recommended defaults');
     expect(enHtml).toContain('data-submit-batch');
+    expect(enHtml).toContain('Send answers');
+    expect(enHtml).not.toContain('Send 1 answer');
 
     const frHtml = renderInLocale('fr-CA', createElement(ClarifyingQaCard, {
       question: q,
@@ -131,6 +133,8 @@ describe('ClarifyingQaCard', () => {
     expect(frHtml).toContain('Question 1 sur 2');
     expect(frHtml).toContain('Question 2 sur 2');
     expect(frHtml).toContain('Utiliser les choix recommandés');
+    expect(frHtml).toContain('Envoyer les réponses');
+    expect(frHtml).not.toContain('Envoyer 1 réponse');
   });
 
   it('omits the defaults shortcut when any batched question lacks a recommended option, and renders expired state', () => {

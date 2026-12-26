@@ -41,7 +41,7 @@ import { buildDateTimeBlock, dualTimestampRule } from './datetime-block';
 import { buildChatUploadsBlock } from './chat-uploads-block';
 // SEC-8 (public #118): the user's UI language → one reply-language line (fr-CA only).
 import { loadUserUiLocale } from '../ui-locale';
-import { replyLanguageLine } from './reply-language';
+import { replyLanguageLine, turnLanguagePrecedenceLine } from './reply-language';
 // CHAT-15: the notes the user attached to this chat (bounded, framed as the user's own notes).
 import { attachedNotesBlockFor } from '../notes/notes-context';
 import { listShellCredentialNames } from '../coding/credentials.service';
@@ -1804,6 +1804,14 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     systemContext = systemContext ? `${systemContext}\n\n${volatileIntentBlock}` : volatileIntentBlock;
   }
 
+  const volatileTurnLanguageLine = turnLanguagePrecedenceLine(
+    args.replyLanguageMessage ?? message,
+    { uiLocale: resolvedUiLocale, memoryText: volatileUserMemoryBlock || memoryContext },
+  );
+  if (volatileTurnLanguageLine) {
+    systemContext = systemContext ? `${systemContext}\n\n${volatileTurnLanguageLine}` : volatileTurnLanguageLine;
+  }
+
   const { cacheStableContext, turnVolatileContext } = buildCacheTieredContext({
     staticBlocks: [
       staticFleetNoticeBlock,
@@ -1832,6 +1840,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       volatileUserMemoryBlock,
       !personalMemoryIsolated ? args.additionalContext : '',
       volatileFollowUpBlock,
+      volatileTurnLanguageLine,
       volatileIntentBlock,
     ],
   });

@@ -256,6 +256,7 @@ const chat = {
   askUserSendAria: 'Send answer',
   askUserSubmitSingle: 'Send answer',
   askUserSubmitBatch: { one: 'Send {count} answer', other: 'Send {count} answers' },
+  askUserSubmitBatchEmpty: 'Send answers',
   askUserUseDefaults: 'Use recommended defaults',
   askUserExpired: 'This question closed before an answer arrived.',
 } as const;

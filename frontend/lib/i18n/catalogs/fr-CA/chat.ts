@@ -257,6 +257,7 @@ const chat: NamespaceTranslation<typeof en> = {
   askUserSendAria: 'Envoyer la réponse',
   askUserSubmitSingle: 'Envoyer la réponse',
   askUserSubmitBatch: { one: 'Envoyer {count} réponse', other: 'Envoyer {count} réponses' },
+  askUserSubmitBatchEmpty: 'Envoyer les réponses',
   askUserUseDefaults: 'Utiliser les choix recommandés',
   askUserExpired: 'Cette question s’est fermée avant l’arrivée d’une réponse.',
 };
