@@ -386,6 +386,23 @@ export function webHedgeWallMs(toolName: string): number {
  * immediately instead of propagating a linkless text body into web_pipe's
  * retry path. Anchored provider-error bodies still flow to the chokepoint.
  */
+const GATEWAY_UNUSABLE_SERP_NOTICE_RE =
+  /^\s*(?:<!doctype\s+html|<html\b|\[brightdata\])|\b(?:temporarily\s+unable\s+to\s+complete|service\s+(?:is\s+)?(?:temporarily\s+)?unavailable|bad\s+gateway|gateway\s+timeout|access\s+denied|too\s+many\s+requests|rate[\s-]*limit(?:ed|ing)?|request\s+failed|search\s+failed|could\s+not\s+complete|error\s+fetching|captcha|blocked\s+by)\b/i;
+
+/**
+ * Precise gateway-tier SERP notice classifier: rejects empty strings, HTML
+ * error shells, broken JSON, and linkless provider error/throttle notices while
+ * preserving valid plain-text organic SERP summaries returned by MCP gateways.
+ */
+export function isUnusableGatewaySerpNotice(text: string): boolean {
+  if (!isUnusableDirectSerpText(text)) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
+  if (/^\s*1\.\s+\S/m.test(trimmed) || /\borganic\s+results\b/i.test(trimmed)) return false;
+  return GATEWAY_UNUSABLE_SERP_NOTICE_RE.test(trimmed);
+}
+
 export function isUnusableDirectSerpText(text: string): boolean {
   if (typeof text !== 'string') return true;
   if (serpProviderErrorDetail(text)) return false;
@@ -1297,9 +1314,9 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
           }
           throw new SerpProviderErrorBodyError(providerError);
         }
-        if (isUnusableDirectSerpText(result)) {
+        if (isUnusableGatewaySerpNotice(result)) {
           logger.info(
-            `Digby Web Search: search_engine gateway returned linkless non-JSON text (${result.trim().length} chars) — failing fast instead of returning unusable body`,
+            `Digby Web Search: search_engine gateway returned linkless error/HTML notice (${result.trim().length} chars) — failing fast instead of returning unusable body`,
           );
           return null;
         }
