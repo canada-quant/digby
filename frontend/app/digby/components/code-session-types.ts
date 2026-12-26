@@ -123,6 +123,9 @@ export interface PlainSessionProps {
       close any page-level EventSource it still holds for it (agent attach pipe
       or a backgrounded foreground stream), so exactly one consumer remains. */
   onStreamClaim?: (chatId: string) => void;
+  /** Unified Session: notify page of the newest spawned coding sub-session id
+   *  in this unified chat so the Files tab can render its WorktreeTree additively. */
+  onActiveChildSessionChange?: (childChatId: string | null) => void;
   /** C3 (ticket 71b1fec6): ANONYMOUS GUEST mode — the owner's limited-guest
       directive ("very limited features and push cta to sign up for that
       access"). Guests always mount chatId-less (chatId null): no transcript

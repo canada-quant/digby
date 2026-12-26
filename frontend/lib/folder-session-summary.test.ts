@@ -24,8 +24,10 @@ describe('summarizeFolderSessions', () => {
     expect(s?.text).toBe('2 running · 1 scheduled · last receipt 12 m · $4.10 today');
   });
 
-  it('an all-idle folder says "N idle"; archived rows and plain chats are ignored; no lanes ⇒ null', () => {
-    expect(summarizeFolderSessions([row({ status: 'idle', lastReceiptAgeSec: 3 * 86400 })])?.text).toBe('1 idle · last receipt 3 d');
+  it('a quiet all-idle folder with no spend returns null; archived rows and plain chats are ignored', () => {
+    expect(summarizeFolderSessions([row({ status: 'idle', lastReceiptAgeSec: 3 * 86400 })])).toBeNull();
+    expect(summarizeFolderSessions([row({ status: 'idle', lastReceiptAgeSec: 3 * 86400, spendTodayUsd: 0 })])).toBeNull();
+    expect(summarizeFolderSessions([row({ status: 'idle', lastReceiptAgeSec: 12 * 60, spendTodayUsd: 1.5 })])?.text).toBe('last receipt 12 m · $1.50 today');
     expect(summarizeFolderSessions([row({ status: 'archived' }), row({ hasWorkspaceState: false, status: 'idle' })])).toBeNull();
     expect(summarizeFolderSessions([])).toBeNull();
     expect(summarizeFolderSessions(null)).toBeNull();

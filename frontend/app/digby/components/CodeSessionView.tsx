@@ -161,23 +161,13 @@ import {
   FileText, Mic, MicOff, Brain, Globe, LayoutDashboard, Network,
 } from 'lucide-react';
 
-/** Extension → canvas code-language for the read-only worktree viewer's type
- *  badge (mirrors CanvasPanel's getFileExtension map, inverted). null = plain. */
-function worktreeLanguageForPath(path: string): string | null {
-  const ext = (path.split('.').pop() || '').toLowerCase();
-  const map: Record<string, string> = {
-    ts: 'typescript', tsx: 'typescript', mts: 'typescript', cts: 'typescript',
-    js: 'javascript', jsx: 'javascript', mjs: 'javascript', cjs: 'javascript',
-    py: 'python', rs: 'rust', go: 'go', java: 'java', kt: 'kotlin', swift: 'swift',
-    sql: 'sql', sh: 'bash', bash: 'bash', zsh: 'bash',
-    css: 'css', scss: 'css', html: 'html', htm: 'html',
-    md: 'markdown', markdown: 'markdown', json: 'json',
-    yml: 'yaml', yaml: 'yaml', c: 'c', h: 'c',
-    cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp',
-    cs: 'csharp', php: 'php', rb: 'ruby',
-  };
-  return map[ext] ?? null;
-}
+import {
+  latestChildWorktreeSessionId,
+  nonWorktreeCanvases,
+  worktreeCanvasTypeForPath,
+  worktreeLanguageForPath,
+} from '@/lib/unified-session';
+export { worktreeCanvasTypeForPath };
 
 const MAX_LIVE_PARTS = 400;
 
@@ -2941,6 +2931,13 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     const parted = partitionQueuedEchoes(dedupById(minimal ? messages.filter(m => !isMinimalHidden(m.plainMeta)) : messages), pendingSteerIds);
     return plain ? parted : { ...parted, history: interleaveSteers(parted.history) };
   }, [messages, pendingSteerIds, plain, minimal]);
+  const activeChildSessionId = useMemo(
+    () => (plain && !plain.guest ? latestChildWorktreeSessionId(history, live.parts) : null),
+    [plain, history, live.parts],
+  );
+  useEffect(() => {
+    plainRef.current?.onActiveChildSessionChange?.(activeChildSessionId);
+  }, [activeChildSessionId]);
   // Steer / busy-queue echoes first, then anything waiting on provisioning,
   // then guest mid-run holds (d0777a67).
   const queuedEchoes = useMemo(() => {
@@ -4054,7 +4051,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               empty state filling the viewport. Centered at the app's ONE
               reading measure (P2 item 1) — the composer below shares the same
               token so the two edges align on every viewport. */}
-          <div ref={transcriptContentRef} className={cn('mx-auto w-full max-w-(--measure-chat) min-h-full', plain ? 'space-y-[30px]' : 'space-y-5')}>
+          <div ref={transcriptContentRef} className={cn('mx-auto w-full max-w-(--measure-chat) min-h-full', 'space-y-[30px]')}>
             {/* Inline task card (cohesive chat, 2026-09-28): a finished
                 SUB-SESSION leads with its Result — the deliverables + links
                 the parent chat's card carries — instead of only a status line
@@ -4071,25 +4068,32 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     disabled={memberViewOnly}
                     onStarter={(text) => { void send(text); }}
                   />
-                ) : plain ? (
+                ) : (
                   <>
-                    {/* Owner 2026-09-15: the empty chat state shows the Digby hat.
-                        Digby Frontier (2026-10-06): the home hero's language —
-                        the owner's animated propeller hat (DigbyLoader) beside a sans greeting. */}
+                    {/* Unified Session empty state: every session — plain or
+                        workspace-attached — shares the same Frontier hero; an
+                        attached worktree adds only a subtle monospace branch pill. */}
                     <div className="dg-rise-hero flex flex-col items-center gap-3">
                       <div className="flex items-center justify-center gap-3">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
                         <DigbyLoader size={40} label={branding.name} />
                         <p className="text-[26px] font-medium leading-[1.15] tracking-[-0.015em] text-ink">Ask {branding.name} anything</p>
                       </div>
-                      <p className="text-[13.5px] text-ink-3 max-w-sm">Answers stream live here — with the work trail shown as it happens.</p>
+                      <p className="text-[13.5px] text-ink-3 max-w-sm">
+                        {!plain && activeSession?.branch
+                          ? 'Start a conversation — full chat, tools, and isolated workspace ready.'
+                          : 'Answers stream live here — with the work trail shown as it happens.'}
+                      </p>
+                      {!plain && activeSession?.branch && (
+                        <span
+                          data-workspace-branch-pill
+                          className="inline-flex items-center gap-1.5 rounded-full border border-line bg-bg-2 px-2.5 py-0.5 font-mono text-[11px] text-ink-3"
+                        >
+                          <FolderGit2 className="size-3 text-ink-3" />
+                          {activeSession.branch}
+                        </span>
+                      )}
                     </div>
-                  </>
-                ) : (
-                  <>
-                    <FolderGit2 className="size-8 text-brand-accent/70" />
-                    <p className="text-sm font-medium text-foreground">Start coding on <span className="font-mono">{activeSession?.branch}</span></p>
-                    <p className="text-xs max-w-sm">Ask Digby to build a feature, fix a bug, or explain the codebase. It edits files, runs commands, and can open a PR — all in an isolated worktree.</p>
                   </>
                 )}
               </div>
@@ -4173,9 +4177,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 supportedChat: !!plain && plainLoaded && !supervisorChat,
                 busy: live.running || queuedEchoes.length > 0 || messageActionBusy,
               };
-              // Inline canvas cards: which answer produced which canvas.
-              const canvasesByAnswer = plain?.canvases?.length && plain.onOpenCanvas
-                ? attachCanvasesToMessages(history, plain.canvases)
+              // Inline canvas cards: which answer produced which canvas (unified
+              // across both plain chats and workspace-attached sessions).
+              const sessionCanvases = plain ? plain.canvases : nonWorktreeCanvases(chatFiles);
+              const openSessionCanvas = plain
+                ? plain.onOpenCanvas
+                : ((id: string) => { setActiveFileId(id); setPanel(true); });
+              const canvasesByAnswer = sessionCanvases?.length && openSessionCanvas
+                ? attachCanvasesToMessages(history, sessionCanvases)
                 : null;
               // Owner 2026-09-29: only the NEWEST project status card renders in
               // full; every older one is a single expandable line (the hourly
@@ -4415,7 +4424,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                   // both viewport edges while shorter rows show right whitespace.
                   // `clip-x` (overflow-x: clip), NEVER `overflow-x-hidden`: a lone
                   // overflow-x:hidden computes overflow-y:auto and flickers a scrollbar beside streaming replies.
-                  <div className={cn('w-full min-w-0 clip-x text-sm', plain ? 'dg-answer' : 'md:max-w-[85%]')}>
+                  <div className="w-full min-w-0 clip-x text-sm dg-answer">
                     {m.parts?.length ? (plain ? (() => {
                 // Parts-bearing plain answers must still surface the email
                 // confirm card (regression: raw [SEND_EMAIL] shown, 2026-10-16).
@@ -4469,8 +4478,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     {!plain && !codingRow && timeLabel && (
                       <div data-msg-time className="pt-1 text-[10px] text-muted-foreground/70 whitespace-nowrap tabular-nums select-none md:opacity-0 md:group-hover/msg:opacity-100 transition-opacity">{timeLabel}</div>
                     )}
-                    {plain && canvasesByAnswer?.get(m.id)?.map(c => (
-                      <CanvasInlineCard key={c.id} title={c.title} type={c.type} onOpen={() => plain.onOpenCanvas?.(c.id)} />
+                    {canvasesByAnswer?.get(m.id)?.map(c => (
+                      <CanvasInlineCard key={c.id} title={c.title} type={c.type} onOpen={() => openSessionCanvas?.(c.id)} />
                     ))}
                     {plain && (() => {
                       // Digby Frontier answer footer (2026-10-06): the action
@@ -5244,8 +5253,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               memberViewOnly
                 ? <p data-composer-note className="text-[11.5px] leading-snug text-ink-3 mt-2.5 px-1 text-center">Read-only — this coding session belongs to the project owner. You can read the transcript and watch runs; ask the owner to run your request, or start a new chat in the folder.</p>
                 : composerRun.note ? <p data-composer-note className="text-[11.5px] leading-snug text-ink-3 mt-2.5 px-1 text-center">{composerRun.note}</p>
-                : plain ? <p data-composer-disclaimer className="text-[11.5px] text-ink-3 mt-2.5 text-center">Digby can make mistakes. Check important info.</p>
-                : undefined
+                : <p data-composer-disclaimer className="text-[11.5px] text-ink-3 mt-2.5 text-center">Digby can make mistakes. Check important info.</p>
             }
           />}
           </div>{/* /measure */}
