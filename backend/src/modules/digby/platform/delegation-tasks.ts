@@ -65,6 +65,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from './loop-metrics.service';
 import { isClosedTicketStatus } from '../feedback/ticket-status';
+import { isAnySupervisorChat } from './supervision-scope';
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 
@@ -186,7 +187,7 @@ export function isReportUp(
   if (!sender || !target) return false;
   if (sender.id === target.id) return true; // a note to itself is no delegation
   if (target.isSupervisor && !sender.isSupervisor) return true;
-  if (target.isProjectSupervisor && !sender.isSupervisor && !sender.isProjectSupervisor && !!sender.projectId && sender.projectId === target.projectId) return true;
+  if (target.isProjectSupervisor && !isAnySupervisorChat(sender) && !!sender.projectId && sender.projectId === target.projectId) return true;
   if (sender.parentChatId && sender.parentChatId === target.id) return true;
   return false;
 }

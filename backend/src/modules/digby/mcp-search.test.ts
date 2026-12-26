@@ -308,9 +308,10 @@ describe('routeMcpTool — hedged gateway', () => {
 
   it('the hedged gateway comes back empty first → the direct answer still ships (hedged, winner direct)', async () => {
     process.env.WEB_HEDGE_MS = '10'; // MCP_DIGBY_TOKEN unset → the gateway tier answers null at once
-    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT'), 80)));
+    const directSerp = JSON.stringify({ organic: [{ link: 'https://direct.example/a' }] });
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res(directSerp), 80)));
     const { callMcpTool } = load();
-    expect(await callMcpTool('search_engine', { query: 'q' })).toBe('DIRECT');
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBe(directSerp);
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ tool: 'search_engine', winner: 'direct', hedged: true, directOutcome: 'ok' }) }));
   });
@@ -487,13 +488,38 @@ describe('routeMcpTool — adaptive hedge (backlog audit PE-06)', () => {
     process.env.WEB_DIRECT_ADAPTIVE_MIN_SAMPLES = '2';
     const { callMcpTool, noteDirectOutcome, directMissRate } = load();
     noteDirectOutcome('search_engine', true); noteDirectOutcome('search_engine', true);
-    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res('DIRECT'), 10)));
+    const directSerp = JSON.stringify({ organic: [{ link: 'https://direct.example/fast' }] });
+    mockTryDirect.mockImplementation(() => new Promise((res) => setTimeout(() => res(directSerp), 10)));
     mockGet.mockResolvedValue({ status: 200, data: 'ok' });
     mockPost.mockImplementation(() => new Promise((res) => setTimeout(() => res({ headers: { 'content-type': 'text/event-stream' }, data: sseStream('GATEWAY') }), 400)));
-    expect(await callMcpTool('search_engine', { query: 'q' })).toBe('DIRECT');
+    expect(await callMcpTool('search_engine', { query: 'q' })).toBe(directSerp);
     await flush();
     expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({ meta: expect.objectContaining({ winner: 'direct', hedged: true, directOutcome: 'ok', adaptive: true }) }));
     expect(directMissRate('search_engine')).toEqual({ rate: 2 / 3, n: 3 });
+  });
+
+  it('treats linkless non-JSON plain-text/HTML direct SERP bodies as direct-tier misses and fails over to gateway immediately', async () => {
+    process.env.MCP_DIGBY_TOKEN = 'tok';
+    const { callMcpTool, isUnusableDirectSerpText } = load();
+    expect(isUnusableDirectSerpText('Temporarily unable to complete your search request.')).toBe(true);
+    expect(isUnusableDirectSerpText('[BrightData] service unavailable')).toBe(true);
+    expect(isUnusableDirectSerpText('{broken non-json notice without urls')).toBe(true);
+    expect(isUnusableDirectSerpText('<!DOCTYPE html><html><body>Access denied</body></html>')).toBe(true);
+    expect(isUnusableDirectSerpText('   ')).toBe(true);
+    expect(isUnusableDirectSerpText('{"organic":[{"link":"https://example.test/ok"}]}')).toBe(false);
+    expect(isUnusableDirectSerpText('Result: https://example.test/ok')).toBe(false);
+
+    mockTryDirect.mockResolvedValue('Temporarily unable to complete your search request.');
+    mockGet.mockResolvedValue({ status: 200, data: 'ok' });
+    const gwSerp = '{"organic":[{"link":"https://gw-fallback.example/a","title":"OK"}]}';
+    mockPost.mockResolvedValue({ headers: { 'content-type': 'text/event-stream' }, data: sseStream(gwSerp) });
+    const out = await callMcpTool('search_engine', { query: 'q' });
+    expect(out).toBe(gwSerp);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    await flush();
+    expect(mockMetric).toHaveBeenCalledWith(expect.objectContaining({
+      meta: expect.objectContaining({ tool: 'search_engine', winner: 'gateway', directOutcome: 'empty', directClass: 'unusable_serp_text' }),
+    }));
   });
 
   it('a deterministic empty (scrape) never feeds the window', async () => {
@@ -606,10 +632,11 @@ describe('webHedgeWallMs — hard wall for a hedged call (ticket c58d3cdd)', () 
   });
   const load = () => require('./mcp-search') as typeof import('./mcp-search');
 
-  it('defaults to 18 s for the hedged single-target tools; batches are never walled', () => {
-    const { webHedgeWallMs, WEB_HEDGE_WALL_DEFAULT_MS } = load();
+  it('defaults to 12 s for interactive scrapes and 18 s for search; batches are never walled', () => {
+    const { webHedgeWallMs, WEB_HEDGE_WALL_DEFAULT_MS, WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS } = load();
     expect(WEB_HEDGE_WALL_DEFAULT_MS).toBe(18_000);
-    expect(webHedgeWallMs('scrape_as_markdown')).toBe(18_000);
+    expect(WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS).toBe(12_000);
+    expect(webHedgeWallMs('scrape_as_markdown')).toBe(12_000);
     expect(webHedgeWallMs('search_engine')).toBe(18_000);
     expect(webHedgeWallMs('scrape_batch')).toBe(0);
   });

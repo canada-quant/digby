@@ -95,7 +95,7 @@ const HOOK_TYPES = ['run_completed', 'run_failed', 'attention_needed', 'goal_blo
 
 /** Fresh-owner mock state: adult user, no supervisor/hook/sweep yet. */
 function mockFreshOwner() {
-  mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+  mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
   mockPrisma.crossModelChat.findFirst.mockResolvedValue(null); // no existing supervisor
   mockPrisma.crossModelChat.create.mockImplementation(async ({ data }: any) => ({
     id: 'sup1', userId: UID, projectId: null, ...data,
@@ -529,7 +529,7 @@ describe('ensureFleetSupervisor — first creation', () => {
 
 describe('ensureFleetSupervisor — idempotent self-heal', () => {
   it('returns the existing supervisor and creates NOTHING when all pieces are in place', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     // The healthy steady state: current stock prompt (Boundaries included),
     // current wildcard event set, current stock sweep prompt.
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
@@ -550,7 +550,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   });
 
   it('heals title/project drift on an existing supervisor (fixed label, always ungrouped)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({
       ...SUP, title: 'Unanswered Test Question', projectId: 'proj-9', // drifted
       // Fixture updated 2026-09-14 (hardening review): a NULL prompt now heals to
@@ -573,7 +573,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   });
 
   it('heals a title-only drift WITHOUT a project disconnect (already ungrouped)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, title: 'Sweep Status Note' });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1' });
@@ -588,7 +588,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   });
 
   it('fixer 2026-09-27: the heal KEEPS the harness step half ("Fleet Supervisor · sweep") and never touches a human-pinned title (the project disconnect still heals)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1', eventTypes: [...HOOK_TYPES] });
     mockPrisma.chatSchedule.findMany.mockResolvedValue([{ id: 'sch1', prompt: buildFleetSweepPrompt() }]);
@@ -607,7 +607,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
     expect(mockPrisma.crossModelChat.update).toHaveBeenCalledWith({ where: { id: 'sup1' }, data: { project: { disconnect: true } } });
     // a drifted title with a stray step half heals to the bare label (the step was never the harness's)
     jest.clearAllMocks();
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1', eventTypes: [...HOOK_TYPES] });
     mockPrisma.chatSchedule.findMany.mockResolvedValue([{ id: 'sch1', prompt: buildFleetSweepPrompt() }]);
@@ -617,7 +617,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   });
 
   it('self-heals a MISSING autonomy grant / wildcard hook / sweep on an existing supervisor', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue(SUP);
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue(null); // grant missing → re-granted
     mockPrisma.eventHook.findFirst.mockResolvedValue(null); // hook missing → recreated
@@ -633,7 +633,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   });
 
   it('unions a NEWLY_ADDED grantable tool into a pre-2026-08-22 grant (dispatch heal — 7705fec2 deferred / f1cb73ff)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     // A grant provisioned before dispatch_platform_task existed.
     const OLD_GRANT = ['send_chat_message', 'start_coding_session', 'schedule_message', 'cancel_schedule', 'update_schedule'];
@@ -662,7 +662,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   // confirmation gate and staged an owner card 3×/day. The union-heal must
   // converge those rows so the card never stages again.
   it('unions the control tools into the 10-tool pre-2026-09-24 prod grant (stop_run card class — 62365255)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     // The exact prod shape: the original five + dispatch + send_to_instance +
     // the T3b trio — everything grantable BEFORE the control-tool addition.
@@ -686,7 +686,7 @@ describe('ensureFleetSupervisor — idempotent self-heal', () => {
   });
 
   it('leaves a complete grant untouched (heal is union-only, no rewrite when nothing is missing)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({
       chatId: 'sup1',
@@ -712,7 +712,7 @@ describe('ensureFleetSupervisor — stock-prompt heal', () => {
 
   /** Existing supervisor with a given stored prompt; all other pieces healthy. */
   function mockExistingWithPrompt(systemPrompt: string | null) {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1' });
@@ -826,7 +826,7 @@ describe('ensureFleetSupervisor — stock-prompt heal', () => {
 describe('ensureFleetSupervisor — wildcard-hook event-set heal (forensics fix 2)', () => {
   /** Existing supervisor with a wildcard hook carrying `eventTypes`; other pieces healthy. */
   function mockExistingWithHookTypes(eventTypes: string[] | undefined) {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1', eventTypes });
@@ -893,7 +893,7 @@ describe('ensureFleetSupervisor — wildcard-hook wake-economy debounce (owner 2
   });
 
   function mockExistingWithHookDebounce(debounceSec: number | undefined) {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1', eventTypes: [...HOOK_TYPES], debounceSec });
@@ -952,7 +952,7 @@ describe('ensureFleetSupervisor — stock sweep-prompt heal (forensics fix 3c)',
     'post a one-paragraph plain-English status note here. Adjust your own cadence with update_schedule if needed.';
 
   function mockExistingWithSweepPrompt(prompt: string | undefined) {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1', eventTypes: [...HOOK_TYPES] });
@@ -1008,7 +1008,7 @@ describe('ensureFleetSupervisor — guards + races', () => {
   });
 
   it('converges on P2002 when a concurrent ensure races the wildcard-hook create', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue(SUP);
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue(null); // hook looks missing…
@@ -1021,7 +1021,7 @@ describe('ensureFleetSupervisor — guards + races', () => {
   });
 
   it('dedupes a duplicated sweep schedule (keeps the earliest enabled row)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue(SUP);
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1' });
@@ -1040,7 +1040,7 @@ describe('ensureFleetSupervisor — guards + races', () => {
   });
 
   it('emits ONE schedule_disabled audit event per doomed sweep row BEFORE the delete (bd954d27)', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue(SUP);
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1' });
@@ -1083,7 +1083,7 @@ describe('ensureFleetSupervisor — guards + races', () => {
   });
 
   it('NEVER throws: a prisma failure degrades to a warn log + null', async () => {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockRejectedValue(new Error('db down'));
 
     const chat = await ensureFleetSupervisor(UID);
@@ -1101,7 +1101,7 @@ describe('ensureFleetSupervisor — guards + races', () => {
  * ==================================================================== */
 describe('ensureSweepSchedule — stock-partitioned dedupe (hardening review 2026-09-14)', () => {
   function mockSupervisorWithSweeps(rows: any[]) {
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.crossModelChat.findFirst.mockResolvedValue({ ...SUP, systemPrompt: buildFleetSupervisorPrompt() });
     mockPrisma.chatAutonomy.findUnique.mockResolvedValue({ chatId: 'sup1' });
     mockPrisma.eventHook.findFirst.mockResolvedValue({ id: 'h1', eventTypes: [...HOOK_TYPES] });
@@ -1465,7 +1465,7 @@ import { invalidateSupervisorSwitchCache, resetSupervisorSwitchMetricWindowForTe
 describe('supervisor OFF switch × ensureFleetSupervisor', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
+    mockPrisma.user.findUnique.mockResolvedValue({ role: 'ADMIN', isChild: false });
     mockPrisma.systemSetting.findUnique.mockImplementation(async ({ where }: any) => (where?.key === 'fleet_supervisor_enabled' ? { key: where.key, value: '0', updatedAt: new Date() } : null));
     invalidateSupervisorSwitchCache();
     resetSupervisorSwitchMetricWindowForTests();

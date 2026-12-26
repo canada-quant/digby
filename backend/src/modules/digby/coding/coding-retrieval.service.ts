@@ -139,6 +139,27 @@ export const CONVERSATION_SOURCE = 'conversation';
  *  `opts.maxChunks` widens memStore's default 40-chunk-per-call cap for callers
  *  that legitimately store many items at once (compaction v2's per-part offload —
  *  the default cap silently dropped everything past the first ~17 items). */
+type SessionStoreFlusher = (sessionId: string, timeoutMs: number) => Promise<void>;
+let sessionStoreFlusher: SessionStoreFlusher | null = null;
+
+/**
+ * Register a callback (from `web-pipe.ts`) to flush any async in-flight
+ * session stores before read-side queries (`searchMemory`, `readStoredPageForSession`).
+ * Zero circular import: `web-pipe.ts` already imports `storeFindings` from here.
+ */
+export function registerSessionStoreFlusher(fn: SessionStoreFlusher | null): void {
+  sessionStoreFlusher = fn;
+}
+
+async function flushPendingStoresForSession(sessionId: string, timeoutMs = 3000): Promise<void> {
+  if (!sessionId || !sessionStoreFlusher) return;
+  try {
+    await sessionStoreFlusher(sessionId, timeoutMs);
+  } catch {
+    /* fail-open: never block retrieval on a flush error */
+  }
+}
+
 export async function storeFindings(sessionId: string, source: string, items: FindingItem[], opts?: { maxChunks?: number }): Promise<number> {
   return memStore({ type: 'session', id: sessionId }, source, items, opts);
 }
@@ -153,6 +174,7 @@ export async function storeFindings(sessionId: string, source: string, items: Fi
  */
 export async function readStoredPageForSession(sessionId: string, url: string, maxChars = 24_000): Promise<string | null> {
   if (!sessionId || !url) return null;
+  await flushPendingStoresForSession(sessionId, 3000);
   if (typeof (prisma as any)?.$queryRaw !== 'function') return null;
   try {
     const suffixed = ` — ${url}`;
@@ -187,6 +209,9 @@ export async function readStoredPageForSession(sessionId: string, url: string, m
 export async function searchMemory(sessionId: string, query: string, k = 6, opts?: SearchMemoryOpts): Promise<RetrievedFinding[]> {
   if (!query.trim()) return [];
   const scope = opts?.scope ?? 'all';
+  if (scope !== 'project' && sessionId) {
+    await flushPendingStoresForSession(sessionId, 3000);
+  }
   const userId = opts?.userId?.trim() || undefined;
   const wantsProject = scope !== 'session' && !!opts?.projectId;
   const srcOpts = opts?.sources?.length ? { sources: opts.sources } : undefined;

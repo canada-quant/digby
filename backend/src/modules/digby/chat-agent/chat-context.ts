@@ -27,6 +27,7 @@ import { localizeIdentityHost } from '../platform/instance-identity';
 import { retrieveChunks, retrieveGlobalChunks, retrieveDocumentChunks, buildContextBlock, buildCrossProjectBlock, RetrievedChunk, type EmbeddingProvider } from '../rag.service';
 // CHAT-11 (public 49c6a94): an assistant's standing instructions (pure leaf — no database chain).
 import { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions, type AssistantPromptFacts } from '../assistants/assistant-prompt';
+import { followUpsDirectiveFromTranscript, resolveFollowUpsSuppression } from './followups-suppression';
 import { foldersInheritanceOn, getEffectiveSystemPrompt, getRagScopeFolderIds } from '../platform/folder-inheritance';
 import { isLayeredPrompt, layerMarker } from '../platform/prompt-layers';
 import { BRIEF_HEADING } from '../platform/project-brief.model';
@@ -78,10 +79,58 @@ const CIRCUIT_BREAKER_COOLDOWN_MS = 10000; // 10s — recover quickly; 20s cause
 // gets 15s so supervisors keep their project-memory injection. Env override
 // for the machine lane only: MACHINE_WAKE_CONTEXT_TIMEOUT_MS.
 export const USER_TURN_CONTEXT_TIMEOUT_MS = 5000;
+/** Interactive cold ceiling for parallel semantic enrichment legs (RAG, learnings, bridge, TOC, KG). */
+export const INTERACTIVE_RECALL_CEILING_MS = 1_800;
 export const MACHINE_WAKE_CONTEXT_TIMEOUT_MS = (() => {
   const n = Number(process.env.MACHINE_WAKE_CONTEXT_TIMEOUT_MS);
   return Number.isFinite(n) && n >= USER_TURN_CONTEXT_TIMEOUT_MS ? n : 15_000;
 })();
+
+function raceBounded<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise.catch(() => fallback);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => {
+      timer = setTimeout(() => resolve(fallback), timeoutMs);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function extractConnectedToolsFromIntegrationBlock(block: string | undefined | null): string[] {
+  if (!block) return [];
+  const tools: string[] = [];
+  const re = /^•\s*([^:]+):\s*✅/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(block)) !== null) {
+    const label = m[1].trim().toLowerCase();
+    if (!label) continue;
+    if (label.includes('google')) tools.push('gmail', 'calendar', 'drive');
+    else if (label.includes('github')) tools.push('github');
+    else if (label.includes('slack')) tools.push('slack');
+    else if (label.includes('asana')) tools.push('asana');
+    else if (label.includes('telegram')) tools.push('telegram');
+    else if (label.includes('xero')) tools.push('xero');
+    else if (label.includes('plaid')) tools.push('plaid');
+    else if (label.startsWith('x')) tools.push('x');
+    else tools.push(label);
+  }
+  return [...new Set(tools)];
+}
+
+function distillMemorySummary(memoryContext: string | undefined): string | undefined {
+  if (!memoryContext) return undefined;
+  const cleaned = memoryContext
+    .replace(/══+[^\n]*══+/g, '')
+    .replace(/^CAUTION:[^\n]*$/gim, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 600 ? `${cleaned.slice(0, 597).trimEnd()}...` : cleaned;
+}
 let _contextFailureCount = 0;
 let _circuitBreakerOpenUntil = 0;
 
@@ -899,6 +948,26 @@ export interface LoadChatContextArgs {
   isEscalation?: boolean;
   /** Wave 3 (P2-5): inclusive upper timestamp bound so escalation history never includes later turns. */
   historyBeforeDate?: Date;
+  /** Pre-fetched chat record from caller (eliminates duplicate `crossModelChat.findUnique` per turn). */
+  preloadedChatRec?: {
+    userId?: string | null;
+    projectId?: string | null;
+    systemPrompt?: string | null;
+    followUpsEnabled?: boolean | null;
+    ghostMode?: boolean | null;
+    project?: {
+      id: string;
+      name: string;
+      systemPrompt: string | null;
+      isUserSpace?: boolean | null;
+      isPublic?: boolean | null;
+    } | null;
+    user?: { userPreferences?: { followUpSuggestionsEnabled?: boolean | null } | null } | null;
+  } | null;
+  /** Ghost chat privacy flag (bypasses L2 Redis embedding cache and cloud learnings recall). */
+  ghostMode?: boolean;
+  /** Optional `[TURN INTENT]` steering block — appended strictly to `turnVolatileContext` (NEVER `cacheStableContext`). */
+  intentSteeringBlock?: string;
   sendEvent?: SendEventFn;
 }
 
@@ -949,6 +1018,53 @@ async function resolveProjectRetrievalScope(projectId: string, userId: string | 
   return { ragScopeIds, crossProjectMemory: !!crossProjectMemory, blendUserId };
 }
 
+/**
+ * True when `projectId` (or any ancestor folder) is public (`isPublic: true`)
+ * or has shared `project_members` rows. Fails closed (`true`) on DB lookup
+ * errors so personal memory is never blended into an unreadable/shared folder.
+ */
+async function isSharedOrPublicProjectLocal(
+  projectId: string,
+  preloaded?: { isPublic?: boolean | null },
+): Promise<boolean> {
+  if (!projectId) return false;
+  if (preloaded?.isPublic === true) return true;
+  const projDelegate = (prisma as any)?.crossModelProject;
+  const memberDelegate = (prisma as any)?.projectMember;
+  if (typeof projDelegate?.findMany !== 'function' && typeof memberDelegate?.count !== 'function') {
+    return false;
+  }
+  try {
+    const allIds = new Set<string>([projectId]);
+    if (typeof projDelegate?.findMany === 'function') {
+      let frontier = [projectId];
+      for (let depth = 0; frontier.length && depth < 12; depth++) {
+        const rows = (await projDelegate.findMany({
+          where: { id: { in: frontier } },
+          select: { id: true, parentId: true, isPublic: true },
+        })) as Array<{ id: string; parentId?: string | null; isPublic?: boolean | null }>;
+        const next: string[] = [];
+        for (const r of rows || []) {
+          if (r?.isPublic === true) return true;
+          if (r?.parentId && !allIds.has(r.parentId)) {
+            allIds.add(r.parentId);
+            next.push(r.parentId);
+          }
+        }
+        frontier = next;
+      }
+    }
+    if (typeof memberDelegate?.count === 'function') {
+      const count = await memberDelegate.count({ where: { projectId: { in: [...allIds] } } });
+      if (Number(count) > 0) return true;
+    }
+    return false;
+  } catch (err: any) {
+    logger.warn(`chat-context: shared-folder lookup failed — failing closed: ${err?.message ?? err}`);
+    return true;
+  }
+}
+
 async function loadChatContextNode(args: LoadChatContextArgs) {
   const { userId, chatId, message } = args;
   const retrievalMessage = (args.retrievalMessage || '').trim() || message;
@@ -965,16 +1081,38 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // Its own `args.assistant.knowledgeDocumentIds` + `agent.memory` remain accessible.
   const agentMemoryIsolated = !!(args.assistant?.agent && !args.assistant.agent.readsUserMemory);
   const ownerMemoryRestricted = sharedRestricted || agentMemoryIsolated;
-  // SEC-8: started now so the one-row read overlaps the context load; awaited at
-  // 1f. Never rejects (null on any failure or for a guest). In a shared chat the
-  // turn's AUTHOR's language counts (they are the one being answered).
+  // SEC-8 + independent metadata reads: kick off concurrently with Step 1a so
+  // locale, chat uploads, and attached notes never sit serially behind recall.
   const uiLocalePromise = loadUserUiLocale(args.sharedTurn?.authorId || userId);
+  const chatUploadsPromise = (chatId && userId)
+    ? (async () => {
+        try {
+          const rows = await prisma.chatFile.findMany({
+            where: { chatId },
+            orderBy: { createdAt: 'desc' },
+            take: 12,
+            select: { id: true, filename: true, mimeType: true, sizeBytes: true },
+          });
+          return Array.isArray(rows) ? rows : [];
+        } catch (err: any) {
+          logger.warn('Pipeline chat-uploads block failed:', err.message);
+          return [] as Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }>;
+        }
+      })()
+    : Promise.resolve([] as Array<{ id: string; filename: string; mimeType: string; sizeBytes: number }>);
+  const attachedNotesPromise = (chatId && userId && !ownerMemoryRestricted)
+    ? Promise.resolve().then(() => attachedNotesBlockFor(chatId, userId)).then((v) => v || '').catch(() => '')
+    : Promise.resolve('');
 
   // 1a. Determine project context early (needed for RAG)
   let projectId: string | null = null;
   let projectName: string | null = null;
   let projectSystemPrompt: string | null = null;
   let chatSystemPrompt: string | null = null;
+  let chatGhostMode = args.ghostMode === true;
+  let chatFollowUpsEnabled: boolean | null = null;
+  let userFollowUpsDefaultEnabled: boolean | null = null;
+  let chatRowRead = false;
   // A plain chat in the hidden user space keeps its own memory: no shared
   // project state, no project learnings / decisions (userSpaceChatIsolated).
   let projectMemoryIsolated = false;
@@ -985,46 +1123,53 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   let multiMemberProjectIsolated = false;
   if (userId && chatId) {
     try {
-      const chatRec = await prisma.crossModelChat.findUnique({
-        where: { id: chatId },
-        select: {
-          userId: true,
-          projectId: true,
-          systemPrompt: true, // per-chat custom instructions (project supervisors)
-          project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true } },
-        },
-      });
+      const chatRec = args.preloadedChatRec !== undefined
+        ? args.preloadedChatRec
+        : await prisma.crossModelChat.findUnique({
+            where: { id: chatId },
+            select: {
+              userId: true,
+              projectId: true,
+              ghostMode: true,
+              systemPrompt: true, // per-chat custom instructions (project supervisors)
+              followUpsEnabled: true, // per-chat chip toggle (null = account default)
+              project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
+              user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
+            },
+          });
+      if ((chatRec as any)?.ghostMode === true) chatGhostMode = true;
       projectId = chatRec?.projectId || null;
       projectMemoryIsolated = !!projectId && userSpaceChatIsolated({ isUserSpace: chatRec?.project?.isUserSpace, isSupervisorChat: args.isSupervisorChat });
-      if (projectId && !projectMemoryIsolated) {
-        if (chatRec?.userId && chatRec.userId !== userId) {
-          multiMemberProjectIsolated = true;
-        } else if (typeof (prisma as any)?.projectMember?.count === 'function') {
-          const memberCount = await (prisma as any).projectMember.count({ where: { projectId } }).catch(() => 0);
-          if (Number(memberCount) > 0) multiMemberProjectIsolated = true;
-        }
+      const needsSharedCheck = Boolean(
+        projectId
+        && !projectMemoryIsolated
+        && !(chatRec?.userId && chatRec.userId !== userId)
+        && chatRec?.project?.isPublic !== true
+        && (typeof (prisma as any)?.projectMember?.count === 'function' || typeof (prisma as any)?.crossModelProject?.findMany === 'function'),
+      );
+      if (projectId && !projectMemoryIsolated && ((chatRec?.userId && chatRec.userId !== userId) || chatRec?.project?.isPublic === true)) {
+        multiMemberProjectIsolated = true;
       }
       projectName = chatRec?.project?.name || null;
       projectSystemPrompt = chatRec?.project?.systemPrompt || null;
       chatSystemPrompt = (chatRec?.systemPrompt || '').trim() || null;
-      // Open follow-up (docs/FRAMEWORK_LESSONS.md): a project supervisor's
-      // layered systemPrompt (`<!-- layers:v2 -->` + `<!-- layer:project -->` /
-      // `## This project`) ALREADY embeds the folder chain inside its project
-      // brief — prepending the chain again duplicated the project instructions.
-      if (supervisorPromptEmbedsProjectChain(args.isSupervisorChat, chatSystemPrompt)) {
+      chatFollowUpsEnabled = (chatRec as any)?.followUpsEnabled ?? null;
+      userFollowUpsDefaultEnabled = (chatRec as any)?.user?.userPreferences?.followUpSuggestionsEnabled ?? null;
+      chatRowRead = !!chatRec;
+      const embedsChain = supervisorPromptEmbedsProjectChain(args.isSupervisorChat, chatSystemPrompt);
+      const needsFolderPrompt = !embedsChain && !!projectId && foldersInheritanceOn();
+      const [sharedRes, effectiveFolderPrompt] = await Promise.all([
+        needsSharedCheck
+          ? isSharedOrPublicProjectLocal(projectId!, { isPublic: chatRec?.project?.isPublic }).catch(() => true)
+          : Promise.resolve(false),
+        needsFolderPrompt ? getEffectiveSystemPrompt(projectId!) : Promise.resolve(undefined),
+      ]);
+      if (sharedRes) multiMemberProjectIsolated = true;
+      if (embedsChain) {
         projectSystemPrompt = null;
-      } else if (projectId && foldersInheritanceOn()) {
-        // P2 folder tree: nearest-ancestor inheritance — the folder's effective
-        // system prompt is the chain's prompts concatenated root→leaf (flag on;
-        // a root project is a chain of 1, so this is unchanged for it).
-        projectSystemPrompt = await getEffectiveSystemPrompt(projectId);
+      } else if (needsFolderPrompt) {
+        projectSystemPrompt = effectiveFolderPrompt ?? null;
       }
-      // Per-chat custom instructions (crossmodel_chats.systemPrompt) ride
-      // AFTER the project chain — root→leaf→CHAT, chat last = highest
-      // precedence. This is what lets a project Supervisor chat's doctrine
-      // outrank the folder's instructions.
-      // CHAT-11: an assistant's block sits between the two (chain → ASSISTANT
-      // → chat); without an assistant the merge is byte-identical to before.
       projectSystemPrompt = composeProjectStandingInstructions({
         projectChain: projectSystemPrompt,
         assistantBlock: args.assistant ? renderAssistantInstructionsBlock(args.assistant) : null,
@@ -1032,151 +1177,430 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       });
     } catch { /* non-critical */ }
   }
+  const followUpsSuppressed = resolveFollowUpsSuppression({
+    instructions: chatSystemPrompt,
+    chatEnabled: chatFollowUpsEnabled,
+    accountDefaultEnabled: userFollowUpsDefaultEnabled,
+  });
 
-  // 1a'. Project learnings — EARLY START (backlog audit PE-12, 2026-09-28).
-  // The lookup used to start inside the RAG section, AFTER the enriched-context
-  // load (1b) had finished — so its whole soft deadline sat on the user's
-  // critical path and the 6 s budget dropped the block on ~1 turn in 7. The
-  // retrieval scope (folder chain + blend key) depends only on projectId, which
-  // 1a already resolved, so both the scope reads and the gated store search now
-  // start here and overlap the context load. The RAG section awaits the SAME
-  // promises (no second read); a scope failure still surfaces in the RAG
-  // section's own catch exactly as before, and the learnings promise itself
-  // never rejects.
   // Memory/Context Phase 1: short pure acknowledgements ("yes", "go ahead", "looks good",
-  // "confirmed") carry zero topical search terms — skip expensive DashScope embed+rerank
+  // "confirmed") carry zero topical search terms — skip expensive embed+rerank
   // pre-turn legs while keeping full history, folder instructions, and user memory intact.
   const trivialAck = !args.machineWake && !args.isSupervisorChat && !args.additionalContext && !!chatId && isTrivialAckMessage(retrievalMessage);
-
-  // Personal-memory isolation covers participant turns, Group Privacy, `readsUserMemory: false`
-  // named agents, AND multi-member shared project chats (where personal memory/integrations
-  // must not leak into a shared transcript).
   const personalMemoryIsolated = ownerMemoryRestricted || multiMemberProjectIsolated;
 
   let projectScopePromise: Promise<ProjectRetrievalScope> | null = null;
-  let earlyLearnings: Promise<MemBlendedHit[]> | null = null;
-  if (userId && chatId && projectId && projectName && !ownerMemoryRestricted && !trivialAck) {
+  let resolvedCardScope: ProjectRetrievalScope | null = null;
+  let scopeFailed = false;
+  if (userId && chatId && projectId && projectName && !ownerMemoryRestricted) {
     const pid = projectId;
     projectScopePromise = resolveProjectRetrievalScope(pid, userId).then((scope) =>
       multiMemberProjectIsolated ? { ...scope, crossProjectMemory: false, blendUserId: undefined } : scope,
     );
-    projectScopePromise.catch(() => undefined); // handled where it is awaited (RAG section)
-    earlyLearnings = projectScopePromise
-      .then(({ ragScopeIds, blendUserId }) => retrieveProjectLearnings({
-        userId, projectId: pid, ragScopeIds, blendUserId, message: retrievalMessage, machine: !!args.machineWake,
-        ...(projectMemoryIsolated ? { isolated: true } : {}),
-        ...(args.machineWake ? { timeoutMs: MACHINE_WAKE_CONTEXT_TIMEOUT_MS } : {}),
-      }))
-      .catch(() => [] as MemBlendedHit[]);
+    projectScopePromise.catch(() => undefined);
+    try {
+      resolvedCardScope = await projectScopePromise;
+    } catch {
+      resolvedCardScope = null;
+      scopeFailed = true;
+    }
+  } else if (userId && chatId && !ownerMemoryRestricted && projectId) {
+    try {
+      resolvedCardScope = await resolveProjectRetrievalScope(projectId, userId);
+    } catch {
+      resolvedCardScope = null;
+      scopeFailed = true;
+    }
   }
 
-  // 1b. Load enriched context via LangGraph (or fallback)
-  let conversationHistory: ConversationMessage[] = [];
-  let rawFullHistory: ConversationMessage[] = [];
-  let memoryContext: string | undefined;
-  let langGraphProjectStateBlock = '';
-  let enrichedTopicShifted: boolean | undefined;
+  const retrievalQuery = retrievalMessage;
+  const recallTimeoutMs = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : INTERACTIVE_RECALL_CEILING_MS;
+  const ragGhostOpt = chatGhostMode ? { ghostMode: true as const } : undefined;
+  const tocChainIds = projectId && !projectMemoryIsolated
+    ? (resolvedCardScope?.ragScopeIds ?? [projectId])
+    : [];
+  const tocSharedRestricted = ownerMemoryRestricted || !!args.sharedTurn;
+  const crossProjectMemory = multiMemberProjectIsolated || tocSharedRestricted
+    ? false
+    : projectId === null
+      ? true
+      : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
+  const skipEpisodicRecall = (!!projectScopePromise && !crossProjectMemory) || trivialAck;
 
-  if (userId) {
-    // Circuit breaker: if getEnrichedContext has failed 3+ consecutive times,
-    // skip it entirely for 60s and go straight to direct DB load. This prevents
-    // every query from waiting 15s for a timeout when PostgresStore is down/slow.
-    if (isCircuitBreakerOpen()) {
-      logger.info('Pipeline loadContext: circuit breaker OPEN — skipping getEnrichedContext, using direct DB load');
-      if (chatId) {
-        const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
-        conversationHistory = ctx.conversationHistory;
-        rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
-        memoryContext = ctx.userMemoryBlock || undefined;
-      }
-    } else {
-      const CONTEXT_TIMEOUT_MS = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : USER_TURN_CONTEXT_TIMEOUT_MS;
-      try {
-        let contextTimer: NodeJS.Timeout | undefined;
-        const enrichedCtx = await Promise.race([
-          getEnrichedContext({
+  // Kick off ALL remaining independent metadata reads & semantic recall legs IN PARALLEL.
+  const fleetNoticePromise = (userId && !personalMemoryIsolated)
+    ? Promise.resolve().then(() => fleetNoticeBlockFor(userId)).then((v) => v || '').catch(() => '')
+    : Promise.resolve('');
+  const integrationStatusPromise = personalMemoryIsolated
+    ? Promise.resolve('')
+    : Promise.resolve().then(() => buildIntegrationStatusBlock(userId)).then((v) => v || '').catch(() => '');
+  const fallbackNotePromise = (args.isSupervisorChat || personalMemoryIsolated)
+    ? Promise.resolve('')
+    : Promise.resolve().then(() => connectorFallbackNoteFor(userId)).then((v) => v || '').catch(() => '');
+  const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
+    ? import('../coding/run-journal.service')
+        .then((m: any) => (typeof m?.buildSupervisorJournalBlock === 'function' ? m.buildSupervisorJournalBlock(chatId).catch(() => '') : ''))
+        .catch(() => '')
+    : Promise.resolve('');
+  const supervisorRecallPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_STATE_RECALL_DISABLED !== '1')
+    ? import('../platform/supervisor-state-memory')
+        .then((m: any) => (typeof m?.buildSupervisorStateRecallBlock === 'function' ? m.buildSupervisorStateRecallBlock(chatId, retrievalMessage, 5).catch(() => '') : ''))
+        .catch(() => '')
+    : Promise.resolve('');
+  const unifiedBridgePromise = (userId && !ownerMemoryRestricted && !multiMemberProjectIsolated && !chatGhostMode)
+    ? raceBounded(
+        import('../memory/unified-context-bridge')
+          .then((m) => m.buildUnifiedChatBridgeBlock({
             userId,
-            chatId: chatId || null,
             projectId,
-            userMessage: retrievalMessage,
-            deepHistory: args.machineWake,
-            excludeMessageId: args.excludeMessageId,
-            ...(args.historyBeforeDate ? { historyBeforeDate: args.historyBeforeDate } : {}),
-            ...(projectMemoryIsolated ? { skipProjectState: true } : {}),
-          }),
-          new Promise<never>((_, reject) => {
-            contextTimer = setTimeout(() => reject(new Error(`getEnrichedContext timed out after ${CONTEXT_TIMEOUT_MS}ms`)), CONTEXT_TIMEOUT_MS);
-          }),
-        ]).finally(() => { if (contextTimer) clearTimeout(contextTimer); });
-        conversationHistory = enrichedCtx.conversationHistory;
-        rawFullHistory = enrichedCtx.fullHistory?.length ? enrichedCtx.fullHistory : enrichedCtx.conversationHistory;
-        memoryContext = enrichedCtx.userMemoryBlock || undefined;
-        langGraphProjectStateBlock = enrichedCtx.projectStateBlock;
-        if (typeof enrichedCtx.topicShifted === 'boolean') {
-          // Preserve recent active-session turns (< 30 min) so user-stated constraints
-          // from earlier turns in the same live thread are never dropped on a topic change.
-          enrichedTopicShifted = enrichedCtx.topicShifted && isActiveSessionHistory(rawFullHistory)
-            ? false
-            : enrichedCtx.topicShifted;
-        }
-        recordContextSuccess(); // Reset circuit breaker on success
-        logger.info(
-          `Pipeline loadContext: historyLen=${conversationHistory.length}, ` +
-          `hasUserMem=${!!memoryContext}, hasProjectState=${!!langGraphProjectStateBlock}`
-        );
+            projectChainIds: tocChainIds,
+            projectMemoryIsolated,
+            sharedRestricted: ownerMemoryRestricted,
+            allowPersonalCodingPrefs: !ownerMemoryRestricted && !multiMemberProjectIsolated && !tocSharedRestricted,
+            query: retrievalQuery,
+          })),
+        recallTimeoutMs,
+        '',
+      )
+    : Promise.resolve('');
+  const memoryTocPromise = (userId && !ownerMemoryRestricted && !chatGhostMode)
+    ? raceBounded(
+        import('../memory/memory-toc.service')
+          .then((m) => m.buildMemoryTocBlock({
+            userId,
+            projectId,
+            projectChainIds: tocChainIds,
+            projectMemoryIsolated,
+            crossProjectMemory,
+            sharedRestricted: tocSharedRestricted,
+            ghostMode: chatGhostMode,
+          })),
+        recallTimeoutMs,
+        '',
+      )
+    : Promise.resolve('');
+  const graphRecallPromise = (userId && !ownerMemoryRestricted && !trivialAck && !multiMemberProjectIsolated && !chatGhostMode)
+    ? import('../memory/knowledge-graph.service')
+        .then((m) => m.recallGraphContextForTurn({
+          userId,
+          query: retrievalQuery,
+          projectIds: tocChainIds,
+          sharedRestricted: ownerMemoryRestricted,
+          allowOtherProjects: crossProjectMemory && !ownerMemoryRestricted && !multiMemberProjectIsolated,
+          timeoutMs: Math.min(800, recallTimeoutMs),
+        }))
+        .catch(() => '')
+    : Promise.resolve('');
 
-        if (conversationHistory.length === 0 && chatId) {
-          const fallbackCtx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
-          if (fallbackCtx.conversationHistory.length > 0) {
-            conversationHistory = fallbackCtx.conversationHistory;
-            rawFullHistory = fallbackCtx.fullHistory?.length ? fallbackCtx.fullHistory : fallbackCtx.conversationHistory;
-            logger.warn(`Pipeline loadContext: LangGraph returned empty history for chat ${chatId} but the DB holds ${conversationHistory.length} message(s) — recovered via direct DB load`);
-          } else {
-            logger.debug(`Pipeline loadContext: no prior messages for chat ${chatId} (first turn) — nothing to recover`);
-          }
-        }
-      } catch (err: any) {
-        recordContextFailure(); // Track failure for circuit breaker
-        logger.warn(`Pipeline: LangGraph context failed, using basic (chat ${chatId ? chatId.slice(0, 8) : '-'}, ${args.machineWake ? 'machine wake' : 'user turn'}, deadline ${CONTEXT_TIMEOUT_MS}ms): ${err?.message ?? err}`);
+  const enrichedLegPromise = (async () => {
+    let conversationHistory: ConversationMessage[] = [];
+    let rawFullHistory: ConversationMessage[] = [];
+    let memoryContext: string | undefined;
+    let langGraphProjectStateBlock = '';
+    let enrichedTopicShifted: boolean | undefined;
+
+    if (userId) {
+      if (isCircuitBreakerOpen()) {
+        logger.info('Pipeline loadContext: circuit breaker OPEN — skipping getEnrichedContext, using direct DB load');
         if (chatId) {
           const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
           conversationHistory = ctx.conversationHistory;
           rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
           memoryContext = ctx.userMemoryBlock || undefined;
         }
+      } else {
+        const CONTEXT_TIMEOUT_MS = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : USER_TURN_CONTEXT_TIMEOUT_MS;
+        try {
+          let contextTimer: NodeJS.Timeout | undefined;
+          const enrichedCtx = await Promise.race([
+            getEnrichedContext({
+              userId,
+              chatId: chatId || null,
+              projectId,
+              userMessage: retrievalQuery,
+              deepHistory: args.machineWake,
+              excludeMessageId: args.excludeMessageId,
+              ...(args.historyBeforeDate ? { historyBeforeDate: args.historyBeforeDate } : {}),
+              ...(projectMemoryIsolated ? { skipProjectState: true } : {}),
+              ...(skipEpisodicRecall ? { skipEpisodicRecall: true } : {}),
+              ...(chatGhostMode ? { ghostMode: true } : {}),
+            }),
+            new Promise<never>((_, reject) => {
+              contextTimer = setTimeout(() => reject(new Error(`getEnrichedContext timed out after ${CONTEXT_TIMEOUT_MS}ms`)), CONTEXT_TIMEOUT_MS);
+              contextTimer.unref?.();
+            }),
+          ]).finally(() => { if (contextTimer) clearTimeout(contextTimer); });
+          conversationHistory = enrichedCtx.conversationHistory;
+          rawFullHistory = enrichedCtx.fullHistory?.length ? enrichedCtx.fullHistory : enrichedCtx.conversationHistory;
+          memoryContext = enrichedCtx.userMemoryBlock || undefined;
+          langGraphProjectStateBlock = enrichedCtx.projectStateBlock;
+          if (typeof enrichedCtx.topicShifted === 'boolean') {
+            enrichedTopicShifted = enrichedCtx.topicShifted && isActiveSessionHistory(rawFullHistory)
+              ? false
+              : enrichedCtx.topicShifted;
+          }
+          recordContextSuccess();
+          logger.info(
+            `Pipeline loadContext: historyLen=${conversationHistory.length}, ` +
+            `hasUserMem=${!!memoryContext}, hasProjectState=${!!langGraphProjectStateBlock}`
+          );
+
+          if (conversationHistory.length === 0 && chatId) {
+            const fallbackCtx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
+            if (fallbackCtx.conversationHistory.length > 0) {
+              conversationHistory = fallbackCtx.conversationHistory;
+              rawFullHistory = fallbackCtx.fullHistory?.length ? fallbackCtx.fullHistory : fallbackCtx.conversationHistory;
+              logger.warn(`Pipeline loadContext: memory pipeline returned empty history for chat ${chatId} but the DB holds ${conversationHistory.length} message(s) — recovered via direct DB load`);
+            } else {
+              logger.debug(`Pipeline loadContext: no prior messages for chat ${chatId} (first turn) — nothing to recover`);
+            }
+          }
+        } catch (err: any) {
+          recordContextFailure();
+          logger.warn(`Pipeline: memory context failed, using basic (chat ${chatId ? chatId.slice(0, 8) : '-'}, ${args.machineWake ? 'machine wake' : 'user turn'}, deadline ${CONTEXT_TIMEOUT_MS}ms): ${err?.message ?? err}`);
+          if (chatId) {
+            const ctx = await contextService.loadChatContext(chatId, userId, retrievalMessage, { deepHistory: args.machineWake, excludeMessageId: args.excludeMessageId, historyBeforeDate: args.historyBeforeDate });
+            conversationHistory = ctx.conversationHistory;
+            rawFullHistory = ctx.fullHistory?.length ? ctx.fullHistory : ctx.conversationHistory;
+            memoryContext = ctx.userMemoryBlock || undefined;
+          }
+        }
+      }
+    } else if (sessionId) {
+      const anonCtx = await contextService.loadSessionContext(sessionId);
+      conversationHistory = anonCtx.conversationHistory;
+      rawFullHistory = anonCtx.fullHistory?.length ? anonCtx.fullHistory : anonCtx.conversationHistory;
+      memoryContext = anonCtx.userMemoryBlock || undefined;
+    }
+    return { conversationHistory, rawFullHistory, memoryContext, langGraphProjectStateBlock, enrichedTopicShifted };
+  })();
+
+  type RagLearningsOutcome = {
+    branch: 'project' | 'isolated_agent' | 'global' | 'none';
+    retrievedSources: RetrievedChunk[];
+    learningHits: MemBlendedHit[];
+    ragScopeIds: string[];
+    blendUserId?: string;
+    globalRagBlock: string;
+    fleetLearningsBlock: string;
+    failed: boolean;
+  };
+  const ragLearningsLegPromise: Promise<RagLearningsOutcome> = (async (): Promise<RagLearningsOutcome> => {
+    const empty: RagLearningsOutcome = {
+      branch: 'none', retrievedSources: [], learningHits: [], ragScopeIds: [], globalRagBlock: '', fleetLearningsBlock: '', failed: false,
+    };
+    if (userId && chatId && projectId && projectName && !ownerMemoryRestricted) {
+      if (trivialAck) return { ...empty, branch: 'project' };
+      try {
+        if (scopeFailed || !resolvedCardScope) {
+          await (projectScopePromise ?? resolveProjectRetrievalScope(projectId, userId));
+        }
+        const resolvedScope = resolvedCardScope ?? await resolveProjectRetrievalScope(projectId, userId);
+        const { ragScopeIds } = resolvedScope;
+        const blendUserId = multiMemberProjectIsolated ? undefined : resolvedScope.blendUserId;
+        const learningsPromise = !chatGhostMode
+          ? retrieveProjectLearnings({
+              userId, projectId, ragScopeIds, blendUserId, message: retrievalQuery, machine: !!args.machineWake,
+              ...(projectMemoryIsolated ? { isolated: true } : {}),
+              timeoutMs: recallTimeoutMs,
+            }).catch(() => [] as MemBlendedHit[])
+          : Promise.resolve([] as MemBlendedHit[]);
+        const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
+        const docRagPromise = (async (): Promise<RetrievedChunk[]> => {
+          if (assistantKnowledge.length > 0 && args.assistant) {
+            sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
+            const chunks = ragGhostOpt
+              ? await retrieveDocumentChunks(retrievalQuery, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope', ragGhostOpt)
+              : await retrieveDocumentChunks(retrievalQuery, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
+            logger.info(`Pipeline RAG: ${chunks.length} chunk(s) from assistant knowledge (${assistantKnowledge.length} document(s), scoped)`);
+            return chunks;
+          }
+          if (projectMemoryIsolated) {
+            if (blendUserId) {
+              const globalDocCount = await prisma.projectDocument.count({
+                where: { userId: blendUserId, status: 'ready', projectId: { not: projectId } },
+              });
+              if (globalDocCount > 0) {
+                sendEvent('progress', { message: 'Searching your knowledge base...', stage: 'rag' });
+                const chunks = ragGhostOpt
+                  ? await retrieveGlobalChunks(retrievalQuery, blendUserId, 5, 'dashscope', ragGhostOpt)
+                  : await retrieveGlobalChunks(retrievalQuery, blendUserId, 5, 'dashscope');
+                logger.info(`Pipeline global RAG (isolated User Space chat): ${chunks.length} chunk(s) across real owned projects`);
+                return chunks;
+              }
+            }
+            return [];
+          }
+          const docCount = await prisma.projectDocument.count({
+            where: {
+              status: 'ready',
+              OR: [{ projectId: { in: ragScopeIds } }, ...(blendUserId ? [{ userId: blendUserId, projectId: { not: null } }] : [])],
+            },
+          });
+          if (docCount > 0) {
+            sendEvent('progress', { message: 'Searching project knowledge...', stage: 'rag' });
+            const ragEmbeddingProvider: EmbeddingProvider = 'dashscope';
+            const chunks = ragGhostOpt
+              ? await retrieveChunks(retrievalQuery, projectId, 5, ragEmbeddingProvider, ragScopeIds.slice(0, -1), blendUserId, ragGhostOpt)
+              : await retrieveChunks(retrievalQuery, projectId, 5, ragEmbeddingProvider, ragScopeIds.slice(0, -1), blendUserId);
+            logger.info(`Pipeline RAG: ${chunks.length} chunks for project ${projectId} (scope: ${ragScopeIds.length} folder(s)${blendUserId ? ' + owned-project blend' : ', ISOLATED (crossProjectMemory off)'}, embeddings: ${ragEmbeddingProvider})`);
+            return chunks;
+          }
+          return [];
+        })();
+        const [chunks, learningHits] = await Promise.all([
+          raceBounded(docRagPromise, recallTimeoutMs, [] as RetrievedChunk[]),
+          learningsPromise,
+        ]);
+        return { branch: 'project', retrievedSources: chunks, learningHits, ragScopeIds, blendUserId, globalRagBlock: '', fleetLearningsBlock: '', failed: false };
+      } catch (err: any) {
+        logger.warn('Pipeline RAG failed:', err.message);
+        return { ...empty, branch: 'project', failed: true };
       }
     }
-  } else if (sessionId) {
-    const anonCtx = await contextService.loadSessionContext(sessionId);
-    conversationHistory = anonCtx.conversationHistory;
-    rawFullHistory = anonCtx.fullHistory?.length ? anonCtx.fullHistory : anonCtx.conversationHistory;
-    memoryContext = anonCtx.userMemoryBlock || undefined;
-  }
+    if (userId && agentMemoryIsolated && !sharedRestricted) {
+      const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
+      if (!trivialAck && assistantKnowledge.length > 0 && args.assistant) {
+        try {
+          sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
+          const docP = ragGhostOpt
+            ? retrieveDocumentChunks(retrievalQuery, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope', ragGhostOpt)
+            : retrieveDocumentChunks(retrievalQuery, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
+          const chunks = await raceBounded(docP, recallTimeoutMs, [] as RetrievedChunk[]);
+          return { ...empty, branch: 'isolated_agent', retrievedSources: chunks };
+        } catch (err: any) {
+          logger.warn('Pipeline isolated-agent knowledge RAG failed:', err.message);
+        }
+      }
+      return { ...empty, branch: 'isolated_agent' };
+    }
+    if (userId && !ownerMemoryRestricted) {
+      const supervisorChat = !!(args.isSupervisorChat && chatId);
+      const plainChatLearnings = !!(chatId && !supervisorChat && !trivialAck && !chatGhostMode);
+      const fleetLearningsPromise = supervisorChat && !chatGhostMode
+        ? retrieveSupervisorLearnings({
+            userId, chatId: chatId!, message: retrievalQuery,
+            timeoutMs: recallTimeoutMs,
+            machine: !!args.machineWake,
+          }).catch(() => [] as MemBlendedHit[])
+        : plainChatLearnings
+          ? retrieveSupervisorLearnings({
+              userId, chatId: chatId!, message: retrievalQuery,
+              timeoutMs: recallTimeoutMs,
+              machine: !!args.machineWake,
+              purpose: 'plain_chat_learnings',
+              excludeUserSpace: true,
+            }).catch(() => [] as MemBlendedHit[])
+          : Promise.resolve([] as MemBlendedHit[]);
+      const globalRagPromise = (async (): Promise<{ chunks: RetrievedChunk[]; globalRagBlock: string }> => {
+        if (trivialAck) return { chunks: [], globalRagBlock: '' };
+        try {
+          const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
+          const docCount = assistantKnowledge.length > 0 ? 0 : await prisma.projectDocument.count({
+            where: { userId, status: 'ready', projectId: { not: null } },
+          });
+          if (assistantKnowledge.length > 0 && args.assistant) {
+            sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
+            const chunks = ragGhostOpt
+              ? await retrieveDocumentChunks(retrievalQuery, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope', ragGhostOpt)
+              : await retrieveDocumentChunks(retrievalQuery, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
+            const block = chunks.length > 0
+              ? buildContextBlock(args.assistant.name, null, chunks).replace(/^═══ PROJECT: /, '═══ ASSISTANT KNOWLEDGE: ')
+              : '';
+            return { chunks, globalRagBlock: block };
+          }
+          if (docCount > 0) {
+            sendEvent('progress', { message: 'Searching your knowledge base...', stage: 'rag' });
+            const chunks = ragGhostOpt
+              ? await retrieveGlobalChunks(retrievalQuery, userId, 5, 'dashscope', ragGhostOpt)
+              : await retrieveGlobalChunks(retrievalQuery, userId, 5, 'dashscope');
+            const block = chunks.length > 0
+              ? buildCrossProjectBlock(chunks, 'RELEVANT CONTEXT FROM YOUR PROJECTS')
+              : '';
+            if (chunks.length > 0) {
+              logger.info(`Pipeline global RAG (no-project chat): ${chunks.length} chunk(s) across owned projects`);
+            }
+            return { chunks, globalRagBlock: block };
+          }
+        } catch (err: any) {
+          logger.warn('Pipeline global RAG failed:', err.message);
+        }
+        return { chunks: [], globalRagBlock: '' };
+      })();
+      const [globalRes, fleetHits] = await Promise.all([
+        raceBounded(globalRagPromise, recallTimeoutMs, { chunks: [] as RetrievedChunk[], globalRagBlock: '' }),
+        fleetLearningsPromise,
+      ]);
+      const fleetLearningsBlock = buildFleetLearningsBlock(fleetHits, { plainChat: plainChatLearnings });
+      if (fleetLearningsBlock && chatId) {
+        logger.info(`Pipeline fleet learnings: ${fleetHits.length} hit(s) for ${supervisorChat ? 'supervisor' : 'plain'} chat ${chatId.slice(0, 8)} (sources: ${[...new Set(fleetHits.map((h) => h.source))].join(',')})`);
+      }
+      return {
+        ...empty,
+        branch: 'global',
+        retrievedSources: globalRes.chunks,
+        learningHits: fleetHits,
+        globalRagBlock: globalRes.globalRagBlock,
+        fleetLearningsBlock,
+      };
+    }
+    return empty;
+  })();
 
-  // Ticket 4afa97c4 — the in-conversation chip directive, derived from the
-  // RAW full history THIS build already loaded (zero extra queries; review
-  // F2: the model-trimmed conversationHistory can drop to the last 10 rows,
-  // which loses an ask after a handful of ordinary exchanges — the raw
-  // history keeps HISTORY_FETCH_LIMIT=80 rows ≈ the shared 40-user-turn
-  // bound) plus the message being answered on a HUMAN turn (a machine
-  // wake's prompt is not the user's words, even when it quotes them — a
-  // supervisor steer relaying this very ticket's text must not flip the
-  // chat's chip state). Only the chat's own USER turns are read; guests (no
-  // chat row) keep the 110e5fee posture — chips on, no in-band opt-out.
-  // Runs BEFORE the shared-turn attribution prefixes user turns with author
-  // The memory block also carries the owner's timezone (a setting, not shared
-  // content) — the clock below reads it even on a participant's or isolated agent's turn.
+  const [
+    enrichedOutcome,
+    ragOutcome,
+    staticUnifiedBridgeBlock,
+    staticMemoryTocBlock,
+    volatileGraphBlock,
+    supervisorJournalBlock,
+    supervisorStateRecall,
+    fleetNoticeResolved,
+    integrationStatusBlock,
+    fallbackNote,
+    resolvedUiLocale,
+    chatUploads,
+    notesBlockResolved,
+  ] = await Promise.all([
+    enrichedLegPromise,
+    ragLearningsLegPromise,
+    unifiedBridgePromise,
+    memoryTocPromise,
+    graphRecallPromise,
+    supervisorJournalPromise,
+    supervisorRecallPromise,
+    fleetNoticePromise,
+    integrationStatusPromise,
+    fallbackNotePromise,
+    uiLocalePromise,
+    chatUploadsPromise,
+    attachedNotesPromise,
+  ]);
+
+  let { conversationHistory, rawFullHistory, memoryContext, langGraphProjectStateBlock } = enrichedOutcome;
+  const { enrichedTopicShifted } = enrichedOutcome;
+
+  const inChatChipDirective = chatRowRead
+    ? followUpsDirectiveFromTranscript(rawFullHistory.length ? rawFullHistory : conversationHistory, {
+        newestUserText: !args.machineWake && typeof args.message === 'string' ? args.message : null,
+      })
+    : null;
+  const followUpsEffectiveSuppressed = inChatChipDirective
+    ? resolveFollowUpsSuppression({
+        instructions: chatSystemPrompt,
+        chatEnabled: chatFollowUpsEnabled,
+        accountDefaultEnabled: userFollowUpsDefaultEnabled,
+        inChatDirective: inChatChipDirective,
+      })
+    : followUpsSuppressed;
+
   const memoryForClock = memoryContext;
-  // CHAT-14 / SUP-2 / P0-7:
-  //   - sharedRestricted / agentMemoryIsolated: drop BOTH owner memory AND owner project state.
-  //   - multiMemberProjectIsolated: keep shared project state, drop sender's personal memory.
   if (ownerMemoryRestricted) {
     memoryContext = undefined;
     langGraphProjectStateBlock = '';
   } else if (multiMemberProjectIsolated) {
     memoryContext = undefined;
   }
-  // CHAT-14: every turn of a shared chat sees who wrote each user message.
   if (args.sharedTurn && chatId && (conversationHistory.length || rawFullHistory.length)) {
     const authorRows = await loadHistoryAuthors(chatId);
     const nameOf = await historyNameResolver(args.sharedTurn, authorRows);
@@ -1184,11 +1608,8 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     if (rawFullHistory.length) rawFullHistory = attributeSharedHistory(rawFullHistory, authorRows, nameOf);
   }
 
-  // 1c. RAG context injection for project chats
-  let retrievedSources: RetrievedChunk[] = [];
+  const retrievedSources: RetrievedChunk[] = ragOutcome.retrievedSources;
   let systemContext = memoryContext;
-  // Memory/Context Phase 1: parallel tracking of cache-stable vs per-turn volatile blocks
-  // so chat-agent.service keeps the static system prompt KV-cached across turns.
   let staticProjectStandingBlock = '';
   let volatileRagLearningsBlock = '';
   let volatileUserMemoryBlock = memoryContext || '';
@@ -1200,84 +1621,36 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   let staticSharedBlock = '';
   let volatileFollowUpBlock = '';
 
-  // CHAT-14 / SUP-2: neither owner knowledge arm runs on a participant's turn or an
-  // isolated named-agent run (`readsUserMemory: false`). An isolated agent WITH its own
-  // attached `knowledgeDocumentIds` is handled in the assistant-knowledge branch below.
-  if (userId && chatId && projectId && projectName && !ownerMemoryRestricted) {
-    // Wave 3 (P2-6): hoist folder/chat standing instructions BEFORE the RAG try/catch
-    // so a transient RAG/embedding/DB failure NEVER drops the user's project system prompt.
+  const userMemoryFormatted = memoryContext
+    ? `═══ USER MEMORY (background — use ONLY if directly relevant) ═══\nCAUTION: loose facts saved across past sessions — possibly stale, partial, or about a DIFFERENT company/venture/person than the current message. NEVER assert who an unnamed person is (or attach a name from these facts to someone the user mentions) unless the user's own words establish it — if identity matters and the message doesn't name them, ASK instead of guessing. NEVER infer ownership, employment, or affiliation from a past question, and ALWAYS let the user's live words override stored memory silently.\n${memoryContext}\n═══════════════════`
+    : '';
+
+  if (ragOutcome.branch === 'project' && projectId && projectName) {
     staticProjectStandingBlock = projectSystemPrompt
       ? buildContextBlock(projectName, projectSystemPrompt, [], undefined)
       : '';
     if (trivialAck) {
-      // Trivial ack fast-path: skip DashScope embed+rerank legs, keep folder instructions intact.
       const ragBlock = buildContextBlock(projectName, projectSystemPrompt, [], undefined);
       staticProjectStandingBlock = ragBlock;
       const projectContextParts: string[] = [ragBlock];
       if (langGraphProjectStateBlock) projectContextParts.push(langGraphProjectStateBlock);
       const combinedProjectContext = projectContextParts.filter(Boolean).join('\n\n');
-      volatileUserMemoryBlock = memoryContext
-        ? `═══ USER MEMORY (background — use ONLY if directly relevant) ═══\nCAUTION: loose facts saved across past sessions — possibly stale, partial, or about a DIFFERENT company/venture/person than the current message. NEVER assert who an unnamed person is (or attach a name from these facts to someone the user mentions) unless the user's own words establish it — if identity matters and the message doesn't name them, ASK instead of guessing. NEVER infer ownership, employment, or affiliation from a past question, and ALWAYS let the user's live words override stored memory silently.\n${memoryContext}\n═══════════════════`
-        : '';
-      systemContext = memoryContext
-        ? `${combinedProjectContext}\n\n${volatileUserMemoryBlock}`
-        : combinedProjectContext;
+      volatileUserMemoryBlock = userMemoryFormatted;
+      systemContext = memoryContext ? `${combinedProjectContext}\n\n${volatileUserMemoryBlock}` : combinedProjectContext;
       logger.debug(`Pipeline RAG/learnings skipped on trivial ack turn for project ${projectId}`);
-    } else try {
-      const resolvedScope = await (projectScopePromise ?? resolveProjectRetrievalScope(projectId, userId));
-      const { ragScopeIds } = resolvedScope;
-      const blendUserId = multiMemberProjectIsolated ? undefined : resolvedScope.blendUserId;
-      const learningsPromise = earlyLearnings ?? retrieveProjectLearnings({
-        userId, projectId, ragScopeIds, blendUserId, message: retrievalMessage, machine: !!args.machineWake,
-        ...(projectMemoryIsolated ? { isolated: true } : {}),
-        ...(args.machineWake ? { timeoutMs: MACHINE_WAKE_CONTEXT_TIMEOUT_MS } : {}),
-      });
-      // CHAT-11: an assistant WITH knowledge scopes document retrieval to that
-      // knowledge (owner-owned, ready) instead of the folder / blended arms.
-      const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
-      if (assistantKnowledge.length > 0 && args.assistant) {
-        sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
-        retrievedSources = await retrieveDocumentChunks(retrievalMessage, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
-        logger.info(`Pipeline RAG: ${retrievedSources.length} chunk(s) from assistant knowledge (${assistantKnowledge.length} document(s), scoped)`);
-      } else if (projectMemoryIsolated) {
-        // User Space isolation (P0-3): never run `retrieveChunks` on the hidden User Space
-        // project itself (which pools unrelated ungrouped uploads). When cross-project memory
-        // is enabled (`blendUserId`), search only real non-isolated owned projects via the
-        // calibrated `retrieveGlobalChunks` path.
-        if (blendUserId) {
-          const globalDocCount = await prisma.projectDocument.count({
-            where: { userId: blendUserId, status: 'ready', projectId: { not: projectId } },
-          });
-          if (globalDocCount > 0) {
-            sendEvent('progress', { message: 'Searching your knowledge base...', stage: 'rag' });
-            retrievedSources = await retrieveGlobalChunks(retrievalMessage, blendUserId, 5, 'dashscope');
-            logger.info(`Pipeline global RAG (isolated User Space chat): ${retrievedSources.length} chunk(s) across real owned projects`);
-          }
-        }
-      } else {
-        const docCount = await prisma.projectDocument.count({
-          where: {
-            status: 'ready',
-            OR: [{ projectId: { in: ragScopeIds } }, ...(blendUserId ? [{ userId: blendUserId, projectId: { not: null } }] : [])],
-          },
-        });
-        if (docCount > 0) {
-          sendEvent('progress', { message: 'Searching project knowledge...', stage: 'rag' });
-          // RAG is open-source-only — always DashScope text-embedding-v4 (both model sets).
-          const ragEmbeddingProvider: EmbeddingProvider = 'dashscope';
-          retrievedSources = await retrieveChunks(retrievalMessage, projectId, 5, ragEmbeddingProvider, ragScopeIds.slice(0, -1), blendUserId);
-          logger.info(`Pipeline RAG: ${retrievedSources.length} chunks for project ${projectId} (scope: ${ragScopeIds.length} folder(s)${blendUserId ? ' + owned-project blend' : ', ISOLATED (crossProjectMemory off)'}, embeddings: ${ragEmbeddingProvider})`);
-        }
+    } else if (ragOutcome.failed) {
+      const fallbackProjectParts: string[] = [];
+      if (staticProjectStandingBlock) fallbackProjectParts.push(staticProjectStandingBlock);
+      if (langGraphProjectStateBlock) fallbackProjectParts.push(langGraphProjectStateBlock);
+      if (fallbackProjectParts.length > 0) {
+        const combinedFallback = fallbackProjectParts.join('\n\n');
+        volatileUserMemoryBlock = userMemoryFormatted;
+        systemContext = memoryContext ? `${combinedFallback}\n\n${volatileUserMemoryBlock}` : combinedFallback;
       }
-
-      // '[PROJECT LEARNINGS & DECISIONS]' sub-block — appended INSIDE the
-      // project knowledge block (buildContextBlock's trailing free-text slot,
-      // before the closing rule) only when non-empty; `undefined` keeps the
-      // block byte-identical to the pre-2026-09-14 output otherwise.
-      const learningHits = await learningsPromise;
-      const learningsSubBlock = buildProjectLearningsSubBlock(learningHits, [projectId, ...ragScopeIds]);
+    } else {
+      const learningsSubBlock = buildProjectLearningsSubBlock(ragOutcome.learningHits, [projectId, ...ragOutcome.ragScopeIds]);
       if (learningsSubBlock) {
-        logger.info(`Pipeline project learnings: ${learningHits.length} hit(s) for project ${projectId} (sources: ${[...new Set(learningHits.map((h) => h.source))].join(',')}${blendUserId ? ' + owned-project blend' : ''})`);
+        logger.info(`Pipeline project learnings: ${ragOutcome.learningHits.length} hit(s) for project ${projectId} (sources: ${[...new Set(ragOutcome.learningHits.map((h) => h.source))].join(',')}${ragOutcome.blendUserId ? ' + owned-project blend' : ''})`);
       }
       const ragBlock = buildContextBlock(projectName, projectSystemPrompt, retrievedSources, learningsSubBlock || undefined);
       staticProjectStandingBlock = projectSystemPrompt ? buildContextBlock(projectName, projectSystemPrompt, [], undefined) : '';
@@ -1287,190 +1660,35 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       const projectContextParts: string[] = [ragBlock];
       if (langGraphProjectStateBlock) projectContextParts.push(langGraphProjectStateBlock);
       const combinedProjectContext = projectContextParts.filter(Boolean).join('\n\n');
-
-      volatileUserMemoryBlock = memoryContext
-        ? `═══ USER MEMORY (background — use ONLY if directly relevant) ═══\nCAUTION: loose facts saved across past sessions — possibly stale, partial, or about a DIFFERENT company/venture/person than the current message. NEVER assert who an unnamed person is (or attach a name from these facts to someone the user mentions) unless the user's own words establish it — if identity matters and the message doesn't name them, ASK instead of guessing. NEVER infer ownership, employment, or affiliation from a past question, and ALWAYS let the user's live words override stored memory silently.\n${memoryContext}\n═══════════════════`
-        : '';
-      systemContext = memoryContext
-        ? `${combinedProjectContext}\n\n${volatileUserMemoryBlock}`
-        : combinedProjectContext;
-    } catch (err: any) {
-      logger.warn('Pipeline RAG failed:', err.message);
-      const fallbackProjectParts: string[] = [];
-      if (staticProjectStandingBlock) fallbackProjectParts.push(staticProjectStandingBlock);
-      if (langGraphProjectStateBlock) fallbackProjectParts.push(langGraphProjectStateBlock);
-      if (fallbackProjectParts.length > 0) {
-        const combinedFallback = fallbackProjectParts.join('\n\n');
-        volatileUserMemoryBlock = memoryContext
-          ? `═══ USER MEMORY (background — use ONLY if directly relevant) ═══\nCAUTION: loose facts saved across past sessions — possibly stale, partial, or about a DIFFERENT company/venture/person than the current message. NEVER assert who an unnamed person is (or attach a name from these facts to someone the user mentions) unless the user's own words establish it — if identity matters and the message doesn't name them, ASK instead of guessing. NEVER infer ownership, employment, or affiliation from a past question, and ALWAYS let the user's live words override stored memory silently.\n${memoryContext}\n═══════════════════`
-          : '';
-        systemContext = memoryContext
-          ? `${combinedFallback}\n\n${volatileUserMemoryBlock}`
-          : combinedFallback;
-      }
+      volatileUserMemoryBlock = userMemoryFormatted;
+      systemContext = memoryContext ? `${combinedProjectContext}\n\n${volatileUserMemoryBlock}` : combinedProjectContext;
     }
-  } else if (userId && agentMemoryIsolated && !sharedRestricted) {
-    // SUP-2 (P0-1): an isolated named agent (`readsUserMemory: false`) NEVER reads
-    // the owner's global project KBs or learnings, but STILL reads its OWN explicitly
-    // attached `knowledgeDocumentIds` when configured.
-    const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
-    if (!trivialAck && assistantKnowledge.length > 0 && args.assistant) {
-      try {
-        sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
-        retrievedSources = await retrieveDocumentChunks(retrievalMessage, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
-        if (retrievedSources.length > 0) {
-          const agentKnowledgeBlock = buildContextBlock(args.assistant.name, null, retrievedSources)
-            .replace(/^═══ PROJECT: /, '═══ ASSISTANT KNOWLEDGE: ');
-          volatileRagLearningsBlock = agentKnowledgeBlock;
-          systemContext = systemContext ? `${agentKnowledgeBlock}\n\n${systemContext}` : agentKnowledgeBlock;
-        }
-      } catch (err: any) {
-        logger.warn('Pipeline isolated-agent knowledge RAG failed:', err.message);
-      }
-    }
-  } else if (userId && !ownerMemoryRestricted) {
-    // Account-wide RAG for a chat with NO project (blended-RAG bonus, owner
-    // decision 2026-08-13): the user's knowledge base follows them into plain
-    // sidebar chats — retrieval covers every project THEY OWN, each chunk
-    // labeled with its source project. Never another user's docs and never
-    // member-shared projects (those stay in-project); anonymous sessions and
-    // Digby Kids are untouched (kids never reach this pipeline).
-    const supervisorChat = !!(args.isSupervisorChat && chatId);
-    const plainChatLearnings = !!(chatId && !supervisorChat && !trivialAck);
-    const fleetLearningsPromise = supervisorChat
-      ? retrieveSupervisorLearnings({
-          userId, chatId: chatId!, message: retrievalMessage,
-          ...(args.machineWake ? { timeoutMs: MACHINE_WAKE_CONTEXT_TIMEOUT_MS } : {}),
-          machine: !!args.machineWake,
-        }).catch(() => [] as MemBlendedHit[])
-      : plainChatLearnings
-        ? retrieveSupervisorLearnings({
-            userId, chatId: chatId!, message: retrievalMessage,
-            ...(args.machineWake ? { timeoutMs: MACHINE_WAKE_CONTEXT_TIMEOUT_MS } : {}),
-            machine: !!args.machineWake,
-            purpose: 'plain_chat_learnings',
-            excludeUserSpace: true,
-          }).catch(() => [] as MemBlendedHit[])
-        : null;
-    let globalRagBlock = '';
-    if (!trivialAck) try {
-      // CHAT-11: an assistant WITH knowledge scopes retrieval to that knowledge.
-      const assistantKnowledge = args.assistant?.knowledgeDocumentIds ?? [];
-      const docCount = assistantKnowledge.length > 0 ? 0 : await prisma.projectDocument.count({
-        where: { userId, status: 'ready', projectId: { not: null } },
-      });
-      if (assistantKnowledge.length > 0 && args.assistant) {
-        sendEvent('progress', { message: `Searching ${args.assistant.name}'s knowledge...`, stage: 'rag' });
-        retrievedSources = await retrieveDocumentChunks(retrievalMessage, assistantKnowledge, args.assistant.ownerId, 5, 'dashscope');
-        if (retrievedSources.length > 0) {
-          globalRagBlock = buildContextBlock(args.assistant.name, null, retrievedSources).replace(/^═══ PROJECT: /, '═══ ASSISTANT KNOWLEDGE: ');
-        }
-      } else if (docCount > 0) {
-        sendEvent('progress', { message: 'Searching your knowledge base...', stage: 'rag' });
-        // retrievalMessage, NOT the raw message (ticket a6ba3fda): every other
-        // retrieval leg embeds the pre-preamble text; this leg was the lone
-        // holdout embedding the composed 13–22k-char machine-wake text.
-        retrievedSources = await retrieveGlobalChunks(retrievalMessage, userId, 5, 'dashscope');
-        if (retrievedSources.length > 0) {
-          globalRagBlock = buildCrossProjectBlock(retrievedSources, 'RELEVANT CONTEXT FROM YOUR PROJECTS');
-          logger.info(`Pipeline global RAG (no-project chat): ${retrievedSources.length} chunk(s) across owned projects`);
-        }
-      }
-    } catch (err: any) {
-      logger.warn('Pipeline global RAG failed:', err.message);
-    }
-    // Fleet-learnings block (ticket a6ba3fda): awaited AFTER the doc-RAG leg so
-    // the two retrieval legs overlap; a soft deadline or store failure yields
-    // '' and the chat context builds exactly as before. Plain chats render the
-    // same hits under the PROJECT header (parity 2026-11-15).
-    let fleetLearningsBlock = '';
-    if (fleetLearningsPromise) {
-      try {
-        const fleetHits = await fleetLearningsPromise;
-        fleetLearningsBlock = buildFleetLearningsBlock(fleetHits, { plainChat: plainChatLearnings });
-        if (fleetLearningsBlock) {
-          logger.info(`Pipeline fleet learnings: ${fleetHits.length} hit(s) for ${supervisorChat ? 'supervisor' : 'plain'} chat ${chatId!.slice(0, 8)} (sources: ${[...new Set(fleetHits.map((h) => h.source))].join(',')})`);
-        }
-      } catch { /* never blocks the turn */ }
-    }
-    volatileRagLearningsBlock = [globalRagBlock, fleetLearningsBlock].filter(Boolean).join('\n\n');
-    const globalParts = [globalRagBlock, fleetLearningsBlock, langGraphProjectStateBlock].filter(Boolean);
+  } else if (ragOutcome.branch === 'isolated_agent' && args.assistant && retrievedSources.length > 0) {
+    const agentKnowledgeBlock = buildContextBlock(args.assistant.name, null, retrievedSources)
+      .replace(/^═══ PROJECT: /, '═══ ASSISTANT KNOWLEDGE: ');
+    volatileRagLearningsBlock = agentKnowledgeBlock;
+    systemContext = systemContext ? `${agentKnowledgeBlock}\n\n${systemContext}` : agentKnowledgeBlock;
+  } else if (ragOutcome.branch === 'global') {
+    volatileRagLearningsBlock = [ragOutcome.globalRagBlock, ragOutcome.fleetLearningsBlock].filter(Boolean).join('\n\n');
+    const globalParts = [ragOutcome.globalRagBlock, ragOutcome.fleetLearningsBlock, langGraphProjectStateBlock].filter(Boolean);
     if (globalParts.length) {
       const combinedGlobalContext = globalParts.join('\n\n');
-      volatileUserMemoryBlock = memoryContext
-        ? `═══ USER MEMORY (background — use ONLY if directly relevant) ═══\nCAUTION: loose facts saved across past sessions — possibly stale, partial, or about a DIFFERENT company/venture/person than the current message. NEVER assert who an unnamed person is (or attach a name from these facts to someone the user mentions) unless the user's own words establish it — if identity matters and the message doesn't name them, ASK instead of guessing. NEVER infer ownership, employment, or affiliation from a past question, and ALWAYS let the user's live words override stored memory silently.\n${memoryContext}\n═══════════════════`
-        : '';
-      systemContext = memoryContext
-        ? `${combinedGlobalContext}\n\n${volatileUserMemoryBlock}`
-        : combinedGlobalContext;
+      volatileUserMemoryBlock = userMemoryFormatted;
+      systemContext = memoryContext ? `${combinedGlobalContext}\n\n${volatileUserMemoryBlock}` : combinedGlobalContext;
     }
   } else if (langGraphProjectStateBlock) {
-    systemContext = memoryContext
-      ? `${langGraphProjectStateBlock}\n\n═══ USER MEMORY (background — use ONLY if directly relevant) ═══\nCAUTION: loose facts saved across past sessions — possibly stale, partial, or about a DIFFERENT company/venture/person than the current message. NEVER assert who an unnamed person is (or attach a name from these facts to someone the user mentions) unless the user's own words establish it — if identity matters and the message doesn't name them, ASK instead of guessing. NEVER infer ownership, employment, or affiliation from a past question, and ALWAYS let the user's live words override stored memory silently.\n${memoryContext}\n═══════════════════`
-      : langGraphProjectStateBlock;
+    systemContext = memoryContext ? `${langGraphProjectStateBlock}\n\n${userMemoryFormatted}` : langGraphProjectStateBlock;
   }
 
-  // ── Supervisor run journal — READ side (ticket 9993f30c, 2026-10-18) ──────
-  // A supervisor chat's own journal (written per turn by the chat-agent
-  // finalize) injected into supervisor turns — the last 10 entries under
-  // SUPERVISOR_JOURNAL_BLOCK_CAP — so the supervisor READS what its earlier
-  // turns did (and the receipt ids that back them) instead of recalling it
-  // from a compacted transcript. Placed AFTER the project/no-project branch
-  // chain so it covers BOTH supervisor shapes (project supervisor with a
-  // projectId, and the projectless Fleet Supervisor).
-  // MACHINE wakes are EXCLUDED here (review M1, 88d85d8e): a machine wake
-  // already carries the block composed into its persisted wake message by
-  // startDetachedChatRun's supervisorStateBlock — injecting here too would
-  // double the block (2 × 4000 chars) and double the DB read on the hottest
-  // lane (the laneBoardSystemBlock !machineWake precedent at the owner-turn
-  // seam). This seam serves HUMAN/owner-typed turns and every context
-  // rebuild that is not a machine wake.
-  // Dynamic import + fail-open: a failed read leaves the context exactly as
-  // before; kill switch SUPERVISOR_RUN_JOURNAL_DISABLED=1.
-  if (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1') {
-    try {
-      const journalMod: any = await import('../coding/run-journal.service').catch(() => null);
-      if (typeof journalMod?.buildSupervisorJournalBlock === 'function') {
-        const supervisorJournalBlock = await journalMod.buildSupervisorJournalBlock(chatId).catch(() => '');
-        if (supervisorJournalBlock) {
-          volatileSupervisorJournalBlock = supervisorJournalBlock;
-          systemContext = systemContext
-            ? `${supervisorJournalBlock}\n\n${systemContext}`
-            : supervisorJournalBlock;
-        }
-      }
-    } catch { /* the journal block is best-effort — never blocks the turn */ }
+  if (supervisorJournalBlock) {
+    volatileSupervisorJournalBlock = supervisorJournalBlock;
+    systemContext = systemContext ? `${supervisorJournalBlock}\n\n${systemContext}` : supervisorJournalBlock;
+  }
+  if (supervisorStateRecall) {
+    volatileSupervisorRecallBlock = supervisorStateRecall;
+    systemContext = systemContext ? `${supervisorStateRecall}\n\n${systemContext}` : supervisorStateRecall;
   }
 
-  // Ticket 2b8508cb — [SUPERVISOR STATE (retrieved)] for HUMAN/owner-typed
-  // supervisor turns (and every non-machine context rebuild): the same
-  // semantic recall over the embedded doc rows (source `supervisor_state`)
-  // the machine-wake compose path gets, keyed to THIS turn's message.
-  // Covers BOTH supervisor shapes (project supervisor + projectless Fleet
-  // Supervisor) exactly like the journal block above. A failed read leaves
-  // the context exactly as before; kill switch SUPERVISOR_STATE_RECALL_DISABLED=1.
-  if (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_STATE_RECALL_DISABLED !== '1') {
-    try {
-      const memMod: any = await import('../platform/supervisor-state-memory').catch(() => null);
-      if (typeof memMod?.buildSupervisorStateRecallBlock === 'function') {
-        const supervisorStateRecall = await memMod.buildSupervisorStateRecallBlock(chatId, retrievalMessage, 5).catch(() => '');
-        if (supervisorStateRecall) {
-          volatileSupervisorRecallBlock = supervisorStateRecall;
-          systemContext = systemContext
-            ? `${supervisorStateRecall}\n\n${systemContext}`
-            : supervisorStateRecall;
-        }
-      }
-    } catch { /* the recall block is best-effort — never blocks the turn */ }
-  }
-
-  // Owner-turn live release freshness (2026-12-02 audit): tickets stay
-  // `in_progress` / `awaiting_verification` even after their PRs merge into a
-  // single batch train, so an owner status ask answered solely from
-  // list_feedback / goal_list before checking get_fleet_telemetry('deploy')
-  // reports already-merged fixes as "in progress" or "N fixes waiting to go
-  // live" without mentioning the active batch train. Human supervisor turns
-  // only (0 tokens on machine wakes).
   let volatileSupervisorOwnerFreshnessBlock = '';
   if (args.isSupervisorChat && !args.machineWake && chatId) {
     volatileSupervisorOwnerFreshnessBlock = SUPERVISOR_OWNER_TURN_FRESHNESS_BLOCK;
@@ -1479,15 +1697,6 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       : SUPERVISOR_OWNER_TURN_FRESHNESS_BLOCK;
   }
 
-  // Per-chat custom instructions for a chat with NO project (project chats get
-  // theirs merged after the folder chain inside buildContextBlock's
-  // [Custom Instructions] — a project-less chat would otherwise drop it).
-  // CHAT-11: an assistant's block leads, the user's own instructions follow
-  // (and win); without an assistant this is the pre-CHAT-11 block exactly.
-  // CHAT-14: a participant's turn in a project chat skipped the project block
-  // above (where the chain → assistant → chat merge lives), so it keeps the
-  // chat's own instructions — and the chat's assistant block — here, never the
-  // folder chain's.
   const standingBlock = (!projectId || ownerMemoryRestricted)
     ? composeChatStandingInstructions({ assistantBlock: args.assistant ? renderAssistantInstructionsBlock(args.assistant) : null, chatInstructions: chatSystemPrompt })
     : null;
@@ -1495,16 +1704,11 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     systemContext = systemContext ? `${systemContext}\n\n${standingBlock}` : standingBlock;
   }
 
-  // 1d. Inject datetime — extract user's timezone from memory context for accurate
-  // "today"/"tomorrow" calculations (fixes wrong-day bug for calendar events).
   let userTimezone: string | undefined;
   if (memoryForClock) {
     const tzMatch = memoryForClock.match(/[-\s]timezone:\s*([^\n]+)/i);
     if (tzMatch) userTimezone = tzMatch[1].trim();
   }
-  // Dual-clock rendering rule rides along whenever the tz is known (63698528).
-  // The tz comes from a memory-text regex, so validate before NAMING it in the
-  // rule (buildDateTimeBlock already skips the local block for garbage zones).
   let validTz: string | undefined = userTimezone;
   if (validTz) {
     try { new Intl.DateTimeFormat('en-US', { timeZone: validTz }); } catch { validTz = undefined; }
@@ -1512,153 +1716,52 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const dateTimeBlock = buildDateTimeBlock(userTimezone, validTz ? dualTimestampRule(validTz) : undefined);
   systemContext = systemContext ? `${dateTimeBlock}\n\n${systemContext}` : dateTimeBlock;
 
-  // 1d-bis. The owner's FLEET NOTICE (platform/fleet-notice.ts): one owner-written
-  // block every agent of this user reads — plain chats, project supervisors and
-  // the Fleet Supervisor all build their context here. Cached 60 s, never throws.
-  if (userId && !personalMemoryIsolated) {
-    const fleetNotice = await fleetNoticeBlockFor(userId).catch(() => '');
-    if (fleetNotice) {
-      staticFleetNoticeBlock = fleetNotice;
-      systemContext = `${fleetNotice}\n\n${systemContext}`;
-    }
+  if (fleetNoticeResolved) {
+    staticFleetNoticeBlock = fleetNoticeResolved;
+    systemContext = `${fleetNoticeResolved}\n\n${systemContext}`;
   }
 
-  // 1e. Inject additional context (e.g. Google Workspace data pre-fetched by controller)
-  // CHAT-14 / SUP-2 / P0-7: never on a participant's turn, isolated agent turn, or
-  // multi-member shared project chat — it is the owner's/sender's private connected-app data.
   if (args.additionalContext && !personalMemoryIsolated) {
     systemContext = `${systemContext}\n\n${args.additionalContext}`;
   }
 
-  // 1e-bis. This chat's uploads (ticket 6e15a4c8): auto-inject the compact
-  // file list so answers PROACTIVELY include the media/files the user shared
-  // in this chat — previously the agent only embedded an upload if it
-  // spontaneously called list_files. Metadata only (names + owner-auth'd
-  // serve URLs); bytes never re-enter context. The renderer promotes the
-  // URLs to inline images / download cards. L2's checker embeds
-  // ctx.systemContext too, so the same list reaches the ensemble.
-  if (chatId && userId) {
-    try {
-      const chatUploads = await prisma.chatFile.findMany({
-        where: { chatId },
-        orderBy: { createdAt: 'desc' },
-        take: 12,
-        select: { id: true, filename: true, mimeType: true, sizeBytes: true },
-      });
-      const uploadsBlock = buildChatUploadsBlock(chatUploads);
-      if (uploadsBlock) {
-        staticUploadsBlock = uploadsBlock;
-        systemContext = `${systemContext}\n\n${uploadsBlock}`;
-      }
-    } catch (err: any) {
-      logger.warn('Pipeline chat-uploads block failed:', err.message);
+  if (chatUploads.length > 0) {
+    const uploadsBlock = buildChatUploadsBlock(chatUploads);
+    if (uploadsBlock) {
+      staticUploadsBlock = uploadsBlock;
+      systemContext = `${systemContext}\n\n${uploadsBlock}`;
     }
   }
 
-  // 1e-ter. CHAT-15 (public 567ee30): the notes the user attached to this chat ride
-  // every turn — bounded (per note and in total, with a truncation marker) and
-  // framed as the user's own reference material, never as instructions. Read by
-  // the RUN's user (an attachment is personal — notes.service.ts), so a project
-  // member's turn never carries the owner's notes. Ghost chats read theirs too.
-  // The loader never throws ('' on any failure; NOTES_DISABLED=1 ⇒ no read).
-  // CHAT-14 / SUP-2: owner notes stay out on participant turns and isolated agent runs.
-  if (chatId && userId && !ownerMemoryRestricted) {
-    const notesBlock = await attachedNotesBlockFor(chatId, userId);
-    if (notesBlock) {
-      staticNotesBlock = notesBlock;
-      systemContext = `${systemContext}\n\n${notesBlock}`;
-    }
+  if (notesBlockResolved) {
+    staticNotesBlock = notesBlockResolved;
+    systemContext = `${systemContext}\n\n${notesBlockResolved}`;
   }
 
-  // 1e-quater. CHAT-14: who is in this shared conversation, who wrote this turn,
-  // and the untrusted-framing rules (shared-chats/shared-turn.ts).
   if (args.sharedTurn) {
     staticSharedBlock = renderSharedConversationBlock(args.sharedTurn);
     systemContext = `${systemContext}\n\n${staticSharedBlock}`;
   }
 
-  // 1f. Inject shared AI rules into ALL initial model queries.
-  // These rules go at the END of systemContext so they're the most proximate instruction
-  // to the model when it generates its initial response (before synthesis).
-  // Fix: severity-2 bug where all 3 initial models agreed on wrong model-version claims
-  // and the synthesizer couldn't correct consensus. Now ALL models get the rule upfront.
-  // 1f-pre. SEC-8 reply language: a user whose UI is in Canadian French gets
-  // French answers unless they write in another language. One line, fr-CA
-  // only; English and "never chosen" add nothing (chat-agent/reply-language.ts).
-  // fcaafbe9: key the decision on the HUMAN ask when the round is a continuation
-  // (its `message` is the harness machine prompt — see LoadChatContextArgs).
-  const replyLine = replyLanguageLine(await uiLocalePromise, args.replyLanguageMessage ?? message);
+  const replyLine = replyLanguageLine(resolvedUiLocale, args.replyLanguageMessage ?? message);
   if (replyLine) systemContext = `${systemContext}\n\n${replyLine}`;
   systemContext = `${systemContext}\n\n${SHARED_AI_RULES}`;
 
-  // 1g. Inject model context window information so models know their capabilities.
-  // In thinking mode, models should know their context window sizes and output limits
-  // to properly manage response length and avoid unnecessary truncation.
   const modelContextBlock = buildModelContextBlock(args.mode, args.modelSet);
   systemContext = `${systemContext}\n\n${modelContextBlock}`;
 
-  // 1h. Inject Digby platform identity so models know what Digby is and what it can do.
-  // Without this, models hallucinate or give wrong answers when users ask about
-  // Digby's capabilities, integrations, or features. (Fix: "you have workspace integrations for me")
-  // L2 decoupling (todo 3c01f38c): the constant's "at digby.ai" is a claim about
-  // the operator's own instance. localizeIdentityHost rewrites ONLY that host
-  // phrase and returns the block untouched on production / the shipped default,
-  // so the production prompt stays byte-identical (chat-context.test.ts pins the
-  // constant itself, which is why the rewrite happens here, not in the constant).
   systemContext = `${systemContext}\n\n${localizeIdentityHost(DIGBY_PLATFORM_IDENTITY)}`;
-  // 1h'. Self-host setup hardening (2026-10-20): the identity above promises web
-  // search on every question. On a NON-production instance with no search
-  // backend that promise is false — append the honest override so the model
-  // never narrates a search it cannot run (production is never "missing").
   if (webSearchMissingOnInstance()) {
     systemContext = `${systemContext}\n\n${WEB_SEARCH_UNCONFIGURED_IDENTITY_NOTE}`;
   }
 
-  // 1i. Inject dynamic integration status — tells models which integrations THIS user
-  // has connected vs. available. Never injected on participant turns, `readsUserMemory: false`
-  // named-agent runs (telephony/channel/meeting bots), or multi-member shared project chats.
-  const fallbackNoteP = (args.isSupervisorChat || personalMemoryIsolated) ? Promise.resolve('') : connectorFallbackNoteFor(userId).catch(() => '');
-  const integrationStatusBlock = personalMemoryIsolated ? '' : await buildIntegrationStatusBlock(userId);
   if (integrationStatusBlock) {
     systemContext = `${systemContext}\n\n${integrationStatusBlock}`;
   }
-  const fallbackNote = await fallbackNoteP;
   if (fallbackNote) systemContext = `${systemContext}\n\n${fallbackNote}`;
 
-  // 1j. Follow-up reference enrichment — MUST run BEFORE truncation (needs full history).
-  // When the user asks a short follow-up like "what's Teranet?" referencing something
-  // the AI said in its previous response, inject the relevant context from the full
-  // (pre-truncation) assistant message into systemContext so all models understand
-  // what the user is asking about in the conversation's context.
-  // Fix for: "you said teranet for colocation..then i asked whats teranet...makes no sense"
-  //
-  // TWO-PRONGED approach (v187):
-  //   1. Inject context into systemContext (belt) — models see it in system prompt
-  //   2. Update the `message` field itself (suspenders) — models see the context
-  //      directly in the user message they're answering, which is much harder to ignore.
-  //      This also flows to synthesizeNode so the synthesis prompt includes the context.
-  //
-  // Previously only (1) was done, but models often ignored systemContext and answered
-  // "what's Teranet?" from training data (Ontario land registry) instead of the
-  // conversation context (colocation provider). By putting the context inline in the
-  // user message, all 3 models AND the synthesizer see it as part of the question.
-  // 1j-pre. Truncation continuation detection (v265) — BEFORE follow-up reference enrichment.
-  // When user says "your response stopped short", "you got cut off", etc., enrich the message
-  // with the previous (truncated) response so models continue from where it stopped
-  // instead of restarting from scratch and repeating everything.
-  // Wave 3 (P2-5): skip message enrichment on "Dig deeper" escalations — the prompt is the
-  // original question being re-answered at a deeper rung, not a follow-up to the draft below it.
   const truncationEnriched = args.isEscalation ? message : enrichTruncationContinuation(message, conversationHistory);
   const effectiveMessage = truncationEnriched !== message ? truncationEnriched : message;
-
-  // 2026 Regex-Free Follow-Up Hygiene:
-  //   1. Honor the neural topic-shift verdict from `getEnrichedContext` (no duplicate
-  //      regex check) — on a topic switch, never rewrite `queryMessage`.
-  //   2. Retire the brittle mid-2025 implicit opener regex (`^(?:what|how|why...)`)
-  //      on live turns (`skipImplicit: true`): 256k-1M models already receive up to
-  //      16k chars of verbatim prior turns directly in conversation history, while
-  //      explicit verbatim-term clarifications ("what's Teranet?") and bare retries
-  //      ("try again") continue working cleanly.
   const followUpTopicShifted = !args.machineWake && (rawFullHistory.length > 0 || conversationHistory.length > 0)
     ? (typeof enrichedTopicShifted === 'boolean'
         ? enrichedTopicShifted
@@ -1667,87 +1770,28 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const enrichedMessage = (args.isEscalation || followUpTopicShifted)
     ? effectiveMessage
     : enrichFollowUpReference(effectiveMessage, conversationHistory, { skipImplicit: true });
-  let queryMessage = effectiveMessage; // the message that will be sent to models and synthesizer
+  let queryMessage = effectiveMessage;
   if (enrichedMessage !== effectiveMessage) {
-    // The enrichment found a reference — inject into BOTH systemContext AND message
     const contextAddendum = enrichedMessage.substring(effectiveMessage.length);
     volatileFollowUpBlock = `[FOLLOW-UP REFERENCE CONTEXT — CRITICAL]\nThe user's current message appears to reference something from your previous response in this conversation.${contextAddendum}\n[/FOLLOW-UP REFERENCE CONTEXT]`;
     systemContext = `${systemContext}\n\n${volatileFollowUpBlock}`;
-    // Also update the message itself so models see the context inline
     queryMessage = enrichedMessage;
   }
 
-  // Memory/Context Phase 2 & 3: unified Chat ↔ Coding bridge + approved procedural learnings
-  // + Tier-0 Memory & Knowledge Manifest (60s-cached, fail-open, KV-cache-stable) + fast
-  // project-scoped temporal Knowledge Graph recall (turnVolatileContext, skipped on ack turns).
-  // Reuses projectScopePromise when already resolved so zero extra folder-chain DB reads occur.
-  let staticUnifiedBridgeBlock = '';
-  let staticMemoryTocBlock = '';
-  let volatileGraphBlock = '';
-  if (userId && !ownerMemoryRestricted) {
-    try {
-      const resolvedScope = projectScopePromise
-        ? await projectScopePromise.catch(() => null)
-        : null;
-      const chainIds = projectId && !projectMemoryIsolated
-        ? (resolvedScope?.ragScopeIds ?? [projectId])
-        : [];
-      const crossProjectMemory = multiMemberProjectIsolated
-        ? false
-        : (resolvedScope ? resolvedScope.crossProjectMemory : true);
-      const [bridgeRes, tocRes, graphRes] = await Promise.all([
-        !multiMemberProjectIsolated
-          ? import('../memory/unified-context-bridge')
-              .then((m) => m.buildUnifiedChatBridgeBlock({
-                userId,
-                projectId,
-                projectChainIds: chainIds,
-                projectMemoryIsolated,
-                sharedRestricted: ownerMemoryRestricted,
-                query: args.retrievalMessage || message,
-              }))
-              .catch(() => '')
-          : Promise.resolve(''),
-        import('../memory/memory-toc.service')
-          .then((m) => m.buildMemoryTocBlock({
-            userId,
-            projectId,
-            projectChainIds: chainIds,
-            projectMemoryIsolated,
-            crossProjectMemory,
-            sharedRestricted: ownerMemoryRestricted,
-          }))
-          .catch(() => ''),
-        !trivialAck && !multiMemberProjectIsolated
-          ? import('../memory/knowledge-graph.service')
-              .then((m) => m.recallGraphContextForTurn({
-                userId,
-                query: args.retrievalMessage || message,
-                projectIds: chainIds,
-                sharedRestricted: ownerMemoryRestricted,
-                timeoutMs: 800,
-              }))
-              .catch(() => '')
-          : Promise.resolve(''),
-      ]);
-      staticUnifiedBridgeBlock = bridgeRes;
-      staticMemoryTocBlock = tocRes;
-      volatileGraphBlock = graphRes;
-      if (staticUnifiedBridgeBlock) {
-        systemContext = systemContext ? `${systemContext}\n\n${staticUnifiedBridgeBlock}` : staticUnifiedBridgeBlock;
-      }
-      if (staticMemoryTocBlock) {
-        systemContext = systemContext ? `${systemContext}\n\n${staticMemoryTocBlock}` : staticMemoryTocBlock;
-      }
-      if (volatileGraphBlock) {
-        systemContext = systemContext ? `${systemContext}\n\n${volatileGraphBlock}` : volatileGraphBlock;
-      }
-    } catch { /* fail-open */ }
+  if (staticUnifiedBridgeBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${staticUnifiedBridgeBlock}` : staticUnifiedBridgeBlock;
+  }
+  if (staticMemoryTocBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${staticMemoryTocBlock}` : staticMemoryTocBlock;
+  }
+  if (volatileGraphBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${volatileGraphBlock}` : volatileGraphBlock;
+  }
+  const volatileIntentBlock = (args.intentSteeringBlock || '').trim();
+  if (volatileIntentBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${volatileIntentBlock}` : volatileIntentBlock;
   }
 
-  // Memory/Context Phase 1: assemble KV-cache-stable system prefix vs per-turn volatile tail.
-  // Keeping live clock, per-turn RAG, and query-filtered memory OUT of the system prefix
-  // prevents every minute/turn from busting provider prompt caches across multi-turn chats.
   const { cacheStableContext, turnVolatileContext } = buildCacheTieredContext({
     staticBlocks: [
       staticFleetNoticeBlock,
@@ -1776,17 +1820,20 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       volatileUserMemoryBlock,
       !personalMemoryIsolated ? args.additionalContext : '',
       volatileFollowUpBlock,
+      volatileIntentBlock,
     ],
   });
 
-  // 1k. Truncate long assistant messages in conversation history (legacy default caps for
-  // direct callers; chat-agent.service uses untruncatedHistory + model-window-adaptive caps).
   conversationHistory = truncateHistoryAssistantMessages(conversationHistory);
 
   return {
     conversationHistory,
     untruncatedHistory: rawFullHistory.length ? rawFullHistory : conversationHistory,
     memoryContext,
+    memorySummary: distillMemorySummary(memoryContext),
+    connectedTools: extractConnectedToolsFromIntegrationBlock(integrationStatusBlock),
+    ...(validTz ? { userTimezone: validTz } : {}),
+    ...(resolvedUiLocale === 'fr-CA' || resolvedUiLocale === 'en-CA' ? { uiLocale: resolvedUiLocale } : {}),
     systemContext,
     cacheStableContext,
     turnVolatileContext,
@@ -1796,8 +1843,9 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     projectName,
     projectSystemPrompt,
     projectMemoryIsolated,
+    followUpsSuppressed: followUpsEffectiveSuppressed,
     ...(typeof enrichedTopicShifted === 'boolean' ? { topicShifted: enrichedTopicShifted } : {}),
-    message: queryMessage, // enriched message flows to queryModelsNode and synthesizeNode
+    message: queryMessage,
   };
 }
 
@@ -1836,10 +1884,34 @@ export interface ChatQueryContext {
   readerIsAdmin?: boolean;
   /** Neural (or fallback) topic-shift verdict for this turn, shared across history pruning and follow-up handling. */
   topicShifted?: boolean;
+  /** Resolved IANA timezone (reused by `runAgentLoop` to avoid duplicate lookups). */
+  userTimezone?: string;
+  /** Resolved user UI locale (`en-CA` / `fr-CA`) for follow-up personalization. */
+  uiLocale?: 'en-CA' | 'fr-CA';
+  /** Distilled user memory summary (`<= 600` chars) for `FollowUpRichContext`. */
+  memorySummary?: string;
+  /** Connected integration labels parsed from integration status for `FollowUpRichContext`. */
+  connectedTools?: string[];
   /** message after truncation-continuation + follow-up-reference enrichment */
   queryMessage: string;
   /** Wave 3 (P2-5): original un-enriched user message for routing/compute-plan classification. */
   rawMessage?: string;
+}
+
+/**
+ * Append a per-turn volatile steering block (e.g. `intentSteering.volatilityBlock`)
+ * strictly onto `turnVolatileContext` and `systemContext`, NEVER `cacheStableContext`,
+ * preserving provider KV-cache prefixes.
+ */
+export function appendTurnVolatileBlock(ctx: ChatQueryContext, block: string | null | undefined): void {
+  const clean = String(block ?? '').trim();
+  if (!clean) return;
+  ctx.turnVolatileContext = ctx.turnVolatileContext
+    ? `${ctx.turnVolatileContext}\n\n${clean}`
+    : clean;
+  ctx.systemContext = ctx.systemContext
+    ? `${ctx.systemContext}\n\n${clean}`
+    : clean;
 }
 
 export async function buildChatQueryContext(args: {
@@ -1869,6 +1941,12 @@ export async function buildChatQueryContext(args: {
   isEscalation?: boolean;
   /** Wave 3 (P2-5): inclusive upper timestamp bound for escalation history slicing. */
   historyBeforeDate?: Date;
+  /** Pre-fetched chat record from caller (eliminates duplicate `crossModelChat.findUnique`). */
+  preloadedChatRec?: LoadChatContextArgs['preloadedChatRec'];
+  /** Ghost chat privacy flag (bypasses L2 Redis embedding cache and cloud learnings recall). */
+  ghostMode?: boolean;
+  /** Optional `[TURN INTENT]` steering block — appended strictly to `turnVolatileContext`. */
+  intentSteeringBlock?: string;
 }): Promise<ChatQueryContext> {
   const out = await loadChatContextNode({
     userId: args.userId,
@@ -1885,6 +1963,9 @@ export async function buildChatQueryContext(args: {
     isSupervisorChat: args.isSupervisorChat,
     ...(args.isEscalation ? { isEscalation: true } : {}),
     ...(args.historyBeforeDate ? { historyBeforeDate: args.historyBeforeDate } : {}),
+    ...(args.preloadedChatRec !== undefined ? { preloadedChatRec: args.preloadedChatRec } : {}),
+    ...(args.ghostMode ? { ghostMode: true } : {}),
+    ...(args.intentSteeringBlock ? { intentSteeringBlock: args.intentSteeringBlock } : {}),
     ...(args.assistant ? { assistant: args.assistant } : {}),
     ...(args.sharedTurn ? { sharedTurn: args.sharedTurn } : {}),
   });
@@ -1899,6 +1980,11 @@ export async function buildChatQueryContext(args: {
     projectId: out.projectId ?? null,
     projectName: out.projectName ?? null,
     projectMemoryIsolated: out.projectMemoryIsolated === true,
+    followUpsSuppressed: out.followUpsSuppressed === true,
+    ...(out.userTimezone ? { userTimezone: out.userTimezone } : {}),
+    ...(out.uiLocale ? { uiLocale: out.uiLocale } : {}),
+    ...(out.memorySummary ? { memorySummary: out.memorySummary } : {}),
+    ...(out.connectedTools?.length ? { connectedTools: out.connectedTools } : {}),
     ...(typeof out.topicShifted === 'boolean' ? { topicShifted: out.topicShifted } : {}),
     queryMessage: out.message || args.message,
     rawMessage: args.message,

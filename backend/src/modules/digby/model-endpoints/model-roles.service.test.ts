@@ -605,6 +605,37 @@ describe('custom fallbacks (owner 2026-09-15 "add custom fallback")', () => {
     expect(await resolveRoleFallback('double_checker')).toBe('');
   });
 
+  it('resolveRoleFallback follows inheritsFrom within the same call shape (project_supervisor → supervisor, coding_reviewer → double_checker, grounding → computer_vision) and NEVER crosses the streaming/non-streaming boundary for chat_quick → coding_helper', async () => {
+    statefulStore({
+      roles: { supervisor: 'moonshot-plan:k3.1-pro' },
+      fallbacks: {
+        supervisor: 'dashscope-plan:glm-5.4',
+        double_checker: 'dashscope-plan:qwen4-max',
+        computer_vision: 'dashscope-plan:qwen3.6-vl',
+        coding_helper: 'gw:fast-nonstreaming',
+      },
+    });
+    expect(await resolveRoleFallback('project_supervisor')).toBe('dashscope-plan:glm-5.4');
+    expect(await resolveRoleFallback('coding_reviewer')).toBe('dashscope-plan:qwen4-max');
+    expect(await resolveRoleFallback('grounding')).toBe('dashscope-plan:qwen3.6-vl');
+    // Streaming chat_quick must NOT inherit coding_helper's non-streaming fallback (preserves quickHandoff to chat_orchestrator).
+    expect(await resolveRoleFallback('chat_quick')).toBe('');
+    // Explicit fallback on the child seat (including chat_quick) still wins.
+    clearModelRoleCache();
+    statefulStore({
+      roles: { supervisor: 'moonshot-plan:k3.1-pro' },
+      fallbacks: {
+        supervisor: 'dashscope-plan:glm-5.4',
+        project_supervisor: 'dashscope-plan:deepseek-v4.1-flash-1214',
+        coding_helper: 'gw:fast-nonstreaming',
+        chat_quick: 'gw:quick-streaming',
+      },
+    });
+    expect(await resolveRoleFallback('project_supervisor')).toBe('dashscope-plan:deepseek-v4.1-flash-1214');
+    expect(await resolveRoleFallback('supervisor')).toBe('dashscope-plan:glm-5.4');
+    expect(await resolveRoleFallback('chat_quick')).toBe('gw:quick-streaming');
+  });
+
   it('the CODING DEFAULT seat takes a custom fallback (ticket fe6f0b0b) — the main coding seat failover reads it', async () => {
     statefulStore({ roles: { coding_default: 'glm-5.3' } });
     mockResolveRegistryModel.mockResolvedValue(REG);

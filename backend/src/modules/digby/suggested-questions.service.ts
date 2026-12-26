@@ -52,6 +52,7 @@ import logger from '../../utils/logger';
 import { utilityChat } from '../../utils/utility-llm';
 import { buildDateTimeBlock } from './chat-agent/datetime-block';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from './platform/loop-metrics.service';
+import { isAnySupervisorChat } from './platform/supervision-scope';
 
 // ── Redis Keys ──
 const QUESTIONS_CACHE_KEY = (userId: string) => `user:suggested-questions:${userId}`;
@@ -482,12 +483,13 @@ export async function gatherStarterContext(userId: string, now: number = Date.no
   // over-fetched so machine-only chats can drop.
   let recentChats: RecentChatContext[] = [];
   try {
-    // Ghost mode (owner 2026-10-22): a ghost chat's first message is private —
-    // its content never feeds the suggestion utility calls.
-    const baseWhere = { userId, archivedAt: null, isSupervisor: false, parentChatId: null, ghostMode: false };
+    // Ghost mode: a ghost chat's first message is private — its content never
+    // feeds the suggestion utility calls. Both supervisor tiers (Fleet & Project
+    // Supervisors) are machine lanes and never feed starter chips.
+    const baseWhere = { userId, archivedAt: null, isSupervisor: false, isProjectSupervisor: false, parentChatId: null, ghostMode: false };
     const select = { id: true, title: true, updatedAt: true };
     const since = new Date(now - RECENT_CHAT_WINDOW_DAYS * 86_400_000);
-    let chats: Array<{ id: string; title: string | null; updatedAt: Date }> = await prisma.crossModelChat.findMany({
+    let chats: Array<{ id: string; title: string | null; updatedAt: Date; isSupervisor?: boolean | null; isProjectSupervisor?: boolean | null }> = await prisma.crossModelChat.findMany({
       where: { ...baseWhere, updatedAt: { gte: since } },
       orderBy: { updatedAt: 'desc' },
       take: RECENT_CHATS_OVERFETCH,
@@ -496,6 +498,7 @@ export async function gatherStarterContext(userId: string, now: number = Date.no
     if (chats.length < MIN_WINDOWED_CHATS) {
       chats = await prisma.crossModelChat.findMany({ where: baseWhere, orderBy: { updatedAt: 'desc' }, take: RECENT_CHATS_OVERFETCH, select });
     }
+    chats = chats.filter(c => !isAnySupervisorChat(c));
 
     // The user's own first HUMAN message per chat — what they actually asked, so
     // the model reasons from the real topic rather than a 4-6-word auto-title of

@@ -133,4 +133,30 @@ describe('sweep', () => {
     expect((await sweepProductWatch({ now: NOW, enqueueDirectWake: wake })).alerts).toBe(0);
     expect(wake).not.toHaveBeenCalled();
   });
+
+  it('delivers and dedupes Signal 5 UX friction alerts when scanUxFriction returns findings', async () => {
+    const wake = jest.fn(async (_o: any) => ({ ok: true }));
+    const scanUxFriction = jest.fn(async () => ({
+      windowHours: 24,
+      activeHumanChats: 3,
+      counts: {
+        raw_html_leak: 2, language_mismatch: 0, thumbs_down: 0, user_repair_friction: 0,
+        empty_spillover_storm: 0, slow_user_coding: 0, slow_user_chat: 0, conversation_thrash: 0, reply_clutter_drift: 0,
+      },
+      findings: [{
+        kind: 'raw_html_leak' as const,
+        priority: 2 as const,
+        count: 2,
+        affectedChats: 1,
+        summary: 'Raw HTML tags leaked in 1 chat',
+        action: 'Inspect renderer sanitization',
+        samples: [{ chatId: 'abcd1234', at: NOW.toISOString(), snippet: '<div>oops</div>' }],
+      }],
+    }));
+    const first = await sweepProductWatch({ now: NOW, enqueueDirectWake: wake, scanUxFriction });
+    expect(first.alerts).toBe(1);
+    expect(String((wake.mock.calls[0] as any[])[0].prompt)).toContain('[PRODUCT ALERT — user UX friction]');
+    const second = await sweepProductWatch({ now: NOW, enqueueDirectWake: wake, scanUxFriction });
+    expect(second.alerts).toBe(0);
+  });
 });

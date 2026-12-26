@@ -33,7 +33,7 @@
  */
 
 import { isProviderQuotaRejection, isProviderPlanWindowQuota, parseQuotaResetText, quotaObservationHoldUntil, LEAD_BILLING_RE } from './provider-quota';
-import { noteProviderQuotaHoldUntil, providerCooldownUntil } from './provider-cooldown';
+import { noteProviderQuotaHoldUntil, providerCooldownUntil, providerCooldownIsQuotaHold } from './provider-cooldown';
 import { servingPlanNoteRegistryQuota, servingPlanRegistryQuotaHoldUntil, servingPlanNoteRowDirectFailure, servingPlanNoteRowDirectRefusal } from './serving-plans-hook';
 import logger from '../../../utils/logger';
 import { logExternal } from '../../../utils/log-level';
@@ -120,7 +120,7 @@ const LEAD_FIRST_BYTE_CLAMPED = /EFIRSTBYTE: .*sent no response headers within (
  * fire). Returns the short cause, or null.
  */
 /** Built-in lead candidates, in preference order; the failed model is skipped. */
-export const LEAD_BUILTIN_FALLBACK_ORDER: CodingModelId[] = ['glm-5.3', 'deepseek-flash', 'kimi-k3'];
+export const LEAD_BUILTIN_FALLBACK_ORDER: CodingModelId[] = ['deepseek-flash', 'glm-5.3', 'kimi-k3'];
 // LEAD_BILLING_RE now lives in provider-quota.ts (single source, MINOR-9).
 export type LeadHttpFailure = 'billing' | 'FBTIMEOUT (no first byte)' | `FBTIMEOUT (clamped at ${number} ms)` | `HTTP ${number}`;
 
@@ -290,10 +290,16 @@ export async function pickLeadFallback(
    *  `avoidModel`; `contentFilter` = the failure was a provider content-filter
    *  refusal (46e12ad6) — same-endpoint candidates go last (the vendor's
    *  moderation middleware is shared by the endpoint label). */
-  failure?: { spec?: string; httpStatus?: number; url?: string; planQuotaHoldUntil?: number | null; laneSeatRole?: string; avoidModel?: string; contentFilter?: boolean },
+  failure?: { spec?: string; httpStatus?: number; url?: string; planQuotaHoldUntil?: number | null; laneSeatRole?: string; avoidModel?: string; contentFilter?: boolean; excludeSpecs?: ReadonlySet<string> },
 ): Promise<LeadFallbackPick | null> {
   const role = (seatRole && seatRole.trim()) || LEAD_SEAT_ROLE;
   const failedSpec = failure?.spec ?? currentModel;
+  const excludeSpecs = failure?.excludeSpecs;
+  const excludedBuiltIns = excludeSpecs
+    ? new Set([...excludeSpecs].filter((s) => !s.includes(':')).map((s) => normalizeCodingModel(s)))
+    : null;
+  const isExcludedCandidate = (spec: string): boolean =>
+    Boolean(excludeSpecs?.has(spec)) || (!spec.includes(':') && Boolean(excludedBuiltIns?.has(normalizeCodingModel(spec))));
   // ── The failed plan row's own pay-as-you-go leg FIRST (2026-11-25). A turn
   //    that just hit its plan's quota — or a spec whose plan is already held —
   //    continues on the SAME model at the vendor's direct endpoint, instead of
@@ -304,7 +310,10 @@ export async function pickLeadFallback(
   //    verdict). The content-filter and bad-request lanes pass nothing: the
   //    same model on another key would be refused the same way, and their one
   //    fallback must go to a different model.
-  if (failedSpec && failedSpec.includes(':') && failure?.url && failure.planQuotaHoldUntil !== undefined) {
+  if (
+    failedSpec && failedSpec.includes(':') && failure?.url && failure.planQuotaHoldUntil !== undefined
+    && !excludeSpecs?.has(`${failedSpec}#payg`)
+  ) {
     const again = await resolveProviderForRun(failedSpec, userId, { planRowHoldUntil: failure.planQuotaHoldUntil ?? null }).catch(() => null);
     if (again?.planRowDirectLeg && again.apiKey && endpointOf(again.url) !== endpointOf(failure.url)) {
       return { model: failedSpec, provider: again, custom: false, skipped: [], planRowDirect: true };
@@ -324,23 +333,31 @@ export async function pickLeadFallback(
   const quickHandoff = !custom && role === QUICK_SEAT_ROLE ? ((await resolveRoleModelForRun('chat_orchestrator', '').catch(() => '')) || '') : '';
   // A CUSTOM spec ("label:model") is not a built-in — every built-in is a
   // candidate for it; a built-in skips itself (normalizeCodingModel folds
-  // legacy aliases onto the live id).
+  // legacy aliases onto the live id). Multi-hop failover also skips every spec
+  // already tried on the current failing turn (`failure.excludeSpecs`).
   const current = currentModel && currentModel.includes(':') ? null : normalizeCodingModel(currentModel);
   const strict = sovereignStrictMode();
   const baseCandidates = [...new Set([
-    ...(custom && custom !== currentModel ? [custom] : []),
-    ...(inherited && inherited !== currentModel ? [inherited] : []),
-    ...(laneCustom && laneCustom !== currentModel ? [laneCustom] : []),
-    ...(quickHandoff && quickHandoff !== currentModel ? [quickHandoff] : []),
-    ...(strict ? [] : LEAD_BUILTIN_FALLBACK_ORDER.filter((m) => m !== current && m !== currentModel && m !== quickHandoff)),
+    ...(custom && custom !== currentModel && !isExcludedCandidate(custom) ? [custom] : []),
+    ...(inherited && inherited !== currentModel && !isExcludedCandidate(inherited) ? [inherited] : []),
+    ...(laneCustom && laneCustom !== currentModel && !isExcludedCandidate(laneCustom) ? [laneCustom] : []),
+    ...(quickHandoff && quickHandoff !== currentModel && !isExcludedCandidate(quickHandoff) ? [quickHandoff] : []),
+    ...(strict ? [] : LEAD_BUILTIN_FALLBACK_ORDER.filter((m) => m !== current && m !== currentModel && m !== quickHandoff && !isExcludedCandidate(m))),
   ])];
   const { order: candidates, deferred } = orderFallbackCandidates(baseCandidates, failure?.spec ?? currentModel, failure?.httpStatus, failure?.contentFilter ? { contentFilter: true } : undefined);
   const skipped: Array<{ to: string; reason: string }> = [];
   const failedEndpoint = endpointOf(failure?.url);
   const avoid = workerSeat && failure?.avoidModel ? String(failure.avoidModel) : '';
-  /** A servable candidate that is the model the caller asked to avoid: kept as the LAST resort. */
-  let avoided: LeadFallbackPick | null = null;
+  /** Servable candidates resolving to the model the caller asked to avoid: deferred BEFORE
+   *  cooldown/breaker checks so we never claim/leak half-open probe leases on them and always
+   *  preserve `sameAsAvoided: true` if we fall back to them. */
+  const avoidedCandidates: LeadFallbackPick[] = [];
+  /** First non-avoided servable candidate currently under storm cooldown or open-circuit
+   *  seat-breaker quarantine: skipped while any healthy candidate exists, preferred over
+   *  an avoided degraded candidate when every leg is degraded. */
+  let degraded: LeadFallbackPick | null = null;
   for (const m of candidates) {
+    if (isExcludedCandidate(m)) continue;
     const latch = m.includes(':') ? seatInvalidRequestLatch(m) : null;
     if (latch) { skipped.push({ to: m, reason: `latched off until ${new Date(latch.until).toISOString().slice(11, 19)}Z (${latch.kind})` }); continue; }
     const p = await resolveProviderForRun(m, userId).catch(() => null);
@@ -355,6 +372,15 @@ export async function pickLeadFallback(
       skipped.push({ to: m, reason: 'blocked by SOVEREIGN_STRICT_MODE=1 (external provider)' });
       continue;
     }
+    // Plan-row candidate that is not on its pay-as-you-go leg whose plan quota
+    // is already known spent is skipped with no probe against the spent plan row.
+    if (m.includes(':') && !p.planRowDirectLeg) {
+      const sharedQuotaUntil = await servingPlanRegistryQuotaHoldUntil(m).catch(() => null);
+      if (sharedQuotaUntil) noteProviderQuotaHoldUntil(p.label, sharedQuotaUntil);
+      const localPlanHold = providerCooldownIsQuotaHold(p.label) ? providerCooldownUntil(p.label) : null;
+      const planHold = localPlanHold ?? ((sharedQuotaUntil ?? 0) > Date.now() ? sharedQuotaUntil : null);
+      if (planHold) { skipped.push({ to: m, reason: `plan-window quota hold until ${new Date(planHold).toISOString()}` }); continue; }
+    }
     // A no-op hop reaches the SAME endpoint with the same model. The same
     // model on ANOTHER provider (the admin's cross-vendor fallback, the
     // built-in on the vendor's direct key) is a real hop — 2026-11-25. With no
@@ -364,15 +390,55 @@ export async function pickLeadFallback(
     if (sameModel && sameEndpoint) continue; // no-op hop
     const pick: LeadFallbackPick = { model: m, provider: p, custom: m === custom || (!!inherited && m === inherited), skipped, ...(deferred.length ? { sameEndpointDeferred: deferred } : {}) };
     if (avoid && p.model === avoid) {
-      // The lane's own model: an independent second opinion it is not. Keep
-      // looking; serve it only when nothing else can (and say so).
-      if (!avoided) avoided = { ...pick, sameAsAvoided: true };
+      // The lane's own model: an independent second opinion it is not. Defer
+      // BEFORE consulting cooldown / seat-breaker so we never claim/leak a
+      // half-open probe lease on a candidate we immediately skip, and so
+      // sameAsAvoided stays true even if every leg is degraded.
+      avoidedCandidates.push({ ...pick, sameAsAvoided: true });
       skipped.push({ to: m, reason: `the lane's own model (${avoid}) — tried last so the review stays independent` });
+      continue;
+    }
+    // Non-quota storm cooldown (provider-cooldown.ts) and open-circuit seat
+    // breaker quarantine (seat-breaker.ts): skip degraded candidates while a
+    // healthy fallback exists; keep the first degraded leg as a last resort so
+    // a simultaneous multi-provider blip never leaves the run without a leg.
+    const stormCooldown = !providerCooldownIsQuotaHold(p.label) ? providerCooldownUntil(p.label) : null;
+    if (stormCooldown) {
+      if (!degraded) degraded = pick;
+      skipped.push({ to: m, reason: `provider cooldown until ${new Date(stormCooldown).toISOString()}` });
+      continue;
+    }
+    const breakerHold = await import('./seat-breaker')
+      .then((sb) => sb.seatBreakerConsult(role, m))
+      .catch(() => null);
+    if (breakerHold) {
+      if (!degraded) degraded = pick;
+      skipped.push({ to: m, reason: `seat breaker quarantined until ${new Date(breakerHold.until).toISOString()}${breakerHold.lastHardReason ? ` (${breakerHold.lastHardReason})` : ''}` });
       continue;
     }
     return pick;
   }
-  return avoided;
+  // No healthy non-avoided candidate exists. Fall back in priority order:
+  //   1. healthy avoided candidate (with sameAsAvoided: true)
+  //   2. non-avoided degraded candidate (keeps independence over degraded self-check)
+  //   3. avoided degraded candidate (with sameAsAvoided: true)
+  let avoidedDegraded: LeadFallbackPick | null = null;
+  for (const av of avoidedCandidates) {
+    const stormCooldown = !providerCooldownIsQuotaHold(av.provider.label) ? providerCooldownUntil(av.provider.label) : null;
+    if (stormCooldown) {
+      if (!avoidedDegraded) avoidedDegraded = av;
+      continue;
+    }
+    const breakerHold = await import('./seat-breaker')
+      .then((sb) => sb.seatBreakerConsult(role, av.model))
+      .catch(() => null);
+    if (breakerHold) {
+      if (!avoidedDegraded) avoidedDegraded = av;
+      continue;
+    }
+    return av;
+  }
+  return degraded ?? avoidedDegraded;
 }
 
 export function leadSeatConnectionFailure(

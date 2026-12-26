@@ -65,8 +65,8 @@ export function ReflectionCouncilPanel() {
         <div className="min-w-0 flex-1">
           <span className="text-xs font-semibold inline-flex items-center gap-1.5"><Users className="size-3.5 text-brand-accent" /> Reflection council</span>
           <p className="text-[11px] text-muted-foreground mt-0.5">
-            Frontier models are never picked automatically. When an agent fails repeatedly it writes a reflection and asks 1–3 frontier models of its choosing for advice; it keeps its own model. This list is who the harness asks when the agent ignores that step (at most {view.maxPerRun} councils per run, {view.sessionDailyCap} per session a day). Empty = the first {view.maxModels} frontier models by vendor.
-            {view.disabled && <span className="text-warning"> FRONTIER_REFLECTION_COUNCIL_DISABLED is set on this instance — agents fall back to the configured Checker models instead.</span>}
+            When an agent fails repeatedly it writes a reflection and asks 1–3 strong multi-family advisor models (open-weight by default, plus any optional frontier endpoints) for advice; it keeps its own model. This list is who the harness asks when the agent ignores that step (at most {view.maxPerRun} councils per run, {view.sessionDailyCap} per session a day). Empty = the first {view.maxModels} open-weight advisor models across distinct families.
+            {view.disabled && <span className="text-warning"> Reflection council is currently disabled on this instance — agents fall back to the configured Checker models instead.</span>}
           </p>
         </div>
         {dirty && (
@@ -81,7 +81,7 @@ export function ReflectionCouncilPanel() {
       </div>
 
       {view.candidates.length === 0 ? (
-        <p className="text-[11px] text-muted-foreground">No frontier model is configured on this instance (add one under Endpoints) — agents fall back to the configured Checker models.</p>
+        <p className="text-[11px] text-muted-foreground">No eligible advisor model is configured on this instance — add strong open-weight models (or optional frontier endpoints) under the Endpoints tab so agents can convene a reflection council instead of falling back to the configured Checker models.</p>
       ) : draft.length === 0 ? (
         <p className="text-[11px] text-muted-foreground">Default: {view.defaults.join(', ') || 'none'}</p>
       ) : (
@@ -109,10 +109,10 @@ export function ReflectionCouncilPanel() {
         <select
           className="w-full max-w-md rounded-md border bg-background px-2 py-1 text-[11px]"
           value=""
-          aria-label="Add a frontier model to the reflection council"
+          aria-label="Add an advisor model to the reflection council"
           onChange={e => { const v = e.target.value; if (v) setDraft([...draft, v]); }}
         >
-          <option value="">+ Add a frontier model…</option>
+          <option value="">+ Add an advisor model…</option>
           {options.map(c => <option key={c.spec} value={c.spec}>{c.name} — {councilBadges(c).join(' · ')}</option>)}
         </select>
       )}

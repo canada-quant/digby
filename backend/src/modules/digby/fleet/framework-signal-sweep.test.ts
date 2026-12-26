@@ -1,16 +1,19 @@
 import {
   classifyFileResult,
+  collectRegularUserPainFindings,
   dropLiveWrites,
   findingMetricRows,
   liveRunWriteStarts,
   mergeSignalFindings,
   runFrameworkSignalSweepOnce,
+  scrubPainSnippet,
   signalTicketArgs,
   writtenByLiveRun,
   type FrameworkSignalSweepDeps,
   type SignalFinding,
   type TicketArgs,
 } from './framework-signal-sweep';
+import { buildPlainToolFailureMeta, buildTurnToolSummary } from '../chat-agent/tool-telemetry';
 
 // ── d6fdc1df(d): defaultDeps' loadOpenFingerprints must include tickets closed
 // 'done' in the last 7 days (otherwise the hour after a lane closes its fix,
@@ -47,7 +50,9 @@ const mockPrisma = {
       return [];
     }),
   },
-  crossModelChat: { findMany: jest.fn(async () => [{ id: 'sup-1', userId: 'owner-1' }]) },
+  crossModelChat: { findMany: jest.fn(async (_args?: any): Promise<any[]> => [{ id: 'sup-1', userId: 'owner-1' }]) },
+  messageFeedback: { findMany: jest.fn(async (_args?: any): Promise<any[]> => []) },
+  loopMetric: { findMany: jest.fn(async (_args?: any): Promise<any[]> => []) },
   userFeatureRequest: {
     findMany: jest.fn(async (args: any = {}) => {
       mockPrismaCalls.push(args);
@@ -838,5 +843,120 @@ describe('live-run write guard — never convict a row a live run is still writi
     // The scan still happened and still convicted the [/CANVAS] row.
     expect(status).toContain('scanned 1/0/0, found 1');
     spy.mockRestore();
+  });
+
+  it('collectRegularUserPainFindings emits shape-only clusters and default DB reads enforce fail-closed Ghost/child privacy', async () => {
+    expect(scrubPainSnippet('user@example.test\u0000 Bearer secret_token_123456 https://example.test/p?q=1'))
+      .toBe('<email> <tok> <url>');
+
+    const findings = collectRegularUserPainFindings([
+      { kind: 'feedback', clusterKey: 'feedback:wrong', chatId: '1111aaaa-0000-4000-8000-000000000001' },
+      { kind: 'feedback', clusterKey: 'feedback:wrong', chatId: '2222bbbb-0000-4000-8000-000000000002' },
+      { kind: 'tool_failure', clusterKey: 'tool:web_pipe:timeout', chatId: '3333cccc-0000-4000-8000-000000000003' },
+      { kind: 'tool_failure', clusterKey: 'tool:web_pipe:timeout', chatId: '4444dddd-0000-4000-8000-000000000004' },
+    ]);
+    expect(findings.map((f) => f.fingerprint).sort()).toEqual([
+      'user-pain:feedback:wrong',
+      'user-pain:tool:web_pipe:timeout',
+    ]);
+
+    const fileTicket = jest.fn(async () => ({ deduped: false, ticket: { title: 'x' } }));
+    await runFrameworkSignalSweepOnce(deps({
+      loadRegularUserPainEvents: async () => [
+        { kind: 'feedback', clusterKey: 'feedback:slow', chatId: 'aaaa1111-0000-4000-8000-000000000001' },
+        { kind: 'feedback', clusterKey: 'feedback:slow', chatId: 'bbbb2222-0000-4000-8000-000000000002' },
+      ],
+      fileTicket,
+    }));
+    expect(fileTicket).toHaveBeenCalledTimes(1);
+    const args = (fileTicket.mock.calls as unknown as TicketArgs[][])[0][0];
+    expect(args.context.fingerprint).toBe('user-pain:feedback:slow');
+
+    mockPrisma.crossModelMessage.findMany.mockClear();
+    await runFrameworkSignalSweepOnce();
+    const asstCall = mockPrisma.crossModelMessage.findMany.mock.calls.find((c: any[]) => c[0]?.where?.role === 'assistant');
+    const msgWhere = asstCall?.[0]?.where;
+    expect(msgWhere?.chat?.ghostMode).toBe(false);
+    expect(JSON.stringify(msgWhere?.chat)).toContain('"isChild":false');
+  });
+
+  it('default DB reader reads REAL buildPlainToolFailureMeta (failedTools), excludes messageId:null Ghost & userId:null Child feedback, and drops historical metadata.ghost turns', async () => {
+    const { fileFeedbackTicket } = await import('../feedback/feedback.service');
+    const fileMock = fileFeedbackTicket as jest.Mock;
+    const prevMessages = mockMessageRows;
+    const prevChatImpl = mockPrisma.crossModelChat.findMany.getMockImplementation();
+    try {
+      mockMessageRows = [];
+      fileMock.mockClear();
+      mockRedisStore.clear();
+
+      const adult1 = 'adult111-0000-4000-8000-000000000001';
+      const adult2 = 'adult222-0000-4000-8000-000000000002';
+      const ghostChat = 'ghost333-0000-4000-8000-000000000003';
+      const childChat = 'child444-0000-4000-8000-000000000004';
+      const now = new Date();
+
+      const turnSummary = buildTurnToolSummary([
+        { type: 'tool_result', name: 'web_pipe', result: 'Error: request timed out after 30s', ok: false },
+      ]);
+      const realFailMeta = buildPlainToolFailureMeta(turnSummary, { lane: 'standard', guest: false, model: 'deepseek' })!;
+
+      mockPrisma.crossModelChat.findMany.mockImplementation(async (args: any) => {
+        const ids: string[] = Array.isArray(args?.where?.id?.in) ? args.where.id.in : [];
+        return ids.filter((id) => id === adult1 || id === adult2).map((id) => ({ id }));
+      });
+      mockPrisma.messageFeedback.findMany.mockResolvedValueOnce([
+        { chatId: ghostChat, type: 'thumbs_down', reason: 'wrong', createdAt: now },
+        { chatId: ghostChat, type: 'thumbs_down', reason: 'wrong', createdAt: now },
+        { chatId: ghostChat, type: 'thumbs_down', reason: 'wrong', createdAt: now },
+        { chatId: childChat, type: 'report', reason: 'harmful', createdAt: now },
+        { chatId: childChat, type: 'report', reason: 'harmful', createdAt: now },
+        { chatId: childChat, type: 'report', reason: 'harmful', createdAt: now },
+        { chatId: adult1, type: 'thumbs_down', reason: 'slow', createdAt: now },
+        { chatId: adult2, type: 'thumbs_down', reason: 'slow', createdAt: now },
+      ]);
+      mockPrisma.loopMetric.findMany.mockResolvedValueOnce([
+        { sessionId: adult1, meta: realFailMeta, createdAt: now },
+        { sessionId: adult2, meta: realFailMeta, createdAt: now },
+        { sessionId: 'anon-ghost-1', meta: { ...realFailMeta, ghost: true }, createdAt: now },
+        { sessionId: 'anon-ghost-2', meta: { ...realFailMeta, ghost: true }, createdAt: now },
+      ]);
+
+      await runFrameworkSignalSweepOnce();
+      const filedFps = fileMock.mock.calls.map((c: any[]) => c[0]?.context?.fingerprint).sort();
+      expect(filedFps).toEqual([
+        'user-pain:feedback:slow',
+        'user-pain:tool:web_pipe:timeout',
+      ]);
+      expect(JSON.stringify(fileMock.mock.calls)).not.toContain('ghost333');
+      expect(JSON.stringify(fileMock.mock.calls)).not.toContain('child444');
+      expect(JSON.stringify(fileMock.mock.calls)).not.toContain('anon-gho');
+
+      const ghostFileTicket = jest.fn(async () => ({ deduped: false, ticket: { title: 'x' } }));
+      await runFrameworkSignalSweepOnce(deps({
+        loadUserMessages: async () => [{
+          id: 'u-hist-ghost',
+          chatId: 'chat-toggled-off',
+          content: 'Why is this still broken again?!',
+          createdAt: now.toISOString(),
+          metadata: { ghost: true },
+        } as any],
+        loadAssistants: async () => [{
+          id: 'a-hist-ghost',
+          chatId: 'chat-toggled-off',
+          content: 'Earlier reply',
+          createdAt: new Date(now.getTime() - 10_000).toISOString(),
+          metadata: { ghost: true },
+        } as any],
+        fileTicket: ghostFileTicket,
+      }));
+      expect(ghostFileTicket).not.toHaveBeenCalled();
+    } finally {
+      mockMessageRows = prevMessages;
+      if (prevChatImpl) mockPrisma.crossModelChat.findMany.mockImplementation(prevChatImpl);
+      else mockPrisma.crossModelChat.findMany.mockImplementation(async () => [{ id: 'sup-1', userId: 'owner-1' }]);
+      mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
+      mockPrisma.loopMetric.findMany.mockResolvedValue([]);
+    }
   });
 });

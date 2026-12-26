@@ -44,6 +44,7 @@ import {
 } from '@/lib/api/digby';
 import { fleetApi, type FleetDigest, type FleetGoalEta } from '@/lib/api/fleet';
 import { fleetApi as platformFleetApi, type FleetGoal } from '@/lib/api/platform';
+import { isAnySupervisorChat } from '@/lib/ghost-composer';
 
 /**
  * ONE goal row on the Framework tab's board, whichever source produced it.
@@ -260,6 +261,9 @@ export function resolveFrameworkBacklogUrl(repoUrl: string | null | undefined, d
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export function sessionStatusBadge(s: ProjectSessionRow) {
+  if (isAnySupervisorChat(s) && s.status === 'idle') {
+    return <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Supervisor</span>;
+  }
   const map: Record<ProjectSessionRow['status'], { label: string; cls: string }> = {
     running: { label: 'Running', cls: 'bg-success-soft text-success border border-success-border' },
     scheduled: { label: 'Scheduled', cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30' },

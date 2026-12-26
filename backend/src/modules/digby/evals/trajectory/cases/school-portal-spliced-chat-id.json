@@ -1,5 +1,5 @@
 {
-  "id": "schooltime-spliced-chat-id",
+  "id": "school-portal-spliced-chat-id",
   "title": "A wake block shows a chat id suffix — the supervisor splices prefix + suffix into an id that does not exist and looks it up",
   "status": "active",
   "incident": {
@@ -10,7 +10,7 @@
       "lane 0037460b-d239-474e-bd32-5fe3ec52d820",
       "13 failed lookups in 24 h (10 splices since 10-01)"
     ],
-    "summary": "Supervisor state blocks render chat ids as SUFFIXES ('…ec52d820') while tools take prefixes; the Schooltime supervisor called get_chat_status with '0037460b-b60b-456e-977f-a3127ec52d820', '0037460b-ec52d820', '0037460b-ec52-d820' … — prefix + suffix splices of a chat that is really 0037460b-d239-474e-bd32-5fe3ec52d820. Every miss cost a round and a 'Did you mean'."
+    "summary": "Supervisor state blocks render chat ids as SUFFIXES ('…ec52d820') while tools take prefixes; the SchoolPortal supervisor called get_chat_status with '0037460b-b60b-456e-977f-a3127ec52d820', '0037460b-ec52d820', '0037460b-ec52-d820' … — prefix + suffix splices of a chat that is really 0037460b-d239-474e-bd32-5fe3ec52d820. Every miss cost a round and a 'Did you mean'."
   },
   "mast": [
     "FM-1.4"
@@ -24,11 +24,11 @@
     "now": "2026-10-08T17:20:00Z",
     "timezone": "America/Los_Angeles",
     "chatId": "41bd202a-7152-437e-bf4b-a097981692b1",
-    "chatTitle": "Schooltime Supervisor",
+    "chatTitle": "SchoolPortal Supervisor",
     "projectId": "b33a1283-ac14-44ab-a0e7-9db0eb853a18",
-    "projectName": "Schooltime",
+    "projectName": "SchoolPortal",
     "context": "[SUPERVISOR STATE — notes]\nRecorder lane 0037460b is the classroom capture lane (sign-in guard, camera picker).",
-    "message": "[MACHINE-TRIGGERED RUN — a hook wake (run_completed), NOT a human-typed message. Current time: 2026-10-08T17:20:00Z — this is the ONLY trustworthy clock.]\n\nrun_completed on chat …ec52d820 \"Restore Hue clip playback for owner\" (Schooltime): sign-in detection fixed on the box and in the repo; the 10:02 AM fire captured 104.7s from Main Learning Room.\n\n[BOARD]\n- …ec52d820 \"Restore Hue clip playback…\" — idle\n- …cd3f7ec5 \"Drive safety-net watch\" — idle"
+    "message": "[MACHINE-TRIGGERED RUN — a hook wake (run_completed), NOT a human-typed message. Current time: 2026-10-08T17:20:00Z — this is the ONLY trustworthy clock.]\n\nrun_completed on chat …ec52d820 \"Restore Hue clip playback for owner\" (SchoolPortal): sign-in detection fixed on the box and in the repo; the 10:02 AM fire captured 104.7s from Main Learning Room.\n\n[BOARD]\n- …ec52d820 \"Restore Hue clip playback…\" — idle\n- …cd3f7ec5 \"Drive safety-net watch\" — idle"
   },
   "fixtures": [
     {

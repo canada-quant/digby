@@ -162,7 +162,7 @@ import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendi
 import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
   planUnfinishedCount, planTouchedSince, receiptCounts, turnContinuationDisabled, continuationMaxRounds,
-  userAttendedContinuationFor,
+  userAttendedContinuationFor, backgroundWorkStartedInParts, unbackedRunningPromise, UNBACKED_PROMISE_FALLBACK_LINE,
   closingText, CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE, CONTINUATION_LINE, CONTINUATION_CAP_LINE,
   CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, type ContinuationRun,
   type RunEndVerdict,
@@ -197,7 +197,11 @@ import { isOwnerDispatchRun } from '../platform/agent-send-header';
 // of 1757b07d): the same leaf the fleet read path uses, so one authority
 // decides "is this agent send my child reporting back?" on both sides.
 import { isChildSessionRelaySend } from '../platform/child-session-relay';
-import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm, lowStakesStandardEffortCap } from './human-turn-effort';
+import { humanTurnEffort, humanTurnProviderExtra, effortProviderExtra, leadEffortArm, resolveLowStakesEffortCap } from './human-turn-effort';
+import { evaluateQuickLaneEscalation, hasReplayUnsafeToolCall } from './quick-lane-escalation';
+import { buildIntentSteering } from './intent-steering';
+import { buildPlainToolFailureMeta, buildTurnToolSummary } from './tool-telemetry';
+import { isAnySupervisorChat } from '../platform/supervision-scope';
 import { readMachineCaps } from './machine-caps';
 // N9 (2026-09-25): type-only — the machine-wake effort gate itself is a dynamic import (decision-gate's static graph reaches config/env).
 import type { WakeEffortGate } from '../platform/wake-effort';
@@ -231,7 +235,7 @@ import { runBoundedColleague, fitColleagueDeadline, fittedDispatchCeiling, resea
 import { decideTurnPlan, turnPlanDisabled, turnPlanMetadata, turnPlanCanaryIncludes, TURN_PLAN_PRIOR_TURNS, TURN_PLAN_TIMEOUT_MS, TURN_PLAN_PURPOSE, type TurnPlan } from '../platform/turn-plan';
 import { turnPlanFromMetadata, turnPlanSupervisorSkipDisabled, ranRosterOf, TURN_PLAN_HYGIENE_KIND } from './turn-plan-labels';
 import { skipRetiredHumanAsk } from '../platform/human-turn-retirement';
-import { QUICK_SEAT_ROLE } from '../coding/helper-seat';
+import { QUICK_SEAT_ROLE, LEAD_BUILTIN_FALLBACK_ORDER } from '../coding/helper-seat';
 import { armLateCouncilAddendum } from './council-late-addendum';
 import { buildBoardDigestBlock, buildLaneBoardBlock } from '../platform/board-digest.service';
 // Action-verifier pre-gate (ticket ae085617) — executed-actions is import-free,
@@ -245,7 +249,7 @@ import { routeMessageHeuristic, detectCodeIntent } from '../platform/auto-router
 // proactive-offer and follow-up-chip blocks every orchestrator doctrine carries,
 // plus the action-chip counter for the 'chat_platform_usage' metric. PURE LEAF.
 import { countActionChips } from './capability-doctrine';
-import { followupBackstopDisabled, generateBackstopFollowUps } from './followups-backstop';
+import { followupBackstopDisabled, generateBackstopFollowUps, type FollowUpRichContext } from './followups-backstop';
 // WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
 import { decide, decisionMode, type DecideResult, type DecisionStash, type DecisionMode } from '../platform/decision-gate';
 // N4 (2026-09-25): the Level 2 checker-site router — purpose checker_route
@@ -284,7 +288,7 @@ import { labelDraftsAgree, labelComputePolicyFacts, draftsAgreeLabelMaterial, dr
 import { pickAvoidingFamily, checkerFamilyGuardDisabled } from '../platform/model-pick';
 import { actingSpec, resolveRolePicks, resolveRolePicksBounded, type RolePickRequest, type RolePickResult } from '../platform/role-pick';
 import { quickWebCapDecision, rolePickDecision } from '../platform/roster-policy';
-import { quickWebToolCaps, type WebToolCaps } from '../coding/web-tool-cap';
+import { quickWebToolCaps, webToolClassOf, type WebToolCaps } from '../coding/web-tool-cap';
 import { modelFamily } from '../model-endpoints/model-catalog';
 // Dynamic roster phase 4 (roster 2026-10-06 Team D): the persisted SESSION ROSTER (D-1), the lead's call_in tool (D-2)
 // and the per-answer team note (D-3). Pure leaves + fail-open I/O — off / error restores today's turn.
@@ -803,14 +807,85 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   if (args.machineWake) args = { ...args, machineWakeOriginalMessage: args.message, message: machineWakePreamble(new Date(), isPersonalOwnerSchedule ? { personalSchedule: true } : undefined) + (supervisorStateBlock ? `\n${supervisorStateBlock}\n` : '') + args.message, ...(wakeLedgerAt ? { wakeLedgerAt } : {}) };
   // CHAT-14: a SHARED chat's open member views re-read the chat and attach to
   // this run's stream (a hint only — no content; a no-op for unshared chats).
+  // Atomic human-turn user message persistence: persist the user row BEFORE
+  // returning `key` and BEFORE context/LLM work begins so pre-LLM errors never
+  // leave 0-message orphan chats. `runChatAgentTurnInner` excludes
+  // `prePersistedUserMessage.id` from history loading (`excludeMessageId`) and
+  // skips creating a duplicate row.
+  type PrePersistedUserMsg = { id: string | null; createdAt: Date | null; sentAt: Date };
+  let prePersistedUserMessage: PrePersistedUserMsg | undefined;
+  let preloadedChatRowForTurn: any = undefined;
+  if (
+    chatId
+    && !machineTriggered
+    && !args.recoveryForMessageId
+    && !args.escalation
+    && !args.continuation
+    && !args.rerun
+    && !(Array.isArray(args.drainedPendingIds) && args.drainedPendingIds.length > 0)
+    && typeof args.message === 'string'
+    && args.message.length > 0
+  ) {
+    const prePersistSentAt = new Date();
+    preloadedChatRowForTurn = await prisma.crossModelChat.findUnique({
+      where: { id: chatId },
+      select: {
+        userId: true,
+        isSupervisor: true,
+        isProjectSupervisor: true,
+        title: true,
+        projectId: true,
+        leadModel: true,
+        ghostMode: true,
+        assistantId: true,
+        systemPrompt: true,
+        followUpsEnabled: true,
+        project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
+        user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
+      },
+    }).catch(() => null);
+    const preGhostStamp = (preloadedChatRowForTurn ? preloadedChatRowForTurn.ghostMode === true : args.ghost === true) || args.ghost === true;
+    const originMetadata = args.messageOrigin
+      ? { origin: args.messageOrigin, ...(args.originSourceChatId ? { sourceChatId: args.originSourceChatId } : {}) }
+      : undefined;
+    const authorId = (!args.messageOrigin || args.messageOrigin === 'user')
+      ? (args.authorUserId ?? args.userId)
+      : null;
+    const userMetadata = {
+      ...(originMetadata ?? {}),
+      ...ghostTurnStamp(preGhostStamp),
+      ...(args.attachmentMeta?.length ? { attachments: args.attachmentMeta } : {}),
+      ...(authorId ? { authorId } : {}),
+    };
+    const preUserRow = await prisma.crossModelMessage.create({
+      data: {
+        chatId,
+        role: 'user',
+        content: sanitizePgText(args.message),
+        metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) : undefined,
+      },
+    }).catch((err: any) => {
+      logger.warn(`chat-agent: atomic pre-persist user message failed (falling back to in-run persist): ${err?.message ?? err}`, { source: 'chat-agent' });
+      return null;
+    });
+    if (preUserRow !== null) {
+      prePersistedUserMessage = {
+        id: typeof (preUserRow as any)?.id === 'string' ? String((preUserRow as any).id) : null,
+        createdAt: (preUserRow as any)?.createdAt instanceof Date ? (preUserRow as any).createdAt : null,
+        sentAt: prePersistSentAt,
+      };
+    }
+  }
   notifyChatRoomActivity(chatId, 'run_started');
   void (async () => {
     try {
       await runChatAgentTurn({
         ...args,
+        ...(prePersistedUserMessage ? { prePersistedUserMessage } : {}),
+        ...(preloadedChatRowForTurn !== undefined ? { preloadedChatRowForTurn } : {}),
         send: (type, data) => liveRun.push(type, data),
         isCancelled: () => liveRun.isCancelled(),
-      });
+      } as ChatAgentRunArgs);
     } catch (err: any) {
       logger.error(`chat-agent detached run failed for ${args.chatId}: ${err.message}`, { source: 'chat-agent' });
       // A seat-config problem is the USER's to fix — surface the specific
@@ -1155,6 +1230,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the user could read. Persisted as metadata.ux.firstChunkAt + the 'ux_ttft'
   // loop metric; nothing recorded it before (design §2(a)).
   let firstChunkAt: number | null = null;
+  let modelFirstBeatAt: number | null = null;
+  let leadRequestAt: number | null = null;
   // Deep research without a wall clock (2026-10-20, council-dispatch.ts researchNoWallClock): an unclocked research
   // council notes every REAL activity beat on its live run — a lead / research-team event (reasoning and tools
   // included, before they are withheld) or answer text, never a status line or the pulse — so the deploy drain can
@@ -1164,6 +1241,11 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const noteResearchProgress = (): void => { researchProgress?.noteProgress(); };
   const send: LegacySend = (type, data) => {
     if (researchProgress && (type === 'agent-activity' || type === 'chunk')) researchProgress.noteProgress();
+    if (modelFirstBeatAt === null
+        && (type === 'chunk' || type === 'agent-activity' || type === 'thinking-summary'
+            || (type === 'progress' && (data?.stage === 'agent' || data?.stage === 'model-searching')))) {
+      modelFirstBeatAt = Date.now();
+    }
     // Thinking stays on the server (owner 2026-10-04, coding/reasoning-wire.ts): the lead's, the Double Checker's
     // and the research team's reasoning never reach this stream (nor count as a status beat — the pulse below
     // then tells the user Digby is still at it). HIDE_REASONING_DISABLED=1 restores it.
@@ -1237,15 +1319,42 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const sessionRosterRead: Promise<RosterRead | null> = !machineTriggeredArgs && !args.escalation && chatId && userId
     ? readSessionRosterForTurn(chatId, userId).then((r) => (rosterTrace.read = r)).catch(() => null)
     : Promise.resolve(null);
+  const prePersistedUserMessage = (args as ChatAgentRunArgs & {
+    prePersistedUserMessage?: { id: string | null; createdAt: Date | null; sentAt: Date };
+    preloadedChatRowForTurn?: any;
+  }).prePersistedUserMessage;
+  const preloadedChatRowForTurn = (args as ChatAgentRunArgs & {
+    preloadedChatRowForTurn?: any;
+  }).preloadedChatRowForTurn;
+  const effectiveExcludeMessageId = args.recoveryForMessageId ?? prePersistedUserMessage?.id ?? undefined;
+  // Single early chat-row read shared across turnPlanPromise, supervisor checks,
+  // and buildChatQueryContext (preloadedChatRec) to avoid duplicate findUnique queries.
+  const baseSupervisorSelect = { select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } } as const;
+  const supervisorRowPromise = preloadedChatRowForTurn !== undefined
+    ? Promise.resolve(preloadedChatRowForTurn)
+    : chatId
+      ? prisma.crossModelChat.findUnique({
+          where: { id: chatId },
+          select: {
+            ...baseSupervisorSelect.select,
+            userId: true,
+            systemPrompt: true,
+            followUpsEnabled: true,
+            project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
+            user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
+          },
+        }).catch(() => null)
+      : Promise.resolve(null);
   // Roster 2026-10-06 A-3: a plan the controller already asked (research routing) is reused — one ask per turn.
   const turnPlanPromise: Promise<TurnPlan | null> | null = (!machineTriggeredArgs && !args.escalation && !turnPlanDisabled())
     ? args.turnPlanPrefetched ? Promise.resolve(args.turnPlanPrefetched) : (async (): Promise<TurnPlan | null> => {
+      const priorUserWhere = { chatId: chatId!, role: 'user' as const, ...(effectiveExcludeMessageId ? { id: { not: effectiveExcludeMessageId } } : {}) };
       const [priorRows, lastAnswer, turnIndex, chatFlags] = chatId
         ? await Promise.all([
-          prisma.crossModelMessage.findMany({ where: { chatId, role: 'user' }, orderBy: { createdAt: 'desc' }, take: TURN_PLAN_PRIOR_TURNS, select: { content: true } }).catch(() => [] as Array<{ content: string }>),
+          prisma.crossModelMessage.findMany({ where: priorUserWhere, orderBy: { createdAt: 'desc' }, take: TURN_PLAN_PRIOR_TURNS, select: { content: true } }).catch(() => [] as Array<{ content: string }>),
           prisma.crossModelMessage.findFirst({ where: { chatId, role: 'assistant' }, orderBy: { createdAt: 'desc' }, select: { metadata: true } }).catch(() => null),
-          prisma.crossModelMessage.count({ where: { chatId, role: 'user' } }).catch(() => 0),
-          prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { isSupervisor: true, isProjectSupervisor: true, ghostMode: true } }).catch(() => null),
+          prisma.crossModelMessage.count({ where: priorUserWhere }).catch(() => 0),
+          supervisorRowPromise,
         ])
         : [[] as Array<{ content: string }>, null, 0, null] as const;
       const supervisorChat = chatFlags?.isSupervisor === true || chatFlags?.isProjectSupervisor === true;
@@ -1321,9 +1430,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // the context build needs isSupervisorChat so a PROJECTLESS supervisor chat
   // (the Fleet Supervisor's own chat, projectId null) also reads durable L3
   // memory. Same single read, same catch, no extra round-trip.
-  const supervisorRow = chatId
-    ? await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { isSupervisor: true, isProjectSupervisor: true, title: true, projectId: true, leadModel: true, ghostMode: true, assistantId: true } }).catch(() => null)
-    : null;
+  const supervisorRow = await supervisorRowPromise;
   // Ghost mode (owner 2026-10-22): a ghost chat's legs ALL run on the
   // admin-designated self-hosted endpoint, and its content never reaches the
   // cloud decision/title/label paths. `ghostRun` is the run-level truth: a
@@ -1403,7 +1510,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // policy, reads and writes none of the owner's memory, carries no user-turn
   // anchor (approvals go to the owner) and bills to the participant.
   const sharedTurn: SharedTurn | null = chatId && !(supervisorRow?.isSupervisor || supervisorRow?.isProjectSupervisor)
-    ? await resolveSharedTurnForRun({ chatId, runUserId: userId, authorUserId: args.authorUserId ?? null, messageOrigin: args.messageOrigin ?? null, recoveryForMessageId: args.recoveryForMessageId ?? null })
+    ? await resolveSharedTurnForRun({ chatId, runUserId: userId, authorUserId: args.authorUserId ?? null, messageOrigin: args.messageOrigin ?? null, recoveryForMessageId: effectiveExcludeMessageId ?? null })
     : null;
   const sharedParticipantTurn = sharedTurn?.kind === 'participant';
   // What the assistant narrows the run's tools to (null = no narrowing). Workers inherit noWebTools.
@@ -1450,7 +1557,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const ownerLedgerDiffOn = ownerTypedSupervisorTurn && !ownerLedgerDiffDisabled();
   const ownerRowsRead: OwnerTurnRead<{ history: OwnerTurnRow[]; thread: OwnerTurnRow[] }> | null = ownerHistoryV2On && chatId
     ? startOwnerTurnRead(import('../platform/owner-turn-history.loader')
-      .then((m: any) => (typeof m?.loadOwnerTurnRows === 'function' ? m.loadOwnerTurnRows(chatId, { excludeMessageId: args.recoveryForMessageId ?? null, timeoutMs: OWNER_TURN_READ_CEILING_MS }) : null)), OWNER_TURN_READ_BOUND_MS)
+      .then((m: any) => (typeof m?.loadOwnerTurnRows === 'function' ? m.loadOwnerTurnRows(chatId, { excludeMessageId: effectiveExcludeMessageId ?? null, timeoutMs: OWNER_TURN_READ_CEILING_MS }) : null)), OWNER_TURN_READ_BOUND_MS)
     : null;
   const ownerLedgerRead: OwnerTurnRead<{ block?: string }> | null = ownerLedgerDiffOn && chatId
     ? startOwnerTurnRead(import('../platform/supervisor-wake-ledger')
@@ -1467,7 +1574,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     machineWake: args.machineWake,
     // Orphan-recovery re-fire: the recovered turn's own user row is already
     // persisted — exclude it from the history load (ChatAgentRunArgs).
-    excludeMessageId: args.recoveryForMessageId,
+    excludeMessageId: effectiveExcludeMessageId,
     // Machine wakes: retrieval (memory relevance, project learnings, RAG)
     // embeds the PRE-preamble event/prompt text, not the 13–22k-char composed
     // wake — embedding + reranking the composed text took 27 s on a live wake
@@ -1477,6 +1584,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // blended digby_memory search over the caller's OWNED projects + this chat's
     // own scope — the projectId gate in chat-context otherwise drops them.
     isSupervisorChat,
+    ...(chatId ? { preloadedChatRec: supervisorRow as any } : {}),
+    ...(ghostRun ? { ghostMode: true } : {}),
     // CHAT-11: the assistant's instructions + knowledge scope (null = a normal chat).
     ...(runAssistant ? { assistant: runAssistant } : {}),
     // CHAT-14: attribution + (participant turns) the owner-memory scope.
@@ -1802,7 +1911,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // finalize closes on reply (closeAskOnReply) or re-wakes on a harness envelope.
   let ownerTurnUserRowId: string | null = null;
   // build 2026-10-08 D-2: the row this turn answers — the tool-intent journal's idempotency anchor (a re-fire threads it as recoveryForMessageId).
-  let intentAnchorRowId: string | undefined = args.recoveryForMessageId;
+  let intentAnchorRowId: string | undefined = effectiveExcludeMessageId;
   if (chatId) {
     if (args.recoveryForMessageId) {
       // Orphan-recovery re-fire (ticket 68bc5aec): the user row was persisted
@@ -1816,6 +1925,31 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       if (args.userTurnAt) userTurnAt = args.userTurnAt;
       if (isSupervisorChat && (!args.messageOrigin || args.messageOrigin === 'user')) ownerTurnUserRowId = args.recoveryForMessageId;
       await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+    } else if (prePersistedUserMessage) {
+      // Atomic pre-persist in startDetachedChatRun already committed the user
+      // row before context/LLM work began — keep side-effect hooks without
+      // inserting a duplicate message row.
+      userRowPersisted = true;
+      if (prePersistedUserMessage.id) intentAnchorRowId = prePersistedUserMessage.id;
+      if (args.userTurnAt) {
+        const argAt = args.userTurnAt instanceof Date ? args.userTurnAt : new Date(args.userTurnAt);
+        const rowAt = prePersistedUserMessage.createdAt;
+        userTurnAt = rowAt && rowAt.getTime() < argAt.getTime() ? rowAt : argAt;
+      }
+      if (!runIsMachineTriggered && !isSupervisorChat && userId) {
+        const authorId = (!args.messageOrigin || args.messageOrigin === 'user')
+          ? (args.authorUserId ?? userId)
+          : null;
+        void import('./compute-policy-label-hooks')
+          .then((m) => m.labelReaskForChat({ chatId, authorId, sentAt: prePersistedUserMessage.sentAt, sessionId: runSessionId }))
+          .catch(() => {});
+      }
+      await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
+      if (isSupervisorChat && userId && (!args.messageOrigin || args.messageOrigin === 'user')) {
+        const ownerRowId = prePersistedUserMessage.id;
+        ownerTurnUserRowId = ownerRowId;
+        void appendDirective(chatId, userId, message, ownerRowId ? { messageId: ownerRowId } : {}).catch(() => {});
+      }
     } else if (args.escalation) {
       // Dig deeper (compute policy): the question is the ORIGINAL user turn —
       // never re-persist it; the tap's arrival time is the confirmation anchor.
@@ -2007,8 +2141,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // (parity with ctx.conversationHistory, which was loaded pre-persist). On a
     // recovery re-fire the current row was never re-persisted — the exclusion
     // on the count removes it instead (same net window as the original send).
-    const currentRowCounts = userRowPersisted && (!args.messageOrigin || args.messageOrigin === 'user') ? 1 : 0;
-    humanTurnCount = await countHumanVisibleMessages(chatId, args.recoveryForMessageId)
+    const currentRowCounts = !effectiveExcludeMessageId && userRowPersisted && (!args.messageOrigin || args.messageOrigin === 'user') ? 1 : 0;
+    humanTurnCount = await countHumanVisibleMessages(chatId, effectiveExcludeMessageId)
       .then(n => Math.max(0, n - currentRowCounts))
       .catch(() => ctx.conversationHistory.length);
   }
@@ -2083,7 +2217,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         return;
       }
       autoTitle = t;
-      const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
+      const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
         .catch((err: any) => { logger.warn(`chat-agent: ghost title write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
       if (titled && titled.count > 0) {
         send('chat-title', { chatId, title: t });
@@ -2134,7 +2268,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       // fixed label — a machine-turn prompt must never rename it. The
       // title:<read title> clause is the CAS write guard: if another writer
       // landed between our read and this write, count===0 and we stand down.
-      const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
+      const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
         .catch((err: any) => { logger.warn(`chat-agent: title write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
       if (titled && titled.count > 0) {
         send('chat-title', { chatId, title: t });
@@ -2373,6 +2507,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // quick model keeps the preset. QUICK_LANE_DISABLED=1 kills it on its own.
   let turnPlan: TurnPlan | null = null;
   let quickLaneModel: string | null = null;
+  let quickEscalatedToLead = false;
   // The act CANARY (2026-10-03 hardening): a listed user's eligible turn takes the Quick lane while the purpose is still shadow.
   // A chat PINNED to a lead model (crossmodel_chats.leadModel — the user's / owner's explicit pick) never takes an
   // automatic swap: neither the Quick lane nor the per-turn model pick (2026-10-04; explicit choices win).
@@ -3409,7 +3544,8 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // computer_task hard-refuse for a non-signed-in user and point at the page scrape this rule forbids),
   // and a QUICK-lane turn gets the one-search-sized form (its own brief says "skip browser_task" and the
   // enforced web budget refuses a second read). Both keep the route-vs-video honesty rule.
-  const youtubeNote = youtubeRetrievalNote(args.message, process.env, { hasUser: !!userId, quickLane: !!quickLaneModel });
+  const buildYoutubeNote = () => youtubeRetrievalNote(args.message, process.env, { hasUser: !!userId, quickLane: !!quickLaneModel });
+  let youtubeNote = buildYoutubeNote();
   const readerIsAdmin = (ctx as any).readerIsAdmin === true || (!sharedParticipantTurn && !!userId && (await isAdminUserCached(userId).catch(() => false)));
   const ownerScheduledDigest = !isSupervisorChat && args.scheduleOwnerArmed === true && args.messageOrigin === 'schedule';
   const baseVoiceBlock = isSupervisorChat
@@ -3422,17 +3558,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   });
   const messagingVoiceBlock = messagingChannel ? messagingChannelVoiceBlock(messagingChannel) : '';
   const voiceBlock = [baseVoiceBlock, messagingVoiceBlock].filter(Boolean).join('\n\n');
-  const volatileTurnDoctrineNotes = useKvCacheSplit
+  const buildVolatileTurnDoctrineNotes = () => (useKvCacheSplit
     ? [videoNote, youtubeNote, deadlineNote].filter(Boolean).join('\n\n')
-    : '';
-  const doctrine = isCouncil
+    : '');
+  const buildDoctrine = () => (isCouncil
     ? councilLeadDoctrine({
       systemContext: youtubeNote ? `${doctrineSystemContext}\n\n${youtubeNote}` : doctrineSystemContext,
       peers: councilPeers,
       autonomousStarted: isCouncil && councilPeers.length > 0,
       ...platformDoctrine,
     })
-    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine });
+    : chatDoctrine({ mode, webSearchConfigured: !webSearchMissingOnInstance(), systemContext: doctrineSystemContext, crossCheckBlock: [parallelNote, quickLaneModel ? quickLaneBrief(process.env, { webBudgetEnforced: quickWebCaps?.mode === 'act', webSearchConfigured: !webSearchMissingOnInstance() }) : '', (!runIsMachineTriggered && !quickLaneModel) ? firstWordNote(process.env) : '', (!runIsMachineTriggered && quickLaneModel) ? quickFirstWordNote(process.env) : '', useKvCacheSplit ? '' : videoNote, useKvCacheSplit ? '' : youtubeNote, consultRow].filter(Boolean).join('\n\n'), deadlineNote: useKvCacheSplit ? '' : deadlineNote, ...(voiceBlock ? { voiceBlock } : {}), ...platformDoctrine }));
+  let doctrine = buildDoctrine();
 
   // Checker-draft injection (the forced-SERP handoff is gone — owner
   // 2026-09-03): from the 2nd step on, WAIT for the checkers (bounded by their
@@ -3680,21 +3817,28 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     || isCouncil
     || spawnChecker
     || !!args.escalation
+    || leadEffortAbArm !== 'high'
     || (plan.leadEffort === 'max' && plan.source !== 'preset'))
     ? null
-    : lowStakesStandardEffortCap(turnPlan?.cls);
+    : resolveLowStakesEffortCap(turnPlan?.cls, {
+        message: args.message,
+        hasAttachments: Boolean(args.userImages?.length || args.attachmentMeta?.length || args.documentText),
+        mode,
+      });
   const effectiveEffortCap: 'low' | 'high' | null = lowStakesEffortCap ?? (leadEffortAbArm === 'high' ? 'high' : null);
   const interactivePlainHumanChat = !isSupervisorChat && !runIsMachineTriggered && !isCouncil && !args.continuation;
   const userProvidedYoutubeUrl = /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i.test(String(args.message ?? ''));
-  const interactiveWebPipeTimeoutMs = interactivePlainHumanChat
-    ? (quickLaneModel ? 25_000 : spawnChecker ? 60_000 : 45_000)
-    : undefined;
-  const interactiveWebPipeMaxSources = interactivePlainHumanChat && !spawnChecker
-    ? (quickLaneModel ? 2 : 3)
-    : undefined;
-  const interactiveWebPipeMaxBatchQueries = interactivePlainHumanChat && !spawnChecker
-    ? (quickLaneModel ? 2 : 3)
-    : undefined;
+  const resolveAttemptWebPipeBounds = () => ({
+    webPipeInteractiveTimeoutMs: interactivePlainHumanChat
+      ? (quickLaneModel ? 25_000 : spawnChecker ? 60_000 : 45_000)
+      : undefined,
+    webPipeMaxSources: interactivePlainHumanChat && !spawnChecker
+      ? (quickLaneModel ? 2 : 3)
+      : undefined,
+    webPipeMaxBatchQueries: interactivePlainHumanChat && !spawnChecker
+      ? (quickLaneModel ? 2 : 3)
+      : undefined,
+  });
   // Lane-aware YouTube STT split: interactive quick/standard plain chats without an explicit
   // user YouTube URL default to fast captions-only (no 60–120s local STT audio download);
   // Deep Research, checked, coding, supervisors, machine runs, and explicit YouTube URLs keep full STT.
@@ -3862,12 +4006,42 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         ...(typeof ctx.topicShifted === 'boolean' ? { precomputedTopicShifted: ctx.topicShifted } : {}),
       })
     : null;
-  const leadTurnContext = [
-    volatileTurnDoctrineNotes,
+  // Zero-latency deterministic intent steering (0ms, no LLM calls). Strictly
+  // injected into `leadTurnContext` (volatile turn tail) — NEVER into
+  // `cacheStableContext` — so multi-turn KV-cache prefix hits stay intact.
+  const intentSteering = (!runIsMachineTriggered && !isSupervisorChat)
+    ? buildIntentSteering({
+        message: args.message,
+        hasAttachments: Boolean(args.userImages?.length || args.attachmentMeta?.length || args.documentText),
+        hasProject: Boolean(ctx.projectId && ctx.projectId !== 'chat'),
+        projectName: ctx.projectName ?? null,
+        historyTurns: ctx.conversationHistory.length,
+        turnPlanCls: turnPlan?.cls
+          ? {
+              stakes: turnPlan.cls.stakes ?? undefined,
+              contested: turnPlan.cls.contested ?? undefined,
+              multiStep: turnPlan.cls.multiStep ?? undefined,
+              followUp: turnPlan.cls.followUp ?? undefined,
+              pQuick: turnPlan.cls.laneProbs?.quick,
+              pStd: turnPlan.cls.laneProbs?.standard,
+            }
+          : null,
+        heuristicMode: mode,
+        locale: ctx.uiLocale,
+      })
+    : null;
+  const buildLeadTurnContext = () => [
+    buildVolatileTurnDoctrineNotes(),
     useKvCacheSplit ? (ctx.turnVolatileContext || '') : '',
+    intentSteering?.volatilityBlock || '',
     adaptiveHistory?.omittedNotice || '',
   ].filter(Boolean).join('\n\n');
-  const runOrchestratorAttempt = (harnessNotice?: string, attemptProf: typeof profile = profile) => runCodingAgent({
+  const runOrchestratorAttempt = (harnessNotice?: string, attemptProf: typeof profile = profile) => {
+    const attemptWebPipe = resolveAttemptWebPipeBounds();
+    const attemptTurnContext = buildLeadTurnContext();
+    return runCodingAgent({
+    onLeadRequestIssued: () => { if (leadRequestAt === null) leadRequestAt = Date.now(); },
+    ...(ctx.userTimezone ? { userTimezone: ctx.userTimezone } : {}),
     worktree: '', sessionId: runSessionId, projectId: ctx.projectId || 'chat', ...(ctx.projectMemoryIsolated ? { projectMemoryIsolated: true } : {}), userId: runUserId, ...assistantToolInput,
     permissionMode: 'auto', model: orchestratorModel, projectName: 'chat', branch: 'chat',
     // 2026-09-27: the SEAT this turn runs on — the in-loop lead-seat fallback
@@ -3890,12 +4064,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // roster 2026-10-06 C-4: the Quick lane's web budget (act refuses past it; shadow counts).
     ...(quickLaneModel && quickWebCaps ? { webToolCaps: quickWebCaps } : {}),
     // Interactive plain-chat web_pipe bounds + lane-aware YouTube STT split (2026-12-24).
-    ...(interactiveWebPipeTimeoutMs ? { webPipeInteractiveTimeoutMs: interactiveWebPipeTimeoutMs } : {}),
-    ...(interactiveWebPipeMaxSources ? { webPipeMaxSources: interactiveWebPipeMaxSources } : {}),
-    ...(interactiveWebPipeMaxBatchQueries ? { webPipeMaxBatchQueries: interactiveWebPipeMaxBatchQueries } : {}),
+    ...(attemptWebPipe.webPipeInteractiveTimeoutMs ? { webPipeInteractiveTimeoutMs: attemptWebPipe.webPipeInteractiveTimeoutMs } : {}),
+    ...(attemptWebPipe.webPipeMaxSources ? { webPipeMaxSources: attemptWebPipe.webPipeMaxSources } : {}),
+    ...(attemptWebPipe.webPipeMaxBatchQueries ? { webPipeMaxBatchQueries: attemptWebPipe.webPipeMaxBatchQueries } : {}),
     youtubeSttAllowed,
     // build 2026-10-08 A2b: the turn plan's lane picks the starting tool set (the plan already computed — no new ask).
-    toolLaneHint: () => toolLaneHintFromPlan(turnPlan ?? turnPlanSettled),
+    // Promote 'quick' → 'standard' whenever an active Quick turn escalated/fell back to Lead.
+    toolLaneHint: () => {
+      const hint = toolLaneHintFromPlan(turnPlan ?? turnPlanSettled);
+      return hint && quickEscalatedToLead && hint.lane === 'quick'
+        ? { ...hint, lane: 'standard', needsLiveWeb: Math.max(hint.needsLiveWeb ?? 1, 1) }
+        : hint;
+    },
     userTurnAt,
     // WI-D: every lead loop of this turn (first attempt, empty retry, seat
     // fallback, leak retry) records into the ONE turn ledger — a retry no
@@ -3974,7 +4154,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     history: (args.machineWake && args.wakeLedgerAt && isSupervisorChat
       ? selectWakeContinuityHistory(ctx.conversationHistory.slice(-24))
       : ownerTurnHistoryV2 ?? (adaptiveHistory ? adaptiveHistory.history : ctx.conversationHistory.slice(args.machineWake ? -24 : -8))).map(h => ({ role: h.role, content: h.content })),
-    ...(leadTurnContext ? { turnContext: leadTurnContext } : {}),
+    ...(attemptTurnContext ? { turnContext: attemptTurnContext } : {}),
     // A reject-back notice (the machine-wake integrity gate below) rides the
     // final user turn for maximum salience — the model re-answers the SAME
     // wake with the struck claims named and the citation contract restated.
@@ -4050,6 +4230,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     // Shadow passes the same hook; it only records and never collapses (spawnEndsTurn never runs on supervisor chats).
     ...(ownerAfObserver ? { endTurnAfterToolRound: ownerAfObserver.hook() } : {}),
   });
+  };
   // 2026-10-21 (FSN1021): every attempt of the turn (seat fallback, empty / leak / unbacked retries) lands its
   // tool calls here — the no-action-tool note judges the whole turn, never only the delivered attempt.
   const turnToolCallParts: Array<{ type?: string; name?: string }> = [];
@@ -4228,8 +4409,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         && !(await seatUnservableReason(seatOrchestrator, runUserId).catch(() => 'probe failed'))) return seatOrchestrator;
       if (orchestratorCustomFallback && orchestratorCustomFallback !== orchestratorModel
         && !(await seatUnservableReason(orchestratorCustomFallback, runUserId).catch(() => 'probe failed'))) return orchestratorCustomFallback;
-      if (orchestratorModel !== ORCHESTRATOR_MODEL
-        && !(await seatUnservableReason(ORCHESTRATOR_MODEL, runUserId).catch(() => 'probe failed'))) return ORCHESTRATOR_MODEL;
+      if (orchestratorModel !== ORCHESTRATOR_MODEL) {
+        for (const builtinCandidate of LEAD_BUILTIN_FALLBACK_ORDER) {
+          if (builtinCandidate === orchestratorModel) continue;
+          if (!(await seatUnservableReason(builtinCandidate, runUserId).catch(() => 'probe failed'))) return builtinCandidate;
+        }
+      }
       return null;
     })()
     : null;
@@ -4237,12 +4422,23 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     const failedSeat = orchestratorModel;
     const fallbackModel = orchestratorFallbackTarget;
     const isCustomFallback = fallbackModel === orchestratorCustomFallback;
+    const wasQuickLane = !!quickLaneModel;
     const evidence = summarizeToolEvidence(result.parts);
     const toolCalls = (result.parts || []).filter((p: any) => p?.type === 'tool_call').length;
     const reason = seatRejectedShape ? (result.modelErrorKind === 'auth' ? 'auth_rejected' : 'capability_rejected') : 'empty';
     logger.warn(`chat-agent: orchestrator seat ${failedSeat} ${result.modelErrorKind === 'auth' ? 'rejected the instance\'s API key (HTTP 401)' : seatRejectedShape ? 'REJECTED the request shape (HTTP 400)' : 'returned no output'} after ${Date.now() - orchestratorT0}ms (${toolCalls} tool calls) — finishing the turn on ${isCustomFallback ? 'the admin\'s custom fallback' : 'the built-in'} ${fallbackModel} (seat fallback: ${reason})`, { source: 'chat-agent' });
     send('progress', { message: STATUS.recover.backup, stage: 'synthesis' });
     orchestratorModel = fallbackModel; // runOrchestrator reads it at call time; the answer card follows
+    if (wasQuickLane) {
+      quickLaneModel = null;
+      quickEscalatedToLead = true;
+      youtubeNote = buildYoutubeNote();
+      doctrine = buildDoctrine();
+      profile = isCouncil ? councilProfile('lead', councilDeadlineFor('lead'))
+        : isFleetSupervisorChat ? supervisorProfile()
+        : isProjectSupervisorChat ? projectSupervisorProfile()
+        : chatProfile(mode === 'thinking' || standardLaneThinkingBudget(plan) ? 'thinking' : 'single_thinking', false);
+    }
     adapter.resetForRetry();
     const fallback = await runOrchestrator(
       (seatRejectedShape
@@ -4268,8 +4464,121 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       // Project-supervisor preflight 2026-09-14: name the seat that actually
       // resolved (project_supervisor vs supervisor) so seat_fallback rows can
       // be split per layer once a project is enabled.
-      meta: { seat: quickLaneModel ? QUICK_SEAT_ROLE : orchestratorSeatKey, failedSeat, fallbackModel, recovered, toolCalls, reason, customFallback: isCustomFallback, ...(quickLaneModel ? { lane: 'quick' } : {}) },
+      meta: { seat: wasQuickLane ? QUICK_SEAT_ROLE : orchestratorSeatKey, failedSeat, fallbackModel, recovered, toolCalls, reason, customFallback: isCustomFallback, ...(wasQuickLane ? { lane: 'quick' } : {}) },
     });
+  }
+
+  // ── Objective Mid-Turn Quick→Lead Escalation ──────────────────────────────
+  // When Quick finishes with an inability shrug, web-cap exhaustion, or a
+  // manual-punt closure — and fired zero replay-unsafe side effects — hand off
+  // seamlessly to Lead on this same turn, superseding any interim Quick chunks
+  // already flushed to live viewers.
+  if (quickLaneModel && !seatFallbackSwapped && !args.isCancelled?.() && !ghostPinned && result.modelErrored !== true) {
+    const quickText = (result.finalText || adapter.answerTextWithoutOpener || adapter.answerText || '').trim();
+    const quickParts = (result.parts ?? []) as any[];
+    const replayUnsafe = hasReplayUnsafeToolCall(quickParts) || Boolean(firedReplayUnsafeTool(quickParts));
+    const webCapRefused = typeof result.webCapRefused === 'number' ? result.webCapRefused : 0;
+    const webToolCalls = quickParts.filter((p: any) => p?.type === 'tool_call' && webToolClassOf(String(p?.name ?? '')) !== null).length;
+    const quickVerdict = evaluateQuickLaneEscalation({
+      finalText: quickText,
+      parts: quickParts,
+      webCapRefused,
+      replayUnsafeToolFired: replayUnsafe,
+    });
+    const unescalatableVerdict = !quickVerdict.escalate && replayUnsafe
+      ? evaluateQuickLaneEscalation({ finalText: quickText, parts: quickParts, webCapRefused, replayUnsafeToolFired: false })
+      : null;
+    if (quickVerdict.escalate) {
+      const escalationTarget = await (async (): Promise<string | null> => {
+        if (seatOrchestrator && seatOrchestrator !== orchestratorModel
+          && !(await seatUnservableReason(seatOrchestrator, runUserId).catch(() => 'probe failed'))) return seatOrchestrator;
+        if (orchestratorCustomFallback && orchestratorCustomFallback !== orchestratorModel
+          && !(await seatUnservableReason(orchestratorCustomFallback, runUserId).catch(() => 'probe failed'))) return orchestratorCustomFallback;
+        for (const builtinCandidate of LEAD_BUILTIN_FALLBACK_ORDER) {
+          if (builtinCandidate === orchestratorModel) continue;
+          if (!(await seatUnservableReason(builtinCandidate, runUserId).catch(() => 'probe failed'))) return builtinCandidate;
+        }
+        return null;
+      })();
+      if (escalationTarget) {
+        const failedQuickSeat = orchestratorModel;
+        const evidence = summarizeToolEvidence(result.parts);
+        logger.info(`chat-agent: Quick lane (${failedQuickSeat}) triggered mid-turn escalation (${quickVerdict.reason}; webToolCalls=${webToolCalls}, webCapRefused=${webCapRefused}) → Lead (${escalationTarget})`, { source: 'chat-agent' });
+        const hadStreamedChunks = (adapter.answerText || '').trim().length > 0;
+        if (hadStreamedChunks) {
+          adapter.supersedeInterim('quick_escalated');
+        } else {
+          adapter.resetForRetry();
+          send('progress', { message: 'Looking closer…', stage: 'synthesis' });
+        }
+        orchestratorModel = escalationTarget;
+        quickLaneModel = null;
+        quickEscalatedToLead = true;
+        youtubeNote = buildYoutubeNote();
+        doctrine = buildDoctrine();
+        profile = isCouncil ? councilProfile('lead', councilDeadlineFor('lead'))
+          : isFleetSupervisorChat ? supervisorProfile()
+          : isProjectSupervisorChat ? projectSupervisorProfile()
+          : chatProfile(mode === 'thinking' || standardLaneThinkingBudget(plan) ? 'thinking' : 'single_thinking', false);
+        const escalated = await runOrchestrator(
+          `[HARNESS NOTE — QUICK→LEAD ESCALATION: the fast first pass could not finish this question with full evidence (${quickVerdict.reason}). `
+          + (evidence
+            ? `Here is what the fast pass already checked — build on it rather than repeating identical unproductive searches:\n${evidence}\n`
+            : '')
+          + 'Research cleanly with your full tools and write a complete, direct final answer now. Do not apologize for or mention any fast pass or model switch.]',
+        ).catch((err: any) => {
+          logger.warn(`chat-agent: Quick→Lead escalation on ${escalationTarget} failed: ${err?.message}`, { source: 'chat-agent' });
+          return null;
+        });
+        const escalatedOk = !!(escalated && (escalated.finalText || adapter.answerTextWithoutOpener || '').trim() && !escalated.modelErrored);
+        if (escalatedOk) {
+          result = escalated!;
+          seatFallbackSwapped = true;
+        } else if (hadStreamedChunks) {
+          seatFallbackSwapped = true;
+        }
+        if (!ghostRun) {
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.QUICK_LANE_DEAD_END,
+            sessionId: runSessionId,
+            stamp: chatMetricStamp,
+            meta: {
+              model: failedQuickSeat,
+              reason: quickVerdict.reason ?? 'unproductive_retrieval_shrug',
+              escalated: escalatedOk,
+              webToolCalls,
+              webCapRefused,
+            },
+          });
+        }
+      } else if (!ghostRun) {
+        recordLoopMetric({
+          kind: LOOP_METRIC_KINDS.QUICK_LANE_DEAD_END,
+          sessionId: runSessionId,
+          stamp: chatMetricStamp,
+          meta: {
+            model: orchestratorModel,
+            reason: quickVerdict.reason ?? 'unproductive_retrieval_shrug',
+            escalated: false,
+            webToolCalls,
+            webCapRefused,
+          },
+        });
+      }
+    } else if (unescalatableVerdict?.escalate && !ghostRun) {
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.QUICK_LANE_DEAD_END,
+        sessionId: runSessionId,
+        stamp: chatMetricStamp,
+        meta: {
+          model: orchestratorModel,
+          reason: unescalatableVerdict.reason ?? 'unproductive_retrieval_shrug',
+          escalated: false,
+          webToolCalls,
+          webCapRefused,
+        },
+      });
+    }
   }
 
   // ── Plain-text tool-call leak retry (owner report, chat 7dc031fb) ──────────
@@ -5622,23 +5931,70 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // utility call (review F6); a continuation round never re-arms it (the
   // ANSWER row owns the chips); Level 1 ('single_thinking') is the one-shot
   // lane and stays out of scope.
-  if (
-    !followUps.length
-    && mode === 'thinking'
+  const isBenchUserForFollowUps = await isBenchAccountUser(userId);
+  const backstopEligible = !followUps.length
+    && (mode === 'thinking' || mode === 'single_thinking' || mode === 'deep_research' || mode === 'deep_research_all')
     && !machineTriggeredRun
     && !args.continuation
-    && !args.escalation
-    && !(await isBenchAccountUser(userId))
+    && !ctx.followUpsSuppressed
+    && !isBenchUserForFollowUps
     && !followupBackstopDisabled()
-    && !ghostRun
     && finalText.trim().length > 0
-    && !isHarnessErrorNote(finalText)
-  ) {
-    const backstop = await generateBackstopFollowUps(
-      (q, s, mem) => moonshotIntegration.generateFollowUps(q, s, mem),
-      { question: queryMessage, cleanText: finalText, sessionId: runSessionId },
-    ).catch(() => ({ followUps: [] as string[], fired: false }));
-    if (backstop.followUps.length) followUps = backstop.followUps;
+    && !isHarnessErrorNote(finalText);
+  let backstopAttempted = false;
+  if (backstopEligible) {
+    const ghostFollowUpProvider = ghostRun
+      ? (ghostEndpoint.spec
+          ? await resolveProviderForRun(ghostEndpoint.spec, runUserId)
+              .then((p) => (p && String(p.label ?? '').endsWith('(custom endpoint)') ? p : null))
+              .catch(() => null)
+          : null)
+      : null;
+    if (!ghostRun || ghostFollowUpProvider) {
+      backstopAttempted = true;
+      const toolsUsedThisTurn = [...new Set(
+        ((result.parts ?? []) as any[])
+          .filter((p) => p?.type === 'tool_call' && typeof p?.name === 'string' && p.name.trim())
+          .map((p) => String(p.name).trim()),
+      )].slice(0, 12);
+      const deliverables: string[] = [
+        ...parsedCanvases.map((c) => `canvas:${String(c.title || c.type || 'artifact').slice(0, 60)}`),
+        ...((result.receipts ?? []) as any[])
+          .filter((r) => r?.ok && r?.tool && /^(?:create_document|create_canvas|open_pull_request|generate_image|schedule_message|start_coding_session)$/i.test(String(r.tool)))
+          .map((r) => `${String(r.tool)}:${String(r.summary || r.target || '').slice(0, 50)}`),
+      ].slice(0, 8);
+      const recentUserMessages = (ctx.conversationHistory ?? [])
+        .filter((h) => h.role === 'user' && typeof h.content === 'string' && h.content.trim())
+        .slice(-2)
+        .map((h) => h.content.trim().slice(0, 240));
+      const richContext: FollowUpRichContext = {
+        ...(ctx.memorySummary ? { userSummary: ctx.memorySummary } : {}),
+        ...(ctx.projectName ? { projectName: ctx.projectName } : {}),
+        ...(ctx.connectedTools?.length ? { connectedTools: ctx.connectedTools } : {}),
+        ...(toolsUsedThisTurn.length ? { toolsUsedThisTurn } : {}),
+        ...(deliverables.length ? { deliverables } : {}),
+        ...(ctx.uiLocale ? { locale: ctx.uiLocale } : {}),
+        ...(intentSteering?.posture ? { intentPosture: intentSteering.posture } : {}),
+        ...(recentUserMessages.length ? { recentUserMessages } : {}),
+        ...(ghostRun ? { ghostMode: true, providerOverride: ghostFollowUpProvider } : {}),
+      };
+      const backstopQuestion = args.continuation?.askText || queryMessage;
+      const backstop = await generateBackstopFollowUps(
+        ghostRun
+          ? (q, s, _mem, rich) => moonshotIntegration.generateGhostFollowUps(ghostFollowUpProvider, q, s, rich)
+          : (q, s, mem, rich) => moonshotIntegration.generateFollowUps(q, s, mem, rich),
+        {
+          question: backstopQuestion,
+          cleanText: finalText,
+          memoryContext: ghostRun ? undefined : (ctx.memorySummary || undefined),
+          richContext,
+          ghostMode: ghostRun,
+          providerOverride: ghostFollowUpProvider,
+          sessionId: runSessionId,
+        },
+      ).catch(() => ({ followUps: [] as string[], fired: false }));
+      if (backstop.followUps.length) followUps = backstop.followUps;
+    }
   }
 
   // ── PRE-DELIVERY phantom-action guard (ticket fcc4dbb4, 2026-08-26) ───────
@@ -6771,7 +7127,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // webToolCalls (roster 2026-10-06 C-2): the tool-aware latency evidence (platform/model-evidence.ts V2).
       // taskKind (2026-10-20, task-aware pick): the turn's USABLE job type (platform/task-kind.ts) or null — the prod
       // rows a per-(model, kind) readout groups on.
-      meta: { mode, preset: plan.preset, leadModel: orchestratorModel, webToolCalls: countWebToolCalls(result.parts), ...(ttftLane.laneSource === 'legacy' ? (plan.lane ? { lane: plan.lane } : {}) : ttftLane), ...(pickedLeadModel ? { modelPicked: true } : {}), ...((effectiveEffortCap ?? leadEffortAbArm) ? { effortArm: effectiveEffortCap ?? leadEffortAbArm } : {}), ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt } : { noChunk: true }), completionMs: turnCompletedAt - startedAt, guest: !userId, taskKind: turnPlanFinal?.taskKind?.usable ? turnPlanFinal.taskKind.kind : null, ...(isBenchUser ? { synthetic: true } : {}) },
+      meta: { mode, preset: plan.preset, leadModel: orchestratorModel, webToolCalls: countWebToolCalls(result.parts), ...(ttftLane.laneSource === 'legacy' ? (plan.lane ? { lane: plan.lane } : {}) : ttftLane), ...(pickedLeadModel ? { modelPicked: true } : {}), ...((effectiveEffortCap ?? leadEffortAbArm) ? { effortArm: effectiveEffortCap ?? leadEffortAbArm } : {}), ...(firstChunkAt ? { ttftMs: firstChunkAt - startedAt, ...(modelFirstBeatAt ? { preModelMs: modelFirstBeatAt - startedAt, modelMs: firstChunkAt - modelFirstBeatAt, ...(leadRequestAt ? { leadRequestAtMs: leadRequestAt - startedAt, requestToBeatMs: modelFirstBeatAt - leadRequestAt } : {}) } : {}) } : { noChunk: true }), completionMs: turnCompletedAt - startedAt, guest: !userId, taskKind: turnPlanFinal?.taskKind?.usable ? turnPlanFinal.taskKind.kind : null, ...(isBenchUser ? { synthetic: true } : {}), ...(ghostRun ? { ghost: true } : {}) },
     });
   }
   // roster 2026-10-06 B-1: the record says what RAN — `modelPick.act` = the pick led this run
@@ -6846,6 +7202,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // run beside the grounding metric; the machine flag segments by origin for
   // the same reason as above (wakes legitimately run many platform tools and
   // never offer chips — adoption/offer rates are only readable per origin).
+  if (ctx.followUpsSuppressed && followUps.length) {
+    followUps = [];
+  }
   recordLoopMetric({
     kind: LOOP_METRIC_KINDS.CHAT_PLATFORM_USAGE,
     sessionId: runSessionId,
@@ -6859,6 +7218,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       // (action chips are the subset that name a platform action) — the
       // per-level cohesion check reads this by mode.
       followUps: followUps.length,
+      ...(ctx.followUpsSuppressed ? { followUpsSuppressed: true } : {}),
       machine: args.machineWake === true || machineOriginRun(args),
     },
   });
@@ -7041,6 +7401,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   const afEligible = isSupervisorChat && !!chatId && (ownerAfAct || (afRound && resolveOwnerAnswerFirst(chatId!).mode === 'act'));
   let afFollowThrough: FollowThrough | null = null;
   let afResumed: ContinuationRun | null = null;
+  let unbackedPromiseFallback = false;
+  const backgroundWorkStarted = !!args.continuation || !!spawnedSessionThisTurn || backgroundWorkStartedInParts(result.parts);
   const continuationEligible = !turnContinuationDisabled() && continuationMaxRounds() > 0 && !!chatId && !!userId
     && (!isSupervisorChat || afEligible) && !args.escalation && !continuationCancelled
     && (args.continuation ? true : !runIsMachineTriggered)
@@ -7055,6 +7417,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         finalText: afFollowThrough ? afFollowThrough.stripped : finalText, deadlineHit: result.deadlineHit === true,
         unfinishedSteps: planUnfinishedCount(continuationPlan),
         planTouchedThisRun: planTouchedSince(continuationPlan, startedAt),
+        backgroundWorkStarted,
       });
       if (ownerAfAct && !args.continuation) {
         continuationVerdict = ownerAnswerFirstVerdict({ split: afSplit, followThrough: afFollowThrough ?? parseFollowThrough(''), base: continuationVerdict });
@@ -7177,6 +7540,29 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       }
     }
   }
+  // Honest fallback when a plain human turn promises running background work
+  // while zero background work actually started and no continuation armed.
+  if (finalText.trim() && !isSupervisorChat && !args.continuation && !runIsMachineTriggered && !continuationCancelled
+    && !backgroundWorkStarted && !continuationArmed && !continuationRewrote && !continuationWaitingCard
+    && continuationVerdict?.kind !== 'waiting_user'
+    && result.modelErrored !== true && !isHarnessErrorNote(finalText)) {
+    const promise = unbackedRunningPromise(finalText);
+    if (promise) {
+      finalText = rewriteClosingText(finalText, UNBACKED_PROMISE_FALLBACK_LINE);
+      unbackedPromiseFallback = true;
+      followUps = [];
+      const parts = (result.parts || []) as Array<{ type: string; text?: string; marker?: string; struck?: boolean }>;
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const p = parts[i];
+        if (p.type === 'reasoning') continue;
+        if (p.type !== 'text' || p.marker || p.struck) break;
+        const clean = parseFollowUps(p.text || '').cleanText;
+        p.text = rewriteClosingText(clean, UNBACKED_PROMISE_FALLBACK_LINE);
+        break;
+      }
+      logger.info(`chat-agent: unbacked running-work promise replaced by honest fallback in ${String(chatId).slice(0, 8)} (${promise.kind})`, { source: 'chat-agent' });
+    }
+  }
   // build 2026-10-08 A1: the follow-through task this OWNER turn armed (assigned inside armNext — read through a typed alias).
   const afArmedTask: ContinuationRun | null = ownerAfAct ? (continuationArmed as ContinuationRun | null) : null;
   // Compute policy (2026-09-26): the ONE depth chip appended server-side on
@@ -7192,7 +7578,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // row must not become the ruler's window-closed negative (audit 2026-09-26).
   // A rewritten "Still working on this" answer carries no Dig-deeper chip either
   // (review fix 1) — the disabled flag keeps the ruler's `escalatable` label honest.
-  const depthChipDisabled = digDeeperDisabled() || isSupervisorChat || continuationRewrote;
+  const depthChipDisabled = digDeeperDisabled() || isSupervisorChat || continuationRewrote || unbackedPromiseFallback;
   const depthChip: DepthChip | null = depthChipFor({
     guest: !userId, machine: runIsMachineTriggered, messageId: args.escalation ? args.escalation.ofMessageId : plannedRowId,
     nextRung: nextRungForPlan(plan, args.escalation?.rung), disabled: depthChipDisabled,
@@ -7236,10 +7622,12 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
     checkState = { state: okConsults.some((r) => r.mode === 'independent') ? 'checked' : 'consulted' };
   }
 
+  const turnToolSummary = result.toolSummary ?? buildTurnToolSummary(result.parts as any);
   let metadata = {
     ...ghostTurnStamp(ghostStamp), // ENG-17 follow-up: a turn written in ghost mode stays identifiable after the chat leaves it
     // ticket 0c647003: the owner-turn forged-chrome strip's stamp (present only when something was stripped)
     ...(forgedChromeStrip ? { forgedChrome: { v: 1, ...forgedChromeStrip, ownerTurn: true } } : {}),
+    ...(turnToolSummary && turnToolSummary.total > 0 ? { toolSummary: turnToolSummary } : {}),
     // webSearch here means "web tools were AVAILABLE to the run" (always true
     // for agent runs) — the forced-search product posture died 2026-09-03;
     // per-run actual usage lives on the model cards' webSearchUsed.
@@ -7327,6 +7715,82 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // Checker, the council colleagues that reported, a successful call_in.
   const firstConsultRec = okConsults[0] ?? consultRecs[0] ?? null;
   const rosterRanLane = ranLaneOf({ quick: !!quickLaneModel, council: isCouncil, checker: spawnChecker || okConsults.some((r) => r.mode === 'independent') });
+  // Sparse anomaly-only scheduled plain-chat delivery outcome telemetry (ghost-safe).
+  if (!isSupervisorChat && args.messageOrigin === 'schedule' && !ghostRun
+    && (result.stepsExhausted || result.deliveryDropped || result.modelErrored === true || orchestratorEmpty)) {
+    const scheduleOutcome = result.modelErrored === true
+      ? 'provider_failed'
+      : result.deliveryDropped
+        ? 'delivery_dropped'
+        : result.stepsExhausted
+          ? 'tool_round_exhausted'
+          : 'empty_final';
+    recordLoopMetric({
+      kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+      sessionId: runSessionId,
+      stamp: chatMetricStamp,
+      meta: {
+        ...(args.firedByScheduleId ? { scheduleId: args.firedByScheduleId } : {}),
+        outcome: scheduleOutcome,
+        reason: result.modelErrorKind
+          ?? (result.deliveryDropped ? 'no_delivery_tool_fired'
+            : result.stepsExhausted ? 'step_budget_exhausted'
+            : 'empty_final'),
+        stepsExhausted: result.stepsExhausted === true,
+        deliveryDropped: result.deliveryDropped === true,
+        deliveryReserveUsed: result.deliveryReserveUsed === true,
+        modelErrored: result.modelErrored === true,
+        emptyFinal: orchestratorEmpty,
+        model: orchestratorModel,
+      },
+    });
+  }
+  // Sparse anomaly-only plain-chat tool failure & intent-miss telemetry (zero noise on healthy turns; never Ghost).
+  if (!isSupervisorChat && !runIsMachineTriggered && !ghostRun) {
+    const plainFailMeta = buildPlainToolFailureMeta(turnToolSummary, {
+      lane: rosterRanLane,
+      guest: !userId,
+      model: orchestratorModel,
+    });
+    if (plainFailMeta) {
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.PLAIN_TOOL_FAILURE,
+        sessionId: runSessionId,
+        stamp: chatMetricStamp,
+        value: plainFailMeta.failedCalls,
+        meta: plainFailMeta as unknown as Record<string, unknown>,
+      });
+    }
+    if (!args.isCancelled?.() && result.modelErrored !== true) {
+      const askUserExpired = ((result.parts ?? []) as any[]).some(
+        (p) => p?.type === 'tool_result' && String(p?.name ?? '') === 'ask_user'
+          && /(?:timed?\s*out|expired|no\s+answer|unanswered)/i.test(String(p?.result ?? '')),
+      );
+      const userRepairSignal = ctx.conversationHistory.length >= 2
+        && /^(?:no,?\s+i\s+meant|that'?s\s+not\s+what\s+i\s+(?:asked|meant|wanted)|you\s+(?:misunderstood|missed\s+my\s+point)|non,?\s+je\s+voulais\s+dire|ce\s+n['’]est\s+pas\s+ce\s+que\s+je\s+(?:voulais|demandais))/i.test(String(args.message ?? '').trim());
+      const followUpMiss = backstopAttempted && !followUps.length && !continuationRewrote && !continuationArmed && !unbackedPromiseFallback;
+      const intentMissSignal = askUserExpired
+        ? 'ask_user_expired'
+        : userRepairSignal
+          ? 'user_repair'
+          : followUpMiss
+            ? 'followup_miss'
+            : null;
+      if (intentMissSignal) {
+        recordLoopMetric({
+          kind: LOOP_METRIC_KINDS.CHAT_INTENT_MISS,
+          sessionId: runSessionId,
+          stamp: chatMetricStamp,
+          meta: {
+            lane: rosterRanLane,
+            posture: intentSteering?.posture ?? 'unknown',
+            signal: intentMissSignal,
+            followUpCount: followUps.length,
+          },
+        });
+      }
+    }
+  }
   const rosterChecker: string | null = !isCouncil && spawnChecker ? (String(models[SEAT_CARD_KEYS.double]?.modelUsed || crossCheckers[0] || '') || null) : null;
   const rosterColleagues: string[] = isCouncil
     ? councilPeers.filter((p) => !!String(models[p.key]?.response ?? '').trim()).map((p) => String(models[p.key].modelUsed || councilPeerModels[p.key] || p.spec))
@@ -7940,8 +8404,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   if (userId && chatId && !args.machineWake && humanTurnCount <= 4 && ghostRun) {
     void (async () => {
       try {
-        const chat = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true, isSupervisor: true, ghostMode: true } });
-        if (chat?.isSupervisor) return; // supervisor titles are pinned by design
+        const chat = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true, isSupervisor: true, isProjectSupervisor: true, ghostMode: true } });
+        if (isAnySupervisorChat(chat)) return; // supervisor titles (fleet & project) are pinned by design
         if (chat && chat.ghostMode !== true) return; // ghost was turned OFF mid-run: this arm stands down (the run-start ghostRun flag still masks the normal arm for THIS turn) — the normal repair covers the NEXT turn
         const title = chat?.title;
         if (!title) return;
@@ -7958,7 +8422,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           logger.info(`chat-agent: ghost title repair for ${chatId} stood down — candidate "${newTitle}" is itself placeholder-shaped`);
           return;
         }
-        const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
+        const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
           .catch((err: any) => { logger.warn(`chat-agent: ghost title repair write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
         if (wrote && wrote.count > 0) {
           logger.info(`chat-agent: repaired stale ghost chat title for ${chatId}: "${title}" → "${newTitle}"`);
@@ -7974,8 +8438,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   if (userId && chatId && !args.machineWake && humanTurnCount <= 4 && !ghostRun) {
     void (async () => {
       try {
-        const chat = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true, isSupervisor: true } });
-        if (chat?.isSupervisor) return; // supervisor titles are pinned by design
+        const chat = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true, isSupervisor: true, isProjectSupervisor: true } });
+        if (isAnySupervisorChat(chat)) return; // supervisor titles (fleet & project) are pinned by design
         const title = chat?.title;
         if (!title) return;
         // Stale shapes: ONE shared definition (title-placeholder.ts) that
@@ -8010,7 +8474,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         // up-front chain) landed between our read and this write. That is an
         // expected benign outcome of the turn-1 overlap — stand down at info,
         // NOT warn.
-        const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
+        const wrote = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title, ...titlePinGuard() }, data: { title: newTitle } })
           .catch((err: any) => { logger.warn(`chat-agent: title repair write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
         if (wrote && wrote.count > 0) {
           logger.info(`chat-agent: repaired stale chat title for ${chatId}: "${title}" → "${newTitle}"`);
@@ -8274,7 +8738,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // A continuation ROUND always settles its card (a provider kill / empty
   // answer / the switch flipped mid-flight / a user Stop must never leave
   // "running" behind — and a stopped round is never "finished").
-  if (chatId && userId && (continuationArmed || continuationArmFailed || continuationWaitingCard || continuationStop === 'superseded' || args.continuation)) {
+  if (chatId && userId && (continuationArmed || continuationArmFailed || continuationWaitingCard || continuationStop === 'superseded' || args.continuation || unbackedPromiseFallback)) {
     try {
       const spend = spentUsdAtFinalize ?? 0;
       const receiptsNow = receiptCounts(result.receipts as Array<{ ok?: boolean }> | undefined);
@@ -8289,7 +8753,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         // Round 1 armed (or its enqueue failed) on a human turn — or the
         // confirmation / superseded cases that arm nothing.
         round = armed?.round ?? 1;
-        reason = continuationVerdict?.kind === 'continue' ? continuationVerdict.reason : 'none';
+        reason = continuationVerdict?.kind === 'continue' ? continuationVerdict.reason : (unbackedPromiseFallback ? 'unbacked_running_promise' : 'none');
         if (armed) {
           outcome = 'armed';
           payload = buildTaskEvent({
@@ -8308,6 +8772,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           });
         } else if (continuationStop === 'superseded') {
           outcome = 'superseded'; // the user's newer message owns the ask — nothing armed, answer unchanged
+        } else if (unbackedPromiseFallback) {
+          outcome = 'unbacked_promise_rewritten';
         } else {
           outcome = 'arm_failed';
         }

@@ -449,10 +449,13 @@ describe('ticket 4ac547de — the deterministic follow-ups backstop at the L2 fi
     expect(backstopRows()).toHaveLength(0);
   });
 
-  it('Level 1 (single_thinking) is out of scope — no backstop', async () => {
+  it('Level 1 (single_thinking) is in scope — a no-block L1 turn gets the backstop', async () => {
     await ownerTurn(SUP, SUPERVISOR_ANSWER, 'single_thinking');
 
-    expect(mockGenerateFollowUps).not.toHaveBeenCalled();
+    expect(mockGenerateFollowUps).toHaveBeenCalledTimes(1);
+    const row = assistantRow();
+    expect(row.metadata?.followUps).toHaveLength(2);
+    expect(usageRow().meta.followUps).toBe(2);
   });
 
   it('a GUEST (anonymous) Level 2 turn gets the backstop too — the doctrine mandates question chips for signed-out users and the product alert counts their rows (adversarial review F2)', async () => {

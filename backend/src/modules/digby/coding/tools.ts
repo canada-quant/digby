@@ -17,7 +17,7 @@
  * Web + browser + GitHub tools are shared with the chat pipeline via ToolCache.
  */
 
-import { parseAskUserOptions, type AskUserOpts } from './ask-user-options';
+import { parseAskUserOptions, parseAskUserQuestions, type AskUserOpts } from './ask-user-options';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs/promises';
@@ -1301,17 +1301,31 @@ const BASE_CODING_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'ask_user',
-      // 2026-10-20 (real-user audit): clarify + creative direction joined the human-worthy-decision use — "make me a
-      // logo" had generated a subject guessed from unrelated memory; the full rule is in the chat doctrine.
-      description: 'Pause and ask the HUMAN, then wait for their reply or option pick (up to ~60 min). Use it to (1) CLARIFY a missing detail that materially changes the result with no sensible default (whose logo, which city, which job) — ONE question bundling everything; (2) get CREATIVE DIRECTION when taste decides the result — offer 2-4 directions as options; (3) confirm a genuinely human-worthy decision (irreversible/risky, spends money, account/security posture, deletes data). Never ask what research, memory or the conversation answers; never fill a missing subject from unrelated memory. In Auto mode NEVER ask to confirm routine goal-aligned actions. Returns the answer, or a no-reply note (then proceed on your best judgment, or schedule_self to resume).',
+      description: 'Pause and ask the human, then wait for their reply or option pick. Use when a task is genuinely underspecified or high-leverage and a wrong guess would waste work: (1) clarify missing parameters with no safe default; (2) gather creative or architectural direction via 2-6 concise options (mark the best default with recommendedIndex); (3) confirm an irreversible or external-impact action. Bundle related clarifications into ONE batched questions[] call (1-5 questions) instead of asking one at a time. Never ask what memory, tools, or prior turns answer; on clear low-risk tasks, act directly without asking.',
       parameters: {
         type: 'object',
         properties: {
-          question: { type: 'string', description: 'The specific question. Give enough context that the user can answer without scrolling back.' },
-          options: { type: 'array', items: { type: 'string' }, description: 'Optional quick picks (2-6). Each is a short label, optionally followed by " — " and a one-line description (e.g. "Playful — cartoon pup, bright teal and orange"). The user can always type their own answer instead.' },
-          multiSelect: { type: 'boolean', description: 'true when the user may pick several options (e.g. "which of these styles do you like?"). Default false.' },
+          question: { type: 'string', description: 'Single question to ask (omit when using batched questions[]). Give enough context that the user can answer without scrolling back.' },
+          options: { type: 'array', items: { type: 'string' }, description: 'Optional quick picks (2-6) for a single question. Short label, optionally followed by " — " and a one-line description. Users can always enter a custom answer.' },
+          multiSelect: { type: 'boolean', description: 'Allow selecting multiple options on a single question. Default false.' },
+          recommendedIndex: { type: 'number', description: 'Optional 0-based index of the recommended default option in options[].' },
+          questions: {
+            type: 'array',
+            description: 'Batched clarifying questions (1-5) shown in one interactive card. Use instead of question when 2-5 distinct choices need input at once.',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'Optional short key for this question (defaults to q1..q5).' },
+                header: { type: 'string', description: 'Optional short topic label (at most 40 chars, e.g. "Audience", "Style").' },
+                question: { type: 'string', description: 'Focused single question text.' },
+                options: { type: 'array', items: { type: 'string' }, description: 'Optional 2-6 quick picks ("Label — one-line description").' },
+                multiSelect: { type: 'boolean', description: 'Allow picking multiple options. Default false.' },
+                recommendedIndex: { type: 'number', description: 'Optional 0-based index of the recommended default option.' },
+              },
+              required: ['question'],
+            },
+          },
         },
-        required: ['question'],
       },
     },
   },
@@ -1690,13 +1704,14 @@ export async function createPullRequestWithHeadCheck(opts: {
   token: string; owner: string; repo: string;
   title: string; body: string; base: string; head: string;
   sessionId?: string; runId?: string;
-}): Promise<{ ok: true; number: number; url: string } | { ok: false; message: string }> {
+}): Promise<{ ok: true; number: number; url: string; reused?: boolean } | { ok: false; message: string }> {
+  const axios = (await import('axios')).default;
+  const headers = { Authorization: `Bearer ${opts.token}`, Accept: 'application/vnd.github+json' };
   try {
-    const axios = (await import('axios')).default;
     const resp = await axios.post(
       `https://api.github.com/repos/${opts.owner}/${opts.repo}/pulls`,
       { title: opts.title, head: opts.head, base: opts.base, body: opts.body },
-      { headers: { Authorization: `Bearer ${opts.token}`, Accept: 'application/vnd.github+json' }, timeout: 20_000 },
+      { headers, timeout: 20_000 },
     );
     const gotHead = String(resp.data?.head?.ref ?? '');
     const number = Number(resp.data?.number);
@@ -1713,7 +1728,32 @@ export async function createPullRequestWithHeadCheck(opts: {
     }
     return { ok: true, number, url };
   } catch (err: any) {
+    const status = Number(err?.response?.status ?? 0);
     const gh = err.response?.data?.errors?.[0]?.message || err.response?.data?.message || err.message;
+    if (status === 422 && /pull request already exists/i.test(String(gh ?? ''))) {
+      try {
+        const listResp = await axios.get(
+          `https://api.github.com/repos/${opts.owner}/${opts.repo}/pulls`,
+          {
+            headers,
+            params: { state: 'open', head: `${opts.owner}:${opts.head}`, base: opts.base, per_page: 5 },
+            timeout: 15_000,
+          },
+        );
+        let rows: any[] = Array.isArray(listResp.data) ? listResp.data : [];
+        if (rows.length === 0) {
+          const fallbackResp = await axios.get(
+            `https://api.github.com/repos/${opts.owner}/${opts.repo}/pulls`,
+            { headers, params: { state: 'open', head: `${opts.owner}:${opts.head}`, per_page: 5 }, timeout: 15_000 },
+          );
+          rows = Array.isArray(fallbackResp.data) ? fallbackResp.data : [];
+        }
+        const match = rows.find((r) => String(r?.head?.ref ?? '') === opts.head && r?.state === 'open');
+        if (match && Number.isFinite(Number(match.number)) && typeof match.html_url === 'string' && match.html_url) {
+          return { ok: true, number: Number(match.number), url: match.html_url, reused: true };
+        }
+      } catch { /* fall through to original 422 message */ }
+    }
     return { ok: false, message: `Opening the PR failed: ${gh}` };
   }
 }
@@ -4570,7 +4610,9 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
         try {
           prAttributionNote = await artifactAttributionStamp(ctx, { branch: prHead, body: String(args.body || '') });
         } catch { /* additive — never break a real PR result */ }
-        let prResult = `Opened PR #${created.number}: ${created.url}${prAttributionNote}`;
+        let prResult = created.reused
+          ? `Opened PR #${created.number}: ${created.url} (existing open PR reused for ${prHead})${prAttributionNote}`
+          : `Opened PR #${created.number}: ${created.url}${prAttributionNote}`;
         // T2c: boarding advisory — when a train is boarding and this PR targets
         // the default branch with a non-docs-only diff, append the redirect so
         // the lane learns BEFORE the merge gate refuses it. Observe-only (the
@@ -5096,13 +5138,25 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
 
       case 'ask_user': {
         if (!ctx.askUser) return 'Asking the user is not available in this run.';
-        const question = String(args.question || '').trim();
-        if (!question) return 'ask_user requires a question.';
-        const parsed = parseAskUserOptions(args.options);
-        const multiSelect = args.multiSelect === true && parsed.labels.length > 1;
-        const answer = await ctx.askUser(question, parsed.labels, {
-          ...(parsed.details.some(d => d.description) ? { optionDetails: parsed.details } : {}),
+        const parsedBatch = parseAskUserQuestions({
+          question: args.question,
+          options: args.options,
+          multiSelect: args.multiSelect,
+          recommendedIndex: args.recommendedIndex,
+          questions: args.questions,
+        });
+        if ('error' in parsedBatch) return `ask_user invalid arguments: ${parsedBatch.error}`;
+        const first = parsedBatch.questions[0];
+        const isBatch = parsedBatch.mode === 'batch' && parsedBatch.questions.length > 1;
+        const primaryQuestion = isBatch
+          ? parsedBatch.questions.map((q) => (q.header ? `${q.header}: ${q.question}` : q.question)).join(' | ')
+          : first.question;
+        const multiSelect = !isBatch && first.multiSelect && first.labels.length > 1;
+        const hasOptionDetails = first.details.some((d) => d.description || d.recommended);
+        const answer = await ctx.askUser(primaryQuestion, isBatch ? [] : first.labels, {
+          ...(!isBatch && hasOptionDetails ? { optionDetails: first.details } : {}),
           ...(multiSelect ? { multiSelect: true } : {}),
+          ...(parsedBatch.mode === 'batch' || parsedBatch.questions.length > 1 ? { questions: parsedBatch.questions } : {}),
         });
         if (answer == null) {
           return 'No response from the user within the wait window. Proceed with your best judgment, or call schedule_self to resume this later (recommended if you truly need their input) and then stop.';

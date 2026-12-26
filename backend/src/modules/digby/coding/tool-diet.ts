@@ -386,14 +386,16 @@ export const QUICK_LANE_TOOL_NAMES: readonly string[] = [
 export const STANDARD_LANE_TOOL_NAMES: readonly string[] = [
   // web
   'search_engine', 'scrape_as_markdown', 'browser_task', 'web_pipe', 'youtube_pipe', 'fetch_image',
-  // memory + knowledge
+  // memory + knowledge + Tier-0 TOC pull tools
   'search_memory', 'list_memory', 'remember_fact', 'forget_fact', 'add_knowledge_note',
+  'recall_past_chats', 'query_knowledge_graph', 'get_document_outline', 'list_learnings',
   // files, uploads, documents, canvases, media, python
   'list_files', 'read_document', 'create_document', 'update_document',
   'list_chat_uploads', 'read_chat_upload',
   'list_canvases', 'create_canvas', 'get_canvas', 'update_canvas', 'patch_canvas',
   'generate_image', 'run_python',
-  // chat history + light account reads + coding handoff
+  // clarifying Q&A + delegation + chat history + light account reads + coding handoff
+  'ask_user', 'delegate',
   'list_chats', 'search_chats', 'get_chat_messages', 'get_chat_instructions',
   'get_account_overview', 'list_projects', 'list_schedules', 'list_pending_confirmations',
   'start_coding_session', 'topology_check',

@@ -36,17 +36,21 @@ describe('effortProviderExtra — the shared model rule (N9 wake_effort act path
 describe('lead-effort A/B arm (2026-10-04)', () => {
   const { leadEffortArm, leadEffortAbShare, stableUnit } = jest.requireActual('./human-turn-effort') as typeof import('./human-turn-effort');
 
-  it('share: default 0.5, blank / garbage = default, clamped 0..1', () => {
-    expect(leadEffortAbShare({})).toBe(0.5);
-    expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: '' })).toBe(0.5);
-    expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: 'x' })).toBe(0.5);
+  it('share: default 1 (graduated), blank / garbage = default 1, explicit overrides honoured and clamped 0..1', () => {
+    expect(leadEffortAbShare({})).toBe(1);
+    expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: '' })).toBe(1);
+    expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: 'x' })).toBe(1);
+    expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: '0.5' })).toBe(0.5);
     expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: '2' })).toBe(1);
     expect(leadEffortAbShare({ CHAT_LEAD_EFFORT_AB_SHARE: '-1' })).toBe(0);
   });
 
-  it('the arm is stable per turn key and splits roughly by the share', () => {
-    expect(leadEffortArm('chat-1:123', {})).toBe(leadEffortArm('chat-1:123', {}));
-    const arms = Array.from({ length: 2000 }, (_, i) => leadEffortArm(`c:${i}`, {}));
+  it('default share (1) puts every eligible turn in high; explicit 0.5 splits stably per turn key', () => {
+    const defaultArms = Array.from({ length: 200 }, (_, i) => leadEffortArm(`c:${i}`, {}));
+    expect(defaultArms.every((a) => a === 'high')).toBe(true);
+    expect(leadEffortArm('chat-1:123', { CHAT_LEAD_EFFORT_AB_SHARE: '0.5' }))
+      .toBe(leadEffortArm('chat-1:123', { CHAT_LEAD_EFFORT_AB_SHARE: '0.5' }));
+    const arms = Array.from({ length: 2000 }, (_, i) => leadEffortArm(`c:${i}`, { CHAT_LEAD_EFFORT_AB_SHARE: '0.5' }));
     const high = arms.filter((a) => a === 'high').length;
     expect(high).toBeGreaterThan(850);
     expect(high).toBeLessThan(1150);
@@ -88,5 +92,20 @@ describe('lowStakesStandardEffortCap (2026-12-24 latency audit)', () => {
     expect(lowStakesStandardEffortCap({ ...base, laneProbs: { quick: 0.1, standard: 0.7, checked: 0.15, research: 0.05 } })).toBeNull();
     expect(lowStakesStandardEffortCap({ ...base, multiStep: null })).toBeNull();
     expect(lowStakesStandardEffortCap(null)).toBeNull();
+  });
+
+  it('deterministicLowStakesEffortCap and resolveLowStakesEffortCap cover turn_plan-absent turns conservatively', () => {
+    const { deterministicLowStakesEffortCap, resolveLowStakesEffortCap } = jest.requireActual('./human-turn-effort') as typeof import('./human-turn-effort');
+    expect(deterministicLowStakesEffortCap({ message: 'Convert 42 km to miles' })).toBe('low');
+    expect(deterministicLowStakesEffortCap({ message: 'What is the capital of Canada?' })).toBe('low');
+    expect(deterministicLowStakesEffortCap({ message: 'Audit the database migration and refactor the auth layer' })).toBeNull();
+    expect(deterministicLowStakesEffortCap({ message: 'Convert 42 km to miles', hasAttachments: true })).toBeNull();
+    expect(deterministicLowStakesEffortCap({ message: 'Convert 42 km to miles', mode: 'deep_research' })).toBeNull();
+    expect(deterministicLowStakesEffortCap({ message: 'First question? Second question?' })).toBeNull();
+    expect(resolveLowStakesEffortCap(
+      { lane: 'standard', laneProbs: { quick: 0.2, standard: 0.75 }, stakes: 0.8, contested: 0.05, multiStep: 0.1 },
+      { message: 'Convert 42 km to miles' },
+    )).toBeNull();
+    expect(resolveLowStakesEffortCap(null, { message: 'Convert 42 km to miles' })).toBe('low');
   });
 });

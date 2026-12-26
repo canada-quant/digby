@@ -3,6 +3,7 @@ import type { RedisClientType } from 'redis';
 import { env } from './env';
 import logger from '../utils/logger';
 import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/digby/platform/spawn-claim-store';
+import { registerEmbedCacheStore, type EmbedCacheStore } from '../modules/digby/memory/embed-cache-store';
 import {
   MEMORY_CACHE_INVALIDATE_CHANNEL,
   handleRemoteMemoryCacheInvalidation,
@@ -185,6 +186,24 @@ if (redisMode.kind !== 'memory') {
     },
   };
   registerDebouncedTurnStore(redisDebouncedTurnStore);
+
+  /**
+   * Shared L2 query-embedding cache seam (zero-import from `rag.service.ts` so
+   * hermetic Jest suites never pull `config/redis` / `config/env`). Offline-safe
+   * via `isRedisUsable()` (`typeof client.isReady === 'boolean' && !client.isReady`).
+   */
+  const redisEmbedCacheStore: EmbedCacheStore = {
+    async get(key) {
+      if (!isRedisUsable()) return null;
+      const val = await redisClient.get(key);
+      return typeof val === 'string' ? val : null;
+    },
+    async set(key, val, ttlSec) {
+      if (!isRedisUsable()) return;
+      await redisClient.set(key, val, { EX: Math.max(1, Math.floor(ttlSec)) });
+    },
+  };
+  registerEmbedCacheStore(redisEmbedCacheStore);
 }
 
 // Graceful shutdown

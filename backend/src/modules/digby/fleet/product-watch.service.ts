@@ -28,6 +28,7 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { adminFleetSupervisors, deliver } from './infra-watch.service';
+import { scanUxFriction, renderUxFrictionAlert, type UxFrictionSummary } from './ux-friction-sensor';
 
 const SOURCE = 'product-watch';
 export const PRODUCT_WATCH_DISABLED_ENV = 'PRODUCT_WATCH_DISABLED';
@@ -94,6 +95,7 @@ export function renderFollowUpAlert(s: FollowUpSummary, now: Date, windowH: numb
 export interface ProductWatchDeps {
   now?: Date;
   enqueueDirectWake?: (opts: { targetChatId: string; prompt: string; meta?: Record<string, unknown> }) => Promise<unknown>;
+  scanUxFriction?: (since: Date, now: Date) => Promise<UxFrictionSummary>;
 }
 
 export async function sweepProductWatch(deps: ProductWatchDeps = {}): Promise<{ alerts: number }> {
@@ -118,6 +120,24 @@ export async function sweepProductWatch(deps: ProductWatchDeps = {}): Promise<{ 
         PRODUCT_ALERT_DEDUPE_SEC,
         renderFollowUpAlert(a, now),
         { kind: 'followups', mode: a.mode, n: a.n, zero: a.zero, share: a.share },
+        wake,
+        LOOP_METRIC_KINDS.PRODUCT_ALERT,
+      );
+    }
+
+    // Signal 5 — Conversation-level User UX Friction (privacy-safe, Ghost & child excluded).
+    const uxSummary = await (deps.scanUxFriction
+      ? deps.scanUxFriction(since, now)
+      : scanUxFriction(since, now)
+    ).catch(() => null);
+    if (uxSummary && uxSummary.findings.length > 0) {
+      const kindsKey = [...new Set(uxSummary.findings.map((f) => f.kind))].sort().join(',');
+      counters.alerts += await deliver(
+        targets,
+        ALERT_KEY('ux_friction', kindsKey),
+        PRODUCT_ALERT_DEDUPE_SEC,
+        renderUxFrictionAlert(uxSummary, now),
+        { kind: 'ux_friction', findings: uxSummary.findings.length, kinds: kindsKey },
         wake,
         LOOP_METRIC_KINDS.PRODUCT_ALERT,
       );

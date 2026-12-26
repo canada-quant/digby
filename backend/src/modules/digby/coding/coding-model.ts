@@ -532,7 +532,7 @@ const VENDOR_CONTEXT_WINDOWS: ReadonlyArray<VendorContextWindow> = [
   { host: /(?:^|\.)z\.ai$/i, id: /^glm-5\.2$/i, windowTokens: 1_000_000 },
   { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^qwen3\.[5-7]-plus$/i, windowTokens: 1_000_000 },
   { host: /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$|(?:^|\.)maas\.aliyuncs\.com$/i, id: /^qwen3\.8-flash$/i, windowTokens: 1_000_000 },
-  { host: /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$|(?:^|\.)maas\.aliyuncs\.com$/i, id: /^deepseek-v4\.1-flash$/i, windowTokens: 1_000_000 },
+  { host: /(?:^|\.)dashscope(?:-intl)?\.aliyuncs\.com$|(?:^|\.)maas\.aliyuncs\.com$/i, id: /^deepseek-v4\.1-flash(?:-[a-z0-9._-]+)?$/i, windowTokens: 1_000_000 },
   { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^kimi-k2\.5$/i, windowTokens: 262_144 },
   { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^glm-5$/i, windowTokens: 202_752 },
   { host: /^coding(?:-intl)?\.dashscope\.aliyuncs\.com$/i, id: /^minimax-m2\.5$/i, windowTokens: 196_608 },
@@ -650,6 +650,8 @@ export function glmMinimaxReasoningReplayDisabled(): boolean {
 }
 const GLM_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])glm-5\.[3-9](?:\.\d+)?(?:-flash)?(?![a-z0-9])/i;
 const MINIMAX_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])minimax[-_ ]?m\d(?:\.\d+)?(?:-flash)?(?![a-z0-9])/i;
+const DEEPSEEK_REASONING_FAMILY_RE = /(?:^|[^a-z0-9])deepseek-(?:flash|v4(?:\.\d+)?|v[5-9])(?![0-9])/i;
+const KIMI_K3_REPLAY_FAMILY_RE = /(?:^|[^a-z0-9])(?:kimi-k3(?:\.\d+)?|k3(?:\.\d+)?(?:-(?:pro|highspeed|256k|turbo))?)(?![a-z0-9.])/i;
 /** The GLM-5.3+ family (built-in ids and gateway ids that name it). Pure. */
 export function isGlmReasoningFamily(modelId: string | undefined | null): boolean {
   return GLM_REASONING_FAMILY_RE.test(String(modelId ?? ''));
@@ -659,11 +661,14 @@ export function isGlmMinimaxReplayFamily(modelId: string | undefined | null): bo
   const id = String(modelId ?? '');
   return GLM_REASONING_FAMILY_RE.test(id) || MINIMAX_REASONING_FAMILY_RE.test(id);
 }
+/** DeepSeek V4+ / deepseek-flash family whose Thinking Mode + tool-call contract requires replaying reasoning_content across steps. Pure. */
+export function isDeepSeekReasoningFamily(modelId: string | undefined | null): boolean {
+  return DEEPSEEK_REASONING_FAMILY_RE.test(String(modelId ?? ''));
+}
 /** Does this provider's assistant history carry reasoning_content back?
- *  Kimi K3 Preserved Thinking (ticket 22c309f4; gateway Kimi by family since
- *  build 2026-10-08 Q-2) and — port of public 8622cee — the GLM-5.3 built-ins
- *  (exact ids) plus custom endpoints whose id names the GLM-5.3+ or MiniMax
- *  M-series family. Every non-Kimi-built-in path honours the rejection latch. */
+ *  Kimi K3 / K3.1 Preserved Thinking, GLM-5.3+ / MiniMax M-series, and
+ *  DeepSeek V4+ / deepseek-flash (Thinking Mode + tool-call contract;
+ *  self-heals via runModelTurn's 400 latch if any proxy rejects the field). */
 export function replaysReasoning(p: Pick<ProviderConfig, 'model' | 'url' | 'label'>): boolean {
   if (p.model === 'kimi-k3') return true; // the built-in (and an exact-id custom endpoint) — unchanged
   if (isGlmMinimaxReplayFamily(p.model)) {
@@ -672,8 +677,13 @@ export function replaysReasoning(p: Pick<ProviderConfig, 'model' | 'url' | 'labe
     if (!builtIn && !isCustomEndpointProvider(p)) return false;
     return !reasoningReplayLatchedOff(p);
   }
+  if (isDeepSeekReasoningFamily(p.model)) {
+    const builtIn = p.model === 'deepseek-flash';
+    if (!builtIn && !isCustomEndpointProvider(p)) return false;
+    return !reasoningReplayLatchedOff(p);
+  }
   if (kimiReasoningReplayFamilyDisabled() || !isCustomEndpointProvider(p)) return false;
-  return contextFamilyFor(p.model) === 'kimi-k3' && !reasoningReplayLatchedOff(p);
+  return (contextFamilyFor(p.model) === 'kimi-k3' || KIMI_K3_REPLAY_FAMILY_RE.test(p.model)) && !reasoningReplayLatchedOff(p);
 }
 /**
  * Z.AI Preserved Thinking ON (port of public 8622cee): `clear_thinking: false`

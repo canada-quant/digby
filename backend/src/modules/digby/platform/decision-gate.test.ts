@@ -1255,6 +1255,28 @@ describe('2026-09-26 — per-backend calibration + temperature (store temps, reg
     expect(drow.meta.answers.refund).toEqual({ noul: 0.02 }); // readout rows: no probabilities on answers (logits carry them), as before
     expect(drow.meta.logits.refund.yes).toBeCloseTo(Math.log(0.02), 3);
   });
+
+  it('when TYPESAFE_API_KEY is absent and DEEPSEEK_API_KEY is set, default decision seat falls back cleanly to open-weight deepseek-flash at legIndex 0 with zero errors', async () => {
+    delete process.env.TYPESAFE_API_KEY;
+    process.env.DEEPSEEK_API_KEY = 'd';
+    process.env.DECISION_GATE_MODE_AUTO_ROUTE = 'act';
+    clearDecisionBackendCache();
+    clearDecisionMemo();
+    post.mockReset();
+    post.mockImplementation(async () => ({
+      data: {
+        model: 'deepseek-flash',
+        choices: [{ logprobs: { content: [{ token: 'A', logprob: Math.log(0.95), top_logprobs: [{ token: 'A', logprob: Math.log(0.95) }, { token: 'B', logprob: Math.log(0.05) }] }] } }],
+        usage: { prompt_tokens: 12 },
+      },
+    }));
+    const r = await decide('s', NOUL_ONLY, { purpose: 'auto_route', timeoutMs: 5000 });
+    expect(r).toMatchObject({ mode: 'shadow', calibrated: false, backend: 'DeepSeek logprob readout', backendSpec: 'deepseek-flash' });
+    const row = (recordLoopMetric as jest.Mock).mock.calls[0][0];
+    expect(row.meta).toMatchObject({ backendSpec: 'deepseek-flash', backendKind: 'logit', ok: true });
+    expect(row.meta.legIndex).toBeUndefined();
+    expect(post).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('2026-09-26 — per-backend state cap (maxStateChars) + meta.stateTruncated', () => {

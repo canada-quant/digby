@@ -342,19 +342,132 @@ export function selectDeliverables(
   };
 }
 
-/** ok:true open_pull_request receipts → {prNumber, url}, deduped by number, in receipt order. */
-export function prsFromReceipts(receipts: readonly ToolReceipt[] | null | undefined): Array<{ prNumber: number; url: string }> {
-  const out: Array<{ prNumber: number; url: string }> = [];
-  const seen = new Set<number>();
-  for (const r of receipts ?? []) {
-    if (!r || r.tool !== 'open_pull_request' || !r.ok) continue;
-    const n = Number((r.ids as any)?.prNumber);
-    const url = String((r.ids as any)?.url ?? '');
-    if (!Number.isFinite(n) || n <= 0 || seen.has(n)) continue;
-    seen.add(n);
-    out.push({ prNumber: n, url });
+const GITHUB_PR_PATH_RE = /^\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d{1,10})\/?$/;
+const GITHUB_REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// Leading boundary prevents matching redirect-query-nested URLs like
+// `https://evil.com/?next=https://github.com/org/repo/pull/99`.
+const PR_URL_IN_TEXT_RE = /(?:^|[\s(<\[:"'])(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d{1,10}\/?)(?=$|[\s)>\]"'.,;:!])/g;
+const PR_RECEIPT_TOOLS: ReadonlySet<string> = new Set([
+  'open_pull_request',
+  'github_create_pull_request',
+  'merge_pull_request',
+  'run_command',
+]);
+
+function parseVerifiedGithubPrUrl(raw: string): { repo: string; prNumber: number; url: string } | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== 'github.com') return null;
+    if (u.username || u.password || u.port || u.search || u.hash) return null;
+    const m = GITHUB_PR_PATH_RE.exec(u.pathname);
+    if (!m) return null;
+    const prNumber = Number(m[2]);
+    if (!Number.isFinite(prNumber) || prNumber <= 0) return null;
+    const repo = m[1];
+    return { repo, prNumber, url: `https://github.com/${repo}/pull/${prNumber}` };
+  } catch {
+    return null;
   }
-  return out;
+}
+
+/**
+ * Extract PR deliverables from ok:true PR-producing receipts
+ * (`open_pull_request`, `github_create_pull_request`, `merge_pull_request`,
+ * and `run_command` shell PR commands), plus verified GitHub PR URLs in
+ * `finalText` when the same run has an ok:true `run_command` or `git_push`
+ * receipt. Strictly validates URLs via `new URL()` (`https://github.com/<o>/<r>/pull/<n>`),
+ * and dedupes by canonical `(repo, prNumber)` or URL without cross-repo collisions.
+ */
+export function prsFromReceipts(
+  receipts: readonly ToolReceipt[] | null | undefined,
+  finalText?: string | null,
+): Array<{ prNumber: number; url: string }> {
+  const out: Array<{ prNumber: number; url: string; repoKey: string | null }> = [];
+  const byKey = new Map<string, number>();
+  const byNumNoRepo = new Map<number, number>();
+  const byNumAny = new Map<number, number[]>();
+  const byUrl = new Map<string, number>();
+
+  const record = (prNumber: number, rawUrl: string, rawRepo?: string | null) => {
+    if (!Number.isFinite(prNumber) || prNumber <= 0) return;
+    const trimmedUrl = String(rawUrl ?? '').trim();
+    const parsedUrl = trimmedUrl ? parseVerifiedGithubPrUrl(trimmedUrl) : null;
+    // Reject spoofed / non-GitHub / javascript: URLs outright instead of flowing them into Markdown links.
+    if (trimmedUrl && !parsedUrl) return;
+    const cleanRepo = typeof rawRepo === 'string' && GITHUB_REPO_SLUG_RE.test(rawRepo.trim()) ? rawRepo.trim() : null;
+    const repo = cleanRepo ?? parsedUrl?.repo ?? null;
+    const url = parsedUrl?.url ?? (repo ? `https://github.com/${repo}/pull/${prNumber}` : '');
+    const repoKey = repo ? repo.toLowerCase() : null;
+    const canonicalKey = repoKey ? `${repoKey}#${prNumber}` : null;
+    const urlKey = url ? url.toLowerCase() : null;
+
+    let existingIdx: number | undefined;
+    if (canonicalKey && byKey.has(canonicalKey)) existingIdx = byKey.get(canonicalKey);
+    else if (urlKey && byUrl.has(urlKey)) existingIdx = byUrl.get(urlKey);
+    else if (!repoKey && byNumNoRepo.has(prNumber)) existingIdx = byNumNoRepo.get(prNumber);
+    else if (!repoKey && (byNumAny.get(prNumber)?.length ?? 0) > 0) existingIdx = byNumAny.get(prNumber)![0];
+    else if (repoKey && byNumNoRepo.has(prNumber)) existingIdx = byNumNoRepo.get(prNumber);
+
+    if (existingIdx !== undefined) {
+      const cur = out[existingIdx];
+      if (!cur.url && url) cur.url = url;
+      if (!cur.repoKey && repoKey) {
+        cur.repoKey = repoKey;
+        if (byNumNoRepo.get(prNumber) === existingIdx) byNumNoRepo.delete(prNumber);
+      }
+      if (canonicalKey) byKey.set(canonicalKey, existingIdx);
+      if (urlKey) byUrl.set(urlKey, existingIdx);
+      return;
+    }
+
+    const idx = out.length;
+    out.push({ prNumber, url, repoKey });
+    if (canonicalKey) byKey.set(canonicalKey, idx);
+    else byNumNoRepo.set(prNumber, idx);
+    if (urlKey) byUrl.set(urlKey, idx);
+    const list = byNumAny.get(prNumber);
+    if (list) list.push(idx);
+    else byNumAny.set(prNumber, [idx]);
+  };
+
+  const scanTextForPrUrls = (text: string) => {
+    if (!text.includes('github.com/')) return;
+    PR_URL_IN_TEXT_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = PR_URL_IN_TEXT_RE.exec(text)) !== null) {
+      const parsed = parseVerifiedGithubPrUrl(m[1]);
+      if (parsed) record(parsed.prNumber, parsed.url, parsed.repo);
+    }
+  };
+
+  let hasShellOrPushEvidence = false;
+  for (const r of receipts ?? []) {
+    if (!r || !r.ok) continue;
+    if (r.tool === 'run_command' || r.tool === 'git_push') hasShellOrPushEvidence = true;
+    if (!PR_RECEIPT_TOOLS.has(r.tool)) continue;
+    const ids = (r.ids ?? {}) as Record<string, unknown>;
+    const rawNum = Number(ids.prNumber ?? ids.pullNumber);
+    const rawUrl = typeof ids.url === 'string' ? ids.url : typeof ids.htmlUrl === 'string' ? ids.htmlUrl : '';
+    const rawRepo = typeof ids.repo === 'string' ? ids.repo : null;
+    if (Number.isFinite(rawNum) && rawNum > 0) {
+      record(rawNum, rawUrl, rawRepo);
+    } else if (rawUrl) {
+      const parsed = parseVerifiedGithubPrUrl(rawUrl);
+      if (parsed) record(parsed.prNumber, parsed.url, parsed.repo);
+    }
+    for (const [k, val] of Object.entries(ids)) {
+      if (k === 'url' || k === 'htmlUrl' || typeof val !== 'string') continue;
+      scanTextForPrUrls(val);
+    }
+  }
+
+  if (hasShellOrPushEvidence && typeof finalText === 'string') {
+    scanTextForPrUrls(finalText);
+  }
+
+  return out.map(({ prNumber, url }) => ({ prNumber, url }));
 }
 
 /** Served mime for a deliverable: magic bytes for binaries, else the extension. */
@@ -445,6 +558,22 @@ export function scrubSummary(text: string | null | undefined, opts: { worktreeRo
 
 // ── Result message (pure) ───────────────────────────────────────────────────
 
+export type HandoffLocale = 'en-CA' | 'fr-CA';
+
+const FRENCH_SUMMARY_TOKENS_RE = /\b(?:résultat|livrables?|voici|créé|créés|modifié|modifiés|terminé|aucun|aucune|votre|avec|pour|dans|fichier|fichiers|rapport|exécution|tâche|déployé|vérifié|disponible|canevas)\b/gi;
+const FRENCH_DIACRITIC_RE = /[àâæçéèêëîïôœùûüÿ]/i;
+
+/** Lightweight heuristic used only when no explicit user UI locale was resolved. Pure. */
+export function looksLikeFrenchSummary(text: string | null | undefined): boolean {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  const matches = s.match(FRENCH_SUMMARY_TOKENS_RE);
+  if (!matches) return false;
+  const distinct = new Set(matches.map((m) => m.toLowerCase()));
+  if (distinct.size >= 3) return true;
+  return distinct.size >= 2 && FRENCH_DIACRITIC_RE.test(s);
+}
+
 export interface ResultMessageInput {
   sessionTitle: string;
   sessionId: string;
@@ -453,6 +582,8 @@ export interface ResultMessageInput {
   artifacts: readonly TaskArtifact[];
   /** True when the message lands on the PARENT chat (the "from session" footer appears). */
   targetIsParent: boolean;
+  /** Locale for headings/labels/notes (default `'en-CA'`). */
+  locale?: HandoffLocale;
   skippedTooLarge?: number;
   truncated?: number;
   skippedOverBudget?: number;
@@ -464,28 +595,81 @@ export interface ResultMessageInput {
 
 /** Deliverables first, then the scrubbed one-paragraph summary. */
 export function buildResultMessage(input: ResultMessageInput): string {
-  const title = String(input.sessionTitle || 'Task').replace(/\s+/g, ' ').trim().slice(0, 120);
-  const lines: string[] = [`**Result: ${title}**`];
+  const fr = input.locale === 'fr-CA';
+  const title = String(input.sessionTitle || (fr ? 'Tâche' : 'Task')).replace(/\s+/g, ' ').trim().slice(0, 120);
+  const lines: string[] = [fr ? `**Résultat\u00a0: ${title}**` : `**Result: ${title}**`];
   const files = input.artifacts.filter((a) => a.kind === 'file');
   const prs = input.artifacts.filter((a) => a.kind === 'pr');
   const canvases = input.artifacts.filter((a) => a.kind === 'canvas');
   const unchanged = new Set(input.unchanged ?? []);
+  const summaryTrimmed = String(input.summary ?? '').trim();
   if (input.artifacts.length) {
-    lines.push('', '**Deliverables**');
-    for (const f of files) lines.push(`- [${f.name}](${f.url ?? ''}) (${formatBytes(f.bytes ?? 0)})${unchanged.has(f.name) ? ' — unchanged since the last hand-off' : ''}`);
+    lines.push('', fr ? '**Livrables**' : '**Deliverables**');
+    for (const f of files) {
+      const unchangedSuffix = unchanged.has(f.name)
+        ? (fr ? ' — inchangé depuis la dernière livraison' : ' — unchanged since the last hand-off')
+        : '';
+      lines.push(`- [${f.name}](${f.url ?? ''}) (${formatBytes(f.bytes ?? 0)})${unchangedSuffix}`);
+    }
     for (const p of prs) lines.push(p.url ? `- [${p.name}](${p.url})` : `- ${p.name}`);
-    for (const c of canvases) lines.push(`- Canvas "${c.name}" — open it from this chat's canvas panel`);
-  } else {
-    lines.push('', '_This run produced no files, pull requests or canvases._');
+    for (const c of canvases) {
+      lines.push(
+        fr
+          ? `- Canevas «\u00a0${c.name}\u00a0» — ouvrez-le depuis le panneau des canevas de cette conversation`
+          : `- Canvas "${c.name}" — open it from this chat's canvas panel`,
+      );
+    }
+  } else if (!summaryTrimmed) {
+    lines.push(
+      '',
+      fr
+        ? '_Cette exécution n\u2019a produit aucun fichier, aucune pull request ni aucun canevas._'
+        : '_This run produced no files, pull requests or canvases._',
+    );
   }
-  if (input.summary) lines.push('', input.summary);
+  if (summaryTrimmed) lines.push('', input.summary);
   const notes: string[] = [];
-  if (input.skippedTooLarge) notes.push(`${input.skippedTooLarge} file${input.skippedTooLarge === 1 ? '' : 's'} over the size cap stayed in the session's Files tab`);
-  if (input.skippedOverBudget) notes.push(`${input.skippedOverBudget} file${input.skippedOverBudget === 1 ? '' : 's'} over this run's total budget stayed in the session's Files tab`);
-  if (input.truncated) notes.push(`${input.truncated} more changed file${input.truncated === 1 ? '' : 's'} in the session's Files tab`);
-  if (input.pruned) notes.push(`${input.pruned} older hand-off cop${input.pruned === 1 ? 'y was' : 'ies were'} removed to stay under this chat's hand-off budget (their earlier links no longer download)`);
-  if (notes.length) lines.push('', `_${notes.join('; ')}._`);
-  if (input.targetIsParent) lines.push('', `_From session ${input.sessionId.slice(0, 8)} · run ${input.runId.slice(0, 8)}_`);
+  if (input.skippedTooLarge) {
+    const n = input.skippedTooLarge;
+    notes.push(
+      fr
+        ? `${n} fichier${n === 1 ? '' : 's'} dépassant la limite de taille ${n === 1 ? 'est resté' : 'sont restés'} dans l\u2019onglet Fichiers de la session`
+        : `${n} file${n === 1 ? '' : 's'} over the size cap stayed in the session's Files tab`,
+    );
+  }
+  if (input.skippedOverBudget) {
+    const n = input.skippedOverBudget;
+    notes.push(
+      fr
+        ? `${n} fichier${n === 1 ? '' : 's'} dépassant le budget total de cette exécution ${n === 1 ? 'est resté' : 'sont restés'} dans l\u2019onglet Fichiers de la session`
+        : `${n} file${n === 1 ? '' : 's'} over this run's total budget stayed in the session's Files tab`,
+    );
+  }
+  if (input.truncated) {
+    const n = input.truncated;
+    notes.push(
+      fr
+        ? `${n} autre${n === 1 ? '' : 's'} fichier${n === 1 ? '' : 's'} modifié${n === 1 ? '' : 's'} dans l\u2019onglet Fichiers de la session`
+        : `${n} more changed file${n === 1 ? '' : 's'} in the session's Files tab`,
+    );
+  }
+  if (input.pruned) {
+    const n = input.pruned;
+    notes.push(
+      fr
+        ? `${n} ancienne${n === 1 ? '' : 's'} copie${n === 1 ? '' : 's'} de livraison ${n === 1 ? 'a été supprimée' : 'ont été supprimées'} pour respecter le budget de cette conversation (les anciens liens ne sont plus téléchargeables)`
+        : `${n} older hand-off cop${n === 1 ? 'y was' : 'ies were'} removed to stay under this chat's hand-off budget (their earlier links no longer download)`,
+    );
+  }
+  if (notes.length) lines.push('', `_${notes.join(fr ? '\u00a0; ' : '; ')}._`);
+  if (input.targetIsParent) {
+    lines.push(
+      '',
+      fr
+        ? `_Depuis la session ${input.sessionId.slice(0, 8)} · exécution ${input.runId.slice(0, 8)}_`
+        : `_From session ${input.sessionId.slice(0, 8)} · run ${input.runId.slice(0, 8)}_`,
+    );
+  }
   return lines.join('\n');
 }
 
@@ -657,6 +841,8 @@ export interface HandoffInput {
   steps?: { done: number; total: number } | null;
   /** Lazy variant of `steps` — called only when the hand-off posts (no plan read for a run that posts nothing). */
   loadSteps?: () => Promise<{ done: number; total: number } | null>;
+  /** Optional locale override for the Result message (otherwise resolved via loadUserLocale + summary heuristic). */
+  locale?: HandoffLocale;
   now?: Date;
   /** The finalize deadline: the walk, git calls, reads and the per-file loop stop when it fires. */
   signal?: AbortSignal;
@@ -697,6 +883,8 @@ export interface HandoffDeps {
   emitTask(chatId: string, payload: TaskEventPayload): void;
   persistTaskCard(chatId: string, payload: TaskEventPayload, opts?: { messageId?: string; preferCarrier?: boolean }): Promise<unknown>;
   recordMetric(input: { kind: string; sessionId?: string; runId?: string; value?: number; meta?: Record<string, unknown> }): void;
+  /** Optional user UI locale lookup (`en-CA` | `fr-CA`); absent ⇒ fall back to summary heuristic / `'en-CA'`. */
+  loadUserLocale?(userId: string): Promise<HandoffLocale | null>;
   // ── Hand-off polish (CT-1) — OPTIONAL: absent ⇒ dedupe rides findChatFiles alone, no ledger, no pruning. ──
   /** The per-target ledger (rel → last hand-off of that path); null when none. */
   loadLedger?(targetChatId: string): Promise<HandoffLedger | null>;
@@ -853,7 +1041,7 @@ export async function runDeliverableHandoff(input: HandoffInput, deps: HandoffDe
   const selection = selectDeliverables(entries, {
     runStartedMs, excludePaths: classes?.unchanged ?? undefined, preexistingPaths: classes?.preexisting ?? undefined,
   });
-  const prs = prsFromReceipts(receipts);
+  const prs = prsFromReceipts(receipts, input.finalText);
   // Hand-off polish (CT-3): the child's absolute worktree paths / headings never
   // lead the row — scrub first, then cut the head on a sentence.
   const summary = summaryHead(scrubSummary(input.finalText, { worktreeRoot: root || null }));
@@ -1000,8 +1188,13 @@ export async function runDeliverableHandoff(input: HandoffInput, deps: HandoffDe
     const title = handoffCardFactsDisabled()
       ? String(input.sessionTitle || chat.title || 'Task')
       : handoffTitle(input.sessionTitle, chat.title);
+    const resolvedUserLocale = input.locale
+      ?? (deps.loadUserLocale ? await deps.loadUserLocale(chat.userId).catch(() => null) : null);
+    const locale: HandoffLocale = resolvedUserLocale === 'fr-CA' || (!resolvedUserLocale && looksLikeFrenchSummary(summary))
+      ? 'fr-CA'
+      : 'en-CA';
     const content = buildResultMessage({
-      sessionTitle: title, sessionId: chat.id, runId: input.runId, summary, artifacts, targetIsParent,
+      sessionTitle: title, sessionId: chat.id, runId: input.runId, summary, artifacts, targetIsParent, locale,
       skippedTooLarge: selection.skippedTooLarge, truncated: selection.truncated, skippedOverBudget: selection.skippedOverBudget,
       unchanged: unchangedNames, pruned,
     });
@@ -1208,6 +1401,10 @@ export function defaultHandoffDeps(): HandoffDeps {
     },
     recordMetric(input) {
       void import('../platform/loop-metrics.service').then((m) => m.recordLoopMetric(input)).catch(() => {});
+    },
+    async loadUserLocale(userId) {
+      const m = await import('../ui-locale');
+      return m.loadUserUiLocale(userId);
     },
     async loadLedger(targetChatId) {
       const store = await import('../memory/context-store');

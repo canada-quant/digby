@@ -17,10 +17,11 @@ import {
   codingApi, CodingProject, CodingSession, CodingMessage, MessagePart, PermissionMode, CodingPlan, PlanStep,
   TodoStatus, ChatImage, modelSupportsVision,
 } from '@/lib/api/coding';
-import { digbyApi, canvasApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken, type ChatBranchSlotSummary } from '@/lib/api/digby';
+import { digbyApi, confirmationsApi, canvasApi, getWorktreeFile, downloadWorktreeFile, type PendingConfirmation, type MessageRerunToken, type ChatBranchSlotSummary } from '@/lib/api/digby';
 import { messageActionsFor, truncateAfterMessage, messageActionError, type MessageActionScope } from '@/lib/message-actions';
 import OwnerQuestionCard from './OwnerQuestionCard';
-import { pendingQuestionFromEvent, composeMultiSelectAnswer } from '@/lib/ask-user-question';
+import { pendingQuestionFromEvent, pendingQuestionFromConfirmation, type StructuredQuestionSubmit } from '@/lib/ask-user-question';
+import ClarifyingQaCard from './ClarifyingQaCard';
 import { isPlaceholderChatTitle } from '@/lib/chat-title';
 import { DigbyLoader } from '@/components/ui/custom/DigbyLoader';
 import { useBranding } from '@/app/branding/BrandingProvider';
@@ -102,7 +103,7 @@ import SchedulesSection from './SchedulesSection';
 import { ResizeHandle } from '@/components/ui/custom/resize-handle';
 import { useResizable } from '@/lib/use-resizable';
 import { usePolling } from '@/lib/use-polling';
-import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN, SEND_BTN } from './ChatComposer';
+import ChatComposer, { COMPOSER_ATTACH_BTN, COMPOSER_TOOL_BTN } from './ChatComposer';
 import GhostComposerToggle from './GhostComposerToggle';
 import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
@@ -156,16 +157,9 @@ import { useMinimalView, isMinimalHidden, minimalNoteLabel, groupMinimalNotes } 
 import { MinimalNoteLine } from './MinimalNoteLine';
 
 import {
-  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, HelpCircle, CalendarClock,
-  FileText, Mic, MicOff, Brain, Globe, ArrowUp, LayoutDashboard, Network,
+  Plus, Loader2, FolderGit2, FolderUp, ChevronDown, ShieldCheck, X, Check, CheckCheck, Users, CalendarClock,
+  FileText, Mic, MicOff, Brain, Globe, LayoutDashboard, Network,
 } from 'lucide-react';
-
-/** Format a remaining-ms countdown: "1h 04m" above an hour, else "47:12". */
-function fmtQuestionCountdown(ms: number): string {
-  const s = Math.max(0, Math.ceil(ms / 1000));
-  if (s >= 3600) return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`;
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
 
 /** Extension → canvas code-language for the read-only worktree viewer's type
  *  badge (mirrors CanvasPanel's getFileExtension map, inverted). null = plain. */
@@ -746,9 +740,6 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // (ticket b54efe5d) — NOT a sticky mode, so there is no send-mode state here.
   const [queueItems, setQueueItems] = useState<QueuedItem[]>([]);
   const [queueBusy, setQueueBusy] = useState(false);
-  const [questionDraft, setQuestionDraft] = useState('');
-  // Multi-select ask_user cards: the options the user has toggled on (cleared per question).
-  const [questionPicks, setQuestionPicks] = useState<Set<string>>(() => new Set());
   // Image attachments (vision-capable models only — backend enforces the caps).
   const [pendingImages, setPendingImages] = useState<Array<{ mediaType: string; data: string; name: string; previewUrl: string }>>([]);
   const [imageNote, setImageNote] = useState<string | null>(null);
@@ -1491,6 +1482,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         if (frameRun && prevRun && frameRun !== prevRun) { queueLive(l => ({ ...l, parts: [], workers: undefined })); resetBrowserActivity(); }
       }
       else if (type === 'text') appendDelta('text', data.delta || '');
+      // Quick→Lead mid-turn escalation supersede: clear interim Quick-lane text before Lead streams.
+      else if (type === 'interim_supersede') {
+        queueLive(l => ({ ...l, parts: l.parts.filter(p => p.type !== 'text') }));
+      }
       // Thinking stays hidden (2026-10-04, lib/reasoning-visibility.ts) — a replayed pre-change frame is dropped.
       else if (type === 'reasoning') { if (reasoningVisible()) appendDelta('reasoning', data.delta || '', data.label); }
       else if (type === 'tool_call') pushPart({ type: 'tool_call', name: data.name, args: data.args, ...(typeof data.label === 'string' && data.label ? { label: data.label } : {}) });
@@ -1647,7 +1642,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       else if (type === 'stopped') queueLive(l => ({ ...l, stopping: true }));
       else if (type === 'permission_request') queueLive(l => ({ ...l, pendingApproval: { approvalId: data.approvalId, tool: data.tool, args: data.args } }));
       else if (type === 'permission_resolved') queueLive(l => ({ ...l, pendingApproval: null }));
-      else if (type === 'ask_user') { setQuestionPicks(new Set()); queueLive(l => ({ ...l, pendingQuestion: pendingQuestionFromEvent(data) })); }
+      else if (type === 'ask_user') { queueLive(l => ({ ...l, pendingQuestion: pendingQuestionFromEvent(data) })); }
       else if (type === 'ask_user_resolved') queueLive(l => ({ ...l, pendingQuestion: null }));
       else if (type === 'schedule_update') { /* quiet (9d07fd1f): no toast — the answer names the next run; Schedules section shows it */ }
       else if (type === 'complete') {
@@ -3781,20 +3776,51 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', tick); };
   }, [questionExpiresAt]);
   const questionRemainMs = questionExpiresAt != null ? questionExpiresAt - questionNow : null;
-  // What the answer box's send button sends: a multi-pick card sends the picks (+ the typed note).
-  const questionAnswer = live.pendingQuestion?.multiSelect
-    ? composeMultiSelectAnswer(live.pendingQuestion.options, questionPicks, questionDraft)
-    : questionDraft;
 
-  const answerQuestion = async (text: string) => {
+  // Rehydrate any pending ask_user question from GET /confirmations/pending on mount/reload
+  // so structured cards (optionDetails, multiSelect, questions[]) survive reloads cleanly.
+  useEffect(() => {
+    if (!chatId || plainRef.current?.guest) return;
+    const ac = new AbortController();
+    void confirmationsApi.getPending({ signal: ac.signal })
+      .then((rows) => {
+        if (ac.signal.aborted || activeIdRef.current !== chatId) return;
+        const match = rows.find((r) => r.chatId === chatId && r.kind === 'question');
+        if (!match) return;
+        const hydrated = pendingQuestionFromConfirmation(match);
+        if (!hydrated.questionId) return;
+        setLive((l) => (l.pendingQuestion?.questionId === hydrated.questionId ? l : { ...l, pendingQuestion: hydrated }));
+      })
+      .catch(() => undefined);
+    return () => ac.abort();
+  }, [chatId]);
+
+  const answerQuestion = async (payload: StructuredQuestionSubmit) => {
     const q = live.pendingQuestion;
-    const answer = text.trim();
-    if (!q || !answer) return;
+    const answer = payload.answer.trim();
+    const hasBatch = !!(payload.answers && Object.keys(payload.answers).length > 0);
+    if (!q || (!answer && !hasBatch)) return;
     setLive(l => ({ ...l, pendingQuestion: null }));
-    setQuestionDraft('');
-    setQuestionPicks(new Set());
-    if (plainRef.current?.onAnswerQuestion) { plainRef.current.onAnswerQuestion(q.questionId, answer); return; }
-    await codingApi.answerQuestion(q.questionId, answer)
+    const requestBody = hasBatch ? { ...(answer ? { answer } : {}), answers: payload.answers } : answer;
+    if (plainRef.current) {
+      if (plainRef.current.onAnswerQuestion) {
+        plainRef.current.onAnswerQuestion(q.questionId, requestBody);
+        return;
+      }
+      if (chatId && !plainRef.current.guest) {
+        await confirmationsApi.answerChatQuestion(chatId, q.questionId, requestBody)
+          .then((res) => {
+            if (!res || res.success === false) {
+              toast.error('That question had already closed — your answer did not land. If the card reappears, answer the new one.');
+            }
+          })
+          .catch(() => {
+            toast.error('Could not send your answer');
+          });
+        return;
+      }
+    }
+    await codingApi.answerQuestion(q.questionId, requestBody)
       .then((res) => {
         // 992c8374: a swallowed success:false looked EXACTLY like a sent answer
         // — the card cleared, the wait never resolved, the next wake re-asked.
@@ -4719,87 +4745,22 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                     </div>
                   </div>
                 )}
-                {live.pendingQuestion && (
-                  /* The ask_user card (Digby Frontier, 2026-10-06 sweep — owner:
-                     "did you not fix the Q&A?"). The question is chat content, so
-                     it renders as MARKDOWN in the chat's own typography (bullets,
-                     bold, code — never a pre-wrapped wall of text); the countdown
-                     is quiet ink-3 until the last minute; the answer box is the
-                     composer's language (rounded field + send circle, Enter sends,
-                     Shift+Enter breaks a line, grows to 160px). */
-                  <div data-question-card className="dg-pop mt-3 overflow-hidden rounded-[20px] border border-line bg-raised font-sans shadow-(--shadow)">
-                    <div className="flex items-center gap-2 px-4 pt-3.5 pb-1">
-                      <HelpCircle className="size-4 shrink-0 text-ink-3" />
-                      <span className="text-[13.5px] font-medium text-ink">Digby needs your input</span>
-                      {questionRemainMs != null && questionRemainMs > 0 && (
-                        <span data-question-countdown className={cn('ml-auto text-[12px] tabular-nums', questionRemainMs <= 60_000 ? 'text-destructive' : 'text-ink-3')}>
-                          {questionRemainMs <= 60_000 ? 'Closing in' : 'Answers close in'} {fmtQuestionCountdown(questionRemainMs)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="dg-answer max-h-[45vh] overflow-y-auto scrollbar-stable px-4 pb-1 [&_p:last-child]:mb-0">
-                      <CodeTranscriptMarkdown text={live.pendingQuestion.question} sizes={plainSizes} />
-                    </div>
-                    {live.pendingQuestion.options.length > 0 && !live.pendingQuestion.optionDetails && !live.pendingQuestion.multiSelect && (
-                      <div className="flex flex-wrap gap-1.5 px-4 pt-2">
-                        {live.pendingQuestion.options.map((opt, i) => (
-                          <button key={i} onClick={() => answerQuestion(opt)}
-                            className="min-h-8 rounded-full border border-line bg-raised px-3.5 py-1 text-[13px] text-ink-2 transition-colors hover:border-line-2 hover:bg-hover hover:text-ink">{opt}</button>
-                        ))}
-                      </div>
-                    )}
-                    {/* Directions with a one-line description each (creative-direction asks) and / or a multi-pick
-                        question: a list of rows. Single pick answers on click; multi-pick toggles, then the send
-                        button below sends the picks (+ anything typed). */}
-                    {live.pendingQuestion.options.length > 0 && (live.pendingQuestion.optionDetails || live.pendingQuestion.multiSelect) && (
-                      <div data-question-options className="flex flex-col gap-1.5 px-4 pt-2">
-                        {(live.pendingQuestion.optionDetails ?? live.pendingQuestion.options.map(label => ({ label, description: undefined as string | undefined }))).map((opt, i) => {
-                          const multi = !!live.pendingQuestion?.multiSelect;
-                          const on = multi && questionPicks.has(opt.label);
-                          return (
-                            <button key={i} type="button" aria-pressed={multi ? on : undefined}
-                              onClick={() => {
-                                if (!multi) { answerQuestion(opt.label); return; }
-                                setQuestionPicks(prev => { const next = new Set(prev); if (next.has(opt.label)) next.delete(opt.label); else next.add(opt.label); return next; });
-                              }}
-                              className={cn('flex items-start gap-2.5 rounded-[14px] border px-3.5 py-2 text-left transition-colors',
-                                on ? 'border-ink-2 bg-hover' : 'border-line bg-raised hover:border-line-2 hover:bg-hover')}>
-                              {multi && (
-                                <span className={cn('mt-[3px] flex size-4 shrink-0 items-center justify-center rounded-[5px] border', on ? 'border-send bg-send text-send-ink' : 'border-line-2')}>
-                                  {on && <Check className="size-3" strokeWidth={3} />}
-                                </span>
-                              )}
-                              <span className="min-w-0">
-                                <span className="block text-[13.5px] font-medium text-ink">{opt.label}</span>
-                                {opt.description && <span className="block text-[12.5px] leading-snug text-ink-3">{opt.description}</span>}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <div className="p-2.5 pt-3">
-                      <div className="flex items-end gap-2 rounded-[18px] border border-line bg-background py-1.5 pl-4 pr-1.5 transition-colors focus-within:border-line-2">
-                        <textarea
-                          rows={1}
-                          value={questionDraft}
-                          onChange={e => setQuestionDraft(e.target.value)}
-                          onInput={e => { const t = e.currentTarget; t.style.height = 'auto'; t.style.height = `${Math.min(t.scrollHeight, 160)}px`; }}
-                          onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (questionAnswer.trim()) answerQuestion(questionAnswer); } }}
-                          placeholder={live.pendingQuestion.multiSelect ? 'Pick any above, or add a note…' : live.pendingQuestion.options.length ? 'Or type your own answer…' : 'Type your answer…'} autoFocus aria-label="Your answer"
-                          className="max-h-40 min-h-8 flex-1 resize-none bg-transparent py-1.5 text-[15px] leading-[1.5] text-ink outline-none placeholder:text-ink-3" />
-                        <button onClick={() => answerQuestion(questionAnswer)} disabled={!questionAnswer.trim()}
-                          aria-label="Send answer" title="Send answer" className={cn(SEND_BTN, 'size-8')}>
-                          <ArrowUp className="size-4" strokeWidth={2.25} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
                 {/* AGT-4: the private sign-in form / saved-login card a live browser run waits on. */}
                 <BrowserRunCards activity={browserActivity} />
                 {/* Sponsored slot REMOVED (todo 9a3e82af) — Digby is ad-free in-product. */}
               </div>
+            )}
+
+            {/* Structured clarifying Q&A card — rendered outside live.running so reload
+                rehydration from GET /confirmations/pending surfaces immediately, and stays
+                visible in Minimal View. */}
+            {live.pendingQuestion && (
+              <ClarifyingQaCard
+                question={live.pendingQuestion}
+                remainMs={questionRemainMs}
+                sizes={plainSizes}
+                onSubmit={(payload) => { void answerQuestion(payload); }}
+              />
             )}
 
             {/* Inline staged-confirmation cards (ticket cbdb4614) — DB-persisted

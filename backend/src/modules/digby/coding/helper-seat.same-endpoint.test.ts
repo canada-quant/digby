@@ -33,6 +33,12 @@ jest.mock('../model-endpoints/model-endpoints.service', () => ({
   resolveRegistryModel: jest.fn(async (spec: string) => REGISTRY[spec] ?? null),
 }));
 jest.mock('../platform/loop-metrics.service', () => ({ __esModule: true, noteSeatFallback: jest.fn() }));
+jest.mock('../memory/context-store', () => ({
+  __esModule: true,
+  storeGet: jest.fn(async () => null),
+  storePut: jest.fn(async () => undefined),
+  storeListNamespace: jest.fn(async () => []),
+}));
 
 import { pickLeadFallback, orderFallbackCandidates, endpointLabelOfSpec, GATEWAY_LEVEL_5XX } from './helper-seat';
 

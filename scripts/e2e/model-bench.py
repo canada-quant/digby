@@ -28,13 +28,13 @@ council). The stream limiter is 25 requests / 10 min per IP — the pacer keeps 
 so 20 questions × 4 models ≈ 40 min minimum.
 
 Usage:
-  DIGBY_E2E_EMAIL=claudebot@digby.ai DIGBY_E2E_PASSWORD=... python3 scripts/e2e/model-bench.py \\
-      --models glm-5.3,deepseek-flash,exampleorg-litellm:api-optimize-alibaba-qwen3.8-flash --n 12 --seed 7 --run-id mb1004a
+  DIGBY_E2E_EMAIL=bench@example.test DIGBY_E2E_PASSWORD=... python3 scripts/e2e/model-bench.py \\
+      --models glm-5.3,deepseek-flash,open-gw:qwen3.8-flash --n 12 --seed 7 --run-id mb1004a
   python3 scripts/e2e/model-bench.py --dry-run --models glm-5.3,deepseek-flash --n 12 --seed 7   # the plan, no network
   python3 scripts/e2e/model-bench.py --self-test                                                  # pure checks
   DIGBY_E2E_EMAIL=... DIGBY_E2E_PASSWORD=... python3 scripts/e2e/model-bench.py --cleanup-run mb1004a [--dry-run]
 Options: --groups lookup,howto,…  --kinds writing,code  --per-kind 10  --concurrency 2  --case-timeout 900  --settle 300  --out x.jsonl  --report x.md
-         --drop-refused (continue without a model the server refuses as a lead)  --base https://digby.ai/api
+         --drop-refused (continue without a model the server refuses as a lead)  --base http://localhost:3001/api
          --question-set corpus|tools|mixed (roster 2026-10-06 C-2; default corpus = the human corpus only, unchanged):
            tools = only TOOL_CORPUS (questions that NEED live web tools before the answer — real turns make 1–3 web
            calls, the corpus mostly none, so a corpus-only bench under-predicts real first-word latency); mixed = both,
@@ -86,8 +86,8 @@ _qs_spec.loader.exec_module(qs)
 hc = qs.human_corpus
 
 TITLE_PREFIX = 'model-bench'
-# The one account the bench may run on against prod (backend twin: model-bench-scorecard.ts MODEL_BENCH_ACCOUNT_EMAIL).
-BENCH_ACCOUNT = 'claudebot@digby.ai'
+# The dedicated test account the bench runs on against non-local deployments (env override: DIGBY_BENCH_ACCOUNT).
+BENCH_ACCOUNT = os.environ.get('DIGBY_BENCH_ACCOUNT', 'bench@example.test').strip().lower()
 RUN_ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 # The `k:<kind>` token is OPTIONAL and STRICT (lowercase letters only) — 'model-bench r1 q1 glm 5.3' still never parses.
 TITLE_RE = re.compile(r'^model-bench (\S+) q(\d+) (\S+)(?: k:([a-z]+))?$')
@@ -939,9 +939,11 @@ def run_chats(api, run_id, max_pages=200):
 
 
 def account_refusal(email, base):
-    """The bench never runs on an account other than the canonical test account against prod. Pure."""
-    if 'digby.ai' in str(base) and str(email or '').strip().lower() != BENCH_ACCOUNT:
-        return f'model-bench runs ONLY as {BENCH_ACCOUNT} against {base} (owner rule: no exploration on real users)'
+    """The bench never runs on an account other than the configured test account against non-local deployments. Pure."""
+    base_s = str(base or '').strip().lower()
+    is_local = any(h in base_s for h in ('localhost', '127.0.0.1', '[::1]'))
+    if not is_local and str(email or '').strip().lower() != BENCH_ACCOUNT:
+        return f'model-bench runs ONLY as {BENCH_ACCOUNT} against {base} (no exploration on real users)'
     return ''
 
 
@@ -1100,7 +1102,7 @@ def self_test():
     finally:
         qs.time = real_time
     # account guard + the suite's transport
-    check(account_refusal('someone@else.com', 'https://digby.ai/api') and not account_refusal('ClaudeBot@digby.ai ', 'https://digby.ai/api'), 'prod runs only as the canonical test account')
+    check(account_refusal('someone@else.example.test', 'https://app.example.test/api') and not account_refusal('Bench@Example.Test ', 'https://app.example.test/api'), 'remote deployments run only as the configured test account')
     check(not account_refusal('dev@local', 'http://localhost:4000/api'), 'a local backend may use a local account')
     check(issubclass(BenchApi, qs.Api) and qs.Pacer and qs.find_answer and qs.open_with_retry, "the bench reuses the suite's Api / Pacer / find_answer / open_with_retry")
     # roster 2026-10-06 C-2: the TOOL-USING question set, --question-set, --lanes, web tool counts
@@ -1330,7 +1332,7 @@ def main():
     ap.add_argument('--settle', type=int, default=300, help='after a client timeout / stream error, how long to wait for the answer row (s)')
     ap.add_argument('--out', default='', help='JSONL path (default model-bench-<runId>.jsonl)')
     ap.add_argument('--report', default='', help='markdown summary path (default model-bench-<runId>.md)')
-    ap.add_argument('--base', default=os.environ.get('DIGBY_E2E_BASE', 'https://digby.ai/api'))
+    ap.add_argument('--base', default=os.environ.get('DIGBY_E2E_BASE', 'http://localhost:3001/api'))
     ap.add_argument('--drop-refused', action='store_true', help='continue without a model the server refuses as a lead (default: exit 2)')
     ap.add_argument('--cleanup-run', default='', metavar='RUN_ID', help="delete every chat of that run (with --dry-run: list them only)")
     ap.add_argument('--continue-from', action='append', default=[], metavar='JSONL',

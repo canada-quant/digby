@@ -1,13 +1,14 @@
 import { quickLaneBrief, QUICK_LANE_BRIEF_DISABLED_ENV } from './quick-lane-note';
 
 describe('quickLaneBrief', () => {
-  it('caps the lookup at one search, names the heavy tools to skip and points at Dig deeper', () => {
+  it('caps the lookup at one search, names the heavy tools to skip, and forbids dead-end button/manual-search punts', () => {
     const brief = quickLaneBrief({});
     expect(brief).toMatch(/^## Quick answer lane/);
     expect(brief).toMatch(/At most ONE search_engine call/);
     expect(brief).toMatch(/Skip web_pipe, delegate, browser_task and search_memory/);
-    expect(brief).toMatch(/unless the user explicitly asked for that tool/); // an explicit ask ("use the browser") beats the lane brief
-    expect(brief).toMatch(/Dig deeper/);
+    expect(brief).toMatch(/unless the user explicitly asked for that tool/);
+    expect(brief).not.toMatch(/one tap away/i);
+    expect(brief).toMatch(/do not tell the user to search manually/i);
   });
 
   it('roster 2026-10-06 C-4: an ACTING harness web budget is stated up front; shadow / off say nothing extra', () => {

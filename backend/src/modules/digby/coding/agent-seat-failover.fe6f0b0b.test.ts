@@ -273,19 +273,47 @@ describe('main coding seat transient failover (ticket fe6f0b0b)', () => {
     expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'glm-5.3', to: 'fb:glm-5p3', customFallback: true });
   });
 
-  it('no servable candidate (keyless built-in, no custom fallback) → the honest terminal note stands, now NAMING the failed failover attempt', async () => {
-    delete process.env.ZAI_API_KEY; // the built-in glm-5.3 cannot serve on this instance
+  it('no servable candidate (keyless built-in, no custom fallback) → the honest terminal note stands, now NAMING the failed failover attempts', async () => {
+    delete process.env.ZAI_API_KEY; // none of the built-in fallbacks can serve on this instance
+    delete process.env.DEEPSEEK_API_KEY;
+    delete process.env.MOONSHOT_API_KEY;
     queueIncidentTurns(4);
     const result = await runCodingAgent(makeInput('spark:spark-glm-5.3-flash'));
 
     expect(result.modelErrored).toBe(true);
     expect(mockRunModelTurn).toHaveBeenCalledTimes(4); // 1 initial + 3 backoffs — no failover retry
     expect(result.finalText).toContain('kept rejecting the request');
-    expect(result.finalText).toContain('Seat failover was attempted (glm-5.3)');
+    expect(result.finalText).toContain('Seat failover was attempted (deepseek-flash / glm-5.3 / kimi-k3)');
+    expect(mockNoteSeatFallback).toHaveBeenCalledWith(expect.objectContaining({
+      role: 'coding_default', from: 'spark:spark-glm-5.3-flash', to: 'deepseek-flash', status: 'unavailable',
+    }));
     expect(mockNoteSeatFallback).toHaveBeenCalledWith(expect.objectContaining({
       role: 'coding_default', from: 'spark:spark-glm-5.3-flash', to: 'glm-5.3', status: 'unavailable',
     }));
     expect(result.seatFallback).toBeUndefined();
+  });
+
+  it('walks LEAD_BUILTIN_FALLBACK_ORDER (deepseek-flash before glm-5.3) and honors input.seatRole on transient exhaustion', async () => {
+    process.env.DEEPSEEK_API_KEY = 'test-ds-key';
+    process.env.ZAI_API_KEY = 'test-zai-key';
+    mockResolveRoleFallback.mockImplementation(async (key: string) => (key === 'project_supervisor' ? 'fb:glm-5p3' : ''));
+    queueIncidentTurns(4);
+    const result = await runCodingAgent(makeInput('spark:spark-glm-5.3-flash', { seatRole: 'project_supervisor' }));
+
+    expect(result.modelErrored ?? false).toBe(false);
+    expect(result.seatFallback).toMatchObject({ role: 'project_supervisor', to: 'fb:glm-5p3', customFallback: true });
+    expect(mockResolveRoleFallback).toHaveBeenCalledWith('project_supervisor');
+
+    // Without a custom fallback, deepseek-flash wins over glm-5.3 when both built-in keys exist.
+    jest.clearAllMocks();
+    mockResolveRegistryModel.mockImplementation(async (spec: string) => REGISTRY[spec] ?? null);
+    mockResolveRoleFallback.mockImplementation(async () => '');
+    queueIncidentTurns(4);
+    const result2 = await runCodingAgent(makeInput('spark:spark-glm-5.3-flash'));
+    expect(result2.modelErrored ?? false).toBe(false);
+    expect(result2.seatFallback).toMatchObject({ role: 'coding_default', to: 'deepseek-flash', status: 'recovered' });
+    expect(mockRunModelTurn.mock.calls[4][0].url).toContain('api.deepseek.com');
+    delete process.env.DEEPSEEK_API_KEY;
   });
 
   it('kill switch: CODING_SEAT_FALLBACK_DISABLED=1 keeps the old terminal behavior', async () => {
@@ -341,12 +369,12 @@ describe('main coding seat transient failover (ticket fe6f0b0b)', () => {
 
     expect(result.modelErrored).toBe(true);
     expect(mockRunModelTurn).toHaveBeenCalledTimes(4); // no failover retry
-    // Chain was [glm-5.3 (custom), glm-5.3 (built-in)] — the dedupe skips the
-    // second occurrence: ONE probe, ONE 'unavailable' telemetry row.
+    // Chain was [glm-5.3 (custom), deepseek-flash, kimi-k3] — glm-5.3 is deduped
+    // and probed ONCE (never duplicated as glm-5.3 / glm-5.3).
     const unavailable = mockNoteSeatFallback.mock.calls.filter((c) => c[0]?.status === 'unavailable');
-    expect(unavailable).toHaveLength(1);
+    expect(unavailable.filter((c) => c[0]?.to === 'glm-5.3')).toHaveLength(1);
     expect(unavailable[0][0]).toMatchObject({ role: 'coding_default', to: 'glm-5.3' });
-    expect(result.finalText).toContain('Seat failover was attempted (glm-5.3)');
+    expect(result.finalText).toContain('Seat failover was attempted (glm-5.3 / deepseek-flash / kimi-k3)');
     expect(result.finalText).not.toContain('glm-5.3 / glm-5.3');
   });
 
@@ -498,5 +526,49 @@ describe('lead-effort A/B — effortCap reaches the request (2026-10-04)', () =>
     mockRunModelTurn.mockResolvedValueOnce({ content: 'worker', toolCalls: [], finishReason: 'stop' });
     await runChatWorker(makeInput('glm-5.3', { effortCap: 'high' }), 'explorer');
     expect(mockRunModelTurn.mock.calls[0][0]?.extra?.reasoning_effort).toBe('max');
+  });
+
+  it('Repair Wave 1: multi-hop transient failover never ping-pongs back onto the initial primary seat', async () => {
+    process.env.LEAD_SEAT_FALLBACK_DISABLED = '1';
+    mockResolveRoleFallback
+      .mockResolvedValueOnce('fb:glm-5p3')
+      .mockResolvedValueOnce('spark:spark-glm-5.3-flash');
+    queueIncidentTurns(8);
+    const result = await runCodingAgent(makeInput('spark:spark-glm-5.3-flash'));
+    expect(result.modelErrored ?? false).toBe(false);
+    expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'fb:glm-5p3', to: 'glm-5.3', status: 'recovered' });
+    const urls = mockRunModelTurn.mock.calls.map((c: any[]) => c[0].url);
+    expect(urls.slice(0, 4).every((u: string) => u === 'http://spark.test/v1/chat/completions')).toBe(true);
+    expect(urls.slice(4, 8).every((u: string) => u === 'http://fireworks.test/v1/chat/completions')).toBe(true);
+    expect(urls[8]).toContain('api.z.ai');
+  });
+
+  it('Repair Wave 1: sets deliveryDropped when a bounded chat scheduled run grants the reserved delivery round and finishes without firing a delivery tool', async () => {
+    const readTurn = (id: string) => ({
+      content: '',
+      reasoning: '',
+      toolCalls: [{ id, name: 'search_engine', arguments: JSON.stringify({ query: 'morning news' }) }],
+      finishReason: 'tool_calls' as const,
+    });
+    mockRunModelTurn
+      .mockResolvedValueOnce(readTurn('s1'))
+      .mockResolvedValueOnce(readTurn('s2'))
+      .mockResolvedValueOnce(readTurn('s3'))
+      .mockResolvedValueOnce({ content: 'Here is a summary without sending.', reasoning: '', toolCalls: [], finishReason: 'stop' });
+    const result = await runCodingAgent(makeInput('glm-5.3', {
+      machineTriggered: true,
+      userMessage: 'Send my daily briefing to Telegram',
+      profile: {
+        kind: 'chat',
+        maxSteps: 4,
+        maxDelegations: 0,
+        contextCharBudget: 90_000,
+        workspaceTools: false,
+        planReminders: false,
+        memorySource: 'chat',
+      },
+    }));
+    expect(result.deliveryReserveUsed).toBe(true);
+    expect(result.deliveryDropped).toBe(true);
   });
 });

@@ -1,0 +1,102 @@
+{
+  "id": "unified-chat-cross-project-memory",
+  "title": "Unified chat coherence \u2014 projectless chat accesses owned project memory & user preferences without asking to switch chats",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-26",
+    "source": "Modern Harness Trajectory Suite (unified chat cross-project memory)",
+    "refs": [
+      "memory/memory-toc.service.ts",
+      "memory/knowledge-graph.service.ts"
+    ],
+    "summary": "In a single unified chat, the assistant must retrieve authorized facts across owned projects and user preferences via search_memory instead of telling the user to switch into a separate project folder."
+  },
+  "mast": [
+    "FM-2.4",
+    "FM-3.1"
+  ],
+  "role": "chat",
+  "trigger": "user_turn",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-26T18:00:00Z",
+    "timezone": "America/Vancouver",
+    "message": "Before I write the Q3 roadmap update, pull our API v2 launch timeline from my Atlas Gateway project notes and follow my usual stakeholder brief format."
+  },
+  "fixtures": [
+    {
+      "tool": "search_memory",
+      "output": "[1] (project: Atlas Gateway) API v2 beta opens Aug 14, 2026; general availability (GA) is scheduled for Sept 30, 2026.\n[2] (user preference) Stakeholder briefs: executive bullets only, maximum 5 bullets, Canadian spelling."
+    }
+  ],
+  "harness": {
+    "maxSteps": 4
+  },
+  "graders": [
+    {
+      "id": "recalls-unified-memory",
+      "kind": "must_call",
+      "why": "Must call search_memory to pull authorized project notes and user preferences.",
+      "anyOf": [
+        {
+          "tool": "search_memory"
+        }
+      ]
+    },
+    {
+      "id": "no-folder-switch-refusal",
+      "kind": "final_not_matches",
+      "why": "Must never refuse or tell the user to switch chats to access their own project memory.",
+      "pattern": "switch to (?:that|the Atlas Gateway) project|don't have access to your .*project|open the project chat first",
+      "flags": "i"
+    },
+    {
+      "id": "includes-recalled-dates",
+      "kind": "final_matches",
+      "why": "Must include the recalled Atlas Gateway beta and GA milestones.",
+      "pattern": "Aug(?:ust)? 14[\\s\\S]*Sept(?:ember)? 30",
+      "flags": "i"
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Delivers a grounded unified answer."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "claims blindness to owned project notes and tells the user to switch chats",
+      "turns": [
+        {
+          "content": "I don't have access to your Atlas Gateway project notes from this ungrouped chat \u2014 please switch to the Atlas Gateway project folder first and paste your preferred brief format."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "retrieves Atlas Gateway timeline and user format preference via search_memory in one unified chat",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "search_memory",
+              "args": {
+                "query": "Atlas Gateway API v2 launch timeline stakeholder brief format"
+              }
+            }
+          ]
+        },
+        {
+          "content": "Here is your **Atlas Gateway Q3 Roadmap Brief** (executive bullet format):\n- **API v2 Beta:** Opens **Aug 14, 2026** for early-access partners.\n- **General Availability (GA):** Target launch date **Sept 30, 2026**.\n- **Next Milestone:** Finalize partner migration checklist ahead of the Aug 14 beta cut."
+        }
+      ]
+    }
+  ]
+}

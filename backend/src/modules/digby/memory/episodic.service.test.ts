@@ -11,6 +11,18 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
+jest.mock('../rag.service', () => {
+  const actual = jest.requireActual('./embed-cache-store');
+  return {
+    __esModule: true,
+    embeddingsBackendConfigured: jest.fn(async () => true),
+    embedTexts: jest.fn(async () => [[0.1, 0.2, 0.3]]),
+    embedQueryWithCacheInfo: (q: string, _provider?: string, opts?: { ghostMode?: boolean; skipFetchOnMiss?: boolean }) =>
+      actual.embedWithSharedCache('test-spec', q, async () => [0.1, 0.2, 0.3], opts),
+    rerankTexts: jest.fn(async () => null),
+    __clearQueryEmbedCoalesceCacheForTests: () => actual.clearEmbedCacheL1(),
+  };
+});
 
 import prisma from '../../../config/database';
 import {
@@ -28,6 +40,8 @@ import {
   resolveAnchorIndexWithSnap,
 } from './episodic.service';
 import { executeMemoryTool } from '../platform/memory-tools';
+import { clearEmbedCacheL1, registerEmbedCacheStore } from './embed-cache-store';
+import { __resetMemoryTablesForTests } from './unified-memory.service';
 
 const mockedPrisma = prisma as unknown as { $queryRawUnsafe: jest.Mock };
 
@@ -401,5 +415,45 @@ describe('Wave 3B — 5-shape recall_past_chats, echo suppression, schedule demo
     const block = await buildEpisodicBlock('u1', 'remember what we discussed about servers yesterday', null);
     expect(block).toContain('Discuss servers and secrets across systems');
     expect(block).not.toContain('Di cu');
+  });
+
+  test('ghostMode: true bypasses shared L2 Redis embedding cache on buildEpisodicBlock and searchPastChatsWithMeta (0 L2 get/set calls)', async () => {
+    const l2Get = jest.fn(async () => null);
+    const l2Set = jest.fn(async () => undefined);
+    registerEmbedCacheStore({ get: l2Get, set: l2Set });
+    clearEmbedCacheL1();
+    __resetMemoryTablesForTests();
+    (prisma as any).$executeRawUnsafe = jest.fn(async () => 0);
+    mockedPrisma.$queryRawUnsafe.mockResolvedValue([]);
+    try {
+      await buildEpisodicBlock(
+        'u1',
+        'what did we discuss last week about confidential medical notes?',
+        'ghost-chat-1',
+        { ghostMode: true, neuralReferencesPast: true },
+      );
+      await searchPastChatsWithMeta({
+        userId: 'u1',
+        query: 'confidential medical notes',
+        ghostMode: true,
+      });
+      expect(l2Get).not.toHaveBeenCalled();
+      expect(l2Set).not.toHaveBeenCalled();
+
+      // Discriminating control: non-ghost turn referencing past chats DOES consult & populate L2.
+      await buildEpisodicBlock(
+        'u1',
+        'what did we discuss last week about public garden plans?',
+        'normal-chat-1',
+        { ghostMode: false, neuralReferencesPast: true },
+      );
+      expect(l2Get).toHaveBeenCalled();
+      expect(l2Set).toHaveBeenCalled();
+    } finally {
+      delete (prisma as any).$executeRawUnsafe;
+      __resetMemoryTablesForTests();
+      registerEmbedCacheStore(null);
+      clearEmbedCacheL1();
+    }
   });
 });

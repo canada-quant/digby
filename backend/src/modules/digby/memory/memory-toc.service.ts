@@ -93,6 +93,8 @@ export interface MemoryTocInput {
   /** When false (project opted out of cross-project memory), omit sibling projects. */
   crossProjectMemory?: boolean;
   sharedRestricted?: boolean;
+  /** Ghost mode chats never read or surface user memory/projects. */
+  ghostMode?: boolean;
 }
 
 export interface MemoryTocData {
@@ -149,15 +151,21 @@ export function formatMemoryTocBlock(data: MemoryTocData): string {
  * Load and format the compact Tier-0 Memory TOC (60s-cached, bounded parallel queries).
  */
 export async function buildMemoryTocBlock(input: MemoryTocInput): Promise<string> {
-  if (!input.userId || input.sharedRestricted) return '';
+  if (!input.userId || input.sharedRestricted || input.ghostMode) return '';
 
   const effectiveProjectIds = input.projectMemoryIsolated
     ? []
     : Array.from(new Set([...(input.projectChainIds || []), ...(input.projectId ? [input.projectId] : [])].filter(Boolean)));
   const leafProjectId = input.projectMemoryIsolated ? null : (input.projectId || effectiveProjectIds[effectiveProjectIds.length - 1] || null);
-  const allowSiblings = !input.projectMemoryIsolated && input.crossProjectMemory !== false;
+  // Sibling owned projects and user-scope KG entities are listed whenever cross-project
+  // memory is enabled (including on projectless and User Space chats), while User Space's
+  // own hidden KB docs stay isolated and `sharedRestricted` returns empty above.
+  const allowSiblings = input.crossProjectMemory !== false;
+  const allowUserEntities = input.projectMemoryIsolated
+    ? input.crossProjectMemory === true
+    : input.crossProjectMemory !== false;
 
-  const cacheKey = `${input.userId}:${effectiveProjectIds.join(',')}:${leafProjectId ?? ''}:${input.projectMemoryIsolated ? 'iso' : 'std'}:${allowSiblings ? 'sib' : 'nosib'}`;
+  const cacheKey = `${input.userId}:${effectiveProjectIds.join(',')}:${leafProjectId ?? ''}:${input.projectMemoryIsolated ? 'iso' : 'std'}:${allowSiblings ? 'sib' : 'nosib'}:${allowUserEntities ? 'ue' : 'noue'}`;
   const now = Date.now();
   const cached = tocCache.get(cacheKey);
   if (cached) {
@@ -179,12 +187,12 @@ export async function buildMemoryTocBlock(input: MemoryTocInput): Promise<string
             })
             .catch(() => { anyFailed = true; return []; })
         : Promise.resolve([]),
-      !input.projectMemoryIsolated && effectiveProjectIds.length > 0
+      (!input.projectMemoryIsolated && effectiveProjectIds.length > 0) || allowUserEntities
         ? listTopScopeEntities({
             userId: input.userId,
             projectIds: effectiveProjectIds,
             limit: 10,
-            projectOnly: true,
+            projectOnly: !allowUserEntities,
           }).catch(() => { anyFailed = true; return []; })
         : Promise.resolve([]),
       listProceduralLearnings('user', input.userId, { status: 'proposed' }).catch(() => { anyFailed = true; return []; }),

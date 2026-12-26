@@ -22,6 +22,7 @@
 import { randomUUID } from 'crypto';
 import prisma from '../../../config/database';
 import { userSpaceBundleWarning } from '../platform/user-space-policy';
+import { isAnySupervisorChat } from '../platform/supervision-scope';
 import {
   BUNDLE_TABLES,
   DENYLIST_REASONS,
@@ -465,9 +466,11 @@ export async function importProjectBundle(
           }
           // Charter pointers reference goals/todos that follow this table in
           // registry order; they are rewritten in a second pass below.
-          // Supervisor flags are per-owner partial-unique — never carry them.
-          if (values.isSupervisor) { values.isSupervisor = false; notes.push('Cleared isSupervisor on an imported chat (one per owner on the destination).'); }
-          if (values.isProjectSupervisor) { values.isProjectSupervisor = false; notes.push('Cleared isProjectSupervisor on an imported chat (one per project on the destination).'); }
+          // Supervisor flags are per-owner/per-project partial-unique — never carry them.
+          if (isAnySupervisorChat(values as { isSupervisor?: boolean; isProjectSupervisor?: boolean })) {
+            if (values.isSupervisor) { values.isSupervisor = false; notes.push('Cleared isSupervisor on an imported chat (one per owner on the destination).'); }
+            if (values.isProjectSupervisor) { values.isProjectSupervisor = false; notes.push('Cleared isProjectSupervisor on an imported chat (one per project on the destination).'); }
+          }
         } else if (spec.table === 'project_documents') {
           const oldId = String(values.id);
           const newId = preserveIds ? oldId : randomUUID();

@@ -518,4 +518,25 @@ describe('build 2026-10-08 A1 — the answer-first follow-through stash', () => 
     expect((enqueue.mock.calls[2][0] as any).content).not.toContain(' af=');
     expect(recoverContinuationFromPrompt((enqueue.mock.calls[2][0] as any).content, { startedAt: new Date() })).not.toHaveProperty('answerFirst');
   });
+
+  it('unbacked_running_promise catches phantom running-work claims when backgroundWorkStarted === false and strips them on rewrite', () => {
+    const tc = jest.requireActual('./turn-continuation') as typeof import('./turn-continuation');
+    const phantom = "I'm running the full dataset audit now. The results will be posted here as soon as it finishes.";
+    expect(tc.classifyRunEnd({ finalText: phantom, backgroundWorkStarted: false })).toMatchObject({
+      kind: 'continue',
+      reason: 'unbacked_running_promise',
+    });
+    // Omitted backgroundWorkStarted stays conservative
+    expect(tc.classifyRunEnd({ finalText: phantom })).toEqual({ kind: 'done' });
+    // Real background start suppresses it
+    expect(tc.backgroundWorkStartedInParts([{ type: 'tool_call', name: 'delegate', args: { background: true } }])).toBe(true);
+    expect(tc.backgroundWorkStartedInParts([{ type: 'tool_call', name: 'search_engine', args: { query: 'q' } }])).toBe(false);
+    // Negated promises are not convicted
+    expect(tc.unbackedRunningPromise("Nothing is running in the background yet — let me know if you'd like me to start.")).toBeNull();
+    // Rewrite replaces the phantom promise with the honest fallback line
+    const rewritten = tc.rewriteClosingText(`Checked the summary.\n\n${phantom}`, tc.UNBACKED_PROMISE_FALLBACK_LINE);
+    expect(rewritten).toContain('Checked the summary.');
+    expect(rewritten).toContain(tc.UNBACKED_PROMISE_FALLBACK_LINE);
+    expect(rewritten).not.toContain('results will be posted here');
+  });
 });

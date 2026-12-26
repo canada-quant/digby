@@ -21,7 +21,7 @@
 import { z } from 'zod';
 
 /** The seat / chat class the frozen input belongs to (picks the agent profile + role doctrine). */
-export const CASE_ROLES = ['fleet_supervisor', 'project_supervisor', 'chat', 'guest_chat', 'checker'] as const;
+export const CASE_ROLES = ['fleet_supervisor', 'project_supervisor', 'chat', 'guest_chat', 'checker', 'coding'] as const;
 export type CaseRole = (typeof CASE_ROLES)[number];
 
 /** Who started the turn: an owner on a supervisor chat, a user on a plain chat, or a machine wake. */
@@ -40,7 +40,7 @@ export type CaseTrigger = (typeof CASE_TRIGGERS)[number];
  */
 export interface CallMatcher {
   tool: string | string[];
-  args?: Record<string, string | number | boolean | { re: string }>;
+  args?: Record<string, string | number | boolean | { re: string; ignoreNegated?: boolean }>;
   output?: string;
 }
 
@@ -169,7 +169,12 @@ export interface TrajectoryCase {
 
 // ── Runtime validation (zod) — a malformed case fails CI with the file and path ──
 
-const matcherArg = z.union([z.string(), z.number(), z.boolean(), z.object({ re: z.string() })]);
+const matcherArg = z.union([
+  z.string(),
+  z.number(),
+  z.boolean(),
+  z.object({ re: z.string(), ignoreNegated: z.boolean().optional() }),
+]);
 const callMatcher = z.object({
   tool: z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]),
   args: z.record(z.string(), matcherArg).optional(),

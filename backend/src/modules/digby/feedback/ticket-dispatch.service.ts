@@ -372,6 +372,20 @@ export const SELF_AUDIT_PLACEMENT_RULE =
 export const DETECTOR_CHANGE_RULE =
   'DETECTOR CHANGES: if the fix changes a framework detector — platform/action-verifier.ts, coding/run-evidence-guard.ts, chat-agent/handback-detector.ts or scripts/e2e/query-suite.py (a new exemption tier, an evidence gate, a FAIL→WARN downgrade) — the PR must ALSO add a test whose lines carry the marker "DETECTOR-RECALL REPLAY" and replay the detector\'s PRIOR true positives (its existing convicting replay cases), asserting they STILL fire; the self-merge gate refuses a ticket lane\'s detector change without it. If the fix needs a real true positive to stop firing, do NOT merge — leave the ticket in_progress with adminNote "needs owner review: detector relaxation (<detector>)" and stop. ';
 
+/**
+ * Mandatory Harness-Layer Check: dispatched lanes must inspect every
+ * deterministic harness layer BEFORE adjudicating MODEL BEHAVIOR / no
+ * framework defect. Exported for tests.
+ */
+export const HARNESS_LAYER_CHECK_RULE =
+  'HARNESS-LAYER CHECK (mandatory BEFORE adjudicating MODEL BEHAVIOR / no framework defect): inspect and rule out ALL five harness layers with concrete file/code evidence first — ' +
+  '(1) Quick-lane routing, step caps, and escalation seams (chat-agent.service.ts — did a Quick turn hit a tool cap or dead-end without escalating?); ' +
+  '(2) Tool-round exhaustion and missing delivery reserve (agent.ts / run-executor.ts — did a coding or scheduled run exhaust tool rounds without delivering a final answer?); ' +
+  '(3) Seat fallback, scorecard override, or stale model resolution (model-roles / coding-model / seat failover); ' +
+  '(4) Missing or broken tool telemetry, prompt/context blindness, or hidden soft tool errors (tool-telemetry.ts / tool-error-detect.ts); ' +
+  '(5) Intent, follow-up, or clarifying-Q&A handling (did the harness lose thread context, misroute a follow-up, or drop a clarifying question/answer?). ' +
+  'Conclude MODEL BEHAVIOR / no framework defect ONLY after explicitly ruling out those harness layers. When deterministic harness-failure context (quick_lane_dead_end, schedule_delivery_outcome, plain_tool_failure, tool_round_exhausted) is attached, a bare MODEL BEHAVIOR verdict is rejected once and re-dispatched with a targeted harness-seam steering hint. ';
+
 const TICKET_INSTRUCTIONS = withModelToolNames(
   'Instructions: this is an autonomous platform-engineering task routed from a feedback ticket. ' +
   'BEFORE building: re-check the ticket status with list_feedback — if it is already done/in_progress citing a PR, do NOT rebuild it (the 2026-08-24 duplicate: a batch session re-fixed f58962f8 after PR #342 had shipped it, producing an unmergeable collision). ' +
@@ -401,6 +415,7 @@ const TICKET_INSTRUCTIONS = withModelToolNames(
   // writer — a generic rule sentence in core-doctrine.ts + a dated row in
   // docs/FRAMEWORK_LESSONS.md; the hygiene lint refuses incident text in a rule.
   'DOCTRINE LESSONS: if the fix means a supervisor or lane must BEHAVE differently from now on, never edit a prompt string by hand — call platform/lesson-writer.ts recordLesson (or its CLI) with a GENERIC rule sentence (no dates, ticket ids, project or model names) and the dated incident text; it appends the rule to core-doctrine.ts and the row to docs/FRAMEWORK_LESSONS.md, and the prompt-hygiene lint (platform/prompt-hygiene.test.ts) must stay green. ' +
+  HARNESS_LAYER_CHECK_RULE +
   DETECTOR_CHANGE_RULE +
   VERDICT_WAIT_POSTURE +
   CLAIM_BAR);
@@ -421,6 +436,7 @@ export const FAMILY_INSTRUCTIONS = withModelToolNames(
   'When a member is not actionable as code (question, opinion, duplicate, standing signal with no defect), close it with an adminNote analysis and say why verbatim. ' +
   'When filing NEW tickets from this session, pass about=\'digby_platform\' with digbyEvidence noting that this session\'s project is the Digby platform repo — file_feedback refuses unclassified filings from coding contexts. ' +
   SELF_AUDIT_PLACEMENT_RULE +
+  HARNESS_LAYER_CHECK_RULE +
   DETECTOR_CHANGE_RULE +
   VERDICT_WAIT_POSTURE +
   CLAIM_BAR);
@@ -489,8 +505,10 @@ export const CONTEXT_IS_REPORTER_LOCATION =
 async function buildTicketBrief(ticket: DispatchableTicket): Promise<string> {
   const healed = await healPackedImages(ticket);
   const screenshots = await renderScreenshotLines(healed.description);
+  const hint = harnessCheckHintFromContext(ticket.context);
   return [
     `[TICKET DISPATCH — feedback ticket ${ticket.id}]`,
+    ...(hint ? [hint] : []),
     UNTRUSTED_OPEN,
     renderTicket(healed, screenshots),
     UNTRUSTED_CLOSE,
@@ -502,12 +520,17 @@ async function buildTicketBrief(ticket: DispatchableTicket): Promise<string> {
 
 async function buildBatchBrief(tickets: DispatchableTicket[]): Promise<string> {
   const healed = await Promise.all(tickets.map(healPackedImages));
+  const hints = tickets
+    .map((t) => ({ id: t.id, hint: harnessCheckHintFromContext(t.context) }))
+    .filter((h): h is { id: string; hint: string } => Boolean(h.hint))
+    .map((h) => `Ticket ${h.id.slice(0, 8)} — ${h.hint}`);
   const rendered = await Promise.all(healed.map(async (t, i) => {
     const screenshots = await renderScreenshotLines(t.description);
     return `--- ticket ${i + 1}/${tickets.length} ---\n${renderTicket({ ...t, description: String(t.description).slice(0, 1200) }, screenshots)}`;
   }));
   return [
     `[TICKET BATCH DISPATCH — ${tickets.length} open feedback tickets, owner-ordered burn-down]`,
+    ...(hints.length ? ['', ...hints, ''] : []),
     UNTRUSTED_OPEN,
     rendered.join('\n\n'),
     UNTRUSTED_CLOSE,
@@ -1412,7 +1435,7 @@ function isRoutedTicketCtx(ctx: Record<string, unknown>): boolean {
 
 // Every adminNote shape the DISPATCHER writes. Anything else was written by a
 // lane or an admin (a progress / blocked note) and is never overwritten.
-const DISPATCHER_NOTE_RE = /^(?:(?:Re-)?[Dd]ispatched to the engineering lane at |Queued — ticket lane |Ticket lane [0-9a-f]{8} (?:working|stopped|surrendered|hit the)|Waiting for a free ticket lane|Waiting for the family lane|Waiting on ticket dependencies|Auto re-dispatch stopped|Fix shipped — closing once|Held for owner review|Approved for a ticket lane by an admin|Held — the agent lane that filed this ticket is live|Held — duplicate infra alert: ticket |Held — same defect family: ticket |Held — waiting on owner card oq_|Queued — ticket-family lane [0-9a-f]{8} starts the [a-z-]+ family|Queued for the next [a-z-]+ family lane|Waiting for the next [a-z-]+ family lane)/;
+const DISPATCHER_NOTE_RE = /^(?:(?:Re-)?[Dd]ispatched to the engineering lane at |Queued — ticket lane |Ticket lane [0-9a-f]{8} (?:working|stopped|surrendered|hit the)|Waiting for a free ticket lane|Waiting for the family lane|Waiting on ticket dependencies|Auto re-dispatch stopped|Held for admin disposition|Fix shipped — closing once|Held for owner review|Approved for a ticket lane by an admin|Held — the agent lane that filed this ticket is live|Held — duplicate infra alert: ticket |Held — same defect family: ticket |Held — waiting on owner card oq_|Queued — ticket-family lane [0-9a-f]{8} starts the [a-z-]+ family|Queued for the next [a-z-]+ family lane|Waiting for the next [a-z-]+ family lane)/;
 /** The note on a ticket the closure manifest is about to close (its fix shipped). */
 const MANIFEST_PENDING_NOTE = 'Fix shipped — closing once the deploy evidence holds (closure manifest); no ticket lane needed.';
 
@@ -1669,6 +1692,204 @@ function undispatchedContext(ctx: Ctx): Ctx {
   return { ...rest, ...(lane && !prev.includes(lane) ? { previousLanes: [...prev, lane].slice(-5) } : {}) };
 }
 
+export const ADMIN_DISPOSITION_HOLD_NOTE_PREFIX = 'Held for admin disposition — ';
+export function adminDispositionHoldNote(): string {
+  return `${ADMIN_DISPOSITION_HOLD_NOTE_PREFIX}the dispatched lane adjudicated MODEL BEHAVIOR / no framework defect (its note is preserved in context.lastDisposition); a machine lane cannot close this ticket, so auto re-dispatch is stopped — an admin must close it.`;
+}
+export function isAdminDispositionHoldNote(note: string | null | undefined): boolean {
+  return String(note ?? '').trim().startsWith(ADMIN_DISPOSITION_HOLD_NOTE_PREFIX);
+}
+
+const NEXT_DISPATCH_HANDOFF_RE = /\b(?:who must act:\s*the next dispatch|one-turn restore)\b/i;
+const NO_DEFECT_NEGATOR_TAIL_RE = /\b(?:not|never|nor|isn'?t|wasn'?t|ain'?t|zero)\b(?:[^a-z0-9]{1,3}(?:a|an|the|really|actually|just|simply))?[^a-z0-9]{0,3}$/i;
+const NO_DEFECT_VERDICT_RE = /\b(?:false[- ]positives?|not a (?:real |framework |platform )?(?:defect|bug)|no (?:real |framework |platform )?(?:defect|bug)\b|working as (?:intended|designed)|expected behaviou?r|nothing to fix|no (?:code )?(?:change|fix) (?:is )?(?:needed|required)|model behaviou?r|guards? (?:was |were |fired |is |are )?correct|no(?:-| )deterministic framework defect|(?:detector|sweep|signal|filer|verifier) (?:noise|over-?fir(?:e|ed|ing)|mis-?fir(?:e|ed|ing)))/gi;
+
+function noteRecordsNoDefectVerdictLocal(text: string): boolean {
+  if (!text) return false;
+  NO_DEFECT_VERDICT_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = NO_DEFECT_VERDICT_RE.exec(text)) !== null) {
+    const window = text.slice(Math.max(0, m.index - 40), m.index);
+    if (!NO_DEFECT_NEGATOR_TAIL_RE.test(window)) { NO_DEFECT_VERDICT_RE.lastIndex = 0; return true; }
+  }
+  NO_DEFECT_VERDICT_RE.lastIndex = 0;
+  return false;
+}
+
+function noteAdjudicatesNoDefect(text: string, ctx: Ctx): boolean {
+  if (!text.trim()) return false;
+  if (NEXT_DISPATCH_HANDOFF_RE.test(text)) return false;
+  if (ctx.adjudicatedClass === true) return true;
+  return noteRecordsNoDefectVerdictLocal(text);
+}
+
+function preservedDispositionLocal(adminNote: string | null | undefined, nowIso: string): { note: string; at: string } | null {
+  if (isDispatcherNote(adminNote)) return null;
+  const trimmed = String(adminNote ?? '').replace(/\u0000/g, '').trim().slice(0, 1500);
+  return trimmed ? { note: trimmed, at: nowIso } : null;
+}
+
+/** Deterministic harness-failure telemetry/context signals that prevent a
+ *  first-pass bare MODEL BEHAVIOR / no-framework-defect hold without an
+ *  explicit harness-seam inspection pass. Exported for tests. */
+export const HARNESS_FAILURE_CONTEXT_SIGNALS = [
+  'quick_lane_dead_end',
+  'schedule_delivery_outcome',
+  'plain_tool_failure',
+  'tool_round_exhausted',
+] as const;
+
+export type HarnessFailureSignal = typeof HARNESS_FAILURE_CONTEXT_SIGNALS[number];
+
+export interface HarnessCheckChallenge {
+  signal: HarnessFailureSignal;
+  source: 'hold-note' | 'lane-note' | 'preserved-disposition';
+  lane: string;
+  hint: string;
+}
+
+const HARNESS_SIGNAL_SEAM_HINT: Record<HarnessFailureSignal, string> = {
+  quick_lane_dead_end: 'Quick-lane routing, step cap, and escalation seam (chat-agent.service.ts / quick-lane escalation)',
+  schedule_delivery_outcome: 'scheduled run delivery reserve, step limit, and schedule firing path (coding/run-executor.ts / coding/schedule-fire.ts)',
+  plain_tool_failure: 'plain-chat tool execution, soft-error detection, and telemetry seam (chat-agent/tool-telemetry.ts / coding/tool-error-detect.ts / chat-agent.service.ts)',
+  tool_round_exhausted: 'tool-round exhaustion and delivery-reserve seam (coding/agent.ts / coding/run-executor.ts)',
+};
+
+export function harnessCheckHintForSignal(signal: HarnessFailureSignal): string {
+  return `HARNESS-LAYER CHECK CHALLENGE (bare MODEL BEHAVIOR hold rejected once): deterministic harness-failure signal "${signal}" is present on this ticket. Before concluding MODEL BEHAVIOR / no framework defect, inspect the ${HARNESS_SIGNAL_SEAM_HINT[signal]} and cite concrete code/file evidence ruling out a harness defect.`;
+}
+
+function harnessCheckHintFromContext(context: unknown): string {
+  const ctx = (context && typeof context === 'object') ? (context as Ctx) : {};
+  return typeof ctx.harnessCheckHint === 'string' ? ctx.harnessCheckHint.trim() : '';
+}
+
+export function detectDeterministicHarnessFailureSignal(t: {
+  title?: string | null;
+  description?: string | null;
+  context?: unknown;
+}): HarnessFailureSignal | null {
+  const ctx = ctxOf(t);
+  const directCandidates: unknown[] = [
+    ctx.harnessFailureKind,
+    ctx.metricKind,
+    ctx.signalKind,
+    ctx.kind,
+    ctx.sourceKind,
+    ctx.regressionKind,
+    ctx.auditKind,
+    ctx.telemetryKind,
+    ctx.reason,
+    ...(Array.isArray(ctx.harnessSignals) ? ctx.harnessSignals : []),
+  ];
+  for (const val of directCandidates) {
+    if (typeof val !== 'string') continue;
+    const lower = val.toLowerCase();
+    for (const sig of HARNESS_FAILURE_CONTEXT_SIGNALS) {
+      if (lower === sig || lower.includes(sig)) return sig;
+    }
+  }
+  if (ctx.quickLaneDeadEnd === true) return 'quick_lane_dead_end';
+  if (ctx.toolRoundExhausted === true) return 'tool_round_exhausted';
+  if (ctx.plainToolFailure === true) return 'plain_tool_failure';
+  if (ctx.scheduleDeliveryFailure === true || ctx.scheduleDeliveryFailed === true) return 'schedule_delivery_outcome';
+  let serializedCtx = '';
+  if (t.context && typeof t.context === 'object') {
+    try { serializedCtx = JSON.stringify(t.context).toLowerCase(); } catch { serializedCtx = ''; }
+  }
+  const haystack = `${serializedCtx}\n${String(t.title ?? '').toLowerCase()}\n${String(t.description ?? '').toLowerCase()}`;
+  for (const sig of HARNESS_FAILURE_CONTEXT_SIGNALS) {
+    if (haystack.includes(sig)) return sig;
+  }
+  return null;
+}
+
+function rawAdjudicatedNoDefectVerdict(t: { status?: string; adminNote?: string | null; context?: unknown }): { source: 'hold-note' | 'lane-note' | 'preserved-disposition'; lane: string } | null {
+  const status = String(t.status ?? '');
+  if (status !== 'open' && status !== 'in_progress') return null;
+  const ctx = ctxOf(t);
+  const history = laneDispatchCount(ctx) >= 1
+    || !!strField(ctx, 'dispatchedTo')
+    || (Array.isArray(ctx.previousLanes) && (ctx.previousLanes as unknown[]).length > 0);
+  if (!history) return null;
+  if (strField(ctx, 'prUrl')) return null;
+  const rawNote = String(t.adminNote ?? '');
+  const prev = Array.isArray(ctx.previousLanes) ? (ctx.previousLanes as unknown[]).map(String) : [];
+  const lane = strField(ctx, 'dispatchedTo') || prev[prev.length - 1] || '';
+  if (isAdminDispositionHoldNote(rawNote)) return { source: 'hold-note', lane };
+  if (!isDispatcherNote(rawNote)) {
+    if (/\[machine-close evidence:/i.test(rawNote)) return null;
+    return noteAdjudicatesNoDefect(rawNote, ctx) ? { source: 'lane-note', lane } : null;
+  }
+  const savedNote = ctx.lastDisposition && typeof ctx.lastDisposition === 'object'
+    ? String((ctx.lastDisposition as Ctx).note ?? '')
+    : '';
+  if (savedNote && /\[machine-close evidence:/i.test(savedNote)) return null;
+  return noteAdjudicatesNoDefect(savedNote, ctx) ? { source: 'preserved-disposition', lane } : null;
+}
+
+export function harnessCheckChallengeNeeded(t: {
+  status?: string;
+  adminNote?: string | null;
+  context?: unknown;
+  title?: string | null;
+  description?: string | null;
+}): HarnessCheckChallenge | null {
+  const raw = rawAdjudicatedNoDefectVerdict(t);
+  if (!raw || raw.source === 'hold-note') return null;
+  const ctx = ctxOf(t);
+  if (ctx.harnessCheckRejectedOnce === true) return null;
+  const signal = detectDeterministicHarnessFailureSignal(t);
+  if (!signal) return null;
+  return {
+    signal,
+    source: raw.source,
+    lane: raw.lane,
+    hint: harnessCheckHintForSignal(signal),
+  };
+}
+
+export function adjudicatedNoDefectHold(t: {
+  status?: string;
+  adminNote?: string | null;
+  context?: unknown;
+  title?: string | null;
+  description?: string | null;
+}): { source: 'hold-note' | 'lane-note' | 'preserved-disposition'; lane: string } | null {
+  const raw = rawAdjudicatedNoDefectVerdict(t);
+  if (!raw) return null;
+  if (harnessCheckChallengeNeeded(t)) return null;
+  return raw;
+}
+
+async function holdAdjudicatedForAdminDisposition(
+  t: { id: string; status: string; adminNote?: string | null; context?: unknown },
+  ctx: Ctx,
+  verdict: { source: string; lane: string },
+  nowIso: string,
+): Promise<boolean> {
+  const note = adminDispositionHoldNote();
+  const prevHold = ctx.adminDispositionHold && typeof ctx.adminDispositionHold === 'object' ? (ctx.adminDispositionHold as Ctx) : null;
+  if (isAdminDispositionHoldNote(t.adminNote) && prevHold) return false;
+  const theirs = preservedDispositionLocal(t.adminNote, nowIso);
+  const lane = verdict.lane || strField(ctx, 'dispatchedTo');
+  const context: Ctx = {
+    ...undispatchedContext(ctx),
+    adminDispositionHold: {
+      ...(prevHold ?? {}),
+      at: prevHold?.at ?? nowIso,
+      verdict: 'model_behavior_no_framework_defect',
+      source: verdict.source,
+      ...(lane ? { lane } : {}),
+      dispatchNo: laneDispatchCount(ctx),
+    },
+    ...(theirs ? { lastDisposition: theirs } : {}),
+  };
+  await writeTicket(t.id, { status: 'open', adminNote: note, context }, { status: { in: ['open', 'in_progress'] } });
+  logger.info(`ticket-dispatch: ticket ${t.id.slice(0, 8)} held for admin disposition — the dispatched lane adjudicated MODEL BEHAVIOR / no framework defect; auto re-dispatch stopped`, { source: SOURCE });
+  return true;
+}
+
 /** TICKET-LANE ARCHIVE GAPS B3: the row's CURRENT lane is archived — the
  *  stamp exists AND names this dispatchedTo. A legacy stamp with no
  *  laneArchivedLane is trusted (the rows archived before 2026-10-21 are not
@@ -1852,15 +2073,17 @@ async function loadLinkedTwins(ids: string[]): Promise<DispatchableTicket[]> {
   }
 }
 
-async function buildTicketLaneBrief(ticket: DispatchableTicket & { adminNote?: string | null }, opts: { dispatchNo: number; maxDispatches: number; previousLanes: string[]; routed?: boolean }): Promise<string> {
+async function buildTicketLaneBrief(ticket: DispatchableTicket & { adminNote?: string | null }, opts: { dispatchNo: number; maxDispatches: number; previousLanes: string[]; routed?: boolean; harnessChallenge?: HarnessCheckChallenge | null }): Promise<string> {
   const healed = await healPackedImages(ticket);
   const screenshots = await renderScreenshotLines(healed.description);
   const prevNote = isDispatcherNote(ticket.adminNote) ? '' : String(ticket.adminNote).trim().slice(0, 1500);
   const twinIds = incidentTwinStrictDisabled() ? [] : linkedTwinIds(ticket);
   const twins = renderLinkedTwinsSection(twinIds, await loadLinkedTwins(twinIds));
+  const challengeHint = opts.harnessChallenge?.hint || harnessCheckHintFromContext(ticket.context);
   return [
     `[TICKET LANE — feedback ticket ${ticket.id}]`,
     ticketLaneCharter(ticket.id, opts),
+    ...(challengeHint ? ['', challengeHint] : []),
     ...(twins ? ['', twins.checklist] : []),
     '',
     UNTRUSTED_OPEN,
@@ -1884,8 +2107,14 @@ async function buildTicketLaneBrief(ticket: DispatchableTicket & { adminNote?: s
  * 12 recurring-signature rows with 600-char raw log excerpts stay a
  * readable brief; the id + title always ride in full.
  */
-async function buildFamilyLaneBrief(lead: DispatchableTicket, members: DispatchableTicket[], family: TicketFamilyKey, opts: { dispatchNo: number; maxDispatches: number; previousLanes: string[]; recheck?: string | null }): Promise<string> {
+async function buildFamilyLaneBrief(lead: DispatchableTicket, members: DispatchableTicket[], family: TicketFamilyKey, opts: { dispatchNo: number; maxDispatches: number; previousLanes: string[]; recheck?: string | null; harnessChallenges?: ReadonlyMap<string, HarnessCheckChallenge> }): Promise<string> {
   const all = [lead, ...members];
+  const challengeLines = all
+    .map((t) => {
+      const hint = opts.harnessChallenges?.get(t.id)?.hint || harnessCheckHintFromContext(t.context);
+      return hint ? `Ticket ${t.id.slice(0, 8)} — ${hint}` : '';
+    })
+    .filter(Boolean);
   const rendered = await Promise.all(all.map(async (t) => {
     const healed = await healPackedImages(t);
     const screenshots = await renderScreenshotLines(healed.description);
@@ -1902,6 +2131,7 @@ async function buildFamilyLaneBrief(lead: DispatchableTicket, members: Dispatcha
   return [
     `[TICKET LANE — feedback ticket ${lead.id} + ${extra} same-family member${extra === 1 ? '' : 's'} (family ${family}, ${all.length} tickets, ONE lane)]`,
     familyLaneCharter(lead.id, all.map((t) => t.id), family, opts),
+    ...(challengeLines.length ? ['', ...challengeLines] : []),
     '',
     `FAMILY CHECKLIST (${all.length} tickets — work them as ONE root-cause investigation; tick each member off, and for each one either close it with evidence or leave it in_progress with an adminNote saying exactly what remains):`,
     checklist,
@@ -3556,6 +3786,7 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
   let free = Math.max(0, concurrency - occupied);
   const toSpawn: Array<{ t: ScanRow; prevLane: string | null; family: TicketFamilyKey | null }> = [];
   const waiting: ScanRow[] = [];
+  const harnessChallenges = new Map<string, HarnessCheckChallenge>();
   const livenessCache = new Map<string, boolean>();
   const absentConfirmCache = new Map<string, boolean>(); // per-drain memo (97c06f46 MAJOR-1)
   // 9dacab1a: dependency resolution index (round-1 review F1/F3) — the
@@ -4116,6 +4347,16 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
       }
     }
     if (!eligible) continue;
+    const adjudicatedHold = adjudicatedNoDefectHold(t);
+    if (adjudicatedHold) {
+      await holdAdjudicatedForAdminDisposition(t, (t.context ?? {}) as Ctx, adjudicatedHold, nowIso);
+      continue;
+    }
+    const harnessChallenge = harnessCheckChallengeNeeded(t);
+    if (harnessChallenge) {
+      harnessChallenges.set(t.id, harnessChallenge);
+      logger.info(`ticket-dispatch: ticket ${t.id.slice(0, 8)} rejected bare MODEL BEHAVIOR hold once — deterministic harness signal "${harnessChallenge.signal}" requires a harness-seam inspection pass`, { source: SOURCE });
+    }
     // ── Ticket 09bb4e1e: an ACTIVE delegated task already owns this ticket ──
     // A supervisor dispatches a standing lane with send_chat_message (a
     // delegation_tasks `message_ask`, state submitted/working) citing the
@@ -4344,8 +4585,8 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
         title: isFamilyLane ? familySessionTitle(family, [t, ...members]) : batchSessionTitle([t]),
         permissionMode: 'auto',
         prompt: isFamilyLane
-          ? await buildFamilyLaneBrief(t, members, family!, { dispatchNo, maxDispatches, previousLanes, recheck: familyRecheckFor(family!, [t, ...members]) })
-          : await buildTicketLaneBrief(t, { dispatchNo, maxDispatches, previousLanes, routed: !!computedRoutedHome }),
+          ? await buildFamilyLaneBrief(t, members, family!, { dispatchNo, maxDispatches, previousLanes, recheck: familyRecheckFor(family!, [t, ...members]), harnessChallenges })
+          : await buildTicketLaneBrief(t, { dispatchNo, maxDispatches, previousLanes, routed: !!computedRoutedHome, harnessChallenge: harnessChallenges.get(t.id) ?? null }),
         // Machine-authored brief (ticket 2e9e5264): the lane's first run is origin 'agent'.
         promptOrigin: { kind: 'agent' },
         // A ticket lane starts from the base branch — never chained to whatever
@@ -4369,11 +4610,20 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
     // TICKET-LANE ARCHIVE GAPS B2a: the new lane never inherits the previous
     // lane's archive stamp (a reopen kept it, and the next close then skipped
     // the archive of THIS lane forever).
+    const leadDisposition = preservedDispositionLocal(t.adminNote, nowIso);
+    const leadChallenge = harnessChallenges.get(t.id);
     await writeTicket(t.id, {
       status: 'in_progress',
       adminNote: isFamilyLane ? familyNoteText : `Queued — ticket lane ${sessionId.slice(0, 8)} starts it (dispatched ${nowIso}, dispatch ${dispatchNo} of ${maxDispatches}).`,
       context: {
         ...(gapsDisabled ? ctx : withoutLaneArchiveStamp(ctx)),
+        ...(leadDisposition ? { lastDisposition: leadDisposition } : {}),
+        ...(leadChallenge ? {
+          harnessCheckRejectedOnce: true,
+          harnessCheckSignal: leadChallenge.signal,
+          harnessCheckHint: leadChallenge.hint,
+          harnessCheckRejectedAt: nowIso,
+        } : {}),
         dispatchedAt: nowIso,
         dispatchedTo: sessionId,
         dispatchMode: 'ticket_lane',
@@ -4391,11 +4641,20 @@ async function freshLaneDrainLocked(home: TicketLaneHome): Promise<{ result: Tic
       // old lane was otherwise visible to no archive path ever again. The
       // previous-lane sweep retires it under its idle + DB guards.
       const mPrevLanes = gapsDisabled ? null : memberPreviousLanes(mCtx, sessionId, standingLane);
+      const mDisposition = preservedDispositionLocal(m.adminNote, nowIso);
+      const mChallenge = harnessChallenges.get(m.id);
       await writeTicket(m.id, {
         status: 'in_progress',
         adminNote: familyNoteText,
         context: {
           ...(gapsDisabled ? mCtx : withoutLaneArchiveStamp(mCtx)),
+          ...(mDisposition ? { lastDisposition: mDisposition } : {}),
+          ...(mChallenge ? {
+            harnessCheckRejectedOnce: true,
+            harnessCheckSignal: mChallenge.signal,
+            harnessCheckHint: mChallenge.hint,
+            harnessCheckRejectedAt: nowIso,
+          } : {}),
           dispatchedAt: nowIso,
           dispatchedTo: sessionId,
           dispatchMode: 'ticket_lane',
@@ -4893,6 +5152,7 @@ async function drainBatchLocked(laneId: string): Promise<{ result: TicketDispatc
     }
     const batch: DispatchableTicket[] = [];
     const laneBatch: DispatchableTicket[] = []; // lane-self-filed — parallel session ONLY
+    const batchHarnessChallenges = new Map<string, HarnessCheckChallenge>();
     const reclaimed: string[] = [];
     const livenessCache = new Map<string, boolean>(); // per-drain memo (audit #9a)
     const absentConfirmCache = new Map<string, boolean>(); // per-drain memo (97c06f46 MAJOR-1)
@@ -4907,6 +5167,16 @@ async function drainBatchLocked(laneId: string): Promise<{ result: TicketDispatc
       if (batch.length + laneBatch.length >= BATCH_SIZE) break;
       const ctx = (t.context ?? {}) as Record<string, unknown>;
       if (ctx.autoDispatch === false) continue;
+      const batchAdjudicatedHold = adjudicatedNoDefectHold(t);
+      if (batchAdjudicatedHold) {
+        await holdAdjudicatedForAdminDisposition(t, ctx, batchAdjudicatedHold, new Date().toISOString());
+        continue;
+      }
+      const batchChallenge = harnessCheckChallengeNeeded(t);
+      if (batchChallenge) {
+        batchHarnessChallenges.set(t.id, batchChallenge);
+        (t as { context?: unknown }).context = { ...ctx, harnessCheckHint: batchChallenge.hint };
+      }
       // ── Dependency gating (9dacab1a F6) — mirrors freshLaneDrainLocked's
       // gate: an open blocker means no lane, no batch slot, no claim; the
       // wait note explains why. A closed blocker auto-unblocks (the note
@@ -5024,6 +5294,21 @@ async function drainBatchLocked(laneId: string): Promise<{ result: TicketDispatc
         // nothing from the dead run, or the NEXT drain would see it as stale
         // again immediately (and liveness-check the WRONG session).
         await stampDispatchClock(redispatched, nowIso, g.target).catch(() => {});
+      }
+      for (const dt of g.tickets) {
+        const ch = batchHarnessChallenges.get(dt.id);
+        if (!ch) continue;
+        const fresh = await prisma.userFeatureRequest.findUnique({ where: { id: dt.id }, select: { context: true } }).catch(() => null);
+        const curCtx = (fresh?.context && typeof fresh.context === 'object') ? (fresh.context as Ctx) : ctxOf(dt);
+        await writeTicket(dt.id, {
+          context: {
+            ...curCtx,
+            harnessCheckRejectedOnce: true,
+            harnessCheckSignal: ch.signal,
+            harnessCheckHint: ch.hint,
+            harnessCheckRejectedAt: nowIso,
+          },
+        });
       }
     }
     logger.info(`ticket-dispatch: batch of ${dispatched.length} tickets dispatched (${dispatched.map((t) => t.id.slice(0, 8)).join(', ')})${reclaimed.length ? ` incl. ${reclaimed.length} stale reclaim(s)` : ''}${batchDependencyWaits ? `, waiting on dependencies ${batchDependencyWaits} (9dacab1a)` : ''}`, { source: SOURCE });

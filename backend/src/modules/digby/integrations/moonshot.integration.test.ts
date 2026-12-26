@@ -31,6 +31,11 @@ jest.mock('../tool-executor', () => ({
   TOOL_DEFINITIONS: [],
   processToolCalls: jest.fn(),
 }));
+jest.mock('../platform/loop-metrics.service', () => ({
+  __esModule: true,
+  recordLoopMetric: jest.fn(),
+  LOOP_METRIC_KINDS: { FOLLOWUP_BACKSTOP: 'followup_backstop' },
+}));
 
 // generateGhostTitle's endpoint leg resolves the spec's provider through the
 // coding-model seam and posts via helper-completion — both mocked here so the
@@ -39,18 +44,25 @@ jest.mock('../tool-executor', () => ({
 // jest.mock factories may only reference out-of-scope vars with that prefix.)
 const mockGhostProvider: any = { url: 'https://ghost.example/v1/chat/completions', model: 'abliterated-llama-70b', apiKey: 'k', label: 'homelab (custom endpoint)', extra: {}, omitParams: [] };
 const mockGhostPost: jest.Mock = jest.fn(async (..._args: any[]) => ({ data: { choices: [{ message: { content: 'A Ghost Endpoint Title' }, finish_reason: 'stop' }] } }));
+const mockRunHelperCompletion: jest.Mock = jest.fn(async (..._args: any[]) => ({
+  text: 'Generate a printable PDF version of this brief\nCompare the top three pricing tiers for me',
+  hadReasoning: false,
+  finishReason: 'stop',
+}));
 jest.mock('../coding/coding-model', () => ({
   resolveProviderForRun: jest.fn(async () => mockGhostProvider),
 }));
 jest.mock('../coding/helper-completion', () => ({
   postNonStreamingCompletion: (p: any, payload: any) => mockGhostPost(p, payload),
+  runHelperCompletion: (p: any, messages: any, opts: any) => mockRunHelperCompletion(p, messages, opts),
   extractNonStreamingAnswer: (choice: any) => {
     const raw = String(choice?.message?.content ?? '');
     return { text: raw.trim(), hadReasoning: false, finishReason: choice?.finish_reason ?? null };
   },
 }));
 
-import moonshotIntegration from './moonshot.integration';
+import moonshotIntegration, { isAntiProductToolShoppingFollowUp } from './moonshot.integration';
+import { generateBackstopFollowUps } from '../chat-agent/followups-backstop';
 
 describe('generateTitle local fallback (LLM chain empty)', () => {
   it('strips email addresses from the raw-question fallback title', async () => {
@@ -152,5 +164,105 @@ describe('generateGhostTitle (ticket de60115d) — never a cloud title', () => {
     const title = await moonshotIntegration.generateGhostTitle('get emails from paul@example.com about doc 627a12d9-aaaa-bbbb-cccc-1234567890ab', '', null);
     expect(title).not.toContain('@');
     expect(title).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+  });
+});
+
+describe('generateFollowUps — rich context, fr-CA verbs, anti-tool-shopping, and Ghost zero-cloud privacy (C6)', () => {
+  const utilityChatMock = require('../../../utils/utility-llm').utilityChat as jest.Mock;
+
+  beforeEach(() => {
+    utilityChatMock.mockReset().mockResolvedValue('');
+    mockRunHelperCompletion.mockReset().mockResolvedValue({
+      text: 'Generate a printable PDF version of this brief\nCompare the top three pricing tiers for me',
+      hadReasoning: false,
+      finishReason: 'stop',
+    });
+  });
+
+  it('passes rich context (project, deliverables, connectedTools, fr-CA) and keeps French imperatives while dropping anti-product tool shopping', async () => {
+    utilityChatMock.mockResolvedValueOnce([
+      'Crée une deuxième variante visuelle de cette affiche dans un canevas',
+      'What are the best tools for creating an event poster quickly?',
+      'Exporte cette affiche en PDF prêt pour impression',
+      'Quels sont les meilleurs outils pour créer une affiche ?',
+    ].join('\n'));
+
+    const chips = await moonshotIntegration.generateFollowUps(
+      'Crée une affiche pour notre lancement le mois prochain',
+      'Voici la première proposition de mise en page pour votre affiche.',
+      undefined,
+      {
+        projectName: 'Lancement Printemps',
+        connectedTools: ['gmail', 'calendar'],
+        deliverables: ['canvas:Affiche v1'],
+        locale: 'fr-CA',
+        intentPosture: 'direct_execute',
+      },
+    );
+
+    expect(utilityChatMock).toHaveBeenCalledTimes(1);
+    const promptSent = String(utilityChatMock.mock.calls[0][0][0].content);
+    expect(promptSent).toContain('Lancement Printemps');
+    expect(promptSent).toContain('canvas:Affiche v1');
+    expect(promptSent).toContain('fr-CA');
+
+    expect(chips).toEqual([
+      'Crée une deuxième variante visuelle de cette affiche dans un canevas',
+      'Exporte cette affiche en PDF prêt pour impression',
+    ]);
+    expect(isAntiProductToolShoppingFollowUp('What are the best tools for creating an event poster quickly?')).toBe(true);
+  });
+
+  it('CRITICAL C6: Ghost mode with self-hosted providerOverride executes strictly via runHelperCompletion and makes ZERO utilityChat calls', async () => {
+    const chips = await moonshotIntegration.generateGhostFollowUps(
+      mockGhostProvider,
+      'Summarize my private security checklist',
+      'Here is your checklist summary.',
+      { deliverables: ['file:checklist.md'] },
+    );
+
+    expect(chips).toEqual([
+      'Generate a printable PDF version of this brief',
+      'Compare the top three pricing tiers for me',
+    ]);
+    expect(mockRunHelperCompletion).toHaveBeenCalledTimes(1);
+    expect(mockRunHelperCompletion.mock.calls[0][0]).toBe(mockGhostProvider);
+    expect(utilityChatMock).not.toHaveBeenCalled();
+  });
+
+  it('CRITICAL C6: Ghost mode fails CLOSED to [] with ZERO utilityChat calls when providerOverride is missing, built-in cloud, or errors', async () => {
+    const noProv = await moonshotIntegration.generateFollowUps('Private question', 'Private answer', undefined, {
+      ghostMode: true,
+      providerOverride: null,
+    });
+    expect(noProv).toEqual([]);
+    expect(mockRunHelperCompletion).not.toHaveBeenCalled();
+    expect(utilityChatMock).not.toHaveBeenCalled();
+
+    const cloudProv = { ...mockGhostProvider, label: 'DeepSeek (built-in)' };
+    const refused = await moonshotIntegration.generateFollowUps('Private question', 'Private answer', undefined, {
+      ghostMode: true,
+      providerOverride: cloudProv,
+    });
+    expect(refused).toEqual([]);
+    expect(mockRunHelperCompletion).not.toHaveBeenCalled();
+    expect(utilityChatMock).not.toHaveBeenCalled();
+
+    mockRunHelperCompletion.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+    const errored = await moonshotIntegration.generateGhostFollowUps(mockGhostProvider, 'Private question', 'Private answer');
+    expect(errored).toEqual([]);
+    expect(mockRunHelperCompletion).toHaveBeenCalledTimes(1);
+    expect(utilityChatMock).not.toHaveBeenCalled();
+
+    const backstopGen = jest.fn(async () => ['Should never run']);
+    const backstopRes = await generateBackstopFollowUps(backstopGen, {
+      question: 'Private question',
+      cleanText: 'Private answer',
+      ghostMode: true,
+      providerOverride: null,
+    });
+    expect(backstopRes).toEqual({ followUps: [], fired: false });
+    expect(backstopGen).not.toHaveBeenCalled();
+    expect(utilityChatMock).not.toHaveBeenCalled();
   });
 });

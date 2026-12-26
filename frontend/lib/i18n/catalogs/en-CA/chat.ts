@@ -242,6 +242,22 @@ const chat = {
   selfImprovementRevertedToast: 'Reverted skill change',
   selfImprovementRevertFailed: 'Could not revert that skill change. Try again.',
   selfImprovementManageSkills: 'Manage skills',
+
+  // Structured clarifying Q&A card (ClarifyingQaCard)
+  askUserHeading: 'Digby needs your input',
+  askUserStepOf: 'Question {current} of {total}',
+  askUserRecommended: 'Recommended',
+  askUserClosingIn: 'Answers close in {time}',
+  askUserClosingSoon: 'Closing in {time}',
+  askUserPickOrNote: 'Pick any above, or add a note…',
+  askUserOtherPlaceholder: 'Or type your own answer…',
+  askUserAnswerPlaceholder: 'Type your answer…',
+  askUserAnswerAria: 'Your answer',
+  askUserSendAria: 'Send answer',
+  askUserSubmitSingle: 'Send answer',
+  askUserSubmitBatch: { one: 'Send {count} answer', other: 'Send {count} answers' },
+  askUserUseDefaults: 'Use recommended defaults',
+  askUserExpired: 'This question closed before an answer arrived.',
 } as const;
 
 export default chat;

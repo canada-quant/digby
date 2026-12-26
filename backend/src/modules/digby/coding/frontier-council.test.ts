@@ -126,7 +126,7 @@ describe('validateCouncilArgs — the agent chooses; non-frontier / unknown mode
     const v = validateCouncilArgs({ models: ['glm-5.3', CLAUDE], reflection: 'x'.repeat(60), question: 'q' }, MODELS, UNKNOWN);
     expect(v.ok).toBe(false);
     expect((v as any).reason).toBe('unknown_model');
-    expect((v as any).message).toContain('glm-5.3 is not a servable frontier-class model');
+    expect((v as any).message).toContain('glm-5.3 is not an eligible reflection council model');
     expect((v as any).message).toContain(GPT);
   });
   it('refuses 0 or 4+ models, a missing reflection or question', () => {
@@ -190,6 +190,22 @@ describe('runCouncilAdvisors — parallel, bounded, one failing advisor', () => 
     expect(by[GPT]).toMatchObject({ ok: false, error: expect.stringMatching(/HTTP 400/) });
     expect(by[GROK]).toMatchObject({ ok: true, tokensEstimated: true, priced: false });
     expect(by[GROK].usd).toBeGreaterThan(0); // the unknown frontier price estimate
+    // Unpriced open-weight advisors must use UNKNOWN_OPEN_PRICE ($0.60/$2.40), NOT UNKNOWN_FRONTIER_PRICE ($15/$75)
+    const openCalls = await runCouncilAdvisors(
+      ['moonshot-plan:k3.1-pro', GROK],
+      { system: 's', user: 'u'.repeat(400) },
+      (spec) => ({ in: null, out: null, frontier: spec === GROK }),
+      {
+        unknownPrice: UNKNOWN,
+        now: () => 0,
+        callAdvisor: async () => ({ text: 'DIAGNOSIS: ok.\nNEXT STEP: fix.', inTokens: 100_000, outTokens: 10_000 }),
+      },
+      { timeoutMs: 20_000, maxTokens: 1024, effortCap: 'high' },
+    );
+    const openBy = Object.fromEntries(openCalls.map((x) => [x.model, x]));
+    expect(openBy['moonshot-plan:k3.1-pro'].usd).toBeCloseTo((100_000 * 0.6 + 10_000 * 2.4) / 1e6, 6);
+    expect(openBy[GROK].usd).toBeCloseTo((100_000 * 15 + 10_000 * 75) / 1e6, 6);
+    expect(openBy['moonshot-plan:k3.1-pro'].usd).toBeLessThan(openBy[GROK].usd / 20);
     const text = formatCouncilResult({ calls, chosenBy: 'agent', latencyMs: 3_000 });
     expect(text.startsWith(COUNCIL_RESULT_PREFIX)).toBe(true);
     expect(text).toContain(`── ${GPT} — no answer (HTTP 400`);

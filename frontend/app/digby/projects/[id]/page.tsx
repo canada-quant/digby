@@ -33,6 +33,7 @@ import {
   Archive,
   ArchiveRestore,
   LogOut,
+  Check,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -153,6 +154,7 @@ export default function ProjectPage() {
   // false — checked only on explicit true.
   const [supervisorEnabled, setSupervisorEnabled] = useState(false);
   const [supervisorChatId, setSupervisorChatId] = useState<string | null>(null);
+  const [autonomyBusy, setAutonomyBusy] = useState(false);
   // Auto-archive idle chats (ticket bb86cee8): immediate select, NOT part of
   // the Save form — like the project supervisor it applies on change. null =
   // off; otherwise the hourly backend job archives chats idle longer than
@@ -422,6 +424,50 @@ export default function ProjectPage() {
    * (within a minute, fire-and-forget ensure); OFF pauses it (hooks+schedules
    * disabled, history never deleted). Optimistic; revert + toast on failure.
    */
+  /**
+   * 4-state Autonomy selector: represents every valid `(supervised, projectSupervisorEnabled)`
+   * pair cleanly — NEVER silently flipping `supervised: false → true` when viewing or saving
+   * a standalone dedicated Project Supervisor. Framework projects stay permanently fleet-supervised.
+   */
+  type AutonomyMode = 'manual' | 'fleet' | 'dedicated_standalone' | 'dedicated_with_fleet';
+  const currentAutonomyMode: AutonomyMode = supervisorEnabled
+    ? (editSupervised ? 'dedicated_with_fleet' : 'dedicated_standalone')
+    : (editSupervised ? 'fleet' : 'manual');
+
+  const applyAutonomyMode = useCallback(async (mode: AutonomyMode) => {
+    if (project?.isFrameworkProject && (mode === 'manual' || mode === 'dedicated_standalone')) return;
+    const prevSupervised = editSupervised;
+    const prevSupervisorEnabled = supervisorEnabled;
+    const nextSupervised = project?.isFrameworkProject
+      ? true
+      : (mode === 'fleet' || mode === 'dedicated_with_fleet');
+    const nextSupervisorEnabled = mode === 'dedicated_standalone' || mode === 'dedicated_with_fleet';
+    setAutonomyBusy(true);
+    setEditSupervised(nextSupervised);
+    setSupervisorEnabled(nextSupervisorEnabled);
+    try {
+      await projectsApi.update(projectId, {
+        ...(project?.isFrameworkProject ? {} : { supervised: nextSupervised }),
+        projectSupervisorEnabled: nextSupervisorEnabled,
+      });
+      toast.success(
+        mode === 'dedicated_standalone'
+          ? 'Standalone Project Supervisor enabled (opted out of Fleet supervision).'
+          : mode === 'dedicated_with_fleet'
+            ? 'Dedicated Project Supervisor + Fleet oversight enabled.'
+            : mode === 'fleet'
+              ? 'Folder set to Fleet-watched supervision.'
+              : 'Folder set to Manual mode (no background supervision).',
+      );
+    } catch {
+      setEditSupervised(prevSupervised);
+      setSupervisorEnabled(prevSupervisorEnabled);
+      toast.error('Could not update folder autonomy mode.');
+    } finally {
+      setAutonomyBusy(false);
+    }
+  }, [projectId, project?.isFrameworkProject, editSupervised, supervisorEnabled]);
+
   const toggleProjectSupervisor = useCallback(async (enabled: boolean) => {
     setSupervisorEnabled(enabled);
     try {
@@ -1125,6 +1171,70 @@ export default function ProjectPage() {
                 onCheckedChange={setEditCrossProjectMemory}
                 className="mt-0.5 flex-shrink-0"
               />
+            </div>
+
+            <Separator />
+
+            {/* 4-state Autonomy selector — preserves (supervised: false, projectSupervisorEnabled: true) cleanly */}
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <h3 className="font-semibold text-sm">Autonomy &amp; Supervision</h3>
+                <p className="text-xs text-muted-foreground">
+                  Choose how much background oversight Digby runs for this folder. Changes apply immediately.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Folder autonomy mode">
+                {([
+                  {
+                    id: 'manual' as const,
+                    label: 'Manual',
+                    desc: 'You drive chats directly; no background supervisor.',
+                    disabled: !!project?.isFrameworkProject,
+                  },
+                  {
+                    id: 'fleet' as const,
+                    label: 'Fleet-watched',
+                    desc: 'Included in Fleet Supervisor digests and failure alerts.',
+                    disabled: false,
+                  },
+                  {
+                    id: 'dedicated_standalone' as const,
+                    label: 'Dedicated (standalone)',
+                    desc: 'Runs its own Project Supervisor only — opted out of Fleet supervision.',
+                    disabled: !!project?.isFrameworkProject,
+                  },
+                  {
+                    id: 'dedicated_with_fleet' as const,
+                    label: 'Dedicated + Fleet',
+                    desc: 'Dedicated Project Supervisor with Fleet digests and escalation.',
+                    disabled: false,
+                  },
+                ]).map((opt) => {
+                  const active = currentAutonomyMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={autonomyBusy || opt.disabled}
+                      onClick={() => void applyAutonomyMode(opt.id)}
+                      className={cn(
+                        'text-left rounded-lg border p-2.5 transition-colors disabled:opacity-50',
+                        active
+                          ? 'border-brand-accent bg-brand-soft ring-1 ring-brand-accent/30'
+                          : 'border-border hover:bg-muted/40',
+                      )}
+                    >
+                      <p className="text-xs font-semibold flex items-center justify-between gap-1">
+                        <span>{opt.label}</span>
+                        {active && <Check className="size-3.5 text-brand-accent shrink-0" aria-hidden="true" />}
+                      </p>
+                      <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <Separator />

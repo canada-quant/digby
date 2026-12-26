@@ -32,10 +32,11 @@
 
 import { hideReasoningDisabled } from '../coding/reasoning-wire';
 import { STATUS, chatStatusFilterDisabled, chatStatusForAgentProgress } from './status-voice';
+import { ANSWER_HOLDBACK_CHARS, FOLLOWUPS_MARKER_RE } from './answer-holdback';
 
 export type LegacySend = (type: string, data: any) => void;
 
-const HOLDBACK_CHARS = 300;
+const HOLDBACK_CHARS = ANSWER_HOLDBACK_CHARS;
 const THINKING_THROTTLE_MS = 1500;
 // The doctrine puts the [FOLLOWUPS] block at the very END of the answer. It is
 // parsed out at finalize (and sent as a `followups` event), so the live stream
@@ -43,14 +44,6 @@ const THINKING_THROTTLE_MS = 1500;
 // is split across deltas, at the cost of an imperceptible streaming delay.
 const FOLLOWUPS_MARKER = '[FOLLOWUPS';
 const LOOKAHEAD = FOLLOWUPS_MARKER.length + 2;
-// Case-insensitive matcher for the same marker (ticket 0d344f95): synthesis
-// models don't always honor the doctrine's exact uppercase — a '[Followups]'
-// variant slipped past the case-sensitive indexOf suppression, streamed the
-// raw block to the user as literal bracketed text, and then missed the
-// case-sensitive parseFollowUps extraction too (no chips), while the
-// frontend's /gi strip silently cleaned the persisted copy. Both indexOf
-// call sites now search() this regex instead.
-const FOLLOWUPS_MARKER_RE = /\[followups/i;
 
 /** Map a coding-model id to the legacy model card key the chat UI knows. */
 export function modelCardKey(model: string): string {
@@ -276,6 +269,7 @@ export class ChatAgentSSEAdapter {
   private sources = new Set<string>();
   private searchCount = 0;
   private lastProgress = '';      // last status line sent (de-dupes repeated beats)
+  private hadToolActivity = false; // keeps post-tool reasoning from overwriting tool afterResult lines
   // FIRST-WORD OPENER (ticket 4f7263e4): the attempt's first pre-tool segment is
   // the doctrine's opener line — delivered as the answer's opening chunk on the
   // first tool call, never dropped. Only ONE segment: later pre-tool segments
@@ -310,19 +304,21 @@ export class ChatAgentSSEAdapter {
         // "Digby: <reasoning>" summary — one plain status line says Digby is thinking. HIDE_REASONING_DISABLED=1
         // restores the live mirror (owner directive 2026-07-14 — real-time thinking).
         if (!hideReasoningDisabled()) {
-          if (data?.delta && !this.streaming && !this.lastProgress) this.progress(STATUS.thinking, 'agent');
+          if (data?.delta && !this.streaming && !this.hadToolActivity) this.progress(STATUS.thinking, 'agent');
           return;
         }
         this.send('agent-activity', { kind: 'reasoning', label: 'Digby', delta: String(data?.delta ?? '') });
         this.onReasoning(String(data?.delta ?? ''));
         return;
       case 'tool_call':
+        this.hadToolActivity = true;
         // ORDER (2026-11-24): every word written BEFORE this call goes on the wire before its row.
         this.settleTextBeforeTool();
         this.send('agent-activity', { kind: 'tool', label: 'Digby', name: String(data?.name ?? ''), detail: toolDetail(String(data?.name ?? ''), data?.args), ...liveToolArgs(String(data?.name ?? ''), data?.args) });
         this.onToolCall(String(data?.name ?? ''), data?.args);
         return;
       case 'tool_result':
+        this.hadToolActivity = true;
         // label (owner 2026-09-15): the lead's results carry the seat too, so
         // the client pairs call↔result per seat when the Double Checker's
         // calls interleave with Digby's on the same stream.
@@ -351,7 +347,38 @@ export class ChatAgentSSEAdapter {
       // Confirmation UX (ask_user): the run is parked on a human reply. Forward
       // as hyphenated legacy events so the chat UI can render the question card;
       // the answer round-trips via POST /chats/:chatId/questions/:questionId.
-      case 'ask_user':
+      case 'ask_user': {
+        const normalizeDetail = (d: any) => ({
+          label: String(d?.label ?? ''),
+          ...(d?.description ? { description: String(d.description) } : {}),
+          ...(d?.recommended === true ? { recommended: true } : {}),
+        });
+        const normalizeQuestion = (q: any, idx: number) => {
+          const labels = Array.isArray(q?.labels)
+            ? q.labels.map((o: any) => String(o))
+            : Array.isArray(q?.options)
+              ? q.options.map((o: any) => String(o))
+              : [];
+          const rawDetails = Array.isArray(q?.details)
+            ? q.details
+            : Array.isArray(q?.optionDetails)
+              ? q.optionDetails
+              : [];
+          const details = rawDetails.map(normalizeDetail);
+          return {
+            id: String(q?.id ?? `q${idx + 1}`),
+            question: String(q?.question ?? ''),
+            ...(q?.header ? { header: String(q.header) } : {}),
+            labels,
+            ...(Array.isArray(q?.options) ? { options: q.options.map((o: any) => String(o)) } : {}),
+            details,
+            ...(Array.isArray(q?.optionDetails) ? { optionDetails: details } : {}),
+            multiSelect: q?.multiSelect === true,
+            ...(typeof q?.recommendedIndex === 'number' && Number.isInteger(q.recommendedIndex)
+              ? { recommendedIndex: q.recommendedIndex }
+              : {}),
+          };
+        };
         this.send('ask-user', {
           questionId: String(data?.questionId ?? ''),
           question: String(data?.question ?? ''),
@@ -359,14 +386,18 @@ export class ChatAgentSSEAdapter {
           // Soft answer deadline — the card renders a countdown and auto-expires
           // from it; absent on older emitters (clients fall back gracefully).
           ...(Number.isFinite(Number(data?.expiresAt)) && Number(data?.expiresAt) > 0 ? { expiresAt: Number(data?.expiresAt) } : {}),
-          // Per-option one-line descriptions + multi-pick (clarify / creative-direction asks, 2026-10-20) — absent on
+          // Per-option one-line descriptions, recommended marker + multi-pick — absent on
           // a plain labels-only question, so older clients see exactly the old payload.
           ...(Array.isArray(data?.optionDetails) && data.optionDetails.length
-            ? { optionDetails: data.optionDetails.map((d: any) => ({ label: String(d?.label ?? ''), ...(d?.description ? { description: String(d.description) } : {}) })) }
+            ? { optionDetails: data.optionDetails.map(normalizeDetail) }
             : {}),
           ...(data?.multiSelect === true ? { multiSelect: true } : {}),
+          ...(Array.isArray(data?.questions) && data.questions.length
+            ? { questions: data.questions.map(normalizeQuestion) }
+            : {}),
         });
         return;
+      }
       case 'ask_user_resolved':
         this.send('ask-user-resolved', { questionId: String(data?.questionId ?? ''), answered: data?.answered === true });
         return;
@@ -603,6 +634,25 @@ export class ChatAgentSSEAdapter {
     this.segment = '';
     this.held = '';
     this.streaming = false;
+  }
+
+  /**
+   * Supersede any interim answer already streamed on this turn (e.g. when a
+   * Quick-lane pass escalates mid-turn to the Lead orchestrator). Emits an
+   * `interim-supersede` SSE event so live clients clear the interim buffer
+   * cleanly and resets adapter text accumulators.
+   */
+  supersedeInterim(reason: string = 'quick_escalated'): void {
+    this.answer = '';
+    this.answerSansOpener = '';
+    this.segment = '';
+    this.held = '';
+    this.streaming = false;
+    this.suppressed = false;
+    this.deliveredOpener = false;
+    this.hadToolActivity = false;
+    this.send('interim-supersede', { reason: String(reason || 'quick_escalated') });
+    this.progress('Looking closer…', 'agent');
   }
 
   /**

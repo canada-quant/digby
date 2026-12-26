@@ -44,4 +44,11 @@ describe('Project supervisor toggle [2026-09-14] — bound on both surfaces', ()
     expect(PROJECT_PAGE).not.toContain('fans out worker');
     expect(DASHBOARD).not.toContain('it will scaffold within a minute');
   });
+
+  it('projects/[id] represents all 4 autonomy states without silently flipping supervised: false → true', () => {
+    expect(PROJECT_PAGE).toContain("'dedicated_standalone'");
+    expect(PROJECT_PAGE).toContain("'dedicated_with_fleet'");
+    expect(PROJECT_PAGE).toContain("mode === 'fleet' || mode === 'dedicated_with_fleet'");
+    expect(DASHBOARD).toContain('Project supervisor</Badge>');
+  });
 });

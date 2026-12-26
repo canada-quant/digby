@@ -1939,6 +1939,22 @@ export const LOOP_METRIC_KINDS = {
    *  rolling-hour count. Max 3 calls per rolling hour, 30 s apart; needs
    *  --expose-gc in NODE_OPTIONS and is gated by PRODUCT_WATCH_DISABLED=1. */
   HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
+  /** Sparse anomaly telemetry: emitted when a plain-chat turn has >= 1 failed
+   *  tool call — meta { lane, guest, model, totalCalls, failedCalls, failedTools }
+   *  (capped at 6 tools, zero user prose). */
+  PLAIN_TOOL_FAILURE: 'plain_tool_failure',
+  /** Sparse anomaly telemetry: emitted on scheduled run finalize or fire refusal
+   *  when delivery drops, exhausts tool rounds, fails provider, or pauses —
+   *  meta { scheduleId, outcome, reason, deliveryReserveUsed }. */
+  SCHEDULE_DELIVERY_OUTCOME: 'schedule_delivery_outcome',
+  /** Sparse anomaly telemetry: emitted when Quick lane triggers mid-turn
+   *  escalation or delivers an unescalatable shrug — meta { model, reason,
+   *  escalated, webToolCalls, webCapRefused }. */
+  QUICK_LANE_DEAD_END: 'quick_lane_dead_end',
+  /** Sparse anomaly telemetry: emitted when a turn triggers next-turn user
+   *  repair, follow-up chip miss, or clarifying Q&A expiry/skip —
+   *  meta { lane, posture, signal, followUpCount }. */
+  CHAT_INTENT_MISS: 'chat_intent_miss',
 } as const;
 
 export type LoopMetricKind = (typeof LOOP_METRIC_KINDS)[keyof typeof LOOP_METRIC_KINDS];

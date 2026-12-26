@@ -38,35 +38,75 @@ export interface ReflectionCouncilConfig {
   updatedBy?: string | null;
 }
 
-/** One frontier model the council may seat. */
+/** One advisor model the reflection council may seat (open-weight by default, optional frontier). */
 export interface FrontierCouncilModel {
   spec: string;
   name: string;
   family: string;
   tier: ModelTier;
-  /** USD per 1M tokens, null = no price on record (the council estimates with model-pick's UNKNOWN_FRONTIER_PRICE). */
+  /** USD per 1M tokens, null = no price on record (estimated at UNKNOWN_OPEN_PRICE or UNKNOWN_FRONTIER_PRICE). */
   priceIn: number | null;
   priceOut: number | null;
+  /** True when the advisor is a closed/frontier model; false/absent for open-weight models. */
+  frontier?: boolean;
 }
 
 export interface ResolvedReflectionCouncil {
-  /** Every model the agent may choose (diversity order). */
+  /** Every model the agent may choose (diverse open-weight families first, then optional frontier). */
   candidates: FrontierCouncilModel[];
   /** The harness auto-run's pick (1..REFLECTION_COUNCIL_MAX). */
   defaults: string[];
   source: 'admin' | 'diversity';
   config: ReflectionCouncilConfig;
-  /** Stored admin entries left out (endpoint gone / not frontier / not servable), with why. */
+  /** Stored admin entries left out (endpoint gone / fast-tier / not servable), with why. */
   dropped: Array<{ spec: string; reason: string }>;
 }
 
 const TIER_RANK: Readonly<Record<ModelTier, number>> = { strong: 0, standard: 1, fast: 2 };
 
-/** The servable frontier-class chat models of a catalog, as council candidates (catalog order). Pure. */
+const FLAGSHIP_DEEPSEEK_V41_FLASH_RE = /(?:^|[^a-z0-9])deepseek-v4[.-]1-flash(?![a-z0-9])/i;
+const MUST_STREAM_COUNCIL_BUILT_INS: ReadonlySet<string> = new Set(['kimi-k3', 'kimi-k2.6']);
+
+/** True when a card is a streaming-only built-in that cannot serve non-streaming advisor calls. Pure. */
+export function isMustStreamBuiltIn(c: Pick<ModelCard, 'spec'> & { source?: ModelCard['source'] }): boolean {
+  const isBuiltIn = c.source ? c.source === 'builtin' : !c.spec.includes(':');
+  return isBuiltIn && MUST_STREAM_COUNCIL_BUILT_INS.has(c.spec);
+}
+
+/**
+ * Strong/standard reasoning models are eligible for the reflection council.
+ * Built-in `deepseek-flash` and DeepSeek V4.1 Flash snapshots (flagship
+ * reasoning V4.1 release, thinking ON) are included despite "flash" in their
+ * model id; small fast-tier helpers and streaming-only built-ins (`kimi-k3`,
+ * `kimi-k2.6`) stay out because the council runs non-streaming advisor calls.
+ * Custom endpoints (e.g. `moonshot-plan:k3.1-pro`) remain eligible. Pure.
+ */
+export function isCouncilTierEligible(c: Pick<ModelCard, 'spec' | 'family' | 'tier' | 'thinkingOff'> & { source?: ModelCard['source'] }): boolean {
+  if (isMustStreamBuiltIn(c)) return false;
+  if (c.tier !== 'fast') return true;
+  if (c.thinkingOff || c.family !== 'deepseek') return false;
+  return c.spec === 'deepseek-flash' || FLAGSHIP_DEEPSEEK_V41_FLASH_RE.test(c.spec);
+}
+
+/**
+ * All servable reflection-council candidates from a catalog: strong/standard
+ * open-weight models (`!c.frontier`) alongside optional frontier models
+ * (`c.frontier`). Pure.
+ */
+export function councilModels(catalog: readonly ModelCard[]): FrontierCouncilModel[] {
+  return catalog
+    .filter((c) => c.servable && isCouncilTierEligible(c))
+    .map((c) => ({
+      spec: c.spec, name: c.name, family: c.family, tier: c.tier,
+      priceIn: c.priceIn, priceOut: c.priceOut, frontier: c.frontier,
+    }));
+}
+
+/** The servable frontier-class chat models of a catalog (subset helper). Pure. */
 export function frontierCouncilModels(catalog: readonly ModelCard[]): FrontierCouncilModel[] {
   return catalog
     .filter((c) => c.frontier && c.servable)
-    .map((c) => ({ spec: c.spec, name: c.name, family: c.family, tier: c.tier, priceIn: c.priceIn, priceOut: c.priceOut }));
+    .map((c) => ({ spec: c.spec, name: c.name, family: c.family, tier: c.tier, priceIn: c.priceIn, priceOut: c.priceOut, frontier: true }));
 }
 
 /**
@@ -105,14 +145,18 @@ export function normalizeCouncilList(raw: unknown): string[] {
 /** Why a spec may not sit on the council (null = it may). Pure. */
 export function councilSpecRefusal(spec: string, card: ModelCard | undefined): string | null {
   if (!card) return 'not a chat model on this instance (the endpoint is missing / disabled, or lists it as a non-chat model)';
-  if (!card.frontier) return 'not a frontier-class model — the reflection council seats frontier models only (open models already run every automatic pick)';
   if (!card.servable) return 'not servable on this instance';
+  if (isMustStreamBuiltIn(card)) return 'streaming-only built-in model — the reflection council runs non-streaming advisor calls; use a custom endpoint such as moonshot-plan:k3.1-pro instead';
+  if (!isCouncilTierEligible(card)) return 'fast-tier model — the reflection council seats strong or standard reasoning models only';
   return null;
 }
 
 /** The effective council (pure over the stored config + the catalog). */
 export function resolveCouncilFrom(config: ReflectionCouncilConfig, catalog: readonly ModelCard[]): ResolvedReflectionCouncil {
-  const candidates = orderByProviderDiversity(frontierCouncilModels(catalog));
+  const all = councilModels(catalog);
+  const openOrdered = orderByProviderDiversity(all.filter((m) => !m.frontier));
+  const frontierOrdered = orderByProviderDiversity(all.filter((m) => m.frontier));
+  const candidates = [...openOrdered, ...frontierOrdered];
   const bySpec = new Map(catalog.map((c) => [c.spec, c] as const));
   const dropped: Array<{ spec: string; reason: string }> = [];
   const kept: string[] = [];
@@ -122,7 +166,16 @@ export function resolveCouncilFrom(config: ReflectionCouncilConfig, catalog: rea
     else kept.push(spec);
   }
   if (kept.length) return { candidates, defaults: kept, source: 'admin', config, dropped };
-  return { candidates, defaults: candidates.slice(0, REFLECTION_COUNCIL_MAX).map((m) => m.spec), source: 'diversity', config, dropped };
+  // Auto-populated diversity defaults draw strictly from registered custom
+  // endpoints (source === 'registry' — open-weight diverse families first,
+  // then optional frontier). Bare built-in-only installs with no admin list
+  // return defaults: [] so single-model consultCrossCheckerOnStreak runs
+  // without auto-escalating to redundant built-in council calls (admins can
+  // still pick built-in candidates explicitly via config.models above).
+  const registeredOpen = orderByProviderDiversity(all.filter((m) => !m.frontier && bySpec.get(m.spec)?.source === 'registry'));
+  const registeredFrontier = orderByProviderDiversity(all.filter((m) => m.frontier && bySpec.get(m.spec)?.source === 'registry'));
+  const defaultPool = registeredOpen.length > 0 ? registeredOpen : registeredFrontier;
+  return { candidates, defaults: defaultPool.slice(0, REFLECTION_COUNCIL_MAX).map((m) => m.spec), source: 'diversity', config, dropped };
 }
 
 let cache: { config: ReflectionCouncilConfig; expiresAt: number } | null = null;
@@ -161,10 +214,11 @@ export async function resolveReflectionCouncil(catalogIn?: readonly ModelCard[])
 
 /**
  * Admin write: REPLACES the list ([] clears it back to the diversity default). Every spec must be a servable
- * frontier-class chat model on this instance; 1–3 models. Refuses the whole save (400) naming each problem.
+ * strong/standard advisor chat model on this instance (open-weight or optional frontier); 1–3 models. Refuses the
+ * whole save (400) naming each problem.
  */
 export async function updateReflectionCouncil(models: unknown, by?: string | null, catalogIn?: readonly ModelCard[]): Promise<ReflectionCouncilConfig> {
-  if (models !== null && !Array.isArray(models)) throw new AppError(400, 'Reflection council not saved: expected { models: string[] } (1–3 frontier model specs, [] to clear)');
+  if (models !== null && !Array.isArray(models)) throw new AppError(400, 'Reflection council not saved: expected { models: string[] } (1–3 advisor model specs, [] to clear)');
   const raw = Array.isArray(models) ? models.filter((x: unknown) => typeof x === 'string' && x.trim()) : [];
   if (raw.length > REFLECTION_COUNCIL_MAX) throw new AppError(400, `Reflection council not saved: at most ${REFLECTION_COUNCIL_MAX} models`);
   const list = normalizeCouncilList(raw);

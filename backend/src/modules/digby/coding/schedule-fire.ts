@@ -286,7 +286,16 @@ export async function fireScheduleTarget(s: {
     where: { id: s.sessionId },
     select: { userId: true, mode: true, archivedAt: true, isSupervisor: true, isProjectSupervisor: true, namedAgentId: true, codingState: { select: { id: true } } },
   });
-  if (!chat) return { started: false, reason: 'not_found' };
+  if (!chat) {
+    if (origin === 'schedule') {
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+        sessionId: s.sessionId,
+        meta: { scheduleId: s.id, outcome: 'target_missing', reason: 'not_found' },
+      });
+    }
+    return { started: false, reason: 'not_found' };
+  }
   // SUPERVISOR OFF SWITCH backstop (owner 2026-09-26): every machine wake —
   // the sweeper (already gated upstream), hook deliveries, todo wakes, the
   // owner-inbox answer wake — funnels through here; a switched-off supervisor
@@ -296,6 +305,13 @@ export async function fireScheduleTarget(s: {
   const supervisorOff = await supervisorWakeSkip(chat as any, `dispatch:${origin}`, s.sessionId);
   if (supervisorOff) {
     logger.info(`coding schedule: ${s.id} targets ${supervisorOff} supervisor chat ${s.sessionId.slice(0, 8)} while its switch is OFF — ${origin} wake skipped`);
+    if (origin === 'schedule') {
+      recordLoopMetric({
+        kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+        sessionId: s.sessionId,
+        meta: { scheduleId: s.id, outcome: 'skipped_policy', reason: SUPERVISOR_SWITCH_SKIP_REASON },
+      });
+    }
     return { started: false, reason: SUPERVISOR_SWITCH_SKIP_REASON };
   }
   // SUP-2 (named agents) backstop: a firing or hook wake on a PAUSED / STOPPED
@@ -307,6 +323,13 @@ export async function fireScheduleTarget(s: {
     const agentHold = await namedAgentScheduleHold(s.sessionId);
     if (agentHold) {
       logger.info(`coding schedule: ${s.id} targets a ${agentHold} named agent's chat ${s.sessionId.slice(0, 8)} — ${origin} wake skipped`);
+      if (origin === 'schedule') {
+        recordLoopMetric({
+          kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+          sessionId: s.sessionId,
+          meta: { scheduleId: s.id, outcome: 'skipped_policy', reason: NAMED_AGENT_PAUSED_SKIP_REASON },
+        });
+      }
       return { started: false, reason: NAMED_AGENT_PAUSED_SKIP_REASON };
     }
   }

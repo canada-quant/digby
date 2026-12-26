@@ -359,7 +359,16 @@ export function makeLegacyNormalizer(opts: {
         if (e.kind === 'sub_end') return { type: 'subagent_end', data: { role: e.label, title: e.detail || e.label } };
         return null;
       }
-      case 'ask-user': return { type: 'ask_user', data };
+      case 'ask-user': return {
+        type: 'ask_user',
+        data: data && typeof data === 'object'
+          ? {
+              ...data,
+              ...(Array.isArray(data.optionDetails) ? { optionDetails: data.optionDetails } : {}),
+              ...(Array.isArray(data.questions) ? { questions: data.questions } : {}),
+            }
+          : data,
+      };
       case 'ask-user-resolved': return { type: 'ask_user_resolved', data };
       // Inline task card (cohesive chat, 2026-09-28 — lib/task-card.ts): the
       // harness's task lifecycle frame. The parsed payload rides the accumulated
@@ -439,6 +448,16 @@ export function makeLegacyNormalizer(opts: {
         return line ? { type: 'progress', data: line.key ? { message: line.message, key: line.key } : { message: line.message } } : null;
       }
       case 'chat-title': return { type: 'session_title', data: { title: data?.title } };
+      // Quick→Lead mid-turn escalation supersede: clear any interim Quick-lane text already
+      // accumulated in this stream so the escalated Lead reply renders cleanly without concatenation.
+      case 'interim-supersede': {
+        answer = '';
+        parts = parts.filter((p) => p.type !== 'text');
+        return {
+          type: 'interim_supersede',
+          data: { ...(typeof data?.reason === 'string' ? { reason: data.reason } : {}) },
+        };
+      }
       // Keep the original flags (interrupted/stopped drive the attach-path
       // toast) and hand back the accumulated parts — review M4/M5.
       case 'complete': {

@@ -31,6 +31,23 @@ import { rewriteFollowUp, retryOnModelNotFound, isLeakedReasoningFollowUp } from
 import { stripLeadingMachineHeaders } from '../platform/agent-send-header';
 import { stripParentContextDigest } from '../coding/parent-context-block';
 import { assertSovereignUrlAllowed, sovereignStrictMode } from '../platform/sovereign-strict';
+import type { FollowUpRichContext } from '../chat-agent/followups-backstop';
+import type { ProviderConfig } from '../coding/coding-model';
+
+export type { FollowUpRichContext };
+
+const FOLLOWUP_VALID_START_RE =
+  /^(?:show me|tell me|give me|list|draft|create|compare|check|research|find|summarize|explain|what|how|why|when|where|who|can you|help me|look up|search for|want me to|i could|i can|should i|let me|shall i|add |set |schedule |arm |save |send |update |fix |run |turn |build |design |generate |export |convert |translate |review |refine |polish |make |write |plan |prepare |analyze |audit |verify |crée|cree|génère|genere|rédige|redige|résume|resume|vérifie|verifie|ajoute|planifie|envoie|modifie|fais|montre|liste|ouvre|lance|traduis|explique|analyse|prépare|prepare|propose|dessine|construis|organise|trouve|cherche|calcule|convertis|transforme|exporte|adapte|aide-moi|dis-moi|donne-moi|peux-tu|pourrais-tu|quel|quelle|quels|quelles|comment|pourquoi|quand|où|combien)/i;
+
+const ANTI_PRODUCT_TOOL_SHOPPING_RE =
+  /\b(?:(?:best|top|good|free|online)\s+(?:tools?|apps?|software|websites?|platforms?|programs?)\s+(?:for|to)\s+(?:creating|making|designing|building|generating|editing|writing|drafting|formatting)|(?:which|what)\s+(?:apps?|tools?|software|websites?|platforms?)\s+(?:can|should)\s+i\s+use\s+to\s+(?:create|make|design|build|generate|edit|write|draft)|meilleurs?\s+(?:outils?|logiciels?|applications?|sites?)\s+pour\s+(?:cr[ée]er|faire|concevoir|g[ée]n[ée]rer|r[ée]diger))\b/i;
+
+const AI_PERSPECTIVE_FOLLOWUP_RE =
+  /^(?:would\s+you\s+like\s+me\s+to|do\s+you\s+want\s+me\s+to|shall\s+i|should\s+i\s+go\s+ahead|voulez-vous\s+que\s+je|souhaitez-vous\s+que\s+je)/i;
+
+export function isAntiProductToolShoppingFollowUp(line: string): boolean {
+  return ANTI_PRODUCT_TOOL_SHOPPING_RE.test(String(line ?? ''));
+}
 
 // Moonshot direct API — sole provider for Kimi K3 (OpenAI-compatible).
 // kimi-k3 always reasons before content — ALL calls must be streamed.
@@ -1069,121 +1086,154 @@ No other text — just the JSON object.`;
   }
 
   /**
-   * Generate follow-up questions using the fast Llama model.
-   * Called as a fallback when Kimi's synthesis didn't produce [FOLLOWUPS] tags.
+   * Generate context-grounded, predicted-intent follow-up suggestions.
+   * When `rich?.ghostMode` or `rich?.providerOverride` is set, executes strictly
+   * against the self-hosted `providerOverride` via `runHelperCompletion` and fails
+   * closed to `[]` — NEVER invoking cloud `utilityChat`.
    */
-  async generateFollowUps(question: string, synthesis: string, memoryContext?: string): Promise<string[]> {
-    // Extract user context for personalized suggestions
-    let userContextHint = '';
-    if (memoryContext) {
+  async generateFollowUps(
+    question: string,
+    synthesis: string,
+    memoryContext?: string,
+    rich?: FollowUpRichContext,
+  ): Promise<string[]> {
+    const isGhost = rich?.ghostMode === true;
+    const providerOverride = rich?.providerOverride ?? null;
+    if (isGhost) {
+      if (!providerOverride || !String(providerOverride.label ?? '').endsWith('(custom endpoint)')) {
+        return [];
+      }
+    }
+
+    const contextParts: string[] = [];
+    if (rich?.userSummary && rich.userSummary.trim()) {
+      contextParts.push(`User profile & goals: ${rich.userSummary.trim().slice(0, 600)}`);
+    } else if (memoryContext) {
       const nameMatch = memoryContext.match(/[-\s]name:\s*([^\n]+)/i);
       const occupationMatch = memoryContext.match(/[-\s]occupation:\s*([^\n]+)/i);
       const interestsMatch = memoryContext.match(/[-\s]interests:\s*([^\n]+)/i);
       const goalsMatch = memoryContext.match(/[-\s]goals:\s*([^\n]+)/i);
-      const parts: string[] = [];
-      if (nameMatch) parts.push(`Name: ${nameMatch[1].trim()}`);
-      if (occupationMatch) parts.push(`Occupation: ${occupationMatch[1].trim()}`);
-      if (interestsMatch) parts.push(`Interests: ${interestsMatch[1].trim()}`);
-      if (goalsMatch) parts.push(`Goals: ${goalsMatch[1].trim()}`);
-      if (parts.length > 0) {
-        userContextHint = `\n\nUser context (background only — use ONLY if directly relevant to this Q&A topic):\n${parts.join('\n')}`;
-      }
+      if (nameMatch) contextParts.push(`Name: ${nameMatch[1].trim()}`);
+      if (occupationMatch) contextParts.push(`Occupation: ${occupationMatch[1].trim()}`);
+      if (interestsMatch) contextParts.push(`Interests: ${interestsMatch[1].trim()}`);
+      if (goalsMatch) contextParts.push(`Goals: ${goalsMatch[1].trim()}`);
+    }
+    if (rich?.projectName && rich.projectName.trim()) {
+      contextParts.push(`Active project: ${rich.projectName.trim().slice(0, 80)}`);
+    }
+    if (rich?.connectedTools?.length) {
+      contextParts.push(`Connected integrations: ${rich.connectedTools.slice(0, 12).join(', ')}`);
+    }
+    if (rich?.toolsUsedThisTurn?.length) {
+      contextParts.push(`Tools used this turn: ${rich.toolsUsedThisTurn.slice(0, 10).join(', ')}`);
+    }
+    if (rich?.deliverables?.length) {
+      contextParts.push(`Deliverables produced this turn: ${rich.deliverables.slice(0, 8).join(', ')}`);
+    }
+    if (rich?.intentPosture) {
+      contextParts.push(`Turn posture: ${rich.intentPosture}`);
+    }
+    if (rich?.recentUserMessages?.length) {
+      const recent = rich.recentUserMessages
+        .slice(-2)
+        .map((m) => String(m ?? '').replace(/\s+/g, ' ').trim().slice(0, 240))
+        .filter(Boolean);
+      if (recent.length) contextParts.push(`Recent user turns: ${recent.join(' | ')}`);
     }
 
-    const prompt = `Based on this Q&A, generate 4 follow-up suggestions to keep the user engaged. You are Digby, a proactive AI assistant.
+    const userContextHint = contextParts.length > 0
+      ? `\n\nContext (use when directly relevant to predict the user's highest-value next step — never drag unrelated facts in):\n${contextParts.join('\n')}`
+      : '';
 
-IMPORTANT: Mix these types:
-- 1-2 deeper or tangential follow-up QUESTIONS the user might want to explore
-- 1-2 PROACTIVE TASK OFFERS — things you (Digby) can DO for the user right now. Frame as helpful offers like "Draft a summary of...", "Compare X vs Y for me", "Create a checklist for...", "Research [related topic] for me" — make the user think "oh, that would actually be useful"
-- ALL suggestions must stay on the topic of THIS Q&A. Only connect a suggestion to the user context below if that context is DIRECTLY relevant to this topic — NEVER drag the user's occupation/interests/goals into an unrelated topic just to personalize${userContextHint}
+    const localeDirective = rich?.locale === 'fr-CA'
+      ? '\nLANGUAGE: Write EVERY suggestion in natural Canadian French (fr-CA) matching the user.'
+      : '\nLANGUAGE: Match the exact language of the user\'s question.';
 
-CRITICAL PHRASING RULE: Every suggestion MUST be written as something the USER would say or type. These become clickable buttons — when clicked, the text is sent as the user's next message. So write them from the user's perspective:
-✅ CORRECT: "What are the best times to schedule meetings this week?" (user asking)
-✅ CORRECT: "Show me tomorrow's calendar events" (user command)
-✅ CORRECT: "Draft a reminder email about the skating lesson" (user requesting action)
-❌ WRONG: "Would you like me to check your schedule?" (AI asking user)
-❌ WRONG: "Do you want more details about this event?" (AI asking user)
-❌ WRONG: "I could look into that for you" (AI offering — not a user message)
+    const prompt = `Based on this exchange, generate 3-4 personalized predicted-intent follow-up suggestions that help the user move faster inside Digby.
 
-ONE QUESTION PER SUGGESTION: Each suggestion MUST be a SINGLE focused question or request. NEVER combine multiple questions into one line.
-❌ WRONG: "What are the costs, timeline, and requirements for getting started?"
-✅ CORRECT: "What are the typical costs?"
+DIGBY NATIVE CAPABILITIES (you CAN do all of these directly right here):
+- Generate images, posters, diagrams, and interactive HTML/React canvases
+- Create downloadable PDFs, slide decks, spreadsheets, and structured documents
+- Run live web research, Python data analysis, code/PR workflows, recurring schedules, and connected integrations (when listed in Context)
 
-Question: ${question.substring(0, 200)}
+RULES:
+- Mix 1-2 direct next-step ACTION requests Digby can execute right now (building on this turn's deliverable, project, or connected integrations) with 1-2 sharp follow-up QUESTIONS.
+- ANTI-COMPETITOR / ANTI-BOILERPLATE RULE: NEVER suggest leaving Digby or shopping for generic third-party tools/apps/websites (e.g. NEVER write "What are the best tools for creating a poster?" or "Which apps can I use to make...?") when Digby can build or execute it directly!
+- Put the single highest-probability next message the user would actually send FIRST.${localeDirective}${userContextHint}
 
-Answer: ${synthesis.substring(0, 600)}
+CRITICAL PHRASING RULE: Every suggestion MUST be written strictly in the USER's voice as a clickable prompt sent verbatim as the user's next message:
+✅ CORRECT: "Generate two visual layout options for the poster in a canvas"
+✅ CORRECT: "Export this summary as a print-ready PDF"
+✅ CORRECT: "Draft a reminder email about the launch for my team"
+❌ WRONG: "Would you like me to create a poster for you?" (AI asking user)
+❌ WRONG: "What are the best tools for creating an event poster quickly?" (anti-product tool shopping)
+❌ WRONG: "I could look into that for you" (AI offering)
+
+ONE FOCUSED INTENT PER LINE: Keep each suggestion concise (under ~90 characters), single-focus, and immediately actionable.
+
+Question: ${String(question ?? '').substring(0, 600)}
+
+Answer: ${String(synthesis ?? '').substring(0, 1800)}
 
 Return ONLY the suggestions, one per line, no numbering, no bullets, no extra text:`;
 
     try {
-      // 2026-06-20: Pass retryNotFound so the DeepSeek utility call retries (short
-      // backoff) on a "model not found"/404 before falling through to the DashScope
-      // fallback. Production logs showed repeated "generateFollowUps unavailable …
-      // 404" warnings in bursts during the daily ~6am UTC provider maintenance window
-      // (the same window that hits GLM/DeepSeek/Kimi). Follow-ups run in the
-      // post-synthesis task batch (answer already streamed), so the brief retry delay
-      // is invisible to the user.
-      // contentOnly: true is CRITICAL here. The DeepSeek utility model emits
-      // `reasoning_content` (raw chain-of-thought) BEFORE `content`. Without
-      // contentOnly, a too-tight budget that truncates before content emerges
-      // makes utilityLLM fall back to returning the raw reasoning — which then
-      // leaks into the suggestion buttons as e.g. "We need to generate 4
-      // follow-up suggestions for the user. The user is 'Rome' based on
-      // context… I'll follow the context…" (reported 2026-06-22 thumbs-down).
-      // With contentOnly the call falls through to the non-reasoning DashScope
-      // model instead of leaking. maxTokens raised from 200 → 700 to leave the
-      // reasoning model real headroom so clean `content` actually emerges.
-      const raw = await utilityChat(
-        [{ role: 'user', content: prompt }],
-        { maxTokens: 700, temperature: 0.8, timeout: 12000, retryNotFound: true, contentOnly: true }
-      );
+      let raw = '';
+      if (providerOverride) {
+        const { runHelperCompletion } = await import('../coding/helper-completion');
+        const ans = await runHelperCompletion(
+          providerOverride,
+          [{ role: 'user', content: prompt }],
+          { maxTokens: 700, temperature: 0.7, timeoutMs: 8_000 },
+        );
+        raw = ans?.text ?? '';
+      } else {
+        raw = (await utilityChat(
+          [{ role: 'user', content: prompt }],
+          { maxTokens: 700, temperature: 0.75, timeout: 12000, retryNotFound: true, contentOnly: true },
+        )) ?? '';
+      }
       if (!raw) {
-        logger.warn(`generateFollowUps: ${TITLE_MODEL} returned empty content`);
+        logger.warn(`generateFollowUps: ${providerOverride ? providerOverride.model : TITLE_MODEL} returned empty content`);
         return [];
       }
 
-      // Defense-in-depth: even with contentOnly, reject any line that reads like
-      // the model's own meta-reasoning or a prompt echo rather than a user-facing
-      // suggestion (e.g. "We need to generate 4 follow-up suggestions…",
-      // "I'll follow the context: the user is Rome…", lines naming the prompt's
-      // own context fields). Mirrors sanitizeStatusLine's guard in utility-llm.ts.
-      // A real suggestion is a first-person user message ("Show me…", "What is…"),
-      // so it would never refer to "the user", "the context", "the Q&A", or the
-      // prompt's own scaffolding. Those phrases are high-signal CoT/prompt-echo
-      // markers. Note `the user'?s?` (apostrophe-tolerant) and `the context` are
-      // added to catch lines the old pattern missed — e.g. the reported
-      // "Possibly the user's name is Rome?" and "Or the context is separate?".
-      // 2026-06-23: Also reject lines that OPEN with a reasoning hedge/conjunction.
-      // A genuine user-perspective suggestion always opens with a question word or an
-      // action verb (enforced by the include-filter below); a CoT fragment opens with
-      // "Possibly…", "Maybe…", "Or…", "Perhaps…", "Wait…", "Hmm…", "Actually…", "So…".
-      // These slipped through the keyword regex (e.g. the reported "Possibly the user's
-      // name is Rome?" partially matched, but "Or the answer is…" did not).
-      // 2026-06-24: Extended with `or|alternatively|actually` — pure reasoning
-      // hedges/conjunctions that open a CoT fragment ("Or the answer is…",
-      // "Alternatively, the context…", "Actually the user…") but never a genuine
-      // user-facing suggestion (those are caught by the action/question include-filter
-      // below). The earlier comment flagged "Or the answer is…" as a known miss.
-      // 2026-07-04: The meta-reasoning + structural-prose guards were extracted to
-      // the shared, unit-tested isLeakedReasoningFollowUp() in pipeline-utils.ts so
-      // the recurring reasoning-leak patterns are covered by regression tests and
-      // can't silently drift. Behavior is identical to the previous inline closures.
       const questions = raw
         .split('\n')
         .map((line: string) => line.replace(/^[-•*\d.)]+\s*/, '').trim())
-        .filter((line: string) => line.length > 10 && (line.includes('?') || /^(show me|tell me|give me|list|draft|create|compare|check|research|find|summarize|explain|what|how|why|when|where|who|can you|help me|look up|search for|want me to|i could|i can|should i|let me|shall i)/i.test(line)))
+        .filter((line: string) => line.length > 10 && (line.includes('?') || FOLLOWUP_VALID_START_RE.test(line)))
         .filter((line: string) => !isLeakedReasoningFollowUp(line))
+        .filter((line: string) => !isAntiProductToolShoppingFollowUp(line))
         .map((line: string) => this._rewriteFollowUp(line))
+        .filter((line: string) => !AI_PERSPECTIVE_FOLLOWUP_RE.test(line))
+        .filter((line: string) => !isAntiProductToolShoppingFollowUp(line))
         .slice(0, 5);
 
-      logger.info(`generateFollowUps (${TITLE_MODEL}): ${questions.length} questions`);
+      logger.info(`generateFollowUps (${providerOverride ? providerOverride.model : TITLE_MODEL}): ${questions.length} questions`);
       return questions;
     } catch (err: any) {
-      // Include HTTP status in log for debugging 404/401/429 errors
       const status = err.response?.status || '';
-      logger.warn(`generateFollowUps unavailable (${TITLE_MODEL}${status ? ` HTTP ${status}` : ''}): ${err.message}`);
+      logger.warn(`generateFollowUps unavailable (${providerOverride ? providerOverride.model : TITLE_MODEL}${status ? ` HTTP ${status}` : ''}): ${err.message}`);
       return [];
     }
+  }
+
+  /**
+   * Ghost-safe follow-up generator: runs strictly against the designated
+   * self-hosted custom endpoint via `runHelperCompletion`, failing closed to
+   * `[]` and never calling cloud `utilityChat`.
+   */
+  async generateGhostFollowUps(
+    provider: ProviderConfig | null | undefined,
+    question: string,
+    synthesis: string,
+    rich?: Omit<FollowUpRichContext, 'ghostMode' | 'providerOverride'>,
+  ): Promise<string[]> {
+    return this.generateFollowUps(question, synthesis, undefined, {
+      ...(rich ?? {}),
+      ghostMode: true,
+      providerOverride: provider ?? null,
+    });
   }
 
   // ─── Title generation ──────────────────────────────────────────────────────
