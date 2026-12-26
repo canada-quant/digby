@@ -598,6 +598,12 @@ export interface LaneFacts {
   userId: string;
   archived: boolean;
   githubLabel: string | null;
+  projectId?: string | null;
+  repoUrl?: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
   /** The lane's newest run (`id` lets a merge intent scope a stop to the run that queued it). */
   lastRun: { id?: string | null; status: string | null; error: string | null; at: Date | null } | null;
 }

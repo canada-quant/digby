@@ -42,6 +42,10 @@ export interface CodingProjectShape {
   defaultBranch: string;
   provider: string;           // 'github' | 'git' | 'local' | 'blank'
   githubLabel: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
   folderId: string | null;    // sidebar folder (additive — not part of the frozen legacy contract)
   createdAt: Date;
   updatedAt: Date;
@@ -82,6 +86,10 @@ export function toLegacyProject(p: any, sessionCount?: number): CodingProjectSha
     defaultBranch: p.defaultBranch ?? 'main',
     provider: p.repoProvider ?? 'blank',
     githubLabel: p.githubLabel ?? null,
+    ...(p.githubUserId !== undefined ? { githubUserId: p.githubUserId ?? null } : {}),
+    ...(p.githubCredentialId !== undefined ? { githubCredentialId: p.githubCredentialId ?? null } : {}),
+    ...(p.githubRepoId !== undefined ? { githubRepoId: p.githubRepoId ?? null } : {}),
+    ...(p.githubRepoOwnerId !== undefined ? { githubRepoOwnerId: p.githubRepoOwnerId ?? null } : {}),
     folderId: p.folderId ?? null,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
@@ -130,17 +138,27 @@ export async function listCodingProjects(userId: string): Promise<CodingProjectS
 export async function createCodingProject(data: {
   userId: string; name: string; repoUrl: string; defaultBranch: string;
   provider: string; githubLabel: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
 }): Promise<CodingProjectShape> {
+  const createPayload: Record<string, unknown> = {
+    userId: data.userId,
+    name: data.name,
+    emoji: '🛠️',
+    repoUrl: data.repoUrl || null,
+    repoProvider: data.provider,
+    defaultBranch: data.defaultBranch,
+    githubLabel: data.githubLabel,
+  };
+  if (data.githubUserId) createPayload.githubUserId = data.githubUserId;
+  if (data.githubCredentialId) createPayload.githubCredentialId = data.githubCredentialId;
+  if (data.githubRepoId) createPayload.githubRepoId = data.githubRepoId;
+  if (data.githubRepoOwnerId) createPayload.githubRepoOwnerId = data.githubRepoOwnerId;
+
   const project = await prisma.crossModelProject.create({
-    data: {
-      userId: data.userId,
-      name: data.name,
-      emoji: '🛠️',
-      repoUrl: data.repoUrl || null,
-      repoProvider: data.provider,
-      defaultBranch: data.defaultBranch,
-      githubLabel: data.githubLabel,
-    },
+    data: createPayload as any,
   });
   return toLegacyProject(project, 0);
 }
@@ -977,9 +995,9 @@ export async function ensureChatWorkspaceState(chat: {
     );
     // Explicitly null (not undefined from a bare test stub) means the parent chat row was deleted concurrently.
     if (flags === null) return null;
-    const ownerIsChild = typeof chat.isChild === 'boolean'
+    const ownerIsChild = typeof chat.isChild === "boolean"
       ? chat.isChild
-      : (typeof tx?.user?.findUnique === 'function'
+      : (typeof tx?.user?.findUnique === "function"
           ? (await Promise.resolve(tx.user.findUnique({ where: { id: chat.userId }, select: { isChild: true } })))?.isChild === true
           : false);
     const activePublicLink = await hasActiveShareLinkForChat(chat.id, tx, { strict: true });

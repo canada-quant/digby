@@ -244,6 +244,11 @@ export interface CiWatchLane {
   repoUrl: string | null;
   provider: string | null;
   githubLabel: string | null;
+  projectId?: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
   /** Spawned by another chat (a supervisor, a dispatcher, a parent lane). */
   parentChatId: string | null;
   /** The session's FIRST run was machine-authored (ticket / supervisor / agent spawn); null = unknown this pass. */
@@ -772,7 +777,22 @@ async function loadLaneDefault(chatId: string): Promise<CiWatchLane | null> {
     select: {
       userId: true, archivedAt: true, parentChatId: true,
       codingState: {
-        select: { status: true, project: { select: { repoUrl: true, repoProvider: true, githubLabel: true, projectSupervisorEnabled: true } } },
+        select: {
+          status: true,
+          project: {
+            select: {
+              id: true,
+              repoUrl: true,
+              repoProvider: true,
+              githubLabel: true,
+              githubUserId: true,
+              githubCredentialId: true,
+              githubRepoId: true,
+              githubRepoOwnerId: true,
+              projectSupervisorEnabled: true,
+            } as any,
+          },
+        },
       },
     },
   });
@@ -794,6 +814,11 @@ async function loadLaneDefault(chatId: string): Promise<CiWatchLane | null> {
     repoUrl: cs?.project?.repoUrl ?? null,
     provider: cs?.project?.repoProvider ?? null,
     githubLabel: cs?.project?.githubLabel ?? null,
+    projectId: cs?.project?.id ?? null,
+    githubUserId: cs?.project?.githubUserId ?? null,
+    githubCredentialId: cs?.project?.githubCredentialId ?? null,
+    githubRepoId: cs?.project?.githubRepoId ?? null,
+    githubRepoOwnerId: cs?.project?.githubRepoOwnerId ?? null,
     parentChatId: (c as any).parentChatId ?? null,
     machineStarted: first ? classifyRunOrigin(first) === 'machine' : false,
     projectSupervisorOn: cs?.project?.projectSupervisorEnabled === true,
@@ -963,6 +988,8 @@ class CiWatchPass {
   private readonly ledgers = new Map<string, CiWatchLaneLedger>();
   private readonly done = new Set<string>();
 
+  private readonly hasCustomGetToken: boolean;
+
   constructor(
     deps: CiWatchDeps,
     private readonly now: Date,
@@ -974,7 +1001,11 @@ class CiWatchPass {
     this.loadReceipts = deps.loadReceipts ?? loadCandidateReceipts;
     this.loadRunOrigins = deps.loadRunOrigins ?? loadRunOriginsDefault;
     this.loadLane = deps.loadLane ?? loadLaneDefault;
-    this.getToken = deps.getToken ?? (async (userId, label) => (await import('../github/token-manager')).getValidToken(userId, label || undefined));
+    this.hasCustomGetToken = typeof deps.getToken === 'function';
+    this.getToken = deps.getToken ?? (async (userId, label) => {
+      const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
+      return resolveProjectGitHubToken(userId, { githubLabel: label }, { mode: 'read', skipRemoteProbe: true });
+    });
     this.fetchCi = deps.fetchCiStatus ?? (async (t, o, r, s) => (await import('./ci-status')).fetchCiStatus(t, o, r, s));
     this.fetchPr = deps.fetchPullHead ?? fetchPullHead;
     this.fetchHead = deps.fetchBranchHead ?? fetchBranchHead;
@@ -1056,8 +1087,27 @@ class CiWatchPass {
   }
 
   private async token(l: CiWatchLane): Promise<string | null> {
-    const k = `${l.userId}|${l.githubLabel ?? ''}`;
-    if (!this.tokens.has(k)) this.tokens.set(k, await this.getToken(l.userId, l.githubLabel).catch(() => null));
+    const k = `${l.userId}|${l.githubUserId ?? ''}|${l.githubCredentialId ?? ''}|${l.githubLabel ?? ''}|${l.repoUrl ?? ''}`;
+    if (!this.tokens.has(k)) {
+      const tok = this.hasCustomGetToken
+        ? await this.getToken(l.userId, l.githubLabel).catch(() => null)
+        : await (await import('../github/github-binding.service'))
+            .resolveProjectGitHubToken(
+              l.userId,
+              {
+                id: l.projectId,
+                repoUrl: l.repoUrl,
+                githubLabel: l.githubLabel,
+                githubUserId: l.githubUserId,
+                githubCredentialId: l.githubCredentialId,
+                githubRepoId: l.githubRepoId,
+                githubRepoOwnerId: l.githubRepoOwnerId,
+              },
+              { mode: 'read', skipRemoteProbe: true },
+            )
+            .catch(() => null);
+      this.tokens.set(k, tok);
+    }
     return this.tokens.get(k) ?? null;
   }
 

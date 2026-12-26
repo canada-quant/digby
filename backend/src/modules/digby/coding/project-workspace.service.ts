@@ -57,6 +57,14 @@ export { withProjectLock as __withProjectLockForTest };
 
 // ── Workspace state ──────────────────────────────────────────────────────────
 
+export interface WorkspaceBoundGitHubAccount {
+  id: string;
+  label: string;
+  username: string | null;
+  githubUserId: string | null;
+  tokenKind: string | null;
+}
+
 export interface WorkspaceInfo {
   provider: string | null;      // null = plain project (no workspace)
   repoUrl: string | null;
@@ -64,6 +72,14 @@ export interface WorkspaceInfo {
   provisioned: boolean;         // exists on disk
   workspaceAt: Date | null;
   knowledgeBranch: string | null;
+  /** Phase 2 immutable GitHub identity / credential binding summary (additive). */
+  githubLabel?: string | null;
+  githubUserId?: string | null;
+  githubCredentialId?: string | null;
+  githubRepoId?: string | null;
+  githubRepoOwnerId?: string | null;
+  githubAccount?: WorkspaceBoundGitHubAccount | null;
+  githubAccountDisconnected?: boolean;
 }
 
 function knowledgeBranchFor(provider: string | null): string | null {
@@ -72,10 +88,46 @@ function knowledgeBranchFor(provider: string | null): string | null {
   return null;
 }
 
-export async function getWorkspace(projectId: string): Promise<WorkspaceInfo | null> {
-  const p = await prisma.crossModelProject.findUnique({ where: { id: projectId } });
+export async function getWorkspace(
+  projectId: string,
+  opts?: { includeAccount?: boolean },
+): Promise<WorkspaceInfo | null> {
+  const p: any = await prisma.crossModelProject.findUnique({ where: { id: projectId } });
   if (!p) return null;
   const provisioned = !!p.workspaceAt && await pathExists(repoMirrorPath(p.id));
+
+  let githubAccount: WorkspaceBoundGitHubAccount | null = null;
+  let githubAccountDisconnected = false;
+  const shouldLoadAccount =
+    p.repoProvider === 'github' &&
+    (opts?.includeAccount === true || Boolean(p.githubUserId || p.githubCredentialId)) &&
+    typeof (prisma as any)?.gitHubOAuthToken?.findMany === 'function';
+  if (shouldLoadAccount) {
+    try {
+      const tokens: any[] = await (prisma as any).gitHubOAuthToken.findMany({
+        where: { userId: p.userId },
+        select: { id: true, label: true, username: true, githubUserId: true, tokenKind: true, status: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      const active = tokens.filter((t) => t.status !== 'invalid');
+      const byCred = p.githubCredentialId ? active.find((t) => t.id === p.githubCredentialId) : null;
+      const byUid = !byCred && p.githubUserId ? active.find((t) => t.githubUserId === p.githubUserId) : null;
+      const byLabel = !byCred && !byUid && p.githubLabel ? active.find((t) => t.label === p.githubLabel) : null;
+      const match = byCred || byUid || byLabel || (active.length === 1 && !p.githubUserId ? active[0] : null);
+      if (match) {
+        githubAccount = {
+          id: match.id,
+          label: match.label,
+          username: match.username ?? null,
+          githubUserId: match.githubUserId ?? null,
+          tokenKind: match.tokenKind ?? null,
+        };
+      } else if (p.githubUserId || p.githubCredentialId || p.githubLabel) {
+        githubAccountDisconnected = true;
+      }
+    } catch { /* non-fatal display enrichment */ }
+  }
+
   return {
     provider: p.repoProvider,
     repoUrl: p.repoUrl,
@@ -83,6 +135,97 @@ export async function getWorkspace(projectId: string): Promise<WorkspaceInfo | n
     provisioned,
     workspaceAt: p.workspaceAt,
     knowledgeBranch: knowledgeBranchFor(p.repoProvider),
+    ...(p.repoProvider === 'github'
+      ? {
+          githubLabel: p.githubLabel ?? null,
+          githubUserId: p.githubUserId ?? null,
+          githubCredentialId: p.githubCredentialId ?? null,
+          githubRepoId: p.githubRepoId ?? null,
+          githubRepoOwnerId: p.githubRepoOwnerId ?? null,
+          githubAccount,
+          githubAccountDisconnected,
+        }
+      : {}),
+  };
+}
+
+function parseOptionalNumericGitHubId(value: unknown, fieldName: string): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') {
+    throw Object.assign(new Error(`Invalid ${fieldName}: expected a numeric GitHub ID`), { status: 400 });
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) {
+    throw Object.assign(new Error(`Invalid ${fieldName}: expected a numeric GitHub ID`), { status: 400 });
+  }
+  return trimmed;
+}
+
+/** Resolve user-owned GitHub credential metadata from explicit credentialId, githubUserId, or legacy label. */
+async function resolveOwnerCredentialPin(
+  userId: string,
+  opts: { githubCredentialId?: string | null; githubUserId?: string | null; githubLabel?: string | null },
+): Promise<{
+  githubLabel: string | null;
+  githubUserId: string | null;
+  githubCredentialId: string | null;
+}> {
+  const hasExplicitCred = typeof opts.githubCredentialId === 'string' && opts.githubCredentialId.trim().length > 0;
+  const cleanUid = parseOptionalNumericGitHubId(opts.githubUserId, 'githubUserId');
+  const hasExplicitUid = cleanUid !== null;
+  const hasExplicitLabel = typeof opts.githubLabel === 'string' && opts.githubLabel.trim().length > 0;
+
+  if (typeof (prisma as any)?.gitHubOAuthToken?.findMany === 'function') {
+    const rows: any[] = await (prisma as any).gitHubOAuthToken
+      .findMany({
+        where: { userId },
+        select: { id: true, label: true, githubUserId: true, status: true },
+        orderBy: { createdAt: 'asc' },
+      })
+      .catch(() => []);
+    const active = rows.filter((r) => r.status !== 'invalid');
+
+    if (hasExplicitCred) {
+      const hit = active.find((r) => r.id === opts.githubCredentialId!.trim());
+      if (!hit) {
+        throw Object.assign(new Error('Selected GitHub connection was not found for your account'), { status: 400 });
+      }
+      if (cleanUid && hit.githubUserId && String(hit.githubUserId) !== cleanUid) {
+        throw Object.assign(new Error('Selected GitHub connection does not match the specified GitHub user ID'), { status: 400 });
+      }
+      return {
+        githubCredentialId: hit.id,
+        githubUserId: hit.githubUserId ?? cleanUid,
+        githubLabel: hit.label,
+      };
+    }
+    if (hasExplicitUid) {
+      const hit = active.find((r) => r.githubUserId === cleanUid);
+      if (!hit) {
+        throw Object.assign(new Error('Selected GitHub account was not found for your account'), { status: 400 });
+      }
+      return { githubCredentialId: hit.id, githubUserId: hit.githubUserId, githubLabel: hit.label };
+    }
+    if (hasExplicitLabel) {
+      const hit = active.find((r) => r.label === opts.githubLabel!.trim());
+      if (hit) {
+        return { githubCredentialId: hit.id, githubUserId: hit.githubUserId ?? null, githubLabel: hit.label };
+      }
+      return { githubCredentialId: null, githubUserId: null, githubLabel: opts.githubLabel!.trim() };
+    }
+    if (active.length === 1) {
+      return {
+        githubCredentialId: active[0].id,
+        githubUserId: active[0].githubUserId ?? null,
+        githubLabel: active[0].label,
+      };
+    }
+  }
+  return {
+    githubCredentialId: hasExplicitCred ? opts.githubCredentialId!.trim() : null,
+    githubUserId: cleanUid,
+    githubLabel: hasExplicitLabel ? opts.githubLabel!.trim() : null,
   };
 }
 
@@ -95,9 +238,18 @@ export async function getWorkspace(projectId: string): Promise<WorkspaceInfo | n
 export async function configureWorkspace(
   projectId: string,
   userId: string,
-  opts: { repoUrl?: string; provider?: 'github' | 'git' | 'local'; defaultBranch?: string; githubLabel?: string | null },
+  opts: {
+    repoUrl?: string;
+    provider?: 'github' | 'git' | 'local';
+    defaultBranch?: string;
+    githubLabel?: string | null;
+    githubUserId?: string | null;
+    githubCredentialId?: string | null;
+    githubRepoId?: string | null;
+    githubRepoOwnerId?: string | null;
+  },
 ): Promise<WorkspaceInfo> {
-  const p = await prisma.crossModelProject.findFirst({ where: { id: projectId, userId } });
+  const p: any = await prisma.crossModelProject.findFirst({ where: { id: projectId, userId } });
   // Ticket 23f453de: a bare "Project not found" for a project that exists is
   // the misleading-refusal class — an owner-facing re-pin stalled ~1h on it
   // because the message named neither the id it looked up nor any recovery.
@@ -125,6 +277,11 @@ export async function configureWorkspace(
     throw Object.assign(new Error('repoUrl is required for github/git workspaces'), { status: 400 });
   }
 
+  const hasAccountUpdate =
+    (typeof opts.githubCredentialId === 'string' && opts.githubCredentialId.trim().length > 0) ||
+    (typeof opts.githubUserId === 'string' && opts.githubUserId.trim().length > 0) ||
+    (typeof opts.githubLabel === 'string' && opts.githubLabel.trim().length > 0);
+
   // Framework surface (ticket 9471d338): the platform's own project IS its
   // repo — REPOINTING it would strip the identity every guard and the
   // Management tab resolve from. An idempotent same-target configure (the
@@ -133,20 +290,6 @@ export async function configureWorkspace(
   // re-points and must be allowed. Re-pinning other projects is unchanged.
   const { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage } = await import('../platform/framework-project');
   if (isFrameworkProjectRow(p, instanceOwnRepoSlugSoft())) {
-    // Review M2 on PR #24: `labelOnly` is a re-pin of an EXISTING workspace, so
-    // it only means anything on a row that HAS a provider. Without the
-    // `!!p.repoProvider` clause an empty `{}` call on a framework row whose
-    // repoProvider is null/absent set frameworkLabelOnly = true, passed this
-    // guard, then MISSED the downstream `if (p.repoProvider)` idempotent
-    // early-return (false for that row) and landed on the bottom write:
-    //   { repoProvider: 'local', repoUrl: null, defaultBranch, githubLabel: null }
-    // — nulling repoUrl. The schema has NO isFramework column
-    // (backend/prisma/schema.prisma), so identity resolves from repoUrl alone
-    // (framework-project.ts isFrameworkProjectRow): that write silently
-    // converted the platform surface into an ordinary user project and stood
-    // down every guard, the Management tab and the d3d2ac90 admin gates.
-    // With the clause, such a row falls to frameworkSameTarget = false and is
-    // refused like any other unconfigured-row configure.
     const frameworkLabelOnly = !!p.repoProvider
       && opts.repoUrl === undefined && opts.provider === undefined && opts.defaultBranch === undefined;
     const frameworkSameTarget = p.repoProvider === provider && (p.repoUrl ?? null) === repoUrl;
@@ -157,41 +300,60 @@ export async function configureWorkspace(
 
   if (p.repoProvider) {
     // Idempotent re-configure with the same target is fine; changing it is not.
-    // A label-ONLY call (no repoUrl / provider / defaultBranch) always names
-    // the same target — it exists to re-pin the GitHub account label, and must
-    // not die on the provider derivation ('local' default → false 409 against
-    // a 'github' project).
-    const labelOnly = opts.repoUrl === undefined && opts.provider === undefined && opts.defaultBranch === undefined;
-    if (labelOnly || (p.repoProvider === provider && (p.repoUrl ?? null) === repoUrl)) {
-      // FO f121-hook (2026-10-12): a same-target re-configure carrying a
-      // githubLabel must WRITE it. After a connector disconnect+reconnect
-      // re-creates the token rows under NEW labels, re-pinning the project's
-      // label is the only lane-side remedy for the label-pinned push outage
-      // (getValidToken(userId, project.githubLabel) hard-misses → every
-      // push/PR/merge refused fleet-wide with no log line). The bare
-      // early-return SWALLOWED exactly that call — the crossmodel
-      // supervisor's 08:38Z re-pin reported "provisioned" while the row kept
-      // the dead label and git_push kept refusing. Only a real string writes:
-      // BOTH call sites (the HTTP controller and the configure_workspace
-      // tool) coerce an absent field to null, and an idempotent re-call must
-      // never CLEAR the stored label.
-      if (typeof opts.githubLabel === 'string' && opts.githubLabel !== (p.githubLabel ?? null)) {
-        await prisma.crossModelProject.update({ where: { id: projectId }, data: { githubLabel: opts.githubLabel } });
-        logger.info(`project workspace: githubLabel re-pinned to "${opts.githubLabel}" for ${projectId}`);
+    // An account-only call (no repoUrl / provider / defaultBranch) re-binds the
+    // GitHub identity/credential cleanly without false 409 against a 'github' project.
+    const accountOnly = opts.repoUrl === undefined && opts.provider === undefined && opts.defaultBranch === undefined;
+    if (accountOnly || (p.repoProvider === provider && (p.repoUrl ?? null) === repoUrl)) {
+      const hasNewCred = typeof opts.githubCredentialId === 'string' && opts.githubCredentialId.trim().length > 0 && opts.githubCredentialId.trim() !== (p.githubCredentialId ?? null);
+      const hasNewUid = typeof opts.githubUserId === 'string' && opts.githubUserId.trim().length > 0 && opts.githubUserId.trim() !== (p.githubUserId ?? null);
+      const hasNewLabel = typeof opts.githubLabel === 'string' && opts.githubLabel.trim().length > 0 && opts.githubLabel !== (p.githubLabel ?? null);
+      const hasNewRepoId = typeof opts.githubRepoId === 'string' && opts.githubRepoId.trim().length > 0 && opts.githubRepoId.trim() !== (p.githubRepoId ?? null);
+      if (hasAccountUpdate && (hasNewCred || hasNewUid || hasNewLabel || hasNewRepoId)) {
+        const pin = await resolveOwnerCredentialPin(userId, opts);
+        const cleanRepoId = parseOptionalNumericGitHubId(opts.githubRepoId, 'githubRepoId');
+        const cleanRepoOwnerId = parseOptionalNumericGitHubId(opts.githubRepoOwnerId, 'githubRepoOwnerId');
+        const updateData: Record<string, unknown> = {
+          githubLabel: pin.githubLabel,
+        };
+        if (pin.githubUserId !== null || typeof opts.githubUserId === 'string' || typeof opts.githubCredentialId === 'string') {
+          updateData.githubUserId = pin.githubUserId;
+          updateData.githubCredentialId = pin.githubCredentialId;
+        }
+        if (cleanRepoId) {
+          updateData.githubRepoId = cleanRepoId;
+        }
+        if (cleanRepoOwnerId) {
+          updateData.githubRepoOwnerId = cleanRepoOwnerId;
+        }
+        await prisma.crossModelProject.update({ where: { id: projectId }, data: updateData as any });
+        logger.info(`project workspace: GitHub account re-bound (label="${pin.githubLabel}", uid="${pin.githubUserId ?? 'legacy'}", cred="${pin.githubCredentialId ?? 'none'}") for ${projectId}`);
         await warnIfPinnedLabelMissing(userId, projectId);
       }
       return (await getWorkspace(projectId))!;
     }
     throw Object.assign(new Error(`Workspace already configured (${p.repoProvider})`), { status: 409 });
   }
+
+  const pin = provider === 'github'
+    ? await resolveOwnerCredentialPin(userId, opts)
+    : { githubLabel: opts.githubLabel ?? null, githubUserId: null, githubCredentialId: null };
+
+  const cleanRepoId = provider === 'github' ? parseOptionalNumericGitHubId(opts.githubRepoId, 'githubRepoId') : null;
+  const cleanRepoOwnerId = provider === 'github' ? parseOptionalNumericGitHubId(opts.githubRepoOwnerId, 'githubRepoOwnerId') : null;
+  const createData: Record<string, unknown> = {
+    repoProvider: provider,
+    repoUrl,
+    defaultBranch: opts.defaultBranch || p.defaultBranch || 'main',
+    githubLabel: pin.githubLabel,
+  };
+  if (pin.githubUserId) createData.githubUserId = pin.githubUserId;
+  if (pin.githubCredentialId) createData.githubCredentialId = pin.githubCredentialId;
+  if (cleanRepoId) createData.githubRepoId = cleanRepoId;
+  if (cleanRepoOwnerId) createData.githubRepoOwnerId = cleanRepoOwnerId;
+
   await prisma.crossModelProject.update({
     where: { id: projectId },
-    data: {
-      repoProvider: provider,
-      repoUrl,
-      defaultBranch: opts.defaultBranch || p.defaultBranch || 'main',
-      githubLabel: opts.githubLabel ?? null,
-    },
+    data: createData as any,
   });
   await warnIfPinnedLabelMissing(userId, projectId);
   return (await getWorkspace(projectId))!;

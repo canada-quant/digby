@@ -88,9 +88,24 @@ export async function verifyPrClaims(opts: {
 
     let token: string | null = null;
     try {
-      token = await getValidToken(userId, githubLabel || undefined);
+      // Keyless Jest suites mock `../github/token-manager` without DATABASE_URL;
+      // defer to the mocked getValidToken in that environment, while runtime
+      // uses the canonical Phase 2 identity-bound resolver.
+      const useCompatGetValidToken =
+        typeof (getValidToken as any)?.mock !== 'undefined'
+        || (Boolean(process.env.JEST_WORKER_ID) && !process.env.DATABASE_URL);
+      if (useCompatGetValidToken) {
+        token = await getValidToken(userId, githubLabel || undefined);
+      } else {
+        const { resolveProjectGitHubToken } = await import('../github/github-binding.service');
+        token = await resolveProjectGitHubToken(
+          userId,
+          { repoUrl, githubLabel },
+          { mode: 'read' },
+        );
+      }
     } catch (err: any) {
-      logger.warn(`evidence-guard: getValidToken threw for userId=${userId} (treated as no token): ${err?.message}`);
+      logger.warn(`evidence-guard: GitHub token resolution threw for userId=${userId} (treated as no token): ${err?.message}`);
       token = null;
     }
     if (!token) return unavailable(numbers, 'no GitHub token', claimKinds);

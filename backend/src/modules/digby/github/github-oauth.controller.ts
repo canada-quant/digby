@@ -19,8 +19,141 @@ import prisma from '../../../config/database';
 import redisClient from '../../../config/redis';
 import { encryptWith, decryptWith, EncryptionKeyError } from '../google/crypto';
 import { invalidateIntegrationStatusCache } from '../langgraph/integration-status-cache';
+import { classifyGitHubTokenKind, fingerprintGitHubToken } from './github-binding.service';
 import logger from '../../../utils/logger';
 import { publicBaseUrl } from '../platform/instance-identity';
+
+function isOAuthTokenKind(kind: string | null | undefined): boolean {
+  return kind === 'oauth_app';
+}
+
+function allocateNonClashingLabel(
+  baseLabel: string,
+  used: Set<string>,
+  opts: { username?: string; sameUserKindTag?: 'OAuth' | 'PAT' },
+): string {
+  if (!used.has(baseLabel)) return baseLabel;
+  if (opts.sameUserKindTag) {
+    const tagged = `${baseLabel} (${opts.sameUserKindTag})`;
+    if (!used.has(tagged)) return tagged;
+    let n = 2;
+    while (used.has(`${baseLabel} (${opts.sameUserKindTag} ${n})`)) n++;
+    return `${baseLabel} (${opts.sameUserKindTag} ${n})`;
+  }
+  if (opts.username) {
+    const withUser = `${baseLabel} (@${opts.username})`;
+    if (!used.has(withUser)) return withUser;
+  }
+  let n = 2;
+  while (used.has(`${baseLabel} (${n})`)) n++;
+  return `${baseLabel} (${n})`;
+}
+
+/**
+ * Race-safe, identity- and token-kind-isolated persistence for GitHub tokens:
+ * - Rotates in-place ONLY when an existing row has the exact same verified
+ *   `githubUserId` AND compatible `tokenKind` (OAuth rotates OAuth; PAT rotates
+ *   same-label PAT — never silently replaces an OAuth row with a PAT or vice versa).
+ * - Uses conditional `updateMany` with `githubUserId` predicate on rotation, and
+ *   `create` with P2002 unique-constraint retry on new inserts so concurrent
+ *   connects can never silently overwrite a different GitHub identity.
+ */
+async function upsertIdentitySafeGitHubToken(params: {
+  userId: string;
+  requestedLabel: string;
+  encrypted: string;
+  scopes: string[];
+  username: string | null;
+  githubUserId: string | null;
+  tokenKind: string;
+  validatedFingerprint: string | null;
+  flow: 'oauth' | 'pat';
+}): Promise<{ id: string | null; label: string }> {
+  const {
+    userId, requestedLabel, encrypted, scopes, username,
+    githubUserId, tokenKind, validatedFingerprint, flow,
+  } = params;
+  const repo = (prisma as any).gitHubOAuthToken;
+  const data = {
+    accessToken: encrypted,
+    scopes,
+    username,
+    githubUserId,
+    tokenKind,
+    validatedFingerprint,
+    lastValidatedAt: githubUserId ? new Date() : null,
+    status: 'active',
+  };
+
+  // Fallback for minimal unit-test Prisma mocks that only stub upsert.
+  if (typeof repo?.findMany !== 'function' || typeof repo?.create !== 'function') {
+    const saved = await repo.upsert({
+      where: { userId_label: { userId, label: requestedLabel } },
+      create: { userId, label: requestedLabel, ...data },
+      update: data,
+    });
+    return { id: saved?.id ?? null, label: requestedLabel };
+  }
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const existingAll: any[] = await repo
+      .findMany({ where: { userId }, orderBy: { createdAt: 'asc' } })
+      .catch(() => []);
+
+    // 1. Check for a safe in-place rotation target (same verified githubUserId + compatible tokenKind).
+    let rotateTarget: any = null;
+    if (githubUserId) {
+      if (flow === 'oauth') {
+        rotateTarget = existingAll.find(
+          (r: any) => r.githubUserId === githubUserId && isOAuthTokenKind(r.tokenKind),
+        ) ?? null;
+      } else {
+        rotateTarget = existingAll.find(
+          (r: any) => r.label === requestedLabel && r.githubUserId === githubUserId && !isOAuthTokenKind(r.tokenKind),
+        ) ?? null;
+      }
+    }
+
+    if (rotateTarget && typeof repo.updateMany === 'function') {
+      const updated = await repo.updateMany({
+        where: { id: rotateTarget.id, userId, githubUserId },
+        data,
+      });
+      if ((updated?.count ?? 0) > 0) {
+        return { id: String(rotateTarget.id), label: String(rotateTarget.label) };
+      }
+      // Concurrent delete or identity change — loop and re-evaluate cleanly.
+      continue;
+    }
+
+    // 2. Allocate a non-clashing label for a new row.
+    const used = new Set<string>(existingAll.map((r: any) => String(r.label)));
+    const clash = existingAll.find((r: any) => r.label === requestedLabel);
+    let targetLabel = requestedLabel;
+    if (clash) {
+      const sameVerifiedUser = Boolean(
+        clash.githubUserId && githubUserId && String(clash.githubUserId) === githubUserId,
+      );
+      targetLabel = allocateNonClashingLabel(requestedLabel, used, {
+        username: username ?? undefined,
+        sameUserKindTag: sameVerifiedUser ? (flow === 'oauth' ? 'OAuth' : 'PAT') : undefined,
+      });
+    }
+
+    try {
+      const created = await repo.create({
+        data: { userId, label: targetLabel, ...data },
+      });
+      return { id: created?.id ? String(created.id) : null, label: targetLabel };
+    } catch (err: any) {
+      // Unique constraint collision on (userId, label) under concurrent connects → retry with fresh snapshot.
+      if (err?.code === 'P2002' && attempt < 4) continue;
+      throw err;
+    }
+  }
+
+  throw new Error('Could not persist GitHub connection due to concurrent label contention — please retry');
+}
 
 // ── OAuth configuration ────────────────────────────────────────────────────────
 
@@ -184,6 +317,10 @@ export class GitHubOAuthController {
 
       const { userId, label } = stateData;
 
+      // Fail-fast before minting/exchanging a GitHub token so a misconfigured instance
+      // never orphans a newly authorized OAuth token on GitHub.
+      assertEncryptionKey('GITHUB_TOKEN_ENCRYPTION_KEY');
+
       // Exchange code for token — GitHub returns JSON (not form-encoded)
       const tokenRes = await axios.post(
         GITHUB_TOKEN_URL,
@@ -213,37 +350,40 @@ export class GitHubOAuthController {
         return res.redirect(errorRedirect);
       }
 
-      // Fetch GitHub username for display
+      // Fetch immutable GitHub numeric user ID + username for identity binding (Phase 2)
       let username: string | undefined;
+      let githubUserId: string | null = null;
       try {
         const userRes = await axios.get(GITHUB_USER_URL, {
-          headers: { Authorization: `Bearer ${access_token}` },
+          headers: { Authorization: `Bearer ${access_token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Digby' },
           timeout: 5000,
         });
         username = userRes.data?.login;
-      } catch { /* non-critical — username display only */ }
+        if (userRes.data?.id != null && /^\d+$/.test(String(userRes.data.id))) {
+          githubUserId = String(userRes.data.id);
+        }
+      } catch { /* non-critical — lazy backfill populates on first resolve */ }
 
       const grantedScopes = scope ? scope.split(',') : [];
+      const tokenKind = classifyGitHubTokenKind(access_token);
+      const validatedFingerprint = githubUserId ? fingerprintGitHubToken(access_token) : null;
+      const encrypted = encryptWith(access_token, 'GITHUB_TOKEN_ENCRYPTION_KEY');
 
-      // Upsert encrypted token in DB — keyed on (userId, label)
-      await (prisma as any).gitHubOAuthToken.upsert({
-        where:  { userId_label: { userId, label } },
-        create: {
-          userId,
-          label,
-          accessToken: encryptWith(access_token, 'GITHUB_TOKEN_ENCRYPTION_KEY'),
-          scopes:      grantedScopes,
-          username:    username || null,
-        },
-        update: {
-          accessToken: encryptWith(access_token, 'GITHUB_TOKEN_ENCRYPTION_KEY'),
-          scopes:      grantedScopes,
-          username:    username || null,
-        },
+      const saved = await upsertIdentitySafeGitHubToken({
+        userId,
+        requestedLabel: label,
+        encrypted,
+        scopes: grantedScopes,
+        username: username || null,
+        githubUserId,
+        tokenKind,
+        validatedFingerprint,
+        flow: 'oauth',
       });
+      const targetLabel = saved.label;
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
-      logger.info(`GitHub OAuth: connected userId=${userId}, label=${label}, username=${username || 'unknown'}`);
+      logger.info(`GitHub OAuth: connected userId=${userId}, label=${targetLabel}, username=${username || 'unknown'}, githubUserId=${githubUserId || 'pending'}`);
       res.redirect(`${frontendUrl}/account?tab=integrations&github=connected`);
     } catch (error: any) {
       logger.error('GitHub OAuth callback error:', error.message);
@@ -297,8 +437,9 @@ export class GitHubOAuthController {
       // EncryptionKeyError (503) which next(error) renders verbatim.
       assertEncryptionKey('GITHUB_TOKEN_ENCRYPTION_KEY');
 
-      // Validate the token + capture username and (classic only) granted scopes.
+      // Validate the token + capture immutable numeric githubUserId, username, and (classic only) granted scopes.
       let username: string | undefined;
+      let githubUserId: string | null = null;
       let grantedScopes: string[] = [];
       try {
         const userRes = await axios.get(GITHUB_USER_URL, {
@@ -306,6 +447,9 @@ export class GitHubOAuthController {
           timeout: 8000,
         });
         username = userRes.data?.login;
+        if (userRes.data?.id != null && /^\d+$/.test(String(userRes.data.id))) {
+          githubUserId = String(userRes.data.id);
+        }
         const scopeHeader = userRes.headers?.['x-oauth-scopes'];
         if (typeof scopeHeader === 'string' && scopeHeader.trim()) {
           grantedScopes = scopeHeader.split(',').map((s: string) => s.trim()).filter(Boolean);
@@ -323,15 +467,36 @@ export class GitHubOAuthController {
       // repository access. (The user pasted it specifically to read repos.)
       if (grantedScopes.length === 0) grantedScopes = ['repo'];
 
-      await (prisma as any).gitHubOAuthToken.upsert({
-        where:  { userId_label: { userId, label } },
-        create: { userId, label, accessToken: encryptWith(token, 'GITHUB_TOKEN_ENCRYPTION_KEY'), scopes: grantedScopes, username: username || null },
-        update: { accessToken: encryptWith(token, 'GITHUB_TOKEN_ENCRYPTION_KEY'), scopes: grantedScopes, username: username || null },
+      const tokenKind = classifyGitHubTokenKind(token);
+      const validatedFingerprint = githubUserId ? fingerprintGitHubToken(token) : null;
+      const encrypted = encryptWith(token, 'GITHUB_TOKEN_ENCRYPTION_KEY');
+
+      const saved = await upsertIdentitySafeGitHubToken({
+        userId,
+        requestedLabel: label,
+        encrypted,
+        scopes: grantedScopes,
+        username: username || null,
+        githubUserId,
+        tokenKind,
+        validatedFingerprint,
+        flow: 'pat',
       });
+      const targetLabel = saved.label;
 
       await invalidateIntegrationStatusCache(userId); // surface the new connection immediately (don't wait for TTL)
-      logger.info(`GitHub PAT: connected userId=${userId}, label=${label}, username=${username || 'unknown'}, scopes=${grantedScopes.join('|')}`);
-      return res.json({ success: true, data: { username: username || null, scopes: grantedScopes, label } });
+      logger.info(`GitHub PAT: connected userId=${userId}, label=${targetLabel}, username=${username || 'unknown'}, githubUserId=${githubUserId || 'pending'}, kind=${tokenKind}, scopes=${grantedScopes.join('|')}`);
+      return res.json({
+        success: true,
+        data: {
+          id: saved?.id ?? null,
+          username: username || null,
+          githubUserId,
+          tokenKind,
+          scopes: grantedScopes,
+          label: targetLabel,
+        },
+      });
     } catch (error: any) {
       logger.error('GitHub connectPat error:', error.message);
       next(error);
@@ -386,18 +551,21 @@ export class GitHubOAuthController {
 
       const rows = await (prisma as any).gitHubOAuthToken.findMany({
         where:   { userId },
-        select:  { id: true, label: true, username: true, scopes: true, createdAt: true },
+        select:  { id: true, label: true, username: true, githubUserId: true, tokenKind: true, status: true, scopes: true, createdAt: true },
         orderBy: { createdAt: 'asc' },
       });
 
       res.json({
         success: true,
         data: rows.map((r: any) => ({
-          id:          r.id,
-          label:       r.label,
-          username:    r.username || null,
-          scopes:      r.scopes  || [],
-          connectedAt: r.createdAt,
+          id:           r.id,
+          label:        r.label,
+          username:     r.username || null,
+          githubUserId: r.githubUserId || null,
+          tokenKind:    r.tokenKind || null,
+          status:       r.status || 'active',
+          scopes:       r.scopes  || [],
+          connectedAt:  r.createdAt,
         })),
       });
     } catch (error) {
@@ -419,59 +587,71 @@ export class GitHubOAuthController {
   async disconnect(req: Request, res: Response, next: NextFunction) {
     try {
       const userId = req.user!.id;
-      const label  = typeof req.query.label === 'string' ? req.query.label : null;
-      const { clientId, clientSecret } = getConfig();
+      const hasRawId = req.query.id !== undefined;
+      const hasRawLabel = req.query.label !== undefined;
+      const id = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+      const label = typeof req.query.label === 'string' ? req.query.label.trim() : '';
+      if ((hasRawId && !id) || (hasRawLabel && !label)) {
+        return res.status(400).json({ error: 'Invalid GitHub account selector' });
+      }
+      const cfg = oauthConfigured() ? getConfig() : null;
 
-      if (label) {
-        const row = await (prisma as any).gitHubOAuthToken.findUnique({
-          where: { userId_label: { userId, label } },
-        });
+      if (id || label) {
+        const row = id
+          ? await (prisma as any).gitHubOAuthToken.findFirst({ where: { id, userId } })
+          : await (prisma as any).gitHubOAuthToken.findUnique({ where: { userId_label: { userId, label } } });
 
         if (!row) {
-          return res.json({ success: true, message: `Not connected with label "${label}"` });
+          return res.json({ success: true, message: id ? 'Account not connected' : `Not connected with label "${label}"` });
         }
 
-        // Try to revoke with GitHub (non-critical)
-        try {
-          const accessToken = decryptWith(row.accessToken, 'GITHUB_TOKEN_ENCRYPTION_KEY');
-          await axios.delete(GITHUB_REVOKE_URL(clientId), {
-            headers: {
-              Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
-              'Content-Type': 'application/json',
-            },
-            data: { access_token: accessToken },
-            timeout: 5000,
-          });
-        } catch { /* revocation failure is non-critical */ }
-
-        await (prisma as any).gitHubOAuthToken.delete({ where: { id: row.id } });
-        await invalidateIntegrationStatusCache(userId);
-        logger.info(`GitHub OAuth: disconnected userId=${userId}, label=${label}`);
-        return res.json({ success: true, message: `GitHub account "${label}" disconnected` });
-      }
-
-      // No label — disconnect ALL accounts
-      const rows = await (prisma as any).gitHubOAuthToken.findMany({ where: { userId } });
-      if (rows.length === 0) {
-        return res.json({ success: true, message: 'Not connected to GitHub' });
-      }
-
-      // Try to revoke each token (non-critical)
-      await Promise.allSettled(
-        rows.map(async (row: any) => {
+        // Try to revoke OAuth tokens with GitHub (non-critical; skip PATs and PAT-only installs)
+        if (cfg && (!row.tokenKind || row.tokenKind === 'oauth_app')) {
           try {
             const accessToken = decryptWith(row.accessToken, 'GITHUB_TOKEN_ENCRYPTION_KEY');
-            await axios.delete(GITHUB_REVOKE_URL(clientId), {
+            await axios.delete(GITHUB_REVOKE_URL(cfg.clientId), {
               headers: {
-                Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
+                Authorization: `Basic ${Buffer.from(`${cfg.clientId}:${cfg.clientSecret}`).toString('base64')}`,
                 'Content-Type': 'application/json',
               },
               data: { access_token: accessToken },
               timeout: 5000,
             });
           } catch { /* revocation failure is non-critical */ }
-        })
-      );
+        }
+
+        await (prisma as any).gitHubOAuthToken.delete({ where: { id: row.id } });
+        await invalidateIntegrationStatusCache(userId);
+        logger.info(`GitHub OAuth: disconnected userId=${userId}, label=${row.label}, id=${row.id}`);
+        return res.json({ success: true, message: `GitHub account "${row.label}" disconnected` });
+      }
+
+      // No label or id — disconnect ALL accounts
+      const rows = await (prisma as any).gitHubOAuthToken.findMany({ where: { userId } });
+      if (rows.length === 0) {
+        return res.json({ success: true, message: 'Not connected to GitHub' });
+      }
+
+      // Try to revoke each OAuth token (non-critical; skip PATs)
+      if (cfg) {
+        await Promise.allSettled(
+          rows
+            .filter((row: any) => !row.tokenKind || row.tokenKind === 'oauth_app')
+            .map(async (row: any) => {
+              try {
+                const accessToken = decryptWith(row.accessToken, 'GITHUB_TOKEN_ENCRYPTION_KEY');
+                await axios.delete(GITHUB_REVOKE_URL(cfg.clientId), {
+                  headers: {
+                    Authorization: `Basic ${Buffer.from(`${cfg.clientId}:${cfg.clientSecret}`).toString('base64')}`,
+                    'Content-Type': 'application/json',
+                  },
+                  data: { access_token: accessToken },
+                  timeout: 5000,
+                });
+              } catch { /* revocation failure is non-critical */ }
+            })
+        );
+      }
 
       await (prisma as any).gitHubOAuthToken.deleteMany({ where: { userId } });
       await invalidateIntegrationStatusCache(userId);

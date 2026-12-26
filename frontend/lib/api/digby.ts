@@ -988,12 +988,44 @@ export const projectsApi = {
     return response.data;
   },
 
-  // ── One-Digby workspace (Phase 1) ───────────────────────────────────────────
-  getWorkspace: async (id: string): Promise<{ provider: string | null; repoUrl: string | null; defaultBranch: string; provisioned: boolean; workspaceAt: string | null; knowledgeBranch: string | null } | null> => {
+  // ── One-Digby workspace (Phase 1 + Phase 2 immutable GitHub identity binding) ─
+  getWorkspace: async (id: string): Promise<{
+    provider: string | null;
+    repoUrl: string | null;
+    defaultBranch: string;
+    provisioned: boolean;
+    workspaceAt: string | null;
+    knowledgeBranch: string | null;
+    githubLabel?: string | null;
+    githubUserId?: string | null;
+    githubCredentialId?: string | null;
+    githubRepoId?: string | null;
+    githubRepoOwnerId?: string | null;
+    githubAccount?: {
+      id: string;
+      label: string;
+      username: string | null;
+      githubUserId: string | null;
+      tokenKind: string | null;
+    } | null;
+    githubAccountDisconnected?: boolean;
+  } | null> => {
     const response = await apiClient.get(`/digby/projects/${id}/workspace`);
     return response.data?.data ?? null;
   },
-  configureWorkspace: async (id: string, data: { repoUrl?: string; provider?: 'github' | 'git' | 'local'; defaultBranch?: string; githubLabel?: string | null } = {}) => {
+  configureWorkspace: async (
+    id: string,
+    data: {
+      repoUrl?: string;
+      provider?: 'github' | 'git' | 'local';
+      defaultBranch?: string;
+      githubLabel?: string | null;
+      githubUserId?: string | null;
+      githubCredentialId?: string | null;
+      githubRepoId?: string | null;
+      githubRepoOwnerId?: string | null;
+    } = {},
+  ) => {
     const response = await apiClient.post(`/digby/projects/${id}/workspace`, data);
     return response.data?.data;
   },

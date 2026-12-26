@@ -773,7 +773,7 @@ export async function getProjectWorkspace(req: Request, res: Response) {
     // is an admin-only internal — no framework metadata in a user response.
     if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res);
     const { getWorkspace } = await import('./coding/project-workspace.service');
-    const ws = await getWorkspace(id);
+    const ws = await getWorkspace(id, { includeAccount: true });
     res.json({ success: true, data: ws });
   } catch (err: any) {
     logger.error('getProjectWorkspace error:', err);
@@ -786,24 +786,13 @@ export async function configureProjectWorkspace(req: Request, res: Response) {
   try {
     const userId = req.user!.id;
     const { id } = req.params;
-    const { repoUrl, provider, defaultBranch, githubLabel } = req.body || {};
+    const {
+      repoUrl, provider, defaultBranch, githubLabel,
+      githubUserId, githubCredentialId, githubRepoId, githubRepoOwnerId,
+    } = req.body || {};
     if (typeof provider === 'string' && provider.trim().toLowerCase() === 'blank') {
       return res.status(400).json({ error: "Blank workspaces are retired — use 'local' for a managed workspace." });
     }
-    // TICKET d3d2ac90 + review M1 on PR #24: the framework workspace (repo URL,
-    // branch, mirror path) is an admin-only INTERNAL, and its SIBLINGS gate the
-    // row — getProjectWorkspace above and syncProjectWorkspace below both do
-    // `if (refuseFrameworkRow(req, project)) return sendFrameworkRefusal(res)`.
-    // This handler did not. That omission was inert only while
-    // configureWorkspace refused EVERY framework call: the moment that guard
-    // learned to allow an idempotent same-target re-configure (the Management
-    // tab's "Provision workspace"), a non-admin OWNER of the framework row
-    // could reach configureWorkspace + ensureProvisioned — a network
-    // clone/fetch with the caller's GitHub token plus a disk write under
-    // repos/<id>.git — with no admin answer anywhere on the path.
-    // Same pair, same ORDER as the siblings, and BEFORE any service or token
-    // work. A non-owner keeps the exact 404 the service's owner-scoped
-    // findFirst produced (the row query below is the same shape).
     const project = await prisma.crossModelProject.findFirst({
       where: { id, userId },
       select: { id: true, repoUrl: true },
@@ -816,12 +805,25 @@ export async function configureProjectWorkspace(req: Request, res: Response) {
       provider: ['github', 'git', 'local'].includes(provider) ? provider : undefined,
       defaultBranch: typeof defaultBranch === 'string' && defaultBranch ? defaultBranch : undefined,
       githubLabel: typeof githubLabel === 'string' ? githubLabel : null,
+      githubUserId: typeof githubUserId === 'string' ? githubUserId : undefined,
+      githubCredentialId: typeof githubCredentialId === 'string' ? githubCredentialId : undefined,
+      githubRepoId: typeof githubRepoId === 'string' ? githubRepoId : undefined,
+      githubRepoOwnerId: typeof githubRepoOwnerId === 'string' ? githubRepoOwnerId : undefined,
     });
-    void ws;
-    // Provision immediately so the first knowledge commit / coding chat is instant.
-    const { getValidToken } = await import('./github/token-manager');
-    await svc.ensureProvisioned(id, () => getValidToken(userId, (req.body?.githubLabel as string) || undefined));
-    res.json({ success: true, data: await svc.getWorkspace(id) });
+    // Provision immediately using the immutable identity-pinned resolver.
+    const { resolveProjectGitHubToken } = await import('./github/github-binding.service');
+    await svc.ensureProvisioned(id, () =>
+      resolveProjectGitHubToken(userId, {
+        id,
+        repoUrl: ws.repoUrl,
+        githubLabel: ws.githubLabel ?? (typeof githubLabel === 'string' ? githubLabel : null),
+        githubUserId: ws.githubUserId ?? null,
+        githubCredentialId: ws.githubCredentialId ?? null,
+        githubRepoId: ws.githubRepoId ?? null,
+        githubRepoOwnerId: ws.githubRepoOwnerId ?? null,
+      }, { mode: 'read' }),
+    );
+    res.json({ success: true, data: await svc.getWorkspace(id, { includeAccount: true }) });
   } catch (err: any) {
     const status = err.status || 500;
     if (status >= 500) logger.error('configureProjectWorkspace error:', err);

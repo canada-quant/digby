@@ -252,7 +252,7 @@ const FilesPane = dynamic(() => import('./components/FilesPane'));
 const ConnectedInstancesSection = dynamic(() => import('./components/ConnectedInstancesSection').then((m) => m.ConnectedInstancesSection));
 const ArchivedSection = dynamic(() => import('./components/ArchivedSection').then((m) => m.ArchivedSection));
 const SessionSettingsSection = dynamic(() => import('./components/SessionSettingsSection'));
-const ImportProjectDialog = dynamic(() => import('./components/ImportProjectDialog'));
+const GitHubRepoSourcePicker = dynamic(() => import('./components/GitHubRepoSourcePicker'));
 const AutonomyDialog = dynamic(() => import('./components/AutonomyDialog'));
 const DeepSearchDialog = dynamic(() => import('./components/DeepSearchDialog'));
 const HomeActionFeed = dynamic(() => import('./components/HomeActionFeed'));
@@ -1100,9 +1100,6 @@ export default function DigbyPage() {
   }, []);
   const [chatsSectionCollapsed, setChatsSectionCollapsed] = useState(false);
   const [showNewProjectDialog, setShowNewProjectDialog] = useState(false);
-  // Audit 2026-07-16: the coding-project ImportDialog was lost with the code
-  // page — restored as a component, opened from the New Folder dialog.
-  const [showImportProjectDialog, setShowImportProjectDialog] = useState(false);
   // Deep search across all chats + messages (ticket 4fd1de3c) — command-palette
   // dialog opened from the sidebar search button or ⌘K / Ctrl+K.
   const [deepSearchOpen, setDeepSearchOpen] = useState(false);
@@ -1112,6 +1109,21 @@ export default function DigbyPage() {
   const [autonomyChatId, setAutonomyChatId] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState('');
   const [newProjectParentId, setNewProjectParentId] = useState<string | ''>('');
+  const [newProjectRepos, setNewProjectRepos] = useState<string[]>([]);
+  const [newProjectRepoInput, setNewProjectRepoInput] = useState('');
+  const [newProjectWsTab, setNewProjectWsTab] = useState<'context' | 'primary'>('context');
+  const [newProjectWsUrlInput, setNewProjectWsUrlInput] = useState('');
+  const [newProjectPrimaryWs, setNewProjectPrimaryWs] = useState<{
+    provider: 'github' | 'git' | 'local';
+    repoUrl?: string;
+    label: string;
+    defaultBranch?: string;
+    githubLabel?: string | null;
+    githubCredentialId?: string | null;
+    githubUserId?: string | null;
+    githubRepoId?: string | null;
+    githubRepoOwnerId?: string | null;
+  } | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
 
   // ── Current project context ───────────────────────────────────────────────
@@ -3089,8 +3101,28 @@ export default function DigbyPage() {
         color: 'violet',
         parentId,
       });
+      if (newProjectPrimaryWs) {
+        await projectsApi.configureWorkspace(project.id, {
+          provider: newProjectPrimaryWs.provider,
+          ...(newProjectPrimaryWs.repoUrl ? { repoUrl: newProjectPrimaryWs.repoUrl } : {}),
+          ...(newProjectPrimaryWs.defaultBranch ? { defaultBranch: newProjectPrimaryWs.defaultBranch } : {}),
+          ...(newProjectPrimaryWs.githubLabel ? { githubLabel: newProjectPrimaryWs.githubLabel } : {}),
+          ...(newProjectPrimaryWs.githubCredentialId ? { githubCredentialId: newProjectPrimaryWs.githubCredentialId } : {}),
+          ...(newProjectPrimaryWs.githubUserId ? { githubUserId: newProjectPrimaryWs.githubUserId } : {}),
+          ...(newProjectPrimaryWs.githubRepoId ? { githubRepoId: newProjectPrimaryWs.githubRepoId } : {}),
+          ...(newProjectPrimaryWs.githubRepoOwnerId ? { githubRepoOwnerId: newProjectPrimaryWs.githubRepoOwnerId } : {}),
+        }).catch((wsErr: any) => {
+          toast.error(wsErr?.response?.data?.error || tNav('createFolderFailed'));
+        });
+      }
       setOwnedProjects(prev => [
-        { ...project, chatCount: project.chatCount ?? 0, documentCount: project.documentCount ?? 0, parentId: project.parentId ?? parentId },
+        {
+          ...project,
+          ...(newProjectPrimaryWs ? { repoProvider: newProjectPrimaryWs.provider, repoUrl: newProjectPrimaryWs.repoUrl ?? null } : {}),
+          chatCount: project.chatCount ?? 0,
+          documentCount: project.documentCount ?? 0,
+          parentId: project.parentId ?? parentId,
+        },
         ...prev,
       ]);
       // Expand the parent chain so the new folder is visible in the tree.
@@ -3101,13 +3133,18 @@ export default function DigbyPage() {
       setShowNewProjectDialog(false);
       setNewProjectName('');
       setNewProjectParentId('');
+      setNewProjectRepos([]);
+      setNewProjectRepoInput('');
+      setNewProjectPrimaryWs(null);
+      setNewProjectWsUrlInput('');
+      setNewProjectWsTab('context');
       toast.success(tNav('folderCreated', { name: project.name }));
     } catch (err: any) {
       toast.error(err?.response?.data?.error || tNav('createFolderFailed'));
     } finally {
       setCreatingProject(false);
     }
-  }, [newProjectName, newProjectParentId, getFolderPath, tNav]);
+  }, [newProjectName, newProjectParentId, newProjectRepos, newProjectRepoInput, newProjectPrimaryWs, getFolderPath, tNav]);
 
   const toggleProject = useCallback((projectId: string) => {
     setExpandedProjects(prev => {
@@ -5775,6 +5812,91 @@ export default function DigbyPage() {
                 </select>
               </div>
             )}
+            {/* Unified optional git workspace disclosure (Phase 2 consolidation) */}
+            <details className="rounded-lg border bg-card/40">
+              <summary className="px-3 py-2 text-xs font-medium cursor-pointer select-none">
+                {tNav('linkReposOptional')}
+              </summary>
+              <div className="px-3 pb-3 pt-2 space-y-2.5 border-t">
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-muted-foreground">{tNav('workspacePrimaryHint')}</p>
+                  {newProjectPrimaryWs && (
+                    <div className="flex items-center gap-1.5 rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs">
+                      <span className="font-mono truncate flex-1">{newProjectPrimaryWs.label}</span>
+                      <button
+                        type="button"
+                        aria-label={tNav('workspaceClearSelection')}
+                        onClick={() => setNewProjectPrimaryWs(null)}
+                        className="text-muted-foreground hover:text-destructive flex-shrink-0"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <GitHubRepoSourcePicker
+                    selectedUrl={newProjectPrimaryWs?.repoUrl ?? null}
+                    disabled={creatingProject}
+                    onSelect={(sel) => {
+                      setNewProjectPrimaryWs({
+                        provider: 'github',
+                        repoUrl: sel.repoUrl,
+                        label: sel.githubUsername ? `${sel.fullName} (@${sel.githubUsername})` : sel.fullName,
+                        defaultBranch: sel.defaultBranch,
+                        githubLabel: sel.githubLabel,
+                        githubCredentialId: sel.githubCredentialId,
+                        githubUserId: sel.githubUserId,
+                        githubRepoId: sel.githubRepoId,
+                        githubRepoOwnerId: sel.githubRepoOwnerId,
+                      });
+                      if (!newProjectName.trim()) setNewProjectName(sel.name);
+                    }}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={newProjectWsUrlInput}
+                      onChange={(e) => setNewProjectWsUrlInput(e.target.value)}
+                      placeholder={tNav('workspaceUrlPlaceholder')}
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-8 px-2.5 text-xs flex-shrink-0"
+                      disabled={!newProjectWsUrlInput.trim()}
+                      onClick={() => {
+                        const url = newProjectWsUrlInput.trim();
+                        if (!url) return;
+                        const derived = url.replace(/\.git$/i, '').split('/').filter(Boolean).pop() || 'project';
+                        setNewProjectPrimaryWs({
+                          provider: /github\.com/i.test(url) ? 'github' : 'git',
+                          repoUrl: url,
+                          label: url,
+                        });
+                        if (!newProjectName.trim()) setNewProjectName(derived);
+                        setNewProjectWsUrlInput('');
+                      }}
+                    >
+                      {tNav('workspaceUseUrl')}
+                    </Button>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="w-full h-7 text-[11px] text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      setNewProjectPrimaryWs({
+                        provider: 'local',
+                        label: tNav('workspaceLocalSelected'),
+                      });
+                    }}
+                  >
+                    {tNav('workspaceLocalOption')}
+                  </Button>
+                </div>
+              </div>
+            </details>
           </div>
           <div className="flex gap-2 pt-1">
             <Button
@@ -5793,26 +5915,9 @@ export default function DigbyPage() {
               {tCommon('create')}
             </Button>
           </div>
-          <button
-            onClick={() => { setShowNewProjectDialog(false); setShowImportProjectDialog(true); }}
-            className="w-full text-center text-[11px] text-muted-foreground hover:text-foreground transition-colors pt-1"
-          >
-            {tNav.rich('importCodeFolder', { codeFolder: <span className="text-ink-3 font-medium">{tNav('codeFolder')}</span> })}
-          </button>
         </DialogContent>
       </Dialog>
 
-      {showImportProjectDialog && (
-        <ImportProjectDialog
-          onClose={() => setShowImportProjectDialog(false)}
-          onImported={(p) => {
-            setShowImportProjectDialog(false);
-            toast.success(`Imported ${p.name}`);
-            setOwnedProjects(prev => [{ ...(p as any), chatCount: 0 }, ...prev]);
-            router.push(`/projects/${p.id}`);
-          }}
-        />
-      )}
 
       {/* ── Per-chat Autonomy editor (ticket ba733210) ── */}
       {autonomyChatId && (

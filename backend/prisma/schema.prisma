@@ -1304,11 +1304,15 @@ model CrossModelProject {
   shareToken   String?  @unique   // for public project share links
   // contextState removed — now stored in PostgresStore ([projectId, 'context'] namespace)
   // ── Workspace (One-Digby merge, 2026-07: every project can carry a git workspace) ──
-  repoUrl       String?   // https clone URL (github/git) — null for local/blank/plain
-  repoProvider  String?   // 'github' | 'git' | 'local' | 'blank'(legacy session-chained); null = plain project
-  defaultBranch String    @default("main")
-  githubLabel   String?   // which connected GitHub account's token to use
-  workspaceAt   DateTime? // when the workspace was first provisioned on disk; null = never
+  repoUrl            String?   // https clone URL (github/git) — null for local/blank/plain
+  repoProvider       String?   // 'github' | 'git' | 'local' | 'blank'(legacy session-chained); null = plain project
+  defaultBranch      String    @default("main")
+  githubLabel        String?   // display / legacy compatibility pin (dual-written on bind)
+  githubUserId       String?   // immutable GitHub numeric user ID pin (Phase 2 consolidation)
+  githubCredentialId String?   // preferred GitHubOAuthToken.id hint (distinguishes OAuth vs org PAT for same user)
+  githubRepoId       String?   // immutable GitHub numeric repository ID (defeats rename/repojacking)
+  githubRepoOwnerId  String?   // immutable GitHub numeric owner/org ID (detects silent transfers)
+  workspaceAt        DateTime? // when the workspace was first provisioned on disk; null = never
   // ── Folder tree (P0 platform unification): projects are folders; folders nest ──
   parentId String?
   depth    Int    @default(0)
@@ -2839,19 +2843,25 @@ model DriveWatch {
 /// Supports multi-account via label field (Personal, Work, etc.).
 /// No refresh token or expiresAt needed — GitHub App tokens do not expire.
 model GitHubOAuthToken {
-  id          String   @id @default(cuid())
-  userId      String
-  label       String   @default("Personal")  // "Personal", "Work", or custom
-  accessToken String   @db.Text              // AES-256-GCM encrypted
-  scopes      String[]
-  username    String?                        // GitHub username (for display)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id                   String    @id @default(cuid())
+  userId               String
+  label                String    @default("Personal")  // "Personal", "Work", or custom (display only on Phase 2 path)
+  accessToken          String    @db.Text              // AES-256-GCM encrypted
+  scopes               String[]
+  username             String?                         // GitHub login snapshot (display)
+  githubUserId         String?                         // immutable numeric GitHub user ID from GET /user
+  tokenKind            String?                         // 'oauth_app' | 'pat_classic' | 'pat_fine_grained' | 'unknown'
+  validatedFingerprint String?                         // HMAC-SHA256 of decrypted token at last identity verification
+  lastValidatedAt      DateTime?
+  status               String?                         // null(usable) | 'active' | 'invalid'
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, label])
   @@index([userId])
+  @@index([userId, githubUserId])
   @@map("github_oauth_tokens")
 }
 
