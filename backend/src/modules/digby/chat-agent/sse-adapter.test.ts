@@ -4,6 +4,7 @@
  */
 
 import { ChatAgentSSEAdapter, modelCardKey } from './sse-adapter';
+import { STATUS } from './status-voice';
 
 function collect() {
   const events: Array<{ type: string; data: any }> = [];
@@ -225,14 +226,14 @@ describe('ChatAgentSSEAdapter holdback (amendment C3)', () => {
 
   it('streams live once a segment crosses the holdback with no tool call', () => {
     const { events, adapter } = collect();
-    adapter.handle('text', { delta: LONG.slice(0, 200) });
-    expect(events.filter(e => e.type === 'chunk')).toHaveLength(0); // still buffered
-    adapter.handle('text', { delta: LONG.slice(200, 400) });        // crosses 300
+    adapter.handle('text', { delta: LONG.slice(0, 80) });
+    expect(events.filter(e => e.type === 'chunk')).toHaveLength(0); // still buffered (< 120)
+    adapter.handle('text', { delta: LONG.slice(80, 200) });         // crosses 120
     expect(events.filter(e => e.type === 'chunk').length).toBeGreaterThan(0);
     adapter.handle('text', { delta: 'more' });                      // now live (minus lookahead tail)
     adapter.finish();                                               // flushes the withheld tail
     const chunks = events.filter(e => e.type === 'chunk').map(e => e.data.content).join('');
-    expect(chunks).toBe(LONG.slice(0, 400) + 'more');
+    expect(chunks).toBe(LONG.slice(0, 200) + 'more');
   });
 
   it('flushes a short final answer that never crossed the holdback', () => {
@@ -662,5 +663,90 @@ describe('image passthrough (screenshots in the chat, 2026-09-23)', () => {
     const data = { mediaType: 'image/png', data: 'iVBORw0KGgo=', name: 'Final page · example.com', source: 'browser', pageUrl: 'https://example.com' };
     a.handle('image', data);
     expect(sent).toEqual([['image', data]]);
+  });
+
+  it('forwards structured ask_user questions[] and optionDetails[].recommended verbatim', () => {
+    const { events, adapter } = collect();
+    adapter.handle('ask_user', {
+      questionId: 'q-batch-1',
+      question: 'Pick a style and size',
+      options: ['Modern (Recommended)', 'Classic'],
+      optionDetails: [
+        { label: 'Modern (Recommended)', description: 'Clean editorial grid', recommended: true },
+        { label: 'Classic', description: 'Warm serif typography' },
+      ],
+      multiSelect: false,
+      questions: [
+        {
+          id: 'style',
+          header: 'Style',
+          question: 'Which visual style?',
+          labels: ['Modern (Recommended)', 'Classic'],
+          details: [
+            { label: 'Modern (Recommended)', description: 'Clean editorial grid', recommended: true },
+            { label: 'Classic', description: 'Warm serif typography' },
+          ],
+          multiSelect: false,
+          recommendedIndex: 0,
+        },
+      ],
+    });
+    const askEv = events.find((e) => e.type === 'ask-user');
+    expect(askEv?.data.optionDetails).toEqual([
+      { label: 'Modern (Recommended)', description: 'Clean editorial grid', recommended: true },
+      { label: 'Classic', description: 'Warm serif typography' },
+    ]);
+    expect(askEv?.data.questions).toEqual([
+      {
+        id: 'style',
+        header: 'Style',
+        question: 'Which visual style?',
+        labels: ['Modern (Recommended)', 'Classic'],
+        details: [
+          { label: 'Modern (Recommended)', description: 'Clean editorial grid', recommended: true },
+          { label: 'Classic', description: 'Warm serif typography' },
+        ],
+        multiSelect: false,
+        recommendedIndex: 0,
+      },
+    ]);
+  });
+
+  it('supersedeInterim emits interim-supersede and clears interim text while preserving collected sources', () => {
+    const { events, adapter } = collect();
+    adapter.handle('tool_result', { name: 'search_engine', result: 'https://example.test/ref' });
+    adapter.handle('text', { delta: LONG });
+    expect(adapter.answerText.length).toBeGreaterThan(0);
+
+    adapter.supersedeInterim('quick_escalated');
+    expect(events.some((e) => e.type === 'interim-supersede' && e.data.reason === 'quick_escalated')).toBe(true);
+    expect(adapter.answerText).toBe('');
+    expect(adapter.collectedSources).toEqual(['https://example.test/ref']);
+
+    adapter.handle('text', { delta: 'Verified escalated answer.' });
+    adapter.finish();
+    expect(adapter.answerText).toBe('Verified escalated answer.');
+  });
+
+  it('emits initial thinking beat unconditionally pre-tool (including after supersedeInterim) without clobbering post-tool afterResult', () => {
+    const { events, adapter } = collect();
+    adapter.handle('progress', { message: 'Checking your question…', stage: 'mystery' });
+    adapter.handle('reasoning', { delta: 'Planning the lookup...' });
+    adapter.handle('tool_call', { name: 'search_engine', args: { query: 'test' } });
+    adapter.handle('tool_result', { name: 'search_engine', result: 'ok' });
+    adapter.handle('reasoning', { delta: 'Analyzing the search results...' });
+    const progressMsgs = events.filter((e) => e.type === 'progress').map((e) => e.data.message);
+    expect(progressMsgs).toEqual([
+      'Checking your question…',
+      STATUS.thinking,
+      STATUS.tool.search('test'),
+      STATUS.tool.afterResult('search_engine'),
+    ]);
+
+    // After supersedeInterim, the escalated attempt gets a fresh pre-tool thinking beat too
+    adapter.supersedeInterim('quick_escalated');
+    adapter.handle('reasoning', { delta: 'Re-evaluating with full tools...' });
+    const afterEscalate = events.filter((e) => e.type === 'progress').map((e) => e.data.message);
+    expect(afterEscalate.slice(-2)).toEqual(['Looking closer…', STATUS.thinking]);
   });
 });

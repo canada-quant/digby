@@ -26,6 +26,7 @@
 
 import { randomUUID } from 'crypto';
 import { isFrameworkProjectRow, instanceOwnRepoSlugSoft, frameworkGuardMessage, type FrameworkGuardAction } from './framework-project';
+import { isAnySupervisorChat } from './supervision-scope';
 import { eligibleForOrdinaryProjectSurface, isUserSpaceProject } from './user-space-policy';
 // TICKET d3d2ac90: framework-row visibility is ADMIN-only — the folder tree
 // must not carry the framework row (or any of its fields) to a non-admin.
@@ -261,10 +262,71 @@ export type ListChatsFilters = {
  * Every returned row is annotated with `running` (a cheap in-memory registry
  * check), so a supervisor can see fleet state in ONE call.
  */
+/**
+ * Defensive stale 0-message orphan filter (10 min grace).
+ * Hides a 0-message plain chat ONLY when ALL of the following hold:
+ *   - messageCount === 0 (strictly numeric 0)
+ *   - NOT a coding session (no workspace state / ChatCodingState row)
+ *   - NOT a supervisor (Fleet or Project Supervisor)
+ *   - NOT scheduled (no ChatSchedule row, enabled or paused)
+ *   - NO active run (running !== true)
+ *   - STALE (updatedAt < now - 10 min)
+ *   - ZERO ChatFile uploads (batched query only when candidates exist)
+ */
+export const STALE_ORPHAN_CHAT_AGE_MS = 10 * 60 * 1000;
+
+export async function filterStaleOrphanChats<T extends Record<string, any>>(
+  rows: T[],
+  opts?: { nowMs?: number },
+): Promise<T[]> {
+  if (!Array.isArray(rows) || rows.length === 0) return rows;
+  const nowMs = opts?.nowMs ?? Date.now();
+  const candidates: T[] = [];
+  for (const c of rows) {
+    if (!c || typeof c !== 'object') continue;
+    if (typeof c.messageCount !== 'number' || c.messageCount > 0) continue;
+    if (c.running === true) continue;
+    if (isAnySupervisorChat(c)) continue;
+    if (c.hasWorkspaceState === true || (c.hasWorkspaceState === undefined && c.codeCapable === true)) continue;
+    if (c.hasActiveSchedule === true || (typeof c.scheduleCount === 'number' && c.scheduleCount > 0)) continue;
+    const updMs = c.updatedAt ? new Date(c.updatedAt).getTime() : Number.NaN;
+    if (!Number.isFinite(updMs) || (nowMs - updMs) < STALE_ORPHAN_CHAT_AGE_MS) continue;
+    if (typeof c.id === 'string' && c.id) candidates.push(c);
+  }
+  if (candidates.length === 0) return rows;
+
+  const ids = candidates.map((c) => String(c.id));
+  const protectedIds = new Set<string>();
+  try {
+    const [fileRows, schedRows, codingRows] = await Promise.all([
+      typeof (prisma as any)?.chatFile?.findMany === 'function'
+        ? (prisma as any).chatFile.findMany({ where: { chatId: { in: ids } }, select: { chatId: true } })
+        : Promise.resolve([]),
+      typeof (prisma as any)?.chatSchedule?.findMany === 'function'
+        ? (prisma as any).chatSchedule.findMany({ where: { chatId: { in: ids } }, select: { chatId: true } })
+        : Promise.resolve([]),
+      typeof (prisma as any)?.chatCodingState?.findMany === 'function'
+        ? (prisma as any).chatCodingState.findMany({ where: { id: { in: ids } }, select: { id: true } })
+        : Promise.resolve([]),
+    ]);
+    for (const r of (Array.isArray(fileRows) ? fileRows : [])) if (r?.chatId) protectedIds.add(String(r.chatId));
+    for (const r of (Array.isArray(schedRows) ? schedRows : [])) if (r?.chatId) protectedIds.add(String(r.chatId));
+    for (const r of (Array.isArray(codingRows) ? codingRows : [])) if (r?.id) protectedIds.add(String(r.id));
+  } catch (err: any) {
+    logger.warn(`listChats: stale-orphan check skipped (non-fatal): ${err?.message ?? err}`);
+    return rows;
+  }
+
+  const dropIds = new Set(ids.filter((id) => !protectedIds.has(id)));
+  if (dropIds.size === 0) return rows;
+  return rows.filter((c) => !dropIds.has(String(c?.id ?? '')));
+}
+
 export async function listChats(opts: { userId: string; page?: number; limit?: number } & ListChatsFilters) {
   const { userId } = opts;
   const page = Math.max(1, opts.page ?? 1);
   const limit = Math.min(200, Math.max(1, opts.limit ?? 20));
+  const hideOrphans = !opts.archived && !opts.archivedAny;
   const dbFilters = {
     ...(opts.q ? { q: opts.q } : {}),
     ...(opts.projectId ? { projectId: opts.projectId } : {}),
@@ -292,12 +354,23 @@ export async function listChats(opts: { userId: string; page?: number; limit?: n
 
   if (!derivedActive) {
     const result = await digbyService.listChats(userId, page, limit, dbFilters);
-    return { ...result, chats: await annotateRunning(result.chats as any[]) };
+    const annotated = await annotateRunning(result.chats as any[]);
+    const filtered = hideOrphans ? await filterStaleOrphanChats(annotated) : annotated;
+    const dropped = annotated.length - filtered.length;
+    const pagination = dropped > 0 && result.pagination
+      ? {
+          ...result.pagination,
+          total: Math.max(0, result.pagination.total - dropped),
+          pages: Math.ceil(Math.max(0, result.pagination.total - dropped) / limit),
+        }
+      : result.pagination;
+    return { ...result, chats: filtered, pagination };
   }
 
   const DERIVED_CAP = 1000;
   const all = await digbyService.listChats(userId, 1, DERIVED_CAP, dbFilters);
   let chats = await annotateRunning(all.chats as any[]);
+  if (hideOrphans) chats = await filterStaleOrphanChats(chats);
 
   if (opts.status) {
     const states: Array<{ id: string; status: string }> = await (prisma as any).chatCodingState

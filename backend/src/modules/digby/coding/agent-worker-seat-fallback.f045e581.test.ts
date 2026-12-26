@@ -244,7 +244,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   _store.clear();
   timeline.length = 0;
-  process.env.ZAI_API_KEY = 'test-zai-key'; // the built-in glm-5.3 is servable
+  process.env.DEEPSEEK_API_KEY = 'test-deepseek-key'; // primary built-in fallback (LEAD_BUILTIN_FALLBACK_ORDER)
+  process.env.ZAI_API_KEY = 'test-zai-key'; // secondary built-in fallback is also servable
   process.env.AGENT_TRANSIENT_BACKOFF_MS = '1,1,1'; // keep the backoff ladder fast
   delete process.env.LEAD_SEAT_FALLBACK_DISABLED; // the failover lane is ON (prod default)
   delete process.env.CODING_SEAT_FALLBACK_DISABLED;
@@ -253,6 +254,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete process.env.AGENT_TRANSIENT_BACKOFF_MS;
+  delete process.env.DEEPSEEK_API_KEY;
   delete process.env.ZAI_API_KEY;
   delete process.env.LEAD_SEAT_FALLBACK_DISABLED;
   delete process.env.CODING_SEAT_FALLBACK_DISABLED;
@@ -287,19 +289,19 @@ describe('mishap f045e581 — a main-seat web_researcher worker fails over MID-R
     // runModelTurn receives the resolved PROVIDER model id (the registry
     // entry's model), not the seat spec — hence PRIMARY_MODEL below.
     expect(timeline).toEqual([
-      PRIMARY_MODEL, // orchestrator turn 1 (dispatches the worker)
-      PRIMARY_MODEL, // worker turn: 502 on the gateway
-      'glm-5.3',     // worker: the SAME turn on the built-in — recovers
-      PRIMARY_MODEL, // orchestrator turn 2 — its own seat was never displaced
+      PRIMARY_MODEL,    // orchestrator turn 1 (dispatches the worker)
+      PRIMARY_MODEL,    // worker turn: 502 on the gateway
+      'deepseek-flash', // worker: the SAME turn on the primary built-in — recovers
+      PRIMARY_MODEL,    // orchestrator turn 2 — its own seat was never displaced
     ]);
     expect(mockRunModelTurn.mock.calls[1][0].url).toBe(GW_URL);
-    expect(mockRunModelTurn.mock.calls[2][0].model).toBe('glm-5.3');
-    expect(mockRunModelTurn.mock.calls[2][0].url).toContain('api.z.ai');
+    expect(mockRunModelTurn.mock.calls[2][0].model).toBe('deepseek-flash');
+    expect(mockRunModelTurn.mock.calls[2][0].url).toContain('api.deepseek.com');
 
     // The exact app_error_logs fingerprint class (1ece90ad/2c04a365) under the
     // WORKER's agent label (the delegate title).
     expect(warnMessages()).toContain(
-      `coding agent [Web research]: lead seat llm-exampleorg (custom endpoint) (${SPEC}) rejected the turn (HTTP 502) — this turn on glm-5.3`,
+      `coding agent [Web research]: lead seat llm-exampleorg (custom endpoint) (${SPEC}) rejected the turn (HTTP 502) — this turn on deepseek-flash`,
     );
 
     // seat_fallback telemetry: role coding_default (a MAIN-seat worker), one
@@ -307,14 +309,14 @@ describe('mishap f045e581 — a main-seat web_researcher worker fails over MID-R
     const retrying = mockNoteSeatFallback.mock.calls.map((c) => c[0]).filter((m: any) => m?.status === 'retrying');
     expect(retrying).toHaveLength(1);
     expect(retrying[0]).toMatchObject({
-      role: 'coding_default', from: SPEC, to: 'glm-5.3', status: 'retrying', httpStatus: 502, caller: 'lead',
+      role: 'coding_default', from: SPEC, to: 'deepseek-flash', status: 'retrying', httpStatus: 502, caller: 'lead',
     });
 
     // The UI end event names the model that ACTUALLY finished + the attribution.
     const ends = emitted(input, 'subagent_end');
     expect(ends).toHaveLength(1);
     expect(ends[0]).toMatchObject({
-      role: 'web_researcher', model: 'glm-5.3', status: 'done',
+      role: 'web_researcher', model: 'deepseek-flash', status: 'done',
       seatFallback: { from: SPEC, reason: 'HTTP 502' },
     });
 
@@ -324,7 +326,7 @@ describe('mishap f045e581 — a main-seat web_researcher worker fails over MID-R
     const shown = delegateResultShownToOrchestrator();
     expect(shown).toContain('Found three sources; digested.');
     expect(shown).toContain(
-      `[HARNESS: this worker's coding model llm-exampleorg (custom endpoint) (${SPEC}) failed transiently mid-run — the worker finished on glm-5.3 (main-seat failover, seat_fallback telemetry). Tell the user the coding seat is unhealthy (Account → Admin → Endpoints → Model roles).]`,
+      `[HARNESS: this worker's coding model llm-exampleorg (custom endpoint) (${SPEC}) failed transiently mid-run — the worker finished on deepseek-flash (main-seat failover, seat_fallback telemetry). Tell the user the coding seat is unhealthy (Account → Admin → Endpoints → Model roles).]`,
     );
 
     // MID-RUN locality: the failover is the WORKER loop's — the orchestrator's

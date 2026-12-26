@@ -16,13 +16,8 @@ import prisma from '../../config/database';
 import { PASSWORD_MIN_LENGTH } from '../auth/auth.validation';
 import { isProdInstance } from './platform/instance-targets';
 
-// Ticket 054daeb7 (2026-10-27): accounts the DEPLOY GATE depends on —
-// deploy-auth-smoke.sh logs in as the canonical user on every wave
-// (SMOKE_CANON_EMAIL); deleting it makes every subsequent deploy fail the
-// authenticated smoke with a bare 401 the CI log does not even surface.
-// Default protects the documented canonical account (AGENTS.md); override with
-// a comma-separated ADMIN_DELETE_PROTECTED_EMAILS (empty string = unprotected).
-const ADMIN_DELETE_PROTECTED_EMAILS_DEFAULT = 'claudebot@digby.ai';
+// Default is empty in OSS; operators configure protected accounts via ADMIN_DELETE_PROTECTED_EMAILS.
+const ADMIN_DELETE_PROTECTED_EMAILS_DEFAULT = '';
 const adminDeleteProtectedEmails = (env: NodeJS.ProcessEnv = process.env): string[] => {
   const raw = env.ADMIN_DELETE_PROTECTED_EMAILS !== undefined
     ? env.ADMIN_DELETE_PROTECTED_EMAILS

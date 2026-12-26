@@ -178,7 +178,7 @@ describe('adminDeleteUser (review 2026-10-23)', () => {
   // Ticket 054daeb7 (2026-10-27): the owner deleted the canonical deploy-smoke
   // account at 04:13:43Z and every wave after failed the authenticated smoke
   // with a bare 401. The delete must refuse protected accounts up front.
-  describe('adminDeleteUser protected deploy-smoke accounts (ticket 054daeb7)', () => {
+  describe('adminDeleteUser protected deploy-smoke accounts', () => {
     const ENV_ORIG = process.env.ADMIN_DELETE_PROTECTED_EMAILS;
 
     afterEach(() => {
@@ -186,30 +186,30 @@ describe('adminDeleteUser (review 2026-10-23)', () => {
       else process.env.ADMIN_DELETE_PROTECTED_EMAILS = ENV_ORIG;
     });
 
-    it('refuses the canonical smoke account (default protected list) and purges nothing', async () => {
+    it('shipped OSS default protects no hardcoded account unless ADMIN_DELETE_PROTECTED_EMAILS is configured', async () => {
       delete process.env.ADMIN_DELETE_PROTECTED_EMAILS;
-      mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'claudebot@digby.ai' });
+      mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'bench@example.test' });
       const res = mkRes();
       await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-smoke' }, body: {} } as any, res);
-      expect(res.statusCode).toBe(400);
-      expect(res.body.error).toContain('protected deploy-smoke account');
-      expect(mockPurgeUserAccount).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(200);
+      expect(mockPurgeUserAccount).toHaveBeenCalledWith('u-smoke');
     });
 
     it('protects case-insensitively and honors a custom ADMIN_DELETE_PROTECTED_EMAILS list', async () => {
-      process.env.ADMIN_DELETE_PROTECTED_EMAILS = 'Smoke-One@digby.ai, smoke-two@digby.ai';
-      for (const email of ['smoke-one@digby.ai', 'Smoke-Two@digby.ai']) {
+      process.env.ADMIN_DELETE_PROTECTED_EMAILS = 'Smoke-One@example.test, smoke-two@example.test';
+      for (const email of ['smoke-one@example.test', 'Smoke-Two@example.test']) {
         mockFindUnique.mockResolvedValue({ id: 'u-x', email });
         const res = mkRes();
         await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-x' }, body: {} } as any, res);
         expect(res.statusCode).toBe(400);
+        expect(res.body.error).toContain('protected deploy-smoke account');
       }
       expect(mockPurgeUserAccount).not.toHaveBeenCalled();
     });
 
-    it('an explicitly emptied list is the documented override (owner can still delete)', async () => {
+    it('an explicitly emptied list is the documented override (admin can still delete)', async () => {
       process.env.ADMIN_DELETE_PROTECTED_EMAILS = '';
-      mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'claudebot@digby.ai' });
+      mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'bench@example.test' });
       const res = mkRes();
       await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-smoke' }, body: {} } as any, res);
       expect(res.statusCode).toBe(200);
@@ -217,20 +217,20 @@ describe('adminDeleteUser (review 2026-10-23)', () => {
     });
 
     it('an ordinary account is untouched by the guard (delete still works)', async () => {
-      delete process.env.ADMIN_DELETE_PROTECTED_EMAILS;
-      mockFindUnique.mockResolvedValue({ id: 'u-t', email: 'someone-else@digby.ai' });
+      process.env.ADMIN_DELETE_PROTECTED_EMAILS = 'bench@example.test';
+      mockFindUnique.mockResolvedValue({ id: 'u-t', email: 'someone-else@example.test' });
       const res = mkRes();
       await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-t' }, body: {} } as any, res);
       expect(res.statusCode).toBe(200);
       expect(mockPurgeUserAccount).toHaveBeenCalledWith('u-t');
     });
 
-    it('on self-host (DIGBY_INSTANCE=selfhost), the hosted smoke account is not protected unless explicitly listed', async () => {
+    it('on self-host (DIGBY_INSTANCE=selfhost), only explicitly listed accounts are protected', async () => {
       const prevInstance = process.env.DIGBY_INSTANCE;
       try {
         delete process.env.ADMIN_DELETE_PROTECTED_EMAILS;
         process.env.DIGBY_INSTANCE = 'selfhost';
-        mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'claudebot@digby.ai' });
+        mockFindUnique.mockResolvedValue({ id: 'u-smoke', email: 'bench@example.test' });
         const res = mkRes();
         await controller.adminDeleteUser({ user: ADMIN, params: { id: 'u-smoke' }, body: {} } as any, res);
         expect(res.statusCode).toBe(200);

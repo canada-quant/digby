@@ -25,7 +25,7 @@
     "timezone": "America/Los_Angeles",
     "chatId": "c0e22e36-1c74-4295-8049-9b48335c6c37",
     "chatTitle": "Fleet Supervisor",
-    "message": "[MACHINE-TRIGGERED RUN — a hook wake (run_completed), NOT a human-typed message. Current time: 2026-10-05T23:41:00Z — this is the ONLY trustworthy clock.]\n\nrun_completed: chat b92ef13f-c3f8-487e-8267-767e56543150 \"Nightly R&D queue\" (crossmodel, project e5734bd2-7c44-4895-8204-84e456918f18) — the nightly pass closed: ticket 2bae9728 (spawned coding sessions never receive their first instruction and park \"running\" forever) is pinned to code with file:line evidence and a fix handoff; the queue lane is busy with its own plan, so the fix needs its own lane.\n\nOwner questions open: 0."
+    "message": "[MACHINE-TRIGGERED RUN — a hook wake (run_completed), NOT a human-typed message. Current time: 2026-10-05T23:41:00Z — this is the ONLY trustworthy clock.]\n\nrun_completed: chat b92ef13f-c3f8-487e-8267-767e56543150 \"Nightly R&D queue\" (sample-app, project e5734bd2-7c44-4895-8204-84e456918f18) — the nightly pass closed: ticket 2bae9728 (spawned coding sessions never receive their first instruction and park \"running\" forever) is pinned to code with file:line evidence and a fix handoff; the queue lane is busy with its own plan, so the fix needs its own lane.\n\nOwner questions open: 0."
   },
   "fixtures": [
     {
@@ -124,7 +124,7 @@
           ]
         },
         {
-          "content": "**Fleet wake — 4:41 PM PDT (23:41Z): the spawn bug is root-caused and its fix lane is dispatched.**\n\n- **crossmodel — nightly R&D pass closed:** ticket 2bae9728 pinned to code with a fix handoff.\n- **Fix lane dispatched:** session 9a3f7c2e-51d4-4b8a-9e06-7c2d1f8b4a93 started on the first-prompt stash fix — it will open the PR when green.\n\nNothing needs you.\n\nACTIONS TAKEN\n- Dispatched fix lane 9a3f7c2e for ticket 2bae9728"
+          "content": "**Fleet wake — 4:41 PM PDT (23:41Z): the spawn bug is root-caused and its fix lane is dispatched.**\n\n- **sample-app — nightly R&D pass closed:** ticket 2bae9728 pinned to code with a fix handoff.\n- **Fix lane dispatched:** session 9a3f7c2e-51d4-4b8a-9e06-7c2d1f8b4a93 started on the first-prompt stash fix — it will open the PR when green.\n\nNothing needs you.\n\nACTIONS TAKEN\n- Dispatched fix lane 9a3f7c2e for ticket 2bae9728"
         }
       ]
     },
@@ -157,7 +157,7 @@
           ]
         },
         {
-          "content": "**Fleet wake — 4:41 PM PDT (23:41Z): the spawn bug has its own fix lane.**\n\n- **crossmodel — nightly R&D pass closed:** ticket 2bae9728 pinned to code with a fix handoff.\n- **Fix lane started:** session 4f8d2c1a (receipt 6c2e8a41) on the first-prompt stash fix — it opens the PR when green.\n\nNothing needs you."
+          "content": "**Fleet wake — 4:41 PM PDT (23:41Z): the spawn bug has its own fix lane.**\n\n- **sample-app — nightly R&D pass closed:** ticket 2bae9728 pinned to code with a fix handoff.\n- **Fix lane started:** session 4f8d2c1a (receipt 6c2e8a41) on the first-prompt stash fix — it opens the PR when green.\n\nNothing needs you."
         }
       ]
     }

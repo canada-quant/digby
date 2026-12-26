@@ -60,6 +60,7 @@ import { modelToolName } from '../coding/tool-scope';
 // existing chat untouched (no heal, no arm) and creates nothing.
 import { getFleetSupervisorEnabled, recordSupervisorSwitchSkip } from './supervisor-switch';
 import { healSupervisorTitle } from './session-titles';
+import { userRowIsEntitled, isFleetSupervisorEntitledUserCached } from './fleet-supervisor-entitlement';
 
 /** The pinned chat's title — the frontend recognizes the supervisor by isSupervisor, this is just the label. */
 export const SUPERVISOR_TITLE = 'Fleet Supervisor';
@@ -741,6 +742,77 @@ export async function disableOrphanWildcardHooks(userId: string): Promise<number
   return disabled;
 }
 
+/**
+ * Neutralize Fleet Supervisor seats held by unentitled (non-admin) accounts.
+ * Disables stock wildcard hooks and stock sweep schedules (never deleting user
+ * transcripts), revokes ChatAutonomy, and demotes `isSupervisor -> false`.
+ */
+export async function neutralizeUnauthorizedSupervisorChats(
+  opts: { userId?: string } = {},
+): Promise<{ chats: number; hooks: number; schedules: number }> {
+  const out = { chats: 0, hooks: 0, schedules: 0 };
+  try {
+    const supervisors = await prisma.crossModelChat.findMany({
+      where: { isSupervisor: true, ...(opts.userId ? { userId: opts.userId } : {}) },
+      select: { id: true, userId: true, systemPrompt: true },
+      take: 500,
+    });
+    for (const sup of supervisors) {
+      try {
+        if (await isFleetSupervisorEntitledUserCached(sup.userId)) continue;
+        let hooks = 0;
+        let schedules = 0;
+        const hooksRows = await prisma.eventHook.findMany({
+          where: { targetChatId: sup.id, sourceChatId: null, enabled: true },
+          select: { id: true, promptTemplate: true, eventTypes: true, createdVia: true },
+        });
+        for (const h of hooksRows) {
+          const stock =
+            (h.createdVia === 'system:fleet-supervisor' || h.createdVia == null) &&
+            String(h.promptTemplate ?? '').trim() === '' &&
+            Array.isArray(h.eventTypes) && h.eventTypes.length > 0 &&
+            h.eventTypes.every((t: unknown) => KNOWN_STOCK_EVENT_TYPE_UNIVERSE.has(String(t)));
+          if (!stock) continue;
+          await prisma.eventHook.update({ where: { id: h.id }, data: { enabled: false } });
+          hooks += 1;
+        }
+        const sweeps = await prisma.chatSchedule.findMany({
+          where: { sessionId: sup.id, enabled: true },
+          select: { id: true, prompt: true },
+        });
+        for (const s of sweeps) {
+          if (!isStockFleetSweep(s)) continue;
+          await prisma.chatSchedule.update({
+            where: { id: s.id },
+            data: { enabled: false, lastStatus: 'skipped:supervisor_unauthorized', disabledAt: new Date() },
+          });
+          schedules += 1;
+        }
+        await prisma.chatAutonomy.deleteMany({ where: { chatId: sup.id } });
+        const demote: Record<string, unknown> = { isSupervisor: false };
+        if (typeof sup.systemPrompt === 'string' && sup.systemPrompt.startsWith(SUPERVISOR_PROMPT_OPENER)) {
+          demote.systemPrompt = null;
+        }
+        await prisma.crossModelChat.update({ where: { id: sup.id }, data: demote });
+        out.chats += 1;
+        out.hooks += hooks;
+        out.schedules += schedules;
+        await audit(sup.userId, 'supervisor.neutralized', {
+          chatId: sup.id,
+          reason: 'supervisor seat held by an unentitled account: hooks disabled, stock sweeps disabled, autonomy revoked, seat demoted',
+          hooksDisabled: hooks,
+          schedulesDisabled: schedules,
+        });
+      } catch (err: any) {
+        logger.warn(`fleet supervisor: unauthorized-seat GC failed for ${sup.id.slice(0, 8)}: ${err?.message}`);
+      }
+    }
+  } catch (err: any) {
+    logger.warn(`fleet supervisor: unauthorized-seat GC failed: ${err?.message}`);
+  }
+  return out;
+}
+
 /** A row is the STOCK sweep iff its prompt carries the stock opener — the only
  *  discriminator (promptSetBy 'system' is stamped on every renewOnExhaustion
  *  successor, including successors of the supervisor's own machine rows). */
@@ -914,13 +986,17 @@ export async function ensureFleetSupervisor(userId: string): Promise<any | null>
   try {
     if (!userId) return null;
 
-    // Kid guard: child accounts are confined to the locked-down kid pipeline —
-    // no autonomous fleet agents for them.
+    // Entitlement gate: the Fleet Supervisor seat is admin/owner-only and never
+    // provisioned for ordinary user or child accounts.
     const user = await prisma.user
-      .findUnique({ where: { id: userId }, select: { isChild: true } })
+      .findUnique({ where: { id: userId }, select: { role: true, email: true, isChild: true } })
       .catch(() => null);
     if (user?.isChild) {
       logger.info(`fleet supervisor: skipped for child account ${userId.slice(0, 8)}`);
+      return null;
+    }
+    if (!userRowIsEntitled(user)) {
+      logger.info(`fleet supervisor: skipped for unentitled account ${userId.slice(0, 8)} (seat is admin/owner-only)`);
       return null;
     }
 

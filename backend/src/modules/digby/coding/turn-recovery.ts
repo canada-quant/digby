@@ -149,6 +149,126 @@ export function buildStepBudgetWrapUpNotice(
   return `[HARNESS STEP BUDGET — not typed by the user] Only ${n} tool-calling ${stepWord} before tool calls close. Stop redundant read/search/pagination loops and immediately execute any remaining required actions (writes, edits, messages, or replies) now.`;
 }
 
+/**
+ * Universal chat tool-round wind-down & reserved delivery-slot helpers.
+ */
+export const CHAT_FINAL_ROUND_MIN_BUDGET = 4;
+
+export function shouldEmitChatFinalToolRoundNotice(o: {
+  profileKind: string;
+  step: number;
+  stepBudget: number;
+  lastStep: boolean;
+  deadlineHit: boolean;
+  hasTools: boolean;
+  emittedAtRemaining?: number | null;
+}): { emit: boolean; remainingToolSteps: number; isFinalToolRound: boolean } {
+  if (
+    o.profileKind !== 'chat'
+    || o.lastStep
+    || o.deadlineHit
+    || !o.hasTools
+    || !Number.isFinite(o.stepBudget)
+    || o.stepBudget < CHAT_FINAL_ROUND_MIN_BUDGET
+    || !Number.isFinite(o.step)
+    || o.step < 0
+  ) {
+    return { emit: false, remainingToolSteps: 0, isFinalToolRound: false };
+  }
+  const remainingToolSteps = Math.floor(o.stepBudget) - 1 - Math.floor(o.step);
+  if (remainingToolSteps <= 0) {
+    return { emit: false, remainingToolSteps: 0, isFinalToolRound: false };
+  }
+  const isFinalToolRound = remainingToolSteps === 1;
+  if (remainingToolSteps > 2) {
+    return { emit: false, remainingToolSteps, isFinalToolRound: false };
+  }
+  if (typeof o.emittedAtRemaining === 'number' && o.emittedAtRemaining === remainingToolSteps) {
+    return { emit: false, remainingToolSteps, isFinalToolRound };
+  }
+  return { emit: true, remainingToolSteps, isFinalToolRound };
+}
+
+export function buildChatFinalToolRoundNotice(remainingToolSteps: number): string {
+  const n = Math.max(1, Math.floor(remainingToolSteps));
+  if (n === 1) {
+    return '[HARNESS FINAL TOOL ROUND — not typed by the user] This is your FINAL tool-calling round before tools close. Do NOT start another search or read — execute any required delivery, message, email, file, or canvas action RIGHT NOW in this turn.';
+  }
+  return `[HARNESS TOOL BUDGET — not typed by the user] Only ${n} tool-calling rounds remain before tools close. Wrap up reads/searches immediately and execute any requested delivery, message, email, file, or canvas action now.`;
+}
+
+const PURE_READ_ONLY_TOOL_NAMES = new Set([
+  'web_pipe',
+  'youtube_pipe',
+  'search_engine',
+  'search_memory',
+  'list_memory',
+  'recall_past_chats',
+  'query_knowledge_graph',
+  'get_document_outline',
+  'list_learnings',
+  'fetch_image',
+  'browser_task',
+]);
+
+const DELIVERY_EXACT_NAMES = new Set([
+  'notify_user',
+  'ask_user',
+  'write_file',
+  'edit_file',
+  'apply_patch',
+  'fill_pdf_form',
+  'create_canvas',
+  'update_canvas',
+  'patch_canvas',
+  'create_document',
+  'update_document',
+  'create_note',
+  'edit_note',
+  'schedule_message',
+  'schedule_self',
+  'update_schedule',
+  'open_pull_request',
+  'generate_image',
+  'generate_video',
+  'image_generate',
+  'video_generate',
+]);
+
+const DELIVERY_VERB_RE = new RegExp(
+  [
+    '^(?:send_|deliver_|notify_|post_|reply_)',
+    '(?:_send_|_reply|_post_|_create_draft|_send$|_post$|_deliver$)',
+    '(?:^|_)(?:create_event|update_event|create_task|update_task|create_issue|create_comment|add_comment|create_pull_request|send_email|send_mail|send_message|post_message)$',
+  ].join('|'),
+  'i',
+);
+
+const READ_OR_SEARCH_TOOL_RE = new RegExp(
+  [
+    '^(?:web_pipe|scrape_|fetch_|web_search|search_web|web_fetch|read_|get_|list_|search_|query_|find_|describe_|inspect_|lookup_|recall_|glob|grep|ast_search|local_read_|local_search_)',
+    '(?:_list_|_search_|_get_|_read_|_fetch_|_query_|_find_|_describe_|_inspect_|_lookup_|_recall_)',
+    '(?:_list|_search|_get|_read|_fetch|_query|_find|_describe|_inspect|_lookup|_recall|_metrics|_history|_thread|_details|_outline|_status)$',
+  ].join('|'),
+  'i',
+);
+
+export function isDeliveryOrSideEffectTool(name: string): boolean {
+  const n = String(name ?? '').trim().toLowerCase();
+  if (!n) return false;
+  if (PURE_READ_ONLY_TOOL_NAMES.has(n)) return false;
+  if (DELIVERY_EXACT_NAMES.has(n)) return true;
+  if (READ_OR_SEARCH_TOOL_RE.test(n)) return false;
+  if (DELIVERY_VERB_RE.test(n)) return true;
+  return false;
+}
+
+export function filterDeliveryOnlyTools<T extends { function?: { name?: string } }>(
+  tools: readonly T[],
+): T[] {
+  return tools.filter((t) => isDeliveryOrSideEffectTool(String(t?.function?.name ?? '')));
+}
+
 /** Max output-cap boost retries on `finish_reason='length'` (exponential 2^attempt up to ceiling). */
 export const MAX_OUTPUT_CAP_RETRIES = 3;
 

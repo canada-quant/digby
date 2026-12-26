@@ -56,9 +56,9 @@ export type LeadEffortArm = 'high' | 'max';
 
 export function leadEffortAbShare(env: Record<string, string | undefined> = process.env): number {
   const raw = env.CHAT_LEAD_EFFORT_AB_SHARE;
-  if (raw === undefined || String(raw).trim() === '') return 0.5;
+  if (raw === undefined || String(raw).trim() === '') return 1;
   const n = Number(raw);
-  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 0.5;
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
 }
 
 /** FNV-1a over the key → [0, 1). Pure. */
@@ -98,4 +98,50 @@ export function lowStakesStandardEffortCap(cls: {
   const pStd = typeof laneProbs?.standard === 'number' && Number.isFinite(laneProbs.standard) ? laneProbs.standard : 0;
   if (pQuick + pStd < 0.90 - 1e-9) return null;
   return stakes < 0.35 && contested < 0.20 && multiStep < 0.50 ? 'low' : null;
+}
+
+const COMPLEX_OR_HIGH_STAKES_RE = new RegExp(
+  [
+    '```',
+    '(?:^|\\n)\\s*(?:[-*•]|\\d+[.)])\\s+',
+    '\\b(?:architect(?:ure)?|audit|refactor|debug|implement|migration|benchmark|contract|legal|lawsuit|medical|diagnosis|prescription|tax|investment|portfolio|security|vulnerability|exploit|compare|trade-?offs?|step[- ]by[- ]step|comprehensive|in[- ]depth|thorough|analyze|analyse|design|strategy|proposal|report|essay|research|plan)\\b',
+    '(?:\\/[a-z0-9._-]+){2,}',
+  ].join('|'),
+  'i',
+);
+
+export function deterministicLowStakesEffortCap(input: {
+  message: string;
+  hasAttachments?: boolean;
+  mode?: string | null;
+} | null | undefined): 'low' | null {
+  if (!input) return null;
+  if (input.hasAttachments) return null;
+  const mode = String(input.mode ?? 'thinking').trim().toLowerCase();
+  if (mode && mode !== 'thinking' && mode !== 'single_thinking' && mode !== 'quick' && mode !== 'standard') {
+    return null;
+  }
+  const text = String(input.message ?? '').trim();
+  if (!text || text.length > 160) return null;
+  if (text.includes('\n')) return null;
+  if (COMPLEX_OR_HIGH_STAKES_RE.test(text)) return null;
+  const questionMarks = (text.match(/\?/g) ?? []).length;
+  if (questionMarks > 1) return null;
+  return 'low';
+}
+
+export function resolveLowStakesEffortCap(
+  cls: Parameters<typeof lowStakesStandardEffortCap>[0],
+  fallback?: Parameters<typeof deterministicLowStakesEffortCap>[0],
+): 'low' | null {
+  const hasClassifierTraits = Boolean(
+    cls
+    && typeof cls.stakes === 'number' && Number.isFinite(cls.stakes)
+    && typeof cls.contested === 'number' && Number.isFinite(cls.contested)
+    && typeof cls.multiStep === 'number' && Number.isFinite(cls.multiStep),
+  );
+  if (hasClassifierTraits) {
+    return lowStakesStandardEffortCap(cls);
+  }
+  return deterministicLowStakesEffortCap(fallback);
 }

@@ -316,6 +316,7 @@ export async function selectRelevantFacts(
   opts?: {
     neuralSignals?: TurnMemorySignals | null;
     extraContextItems?: NeuralContextGateCandidate[];
+    ghostMode?: boolean;
   },
 ): Promise<FactSelection> {
   const extraItems = Array.isArray(opts?.extraContextItems)
@@ -345,7 +346,15 @@ export async function selectRelevantFacts(
 
   // Helper to evaluate extraContextItems via cross-encoder even when a user has
   // zero stored flat facts (so Summary/Preferences still get regex-free gating).
-  const queryText = [currentMessage, ...recentUserMessages.slice(-2)].join('\n').substring(0, 4000);
+  const trimmedCurrent = String(currentMessage ?? '').trim();
+  const cleanRecent = recentUserMessages.slice(-2).map((m) => String(m ?? '').trim()).filter(Boolean);
+  const queryText = [trimmedCurrent, ...cleanRecent].filter(Boolean).join('\n').substring(0, 4000);
+  // Align embedding text with RAG + unified-memory canonical queries so all
+  // legs coalesce onto ONE embedding per turn on self-contained messages; keep
+  // recent-turn context for short/anaphoric follow-ups (<48 chars or <6 words).
+  const needsRecentForEmbed = cleanRecent.length > 0
+    && (trimmedCurrent.length < 48 || trimmedCurrent.split(/\s+/).filter(Boolean).length < 6);
+  const embedQueryText = needsRecentForEmbed ? queryText : trimmedCurrent.substring(0, 4000);
   const rerankExtraOnly = async (): Promise<{ neuralKeptContextIds?: Set<string>; neuralContextEvaluated?: boolean }> => {
     if (!extraItems.length || typeof rerankTexts !== 'function') return {};
     try {
@@ -395,8 +404,8 @@ export async function selectRelevantFacts(
         }
 
         const queryEmbedding = typeof embedQueryCoalesced === 'function'
-          ? await embedQueryCoalesced(queryText, 'dashscope', { bucket: 'query' })
-          : (await embedTexts([queryText]))[0];
+          ? await embedQueryCoalesced(embedQueryText, 'dashscope', { bucket: 'query', ghostMode: opts?.ghostMode === true })
+          : (await embedTexts([embedQueryText]))[0];
         if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
           const extraRes = await rerankExtraOnly();
           return { ...keywordResult(), ...extraRes };

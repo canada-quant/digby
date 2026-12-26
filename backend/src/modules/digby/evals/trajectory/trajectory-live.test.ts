@@ -16,7 +16,7 @@
 import './eval-mocks.testkit';
 import * as fs from 'fs';
 import * as path from 'path';
-import { BASELINE_FILE, JUDGE_LABELS_FILE, baselineVerdict, caseFilterFromEnv, loadBaseline, loadCases, writeReport } from './suite';
+import { BASELINE_FILE, JUDGE_LABELS_FILE, baselineVerdict, caseFilterFromEnv, loadBaseline, loadCasesForSuites, suitesFromEnv, writeReport } from './suite';
 import { liveOptionsFromEnv, makeLiveJudge, runLiveSuite } from './runner.testkit';
 import { JUDGE_SYSTEM_PROMPT, computeCalibration, judgeIsBinding, parseJudgeVerdict, readJudgeLabels } from './judge';
 
@@ -31,7 +31,8 @@ run('trajectory evals — LIVE on the real seats (cost-capped)', () => {
   it('runs every case k times and reports pass^k', async () => {
     const filter = caseFilterFromEnv();
     if (filter?.length === 1 && filter[0] === 'none') return; // judge-labels-only run
-    const cases = loadCases(undefined, filter);
+    const suites = suitesFromEnv(process.env.EVAL_SUITES);
+    const cases = loadCasesForSuites(suites, filter);
     const judgeBinding = judgeIsBinding(JUDGE_LABELS_FILE);
     const report = await runLiveSuite(cases, {
       ...opts,
@@ -39,6 +40,7 @@ run('trajectory evals — LIVE on the real seats (cost-capped)', () => {
       judgeBinding,
       log,
     });
+    report.notes.push(`suites: ${suites.join(', ')} (${cases.length} cases)`);
     const verdict = baselineVerdict(report, loadBaseline(BASELINE_FILE));
     report.notes.push(`baseline: ${verdict.detail}`);
     const paths = writeReport(opts.reportDir, report, 'live-report');

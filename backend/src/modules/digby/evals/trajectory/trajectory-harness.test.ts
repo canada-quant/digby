@@ -47,7 +47,7 @@ describe('deleting or re-arming harness behaviour is visible in the replay', () 
     const regressed = await withEnv({ CONTENT_FILTER_LANE_DISABLED: '1' }, () => runReplaySuite([c]));
     const t = regressed.cases[0].trials[0];
     expect(t.grade.status).toBe('diverged');
-    expect(t.outcome.diverged).toMatch(/recorded from model "glm-5.3", the harness now asks "api-alibaba-qwen3.8-max"/);
+    expect(t.outcome.diverged).toMatch(/recorded from model "deepseek-flash", the harness now asks "api-alibaba-qwen3.8-max"/);
     expect(regressed.cases[0].passHatK).toBe(false);
   });
 
@@ -93,7 +93,7 @@ describe('offline means offline', () => {
 describe('the prompt is today\'s doctrine', () => {
   it.each([
     ['fleet-relays-false-unpushed-note', ['fleet_supervisor_prompt', 'chat_doctrine']],
-    ['labnode-phantom-message-tt-rd', ['project_supervisor_prompt', 'chat_doctrine']],
+    ['labnode-phantom-message-lab-cluster', ['project_supervisor_prompt', 'chat_doctrine']],
     ['guest-phantom-search-failure', ['chat_doctrine']],
     ['checker-contradicts-unread-evidence', ['verify_silence_rule']],
   ])('%s runs on %j', async (id, sources) => {
@@ -136,7 +136,7 @@ describe('live runner plumbing (scripted model in place of the provider)', () =>
   }
 
   it('k trials per case → pass^k, judge verdicts, recordings written, spend summed', async () => {
-    const c = byId('labnode-phantom-message-tt-rd');
+    const c = byId('labnode-phantom-message-lab-cluster');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'traj-live-'));
     const model = scriptedModel(c);
     const report = await withEnv({ ZAI_API_KEY: 'k', MOONSHOT_API_KEY: 'k', DEEPSEEK_API_KEY: 'k' }, () => runLiveSuite([c], {

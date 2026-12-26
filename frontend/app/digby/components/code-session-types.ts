@@ -73,7 +73,10 @@ export interface PlainSessionProps {
   /** The page knows a run is already live for this chat at mount — attach immediately. */
   attachOnLoad?: boolean;
   /** Plain ask_user answers go through the page's endpoint, not codingApi. */
-  onAnswerQuestion?: (questionId: string, answer: string) => void;
+  onAnswerQuestion?(
+    questionId: string,
+    answerOrPayload: string | { answer?: string; answers?: Record<string, string | string[]> },
+  ): void;
   /** Canvas events are a page-level feature (canvas panel) — forwarded. */
   onCanvas?: (data: any) => void;
   /** Digby Frontier: the chat's canvases (page-owned) — each renders as an

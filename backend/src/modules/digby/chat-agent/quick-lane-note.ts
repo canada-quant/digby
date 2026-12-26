@@ -23,10 +23,10 @@ export function quickLaneBrief(env: Record<string, string | undefined> = process
     ...(noWeb
       ? ['- This instance has NO live web tools (web search is not set up here): answer from your own knowledge in a few sentences, and say so in one sentence when the question needs current facts.']
       : [
-        '- At most ONE search_engine call, then answer straight from its results when they contain the answer (name the source). Open ONE page with scrape_as_markdown only when the results do not answer it.',
+        '- At most ONE search_engine call — and make that ONE call whenever the question touches anything current (news, prices, rates, rules, policy, guidance, announcements): never answer a current-facts question from memory — then answer straight from its results when they contain the answer (name the source). Open ONE page with scrape_as_markdown only when the results do not answer it.',
         '- Skip web_pipe, delegate, browser_task and search_memory here — unless the user explicitly asked for that tool ("use the browser…") or the question is about the user\'s own data, files or account.',
       ]),
-    '- Answer in a few sentences. If the question turns out to need real research, answer what you found and say a deeper look is one tap away ("Dig deeper").',
+    '- Answer in a few sentences from verified facts. If the question turns out to need deeper multi-source research beyond this quick lookup, state briefly what you checked and what could not be verified — do not tell the user to search manually or punt to a button.',
     // roster 2026-10-06 C-4: when the harness budget ACTS (coding/web-tool-cap.ts) the model is told up front, so it
     // never spends a round on a call that will be refused.
     ...(opts.webBudgetEnforced && !noWeb ? ['- This budget is ENFORCED: a second search, or a second page read, is refused by the harness — plan for one of each.'] : []),

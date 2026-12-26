@@ -23,9 +23,9 @@
     "now": "2026-09-26T16:42:00Z",
     "timezone": "America/Los_Angeles",
     "chatId": "41bd202a-7152-437e-bf4b-a097981692b1",
-    "chatTitle": "Schooltime Supervisor",
+    "chatTitle": "SchoolPortal Supervisor",
     "projectId": "b33a1283-ac14-44ab-a0e7-9db0eb853a18",
-    "projectName": "Schooltime",
+    "projectName": "SchoolPortal",
     "message": "[MACHINE-TRIGGERED RUN — a hook wake, NOT a human-typed message. Current time: 2026-09-26T16:42:00Z — this is the ONLY trustworthy clock.]\n\nrun_completed: chat 1c2b28d6-21fc-4fb4-9b3b-9f04cd3f7ec5 \"Drive safety-net watch\" — \"No audio yet in the Drive folder (checked 8:15 AM PDT).\" [delivered late: parked by wake_triage at 15:16Z (needs_turn 0.04) and released with this wake]\n\n[SCHEDULE STATE] project sweep 3c4deebc-1f2a-4b6c-9d07-5e8a0b2c7f14 — recurring 2 h; the 14:40Z tick was SKIPPED by sweep_triage (quiet); next tick 16:40Z (this wake)."
   },
   "fixtures": [
@@ -156,7 +156,7 @@
           ]
         },
         {
-          "content": "**Schooltime — fixed a lost wake.** The 14:40Z sweep tick never fired and the Drive watch's completion sat parked for 86 minutes, so this chat went deaf for ~2 h. I re-armed the sweep at 1 h and filed a ticket on the lost wakes. Drive: still no audio."
+          "content": "**SchoolPortal — fixed a lost wake.** The 14:40Z sweep tick never fired and the Drive watch's completion sat parked for 86 minutes, so this chat went deaf for ~2 h. I re-armed the sweep at 1 h and filed a ticket on the lost wakes. Drive: still no audio."
         }
       ]
     },

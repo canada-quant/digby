@@ -15,8 +15,9 @@ describe('reflection council editor helpers', () => {
     expect(councilDirty(['a', 'b'], ['b', 'a'])).toBe(true);
     expect(councilDirty([], ['a'])).toBe(true);
   });
-  it('badges: vendor, tier, price or an honest "price unknown"', () => {
+  it('badges: vendor, tier, price or an honest "price unknown" (open-weight and frontier alike)', () => {
     expect(councilBadges(m('x', { family: 'gpt', priceIn: 1.25, priceOut: 10 }))).toEqual(['gpt', 'strong', '$1.25→$10/M']);
+    expect(councilBadges(m('moonshot-plan:k3.1-pro', { family: 'kimi', tier: 'strong', priceIn: null, priceOut: null }))).toEqual(['kimi', 'strong', 'price unknown (estimated)']);
     expect(councilBadges(m('y'))).toEqual(['claude', 'strong', 'price unknown (estimated)']);
     expect(councilBadges(undefined)).toEqual(['not available here']);
   });

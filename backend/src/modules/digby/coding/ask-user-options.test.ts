@@ -86,4 +86,19 @@ describe('parseAskUserQuestions — multi-question batches, (Recommended) taggin
     const tooMany = Array.from({ length: ASK_USER_MAX_QUESTIONS + 1 }, (_, i) => ({ question: `Q${i}?` }));
     expect(parseAskUserQuestions({ questions: tooMany })).toHaveProperty('error');
   });
+
+  it('formatAskUserBatchAnswers ignores Object.prototype keys and treats whitespace-only arrays as (no answer)', () => {
+    const formatted = formatAskUserBatchAnswers(
+      [
+        { id: 'toString', header: 'Proto', question: 'Inherited key?', labels: ['A'], details: [{ label: 'A' }], multiSelect: false },
+        { id: 'blankArr', header: 'Spaces', question: 'Multi picks?', labels: ['X', 'Y'], details: [{ label: 'X' }, { label: 'Y' }], multiSelect: true },
+        { id: 'mixedArr', header: 'Mixed', question: 'Trimmed picks?', labels: ['X', 'Y'], details: [{ label: 'X' }, { label: 'Y' }], multiSelect: true },
+      ],
+      { blankArr: ['   ', '', '\t'], mixedArr: ['  X  ', '   ', 'Y'] },
+    );
+    expect(formatted).toContain('- Proto (Inherited key?): (no answer)');
+    expect(formatted).not.toContain('function toString');
+    expect(formatted).toContain('- Spaces (Multi picks?): (no answer)');
+    expect(formatted).toContain('- Mixed (Trimmed picks?): X, Y');
+  });
 });

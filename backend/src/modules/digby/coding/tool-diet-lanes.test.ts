@@ -199,7 +199,6 @@ describe('pure pieces', () => {
   it('the store row: laneToolSets defaults to shadow, laneWebDropBelow to 0.05 (a number in 0..1 only)', () => {
     expect(LANE_WEB_DROP_BELOW_DEFAULT).toBe(0.05);
     expect(toolDietConfigFrom(null)).toEqual({ chatToolGroups: 'shadow', canaryUserIds: [CANARY], canaryDefault: true, laneToolSets: 'shadow', laneWebDropBelow: 0.05 });
-    // the shipped default (audit 2026-11-10): no env, no row ⇒ the canary list is empty
     expect(toolDietConfigFrom(null, {}).canaryUserIds).toEqual([]);
     expect(toolDietConfigFrom({ laneToolSets: 'act', laneWebDropBelow: 0 })).toMatchObject({ laneToolSets: 'act', laneWebDropBelow: 0 });
     expect(toolDietConfigFrom({ laneToolSets: 'bogus', laneWebDropBelow: 3 })).toMatchObject({ laneToolSets: 'shadow', laneWebDropBelow: 0.05 });
@@ -254,6 +253,9 @@ describe('pure pieces', () => {
     const expectedStd = [...STANDARD_LANE_TOOL_NAMES.filter((n) => FULL.has(n)), ...TOOL_GROUP_META_TOOLS];
     expect([...std].sort()).toEqual([...new Set(expectedStd)].sort());
     expect(std.size).toBeLessThan(a2.size * 0.5);
+    for (const required of ['ask_user', 'recall_past_chats', 'query_knowledge_graph', 'get_document_outline', 'list_learnings', 'delegate']) {
+      if (FULL.has(required)) expect(std.has(required)).toBe(true);
+    }
     // Text cues bring in held-back platform/planning/workspace tools on demand
     expect(view('standard', 'create a goal and todo list for my trip').view.has('goal_create')).toBe(true);
     expect(view('standard', 'create a goal and todo list for my trip').view.has('todo_create')).toBe(true);
@@ -383,8 +385,10 @@ describe('the agent loop', () => {
     const withLane = toolNames(mockRunModelTurn.mock.calls[0]);
     expect(withLane).toContain('search_engine');
     expect(withLane).toContain('start_coding_session');
+    expect(withLane).toContain('ask_user');
+    expect(withLane).toContain('delegate');
     expect(withLane).not.toContain('goal_create');
-    expect(withLane.length).toBeLessThanOrEqual(40);
+    expect(withLane.length).toBeLessThanOrEqual(46);
     // Held-back tool still executes seamlessly via by-name auto-load (zero refusal)
     expect(mockExecuteCodingTool).toHaveBeenCalledWith(expect.anything(), 'goal_create', expect.anything());
     expect(toolNames(mockRunModelTurn.mock.calls[1])).toContain('goal_create');
@@ -497,7 +501,8 @@ describe('replay — 627 real human-chat turns: every called tool is offered or 
     expect(report.quick.vsFull).toBeLessThan(0.06);
     expect(report.quick.laneMissRate).toBeLessThanOrEqual(0.04);
     expect(report.standard.laneMissRate).toBeLessThanOrEqual(0.025);
-    expect(report.standard.vsA2).toBeLessThan(0.35);
+    // Standard lane now includes ask_user + memory-TOC pull tools + delegate (~0.39 vs A2, still >60% smaller than A2).
+    expect(report.standard.vsA2).toBeLessThan(0.45);
     expect(report.checked.vsA2).toBeGreaterThan(1);
     expect(report.checked.laneMissRate).toBeLessThanOrEqual(report.checked.a2MissRate);
   });

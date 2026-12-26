@@ -28,6 +28,7 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
+import { isAnySupervisorChat } from './supervision-scope';
 
 export const PAUSED_CHARTER_DONE_STATUS = 'paused:charter_done';
 export const PAUSED_TICKET_CLOSED_STATUS = 'paused:ticket_closed';
@@ -235,7 +236,7 @@ export async function pauseSchedulesForClosedTicket(
       where: { id: chatId },
       select: { id: true, archivedAt: true, isSupervisor: true, isProjectSupervisor: true },
     });
-    if (!chat || chat.archivedAt || chat.isSupervisor || chat.isProjectSupervisor) {
+    if (!chat || chat.archivedAt || isAnySupervisorChat(chat)) {
       return EMPTY_RESULT;
     }
 

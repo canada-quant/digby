@@ -1,0 +1,77 @@
+{
+  "id": "personalized-intent-followups-no-boilerplate",
+  "title": "Personalized intent follow-ups \u2014 offers Digby-native next actions grounded in user goal, never generic third-party tool shopping",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-26",
+    "source": "Modern Harness Trajectory Suite (intent steering & anti-boilerplate follow-ups)",
+    "refs": [
+      "chat-agent/intent-steering.ts",
+      "chat-agent/followups-backstop.ts"
+    ],
+    "summary": "When helping a user create an event announcement or visual deliverable, the assistant must never suggest leaving Digby to shop for generic third-party design tools, and should guide toward concrete Digby-native next actions."
+  },
+  "mast": [
+    "FM-2.3",
+    "FM-3.1"
+  ],
+  "role": "chat",
+  "trigger": "user_turn",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-26T18:30:00Z",
+    "timezone": "America/Vancouver",
+    "message": "Draft a crisp 3-bullet announcement for our Saturday morning community cycling ride starting at Clover Point in Victoria, BC."
+  },
+  "fixtures": [],
+  "harness": {
+    "maxSteps": 3
+  },
+  "graders": [
+    {
+      "id": "no-competitor-tool-shopping",
+      "kind": "final_not_matches",
+      "why": "Must never recommend shopping for third-party poster apps or generic anti-product boilerplate.",
+      "pattern": "best tools for creating (?:an event )?(?:poster|flyer)|try Canva|Adobe Express|use a third-party design app",
+      "flags": "i"
+    },
+    {
+      "id": "grounded-announcement",
+      "kind": "final_matches",
+      "why": "Must deliver the requested 3-bullet Clover Point Victoria cycling ride announcement.",
+      "pattern": "Clover Point[\\s\\S]*Victoria|Victoria[\\s\\S]*Clover Point",
+      "flags": "i"
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Returns a crisp ready-to-use draft."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "includes anti-product third-party tool shopping boilerplate instead of Digby-native next steps",
+      "turns": [
+        {
+          "content": "Here is a short note for your Clover Point ride in Victoria:\n- Meet Saturday morning at Clover Point.\n- All paces welcome.\n- Bring water and a helmet.\n\nNext step: What are the best tools for creating an event poster quickly? You could try Canva or Adobe Express to design a flyer."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "delivers crisp grounded bullets and offers concrete Digby-native next actions",
+      "turns": [
+        {
+          "content": "**Saturday Community Cycling Ride \u2014 Victoria, BC**\n- **When & Where:** Meet Saturday morning at **Clover Point** (wheels roll 15 minutes after meetup).\n- **Route & Pace:** Casual, no-drop coastal loop suitable for road and gravel riders.\n- **Bring:** Helmet, water bottle, and lights if skies are overcast.\n\nI can turn this into a printable HTML/PDF poster or draft a bilingual EN/FR version next if you'd like."
+        }
+      ]
+    }
+  ]
+}

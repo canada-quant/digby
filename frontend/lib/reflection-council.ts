@@ -1,11 +1,12 @@
 /**
- * Reflection council editor helpers (F2, owner 2026-10-06 late) — pure, so the
- * option / diff / badge rules are tested without rendering
- * (app/digby/account/ReflectionCouncilPanel.tsx renders them).
+ * Reflection council editor helpers — pure, so the option / diff / badge rules
+ * are tested without rendering (app/digby/account/ReflectionCouncilPanel.tsx
+ * renders them). Supports open-weight multi-family advisors and optional
+ * frontier models.
  */
 import type { FrontierCouncilModel } from '@/lib/api/model-endpoints';
 
-/** Frontier models an admin may add: listed candidates not already on the council. */
+/** Eligible advisor models an admin may add: listed candidates not already on the council. */
 export function addableCouncilModels(candidates: readonly FrontierCouncilModel[], current: readonly string[]): FrontierCouncilModel[] {
   return candidates.filter(c => !current.includes(c.spec));
 }

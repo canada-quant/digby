@@ -130,7 +130,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
-import { digbyApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, DigbyChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/digby';
+import { digbyApi, chatFilesApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, DigbyChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/digby';
 // Self-host setup hardening (2026-10-20): what THIS instance has configured (web search → transparency pill).
 import { webSearchUnavailable } from '@/lib/instance-setup';
 import { summarizeFolderSessions, FOLDER_SESSION_SUMMARY_TTL_MS, type FolderSessionSummary } from '@/lib/folder-session-summary';
@@ -795,10 +795,17 @@ export default function DigbyPage() {
       void refreshPendingConfirmations();
     }
   }, [refreshPendingConfirmations]);
+  const openPendingConfirmationRef = useRef<((p: PendingConfirmation) => void) | null>(null);
+  const freshCreatedChatRef = useRef<{ chatId: string; sawRunning: boolean; draft: string } | null>(null);
   // Sidebar question card: one-tap option answer through the ask_user answer
   // endpoint (992c8374: {success:false} = the wait is already gone — say so,
-  // never clear the card silently).
+  // never clear the card silently). Batched multi-question cards navigate to
+  // the chat's <ClarifyingQaCard /> instead of partial 1-click submission.
   const handleAnswerPendingQuestion = useCallback(async (p: PendingConfirmation, answer: string) => {
+    if (Array.isArray(p.questions) && p.questions.length > 1) {
+      openPendingConfirmationRef.current?.(p);
+      return;
+    }
     setResolvingDecisionId(p.id);
     try {
       const res = await codingApi.answerQuestion(p.id, answer);
@@ -2405,8 +2412,18 @@ export default function DigbyPage() {
   // outside the sidebar's loaded page is fetched by id first (deep-link
   // precedent) so the banner works for older chats too.
   const handleOpenPendingConfirmation = useCallback((p: PendingConfirmation) => {
+    const focusClarifyingCard = () => {
+      if (p.kind !== 'question' || typeof document === 'undefined') return;
+      window.setTimeout(() => {
+        const card = document.querySelector<HTMLElement>('[data-question-card]');
+        if (!card) return;
+        card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const focusable = card.querySelector<HTMLElement>('button, input, textarea, [tabindex]:not([tabindex="-1"])');
+        focusable?.focus({ preventScroll: true });
+      }, 250);
+    };
     const existing = chats.find(c => c.id === p.chatId);
-    if (existing) { void loadChat(existing); return; }
+    if (existing) { void loadChat(existing); focusClarifyingCard(); return; }
     // messageLimit 1 (owner 2026-10-20: "click open chat or ANY linked
     // session … takes forever, almost a minute"): without a limit this was
     // the LEGACY full-transcript path — every stored row of a long-running
@@ -2423,8 +2440,10 @@ export default function DigbyPage() {
       } as DigbyChat;
       setChats(prev => (prev.find(c => c.id === p.chatId) ? prev : [row, ...prev]));
       void loadChat(row);
+      focusClarifyingCard();
     }).catch(() => toast.error(tNav('openThatChatFailed')));
   }, [chats, loadChat, tNav]);
+  openPendingConfirmationRef.current = handleOpenPendingConfirmation;
   // Inline task card (cohesive chat, 2026-09-28): a card's "Open session"
   // opens the spawned sub-session by id — the same open-by-id path the
   // pending-action rail uses (loads an unlisted chat on demand).
@@ -2803,24 +2822,40 @@ export default function DigbyPage() {
         }
       }
       if (newChatId) {
-        // CHAT-7 hands-free from home: a running session carries into the new
-        // chat (same batch as setCodeChatId above, so it is parked before the
-        // home toggle unmounts) — the chat view adopts it on mount: same mic,
-        // no second permission prompt. No-op while hands-free is off.
-        homeHandsFreeRef.current?.handOff(newChatId, homeSpokenBacklogRef.current.splice(0));
-        if (!opts?.spoken) {
-          setInput('');
-          setCharCount(0);
+        try {
+          // Track freshly-created chat so if the initial first-turn stream fails
+          // pre-accept (0 persisted messages), we roll back the empty orphan cleanly.
+          freshCreatedChatRef.current = { chatId: newChatId, sawRunning: false, draft: messageText };
+          // CHAT-7 hands-free from home: a running session carries into the new
+          // chat (same batch as setCodeChatId above, so it is parked before the
+          // home toggle unmounts) — the chat view adopts it on mount: same mic,
+          // no second permission prompt. No-op while hands-free is off.
+          homeHandsFreeRef.current?.handOff(newChatId, homeSpokenBacklogRef.current.splice(0));
+          if (!opts?.spoken) {
+            setInput('');
+            setCharCount(0);
+          }
+          discardRecording();
+          // '' is a real hand-off (attachment-only send): the view's plain
+          // auto-start treats null/undefined as "nothing pending" but fires on
+          // '', letting send() build the server placeholder while the bubble
+          // shows just the chips (legacy displayContent semantics).
+          setCodeInitialMessage(messageText);
+          setCodeInitialDisplay(overrideDisplayContent ?? null);
+          setCodeInitialImages([]); // plain sends carry files via takeAttachments, not ChatImage[]
+          return;
+        } catch (handoffErr) {
+          const orphanId = newChatId;
+          freshCreatedChatRef.current = null;
+          setChats(prev => prev.filter(c => c.id !== orphanId));
+          if (currentChatIdRef.current === orphanId) {
+            setCodeChatId(null);
+            setCurrentChatId(null);
+            currentChatIdRef.current = null;
+          }
+          void digbyApi.deleteChat(orphanId).catch(() => {});
+          throw handoffErr;
         }
-        discardRecording();
-        // '' is a real hand-off (attachment-only send): the view's plain
-        // auto-start treats null/undefined as "nothing pending" but fires on
-        // '', letting send() build the server placeholder while the bubble
-        // shows just the chips (legacy displayContent semantics).
-        setCodeInitialMessage(messageText);
-        setCodeInitialDisplay(overrideDisplayContent ?? null);
-        setCodeInitialImages([]); // plain sends carry files via takeAttachments, not ChatImage[]
-        return;
       }
       // ── C3 FALLBACK: createChat failed twice — mount the converged view
       // chatId-less. The send rides the open /digby/stream endpoint
@@ -3450,9 +3485,47 @@ export default function DigbyPage() {
       else { n.delete(cid); codingRunMarkedAt.current.delete(cid); }
       return n;
     });
+    if (running && freshCreatedChatRef.current?.chatId === cid) {
+      freshCreatedChatRef.current.sawRunning = true;
+    }
     // The run is done — refetch the page-owned Files tab (uploads attached to
     // the last message + documents/images the agent created this turn).
-    if (!running) setChatFilesRefreshKey(k => k + 1);
+    if (!running) {
+      setChatFilesRefreshKey(k => k + 1);
+      // Pre-accept rollback: if a brand-new chat's initial turn finished without
+      // persisting a single message (network/4xx/5xx pre-accept failure) and has
+      // zero files, delete the empty orphan so it never lingers in the sidebar.
+      const fresh = freshCreatedChatRef.current;
+      if (fresh && fresh.chatId === cid && fresh.sawRunning) {
+        freshCreatedChatRef.current = null;
+        void Promise.all([
+          digbyApi.getChat(cid, { messageLimit: 1 }),
+          chatFilesApi.listForChat(cid),
+        ]).then(([full, files]: [any, any]) => {
+          // Fail closed: delete ONLY when BOTH messages and durable uploads are
+          // confirmed empty and no server run is active.
+          if (
+            Array.isArray(full?.messages)
+            && full.messages.length === 0
+            && full.running !== true
+            && Array.isArray(files)
+            && files.length === 0
+          ) {
+            void digbyApi.deleteChat(cid).catch(() => {});
+            setChats(prev => prev.filter(c => c.id !== cid));
+            if (currentChatIdRef.current === cid) {
+              setCodeChatId(null);
+              setCurrentChatId(null);
+              currentChatIdRef.current = null;
+              if (fresh.draft) {
+                setInput(prev => (prev ? prev : fresh.draft));
+                setCharCount(prev => (prev ? prev : fresh.draft.length));
+              }
+            }
+          }
+        }).catch(() => {});
+      }
+    }
   }, []);
 
   // Stable identities for CodeSessionView props: inline arrows re-fired its
@@ -4271,6 +4344,16 @@ export default function DigbyPage() {
                                     {tNav('deny')}
                                   </button>
                                 </>
+                              ) : Array.isArray(p.questions) && p.questions.length > 1 ? (
+                                // Batched clarifying Q&A (>1 question): open the chat's
+                                // <ClarifyingQaCard /> instead of partial 1-click option submit.
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPendingConfirmation(p)}
+                                  className="rounded-full bg-send px-3 py-1 text-[12px] font-medium text-send-ink hover:opacity-90 active:scale-[0.97] transition"
+                                >
+                                  {tNav('openChat')}
+                                </button>
                               ) : (
                                 (p.options ?? []).slice(0, 4).map((opt) => (
                                   <button
@@ -4807,7 +4890,7 @@ export default function DigbyPage() {
               // Self-host setup hardening (2026-10-20): the transparency pill must not say
               // "searched the web" on an instance whose search tools answer "not configured".
               webSearchConfigured: !webSearchUnavailable(instanceSetup),
-              onAnswerQuestion: (questionId: string, answer: string) => {
+              onAnswerQuestion: (questionId: string, answer: string | { answer?: string; answers?: Record<string, string | string[]> }) => {
                 if (!user) { toast.error('Sign in to answer questions.'); return; }
                 if (!codeChatId) return; // chatless: ask-user never fires (the server blocks it chatless)
                 void confirmationsApi.answerChatQuestion(codeChatId, questionId, answer)

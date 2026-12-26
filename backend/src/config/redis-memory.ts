@@ -923,6 +923,22 @@ return 1`,
       return 1;
     },
   },
+  {
+    // modules/digby/confirm-pending.ts CLEAR_IF_ID_MATCHES_LUA. ARGV = expectedId.
+    name: 'confirm-pending:clear-if-id-matches',
+    source: "local raw = redis.call('get', KEYS[1]); if not raw then return 0 end; local ok, obj = pcall(cjson.decode, raw); if ok and type(obj) == 'table' and obj.id == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+    run: (s, [key], [expectedId]) => {
+      const raw = s.get(key);
+      if (!raw) return 0;
+      try {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object' && !Array.isArray(obj) && obj.id === expectedId) {
+          return s.del(key);
+        }
+      } catch { /* non-JSON value — match Lua pcall(cjson.decode) returning ok=false */ }
+      return 0;
+    },
+  },
 ];
 
 const LUA_BY_SOURCE = new Map(LUA_SCRIPTS.map((sc) => [normalizeLua(sc.source), sc]));

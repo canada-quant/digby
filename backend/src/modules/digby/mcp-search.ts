@@ -36,7 +36,7 @@ import { isRedditScrapeUrl } from './reddit-direct';
 import { extractPdfText } from './pdf-extract';
 // serp-provider-guard is a PURE leaf (zero imports) — safe to import here without
 // touching any partial-factory mock contract on this module (module-mock rule).
-import { serpProviderErrorDetail, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
+import { serpProviderErrorDetail, serpCarriesOrganic, SerpProviderErrorBodyError, type SerpCallOpts } from './serp-provider-guard';
 import { unwrapSerpJsonText, isSerpRedirectWrapper, unwrapSerpRedirect } from './serp-redirects';
 import { isProdInstance } from './platform/instance-targets';
 import { annotateIndirectPromptInjection } from './untrusted-text-guard';
@@ -367,13 +367,41 @@ export function webHedgeMs(toolName: string): number {
  * Kill switch: WEB_HEDGE_WALL_MS=0 restores the unbounded race byte-for-byte.
  */
 export const WEB_HEDGE_WALL_DEFAULT_MS = 18_000;
+/** Interactive single-page scrape wall (12 s): pairs with web_pipe's 9 s straggler cut so slow pages never hold up an answer for 18–30 s. */
+export const WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS = 12_000;
 export function webHedgeWallMs(toolName: string): number {
   if (!HEDGED_TOOLS.has(toolName)) return 0;
   const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
   if (v === '1' || v === 'true' || v === 'on') return 0;
   const n = Number(process.env.WEB_HEDGE_WALL_MS);
   if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  if (toolName === 'scrape_as_markdown') return WEB_HEDGE_SCRAPE_WALL_DEFAULT_MS;
   return WEB_HEDGE_WALL_DEFAULT_MS;
+}
+
+/**
+ * Direct-tier SERP validation: an unanchored non-JSON body with zero http(s)://
+ * URLs (plain text notice, HTML shell, or whitespace) carries no usable search
+ * links. Treat it as a direct-tier miss so hedged gateway failover fires
+ * immediately instead of propagating a linkless text body into web_pipe's
+ * retry path. Anchored provider-error bodies still flow to the chokepoint.
+ */
+export function isUnusableDirectSerpText(text: string): boolean {
+  if (typeof text !== 'string') return true;
+  if (serpProviderErrorDetail(text)) return false;
+  if (serpCarriesOrganic(text)) return false;
+  if (/https?:\/\//i.test(text)) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      JSON.parse(trimmed);
+      return false;
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 type DirectOutcome = { kind: 'ok'; value: string } | { kind: 'empty' } | { kind: 'deterministic'; err?: any } | { kind: 'error'; err: any };
 
@@ -940,7 +968,14 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
     // tryDirectBrightData's contract: resolves a string (ok) or null (transient
     // failure → gateway next); rejects ONLY with DirectEmptyBodyError.
     const directP: Promise<DirectOutcome> = tryDirectBrightData(toolName, args, timeoutMsOverride, { onMiss: (m) => { directMiss = m; } })
-      .then((v): DirectOutcome => (v ? { kind: 'ok', value: v } : { kind: 'empty' }))
+      .then((v): DirectOutcome => {
+        if (!v) return { kind: 'empty' };
+        if (toolName === 'search_engine' && isUnusableDirectSerpText(v)) {
+          directMiss = { ...(directMiss ?? {}), class: 'unusable_serp_text' };
+          return { kind: 'empty' };
+        }
+        return { kind: 'ok', value: v };
+      })
       .catch((err: any): DirectOutcome => (err instanceof DirectEmptyBodyError ? { kind: 'deterministic', err } : { kind: 'error', err }));
     // The adaptive window is fed when the DIRECT call settles — whoever wins the
     // race — so a gateway-first answer never masks a direct hit or miss.

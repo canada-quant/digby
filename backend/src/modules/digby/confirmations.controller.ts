@@ -45,6 +45,44 @@ import {
   resolveOwnerQuestionsForChatAnswer,
 } from './platform/owner-questions';
 import { persistQuestionAnswerRow } from './question-answer-transcript';
+import {
+  formatAskUserBatchAnswers,
+  type AskUserOptionDetail,
+  type AskUserQuestionItem,
+} from './coding/ask-user-options';
+
+function parseStructuredAnswers(raw: unknown): Record<string, string | string[]> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k ?? '').trim().slice(0, 64);
+    if (!key) continue;
+    if (Array.isArray(v)) {
+      const cleaned = v.map((item) => String(item ?? '').trim()).filter(Boolean).slice(0, 12);
+      if (cleaned.length) out[key] = cleaned;
+    } else if (v != null) {
+      const str = String(v).trim();
+      if (str) out[key] = str.slice(0, 2000);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function formatSubmittedAnswers(
+  rawAnswer: string,
+  structuredAnswers: Record<string, string | string[]> | null,
+  pendingQuestions?: readonly AskUserQuestionItem[],
+): string {
+  if (structuredAnswers) {
+    if (Array.isArray(pendingQuestions) && pendingQuestions.length > 0) {
+      return formatAskUserBatchAnswers(pendingQuestions, structuredAnswers);
+    }
+    return Object.entries(structuredAnswers)
+      .map(([k, v]) => `- ${k}: ${Array.isArray(v) ? v.join(', ') : v}`)
+      .join('\n');
+  }
+  return rawAnswer;
+}
 
 /** One sidebar-poll entry — the Redis presence shape (question|approval), the
  *  DB-persisted staged-action shape (confirmation), and the "Needs owner"
@@ -56,6 +94,9 @@ type PendingEntry = {
   id: string;
   question: string;
   options: string[];
+  optionDetails?: AskUserOptionDetail[];
+  multiSelect?: boolean;
+  questions?: AskUserQuestionItem[];
   tool?: string;
   ts: number;
   expiresAt?: number;
@@ -387,111 +428,70 @@ async function executeConfirmedCard(
 }
 
 class ConfirmationsController {
-  /** POST /chats/:chatId/questions/:questionId { answer } — resolve a chat ask_user. */
+  /** POST /chats/:chatId/questions/:questionId { answer?, answers? } — resolve a chat ask_user. */
   async postChatQuestion(req: Request, res: Response) {
     try {
       const userId = req.user?.id;
       if (!userId) return res.status(401).json({ error: 'Authentication required' });
       const { chatId, questionId } = req.params;
-      const answer = typeof req.body?.answer === 'string' ? req.body.answer : '';
-      if (!answer.trim()) return res.status(400).json({ error: 'answer is required' });
-      // Ownership: only the user who owns the question's chat may answer it
-      // (question ids are semi-guessable; every other endpoint scopes by userId).
+      const rawAnswer = typeof req.body?.answer === 'string' ? req.body.answer : '';
+      const structuredAnswers = parseStructuredAnswers(req.body?.answers);
+      if (!rawAnswer.trim() && !structuredAnswers) return res.status(400).json({ error: 'answer is required' });
       const chat = await prisma.crossModelChat.findFirst({ where: { id: chatId, userId }, select: { id: true } });
       if (!chat) return res.status(404).json({ error: 'Chat not found' });
-      // Decision-card coherence (ticket 992c8374): capture the asked question's
-      // TEXT before resolving — the resolve clears the confirm-pending presence
-      // key. The text drives the auto-resolve of the matching flagged
-      // owner-question below (a decision answered on the card must also close
-      // the flag, or the fleet-attention block re-lists it forever).
       let askedQuestion = '';
+      let pendingQuestions: AskUserQuestionItem[] | undefined;
       try {
         const entry = (await readConfirmPendingForChats([chatId])).get(chatId);
-        if (entry?.kind === 'question' && entry.id === questionId) askedQuestion = entry.question;
+        if (entry?.kind === 'question' && entry.id === questionId) {
+          askedQuestion = entry.question;
+          pendingQuestions = entry.questions;
+        }
       } catch { /* best-effort — the resolve below is authoritative */ }
+      const answer = formatSubmittedAnswers(rawAnswer, structuredAnswers, pendingQuestions);
+      if (!answer.trim()) return res.status(400).json({ error: 'answer is required' });
       // Lazy import — the coding module graph is heavy + cycle-prone (the same
       // dynamic-import pattern digby.controller/digby.routes use).
       const { questionSession, resolveAnswer } = await import('./coding/question-registry');
-      // The registry keys the wait on the run's sessionId — for a chat run that
-      // IS the chat id (chat-agent runSessionId). Fast path: the run lives in
-      // THIS process — resolve directly.
       if (questionSession(questionId) === chatId) {
         if (!resolveAnswer(questionId, answer.slice(0, 8000))) {
           return res.json({ success: false, error: 'unknown_or_expired' });
         }
         await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
-        // e2a8b4b2 (user_repair_friction — "then why did you ask"): the answer
-        // must ALSO land in the transcript. The next model turn builds history
-        // from crossModelMessage rows, not the in-memory tool result — without
-        // this row it sees neither the question nor the answer and re-asks.
-        // Idempotent per questionId; best-effort (never fails the resolve).
-        await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, origin: 'chat-card' });
+        await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
         return res.json({ success: true });
       }
-      // Cross-instance path (2026-08-16): detached chat runs execute on
-      // whichever web instance received POST /stream, but this answer can land
-      // on the peer instance (~50% behind the ALB) — the local registry is
-      // empty there while the question is genuinely live. Same shape as the
-      // coding endpoint (coding-stream.controller.postQuestion): consult the
-      // Redis pending key the run's awaitAnswer published, then RPUSH the
-      // resolution mailbox that the run's heartbeat drains. Ownership was
-      // already proven by the chat lookup above; the pending key must agree.
       const { getQuestionPendingSession, publishQuestionResolution } = await import('./coding/session-run-lock');
       const { markDurableResolved, loadDurablePending, currentIdForFingerprint } = await import('./coding/pending-durable');
       const pendingSession = await getQuestionPendingSession(questionId);
       if (pendingSession !== chatId) {
-        // Phase 4 durable fallback (ticket 56c994b3, user_repair_friction —
-        // "then why did you ask"): the pending key is gone (worker restart,
-        // deploy, or an expired wait) — the coding twin
-        // (coding-stream.controller.postQuestion) consults the durable record
-        // before declaring the id unknown, so a late answer is RECORDED and
-        // replays on the next re-ask; the chat card endpoint answered
-        // 'unknown_or_expired' outright, dropping the answer and guaranteeing
-        // the re-ask. Ownership was already proven by the chat lookup above;
-        // the durable record must agree it belongs to THIS chat.
         const rec = await loadDurablePending('question', questionId).catch(() => null);
         if (!rec || rec.sessionId !== chatId) {
           return res.json({ success: false, error: 'unknown_or_expired' });
         }
         if (rec.status === 'answered') {
-          // Idempotent — an earlier click, possibly pre-restart. The row write
-          // self-heals a pre-e2a8b4b2 answer whose transcript row never landed
-          // (persistQuestionAnswerRow is idempotent per questionId). Review F4:
-          // prefer the durable record's ORIGINAL consumed answer over this
-          // POST's text — a re-click with edited wording must not write an
-          // answer no run ever received.
           const priorAnswer = typeof (rec as { resolution?: unknown }).resolution === 'string' && (rec as { resolution?: string }).resolution!.trim()
             ? (rec as { resolution?: string }).resolution!
             : answer;
-          await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer: priorAnswer, origin: 'chat-card' });
+          await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer: priorAnswer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
           return res.json({ success: true });
         }
         if (rec.status !== 'pending') {
-          return res.json({ success: false, error: 'unknown_or_expired' }); // expired — same as unknown
+          return res.json({ success: false, error: 'unknown_or_expired' });
         }
         await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
-        // If a restarted run re-asked this exact question, the fingerprint
-        // points at the NEW live wait — deliver there; else the mailbox entry
-        // no-ops (and the recorded answer replays on the next re-ask).
         const currentId = rec.fingerprint
           ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint).catch(() => null)
           : null;
         await publishQuestionResolution(rec.sessionId, currentId ?? questionId, answer.slice(0, 8000));
         await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
-        await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, origin: 'chat-card' });
+        await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
         return res.json({ success: true });
       }
       await publishQuestionResolution(chatId, questionId, answer.slice(0, 8000));
-      // Ticket 56c994b3 (user_repair_friction): the mailbox is drained ONLY by
-      // a live run (its heartbeat → applyQuestionResolution → markDurableResolved).
-      // When the parked run died — process crash, deploy wave, host reset — the
-      // entry expires unread and the durable record stayed 'pending', so the
-      // answer the card said "success" for was silently lost and the restarted
-      // run re-asked. Record it durably here too (first-writer-wins: a live
-      // run's resolveAnswer no-ops over it, an in-memory resolve still fires).
       await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000)).catch(() => {});
       await resolveOwnerQuestionsForChatAnswer({ chatId, userId, askedQuestion, answer: answer.slice(0, 8000) });
-      await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, origin: 'chat-card' });
+      await persistQuestionAnswerRow({ chatId, userId, questionId, question: askedQuestion, answer, answers: structuredAnswers, questions: pendingQuestions, origin: 'chat-card' });
       return res.json({ success: true });
     } catch (err: any) {
       logger.error(`confirmations: postChatQuestion failed: ${err.message}`);

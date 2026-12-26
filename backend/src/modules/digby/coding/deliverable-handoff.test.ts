@@ -516,10 +516,11 @@ describe('runDeliverableHandoff — the DGX deck replay (named)', () => {
     expect(w.persisted.every((p) => p.chatId === SESSION)).toBe(true);
   });
 
-  it('NO artifacts: a human-typed or first child run still posts the summary on the parent; a later steered run does not; a top-level session posts nothing', async () => {
+  it('NO artifacts: a human-typed or first child run still posts the summary on the parent (omitting empty-artifacts boilerplate when summary is present); a later steered run does not; a top-level session posts nothing', async () => {
     const first = world({ listing: [], completedRuns: 1 });
     expect((await runDeliverableHandoff(input(), first.deps)).posted).toBe(true);
-    expect(first.messages[0].content).toContain('produced no files');
+    expect(first.messages[0].content).not.toContain('produced no files');
+    expect(first.messages[0].content).toContain('Built the DGX B300 deck');
     expect(first.events[0].payload.artifacts).toEqual([]);
 
     const later = world({ listing: [], completedRuns: 4 });
@@ -866,5 +867,127 @@ describe('hand-off polish — the Result row leads with the artifacts, the summa
   it('the ledger key never collides with a run id or the latest record', () => {
     expect(HANDOFF_LEDGER_KEY).toBe('ledger');
     expect(HANDOFF_LEDGER_KEY).not.toBe('latest');
+  });
+});
+
+describe('multi-source PR extraction & fr-CA localization', () => {
+  it('prsFromReceipts extracts PRs from github_create_pull_request, merge_pull_request, run_command, and verified finalText URLs (deduped by canonical repo#pr)', () => {
+    const base = { id: 'r', chatId: SESSION, runId: RUN, ok: true, inputHash: null, outputHash: null, createdAt: NOW };
+    const receipts: ToolReceipt[] = [
+      { ...base, id: 'r1', tool: 'github_create_pull_request', ids: { prNumber: 41, url: 'https://github.com/acme/app/pull/41' } },
+      { ...base, id: 'r2', tool: 'merge_pull_request', ids: { repo: 'acme/app', prNumber: 42 } },
+      { ...base, id: 'r3', tool: 'run_command', ids: { prAction: 'open', prNumber: 43, repo: 'acme/app', url: 'https://github.com/acme/app/pull/43' } },
+      { ...base, id: 'r4', tool: 'merge_pull_request', ids: { repo: 'acme/app', prNumber: 41 } },
+      { ...base, id: 'r5', tool: 'github_create_pull_request', ok: false, ids: { prNumber: 99, url: 'https://github.com/acme/app/pull/99' } },
+    ];
+    const finalText = 'Opened https://github.com/acme/app/pull/43 and https://github.com/acme/app/pull/44 via gh pr create.';
+    expect(prsFromReceipts(receipts, finalText)).toEqual([
+      { prNumber: 41, url: 'https://github.com/acme/app/pull/41' },
+      { prNumber: 42, url: 'https://github.com/acme/app/pull/42' },
+      { prNumber: 43, url: 'https://github.com/acme/app/pull/43' },
+      { prNumber: 44, url: 'https://github.com/acme/app/pull/44' },
+    ]);
+  });
+
+  it('prsFromReceipts ignores finalText PR URLs when no ok:true run_command or git_push receipt backs them', () => {
+    const finalText = 'Claimed https://github.com/acme/app/pull/55 without running git/shell.';
+    expect(prsFromReceipts([], finalText)).toEqual([]);
+  });
+
+  it('prsFromReceipts dedupes repo-less merge_pull_request against open_pull_request and separates cross-repo PR numbers after enrichment', () => {
+    const base = { id: 'r', chatId: SESSION, runId: RUN, ok: true, inputHash: null, outputHash: null, createdAt: NOW };
+    expect(prsFromReceipts([
+      { ...base, id: 'r1', tool: 'open_pull_request', ids: { prNumber: 128, repo: 'Example-Org/Sample-App', url: 'https://github.com/Example-Org/Sample-App/pull/128' } },
+      { ...base, id: 'r2', tool: 'merge_pull_request', ids: { prNumber: 128 } },
+    ])).toEqual([
+      { prNumber: 128, url: 'https://github.com/Example-Org/Sample-App/pull/128' },
+    ]);
+
+    expect(prsFromReceipts([
+      { ...base, id: 'r3', tool: 'merge_pull_request', ids: { prNumber: 41 } },
+      { ...base, id: 'r4', tool: 'open_pull_request', ids: { prNumber: 41, repo: 'acme/app', url: 'https://github.com/acme/app/pull/41' } },
+      { ...base, id: 'r5', tool: 'open_pull_request', ids: { prNumber: 41, repo: 'other/repo', url: 'https://github.com/other/repo/pull/41' } },
+    ])).toEqual([
+      { prNumber: 41, url: 'https://github.com/acme/app/pull/41' },
+      { prNumber: 41, url: 'https://github.com/other/repo/pull/41' },
+    ]);
+  });
+
+  it('prsFromReceipts rejects javascript:, non-GitHub hosts, http downgrade, and redirect-query-nested PR URLs', () => {
+    const base = { id: 'r', chatId: SESSION, runId: RUN, ok: true, inputHash: null, outputHash: null, createdAt: NOW };
+    const receipts: ToolReceipt[] = [
+      { ...base, id: 'r1', tool: 'open_pull_request', ids: { prNumber: 42, url: 'https://evil.example/phish/pull/42' } },
+      { ...base, id: 'r2', tool: 'open_pull_request', ids: { prNumber: 43, url: 'javascript:alert(1)' } },
+      { ...base, id: 'r3', tool: 'open_pull_request', ids: { prNumber: 44, url: 'http://github.com/acme/app/pull/44' } },
+      { ...base, id: 'r4', tool: 'run_command', ids: { exitCode: 0 } },
+    ];
+    const finalText = 'See https://evil.com/?next=https://github.com/org/repo/pull/99 and https://github.com/acme/app/pull/50?foo=bar';
+    expect(prsFromReceipts(receipts, finalText)).toEqual([]);
+  });
+
+  it('buildResultMessage localizes cleanly in fr-CA with NBSP typography and omits empty-artifacts boilerplate when summary is non-empty', () => {
+    const withArtifacts = buildResultMessage({
+      sessionTitle: 'Rapport mensuel',
+      sessionId: SESSION,
+      runId: RUN,
+      summary: 'Voici votre rapport vérifié et terminé.',
+      targetIsParent: true,
+      locale: 'fr-CA',
+      skippedTooLarge: 1,
+      truncated: 2,
+      unchanged: ['rapport.pdf'],
+      artifacts: [
+        { name: 'rapport.pdf', bytes: 2048, url: '/api/digby/files/f1/download', kind: 'file' },
+        { name: 'Aperçu', bytes: 120, url: 'canvas:c1', kind: 'canvas' },
+      ],
+    });
+    expect(withArtifacts).toContain('**Résultat\u00a0: Rapport mensuel**');
+    expect(withArtifacts).toContain('**Livrables**');
+    expect(withArtifacts).toContain('inchangé depuis la dernière livraison');
+    expect(withArtifacts).toContain('Canevas «\u00a0Aperçu\u00a0»');
+    expect(withArtifacts).toContain('1 fichier dépassant la limite de taille est resté dans l\u2019onglet Fichiers de la session\u00a0; 2 autres fichiers modifiés');
+    expect(withArtifacts).toContain(`_Depuis la session ${SESSION.slice(0, 8)} · exécution ${RUN.slice(0, 8)}_`);
+
+    const summaryOnly = buildResultMessage({
+      sessionTitle: 'Analyse',
+      sessionId: SESSION,
+      runId: RUN,
+      summary: 'Analyse terminée avec succès.',
+      targetIsParent: true,
+      locale: 'fr-CA',
+      artifacts: [],
+    });
+    expect(summaryOnly).not.toContain('produit aucun fichier');
+    expect(summaryOnly).toContain('Analyse terminée avec succès.');
+
+    const trulyEmpty = buildResultMessage({
+      sessionTitle: 'Analyse',
+      sessionId: SESSION,
+      runId: RUN,
+      summary: '',
+      targetIsParent: false,
+      locale: 'fr-CA',
+      artifacts: [],
+    });
+    expect(trulyEmpty).toContain('_Cette exécution n\u2019a produit aucun fichier, aucune pull request ni aucun canevas._');
+  });
+
+  it('runDeliverableHandoff resolves user locale via loadUserLocale and includes shell-created PRs from gh pr create', async () => {
+    const shellReceipt: ToolReceipt = {
+      id: 'rc-1', chatId: SESSION, runId: RUN, tool: 'run_command', ok: true,
+      ids: { prAction: 'open', prNumber: 77, repo: 'acme/demo', url: 'https://github.com/acme/demo/pull/77' },
+      inputHash: null, outputHash: null, createdAt: NOW,
+    };
+    const w = world({ listing: [], receipts: [shellReceipt] });
+    w.deps.loadUserLocale = async () => 'fr-CA';
+    const r = await runDeliverableHandoff(
+      input({ sessionTitle: 'Correctif API', finalText: 'Correctif terminé et PR ouverte pour votre révision.' }),
+      w.deps,
+    );
+    expect(r.posted).toBe(true);
+    expect(r.prs).toBe(1);
+    expect(w.messages[0].content).toContain('**Résultat\u00a0: Correctif API**');
+    expect(w.messages[0].content).toContain('**Livrables**');
+    expect(w.messages[0].content).toContain('- [PR #77](https://github.com/acme/demo/pull/77)');
   });
 });

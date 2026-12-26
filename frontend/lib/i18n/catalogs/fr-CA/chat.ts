@@ -243,6 +243,22 @@ const chat: NamespaceTranslation<typeof en> = {
   selfImprovementRevertedToast: 'Modification de la compétence annulée',
   selfImprovementRevertFailed: 'Impossible d’annuler cette modification de compétence. Réessayez.',
   selfImprovementManageSkills: 'Gérer les compétences',
+
+  // Carte de questions de clarification structurées (ClarifyingQaCard)
+  askUserHeading: 'Digby a besoin de votre réponse',
+  askUserStepOf: 'Question {current} sur {total}',
+  askUserRecommended: 'Recommandé',
+  askUserClosingIn: 'Fermeture des réponses dans {time}',
+  askUserClosingSoon: 'Fermeture dans {time}',
+  askUserPickOrNote: 'Choisissez ci-dessus ou ajoutez une note…',
+  askUserOtherPlaceholder: 'Ou écrivez votre propre réponse…',
+  askUserAnswerPlaceholder: 'Écrivez votre réponse…',
+  askUserAnswerAria: 'Votre réponse',
+  askUserSendAria: 'Envoyer la réponse',
+  askUserSubmitSingle: 'Envoyer la réponse',
+  askUserSubmitBatch: { one: 'Envoyer {count} réponse', other: 'Envoyer {count} réponses' },
+  askUserUseDefaults: 'Utiliser les choix recommandés',
+  askUserExpired: 'Cette question s’est fermée avant l’arrivée d’une réponse.',
 };
 
 export default chat;

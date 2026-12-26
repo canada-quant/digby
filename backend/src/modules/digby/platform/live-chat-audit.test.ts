@@ -31,8 +31,12 @@ import {
   collapseQuality, qualityRepeatsFromEnv, countWebGroundingCalls, WEB_GROUNDING_TOOL_NAMES,
   RouterHealth, RouterAskRow, routerHealthFromRows, ROUTER_GATE_BARS,
   summarizePain, painBriefingFragment, liveChatAuditPainDisabled, PAIN_TICKET_MIN, PAIN_REASONS,
+  SEVERE_QUALITY_ISSUES, severeQualityIssueCount, summarizeHarnessTelemetry, isoWeekStamp, regressionFingerprintFor,
+  LIVE_CHAT_AUDIT_BUCKETS, LIVE_CHAT_AUDIT_PER_BUCKET, LIVE_CHAT_AUDIT_MAX_ROWS,
 } from './live-chat-audit';
+import { buildPlainToolFailureMeta, buildTurnToolSummary } from '../chat-agent/tool-telemetry';
 import { NON_HUMAN_SEGMENTS } from './decision-gate-fit';
+import { MODEL_BENCH_ACCOUNT_EMAIL } from './model-bench-scorecard';
 
 const row = (over: any = {}) => ({
   id: over.id ?? 'a1', chatId: over.chatId ?? 'c1', createdAt: new Date('2026-10-04T00:00:00Z'), content: over.content ?? 'An answer.',
@@ -440,7 +444,7 @@ describe('runLiveChatAuditOnce', () => {
     expect(sql).toMatch(/coalesce\(c\."title", ''\) NOT LIKE /);
     const params = first.slice(1).map((x: any) => (x instanceof Date ? x.toISOString() : String(x)));
     // the bound params include the bench account email and the title prefix
-    expect(params.some((x: string) => /claudebot@digby\.ai/.test(x))).toBe(true);
+    expect(params.includes(MODEL_BENCH_ACCOUNT_EMAIL)).toBe(true);
     expect(params.some((x: string) => /^model-bench%?$/.test(x))).toBe(true);
     // 18bce3f9 review finding 3: the transcript checks (duplicate answers, verifier
     // corrections) exclude bench traffic too — the population must agree across signals.
@@ -452,7 +456,7 @@ describe('runLiveChatAuditOnce', () => {
       const sql = String(c[0]);
       expect(sql).toMatch(/bu\."id" IS NULL/);
       expect(sql).toMatch(/NOT LIKE /);
-      expect(c.slice(1).some((x: any) => /claudebot@digby\.ai/.test(String(x)))).toBe(true);
+      expect(c.slice(1).some((x: any) => String(x) === MODEL_BENCH_ACCOUNT_EMAIL)).toBe(true);
     }
   });
 
@@ -1314,7 +1318,7 @@ describe('W4-7 — the absolute first-word gate over EVERY human turn', () => {
         mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
       });
 
-      it('FAIL-OPEN at the seam: an anchor read that throws counts every row (one phantom beats a silent miss)', async () => {
+      it('FAIL-CLOSED privacy at the seam: an anchor/chat privacy read that throws admits zero unverified rows (never leaks Ghost/child)', async () => {
         mockPrisma.$queryRaw.mockResolvedValue([]);
         mockPrisma.messageFeedback.findMany.mockResolvedValue([
           { chatId: 'real-chat-1', type: 'thumbs_down', reason: 'wrong' },
@@ -1325,12 +1329,100 @@ describe('W4-7 — the absolute first-word gate over EVERY human turn', () => {
         const fileTicket = jest.fn(async () => 't-pain');
         await runLiveChatAuditOnce({ now: new Date('2026-11-08T04:00:00Z'), replayLane: async () => null, judgeLane: async () => null, fileTicket });
         const meta = mockRecordLoopMetric.mock.calls[0][0].meta;
-        expect(meta.summary.pain).toMatchObject({ feedback: 3, reports: 1 });
-        expect(meta.summary.pain.unattributed).toBeUndefined();
-        expect(fileTicket.mock.calls.some((c: any[]) => c[0]?.signal === 'user_pain')).toBe(true);
+        expect(meta.summary.pain).toMatchObject({ feedback: 0, reports: 0, chats: [], unattributed: 3 });
+        expect(fileTicket.mock.calls.some((c: any[]) => c[0]?.signal === 'user_pain')).toBe(false);
         mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
         mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
       });
+    });
+  });
+
+  describe('nightly audit severe-issue trigger, stratified sampling, privacy & sparse telemetry', () => {
+    it('triggers answer_quality on high severe-issue share (incomplete + ungrounded) even with low=0', () => {
+      const cur = baseSummary({
+        quality: { n: 17, mean: 3.7, low: 0, issues: { incomplete: 8, ungrounded: 5 } },
+      });
+      expect(severeQualityIssueCount(cur.quality!.issues)).toBe(13);
+      expect(SEVERE_QUALITY_ISSUES.has('incomplete')).toBe(true);
+      const hits = detectRegressions(cur, []).filter((r) => r.signal === 'answer_quality');
+      expect(hits).toHaveLength(1);
+      expect(hits[0].detail).toMatch(/13\/17 \(76%\) severe issues/);
+      const line = auditBriefingLine(cur)!;
+      expect(line).toMatch(/answer quality 3\.7\/5 \(n 17, 0 low\) \[issues: incomplete 8, ungrounded 5\]/);
+      expect(isoWeekStamp(new Date('2026-12-26T04:00:00Z'))).toBe('2026-W52');
+      expect(regressionFingerprintFor(hits[0], cur, new Date('2026-12-26T04:00:00Z'))).toBe('answer_quality:incomplete+ungrounded:2026-W52');
+    });
+
+    it('summarizes and detects regressions across the 4 sparse harness telemetry kinds using REAL buildPlainToolFailureMeta + meta.signal shapes', () => {
+      const turnSummary = buildTurnToolSummary([
+        { type: 'tool_result', name: 'web_pipe', result: 'Error: request timed out after 30s', ok: false },
+      ]);
+      const realPlainFailMeta = buildPlainToolFailureMeta(turnSummary, { lane: 'standard', guest: false, model: 'deepseek' })!;
+      const ht = summarizeHarnessTelemetry([
+        ...Array.from({ length: 5 }, (_, i) => ({ kind: 'plain_tool_failure', sessionId: `c-p-${i}`, meta: realPlainFailMeta as unknown as Record<string, unknown> })),
+        ...Array.from({ length: 2 }, (_, i) => ({ kind: 'schedule_delivery_outcome', sessionId: `c-s-${i}`, meta: { outcome: 'tool_round_exhausted' } })),
+        ...Array.from({ length: 3 }, (_, i) => ({ kind: 'quick_lane_dead_end', sessionId: `c-q-${i}`, meta: { reason: 'tool_cap_reached' } })),
+        ...Array.from({ length: 5 }, (_, i) => ({ kind: 'chat_intent_miss', sessionId: `c-i-${i}`, meta: { lane: 'standard', signal: 'followup_miss' } })),
+        { kind: 'plain_tool_failure', sessionId: 'anon-ghost-1', meta: { ...realPlainFailMeta, ghost: true } as unknown as Record<string, unknown> },
+      ])!;
+      expect(ht.plainToolFailure.byTool).toEqual({ web_pipe: 5 });
+      expect(ht.plainToolFailure.byErrorClass).toEqual({ timeout: 5 });
+      expect(ht.chatIntentMiss.byReason).toEqual({ followup_miss: 5 });
+      const s = baseSummary({ harnessTelemetry: ht });
+      const regs = detectRegressions(s, []);
+      expect(regs.map((r) => r.signal)).toEqual(expect.arrayContaining(['plain_tool_failure', 'schedule_delivery_outcome', 'quick_lane_dead_end', 'chat_intent_miss']));
+      expect(regressionFingerprintFor(regs.find((r) => r.signal === 'plain_tool_failure')!, s, new Date('2026-12-26T04:00:00Z'))).toBe('plain_tool_failure:web_pipe:2026-W52');
+    });
+
+    it('enforces fail-closed Ghost/child privacy (historical metadata.ghost, messageId:null Ghost feedback, userId:null Child feedback), LEFT JOIN guest preservation, and thin-CTE 83/bucket stratified SQL', async () => {
+      expect(LIVE_CHAT_AUDIT_BUCKETS).toBe(24);
+      expect(LIVE_CHAT_AUDIT_PER_BUCKET).toBe(83);
+      expect(LIVE_CHAT_AUDIT_PER_BUCKET * LIVE_CHAT_AUDIT_BUCKETS).toBeLessThanOrEqual(LIVE_CHAT_AUDIT_MAX_ROWS);
+      process.env.LIVE_CHAT_AUDIT_QUALITY_SAMPLE = '5';
+      const judgedAnswers: string[] = [];
+      mockPrisma.$queryRaw
+        .mockResolvedValueOnce([
+          { ...row({ id: 'ghost-1', chatId: 'c-ghost', content: 'SECRET GHOST' }), ghostMode: true, windowTotal: 4200 },
+          { ...row({ id: 'hist-ghost-1', chatId: 'c-toggled-off', content: 'HISTORICAL GHOST TURN', metadata: { ghost: true, depth: { plan: { preset: 'single_thinking' }, turnPlan: { lane: 'quick', act: false } } } }), windowTotal: 4200 },
+          { ...row({ id: 'child-1', chatId: 'c-child', content: 'SECRET CHILD' }), isChild: true, windowTotal: 4200 },
+          { ...row({ id: 'guest-1', chatId: 'c-guest', content: 'Guest answer' }), windowTotal: 4200 },
+        ])
+        .mockResolvedValue([]);
+      mockPrisma.crossModelMessage.findMany.mockResolvedValue([{ content: 'hello', metadata: {}, createdAt: new Date('2026-12-25T09:00:00Z') }]);
+      mockPrisma.messageFeedback.findMany.mockResolvedValue([
+        { chatId: 'c-ghost', type: 'thumbs_down', reason: 'wrong' },
+        { chatId: 'c-ghost', type: 'thumbs_down', reason: 'wrong' },
+        { chatId: 'c-ghost', type: 'thumbs_down', reason: 'wrong' },
+        { chatId: 'c-child', type: 'report', reason: 'harmful' },
+        { chatId: 'c-child', type: 'report', reason: 'harmful' },
+        { chatId: 'c-adult', type: 'thumbs_down', reason: 'slow' },
+      ]);
+      mockPrisma.crossModelChat.findMany.mockResolvedValue([{ id: 'c-adult' }]);
+      const fileTicket = jest.fn(async () => 't-x');
+
+      await runLiveChatAuditOnce({
+        now: new Date('2026-12-26T04:00:00Z'),
+        replayLane: async () => 'quick',
+        judgeLane: async () => 'quick',
+        qualityJudge: async (_m, ans) => { judgedAnswers.push(ans); return { score: 4, issue: 'none' }; },
+        fileTicket,
+      });
+
+      expect([...new Set(judgedAnswers)]).toEqual(['Guest answer']);
+      const sql0 = ((mockPrisma.$queryRaw as jest.Mock).mock.calls[0][0] as TemplateStringsArray).join('?');
+      expect(sql0).toMatch(/LEFT JOIN "users" u ON u\."id" = c\."userId"/);
+      expect(sql0).toMatch(/c\."ghostMode" = false/);
+      expect(sql0).toMatch(/\(u\."isChild" IS NULL OR u\."isChild" = false\)/);
+      expect(sql0).toMatch(/coalesce\(\(m\."metadata"->>'ghost'\)::boolean, false\) = false/);
+      expect(sql0).toMatch(/PARTITION BY date_trunc\('hour', m\."createdAt"\)/);
+      expect(sql0).toMatch(/JOIN "crossmodel_messages" m ON m\."id" = s\."id"/);
+      const meta = mockRecordLoopMetric.mock.calls[0][0].meta;
+      expect(meta.summary.pain).toMatchObject({ feedback: 1, reports: 0, chats: ['c-adult'] });
+      expect(meta.summary.pain.chats).not.toContain('c-ghost');
+      expect(meta.summary.pain.chats).not.toContain('c-child');
+      expect(fileTicket.mock.calls.some((c: any[]) => c[0]?.signal === 'user_pain')).toBe(false);
+      mockPrisma.messageFeedback.findMany.mockResolvedValue([]);
+      mockPrisma.crossModelChat.findMany.mockResolvedValue([]);
     });
   });
 });

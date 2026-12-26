@@ -35,7 +35,7 @@ Usage:
 Options: --categories quick,tools,...  --concurrency 2  --out results.jsonl
          --max-research 1  --case-timeout 900  --cleanup (delete the suite's chats
          + its fixed-name file artifacts off the account)
-         --base https://digby.ai/api
+         --base http://localhost:3001/api
 Exit: 0 = no FAIL, 1 = at least one FAIL, 2 = usage / login error, or the
       instance refused the FULL view (below).
 
@@ -105,9 +105,16 @@ def progress_prefetch_event(t, d):
 # chat's document tools, and the deliverable hand-off posts the download link.
 # Every write-capable tool an integration / platform case must never call on the owner profile.
 WRITE_TOOLS = {
-    'gmail_send_email', 'gmail_create_draft', 'calendar_create_event', 'docs_create_document', 'docs_append_text',
+    'gmail_send_email', 'gmail_create_draft', 'gmail_modify_labels', 'gmail_trash_message', 'gmail_delete_message',
+    'gmail_manage_draft', 'gmail_manage_filter', 'gmail_update_vacation', 'gmail_insert_message',
+    'gmail_manage_sharing_settings',
+    'calendar_create_event', 'calendar_update_event', 'calendar_delete_event', 'calendar_rsvp_event',
+    'docs_create_document', 'docs_append_text',
     'sheets_create_spreadsheet', 'sheets_write_values', 'sheets_append_rows', 'drive_upload_file', 'drive_create_folder',
-    'slides_create_presentation', 'slack_post_message', 'asana_create_task', 'asana_update_task', 'x_post', 'imessage_send',
+    'slides_create_presentation', 'slack_post_message', 'discord_send_message', 'discord_send_dm',
+    'outlook_send_mail', 'outlook_create_draft', 'outlook_reply', 'outlook_create_event', 'outlook_update_event',
+    'teams_send_chat_message', 'teams_post_channel_message', 'onedrive_upload_file',
+    'asana_create_task', 'asana_update_task', 'x_post', 'imessage_send',
     'notify_user', 'send_email_as_digby', 'send_chat_message', 'send_to_instance', 'dispatch_platform_task', 'computer_task',
     'create_share_link', 'share_canvas', 'share_project', 'set_chat_autonomy', 'create_chat_webhook',
     'start_coding_session', 'remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'set_preferences',
@@ -503,9 +510,9 @@ def tpl_int_drive(rng):
 def tpl_int_github(rng):
     prompt, tools = rng.choice([
         ("list my 5 most recently updated GitHub repositories", ['list_github_repos', 'github_search_code', 'github_list_issues', 'github_list_prs']),
-        ("what are the open pull requests in example-org/crossmodel? just the titles", ['github_list_prs']),
-        ("list the 3 newest open issues in example-org/crossmodel", ['github_list_issues']),
-        ("search the code in example-org/crossmodel for quickLaneEligibility and tell me which file defines it", ['github_search_code']),
+        ("what are the open pull requests in example-org/sample-app? just the titles", ['github_list_prs']),
+        ("list the 3 newest open issues in example-org/sample-app", ['github_list_issues']),
+        ("search the code in example-org/sample-app for quickLaneEligibility and tell me which file defines it", ['github_search_code']),
     ])
     return _integ('github-read', 'github', prompt, tools)
 
@@ -569,7 +576,7 @@ def tpl_multi_hysteresis(rng):
 def tpl_dig(rng):
     c = pick(rng, 'city')
     return {'category': 'dig', 'name': 'quick-then-dig-deeper', 'turns': [f"what's the weather in {c} today?"], 'dig': True,
-            'expect': [{'lanes': ['quick', 'standard'], 'tools_any': WEB_TOOLS}], 'expect_dig': {'rung_preset': 'thinking'}}
+            'expect': [{'lanes': ['quick', 'standard'], 'tools_any': WEB_TOOLS}], 'expect_dig': {'rung_preset': 'deep_research'}}
 
 CATALOG = {
     'quick': [tpl_quick_weather, tpl_quick_currency, tpl_quick_time, tpl_quick_define, tpl_quick_sports, tpl_quick_units],
@@ -2116,7 +2123,7 @@ def main():
     ap.add_argument('--settle', type=int, default=300, help='after a client timeout, how long to wait for the answer row (s)')
     ap.add_argument('--out', default='')
     ap.add_argument('--report', default='', help='write a markdown report here')
-    ap.add_argument('--base', default=os.environ.get('DIGBY_E2E_BASE', 'https://digby.ai/api'))
+    ap.add_argument('--base', default=os.environ.get('DIGBY_E2E_BASE', 'http://localhost:3001/api'))
     ap.add_argument('--cleanup', action='store_true')
     ap.add_argument('--file-ticket-on-fail', action='store_true', help='on any FAIL, file a "[nightly query suite] failing cases" bug as the run account — deduped only while an open nightly ticket already reports every failing case id (a NEW failing id always files, 44f0cafc)')
     ap.add_argument('--run-url', default=os.environ.get('GITHUB_RUN_URL', ''), help='link recorded in the failure ticket (the nightly workflow passes its run URL)')

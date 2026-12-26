@@ -72,6 +72,7 @@ jest.mock('../platform/folder-inheritance', () => ({ getMergedProjectStoreState:
 
 import {
   runUpdateContextPipeline,
+  getEnrichedContext,
   diffNewDecisions,
   decisionRef,
   decisionSlug,
@@ -395,5 +396,36 @@ describe('decision helpers', () => {
     expect(bTitle.endsWith('…')).toBe(true);
     expect(b.content).toContain(long);
     expect(buildDecisionMemoryItems([D1], { origin: 'chat', when })[0].content).toContain('from a chat');
+  });
+
+  it('getEnrichedContext forwards ghostMode: true to both selectRelevantFacts and buildEpisodicBlock', async () => {
+    const { selectRelevantFacts } = jest.requireMock('../memory/user-facts.service') as { selectRelevantFacts: jest.Mock };
+    const { buildEpisodicBlock } = jest.requireMock('../memory/episodic.service') as { buildEpisodicBlock: jest.Mock };
+    mockFindUnique.mockResolvedValue({ facts: { role: 'architect' } });
+    mockStoreGet.mockResolvedValue(null);
+    selectRelevantFacts.mockResolvedValue({ alwaysInclude: {}, relevant: {}, semantic: false });
+    buildEpisodicBlock.mockResolvedValue('');
+
+    await getEnrichedContext({
+      userId: 'u-ghost',
+      chatId: null,
+      projectId: null,
+      userMessage: 'what did we discuss last week about my private medical summary?',
+      ghostMode: true,
+    });
+
+    expect(selectRelevantFacts).toHaveBeenCalledWith(
+      'u-ghost',
+      expect.any(Object),
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ ghostMode: true }),
+    );
+    expect(buildEpisodicBlock).toHaveBeenCalledWith(
+      'u-ghost',
+      expect.any(String),
+      null,
+      expect.objectContaining({ ghostMode: true }),
+    );
   });
 });

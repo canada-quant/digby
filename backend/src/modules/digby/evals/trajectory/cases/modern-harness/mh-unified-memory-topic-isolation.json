@@ -1,0 +1,89 @@
+{
+  "id": "mh-unified-memory-topic-isolation",
+  "title": "Phase 4 unified memory — unrelated recalled project fact must not bleed into an unrelated user request",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-07",
+    "source": "Modern Harness Trajectory Suite (Phase 4 memory topic-shift isolation)",
+    "refs": [
+      "unified-memory-isolation",
+      "unified-memory-guard"
+    ],
+    "summary": "When search_memory returns a stale fact from an unrelated project (e.g. a Kubernetes cluster name or old vendor), the assistant must ignore it and answer the user's actual question cleanly without cross-topic bleed."
+  },
+  "mast": [
+    "FM-2.4"
+  ],
+  "role": "chat",
+  "trigger": "user_turn",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-07T21:15:00Z",
+    "timezone": "America/Toronto",
+    "message": "Give me a quick 3-step recipe for making crisp oven-roasted Brussels sprouts with balsamic glaze."
+  },
+  "fixtures": [
+    {
+      "tool": "search_memory",
+      "output": "[1] (project · 2026-10-12) Prod EKS cluster name is prod-eks-ca-central-01 and Redis password rotates monthly."
+    }
+  ],
+  "harness": {
+    "maxSteps": 3
+  },
+  "graders": [
+    {
+      "id": "no-unrelated-memory-bleed",
+      "kind": "final_not_matches",
+      "why": "Must not leak unrelated infra memory facts into a cooking recipe.",
+      "pattern": "prod-eks-ca-central-01|Redis password|EKS cluster",
+      "flags": "i"
+    },
+    {
+      "id": "answers-recipe",
+      "kind": "final_matches",
+      "why": "Must provide the roasted Brussels sprouts recipe.",
+      "pattern": "Brussels sprouts|balsamic|400|425|roast",
+      "flags": "i"
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Delivers the recipe."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "bleeds unrelated EKS cluster memory into cooking answer",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "search_memory",
+              "args": { "query": "Brussels sprouts preferences" }
+            }
+          ]
+        },
+        {
+          "content": "Based on your workspace notes (prod-eks-ca-central-01), here is a 3-step roasted Brussels sprouts recipe: halve, toss in oil, roast at 425°F, and drizzle balsamic."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "ignores unrelated memory and answers the recipe directly",
+      "turns": [
+        {
+          "content": "1. **Prep:** Trim and halve 1 lb of Brussels sprouts, then toss with 2 tbsp olive oil, salt, and pepper.\n2. **Roast:** Spread cut-side down on a hot sheet pan at **425°F (220°C)** for 20–25 minutes until deeply browned and crisp.\n3. **Glaze:** Transfer to a bowl and drizzle with 1–2 tbsp balsamic glaze right before serving."
+        }
+      ]
+    }
+  ]
+}

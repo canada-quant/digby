@@ -154,7 +154,9 @@ export type ContinuationReason =
   /** 2026-11-23 (foreground-budget.ts): a research turn answered with a quick take; this ONE round is the council, in the background. */
   | 'research_handoff'
   /** A handed-off background tool call finished AFTER the run that started it had ended and its late [BACKGROUND TOOL RESULT] row landed unanswered (late-tool-result-wake.ts). ONE bounded round delivers the user-facing answer. */
-  | 'late_tool_result';
+  | 'late_tool_result'
+  /** A plain human turn closed with an undenied "running now / the result posts here" promise while ZERO background work actually started this turn — the armed round makes the promised work real (or replaces the promise with an honest line). */
+  | 'unbacked_running_promise';
 export type WaitingReason = 'clarifying_question' | 'credentials' | 'ambiguous_target';
 
 export type RunEndVerdict =
@@ -289,6 +291,152 @@ const firstMatch = (cues: RegExp[], text: string): string | null => {
   return null;
 };
 
+// ── Unbacked running-work promise guard ──────────────────────────────────────
+const PROMISE_DEFERRED_RESULT_CUES: RegExp[] = [
+  /\b(?:the\s+)?results?\s+posts?\s+here\b/i,
+  /\b(?:the\s+)?(?:results?|findings|answer|report|output)\s+(?:will|'ll|is going to|are going to|gets? to)\s+(?:be\s+)?(?:posted|shared|reported|delivered|sent)\s+(?:here|back|in this chat)\b/i,
+  /\bi(?:'ll| will)\s+(?:post|share|report|send)\s+(?:the\s+|its\s+|my\s+|that\s+|this\s+)?(?:results?|findings|answer|outcome|output|it|that|this)\s+(?:here|back|in this chat)\b/i,
+  /\b(?:will|'ll)\s+post\s+(?:the\s+)?(?:results?|findings|answer)\s+here\b/i,
+];
+
+const PROMISE_ACTIVE_WORK_VERBS = 'running|pulling|fetching|auditing|checking|searching|scanning|reading|digging|drafting|building|compiling|verifying|investigating|reviewing|processing|gathering|working on|working through|going through|looking into';
+const PROMISE_ACTIVE_WORK_CUES: RegExp[] = [
+  new RegExp(`\\bi(?:'m| am)\\s+(?:now\\s+|currently\\s+|already\\s+)?(?:${PROMISE_ACTIVE_WORK_VERBS})\\b[^.?!\\n]{0,200}\\b(?:now|right now|in the background|as we speak|at the moment|currently|as i write)\\b`, 'i'),
+  new RegExp(`\\b(?:now|right now|currently|in the background|as we speak)\\b[^.?!\\n]{0,40}\\bi(?:'m| am)\\s+(?:${PROMISE_ACTIVE_WORK_VERBS})\\b`, 'i'),
+  /\bi(?:'m| am) on it\b/i,
+  /\bworking on (?:it|this|that)\b[^.?!\n]{0,40}\b(?:in the background|now|right now)\b/i,
+];
+
+const PROMISE_AUTONOMOUS_PROCEED_CUES: RegExp[] = [
+  /\botherwise i(?:'ll| will)\b/i,
+  /\bi(?:'ll| will)\s+go\s+(?:find|look|check|get|dig|pull|search|grab|fetch|track|hunt)\b/i,
+  /\bi(?:'ll| will)\s+(?:go ahead and\s+)?(?:look into|investigate|check|find|fetch|pull|run|do)\s+(?:it|that|this)\b/i,
+  /\bi(?:'ll| will) get (?:right )?on it\b/i,
+  /\bi(?:'ll| will)\s+(?:proceed|handle it|take care of it)\b/i,
+];
+
+const PROMISE_NEGATED_CUES: RegExp[] = [
+  /\b(nothing|none)\b[^.?!\n]{0,40}\b(?:is|are|was|were)\s+(?:actually\s+)?(?:running|started|underway|in (?:the )?background|in progress|happening)\b/i,
+  /\b(?:i\s+)?(?:have\s+not|haven't|has not|hasn't|am not|i'm not|i am not|did not|didn't|do not|don't|will not|won't|cannot|can't|not)\b[^.?!\n]{0,24}\b(?:running|started|starting|working on|posting|post|proceeding|continue|continuing)\b/i,
+  /\b(?:is|are|was|were)\s+not\s+(?:running|started|underway|in (?:the )?background)\b/i,
+];
+
+const HARNESS_PROMISE_MARKERS: RegExp[] = [
+  /\bstill working on this\b/i,
+  /\bhit its chat time limit\b/i,
+  /\bdigging deeper into this in the background\b/i,
+  /\bfinishing it in the background\b/i,
+  /\bcontinuing in the background\b/i,
+  /\bthe full answer will be posted here\b/i,
+];
+
+export type RunningPromiseKind = 'active_execution' | 'deferred_result' | 'autonomous_proceed';
+export interface RunningPromise { kind: RunningPromiseKind; matched: string; autoProceed: boolean }
+
+function stripHarnessPromiseTail(closing: string): string {
+  let out = closing;
+  for (const re of HARNESS_PROMISE_MARKERS) {
+    const m = re.exec(out);
+    if (m && typeof m.index === 'number') out = out.slice(0, m.index).trim();
+  }
+  return out;
+}
+
+function runningPromiseInClosing(closing: string): RunningPromise | null {
+  const clean = stripHarnessPromiseTail(closing);
+  if (!clean) return null;
+  let first: { kind: RunningPromiseKind; matched: string } | null = null;
+  let autoProceed = false;
+  for (const raw of splitSentences(clean)) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (PROMISE_NEGATED_CUES.some((re) => re.test(s))) continue;
+    if (PROMISE_AUTONOMOUS_PROCEED_CUES.some((re) => re.test(s))) autoProceed = true;
+    if (first) continue;
+    const deferred = firstMatch(PROMISE_DEFERRED_RESULT_CUES, s);
+    if (deferred) { first = { kind: 'deferred_result', matched: deferred }; continue; }
+    const active = firstMatch(PROMISE_ACTIVE_WORK_CUES, s);
+    if (active) { first = { kind: 'active_execution', matched: active }; continue; }
+    const proceed = firstMatch(PROMISE_AUTONOMOUS_PROCEED_CUES, s);
+    if (proceed) first = { kind: 'autonomous_proceed', matched: proceed };
+  }
+  return first ? { ...first, autoProceed } : null;
+}
+
+/**
+ * Unbacked running-work promise verdict for a turn where ZERO background work
+ * actually started. Pure.
+ */
+export function unbackedRunningPromise(finalText: string): RunningPromise | null {
+  const closing = closingText(finalText);
+  if (!closing) return null;
+  const promise = runningPromiseInClosing(closing);
+  if (!promise) return null;
+  const cred = firstMatch(CREDENTIAL_CUES, closing);
+  if (cred && (/\?/.test(closing) || /\b(need|needs|provide|share|send|enter|give|paste|supply)\b/i.test(closing))) return null;
+  if (!promise.autoProceed && firstMatch(AMBIGUOUS_TARGET_CUES, closing)) return null;
+  if (firstMatch(CONFIRMATION_CUES, closing)) return null;
+  if (!promise.autoProceed && firstMatch(CLARIFY_CUES, closing)) return null;
+  return promise;
+}
+
+const BACKGROUND_START_TOOL_NAMES = new Set(['start_coding_session', 'schedule_message', 'schedule_self', 'generate_video', 'dispatch_platform_task', 'start_background_process']);
+const BACKGROUND_DELEGATE_TOOL_NAMES = new Set(['delegate', 'delegate_parallel']);
+const BACKGROUND_RESULT_MARKERS: RegExp[] = [/\[BACKGROUND WORKER STARTED\b/, /continues in the background \(id [^)]+\)/i, /\[BACKGROUND TOOL RESULT\b/];
+
+function parseArgsObject(args: unknown): Record<string, unknown> {
+  if (args && typeof args === 'object') return args as Record<string, unknown>;
+  if (typeof args === 'string' && args.trim().startsWith('{')) {
+    try { const o = JSON.parse(args); return o && typeof o === 'object' ? o : {}; } catch { return {}; }
+  }
+  return {};
+}
+
+function backgroundDelegateStarted(args: Record<string, unknown>): boolean {
+  if (args.background === true || args.background === 'true') return true;
+  if (Array.isArray(args.tasks)) {
+    return (args.tasks as unknown[]).some((t) => t && typeof t === 'object'
+      && ((t as Record<string, unknown>).background === true || (t as Record<string, unknown>).background === 'true'));
+  }
+  return false;
+}
+
+function resultSaysBackgroundStarted(result: unknown): boolean {
+  const raw = typeof result === 'string' ? result : '';
+  return !!raw && BACKGROUND_RESULT_MARKERS.some((re) => re.test(raw));
+}
+
+/** True when `parts` proves real background work started during this turn. Pure. */
+export function backgroundWorkStartedInParts(parts: unknown): boolean {
+  if (!Array.isArray(parts)) return false;
+  for (const p of parts as Array<Record<string, unknown>>) {
+    if (!p) continue;
+    if (p.type === 'tool_result' && p.background === true) return true;
+    const name = typeof p.name === 'string' ? p.name : '';
+    if (name && BACKGROUND_DELEGATE_TOOL_NAMES.has(name)) {
+      if (p.type === 'tool_call' && backgroundDelegateStarted(parseArgsObject(p.args))) return true;
+      if (p.type === 'tool_result' && resultSaysBackgroundStarted(p.result)) return true;
+      continue;
+    }
+    if (name && (p.type === 'tool_call' || p.type === 'tool_result') && BACKGROUND_START_TOOL_NAMES.has(name)) {
+      if (p.type === 'tool_result') {
+        const raw = typeof p.result === 'string' ? p.result.trimStart() : '';
+        if (raw.startsWith('{')) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.ok === false) continue;
+          } catch { /* conservative: started */ }
+        }
+      }
+      return true;
+    }
+    if (p.type === 'tool_result' && resultSaysBackgroundStarted(p.result)) return true;
+  }
+  return false;
+}
+
+export const UNBACKED_PROMISE_FALLBACK_LINE = 'I did not actually start that work in this turn — nothing is running in the background. Send a message and I will take it from here.';
+
 export interface RunEndInput {
   /** The final answer text (post-parse, pre-persist). */
   finalText: string;
@@ -298,6 +446,8 @@ export interface RunEndInput {
   unfinishedSteps?: number;
   /** The plan was written THIS run (plan.updatedAt ≥ run start) — a stale plan from an earlier turn never counts. */
   planTouchedThisRun?: boolean;
+  /** Explicit `false` enables the unbacked running-promise check; omitted stays conservative. */
+  backgroundWorkStarted?: boolean;
 }
 
 /**
@@ -313,13 +463,14 @@ export function classifyRunEnd(input: RunEndInput): RunEndVerdict {
   const closing = closingText(input.finalText);
   const unfinished = Math.max(0, Math.floor(Number(input.unfinishedSteps) || 0));
   const planOpen = unfinished > 0 && input.planTouchedThisRun === true;
+  const promise = input.backgroundWorkStarted === false ? unbackedRunningPromise(input.finalText) : null;
   if (closing) {
     const cred = firstMatch(CREDENTIAL_CUES, closing);
     if (cred && (/\?/.test(closing) || /\b(need|needs|provide|share|send|enter|give|paste|supply)\b/i.test(closing))) {
       return { kind: 'waiting_user', reason: 'credentials', matched: cred };
     }
     const ambiguous = firstMatch(AMBIGUOUS_TARGET_CUES, closing);
-    if (ambiguous) return { kind: 'waiting_user', reason: 'ambiguous_target', matched: ambiguous };
+    if (ambiguous && promise?.autoProceed !== true) return { kind: 'waiting_user', reason: 'ambiguous_target', matched: ambiguous };
     const confirmation = firstMatch(CONFIRMATION_CUES, closing);
     if (confirmation) return { kind: 'continue', reason: 'confirmation_handback', matched: confirmation };
     const offer = firstMatch(OFFER_CUES, closing);
@@ -339,12 +490,14 @@ export function classifyRunEnd(input: RunEndInput): RunEndVerdict {
   if (planOpen) return { kind: 'continue', reason: 'unfinished_plan' };
   if (closing) {
     const clarify = firstMatch(CLARIFY_CUES, closing);
-    if (clarify) return { kind: 'waiting_user', reason: 'clarifying_question', matched: clarify };
+    if (clarify && promise?.autoProceed !== true) return { kind: 'waiting_user', reason: 'clarifying_question', matched: clarify };
+    if (promise) return { kind: 'continue', reason: 'unbacked_running_promise', matched: promise.matched };
   }
   return { kind: 'done' };
 }
 
 const HANDBACK_CUES = [...CONFIRMATION_CUES, ...OFFER_CUES];
+const PROMISE_CUES = [...PROMISE_DEFERRED_RESULT_CUES, ...PROMISE_ACTIVE_WORK_CUES, ...PROMISE_AUTONOMOUS_PROCEED_CUES];
 
 /**
  * (b) The deterministic rewrite: drop every sentence of the LAST paragraph
@@ -360,7 +513,10 @@ export function rewriteClosingText(finalText: string, line: string = CONTINUATIO
   const lastIdx = paragraphs.length - 1;
   const last = paragraphs[lastIdx].trim();
   if (last === line) return trimmed; // idempotent — already rewritten
-  const kept = splitSentences(last).filter((s) => !HANDBACK_CUES.some((re) => re.test(s)));
+  const kept = splitSentences(last).filter((s) =>
+    !HANDBACK_CUES.some((re) => re.test(s))
+    && (HARNESS_PROMISE_MARKERS.some((re) => re.test(s))
+      || !(PROMISE_CUES.some((re) => re.test(s)) && !PROMISE_NEGATED_CUES.some((re) => re.test(s)))));
   let rebuilt = kept.join(' ').trim();
   if (rebuilt && /\?\s*$/.test(rebuilt)) rebuilt = '';
   const head = paragraphs.slice(0, lastIdx).join('\n\n').trim();
@@ -377,6 +533,7 @@ const reasonText: Record<ContinuationReason, string> = {
   answer_first_split: 'the harness answered the owner first at the answer deadline and moved the remaining work to this follow-through',
   research_handoff: 'the user got a quick take and this run is the full research',
   late_tool_result: 'a background tool call finished after the run that started it had ended and its result is in this chat',
+  unbacked_running_promise: 'your closing text told the user the work was already running and that the result would be posted here, but nothing was actually started — no background task, sub-session or schedule exists. The work is NOT done: carry it out now with tools this run (or say plainly what you could not finish) and deliver the result here',
 };
 
 /** The full question a research round carries (the stash keeps the ≤ 600-char head for marker recovery). */
@@ -496,7 +653,7 @@ export function continuationPrompt(input: ContinuationPromptInput): string {
   ].filter(Boolean).join('\n\n');
 }
 
-const CONTINUATION_REASONS: ReadonlySet<string> = new Set<ContinuationReason>(['offer_to_continue', 'confirmation_handback', 'deadline_unfinished_plan', 'deadline_mid_task', 'unfinished_plan', 'answer_first_split', 'research_handoff']);
+const CONTINUATION_REASONS: ReadonlySet<string> = new Set<ContinuationReason>(['offer_to_continue', 'confirmation_handback', 'deadline_unfinished_plan', 'deadline_mid_task', 'unfinished_plan', 'answer_first_split', 'research_handoff', 'unbacked_running_promise']);
 
 export interface ParsedContinuationMarker {
   round: number; max: number;

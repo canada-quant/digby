@@ -71,3 +71,20 @@ export function chatIdsInUnsupervisedProjects(
   }
   return out;
 }
+
+/** The minimum chat shape needed to tell whether a chat is ANY supervisor tier
+ *  (Fleet Supervisor or per-project Supervisor). */
+export interface SupervisorChatShape {
+  isSupervisor?: boolean | null;
+  isProjectSupervisor?: boolean | null;
+}
+
+/**
+ * TRUE when the chat is either the account's Fleet Supervisor or a project's
+ * dedicated Project Supervisor. Use this single predicate on every surface
+ * that guards/excludes supervisor chats so Project Supervisors never slip
+ * past a bare `isSupervisor` check.
+ */
+export function isAnySupervisorChat(chat: SupervisorChatShape | null | undefined): boolean {
+  return Boolean(chat?.isSupervisor || chat?.isProjectSupervisor);
+}
