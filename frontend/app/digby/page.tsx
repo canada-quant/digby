@@ -49,6 +49,7 @@ import {
   Settings,
   Paperclip,
   Folder,
+  FolderGit2,
   FolderOpen,
   FolderPlus,
   FolderUp,
@@ -130,7 +131,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
-import { digbyApi, chatFilesApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, DigbyChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/digby';
+import { digbyApi, chatFilesApi, memoryApi, projectsApi, sharingApi, canvasApi, deepResearchApi, calendarApi, imessageApi, suggestionsApi, weatherApi, confirmationsApi, preferencesApi, getWorktreeFile, downloadWorktreeFile, DigbyChat, Project, SharedProject, DeepResearchQuota, CalendarEvent, CalendarAppleHalf, HomeWeather, PendingConfirmation, instanceSetupApi, InstanceSetup } from '@/lib/api/digby';
+import { WORKTREE_CANVAS_PREFIX, extractRepoContext, worktreeCanvasTypeForPath, worktreeLanguageForPath } from '@/lib/unified-session';
 // Self-host setup hardening (2026-10-20): what THIS instance has configured (web search → transparency pill).
 import { webSearchUnavailable } from '@/lib/instance-setup';
 import { summarizeFolderSessions, FOLDER_SESSION_SUMMARY_TTL_MS, type FolderSessionSummary } from '@/lib/folder-session-summary';
@@ -200,6 +202,8 @@ import {
   sidebarCollisionDetection,
   type SidebarDragItem,
 } from './components/sidebar-dnd';
+
+const WorktreeTree = dynamic(() => import('./components/WorktreeTree'), { ssr: false });
 // SEC-10 (2026-11-20): the page's module-level helpers were split into sibling modules (pure moves):
 // sidebar-tree.tsx (folder tree constants + attention dots), chat-list-retention.ts (the retained rail
 // page and fleet-hidden ids — module state, one instance) and page-helpers.ts (composer cap, starters,
@@ -1213,6 +1217,10 @@ export default function DigbyPage() {
   /** P2: the chat mounted in CodeSessionView is a PLAIN chat (no satellite) —
       the view runs its plain mode (plain-session.ts). */
   const [codeChatPlain, setCodeChatPlain] = useState(false);
+  // Unified Session: when a unified (plain) chat spawns a background coding
+  // sub-session (start_coding_session), mirror its newest childChatId here so
+  // the Files tab can render a collapsible read-only WorktreeTree additively.
+  const [activeChildSessionId, setActiveChildSessionId] = useState<string | null>(null);
   // C3 (ticket 71b1fec6): chatId-less converged-view mounts. guest=true is the
   // anonymous GUEST mode (very limited features + sign-up CTAs — owner
   // directive); guest=false is the signed-in createChat-failure FALLBACK (full
@@ -1445,7 +1453,9 @@ export default function DigbyPage() {
   /** Breadcrumb chain root→…→folder for a folder id (client-side, from the flat list). */
   const getFolderPath = useCallback((folderId: string | null): Project[] => {
     if (!folderId) return [];
-    const byId = new Map(ownedProjects.map((p) => [p.id, p]));
+    const byId = new Map<string, Project>();
+    for (const sp of sharedProjects) byId.set(sp.id, sp as unknown as Project);
+    for (const p of ownedProjects) byId.set(p.id, p);
     const chain: Project[] = [];
     let cur = byId.get(folderId);
     let guard = 0;
@@ -1454,7 +1464,7 @@ export default function DigbyPage() {
       cur = cur.parentId ? byId.get(cur.parentId) : undefined;
     }
     return chain;
-  }, [ownedProjects]);
+  }, [ownedProjects, sharedProjects]);
 
   // ── Sidebar drag-and-drop (P2) ────────────────────────────────────────────
   const [activeDrag, setActiveDrag] = useState<SidebarDragItem | null>(null);
@@ -2209,9 +2219,10 @@ export default function DigbyPage() {
             }
           });
         }
-      } else if (urlProjectId && projectsResult?.owned) {
+      } else if (urlProjectId && (projectsResult?.owned || projectsResult?.shared)) {
         // Set project context for new chat (like startNewChatInProject)
-        const proj = projectsResult.owned.find((p: any) => p.id === urlProjectId);
+        const proj = projectsResult.owned?.find((p: any) => p.id === urlProjectId)
+          || projectsResult.shared?.find((p: any) => p.id === urlProjectId);
         if (proj) {
           setCurrentProjectId(proj.id);
           setCurrentProjectName(proj.name);
@@ -2280,6 +2291,7 @@ export default function DigbyPage() {
     // Clear canvas state before loading new chat
     setCanvases([]);
     setActiveCanvasId(null);
+    setActiveChildSessionId(null);
     setPanelOpen(false);
     // One-Digby C3: workspace chats render INLINE via CodeSessionView — same
     // page, same sidebar; the component owns its own load/stream/approval
@@ -2467,6 +2479,7 @@ export default function DigbyPage() {
     // Clear canvas panel when starting a new chat
     setCanvases([]);
     setActiveCanvasId(null);
+    setActiveChildSessionId(null);
     setPanelOpen(false);
     // Auto-close sidebar on mobile
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -3252,13 +3265,21 @@ export default function DigbyPage() {
   }, [shareChatId, tNav]);
 
   // ── Start new chat inside a project ─────────────────────────────────────
-  // One-Digby: a project with a workspace IS a workspace project — "new chat"
-  // there creates a workspace-backed chat (satellite at birth) and opens it
-  // inline (CodeSessionView), instead of dropping the user on the home screen
-  // with a plain composer.
-  const startNewChatInProject = useCallback(async (project: Project) => {
+  // Unified Session: EVERY folder (plain or repo-backed) starts the same
+  // unified project-scoped chat — no eager git branch/worktree satellite is
+  // minted at birth. The unified agent already sees the folder's linked repo,
+  // spawns isolated coding sub-sessions on demand via start_coding_session,
+  // and keeps Settings → Attach a workspace available as an additive gesture.
+  const startNewChatInProject = useCallback((project: Project) => {
     setCurrentChatId(null);
     setSessionId(null);
+    setCodeChatId(null);
+    setCodeChatPlain(false);
+    setChatless(null);
+    setCanvases([]);
+    setActiveCanvasId(null);
+    setActiveChildSessionId(null);
+    setPanelOpen(false);
     setCurrentProjectId(project.id);
     setCurrentProjectName(project.name);
     // Expand this project in sidebar
@@ -3267,29 +3288,8 @@ export default function DigbyPage() {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
       setSidebarOpen(false);
     }
-    if (project.repoProvider) {
-      // Workspace project → the new chat is born WITH a satellite, opened inline
-      // in the coding flavor (User Space P3: the optimistic row carries
-      // hasWorkspaceState so the mount rule routes it correctly).
-      try {
-        const sess = await codingApi.createSession(project.id, { title: 'New chat' });
-        setChats(prev => [{
-          id: sess.id, title: sess.title, mode: 'code', projectId: project.id, hasWorkspaceState: true,
-          messages: [], createdAt: sess.createdAt, updatedAt: sess.updatedAt,
-        } as DigbyChat, ...prev]);
-        setCodeInitialMessage(null);
-        setCodeInitialImages([]);
-        setCodeChatPlain(false);
-        setCodeChatId(sess.id);
-        return;
-      } catch (e: any) {
-        toast.error(e?.response?.data?.error || tNav('startChatFailed'));
-        return;
-      }
-    }
-    setCodeChatId(null);
-    setCodeChatPlain(false);
     toast.info(tNav('nowChattingIn', { name: project.name }));
+    requestAnimationFrame(() => textareaRef.current?.focus());
     // tNav is stable per locale.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -3477,6 +3477,50 @@ export default function DigbyPage() {
       toast.error(e?.response?.data?.error || 'Could not save to folder');
     }
   }, []);
+
+  // Unified Session: open a read-only preview of a spawned child coding worker's
+  // worktree file right inside this unified chat's Files panel.
+  const openChildWorktreeFile = useCallback(async (childChatId: string, path: string): Promise<boolean> => {
+    const openPreview = (content: string, language: string | null, type: CanvasItem['type'] = 'code') => {
+      const item: CanvasItem = {
+        id: `${WORKTREE_CANVAS_PREFIX}${path}`,
+        title: `${WORKTREE_CANVAS_PREFIX}${path}`,
+        type,
+        language,
+        content,
+        version: 1,
+        readOnly: true,
+      };
+      setCanvases(prev => [...prev.filter(c => !c.readOnly), item]);
+      setActiveCanvasId(item.id);
+      setPanelOpen(true);
+    };
+    try {
+      const res = await getWorktreeFile(childChatId, path);
+      const resolvedPath = res.path || path;
+      openPreview(res.content, worktreeLanguageForPath(resolvedPath), worktreeCanvasTypeForPath(resolvedPath));
+      return true;
+    } catch (e: any) {
+      const status = e?.response?.status as number | undefined;
+      const serverMsg = typeof e?.response?.data?.error === 'string' ? e.response.data.error : '';
+      if (status === 413 || status === 415 || status === 400 || status === 404) {
+        const heading =
+          status === 413 ? 'File too large to preview'
+            : status === 415 ? 'Binary file'
+              : status === 404 ? 'File not found'
+                : 'Cannot preview this file';
+        openPreview(`${heading}\n\n${path}\n\n${serverMsg}`.trim(), null);
+        return true;
+      }
+      toast.error('Could not load the file — try again.');
+      return false;
+    }
+  }, []);
+
+  const downloadChildWorktreeCanvas = useCallback(async (canvas: CanvasItem): Promise<void> => {
+    if (!activeChildSessionId || !canvas.id.startsWith(WORKTREE_CANVAS_PREFIX)) return;
+    await downloadWorktreeFile(activeChildSessionId, canvas.id.slice(WORKTREE_CANVAS_PREFIX.length));
+  }, [activeChildSessionId]);
   // Keep the sidebar generating dot honest for inline coding runs.
   const handleCodeRunning = useCallback((cid: string, running: boolean) => {
     setGeneratingChatIds(prev => {
@@ -3898,13 +3942,26 @@ export default function DigbyPage() {
               docOpen={!!activeCanvasId}
               docKey={activeCanvasId}
               filesNode={filesChatId ? (
-                <ChatFilesSection
-                  chatId={filesChatId}
-                  refreshKey={chatFilesRefreshKey}
-                  docs={canvases}
-                  onOpenDoc={setActiveCanvasId}
-                  onNewFile={user ? handleCreateCanvas : undefined}
-                />
+                <div className="flex flex-col h-full min-h-0 overflow-y-auto" data-unified-files-pane>
+                  <ChatFilesSection
+                    chatId={filesChatId}
+                    refreshKey={chatFilesRefreshKey}
+                    docs={canvases}
+                    onOpenDoc={setActiveCanvasId}
+                    onNewFile={user ? handleCreateCanvas : undefined}
+                    compactEmpty={!!activeChildSessionId}
+                    className={activeChildSessionId ? 'shrink-0' : undefined}
+                  />
+                  {user && !isKid && activeChildSessionId && (
+                    <WorktreeTree
+                      chatId={activeChildSessionId}
+                      activePath={activeCanvasId && activeCanvasId.startsWith(WORKTREE_CANVAS_PREFIX) ? activeCanvasId.slice(WORKTREE_CANVAS_PREFIX.length) : null}
+                      onOpenFile={(p) => void openChildWorktreeFile(activeChildSessionId, p)}
+                      embedded
+                      defaultExpanded={false}
+                    />
+                  )}
+                </div>
               ) : undefined}
               docNode={(
                 <CanvasPanel
@@ -3918,6 +3975,7 @@ export default function DigbyPage() {
                   onSaveToProject={currentProjectId ? saveCanvasToProject : undefined}
                   onSelectCanvas={setActiveCanvasId}
                   onCreateCanvas={user && filesChatId ? handleCreateCanvas : undefined}
+                  onDownloadReadOnly={activeChildSessionId ? downloadChildWorktreeCanvas : undefined}
                 />
               )}
             />
@@ -4985,6 +5043,7 @@ export default function DigbyPage() {
               // in-flow panel; open state is the page-owned panelOpen passed
               // top-level above (same state coding sessions use).
               panelSections: chatlessActive?.guest ? [] : chatlessActive ? pagePanelSectionsChatless : pagePanelSections,
+              onActiveChildSessionChange: chatlessActive?.guest ? undefined : setActiveChildSessionId,
             } : undefined} />
         ) : (
         <>
@@ -5124,18 +5183,34 @@ export default function DigbyPage() {
                 )}
                 topContent={
                   /* Folder breadcrumb — small-text path shown whenever chatting inside a
-                      folder (2026-08-14: the folder chip + leading icon were dropped as
-                      redundant; the path alone carries the context) */
-                  currentProjectId && currentProjectName && getFolderPath(currentProjectId).length > 0 ? (
-                    <div className="flex items-center gap-1 px-3 pb-2 text-[11.5px] text-ink-3 overflow-hidden">
-                      {getFolderPath(currentProjectId).map((p, i, arr) => (
-                        <span key={p.id} className="flex items-center gap-1 min-w-0">
-                          {i > 0 && <ChevronRight className="size-2.5 flex-shrink-0 opacity-60" />}
-                          <span className={cn('truncate', i === arr.length - 1 && 'text-ink-2 font-medium')}>{p.name}</span>
-                        </span>
-                      ))}
-                    </div>
-                  ) : undefined
+                      folder, plus a subtle repo slug pill when the folder (or an ancestor)
+                      is linked to a repository (Unified Session: full repo access without
+                      eagerly minting a worktree branch). */
+                  (() => {
+                    const folderPath = currentProjectId && currentProjectName ? getFolderPath(currentProjectId) : [];
+                    if (!folderPath.length) return undefined;
+                    const repoCtx = extractRepoContext(folderPath);
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 text-[11.5px] text-ink-3 overflow-hidden">
+                        {folderPath.map((p, i, arr) => (
+                          <span key={p.id} className="flex items-center gap-1 min-w-0">
+                            {i > 0 && <ChevronRight className="size-2.5 flex-shrink-0 opacity-60" />}
+                            <span className={cn('truncate', i === arr.length - 1 && 'text-ink-2 font-medium')}>{p.name}</span>
+                          </span>
+                        ))}
+                        {repoCtx && (
+                          <span
+                            data-folder-repo-pill
+                            className="inline-flex items-center gap-1 rounded-full border border-line bg-bg-2 px-2 py-0.5 font-mono text-[10.5px] text-ink-3 max-w-[220px]"
+                            title={`Linked repository: ${repoCtx.label}`}
+                          >
+                            <FolderGit2 className="size-2.5 flex-shrink-0 opacity-80" />
+                            <span className="truncate">{repoCtx.label}</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })()
                 }
                 footerNote={charCount >= NEAR_LIMIT_CHAT_CHARS ? (
                   /* Live counter once the draft nears the 8,000-char cap

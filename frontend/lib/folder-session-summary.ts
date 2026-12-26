@@ -46,10 +46,13 @@ export function summarizeFolderSessions(rows: readonly ProjectSessionRow[] | nul
       spendTodayUsd = (spendTodayUsd ?? 0) + r.spendTodayUsd;
     }
   }
+  const hasSpend = spendTodayUsd !== null && spendTodayUsd > 0;
+  // Unified Session UX: quiet folders with zero running/scheduled lanes and no
+  // spend today render no "1 idle" banner — only live/actionable state surfaces.
+  if (!running && !scheduled && !hasSpend) return null;
   const parts: string[] = [];
   if (running) parts.push(`${running} running`);
   if (scheduled) parts.push(`${scheduled} scheduled`);
-  if (!running && !scheduled) parts.push(`${idle} idle`);
   if (lastReceiptAgeSec !== null) parts.push(`last receipt ${receiptAgeLabel(lastReceiptAgeSec)}`);
   if (spendTodayUsd !== null && spendTodayUsd > 0) parts.push(`$${spendTodayUsd.toFixed(2)} today`);
   return { running, scheduled, idle, lastReceiptAgeSec, spendTodayUsd, text: parts.join(' · ') };
