@@ -262,7 +262,7 @@ ensure_notary_profile() {
   [[ -n "$TEAM_ID" ]] || { echo "✗ TEAM_ID is required with NOTARY_APPLE_ID/NOTARY_APP_PASSWORD." >&2; exit 1; }
   EPHEMERAL_NOTARY_PROFILE="digby-notary-$$"
   NOTARY_TMP_PROFILE="$EPHEMERAL_NOTARY_PROFILE" NOTARY_TEAM_ID="$TEAM_ID" python3 - <<'PY'
-import os, pty, select, subprocess, sys
+import os, pty, select, subprocess, sys, termios
 
 profile = os.environ["NOTARY_TMP_PROFILE"]
 apple_id = os.environ["NOTARY_APPLE_ID"]
@@ -279,6 +279,11 @@ if keychain:
     cmd += ["--keychain", keychain]
 
 master_fd, slave_fd = pty.openpty()
+# Disable PTY echo so the app-specific password is never echoed into buf/stderr.
+attrs = termios.tcgetattr(slave_fd)
+attrs[3] = attrs[3] & ~termios.ECHO
+termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
+
 proc = subprocess.Popen(cmd, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, close_fds=True)
 os.close(slave_fd)
 
@@ -306,7 +311,8 @@ finally:
 
 rc = proc.wait(timeout=60)
 if rc != 0:
-    sys.stderr.write(buf.decode("utf-8", errors="replace") + "\n")
+    safe_buf = buf.replace(password.encode("utf-8"), b"<redacted>") if password else buf
+    sys.stderr.write(safe_buf.decode("utf-8", errors="replace") + "\n")
     sys.exit(rc)
 PY
 }

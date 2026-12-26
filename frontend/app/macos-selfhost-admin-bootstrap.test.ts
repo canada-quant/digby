@@ -40,6 +40,9 @@ describe('macOS self-host installer — headless notarization & first-admin boot
     // Ephemeral keychain profile is cleaned up in the top-level EXIT trap
     expect(BUILD_SH).toContain('cleanup_build()');
     expect(BUILD_SH).toContain('security delete-generic-password');
+    // PTY disables ECHO and redacts password before stderr on failure
+    expect(BUILD_SH).toContain('~termios.ECHO');
+    expect(BUILD_SH).toContain('b"<redacted>"');
   });
 
   it('build-app.sh tolerates spctl exit 3 on Gatekeeper-disabled dev hosts while failing on real errors', () => {
@@ -53,13 +56,18 @@ describe('macOS self-host installer — headless notarization & first-admin boot
     expect(SELFHOST_MANAGER).toContain('func probeLocalAdminStateSync(');
     expect(SELFHOST_MANAGER).toContain('func createLocalAdmin(');
     expect(SELFHOST_MANAGER).toContain('func promoteExistingUserToAdmin(');
-    // Replace example POSTGRES_PASSWORD placeholder on fresh installs
-    expect(SELFHOST_MANAGER).toContain('digby-local-password-change-me');
-    // Serialized under the exact bootstrap advisory lock key with zero-admin guard and psql variable quoting
-    expect(SELFHOST_MANAGER).toContain('pg_advisory_xact_lock(742019331::bigint)');
+    // Only replace placeholder POSTGRES_PASSWORD when the Postgres data volume does not already exist
+    expect(SELFHOST_MANAGER).toContain('"volume", "inspect", "digby-selfhost_digby_postgres_data"');
+    expect(SELFHOST_MANAGER).toContain('!pgVolumeExists && existingPgPass == "digby-local-password-change-me"');
+    // Never silently enable SELFHOST_ADMIN_FIRST_SIGNUP on existing installs
+    expect(SELFHOST_MANAGER).not.toContain('Self-heal partial/prior local installs');
+    // Advisory lock runs as its own separate statement BEFORE the guarded UPDATE under READ COMMITTED
+    expect(SELFHOST_MANAGER).toMatch(/BEGIN;\s*SELECT pg_advisory_xact_lock\(742019331::bigint\);\s*WITH guard AS \(/);
     expect(SELFHOST_MANAGER).toContain('WHERE NOT EXISTS (');
     expect(SELFHOST_MANAGER).toContain("lower(:'target_email')");
     expect(SELFHOST_MANAGER).toContain('"-v", "target_email=\\(clean)"');
+    // Multiple Set-Cookie headers preserved via ephemeral HTTPCookieStorage
+    expect(SELFHOST_MANAGER).toContain('cfg.httpCookieStorage?.cookies(for: url)');
   });
 
   it('SelfHostSetupWindow exposes fresh-install admin creation, zero-admin recovery, and non-guest routing', () => {

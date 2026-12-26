@@ -463,12 +463,9 @@ final class SelfHostManager {
         }
         let sql = """
         BEGIN;
-        WITH lock_acq AS (
-          SELECT pg_advisory_xact_lock(742019331::bigint)
-        ),
-        guard AS (
+        SELECT pg_advisory_xact_lock(742019331::bigint);
+        WITH guard AS (
           SELECT 1 AS ok
-          FROM lock_acq
           WHERE NOT EXISTS (
             SELECT 1 FROM users
             WHERE role = 'ADMIN' AND "isActive" = true AND "deletedAt" IS NULL
@@ -527,8 +524,7 @@ final class SelfHostManager {
         timeout: TimeInterval = 15.0
     ) throws -> LocalHTTPResponse {
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpCookieStorage = nil
-        cfg.httpShouldSetCookies = false
+        cfg.httpShouldSetCookies = true
         let session = URLSession(configuration: cfg)
         defer { session.invalidateAndCancel() }
 
@@ -566,13 +562,9 @@ final class SelfHostManager {
             ])
         }
         let parsed = (outData.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
-        var headerMap: [String: String] = [:]
-        for (k, v) in http.allHeaderFields {
-            if let ks = k as? String, let vs = v as? String {
-                headerMap[ks] = vs
-            }
-        }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headerMap, for: url)
+        // Read cookies from this request's isolated ephemeral HTTPCookieStorage so
+        // multiple Set-Cookie headers (e.g. refreshToken + cm_access) are preserved intact.
+        let cookies = cfg.httpCookieStorage?.cookies(for: url) ?? []
         let errMsg = (parsed["error"] as? String) ?? (parsed["message"] as? String)
         return LocalHTTPResponse(statusCode: http.statusCode, json: parsed, cookies: cookies, errorMessage: errMsg)
     }
@@ -1065,8 +1057,12 @@ final class SelfHostManager {
                 if (self.readEnvKey("JWT_REFRESH_SECRET", envPath: envPath) ?? "").isEmpty {
                     try self.setEnvKey("JWT_REFRESH_SECRET", value: try self.randomHex(byteCount: 32), envPath: envPath)
                 }
+                let pgVolumeExists = self.runCommand(
+                    dockerBin,
+                    arguments: ["volume", "inspect", "digby-selfhost_digby_postgres_data"]
+                ).exitCode == 0
                 let existingPgPass = self.readEnvKey("POSTGRES_PASSWORD", envPath: envPath) ?? ""
-                if existingPgPass.isEmpty || (isNewEnv && existingPgPass == "digby-local-password-change-me") {
+                if existingPgPass.isEmpty || (isNewEnv && !pgVolumeExists && existingPgPass == "digby-local-password-change-me") {
                     try self.setEnvKey("POSTGRES_PASSWORD", value: try self.randomHex(byteCount: 16), envPath: envPath)
                 }
 
@@ -1088,17 +1084,6 @@ final class SelfHostManager {
                     }
                     if options.enableLocalSTT && (memBytes == 0 || memGB >= 4) {
                         try self.setEnvKey("STT_BASE_URL", value: "http://stt:5092/v1", envPath: envPath)
-                    }
-                } else {
-                    // Self-heal partial/prior local installs where neither admin bootstrap key was set yet.
-                    let curEmail = (self.readEnvKey("SELFHOST_ADMIN_EMAIL", envPath: envPath) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    let curFirst = (self.readEnvKey("SELFHOST_ADMIN_FIRST_SIGNUP", envPath: envPath) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if curEmail.isEmpty && curFirst.isEmpty && !options.lanAccess {
-                        if !cleanAdminEmail.isEmpty {
-                            try self.setEnvKey("SELFHOST_ADMIN_EMAIL", value: cleanAdminEmail, envPath: envPath)
-                        } else {
-                            try self.setEnvKey("SELFHOST_ADMIN_FIRST_SIGNUP", value: "1", envPath: envPath)
-                        }
                     }
                 }
 
