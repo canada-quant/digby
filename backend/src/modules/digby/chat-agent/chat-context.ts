@@ -28,7 +28,7 @@ import { retrieveChunks, retrieveGlobalChunks, retrieveDocumentChunks, buildCont
 // CHAT-11 (public 49c6a94): an assistant's standing instructions (pure leaf — no database chain).
 import { renderAssistantInstructionsBlock, composeProjectStandingInstructions, composeChatStandingInstructions, type AssistantPromptFacts } from '../assistants/assistant-prompt';
 import { followUpsDirectiveFromTranscript, resolveFollowUpsSuppression } from './followups-suppression';
-import { foldersInheritanceOn, getEffectiveSystemPrompt, getRagScopeFolderIds } from '../platform/folder-inheritance';
+import { foldersInheritanceOn, getEffectiveSystemPrompt, getNearestWorkspaceFolder, getRagScopeFolderIds } from '../platform/folder-inheritance';
 import { isLayeredPrompt, layerMarker } from '../platform/prompt-layers';
 import { BRIEF_HEADING } from '../platform/project-brief.model';
 import { getEnrichedContext, getProjectSettings } from '../langgraph/memory.graph';
@@ -1133,7 +1133,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
               ghostMode: true,
               systemPrompt: true, // per-chat custom instructions (project supervisors)
               followUpsEnabled: true, // per-chat chip toggle (null = account default)
-              project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, isPublic: true } },
+              project: { select: { id: true, name: true, systemPrompt: true, isUserSpace: true, repoUrl: true, isPublic: true } },
               user: { select: { userPreferences: { select: { followUpSuggestionsEnabled: true } } } },
             },
           });
@@ -1151,6 +1151,14 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
         multiMemberProjectIsolated = true;
       }
       projectName = chatRec?.project?.name || null;
+      let projectRepoUrl: string | null = (chatRec?.project as any)?.repoUrl || null;
+      // Unified Session: a chat in a subfolder of a repo-backed folder inherits
+      // its nearest workspace ancestor's repoUrl so [LINKED REPOSITORIES] is
+      // always available across nested folders.
+      if (projectId && !projectRepoUrl && foldersInheritanceOn() && typeof getNearestWorkspaceFolder === 'function') {
+        const wsAncestor = await getNearestWorkspaceFolder(projectId).catch(() => null);
+        if (wsAncestor?.repoUrl) projectRepoUrl = wsAncestor.repoUrl;
+      }
       projectSystemPrompt = chatRec?.project?.systemPrompt || null;
       chatSystemPrompt = (chatRec?.systemPrompt || '').trim() || null;
       chatFollowUpsEnabled = (chatRec as any)?.followUpsEnabled ?? null;
@@ -1175,6 +1183,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
         assistantBlock: args.assistant ? renderAssistantInstructionsBlock(args.assistant) : null,
         chatInstructions: chatSystemPrompt,
       });
+      if (projectRepoUrl && !projectMemoryIsolated) {
+        const linkedBlock = `[LINKED REPOSITORIES]\nRepositories associated with this folder:\n- ${projectRepoUrl}`;
+        projectSystemPrompt = projectSystemPrompt ? `${projectSystemPrompt}\n\n${linkedBlock}` : linkedBlock;
+      }
     } catch { /* non-critical */ }
   }
   const followUpsSuppressed = resolveFollowUpsSuppression({
