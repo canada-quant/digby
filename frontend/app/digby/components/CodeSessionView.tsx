@@ -327,6 +327,27 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, live.running]);
   const [runStart, setRunStart] = useState<number | null>(null);
+  // Signal global overlays (e.g. PWAInstallPrompt) that a live chat composer is
+  // mounted on `/` even when the URL carries no `?chat=` query param, so floating
+  // banners never cover the composer controls. Refcounted across transitions.
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const nextCount = Number(root.dataset.activeChatCount || '0') + 1;
+    root.dataset.activeChatCount = String(nextCount);
+    root.dataset.activeChat = 'true';
+    window.dispatchEvent(new Event('digby:active-chat-change'));
+    return () => {
+      const rem = Math.max(0, Number(root.dataset.activeChatCount || '1') - 1);
+      if (rem === 0) {
+        delete root.dataset.activeChatCount;
+        delete root.dataset.activeChat;
+      } else {
+        root.dataset.activeChatCount = String(rem);
+      }
+      window.dispatchEvent(new Event('digby:active-chat-change'));
+    };
+  }, []);
   const [visibleCount, setVisibleCount] = useState(MSG_WINDOW);
   // Plain-mode server paging (review H2): the transcript loads the NEWEST page
   // (messageLimit 50) — older pages fetch on demand via the cursor and PREPEND.
