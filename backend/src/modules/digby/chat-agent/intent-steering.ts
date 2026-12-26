@@ -74,6 +74,24 @@ const RESEARCH_SIGNAL_RE =
 const CONVERSATIONAL_SIGNAL_RE =
   /^(?:how\s+are\s+you|what\s+do\s+you\s+think\s+about|i'?m\s+feeling|tell\s+me\s+a\s+joke|chat\s+with\s+me|comment\s+(?:ça\s+va|vas-tu)|raconte-moi\s+une\s+blague)\b/i;
 
+/**
+ * Cut-off / incomplete bare fragments (e.g. "So I just want to.", "Can you help
+ * me with", "Je veux juste") where the user accidentally hit Enter before naming
+ * any task. These must NEVER trigger a blocking `ask_user` confirmation modal —
+ * reply naturally in 1–2 plain sentences so the user can type in the composer.
+ */
+const CUTOFF_TRAILING_WORD_RE =
+  /\b(?:to|for|with|about|on|in|of|the|a|an|my|our|your|this|that|and|or|but|if|how|what|whether|de|du|des|pour|avec|sur|dans|le|la|les|un|une|mon|ma|mes|et|ou|que|qui)[.,\s…-]*$/i;
+
+export function isCutoffFragment(raw: string): boolean {
+  const clean = String(raw ?? '').trim();
+  if (!clean || clean.length > 48 || clean.includes('?')) return false;
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length < 2 || words.length > 7) return false;
+  if (OPEN_CREATION_DELIVERABLE_RE.test(clean) || CONCRETE_LOOKUP_OR_UTILITY_RE.test(clean)) return false;
+  return CUTOFF_TRAILING_WORD_RE.test(clean);
+}
+
 function countConcreteSpecs(msg: string): number {
   let specs = 0;
   if (/\b\d{4}-\d{2}-\d{2}\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d{1,2}\b|\b\d{1,2}:\d{2}\b/i.test(msg)) specs += 1;
@@ -119,6 +137,21 @@ export function buildIntentSteering(input: IntentSteeringInput): IntentSteeringR
       inferredGoal: 'acknowledge',
       ambiguityScore: 0,
       volatilityBlock: '',
+    };
+  }
+
+  if (!input.hasAttachments && isCutoffFragment(raw)) {
+    const inferredGoal = inferGoalPhrase(raw, 'conversational', null);
+    const volatilityBlock = [
+      `[TURN INTENT] posture=conversational ambiguity=0.10`,
+      `Goal: ${inferredGoal}.`,
+      `Action: The user's message appears cut off before stating a task — reply briefly in plain prose inviting them to finish their thought; do NOT call ask_user or open a blocking question card.`,
+    ].join('\n').slice(0, MAX_VOLATILITY_CHARS);
+    return {
+      posture: 'conversational',
+      inferredGoal,
+      ambiguityScore: 0.1,
+      volatilityBlock,
     };
   }
 

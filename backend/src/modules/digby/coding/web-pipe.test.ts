@@ -868,7 +868,7 @@ describe('unparseable SERP — one retry, bounded in wall-clock time, before the
     expect(r.ok).toBe(true);
     const calls = mockMcp.mock.calls.filter(c => c[0] === 'search_engine');
     expect(calls).toHaveLength(2);
-    expect(calls[1][2]).toBe(30_000);
+    expect(calls[1][2]).toBe(10_000);
     expect(typeof calls[1][3]?.onSerpProviderError).toBe('function');
     expect(r.timing).toMatchObject({ serpRetry: 'retried_ok', serpShape: { json: true, organicKey: true } });
     expect(typeof r.timing!.retryMs).toBe('number');

@@ -1297,6 +1297,12 @@ async function gatewayTier(toolName: string, args: Record<string, any>, timeoutM
           }
           throw new SerpProviderErrorBodyError(providerError);
         }
+        if (isUnusableDirectSerpText(result)) {
+          logger.info(
+            `Digby Web Search: search_engine gateway returned linkless non-JSON text (${result.trim().length} chars) — failing fast instead of returning unusable body`,
+          );
+          return null;
+        }
       }
       // Record success to close/reset the circuit
       recordCircuitSuccess(toolName);

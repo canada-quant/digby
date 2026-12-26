@@ -48,9 +48,15 @@ import { randomUUID } from 'crypto';
 import type { CodingPlan } from '../coding/plan.service';
 import { CONTINUATION_AUTHORITY_BOUNDARY_LINE } from './continuation-write-guard';
 import { looksClearlyEnglish } from './reply-language';
+import type { UiLocale } from '../ui-locale';
 export { CONTINUATION_AUTHORITY_BOUNDARY_LINE };
 
 export const CONTINUATION_LINE = 'Still working on this — I will post the result here.';
+export const CONTINUATION_LINE_FR = 'Je continue de travailler dessus en arrière-plan — je publierai le résultat ici.';
+
+export function localizedContinuationLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_LINE_FR : CONTINUATION_LINE;
+}
 export const CONTINUATION_CAP_LINE = 'I have used the automatic continuation budget for this ask — this is where it stands; send a message and I will pick it up from here.';
 export const CONTINUATION_FAILED_LINE = 'The background continuation of this task failed before it could finish — send a message and I will pick it up from here.';
 /** A round the user STOPPED (review fix 6): never "finished", never a push. */

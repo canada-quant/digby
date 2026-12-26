@@ -247,13 +247,64 @@ function splitAboutAndQuestion(text: string): string[] {
  *    the second+ segments so the buttons read cleanly.
  * Returns the original (single-element) array when no safe split is found.
  */
+/**
+ * Split a string on internal '?' characters OUTSIDE quotation marks ("...",
+ * “...”, «...», or paired '...'). A '?' inside a quoted option or title (e.g.
+ * `Which ending lands harder: "do I get a human?" or "logged"?`) is a quoted
+ * phrase, never a multi-question boundary.
+ */
+function splitOutsideQuotesOnQuestionMarks(text: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let inDouble = false;
+  let curlyDoubleDepth = 0;
+  let guillemetDepth = 0;
+  let inSingle = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const prev = i > 0 ? text[i - 1] : '';
+    const next = i + 1 < text.length ? text[i + 1] : '';
+
+    if (ch === '"') {
+      inDouble = !inDouble;
+    } else if (ch === '“') {
+      curlyDoubleDepth += 1;
+    } else if (ch === '”' && curlyDoubleDepth > 0) {
+      curlyDoubleDepth -= 1;
+    } else if (ch === '«') {
+      guillemetDepth += 1;
+    } else if (ch === '»' && guillemetDepth > 0) {
+      guillemetDepth -= 1;
+    } else if (ch === "'") {
+      // Ignore apostrophes inside contractions/possessives (`what's`, `don't`, `boys'`).
+      const isWordApostrophe = /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next);
+      if (!isWordApostrophe) {
+        if (!inSingle && (!prev || /[\s([{:—–-]/.test(prev))) inSingle = true;
+        else if (inSingle) inSingle = false;
+      }
+    } else if (ch === '?' && !inDouble && curlyDoubleDepth === 0 && guillemetDepth === 0 && !inSingle) {
+      // Consume runs of '?' together.
+      let end = i + 1;
+      while (end < text.length && text[end] === '?') end += 1;
+      const seg = text.slice(start, i).trim();
+      if (seg) out.push(seg);
+      start = end;
+      i = end - 1;
+    }
+  }
+  const tail = text.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
 function splitOnInternalQuestionMarks(text: string): string[] {
   const trimmed = text.trim();
   const firstQ = trimmed.indexOf('?');
   // No '?' at all, or the only '?' is the final char → nothing to split.
   if (firstQ === -1 || firstQ >= trimmed.length - 1) return [trimmed];
 
-  const segments = trimmed.split(/\?+/).map(s => s.trim()).filter(Boolean);
+  const segments = splitOutsideQuotesOnQuestionMarks(trimmed);
   if (segments.length < 2) return [trimmed];
 
   const cleaned = segments.map(s =>
@@ -313,14 +364,22 @@ export function splitCompoundFollowUp(text: string): string[] {
     /\s+—\s+and\s+(?=what |how |why |when |where |who |which |can |could |tell |show |list |draft |create |compare |check |research |find |summarize |explain )/i,
     /\s+—\s+(?=what |how |why |when |where |who |which |can |could |tell |show |list |draft |create |compare |check |research |find |summarize |explain )/i,
   ];
+  // Dependent anaphoric clauses that rely on the first clause's object (e.g.
+  // "Scan for new GTA RFPs every Monday and tell me what matches" -> "tell me what matches")
+  // must NEVER be split into standalone orphaned chips.
+  const DEPENDENT_SECOND_CLAUSE_RE =
+    /^(?:tell|show|give|send|email|notify|let)\s+me\s+(?:what\s+(?:matches|you\s+find|changed|comes\s+up|fits|works)|the\s+(?:results?|matches|summary|numbers|list|output)|if\s+(?:anything|it|they)|when\s+(?:it|they)|about\s+(?:it|them))\b/i;
+
   for (const pattern of splitPatterns) {
     const parts = text.split(pattern).map(p => p.trim()).filter(p => p.length >= 12);
     if (parts.length >= 2) {
-      return parts.map(p => {
-        if (/^(what|how|why|when|where|who|which|is |are |do |does |can |could |will |would )/i.test(p) && !p.endsWith('?')) {
-          return p.replace(/[.!]?$/, '?');
+      if (parts.slice(1).some(p => DEPENDENT_SECOND_CLAUSE_RE.test(p))) continue;
+      return parts.map((p, idx) => {
+        const capped = idx > 0 ? p.charAt(0).toUpperCase() + p.slice(1) : p;
+        if (/^(what|how|why|when|where|who|which|is |are |do |does |can |could |will |would )/i.test(capped) && !capped.endsWith('?')) {
+          return capped.replace(/[.!]?$/, '?');
         }
-        return p;
+        return capped;
       });
     }
   }

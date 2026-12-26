@@ -294,7 +294,7 @@ function looksLikePdfUrl(url: string): boolean {
 // turn re-searching and narrated a "throttled" search. One bounded retry inside the pipe instead.
 // The retry is bounded at SERP_EMPTY_RETRY_TIMEOUT_MS of WALL-CLOCK time (the callMcpTool timeout is per tier attempt).
 // WEB_PIPE_SERP_EMPTY_RETRY_DISABLED=1 restores the immediate zero-source answer.
-const SERP_EMPTY_RETRY_TIMEOUT_MS = 30_000;
+const SERP_EMPTY_RETRY_TIMEOUT_MS = 10_000;
 // D3 resume-after-throttle budget for the pipe's OWN search call (goal
 // 9ecd595e, 2026-10-31). web_pipe is the long-budget research path — the run
 // that produced the Polk defect — so unlike an interactive single lookup it can
@@ -1047,9 +1047,12 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
   let providerNote: string | undefined;
   let triedDirect = false;
 
-  if (!md && mcpElapsedMs >= SCRAPE_WALL_SKIP_DIRECT_MS) {
+  if (mcpElapsedMs >= SCRAPE_WALL_SKIP_DIRECT_MS && (!md || text.length <= MIN_GOOD_CHARS || isScrapeErrorResult(text))) {
     triedDirect = true;
-    note = 'unreadable — scrape timed out after wall limit (host slow or unresponsive)';
+    note = isScrapeErrorResult(text)
+      ? text.trim().slice(0, 300)
+      : 'unreadable — scrape timed out after wall limit (host slow or unresponsive)';
+    text = '';
   }
 
   // Structured unfetchable/error results (`[unfetchable target]`, `[scrape failed`,
@@ -1582,7 +1585,11 @@ async function runWebPipeInner(
         logger.info(`web_pipe: search answered but parsed to no links (${timing.serpShape.chars} chars, json=${timing.serpShape.json}, organic key=${timing.serpShape.organicKey}) — one retry`);
         onProgress?.('Search came back unreadable — trying once more…');
         const tRetry = Date.now();
-        const retryBoundMs = Math.max(0, opts?.serpEmptyRetryTimeoutMs ?? SERP_EMPTY_RETRY_TIMEOUT_MS);
+        const baseRetryBoundMs = Math.max(0, opts?.serpEmptyRetryTimeoutMs ?? SERP_EMPTY_RETRY_TIMEOUT_MS);
+        const deadlineRemMs = typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs)
+          ? Math.max(0, opts.deadlineMs - Date.now() - 4_000)
+          : baseRetryBoundMs;
+        const retryBoundMs = Math.min(baseRetryBoundMs, deadlineRemMs);
         const retryErr: { d: SerpProviderError | null } = { d: null };
         let retryTimer: NodeJS.Timeout | undefined;
         const retryPlan = serpRetryVariant(args.query, 'google');

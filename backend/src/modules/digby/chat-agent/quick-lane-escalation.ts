@@ -118,6 +118,8 @@ export function hasReplayUnsafeToolCall(parts: readonly MessagePart[] | null | u
 
 const INABILITY_CLOSURE_RES: readonly RegExp[] = [
   /\b(?:i\s+)?(?:could(?:n't| not)|can(?:'t|not)|was(?:n't| not)\s+able\s+to|am\s+unable\s+to|unable\s+to)\s+(?:pin\s+down|find|locate|verify|confirm|retrieve|access|get|pull|determine|check)\b/i,
+  /\b(?:i\s+)?(?:don't|do\s+not)\s+have\s+(?:a\s+|any\s+)?(?:verified|confirmed|current|live|exact|public)\s+(?:name|quote|price|rate|schedule|answer|details?|results?|source|link|info(?:rmation)?)\b/i,
+  /\b(?:failed\s+before\s+returning\s+usable\s+results?|returned\s+(?:a\s+)?(?:404|403|error|no\s+usable\s+results?))\b/i,
   /\b(?:did(?:n't| not)|does(?:n't| not))\s+(?:return|turn\s+up|contain|include|show)\s+(?:the\s+|any\s+)?(?:exact|specific|current|live|updated|full|matching|relevant|usable)?\s*(?:quote|price|rate|schedule|time|date|details?|results?|answer|info(?:rmation)?|data|page|link|source)\b/i,
   /\b(?:no\s+(?:exact|verified|current|live|usable)\s+(?:quote|results?|data|info(?:rmation)?|details?)\s+(?:found|available|returned))\b/i,
   /\b(?:from\s+this\s+quick\s+(?:search|lookup|pass)|this\s+quick\s+(?:search|lookup)\s+(?:did(?:n't| not)|could(?:n't| not)))\b/i,
@@ -184,7 +186,9 @@ export function evaluateQuickLaneEscalation(input: QuickEscalationInput): QuickE
     return { escalate: true, reason: 'web_cap_exhausted' };
   }
 
-  const text = String(input.finalText ?? '').trim();
+  // Normalize typographic/curly apostrophes (U+2018/U+2019/U+02BC) once so
+  // inability/punt closures like "couldn’t verify" match identically to "couldn't".
+  const text = String(input.finalText ?? '').replace(/[\u2018\u2019\u02BC]/g, "'").trim();
   if (!text) {
     return { escalate: false };
   }

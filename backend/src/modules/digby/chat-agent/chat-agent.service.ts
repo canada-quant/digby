@@ -164,9 +164,10 @@ import {
   planUnfinishedCount, planTouchedSince, receiptCounts, turnContinuationDisabled, continuationMaxRounds,
   userAttendedContinuationFor, backgroundWorkStartedInParts, unbackedRunningPromise, UNBACKED_PROMISE_FALLBACK_LINE,
   closingText, CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE, CONTINUATION_LINE, CONTINUATION_CAP_LINE,
-  CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, type ContinuationRun,
-  type RunEndVerdict,
+  CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, localizedContinuationLine,
+  type ContinuationRun, type RunEndVerdict,
 } from './turn-continuation';
+import { resolveTurnReplyLocale } from './reply-language';
 // Review fixes 4 + 5 (same wave): a lost origin stash is recovered from the row
 // (never run as a machine wake) and a user message supersedes a queued round.
 import { continuationSupersededByUser, type ContinuationSupersession } from './continuation-recovery';
@@ -7450,8 +7451,11 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           break;
         }
       };
+      const continuationReplyLocale = resolveTurnReplyLocale(ctx.uiLocale, args.message);
       const afPre = afFollowThrough?.found ? (t: string) => parseFollowThrough(t).stripped : undefined;
-      const afLine = afFollowThrough ? followThroughContinuationLine(afFollowThrough.items) : CONTINUATION_LINE;
+      const afLine = afFollowThrough
+        ? followThroughContinuationLine(afFollowThrough.items, continuationReplyLocale)
+        : localizedContinuationLine(continuationReplyLocale);
       // The answer turn's mutating calls (+ earlier rounds') ride the stash — the next round is told not to repeat them.
       const afArmFields = (prev?: ContinuationRun) => {
         if (!afEligible) return {};
