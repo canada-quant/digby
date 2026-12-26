@@ -31,6 +31,7 @@ import { rewriteFollowUp, retryOnModelNotFound, isLeakedReasoningFollowUp } from
 import { stripLeadingMachineHeaders } from '../platform/agent-send-header';
 import { stripParentContextDigest } from '../coding/parent-context-block';
 import { assertSovereignUrlAllowed, sovereignStrictMode } from '../platform/sovereign-strict';
+import { replyLanguageLine } from '../chat-agent/reply-language';
 import type { FollowUpRichContext } from '../chat-agent/followups-backstop';
 import type { ProviderConfig } from '../coding/coding-model';
 
@@ -1145,9 +1146,10 @@ No other text — just the JSON object.`;
       ? `\n\nContext (use when directly relevant to predict the user's highest-value next step — never drag unrelated facts in):\n${contextParts.join('\n')}`
       : '';
 
-    const localeDirective = rich?.locale === 'fr-CA'
+    const forceFrench = rich?.locale === 'fr-CA' && Boolean(replyLanguageLine('fr-CA', question));
+    const localeDirective = forceFrench
       ? '\nLANGUAGE: Write EVERY suggestion in natural Canadian French (fr-CA) matching the user.'
-      : '\nLANGUAGE: Match the exact language of the user\'s question.';
+      : '\nLANGUAGE: Match the exact language of the user\'s question and assistant\'s reply.';
 
     const prompt = `Based on this exchange, generate 3-4 personalized predicted-intent follow-up suggestions that help the user move faster inside Digby.
 
