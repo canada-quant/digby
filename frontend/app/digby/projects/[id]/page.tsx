@@ -56,7 +56,6 @@ import { authApi } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
 import { projectsApi, filesApi, type ProjectDetail, type ProjectSessionRow } from '@/lib/api/digby';
 import { receiptAgeLabel } from '@/lib/session-title';
-import { codingApi } from '@/lib/api/coding';
 import { fleetApi, type FleetDigest } from '@/lib/api/fleet';
 import { cn } from '@/lib/utils';
 import { usePolling } from '@/lib/use-polling';
@@ -92,7 +91,6 @@ export default function ProjectPage() {
   const [wsLoadError, setWsLoadError] = useState(false);
   const [wsBusy, setWsBusy] = useState(false);
   const [wsRepoUrl, setWsRepoUrl] = useState('');
-  const [startingChat, setStartingChat] = useState(false);
   // Project Pulse (owner 2026-09-04): this project's hourly digest, picked
   // client-side out of GET /fleet/digests. undefined = loading or a failed
   // fetch (render NOTHING — incl. child accounts, which the fleet routes 403);
@@ -105,23 +103,10 @@ export default function ProjectPage() {
   const [sessionsArchived, setSessionsArchived] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
 
-  // One-Digby: "New Chat" in a workspace project creates a workspace-backed
-  // chat (satellite at birth) and opens it inline; plain projects keep the
-  // project-scoped composer on the home page.
-  const startNewChat = async () => {
-    if (project?.repoProvider) {
-      if (startingChat) return;
-      setStartingChat(true);
-      try {
-        const sess = await codingApi.createSession(projectId, { title: 'New chat' });
-        router.push(`/?chatId=${sess.id}`);
-      } catch (e: any) {
-        toast.error(e?.response?.data?.error || 'Could not start the chat');
-      } finally {
-        setStartingChat(false);
-      }
-      return;
-    }
+  // Unified Session: "New Chat" in ANY folder (repo-backed or plain) opens the
+  // unified project-scoped composer on the home page — never eagerly mints a
+  // bare worktree branch before the user sends a message.
+  const startNewChat = () => {
     router.push(`/?projectId=${projectId}`);
   };
 
@@ -683,7 +668,6 @@ export default function ProjectPage() {
           <Button
             size="sm"
             className="bg-send text-send-ink hover:opacity-90 border-0 gap-2 min-h-10"
-            disabled={startingChat}
             onClick={startNewChat}
           >
             <Plus className="size-3.5" />
@@ -788,7 +772,6 @@ export default function ProjectPage() {
                 <EmptyContent>
                   <Button
                     className="bg-send text-send-ink hover:opacity-90 border-0"
-                    disabled={startingChat}
                     onClick={startNewChat}
                   >
                     <Plus className="size-4 mr-2" />
@@ -987,15 +970,8 @@ export default function ProjectPage() {
                 </div>
                 {isOwner && (
                   <div className="flex flex-wrap gap-2">
-                    <Button size="sm" className="bg-send text-send-ink hover:opacity-90 border-0" disabled={wsBusy} onClick={async () => {
-                      setWsBusy(true);
-                      try {
-                        const sess = await codingApi.createSession(projectId, { title: 'New chat' });
-                        router.push(`/?chatId=${sess.id}`);
-                      } catch (e: any) { toast.error(e?.response?.data?.error || 'Could not start the chat'); }
-                      finally { setWsBusy(false); }
-                    }}>
-                      <Code2 className="size-3.5 mr-1.5" /> New chat
+                    <Button size="sm" className="bg-send text-send-ink hover:opacity-90 border-0" disabled={wsBusy} onClick={startNewChat}>
+                      <MessageSquare className="size-3.5 mr-1.5" /> New chat
                     </Button>
                     <Button size="sm" variant="outline" disabled={wsBusy} onClick={async () => {
                       setWsBusy(true);

@@ -69,9 +69,8 @@ function readStoredSort(): WorktreeSortMode {
   }
 }
 
-/** Canvas-item id prefix for worktree previews (CanvasPanel + CodeSessionView
-    key read-only handling off the readOnly flag; this prefix keys identity). */
-export const WORKTREE_CANVAS_PREFIX = 'worktree:';
+import { WORKTREE_CANVAS_PREFIX } from '@/lib/unified-session';
+export { WORKTREE_CANVAS_PREFIX };
 
 /** Git status badge metadata — dark-capable class sets, mirroring canvas-meta
     TYPE_COLORS. '?' is git's untracked marker. */
