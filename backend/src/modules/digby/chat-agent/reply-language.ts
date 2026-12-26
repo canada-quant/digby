@@ -96,16 +96,19 @@ export function looksClearlyFrench(text: string | null | undefined): boolean {
     .replace(/`[^`]*`/g, ' ')
     .trim();
   if (!cleaned) return false;
-  if (NON_FRENCH_LATIN_MARKERS_RE.test(cleaned)) return false;
   const words = cleaned.toLowerCase().match(/[a-zàâçéèêëîïôùûüœæ]+/gi) ?? [];
   if (words.length < 2) return false;
   let frHits = 0;
   let enHits = 0;
+  let otherLangHits = 0;
   for (const w of words) {
-    if (NON_FRENCH_OTHER_WORDS.has(w)) return false;
-    if (FRENCH_WORDS.has(w)) frHits += 1;
+    if (NON_FRENCH_OTHER_WORDS.has(w)) otherLangHits += 1;
+    else if (FRENCH_WORDS.has(w)) frHits += 1;
     else if (ENGLISH_WORDS.has(w)) enHits += 1;
   }
+  if (otherLangHits > 0 && otherLangHits >= frHits) return false;
+  // Reject Spanish/German punctuation/characters unless the message has strong French grammar (e.g. a French sentence mentioning "Cancún" or "Zürich").
+  if (NON_FRENCH_LATIN_MARKERS_RE.test(cleaned) && frHits < 2) return false;
   const hasAccentOrContraction = FRENCH_DIACRITIC_RE.test(cleaned) || FRENCH_CONTRACTION_RE.test(cleaned);
   if (hasAccentOrContraction && frHits >= 1 && frHits >= enHits) return true;
   return frHits >= 2 && frHits > enHits;

@@ -82,16 +82,19 @@ const CONVERSATIONAL_SIGNAL_RE =
  * reply naturally in 1–2 plain sentences so the user can type in the composer.
  */
 const CUTOFF_TRAILING_WORD_RE =
-  /\b(?:to|for|with|about|of|the|a|an|my|our|your|and|or|but|if|whether|because|until|while|de|du|des|pour|avec|sur|dans|le|la|les|un|une|mon|ma|mes|et|ou|que|qui)[.,\s…-]*$/i;
+  /\b(?:to|for|with|about|of|the|an|my|our|your|and|or|but|if|whether|de|du|des|pour|avec|sur|dans|le|la|les|un|une|mon|ma|mes|et|ou|que|qui)[.,\s…-]*$/i;
+const CUTOFF_TRAILING_LOWER_A_RE = /\ba[.,\s…-]*$/;
+const COMPLETE_SHORT_IDIOM_RE =
+  /^(?:i'?d\s+(?:love|like|be\s+happy)\s+to|happy\s+to|glad\s+to|love\s+to|kind\s+of|sort\s+of|not\s+really|up\s+to\s+you)[!.,\s]*$/i;
 
 export function isCutoffFragment(raw: string): boolean {
   const clean = String(raw ?? '').trim();
   if (!clean || clean.length > 48 || clean.includes('?')) return false;
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length < 2 || words.length > 7) return false;
-  if (ACT_DIRECTLY_OVERRIDE_RE.test(clean)) return false;
+  if (ACT_DIRECTLY_OVERRIDE_RE.test(clean) || COMPLETE_SHORT_IDIOM_RE.test(clean)) return false;
   if (OPEN_CREATION_DELIVERABLE_RE.test(clean) || CONCRETE_LOOKUP_OR_UTILITY_RE.test(clean)) return false;
-  return CUTOFF_TRAILING_WORD_RE.test(clean);
+  return CUTOFF_TRAILING_WORD_RE.test(clean) || CUTOFF_TRAILING_LOWER_A_RE.test(clean);
 }
 
 function countConcreteSpecs(msg: string): number {

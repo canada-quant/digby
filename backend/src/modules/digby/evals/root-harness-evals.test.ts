@@ -996,6 +996,12 @@ describe('Root-Design Harness Acceptance Evals (Domains 1-5)', () => {
         'Tell me more about this',
         'Can you help me with this',
         'Where do I put this',
+        'Option A',
+        'Plan A',
+        "I'd love to",
+        'Kind of',
+        "It's been a while",
+        'Just because',
       ]) {
         expect(isCutoffFragment(completeMsg)).toBe(false);
       }
