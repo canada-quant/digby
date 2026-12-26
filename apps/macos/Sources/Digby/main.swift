@@ -331,23 +331,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     // key-equivalent-modifier optics by titling it explicitly. Voice status
     // keeps its suffix on the Digby host only — off-host the host wins.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let pending = pendingBootstrapAccessToken,
-           let url = webView.url,
-           let scheme = url.scheme,
-           let host = url.host {
-            let currentOrigin = url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
-            if currentOrigin.lowercased() == pending.origin.lowercased() {
-                pendingBootstrapAccessToken = nil
-                if let tokenData = try? JSONSerialization.data(withJSONObject: [pending.token]),
-                   let tokenArr = String(data: tokenData, encoding: .utf8) {
-                    let js = "try { if (!localStorage.getItem('accessToken')) { localStorage.setItem('accessToken', (\(tokenArr))[0]); } } catch (_) {}"
-                    webView.evaluateJavaScript(js, completionHandler: nil)
-                }
-            }
-        }
+        defer { injectPendingBootstrapTokenIfNeeded(for: webView.url) }
         guard let host = webView.url?.host, !host.isEmpty else { window.title = "Digby"; return }
         let isDigby = DigbyServerConfig.shared.isAppHost(host)
         window.title = isDigby ? "Digby" : "Digby — \(host)"
+    }
+
+    private func injectPendingBootstrapTokenIfNeeded(for url: URL?) {
+        guard let pending = pendingBootstrapAccessToken,
+              let url = url,
+              let scheme = url.scheme,
+              let host = url.host else { return }
+        let currentOrigin = url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+        guard currentOrigin.lowercased() == pending.origin.lowercased() else { return }
+        pendingBootstrapAccessToken = nil
+        if let tokenData = try? JSONSerialization.data(withJSONObject: [pending.token]),
+           let tokenArr = String(data: tokenData, encoding: .utf8) {
+            let js = "try { if (!localStorage.getItem('accessToken')) { localStorage.setItem('accessToken', (\(tokenArr))[0]); } } catch (_) {}"
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
