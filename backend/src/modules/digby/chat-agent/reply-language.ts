@@ -132,6 +132,98 @@ export function resolveTurnReplyLocale(
   return uiLocale === 'fr-CA' ? 'fr-CA' : 'en-CA';
 }
 
+const EXPLICIT_LANG_SWITCH_RE =
+  /\b(?:translate|translation|traduis|traduire|traduction|en\s+fran[çc]ais|in\s+french|in\s+english|en\s+anglais|in\s+spanish|en\s+espagnol|in\s+german|en\s+allemand|in\s+chinese|in\s+japanese|in\s+korean|in\s+arabic|in\s+russian|how\s+do\s+you\s+say|comment\s+dit-on)\b/i;
+
+/**
+ * True when the user explicitly requested a translation or another language, so
+ * follow-ups in the requested target language should not be stripped.
+ */
+export function isExplicitLanguageSwitchRequest(text: string | null | undefined): boolean {
+  return Boolean(text && EXPLICIT_LANG_SWITCH_RE.test(text));
+}
+
+const FRENCH_CHIP_LEAD_RE =
+  /^(?:cr[ée]e[rz]?|g[ée]n[èe]re[rz]?|r[ée]dige[rz]?|r[ée]sume[rz]?|v[ée]rifie[rz]?|pr[ée]pare[rz]?|calcule[rz]?|explique[rz]?|propose[rz]?|transforme[rz]?|exporte[rz]?|ajoute[rz]?|planifie[rz]?|envoie[rz]?|aide-moi|dis-moi|donne-moi|montre-moi|fais-moi|peux-tu|pourrais-tu|puis-je|quels?|quelles?)\b/i;
+
+const NON_LATIN_SCRIPT_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0900-\u097f]/;
+
+function isPredominantlyNonLatin(text: string): boolean {
+  const letters = text.match(/\p{L}/gu) ?? [];
+  if (letters.length < 4) return false;
+  let nonLatin = 0;
+  for (const ch of letters) {
+    if (NON_LATIN_SCRIPT_RE.test(ch)) nonLatin += 1;
+  }
+  return nonLatin / letters.length >= 0.4;
+}
+
+function chipLooksFrench(chip: string): boolean {
+  if (looksClearlyFrench(chip)) return true;
+  const trimmed = chip.trim();
+  if (!trimmed) return false;
+  if (FRENCH_CHIP_LEAD_RE.test(trimmed)) {
+    if (FRENCH_DIACRITIC_RE.test(trimmed) || FRENCH_CONTRACTION_RE.test(trimmed)) return true;
+    const words = trimmed.toLowerCase().match(/[a-zàâçéèêëîïôùûüœæ]+/gi) ?? [];
+    if (words.some((w) => FRENCH_WORDS.has(w))) return true;
+  }
+  return false;
+}
+
+export interface TurnFollowUpLanguageContext {
+  question?: string | null;
+  answer?: string | null;
+  uiLocale?: UiLocale | null;
+}
+
+/**
+ * Determine the strict expected follow-up language for a turn ('en' | 'fr' | null).
+ * Returns null when the turn is ambiguous or explicitly asks for a translation.
+ */
+export function expectedFollowUpLanguage(ctx: TurnFollowUpLanguageContext): 'en' | 'fr' | null {
+  if (isExplicitLanguageSwitchRequest(ctx.question)) return null;
+  const qEn = looksClearlyEnglish(ctx.question);
+  const qFr = looksClearlyFrench(ctx.question);
+  if (qEn && !qFr) return 'en';
+  if (qFr && !qEn) return 'fr';
+  const aEn = looksClearlyEnglish(ctx.answer);
+  const aFr = looksClearlyFrench(ctx.answer);
+  if (aEn && !aFr) return 'en';
+  if (aFr && !aEn) return 'fr';
+  if (ctx.uiLocale === 'fr-CA') return 'fr';
+  return null;
+}
+
+/**
+ * Post-generation turn-language consistency invariant for follow-up chips.
+ * Prevents bilingual/other-language user profile memory from causing French
+ * chips to appear on English turns (or English chips on French turns, or
+ * non-Latin script flips on pure-Latin turns).
+ */
+export function followUpMatchesTurnLanguage(chip: string, ctx: TurnFollowUpLanguageContext): boolean {
+  const text = String(chip ?? '').trim();
+  if (!text) return false;
+  if (isExplicitLanguageSwitchRequest(ctx.question)) return true;
+
+  const turnText = `${ctx.question ?? ''} ${ctx.answer ?? ''}`;
+  if (!NON_LATIN_SCRIPT_RE.test(turnText) && isPredominantlyNonLatin(text)) {
+    return false;
+  }
+
+  const expected = expectedFollowUpLanguage(ctx);
+  if (expected === 'en') return !chipLooksFrench(text);
+  if (expected === 'fr') return !looksClearlyEnglish(text);
+  return true;
+}
+
+export function filterFollowUpsByTurnLanguage(
+  chips: readonly string[],
+  ctx: TurnFollowUpLanguageContext,
+): string[] {
+  if (!Array.isArray(chips) || chips.length === 0) return [];
+  return chips.filter((chip) => followUpMatchesTurnLanguage(chip, ctx));
+}
+
 export const TURN_LANGUAGE_PRECEDENCE_ENGLISH_LINE =
   "Language rule: the user's current message is in English — answer and write all deliverables/defaults in English, even if their profile or memory mentions another language, unless they explicitly ask for a translation or another language.";
 
