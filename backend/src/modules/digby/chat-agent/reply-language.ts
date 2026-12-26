@@ -78,10 +78,16 @@ export function replyLanguageLine(locale: UiLocale | null | undefined, userMessa
   return FRENCH_REPLY_LINE;
 }
 
+const NON_FRENCH_LATIN_MARKERS_RE = /[¿¡ñáíóúüß]/i;
+const NON_FRENCH_OTHER_WORDS = new Set([
+  'hola', 'gracias', 'esto', 'esta', 'para', 'como', 'pero', 'porque', 'donde', 'cuando', 'por',
+  'der', 'die', 'das', 'und', 'nicht', 'ist', 'ein', 'eine', 'bitte', 'danke',
+]);
+
 /**
  * Conservative check: true when the user's message is clearly written in French
  * (French diacritics/contractions paired with French words, or multiple distinct
- * French function words without dominating English).
+ * French function words without dominating English or other-language markers).
  */
 export function looksClearlyFrench(text: string | null | undefined): boolean {
   if (!text) return false;
@@ -90,11 +96,13 @@ export function looksClearlyFrench(text: string | null | undefined): boolean {
     .replace(/`[^`]*`/g, ' ')
     .trim();
   if (!cleaned) return false;
+  if (NON_FRENCH_LATIN_MARKERS_RE.test(cleaned)) return false;
   const words = cleaned.toLowerCase().match(/[a-zàâçéèêëîïôùûüœæ]+/gi) ?? [];
   if (words.length < 2) return false;
   let frHits = 0;
   let enHits = 0;
   for (const w of words) {
+    if (NON_FRENCH_OTHER_WORDS.has(w)) return false;
     if (FRENCH_WORDS.has(w)) frHits += 1;
     else if (ENGLISH_WORDS.has(w)) enHits += 1;
   }
@@ -105,15 +113,19 @@ export function looksClearlyFrench(text: string | null | undefined): boolean {
 
 /**
  * Resolve the effective reply language for harness-authored strings (e.g.
- * continuation/handoff notices) from UI locale + the user's current message.
+ * continuation/handoff notices) from UI locale, the user's current message,
+ * and optionally the assistant's reply text.
  * Turn language always takes precedence over UI locale or profile memory.
  */
 export function resolveTurnReplyLocale(
   uiLocale: UiLocale | null | undefined,
   userMessage?: string | null,
+  assistantAnswer?: string | null,
 ): UiLocale {
   if (userMessage && looksClearlyEnglish(userMessage)) return 'en-CA';
   if (userMessage && looksClearlyFrench(userMessage)) return 'fr-CA';
+  if (assistantAnswer && looksClearlyEnglish(assistantAnswer)) return 'en-CA';
+  if (assistantAnswer && looksClearlyFrench(assistantAnswer)) return 'fr-CA';
   return uiLocale === 'fr-CA' ? 'fr-CA' : 'en-CA';
 }
 

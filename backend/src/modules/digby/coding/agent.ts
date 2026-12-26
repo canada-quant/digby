@@ -8150,7 +8150,7 @@ async function agentLoopBody(
           && topLevel
           && !postAskUserSliceGranted
           && okForHygiene
-          && !/^(?:User did not answer|Question timed out|Cancelled)/i.test(rawStrForStatus.trim())
+          && rawStrForStatus.trim().startsWith('User answered:')
         ) {
           postAskUserSliceGranted = true;
           const postQaTarget = Math.min(opts.maxSteps + 4, step + 5);

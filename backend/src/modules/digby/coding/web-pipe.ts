@@ -1593,12 +1593,16 @@ async function runWebPipeInner(
         const retryErr: { d: SerpProviderError | null } = { d: null };
         let retryTimer: NodeJS.Timeout | undefined;
         const retryPlan = serpRetryVariant(args.query, 'google');
-        const again = await Promise.race([
-          callMcpTool('search_engine', { query: retryPlan.query.slice(0, 200), engine: retryPlan.engine }, retryBoundMs, {
-            onSerpProviderError: (d) => { if (!retryErr.d) retryErr.d = d; },
-          }).catch(() => null),
-          new Promise<null>((resolve) => { retryTimer = setTimeout(() => resolve(null), retryBoundMs); }),
-        ]);
+        // Skip retry when remaining foreground budget is below 1 s so we never
+        // pass timeout=0 (unbounded) into axios/MCP.
+        const again = retryBoundMs >= 1_000
+          ? await Promise.race([
+              callMcpTool('search_engine', { query: retryPlan.query.slice(0, 200), engine: retryPlan.engine }, retryBoundMs, {
+                onSerpProviderError: (d) => { if (!retryErr.d) retryErr.d = d; },
+              }).catch(() => null),
+              new Promise<null>((resolve) => { retryTimer = setTimeout(() => resolve(null), retryBoundMs); }),
+            ])
+          : null;
         if (retryTimer) clearTimeout(retryTimer);
         timing.retryMs = Date.now() - tRetry;
         const againText = again ? String(again) : '';

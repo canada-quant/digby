@@ -253,6 +253,18 @@ function splitAboutAndQuestion(text: string): string[] {
  * `Which ending lands harder: "do I get a human?" or "logged"?`) is a quoted
  * phrase, never a multi-question boundary.
  */
+function hasClosingQuoteAfter(text: string, fromIdx: number, closer: string, singleQuote = false): boolean {
+  for (let j = fromIdx; j < text.length; j++) {
+    if (text[j] !== closer) continue;
+    if (!singleQuote) return true;
+    const prev = j > 0 ? text[j - 1] : '';
+    const next = j + 1 < text.length ? text[j + 1] : '';
+    const isWordApostrophe = /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next);
+    if (!isWordApostrophe) return true;
+  }
+  return false;
+}
+
 function splitOutsideQuotesOnQuestionMarks(text: string): string[] {
   const out: string[] = [];
   let start = 0;
@@ -267,21 +279,27 @@ function splitOutsideQuotesOnQuestionMarks(text: string): string[] {
     const next = i + 1 < text.length ? text[i + 1] : '';
 
     if (ch === '"') {
-      inDouble = !inDouble;
+      if (inDouble) inDouble = false;
+      else if (hasClosingQuoteAfter(text, i + 1, '"')) inDouble = true;
     } else if (ch === '“') {
-      curlyDoubleDepth += 1;
+      if (hasClosingQuoteAfter(text, i + 1, '”')) curlyDoubleDepth += 1;
     } else if (ch === '”' && curlyDoubleDepth > 0) {
       curlyDoubleDepth -= 1;
     } else if (ch === '«') {
-      guillemetDepth += 1;
+      if (hasClosingQuoteAfter(text, i + 1, '»')) guillemetDepth += 1;
     } else if (ch === '»' && guillemetDepth > 0) {
       guillemetDepth -= 1;
     } else if (ch === "'") {
-      // Ignore apostrophes inside contractions/possessives (`what's`, `don't`, `boys'`).
+      // Ignore apostrophes inside contractions/possessives (`what's`, `don't`, `boys'`)
+      // and leading elisions (`'90s`, `'cause`) that have no matching closing quote.
       const isWordApostrophe = /[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next);
-      if (!isWordApostrophe) {
-        if (!inSingle && (!prev || /[\s([{:—–-]/.test(prev))) inSingle = true;
-        else if (inSingle) inSingle = false;
+      const isDigitElision = /[0-9]/.test(next) && (!prev || /[\s([{:—–-]/.test(prev));
+      if (!isWordApostrophe && !isDigitElision) {
+        if (!inSingle && (!prev || /[\s([{:—–-]/.test(prev)) && hasClosingQuoteAfter(text, i + 1, "'", true)) {
+          inSingle = true;
+        } else if (inSingle) {
+          inSingle = false;
+        }
       }
     } else if (ch === '?' && !inDouble && curlyDoubleDepth === 0 && guillemetDepth === 0 && !inSingle) {
       // Consume runs of '?' together.

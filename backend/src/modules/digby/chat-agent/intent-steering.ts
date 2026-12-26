@@ -33,6 +33,7 @@ export interface IntentSteeringInput {
   taskKind?: { kind?: string; harm?: number } | null;
   heuristicMode?: string;
   locale?: 'en-CA' | 'fr-CA';
+  machineTriggered?: boolean;
 }
 
 export interface IntentSteeringResult {
@@ -81,13 +82,14 @@ const CONVERSATIONAL_SIGNAL_RE =
  * reply naturally in 1–2 plain sentences so the user can type in the composer.
  */
 const CUTOFF_TRAILING_WORD_RE =
-  /\b(?:to|for|with|about|on|in|of|the|a|an|my|our|your|this|that|and|or|but|if|how|what|whether|de|du|des|pour|avec|sur|dans|le|la|les|un|une|mon|ma|mes|et|ou|que|qui)[.,\s…-]*$/i;
+  /\b(?:to|for|with|about|of|the|a|an|my|our|your|and|or|but|if|whether|because|until|while|de|du|des|pour|avec|sur|dans|le|la|les|un|une|mon|ma|mes|et|ou|que|qui)[.,\s…-]*$/i;
 
 export function isCutoffFragment(raw: string): boolean {
   const clean = String(raw ?? '').trim();
   if (!clean || clean.length > 48 || clean.includes('?')) return false;
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length < 2 || words.length > 7) return false;
+  if (ACT_DIRECTLY_OVERRIDE_RE.test(clean)) return false;
   if (OPEN_CREATION_DELIVERABLE_RE.test(clean) || CONCRETE_LOOKUP_OR_UTILITY_RE.test(clean)) return false;
   return CUTOFF_TRAILING_WORD_RE.test(clean);
 }
@@ -140,7 +142,7 @@ export function buildIntentSteering(input: IntentSteeringInput): IntentSteeringR
     };
   }
 
-  if (!input.hasAttachments && isCutoffFragment(raw)) {
+  if (!input.machineTriggered && !input.hasAttachments && !ACT_DIRECTLY_OVERRIDE_RE.test(raw) && isCutoffFragment(raw)) {
     const inferredGoal = inferGoalPhrase(raw, 'conversational', null);
     const volatilityBlock = [
       `[TURN INTENT] posture=conversational ambiguity=0.10`,

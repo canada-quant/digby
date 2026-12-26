@@ -974,10 +974,31 @@ describe('Root-Design Harness Acceptance Evals (Domains 1-5)', () => {
         'What are the typical implementation costs?',
         'What is the expected timeline?',
       ]);
+      expect(splitCompoundFollowUp("What happened in the '90s? How does it compare today?")).toEqual([
+        "What happened in the '90s?",
+        'How does it compare today?',
+      ]);
+      expect(splitCompoundFollowUp('Should we ship "beta now? What tests are still missing?')).toEqual([
+        'Should we ship "beta now?',
+        'What tests are still missing?',
+      ]);
 
       // 6. Cut-off fragment guard: never invoke blocking ask_user on incomplete fragment
+      //    and never misfire on complete everyday messages or machine turns
       expect(isCutoffFragment('So I just want to.')).toBe(true);
+      expect(isCutoffFragment('Can you help me with')).toBe(true);
       expect(isCutoffFragment('Design an event poster for our launch')).toBe(false);
+      for (const completeMsg of [
+        'Go ahead with that',
+        'Yes do that',
+        'Thanks for that',
+        'I agree with that',
+        'Tell me more about this',
+        'Can you help me with this',
+        'Where do I put this',
+      ]) {
+        expect(isCutoffFragment(completeMsg)).toBe(false);
+      }
       const cutSteer = buildIntentSteering({
         message: 'So I just want to.',
         hasAttachments: false,
@@ -986,6 +1007,19 @@ describe('Root-Design Harness Acceptance Evals (Domains 1-5)', () => {
       });
       expect(cutSteer.posture).toBe('conversational');
       expect(cutSteer.volatilityBlock).toContain('do NOT call ask_user');
+      const machineCutSteer = buildIntentSteering({
+        message: 'So I just want to.',
+        hasAttachments: false,
+        hasProject: false,
+        historyTurns: 0,
+        machineTriggered: true,
+      });
+      expect(machineCutSteer.volatilityBlock).not.toContain('appears cut off');
+
+      // 7. Spanish/German text never misclassifies as Canadian French
+      expect(resolveTurnReplyLocale(null, '¿Qué es esto? Gracias por todo.')).toBe('en-CA');
+      expect(resolveTurnReplyLocale(null, 'Hola, ¿qué tal la casa para el fin de semana?')).toBe('en-CA');
+      expect(resolveTurnReplyLocale(null, 'Wie ist das Wetter in München?')).toBe('en-CA');
     });
   });
 });

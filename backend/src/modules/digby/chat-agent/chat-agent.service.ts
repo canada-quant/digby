@@ -7451,7 +7451,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           break;
         }
       };
-      const continuationReplyLocale = resolveTurnReplyLocale(ctx.uiLocale, args.message);
+      const continuationReplyLocale = resolveTurnReplyLocale(ctx.uiLocale, args.continuation?.askText || args.message, finalText);
       const afPre = afFollowThrough?.found ? (t: string) => parseFollowThrough(t).stripped : undefined;
       const afLine = afFollowThrough
         ? followThroughContinuationLine(afFollowThrough.items, continuationReplyLocale)
