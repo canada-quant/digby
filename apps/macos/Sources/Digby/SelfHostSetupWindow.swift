@@ -195,7 +195,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 switch result {
                 case .success(let launchTarget):
                     self.sendToUI(type: "adminReady", payload: [
-                        "message": "Promoted \(email) to Admin — opening Model Setup Wizard…"
+                        "message": "Administrator access unlocked — opening Setup Wizard (sign in if prompted)…"
                     ])
                     self.refreshStatus(installDir: dir)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in

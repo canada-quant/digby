@@ -462,8 +462,13 @@ final class SelfHostManager {
             return false
         }
         let sql = """
-        WITH guard AS (
+        BEGIN;
+        WITH lock_acq AS (
+          SELECT pg_advisory_xact_lock(742019331::bigint)
+        ),
+        guard AS (
           SELECT 1 AS ok
+          FROM lock_acq
           WHERE NOT EXISTS (
             SELECT 1 FROM users
             WHERE role = 'ADMIN' AND "isActive" = true AND "deletedAt" IS NULL
@@ -485,13 +490,14 @@ final class SelfHostManager {
             AND EXISTS (SELECT 1 FROM promoted)
         )
         SELECT count(*) FROM promoted;
+        COMMIT;
         """
         let res = runCommand(
             dockerBin,
             arguments: [
                 "exec", "-i", "digby-postgres",
                 "psql", "-U", "admin", "-d", "admin_db",
-                "-v", "ON_ERROR_STOP=1",
+                "-q", "-v", "ON_ERROR_STOP=1",
                 "-v", "target_email=\(clean)",
                 "-At", "-f", "-",
             ],
