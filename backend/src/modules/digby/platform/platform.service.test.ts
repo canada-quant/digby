@@ -4456,13 +4456,13 @@ describe('filterStaleOrphanChats (defensive 0-message orphan filter)', () => {
 
   beforeEach(() => {
     (mockPrisma as any).chatFile = { findMany: jest.fn().mockResolvedValue([]) };
-    (mockPrisma as any).chatSchedule = { findMany: jest.fn().mockResolvedValue([]) };
-    mockPrisma.chatCodingState.findMany.mockResolvedValue([]);
+    mockPrisma.chatSchedule.findMany.mockReset().mockResolvedValue([]);
+    mockPrisma.chatCodingState.findMany.mockReset().mockResolvedValue([]);
   });
 
   it('hides only stale (>10m) 0-message plain chats with zero files, zero schedules, no coding state, and no active run', async () => {
     (mockPrisma as any).chatFile.findMany.mockResolvedValueOnce([{ chatId: 'c-with-file' }]);
-    (mockPrisma as any).chatSchedule.findMany.mockResolvedValueOnce([{ chatId: 'c-with-sched' }]);
+    mockPrisma.chatSchedule.findMany.mockResolvedValueOnce([{ sessionId: 'c-with-sched' }]);
     mockPrisma.chatCodingState.findMany.mockResolvedValueOnce([{ id: 'c-coding-row' }]);
 
     const rows = [
@@ -4492,5 +4492,24 @@ describe('filterStaleOrphanChats (defensive 0-message orphan filter)', () => {
       'c-with-sched',
       'c-coding-row',
     ]);
+
+    // Schema regression pin: ChatSchedule uses `sessionId` (never `chatId`).
+    const candidateIds = ['c-orphan', 'c-with-file', 'c-with-sched', 'c-coding-row'];
+    expect(mockPrisma.chatSchedule.findMany).toHaveBeenCalledTimes(1);
+    const schedQuery = mockPrisma.chatSchedule.findMany.mock.calls[0][0];
+    expect(schedQuery).toEqual({
+      where: { sessionId: { in: candidateIds } },
+      select: { sessionId: true },
+    });
+    expect(schedQuery.where).not.toHaveProperty('chatId');
+    expect(schedQuery.select).not.toHaveProperty('chatId');
+    expect((mockPrisma as any).chatFile.findMany).toHaveBeenCalledWith({
+      where: { chatId: { in: candidateIds } },
+      select: { chatId: true },
+    });
+    expect(mockPrisma.chatCodingState.findMany).toHaveBeenCalledWith({
+      where: { id: { in: candidateIds } },
+      select: { id: true },
+    });
   });
 });

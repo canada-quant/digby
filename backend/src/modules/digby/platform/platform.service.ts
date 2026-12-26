@@ -299,18 +299,18 @@ export async function filterStaleOrphanChats<T extends Record<string, any>>(
   const protectedIds = new Set<string>();
   try {
     const [fileRows, schedRows, codingRows] = await Promise.all([
-      typeof (prisma as any)?.chatFile?.findMany === 'function'
-        ? (prisma as any).chatFile.findMany({ where: { chatId: { in: ids } }, select: { chatId: true } })
+      typeof prisma?.chatFile?.findMany === 'function'
+        ? prisma.chatFile.findMany({ where: { chatId: { in: ids } }, select: { chatId: true } })
         : Promise.resolve([]),
-      typeof (prisma as any)?.chatSchedule?.findMany === 'function'
-        ? (prisma as any).chatSchedule.findMany({ where: { chatId: { in: ids } }, select: { chatId: true } })
+      typeof prisma?.chatSchedule?.findMany === 'function'
+        ? prisma.chatSchedule.findMany({ where: { sessionId: { in: ids } }, select: { sessionId: true } })
         : Promise.resolve([]),
-      typeof (prisma as any)?.chatCodingState?.findMany === 'function'
-        ? (prisma as any).chatCodingState.findMany({ where: { id: { in: ids } }, select: { id: true } })
+      typeof prisma?.chatCodingState?.findMany === 'function'
+        ? prisma.chatCodingState.findMany({ where: { id: { in: ids } }, select: { id: true } })
         : Promise.resolve([]),
     ]);
     for (const r of (Array.isArray(fileRows) ? fileRows : [])) if (r?.chatId) protectedIds.add(String(r.chatId));
-    for (const r of (Array.isArray(schedRows) ? schedRows : [])) if (r?.chatId) protectedIds.add(String(r.chatId));
+    for (const r of (Array.isArray(schedRows) ? schedRows : [])) if (r?.sessionId) protectedIds.add(String(r.sessionId));
     for (const r of (Array.isArray(codingRows) ? codingRows : [])) if (r?.id) protectedIds.add(String(r.id));
   } catch (err: any) {
     logger.warn(`listChats: stale-orphan check skipped (non-fatal): ${err?.message ?? err}`);

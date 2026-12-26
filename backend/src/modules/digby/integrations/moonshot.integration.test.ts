@@ -213,6 +213,33 @@ describe('generateFollowUps — rich context, fr-CA verbs, anti-tool-shopping, a
     expect(isAntiProductToolShoppingFollowUp('What are the best tools for creating an event poster quickly?')).toBe(true);
   });
 
+  it('does NOT force fr-CA follow-ups when a fr-CA user asks clearly in English, and DOES force fr-CA when they ask in French', async () => {
+    utilityChatMock.mockResolvedValueOnce('List top landmarks to visit in Ottawa\nCompare Ottawa and Victoria history');
+    await moonshotIntegration.generateFollowUps(
+      'What is the capital of Canada? One short sentence.',
+      'The capital of Canada is Ottawa, Ontario.',
+      undefined,
+      { locale: 'fr-CA' },
+    );
+
+    expect(utilityChatMock).toHaveBeenCalledTimes(1);
+    const englishPromptSent = String(utilityChatMock.mock.calls[0][0][0].content);
+    expect(englishPromptSent).not.toContain('Write EVERY suggestion in natural Canadian French (fr-CA)');
+    expect(englishPromptSent).toContain("Match the exact language of the user's question and assistant's reply.");
+
+    utilityChatMock.mockResolvedValueOnce('Ajoute des cafés locaux près du port intérieur\nTransforme ce plan en itinéraire imprimable');
+    await moonshotIntegration.generateFollowUps(
+      'Prépare un court plan pour samedi matin à Victoria.',
+      'Voici un court plan pour samedi matin à Victoria.',
+      undefined,
+      { locale: 'fr-CA' },
+    );
+
+    expect(utilityChatMock).toHaveBeenCalledTimes(2);
+    const frenchPromptSent = String(utilityChatMock.mock.calls[1][0][0].content);
+    expect(frenchPromptSent).toContain('Write EVERY suggestion in natural Canadian French (fr-CA)');
+  });
+
   it('CRITICAL C6: Ghost mode with self-hosted providerOverride executes strictly via runHelperCompletion and makes ZERO utilityChat calls', async () => {
     const chips = await moonshotIntegration.generateGhostFollowUps(
       mockGhostProvider,
