@@ -176,8 +176,27 @@ describe('PWAInstallPrompt rendering', () => {
     expect(host.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
-  it('suppresses the floating install banner while inside an active chat (?chat=...)', () => {
+  it('suppresses the floating install banner while inside an active chat (?chat=... or mounted SPA chat)', async () => {
     expect(shouldSuppressPwaInstallPrompt('/digby', '?chat=abc123')).toBe(true);
+    expect(shouldSuppressPwaInstallPrompt('/digby', '?chatId=abc123')).toBe(true);
     expect(shouldSuppressPwaInstallPrompt('/digby', '')).toBe(false);
+
+    currentPath.value = '/';
+    delete document.documentElement.dataset.activeChat;
+    await mountPrompt();
+    await fireBeforeInstallPrompt();
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+
+    await act(async () => {
+      document.documentElement.dataset.activeChat = 'true';
+      window.dispatchEvent(new Event('digby:active-chat-change'));
+    });
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+
+    await act(async () => {
+      delete document.documentElement.dataset.activeChat;
+      window.dispatchEvent(new Event('digby:active-chat-change'));
+    });
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
   });
 });
