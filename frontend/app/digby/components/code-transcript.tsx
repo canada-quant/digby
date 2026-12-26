@@ -522,11 +522,11 @@ export function ReasoningBlock({ text, live, label, ts }: { text: string; live?:
   const elapsedMs = useLiveElapsedMs(live, ts);
   if (!text.trim()) return null;
   return (
-    <div className={cn('my-1.5 border-l-2 border-border pl-3 transition-opacity', !live && 'opacity-75')}>
-      <button onClick={() => setOpen(o => !o)} className="flex items-center gap-1 text-[11px] text-muted-foreground/80 hover:text-muted-foreground select-none">
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        <span className={cn(live && 'animate-pulse')}>{live ? 'Thinking…' : 'Thought process'}{label ? ` · ${label}` : ''}</span>
-        {live && <span className="tabular-nums text-muted-foreground/70">{fmtElapsed(elapsedMs)}</span>}
+    <div className={cn('my-1.5 border-l-2 border-border pl-3 transition-opacity [contain:layout_style]', !live && 'opacity-75')}>
+      <button onClick={() => setOpen(o => !o)} className="flex h-6 items-center gap-1.5 text-[11.5px] leading-none text-muted-foreground/85 hover:text-muted-foreground select-none">
+        {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+        <span className={cn(live && 'dg-shimmer font-medium')}>{live ? 'Thinking…' : 'Thought process'}{label ? ` · ${label}` : ''}</span>
+        {live && <span className="inline-block min-w-[3.2ch] shrink-0 tabular-nums text-muted-foreground/75">{fmtElapsed(elapsedMs)}</span>}
       </button>
       {open && (
         <div className="mt-1 text-[12px] leading-relaxed text-muted-foreground/90 whitespace-pre-wrap break-words">{text}</div>
@@ -539,8 +539,9 @@ export function ReasoningBlock({ text, live, label, ts }: { text: string; live?:
  * Multi-persona thinking, SOTA-style (owner report 2026-08-30): consecutive
  * reasoning parts (Digby + Fact-checker/Researcher/… stream concurrently)
  * collapse into ONE disclosure instead of a full-width row per persona.
- * While the run is live the header pulses and a two-line preview of the
- * freshest thought shows under it; expanding reveals per-persona sections.
+ * While the run is live the header shimmers calmly and a two-line preview of
+ * the freshest thought shows under it with a stable min-height; expanding
+ * reveals per-persona sections.
  */
 export function ThoughtGroup({ thoughts, live }: { thoughts: MessagePart[]; live?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -551,17 +552,17 @@ export function ThoughtGroup({ thoughts, live }: { thoughts: MessagePart[]; live
   const freshest = visible[visible.length - 1];
   const preview = ((freshest.text as string | undefined) || '').trim().slice(-220);
   return (
-    <div className={cn('my-1.5 border-l-2 border-border pl-3 transition-opacity', !live && 'opacity-75')}>
-      <button onClick={() => setOpen(o => !o)} className="flex items-center gap-1 text-[11px] text-muted-foreground/80 hover:text-muted-foreground select-none">
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-        <Brain className="size-3" />
-        <span className={cn(live && 'animate-pulse')}>
+    <div className={cn('my-1.5 border-l-2 border-border pl-3 transition-opacity [contain:layout_style]', !live && 'opacity-75')}>
+      <button onClick={() => setOpen(o => !o)} className="flex h-6 items-center gap-1.5 text-[11.5px] leading-none text-muted-foreground/85 hover:text-muted-foreground select-none">
+        {open ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
+        <Brain className="size-3 shrink-0" />
+        <span className={cn(live && 'dg-shimmer font-medium')}>
           {live ? 'Thinking…' : 'Thought process'}{labels.length ? ` · ${labels.join(', ')}` : ''}
         </span>
-        {live && <span className="tabular-nums text-muted-foreground/70">{fmtElapsed(elapsedMs)}</span>}
+        {live && <span className="inline-block min-w-[3.2ch] shrink-0 tabular-nums text-muted-foreground/75">{fmtElapsed(elapsedMs)}</span>}
       </button>
       {live && !open && preview && (
-        <div className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground/70 line-clamp-2 break-words">{preview}</div>
+        <div className="mt-0.5 min-h-[2rem] text-[11px] leading-[1.45] text-muted-foreground/75 line-clamp-2 break-words">{preview}</div>
       )}
       {open && (
         <div className="mt-1 space-y-2">
@@ -686,11 +687,11 @@ function ToolActivityGroup({ item, nodes, parts }: { item: ToolActivityItem; nod
   const who = item.labels.length ? item.labels.join(' + ') : '';
   const live = item.live === true;
   return (
-    <div className="my-0.5 text-xs" data-tool-activity={live ? 'live' : 'done'}>
+    <div className="my-0.5 text-xs [contain:layout_style]" data-tool-activity={live ? 'live' : 'done'}>
       <button
         onClick={() => setOpen(o => !o)}
         aria-expanded={open}
-        className="group w-full flex items-center gap-1.5 py-0.5 text-left cursor-pointer select-none">
+        className="group w-full flex min-h-[26px] items-center gap-1.5 py-0.5 text-left leading-5 cursor-pointer select-none">
         {live
           ? <Loader2 className="size-3 text-ink-3 animate-spin shrink-0" aria-hidden />
           : <Wrench className="size-3 text-muted-foreground shrink-0" aria-hidden />}
@@ -705,7 +706,7 @@ function ToolActivityGroup({ item, nodes, parts }: { item: ToolActivityItem; nod
       {/* Collapsed + live: the newest action stays visible — the follow-along
           signal without the wall of rows. */}
       {!open && live && nodes.length > 0 && (
-        <div className="ml-4 border-l border-border/40 pl-2 opacity-80">{nodes[nodes.length - 1]}</div>
+        <div className="ml-4 min-h-[24px] border-l border-border/40 pl-2 opacity-80">{nodes[nodes.length - 1]}</div>
       )}
       {open && (
         <div className="ml-4 mt-0.5 mb-1 border-l border-border/60 pl-2">
@@ -752,7 +753,7 @@ export function ToolCard({ part }: { part: MessagePart }) {
     <div className="my-0.5 text-xs">
       <button
         onClick={() => expandable && setOpen(o => !o)}
-        className={cn('group w-full flex items-center gap-1.5 py-0.5 text-left', expandable ? 'cursor-pointer' : 'cursor-default')}>
+        className={cn('group w-full flex min-h-[24px] items-center gap-1.5 py-0.5 text-left leading-5', expandable ? 'cursor-pointer' : 'cursor-default')}>
         <Icon className="size-3 text-muted-foreground shrink-0" />
         <span className="text-[11px] text-muted-foreground/90 truncate flex-1">
           {seat ? <span className="text-foreground/60">{seat} · </span> : null}
@@ -2106,7 +2107,7 @@ export function PlainFollowUps({ followUps, disabled, onPick, trailing }: {
   // transparent, 13.5px ink-2; hover bg-hover + line-2 + ink. No "Suggested
   // next" label, no chevrons; Dig deeper is the last pill.
   return (
-    <div className="mt-[18px] flex flex-wrap gap-2 font-sans" data-follow-ups>
+    <div className="mt-4 flex flex-wrap gap-1.5 font-sans" data-follow-ups>
       {(followUps ?? []).map((q, qi) => {
         const rewritten = rewriteFollowUp(q);
         return (
@@ -2114,7 +2115,7 @@ export function PlainFollowUps({ followUps, disabled, onPick, trailing }: {
             key={qi}
             onClick={() => onPick(rewritten)}
             disabled={disabled}
-            className="inline-flex items-center gap-2 text-[13.5px] px-3.5 py-2 rounded-full border border-line bg-transparent text-ink-2 transition-colors duration-150 hover:bg-hover hover:border-line-2 hover:text-ink text-left leading-snug disabled:opacity-50"
+            className="inline-flex items-center gap-2 text-[13px] px-3.5 py-1.5 rounded-full border border-line bg-transparent text-ink-2 transition-colors duration-150 hover:bg-hover hover:border-line-2 hover:text-ink text-left leading-snug disabled:opacity-50"
           >
             {rewritten}
           </button>
@@ -2770,12 +2771,12 @@ export function PlainMessageActions({ content, chatId, modelSet, messageId, isKi
   // icons at stroke 1.75 — Copy (→ Check for 1.4s), ThumbsUp, ThumbsDown
   // (Report issue), Volume2 (read aloud), RotateCcw (retry), then a 1×16px
   // divider and the transparency pill.
-  const iconBtn = 'inline-flex size-[30px] items-center justify-center rounded-lg transition-colors duration-150 text-ink-3 hover:text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-line-2';
+  const iconBtn = 'inline-flex size-[30px] shrink-0 items-center justify-center rounded-lg transition-colors duration-150 text-ink-3 hover:text-ink hover:bg-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-line-2';
   const ICON = 'size-[15px]';
   return (
     <>
       <div className={cn(
-        'mt-2.5 flex items-center gap-0.5 flex-wrap text-ink-3 transition-opacity',
+        'mt-2.5 flex min-h-[30px] items-center gap-0.5 flex-wrap text-ink-3 transition-opacity',
         'md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100',
         pinned && 'md:opacity-100',
       )}>

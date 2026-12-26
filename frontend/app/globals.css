@@ -607,10 +607,12 @@ input:-webkit-autofill { animation: onAutoFillStart 0.001s; }
    disabled under prefers-reduced-motion (the gif's own propeller remains). ═══ */
 .digby-loader {
   animation: digby-loader-float 3s ease-in-out infinite;
+  will-change: transform;
+  contain: layout style;
 }
 @keyframes digby-loader-float {
-  0%, 100% { transform: translateY(6%); }
-  50% { transform: translateY(-6%); }
+  0%, 100% { transform: translate3d(0, 4%, 0); }
+  50% { transform: translate3d(0, -4%, 0); }
 }
 @media (prefers-reduced-motion: reduce) {
   .digby-loader { animation: none; }
@@ -694,35 +696,38 @@ html {
   display: none;
 }
 
-/* ═══ Digby Frontier motion (2026-10-06 redesign) ═══
-   Durations/easing are the design's final values (see the redesign handoff):
-   rise 420ms (message entrance), word 420ms (streamed fade + blur clear),
-   pop 200–260ms (popovers / disclosures), shimmer 1.8s (thinking label).
-   The prefers-reduced-motion block above already neutralizes all of them. */
-@keyframes dg-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes dg-fade { from { opacity: 0; filter: blur(3px); } to { opacity: 1; filter: none; } }
-@keyframes dg-pop { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
+/* ═══ Digby Frontier motion (2026-10-06 redesign; tightened 2026-12-24) ═══
+   Pure compositor-safe opacity & translate3d transitions — zero filter:blur()
+   on live streaming elements (WebKit/WKWebView expands Gaussian blur backing
+   stores by 3×radius and shakes adjacent Thinking/steps rows vertically by
+   2–4px on every step change). The prefers-reduced-motion block neutralizes
+   all of them. */
+@keyframes dg-rise { from { opacity: 0; transform: translate3d(0, 4px, 0); } to { opacity: 1; transform: none; } }
+@keyframes dg-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes dg-pop { from { opacity: 0; transform: translate3d(0, 3px, 0) scale(0.99); } to { opacity: 1; transform: none; } }
 @keyframes dg-shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 @keyframes dg-pulse { 0%, 100% { opacity: .35; transform: scale(.8); } 50% { opacity: 1; transform: scale(1); } }
-@keyframes dg-float { 0%, 100% { transform: translateY(1.5px) rotate(-3deg); } 50% { transform: translateY(-1.5px) rotate(3deg); } }
-.dg-rise { animation: dg-rise 420ms var(--ease-out) both; }
-.dg-rise-fast { animation: dg-rise 260ms var(--ease-out) both; }
-.dg-rise-step { animation: dg-rise 320ms var(--ease-out) both; }
-.dg-rise-hero { animation: dg-rise 520ms var(--ease-out) both; }
-.dg-rise-late { animation: dg-rise 620ms var(--ease-out) 80ms both; }
-.dg-fade { animation: dg-fade 260ms ease-out both; }
-.dg-word { animation: dg-fade 420ms ease-out both; }
-.dg-pop { animation: dg-pop 260ms var(--ease-out) both; }
-.dg-pop-fast { animation: dg-pop 200ms var(--ease-out) both; }
+@keyframes dg-float { 0%, 100% { transform: translate3d(0, 1.5px, 0) rotate(-3deg); } 50% { transform: translate3d(0, -1.5px, 0) rotate(3deg); } }
+.dg-rise { animation: dg-rise 240ms var(--ease-out) both; }
+.dg-rise-fast { animation: dg-rise 180ms var(--ease-out) both; }
+.dg-rise-step { animation: dg-rise 220ms var(--ease-out) both; }
+.dg-rise-hero { animation: dg-rise 380ms var(--ease-out) both; }
+.dg-rise-late { animation: dg-rise 420ms var(--ease-out) 60ms both; }
+.dg-fade { animation: dg-fade 180ms ease-out both; }
+.dg-word { animation: dg-fade 200ms ease-out both; }
+.dg-pop { animation: dg-pop 180ms var(--ease-out) both; }
+.dg-pop-fast { animation: dg-pop 150ms var(--ease-out) both; }
 .dg-float { animation: dg-float 5s ease-in-out infinite; }
 .dg-float-fast { animation: dg-float 1.6s ease-in-out infinite; }
 .dg-pulse { animation: dg-pulse 1s ease-in-out infinite; }
 .dg-shimmer {
+  display: inline-block;
   background: linear-gradient(90deg, var(--ink-3) 30%, var(--ink) 50%, var(--ink-3) 70%);
   background-size: 250% 100%;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  will-change: background-position;
   animation: dg-shimmer 1.8s linear infinite;
 }
 
