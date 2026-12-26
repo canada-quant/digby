@@ -5625,7 +5625,7 @@ async function agentLoopBody(
       for (const tc of turn.toolCalls) {
         const sanitizedName = sanitizeLeakedXmlToolName(tc.name);
         if (sanitizedName !== tc.name) {
-          logger.info(`coding agent [${label}]: repaired leaked XML delimiter suffix in tool name "${tc.name.slice(0, 80)}" → "${sanitizedName}"`);
+          logger.info(`coding agent: repaired leaked XML delimiter suffix in tool name "${tc.name.slice(0, 80)}" → "${sanitizedName}"`);
           tc.emittedName = tc.name;
           tc.name = sanitizedName;
         }
