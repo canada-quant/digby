@@ -2775,8 +2775,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // configured checker models in parallel with full tools & full context.
   const isDeepResearchMode = mode === 'deep_research' || mode === 'deep_research_all';
   const skipCheckerPoolResolve = ghostSingleModel
-    || isSupervisorChat
-    || (!isCouncilMode && !isDeepResearchMode && !legacyVerifyEscalation && (runIsMachineTriggered || !!quickLaneModel));
+    || (!isCouncilMode && !isDeepResearchMode && !legacyVerifyEscalation && (isSupervisorChat || runIsMachineTriggered || !!quickLaneModel));
   const checkerCandidates: CheckerModelCandidate[] = skipCheckerPoolResolve
     ? []
     : await resolveCheckerModels({

@@ -40,8 +40,18 @@ describe('Unified Chats + Sessions tab on the project page', () => {
     expect(src).toContain('s.hasWorkspaceState && s.worktreeBranch');
     expect(src).toContain('digbyApi.archiveChat(');
     expect(src).toContain('digbyApi.restoreChat(');
-    expect(src).toContain('opacity-60 md:opacity-0 md:group-hover:opacity-100');
+    expect(src).toContain('opacity-60 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100');
     expect(src).toContain('No chats yet');
+  });
+  it('gates Archive/Restore on chat ownership, suppresses false idle badge on synthesized member rows, and preserves unsaved settings on refresh/archive', () => {
+    expect(src).toContain('ownedByCaller?: boolean;');
+    expect(src).toContain('isSynthesized?: boolean;');
+    expect(src).toContain("const canToggleArchive = Boolean(s.ownedByCaller) && s.status !== 'running';");
+    expect(src).not.toContain("const canToggleArchive = isOwner && s.status !== 'running';");
+    expect(src).toContain('const isSynthesizedMemberRow = Boolean(s.isSynthesized && !s.ownedByCaller);');
+    expect(src).toContain("const showStatusBadge = !isSynthesizedMemberRow && (s.status !== 'idle' || !minimal);");
+    expect(src).toContain('preserveSettings?: boolean');
+    expect(src).toContain('loadProject({ preserveSettings: true })');
   });
 });
 

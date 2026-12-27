@@ -34,6 +34,7 @@ jest.mock('node:dns', () => ({
 import axios from 'axios';
 import {
   clearPlainHttpSkipHostsForTest,
+  directFetchResolveBlockedReason,
   isEligibleForPlainHttpFastPath,
   isPlainHttpSkipHost,
   notePlainHttpSkipHost,
@@ -223,5 +224,37 @@ describe('scrapeWithPlainHttpFastPath', () => {
     expect(mockAxiosGet).not.toHaveBeenCalled();
     expect(res.winner).toBe('brightdata');
     expect(res.text).toBe(bdResult);
+    expect(res.plainHttpTerminalReject).toBe(true);
+  });
+
+  it('sets plainHttpTerminalReject=false on short fast-path timeout vs true on 403/challenge/JS-shell so slow public hosts still get the 10s direct fallback', async () => {
+    // 2.5 s fast-path timeout + BrightData null → plainHttpTerminalReject MUST be false
+    mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error('timeout of 2500ms exceeded'), { code: 'ECONNABORTED' }));
+    const timeoutRes = await scrapeWithPlainHttpFastPath('https://slow-public.example/doc', async () => null);
+    expect(timeoutRes.winner).toBe('none');
+    expect(timeoutRes.plainHttpAttempted).toBe(true);
+    expect(timeoutRes.plainHttpTerminalReject).toBe(false);
+
+    // HTTP 403 + BrightData null → plainHttpTerminalReject MUST be true
+    mockAxiosGet.mockRejectedValueOnce(Object.assign(new Error('forbidden'), { response: { status: 403 } }));
+    const forbiddenRes = await scrapeWithPlainHttpFastPath('https://blocked-403.example/doc', async () => null);
+    expect(forbiddenRes.winner).toBe('none');
+    expect(forbiddenRes.plainHttpTerminalReject).toBe(true);
+
+    // Bot challenge + BrightData null → plainHttpTerminalReject MUST be true
+    mockAxiosGet.mockResolvedValueOnce({ status: 200, data: CHALLENGE_HTML, headers: { 'content-type': 'text/html' } });
+    const challengeRes = await scrapeWithPlainHttpFastPath('https://challenge-only.example/doc', async () => null);
+    expect(challengeRes.winner).toBe('none');
+    expect(challengeRes.plainHttpTerminalReject).toBe(true);
+  });
+
+  it('bounds hung DNS lookups in directFetchResolveBlockedReason and fails closed without hanging', async () => {
+    mockDnsLookup.mockImplementationOnce(() => new Promise(() => {})); // never resolves
+    const t0 = Date.now();
+    const reason = await directFetchResolveBlockedReason('https://hung-dns.example/page', 30);
+    const elapsed = Date.now() - t0;
+    expect(reason).toContain('ETIMEOUT');
+    expect(reason).toContain('refusing rather than fetching an unverified host');
+    expect(elapsed).toBeLessThan(500);
   });
 });

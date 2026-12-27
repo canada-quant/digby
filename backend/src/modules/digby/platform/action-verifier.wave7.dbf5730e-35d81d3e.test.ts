@@ -207,6 +207,41 @@ describe('dbf5730e (AV-1) — structural pending-state receipt vouching + detect
     const busyClaim: ExtractedClaim = { kind: 'dispatch', detail: 'the lane is currently busy and locked, so I held off on dispatching' };
     expect(await findPhantomClaims([busyClaim], idleStatusPool, never, [], { evidenceTexts: ['{"ok":true,"running":false,"status":"idle"}'] })).toEqual([busyClaim]);
   });
+
+  it('CROSS-KIND GUARD: a staged send_email receipt does NOT vouch an unbacked [dispatch] claim, while staged stop_run / start_coding_session DO vouch', async () => {
+    const stagedControlClaim: ExtractedClaim = {
+      kind: 'dispatch',
+      detail: 'The run stop request is staged pending your owner confirmation card — nothing has executed yet',
+    };
+
+    const emailStagedPool = [{
+      tool: 'send_email',
+      ok: false,
+      staged: true,
+      ids: { staged: 'true', confirmationId: 'cf_email1234' },
+    }];
+    expect(await findPhantomClaims([stagedControlClaim], emailStagedPool, never)).toEqual([stagedControlClaim]);
+
+    const stopRunStagedPool = [{
+      tool: 'stop_run',
+      ok: false,
+      staged: true,
+      ids: { staged: 'true', confirmationId: 'cf_stop5678' },
+    }];
+    expect(await findPhantomClaims([stagedControlClaim], stopRunStagedPool, never)).toEqual([]);
+
+    const codingSessionStagedPool = [{
+      tool: 'start_coding_session',
+      ok: false,
+      staged: true,
+      ids: { staged: 'true', confirmationId: 'cf_code9012' },
+    }];
+    const codingStagedClaim: ExtractedClaim = {
+      kind: 'dispatch',
+      detail: 'The coding session dispatch is staged pending your owner confirmation card',
+    };
+    expect(await findPhantomClaims([codingStagedClaim], codingSessionStagedPool, never)).toEqual([]);
+  });
 });
 
 describe('35d81d3e — specialized rejectBackNotice & visibleIds (oq_*, ct_*, raised cap)', () => {

@@ -211,9 +211,11 @@ function deviceIdentifierPattern(
  *  when a device happens to be labeled "Mac" or "Primary" (ticket f5e44851). */
 const COMMON_NOUNS = new Set(["mac", "computer", "desktop", "laptop", "pc", "machine", "device", "primary"]);
 
-/** True when two paired agent rows represent the SAME physical machine
- *  (same row id, same non-empty deviceId, or same normalized deviceName
- *  ignoring a trailing `.local` suffix — e.g. a stale re-paired row). */
+/** True when two paired agent rows represent the SAME physical machine:
+ *  same row id, same non-empty deviceId, or (only when at least one row lacks
+ *  a deviceId) same normalized non-generic deviceName ignoring `.local`. Two
+ *  distinct physical machines with DIFFERENT non-empty deviceIds are never
+ *  collapsed just for sharing a default hostname like "MacBook Pro". */
 function isSamePhysicalDevice(
   a: { id: string; deviceName?: string | null; deviceId?: string | null },
   b: { id: string; deviceName?: string | null; deviceId?: string | null },
@@ -221,10 +223,12 @@ function isSamePhysicalDevice(
   if (a.id === b.id) return true;
   const aDevId = String(a.deviceId || "").trim().toLowerCase();
   const bDevId = String(b.deviceId || "").trim().toLowerCase();
-  if (aDevId && bDevId && aDevId === bDevId) return true;
+  if (aDevId && bDevId) return aDevId === bDevId;
   const aDevName = normalizeDeviceName(String(a.deviceName || "").replace(/\.local$/i, ""));
   const bDevName = normalizeDeviceName(String(b.deviceName || "").replace(/\.local$/i, ""));
-  if (aDevName && bDevName && aDevName === bDevName) return true;
+  if ((!aDevId || !bDevId) && aDevName && bDevName && aDevName === bDevName && !COMMON_NOUNS.has(aDevName)) {
+    return true;
+  }
   return false;
 }
 

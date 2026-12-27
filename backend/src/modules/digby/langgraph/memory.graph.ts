@@ -1893,55 +1893,75 @@ async function buildContextBlocksNode(state: GetContextState) {
     }
   }
 
-  const deterministicFallback = (): [FactSelection, string] => [
-    {
-      ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
-      semantic: false,
-    },
-    '',
-  ];
+  const deterministicFactFallback = (): FactSelection => ({
+    ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
+    semantic: false,
+  });
 
   // Run semantic fact + batched contextState cross-encoder gating IN PARALLEL with episodic recall,
-  // bounded on interactive turns so slow embeddings/rerank fall back cleanly to the deterministic
-  // keyword selector while preserving full conversation history and memory isolation.
+  // bounded INDEPENDENTLY on interactive turns so an episodic timeout never discards a completed
+  // `selectRelevantFacts` result (and vice versa), while preserving full conversation history and
+  // memory isolation.
   const precomputedEmbedding = speculativeEmbedPromise && embedQueryBuilder && (!topicShifted || embedQueryBuilder(state.userMessage, recentUserMessages) === speculativeEmbedText)
     ? { text: speculativeEmbedText, promise: speculativeEmbedPromise }
     : null;
-  const semanticRecallPromise: Promise<[FactSelection, string]> = Promise.all([
-    state.userId
-      ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
-          neuralSignals,
-          extraContextItems,
-          ghostMode: state.ghostMode === true,
-          ...(precomputedEmbedding ? { precomputedEmbedding } : {}),
-        }).catch(() => deterministicFallback()[0])
-      : Promise.resolve<FactSelection>(deterministicFallback()[0]),
-    state.userId
-      ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
-          ...(typeof neuralSignals?.referencesPastChat === 'boolean'
-            ? { neuralReferencesPast: neuralSignals.referencesPastChat }
-            : {}),
-          ghostMode: state.ghostMode === true,
-        }).catch(() => '')
-      : Promise.resolve(''),
-  ]);
 
   let factSelection: FactSelection;
   let episodicBlock: string;
   if (interactive) {
     const budgetLeft = remainingInteractiveMs();
     if (budgetLeft <= 0) {
-      [factSelection, episodicBlock] = deterministicFallback();
+      factSelection = deterministicFactFallback();
+      episodicBlock = '';
       logger.debug(`Memory: interactive semantic enrichment hit ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling during classification — deterministic keyword fallback used`);
     } else {
-      const recallRes = await raceWithBoundedCeiling(semanticRecallPromise, budgetLeft, deterministicFallback());
-      [factSelection, episodicBlock] = recallRes.value;
-      if (recallRes.timedOut) {
-        logger.debug(`Memory: interactive semantic enrichment exceeded ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling — deterministic keyword fallback used (history preserved)`);
+      const factsPromise: Promise<FactSelection> = state.userId
+        ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
+            neuralSignals,
+            extraContextItems,
+            ghostMode: state.ghostMode === true,
+            ...(precomputedEmbedding ? { precomputedEmbedding } : {}),
+          }).catch(() => deterministicFactFallback())
+        : Promise.resolve<FactSelection>(deterministicFactFallback());
+      const episodicPromise: Promise<string> = state.userId
+        ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
+            ...(typeof neuralSignals?.referencesPastChat === 'boolean'
+              ? { neuralReferencesPast: neuralSignals.referencesPastChat }
+              : {}),
+            ghostMode: state.ghostMode === true,
+          }).catch(() => '')
+        : Promise.resolve('');
+      const [factRes, episodicRes] = await Promise.all([
+        raceWithBoundedCeiling(factsPromise, budgetLeft, deterministicFactFallback()),
+        raceWithBoundedCeiling(episodicPromise, budgetLeft, ''),
+      ]);
+      factSelection = factRes.value;
+      episodicBlock = episodicRes.value;
+      if (factRes.timedOut || episodicRes.timedOut) {
+        logger.debug(
+          `Memory: interactive semantic enrichment exceeded ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling ` +
+          `(factsTimedOut=${factRes.timedOut}, episodicTimedOut=${episodicRes.timedOut}) — preserving completed legs (history preserved)`,
+        );
       }
     }
   } else {
-    [factSelection, episodicBlock] = await semanticRecallPromise;
+    const factsPromise: Promise<FactSelection> = state.userId
+      ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
+          neuralSignals,
+          extraContextItems,
+          ghostMode: state.ghostMode === true,
+          ...(precomputedEmbedding ? { precomputedEmbedding } : {}),
+        }).catch(() => deterministicFactFallback())
+      : Promise.resolve<FactSelection>(deterministicFactFallback());
+    const episodicPromise: Promise<string> = state.userId
+      ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
+          ...(typeof neuralSignals?.referencesPastChat === 'boolean'
+            ? { neuralReferencesPast: neuralSignals.referencesPastChat }
+            : {}),
+          ghostMode: state.ghostMode === true,
+        }).catch(() => '')
+      : Promise.resolve('');
+    [factSelection, episodicBlock] = await Promise.all([factsPromise, episodicPromise]);
   }
 
   let userMemoryBlock = formatUserMemoryBlock(

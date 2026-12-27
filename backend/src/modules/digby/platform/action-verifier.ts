@@ -3722,11 +3722,38 @@ const CLAIM_HELD_OR_BUSY_OBSERVATION_RE =
 const CLAIM_AFFIRMATIVE_NEW_DISPATCH_RE =
   /(?<!\b(?:not|never|no|without|skip(?:ped|ping)?|defer(?:red|ring)?|held\s+off\s+on|holding\s+off\s+on|declined\s+to|avoided)\s+)(?:\b(?:I|we)(?:'ve|'d)?\s+(?:just\s+|now\s+|also\s+)?(?:dispatched|spawned|launched|started|kicked\s+off)\b|\b(?:dispatched|spawned|launched|started)\s+(?:a\s+new|the\s+new|another)\s+(?:coding\s+session|session|lane|worker|run|task)\b)/i;
 
+/** Dispatch/control/execution-family tools whose staged confirmation receipt may
+ *  vouch an id-less `[dispatch]` claim when the claim narrates a staged control
+ *  action rather than an unrelated domain tool (e.g. email/calendar). */
+const STAGED_DISPATCH_CONTROL_TOOLS: ReadonlySet<string> = new Set([
+  'start_coding_session',
+  'dispatch_platform_task',
+  'stop_run',
+  'stop_coding_session',
+  'send_to_chat',
+  'schedule_message',
+  'computer_task',
+  'browser_task',
+]);
+const STAGED_DISPATCH_CONTROL_PREFIX_RE = /^(?:spawn|dispatch|cancel|pause|resume)_/;
+
+function isStagedDispatchControlTool(tool: string): boolean {
+  const t = String(tool ?? '').trim();
+  if (!t) return false;
+  return (
+    KIND_TOOLS.dispatch.includes(t)
+    || isDispatchStagingTool(t)
+    || STAGED_DISPATCH_CONTROL_TOOLS.has(t)
+    || STAGED_DISPATCH_CONTROL_PREFIX_RE.test(t)
+  );
+}
+
 /** (ticket dbf5730e / AV-1) Structural staged-confirmation receipt vouch for
  *  id-less `[dispatch]` claims: vouches ONLY when the pool carries a verified
  *  staged confirmation receipt (`ids.staged` / `ids.confirmationId` /
- *  `ids.pendingConfirmation`) AND the claim narrates a pending/staged card
- *  rather than a completed/shipped execution. */
+ *  `ids.pendingConfirmation`) from a dispatch/control/execution-family tool AND
+ *  the claim narrates a pending/staged card rather than a completed/shipped
+ *  execution. */
 export function stagedReceiptVouchesDispatchClaim(
   claim: { kind: string; detail: string },
   pool: Array<{ action: ExecutedAction; consumed: boolean }>,
@@ -3747,7 +3774,11 @@ export function stagedReceiptVouchesDispatchClaim(
     return true;
   }
   if (!claimNarratesKindAction('dispatch', detail)) {
-    const anyStaged = pool.find((p) => !p.consumed && isStagedConfirmationReceiptAction(p.action));
+    const anyStaged = pool.find(
+      (p) => !p.consumed
+        && isStagedConfirmationReceiptAction(p.action)
+        && isStagedDispatchControlTool(p.action.tool),
+    );
     if (anyStaged) {
       anyStaged.consumed = true;
       return true;
@@ -4958,9 +4989,7 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   const continuationExemptOff = String(process.env.ACTION_VERIFIER_CONTINUATION_EXEMPT_DISABLED ?? '').trim().toLowerCase() === '1';
   const callerContinuationLine = !continuationExemptOff && typeof input.harnessContinuationLine === 'string' && input.harnessContinuationLine.trim().length >= 20
     ? input.harnessContinuationLine.trim() : null;
-  const anchoredContinuationLine = !continuationExemptOff
-    ? (callerContinuationLine ?? deriveHarnessContinuationLine(note))
-    : null;
+  const anchoredContinuationLine = callerContinuationLine;
   /** The harness template's fixed head/tail (EN + fr-CA) — the model-authored items sit between them. */
   const CONTINUATION_HEAD = 'Still working on this in the background — ';
   const CONTINUATION_TAIL = '. I will post the result here.';

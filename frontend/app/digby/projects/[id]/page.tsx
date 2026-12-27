@@ -67,6 +67,11 @@ import { useMinimalView } from '@/lib/view-mode';
 
 type Tab = 'chats' | 'files' | 'workspace' | 'members' | 'settings';
 type ChatStatusFilter = 'all' | 'running' | 'scheduled' | 'idle';
+type UnifiedProjectChatRow = ProjectSessionRow & {
+  ownedByCaller?: boolean;
+  isSynthesized?: boolean;
+  mode?: string | null;
+};
 
 function MimeIcon({ mimeType }: { mimeType: string }) {
   if (mimeType === 'url') return <Globe className="size-4 text-ink-2" />;
@@ -171,30 +176,34 @@ export default function ProjectPage() {
   }, []);
 
   // ── Load project ──────────────────────────────────────────────────────────
-  const loadProject = useCallback(async () => {
+  const loadProject = useCallback(async (opts?: { preserveSettings?: boolean }) => {
     try {
       const data = await projectsApi.get(projectId);
       setProject(data);
-      setEditName(data.name);
-      setEditDescription(data.description ?? '');
-      setEditSystemPrompt(data.systemPrompt ?? '');
-      // Default-on (owner 2026-09-08): unset reads as enabled; only an explicit false isolates.
-      setEditCrossProjectMemory(data.crossProjectMemory !== false);
-      // Default-on (ticket 3217e287): unset reads as supervised; only an explicit false opts out.
-      setEditSupervised(data.supervised !== false);
-      // Defaults false: checked only when the backend explicitly says true.
-      setSupervisorEnabled(data.projectSupervisorEnabled === true);
-      setSupervisorChatId(data.projectSupervisorChatId ?? null);
-      // Gmail auto-ingest (99145890): default-off, explicit true only.
-      setAutoIngestGmail(data.autoIngestGmailAttachments === true);
-      // null/absent = off; any stored integer selects that window.
-      setAutoArchiveDays(data.autoArchiveIdleDays ?? null);
-      setSpendCapSaved(data.spendCapUsdPerDay ?? null);
-      setSpendCapInput(data.spendCapUsdPerDay != null ? String(data.spendCapUsdPerDay) : '');
-      setSelfMerge(data.selfMerge === 'on' || data.selfMerge === 'off' ? data.selfMerge : 'default');
+      if (!opts?.preserveSettings) {
+        setEditName(data.name);
+        setEditDescription(data.description ?? '');
+        setEditSystemPrompt(data.systemPrompt ?? '');
+        // Default-on (owner 2026-09-08): unset reads as enabled; only an explicit false isolates.
+        setEditCrossProjectMemory(data.crossProjectMemory !== false);
+        // Default-on (ticket 3217e287): unset reads as supervised; only an explicit false opts out.
+        setEditSupervised(data.supervised !== false);
+        // Defaults false: checked only when the backend explicitly says true.
+        setSupervisorEnabled(data.projectSupervisorEnabled === true);
+        setSupervisorChatId(data.projectSupervisorChatId ?? null);
+        // Gmail auto-ingest (99145890): default-off, explicit true only.
+        setAutoIngestGmail(data.autoIngestGmailAttachments === true);
+        // null/absent = off; any stored integer selects that window.
+        setAutoArchiveDays(data.autoArchiveIdleDays ?? null);
+        setSpendCapSaved(data.spendCapUsdPerDay ?? null);
+        setSpendCapInput(data.spendCapUsdPerDay != null ? String(data.spendCapUsdPerDay) : '');
+        setSelfMerge(data.selfMerge === 'on' || data.selfMerge === 'off' ? data.selfMerge : 'default');
+      }
+      return data;
     } catch (err: any) {
       toast.error('Failed to load folder');
       router.push('/');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -588,7 +597,7 @@ export default function ProjectPage() {
     loadSessions(sessionsArchived);
   }, [user, activeTab, sessions, sessionsArchived, loadSessions]);
 
-  const handleToggleChatArchive = useCallback(async (row: ProjectSessionRow) => {
+  const handleToggleChatArchive = useCallback(async (row: UnifiedProjectChatRow) => {
     setArchivingChatId(row.chatId);
     setChatActionError(null);
     const isArchived = row.status === 'archived';
@@ -596,16 +605,40 @@ export default function ProjectPage() {
       if (isArchived) {
         await digbyApi.restoreChat(row.chatId);
         toast.success('Chat restored');
+        // Optimistically flip the row in sessions before revalidation so UI never flashes stale state.
+        setSessions((prev) =>
+          prev
+            ? prev.map((s) => (s.chatId === row.chatId ? { ...s, status: 'idle', archivedAt: null } : s))
+            : prev,
+        );
       } else {
         await digbyApi.archiveChat(row.chatId);
         toast.success('Chat archived');
+        // Optimistically reconcile BOTH project.chats and sessions atomically so a
+        // just-archived chat can never flash back as a synthesized row while refreshing.
+        const nowIso = new Date().toISOString();
+        setProject((prev) =>
+          prev ? { ...prev, chats: prev.chats.filter((c) => c.id !== row.chatId) } : prev,
+        );
+        setSessions((prev) =>
+          prev
+            ? (sessionsArchived
+                ? prev.map((s) => (s.chatId === row.chatId ? { ...s, status: 'archived', archivedAt: nowIso } : s))
+                : prev.filter((s) => s.chatId !== row.chatId))
+            : prev,
+        );
       }
-      await Promise.all([
-        loadProject(),
+      const [, sessionsRes] = await Promise.all([
+        loadProject({ preserveSettings: true }),
         projectsApi.sessions(projectId, { archived: sessionsArchived })
-          .then((r) => { setSessions(r.sessions); setSessionsPartial(r.partial); })
-          .catch(() => { setSessionsPartial(true); }),
+          .catch(() => null),
       ]);
+      if (sessionsRes) {
+        setSessions(sessionsRes.sessions);
+        setSessionsPartial(sessionsRes.partial);
+      } else {
+        setSessionsPartial(true);
+      }
     } catch (err: any) {
       const msg = err?.response?.data?.error || (isArchived ? 'Could not restore chat' : 'Could not archive chat');
       setChatActionError(msg);
@@ -628,16 +661,29 @@ export default function ProjectPage() {
       archived: 3,
     };
     const sessionList = sessions ?? [];
-    const byId = new Map<string, ProjectSessionRow>();
-    const active: ProjectSessionRow[] = [];
-    const archived: ProjectSessionRow[] = [];
+    const projectChatsById = new Map((project?.chats ?? []).map((c) => [c.id, c]));
+    const sessionOwnerIsCaller = Boolean(
+      project?.role === 'owner' || (user?.id && project?.userId && project.userId === user.id),
+    );
+    const byId = new Map<string, UnifiedProjectChatRow>();
+    const active: UnifiedProjectChatRow[] = [];
+    const archived: UnifiedProjectChatRow[] = [];
 
     for (const s of sessionList) {
-      byId.set(s.chatId, s);
-      if (s.status === 'archived') {
-        archived.push(s);
+      const matchingChat = projectChatsById.get(s.chatId);
+      const row: UnifiedProjectChatRow = {
+        ...s,
+        ownedByCaller: matchingChat?.userId
+          ? Boolean(user?.id && matchingChat.userId === user.id)
+          : sessionOwnerIsCaller,
+        isSynthesized: false,
+        mode: matchingChat?.mode ?? null,
+      };
+      byId.set(s.chatId, row);
+      if (row.status === 'archived') {
+        archived.push(row);
       } else {
-        active.push(s);
+        active.push(row);
       }
     }
 
@@ -658,11 +704,14 @@ export default function ProjectPage() {
         todoCounts: { open: 0 },
         runs14d: 0,
         enabledSchedules: 0,
-        isSupervisor: false,
-        hasWorkspaceState: false,
+        isSupervisor: Boolean((chat as any).isSupervisor),
+        hasWorkspaceState: Boolean((chat as any).hasWorkspaceState || (chat as any).codingState),
         worktreeBranch: null,
         updatedAt: chat.updatedAt,
         archivedAt: null,
+        ownedByCaller: Boolean(user?.id && chat.userId && chat.userId === user.id),
+        isSynthesized: true,
+        mode: (chat as any).mode ?? null,
       });
     }
 
@@ -689,7 +738,7 @@ export default function ProjectPage() {
       statusCounts: counts,
       hasActiveStatuses: counts.running > 0 || counts.scheduled > 0,
     };
-  }, [sessions, project?.chats, sessionsArchived]);
+  }, [sessions, project?.chats, project?.role, project?.userId, user?.id, sessionsArchived]);
 
   // Owner 2026-10-27 (stale-list sweep, finding C): this page loads ONCE and
   // its only poll is doc-processing-gated — a project renamed/archived/
@@ -878,7 +927,7 @@ export default function ProjectPage() {
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => { void loadProject(); loadSessions(sessionsArchived); }}
+                  onClick={() => { void loadProject({ preserveSettings: true }); loadSessions(sessionsArchived); }}
                   disabled={sessionsLoading}
                   aria-label="Refresh sessions"
                 >
@@ -945,8 +994,9 @@ export default function ProjectPage() {
             ) : (
               <div className="space-y-2.5">
                 {filteredRows.map((s) => {
-                  const showStatusBadge = s.status !== 'idle' || !minimal;
-                  const canToggleArchive = isOwner && s.status !== 'running';
+                  const isSynthesizedMemberRow = Boolean(s.isSynthesized && !s.ownedByCaller);
+                  const showStatusBadge = !isSynthesizedMemberRow && (s.status !== 'idle' || !minimal);
+                  const canToggleArchive = Boolean(s.ownedByCaller) && s.status !== 'running';
                   const isBusy = archivingChatId === s.chatId;
                   const isArchived = s.status === 'archived';
                   return (
@@ -955,6 +1005,7 @@ export default function ProjectPage() {
                       className="flex items-center gap-3 rounded-xl border p-3 hover:bg-muted/30 cursor-pointer transition-colors group"
                       onClick={() => router.push(`/?chatId=${s.chatId}`)}
                       data-session-row={s.status}
+                      data-member-row={isSynthesizedMemberRow ? 'true' : undefined}
                     >
                       <MessageSquare className="size-4 text-muted-foreground flex-shrink-0" />
                       {showStatusBadge && (
@@ -986,7 +1037,7 @@ export default function ProjectPage() {
                             {s.isSupervisor ? '· supervisor' : s.goalTitle ? `· goal: ${s.goalTitle}` : ''}
                             {s.todoCounts.open > 0 ? ` · ${s.todoCounts.open} open todo${s.todoCounts.open === 1 ? '' : 's'}` : ''}
                             {s.enabledSchedules > 0 ? ` · ${s.enabledSchedules} schedule${s.enabledSchedules === 1 ? '' : 's'}` : ''}
-                            {!minimal && ` · last receipt ${receiptAgeLabel(s.lastReceiptAgeSec)}`}
+                            {!minimal && !isSynthesizedMemberRow && ` · last receipt ${receiptAgeLabel(s.lastReceiptAgeSec)}`}
                             {!minimal && s.spendTodayUsd != null ? ` · $${s.spendTodayUsd.toFixed(2)} today` : ''}
                           </span>
                         </div>
@@ -999,7 +1050,7 @@ export default function ProjectPage() {
                             e.stopPropagation();
                             void handleToggleChatArchive(s);
                           }}
-                          className="p-1.5 rounded-md opacity-60 md:opacity-0 md:group-hover:opacity-100 hover:bg-muted text-muted-foreground hover:text-foreground transition-all flex-shrink-0 disabled:opacity-40"
+                          className="p-1.5 rounded-md opacity-60 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 hover:bg-muted text-muted-foreground hover:text-foreground transition-all flex-shrink-0 disabled:opacity-40"
                           aria-label={isArchived ? `Restore ${s.goalHalf}` : `Archive ${s.goalHalf}`}
                           title={isArchived ? 'Restore chat' : 'Archive chat'}
                         >

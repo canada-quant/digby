@@ -48,7 +48,7 @@ import {
   planNextRouteForRun, recordAttempt, clusterFor, nextRouteClass, isTransientSearchFailure,
   exhaustedSearchMessage, ROUTE_LABEL, type RouteCluster,
 } from './coding/web-search-route';
-import { runWebPipe } from './coding/web-pipe';
+import { runWebPipe, webPipeHtmlDirectFallbackDisabled } from './coding/web-pipe';
 // BS-1 D4/D5 (2026-11-02): the scrape tool's URL hygiene — the incomplete-URL
 // pre-flight and the resolveDomainUrl retry ladder. PURE leaf + injected I/O.
 import { preflightUrl, scrapeViaDomainResolve } from './coding/url-preflight';
@@ -2273,6 +2273,7 @@ export class ToolCache {
               const res = await scrapeWithPlainHttpFastPath(
                 target,
                 (signal) => callMcpTool('scrape_as_markdown', { url: target }, undefined, { signal }).catch(() => null),
+                { disabled: webPipeHtmlDirectFallbackDisabled() },
               );
               return res.text && res.text.trim() ? res.text : null;
             },

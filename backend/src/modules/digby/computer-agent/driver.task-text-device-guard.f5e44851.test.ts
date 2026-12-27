@@ -104,6 +104,42 @@ describe("f5e44851 Part 1 — separator-variant whitespaceNeighbors, span maskin
     expect(selAuto.agentId).toBe("a-active");
   });
 
+  it("two distinct physical machines with DIFFERENT non-empty deviceIds sharing a default hostname like 'MacBook Pro' are NEVER collapsed", async () => {
+    const fleet = [
+      row({ id: "a-alice", label: "alice-laptop", deviceName: "MacBook Pro", deviceId: "dev-alice-001", isDefault: true }),
+      row({ id: "a-bob", label: "bob-laptop", deviceName: "MacBook Pro", deviceId: "dev-bob-002" }),
+    ];
+    mockListAgents.mockResolvedValue(fleet);
+
+    // Naming BOTH in task text without an explicit device param must still refuse as multi-device
+    const selMulti = await selectComputerDriver("user-1", undefined, "Compare alice-laptop and bob-laptop");
+    expect(selMulti.driver).toBeNull();
+    expect(selMulti.taskTextNamedDevices).toEqual(["alice-laptop", "bob-laptop"]);
+
+    // Explicitly driving alice-laptop while task prose names ONLY bob-laptop must still report DEVICE MISMATCH
+    const selMismatch = await selectComputerDriver("user-1", "alice-laptop", "Open Terminal on bob-laptop");
+    expect(selMismatch.agentId).toBe("a-alice");
+    expect(selMismatch.taskTextNamesOtherThanParam).toEqual(["bob-laptop"]);
+  });
+
+  it("re-paired row missing deviceId still deduplicates on a specific non-generic deviceName, but NOT on generic COMMON_NOUNS like 'Mac'", async () => {
+    const specificFleet = [
+      row({ id: "a-legacy", label: "old-studio", deviceName: "studio-rack-7.local", deviceId: null, agentVersion: "0.2.0" }),
+      row({ id: "a-new", label: "studio-rack-7", deviceName: "studio-rack-7.local", deviceId: "dev-studio-7", isDefault: true }),
+    ];
+    mockListAgents.mockResolvedValue(specificFleet);
+    const deduped = await selectComputerDriver("user-1", "studio-rack-7", "Check old-studio display");
+    expect(deduped.taskTextNamesOtherThanParam).toBeUndefined();
+
+    const genericNameFleet = [
+      row({ id: "a-m1", label: "alpha-host", deviceName: "Mac", deviceId: null, isDefault: true }),
+      row({ id: "a-m2", label: "beta-host", deviceName: "Mac", deviceId: "dev-beta" }),
+    ];
+    mockListAgents.mockResolvedValue(genericNameFleet);
+    const distinctGeneric = await selectComputerDriver("user-1", "alpha-host", "Check beta-host status");
+    expect(distinctGeneric.taskTextNamesOtherThanParam).toEqual(["beta-host"]);
+  });
+
   it("naming the driven machine alongside a secondary host ('on office-lab-mbp-3, SSH to office-lab-mbp-1') emits NO false DEVICE MISMATCH, while naming ONLY another host STILL fires", async () => {
     const fleet = [
       row({ id: "a-mbp1", label: "office-lab-mbp-1", deviceName: "mbp-1.local", deviceId: "dev-1" }),

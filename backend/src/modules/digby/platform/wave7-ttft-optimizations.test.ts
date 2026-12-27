@@ -240,3 +240,110 @@ describe('user-facts: speculative precomputedEmbedding reuse', () => {
     expect(mockEmbedQueryCoalesced).toHaveBeenCalledWith(shiftedWithoutPrior, 'dashscope', expect.any(Object));
   });
 });
+
+describe('chat-agent: skipCheckerPoolResolve preserves checker pool for supervisor deep_research / council turns', () => {
+  it('resolves checkerCandidates on supervisor deep_research and council turns while skipping plain supervisor/machine/quickLane/ghost turns', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const src: string = fs.readFileSync(
+      path.join(__dirname, '..', 'chat-agent', 'chat-agent.service.ts'),
+      'utf8',
+    );
+    const match = src.match(/const skipCheckerPoolResolve\s*=\s*([^;]+);/);
+    expect(match).not.toBeNull();
+    const expr = match![1];
+
+    const evalSkip = (vars: {
+      ghostSingleModel: boolean;
+      isCouncilMode: boolean;
+      isDeepResearchMode: boolean;
+      legacyVerifyEscalation: boolean;
+      isSupervisorChat: boolean;
+      runIsMachineTriggered: boolean;
+      quickLaneModel: string | null;
+    }) =>
+      new Function(
+        'ghostSingleModel',
+        'isCouncilMode',
+        'isDeepResearchMode',
+        'legacyVerifyEscalation',
+        'isSupervisorChat',
+        'runIsMachineTriggered',
+        'quickLaneModel',
+        `return Boolean(${expr});`,
+      )(
+        vars.ghostSingleModel,
+        vars.isCouncilMode,
+        vars.isDeepResearchMode,
+        vars.legacyVerifyEscalation,
+        vars.isSupervisorChat,
+        vars.runIsMachineTriggered,
+        vars.quickLaneModel,
+      );
+
+    // Supervisor in deep_research (e.g. SUPERVISOR_AUTO_RESEARCH_ENABLED=1) MUST resolve checkerCandidates
+    expect(
+      evalSkip({
+        ghostSingleModel: false,
+        isCouncilMode: false,
+        isDeepResearchMode: true,
+        legacyVerifyEscalation: false,
+        isSupervisorChat: true,
+        runIsMachineTriggered: true,
+        quickLaneModel: null,
+      }),
+    ).toBe(false);
+
+    // Supervisor in council mode MUST resolve checkerCandidates
+    expect(
+      evalSkip({
+        ghostSingleModel: false,
+        isCouncilMode: true,
+        isDeepResearchMode: false,
+        legacyVerifyEscalation: false,
+        isSupervisorChat: true,
+        runIsMachineTriggered: false,
+        quickLaneModel: null,
+      }),
+    ).toBe(false);
+
+    // Plain supervisor turn skips checker pool resolution
+    expect(
+      evalSkip({
+        ghostSingleModel: false,
+        isCouncilMode: false,
+        isDeepResearchMode: false,
+        legacyVerifyEscalation: false,
+        isSupervisorChat: true,
+        runIsMachineTriggered: false,
+        quickLaneModel: null,
+      }),
+    ).toBe(true);
+
+    // Ghost mode always skips even in deep_research
+    expect(
+      evalSkip({
+        ghostSingleModel: true,
+        isCouncilMode: false,
+        isDeepResearchMode: true,
+        legacyVerifyEscalation: false,
+        isSupervisorChat: false,
+        runIsMachineTriggered: false,
+        quickLaneModel: null,
+      }),
+    ).toBe(true);
+
+    // Plain interactive human turn resolves checkerCandidates
+    expect(
+      evalSkip({
+        ghostSingleModel: false,
+        isCouncilMode: false,
+        isDeepResearchMode: false,
+        legacyVerifyEscalation: false,
+        isSupervisorChat: false,
+        runIsMachineTriggered: false,
+        quickLaneModel: null,
+      }),
+    ).toBe(false);
+  });
+});

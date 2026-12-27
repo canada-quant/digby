@@ -892,4 +892,26 @@ describe('extractPdfTextFromUrl — guarded fetch (SSRF)', () => {
     expect(out).toBeNull();
     expect(mockGet).not.toHaveBeenCalled();
   });
+
+  it('callMcpTool forwards caller AbortSignal to tryDirectBrightData and resolves null immediately when aborted mid-flight', async () => {
+    let directSignalAborted = false;
+    mockTryDirect.mockImplementationOnce((_tool: string, _args: any, _timeout: any, opts: any) => {
+      return new Promise<string | null>((resolve) => {
+        opts?.signal?.addEventListener('abort', () => {
+          directSignalAborted = true;
+          resolve(null);
+        });
+      });
+    });
+    const ac = new AbortController();
+    const { callMcpTool } = load();
+    const pending = callMcpTool('scrape_as_markdown', { url: 'https://docs.example.org/slow' }, 30_000, { signal: ac.signal });
+    // Let preflight resolve and enter tryDirectBrightData
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    const out = await pending;
+    expect(out).toBeNull();
+    expect(directSignalAborted).toBe(true);
+    expect(mockPost).not.toHaveBeenCalled();
+  });
 });

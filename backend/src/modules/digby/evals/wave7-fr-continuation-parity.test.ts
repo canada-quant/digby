@@ -319,7 +319,7 @@ describe('Wave 7 — action-verifier fr-CA continuation trailer derivation & ant
     expect(deriveHarnessContinuationLine(`suite: ${withItemsFr}`)).toBeNull();
   });
 
-  it('strips an unanchored French continuation trailer with intent items so benign promises never convict', async () => {
+  it('strips an anchored French continuation trailer with intent items so benign promises never convict', async () => {
     const withItemsFr = chatBudgetContinuationLine('re-check the log to confirm the numbers; rewrite the reader for the fixed cells', 'fr-CA');
     mockUtilityChat.mockImplementation(async (messages: any[]) => {
       const userPrompt = String(messages?.[1]?.content ?? '');
@@ -336,10 +336,30 @@ describe('Wave 7 — action-verifier fr-CA continuation trailer derivation & ant
       parts: [] as any[],
       receipts: [] as any[],
       runStartedAt: new Date(),
+      harnessContinuationLine: withItemsFr,
     });
     expect(comp.phantoms).toHaveLength(0);
     // out.note keeps the delivered text intact for citation lanes / ticket excerpts
     expect(comp.note).toContain('Je publierai le résultat ici.');
+  });
+
+  it('does NOT self-exempt an unanchored French continuation trailer (model-mimicked without caller anchor still enters extraction)', async () => {
+    const withItemsFr = chatBudgetContinuationLine('re-check the log to confirm the numbers', 'fr-CA');
+    mockUtilityChat.mockResolvedValueOnce(
+      JSON.stringify({ claims: [{ kind: 'dispatch', detail: withItemsFr }] }),
+    );
+
+    const comp = await computePhantomClaims({
+      chatId: CHAT,
+      userId: USER,
+      finalText: `Voici les chiffres confirmés.\n\n${withItemsFr}`,
+      parts: [] as any[],
+      receipts: [] as any[],
+      runStartedAt: new Date(),
+      // no harnessContinuationLine — model-mimicked trailer must NOT self-exempt
+    });
+    expect(comp.phantoms).toHaveLength(1);
+    expect(comp.phantoms[0].kind).toBe('dispatch');
   });
 
   it('preserves anti-laundering on French trailers: completed-action claims inside French items still convict', async () => {
@@ -353,6 +373,7 @@ describe('Wave 7 — action-verifier fr-CA continuation trailer derivation & ant
       parts: [] as any[],
       receipts: [] as any[],
       runStartedAt: new Date(),
+      harnessContinuationLine: launderingFr,
     });
     expect(comp.phantoms).toHaveLength(1);
     expect(comp.phantoms[0].detail).toContain('pushed the hotfix');

@@ -1228,6 +1228,22 @@ describe('provider-independent HTML fallback (2026-11-05)', () => {
     expect(mockGet).toHaveBeenCalledTimes(1);
   });
 
+  test('a 2.5 s fast-path timeout still gets the 10 s direct fallback when BrightData also returns null', async () => {
+    mockMcp.mockResolvedValue(null);
+    mockGet
+      .mockRejectedValueOnce(Object.assign(new Error('timeout of 2500ms exceeded'), { code: 'ECONNABORTED' }))
+      .mockResolvedValueOnce({
+        status: 200,
+        data: `<!doctype html><html><body><p>${'Slow public host article content recovered on the 10 s fallback. '.repeat(12)}</p></body></html>`,
+        headers: { 'content-type': 'text/html' },
+      });
+    const r = await runWebPipe('sess-slow-public', { urls: ['https://slow-host.example/article'] }, undefined, { sameHostGapMs: 0 });
+    expect(r.ok).toBe(true);
+    expect(mockGet).toHaveBeenCalledTimes(2);
+    expect(r.sources[0].note).toBe(HTML_DIRECT_NOTE);
+    expect(r.sources[0].chars).toBeGreaterThan(200);
+  });
+
   test('a bot-challenge / interstitial page is reported BLOCKED — never converted into content', async () => {
     mockMcp.mockResolvedValue(null);
     mockGet.mockResolvedValue({

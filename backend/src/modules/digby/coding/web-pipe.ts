@@ -770,7 +770,10 @@ async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSou
   let text = '';
   let note: string | undefined;
   let providerNote: string | undefined;
-  let triedDirect = fast.plainHttpAttempted;
+  // A short 2.5 s fast-path timeout is NOT a terminal rejection — let slow
+  // (2.5–10 s) public hosts still take the 10 s direct fallback if BrightData
+  // also fails, while preserving at-most-one GET on completed / rejected reads.
+  let triedDirect = fast.plainHttpTerminalReject === true || (fast.plainHttpAttempted && !fast.plainHttpTimedOut);
 
   if (fast.winner === 'plain_http' && fast.text) {
     text = fast.text;

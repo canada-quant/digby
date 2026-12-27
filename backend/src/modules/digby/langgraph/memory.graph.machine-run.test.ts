@@ -428,4 +428,30 @@ describe('decision helpers', () => {
       expect.objectContaining({ ghostMode: true }),
     );
   });
+
+  it('interactive getEnrichedContext races selectRelevantFacts and buildEpisodicBlock independently so an episodic timeout never discards completed facts', async () => {
+    const { selectRelevantFacts } = jest.requireMock('../memory/user-facts.service') as { selectRelevantFacts: jest.Mock };
+    const { buildEpisodicBlock } = jest.requireMock('../memory/episodic.service') as { buildEpisodicBlock: jest.Mock };
+    const { filterFactsByRelevance } = jest.requireMock('../memory-relevance') as { filterFactsByRelevance: jest.Mock };
+    mockFindUnique.mockResolvedValue({ facts: { hometown: 'Victoria BC', editor: 'Neovim' } });
+    mockStoreGet.mockResolvedValue(null);
+    filterFactsByRelevance.mockReturnValue({ alwaysInclude: {}, relevant: {} });
+    selectRelevantFacts.mockResolvedValue({
+      alwaysInclude: {},
+      relevant: { hometown: 'Victoria BC' },
+      semantic: true,
+    });
+    // Episodic leg hangs past the interactive ceiling
+    buildEpisodicBlock.mockImplementation(() => new Promise(() => {}));
+
+    const ctx = await getEnrichedContext({
+      userId: 'u-indep',
+      chatId: 'chat-indep',
+      projectId: null,
+      userMessage: 'Recommend a coffee shop near me',
+    });
+
+    // Completed semantic factSelection MUST be preserved even though episodic timed out
+    expect(ctx.userMemoryBlock).toContain('Victoria BC');
+  });
 });

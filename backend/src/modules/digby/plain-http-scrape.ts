@@ -13,8 +13,10 @@
  *     for hosts that return 403/429/JS-shell/bot-challenge;
  *   - `scrapeWithPlainHttpFastPath`: races a bounded 2.5 s plain-HTTP GET in
  *     parallel with BrightData on eligible public URLs so fast static/docs/news
- *     pages finish in ~150–400 ms and immediately abort BrightData, while
- *     anti-bot/SPA hosts suffer 0 ms added latency.
+ *     pages finish in ~150–400 ms and immediately abort BrightData (cancelling
+ *     both in-flight direct BrightData and MCP gateway HTTP legs via `signal`
+ *     in `mcp-search.ts:routeMcpTool`), while anti-bot/SPA hosts suffer 0 ms
+ *     added latency.
  */
 
 import axios from 'axios';
@@ -23,6 +25,7 @@ import {
   safeFetchBlockedReason,
   isPrivateAddress as safeFetchAddressIsPrivate,
   safeFetchResolveBlockedReason,
+  SAFE_FETCH_DNS_TIMEOUT_MS,
   guardedHttpAgent,
   guardedHttpsAgent,
 } from './safe-fetch';
@@ -32,6 +35,7 @@ import { recordWebFetchPath } from './web-fetch-path-metric';
 
 export const DIRECT_FETCH_MAX_BYTES = 500_000;
 export const DIRECT_FETCH_TIMEOUT_MS = 10_000;
+export const DIRECT_FETCH_DNS_TIMEOUT_MS = SAFE_FETCH_DNS_TIMEOUT_MS;
 export const PLAIN_HTTP_FAST_PATH_TIMEOUT_MS = 2_500;
 export const MIN_FAST_PATH_CHARS = 500;
 export const PLAIN_HTTP_SKIP_MAX_HOSTS = 512;
@@ -68,7 +72,8 @@ export const HTML_DIRECT_NOTE = 'read via direct fetch — provider scrape retur
 /** Note when the direct fetch got a bot challenge / block interstitial instead of content. */
 export const HTML_CHALLENGE_NOTE = 'blocked — the host answered the direct fetch with a bot-challenge/interstitial page (no content read; nothing to bypass)';
 
-/** Re-exported SSRF guards (historical names preserved for web-pipe callers/tests). */
+/** Re-exported SSRF guards (historical names preserved for web-pipe callers/tests).
+ *  `safeFetchResolveBlockedReason` enforces the shared 1,500 ms bounded DNS lookup. */
 export const directFetchBlockedReason = safeFetchBlockedReason;
 export const isPrivateAddress = safeFetchAddressIsPrivate;
 export const directFetchResolveBlockedReason = safeFetchResolveBlockedReason;
@@ -238,6 +243,10 @@ export interface DirectFetchDiag {
   status?: number;
   /** True once `axios.get` was actually invoked (false if blocked or aborted pre-GET). */
   fetched?: boolean;
+  /** True when the target was deterministically refused by SSRF guards (shape or non-public resolved IP). */
+  ssrfBlocked?: boolean;
+  /** True when `axios.get` failed due to a request timeout (short fast-path timeout is retryable at 10 s). */
+  timedOut?: boolean;
 }
 
 export interface DirectFetchOptions {
@@ -255,8 +264,13 @@ async function directFetchRaw(
   opts?: DirectFetchOptions,
 ): Promise<DirectFetchResult | null> {
   if (opts?.signal?.aborted) return null;
-  const blocked = directFetchBlockedReason(url) || (await directFetchResolveBlockedReason(url));
+  const shapeBlocked = directFetchBlockedReason(url);
+  const resolveBlocked = shapeBlocked ? null : await directFetchResolveBlockedReason(url);
+  const blocked = shapeBlocked || resolveBlocked;
   if (blocked) {
+    if (diag && (shapeBlocked || (resolveBlocked && !resolveBlocked.includes('ETIMEOUT')))) {
+      diag.ssrfBlocked = true;
+    }
     if (!opts?.silent) {
       logger.info(`web_pipe: direct fetch refused for "${url.slice(0, 60)}" — ${blocked}`);
     }
@@ -291,7 +305,16 @@ async function directFetchRaw(
     return { body, status: r.status, contentType: String(r.headers?.['content-type'] || '') };
   } catch (err: any) {
     if (opts?.signal?.aborted || err?.code === 'ERR_CANCELED') return null;
-    if (diag) diag.status = err?.response?.status;
+    if (diag) {
+      diag.status = err?.response?.status;
+      if (
+        err?.code === 'ECONNABORTED'
+        || err?.code === 'ETIMEDOUT'
+        || /\btimeout\b/i.test(String(err?.message ?? ''))
+      ) {
+        diag.timedOut = true;
+      }
+    }
     if (!opts?.silent) {
       logger.info(`web_pipe: direct fetch failed for "${url.slice(0, 60)}" (${err?.message || err})`);
     }
@@ -372,6 +395,12 @@ export interface ScrapeFastPathResult {
   text: string | null;
   winner: 'plain_http' | 'brightdata' | 'none';
   plainHttpAttempted: boolean;
+  /** True when the plain-HTTP leg timed out on the short fast-path budget. */
+  plainHttpTimedOut?: boolean;
+  /** True ONLY when the plain-HTTP leg hit a deterministic rejection (HTTP 4xx/5xx,
+   *  bot-challenge, JS-shell, or SSRF block) — false on short fast-path timeouts so
+   *  callers can still run a longer direct fallback if BrightData also fails. */
+  plainHttpTerminalReject?: boolean;
   plainHttpHtml?: boolean;
   plainHttpRead?: DirectRead;
   plainHttpStatus?: number;
@@ -379,6 +408,8 @@ export interface ScrapeFastPathResult {
   brightDataRaw: string | null;
   brightDataElapsedMs: number;
 }
+
+export type PlainHttpFastPathResult = ScrapeFastPathResult;
 
 function isUsableBrightData(val: string | null, minChars: number): val is string {
   if (typeof val !== 'string') return false;
@@ -437,6 +468,8 @@ export async function scrapeWithPlainHttpFastPath(
       text: usable ? bdRaw : null,
       winner: usable ? 'brightdata' : 'none',
       plainHttpAttempted: false,
+      plainHttpTimedOut: false,
+      plainHttpTerminalReject: false,
       brightDataEmpty: !usable,
       brightDataRaw: bdRaw,
       brightDataElapsedMs: bdElapsedMs,
@@ -497,6 +530,13 @@ export async function scrapeWithPlainHttpFastPath(
     && !looksLikeJsShell(r.text)
     && !isScrapeErrorResult(r.text);
 
+  const isPlainTerminalReject = (): boolean => Boolean(
+    diag.ssrfBlocked
+    || (typeof diag.status === 'number' && diag.status >= 400)
+    || plainRead.kind === 'blocked'
+    || (plainRead.kind === 'text' && looksLikeJsShell(plainRead.text)),
+  );
+
   return await new Promise<ScrapeFastPathResult>((resolve) => {
     let settled = false;
     const finish = (res: ScrapeFastPathResult) => {
@@ -513,6 +553,8 @@ export async function scrapeWithPlainHttpFastPath(
           text: bdRaw,
           winner: 'brightdata',
           plainHttpAttempted: !!diag.fetched,
+          plainHttpTimedOut: !!diag.timedOut,
+          plainHttpTerminalReject: isPlainTerminalReject(),
           plainHttpRead: plainRead,
           plainHttpStatus: diag.status,
           brightDataEmpty: false,
@@ -539,6 +581,8 @@ export async function scrapeWithPlainHttpFastPath(
           text: plainRead.text,
           winner: 'plain_http',
           plainHttpAttempted: !!diag.fetched,
+          plainHttpTimedOut: false,
+          plainHttpTerminalReject: false,
           plainHttpHtml: plainRead.html,
           plainHttpRead: plainRead,
           plainHttpStatus: diag.status,
@@ -552,6 +596,8 @@ export async function scrapeWithPlainHttpFastPath(
         text: null,
         winner: 'none',
         plainHttpAttempted: !!diag.fetched,
+        plainHttpTimedOut: !!diag.timedOut,
+        plainHttpTerminalReject: isPlainTerminalReject(),
         plainHttpRead: plainRead,
         plainHttpStatus: diag.status,
         brightDataEmpty: true,
@@ -571,6 +617,8 @@ export async function scrapeWithPlainHttpFastPath(
           text: bdRaw,
           winner: 'brightdata',
           plainHttpAttempted: !!diag.fetched,
+          plainHttpTimedOut: plainDone ? !!diag.timedOut : false,
+          plainHttpTerminalReject: plainDone ? isPlainTerminalReject() : false,
           plainHttpRead: plainDone ? plainRead : undefined,
           plainHttpStatus: diag.status,
           brightDataEmpty: false,
@@ -600,6 +648,8 @@ export async function scrapeWithPlainHttpFastPath(
           text: r.text,
           winner: 'plain_http',
           plainHttpAttempted: !!diag.fetched,
+          plainHttpTimedOut: false,
+          plainHttpTerminalReject: false,
           plainHttpHtml: r.html,
           plainHttpRead: r,
           plainHttpStatus: diag.status,
