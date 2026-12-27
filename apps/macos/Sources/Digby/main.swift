@@ -92,6 +92,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         installCtrlShiftSpaceAlias()
         if DigbyServerConfig.shared.hasConfiguredServer {
             webView.load(URLRequest(url: homeURL))
+            if DigbyServerConfig.shared.isLoopbackOrigin {
+                probeLocalServerOnLaunch()
+            }
         } else {
             openSelfHostSetup(focusUpdate: false)
         }
@@ -231,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             case .success:
                 if DigbyServerConfig.shared.isLoopbackOrigin {
                     self?.webView.load(URLRequest(url: homeURL))
+                    self?.probeLocalServerOnLaunch()
                 }
             case .failure(let err):
                 self?.showAlert("Could not start local Digby server", err.localizedDescription)
@@ -252,6 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             case .success:
                 if DigbyServerConfig.shared.isLoopbackOrigin {
                     self?.webView.load(URLRequest(url: homeURL))
+                    self?.probeLocalServerOnLaunch()
                 }
             case .failure(let err):
                 self?.showAlert("Could not restart local Digby server", err.localizedDescription)
@@ -263,13 +268,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         SelfHostManager.shared.openInstallFolderInFinder()
     }
 
-    private func openSelfHostSetup(focusUpdate: Bool) {
+    @objc private func resetAppSettingsAction() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "Reset Digby App Settings?"
+        alert.informativeText = "This clears the saved server URL, onboarding state, and in-app web session cookies/storage, then opens the Setup Wizard.\n\nYour local server files (~/digby) and Docker data are kept intact."
+        alert.addButton(withTitle: "Reset & Open Setup Wizard")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        pendingBootstrapAccessToken = nil
+        DigbyServerConfig.shared.resetSavedSettings()
+        let dataStore = webView.configuration.websiteDataStore
+        let types = WKWebsiteDataStore.allWebsiteDataTypes()
+        dataStore.removeData(ofTypes: types, modifiedSince: .distantPast) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let blank = URL(string: "about:blank") {
+                    self.webView.load(URLRequest(url: blank))
+                }
+                self.openSelfHostSetup(focusUpdate: false)
+            }
+        }
+    }
+
+    /// When the app launches against a previously saved loopback server
+    /// (`http://localhost:...`), asynchronously check whether that local stack
+    /// is missing an Administrator account (or missing its install files). If so,
+    /// surface the Setup & Admin Recovery window automatically instead of leaving
+    /// an upgraded install stranded in guest/non-admin mode.
+    private func probeLocalServerOnLaunch() {
+        SelfHostManager.shared.probeStatus { [weak self] status in
+            guard let self = self, DigbyServerConfig.shared.isLoopbackOrigin else { return }
+            if status.stackHealthy && status.adminKnown && !status.hasAdmin {
+                self.openSelfHostSetup(focusUpdate: false, focusAdminRecovery: true)
+            } else if !status.stackHealthy && (!status.composeInstalled || !status.envInstalled) {
+                self.openSelfHostSetup(focusUpdate: false, focusAdminRecovery: false)
+            }
+        }
+    }
+
+    private func openSelfHostSetup(focusUpdate: Bool, focusAdminRecovery: Bool = false) {
         if setupWindowController == nil {
             setupWindowController = SelfHostSetupWindowController { [weak self] target in
                 self?.openServerTarget(target)
             }
         }
-        setupWindowController?.show(focusUpdate: focusUpdate)
+        setupWindowController?.show(focusUpdate: focusUpdate, focusAdminRecovery: focusAdminRecovery)
+    }
+
+    private func originString(for url: URL?) -> String? {
+        guard let url = url, let scheme = url.scheme, let host = url.host else { return nil }
+        return url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
     }
 
     private func openServerTarget(_ target: SelfHostManager.LaunchTarget) {
@@ -289,7 +340,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             store.setCookie(cookie) { group.leave() }
         }
         group.notify(queue: .main) { [weak self] in
-            self?.webView.load(URLRequest(url: target.url))
+            guard let self = self else { return }
+            let loadTarget = {
+                self.webView.load(URLRequest(url: target.url))
+            }
+            // If the webView is already on the same origin, overwrite any stale
+            // localStorage accessToken BEFORE navigating so the first /api/auth/me
+            // request immediately uses the newly minted ADMIN token.
+            if let token = session.accessToken, !token.isEmpty,
+               self.originString(for: self.webView.url)?.lowercased() == session.origin.lowercased(),
+               let tokenData = try? JSONSerialization.data(withJSONObject: [token]),
+               let tokenArr = String(data: tokenData, encoding: .utf8) {
+                let js = "try { localStorage.setItem('accessToken', (\(tokenArr))[0]); } catch (_) {}"
+                self.webView.evaluateJavaScript(js) { _, _ in
+                    loadTarget()
+                }
+            } else {
+                loadTarget()
+            }
         }
     }
 
@@ -339,16 +407,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     private func injectPendingBootstrapTokenIfNeeded(for url: URL?) {
         guard let pending = pendingBootstrapAccessToken,
-              let url = url,
-              let scheme = url.scheme,
-              let host = url.host else { return }
-        let currentOrigin = url.port.map { "\(scheme)://\(host):\($0)" } ?? "\(scheme)://\(host)"
+              let currentOrigin = originString(for: url) else { return }
         guard currentOrigin.lowercased() == pending.origin.lowercased() else { return }
         pendingBootstrapAccessToken = nil
         if let tokenData = try? JSONSerialization.data(withJSONObject: [pending.token]),
            let tokenArr = String(data: tokenData, encoding: .utf8) {
-            let js = "try { if (!localStorage.getItem('accessToken')) { localStorage.setItem('accessToken', (\(tokenArr))[0]); } } catch (_) {}"
-            webView.evaluateJavaScript(js, completionHandler: nil)
+            let js = """
+            (() => {
+              try {
+                const next = (\(tokenArr))[0];
+                const prev = localStorage.getItem('accessToken');
+                if (prev !== next) {
+                  localStorage.setItem('accessToken', next);
+                  return Boolean(prev);
+                }
+              } catch (_) {}
+              return false;
+            })()
+            """
+            webView.evaluateJavaScript(js) { [weak self] result, _ in
+                if (result as? Bool) == true {
+                    self?.webView.reload()
+                }
+            }
         }
     }
 
@@ -790,6 +871,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let changeServerMenu = NSMenuItem(title: "Change Server URL…", action: #selector(promptChangeServer), keyEquivalent: "")
         changeServerMenu.target = self
         serverMenu.addItem(changeServerMenu)
+        let resetSettingsMenu = NSMenuItem(title: "Reset App Settings & Run Setup Wizard…", action: #selector(resetAppSettingsAction), keyEquivalent: "")
+        resetSettingsMenu.target = self
+        serverMenu.addItem(resetSettingsMenu)
 
         let voiceItem = NSMenuItem(); mainMenu.addItem(voiceItem)
         let voiceMenu = NSMenu(title: "Voice"); voiceItem.submenu = voiceMenu

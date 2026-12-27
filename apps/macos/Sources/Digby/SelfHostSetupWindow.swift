@@ -13,6 +13,8 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
     private let webView: WKWebView
     private let onOpenServer: (SelfHostManager.LaunchTarget) -> Void
     private var pollTimer: Timer?
+    private var isLoaded = false
+    private var pendingHighlight: String?
 
     init(onOpenServer: @escaping (SelfHostManager.LaunchTarget) -> Void) {
         self.onOpenServer = onOpenServer
@@ -43,12 +45,27 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         wv.loadHTMLString(Self.setupHTML, baseURL: nil)
     }
 
-    func show(focusUpdate: Bool = false) {
+    func show(focusUpdate: Bool = false, focusAdminRecovery: Bool = false) {
+        if focusAdminRecovery {
+            pendingHighlight = "adminRecovery"
+        } else if focusUpdate {
+            pendingHighlight = "update"
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         refreshStatus()
         startDockerPollingIfNeeded()
-        if focusUpdate {
+        if isLoaded {
+            applyPendingHighlightIfNeeded()
+        }
+    }
+
+    private func applyPendingHighlightIfNeeded() {
+        guard let highlight = pendingHighlight else { return }
+        pendingHighlight = nil
+        if highlight == "adminRecovery" {
+            evalJS("window.__digbySetup && window.__digbySetup.highlightAdminRecovery && window.__digbySetup.highlightAdminRecovery();")
+        } else if highlight == "update" {
             evalJS("window.__digbySetup && window.__digbySetup.highlightUpdate && window.__digbySetup.highlightUpdate();")
         }
     }
@@ -90,7 +107,9 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        isLoaded = true
         refreshStatus()
+        applyPendingHighlightIfNeeded()
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -152,11 +171,18 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                     guard let self = self else { return }
                     switch result {
                     case .success(let launchTarget):
-                        self.sendToUI(type: "done", payload: ["url": launchTarget.url.absoluteString])
-                        self.refreshStatus(installDir: dir)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-                            self?.closeWindow()
-                            self?.onOpenServer(launchTarget)
+                        if launchTarget.needsAdminRecovery {
+                            self.sendToUI(type: "needsAdmin", payload: [
+                                "message": "Digby is running — create or unlock your Administrator account above to open Model Setup."
+                            ])
+                            self.refreshStatus(installDir: dir)
+                        } else {
+                            self.sendToUI(type: "done", payload: ["url": launchTarget.url.absoluteString])
+                            self.refreshStatus(installDir: dir)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                                self?.closeWindow()
+                                self?.onOpenServer(launchTarget)
+                            }
                         }
                     case .failure(let err):
                         self.sendToUI(type: "error", payload: ["message": err.localizedDescription])
@@ -544,6 +570,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         const post = (msg) => window.webkit.messageHandlers.digbyLocalSetup.postMessage(msg);
         const $ = (id) => document.getElementById(id);
         let latestStatus = null;
+        let pendingFocusAdminRecovery = false;
 
         function showToast(message, kind) {
           const t = $('toast');
@@ -640,6 +667,10 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
               list.appendChild(row);
             });
             $('createAdminBtn').disabled = !!s.isBusy;
+            if (pendingFocusAdminRecovery) {
+              pendingFocusAdminRecovery = false;
+              $('adminRecoveryCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
           }
 
           $('existingMeta').classList.toggle('hidden', !installed);
@@ -763,6 +794,12 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
               $('progressTitle').textContent = 'Digby is ready!';
               $('progressDetail').textContent = 'Opening your local Digby workspace…';
               showToast('Digby is running and healthy!', 'ok');
+            } else if (msg.type === 'needsAdmin') {
+              document.querySelectorAll('#stepList li').forEach((li) => { li.className = 'done'; });
+              $('progressTitle').textContent = 'Digby is running — Admin setup required';
+              $('progressDetail').textContent = 'Create or unlock your Administrator account above to open the Model Setup Wizard.';
+              showToast(msg.payload.message || 'Create or unlock an Administrator account above.', 'ok');
+              window.__digbySetup.highlightAdminRecovery();
             } else if (msg.type === 'error') {
               showToast(msg.payload.message || 'Operation failed', 'error');
               $('primaryBtn').disabled = false;
@@ -777,6 +814,14 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
           },
           highlightUpdate() {
             $('localCard').scrollIntoView({ behavior: 'smooth' });
+          },
+          highlightAdminRecovery() {
+            pendingFocusAdminRecovery = true;
+            const card = $('adminRecoveryCard');
+            if (card && !card.classList.contains('hidden')) {
+              pendingFocusAdminRecovery = false;
+              card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }
           },
         };
 

@@ -65,6 +65,13 @@ final class SelfHostManager {
     struct LaunchTarget {
         let url: URL
         let session: BootstrapSession?
+        let needsAdminRecovery: Bool
+
+        init(url: URL, session: BootstrapSession?, needsAdminRecovery: Bool = false) {
+            self.url = url
+            self.session = session
+            self.needsAdminRecovery = needsAdminRecovery
+        }
     }
 
     struct AdminProbe {
@@ -337,7 +344,8 @@ final class SelfHostManager {
         let updateScriptInstalled = fm.fileExists(atPath: updatePath)
 
         let portStr = readEnvKey("SELFHOST_PORT", envPath: envPath) ?? ""
-        let port = Int(portStr) ?? 8080
+        let configuredLoopbackPort = DigbyServerConfig.shared.isLoopbackOrigin ? DigbyServerConfig.shared.originURL.port : nil
+        let port = Int(portStr) ?? configuredLoopbackPort ?? 8080
         let envPublicURL = readEnvKey("SELFHOST_PUBLIC_URL", envPath: envPath)
         let publicURL = (envPublicURL?.isEmpty == false ? envPublicURL! : "http://localhost:\(port)")
         let deployEnvOn = readEnvKey("DEPLOY_ENABLED", envPath: envPath) == "1"
@@ -409,7 +417,7 @@ final class SelfHostManager {
         """
         let res = runCommand(
             dockerBin,
-            arguments: ["exec", "-i", "digby-postgres", "psql", "-U", "admin", "-d", "admin_db", "-At", "-F", "|", "-f", "-"],
+            arguments: ["exec", "-i", "digby-postgres", "psql", "-X", "-U", "admin", "-d", "admin_db", "-At", "-F", "|", "-f", "-"],
             stdinData: Data(sql.utf8)
         )
         guard res.exitCode == 0 else {
@@ -493,7 +501,7 @@ final class SelfHostManager {
             dockerBin,
             arguments: [
                 "exec", "-i", "digby-postgres",
-                "psql", "-U", "admin", "-d", "admin_db",
+                "psql", "-X", "-U", "admin", "-d", "admin_db",
                 "-q", "-v", "ON_ERROR_STOP=1",
                 "-v", "target_email=\(clean)",
                 "-At", "-f", "-",
@@ -709,7 +717,8 @@ final class SelfHostManager {
                     ])
                 }
                 let envPath = "\(dir)/.env"
-                let port = Int(self.readEnvKey("SELFHOST_PORT", envPath: envPath) ?? "") ?? 8080
+                let configuredLoopbackPort = DigbyServerConfig.shared.isLoopbackOrigin ? DigbyServerConfig.shared.originURL.port : nil
+                let port = Int(self.readEnvKey("SELFHOST_PORT", envPath: envPath) ?? "") ?? configuredLoopbackPort ?? 8080
                 guard self.checkLocalHealthSync(port: port, timeout: 2.0) else {
                     throw NSError(domain: "DigbySelfHost", code: 17, userInfo: [
                         NSLocalizedDescriptionKey: "Local Digby server is not responding yet. Start it first and try again."
@@ -763,7 +772,8 @@ final class SelfHostManager {
                 return
             }
             let envPath = "\(dir)/.env"
-            let port = Int(self.readEnvKey("SELFHOST_PORT", envPath: envPath) ?? "") ?? 8080
+            let configuredLoopbackPort = DigbyServerConfig.shared.isLoopbackOrigin ? DigbyServerConfig.shared.originURL.port : nil
+            let port = Int(self.readEnvKey("SELFHOST_PORT", envPath: envPath) ?? "") ?? configuredLoopbackPort ?? 8080
             let origin = "http://localhost:\(port)"
             DigbyServerConfig.shared.setServerOrigin(origin)
             let setupURL = URL(string: "\(origin)/setup") ?? DigbyServerConfig.shared.homeURL
@@ -1177,7 +1187,14 @@ final class SelfHostManager {
                         launchPath = "/"
                     }
                     let launchURL = URL(string: "\(targetOrigin)\(launchPath)") ?? DigbyServerConfig.shared.homeURL
-                    launchTarget = LaunchTarget(url: launchURL, session: nil)
+                    let envHasAutoAdmin = !(self.readEnvKey("SELFHOST_ADMIN_EMAIL", envPath: envPath) ?? "").isEmpty
+                        || (self.readEnvKey("SELFHOST_ADMIN_FIRST_SIGNUP", envPath: envPath) ?? "") == "1"
+                    let stayForAdminRecovery = probe.known && probe.adminCount == 0 && (!isNewEnv || !envHasAutoAdmin)
+                    launchTarget = LaunchTarget(
+                        url: launchURL,
+                        session: nil,
+                        needsAdminRecovery: stayForAdminRecovery
+                    )
                 }
 
                 DispatchQueue.main.async {

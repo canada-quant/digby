@@ -27,6 +27,10 @@ const MAIN_SWIFT = readFileSync(
   fileURLToPath(new URL('../../apps/macos/Sources/Digby/main.swift', import.meta.url)),
   'utf8',
 );
+const SERVER_CONFIG_SWIFT = readFileSync(
+  fileURLToPath(new URL('../../apps/macos/Sources/Digby/DigbyServerConfig.swift', import.meta.url)),
+  'utf8',
+);
 
 describe('macOS self-host installer — headless notarization & first-admin bootstrap pins', () => {
   it('build-app.sh supports headless notarization without passing --password on process argv', () => {
@@ -80,10 +84,30 @@ describe('macOS self-host installer — headless notarization & first-admin boot
     expect(SELFHOST_WINDOW).toContain('sign in if prompted');
   });
 
-  it('main.swift hands off bootstrap cookies and origin-scoped accessToken into WKWebView', () => {
+  it('main.swift hands off bootstrap cookies and overwrites stale origin-scoped accessToken in WKWebView', () => {
     expect(MAIN_SWIFT).toContain('private func openServerTarget(_ target: SelfHostManager.LaunchTarget)');
     expect(MAIN_SWIFT).toContain('store.setCookie(cookie)');
     expect(MAIN_SWIFT).toContain('private func injectPendingBootstrapTokenIfNeeded(for url: URL?)');
     expect(MAIN_SWIFT).toContain('currentOrigin.lowercased() == pending.origin.lowercased()');
+    // Must overwrite stale non-admin localStorage tokens instead of skipping when any token exists
+    expect(MAIN_SWIFT).not.toContain("if (!localStorage.getItem('accessToken'))");
+    expect(MAIN_SWIFT).toContain("const prev = localStorage.getItem('accessToken');");
+    expect(MAIN_SWIFT).toContain('self?.webView.reload()');
+  });
+
+  it('auto-opens Admin Recovery on upgraded local installs with 0 admins and exposes Settings Reset', () => {
+    expect(MAIN_SWIFT).toContain('private func probeLocalServerOnLaunch()');
+    expect(MAIN_SWIFT).toContain('if status.stackHealthy && status.adminKnown && !status.hasAdmin');
+    expect(MAIN_SWIFT).toContain('openSelfHostSetup(focusUpdate: false, focusAdminRecovery: true)');
+    expect(MAIN_SWIFT).toContain('Reset App Settings & Run Setup Wizard…');
+    expect(MAIN_SWIFT).toContain('DigbyServerConfig.shared.resetSavedSettings()');
+    expect(MAIN_SWIFT).toContain('dataStore.removeData(ofTypes: types, modifiedSince: .distantPast)');
+    expect(SERVER_CONFIG_SWIFT).toContain('func resetSavedSettings()');
+    // Updating an existing 0-admin stack must keep the setup window open on the recovery card
+    expect(SELFHOST_MANAGER).toContain('let needsAdminRecovery: Bool');
+    expect(SELFHOST_MANAGER).toContain('needsAdminRecovery: stayForAdminRecovery');
+    expect(SELFHOST_WINDOW).toContain('if launchTarget.needsAdminRecovery');
+    expect(SELFHOST_WINDOW).toContain("msg.type === 'needsAdmin'");
+    expect(SELFHOST_WINDOW).toContain('highlightAdminRecovery()');
   });
 });
