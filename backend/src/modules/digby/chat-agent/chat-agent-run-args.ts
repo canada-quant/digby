@@ -161,6 +161,9 @@ export interface ChatAgentRunArgs {
    * exactly once (no duplication). Absent = not a queue drain.
    */
   drainedPendingIds?: string[];
+  /** Staged upload ids from drainChatQueue — deleted from Redis only after the
+   *  drained user row durably commits (never before persist succeeds). */
+  queuedUploadIdsToConsume?: string[];
   send: LegacySend;
   isCancelled?: () => boolean;
   /**

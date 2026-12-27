@@ -953,14 +953,19 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // Trailing-edge slot for the status throttle below (owner 2026-09-15): the
   // LAST message of a burst must land, never be dropped.
   const statusTrailRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Throwaway busy-queue EventSource (queuePlainBehindLive) — tracked so the
-  // unmount teardown closes it too (review M2: it outlived chat switches).
-  const plainQueueEsRef = useRef<EventSource | null>(null);
+  // Throwaway busy-queue EventSources (queuePlainBehindLive) — tracked as a Set
+  // so concurrent queued sends never clobber one another, and unmount/delete
+  // teardown closes every in-flight connection cleanly.
+  const plainQueueEsRef = useRef<Set<EventSource>>(new Set());
+  const drainProbeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshQueueRef = useRef<((sid: string | null) => Promise<void>) | null>(null);
 
   // Tear down the stream on unmount / chat switch.
   useEffect(() => () => {
     esRef.current?.close();
-    plainQueueEsRef.current?.close(); plainQueueEsRef.current = null;
+    for (const qes of plainQueueEsRef.current) qes.close();
+    plainQueueEsRef.current.clear();
+    if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
     if (reconnectRef.current.timer) clearTimeout(reconnectRef.current.timer);
     if (replayTimerRef.current) clearTimeout(replayTimerRef.current);
   }, [chatId]);
@@ -998,7 +1003,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     const es = esRef.current; esRef.current = null; es?.close();
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
     if (replayTimerRef.current) { clearTimeout(replayTimerRef.current); replayTimerRef.current = null; }
-    plainQueueEsRef.current?.close(); plainQueueEsRef.current = null;
+    if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
+    for (const qes of plainQueueEsRef.current) qes.close();
+    plainQueueEsRef.current.clear();
     setLive(l => ({ ...l, parts: [], workers: undefined, verify: undefined, status: undefined, steps: undefined, running: false, pendingApproval: null, pendingQuestion: null }));
     setRunning(sid, false);
     purgeSessionSnapshot(sid);
@@ -1174,7 +1181,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // server-listed queue rows that are not already present.
       const mergedBase = r.messages.filter(m => !replacedEchoIds.has(m.id));
       const baseIds = new Set(mergedBase.map(m => m.id));
-      const appendedPending = restoredPending.filter(m => !baseIds.has(m.id));
+      const appendedPending = echoReconcile.pendingRows.filter(m => !baseIds.has(m.id));
       const finalMessages = appendedPending.length ? [...mergedBase, ...appendedPending] : mergedBase;
       setMessages(finalMessages);
       const listedPendingIds = new Set(restoredPending.map(m => m.id));
@@ -1317,6 +1324,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   const connectStream = useCallback((sid: string | null, message: string, opts?: { attach?: boolean; url?: string }) => {
     esRef.current?.close();
     firstPaintSentRef.current = false;
+    if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
     // Plain mode: one normalizer per connection — it accumulates the answer so
     // the payload-less legacy `complete` can synthesize the coding finalText.
@@ -1438,6 +1446,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       // must never re-run the complete handler — a second run through it would
       // append a SECOND assistant bubble for the same answer.
       if (terminal) return;
+      const pendingSendEchoId = sendStartedRef.current?.echoId ?? null;
       // Stream drops (2026-10-20): the first frame of a reattach closes an open
       // drop episode (one stream_resume beacon); an immediate interrupted
       // complete means the run had already ended.
@@ -1465,7 +1474,117 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
             plainRef.current?.onCanvas?.(data); return;
           }
         }
-        if (type === 'queued') { toast.info('This chat is busy — your message is queued and runs automatically when the current turn finishes.'); return; }
+        if (type === 'queued') {
+          terminal = true;
+          closeReplayGate();
+          finish();
+          const pendingId = typeof data?.id === 'string' && data.id ? data.id : null;
+          const pos = typeof data?.position === 'number' ? data.position : null;
+          toast.info(
+            pos
+              ? `This chat is busy — your message is queued (position ${pos}) and runs automatically when the current turn finishes.`
+              : 'This chat is busy — your message is queued and runs automatically when the current turn finishes.',
+          );
+          if (pendingSendEchoId) {
+            setPendingSteerIds(prev => new Set(prev).add(pendingSendEchoId));
+            if (pendingId) plainEchoToPendingRef.current.set(pendingSendEchoId, pendingId);
+          }
+          if (sid) {
+            void refreshQueueRef.current?.(sid);
+            reconnectRef.current.attempts = 0;
+            setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
+            setRunStart(rs => rs ?? Date.now());
+            setRunning(sid, true);
+            connectStream(sid, '', { attach: true });
+          }
+          return;
+        }
+        // Ack for a message consumed as the answer to a pending question card.
+        if (type === 'question_answered') {
+          terminal = true;
+          closeReplayGate();
+          finish();
+          toast.info('Answered — this message resolved the pending question; the current run is continuing with it.');
+          if (sid) {
+            void reloadPlain(sid);
+            reconnectRef.current.attempts = 0;
+            setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
+            setRunning(sid, true);
+            connectStream(sid, '', { attach: true });
+          }
+          return;
+        }
+        // Buffered Turn-2 handover frame: immediately promote the drained user
+        // bubble out of queuedEchoes into persisted history above Turn 2's live
+        // answer without waiting for a GET round-trip.
+        if (type === 'user_message') {
+          const msgId = typeof data?.id === 'string' && data.id ? data.id : null;
+          if (msgId) {
+            const pendingId = typeof data?.pendingId === 'string' && data.pendingId ? data.pendingId : null;
+            const serverRow: CodingMessage = {
+              id: msgId,
+              role: 'user',
+              content: typeof data?.content === 'string' ? data.content : '',
+              createdAt: typeof data?.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+              ...(data?.metadata && typeof data.metadata === 'object' ? { plainMeta: data.metadata as CodingMessage['plainMeta'] } : {}),
+            };
+            const idsToRelease = new Set<string>([msgId]);
+            if (pendingId) {
+              idsToRelease.add(`${PENDING_ROW_PREFIX}${pendingId}`);
+              for (const [echoId, mapped] of plainEchoToPendingRef.current.entries()) {
+                if (mapped === pendingId || mapped === `${PENDING_ROW_PREFIX}${pendingId}`) {
+                  idsToRelease.add(echoId);
+                  plainEchoToPendingRef.current.delete(echoId);
+                }
+              }
+            }
+            setMessages(prev => {
+              const srvUploadIds = new Set(
+                (serverRow.plainMeta?.attachments ?? [])
+                  .map(a => a.uploadId)
+                  .filter((u): u is string => typeof u === 'string' && u.length > 0),
+              );
+              const superseded = prev.find(m => idsToRelease.has(m.id) && m.id !== msgId)
+                ?? prev.find(m => pendingSteerIdsRef.current.has(m.id) && m.role === 'user' && (
+                  (serverRow.content.trim() !== '' && (m.content || '').trim() === serverRow.content.trim())
+                  || (srvUploadIds.size > 0 && (m.plainMeta?.attachments ?? []).some(a => a.uploadId && srvUploadIds.has(a.uploadId)))
+                ));
+              if (superseded && superseded.id !== msgId) idsToRelease.add(superseded.id);
+              let finalRow = serverRow;
+              const echoAtts = superseded?.plainMeta?.attachments;
+              if (echoAtts?.some(a => a.localPreview)) {
+                const srvAtts = serverRow.plainMeta?.attachments;
+                if (!srvAtts?.length) {
+                  finalRow = { ...serverRow, plainMeta: { ...(serverRow.plainMeta ?? {}), attachments: echoAtts } };
+                } else {
+                  finalRow = {
+                    ...serverRow,
+                    plainMeta: {
+                      ...(serverRow.plainMeta ?? {}),
+                      attachments: srvAtts.map(sa => {
+                        if (sa.fileId || sa.localPreview) return sa;
+                        const match = echoAtts.find(ea => (sa.uploadId && ea.uploadId === sa.uploadId) || ea.filename === sa.filename);
+                        return match?.localPreview ? { ...sa, localPreview: match.localPreview } : sa;
+                      }),
+                    },
+                  };
+                }
+              }
+              const withoutReplaced = prev.filter(m => !idsToRelease.has(m.id));
+              return [...withoutReplaced, finalRow];
+            });
+            setPendingSteerIds(prev => {
+              let changed = false;
+              const next = new Set(prev);
+              for (const id of idsToRelease) {
+                if (next.delete(id)) changed = true;
+              }
+              return changed ? next : prev;
+            });
+            if (sid) void refreshQueueRef.current?.(sid);
+          }
+          return;
+        }
         // iMessage confirm card (E5, 2026-09-25): page-level dialog, not a
         // transcript part — forward, never normalize (the bridge drops it).
         if (type === 'imessage-draft') { plainRef.current?.onImessageDraft?.(data); return; }
@@ -1720,30 +1839,50 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
           setPendingSteerIds(prev => {
             if (!prev.size) return prev;
             const next = new Set<string>();
-            for (const id of prev) { const m = messagesRef.current.find(x => x.id === id); if (m && String(m.content ?? '').trim()) next.add(id); }
+            for (const id of prev) {
+              const m = messagesRef.current.find(x => x.id === id);
+              if (m && (String(m.content ?? '').trim() || (m.plainMeta?.attachments?.length ?? 0) > 0)) next.add(id);
+            }
             return next.size === prev.size ? prev : next;
           });
         } else {
           setPendingSteerIds(new Set());
         }
-        // Plain drain check (P2 increment 2): a message queued behind this run
-        // (busy-queue passthrough, another device, or a schedule) drains into a
-        // NEW run within a beat — the liveness key releases BEFORE the drain
-        // re-claims it, so probe once after a short delay and attach if a
-        // follow-up turn started (a false negative costs one harmless GET).
+        // Plain drain check (P2 increment 2 + Turn 1 → Turn 2 escalating attach):
+        // when messages are queued behind this turn (queuedCount > 0 or local
+        // pendingSteerIds), run a bounded escalating probe [250, 750, 1500, 3000,
+        // 6000] ms so Turn 2 attaches quickly and calls reloadPlain(sid); when no
+        // queue is known locally, keep a single 1500 ms probe for cross-device /
+        // schedule drains.
         if (plainRef.current && sid) {
-          setTimeout(async () => {
-            if (activeIdRef.current !== sid || esRef.current) return;
-            const active = await fetchPlainRunActive(sid);
-            // Tri-state: attach only on a definitive TRUE — null (transient
-            // probe failure) and false both skip; the next resync re-probes.
-            if (active !== true || activeIdRef.current !== sid || esRef.current) return;
-            reconnectRef.current.attempts = 0;
-            setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
-            setRunStart(rs => rs ?? Date.now());
-            setRunning(sid, true);
-            connectStream(sid, '', { attach: true });
-          }, 1500);
+          const hasQueuedBehind = (typeof data?.queuedCount === 'number' && data.queuedCount > 0) || pendingSteerIdsRef.current.size > 0;
+          const delays = hasQueuedBehind ? [250, 750, 1500, 3000, 6000] : [1500];
+          const probeAt = (idx: number) => {
+            if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
+            drainProbeTimerRef.current = setTimeout(async () => {
+              drainProbeTimerRef.current = null;
+              if (activeIdRef.current !== sid || esRef.current) return;
+              const active = await fetchPlainRunActive(sid);
+              // Tri-state: attach only on a definitive TRUE — null (transient
+              // probe failure) and false both fall through to the next backoff.
+              if (active === true && activeIdRef.current === sid && !esRef.current) {
+                reconnectRef.current.attempts = 0;
+                setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
+                setRunStart(rs => rs ?? Date.now());
+                setRunning(sid, true);
+                connectStream(sid, '', { attach: true });
+                void reloadPlain(sid);
+                return;
+              }
+              if (idx + 1 < delays.length && activeIdRef.current === sid && !esRef.current) {
+                probeAt(idx + 1);
+              } else if (hasQueuedBehind && activeIdRef.current === sid && !esRef.current) {
+                // Turn 2 may have finished rapidly between probes — resync history.
+                void reloadPlain(sid);
+              }
+            }, delays[idx]);
+          };
+          probeAt(0);
         }
         if (opts?.attach && sid) {
           if (data.interrupted) toast.message('The previous run was interrupted — you can continue.');
@@ -3027,10 +3166,25 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
 
   // Busy-queue passthrough (P2 increment 2): hand a message to the server's
   // pending queue while a turn is live. connectStream would CLOSE the live
-  // stream, so the queue request rides a THROWAWAY EventSource that only
-  // listens for the server's `queued` ack (it persists the message, drains it
-  // automatically when the turn finishes, and ends this connection).
-  const queuePlainBehindLive = async (sid: string, message: string, plainCfg: PlainSessionProps, uploadIds: string[], opts?: { onQueued?: (info: { pendingId: string | null; position: number | null }) => void; onFailed?: (reason: string) => void }) => {
+  // stream, so each queued send rides its own throwaway EventSource tracked in
+  // plainQueueEsRef (Set — concurrent queued sends never clobber one another)
+  // and settles only on explicit admission or run-execution frames.
+  const QUEUE_EXECUTION_FRAMES = new Set([
+    'init', 'progress', 'chunk', 'text', 'interim', 'interim_text', 'tool_call',
+    'thinking-summary', 'agent-activity', 'subagent_start', 'chat-title', 'user_message', 'complete',
+  ]);
+  const queuePlainBehindLive = async (
+    sid: string,
+    message: string,
+    plainCfg: PlainSessionProps,
+    uploadIds: string[],
+    opts?: {
+      onQueued?: (info: { pendingId: string | null; position: number | null }) => void;
+      onQuestionAnswered?: (info: { messageId: string | null; questionId: string | null }) => void;
+      onStartedImmediately?: () => void;
+      onFailed?: (reason: string) => void;
+    },
+  ) => {
     let url: string;
     try {
       url = await buildPlainStreamUrl({ chatId: sid, message, mode: plainCfg.mode, modeSource: plainCfg.modeSource, webSearch: plainCfg.webSearch, uploadIds });
@@ -3045,12 +3199,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     }
     if (activeIdRef.current !== sid) { opts?.onFailed?.('The chat was closed before the message could be queued.'); return; }
     const qes = new EventSource(url);
-    plainQueueEsRef.current?.close();
-    plainQueueEsRef.current = qes;
-    const done = () => { qes.close(); if (plainQueueEsRef.current === qes) plainQueueEsRef.current = null; };
+    plainQueueEsRef.current.add(qes);
+    let settled = false;
+    const done = () => { qes.close(); plainQueueEsRef.current.delete(qes); };
     qes.onmessage = (ev) => {
+      if (settled) return;
       let msg: any; try { msg = JSON.parse(ev.data); } catch { return; }
+      // Explicitly ignore pre-admission frames (never misclassify as run start).
+      if (msg.type === 'routing' || msg.type === 'keepalive') return;
       if (msg.type === 'queued') {
+        settled = true;
         const pos = typeof msg.data?.position === 'number' ? msg.data.position : null;
         // Ticket ea04454c: carry the ROW id back to the caller so "Send now"
         // can promote exactly this message, and refresh the visible queue so the
@@ -3063,19 +3221,35 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         });
         opts?.onQueued?.({ pendingId, position: pos });
         done();
-      } else if (msg.type === 'error') {
-        toast.error(`Could not queue the message: ${msg.data?.message || 'unknown error'}`);
+      } else if (msg.type === 'question_answered') {
+        settled = true;
+        const messageId = typeof msg.data?.messageId === 'string' && msg.data.messageId ? msg.data.messageId : null;
+        const questionId = typeof msg.data?.questionId === 'string' && msg.data.questionId ? msg.data.questionId : null;
+        toast.info('Answered — this message resolved the pending question; the current run is continuing with it.');
+        opts?.onQuestionAnswered?.({ messageId, questionId });
         done();
-      } else {
-        // Any other event means the previous turn ended in the race window and
-        // the server started THIS message's run on the throwaway connection —
-        // close it (review M2: otherwise it duplicates the whole run's events
-        // to a dead consumer for minutes); the post-complete drain check
-        // attaches the view properly.
+      } else if (msg.type === 'error') {
+        settled = true;
+        const reason = msg.data?.message || 'unknown error';
+        toast.error(`Could not queue the message: ${reason}`);
+        opts?.onFailed?.(reason);
+        done();
+      } else if (QUEUE_EXECUTION_FRAMES.has(msg.type)) {
+        settled = true;
+        // The previous turn ended in the race window and the server started
+        // THIS message's run on the throwaway connection — close it and let
+        // the view attach to the active run cleanly.
+        opts?.onStartedImmediately?.();
         done();
       }
     };
-    qes.onerror = done;
+    qes.onerror = () => {
+      if (settled) return;
+      settled = true;
+      toast.error('Could not queue the message.');
+      opts?.onFailed?.('Connection lost while queueing the message.');
+      done();
+    };
   };
 
   // ── CHAT-2: Regenerate · Edit and resend · Branch from here ────────────────
@@ -3260,14 +3434,14 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       const echoMeta = escalationOf
         ? { escalationOf }
         : atts.length
-          ? { attachments: atts.map(a => ({ filename: a.filename, type: a.type, localPreview: a.localPreview })) }
+          ? { attachments: atts.map(a => ({ filename: a.filename, type: a.type, uploadId: a.uploadId, localPreview: a.localPreview })) }
           : undefined;
       // A Dig-deeper tap is not a composer submit: the typed draft and any
       // in-progress voice recording stay exactly where they are.
       if (!overrideMessage && !escalationOf) { composerRef.current?.clear(); voice.discardRecording(); }
       pinnedRef.current = true; capTopRef.current = null; capAnchorRef.current = null; capReleaseRef.current = null; stageActiveTurnRef.current = true; sentAtRef.current = Date.now(); setShowJumpToEnd(false);
       const echoId = `tmp-${Date.now()}`;
-      sendStartedRef.current = { at: Date.now(), mode: plainCfg.mode, ...(escalationOf ? { escalationOf, echoId } : {}) };
+      sendStartedRef.current = { at: Date.now(), mode: plainCfg.mode, echoId, ...(escalationOf ? { escalationOf } : {}) };
       dropTrackerRef.current.reset(); // a new send starts a new stream — an open drop episode is over (stream drops 2026-10-20)
       // displayContent (C3 blocker 1 — legacy semantics): a hand-off may carry
       // a clean bubble label (news follow-ups display a short line, send a
@@ -3301,6 +3475,34 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               void promoteThenStop(sid, pendingId);
             }
             void refreshQueue(sid);
+          },
+          onQuestionAnswered: ({ messageId }) => {
+            setPendingSteerIds(prev => {
+              if (!prev.has(echoId)) return prev;
+              const next = new Set(prev);
+              next.delete(echoId);
+              return next;
+            });
+            if (messageId) {
+              setMessages(prev => prev.map(m => (m.id === echoId ? { ...m, id: messageId } : m)));
+            }
+            void reloadPlain(sid);
+          },
+          onStartedImmediately: () => {
+            setPendingSteerIds(prev => {
+              if (!prev.has(echoId)) return prev;
+              const next = new Set(prev);
+              next.delete(echoId);
+              return next;
+            });
+            if (!esRef.current && activeIdRef.current === sid) {
+              reconnectRef.current.attempts = 0;
+              setLive(l => ({ ...l, parts: [], workers: undefined, running: true, check: undefined, steps: undefined }));
+              setRunStart(rs => rs ?? Date.now());
+              setRunning(sid, true);
+              connectStream(sid, '', { attach: true });
+            }
+            void reloadPlain(sid);
           },
           // Review M3a (2026-11-11): the echo below was already appended and
           // the composer cleared, so a queue that never reached the server must
@@ -3703,6 +3905,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       setQueueItems(items);
     } catch { /* the panel keeps its last known order; controls still work */ }
   }, []);
+  refreshQueueRef.current = refreshQueue;
 
   /** Shared wrapper: run a control call, adopt whatever queue it returns, and
    *  name a refusal honestly instead of failing silently. */
@@ -3724,7 +3927,29 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
 
   const cancelQueued = (pendingId: string) => {
     if (!chatId) return;
-    void runQueueControl(() => digbyApi.cancelChatQueueItem(chatId, pendingId));
+    void runQueueControl(async () => {
+      const nextQueue = await digbyApi.cancelChatQueueItem(chatId, pendingId);
+      const idsToDrop = new Set<string>([`${PENDING_ROW_PREFIX}${pendingId}`]);
+      for (const [echoId, mappedPendingId] of plainEchoToPendingRef.current.entries()) {
+        if (mappedPendingId === pendingId || mappedPendingId === `${PENDING_ROW_PREFIX}${pendingId}`) {
+          idsToDrop.add(echoId);
+          plainEchoToPendingRef.current.delete(echoId);
+        }
+      }
+      setMessages(prev => {
+        const next = prev.filter(m => !idsToDrop.has(m.id));
+        return next.length === prev.length ? prev : next;
+      });
+      setPendingSteerIds(prev => {
+        let changed = false;
+        const next = new Set(prev);
+        for (const id of idsToDrop) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+      return nextQueue;
+    });
   };
 
   const moveQueued = (pendingId: string, direction: 'up' | 'down') => {

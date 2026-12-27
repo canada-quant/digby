@@ -153,9 +153,11 @@ describe('Deleted-chat terminal state — CodeSessionView.tsx (owner 2026-10-27)
     const body = VIEW.slice(i, VIEW.indexOf('}, [', i));
     expect(body).toContain('es?.close()');
     expect(body).toContain('clearTimeout(reconnectRef.current.timer)');
-    // Review round 1, finding 9: the busy-queue stream dies too (the unmount
-    // teardown closes it; the terminal path must not leave it running).
-    expect(body).toContain('plainQueueEsRef.current?.close()');
+    // Review round 1, finding 9: all busy-queue streams die too (the unmount
+    // teardown closes every EventSource in the Set; the terminal path must not
+    // leave any running).
+    expect(body).toContain('for (const qes of plainQueueEsRef.current) qes.close()');
+    expect(body).toContain('plainQueueEsRef.current.clear()');
     expect(body).toContain("setLoadFailed('deleted')");
     expect(body).toContain('purgeSessionSnapshot(sid)');
     // The sidebar spinner dies with the loop (setRunning(sid, false)).

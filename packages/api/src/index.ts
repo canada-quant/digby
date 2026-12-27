@@ -18,7 +18,14 @@ export type {
   ApiEnvelope,
   DigbyApiOptions,
 } from './client';
-export { fetchAuth, fetchChats, fetchDigbyChats } from './endpoints';
+export { fetchAuth, fetchChats, fetchDigbyChats, steerCodingSession } from './endpoints';
+export type {
+  ChatQueuedAttachment,
+  ChatQueuedItem,
+  SteerCodingSessionImage,
+  SteerCodingSessionOptions,
+  SteerCodingSessionResult,
+} from './endpoints';
 export { fetchPush } from './push';
 export type { RegisterPushArgs, PushTransports, MobilePushPrefs, MobilePushPrefsPatch, MobilePushCategory, AgentPushCategory } from './push';
 export { fetchAgents } from './agents';
@@ -47,6 +54,7 @@ export {
   SseParser,
   openStream,
   sendMessageStream,
+  queueMessageBehindLive,
   attachChatStream,
   uploadImage,
 } from './streaming';
@@ -62,10 +70,15 @@ export type {
   SseReplayEndEvent,
   SseThinkingSummaryEvent,
   SseAgentActivityEvent,
+  SseQueuedEvent,
+  SseQuestionAnsweredEvent,
+  SseUserMessageEvent,
+  SseRoutingEvent,
   ParsedFrame,
   StreamHandlers,
   StreamHandle,
   SendMessageParams,
   SendMessageResult,
+  QueueMessageResult,
   StreamReader,
 } from './streaming';

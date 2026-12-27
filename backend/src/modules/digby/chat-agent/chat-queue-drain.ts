@@ -16,7 +16,7 @@ import { storedModeToPreset } from '../types';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 import { isRunActive, cancelRun } from '../coding/live-runs';
 import { isChatBusy, isChatRunMachineTriggered, requestChatRunStop, clearChatRunStopRequest } from './chat-busy';
-import { peekOldest, deletePending, readPendingOrigin, consumePendingUploads, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS } from './message-queue.service';
+import { peekOldest, deletePending, readPendingOrigin, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   isContinuationPrompt, recoverContinuationFromPrompt, parseContinuationRound,
@@ -453,7 +453,39 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
     if (queuedUploadIds.length) {
       const { loadAttachment, combineAttachments } = await import('../upload.controller');
       const { mapAttachmentForAgent } = await import('./chat-gate');
-      const loaded = await Promise.all(queuedUploadIds.map(async (id) => ({ id, a: await loadAttachment(id) })));
+      const loaded = await Promise.all(queuedUploadIds.map(async (id) => {
+        let a = await loadAttachment(id);
+        if (!a && typeof prisma.chatFile?.findFirst === 'function') {
+          // Redis staging blob evicted/expired — recover durably from ChatFile
+          // (persisted when the message was enqueued) so queued images/files
+          // are never silently dropped on long queues or retries.
+          const cf = await prisma.chatFile.findFirst({
+            where: { chatId, uploadId: id },
+            select: { filename: true, mimeType: true, data: true },
+          }).catch(() => null);
+          if (cf && cf.data) {
+            const buf = Buffer.from(cf.data);
+            if (buf.length > 0) {
+              const mime = String(cf.mimeType || 'application/octet-stream');
+              const isImage = mime.startsWith('image/');
+              const isPdf = mime === 'application/pdf';
+              const isAudio = mime.startsWith('audio/');
+              const isText = mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml';
+              a = {
+                type: isImage ? 'image' : isPdf ? 'pdf' : isAudio ? 'audio' : 'document',
+                filename: cf.filename,
+                mimeType: mime,
+                ...(isImage || isPdf || isAudio
+                  ? { base64: buf.toString('base64') }
+                  : isText
+                    ? { extractedText: buf.toString('utf8') }
+                    : { base64: buf.toString('base64') }),
+              };
+            }
+          }
+        }
+        return { id, a };
+      }));
       const resolvedPairs = loaded.filter((l): l is { id: string; a: NonNullable<(typeof loaded)[number]['a']> } => l.a !== null);
       const resolved = resolvedPairs.map((l) => l.a);
       const expired = loaded.length - resolved.length;
@@ -569,6 +601,9 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       // CARRIES ride to the run, which consumes them in the same transaction as
       // its transcript row. Never deleted here — see the block below.
       drainedPendingIds: batchRows.map((r) => r.id),
+      // Safe upload cleanup: Redis blobs are only cleared AFTER the drained
+      // user row has durably committed in startDetachedChatRun / runChatAgentTurn.
+      ...(queuedUploadIds.length ? { queuedUploadIdsToConsume: queuedUploadIds } : {}),
     });
     if (!key) {
       // lost the start race — the winner's finally retries this row (and re-asks); close this ask unlabelled so it still pairs.
@@ -580,9 +615,6 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
       if (turnNoopStash) { const tn = await import('../platform/supervisor-turn-noop').catch(() => null); tn?.closeUnstartedTurnNoop(turnNoopStash, chatId, 'lost start race'); }
       return false;
     }
-    // Release the enqueue's TTL pin — the started run owns the resolved
-    // content now; a lingering 24h blob is pure memory pressure (review M2).
-    if (queuedUploadIds.length) await consumePendingUploads(queuedUploadIds);
     const maxDepth = Math.max(0, ...batchOrigins.map((o) => Number(o?.depth ?? 0) || 0));
     if (maxDepth > 0) {
       // Depth propagation through the queued hop (hooks.service ladder). The

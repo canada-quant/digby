@@ -157,7 +157,7 @@ import { clearRunEventMirror, chatRunMirrorTap, guestMirrorId } from './run-even
 import { applyChatRerunTruncation } from './chat-rerun'; // CHAT-2 regenerate / edit-and-resend
 import { guestStreamAttachDisabled } from './stream-drops';
 import { claimChatLiveRun, refreshChatLiveRun, releaseChatLiveRun, takeChatRunStopRequest, LIVE_RUN_HEARTBEAT_MS } from './chat-busy';
-import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows } from './message-queue.service';
+import { enqueueChatMessage, createMessagesConsumingPending, consumeDrainedPendingRows, consumePendingUploads, countPending } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
@@ -821,6 +821,9 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
   type PrePersistedUserMsg = { id: string | null; createdAt: Date | null; sentAt: Date };
   let prePersistedUserMessage: PrePersistedUserMsg | undefined;
   let preloadedChatRowForTurn: any = undefined;
+  const preDrainedPendingIds = Array.isArray(args.drainedPendingIds)
+    ? args.drainedPendingIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+    : [];
   if (
     chatId
     && !machineTriggered
@@ -828,7 +831,6 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
     && !args.escalation
     && !args.continuation
     && !args.rerun
-    && !(Array.isArray(args.drainedPendingIds) && args.drainedPendingIds.length > 0)
     && typeof args.message === 'string'
     && args.message.length > 0
   ) {
@@ -863,14 +865,25 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
       ...(args.attachmentMeta?.length ? { attachments: args.attachmentMeta } : {}),
       ...(authorId ? { authorId } : {}),
     };
-    const preUserRow = await prisma.crossModelMessage.create({
-      data: {
-        chatId,
-        role: 'user',
-        content: sanitizePgText(args.message),
-        metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) : undefined,
-      },
-    }).catch((err: any) => {
+    const preUserRow = await (preDrainedPendingIds.length > 0
+      ? createMessagesConsumingPending({
+          messages: [{
+            chatId,
+            role: 'user',
+            content: args.message,
+            ...(Object.keys(userMetadata).length ? { metadata: userMetadata } : {}),
+          }],
+          pendingIds: preDrainedPendingIds,
+        }).then((rows) => rows[0] ?? null)
+      : prisma.crossModelMessage.create({
+          data: {
+            chatId,
+            role: 'user',
+            content: sanitizePgText(args.message),
+            metadata: Object.keys(userMetadata).length ? sanitizePgJson(userMetadata) : undefined,
+          },
+        })
+    ).catch((err: any) => {
       logger.warn(`chat-agent: atomic pre-persist user message failed (falling back to in-run persist): ${err?.message ?? err}`, { source: 'chat-agent' });
       return null;
     });
@@ -880,6 +893,33 @@ export async function startDetachedChatRun(args: Omit<ChatAgentRunArgs, 'send' |
         createdAt: (preUserRow as any)?.createdAt instanceof Date ? (preUserRow as any).createdAt : null,
         sentAt: prePersistSentAt,
       };
+      // Safe upload cleanup: Redis staging blobs are released ONLY once the
+      // drained user row has durably committed to Postgres.
+      if (args.queuedUploadIdsToConsume?.length) {
+        await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+      }
+      // Buffered Turn-2 handover frame: attaching clients immediately
+      // reconcile (pendingId → messageId) at t=0ms without waiting for a GET.
+      if (preDrainedPendingIds.length > 0 && prePersistedUserMessage.id) {
+        let emittedMeta: Record<string, unknown> | undefined = Object.keys(userMetadata).length ? userMetadata : undefined;
+        if (emittedMeta && Array.isArray((emittedMeta as { attachments?: unknown }).attachments) && (emittedMeta as { attachments: unknown[] }).attachments.length > 0) {
+          try {
+            const { injectChatFileIds } = await import('../chat-files.service');
+            const [enriched] = await injectChatFileIds(chatId, [{ metadata: emittedMeta }]);
+            if (enriched?.metadata && typeof enriched.metadata === 'object') {
+              emittedMeta = enriched.metadata as Record<string, unknown>;
+            }
+          } catch { /* best-effort */ }
+        }
+        liveRun.push('user_message', {
+          id: prePersistedUserMessage.id,
+          pendingId: preDrainedPendingIds[0] ?? null,
+          role: 'user',
+          content: sanitizePgText(args.message),
+          createdAt: (prePersistedUserMessage.createdAt ?? prePersistSentAt).toISOString(),
+          ...(emittedMeta ? { metadata: emittedMeta } : {}),
+        });
+      }
     }
   }
   notifyChatRoomActivity(chatId, 'run_started');
@@ -1990,6 +2030,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       // owner content, so the consume is its own committed step: losing the
       // harness round is recoverable (the card settles), re-running it is not.
       await consumeDrainedPendingRows(args.drainedPendingIds).catch(() => {});
+      if (args.queuedUploadIdsToConsume?.length) {
+        await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+      }
       await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
     } else {
     // Fleet origin marking rides metadata.origin (machine wakes / agent turns
@@ -2093,6 +2136,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
         })
     ).catch((err: any) => { logger.warn(`chat-agent: user-message persist failed: ${err.message}`, { source: 'chat-agent' }); return null; });
     userRowPersisted = !!userRow;
+    if (userRowPersisted && args.queuedUploadIdsToConsume?.length) {
+      await consumePendingUploads(args.queuedUploadIdsToConsume).catch(() => {});
+    }
     if (typeof (userRow as any)?.id === 'string') intentAnchorRowId = String((userRow as any).id);
     if (args.userTurnAt) userTurnAt = userRow?.createdAt ?? args.userTurnAt;
     await prisma.crossModelChat.update({ where: { id: chatId }, data: { updatedAt: new Date() } }).catch(() => {});
@@ -8914,7 +8960,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       new Promise<void>(resolve => { const t = setTimeout(resolve, GUEST_TITLE_COMPLETE_WAIT_MS); t.unref?.(); }),
     ]).catch(() => {});
   }
+  const queuedCount = chatId ? await countPending(chatId).catch(() => 0) : 0;
   send('complete', {
+    queuedCount,
     ...(liveChips.length ? { chips: liveChips } : {}),
     // Depth UX (2026-09-26, audit sse-ui-restore-14): the SAME plan the row
     // persists under metadata.depth — the client's buildPlainMeta reads it so

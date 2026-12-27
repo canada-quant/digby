@@ -137,6 +137,10 @@ const mockPrisma: any = {
     updateMany: jest.fn(async () => ({ count: 1 })),
     findUnique: jest.fn(async () => ({ title: 'A proper existing title' })),
   },
+  chatFile: {
+    findFirst: jest.fn(async () => null),
+    findMany: jest.fn(async () => []),
+  },
   // MERGE-1 cutover kill-window fix (2026-11-05): createMessagesConsumingPending
 // writes the transcript row and consumes the queued row in ONE transaction.
 // REAL all-or-nothing semantics: writes are buffered and applied only when the
@@ -266,9 +270,9 @@ import {
   enqueueChatMessage, peekOldest, deletePending, countPending, countPendingUser, readPendingOrigin, MAX_QUEUE_DEPTH,
   SUPERSEDED_STEER_NOTE_PREFIX, oldestPendingHead, COALESCED_FOLLOW_UP_PREFIX, QUEUE_COALESCE_MAX_CHARS,
 } from './message-queue.service';
-import { drainChatQueue, nudgeQueueDrainSoon } from './chat-agent.service';
+import { drainChatQueue, nudgeQueueDrainSoon, startDetachedChatRun } from './chat-agent.service';
 import { runCodingAgent } from '../coding/agent';
-import { isRunActive, startLiveRun, endLiveRun } from '../coding/live-runs';
+import { isRunActive, startLiveRun, endLiveRun, subscribeRun } from '../coding/live-runs';
 
 const mockRunCodingAgent = runCodingAgent as jest.Mock;
 
@@ -917,5 +921,123 @@ describe('report-up ack-only drain (REPORT_UP_ACK_ONLY_DRAIN=1)', () => {
     expect(m).toContain('a status-only report from a project supervisor needs no answer — do not narrate it');
     await waitFor(() => !isRunActive(`chat:${FS}`));
     expect(ackMetrics()).toHaveLength(0);
+  });
+});
+
+describe('Unified queue handover, user-source position, ChatFile fallback & SSE frames', () => {
+  it('enqueueChatMessage computes 1-based user-source position ignoring machine/agent rows', async () => {
+    const CID = 'chat-user-pos';
+    await enqueueChatMessage({ chatId: CID, userId: 'u1', content: 'agent 1', source: 'agent' });
+    await enqueueChatMessage({ chatId: CID, userId: 'u1', content: 'agent 2', source: 'agent' });
+    const u1 = await enqueueChatMessage({ chatId: CID, userId: 'u1', content: 'human 1', source: 'user' });
+    const u2 = await enqueueChatMessage({ chatId: CID, userId: 'u1', content: 'human 2', source: 'user' });
+    expect(u1.position).toBe(1);
+    expect(u2.position).toBe(2);
+  });
+
+  it('drainChatQueue pre-persists atomically at Turn 2 start, buffers user_message SSE frame, and emits queuedCount on Turn 1 complete', async () => {
+    const CID = 'chat-turn2-handover';
+    // Hold Turn 1 so we can enqueue Turn 2 behind it and observe Turn 1 complete.queuedCount
+    let releaseTurn1!: () => void;
+    const gate1 = new Promise<void>((r) => { releaseTurn1 = r; });
+    let releaseTurn2!: () => void;
+    const gate2 = new Promise<void>((r) => { releaseTurn2 = r; });
+    mockRunCodingAgent
+      .mockImplementationOnce(async () => { await gate1; return { finalText: 'Turn 1 answer.' }; })
+      .mockImplementationOnce(async () => { await gate2; return { finalText: 'Turn 2 answer.' }; });
+
+    const key1 = await startDetachedChatRun({
+      userId: 'u1', chatId: CID, sessionId: null, message: 'First question', mode: 'single_thinking',
+    });
+    expect(key1).toBe(`chat:${CID}`);
+    const turn1Events: Array<{ type: string; data: any }> = [];
+    const unsub1 = subscribeRun(key1!, (e) => turn1Events.push({ type: e.type, data: e.data }));
+
+    const queued = await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'Second queued question', mode: 'single_thinking', source: 'user',
+    });
+    expect(queued.position).toBe(1);
+
+    // Let Turn 1 complete — its complete frame must report queuedCount: 1
+    releaseTurn1();
+    await waitFor(() => turn1Events.some((e) => e.type === 'complete'));
+    unsub1?.();
+    const complete1 = turn1Events.find((e) => e.type === 'complete');
+    expect(complete1?.data?.queuedCount).toBe(1);
+
+    // Wait for Turn 2 to drain and start (while Turn 2 is still gated!)
+    await waitFor(() => mockRunCodingAgent.mock.calls.length >= 2);
+    // By t=0ms of Turn 2, the pending row is ALREADY consumed and user row persisted!
+    expect(await countPending(CID)).toBe(0);
+    // Attaching to Turn 2 replays the buffered user_message handover frame immediately!
+    const turn2Events: Array<{ type: string; data: any }> = [];
+    const unsub2 = subscribeRun(`chat:${CID}`, (e) => turn2Events.push({ type: e.type, data: e.data }));
+    const um = turn2Events.find((e) => e.type === 'user_message');
+    expect(um).toBeDefined();
+    expect(um?.data).toMatchObject({
+      pendingId: queued.id,
+      role: 'user',
+      content: 'Second queued question',
+    });
+    expect(typeof um?.data?.id).toBe('string');
+
+    releaseTurn2();
+    await waitFor(() => !isRunActive(`chat:${CID}`));
+    unsub2?.();
+  });
+
+  it('drainChatQueue falls back to durable ChatFile when Redis loadAttachment returns null (never silently drops queued images)', async () => {
+    const CID = 'chat-cf-fallback';
+    const prevMoonshotKey = process.env.MOONSHOT_API_KEY;
+    process.env.MOONSHOT_API_KEY = 'test-vision-key';
+    try {
+      mockLoadAttachment.mockResolvedValueOnce(null);
+      mockPrisma.chatFile.findFirst.mockResolvedValueOnce({
+        filename: 'sample-photo.jpg',
+        mimeType: 'image/jpeg',
+        data: Buffer.from('jpeg-binary-bytes'),
+      });
+      await enqueueChatMessage({
+        chatId: CID, userId: 'u1', content: 'analyze photo', mode: 'single_thinking', source: 'user', uploadIds: ['up-cf-1'],
+      });
+      await expect(drainChatQueue(CID, 'u1')).resolves.toBe(true);
+      await waitFor(() => mockRunCodingAgent.mock.calls.some((c) => String(c[0]?.userMessage).includes('analyze photo')));
+      const callArg = mockRunCodingAgent.mock.calls.find((c) => String(c[0]?.userMessage).includes('analyze photo'))?.[0];
+      expect(String(callArg?.userMessage)).not.toContain('expired before this queued message ran');
+      expect(callArg?.userImages).toEqual([
+        { mediaType: 'image/jpeg', data: Buffer.from('jpeg-binary-bytes').toString('base64'), name: 'sample-photo.jpg' },
+      ]);
+      await waitFor(() => !isRunActive(`chat:${CID}`));
+      // Redis blob cleanup runs after durable commit
+      expect(mockRedis.del).toHaveBeenCalledWith('cm:upload:up-cf-1');
+    } finally {
+      if (prevMoonshotKey === undefined) delete process.env.MOONSHOT_API_KEY;
+      else process.env.MOONSHOT_API_KEY = prevMoonshotKey;
+    }
+  });
+
+  it('safe upload cleanup: does NOT delete Redis upload blobs if atomic persist fails', async () => {
+    const CID = 'chat-upload-safe';
+    mockLoadAttachment.mockResolvedValue({
+      type: 'document',
+      filename: 'spec.txt',
+      extractedText: 'SPEC-BODY',
+    });
+    await enqueueChatMessage({
+      chatId: CID, userId: 'u1', content: 'keep blob on failure', mode: 'single_thinking', source: 'user', uploadIds: ['up-keep-1'],
+    });
+    const origTxImpl = mockPrisma.$transaction.getMockImplementation();
+    mockPrisma.$transaction.mockRejectedValue(new Error('db write failed'));
+    mockRedis.del.mockClear();
+    try {
+      await expect(drainChatQueue(CID, 'u1')).resolves.toBe(true);
+      await waitFor(() => !isRunActive(`chat:${CID}`));
+      // Pending row survived AND Redis upload blob was NOT prematurely deleted
+      expect(await countPending(CID)).toBe(1);
+      expect(mockRedis.del).not.toHaveBeenCalledWith('cm:upload:up-keep-1');
+    } finally {
+      mockPrisma.$transaction.mockImplementation(origTxImpl);
+      mockLoadAttachment.mockReset().mockResolvedValue(null);
+    }
   });
 });

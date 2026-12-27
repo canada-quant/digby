@@ -49,6 +49,15 @@ import prisma from '../../../config/database';
  *  staying far inside the drain's tolerance for "the same instant". */
 export const ORDER_EPSILON_MS = 10;
 
+/** Resolved attachment metadata on a queued user message. */
+export interface QueuedAttachmentMeta {
+  type: string;
+  filename: string;
+  mimeType: string;
+  uploadId: string;
+  fileId: string;
+}
+
 /** One queued row as the control surface exposes it. */
 export interface QueuedUserMessage {
   /** Raw pending_chat_messages id (the control endpoints take this). */
@@ -59,6 +68,8 @@ export interface QueuedUserMessage {
   createdAt: string;
   /** Staged attachment count — the UI shows a paperclip instead of the blobs. */
   attachmentCount: number;
+  /** Resolved durable ChatFile attachments (inline previews / chips). */
+  attachments?: QueuedAttachmentMeta[];
 }
 
 /** Why a control action was refused (mapped to HTTP by the controller). */
@@ -109,17 +120,55 @@ export async function listUserQueue(chatId: string, userId: string): Promise<Que
     select: { id: true, content: true, createdAt: true, uploadIds: true },
   });
   const byId = new Map((rows ?? []).map((r) => [r.id, r]));
+  const allUploadIds = new Set<string>();
+  for (const full of rows ?? []) {
+    if (Array.isArray(full.uploadIds)) {
+      for (const uid of full.uploadIds) {
+        if (typeof uid === 'string' && uid.length > 0) allUploadIds.add(uid);
+      }
+    }
+  }
+  const fileByUploadId = new Map<string, { id: string; uploadId: string | null; filename: string; mimeType: string }>();
+  if (allUploadIds.size > 0 && typeof prisma.chatFile?.findMany === 'function') {
+    try {
+      const files = (await prisma.chatFile.findMany({
+        where: { chatId, uploadId: { in: [...allUploadIds] } },
+        select: { id: true, uploadId: true, filename: true, mimeType: true },
+      })) ?? [];
+      for (const f of files) {
+        if (typeof f.uploadId === 'string' && f.uploadId) fileByUploadId.set(f.uploadId, f);
+      }
+    } catch { /* best-effort */ }
+  }
   const out: QueuedUserMessage[] = [];
   order.forEach((r, i) => {
     if (!mine.has(r.id)) return;
     const full = byId.get(r.id);
     if (!full) return;
+    const rowUploadIds = Array.isArray(full.uploadIds)
+      ? (full.uploadIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
+      : [];
+    const attachments: QueuedAttachmentMeta[] = rowUploadIds
+      .map((uid) => {
+        const f = fileByUploadId.get(uid);
+        if (!f) return null;
+        const mimeType = String(f.mimeType || 'application/octet-stream');
+        return {
+          type: mimeType.startsWith('image/') ? 'image' : 'file',
+          filename: f.filename,
+          mimeType,
+          uploadId: uid,
+          fileId: f.id,
+        };
+      })
+      .filter((x): x is QueuedAttachmentMeta => x !== null);
     out.push({
       id: full.id,
       position: i + 1, // position in the CHAT's user queue — the truth
       content: full.content,
       createdAt: full.createdAt.toISOString(),
       attachmentCount: attachmentCountOf(full.uploadIds),
+      ...(attachments.length ? { attachments } : {}),
     });
   });
   return out;

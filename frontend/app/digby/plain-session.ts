@@ -179,12 +179,21 @@ export function mapPlainMessages(full: any): CodingMessage[] {
  * the pending entry and dropPrevAbsent releases it).
  */
 export function mapPlainPendingMessages(full: any): CodingMessage[] {
-  return (full?.pendingMessages || []).map((m: any) => ({
-    id: m.id as string,
-    role: 'user' as const,
-    content: m.content || '',
-    createdAt: m.timestamp ?? m.createdAt,
-  }));
+  return (full?.pendingMessages || []).map((m: any) => {
+    const base = (m.metadata && typeof m.metadata === 'object' ? m.metadata : undefined) as PlainMessageMeta | undefined;
+    const stamped = !!(base && typeof base.authorId === 'string' && base.authorId);
+    const resolvedName = stamped ? full?.messageAuthors?.[base!.authorId!] : undefined;
+    const plainMeta = stamped
+      ? { ...base!, ...(typeof resolvedName === 'string' && resolvedName ? { authorName: resolvedName } : {}) }
+      : base;
+    return {
+      id: m.id as string,
+      role: 'user' as const,
+      content: m.content || '',
+      ...(plainMeta ? { plainMeta } : {}),
+      createdAt: m.timestamp ?? m.createdAt,
+    };
+  });
 }
 
 /**
