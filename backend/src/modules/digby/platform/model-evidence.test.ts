@@ -3,7 +3,7 @@ jest.mock('../../../utils/logger', () => ({ __esModule: true, default: { info: j
 import {
   laneOfTtftRow, mergeEvidence, prodLatencyFromRows, evidenceFrom, laneToolRates, modelEvidenceV2Disabled, toolAwareMs,
   PROD_LATENCY_MIN_N, PROD_LATENCY_MIN_N_V2, BENCH_LANE_MIN_N, DEFAULT_LANE_TOOL_RATE, LANE_TOOL_RATE_MIN_N, PROD_EVIDENCE_SQL_V2, TOOL_EXEC_MS,
-  BENCH_KIND_MIN_N, KIND_PRIOR_N, modelEvidenceKindDisabled, shrinkKindQuality,
+  BENCH_KIND_MIN_N, KIND_PRIOR_N, BENCH_SCORECARD_MAX_AGE_MS, isBenchEntryFresh, modelEvidenceKindDisabled, shrinkKindQuality,
   type BenchScorecard,
 } from './model-evidence';
 
@@ -122,7 +122,7 @@ describe('model evidence — kind buckets (task-aware pick)', () => {
   const kb = (quality: number, qualityN: number, extra: Record<string, unknown> = {}) => ({ n: qualityN, ttftP50Ms: 1_000, ttftP90Ms: 2_000, failRate: 0.5, quality, qualityN, ...extra });
   const kbench: BenchScorecard = { models: {
     // lane 4.2 (n 10) / all 4.0; a deep writing bucket at 5.0, a thin code bucket at 1.0
-    a: { lanes: bench.models.a.lanes, kinds: { writing: kb(5.0, 24, { fieldSize: 3, runId: 'r1', at: 'x' }), code: kb(1.0, BENCH_KIND_MIN_N - 1) } },
+    a: { lanes: bench.models.a.lanes, kinds: { writing: kb(5.0, 24, { fieldSize: 3, runId: 'r1', at: new Date().toISOString() }), code: kb(1.0, BENCH_KIND_MIN_N - 1) } },
     // a model the bench measured ONLY by kind (no lanes) — prod latency carries it
     k: { kinds: { writing: kb(4.5, 12) } },
   } };
@@ -175,5 +175,49 @@ describe('model evidence — kind buckets (task-aware pick)', () => {
     } finally {
       delete process.env.MODEL_EVIDENCE_KIND_DISABLED;
     }
+  });
+});
+
+describe('scorecard freshness TTL (30 days)', () => {
+  const NOW = Date.parse('2026-12-26T00:00:00Z');
+  const FRESH_AT = '2026-12-10T00:00:00Z';  // 16 days old
+  const STALE_AT = '2026-10-20T00:00:00Z';  // 67 days old (> 30d)
+
+  it('isBenchEntryFresh: omitted at = fresh, <= 30d = fresh, > 30d or malformed = stale', () => {
+    expect(BENCH_SCORECARD_MAX_AGE_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(isBenchEntryFresh(undefined, NOW)).toBe(true);
+    expect(isBenchEntryFresh('', NOW)).toBe(true);
+    expect(isBenchEntryFresh(FRESH_AT, NOW)).toBe(true);
+    expect(isBenchEntryFresh(STALE_AT, NOW)).toBe(false);
+    expect(isBenchEntryFresh('not-a-timestamp', NOW)).toBe(false);
+  });
+
+  it('mergeEvidence drops stale (>30d) bench quality to null while keeping live prod latency', () => {
+    const staleBench: BenchScorecard = {
+      models: {
+        'deepseek-flash': {
+          lanes: {
+            standard: { n: 20, ttftP50Ms: 12_000, ttftP90Ms: 22_000, failRate: 0, quality: 4.4, qualityN: 20, at: STALE_AT },
+          },
+          kinds: {
+            writing: { n: 12, ttftP50Ms: 12_000, ttftP90Ms: 22_000, failRate: 0, quality: 4.6, qualityN: 12, at: STALE_AT },
+          },
+        },
+        'fresh-model': {
+          lanes: {
+            standard: { n: 20, ttftP50Ms: 11_000, ttftP90Ms: 20_000, failRate: 0, quality: 4.5, qualityN: 20, at: FRESH_AT },
+          },
+        },
+      },
+    };
+    const prod = prodLatencyFromRows([
+      { model: 'deepseek-flash', lane: 'standard', preset: null, n: 25, p50: 9_000, p90: 18_000, no_answer: 0 },
+    ]);
+    const expired = mergeEvidence('deepseek-flash', 'standard', staleBench, prod, { v2: true, kind: 'writing', nowMs: NOW });
+    expect(expired).toMatchObject({ quality: null, qualityN: 0, ttftP50Ms: 9_000, ttftP90Ms: 18_000 });
+    expect(expired?.source).toContain('stale quality');
+
+    const fresh = mergeEvidence('fresh-model', 'standard', staleBench, prod, { v2: true, nowMs: NOW });
+    expect(fresh).toMatchObject({ quality: 4.5, qualityN: 20, ttftP50Ms: 11_000 });
   });
 });

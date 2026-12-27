@@ -41,6 +41,7 @@ const read = (rel: string): string => readFileSync(join(FRONTEND_ROOT, rel), 'ut
 
 const GLOBALS = read('app/globals.css');
 const VIEW = read('app/digby/components/CodeSessionView.tsx');
+const QA_CARD = read('app/digby/components/ClarifyingQaCard.tsx');
 const SUPERVISOR = read('app/digby/management/SupervisorChatTab.tsx');
 
 describe('7d9a8383 — the chat scrollbar is layout-neutral (no flicker)', () => {
@@ -74,13 +75,14 @@ describe('7d9a8383 — the chat scrollbar is layout-neutral (no flicker)', () =>
   });
 
   it('the ask_user question card reserves the gutter (streamed markdown under a cap)', () => {
-    expect(VIEW).toContain('max-h-[45vh] overflow-y-auto scrollbar-stable px-4 pb-1');
+    expect(QA_CARD).toContain('max-h-[45vh] overflow-y-auto scrollbar-stable px-4 pb-1');
+    expect(QA_CARD).toContain('max-h-[45vh] divide-y divide-line/60 overflow-y-auto scrollbar-stable px-4 py-2');
   });
 
   it('the utility is a real gutter, not overridden back to auto', () => {
     // A `scrollbar-gutter: auto` or a Tailwind scrollbar-gutter-auto utility
     // would neuter the reservation without touching the class names above.
-    for (const source of [GLOBALS, VIEW, SUPERVISOR]) {
+    for (const source of [GLOBALS, VIEW, SUPERVISOR, QA_CARD]) {
       expect(source).not.toContain('scrollbar-gutter: auto');
       expect(source).not.toContain('scrollbar-gutter-auto');
     }

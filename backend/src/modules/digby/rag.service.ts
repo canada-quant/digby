@@ -40,6 +40,13 @@ import {
 } from './memory/doc-outline.service';
 import { filterCrossProjectEnabledIds } from './memory/memory-access';
 import { assertSovereignUrlAllowed, sovereignStrictMode, sovereignStrictRefusalMessage } from './platform/sovereign-strict';
+import {
+  clearEmbedCacheL1,
+  embedWithSharedCache,
+  type EmbedCacheHit,
+} from './memory/embed-cache-store';
+
+export type { EmbedCacheHit };
 
 // SOTA calibrated cross-project RAG relevance gates (No-Answer Gate + Score-Cliff Autocut):
 // Prevent unrelated plain/cross-project KB chunks from leaking into chats when
@@ -1115,67 +1122,58 @@ const maxGlobalSlots = (topK: number): number => Math.max(1, Math.floor(topK * 0
  * Keyed on the resolved embed spec + normalized query so seat switches never
  * mix vector spaces. Failures are never cached.
  */
-const QUERY_EMBED_COALESCE_TTL_MS = 30_000;
-const QUERY_EMBED_COALESCE_MAX = 256;
-const queryEmbedCoalesceCache = new Map<string, { at: number; vec: number[] }>();
-const queryEmbedInFlight = new Map<string, Promise<number[] | null>>();
-
 export function __clearQueryEmbedCoalesceCacheForTests(): void {
-  queryEmbedCoalesceCache.clear();
-  queryEmbedInFlight.clear();
+  clearEmbedCacheL1();
+}
+
+export async function embedQueryWithCacheInfo(
+  query: string,
+  provider: EmbeddingProvider = 'dashscope',
+  opts?: {
+    timeoutMs?: number;
+    attemptTimeoutMs?: number;
+    bucket?: EmbedBucket;
+    ghostMode?: boolean;
+    skipFetchOnMiss?: boolean;
+  },
+): Promise<{ vec: number[] | null; cached: EmbedCacheHit }> {
+  const normalized = String(query ?? '').trim();
+  if (!normalized) return { vec: null, cached: 'miss' };
+  const spec = await authoritativeEmbedTargetSpec().catch(() => `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`);
+  const specKey = `${provider}\u0000${spec}`;
+  return embedWithSharedCache(
+    specKey,
+    normalized,
+    async (cleanedQuery) => {
+      const [vec] = await embedTexts([cleanedQuery], provider, {
+        bucket: 'query',
+        ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+        ...(opts?.attemptTimeoutMs !== undefined ? { attemptTimeoutMs: opts.attemptTimeoutMs } : {}),
+        ...(opts?.bucket !== undefined ? { bucket: opts.bucket } : {}),
+      });
+      return Array.isArray(vec) && vec.length > 0 ? vec : null;
+    },
+    {
+      ghostMode: opts?.ghostMode === true,
+      skipFetchOnMiss: opts?.skipFetchOnMiss === true,
+    },
+  );
 }
 
 export async function embedQueryCoalesced(
   query: string,
   provider: EmbeddingProvider = 'dashscope',
-  opts?: { timeoutMs?: number; attemptTimeoutMs?: number; bucket?: EmbedBucket },
+  opts?: { timeoutMs?: number; attemptTimeoutMs?: number; bucket?: EmbedBucket; ghostMode?: boolean },
 ): Promise<number[] | null> {
-  const normalized = String(query ?? '').trim();
-  if (!normalized) return null;
-  const spec = await authoritativeEmbedTargetSpec().catch(() => `dashscope:${DASHSCOPE_EMBEDDING_MODEL}`);
-  const key = `${provider}\u0000${spec}\u0000${normalized.toLowerCase().replace(/\s+/g, ' ')}`;
-  const now = Date.now();
-  const cached = queryEmbedCoalesceCache.get(key);
-  if (cached) {
-    if (now - cached.at < QUERY_EMBED_COALESCE_TTL_MS) {
-      queryEmbedCoalesceCache.delete(key);
-      queryEmbedCoalesceCache.set(key, cached);
-      return cached.vec.slice();
-    }
-    queryEmbedCoalesceCache.delete(key);
-  }
-  const active = queryEmbedInFlight.get(key);
-  if (active) {
-    const vec = await active;
-    return vec ? vec.slice() : null;
-  }
-  const p = (async (): Promise<number[] | null> => {
-    const [vec] = await embedTexts([normalized], provider, { bucket: 'query', ...opts });
-    if (Array.isArray(vec) && vec.length > 0) {
-      if (queryEmbedCoalesceCache.has(key)) queryEmbedCoalesceCache.delete(key);
-      queryEmbedCoalesceCache.set(key, { at: Date.now(), vec: vec.slice() });
-      while (queryEmbedCoalesceCache.size > QUERY_EMBED_COALESCE_MAX) {
-        const oldest = queryEmbedCoalesceCache.keys().next().value;
-        if (oldest === undefined) break;
-        queryEmbedCoalesceCache.delete(oldest);
-      }
-      return vec;
-    }
-    return null;
-  })();
-  queryEmbedInFlight.set(key, p);
-  try {
-    const vec = await p;
-    return vec ? vec.slice() : null;
-  } finally {
-    if (queryEmbedInFlight.get(key) === p) queryEmbedInFlight.delete(key);
-  }
+  const res = await embedQueryWithCacheInfo(query, provider, opts);
+  return res.vec;
 }
 
 async function embedQueryVectorOrNull(
   query: string,
   embeddingProvider: EmbeddingProvider,
   caller: string,
+  opts?: { ghostMode?: boolean },
 ): Promise<string | null> {
   // Fast-path for embedding-free self-hosted installs: skip doomed embed calls
   // cleanly with zero warning noise and let Postgres GIN FTS serve retrieval.
@@ -1183,7 +1181,10 @@ async function embedQueryVectorOrNull(
     return null;
   }
   try {
-    const queryEmbedding = await embedQueryCoalesced(query, embeddingProvider, { bucket: 'query' });
+    const queryEmbedding = await embedQueryCoalesced(query, embeddingProvider, {
+      bucket: 'query',
+      ghostMode: opts?.ghostMode === true,
+    });
     if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
       logExternal(`${caller}: query embedding returned empty vector — degrading to keyword-only FTS retrieval`);
       return null;
@@ -1201,7 +1202,8 @@ export async function retrieveChunks(
   topK: number = 5,
   embeddingProvider: EmbeddingProvider = 'dashscope',
   ancestorProjectIds: string[] = [],
-  userId?: string
+  userId?: string,
+  opts?: { ghostMode?: boolean },
 ): Promise<RetrievedChunk[]> {
   try {
     query = boundRagQuery(query);
@@ -1214,7 +1216,7 @@ export async function retrieveChunks(
     const scoped = scopeIds.length > 1;
 
     // Step 1: Embed the query using the specified provider (graceful FTS-only fallback on outage)
-    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveChunks');
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveChunks', opts);
 
     // Step 2: Semantic search (pgvector cosine) — skipped when query embedding unavailable
     const semanticResults: any[] = !vectorStr
@@ -1595,6 +1597,7 @@ export async function retrieveGlobalChunks(
   userId: string,
   topK: number = 5,
   embeddingProvider: EmbeddingProvider = 'dashscope',
+  opts?: { ghostMode?: boolean },
 ): Promise<RetrievedChunk[]> {
   try {
     query = boundRagQuery(query);
@@ -1610,7 +1613,7 @@ export async function retrieveGlobalChunks(
     if (ownedIds.length === 0) return [];
     const nameById = new Map(owned.map(p => [p.id, p.name]));
 
-    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveGlobalChunks');
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveGlobalChunks', opts);
 
     const semanticResults: any[] = !vectorStr
       ? []
@@ -1711,13 +1714,14 @@ export async function retrieveDocumentChunks(
   ownerId: string,
   topK: number = 5,
   embeddingProvider: EmbeddingProvider = 'dashscope',
+  opts?: { ghostMode?: boolean },
 ): Promise<RetrievedChunk[]> {
   const ids = [...new Set(documentIds.filter((id) => typeof id === 'string' && id))];
   if (ids.length === 0 || !ownerId) return [];
   try {
     query = boundRagQuery(query);
     if (!query) return [];
-    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveDocumentChunks');
+    const vectorStr = await embedQueryVectorOrNull(query, embeddingProvider, 'retrieveDocumentChunks', opts);
 
     const semanticResults: any[] = !vectorStr
       ? []

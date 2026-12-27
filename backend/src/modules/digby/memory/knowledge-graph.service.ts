@@ -892,6 +892,7 @@ export async function recallGraphContextForTurn(params: {
   query: string;
   projectIds?: string[];
   sharedRestricted?: boolean;
+  allowOtherProjects?: boolean;
   timeoutMs?: number;
 }): Promise<string> {
   if (!params.userId || params.sharedRestricted) return '';
@@ -909,7 +910,7 @@ export async function recallGraphContextForTurn(params: {
         includeHistory: false,
         hops: 1,
         limit: 8,
-        allowOtherProjects: false,
+        allowOtherProjects: params.allowOtherProjects === true,
       }),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), timeoutMs);

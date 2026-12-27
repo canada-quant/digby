@@ -80,7 +80,8 @@
  * Pure apart from the env reads — the chat-agent run-start path loads it under
  * thin mocks.
  */
-import { CONTINUATION_LINE, continuationItemsUserClean, type RunEndVerdict } from './turn-continuation';
+import { CONTINUATION_LINE, continuationItemsUserClean, localizedContinuationLine, type RunEndVerdict } from './turn-continuation';
+import type { UiLocale } from '../ui-locale';
 import type { AnswerFirstObserver, FollowThrough } from './owner-answer-first';
 import type { ToolWaitLimit } from '../coding/tool-wait-bound';
 import { lateLookupsBriefLine } from './late-lookups';
@@ -159,6 +160,11 @@ export const FOREGROUND_BUDGET_RAN_LANE_DISABLED_ENV = 'FOREGROUND_BUDGET_RAN_LA
 
 /** The one line a quick take closes with once its research run is armed. Never a question. */
 export const RESEARCH_HANDOFF_LINE = "I'm digging deeper into this in the background and will post the full findings here once they're ready. Feel free to keep chatting in the meantime.";
+export const RESEARCH_HANDOFF_LINE_FR = "Je fais une recherche plus approfondie en arrière-plan et je publierai les résultats complets ici dès qu’ils seront prêts. Vous pouvez continuer à discuter entre-temps.";
+
+export function localizedResearchHandoffLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? RESEARCH_HANDOFF_LINE_FR : RESEARCH_HANDOFF_LINE;
+}
 
 const on = (v: unknown): boolean => {
   const s = String(v ?? '').trim().toLowerCase();
@@ -662,9 +668,13 @@ export function chatBudgetRoundVerdict(input: { followThrough: FollowThrough; ba
  * they carry a raw UUID / hex id / numeric run id / internal tool name, the line falls back to the generic
  * clean line; the full raw items still ride the background brief (chatBudgetContinuationNote) and the stash.
  */
-export function chatBudgetContinuationLine(items: string | null | undefined): string {
+export function chatBudgetContinuationLine(items: string | null | undefined, locale?: UiLocale | null): string {
   const i = String(items ?? '').replace(/\s+/g, ' ').trim().replace(/[.;,\s]+$/, '');
-  return i && continuationItemsUserClean(i) ? `Still working on this in the background — ${i}. I will post the result here.` : CONTINUATION_LINE;
+  if (!i || !continuationItemsUserClean(i)) return localizedContinuationLine(locale);
+  if (locale === 'fr-CA') {
+    return `Je continue de travailler dessus en arrière-plan — ${i}. Je publierai le résultat ici.`;
+  }
+  return `Still working on this in the background — ${i}. I will post the result here.`;
 }
 
 /** The note appended to a time-limit follow-through round's prompt (what is done, what remains, the user's newest words govern). */

@@ -93,7 +93,13 @@ const PLAYBOOK: Record<string, HostPlay> = {
     guidance: 'Instagram is login-walled for plain scraping — use browser_task (the cloud browser).',
   },
   'facebook.com': {
-    guidance: 'Facebook pages are login-walled for plain scraping — use browser_task (the cloud browser).',
+    guidance: 'Facebook pages are login-walled for plain scraping — say the site requires a login and offer an interactive browser_task session (in-app sidebar browser on macOS Digby.app via target:"in_app", hosted browser on web/mobile, or a paired computer) where the user signs in and resumes.',
+  },
+  'linkedin.com': {
+    guidance: 'LinkedIn is login-walled for plain scraping — say the site requires a login and offer an interactive browser_task session (in-app sidebar browser on macOS Digby.app via target:"in_app", hosted browser on web/mobile, or a paired computer) where the user signs in and resumes.',
+  },
+  'lnkd.in': {
+    guidance: 'LinkedIn is login-walled for plain scraping — say the site requires a login and offer an interactive browser_task session (in-app sidebar browser on macOS Digby.app via target:"in_app", hosted browser on web/mobile, or a paired computer) where the user signs in and resumes.',
   },
   'tiktok.com': {
     guidance: 'TikTok is a JS-heavy app shell that plain scraping cannot render — use browser_task (the cloud browser).',
@@ -146,10 +152,23 @@ function hostOf(url: string): string {
   try { return new URL(url).hostname.toLowerCase(); } catch { return ''; }
 }
 
-/** The playbook entry for a URL's host, or null. */
+/**
+ * The playbook entry for a URL's host (exact host first, then parent domain
+ * suffixes so regional/mobile subdomains such as `ca.linkedin.com`,
+ * `m.facebook.com`, `mobile.x.com`, `m.tiktok.com`, and `old.reddit.com`
+ * inherit their site playbook without matching unrelated domains), or null.
+ */
 export function playbookFor(url: string): HostPlay | null {
-  const h = hostOf(url);
-  return (h && PLAYBOOK[h]) || null;
+  let h = hostOf(url);
+  if (!h) return null;
+  if (PLAYBOOK[h]) return PLAYBOOK[h];
+  while (true) {
+    const dot = h.indexOf('.');
+    if (dot <= 0) return null;
+    h = h.slice(dot + 1);
+    if (!h.includes('.')) return null;
+    if (PLAYBOOK[h]) return PLAYBOOK[h];
+  }
 }
 
 /** The guidance text for a URL's host, or null. */

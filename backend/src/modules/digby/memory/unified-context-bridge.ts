@@ -82,12 +82,13 @@ export function isMetaChatterCodingNote(text: string): boolean {
  */
 export async function loadCodingUserPreferencesForChat(
   userId: string,
-  opts?: { query?: string; isolated?: boolean },
+  opts?: { query?: string; isolated?: boolean; allowPersonal?: boolean },
 ): Promise<string> {
   if (!userId) return '';
   // Pure scope-based isolation (zero keyword/regex triggers): live plain / User Space /
-  // projectless chats keep Tier-0 clean; models pull coding preferences via search_memory.
-  if (opts?.isolated && opts.query && opts.query.trim()) {
+  // projectless chats keep Tier-0 clean unless the caller explicitly opts in for personal
+  // unified workflow preferences (`allowPersonal: true`, gated off on restricted/shared turns).
+  if (opts?.isolated && !opts?.allowPersonal && opts.query && opts.query.trim()) {
     return '';
   }
 
@@ -158,6 +159,7 @@ export async function buildUnifiedChatBridgeBlock(opts: {
   projectChainIds?: string[];
   projectMemoryIsolated?: boolean;
   sharedRestricted?: boolean;
+  allowPersonalCodingPrefs?: boolean;
   query?: string;
 }): Promise<string> {
   if (opts.sharedRestricted) return '';
@@ -172,6 +174,7 @@ export async function buildUnifiedChatBridgeBlock(opts: {
       ? loadCodingUserPreferencesForChat(opts.userId, {
           query: opts.query,
           isolated: opts.projectMemoryIsolated || !effectiveProjectId,
+          allowPersonal: opts.allowPersonalCodingPrefs === true,
         })
       : Promise.resolve(''),
     effectiveProjectId ? loadCodingProjectContextForChat(effectiveProjectId) : Promise.resolve(''),

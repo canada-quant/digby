@@ -58,9 +58,12 @@ describe('User Space P3 [page.tsx] — THE ROUTING RULE: the satellite decides t
     expect(builders.length).toBe(3);
   });
 
-  it('the satellite-at-birth creation marks its optimistic row hasWorkspaceState', () => {
+  it('startNewChatInProject opens the unified project-scoped composer without eager codingApi.createSession', () => {
     const snip = region(PAGE, 'const startNewChatInProject', 'const handleMoveToProject');
-    expect(snip).toContain("mode: 'code', projectId: project.id, hasWorkspaceState: true,");
+    expect(snip).not.toContain('codingApi.createSession');
+    expect(snip).toContain('setCurrentProjectId(project.id)');
+    expect(snip).toContain('setCodeChatId(null)');
+    expect(VIEW).not.toContain('Start coding on ');
   });
 
   it('the view remount key keeps the plain/coding flavor (same-chatId attach flips must remount)', () => {

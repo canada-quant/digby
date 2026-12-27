@@ -254,6 +254,76 @@ export interface FrameworkSignalSweepDeps {
    *  finding at its event time, flushed before any filing so the filing's
    *  baseline gate counts it). Omitted on injected deps ⇒ no rows. */
   recordFindings?(findings: SignalFinding[]): Promise<void>;
+  /** Privacy-safe regular-user pain events (thumbs_down / report / plain_tool_failure clusters,
+   *  strictly Ghost- and child-excluded, shape-only with zero raw user prose or PII). */
+  loadRegularUserPainEvents?(): Promise<RegularUserPainEvent[]>;
+}
+
+export interface RegularUserPainEvent {
+  kind: 'feedback' | 'tool_failure';
+  clusterKey: string;
+  chatId: string;
+  createdAt?: Date | string;
+  detail?: string;
+}
+
+export const REGULAR_USER_PAIN_CLUSTER_MIN = 2;
+
+/** Redact PII / tokens / NUL bytes from any diagnostic snippet before surfacing. Pure. */
+export function scrubPainSnippet(raw: string | null | undefined, maxLen = 120): string {
+  const cleaned = String(raw ?? '')
+    .replace(/\u0000/g, '')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '<email>')
+    .replace(/\b(?:sk|pk|ghp|gho|xoxb|xoxp|Bearer)[_\-\s][A-Za-z0-9._-]{8,}\b/gi, '<tok>')
+    .replace(/https?:\/\/\S+/g, '<url>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+/** Group bounded regular-user pain signals into shape-only `user-pain:<clusterKey>` findings.
+ *  Zero raw user prose, zero emails/names/userIds. Pure. */
+export function collectRegularUserPainFindings(events: readonly RegularUserPainEvent[]): SignalFinding[] {
+  const clusters = new Map<string, { kind: 'feedback' | 'tool_failure'; count: number; chats: Set<string>; latestAt?: string }>();
+  for (const ev of events) {
+    if (!ev || typeof ev.clusterKey !== 'string' || !ev.chatId) continue;
+    const key = ev.clusterKey.replace(/\u0000/g, '').toLowerCase().replace(/[^a-z0-9:_-]/g, '_').slice(0, 64);
+    if (!key) continue;
+    const cur = clusters.get(key) ?? { kind: ev.kind, count: 0, chats: new Set<string>() };
+    cur.count += 1;
+    cur.chats.add(ev.chatId);
+    const ts = isoOf(ev.createdAt);
+    if (ts) cur.latestAt = laterIso(cur.latestAt, ts);
+    clusters.set(key, cur);
+  }
+  const findings: SignalFinding[] = [];
+  for (const [clusterKey, c] of clusters) {
+    if (c.count < REGULAR_USER_PAIN_CLUSTER_MIN) continue;
+    const chatPrefixes = [...c.chats].slice(0, 5).map(id8);
+    const fp = `user-pain:${clusterKey}`;
+    findings.push({
+      fingerprint: fp,
+      title: `User pain cluster (${clusterKey}): ${c.count} signals across ${c.chats.size} chat(s)`,
+      description: `Privacy-safe shape-only regular-user pain cluster (${c.kind}, key ${clusterKey}): ${c.count} signal(s) across ${c.chats.size} non-Ghost, non-child chat(s) in the last 2 h. Sample chat prefixes: ${chatPrefixes.join(', ')}. No user prose, comments, or personal identifiers are stored here.`,
+      priority: 2,
+      context: {
+        sessionId: `framework-sweep:${fp}`,
+        surface: 'system',
+        origin: 'framework-sweep',
+        about: 'digby_platform',
+        kind: 'user-pain',
+        fingerprint: fp,
+        clusterKey,
+        painKind: c.kind,
+        count: c.count,
+        affectedChats: c.chats.size,
+        chatIds: chatPrefixes,
+        ...(c.kind === 'tool_failure' ? { harnessFailureKind: 'plain_tool_failure' } : {}),
+        ...(c.latestAt ? { observedAt: c.latestAt } : {}),
+      },
+    });
+  }
+  return findings;
 }
 
 /** Per-pass cap on framework_signal_finding rows (a flood class never floods telemetry). */
@@ -456,21 +526,35 @@ export function classifyFileResult(
   return 'skipped';
 }
 
+function isPrivacyExcludedRecord(row: unknown): boolean {
+  if (!row || typeof row !== 'object') return false;
+  const r = row as Record<string, unknown>;
+  if (r.ghostMode === true || r.ghost === true || r.isChild === true) return true;
+  const md = r.metadata && typeof r.metadata === 'object' ? (r.metadata as Record<string, unknown>) : null;
+  if (!md) return false;
+  return md.ghost === true || md.ghost === 'true'
+    || md.ghostMode === true || md.ghostMode === 'true'
+    || md.isChild === true || md.isChild === 'true';
+}
+
 function collectFindings(input: {
-  messages: Array<{ id: string; chatId: string; content: string | null; parts: unknown; createdAt?: Date | string }>;
+  messages: Array<{ id: string; chatId: string; content: string | null; parts: unknown; createdAt?: Date | string; metadata?: unknown }>;
   questions: Array<{ id: string; question: string | null; context: string | null; consoleAction?: unknown; options?: unknown; createdAt?: Date | string }>;
   users: AdminTurn[];
   assistants: AdminTurn[];
 }): SignalFinding[] {
   // Event times (ACCEPTANCE-METRIC-BASELINE): each finding's context.observedAt.
+  const safeMessages = input.messages.filter((m) => !isPrivacyExcludedRecord(m));
+  const safeUsers = input.users.filter((u) => !isPrivacyExcludedRecord(u));
+  const safeAssistants = input.assistants.filter((a) => !isPrivacyExcludedRecord(a));
   const questionAt = new Map(input.questions.map((q) => [q.id, isoOf(q.createdAt)]));
-  const userAt = new Map(input.users.map((u) => [u.id, isoOf(u.createdAt)]));
+  const userAt = new Map(safeUsers.map((u) => [u.id, isoOf(u.createdAt)]));
   return mergeSignalFindings([
-    ...input.messages.flatMap((m) =>
+    ...safeMessages.flatMap((m) =>
       findSurvivingMarkers({ chatId: m.chatId, messageId: m.id, content: m.content, parts: m.parts }).map((h) => markerFinding(h, isoOf(m.createdAt))),
     ),
     ...findIncompleteCards(input.questions.map((q) => ({ ...q, question: q.question ?? '' }))).map((h) => cardFinding(h, questionAt.get(h.questionId))),
-    ...findOwnerFrustration(input.users, input.assistants).map((h) => frustrationFinding(h, userAt.get(h.userMessageId))),
+    ...findOwnerFrustration(safeUsers, safeAssistants).map((h) => frustrationFinding(h, userAt.get(h.userMessageId))),
   ]);
 }
 
@@ -524,7 +608,11 @@ function defaultDeps(): FrameworkSignalSweepDeps {
         liveStarts = new Map();
       }
       const rows = await prisma.crossModelMessage.findMany({
-        where: { role: 'assistant', createdAt: { gte: since(TWO_H) } },
+        where: {
+          role: 'assistant',
+          createdAt: { gte: since(TWO_H) },
+          chat: { ghostMode: false, user: { isChild: false } },
+        },
         orderBy: { createdAt: 'desc' },
         take: 2000,
         // updatedAt is REQUIRED by the guard's second witness (a resumed run
@@ -556,8 +644,12 @@ function defaultDeps(): FrameworkSignalSweepDeps {
     },
     async loadUserMessages() {
       const prisma = await db();
-      return prisma.crossModelMessage.findMany({
-        where: { role: 'user', createdAt: { gte: since(TWO_H) }, chat: { user: { role: 'ADMIN' } } },
+      const rows = await prisma.crossModelMessage.findMany({
+        where: {
+          role: 'user',
+          createdAt: { gte: since(TWO_H) },
+          chat: { ghostMode: false, user: { role: 'ADMIN', isChild: false } },
+        },
         orderBy: { createdAt: 'asc' },
         take: 500,
         // e7c533d3: metadata.origin is the machine-sent stamp
@@ -566,15 +658,100 @@ function defaultDeps(): FrameworkSignalSweepDeps {
         // relays that persist as role:'user' rows.
         select: { id: true, chatId: true, content: true, createdAt: true, metadata: true },
       });
+      return rows.filter((r) => !isPrivacyExcludedRecord(r));
     },
     async loadAssistants(chatIds) {
       const prisma = await db();
-      return prisma.crossModelMessage.findMany({
-        where: { role: 'assistant', chatId: { in: chatIds } },
+      const rows = await prisma.crossModelMessage.findMany({
+        where: {
+          role: 'assistant',
+          chatId: { in: chatIds },
+          chat: { ghostMode: false, user: { isChild: false } },
+        },
         orderBy: { createdAt: 'desc' },
         take: 2000,
-        select: { id: true, chatId: true, content: true, createdAt: true },
+        select: { id: true, chatId: true, content: true, createdAt: true, metadata: true },
       });
+      return rows.filter((r) => !isPrivacyExcludedRecord(r));
+    },
+    async loadRegularUserPainEvents() {
+      const prisma = await db();
+      const events: RegularUserPainEvent[] = [];
+      try {
+        const fbRows = await prisma.messageFeedback.findMany({
+          where: {
+            type: { in: ['thumbs_down', 'report'] },
+            createdAt: { gte: since(TWO_H) },
+            AND: [
+              { OR: [{ userId: null }, { user: { isChild: false, role: { not: 'ADMIN' } } }] },
+              { OR: [{ messageId: null }, { message: { chat: { ghostMode: false, user: { isChild: false, role: { not: 'ADMIN' } } } } }] },
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+          select: { chatId: true, type: true, reason: true, createdAt: true },
+        });
+        // Fail-closed privacy gate: resolve EVERY feedback chatId against crossModelChat
+        // (ghostMode: false, user: { isChild: false, role: { not: 'ADMIN' } }).
+        // Never allow messageId: null or userId: null to bypass Ghost/child filtering.
+        const fbChatIds = [...new Set(fbRows.map((r) => r.chatId).filter((id): id is string => typeof id === 'string' && !!id))];
+        const allowedFbChats = new Set<string>();
+        if (fbChatIds.length) {
+          const safeFbChats = await prisma.crossModelChat.findMany({
+            where: { id: { in: fbChatIds }, ghostMode: false, user: { isChild: false, role: { not: 'ADMIN' } } },
+            select: { id: true },
+          });
+          for (const c of safeFbChats) allowedFbChats.add(c.id);
+        }
+        for (const r of fbRows) {
+          if (!r?.chatId || !allowedFbChats.has(r.chatId)) continue;
+          const reason = typeof r.reason === 'string' && r.reason.trim() ? r.reason.trim().toLowerCase() : 'unspecified';
+          events.push({ kind: 'feedback', clusterKey: `feedback:${reason}`, chatId: r.chatId, createdAt: r.createdAt });
+        }
+      } catch { /* fail-open */ }
+      try {
+        const metricRows = await prisma.loopMetric.findMany({
+          where: { kind: 'plain_tool_failure', createdAt: { gte: since(TWO_H) } },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+          select: { sessionId: true, meta: true, createdAt: true },
+        });
+        const chatIds = [...new Set(metricRows.map((r) => r.sessionId).filter((id): id is string => typeof id === 'string' && !!id && !id.startsWith('anon-')))];
+        const allowedChats = new Set<string>();
+        if (chatIds.length) {
+          const safeChats = await prisma.crossModelChat.findMany({
+            where: { id: { in: chatIds }, ghostMode: false, user: { isChild: false } },
+            select: { id: true },
+          });
+          for (const c of safeChats) allowedChats.add(c.id);
+        }
+        for (const r of metricRows) {
+          const sid = typeof r.sessionId === 'string' ? r.sessionId : '';
+          const meta = (r.meta && typeof r.meta === 'object') ? (r.meta as Record<string, unknown>) : {};
+          if (meta.ghost === true || meta.ghost === 'true' || meta.ghostMode === true || meta.ghostMode === 'true' || meta.isChild === true || meta.isChild === 'true') continue;
+          if (!sid || (!sid.startsWith('anon-') && !allowedChats.has(sid))) continue;
+          const tools = Array.isArray(meta.failedTools)
+            ? (meta.failedTools as Array<Record<string, unknown>>)
+            : Array.isArray(meta.tools)
+            ? (meta.tools as Array<Record<string, unknown>>)
+            : [];
+          if (tools.length) {
+            for (const t of tools.slice(0, 3)) {
+              const rawTool = typeof t?.tool === 'string' && t.tool.trim()
+                ? t.tool
+                : typeof t?.name === 'string' && t.name.trim()
+                ? t.name
+                : 'unknown';
+              const toolName = rawTool.trim();
+              const ec = typeof t?.errorClass === 'string' && t.errorClass.trim() ? t.errorClass.trim() : 'error';
+              events.push({ kind: 'tool_failure', clusterKey: `tool:${toolName}:${ec}`, chatId: sid, createdAt: r.createdAt });
+            }
+          } else {
+            events.push({ kind: 'tool_failure', clusterKey: 'tool:plain_chat_failure', chatId: sid, createdAt: r.createdAt });
+          }
+        }
+      } catch { /* fail-open */ }
+      return events;
     },
     // SURFACE ROUTING (ticket a2540aaa): each complaint chat's own project +
     // the owner's repo-bound non-platform projects — the classifier's rows.
@@ -702,15 +879,19 @@ function defaultDeps(): FrameworkSignalSweepDeps {
 export async function runFrameworkSignalSweepOnce(deps?: FrameworkSignalSweepDeps): Promise<string> {
   if (process.env.FRAMEWORK_SIGNAL_SWEEP_DISABLED === '1') return 'sweep: disabled';
   const d = deps ?? defaultDeps();
-  const [messages, questions, users, author] = await Promise.all([
+  const [messages, questions, users, author, painEvents] = await Promise.all([
     d.loadMessages(),
     d.loadQuestions(),
     d.loadUserMessages(),
     d.loadAdminAuthor(),
+    d.loadRegularUserPainEvents ? d.loadRegularUserPainEvents().catch(() => [] as RegularUserPainEvent[]) : Promise.resolve([] as RegularUserPainEvent[]),
   ]);
   const chatIds = [...new Set(users.map((u) => u.chatId))];
   const assistants = chatIds.length ? await d.loadAssistants(chatIds) : [];
-  const findings = collectFindings({ messages, questions, users, assistants });
+  const findings = mergeSignalFindings([
+    ...collectFindings({ messages, questions, users, assistants }),
+    ...collectRegularUserPainFindings(painEvents),
+  ]);
   // ACCEPTANCE-METRIC-BASELINE: the per-finding telemetry rows (detection, not
   // filing — recorded whatever the dedupe / author / caps decide below).
   try { await d.recordFindings?.(findings); } catch { /* telemetry never blocks the sweep */ }

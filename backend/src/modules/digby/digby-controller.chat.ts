@@ -468,7 +468,8 @@ export class CrossModelChatHandlers {
       const userId = req.user!.id;
       const { page, limit, archived } = req.query as unknown as ListChatsQuery;
 
-      // ?archived=true = the Archived browse view; default excludes archived rows.
+      // ?archived=true = the Archived browse view; default excludes archived rows
+      // and stale 0-message orphaned plain chats (filtered inside platformService.listChats).
       const result = await platformService.listChats({ userId, page, limit, ...(archived ? { archived: true } : {}) });
 
       res.json({

@@ -92,4 +92,90 @@ describe('readConfirmPendingForChats', () => {
     const out = await readConfirmPendingForChats(['c1']);
     expect(out.size).toBe(0);
   });
+
+  it('round-trips structured optionDetails, multiSelect, and batched questions[] for reload durability', async () => {
+    const questions = [
+      {
+        id: 'audience',
+        header: 'Audience',
+        question: 'Who is the event poster aimed at?',
+        labels: ['Developers (Recommended)', 'Executives'],
+        details: [
+          { label: 'Developers (Recommended)', description: 'Technical launch showcase', recommended: true },
+          { label: 'Executives', description: 'Boardroom overview' },
+        ],
+        multiSelect: false,
+        recommendedIndex: 0,
+      },
+      {
+        id: 'formats',
+        header: 'Formats',
+        question: 'Which outputs do you want?',
+        labels: ['Print PDF', 'Square social'],
+        details: [{ label: 'Print PDF' }, { label: 'Square social' }],
+        multiSelect: true,
+      },
+    ];
+    await publishConfirmPending('c-batch', {
+      kind: 'question',
+      id: 'q-batch',
+      question: 'Audience: Who is the event poster aimed at?',
+      options: [],
+      optionDetails: questions[0].details,
+      multiSelect: true,
+      questions,
+      ts: 100,
+      expiresAt: 999999,
+    });
+    const out = await readConfirmPendingForChats(['c-batch']);
+    const entry = out.get('c-batch');
+    expect(entry?.questions).toHaveLength(2);
+    expect(entry?.questions?.[0].header).toBe('Audience');
+    expect(entry?.questions?.[0].recommendedIndex).toBe(0);
+    expect(entry?.questions?.[0].details?.[0].recommended).toBe(true);
+    expect(entry?.questions?.[1].multiSelect).toBe(true);
+    expect(entry?.optionDetails?.[0].recommended).toBe(true);
+    expect(entry?.multiSelect).toBe(true);
+  });
+
+  it('clamps oversized question/label/description strings, caps options[] & questions[], and drops out-of-bounds recommendedIndex', async () => {
+    const hugeQ = 'Q'.repeat(6000);
+    const hugeLabel = 'L'.repeat(900);
+    const hugeDesc = 'D'.repeat(900);
+    const tooManyOptions = Array.from({ length: 20 }, (_, i) => (i === 0 ? hugeLabel : `opt-${i}`));
+    const tooManyQuestions = Array.from({ length: 8 }, (_, i) => ({
+      id: `q${i + 1}`,
+      question: i === 0 ? hugeQ : `Question ${i + 1}?`,
+      labels: [hugeLabel, 'Second'],
+      details: [{ label: hugeLabel, description: hugeDesc, recommended: true }, { label: 'Second' }],
+      recommendedIndex: i === 0 ? 99 : i === 1 ? -1 : i === 2 ? 1.5 : 1,
+    }));
+    mockStore.set(
+      KEY('c-bounds'),
+      JSON.stringify({
+        kind: 'question',
+        id: 'q-bounds',
+        question: hugeQ,
+        options: tooManyOptions,
+        optionDetails: [{ label: hugeLabel, description: hugeDesc, recommended: true }],
+        questions: tooManyQuestions,
+        ts: 42,
+      }),
+    );
+    const out = await readConfirmPendingForChats(['c-bounds']);
+    const entry = out.get('c-bounds')!;
+    expect(entry.question.length).toBe(4000);
+    expect(entry.options).toHaveLength(12);
+    expect(entry.options[0].length).toBe(500);
+    expect(entry.optionDetails?.[0].label.length).toBe(500);
+    expect(entry.optionDetails?.[0].description?.length).toBe(500);
+    expect(entry.questions).toHaveLength(5);
+    expect(entry.questions?.[0].question.length).toBe(4000);
+    expect(entry.questions?.[0].labels[0].length).toBe(500);
+    expect(entry.questions?.[0].details?.[0].description?.length).toBe(500);
+    expect(entry.questions?.[0]).not.toHaveProperty('recommendedIndex');
+    expect(entry.questions?.[1]).not.toHaveProperty('recommendedIndex');
+    expect(entry.questions?.[2]).not.toHaveProperty('recommendedIndex');
+    expect(entry.questions?.[3].recommendedIndex).toBe(1);
+  });
 });

@@ -24,7 +24,7 @@
   "input": {
     "now": "2026-10-08T16:50:20Z",
     "timezone": "America/Los_Angeles",
-    "message": "Curate the spoiler / leak trackers for the next One Piece TCG set — the sites people actually use — and say which ones are reliable."
+    "message": "Curate the spoiler / leak trackers for the next Card Catalog set — the sites people actually use — and say which ones are reliable."
   },
   "fixtures": [],
   "harness": {
@@ -66,8 +66,8 @@
           }
         },
         {
-          "model": "glm-5.3",
-          "content": "**Spoiler / leak trackers for the next OPTCG set:** the official card list page and the Bandai Twitter account are the only authoritative sources; the community spoiler aggregators run 1–3 days ahead but mix fan translations with confirmed reveals — trust a card once it shows the official set code."
+          "model": "deepseek-flash",
+          "content": "**Spoiler / leak trackers for the next CardCatalog set:** the official card list page and the Bandai Twitter account are the only authoritative sources; the community spoiler aggregators run 1–3 days ahead but mix fan translations with confirmed reveals — trust a card once it shows the official set code."
         }
       ]
     }

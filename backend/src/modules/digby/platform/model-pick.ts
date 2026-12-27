@@ -25,10 +25,9 @@
  *               the caller passes `cost` (the turn plan does — roster-policy.ts costPerUsd, MODEL_PICK_COST_DISABLED=1);
  *   switch      only when the best candidate beats the SEAT by ≥ SWITCH_MARGIN and keeps quality within
  *               QUALITY_SLACK of the seat's (never trade a materially worse answer for speed); else the seat. The seat
- *               is always the fallback. An UNBENCHMARKED seat (prod latency evidence, NO bench quality) does not
- *               freeze the pick (ticket 4e74f0bb, 2026-12-21): the pick adopts the best measured candidate that clears
- *               UNMEASURED_SEAT_MIN_QUALITY and is not slower than the seat; with no candidate clearing it — or a seat
- *               with no evidence at all — the seat stands (nothing to compare against).
+ *               is always the fallback. Seat-authority invariant: an explicit admin seat whose bench quality is
+ *               unmeasured (or expired past the 30-day freshness TTL) NEVER gets silently overridden — `seatUtility === null`
+ *               always returns `changed: false` ("no comparison, seat stands").
  *   kind        (2026-10-20, task-aware pick) the caller may name the turn's JOB TYPE (task-kind.ts). Quality is then
  *               compared on the bench's (model, kind) buckets — but ONLY when the SEAT has one (its evidence reads
  *               qualityKey 'kind'): the bench's quality is a within-question RANK, comparable only inside one bench
@@ -277,26 +276,23 @@ export function checkerFamilyGuardDisabled(env: Record<string, string | undefine
  */
 export function pickAvoidingFamily(pick: ModelPick, avoidFamily: string | null | undefined, familyOf: (spec: string) => string): ModelPick {
   if (!avoidFamily || !pick.changed || familyOf(pick.spec) !== avoidFamily) return pick;
+  // Seat-authority invariant: when the seat has no measured utility, never
+  // override it into an uncompared alternative — the seat stands.
+  if (pick.seatUtility === null) {
+    return {
+      ...pick, spec: pick.seat, changed: false, expectedTtftMs: null,
+      reason: `seat stands — ${pick.spec} shares the Double Checker's ${avoidFamily} family and seat ${pick.seat} is unmeasured`,
+    };
+  }
   // 2026-10-20: a kind-keyed pick's candidates carry their own (wider) margin.
-  // A blind pick (unmeasured seat, ticket 4e74f0bb) has no seatUtility: its alternative rule is the REST of the blind
-  // switch — the absolute quality floor (AND quality within QUALITY_SLACK of the blind-picked candidate, so an
-  // independence swap cannot drop quality hard) AND not slower than the SEAT (the blind switch's latency guard).
-  const pickedRow = pick.ranked.find((r) => r.spec === pick.spec);
-  const blindFloor = pickedRow && pickedRow.quality !== null
-    ? Math.max(UNMEASURED_SEAT_MIN_QUALITY, pickedRow.quality - QUALITY_SLACK)
-    : UNMEASURED_SEAT_MIN_QUALITY;
-  const blindCeilingMs = pick.seatTtftP50Ms ?? pick.expectedTtftMs;
   const alt = pick.ranked.find((r) => r.spec !== pick.seat && familyOf(r.spec) !== avoidFamily
-    && (pick.seatUtility !== null
-      ? r.utility - pick.seatUtility >= (r.margin ?? SWITCH_MARGIN)
-      : r.quality !== null && r.quality >= blindFloor
-        && (blindCeilingMs === null || (r.ttftP50Ms !== null && r.ttftP50Ms <= blindCeilingMs))));
+    && r.utility - pick.seatUtility! >= (r.margin ?? SWITCH_MARGIN));
   if (alt) {
     return { ...pick, spec: alt.spec, expectedTtftMs: alt.ttftP50Ms,
       reason: `${alt.spec} (q ${alt.quality?.toFixed(2) ?? '?'}, ~${fmtS(alt.ttftP50Ms)}) — ${pick.spec} shares the Double Checker's ${avoidFamily} family; ${pick.reason}`.slice(0, 400) };
   }
   return { ...pick, spec: pick.seat, changed: false, expectedTtftMs: null,
-    reason: `seat stands — ${pick.spec} shares the Double Checker's ${avoidFamily} family and no other-family candidate ${pick.seatUtility !== null ? 'beats the seat' : `clears the ${UNMEASURED_SEAT_MIN_QUALITY} quality floor (seat unmeasured)`}` };
+    reason: `seat stands — ${pick.spec} shares the Double Checker's ${avoidFamily} family and no other-family candidate beats the seat` };
 }
 
 /** Choose the lead model for one turn. Pure; never throws. */
@@ -346,25 +342,9 @@ export function pickModel(input: PickInput): ModelPick {
     ...(kind ? { kind } : {}),
   });
   if (seatUtility === null) {
-    // Ticket 4e74f0bb (2026-12-21): a seat whose ONLY missing evidence is bench quality (prod latency is known) must
-    // not make the pick inert (it stood down on every turn while an admin seat pointed at a new unbenchmarked model,
-    // and the lane rode the seat's own prod latency). Compare on what BOTH sides have: adopt the best measured
-    // candidate when its bench quality clears the absolute floor and it is not slower than the seat. A seat with no
-    // evidence at all (or a candidate field that clears nothing) keeps the old rail — "no comparison, seat stands".
-    const seatUnmeasuredQuality = seatEv !== null && seatEv.n >= minN && seatEv.ttftP50Ms !== null && seatEv.quality === null;
-    const seatP50 = seatUnmeasuredQuality ? seatEv!.ttftP50Ms : null;
-    if (seatUnmeasuredQuality && seatP50 !== null) {
-      const blind = ranked.find((r) => r.spec !== seat && r.quality !== null && r.quality >= UNMEASURED_SEAT_MIN_QUALITY
-        && r.ttftP50Ms !== null && r.ttftP50Ms <= seatP50);
-      if (blind) {
-        const rankedOut = top.some((r) => r.spec === blind.spec) ? top : [...top.slice(0, 4), blind];
-        return {
-          spec: blind.spec, changed: true, seat, seatUtility: null, seatTtftP50Ms: seatP50, ranked: rankedOut, expectedTtftMs: blind.ttftP50Ms,
-          reason: `${blind.spec} (q ${blind.quality?.toFixed(2)}, ~${fmtS(blind.ttftP50Ms)}${fmtUsd(blind.usd)}, u ${blind.utility.toFixed(2)}) over unmeasured seat ${seat} (q ?, ~${fmtS(seatP50)}${fmtUsd(seatUsd)}) on ${lane}: seat has no bench quality — best measured candidate at/above the ${UNMEASURED_SEAT_MIN_QUALITY} quality floor${(stakes ?? 0) >= HIGH_STAKES ? ', high stakes' : ''}${kindNote}`,
-          ...(kind ? { kind } : {}),
-        };
-      }
-    }
+    // Seat-authority invariant: an explicit admin seat whose bench quality is
+    // unmeasured (or expired past the freshness TTL) always stands — never
+    // silently override an uncompared seat with a catalog candidate.
     return stay(`seat ${seat} unmeasured on ${lane} — no comparison, seat stands`);
   }
   const best = ranked.find((r) => r.spec !== seat);

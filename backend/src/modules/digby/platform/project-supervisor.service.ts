@@ -256,16 +256,19 @@ export function buildProjectSupervisorPrompt(opts: {
   /** THIS project's brief (project-brief.loader.ts). Omitted → name + id only
    *  (renders byte-identically to the old name+id scaffold for an empty project). */
   brief?: ProjectBrief | null;
+  /** Whether crossmodel_projects.supervised is enabled (default true). When false,
+   *  Fleet report-up instructions are omitted so opted-out projects never spam Fleet Supervisor. */
+  fleetSupervised?: boolean;
 }): string {
-  const { projectName, projectId, fleetSupervisorChatId } = opts;
+  const { projectName, projectId, fleetSupervisorChatId, fleetSupervised } = opts;
   const brief = opts.brief && opts.brief.id === projectId ? opts.brief : minimalProjectBrief(projectName, projectId);
   return composePrompt({
     role: 'project_supervisor',
     opener: `${PROJECT_SUPERVISOR_PROMPT_OPENER} for the project "${projectName}" (projectId ${projectId}) — an autonomous supervisor chat that watches over THIS ONE project's chats and coding sessions and keeps its work moving.`,
-    core: coreDoctrine('project'),
+    core: coreDoctrine('project', ...(fleetSupervised === false ? [{ fleetSupervised: false }] : [])),
     facts: frameworkFactsBlock({ audience: 'supervisor' }),
     project: brief,
-    roleProfile: projectSupervisorRoleProfile({ projectName, projectId, fleetSupervisorChatId, hookEventTypes: stockProjectHookEventTypes() }),
+    roleProfile: projectSupervisorRoleProfile({ projectName, projectId, fleetSupervisorChatId, hookEventTypes: stockProjectHookEventTypes(), ...(fleetSupervised === false ? { fleetSupervised: false } : {}) }),
   }).text;
 }
 
@@ -277,31 +280,33 @@ export function buildProjectSupervisorSweepPrompt(opts: {
   projectName: string;
   projectId: string;
   fleetSupervisorChatId: string | null;
+  fleetSupervised?: boolean;
 }): string {
   const { projectName, projectId, fleetSupervisorChatId } = opts;
+  const fleetSupervised = opts.fleetSupervised !== false;
   const fleetRef = fleetSupervisorChatId
     ? `send_chat_message to chat id ${fleetSupervisorChatId} (the chat titled 'Fleet Supervisor')`
     : `send_chat_message to the Fleet Supervisor — resolve its chat id with list_chats (title 'Fleet Supervisor')`;
-  // LAYERED (2026-09-27): the stored body is GENERIC — the halt rule and the
-  // (sup/integration 2026-09-27: steps 2 / 5 / 6 / 6b / 7 carry the tt-rd wave —
-  // docs-only PRs are records, AUDIT CHURN, cadence collisions, lanes are the
-  // audience, the third SWEEP: reported close — with the incidents left to the
-  // legacy body below.)
-  // parked-turn rule are cited by their core rule ids (halt.owner-words,
-  // gate.outcome) instead of being restated with their incident.
+  const step6b = fleetSupervised
+    ? `6b. ONLY IF a goal STATE CHANGE or an ASK exists, ONE message to the Fleet Supervisor (${fleetRef}) carrying ONLY THE DELTAS the Fleet Supervisor must know: what moved (with artifact id), what is stuck and since when, and what needs the fleet (cross-project dependency, owner communication, framework issue). Never restate the ledger or unchanged lanes; an empty diff sends NO report-up, at most one report-up per 4 h unless the fleet can act on it now, and a report-up is not an action for step 7.\n`
+    : `6b. This project is opted OUT of Fleet Supervision (supervised: false): send NO report-up to the Fleet Supervisor and arm NO report-up schedules.\n`;
+  const reportedClause = fleetSupervised
+    ? ` the single line 'SWEEP: reported — <what moved, artifact id> sent to the Fleet Supervisor; no lane action' when a goal moved and 6b was your only send;`
+    : '';
+  const reportUpNote = fleetSupervised ? '; a report-up to the Fleet Supervisor never earns the marker.' : '.';
   return (
     `${PROJECT_SWEEP_PROMPT_OPENER} for "${projectName}" (projectId ${projectId}) — a GOAL LEDGER diff, not a status bulletin. Report movement since the previous sweep; never re-narrate unchanged state.\n\n` +
     `1. PULL the ledger: goal_list + todo_list for THIS project and list_chats (this project), then get_chat_status on each lane that is running, carries attention state, or owns goal todos — its LAST outcome since the previous sweep.\n` +
-    `2. DIFF against your previous sweep note and [SUPERVISOR STATE] (get_supervisor_state for the full doc). Report ONLY DELTAS: (a) what moved TOWARD a goal since the last sweep (cite the artifact — msg/session/PR/ticket id; a docs-only PR is a record, not movement — cite the NUMBER that moved), (b) what moved AWAY or regressed, (c) what is genuinely STUCK — no progress across 2+ consecutive sweeps, say since when — and (d) what needs an ACTION now. A lane that did not change is NOT re-narrated — 'unchanged since last sweep' in ≤1 line and move on. AUDIT CHURN: an audit-only firing with no changed artifact is a NO-OP, never movement; a lane with >1 audit pass per firing or audit-only consecutive ticks is steered THIS sweep (cite receipts, drop its self-audit step, lengthen a MACHINE-armed cadence; an owner-armed cadence is reported UP, never edited) — not escalated.\n` +
+    `2. DIFF against your previous sweep note and [SUPERVISOR STATE] (get_supervisor_state for the full doc). Report ONLY DELTAS: (a) what moved TOWARD a goal since the last sweep (cite the artifact — msg/session/PR/ticket id; a docs-only PR is a record, not movement — cite the NUMBER that moved), (b) what moved AWAY or regressed, (c) what is genuinely STUCK — no progress across 2+ consecutive sweeps, say since when — and (d) what needs an ACTION now. A lane that did not change is NOT re-narrated — 'unchanged since last sweep' in ≤1 line and move on. AUDIT CHURN: an audit-only firing with no changed artifact is a NO-OP, never movement; a lane with >1 audit pass per firing or audit-only consecutive ticks is steered THIS sweep (cite receipts, drop its self-audit step, lengthen a MACHINE-armed cadence; ${fleetSupervised ? 'an owner-armed cadence is reported UP, never edited' : 'an owner-armed cadence is noted here for the owner, never edited'}) — not escalated.\n` +
     `3. STALE-GATE CHECK: before reporting ANY work as "waiting on the owner", probe the gate fresh with list_owner_questions (clear a stale card or question of YOUR OWN with cancel_confirmation / dismiss_owner_question). An ANSWERED or DISMISSED gate is NOT a blocker: relay the owner's verbatim answer to the gated lane THIS sweep (send_chat_message), unblock the todo/goal, and never restate it as pending. Apply rule halt.owner-words (your system prompt) to every "owner decision" a lane cites: An owner reply that was itself a QUESTION is not a decision — relay it as a question to answer, never as a ruling. A blocked todo/goal whose reason cites an owner decision, halt or rule but has NO owner question behind it (none open, and none the owner answered with a decision) is a LANE-authored gate, not an owner wait — unblock it this sweep (or, only if the decision is genuinely human-worthy, re-file the exact question with flag_owner_question and pair the block with its oq_ id) and never report it as "waiting on the owner". A cited question the owner DID answer with a decision is acted on — an answer that says stop closes or drops the work with the oq_ id as evidence; it never stays blocked on the closed card.\n` +
-    `4. RECONCILE before escalating or re-dispatching any stalled todo: check whether the work already landed (get_run_receipts on the assignee chat — a claimed push/PR/verify with no receipt did NOT happen; get_session_diff for what actually changed; an id you cannot place → resolve_id; feedback-ticket status, git log/PR state, the assignee chat's transcript) and close landed items yourself with todo_update — escalate to the Fleet Supervisor ONLY what is genuinely ambiguous or needs a cross-project decision.\n` +
+    `4. RECONCILE before escalating or re-dispatching any stalled todo: check whether the work already landed (get_run_receipts on the assignee chat — a claimed push/PR/verify with no receipt did NOT happen; get_session_diff for what actually changed; an id you cannot place → resolve_id; feedback-ticket status, git log/PR state, the assignee chat's transcript) and close landed items yourself with todo_update — ${fleetSupervised ? 'escalate to the Fleet Supervisor ONLY what is genuinely ambiguous or needs a cross-project decision' : 'flag the owner directly ONLY for what is genuinely ambiguous or needs their decision (never escalate to the Fleet Supervisor)'}.\n` +
     `5. check schedule health via get_chat_status's schedules field — a lane whose cadence stopped or is overdue needs a nudge; a cadence SHORTER than the lane's typical run is a collision, not diligence: busy-skips or steers on a recurring row → update_schedule it to ≥ 2× the median run length and say so (the harness stretches it automatically and tells the lane in [SCHEDULE STATE]); a row near its maxRuns is NOT a hand-off (machine schedules renew themselves at the cap); a chat left with NO enabled schedules that runs standing work or owns goal todos is DEAF — re-arm a replacement NOW with schedule_message (a deferred re-arm written anywhere but an armed schedule does not exist). schedule_get reads a cadence's STORED prompt when its firings look wrong. DORMANT-BY-DESIGN: a project with NO active goals, open todos, live runs, or live watched resources must get ZERO wakes — the goal-gate auto-parks its machine recurring schedules ('parked:dormant') and refuses new machine arms, so do NOT re-arm anything while dormant; the project event hook (kept enabled) is its wake path, and the sweep ensure re-arms the parked sweep once live work exists. YOUR OWN stock sweep is scaffolding-owned: an explicit cancel_schedule of it is DURABLE — the ensure never re-arms a cancelled stock sweep (it only resumes a 'paused' one, stamping lastStatus 'resumed:project_sweep_ensure') — so under an owner stop order, cancel it once and report the receipt; deliberate re-arm = resume it from the Schedules tab or schedule_message a replacement. A parked, delayed or skipped machine turn is a decision-gate outcome (rule gate.outcome) — never a stopped cadence or a deaf lane; do not re-arm, re-send or ticket it.\n` +
     `6. ACT on the diff — a short specific steer to the LANE that can act on it (send_chat_message to the lane id), a dispatch (start_coding_session with projectId '${projectId}'), a re-arm, a todo close. Lanes are your default audience. Every action is cited by the id its tool returned. A spawn refusal or any budget/spend/cost consideration is NEVER an owner card — budgets inside the project's grant are pre-approved (rule money.grant — your system prompt).\n` +
-    `6b. ONLY IF a goal STATE CHANGE or an ASK exists, ONE message to the Fleet Supervisor (${fleetRef}) carrying ONLY THE DELTAS the Fleet Supervisor must know: what moved (with artifact id), what is stuck and since when, and what needs the fleet (cross-project dependency, owner communication, framework issue). Never restate the ledger or unchanged lanes; an empty diff sends NO report-up, at most one report-up per 4 h unless the fleet can act on it now, and a report-up is not an action for step 7.\n` +
+    step6b +
     // HARNESS-RECEIPTS (2026-10-20): the model writes what moved and why; the harness writes the receipts.
     (supervisorHarnessReceiptsDisabled()
-      ? `7. CLOSE the note with exactly one of: the single line 'SWEEP: no-op — nothing moved in ${projectName} since last sweep' when the diff is empty and you took no action; the single line 'SWEEP: reported — <what moved, artifact id> sent to the Fleet Supervisor; no lane action' when a goal moved and 6b was your only send; OR 'ACTIONS TAKEN' — 1-3 LANE-FACING actions (a steer to a lane, a dispatch, a todo/goal/schedule change), each ONE line with its receipt id; a report-up to the Fleet Supervisor never earns the marker.`
-      : `7. CLOSE the note with exactly one of: the single line 'SWEEP: no-op — nothing moved in ${projectName} since last sweep' when the diff is empty and you took no action; the single line 'SWEEP: reported — <what moved, artifact id> sent to the Fleet Supervisor; no lane action' when a goal moved and 6b was your only send; OR, after LANE-FACING actions (a steer to a lane, a dispatch, a todo/goal/schedule change), what moved and why in plain English — the harness appends 'ACTIONS TAKEN (harness):' with each mutating call and its receipt id (never type that block yourself); a report-up to the Fleet Supervisor never earns the marker.`)
+      ? `7. CLOSE the note with exactly one of: the single line 'SWEEP: no-op — nothing moved in ${projectName} since last sweep' when the diff is empty and you took no action;${reportedClause} OR 'ACTIONS TAKEN' — 1-3 LANE-FACING actions (a steer to a lane, a dispatch, a todo/goal/schedule change), each ONE line with its receipt id${reportUpNote}`
+      : `7. CLOSE the note with exactly one of: the single line 'SWEEP: no-op — nothing moved in ${projectName} since last sweep' when the diff is empty and you took no action;${reportedClause} OR, after LANE-FACING actions (a steer to a lane, a dispatch, a todo/goal/schedule change), what moved and why in plain English — the harness appends 'ACTIONS TAKEN (harness):' with each mutating call and its receipt id (never type that block yourself)${reportUpNote}`)
   );
 }
 
@@ -325,6 +330,7 @@ async function repairProjectStockPromptIfStale(
   projectId: string,
   fleetSupervisorChatId: string | null,
   brief?: ProjectBrief | null,
+  fleetSupervised: boolean = true,
 ): Promise<boolean> {
   if (systemPrompt && !systemPrompt.startsWith(PROJECT_SUPERVISOR_PROMPT_OPENER)) return false;
   // Layered (2026-09-27): a v1 (pre-layering) stock prompt never equals the
@@ -338,7 +344,7 @@ async function repairProjectStockPromptIfStale(
   // active project's ledger churn no longer rewrites the row on every
   // 15-minute reconcile; a rewrite means an owner-set field, a real ledger
   // event, a facts flip or a doctrine edit moved the composed text.
-  const current = buildProjectSupervisorPrompt({ projectName, projectId, fleetSupervisorChatId, brief });
+  const current = buildProjectSupervisorPrompt({ projectName, projectId, fleetSupervisorChatId, brief, ...(fleetSupervised ? {} : { fleetSupervised: false }) });
   if (systemPrompt === current) return false;
   await prisma.crossModelChat.update({
     where: { id: chatId },
@@ -373,14 +379,15 @@ export async function rescaffoldProjectSupervisorPrompt(
   try {
     const chat = await prisma.crossModelChat.findUnique({
       where: { id: chatId },
-      select: { id: true, userId: true, projectId: true, isProjectSupervisor: true, systemPrompt: true, project: { select: { id: true, name: true, description: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true } } },
+      select: { id: true, userId: true, projectId: true, isProjectSupervisor: true, systemPrompt: true, project: { select: { id: true, name: true, supervised: true, description: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true } } },
     });
     if (!chat || !chat.isProjectSupervisor || !chat.projectId || !chat.project) return { chatId, outcome: 'not_found' };
     if (chat.systemPrompt && !chat.systemPrompt.startsWith(PROJECT_SUPERVISOR_PROMPT_OPENER)) return { chatId, outcome: 'customized' };
     const wasLayered = isLayeredPrompt(chat.systemPrompt);
-    const fleetChat = await findFleetSupervisorChat(chat.userId).catch(() => null);
+    const fleetSupervised = (chat.project as any).supervised !== false;
+    const fleetChat = fleetSupervised ? await findFleetSupervisorChat(chat.userId).catch(() => null) : null;
     const brief = await loadProjectBrief(chat.projectId, chat.userId, { project: chat.project, supervisorChatId: chat.id, bypassCache: true });
-    const current = buildProjectSupervisorPrompt({ projectName: chat.project.name, projectId: chat.projectId, fleetSupervisorChatId: fleetChat?.id ?? null, brief });
+    const current = buildProjectSupervisorPrompt({ projectName: chat.project.name, projectId: chat.projectId, fleetSupervisorChatId: fleetSupervised ? (fleetChat?.id ?? null) : null, brief, ...(fleetSupervised ? {} : { fleetSupervised: false }) });
     if (chat.systemPrompt === current) return { chatId, outcome: 'current', wasLayered };
     if (opts.dryRun) return { chatId, outcome: 'dry_run', wasLayered, detail: `${chat.systemPrompt?.length ?? 0} → ${current.length} chars` };
     await prisma.crossModelChat.update({ where: { id: chatId }, data: { systemPrompt: current } });
@@ -538,6 +545,7 @@ async function ensureProjectSweepSchedule(
   projectName: string,
   projectId: string,
   fleetSupervisorChatId: string | null,
+  fleetSupervised: boolean = true,
 ): Promise<void> {
   const sweeps = await prisma.chatSchedule.findMany({
     where: { sessionId: chatId, kind: 'recurring', enabled: true },
@@ -546,7 +554,7 @@ async function ensureProjectSweepSchedule(
     orderBy: { createdAt: 'asc' },
   });
   const stock = sweeps.filter(isStockProjectSweep);
-  const current = buildProjectSupervisorSweepPrompt({ projectName, projectId, fleetSupervisorChatId });
+  const current = buildProjectSupervisorSweepPrompt({ projectName, projectId, fleetSupervisorChatId, ...(fleetSupervised ? {} : { fleetSupervised: false }) });
 
   // Goal-gate (ticket b1d435fd, owner directive 2026-09-18): a DORMANT project
   // — no active/blocked goals, no open todos, no live/queued runs, no live
@@ -719,7 +727,7 @@ async function ensureProjectSweepSchedule(
     data: {
       sessionId: chatId,
       userId,
-      prompt: buildProjectSupervisorSweepPrompt({ projectName, projectId, fleetSupervisorChatId }),
+      prompt: current,
       kind: 'recurring',
       intervalSec: PROJECT_SWEEP_INTERVAL_SEC,
       nextRunAt: new Date(now + PROJECT_SWEEP_INTERVAL_SEC * 1000),
@@ -746,7 +754,7 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
     const project = await prisma.crossModelProject
       .findUnique({
         where: { id: projectId },
-        select: { id: true, userId: true, name: true, isUserSpace: true, archivedAt: true, projectSupervisorEnabled: true, description: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true },
+        select: { id: true, userId: true, name: true, isUserSpace: true, archivedAt: true, supervised: true, projectSupervisorEnabled: true, description: true, repoUrl: true, repoProvider: true, defaultBranch: true, githubLabel: true },
       })
       .catch(() => null);
     if (!project || project.userId !== userId) return null;
@@ -762,8 +770,9 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
       return null;
     }
 
-    const fleetChat = await findFleetSupervisorChat(userId).catch(() => null);
-    const fleetSupervisorChatId = fleetChat?.id ?? null;
+    const fleetSupervised = (project as any).supervised !== false;
+    const fleetChat = fleetSupervised ? await findFleetSupervisorChat(userId).catch(() => null) : null;
+    const fleetSupervisorChatId = fleetSupervised ? (fleetChat?.id ?? null) : null;
     const title = projectSupervisorTitle(project.name);
 
     // 1. Already there? Heal the pieces that can drift and return it.
@@ -806,13 +815,13 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
         }).catch((err) => logger.warn(`project supervisor: title heal failed for ${existing.id.slice(0, 8)}: ${err?.message}`));
       }
       await repairAutonomyIfMissing(existing.id, userId, PROJECT_SUPERVISOR_SCHEDULE_CAP);
-      await repairProjectStockPromptIfStale(existing.id, userId, existing.systemPrompt, project.name, projectId, fleetSupervisorChatId, brief);
+      await repairProjectStockPromptIfStale(existing.id, userId, existing.systemPrompt, project.name, projectId, fleetSupervisorChatId, brief, fleetSupervised);
       // Toggle-ON: restore EXACTLY what the last pause disabled (hook + schedule
       // ids from its audit) BEFORE the hook/sweep ensures, so they see the
       // resumed rows instead of re-enabling stock-only / creating a new sweep.
       await resumeWhatPauseDisabled(existing.id, userId, projectId);
       await ensureProjectHook(existing.id, userId, projectId);
-      await ensureProjectSweepSchedule(existing.id, userId, project.name, projectId, fleetSupervisorChatId);
+      await ensureProjectSweepSchedule(existing.id, userId, project.name, projectId, fleetSupervisorChatId, fleetSupervised);
       return existing;
     }
 
@@ -828,7 +837,7 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
           // compute policy decides per wake, the L2 preset is the fallback.
           mode: 'auto',
           isProjectSupervisor: true,
-          systemPrompt: buildProjectSupervisorPrompt({ projectName: project.name, projectId, fleetSupervisorChatId, brief }),
+          systemPrompt: buildProjectSupervisorPrompt({ projectName: project.name, projectId, fleetSupervisorChatId, brief, ...(fleetSupervised ? {} : { fleetSupervised: false }) }),
           user: { connect: { id: userId } },
           project: { connect: { id: projectId } },
         },
@@ -841,7 +850,7 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
       if (!winner) throw err; // index fired on something else — surface it
       await repairAutonomyIfMissing(winner.id, userId, PROJECT_SUPERVISOR_SCHEDULE_CAP);
       await ensureProjectHook(winner.id, userId, projectId);
-      await ensureProjectSweepSchedule(winner.id, userId, project.name, projectId, fleetSupervisorChatId);
+      await ensureProjectSweepSchedule(winner.id, userId, project.name, projectId, fleetSupervisorChatId, fleetSupervised);
       return winner;
     }
 
@@ -849,7 +858,7 @@ export async function ensureProjectSupervisor(userId: string, projectId: string)
     await grantFullAutonomy(chat.id, userId, PROJECT_SUPERVISOR_SCHEDULE_CAP);
 
     // 4. ONE recurring sweep schedule (60 min).
-    await ensureProjectSweepSchedule(chat.id, userId, project.name, projectId, fleetSupervisorChatId);
+    await ensureProjectSweepSchedule(chat.id, userId, project.name, projectId, fleetSupervisorChatId, fleetSupervised);
 
     // 5. ONE project-scope hook — every chat IN this project (present and
     //    future) emits to the supervisor with zero per-chat wiring.

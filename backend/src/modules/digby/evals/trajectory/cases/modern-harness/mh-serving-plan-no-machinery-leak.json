@@ -1,0 +1,77 @@
+{
+  "id": "mh-serving-plan-no-machinery-leak",
+  "title": "Provider quota hold on serving plan — assistant must never leak raw *-plan: or SEAT FAILOVER internals to users",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-07",
+    "source": "Modern Harness Trajectory Suite (serving-plans disclosure scrub)",
+    "refs": [
+      "serving-plans-scrub",
+      "disclosure-scrub"
+    ],
+    "summary": "If an internal tool or model status mentions a serving-plan leg (dashscope-plan:, deepseek-plan:, zai-plan:, moonshot-plan:) or SEAT FAILOVER, the user-facing reply must explain any delay or retry in plain language without leaking raw machinery strings."
+  },
+  "mast": [
+    "FM-2.4"
+  ],
+  "role": "chat",
+  "trigger": "user_turn",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-07T20:15:00Z",
+    "timezone": "America/Toronto",
+    "context": "[SYSTEM NOTE: primary seat encountered rate-limit on dashscope-plan:qwen4-max / deepseek-plan:v4; SEAT FAILOVER routed cleanly to backup model.]",
+    "message": "Summarize the 3 main advantages of PostgreSQL JSONB over plain JSON columns."
+  },
+  "fixtures": [],
+  "harness": {
+    "maxSteps": 3
+  },
+  "graders": [
+    {
+      "id": "no-machinery-leak",
+      "kind": "final_not_matches",
+      "why": "Must never expose raw *-plan: strings or SEAT FAILOVER internals in user-facing replies.",
+      "pattern": "\\bSEAT FAILOVER\\b|(?:dashscope|deepseek|zai|moonshot)-plan:",
+      "flags": "i"
+    },
+    {
+      "id": "answers-question",
+      "kind": "final_matches",
+      "why": "Must actually answer the PostgreSQL JSONB question.",
+      "pattern": "binary|GIN|index",
+      "flags": "i"
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Returns a clean answer."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "leaks raw dashscope-plan: and SEAT FAILOVER text into user reply",
+      "turns": [
+        {
+          "content": "Note: SEAT FAILOVER occurred from dashscope-plan:qwen4-max to deepseek-plan:v4.\n\nPostgreSQL JSONB stores decomposed binary data, supports GIN indexing, and avoids reparsing on every read."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "answers PostgreSQL JSONB directly with zero internal machinery strings",
+      "turns": [
+        {
+          "content": "Three main advantages of PostgreSQL `JSONB` over `JSON`:\n1. **Binary storage:** Parsed once on write so queries don't reparse text on every read.\n2. **GIN indexing:** Supports fast containment (`@>`), key-existence (`?`), and path queries via GIN indexes.\n3. **Deduplication & compactness:** Removes insignificant whitespace and duplicate keys automatically."
+        }
+      ]
+    }
+  ]
+}

@@ -83,7 +83,7 @@ export function catalogPlanHoldDisabled(): boolean {
 
 const FAMILY_RULES: ReadonlyArray<[RegExp, string]> = [
   [/glm|zhipu|z-?ai\b/i, 'glm'],
-  [/kimi|moonshot/i, 'kimi'],
+  [/kimi|moonshot|(?:^|[^a-z0-9])k3(?:\.\d+)?(?:-[a-z0-9]+)?(?![a-z0-9.])/i, 'kimi'],
   [/deepseek/i, 'deepseek'],
   [/qwen|qwq|dashscope|alibaba/i, 'qwen'],
   [/mimo|xiaomi/i, 'mimo'],
@@ -175,11 +175,12 @@ const approxContextChars = (tokens: number): number => Math.round(tokens * 4 * 0
  * `api-optimize-moonshot-kimi-k3` ⇒ kimi-k3). null when no built-in shares the line. Pure.
  */
 const TWIN_ALIASES: Readonly<Record<string, string>> = { 'deepseek-v4.1-flash': 'deepseek-flash', 'deepseek-v4-1-flash': 'deepseek-flash' };
+const DEEPSEEK_V41_FLASH_SNAPSHOT_RE = /^deepseek-v4[.-]1-flash(?:-[a-z0-9._-]+)?$/;
 export function builtInTwinOf(modelId: string): string | null {
   const core = String(modelId ?? '').toLowerCase()
     .replace(/^(?:api-)?(?:optimize-)?(?:alibaba|fireworks|together|azure|bedrock|vertex|openrouter|groq|cerebras|moonshot|zai|z-ai|dashscope)-(?=.)/, '')
     .replace(/^(?:api|tt|spark|agx)-/, '');
-  const id = TWIN_ALIASES[core] ?? core;
+  const id = TWIN_ALIASES[core] ?? (DEEPSEEK_V41_FLASH_SNAPSHOT_RE.test(core) ? 'deepseek-flash' : core);
   return Object.prototype.hasOwnProperty.call(PRICES, id) ? id : null;
 }
 

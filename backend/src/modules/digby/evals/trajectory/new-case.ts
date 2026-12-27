@@ -7,7 +7,7 @@
  * TODOs are replaced, its placeholder incident does not fail any grader, so
  * `npm run eval:trajectory` fails on it — the case cannot merge half-written.
  * For an incident that lives in prod, prefer the one-step freeze instead:
- *   bash /opt/crossmodel/scripts/framework-audit/prodq.sh freeze-trajectory-case.js <assistantMessageId> --id <case-id>
+ *   bash /opt/digby/scripts/framework-audit/prodq.sh freeze-trajectory-case.js <assistantMessageId> --id <case-id>
  */
 
 import * as fs from 'fs';

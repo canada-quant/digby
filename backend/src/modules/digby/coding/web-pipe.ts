@@ -28,7 +28,7 @@ import { SEARCH_NOT_CONFIGURED_MSG, lastSearchConfigState } from '../platform/se
 import { unwrapSerpLinks, isSerpRedirectWrapper } from '../serp-redirects';
 import { isYoutubeVideoUrl, youtubeEscalationEnabled } from './youtube-retrieval';
 import { isProviderSourceUrl, serpProviderErrorDetail, serpBackendFailedSummary, serpCarriesOrganic, type SerpProviderError } from '../serp-provider-guard';
-import { storeFindings } from './coding-retrieval.service';
+import { storeFindings, registerSessionStoreFlusher } from './coding-retrieval.service';
 import { pageRecallKey, pageRecallTtlSec, pageRecallDisabled, recallPageKeys, rememberPageKeys, pageRecallStoreIsShared } from './web-pipe-page-recall';
 import { runHelperSeatCompletion } from './helper-seat';
 import { answerKeyGuardEnabled, answerKeyDenyMatch, answerKeyCanaryMatch, answerKeyBlockedMessage, type AnswerKeyBlock } from './answer-key-guard';
@@ -123,11 +123,124 @@ const DIRECT_FETCH_TIMEOUT_MS = 10_000;
 // every scrape again.
 const EARLY_EXIT_MIN_GOOD = 2;
 const EARLY_EXIT_COUNT_MIN_CHARS = 1_500;
-const STRAGGLER_GRACE_MS = 8_000;
-const STRAGGLER_MIN_INFLIGHT_MS = 25_000;
-// A latency choice (one scrape-timeout's worth), not a PDF bound: a scanned PDF still in OCR can run longer and is cut.
-const PROTECTED_MIN_INFLIGHT_MS = SCRAPE_TIMEOUT_MS;
+export const STRAGGLER_GRACE_MS = 3_500;
+export const STRAGGLER_MIN_INFLIGHT_MS = 9_000;
+export const PROTECTED_MIN_INFLIGHT_MS = 12_000;
+const SCRAPE_WALL_SKIP_DIRECT_MS = 10_000;
 const CUT_POLL_MS = 250;
+
+// ── Bounded async page-recall storage ───────────────────────────────────────
+export const WEB_PIPE_STORE_MAX_CONCURRENT = 12;
+export const WEB_PIPE_STORE_MAX_QUEUE = 64;
+export const WEB_PIPE_STORE_GRACE_MS = 250;
+
+let webPipeActiveStores = 0;
+const webPipeStoreQueue: Array<() => void> = [];
+const webPipePendingBySession = new Map<string, Set<Promise<void>>>();
+
+function trackWebPipeBg<T>(p: Promise<T>, label: string): Promise<T> {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mod = require('../../../utils/background-tasks') as { trackBackground?: <U>(q: Promise<U>, l?: string) => Promise<U> };
+    if (typeof mod?.trackBackground === 'function') return mod.trackBackground(p, label);
+  } catch {
+    /* optional background-tasks tracking */
+  }
+  return p;
+}
+
+function enqueueBoundedWebPipeStore(
+  sessionId: string,
+  task: () => Promise<number>,
+): { accepted: true; promise: Promise<number> } | { accepted: false } {
+  if (webPipeActiveStores >= WEB_PIPE_STORE_MAX_CONCURRENT && webPipeStoreQueue.length >= WEB_PIPE_STORE_MAX_QUEUE) {
+    return { accepted: false };
+  }
+  let resolveOuter!: (n: number) => void;
+  const promise = new Promise<number>((resolve) => { resolveOuter = resolve; });
+
+  const run = async (): Promise<void> => {
+    webPipeActiveStores += 1;
+    let n = 0;
+    try {
+      try {
+        n = await task();
+      } catch {
+        n = 0;
+      }
+      resolveOuter(n);
+    } finally {
+      webPipeActiveStores = Math.max(0, webPipeActiveStores - 1);
+      const next = webPipeStoreQueue.shift();
+      if (next) next();
+    }
+  };
+
+  if (webPipeActiveStores < WEB_PIPE_STORE_MAX_CONCURRENT) {
+    void run();
+  } else {
+    webPipeStoreQueue.push(() => { void run(); });
+  }
+
+  const done = promise.then(() => undefined, () => undefined);
+  let set = webPipePendingBySession.get(sessionId);
+  if (!set) {
+    set = new Set();
+    webPipePendingBySession.set(sessionId, set);
+  }
+  set.add(done);
+  void done.then(() => {
+    const cur = webPipePendingBySession.get(sessionId);
+    if (cur) {
+      cur.delete(done);
+      if (cur.size === 0) webPipePendingBySession.delete(sessionId);
+    }
+  });
+  trackWebPipeBg(done, 'web_pipe_store');
+
+  return { accepted: true, promise };
+}
+
+/**
+ * Flush any background `web_pipe` session stores still in-flight for `sessionId`
+ * (read-your-writes consistency before `searchMemory` / `readStoredPageForSession`).
+ * Fail-open after `timeoutMs`; never throws.
+ */
+export async function flushPendingSessionStores(sessionId: string, timeoutMs = 3000): Promise<void> {
+  if (!sessionId) return;
+  const set = webPipePendingBySession.get(sessionId);
+  if (!set || set.size === 0) return;
+  const all = Promise.allSettled([...set]).then(() => undefined);
+  if (timeoutMs <= 0) {
+    await all;
+    return;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      all,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        (timer as { unref?: () => void })?.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export function __webPipeStoreQueueStatsForTests(): { active: number; queued: number; sessions: number } {
+  return { active: webPipeActiveStores, queued: webPipeStoreQueue.length, sessions: webPipePendingBySession.size };
+}
+export function __resetWebPipeStoreQueueForTests(): void {
+  webPipeActiveStores = 0;
+  webPipeStoreQueue.length = 0;
+  webPipePendingBySession.clear();
+}
+
+if (typeof registerSessionStoreFlusher === 'function') {
+  registerSessionStoreFlusher(flushPendingSessionStores);
+}
 export const STRAGGLER_NOTE = 'skipped — still loading after the other sources were read (web_pipe straggler cut)';
 export const NOT_STARTED_NOTE = 'not read — queued behind a slow page on the same site when the other sources were already in (web_pipe straggler cut)';
 
@@ -181,7 +294,7 @@ function looksLikePdfUrl(url: string): boolean {
 // turn re-searching and narrated a "throttled" search. One bounded retry inside the pipe instead.
 // The retry is bounded at SERP_EMPTY_RETRY_TIMEOUT_MS of WALL-CLOCK time (the callMcpTool timeout is per tier attempt).
 // WEB_PIPE_SERP_EMPTY_RETRY_DISABLED=1 restores the immediate zero-source answer.
-const SERP_EMPTY_RETRY_TIMEOUT_MS = 30_000;
+const SERP_EMPTY_RETRY_TIMEOUT_MS = 10_000;
 // D3 resume-after-throttle budget for the pipe's OWN search call (goal
 // 9ecd595e, 2026-10-31). web_pipe is the long-budget research path — the run
 // that produced the Polk defect — so unlike an interactive single lookup it can
@@ -291,7 +404,7 @@ export interface WebPipeTiming {
   searchMs?: number;
   serpRetry?: 'retried_ok' | 'retried_empty' | 'retried_provider_error';
   retryMs?: number;
-  serpShape?: { chars: number; json: boolean; organicKey: boolean };
+  serpShape?: { chars: number; json: boolean; organicKey: boolean; bodyClass?: string };
   scrapeMs?: number;
   targets?: number;
   good?: number;
@@ -303,6 +416,7 @@ export interface WebPipeTiming {
   deadlineMs?: number;
   deadlineCut?: boolean;
   storeMs?: number;
+  storeAsync?: boolean;
   digestMs?: number;
   digestChars?: number;
   fastDigest?: boolean;
@@ -374,11 +488,30 @@ function serpTargets(serpText: string, limit: number = MAX_SOURCES): { targets: 
   return { targets, nonJson: true, providerOnly: !targets.length && before > 0 };
 }
 
+function classifySerpBodyClass(text: string): 'empty' | 'json_no_links' | 'json_malformed' | 'html' | 'text' {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return 'empty';
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try { JSON.parse(trimmed); return 'json_no_links'; } catch { return 'json_malformed'; }
+  }
+  if (/<!doctype html|<html[\s>]/i.test(trimmed)) return 'html';
+  return 'text';
+}
+
+function serpRetryVariant(query: string, engine: 'google' | 'bing' = 'google'): { query: string; engine: 'google' | 'bing' } {
+  const nextEngine: 'google' | 'bing' = engine === 'bing' ? 'google' : 'bing';
+  const trimmed = String(query ?? '').trim();
+  if (!trimmed) return { query: trimmed, engine: nextEngine };
+  const unquoted = trimmed.replace(/["“”]/g, '').replace(/\s+/g, ' ').trim();
+  const variant = /^".*"$/.test(trimmed) || trimmed.includes('"') ? unquoted : `"${unquoted}"`;
+  return { query: variant, engine: nextEngine };
+}
+
 /** The shape of a SERP that parsed to nothing — counts + booleans only (never its text) for the timing row. */
-function serpShapeOf(serpText: string): { chars: number; json: boolean; organicKey: boolean } {
+function serpShapeOf(serpText: string): { chars: number; json: boolean; organicKey: boolean; bodyClass: string } {
   let json = false;
   try { JSON.parse(serpText); json = true; } catch { /* not JSON */ }
-  return { chars: serpText.length, json, organicKey: /"organic"\s*:/.test(serpText) };
+  return { chars: serpText.length, json, organicKey: /"organic"\s*:/.test(serpText), bodyClass: classifySerpBodyClass(serpText) };
 }
 
 export interface WebPipeResult {
@@ -386,6 +519,7 @@ export interface WebPipeResult {
   summary: string;
   sources: Array<{ url: string; title?: string; chars: number; stored: boolean; note?: string; status?: number; query?: string; recalled?: boolean }>;
   storedChunks: number;
+  storePending?: boolean;
   /** True when all page scrapes failed/were blocked and the digest fell back to
    *  organic `search_engine` snippets instead of returning an empty failure. */
   snippetFallback?: boolean;
@@ -905,11 +1039,21 @@ export function nextSameHostGap(currentGapMs: number, scrapedChars: number, base
  *  fallback → JS-shell detection → per-URL failure classification. */
 async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSource> {
   const diag: { status?: number } = {};
+  const tMcp = Date.now();
   const md = await callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS).catch(() => null);
+  const mcpElapsedMs = Date.now() - tMcp;
   let text = typeof md === 'string' ? md : '';
   let note: string | undefined;
   let providerNote: string | undefined;
   let triedDirect = false;
+
+  if (mcpElapsedMs >= SCRAPE_WALL_SKIP_DIRECT_MS && (!md || text.length <= MIN_GOOD_CHARS || isScrapeErrorResult(text))) {
+    triedDirect = true;
+    note = isScrapeErrorResult(text)
+      ? text.trim().slice(0, 300)
+      : 'unreadable — scrape timed out after wall limit (host slow or unresponsive)';
+    text = '';
+  }
 
   // Structured unfetchable/error results (`[unfetchable target]`, `[scrape failed`,
   // `[error`) are NEVER page content — even when the guidance exceeds MIN_GOOD_CHARS
@@ -1040,6 +1184,8 @@ type WebPipeOpts = {
   maxSources?: number;
   /** Optional cap on queries executed in a `queries` batch (1..MAX_BATCH_QUERIES; default 8). */
   maxBatchQueries?: number;
+  /** Post-digest grace race (ms) before handing storeFindings off to background (default 250 ms). */
+  storeGraceMs?: number;
 };
 
 /** Run a `queries` batch: K independent sub-pipes under one call (ticket b2cdf1a6).
@@ -1397,7 +1543,8 @@ async function runWebPipeInner(
         onProgress?.(`Search backend error (${providerError.code ?? 'unknown'}) — retrying after backoff…`);
         const firstError = providerError; // review NIT: keep attempt-1's code — a null retry (gateway/circuit) must not lose it
         if (retryMs > 0) await sleep(retryMs);
-        serp = await callMcpTool('search_engine', { query: args.query.slice(0, 200), engine: 'google' });
+        const retryPlan = serpRetryVariant(args.query, 'google');
+        serp = await callMcpTool('search_engine', { query: retryPlan.query.slice(0, 200), engine: retryPlan.engine });
         if (!serp && firstError.code) {
           // The retry itself died (gateway unreachable / circuit open) — the
           // provider code from attempt 1 is still the truthful diagnosis.
@@ -1438,15 +1585,24 @@ async function runWebPipeInner(
         logger.info(`web_pipe: search answered but parsed to no links (${timing.serpShape.chars} chars, json=${timing.serpShape.json}, organic key=${timing.serpShape.organicKey}) — one retry`);
         onProgress?.('Search came back unreadable — trying once more…');
         const tRetry = Date.now();
-        const retryBoundMs = Math.max(0, opts?.serpEmptyRetryTimeoutMs ?? SERP_EMPTY_RETRY_TIMEOUT_MS);
+        const baseRetryBoundMs = Math.max(0, opts?.serpEmptyRetryTimeoutMs ?? SERP_EMPTY_RETRY_TIMEOUT_MS);
+        const deadlineRemMs = typeof opts?.deadlineMs === 'number' && Number.isFinite(opts.deadlineMs)
+          ? Math.max(0, opts.deadlineMs - Date.now() - 4_000)
+          : baseRetryBoundMs;
+        const retryBoundMs = Math.min(baseRetryBoundMs, deadlineRemMs);
         const retryErr: { d: SerpProviderError | null } = { d: null };
         let retryTimer: NodeJS.Timeout | undefined;
-        const again = await Promise.race([
-          callMcpTool('search_engine', { query: args.query.slice(0, 200), engine: 'google' }, retryBoundMs, {
-            onSerpProviderError: (d) => { if (!retryErr.d) retryErr.d = d; },
-          }).catch(() => null),
-          new Promise<null>((resolve) => { retryTimer = setTimeout(() => resolve(null), retryBoundMs); }),
-        ]);
+        const retryPlan = serpRetryVariant(args.query, 'google');
+        // Skip retry when remaining foreground budget is below 1 s so we never
+        // pass timeout=0 (unbounded) into axios/MCP.
+        const again = retryBoundMs >= 1_000
+          ? await Promise.race([
+              callMcpTool('search_engine', { query: retryPlan.query.slice(0, 200), engine: retryPlan.engine }, retryBoundMs, {
+                onSerpProviderError: (d) => { if (!retryErr.d) retryErr.d = d; },
+              }).catch(() => null),
+              new Promise<null>((resolve) => { retryTimer = setTimeout(() => resolve(null), retryBoundMs); }),
+            ])
+          : null;
         if (retryTimer) clearTimeout(retryTimer);
         timing.retryMs = Date.now() - tRetry;
         const againText = again ? String(again) : '';
@@ -1529,7 +1685,10 @@ async function runWebPipeInner(
   // slots immediately with an actionable note.
   let skippedVideoCount = 0;
   let skippedWrapperCount = 0;
-  const givenFastFailByIdx = new Map<number, string>();
+  // Keyed by target object identity (not pre-filter array index) so later
+  // post-unwrap filters (provider-host drop, answer-key guard) can remove
+  // targets without shifting fast-fail attribution onto unrelated URLs.
+  const fastFailByTarget = new Map<(typeof targets)[number], string>();
   const ytFilterOn = youtubeEscalationEnabled();
   if (!givenUrls.length) {
     const filtered: typeof targets = [];
@@ -1558,25 +1717,25 @@ async function runWebPipeInner(
           : `web_pipe found no readable links (${skippedWrapperCount} unresolved search redirect wrapper(s)) — retry with a different query or use search_engine directly.`;
         return { ok: false, summary: msg, sources: [], storedChunks: 0 };
       }
-      // Keep the raw targets empty-scrape-skipped below via givenFastFailByIdx
+      // Keep the raw targets empty-scrape-skipped below via fastFailByTarget
       // so the existing SERP snippet digest fallback renders cleanly.
       targets = targets.slice(0, effectiveMaxSources);
-      targets.forEach((t, i) => {
-        givenFastFailByIdx.set(i, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
-      });
+      for (const t of targets) {
+        fastFailByTarget.set(t, isSerpRedirectWrapper(t.url) ? UNRESOLVED_WRAPPER_NOTE : VIDEO_URL_SKIP_NOTE);
+      }
     } else {
       targets = filtered;
     }
   } else {
-    targets.forEach((t, i) => {
+    for (const t of targets) {
       if (isSerpRedirectWrapper(t.url)) {
         skippedWrapperCount += 1;
-        givenFastFailByIdx.set(i, UNRESOLVED_WRAPPER_NOTE);
+        fastFailByTarget.set(t, UNRESOLVED_WRAPPER_NOTE);
       } else if (ytFilterOn && isYoutubeVideoUrl(t.url)) {
         skippedVideoCount += 1;
-        givenFastFailByIdx.set(i, VIDEO_URL_SKIP_NOTE);
+        fastFailByTarget.set(t, VIDEO_URL_SKIP_NOTE);
       }
-    });
+    }
   }
 
   // ── 1b'. Provider-host filter, POST-unwrap (ticket 9b944f30 review) ────────
@@ -1622,11 +1781,14 @@ async function runWebPipeInner(
 
   // Fast-failed slots (caller-given YouTube/video URLs or unresolved redirect
   // wrappers): exclude from page-recall and scraping, then re-join at their
-  // original index so 0 ms are burned on doomed scrapes.
+  // original post-filter slot so 0 ms are burned on doomed scrapes.
   const targetsBeforeFastFail = targets;
   const preFastFailCount = targets.length;
-  if (givenFastFailByIdx.size > 0) {
-    targets = targets.filter((_, i) => !givenFastFailByIdx.has(i));
+  const fastFailCount = fastFailByTarget.size > 0
+    ? targets.reduce((n, t) => n + (fastFailByTarget.has(t) ? 1 : 0), 0)
+    : 0;
+  if (fastFailCount > 0) {
+    targets = targets.filter((t) => !fastFailByTarget.has(t));
   }
 
   // ── 1d. SESSION PAGE-RECALL (owner latency audit 2026-11-13) ───────────────
@@ -1791,13 +1953,13 @@ async function runWebPipeInner(
     results.length = 0;
     results.push(...merged);
   }
-  if (givenFastFailByIdx.size > 0 && results.length < preFastFailCount) {
+  if (fastFailCount > 0 && results.length < preFastFailCount) {
     const merged: ScrapedSource[] = new Array(preFastFailCount);
     let next = 0;
     for (let i = 0; i < preFastFailCount; i++) {
-      const failNote = givenFastFailByIdx.get(i);
+      const t = targetsBeforeFastFail[i];
+      const failNote = fastFailByTarget.get(t);
       if (failNote) {
-        const t = targetsBeforeFastFail[i];
         merged[i] = { url: t.url, title: t.title, text: '', chars: 0, note: failNote };
       } else {
         merged[i] = results[next++];
@@ -1895,34 +2057,42 @@ async function runWebPipeInner(
     const noteLines = results.filter(s => s.note).map(s => `- ${s.url}: ${s.note}`);
     return {
       ok: false,
-      summary: `web_pipe could not read any of the ${targets.length} source(s).${!webSearchStatus().configured ? ' Web page fetching is NOT configured on this Digby instance (no BrightData token or MCP gateway), so no URL can be read here — do not retry; an admin enables web search in Account → Admin → Setup.' : ''}${noteLines.length ? `\n${noteLines.join('\n')}` : ''}`,
+      summary: `web_pipe could not read any of the ${results.length} source(s).${!webSearchStatus().configured ? ' Web page fetching is NOT configured on this Digby instance (no BrightData token or MCP gateway), so no URL can be read here — do not retry; an admin enables web search in Account → Admin → Setup.' : ''}${noteLines.length ? `\n${noteLines.join('\n')}` : ''}`,
       sources: results.map(s => ({ url: s.url, title: s.title, chars: s.chars, stored: false, note: s.note, status: s.status })),
       storedChunks: 0,
     };
   }
 
   // ── 3. Embed to session RAG (the store search_memory reads) ────────────────
-  // Fast digest: the store runs IN PARALLEL with the digest (awaited before the return); otherwise first, as before.
+  // Fast digest: the store runs IN PARALLEL with the digest behind the bounded global semaphore; otherwise first, as before.
   const fastDigest = !webPipeFastDigestDisabled();
   timing.fastDigest = fastDigest;
   const tStore = Date.now();
-  const storePromise: Promise<number> = (sessionId
-    ? storeFindings(sessionId, 'web_pipe',
+  let storeAccepted = false;
+  let storePromise: Promise<number> = Promise.resolve(0);
+  if (sessionId) {
+    const enq = enqueueBoundedWebPipeStore(sessionId, () =>
+      storeFindings(
+        sessionId,
+        'web_pipe',
         good.map(s => ({ ref: s.title ? `${s.title} — ${s.url}` : s.url, content: s.text.slice(0, 24_000) })),
-      ).catch(() => 0)
-    : Promise.resolve(0)).then((n) => {
-      timing.storeMs = Date.now() - tStore;
-      // Session page-recall (2026-11-13): remember the urls whose content just
-      // landed (or was already there — both mean it is in memory) so the next
-      // web_pipe for the same url inside the TTL skips the scrape. A store that
-      // returned 0 remembered nothing (precision rule: a remembered url must
-      // mean "verifiably in session memory"). Fire-and-forget by contract.
-      if (n > 0 && recallOn) {
-        void rememberPageKeys(good.map(s => pageRecallKey(sessionId!, s.url)), recallTtlSec);
-      }
-      return n;
-    });
+      ),
+    );
+    if (enq.accepted) {
+      storeAccepted = true;
+      storePromise = enq.promise.then((n) => {
+        timing.storeMs = Date.now() - tStore;
+        if (n > 0 && recallOn) {
+          void rememberPageKeys(good.map(s => pageRecallKey(sessionId!, s.url)), recallTtlSec);
+        }
+        return n;
+      });
+    } else {
+      logger.warn('web_pipe: bounded store queue full — skipping session RAG store and stripping search_memory hints');
+    }
+  }
   let stored = fastDigest ? 0 : await storePromise;
+  let storePending = false;
 
   // ── 4. ONE summarize call (Qwen) — digest + RAG directions ─────────────────
   onProgress?.('Digesting…');
@@ -1968,19 +2138,35 @@ async function runWebPipeInner(
     logger.warn(`web_pipe: summarize failed (${err.message}) — returning index only`);
   }
   timing.digestMs = Date.now() - tDigest;
-  if (fastDigest) stored = await storePromise;
-  // Hints only where they were asked for and only when the store landed (stripping the TEXT, never the attribution).
-  const body = digestText !== null && ragHintsAsked && stored === 0 ? stripRagQueries(digestText) : digestText;
-  // VERIFIED-SIDE GUARD (goal ddfbd589, Polk probe arm b / firing 30): a hedged
-  // digest with no verified side is never published bare while readable sources
-  // exist — the composer appends the verified half itself (append-only: the
-  // model's refusal text stays verbatim). See digestIsBareHedge above.
+  if (fastDigest) {
+    if (sessionId && storeAccepted) {
+      const graceMs = Math.max(0, opts?.storeGraceMs ?? WEB_PIPE_STORE_GRACE_MS);
+      let graceTimer: NodeJS.Timeout | undefined;
+      const race = await Promise.race([
+        storePromise.then((n) => ({ settled: true as const, n })),
+        new Promise<{ settled: false }>((resolve) => {
+          graceTimer = setTimeout(() => resolve({ settled: false }), graceMs);
+          (graceTimer as { unref?: () => void })?.unref?.();
+        }),
+      ]);
+      if (graceTimer) clearTimeout(graceTimer);
+      if (race.settled) {
+        stored = race.n;
+        storePending = false;
+      } else {
+        stored = 0;
+        storePending = true;
+        timing.storeAsync = true;
+      }
+    } else {
+      stored = 0;
+      storePending = false;
+    }
+  }
+  // Hints only where they were asked for and only when the store landed or is pending in the bounded queue.
+  const body = digestText !== null && ragHintsAsked && stored === 0 && !storePending ? stripRagQueries(digestText) : digestText;
   const guardedBody = body && digestIsBareHedge(body) ? appendVerifiedSide(body, good, stored) : body;
-  // Helper-seat health fallback (owner 2026-09-14): when the custom seat
-  // failed and the built-in wrote the digest, say so IN the digest — the
-  // model relays it and the owner learns the seat is unhealthy instead of
-  // reading a silently re-seated answer.
-  const text = guardedBody || good.map((s, i) => `${i + 1}. ${s.title || s.url} — ${s.url} (${s.chars} chars ${stored > 0 ? 'stored' : 'read'})`).join('\n');
+  const text = guardedBody || good.map((s, i) => `${i + 1}. ${s.title || s.url} — ${s.url} (${s.chars} chars ${stored > 0 ? 'stored' : storePending ? 'storing' : 'read'})`).join('\n');
   const summary = !digestAttribution ? text
     : body ? `${text}\n\n[${digestAttribution}]`
     : `${text}\n\n[${digestAttribution} — that digest held only search_memory hints, dropped because nothing was stored]`;
@@ -1992,6 +2178,7 @@ async function runWebPipeInner(
     summary,
     sources: results.map(s => ({ url: s.url, title: s.title, chars: s.chars, stored: s.chars > MIN_GOOD_CHARS && !isScrapeErrorResult(s.text), note: s.note, status: s.status, ...(s.recalled ? { recalled: true } : {}) })),
     storedChunks: stored,
+    ...(storePending ? { storePending: true } : {}),
     ...(digestModel ? { model: digestModel } : {}),
   };
 }

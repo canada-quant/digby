@@ -483,14 +483,42 @@ export async function getModelRoleFallbacks(): Promise<RoleFallbacks> {
 }
 
 /**
+ * Pure: the resolved custom fallback for a seat from already-read fallbacks.
+ * When `fallbacks[key]` is unset, walks `ROLE_BY_KEY[cur].inheritsFrom`
+ * (depth-bounded, cycle-safe) within the same streaming/non-streaming call
+ * shape so inheriting seats (`project_supervisor` -> `supervisor`,
+ * `coding_reviewer` -> `double_checker`, `grounding` -> `computer_vision`)
+ * inherit their parent seat's custom fallback automatically, while streaming
+ * `chat_quick` does NOT inherit `coding_helper`'s non-streaming fallback
+ * (preserving `quickHandoff` to `chat_orchestrator`).
+ */
+export function roleFallbackModel(key: ModelRoleKey, fallbacks: RoleFallbacks): string {
+  const visited = new Set<ModelRoleKey>();
+  let cur: ModelRoleKey | undefined = key;
+  const keyNonStreaming = NON_STREAMING_ROLES.has(key);
+  const keyNonStreamingTool = NON_STREAMING_TOOL_ROLES.has(key);
+  while (cur && !visited.has(cur) && visited.size < 8) {
+    visited.add(cur);
+    if (!FALLBACKABLE_ROLES.has(cur)) return '';
+    const own = fallbacks[cur];
+    if (own) return own;
+    const next: ModelRoleKey | undefined = ROLE_BY_KEY[cur]?.inheritsFrom;
+    if (!next || NON_STREAMING_ROLES.has(next) !== keyNonStreaming || NON_STREAMING_TOOL_ROLES.has(next) !== keyNonStreamingTool) break;
+    cur = next;
+  }
+  return '';
+}
+
+/**
  * The admin's CUSTOM fallback for a seat — the model that serves when the
  * seat's model fails — or '' when none is set (Digby's built-in fallback
- * behaviour applies). Legacy keys accepted; a non-fallbackable seat is ''.
+ * behaviour applies). Follows `inheritsFrom` when the seat's own fallback is
+ * unset. Legacy keys accepted; a non-fallbackable seat is ''.
  */
 export async function resolveRoleFallback(key: ModelRoleKey | string): Promise<string> {
   const k = normalizeRoleKey(key);
   if (!k || !FALLBACKABLE_ROLES.has(k)) return '';
-  return (await getModelRoleFallbacks())[k] || '';
+  return roleFallbackModel(k, await getModelRoleFallbacks());
 }
 
 /**

@@ -114,7 +114,8 @@ export async function resolveViewMode(user: ViewerLike | null | undefined): Prom
  * operator's explicit VIEW_MODE_DEBUG_EMAILS grants the bypass. (The global isProdInstance — unset = prod — is
  * unchanged; its other callers depend on it.)
  */
-const DEFAULT_DEBUG_EMAILS = 'claudebot@digby.ai';
+/** Shipped OSS default is empty — operators opt in via VIEW_MODE_DEBUG_EMAILS. */
+const DEFAULT_DEBUG_EMAILS = '';
 
 export function viewModeDebugEmails(env: Record<string, string | undefined> = process.env): Set<string> {
   const raw = env.VIEW_MODE_DEBUG_EMAILS ?? (isDeclaredProdInstance(env) ? DEFAULT_DEBUG_EMAILS : '');

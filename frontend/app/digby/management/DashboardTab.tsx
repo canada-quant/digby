@@ -1298,18 +1298,24 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {projects.map((p) => (
+                {projects.map((p) => {
+                  const fleetOn = p.supervised !== false;
+                  const psOn = p.projectSupervisorEnabled === true;
+                  const anySupervised = fleetOn || psOn;
+                  return (
                   <TableRow
                     key={p.id}
-                    className={`cursor-pointer ${p.supervised === false ? 'opacity-60' : ''}`}
+                    className={`cursor-pointer ${!anySupervised ? 'opacity-60' : ''}`}
                     onClick={() => router.push(`/projects/${p.id}`)}
                   >
                     <TableCell className="text-xs">
                       <Folder className="inline-block size-3.5 mr-1.5 text-muted-foreground align-text-bottom" />
                       <span className="font-medium">{p.name}</span>
-                      {p.supervised === false && (
+                      {!fleetOn && psOn ? (
+                        <Badge variant="outline" className="ml-2 text-[10px]">Project supervisor</Badge>
+                      ) : !fleetOn ? (
                         <Badge variant="secondary" className="ml-2 text-[10px]">Not supervised</Badge>
-                      )}
+                      ) : null}
                       {isDupeName(p.name) && (
                         <Popover>
                           {/* stopPropagation: the row itself navigates on click */}
@@ -1324,9 +1330,10 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                       )}
                       {/* Project Pulse UNDER the project title (owner 2026-09-04):
                           hourly summary + goal-progress/ETA chips, joined from the
-                          digests this poll already fetched. Unsupervised projects
-                          have no digest by design — no pulse line for them. */}
-                      {p.supervised !== false && (
+                          digests this poll already fetched. Shown for both Fleet-watched
+                          and standalone Project Supervisor projects; truly unsupervised
+                          projects have no digest by design. */}
+                      {(p.supervised !== false || p.projectSupervisorEnabled === true) && (
                         <ProjectPulse digest={digestByProject.get(p.id) ?? null} compact className="mt-1" />
                       )}
                     </TableCell>
@@ -1342,9 +1349,11 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                         checked={p.supervised !== false}
                         onCheckedChange={(v) => toggleSupervision(p.id, v)}
                         aria-label={`Fleet supervision for ${p.name}`}
-                        title={p.supervised !== false
+                        title={fleetOn
                           ? 'Supervised — the fleet supervisor watches this project (hooks, digests, alerts)'
-                          : 'Not supervised — click to put this project back under fleet supervision'}
+                          : psOn
+                            ? 'Project supervisor only — click to also include this project in fleet supervision'
+                            : 'Not supervised — click to put this project back under fleet supervision'}
                       />
                     </TableCell>
                     {/* stopPropagation: toggling must not trigger the row navigation.
@@ -1360,7 +1369,8 @@ export function DashboardTab({ onGoSupervisor, onOpenWake }: { onGoSupervisor: (
                     </TableCell>
                     <TableCell className="text-xs text-right text-muted-foreground">{relativeTime(p.updatedAt)}</TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           )}

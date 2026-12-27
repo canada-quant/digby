@@ -54,6 +54,51 @@ import { getWorktreeTree, getWorktreeFile, getWorktreeRaw } from './worktree-fil
 import { withholdFromClient } from './reasoning-wire';
 import { resolveViewModeForRequest, type ViewMode } from '../view/view-mode';
 import { minimalEvent } from '../view/minimal-view';
+import { formatAskUserBatchAnswers, type AskUserQuestionItem } from './ask-user-options';
+import { persistQuestionAnswerRow } from '../question-answer-transcript';
+
+function parseStructuredCodingAnswers(raw: unknown): Record<string, string | string[]> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out: Record<string, string | string[]> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k ?? '').trim().slice(0, 64);
+    if (!key) continue;
+    if (Array.isArray(v)) {
+      const cleaned = v.map((item) => String(item ?? '').trim()).filter(Boolean).slice(0, 12);
+      if (cleaned.length) out[key] = cleaned;
+    } else if (v != null) {
+      const str = String(v).trim();
+      if (str) out[key] = str.slice(0, 2000);
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+async function resolveCodingQuestionPayload(
+  targetSessionId: string,
+  questionId: string,
+  rawAnswer: string,
+  structuredAnswers: Record<string, string | string[]> | null,
+): Promise<{ answer: string; askedQuestion: string; pendingQuestions?: AskUserQuestionItem[] }> {
+  let askedQuestion = '';
+  let pendingQuestions: AskUserQuestionItem[] | undefined;
+  try {
+    const { readConfirmPendingForChats } = await import('../confirm-pending');
+    const entry = (await readConfirmPendingForChats([targetSessionId])).get(targetSessionId);
+    if (entry?.kind === 'question' && entry.id === questionId) {
+      askedQuestion = entry.question;
+      pendingQuestions = entry.questions;
+    }
+  } catch { /* best-effort */ }
+  const answer = structuredAnswers
+    ? (Array.isArray(pendingQuestions) && pendingQuestions.length > 0
+        ? formatAskUserBatchAnswers(pendingQuestions, structuredAnswers)
+        : Object.entries(structuredAnswers)
+            .map(([k, v]) => `- ${k}: ${Array.isArray(v) ? v.join(', ') : v}`)
+            .join('\n'))
+    : rawAnswer;
+  return { answer, askedQuestion, pendingQuestions };
+}
 
 /** The one busy message every start path rejects with (the 409 contract). */
 const BUSY_MESSAGE = 'A run is already in progress for this session. Wait for it to finish (or Stop it) before sending another message.';
@@ -1400,35 +1445,55 @@ class CodingStreamController {
     const userId = req.user?.id;
     if (!userId) return res.status(401).json({ error: 'Authentication required' });
     const { questionId } = req.params;
-    const answer = typeof req.body?.answer === 'string' ? req.body.answer : '';
-    if (!answer.trim()) return res.status(400).json({ error: 'answer is required' });
+    const rawAnswer = typeof req.body?.answer === 'string' ? req.body.answer : '';
+    const structuredAnswers = parseStructuredCodingAnswers(req.body?.answers);
+    if (!rawAnswer.trim() && !structuredAnswers) return res.status(400).json({ error: 'answer is required' });
     const sessionId = await getQuestionPendingSession(questionId);
     if (!sessionId) {
-      // Phase 4 durable fallback: the pending key is gone (worker restart,
-      // deploy, or an expired wait) — consult the durable record before
-      // declaring the id unknown.
       const rec = await loadDurablePending('question', questionId);
       if (!rec) return res.json({ success: false });
       const ownedRec = await getSessionForUser(rec.sessionId, userId, 'owner');
       if (!ownedRec) return res.status(403).json({ error: 'Not your question to answer' });
-      // Already answered (an earlier click, possibly pre-restart): idempotent.
       if (rec.status === 'answered') return res.json({ success: true });
-      if (rec.status !== 'pending') return res.json({ success: false }); // expired — same as unknown
-      await markDurableResolved('question', questionId, 'answered', answer.slice(0, 8000));
-      // If a restarted run re-asked this exact question, the fingerprint points
-      // at the NEW live wait — deliver there; else the mailbox entry no-ops
-      // (and the recorded answer replays on the next re-ask).
+      if (rec.status !== 'pending') return res.json({ success: false });
+      const resolved = await resolveCodingQuestionPayload(rec.sessionId, questionId, rawAnswer, structuredAnswers);
+      if (!resolved.answer.trim()) return res.status(400).json({ error: 'answer is required' });
+      await markDurableResolved('question', questionId, 'answered', resolved.answer.slice(0, 8000));
       const currentId = rec.fingerprint ? await currentIdForFingerprint('question', rec.sessionId, rec.fingerprint) : null;
-      await publishQuestionResolution(rec.sessionId, currentId ?? questionId, answer.slice(0, 8000));
-      await autoResolveFlaggedOwnerDecision(rec.sessionId, userId, currentId ?? questionId, answer.slice(0, 8000));
+      await publishQuestionResolution(rec.sessionId, currentId ?? questionId, resolved.answer.slice(0, 8000));
+      await autoResolveFlaggedOwnerDecision(rec.sessionId, userId, currentId ?? questionId, resolved.answer.slice(0, 8000));
+      if (structuredAnswers) {
+        await persistQuestionAnswerRow({
+          chatId: rec.sessionId,
+          userId,
+          questionId,
+          question: resolved.askedQuestion,
+          answer: resolved.answer,
+          answers: structuredAnswers,
+          questions: resolved.pendingQuestions,
+          origin: 'chat-card',
+        }).catch(() => {});
+      }
       return res.json({ success: true });
     }
-    // Ownership: only the user who owns the question's session may answer it
-    // (question ids are semi-guessable; every other endpoint scopes by userId).
     const owned = await getSessionForUser(sessionId, userId, 'owner');
     if (!owned) return res.status(403).json({ error: 'Not your question to answer' });
-    await publishQuestionResolution(sessionId, questionId, answer.slice(0, 8000));
-    await autoResolveFlaggedOwnerDecision(sessionId, userId, questionId, answer.slice(0, 8000));
+    const resolved = await resolveCodingQuestionPayload(sessionId, questionId, rawAnswer, structuredAnswers);
+    if (!resolved.answer.trim()) return res.status(400).json({ error: 'answer is required' });
+    await publishQuestionResolution(sessionId, questionId, resolved.answer.slice(0, 8000));
+    await autoResolveFlaggedOwnerDecision(sessionId, userId, questionId, resolved.answer.slice(0, 8000));
+    if (structuredAnswers) {
+      await persistQuestionAnswerRow({
+        chatId: sessionId,
+        userId,
+        questionId,
+        question: resolved.askedQuestion,
+        answer: resolved.answer,
+        answers: structuredAnswers,
+        questions: resolved.pendingQuestions,
+        origin: 'chat-card',
+      }).catch(() => {});
+    }
     res.json({ success: true });
   }
 

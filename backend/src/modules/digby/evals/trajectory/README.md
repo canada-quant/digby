@@ -34,7 +34,7 @@ gateway; without them a gateway seat runs on its family built-in), `EVAL_JUDGE_M
 ## A new incident becomes a case in one step
 
 ```bash
-bash /opt/crossmodel/scripts/framework-audit/prodq.sh freeze-trajectory-case.js <assistantMessageId> --id <case-id> --tz America/Los_Angeles \
+bash /opt/digby/scripts/framework-audit/prodq.sh freeze-trajectory-case.js <assistantMessageId> --id <case-id> --tz America/Los_Angeles \
   > backend/src/modules/digby/evals/trajectory/cases/<case-id>.json
 ```
 

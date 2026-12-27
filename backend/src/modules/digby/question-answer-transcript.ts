@@ -44,6 +44,7 @@
 import prisma from '../../config/database';
 import logger from '../../utils/logger';
 import { sanitizePgJson, sanitizePgText } from './chat-agent/pg-sanitize';
+import type { AskUserQuestionItem } from './coding/ask-user-options';
 
 /** metadata.kind marker for a persisted Q&A answer row (role 'user'). */
 export const QUESTION_ANSWER_ROW_KIND = 'question_answer';
@@ -69,6 +70,8 @@ export async function persistQuestionAnswerRow(args: {
   questionId: string;
   question?: string | null;
   answer: string;
+  answers?: Record<string, string | string[]> | null;
+  questions?: readonly AskUserQuestionItem[] | null;
   origin: QuestionAnswerOrigin;
 }): Promise<string | null> {
   const chatId = String(args.chatId ?? '');
@@ -76,9 +79,6 @@ export async function persistQuestionAnswerRow(args: {
   const answer = sanitizePgText(String(args.answer ?? '').slice(0, ANSWER_MAX));
   if (!chatId || !questionId || !answer.trim()) return null;
   try {
-    // Idempotency: one row per (chatId, questionId) ever. Prisma jsonb path
-    // filter — same shape as the metadata filters elsewhere in this codebase
-    // (single path segment per filter; two combined with AND).
     const existing = await prisma.crossModelMessage.findFirst({
       where: {
         chatId,
@@ -91,6 +91,18 @@ export async function persistQuestionAnswerRow(args: {
       select: { id: true },
     });
     if (existing) return null;
+    const structuredAnswers =
+      args.answers && typeof args.answers === 'object' && !Array.isArray(args.answers) && Object.keys(args.answers).length > 0
+        ? args.answers
+        : undefined;
+    const compactQuestions =
+      Array.isArray(args.questions) && args.questions.length > 0
+        ? args.questions.slice(0, 5).map((q) => ({
+            id: q.id,
+            ...(q.header ? { header: q.header } : {}),
+            question: String(q.question ?? '').slice(0, 200),
+          }))
+        : undefined;
     const row = await prisma.crossModelMessage.create({
       data: {
         chatId,
@@ -100,6 +112,8 @@ export async function persistQuestionAnswerRow(args: {
           kind: QUESTION_ANSWER_ROW_KIND,
           questionId,
           question: String(args.question ?? '').slice(0, QUESTION_CONTEXT_MAX),
+          ...(structuredAnswers ? { answers: structuredAnswers } : {}),
+          ...(compactQuestions ? { questions: compactQuestions } : {}),
           origin: args.origin,
           ...(args.userId ? { userId: args.userId } : {}),
         }),
@@ -114,17 +128,13 @@ export async function persistQuestionAnswerRow(args: {
   }
 }
 
-/**
- * The model-context prefix for a persisted answer row: the history loader
- * reads role+content only, so rows carrying the `question_answer` kind get the
- * question text prepended AT CONTEXT BUILD (never stored). Mirrors the
- * pending-confirmation rehydration note at the same seam.
- * @returns the note line, or null when the metadata is not a question-answer row.
- */
 export function questionAnswerHistoryPrefix(metadata: unknown): string | null {
   if (!metadata || typeof metadata !== 'object') return null;
   const m = metadata as Record<string, unknown>;
   if (m.kind !== QUESTION_ANSWER_ROW_KIND) return null;
+  if (m.answers && typeof m.answers === 'object' && !Array.isArray(m.answers) && Object.keys(m.answers).length > 0) {
+    return `[System note — the user's message below contains their structured answers to the clarifying questions you asked in a previous turn. Treat them as answered; do not re-ask.]`;
+  }
   const question = typeof m.question === 'string' ? m.question.trim().slice(0, QUESTION_CONTEXT_MAX) : '';
   return question
     ? `[System note — the user's message below is their answer to the question you asked in a previous turn: "${question}". Treat it as answered; do not re-ask.]`

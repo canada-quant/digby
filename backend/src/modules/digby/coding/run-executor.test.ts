@@ -282,6 +282,7 @@ jest.mock('../platform/loop-metrics.service', () => ({
     DEGENERATE_FINAL: 'degenerate_final',
     BLANK_PROVISION_DEFERRED: 'blank_provision_deferred', BLANK_PROVISION_SELFHEAL: 'blank_provision_selfheal',
     LOCAL_MIRROR_SELFHEAL: 'local_mirror_selfheal',
+    SCHEDULE_DELIVERY_OUTCOME: 'schedule_delivery_outcome',
   },
 }));
 
@@ -3064,6 +3065,54 @@ describe('provider-killed scheduled runs (cff523e7)', () => {
     } finally {
       mockPrisma.chatSchedule.findUnique.mockImplementation(async () => ({ enabled: true }));
     }
+  });
+
+  it('emits sparse schedule_delivery_outcome on failed / round-exhausted scheduled ticks and zero rows on healthy delivered ticks', async () => {
+    mockRecordLoopMetric.mockClear();
+    mockRunCodingAgent.mockImplementationOnce(async () => ({
+      finalText: 'Monitor healthy: all checks green.',
+      parts: [{ type: 'text', text: 'Monitor healthy: all checks green.' }],
+    }));
+    await executeClaimedRun(schedClaim({ id: 'run-healthy' }));
+    expect(mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'schedule_delivery_outcome')).toEqual([]);
+
+    mockRecordLoopMetric.mockClear();
+    providerKilled();
+    await executeClaimedRun(schedClaim({ id: 'run-prov' }));
+    const provEvents = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'schedule_delivery_outcome');
+    expect(provEvents.some((c: any[]) => c[0]?.meta?.outcome === 'provider_failed' && c[0]?.meta?.scheduleId === 'sch_1')).toBe(true);
+
+    mockRecordLoopMetric.mockClear();
+    mockRunCodingAgent.mockImplementationOnce(async () => ({
+      finalText: 'Partial output',
+      parts: [{ type: 'text', text: 'Partial output' }],
+      stepsExhausted: true,
+      deliveryReserveUsed: true,
+    }));
+    await executeClaimedRun(schedClaim({ id: 'run-exhausted' }));
+    const exhaustEvents = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'schedule_delivery_outcome');
+    expect(exhaustEvents).toHaveLength(1);
+    expect(exhaustEvents[0][0].meta).toMatchObject({
+      scheduleId: 'sch_1',
+      outcome: 'tool_round_exhausted',
+      deliveryReserveUsed: true,
+    });
+
+    mockRecordLoopMetric.mockClear();
+    mockRunCodingAgent.mockImplementationOnce(async () => ({
+      finalText: 'Brief prepared but send failed',
+      parts: [{ type: 'text', text: 'Brief prepared but send failed' }],
+      deliveryDropped: true,
+      deliveryReserveUsed: true,
+    }));
+    await executeClaimedRun(schedClaim({ id: 'run-dropped' }));
+    const dropEvents = mockRecordLoopMetric.mock.calls.filter((c: any[]) => c[0]?.kind === 'schedule_delivery_outcome');
+    expect(dropEvents).toHaveLength(1);
+    expect(dropEvents[0][0].meta).toMatchObject({
+      scheduleId: 'sch_1',
+      outcome: 'delivery_dropped',
+      deliveryReserveUsed: true,
+    });
   });
 
   it('a GENUINE SUCCESS on the schedule resets the streak (and re-arms the crossing gate)', async () => {

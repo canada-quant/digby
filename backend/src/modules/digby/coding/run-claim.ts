@@ -321,8 +321,10 @@ export async function claimNextRun(workerId: string, opts?: { interactiveOnly?: 
   return claimedRun;
 }
 
-/** Lock-contention requeue NOT-BEFORE backoff (rides leaseExpiresAt — see claimNextRun). */
-export const REQUEUE_BACKOFF_MS = 15_000;
+/** Lock-contention requeue NOT-BEFORE backoff floor (rides leaseExpiresAt — see claimNextRun). */
+export const REQUEUE_BACKOFF_MS = 4_000;
+/** Bounded jitter added on top of REQUEUE_BACKOFF_MS so contending workers stagger re-claims. */
+export const REQUEUE_BACKOFF_JITTER_MS = 1_500;
 
 /**
  * Put a claimed row back to 'queued' (lock-held race: another worker holds the
@@ -331,8 +333,9 @@ export const REQUEUE_BACKOFF_MS = 15_000;
  * H1: lock contention is NOT an attempt — compensate the claim-time increment
  * (attempts - 1) so a row queued behind a long-running run of the same session
  * never fails 'attempts exhausted' without executing. leaseExpiresAt becomes a
- * NOT-BEFORE (now + 15 s): the claim query's queued branch skips the row until
- * then, so it can't spin claim→lock-fail→requeue every claim tick. Any
+ * NOT-BEFORE (now + 4 s + jitter): the claim query's queued branch skips the row until
+ * then, so it can't spin claim→lock-fail→requeue every claim tick while avoiding a
+ * 15 s dead stall on short lock-release races. Any
  * checkpoint on the row is kept (an adopted/owned checkpoint stays valid).
  *
  * The decrement is UNCONDITIONAL by design (d64f6f08 transfer semantics): when
@@ -342,7 +345,8 @@ export const REQUEUE_BACKOFF_MS = 15_000;
  * claim. Each claim reaches at most one refund site, so it never over-refunds.
  */
 export async function requeueRun(runId: string): Promise<void> {
-  await requeueRunWithBackoff(runId, REQUEUE_BACKOFF_MS, undefined);
+  const jitter = Math.floor(Math.random() * REQUEUE_BACKOFF_JITTER_MS);
+  await requeueRunWithBackoff(runId, REQUEUE_BACKOFF_MS + jitter, undefined);
 }
 
 /**

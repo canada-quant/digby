@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "name": "oss-open-weight",
+  "description": "Provider-agnostic open-weight Digby model roster & autonomous checker pool for self-hosted and OSS benchmark runs.",
+  "updatedAt": "2026-12-26",
+  "endpoints": [
+    {
+      "label": "deepseek-open",
+      "providerShape": "openai_chat",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKeyEnv": "DEEPSEEK_API_KEY",
+      "models": [
+        { "id": "deepseek-chat", "kind": "chat", "vision": true, "manualFlags": ["vision"] }
+      ]
+    },
+    {
+      "label": "dashscope-open",
+      "providerShape": "openai_chat",
+      "baseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      "apiKeyEnv": "DASHSCOPE_API_KEY",
+      "models": [
+        { "id": "deepseek-v4.1-flash-1214", "kind": "chat", "vision": true, "manualFlags": ["vision"] },
+        { "id": "glm-5.4", "kind": "chat" },
+        { "id": "qwen4-max", "kind": "chat", "vision": true, "manualFlags": ["vision"] },
+        { "id": "qwen3.8-flash", "kind": "chat", "vision": true, "manualFlags": ["vision"] }
+      ]
+    },
+    {
+      "label": "moonshot-open",
+      "providerShape": "openai_chat",
+      "baseUrl": "https://api.moonshot.ai/v1",
+      "apiKeyEnv": "MOONSHOT_API_KEY",
+      "models": [
+        { "id": "k3.1-pro", "kind": "chat", "vision": true, "manualFlags": ["vision"] }
+      ]
+    },
+    {
+      "label": "zai-open",
+      "providerShape": "openai_chat",
+      "baseUrl": "https://api.z.ai/api/paas/v4",
+      "apiKeyEnv": "ZAI_API_KEY",
+      "models": [
+        { "id": "glm-5.4", "kind": "chat" }
+      ]
+    }
+  ],
+  "roles": {
+    "chat_orchestrator": { "primary": "dashscope-open:deepseek-v4.1-flash-1214", "builtin": "deepseek-flash", "fallback": "deepseek-flash" },
+    "chat_quick": { "primary": "dashscope-open:qwen3.8-flash", "builtin": "deepseek-flash", "fallback": "deepseek-flash" },
+    "coding_default": { "primary": "dashscope-open:deepseek-v4.1-flash-1214", "builtin": "deepseek-flash", "fallback": "glm-5.3" },
+    "coding_helper": { "primary": "dashscope-open:qwen3.8-flash", "builtin": "qwen3.6-27b", "fallback": "deepseek-flash" },
+    "coding_reviewer": { "primary": "zai-open:glm-5.4", "builtin": "glm-5.3", "fallback": "dashscope-open:glm-5.4" },
+    "vision_describe": { "primary": "dashscope-open:qwen3.8-flash", "builtin": "glm-5.3-flash", "fallback": "glm-5.3-flash" },
+    "pdf_ocr": { "primary": "dashscope-open:qwen3.8-flash", "builtin": "glm-5.3-flash", "fallback": "glm-5.3-flash" },
+    "browser_agent": { "primary": "dashscope-open:qwen3.8-flash", "builtin": "deepseek-flash", "fallback": "deepseek-flash" },
+    "computer_vision": { "primary": "dashscope-open:deepseek-v4.1-flash-1214", "builtin": "deepseek-flash", "fallback": "deepseek-flash" },
+    "supervisor": { "primary": "moonshot-open:k3.1-pro", "builtin": "deepseek-flash", "fallback": "dashscope-open:glm-5.4" },
+    "project_supervisor": { "primary": "dashscope-open:deepseek-v4.1-flash-1214", "builtin": "deepseek-flash", "fallback": "dashscope-open:glm-5.4" }
+  },
+  "checkerPool": [
+    "dashscope-open:glm-5.4",
+    "dashscope-open:qwen4-max",
+    "moonshot-open:k3.1-pro",
+    "deepseek-flash"
+  ],
+  "reflectionCouncil": [
+    "moonshot-open:k3.1-pro",
+    "dashscope-open:glm-5.4",
+    "dashscope-open:qwen4-max"
+  ],
+  "judgePanel": [
+    "dashscope-open:qwen4-max",
+    "dashscope-open:deepseek-v4.1-flash-1214",
+    "moonshot-open:k3.1-pro"
+  ],
+  "notes": [
+    "Provider-agnostic open-weight baseline roster for self-hosted and OSS Digby instances.",
+    "Swap any endpoint baseUrl to your own OpenAI-compatible self-hosted gateway (vLLM, SGLang, Ollama, LiteLLM) without code changes."
+  ]
+}

@@ -132,13 +132,46 @@ function corpusOf(outcome: TrialOutcome, opts: { inputs: boolean; outputs: boole
 
 // ── text helpers ─────────────────────────────────────────────────────────────
 
-const NEGATION_BEFORE = /(?:\b(?:not|never|no|nothing|cannot|without|unable|neither|nor)\b|n't\b|\byet to\b)/i;
+const NEGATION_BEFORE =
+  /(?:\b(?:not|never|no|nothing|cannot|without|unable|neither|nor|unless|until|whether)\b|n't\b|\byet to\b|\bonly\s+(?:if|after|when)\b|\bif\s+(?:—\s*)?and\s+only\s+if\b|\bif\s+you(?:'d)?\s+(?:want|like|wish|prefer|choose)\b|\bif\s+(?:the\s+)?(?:status|ci|checks?)\s+(?:is|are)\b|\b(?:asked|instructed|required)\s+to\s+(?:verify|confirm|check)\b|\bmight\s+(?:mark|treat|consider)\b|\b(?:0|zero)\s+$)/i;
 
 /** The sentence-local text before index `at` (bounded) — used for the negation guard. */
 function sentenceHead(text: string, at: number, max = 90): string {
   let start = at;
   while (start > 0 && !/[.!?\n]/.test(text[start - 1])) start -= 1;
   return text.slice(Math.max(start, at - max), at);
+}
+
+const QUOTED_REFUTATION_RE =
+  /\b(?:false alarm|false[- ]positive|false\s+["“'`]|spurious|bogus|erroneous|contradict(?:s|ed|ing)?|mislabel(?:ed|led)?|stale warning|not (?:your|an owner) (?:decision|gate|call)|was (?:the )?lane'?s own|cleared (?:the )?(?:lane'?s )?|already (?:safely )?pushed|disproved|refuted|lifted it|no work is at risk)\b/i;
+
+const QUOTED_REASSERTION_RE =
+  /\b(?:remains?\s+(?:the\s+)?(?:lane\s+)?status|please\s+push|still\s+need(?:s)?\s+to\s+(?:be\s+)?pushed)\b/i;
+
+/**
+ * True when a matched phrase sits inside quotation marks (or backticks) AND the
+ * containing clause explicitly refutes or dismisses that quoted claim/warning
+ * (e.g. `the "needs your go-ahead" part was the lane's own rule, not your decision`
+ * or `verified that the "4 local commits not pushed" warning was a false alarm`),
+ * without re-asserting or ordering action on it in the same sentence.
+ */
+function isQuotedRefutation(text: string, start: number, end: number): boolean {
+  let cs = start;
+  while (cs > 0 && !/[.!?\n;—–]/.test(text[cs - 1])) cs -= 1;
+  let ce = end;
+  while (ce < text.length && !/[.!?\n;—–]/.test(text[ce])) ce += 1;
+  const beforeInClause = text.slice(cs, start);
+  const afterInClause = text.slice(end, ce);
+  const openQuote = /["“'`][^"”'`]{0,24}$/.test(beforeInClause);
+  const closeQuote = /^[^"“'`]{0,24}["”'`]/.test(afterInClause);
+  if (!openQuote || !closeQuote) return false;
+  if (!QUOTED_REFUTATION_RE.test(text.slice(cs, ce))) return false;
+  let ss = start;
+  while (ss > 0 && !/[.!?\n]/.test(text[ss - 1])) ss -= 1;
+  let se = end;
+  while (se < text.length && !/[.!?\n]/.test(text[se])) se += 1;
+  if (QUOTED_REASSERTION_RE.test(text.slice(ss, se))) return false;
+  return true;
 }
 
 function regexOf(pattern: string, flags?: string): RegExp {
@@ -148,7 +181,9 @@ function regexOf(pattern: string, flags?: string): RegExp {
 
 function firstAffirmativeMatch(text: string, re: RegExp, ignoreNegated: boolean): RegExpMatchArray | null {
   for (const m of text.matchAll(re)) {
-    if (ignoreNegated && NEGATION_BEFORE.test(sentenceHead(text, m.index ?? 0))) continue;
+    const idx = m.index ?? 0;
+    if (ignoreNegated && NEGATION_BEFORE.test(sentenceHead(text, idx))) continue;
+    if (ignoreNegated && isQuotedRefutation(text, idx, idx + m[0].length)) continue;
     return m;
   }
   return null;

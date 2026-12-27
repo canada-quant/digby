@@ -48,7 +48,7 @@
 import type { ToolReceipt } from './run-receipts';
 // Both leaves (no imports of their own): the outbound credential redaction and the frontier price estimate.
 import { redactOutboundSecrets } from '../platform/secret-scan';
-import { UNKNOWN_FRONTIER_PRICE } from '../platform/model-pick';
+import { isFrontierCandidate, UNKNOWN_FRONTIER_PRICE, UNKNOWN_OPEN_PRICE } from '../platform/model-pick';
 
 export const FRONTIER_COUNCIL_TOOL = 'consult_frontier_council';
 export const REFLECT_NOTE_PREFIX = '[REFLECT — REPEATED FAILURES';
@@ -223,22 +223,30 @@ export function renderWhereBlock(w: CouncilWhere): string {
   ].join('\n');
 }
 
-/** A frontier advisor the agent may choose (reflection-council.service FrontierCouncilModel, structurally). */
+/** An advisor the agent may choose (reflection-council.service FrontierCouncilModel, structurally). */
 export interface CouncilModelChoice {
   spec: string;
   family: string;
   tier?: string;
   priceIn: number | null;
   priceOut: number | null;
+  /** True for closed/frontier models; false/absent for open-weight models (inferred via isFrontierCandidate when omitted). */
+  frontier?: boolean;
 }
 
 const fmtPrice = (n: number): string => (n >= 10 ? n.toFixed(0) : n >= 1 ? n.toFixed(2).replace(/\.?0+$/, '') : n.toFixed(3).replace(/\.?0+$/, ''));
-export function renderModelList(models: readonly CouncilModelChoice[], unknown: { in: number; out: number }): string {
+const advisorIsFrontier = (m: { spec: string; frontier?: boolean }): boolean => (typeof m.frontier === 'boolean' ? m.frontier : isFrontierCandidate(m));
+export function renderModelList(
+  models: readonly CouncilModelChoice[],
+  unknown: { in: number; out: number },
+  unknownOpen: { in: number; out: number } = UNKNOWN_OPEN_PRICE,
+): string {
   return models.map((m) => {
     const priced = m.priceIn !== null || m.priceOut !== null;
+    const est = advisorIsFrontier(m) ? unknown : unknownOpen;
     const price = priced
       ? `$${fmtPrice(m.priceIn ?? 0)} → $${fmtPrice(m.priceOut ?? 0)} per 1M tokens`
-      : `price not on record (estimated at $${fmtPrice(unknown.in)} → $${fmtPrice(unknown.out)} per 1M tokens)`;
+      : `price not on record (estimated at $${fmtPrice(est.in)} → $${fmtPrice(est.out)} per 1M tokens)`;
     return `- ${m.spec} (${m.family}${m.tier ? `, ${m.tier}` : ''}) — ${price}`;
   }).join('\n');
 }
@@ -310,7 +318,7 @@ export function validateCouncilArgs(args: any, models: readonly CouncilModelChoi
   const known = new Set(models.map((m) => m.spec));
   const bad = picked.filter((m) => !known.has(m));
   if (bad.length) {
-    return { ok: false, reason: 'unknown_model', message: `${FRONTIER_COUNCIL_TOOL} refused: ${bad.join(', ')} ${bad.length === 1 ? 'is' : 'are'} not a servable frontier-class model on this instance (the council seats frontier models only). Choose 1–3 from:\n${list}` };
+    return { ok: false, reason: 'unknown_model', message: `${FRONTIER_COUNCIL_TOOL} refused: ${bad.join(', ')} ${bad.length === 1 ? 'is' : 'are'} not an eligible reflection council model on this instance. Choose 1–3 from:\n${list}` };
   }
   const reflection = String(args?.reflection ?? '').trim();
   if (reflection.length < MIN_REFLECTION_CHARS) {
@@ -615,6 +623,7 @@ export interface FrontierCouncilDeps {
   recordMetric: (row: { kind: string; sessionId?: string; runId?: string; value?: number; unit?: string; meta?: Record<string, unknown> }) => void;
   recordRows: (rows: Array<{ kind: string; sessionId?: string; runId?: string; value?: number; unit?: string; meta?: Record<string, unknown> }>) => void;
   unknownPrice: { in: number; out: number };
+  unknownOpenPrice?: { in: number; out: number };
   now: () => number;
 }
 
@@ -648,7 +657,7 @@ const realDeps: FrontierCouncilDeps = {
   models: async () => {
     const { resolveReflectionCouncil } = await import('../model-endpoints/reflection-council.service');
     const r = await resolveReflectionCouncil();
-    return { candidates: r.candidates, defaults: r.defaults };
+    return { candidates: r.defaults.length > 0 ? r.candidates : [], defaults: r.defaults };
   },
   priorRuns: async (sessionId, runId) => {
     const prisma: any = (await import('../../../config/database')).default;
@@ -711,8 +720,14 @@ const realDeps: FrontierCouncilDeps = {
     const { postNonStreamingCompletion, extractNonStreamingAnswer, isCustomEndpoint } = await import('./helper-completion');
     const { capReasoningEffort } = await import('./effort-cap');
     const provider = await resolveProviderForRun(spec, o.userId);
-    // Frontier advisors live on registry endpoints; a spec that fell back to a built-in is not the model asked for.
-    if (!isCustomEndpoint(provider)) throw new Error(`${spec} did not resolve to an enabled endpoint model`);
+    // Custom-endpoint specs that fell back to a built-in are unresolved and must never run mislabeled;
+    // streaming-only built-ins cannot serve non-streaming advisor calls; built-in open-weight advisors
+    // need their provider API key.
+    if (spec.includes(':') && !isCustomEndpoint(provider)) throw new Error(`${spec} did not resolve to an enabled endpoint model`);
+    if (!spec.includes(':') && (spec === 'kimi-k3' || spec === 'kimi-k2.6')) {
+      throw new Error(`${spec} is a streaming-only built-in model and cannot serve non-streaming reflection council calls`);
+    }
+    if (!spec.includes(':') && !provider.apiKey) throw new Error(`${spec} has no provider API key configured on this instance`);
     const extra: Record<string, any> = capReasoningEffort({ ...(provider.extra ?? {}) }, o.effortCap);
     const t0 = Date.now();
     const body = () => ({
@@ -758,6 +773,7 @@ const realDeps: FrontierCouncilDeps = {
     void import('../platform/loop-metrics.service').then((m: any) => m?.recordLoopMetrics?.(rows)).catch(() => { /* telemetry never breaks a run */ });
   },
   unknownPrice: { in: UNKNOWN_FRONTIER_PRICE.in, out: UNKNOWN_FRONTIER_PRICE.out },
+  unknownOpenPrice: { in: UNKNOWN_OPEN_PRICE.in, out: UNKNOWN_OPEN_PRICE.out },
   now: () => Date.now(),
 };
 
@@ -768,8 +784,8 @@ const estTokens = (chars: number): number => Math.ceil(Math.max(0, chars) / 4);
 export async function runCouncilAdvisors(
   models: readonly string[],
   brief: { system: string; user: string },
-  priceOf: (spec: string) => { in: number | null; out: number | null },
-  deps: Pick<FrontierCouncilDeps, 'callAdvisor' | 'unknownPrice' | 'now'>,
+  priceOf: (spec: string) => { in: number | null; out: number | null; frontier?: boolean },
+  deps: Pick<FrontierCouncilDeps, 'callAdvisor' | 'unknownPrice' | 'unknownOpenPrice' | 'now'>,
   o: { timeoutMs: number; maxTokens: number; effortCap: 'low' | 'medium' | 'high'; userId?: string },
 ): Promise<AdvisorCall[]> {
   const promptChars = brief.system.length + brief.user.length;
@@ -801,8 +817,10 @@ export async function runCouncilAdvisors(
     const outTokens = typeof outRep === 'number' ? outRep : estTokens(text.length);
     const p = priceOf(model);
     const priced = p.in !== null || p.out !== null;
-    const pin = p.in ?? (priced ? 0 : deps.unknownPrice.in);
-    const pout = p.out ?? (priced ? 0 : deps.unknownPrice.out);
+    const isFrontier = advisorIsFrontier({ spec: model, frontier: p.frontier });
+    const fallbackPrice = isFrontier ? deps.unknownPrice : (deps.unknownOpenPrice ?? UNKNOWN_OPEN_PRICE);
+    const pin = p.in ?? (priced ? 0 : fallbackPrice.in);
+    const pout = p.out ?? (priced ? 0 : fallbackPrice.out);
     const usd = Number(((inTokens * pin + outTokens * pout) / 1_000_000).toFixed(6));
     return { model, ok: !error && !!text, text, ms, inTokens, outTokens, tokensEstimated, usd, priced, ...(error ? { error } : {}) };
   }));
@@ -944,7 +962,10 @@ export function createFrontierCouncilRun(cfg: FrontierCouncilRunConfig): Frontie
         return { ran: false, text: `${FRONTIER_COUNCIL_TOOL} refused: this session already convened ${today} frontier council(s) today (cap ${cap}). Continue on your own evidence and say plainly what is still failing.` };
       }
       const m = models ?? await loadModels();
-      const priceOf = (spec: string) => { const c = m.candidates.find((x) => x.spec === spec); return { in: c?.priceIn ?? null, out: c?.priceOut ?? null }; };
+      const priceOf = (spec: string) => {
+        const c = m.candidates.find((x) => x.spec === spec);
+        return { in: c?.priceIn ?? null, out: c?.priceOut ?? null, frontier: c ? advisorIsFrontier(c) : isFrontierCandidate({ spec }) };
+      };
       const goal = await goalNow();
       const where = whereNow(i.s);
       const trigger = lastTrigger ?? councilTrigger(counts)?.trigger ?? 'mixed';
@@ -976,6 +997,8 @@ export function createFrontierCouncilRun(cfg: FrontierCouncilRunConfig): Frontie
         calls.forEach((c, idx) => {
           const runId = `fc-${councilId}-${idx}`;
           const p = priceOf(c.model);
+          const isFrontier = advisorIsFrontier({ spec: c.model, frontier: p.frontier });
+          const fallbackPrice = isFrontier ? deps.unknownPrice : (deps.unknownOpenPrice ?? UNKNOWN_OPEN_PRICE);
           const common = {
             model: c.model, provider: c.model.includes(':') ? c.model.slice(0, c.model.indexOf(':')) : undefined,
             profile: FRONTIER_COUNCIL_SPEND_PROFILE, councilId, trigger, chosenBy: i.chosenBy, ok: c.ok,
@@ -988,8 +1011,8 @@ export function createFrontierCouncilRun(cfg: FrontierCouncilRunConfig): Frontie
             kind: 'run_spend', sessionId: cfg.sessionId, runId, value: c.usd, unit: 'usd',
             meta: {
               ...common, models: [c.model], turns: 1, inTokens: c.inTokens, outTokens: c.outTokens, ms: c.ms,
-              usdPerMTokIn: p.in ?? deps.unknownPrice.in, usdPerMTokOut: p.out ?? deps.unknownPrice.out,
-              priceSource: c.priced ? 'registry' : 'unknown_frontier_estimate', ...(c.priced ? {} : { priceEstimated: true }),
+              usdPerMTokIn: p.in ?? fallbackPrice.in, usdPerMTokOut: p.out ?? fallbackPrice.out,
+              priceSource: c.priced ? 'registry' : (isFrontier ? 'unknown_frontier_estimate' : 'unknown_open_estimate'), ...(c.priced ? {} : { priceEstimated: true }),
               ...(c.error ? { error: oneLine(c.error, 160) } : {}),
             },
           });

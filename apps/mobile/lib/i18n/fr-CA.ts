@@ -193,6 +193,13 @@ export const frCA: Translation = {
     selfImprovementUndoing: 'Annulation…',
     selfImprovementReverted: 'Annulé',
     selfImprovementRevertFailed: 'Impossible d’annuler cette modification de compétence. Réessayez.',
+    askUserTitle: 'Digby a besoin de votre réponse',
+    askUserPlaceholder: 'Écrivez votre réponse…',
+    askUserNotePlaceholder: 'Note facultative…',
+    askUserStepOf: 'Question {current} sur {total}',
+    askUserRecommended: 'Recommandé',
+    askUserUseDefaults: 'Utiliser les choix recommandés',
+    askUserSubmitBatch: { one: 'Envoyer {count} réponse', other: 'Envoyer {count} réponses' },
   },
   settings: {
     title: 'Réglages',

@@ -45,16 +45,37 @@
  */
 import logger from '../../../utils/logger';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
+import type { ExecutionPosture } from './intent-steering';
+import type { ProviderConfig } from '../coding/coding-model';
 
 /** Kill switch (env read lazily so tests can flip it per case). */
 export function followupBackstopDisabled(): boolean {
   return process.env.FOLLOWUP_BACKSTOP_DISABLED === '1';
 }
 
-/** The bounded race budget. Default 4 s; 0/negative disables the wait (fail open). */
+/** The bounded race budget. Default 8 s (post-stream, non-blocking); capped at 60 s. */
 export function followupBackstopTimeoutMs(): number {
   const raw = Number(process.env.FOLLOWUP_BACKSTOP_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 4_000;
+  return Number.isFinite(raw) && raw > 0 ? Math.min(raw, 60_000) : 8_000;
+}
+
+export interface FollowUpRichContext {
+  /** Distilled profile/goals/projects (<= 600 chars). */
+  userSummary?: string;
+  projectName?: string;
+  /** Connected tools/integrations, e.g. ['gmail', 'calendar', 'github', 'telegram']. */
+  connectedTools?: string[];
+  toolsUsedThisTurn?: string[];
+  /** Concrete deliverables produced this turn, e.g. ['canvas:Poster v1', 'file:report.pdf', 'pr:#12']. */
+  deliverables?: string[];
+  locale?: 'en-CA' | 'fr-CA';
+  intentPosture?: ExecutionPosture;
+  /** Last 1–2 user turns (<= 240 chars each). */
+  recentUserMessages?: string[];
+  /** When true, MUST execute strictly via `providerOverride` (self-hosted) and NEVER call cloud `utilityChat`. */
+  ghostMode?: boolean;
+  /** Explicit self-hosted endpoint provider override (required when `ghostMode` is true). */
+  providerOverride?: ProviderConfig | null;
 }
 
 export interface FollowupsBackstopInput {
@@ -64,6 +85,12 @@ export interface FollowupsBackstopInput {
   cleanText: string;
   /** Memory context for personalized suggestions, when the run has one. */
   memoryContext?: string;
+  /** Rich per-turn context for personalized, capability-grounded follow-ups. */
+  richContext?: FollowUpRichContext;
+  /** Ghost mode privacy flag (enforces self-hosted providerOverride; fail-closed without one). */
+  ghostMode?: boolean;
+  /** Explicit self-hosted provider override for Ghost follow-up generation. */
+  providerOverride?: ProviderConfig | null;
   /** Observability: the run's chat id, when the row should be attributable. */
   sessionId?: string;
 }
@@ -83,34 +110,57 @@ export interface FollowupsBackstopResult {
  * outcome either way.
  */
 export async function generateBackstopFollowUps(
-  generate: (question: string, synthesis: string, memoryContext?: string) => Promise<string[]>,
+  generate: (question: string, synthesis: string, memoryContext?: string, rich?: FollowUpRichContext) => Promise<string[]>,
   input: FollowupsBackstopInput,
 ): Promise<FollowupsBackstopResult> {
-  const meta = { got: 0, timeoutMs: followupBackstopTimeoutMs() };
+  const effectiveGhost = input.ghostMode === true || input.richContext?.ghostMode === true;
+  const effectiveProvider = input.providerOverride ?? input.richContext?.providerOverride ?? null;
+  if (effectiveGhost && !effectiveProvider) {
+    return { followUps: [], fired: false };
+  }
+  const effectiveRich: FollowUpRichContext | undefined =
+    input.richContext || effectiveGhost || effectiveProvider
+      ? {
+          ...(input.richContext ?? {}),
+          ...(effectiveGhost ? { ghostMode: true } : {}),
+          ...(effectiveProvider ? { providerOverride: effectiveProvider } : {}),
+        }
+      : undefined;
+
+  const timeoutMs = followupBackstopTimeoutMs();
+  const meta = { got: 0, timeoutMs };
   let followUps: string[] = [];
   let outcome: 'ok' | 'empty' | 'error' | 'timeout' = 'empty';
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    // F4 (adversarial review, ticket 4ac547de): the generator's own provider
-    // budget (12 s) can outlive this race (4 s default). Attach the catch to
-    // the generator promise ITSELF — a losing late rejection must never
-    // surface as an unhandled rejection; it resolves the race to [] instead.
-    const generator = generate(input.question, input.cleanText, input.memoryContext)
-      .then((r) => ({ ok: true as const, r }))
-      .catch((err: any) => ({ ok: false as const, err: String(err?.message ?? err) }));
+    const call = effectiveRich
+      ? generate(input.question, input.cleanText, input.memoryContext, effectiveRich)
+      : generate(input.question, input.cleanText, input.memoryContext);
+    const generator = call
+      .then((r) => ({ kind: 'ok' as const, r }))
+      .catch((err: any) => ({ kind: 'error' as const, err: String(err?.message ?? err) }));
     const raced = await Promise.race([
       generator,
-      new Promise<{ ok: false }>((res) => { const t = setTimeout(() => res({ ok: false }), followupBackstopTimeoutMs()); t.unref?.(); }),
+      new Promise<{ kind: 'timeout' }>((res) => {
+        timer = setTimeout(() => res({ kind: 'timeout' }), timeoutMs);
+        timer.unref?.();
+      }),
     ]);
-    if (raced.ok) {
+    if (raced.kind === 'ok') {
       followUps = (Array.isArray(raced.r) ? raced.r : []).map((q) => String(q ?? '').trim()).filter(Boolean).slice(0, 5);
       outcome = followUps.length ? 'ok' : 'empty';
       meta.got = followUps.length;
+    } else if (raced.kind === 'error') {
+      outcome = 'error';
+      logger.warn(`followups-backstop: generator failed (fail open, no chips): ${raced.err}`, { source: 'chat-agent' });
     } else {
       outcome = 'timeout';
     }
   } catch (err: any) {
     outcome = 'error';
     logger.warn(`followups-backstop: generator failed (fail open, no chips): ${err?.message ?? err}`, { source: 'chat-agent' });
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   try {
     recordLoopMetric({

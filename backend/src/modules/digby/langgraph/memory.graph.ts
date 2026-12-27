@@ -1671,6 +1671,8 @@ interface GetContextState {
   historyBeforeDate?: Date;
   /** A plain user-space chat — the shared project state is not loaded (see GetContextInput.skipProjectState). */
   skipProjectState?: boolean;
+  /** Ghost chat: bypass shared L2 embedding cache reads and writes. */
+  ghostMode?: boolean;
 
   // Accumulated state
   conversationHistory: Array<{ role: 'user' | 'assistant'; content: string; createdAt?: Date | string }>;
@@ -1831,6 +1833,7 @@ async function buildContextBlocksNode(state: GetContextState) {
       ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
           neuralSignals,
           extraContextItems,
+          ghostMode: state.ghostMode === true,
         })
       : Promise.resolve<FactSelection>({
           ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
@@ -1841,6 +1844,7 @@ async function buildContextBlocksNode(state: GetContextState) {
           ...(typeof neuralSignals?.referencesPastChat === 'boolean'
             ? { neuralReferencesPast: neuralSignals.referencesPastChat }
             : {}),
+          ghostMode: state.ghostMode === true,
         })
       : Promise.resolve(''),
   ]);
@@ -1889,8 +1893,8 @@ async function buildContextBlocksNode(state: GetContextState) {
   return { userMemoryBlock, projectStateBlock, conversationHistory, fullHistory, topicShifted };
 }
 
-// Run the get-context pipeline: sequential steps, spread-merged partials
-async function runGetContextPipeline(input: GetContextInput): Promise<GetContextState> {
+// Run the get-context pipeline: load independent DB reads concurrently, then build blocks
+async function runGetContextPipeline(input: GetContextInput & { ghostMode?: boolean }): Promise<GetContextState> {
   let state: GetContextState = {
     userId: input.userId,
     chatId: input.chatId,
@@ -1900,6 +1904,7 @@ async function runGetContextPipeline(input: GetContextInput): Promise<GetContext
     excludeMessageId: input.excludeMessageId,
     historyBeforeDate: input.historyBeforeDate,
     skipProjectState: input.skipProjectState === true,
+    ghostMode: input.ghostMode === true,
     conversationHistory: [],
     fullHistory: [],
     userFacts: {},
@@ -1910,9 +1915,12 @@ async function runGetContextPipeline(input: GetContextInput): Promise<GetContext
     userMemoryBlock: '',
     projectStateBlock: '',
   };
-  state = { ...state, ...(await loadConversationNode(state)) };
-  state = { ...state, ...(await loadUserStateNode(state)) };
-  state = { ...state, ...(await loadProjectStateNode(state)) };
+  const [convRes, userRes, projRes] = await Promise.all([
+    loadConversationNode(state),
+    loadUserStateNode(state),
+    loadProjectStateNode(state),
+  ]);
+  state = { ...state, ...convRes, ...userRes, ...projRes };
   state = { ...state, ...(await buildContextBlocksNode(state)) };
   return state;
 }
@@ -3242,7 +3250,7 @@ Return ONLY valid JSON (never write tombstones or audit notes reciting preferenc
  * Loads conversation history (trimmed for long chats), user memory, project state,
  * and conversation thread state. Returns formatted context blocks for system prompts.
  */
-export async function getEnrichedContext(input: GetContextInput): Promise<EnrichedContext> {
+export async function getEnrichedContext(input: GetContextInput & { ghostMode?: boolean }): Promise<EnrichedContext> {
   try {
     const result = await runGetContextPipeline(input);
 

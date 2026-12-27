@@ -392,7 +392,7 @@ describe('budgets (per-turn prompt cost)', () => {
 
   it('offers ≤ 1,500 chars, follow-ups line ≤ FOLLOWUPS_CHAR_BUDGET chars (both variants)', () => {
     expect(OFFERS_CHAR_BUDGET).toBe(2_425); // 2026-10-16: the watch / on-yes / quiet-run lines (see capability-doctrine.ts)
-    expect(FOLLOWUPS_CHAR_BUDGET).toBe(806); // 2026-10-15 (ambition map A4, tranche 4): the hasUser line gains the altitude follow-up clause — measured 775 this run; budget = actual +4%. Prior value 600 (hasUser measured 527 before the append).
+    expect(FOLLOWUPS_CHAR_BUDGET).toBe(887); // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
     for (const hasUser of [true, false]) {
       for (const machine of [false, true]) {
         expect(proactiveOffersBlock({ hasUser, machine }).length).toBeLessThanOrEqual(OFFERS_CHAR_BUDGET);

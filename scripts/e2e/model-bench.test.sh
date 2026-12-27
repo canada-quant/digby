@@ -47,7 +47,7 @@ if python3 model-bench.py --dry-run --models glm-5.3 --per-kind 2 --groups healt
 if python3 model-bench.py --dry-run --models glm-5.3 --per-kind 2 --lanes checked >/dev/null 2>&1; then echo '--per-kind with --lanes must be refused'; exit 1; fi
 if DIGBY_E2E_EMAIL= DIGBY_E2E_PASSWORD= python3 model-bench.py --models glm-5.3 --n 1 >/dev/null 2>&1; then echo 'live run without credentials must exit non-zero'; exit 1; fi
 # the account guard refuses BEFORE any network call (a login attempt would fail differently)
-guard=$(DIGBY_E2E_EMAIL=someone@example.com DIGBY_E2E_PASSWORD=x DIGBY_E2E_BASE=https://digby.ai/api python3 model-bench.py --models glm-5.3 --n 1 2>&1 >/dev/null || true)
-echo "$guard" | grep -q 'model-bench runs ONLY as claudebot@digby.ai' || { echo "a prod run as any account but the test account must be refused: $guard"; exit 1; }
+guard=$(DIGBY_E2E_EMAIL=someone@example.test DIGBY_E2E_PASSWORD=x DIGBY_E2E_BASE=https://app.example.test/api python3 model-bench.py --models glm-5.3 --n 1 2>&1 >/dev/null || true)
+echo "$guard" | grep -q 'model-bench runs ONLY as bench@example.test' || { echo "a remote run as any account but the test account must be refused: $guard"; exit 1; }
 if DIGBY_E2E_EMAIL= DIGBY_E2E_PASSWORD= python3 model-bench.py --cleanup-run mbtest >/dev/null 2>&1; then echo 'cleanup without credentials must exit non-zero'; exit 1; fi
 echo 'model-bench.test.sh: ok'
