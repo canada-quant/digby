@@ -1805,6 +1805,7 @@ const CORE_PLATFORM_TOOL_SCHEMA = [
           bucket: { type: 'string', enum: ['hour', 'day'], description: "view 'metrics': series granularity (default hour)." },
           chatId: { type: 'string', description: "view 'metrics': only rows stamped with this chat/session id." },
           limit: { type: 'number', description: "view 'metrics': how many latest rows (default 20, ceiling 50). `latest` is ALWAYS a newest-N SAMPLE, never a count — the answer's `latestSample` block says how many of the window's rows it covers (`complete`), and any count/rate must come from `outcomes`." },
+          metaChars: { type: 'number', description: "view 'metrics': characters of each latest[].meta to return — default 240, floor 240, ceiling 2000. Raise it when the field you need sits past the default cut (e.g. the pre-token split); pair it with a small limit." },
         },
         required: ['view'],
       },
