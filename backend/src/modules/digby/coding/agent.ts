@@ -2583,6 +2583,19 @@ async function agentLoopBody(
   const shouldLoadToolDiet = isHumanPlainChatRun({ role: opts.role, profileKind: profile.kind, supervisorTools: profile.supervisorTools, sessionId: input.sessionId, machineTriggered: input.machineTriggered, userId: input.userId })
     && !chatToolGroupsDisabled() && !toolGroupsDisabled();
 
+  const runPluginsPromise: Promise<RunPlugins | null> = shouldLoadPlugins
+    ? import('../plugins/run-plugins')
+      .then(({ loadRunPlugins }) => loadRunPlugins({
+        withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'plugins'),
+        machine: input.machineTriggered === true || !input.userTurnAt,
+        userId: input.userId,
+      }))
+      .catch((err: any) => {
+        logger.warn(`coding agent: plugins unavailable this run (non-fatal): ${err?.message || err}`);
+        return null as RunPlugins | null;
+      })
+    : Promise.resolve(null as RunPlugins | null);
+
   const [
     codeInterpreterOffered,
     userMcpLoaded,
@@ -2632,21 +2645,13 @@ async function agentLoopBody(
         })
       : Promise.resolve(null as RunSkills | null),
     // Instance plugins (ENG-9)
-    shouldLoadPlugins
-      ? import('../plugins/run-plugins')
-        .then(({ loadRunPlugins }) => loadRunPlugins({
-          withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'plugins'),
-          machine: input.machineTriggered === true || !input.userTurnAt,
-          userId: input.userId,
-        }))
-        .catch((err: any) => {
-          logger.warn(`coding agent: plugins unavailable this run (non-fatal): ${err?.message || err}`);
-          return null as RunPlugins | null;
-        })
-      : Promise.resolve(null as RunPlugins | null),
-    // Notes (CHAT-15): fail closed on any error.
+    runPluginsPromise,
+    // Notes (CHAT-15): fail closed on any error. When instance plugins are
+    // configured, preserve the documented plugin-before-notes account lookup
+    // ordering while keeping full parallelization when plugins are unconfigured.
     shouldCheckNoteTools
       ? (async () => {
+          if (shouldLoadPlugins) await runPluginsPromise;
           let offered = false;
           try {
             const { notesToolsOffered } = await import('../notes/note-tools');
@@ -2657,9 +2662,13 @@ async function agentLoopBody(
       : Promise.resolve(false),
     // Work files (AGT-8): fail closed on any error.
     shouldCheckWorkFilesTool
-      ? import('../work-sync/work-files-tool')
-        .then(({ workFilesToolOffered }) => workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true }))
-        .catch(() => false)
+      ? (async () => {
+          if (shouldLoadPlugins) await runPluginsPromise;
+          try {
+            const { workFilesToolOffered } = await import('../work-sync/work-files-tool');
+            return await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
+          } catch { return false; }
+        })()
       : Promise.resolve(false),
     // User-configurable lifecycle hooks (.digby/hooks.json)
     shouldLoadUserHooks
