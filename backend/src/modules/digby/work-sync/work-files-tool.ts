@@ -25,6 +25,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { getUserIsChildCached } from '../platform/user-child-flag';
 import { isSelfHostedModelHost } from '../../../config/model-profile';
 import { bindTracePrivacy } from '../../../utils/run-telemetry-context';
 import { searchWorkFiles, type WorkSearchHit } from './retrieval';
@@ -71,12 +72,8 @@ function isGuest(ctx: WorkFilesToolContext): boolean {
 }
 
 async function isChild(userId: string): Promise<boolean> {
-  try {
-    const row = await prisma.user.findUnique({ where: { id: userId }, select: { isChild: true } });
-    return row?.isChild === true;
-  } catch {
-    return true; // unknown → refuse (fail closed)
-  }
+  const verdict = await getUserIsChildCached(userId, prisma);
+  return verdict !== false; // true (child) or null (unknown → refuse, fail closed)
 }
 
 async function isGhostRun(ctx: WorkFilesToolContext): Promise<boolean> {

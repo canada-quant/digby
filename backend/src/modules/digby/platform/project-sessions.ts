@@ -40,6 +40,8 @@ export interface SessionRow {
   enabledSchedules: number;
   isSupervisor: boolean;
   hasWorkspaceState: boolean;
+  /** Optional additive field: worktree git branch when the lane has workspace state. */
+  worktreeBranch?: string | null;
   /** Optional additive hygiene badge for stale/orphan/all-blocked scheduled lanes. */
   healthHint?: SessionHealthHint | null;
   updatedAt: string;
@@ -134,6 +136,7 @@ export async function listProjectSessions(projectId: string, userId: string, opt
       ...(goalStatus != null ? { goalStatus } : {}),
       todoCounts: { open: openCount, ...(blockedCount > 0 ? { blocked: blockedCount } : {}) }, runs14d: l.runs14d, enabledSchedules: l.enabledSchedules,
       isSupervisor: l.isSupervisor, hasWorkspaceState: !!l.worktreeBranch,
+      ...(l.worktreeBranch ? { worktreeBranch: l.worktreeBranch } : {}),
       ...(healthHint != null ? { healthHint } : {}),
       updatedAt: c?.updatedAt ? new Date(c.updatedAt).toISOString() : now.toISOString(), archivedAt: null,
     };

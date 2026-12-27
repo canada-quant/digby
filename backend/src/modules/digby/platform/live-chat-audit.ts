@@ -220,7 +220,16 @@ export interface QualityResult { score: number | null; issue: QualityIssue }
  *  chat-agent.service.ts attachmentMeta) and the turn's SIDE-ROW text (deeper_findings / continuation_result /
  *  deliverable_handoff … — the continuation the same turn delivered after the answer row). Without these the judge
  *  scored attachment turns 'incorrect' 4/4 blind (5/none informed) and never saw a turn's real deliverable. */
-export interface JudgeContext { images?: number; documents?: number; sideRowText?: string; webToolCalls?: number }
+export interface JudgeContext {
+  images?: number;
+  documents?: number;
+  sideRowText?: string;
+  webToolCalls?: number;
+  /** Non-web internal/connected-app read-only evidence tool calls in the answer row's parts. */
+  evidenceToolCalls?: number;
+  /** Connected-app/platform action-tool outcomes from the answer row's own parts (ticket 12825225). */
+  actionToolOutcomes?: ActionToolOutcomes;
+}
 
 /**
  * Ticket 3ff96116 (recurrence, 2026-10-14): the web tools whose calls count as a turn's GROUNDING —
@@ -235,6 +244,121 @@ export function countWebGroundingCalls(parts: unknown): number {
   return Array.isArray(parts)
     ? parts.filter((p: any) => p?.type === 'tool_call' && WEB_GROUNDING_TOOL_NAMES.has(String(p?.name))).length
     : 0;
+}
+
+/** Media-generation tool names excluded from both read-evidence and action-tool counts. */
+export const GENERATION_TOOL_NAMES = new Set(['generate_image', 'generate_video']);
+
+/** Pinned read-only internal/connected-app evidence tool names (disjoint from web, generation, meta, and mutations). */
+export const INTERNAL_EVIDENCE_TOOL_NAMES = new Set([
+  'search_memory', 'list_memory', 'query_knowledge_graph', 'search_chats', 'get_chat_messages',
+  'get_chat_instructions', 'get_chat_status', 'get_account_overview', 'get_run_receipts',
+  'read_document', 'list_files', 'list_chat_uploads', 'read_chat_upload', 'list_canvases', 'get_canvas',
+  'list_knowledge_documents', 'list_notes', 'read_note', 'get_project', 'list_projects',
+  'goal_list', 'goal_get', 'todo_list', 'todo_get', 'list_schedules', 'schedule_get', 'hook_list',
+  'list_feedback', 'get_feedback', 'list_owner_questions', 'list_github_repos', 'fetch_image',
+  'batch_read_tools', 'read_session_file', 'list_session_files', 'get_session_diff', 'get_chat_autonomy',
+  'gmail_search', 'gmail_get_message', 'gmail_get_message_html', 'gmail_get_settings', 'gmail_list_drafts',
+  'drive_search', 'github_get_file_contents', 'github_search_code', 'github_get_issue', 'github_list_issues',
+  'github_list_prs', 'lsp_definition', 'lsp_references', 'search_code_semantic',
+  'run_python',
+]);
+
+/** Meta/orchestration utility tools excluded from both read-evidence and action-tool counts (ticket 12825225). */
+export const META_UTILITY_TOOL_NAMES = new Set([
+  'load_tools', 'load_tool_group', 'list_tool_groups', 'load_skill',
+  'ask_user', 'consult_checkers', 'call_in', 'collect_research_reports',
+  'set_chat_title', 'set_agent_status', 'update_plan', 'finish_run',
+]);
+
+const MUTATING_TOOL_VERB_RE =
+  /(?:^|[_-])(?:create|update|delete|remove|send|post|write|edit|append|upload|manage|set|patch|put|cancel|archive|restore|schedule|remember|forget|stop|start|spawn|merge|push|reply|react|add|insert|rename|move|copy|share|revoke|enable|disable|pause|resume|approve|reject|dismiss)(?:[_-]|$)/;
+
+const INTERNAL_EVIDENCE_READ_RE =
+  /^(?:get|list|read|search|find|fetch|query|inspect|describe|check|show|count)_|_(?:get|list|read|search|find|fetch|query|inspect|describe|check|show|count)(?:_|$)/;
+
+/**
+ * Ticket 12825225: true when `name` is a read-only internal/connected-app evidence tool.
+ * Excludes web-grounding, media-generation, meta/utility, and mutating tools; accepts both the
+ * pinned `INTERNAL_EVIDENCE_TOOL_NAMES` allowlist and any non-mutating connector/platform tool
+ * matching the structural read-verb naming pattern. Pure.
+ */
+export function isInternalEvidenceToolName(name: string): boolean {
+  const n = String(name ?? '').trim().toLowerCase();
+  if (!n) return false;
+  if (WEB_GROUNDING_TOOL_NAMES.has(n) || GENERATION_TOOL_NAMES.has(n) || META_UTILITY_TOOL_NAMES.has(n)) return false;
+  if (INTERNAL_EVIDENCE_TOOL_NAMES.has(n)) return true;
+  if (MUTATING_TOOL_VERB_RE.test(n)) return false;
+  return INTERNAL_EVIDENCE_READ_RE.test(n);
+}
+
+/** Count of non-web evidence tool calls in an answer row's parts (pure; bad input → 0; never counts web tools). */
+export function countInternalEvidenceCalls(parts: unknown): number {
+  return Array.isArray(parts)
+    ? parts.filter((p: any) => p?.type === 'tool_call' && isInternalEvidenceToolName(String(p?.name ?? ''))).length
+    : 0;
+}
+
+/**
+ * Ticket 12825225: connected-app / platform action-tool outcomes read from an answer row's own
+ * parts (tool_call + tool_result) for non-web, non-generation, non-internal-evidence, non-meta
+ * tools. Unique tool names are capped at 6 for prompt compactness. Pure.
+ */
+export interface ActionToolOutcomes { attempted: number; succeeded: number; failed: number; tools: string[] }
+
+const ACTION_TOOL_NAME_CAP = 6;
+const ACTION_EXCLUDED_META_TOOLS = new Set([
+  ...META_UTILITY_TOOL_NAMES,
+  'batch_read_tools',
+]);
+
+const ACTION_RESULT_FAIL_HEAD_RE =
+  /^(?:\{\s*"ok"\s*:\s*false\b|error\s*:|failed\s*:|permission\s+denied\b|http\s*(?:401|403|404|500)\b|refused\b|blocked\b|\[(?:command\s+refused|tool\s+call\s+rejected|error|infra)\b|(?:google|tool)\s+[a-z0-9_]+\s+(?:failed\s*:|returned\s+no\s+result\b))/i;
+
+function isActionToolName(name: string): boolean {
+  const n = String(name ?? '').trim().toLowerCase();
+  if (!n) return false;
+  if (WEB_GROUNDING_TOOL_NAMES.has(n) || GENERATION_TOOL_NAMES.has(n) || ACTION_EXCLUDED_META_TOOLS.has(n)) return false;
+  if (isInternalEvidenceToolName(n)) return false;
+  return true;
+}
+
+function isActionToolResultFailure(part: { ok?: unknown; result?: unknown }): boolean {
+  if (part.ok === false) return true;
+  const raw = part.result;
+  if (raw && typeof raw === 'object' && (raw as { ok?: unknown }).ok === false) return true;
+  const head = String(raw ?? '').trimStart().slice(0, 240);
+  if (!head) return false;
+  return ACTION_RESULT_FAIL_HEAD_RE.test(head);
+}
+
+/** Connected-app / platform action-tool outcomes from an answer row's parts (pure; bad input → zeros). */
+export function actionToolOutcomesFromParts(parts: unknown): ActionToolOutcomes {
+  const out: ActionToolOutcomes = { attempted: 0, succeeded: 0, failed: 0, tools: [] };
+  if (!Array.isArray(parts)) return out;
+  const seen = new Set<string>();
+  let lastCallName = '';
+  for (const p of parts as any[]) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type === 'tool_call') {
+      const rawName = String(p.name ?? '').trim();
+      lastCallName = rawName;
+      if (!isActionToolName(rawName)) continue;
+      out.attempted += 1;
+      const key = rawName.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        if (out.tools.length < ACTION_TOOL_NAME_CAP) out.tools.push(rawName);
+      }
+    } else if (p.type === 'tool_result') {
+      const rawName = String(p.name ?? lastCallName ?? '').trim();
+      if (!p.name) lastCallName = '';
+      if (!isActionToolName(rawName)) continue;
+      if (isActionToolResultFailure(p)) out.failed += 1;
+      else out.succeeded += 1;
+    }
+  }
+  return out;
 }
 export const QUALITY_ISSUES = ['none', 'incomplete', 'incorrect', 'ungrounded', 'unclear', 'refused', 'off_topic'] as const;
 export type QualityIssue = typeof QUALITY_ISSUES[number];
@@ -1220,7 +1344,9 @@ export function qualityJudgeContextNote(ctx: JudgeContext): string {
   const images = Math.max(0, Math.floor(Number(ctx.images ?? 0)));
   const documents = Math.max(0, Math.floor(Number(ctx.documents ?? 0)));
   const webToolCalls = Math.max(0, Math.floor(Number(ctx.webToolCalls ?? 0)));
-  if (!images && !documents && !ctx.sideRowText?.trim() && webToolCalls < 1) return '';
+  const evidenceToolCalls = Math.max(0, Math.floor(Number(ctx.evidenceToolCalls ?? 0)));
+  const actionAttempted = Math.max(0, Math.floor(Number(ctx.actionToolOutcomes?.attempted ?? 0)));
+  if (!images && !documents && !ctx.sideRowText?.trim() && webToolCalls < 1 && evidenceToolCalls < 1 && actionAttempted < 1) return '';
   const lines: string[] = [];
   if (images > 0) {
     const docNote = documents > 0 ? ` and ${documents} document attachment(s)` : '';
@@ -1229,6 +1355,18 @@ export function qualityJudgeContextNote(ctx: JudgeContext): string {
     lines.push(`NOTE: the user message arrived with ${documents} document attachment(s) whose contents you cannot see; the assistant could see them. Score the TEXT answer on its own merits; do not penalize references to attachment content you cannot verify.\n`);
   }
   if (webToolCalls > 0) lines.push(`NOTE: the assistant made ${webToolCalls} live web search/browse tool call(s) during this turn before answering (verified in the transcript; the raw results are not shown to you). It did look the facts up — judge how well the answer uses that evidence rather than whether lookups happened.\n`);
+  if (evidenceToolCalls > 0) lines.push(`NOTE: the assistant also made ${evidenceToolCalls} verified internal evidence tool call(s) during this turn before answering — reads of memory, the knowledge base / files / uploads, canvases, notes, connected apps (mail / drive / GitHub) or a code/data read (verified in the transcript; the raw results are not shown to you). It did look facts up rather than guessing — judge how well the answer uses that evidence, and still score down a time-sensitive claim that reads as a guess.\n`);
+  if (ctx.actionToolOutcomes && actionAttempted > 0) {
+    const a = ctx.actionToolOutcomes;
+    const succeeded = Math.max(0, Math.floor(Number(a.succeeded ?? 0)));
+    const failed = Math.max(0, Math.floor(Number(a.failed ?? 0)));
+    const toolList = a.tools.length ? ` (${a.tools.join(', ')})` : '';
+    if (failed === 0) {
+      lines.push(`NOTE: this turn executed ${actionAttempted} connected-app/platform action tool call(s)${toolList} — ${succeeded} returned results with 0 tool failures (verified in the tool log; you cannot see the raw tool outputs). Do not penalize the answer as ungrounded merely for citing IDs/URLs/confirmations from those executed actions; still judge whether the answer is clear, accurate, and complete.\n`);
+    } else {
+      lines.push(`NOTE: this turn executed ${actionAttempted} connected-app/platform action tool call(s)${toolList}: ${succeeded} succeeded and ${failed} returned an error/refusal (verified in the tool log). If the answer hides or contradicts a tool failure, score it down honestly; if it reported the failure accurately and delivered what succeeded, judge it fairly.\n`);
+    }
+  }
   if (ctx.sideRowText?.trim()) lines.push('NOTE: after this answer the SAME turn delivered a continuation note to the user, appended below — treat it as part of the answer the user received.\n');
   return lines.join('');
 }
@@ -1428,6 +1566,10 @@ async function judgeContextFor(a: { chatId: string; createdAt: Date; parts?: unk
   // row's own parts (same source as chat_search_usage) — before any DB read, so it survives read errors.
   const webToolCalls = countWebGroundingCalls(a.parts);
   if (webToolCalls > 0) out.webToolCalls = webToolCalls;
+  const evidenceToolCalls = countInternalEvidenceCalls(a.parts);
+  if (evidenceToolCalls > 0) out.evidenceToolCalls = evidenceToolCalls;
+  const actions = actionToolOutcomesFromParts(a.parts);
+  if (actions.attempted > 0) out.actionToolOutcomes = actions;
   try {
     const userRow = prior[0] && asRecord(prior[0].metadata).attachments
       ? prior[0]

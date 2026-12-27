@@ -34,6 +34,7 @@
 
 import logger from '../../utils/logger';
 import prisma from '../../config/database';
+import { getUserIsChildCached } from './platform/user-child-flag';
 import { loadAttachment } from './upload.controller';
 import { markGhostPythonTurn, takeGhostPythonTurn, __resetGhostPythonTurnsForTest, PYTHON_OUTPUT_MARKER } from './code-interpreter-turns';
 import {
@@ -109,12 +110,7 @@ function isGuestUserId(userId: string | null | undefined): boolean {
 
 /** Digby Kids account? null when the lookup failed (callers fail closed). */
 async function isChildAccount(userId: string): Promise<boolean | null> {
-  try {
-    const row = await (prisma as any).user.findUnique({ where: { id: userId }, select: { isChild: true } });
-    return row?.isChild === true;
-  } catch {
-    return null;
-  }
+  return getUserIsChildCached(userId, prisma as any);
 }
 
 /**

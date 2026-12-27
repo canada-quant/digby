@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { absoluteDate } from '@/lib/relative-time';
 import { useParams, useRouter } from 'next/navigation';
 import NextLink from 'next/link';
@@ -26,7 +26,6 @@ import {
   Save,
   Upload,
   Link,
-  Code2,
   GitBranch,
   FolderGit2,
   RefreshCw,
@@ -54,8 +53,8 @@ import {
 } from '@/components/ui/dialog';
 import { authApi } from '@/lib/auth';
 import { isDefinitiveAuthFailure } from '@/lib/api-client';
-import { projectsApi, filesApi, type ProjectDetail, type ProjectSessionRow } from '@/lib/api/digby';
-import { receiptAgeLabel } from '@/lib/session-title';
+import { digbyApi, projectsApi, filesApi, type ProjectDetail, type ProjectSessionRow } from '@/lib/api/digby';
+import { receiptAgeLabel, splitSessionTitle } from '@/lib/session-title';
 import { fleetApi, type FleetDigest } from '@/lib/api/fleet';
 import { cn } from '@/lib/utils';
 import { usePolling } from '@/lib/use-polling';
@@ -66,7 +65,13 @@ import { PageBackButton } from '@/components/ui/page-back-button';
 import { ScrollableTabBar } from '@/components/ui/scrollable-tab-bar';
 import { useMinimalView } from '@/lib/view-mode';
 
-type Tab = 'chats' | 'sessions' | 'files' | 'workspace' | 'members' | 'settings';
+type Tab = 'chats' | 'files' | 'workspace' | 'members' | 'settings';
+type ChatStatusFilter = 'all' | 'running' | 'scheduled' | 'idle';
+type UnifiedProjectChatRow = ProjectSessionRow & {
+  ownedByCaller?: boolean;
+  isSynthesized?: boolean;
+  mode?: string | null;
+};
 
 function MimeIcon({ mimeType }: { mimeType: string }) {
   if (mimeType === 'url') return <Globe className="size-4 text-ink-2" />;
@@ -96,12 +101,15 @@ export default function ProjectPage() {
   // fetch (render NOTHING — incl. child accounts, which the fleet routes 403);
   // null = fetched but no digest row yet (honest "no pulse yet" state).
   const [pulse, setPulse] = useState<FleetDigest | null | undefined>(undefined);
-  // Sessions view (session titles + topology, 2026-09-27): loaded on the tab's
-  // first open; archived rows only on request.
+  // Unified Chats + Sessions state: loaded eagerly on mount once user is ready;
+  // archived rows only on request.
   const [sessions, setSessions] = useState<ProjectSessionRow[] | null>(null);
   const [sessionsPartial, setSessionsPartial] = useState(false);
   const [sessionsArchived, setSessionsArchived] = useState(false);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<ChatStatusFilter>('all');
+  const [archivingChatId, setArchivingChatId] = useState<string | null>(null);
+  const [chatActionError, setChatActionError] = useState<string | null>(null);
 
   // Unified Session: "New Chat" in ANY folder (repo-backed or plain) opens the
   // unified project-scoped composer on the home page — never eagerly mints a
@@ -168,30 +176,34 @@ export default function ProjectPage() {
   }, []);
 
   // ── Load project ──────────────────────────────────────────────────────────
-  const loadProject = useCallback(async () => {
+  const loadProject = useCallback(async (opts?: { preserveSettings?: boolean }) => {
     try {
       const data = await projectsApi.get(projectId);
       setProject(data);
-      setEditName(data.name);
-      setEditDescription(data.description ?? '');
-      setEditSystemPrompt(data.systemPrompt ?? '');
-      // Default-on (owner 2026-09-08): unset reads as enabled; only an explicit false isolates.
-      setEditCrossProjectMemory(data.crossProjectMemory !== false);
-      // Default-on (ticket 3217e287): unset reads as supervised; only an explicit false opts out.
-      setEditSupervised(data.supervised !== false);
-      // Defaults false: checked only when the backend explicitly says true.
-      setSupervisorEnabled(data.projectSupervisorEnabled === true);
-      setSupervisorChatId(data.projectSupervisorChatId ?? null);
-      // Gmail auto-ingest (99145890): default-off, explicit true only.
-      setAutoIngestGmail(data.autoIngestGmailAttachments === true);
-      // null/absent = off; any stored integer selects that window.
-      setAutoArchiveDays(data.autoArchiveIdleDays ?? null);
-      setSpendCapSaved(data.spendCapUsdPerDay ?? null);
-      setSpendCapInput(data.spendCapUsdPerDay != null ? String(data.spendCapUsdPerDay) : '');
-      setSelfMerge(data.selfMerge === 'on' || data.selfMerge === 'off' ? data.selfMerge : 'default');
+      if (!opts?.preserveSettings) {
+        setEditName(data.name);
+        setEditDescription(data.description ?? '');
+        setEditSystemPrompt(data.systemPrompt ?? '');
+        // Default-on (owner 2026-09-08): unset reads as enabled; only an explicit false isolates.
+        setEditCrossProjectMemory(data.crossProjectMemory !== false);
+        // Default-on (ticket 3217e287): unset reads as supervised; only an explicit false opts out.
+        setEditSupervised(data.supervised !== false);
+        // Defaults false: checked only when the backend explicitly says true.
+        setSupervisorEnabled(data.projectSupervisorEnabled === true);
+        setSupervisorChatId(data.projectSupervisorChatId ?? null);
+        // Gmail auto-ingest (99145890): default-off, explicit true only.
+        setAutoIngestGmail(data.autoIngestGmailAttachments === true);
+        // null/absent = off; any stored integer selects that window.
+        setAutoArchiveDays(data.autoArchiveIdleDays ?? null);
+        setSpendCapSaved(data.spendCapUsdPerDay ?? null);
+        setSpendCapInput(data.spendCapUsdPerDay != null ? String(data.spendCapUsdPerDay) : '');
+        setSelfMerge(data.selfMerge === 'on' || data.selfMerge === 'off' ? data.selfMerge : 'default');
+      }
+      return data;
     } catch (err: any) {
       toast.error('Failed to load folder');
       router.push('/');
+      return null;
     } finally {
       setLoading(false);
     }
@@ -571,7 +583,8 @@ export default function ProjectPage() {
       .catch(() => { setWs(null); setWsLoadError(true); });
   }, [activeTab, ws, projectId]);
 
-  // Sessions view (2026-09-27): fetch on first open + whenever the archived toggle flips.
+  // Unified Chats + Sessions view: load eagerly when Chats tab is active once user is ready,
+  // and whenever the archived toggle flips.
   const loadSessions = useCallback((archived: boolean) => {
     setSessionsLoading(true);
     projectsApi.sessions(projectId, { archived })
@@ -580,17 +593,160 @@ export default function ProjectPage() {
       .finally(() => setSessionsLoading(false));
   }, [projectId]);
   useEffect(() => {
-    if (activeTab !== 'sessions' || sessions !== null) return;
+    if (!user || activeTab !== 'chats' || sessions !== null) return;
     loadSessions(sessionsArchived);
-  }, [activeTab, sessions, sessionsArchived, loadSessions]);
+  }, [user, activeTab, sessions, sessionsArchived, loadSessions]);
+
+  const handleToggleChatArchive = useCallback(async (row: UnifiedProjectChatRow) => {
+    setArchivingChatId(row.chatId);
+    setChatActionError(null);
+    const isArchived = row.status === 'archived';
+    try {
+      if (isArchived) {
+        await digbyApi.restoreChat(row.chatId);
+        toast.success('Chat restored');
+        // Optimistically flip the row in sessions before revalidation so UI never flashes stale state.
+        setSessions((prev) =>
+          prev
+            ? prev.map((s) => (s.chatId === row.chatId ? { ...s, status: 'idle', archivedAt: null } : s))
+            : prev,
+        );
+      } else {
+        await digbyApi.archiveChat(row.chatId);
+        toast.success('Chat archived');
+        // Optimistically reconcile BOTH project.chats and sessions atomically so a
+        // just-archived chat can never flash back as a synthesized row while refreshing.
+        const nowIso = new Date().toISOString();
+        setProject((prev) =>
+          prev ? { ...prev, chats: prev.chats.filter((c) => c.id !== row.chatId) } : prev,
+        );
+        setSessions((prev) =>
+          prev
+            ? (sessionsArchived
+                ? prev.map((s) => (s.chatId === row.chatId ? { ...s, status: 'archived', archivedAt: nowIso } : s))
+                : prev.filter((s) => s.chatId !== row.chatId))
+            : prev,
+        );
+      }
+      const [, sessionsRes] = await Promise.all([
+        loadProject({ preserveSettings: true }),
+        projectsApi.sessions(projectId, { archived: sessionsArchived })
+          .catch(() => null),
+      ]);
+      if (sessionsRes) {
+        setSessions(sessionsRes.sessions);
+        setSessionsPartial(sessionsRes.partial);
+      } else {
+        setSessionsPartial(true);
+      }
+    } catch (err: any) {
+      const msg = err?.response?.data?.error || (isArchived ? 'Could not restore chat' : 'Could not archive chat');
+      setChatActionError(msg);
+      toast.error(msg);
+    } finally {
+      setArchivingChatId(null);
+    }
+  }, [loadProject, projectId, sessionsArchived]);
+
+  // Merge GET /projects/:id/sessions rows with project.chats into ONE unified list:
+  // - All non-archived rows from sessions (running → scheduled → idle, newest first)
+  // - Any project.chats row missing from sessions (e.g. shared-folder chats owned by
+  //   other members, or initial paint before sessions finishes loading)
+  // - Archived rows appended at the end when Show archived is enabled
+  const { unifiedRows, statusCounts, hasActiveStatuses } = useMemo(() => {
+    const statusOrder: Record<ProjectSessionRow['status'], number> = {
+      running: 0,
+      scheduled: 1,
+      idle: 2,
+      archived: 3,
+    };
+    const sessionList = sessions ?? [];
+    const projectChatsById = new Map((project?.chats ?? []).map((c) => [c.id, c]));
+    const sessionOwnerIsCaller = Boolean(
+      project?.role === 'owner' || (user?.id && project?.userId && project.userId === user.id),
+    );
+    const byId = new Map<string, UnifiedProjectChatRow>();
+    const active: UnifiedProjectChatRow[] = [];
+    const archived: UnifiedProjectChatRow[] = [];
+
+    for (const s of sessionList) {
+      const matchingChat = projectChatsById.get(s.chatId);
+      const row: UnifiedProjectChatRow = {
+        ...s,
+        ownedByCaller: matchingChat?.userId
+          ? Boolean(user?.id && matchingChat.userId === user.id)
+          : sessionOwnerIsCaller,
+        isSynthesized: false,
+        mode: matchingChat?.mode ?? null,
+      };
+      byId.set(s.chatId, row);
+      if (row.status === 'archived') {
+        archived.push(row);
+      } else {
+        active.push(row);
+      }
+    }
+
+    for (const chat of project?.chats ?? []) {
+      if (byId.has(chat.id)) continue;
+      const halves = splitSessionTitle(chat.title);
+      active.push({
+        chatId: chat.id,
+        title: chat.title,
+        goalHalf: halves.goal,
+        stepHalf: halves.step,
+        pinned: false,
+        status: 'idle',
+        lastReceiptAgeSec: null,
+        spendTodayUsd: null,
+        goalId: null,
+        goalTitle: null,
+        todoCounts: { open: 0 },
+        runs14d: 0,
+        enabledSchedules: 0,
+        isSupervisor: Boolean((chat as any).isSupervisor),
+        hasWorkspaceState: Boolean((chat as any).hasWorkspaceState || (chat as any).codingState),
+        worktreeBranch: null,
+        updatedAt: chat.updatedAt,
+        archivedAt: null,
+        ownedByCaller: Boolean(user?.id && chat.userId && chat.userId === user.id),
+        isSynthesized: true,
+        mode: (chat as any).mode ?? null,
+      });
+    }
+
+    active.sort(
+      (a, b) =>
+        statusOrder[a.status] - statusOrder[b.status]
+        || (b.updatedAt > a.updatedAt ? 1 : b.updatedAt < a.updatedAt ? -1 : 0),
+    );
+    archived.sort((a, b) => {
+      const aTs = a.archivedAt ?? a.updatedAt;
+      const bTs = b.archivedAt ?? b.updatedAt;
+      return bTs > aTs ? 1 : bTs < aTs ? -1 : 0;
+    });
+
+    const counts = {
+      all: active.length + (sessionsArchived ? archived.length : 0),
+      running: active.filter((s) => s.status === 'running').length,
+      scheduled: active.filter((s) => s.status === 'scheduled').length,
+      idle: active.filter((s) => s.status === 'idle').length,
+    };
+
+    return {
+      unifiedRows: sessionsArchived ? [...active, ...archived] : active,
+      statusCounts: counts,
+      hasActiveStatuses: counts.running > 0 || counts.scheduled > 0,
+    };
+  }, [sessions, project?.chats, project?.role, project?.userId, user?.id, sessionsArchived]);
 
   // Owner 2026-10-27 (stale-list sweep, finding C): this page loads ONCE and
   // its only poll is doc-processing-gated — a project renamed/archived/
   // deleted in another tab (or by the hourly auto-archiver) kept rendering the
   // old state until a manual reload. Reconcile on focus (BOTH focus and
   // visibilitychange — the app's convention, CodeSessionView resyncActive):
-  // pull the detail so the header/tabs/counts repaint, and, when the Sessions
-  // tab is open, its lane roster. The EDITOR fields (editName/…, seeded only
+  // pull the detail so the header/tabs/counts repaint, and, when the Chats
+  // tab is open, its unified lane roster. The EDITOR fields (editName/…, seeded only
   // by loadProject) are deliberately NOT re-seeded here (review round 1,
   // finding 5): a focus mid-edit must never clobber unsaved text — only the
   // read-only surfaces (header/counts/roster) reconcile. A generation counter
@@ -607,9 +763,9 @@ export default function ProjectPage() {
         .catch((err: any) => {
           if (err?.response?.status === 404) router.push('/');
         });
-      // Sessions tab open → refresh the roster in place (it never refetches
-      // once non-null; a lane deleted/archived elsewhere kept its row).
-      if (activeTab === 'sessions') {
+      // Chats tab open → refresh the unified roster in place so lanes
+      // deleted/archived elsewhere reconcile immediately.
+      if (activeTab === 'chats') {
         setSessionsLoading(true);
         projectsApi.sessions(projectId, { archived: sessionsArchived })
           .then((r) => { if (myGen === gen) { setSessions(r.sessions); setSessionsPartial(r.partial); } })
@@ -640,12 +796,20 @@ export default function ProjectPage() {
 
   const projectTabs = [
     { id: 'chats' as const, label: `Chats (${project.chats.length})` },
-    { id: 'sessions' as const, label: sessions ? `Sessions (${sessions.length})` : 'Sessions' },
     { id: 'files' as const, label: `Files (${project.documents.length})` },
     { id: 'workspace' as const, label: 'Workspace' },
     { id: 'members' as const, label: `Members (${project.members.length})` },
     ...(isOwner ? [{ id: 'settings' as const, label: 'Settings' }] : []),
   ];
+
+  const showStatusFilters = hasActiveStatuses || !minimal;
+  const effectiveStatusFilter: ChatStatusFilter = showStatusFilters ? statusFilter : 'all';
+  const filteredRows = effectiveStatusFilter === 'all'
+    ? unifiedRows
+    : unifiedRows.filter((s) => s.status === effectiveStatusFilter);
+  const primaryRepoLabel = project.repoUrl
+    ? project.repoUrl.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '')
+    : null;
 
   return (
     // h-dvh + internal scroll: globals.css disables body scroll app-wide, so a
@@ -696,71 +860,104 @@ export default function ProjectPage() {
           </div>
         )}
 
-        {/* ── SESSIONS TAB (session titles + topology, 2026-09-27) ── */}
-        {activeTab === 'sessions' && (
-          <div className="space-y-3" data-sessions-view>
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-muted-foreground">
-                Every lane in this project: goal · current step, live status, last receipt, today&apos;s spend.{sessionsPartial ? ' Some columns did not load.' : ''}
-              </p>
-              <div className="flex items-center gap-2">
-                <label className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Switch checked={sessionsArchived} onCheckedChange={(v) => { setSessionsArchived(v); loadSessions(v); }} aria-label="Show archived sessions" />
-                  archived
+        {/* ── UNIFIED CHATS & SESSIONS TAB ── */}
+        {activeTab === 'chats' && (
+          <div className="space-y-4" data-sessions-view>
+            {/* Compact toolbar: status filters, linked-repo shortcut, archived toggle, refresh */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {showStatusFilters && (
+                  <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter chats by status">
+                    {([
+                      { id: 'all' as const, label: 'All', count: statusCounts.all },
+                      { id: 'running' as const, label: 'Running', count: statusCounts.running },
+                      { id: 'scheduled' as const, label: 'Scheduled', count: statusCounts.scheduled },
+                      { id: 'idle' as const, label: 'Idle', count: statusCounts.idle },
+                    ]).map((opt) => {
+                      const active = effectiveStatusFilter === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setStatusFilter(opt.id)}
+                          className={cn(
+                            'rounded-full px-2.5 py-1 text-xs transition-colors border',
+                            active
+                              ? 'bg-active text-ink border-border font-medium'
+                              : 'bg-transparent text-muted-foreground border-transparent hover:bg-muted/50 hover:text-foreground',
+                          )}
+                        >
+                          {opt.label}
+                          {opt.id !== 'all' && opt.count > 0 && (
+                            <span className="ml-1 tabular-nums text-[10px] opacity-80">{opt.count}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {primaryRepoLabel && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('workspace')}
+                    className="inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted transition-colors max-w-[240px]"
+                    title="Open Workspace tab"
+                  >
+                    <FolderGit2 className="size-3 text-brand-accent flex-shrink-0" />
+                    <span className="font-mono truncate">{primaryRepoLabel}</span>
+                  </button>
+                )}
+
+                {sessionsPartial && (
+                  <span className="text-xs text-muted-foreground">Some session columns did not load.</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 ml-auto">
+                <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
+                  <Switch
+                    checked={sessionsArchived}
+                    onCheckedChange={(v) => { setSessionsArchived(v); loadSessions(v); }}
+                    aria-label="Show archived sessions"
+                  />
+                  Show archived
                 </label>
-                <Button variant="ghost" size="sm" onClick={() => loadSessions(sessionsArchived)} disabled={sessionsLoading} aria-label="Refresh sessions">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => { void loadProject({ preserveSettings: true }); loadSessions(sessionsArchived); }}
+                  disabled={sessionsLoading}
+                  aria-label="Refresh sessions"
+                >
                   <RefreshCw className={`size-4 ${sessionsLoading ? 'animate-spin' : ''}`} />
                 </Button>
               </div>
             </div>
-            {sessions === null || (sessionsLoading && sessions.length === 0) ? (
-              <div className="flex justify-center py-10"><Loader2 className="size-5 animate-spin text-muted-foreground" /></div>
-            ) : sessions.length === 0 ? (
-              <Empty className="py-16 border-none">
-                <EmptyHeader>
-                  <EmptyMedia><Code2 className="size-12 text-muted-foreground/40" /></EmptyMedia>
-                  <EmptyTitle>No sessions yet</EmptyTitle>
-                  <EmptyDescription>Lanes spawned into this project appear here with their goal and current step.</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              sessions.map((s) => (
-                <div
-                  key={s.chatId}
-                  className="flex items-center gap-3 rounded-xl border p-3 hover:bg-muted/30 cursor-pointer transition-colors"
-                  onClick={() => router.push(`/?chatId=${s.chatId}`)}
-                  data-session-row={s.status}
-                >
-                  <Badge
-                    variant={s.status === 'running' ? 'default' : 'outline'}
-                    className={`text-[10px] capitalize flex-shrink-0 ${s.status === 'running' ? '' : s.status === 'scheduled' ? 'text-brand-accent' : 'text-muted-foreground'}`}
-                  >
-                    {s.status}
-                  </Badge>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm truncate">
-                      <span className="font-medium">{s.goalHalf}</span>
-                      {s.stepHalf && <span className="text-muted-foreground"> · {s.stepHalf}</span>}
-                      {s.pinned && <span className="ml-1 text-[10px] text-muted-foreground" title="Title pinned by a rename">pinned</span>}
-                    </p>
-                    <p className="text-xs text-muted-foreground truncate">
-                      {s.isSupervisor ? 'supervisor' : s.goalTitle ? `goal: ${s.goalTitle}` : minimal ? '' : 'general'}
-                      {s.todoCounts.open > 0 ? ` · ${s.todoCounts.open} open todo${s.todoCounts.open === 1 ? '' : 's'}` : ''}
-                      {!minimal && ` · last receipt ${receiptAgeLabel(s.lastReceiptAgeSec)}`}
-                      {!minimal && s.spendTodayUsd != null ? ` · $${s.spendTodayUsd.toFixed(2)} today` : ''}
-                      {s.enabledSchedules > 0 ? ` · ${s.enabledSchedules} schedule${s.enabledSchedules === 1 ? '' : 's'}` : ''}
-                    </p>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
 
-        {/* ── CHATS TAB ── */}
-        {activeTab === 'chats' && (
-          <div className="space-y-3">
-            {project.chats.length === 0 ? (
+            {chatActionError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                <span>{chatActionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setChatActionError(null)}
+                  className="p-0.5 rounded hover:bg-destructive/10 flex-shrink-0"
+                  aria-label="Dismiss error"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            )}
+
+            {sessionsLoading && unifiedRows.length === 0 && project.chats.length === 0 ? (
+              <div className="flex justify-center py-10">
+                <Loader2 className="size-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : unifiedRows.length === 0 ? (
               <Empty className="py-16 border-none">
                 <EmptyHeader>
                   <EmptyMedia>
@@ -779,28 +976,97 @@ export default function ProjectPage() {
                   </Button>
                 </EmptyContent>
               </Empty>
+            ) : filteredRows.length === 0 ? (
+              <Empty className="py-12 border-none">
+                <EmptyHeader>
+                  <EmptyMedia>
+                    <MessageSquare className="size-10 text-muted-foreground/40" />
+                  </EmptyMedia>
+                  <EmptyTitle className="text-base">No matching chats</EmptyTitle>
+                  <EmptyDescription>No conversations match the selected status filter.</EmptyDescription>
+                </EmptyHeader>
+                <EmptyContent>
+                  <Button variant="outline" size="sm" onClick={() => setStatusFilter('all')}>
+                    Show all
+                  </Button>
+                </EmptyContent>
+              </Empty>
             ) : (
-              project.chats.map(chat => (
-                <div
-                  key={chat.id}
-                  className="flex items-center gap-3 rounded-xl border p-3 hover:bg-muted/30 cursor-pointer transition-colors group"
-                  onClick={() => router.push(`/?chatId=${chat.id}`)}
-                >
-                  {/* User Space (P3): the SATELLITE (hasWorkspaceState) marks a
-                      workspace chat — codeCapable only means "attachable" and
-                      every auto-filed chat carries it, so it can't key the icon. */}
-                  {chat.hasWorkspaceState
-                    ? <Code2 className="size-4 text-brand-accent flex-shrink-0" />
-                    : <MessageSquare className="size-4 text-muted-foreground flex-shrink-0" />}
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-sm truncate">{chat.title}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {absoluteDate(chat.updatedAt)}
-                    </p>
-                  </div>
-                  <Badge variant="outline" className="text-xs capitalize flex-shrink-0">{chat.mode}</Badge>
-                </div>
-              ))
+              <div className="space-y-2.5">
+                {filteredRows.map((s) => {
+                  const isSynthesizedMemberRow = Boolean(s.isSynthesized && !s.ownedByCaller);
+                  const showStatusBadge = !isSynthesizedMemberRow && (s.status !== 'idle' || !minimal);
+                  const canToggleArchive = Boolean(s.ownedByCaller) && s.status !== 'running';
+                  const isBusy = archivingChatId === s.chatId;
+                  const isArchived = s.status === 'archived';
+                  return (
+                    <div
+                      key={s.chatId}
+                      className="flex items-center gap-3 rounded-xl border p-3 hover:bg-muted/30 cursor-pointer transition-colors group"
+                      onClick={() => router.push(`/?chatId=${s.chatId}`)}
+                      data-session-row={s.status}
+                      data-member-row={isSynthesizedMemberRow ? 'true' : undefined}
+                    >
+                      <MessageSquare className="size-4 text-muted-foreground flex-shrink-0" />
+                      {showStatusBadge && (
+                        <Badge
+                          variant={s.status === 'running' ? 'default' : 'outline'}
+                          className={`text-[10px] capitalize flex-shrink-0 ${s.status === 'running' ? '' : s.status === 'scheduled' ? 'text-brand-accent' : 'text-muted-foreground'}`}
+                        >
+                          {s.status}
+                        </Badge>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm truncate">
+                          <span className="font-medium">{s.goalHalf}</span>
+                          {s.stepHalf && <span className="text-muted-foreground"> · {s.stepHalf}</span>}
+                          {s.pinned && <span className="ml-1 text-[10px] text-muted-foreground" title="Title pinned by a rename">pinned</span>}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground mt-0.5">
+                          <span>{absoluteDate(s.updatedAt)}</span>
+                          {s.hasWorkspaceState && s.worktreeBranch && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground max-w-[180px]"
+                              title={s.worktreeBranch}
+                            >
+                              <GitBranch className="size-2.5 flex-shrink-0" />
+                              <span className="truncate">{s.worktreeBranch}</span>
+                            </span>
+                          )}
+                          <span className="truncate">
+                            {s.isSupervisor ? '· supervisor' : s.goalTitle ? `· goal: ${s.goalTitle}` : ''}
+                            {s.todoCounts.open > 0 ? ` · ${s.todoCounts.open} open todo${s.todoCounts.open === 1 ? '' : 's'}` : ''}
+                            {s.enabledSchedules > 0 ? ` · ${s.enabledSchedules} schedule${s.enabledSchedules === 1 ? '' : 's'}` : ''}
+                            {!minimal && !isSynthesizedMemberRow && ` · last receipt ${receiptAgeLabel(s.lastReceiptAgeSec)}`}
+                            {!minimal && s.spendTodayUsd != null ? ` · $${s.spendTodayUsd.toFixed(2)} today` : ''}
+                          </span>
+                        </div>
+                      </div>
+                      {canToggleArchive && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleToggleChatArchive(s);
+                          }}
+                          className="p-1.5 rounded-md opacity-60 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100 hover:bg-muted text-muted-foreground hover:text-foreground transition-all flex-shrink-0 disabled:opacity-40"
+                          aria-label={isArchived ? `Restore ${s.goalHalf}` : `Archive ${s.goalHalf}`}
+                          title={isArchived ? 'Restore chat' : 'Archive chat'}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : isArchived ? (
+                            <ArchiveRestore className="size-3.5" />
+                          ) : (
+                            <Archive className="size-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         )}

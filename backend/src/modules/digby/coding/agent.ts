@@ -2556,20 +2556,6 @@ async function agentLoopBody(
   // human turn in the same chat still gets the tool (machineTriggered is set
   // from machineWake/messageOrigin at the chat-agent seam).
   if (input.machineTriggered === true) tools = tools.filter(t => t.function.name !== 'generate_image' && t.function.name !== 'generate_video');
-  // Code interpreter (CHAT-10): run_python is offered only where its sandbox
-  // can actually run it — never a guest (also when GUEST_TOOL_SUBSET_DISABLED=1
-  // hands a guest the full list), never a Digby Kids account, never a worker,
-  // never without the container runtime, never under the admin switch. The
-  // executor refuses a by-name call on every one of those too; code never runs
-  // on the host. Fail closed: any error in the check drops the tool.
-  if (tools.some(t => t.function.name === 'run_python')) {
-    let offered = false;
-    try {
-      const { codeInterpreterOffer } = await import('../code-interpreter');
-      offered = (await codeInterpreterOffer({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true })).offered;
-    } catch { offered = false; }
-    if (!offered) tools = tools.filter(t => t.function.name !== 'run_python');
-  }
   // view_image kill switch (2026-10-01): the schema leaves every list; the
   // executor refuses a by-name call too (view-image.ts).
   if (viewImageToolDisabled()) tools = tools.filter(t => t.function.name !== VIEW_IMAGE_TOOL);
@@ -2579,132 +2565,164 @@ async function agentLoopBody(
   if (!sessionBrowserToolEnabled()) tools = tools.filter(t => t.function.name !== 'session_browser');
   // ENG-12: a local checkout is not offered the server-workspace tools (their executors refuse a by-name call too).
   if (input.clientWorkspace) tools = tools.filter(t => input.clientWorkspace!.offersTool(t.function.name));
+  const shouldCheckCodeInterpreter = tools.some(t => t.function.name === 'run_python');
+  const shouldCheckNoteTools = tools.some(t => isNoteToolName(t.function.name));
+  const shouldCheckWorkFilesTool = tools.some(t => isWorkFilesToolName(t.function.name));
   if (input.extraTools?.length) tools = [...tools, ...input.extraTools.map(t => t.schema)];
-  // ── USER-ADDED MCP SERVERS (ticket e294f9a4): the user's own servers' tools
-  //    (mcp_<server>_<tool>), read from the stored tool cache — no network at
-  //    run start, bounded (2.5 s, per-server / total caps), never throws. The
-  //    orchestrator / chat lead only (workers keep their role policy); never an
-  //    anonymous run. An unattended run sees READ-ONLY tools unless the user
-  //    allowed changes on scheduled runs for that server. A broken server's
-  //    tools are omitted with ONE progress line. USER_MCP_DISABLED=1 ⇒ none. ──
-  let userMcp: UserMcpRunTools | null = null;
-  if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp')) {
-    try {
-      const { loadUserMcpRunTools } = await import('../user-mcp/user-mcp.service');
-      userMcp = await loadUserMcpRunTools(input.userId, {
-        machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt,
-        ...(toolGroupsDisabled() ? { groupsHint: false } : {}),
-      });
-    } catch (err: any) {
-      logger.warn(`coding agent: user MCP tools unavailable this run (non-fatal): ${err?.message || err}`);
-      userMcp = null;
-    }
-    if (userMcp) {
-      const known = new Set(tools.map(t => t?.function?.name as string));
-      let fresh = userMcp.schemas.filter(sc => !known.has(sc.function.name));
-      // Security: a peerResearch chat peer (consult_checkers / Dig-deeper
-      // research legs) is an auxiliary research model, not the trusted lead —
-      // its user-MCP surface is strictly READ-ONLY. machineWrites:true is the
-      // user's opt-in for machine runs they asked for, never parallel research
-      // teammates writing through connectors. Fail closed: isReadOnly must say true.
-      if (opts.peerResearch === true) {
-        const isReadOnly = userMcp.isReadOnly;
-        fresh = fresh.filter(sc => isReadOnly?.(sc.function.name) === true);
-      }
-      if (fresh.length) tools = [...tools, ...fresh];
-      if (userMcp.doctrine && messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += userMcp.doctrine;
-      for (const line of userMcp.statusLines) emit('progress', { message: line, stage: 'mcp' });
-    }
-  }
-  // ── SKILL.md SKILLS (ENG-6, skills/run-skills.ts): the caller's own skills
-  //    (Account → Skills) and — in a coding session that owns a worktree — the
-  //    repository's (.digby/skills, .claude/skills; a repository skill wins a
-  //    name clash). The orchestrator / chat lead only (workers keep their role
-  //    policy); never an anonymous run; a child account's run carries none. The
-  //    system prompt gets a BOUNDED index (names + one-line descriptions); the
-  //    bodies load on demand through load_skill / read_skill_file — grouped
-  //    `skills` in tool-groups.ts, so progressive disclosure lists, preloads and
-  //    auto-loads them like the user's MCP tools. No skills ⇒ nothing changes. ──
-  let runSkills: RunSkills | null = null;
-  if ((!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && input.userId && assistantGroupKept(input, 'skills')) {
-    try {
-      const { loadRunSkills } = await import('../skills/run-skills');
-      runSkills = await loadRunSkills({
-        userId: input.userId,
-        worktree: profile.workspaceTools ? input.worktree : null,
-        // ENG-20: propose_skill only on an ATTENDED run — a live user turn, no
-        // machine trigger / owner dispatch / unattended worker, not a shared-chat
-        // participant (ghost chats and Digby Kids are refused inside loadRunSkills).
-        proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
-          ? {
-            sessionId: input.sessionId,
-            userTurnText: typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage,
-            toolCallNames: () => messages.flatMap((m: any) => (m?.role === 'assistant' && Array.isArray(m.tool_calls) ? m.tool_calls.map((tc: any) => String(tc?.function?.name ?? '')) : [])),
-          }
-          : null,
-      });
-    } catch (err: any) {
-      logger.warn(`coding agent: skills unavailable this run (non-fatal): ${err?.message || err}`);
-      runSkills = null;
-    }
-    if (runSkills) {
-      const known = new Set(tools.map(t => t?.function?.name as string));
-      const fresh = runSkills.schemas.filter(sc => !known.has(sc.function.name));
-      if (fresh.length) tools = [...tools, ...fresh];
-      if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += runSkills.index;
-      for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
-      logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user, ${runSkills.registryCount} registry${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} skill(s) hidden by a repository skill` : ''}${runSkills.proposalsOffered ? '; propose_skill offered' : ''})`);
-    }
-  }
-  // ── INSTANCE PLUGINS (ENG-9, plugins/run-plugins.ts): what the instance
-  //    admin installed in DIGBY_PLUGINS_DIR and enabled in Admin → Settings →
-  //    Plugins. HOOKS apply to every run (lead, workers, guests — instance
-  //    policy); TOOLS go to the orchestrator / chat lead of a signed-in,
-  //    non-anonymous run, read-only ones only when unattended. Unset
-  //    DIGBY_PLUGINS_DIR or no enabled plugin ⇒ nothing is loaded and nothing
-  //    below changes (no import, no store read, the same messages and tools). ──
-  let runPlugins: RunPlugins | null = null;
-  if (pluginsConfigured()) {
-    try {
-      const { loadRunPlugins } = await import('../plugins/run-plugins');
-      runPlugins = await loadRunPlugins({
+
+  // ── Parallel run-start tool-offer & config fan-out (ticket 86e91b5e) ────────
+  // All 8 independent run-start reads (code interpreter, user MCP, skills,
+  // instance plugins, notes, work files, coding user hooks, and chat tool-diet
+  // config) launch concurrently in ONE Promise.all, then apply their results
+  // below in the exact same deterministic order. Every fail-closed guard stays
+  // identical.
+  const shouldLoadUserMcp = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && !userMcpDisabled() && assistantGroupKept(input, 'connector_mcp');
+  const shouldLoadRunSkills = (!opts.role || opts.peerResearch) && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'skills');
+  const shouldLoadPlugins = pluginsConfigured();
+  const shouldLoadUserHooks = !(input as any).clientWorkspace && profile.kind === 'coding' && !!input.worktree;
+  const shouldLoadToolDiet = isHumanPlainChatRun({ role: opts.role, profileKind: profile.kind, supervisorTools: profile.supervisorTools, sessionId: input.sessionId, machineTriggered: input.machineTriggered, userId: input.userId })
+    && !chatToolGroupsDisabled() && !toolGroupsDisabled();
+
+  const runPluginsPromise: Promise<RunPlugins | null> = shouldLoadPlugins
+    ? import('../plugins/run-plugins')
+      .then(({ loadRunPlugins }) => loadRunPlugins({
         withTools: !opts.role && !input.sessionId.startsWith('anon-') && !!input.userId && assistantGroupKept(input, 'plugins'),
         machine: input.machineTriggered === true || !input.userTurnAt,
         userId: input.userId,
-      });
-    } catch (err: any) {
-      logger.warn(`coding agent: plugins unavailable this run (non-fatal): ${err?.message || err}`);
-      runPlugins = null;
+      }))
+      .catch((err: any) => {
+        logger.warn(`coding agent: plugins unavailable this run (non-fatal): ${err?.message || err}`);
+        return null as RunPlugins | null;
+      })
+    : Promise.resolve(null as RunPlugins | null);
+
+  const [
+    codeInterpreterOffered,
+    userMcpLoaded,
+    runSkillsLoaded,
+    runPluginsLoaded,
+    notesOffered,
+    workFilesOffered,
+    userHooksLoaded,
+    toolDietPrefetched,
+  ] = await Promise.all([
+    // Code interpreter (CHAT-10): fail closed on any error.
+    shouldCheckCodeInterpreter
+      ? import('../code-interpreter')
+        .then(({ codeInterpreterOffer }) => codeInterpreterOffer({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true }))
+        .then((r) => r.offered)
+        .catch(() => false)
+      : Promise.resolve(true),
+    // User-added MCP servers (ticket e294f9a4)
+    shouldLoadUserMcp
+      ? import('../user-mcp/user-mcp.service')
+        .then(({ loadUserMcpRunTools }) => loadUserMcpRunTools(input.userId!, {
+          machine: opts.peerResearch === true || input.machineTriggered === true || !input.userTurnAt,
+          ...(toolGroupsDisabled() ? { groupsHint: false } : {}),
+        }))
+        .catch((err: any) => {
+          logger.warn(`coding agent: user MCP tools unavailable this run (non-fatal): ${err?.message || err}`);
+          return null as UserMcpRunTools | null;
+        })
+      : Promise.resolve(null as UserMcpRunTools | null),
+    // SKILL.md skills (ENG-6 / ENG-20)
+    shouldLoadRunSkills
+      ? import('../skills/run-skills')
+        .then(({ loadRunSkills }) => loadRunSkills({
+          userId: input.userId,
+          worktree: profile.workspaceTools ? input.worktree : null,
+          proposal: !opts.peerResearch && input.userTurnAt && input.machineTriggered !== true && input.ownerDispatch !== true && input.workerUnattended !== true && !input.sharedToolPolicy
+            ? {
+              sessionId: input.sessionId,
+              userTurnText: typeof input.userTurnText === 'string' ? input.userTurnText : input.userMessage,
+              toolCallNames: () => messages.flatMap((m: any) => (m?.role === 'assistant' && Array.isArray(m.tool_calls) ? m.tool_calls.map((tc: any) => String(tc?.function?.name ?? '')) : [])),
+            }
+            : null,
+        }))
+        .catch((err: any) => {
+          logger.warn(`coding agent: skills unavailable this run (non-fatal): ${err?.message || err}`);
+          return null as RunSkills | null;
+        })
+      : Promise.resolve(null as RunSkills | null),
+    // Instance plugins (ENG-9)
+    runPluginsPromise,
+    // Notes (CHAT-15): fail closed on any error. When instance plugins are
+    // configured, preserve the documented plugin-before-notes account lookup
+    // ordering while keeping full parallelization when plugins are unconfigured.
+    shouldCheckNoteTools
+      ? (async () => {
+          if (shouldLoadPlugins) await runPluginsPromise;
+          let offered = false;
+          try {
+            const { notesToolsOffered } = await import('../notes/note-tools');
+            offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
+          } catch { offered = false; }
+          return offered;
+        })()
+      : Promise.resolve(false),
+    // Work files (AGT-8): fail closed on any error.
+    shouldCheckWorkFilesTool
+      ? (async () => {
+          if (shouldLoadPlugins) await runPluginsPromise;
+          try {
+            const { workFilesToolOffered } = await import('../work-sync/work-files-tool');
+            return await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
+          } catch { return false; }
+        })()
+      : Promise.resolve(false),
+    // User-configurable lifecycle hooks (.digby/hooks.json)
+    shouldLoadUserHooks
+      ? loadUserHooks(input.worktree!).then((h) => (hasUserHooks(h) ? h : null)).catch(() => null as UserHooksConfig | null)
+      : Promise.resolve(null as UserHooksConfig | null),
+    // Tool-diet config (build 2026-10-08 A2-2)
+    shouldLoadToolDiet
+      ? toolDietConfig()
+        .then((cfg) => ({ ok: true as const, cfg }))
+        .catch((err: unknown) => ({ ok: false as const, err }))
+      : Promise.resolve(null),
+  ]);
+
+  if (shouldCheckCodeInterpreter && !codeInterpreterOffered) {
+    tools = tools.filter(t => t.function.name !== 'run_python');
+  }
+  const userMcp: UserMcpRunTools | null = userMcpLoaded;
+  if (userMcp) {
+    const known = new Set(tools.map(t => t?.function?.name as string));
+    let fresh = userMcp.schemas.filter(sc => !known.has(sc.function.name));
+    // Security: a peerResearch chat peer (consult_checkers / Dig-deeper
+    // research legs) is an auxiliary research model, not the trusted lead —
+    // its user-MCP surface is strictly READ-ONLY. Fail closed: isReadOnly must say true.
+    if (opts.peerResearch === true) {
+      const isReadOnly = userMcp.isReadOnly;
+      fresh = fresh.filter(sc => isReadOnly?.(sc.function.name) === true);
     }
-    if (runPlugins?.tools) {
+    if (fresh.length) tools = [...tools, ...fresh];
+    if (userMcp.doctrine && messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += userMcp.doctrine;
+    for (const line of userMcp.statusLines) emit('progress', { message: line, stage: 'mcp' });
+  }
+  const runSkills: RunSkills | null = runSkillsLoaded;
+  if (runSkills) {
+    const known = new Set(tools.map(t => t?.function?.name as string));
+    const fresh = runSkills.schemas.filter(sc => !known.has(sc.function.name));
+    if (fresh.length) tools = [...tools, ...fresh];
+    if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') messages[0].content += runSkills.index;
+    for (const line of runSkills.statusLines) emit('progress', { message: line, stage: 'skills' });
+    logger.info(`coding agent: ${runSkills.count} skill(s) in the index (${runSkills.repoCount} repository, ${runSkills.userCount} user, ${runSkills.registryCount} registry${runSkills.shadowed.length ? `, ${runSkills.shadowed.length} skill(s) hidden by a repository skill` : ''}${runSkills.proposalsOffered ? '; propose_skill offered' : ''})`);
+  }
+  const runPlugins: RunPlugins | null = runPluginsLoaded;
+  if (runPlugins) {
+    if (runPlugins.tools) {
       const known = new Set(tools.map(t => t?.function?.name as string));
       const fresh = runPlugins.tools.schemas.filter(sc => !known.has(sc.function.name));
       if (fresh.length) tools = [...tools, ...(fresh as typeof tools)];
     }
-    for (const line of runPlugins?.statusLines ?? []) emit('progress', { message: line, stage: 'plugins' });
+    for (const line of runPlugins.statusLines ?? []) emit('progress', { message: line, stage: 'plugins' });
   }
-  // Notes (CHAT-15): a signed-in adult's chat lead only — never a guest, a
-  // Digby Kids account or a worker (the executor refuses each by name too).
-  // Fail closed: any error in the check drops the tools. (After the plugin
-  // load: each reads the account on its own, and the plugin read goes first.)
-  if (tools.some(t => isNoteToolName(t.function.name))) {
-    let offered = false;
-    try {
-      const { notesToolsOffered } = await import('../notes/note-tools');
-      offered = await notesToolsOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
-    } catch { offered = false; }
-    if (!offered) tools = tools.filter(t => !isNoteToolName(t.function.name));
+  if (shouldCheckNoteTools && !notesOffered) {
+    tools = tools.filter(t => !isNoteToolName(t.function.name));
   }
-  // Work files (AGT-8): a signed-in adult's chat lead with a sync source in
-  // reach, never in air-gap mode (the executor refuses each by name too).
-  // Fail closed: any error in the check drops the tool.
-  if (tools.some(t => isWorkFilesToolName(t.function.name))) {
-    let offered = false;
-    try {
-      const { workFilesToolOffered } = await import('../work-sync/work-files-tool');
-      offered = await workFilesToolOffered({ userId: input.userId, sessionId: input.sessionId, role: opts.role ?? null, peerResearch: opts.peerResearch === true });
-    } catch { offered = false; }
-    if (!offered) tools = tools.filter(t => !isWorkFilesToolName(t.function.name));
+  if (shouldCheckWorkFilesTool && !workFilesOffered) {
+    tools = tools.filter(t => !isWorkFilesToolName(t.function.name));
   }
   // ── CHAT-11 ASSISTANT NARROWING (assistants/assistant-tools.ts): a chat run
   //    with an assistant keeps only the assistant's tool groups plus the
@@ -2737,13 +2755,7 @@ async function agentLoopBody(
     if (tools.length !== before) logger.info(`coding agent [${agentLabel}]: team identity — ${tools.length} of ${before} tools`);
   }
   const pluginHooks = runPlugins?.hooks ?? null;
-  let userHooks: UserHooksConfig | null = null;
-  if (!(input as any).clientWorkspace && profile.kind === 'coding' && input.worktree) {
-    try {
-      const loadedHooks = await loadUserHooks(input.worktree);
-      if (hasUserHooks(loadedHooks)) userHooks = loadedHooks;
-    } catch { userHooks = null; }
-  }
+  const userHooks: UserHooksConfig | null = userHooksLoaded;
   // What a hook is told about the run (a fresh object per call; `step`, the seat
   // and the live permission mode move). Every call happens inside the loop,
   // after `ctx` below exists; the mode is the narrow-only effective value the
@@ -2804,10 +2816,11 @@ async function agentLoopBody(
   // record), `laneOpts` = what a run-end ('late') lane record is rebuilt from when the plan was not in at run start.
   let chatDiet: (ChatToolGroupsDecision & { view: Set<string>; fullNames: Set<string>; fullChars: number; offeredChars: number;
     lane: ChatLaneDiet | null; laneOpts: Omit<Parameters<typeof chatLaneDiet>[2], 'source'>; laneTools: typeof tools }) | null = null;
-  if (isHumanPlainChatRun({ role: opts.role, profileKind: profile.kind, supervisorTools: profile.supervisorTools, sessionId: input.sessionId, machineTriggered: input.machineTriggered, userId: input.userId })
-    && !chatToolGroupsDisabled() && !toolGroupsDisabled()) {
+  if (shouldLoadToolDiet) {
     try {
-      const decision = decideChatToolGroups(await toolDietConfig(), input.userId);
+      if (toolDietPrefetched && !toolDietPrefetched.ok) throw toolDietPrefetched.err;
+      const dietCfg = toolDietPrefetched?.ok ? toolDietPrefetched.cfg : await toolDietConfig();
+      const decision = decideChatToolGroups(dietCfg, input.userId);
       const fullNames = new Set<string>(tools.map((t) => t?.function?.name as string).filter(Boolean));
       const text = toolGroupsPromptText(input);
       // ENG-6: a run that carries skills starts with the `skills` group in view (its index is in the prompt).
@@ -2817,7 +2830,6 @@ async function agentLoopBody(
         text, triage: runMentionsTicketWork(input),
         extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups],
       });
-      const dietCfg = await toolDietConfig(); // cached (30 s) — the same row A2 just read
       const laneOpts = {
         text, triage: runMentionsTicketWork(input),
         extraGroups: [...(userMcp?.toolCount && textMentionsUserMcpServer(text, userMcp.serverHints) ? ['connector_mcp' as const] : []), ...skillGroups] as ToolGroupId[],

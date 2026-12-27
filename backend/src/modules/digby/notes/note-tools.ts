@@ -36,6 +36,7 @@
 
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { getUserIsChildCached } from '../platform/user-child-flag';
 import {
   buildHandoffEnvelope, consumeRuleConfirmation, evaluateActionRules, isMachineRun, stageRuleConfirmation, type RuleGateContext,
 } from '../action-rules/action-gate';
@@ -88,12 +89,7 @@ function isGuest(ctx: NoteToolContext): boolean {
 }
 
 async function isChild(userId: string): Promise<boolean | null> {
-  try {
-    const row = await prisma.user.findUnique({ where: { id: userId }, select: { isChild: true } });
-    return row?.isChild === true;
-  } catch {
-    return null;
-  }
+  return getUserIsChildCached(userId, prisma);
 }
 
 async function runFacts(ctx: NoteToolContext): Promise<RunFacts> {

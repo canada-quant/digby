@@ -48,10 +48,11 @@ import {
   planNextRouteForRun, recordAttempt, clusterFor, nextRouteClass, isTransientSearchFailure,
   exhaustedSearchMessage, ROUTE_LABEL, type RouteCluster,
 } from './coding/web-search-route';
-import { runWebPipe } from './coding/web-pipe';
+import { runWebPipe, webPipeHtmlDirectFallbackDisabled } from './coding/web-pipe';
 // BS-1 D4/D5 (2026-11-02): the scrape tool's URL hygiene — the incomplete-URL
 // pre-flight and the resolveDomainUrl retry ladder. PURE leaf + injected I/O.
 import { preflightUrl, scrapeViaDomainResolve } from './coding/url-preflight';
+import { scrapeWithPlainHttpFastPath } from './plain-http-scrape';
 import { runYoutubePipe } from './coding/youtube-pipe';
 // Ticket 987774fa: the YouTube retrieval class — its own ladder, never one
 // markdown scrape, and never "route failed" restated as "no transcript".
@@ -2269,8 +2270,15 @@ export class ToolCache {
           // fails too. The ladder is bounded: one search, one retry.
           const ladder = await scrapeViaDomainResolve(url, {
             scrape: async (target: string) => {
-              const r = await callMcpTool('scrape_as_markdown', { url: target }).catch(() => null);
-              return typeof r === 'string' && r.trim() ? r : null;
+              const htmlFallbackDisabled = typeof webPipeHtmlDirectFallbackDisabled === 'function'
+                ? webPipeHtmlDirectFallbackDisabled()
+                : process.env.WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED === '1';
+              const res = await scrapeWithPlainHttpFastPath(
+                target,
+                (signal) => callMcpTool('scrape_as_markdown', { url: target }, undefined, { signal }).catch(() => null),
+                { disabled: htmlFallbackDisabled },
+              );
+              return res.text && res.text.trim() ? res.text : null;
             },
             search: async (query: string) => {
               const serp = await callMcpTool('search_engine', { query: query.slice(0, 200), engine: 'google' }).catch(() => null);

@@ -349,11 +349,11 @@ describe('webHedgeMs — scrape trigger (ticket c58d3cdd)', () => {
   });
   const load = () => require('./mcp-search') as typeof import('./mcp-search');
 
-  it('scrape hedges at 6 s, search keeps 12 s, scrape_batch never hedges', () => {
+  it('scrape hedges at 3.5 s, search keeps 12 s, scrape_batch never hedges', () => {
     const { webHedgeMs, WEB_HEDGE_SCRAPE_DEFAULT_MS, WEB_HEDGE_DEFAULT_MS } = load();
-    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(6_000);
+    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(3_500);
     expect(WEB_HEDGE_DEFAULT_MS).toBe(12_000);
-    expect(webHedgeMs('scrape_as_markdown')).toBe(6_000);
+    expect(webHedgeMs('scrape_as_markdown')).toBe(3_500);
     expect(webHedgeMs('search_engine')).toBe(12_000);
     expect(webHedgeMs('scrape_batch')).toBe(0);
   });
@@ -891,5 +891,27 @@ describe('extractPdfTextFromUrl — guarded fetch (SSRF)', () => {
     const out = await callMcpTool('scrape_as_markdown', { url: 'https://intranet.example.com/download?id=7' });
     expect(out).toBeNull();
     expect(mockGet).not.toHaveBeenCalled();
+  });
+
+  it('callMcpTool forwards caller AbortSignal to tryDirectBrightData and resolves null immediately when aborted mid-flight', async () => {
+    let directSignalAborted = false;
+    mockTryDirect.mockImplementationOnce((_tool: string, _args: any, _timeout: any, opts: any) => {
+      return new Promise<string | null>((resolve) => {
+        opts?.signal?.addEventListener('abort', () => {
+          directSignalAborted = true;
+          resolve(null);
+        });
+      });
+    });
+    const ac = new AbortController();
+    const { callMcpTool } = load();
+    const pending = callMcpTool('scrape_as_markdown', { url: 'https://docs.example.org/slow' }, 30_000, { signal: ac.signal });
+    // Let preflight resolve and enter tryDirectBrightData
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    const out = await pending;
+    expect(out).toBeNull();
+    expect(directSignalAborted).toBe(true);
+    expect(mockPost).not.toHaveBeenCalled();
   });
 });

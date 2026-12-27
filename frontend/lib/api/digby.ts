@@ -853,6 +853,8 @@ export interface ProjectSessionRow {
   isSupervisor: boolean;
   isProjectSupervisor?: boolean;
   hasWorkspaceState: boolean;
+  /** Optional additive field from backend: worktree git branch when the lane has workspace state. */
+  worktreeBranch?: string | null;
   /** Optional additive hygiene badge for stale/orphan/all-blocked scheduled lanes. */
   healthHint?: 'goal_closed' | 'all_todos_blocked' | 'stale_scheduled' | null;
   updatedAt: string;

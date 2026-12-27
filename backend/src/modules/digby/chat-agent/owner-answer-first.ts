@@ -96,6 +96,11 @@ export const OWNER_ANSWER_FIRST_METRIC = 'owner_answer_first';
 export const OWNER_ANSWER_FIRST_META_KEY = 'ownerAnswerFirst';
 /** The task-card note of a round paused by an owner message. */
 export const ANSWER_FIRST_RESUME_NOTE = 'Paused for your newer message — the follow-through resumes right after it.';
+export const ANSWER_FIRST_RESUME_NOTE_FR = 'Mis en pause pour votre nouveau message — la suite reprendra juste après.';
+
+export function localizedAnswerFirstResumeNote(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? ANSWER_FIRST_RESUME_NOTE_FR : ANSWER_FIRST_RESUME_NOTE;
+}
 
 export type OwnerAnswerFirstSetting = 'off' | 'shadow' | 'canary' | 'act';
 export type OwnerAnswerFirstMode = 'off' | 'shadow' | 'act';

@@ -349,6 +349,7 @@ export function isToolCutNote(result: unknown): boolean {
  * it NAMES the cut lookups and says WHEN the answer lands; this constant is the no-names fallback.
  */
 export const WHOLE_HANDOFF_LINE = "This is taking a bit longer to look up, so I'm finishing it in the background and the full answer will be posted here as soon as it's ready. Feel free to keep chatting in the meantime.";
+export const WHOLE_HANDOFF_LINE_FR = "La recherche prend un peu plus de temps que prévu, je la termine donc en arrière-plan et la réponse complète sera publiée ici dès qu'elle sera prête. Vous pouvez continuer à discuter entre-temps.";
 
 /**
  * Friendly user-facing names for the lookup tools a whole hand-off can name. An unknown tool falls back to its
@@ -374,6 +375,25 @@ export function friendlyLookupLabel(tool: string): string {
   return (LOOKUP_LABELS[t] ?? t.replace(/[_\s]+/g, ' ')).slice(0, 24);
 }
 
+const LOOKUP_LABELS_FR: Record<string, string> = {
+  search_engine: 'la recherche Web', web_search: 'la recherche Web', web_fetch: 'la lecture Web',
+  scrape_as_markdown: 'la lecture de page', scrape_as_html: 'la lecture de page', scrape_batch: 'la lecture de page',
+  web_pipe: 'la recherche Web', youtube_pipe: 'la recherche Web', browser_task: 'la lecture navigateur',
+  gmail_search: 'la recherche Gmail', gmail_get_message: 'la lecture Gmail', gmail_get_message_html: 'la lecture Gmail', gmail_get_attachment: 'la lecture Gmail',
+  drive_search: 'la recherche Drive', drive_get_doc: 'la lecture Drive', sheets_get_data: 'la lecture de feuille',
+  slack_search: 'la recherche Slack', slack_get_channel_history: 'la lecture Slack',
+  asana_search: 'la lecture Asana', calendar_list_events: 'la lecture du calendrier', calendar_free_busy: 'les disponibilités du calendrier', x_search: 'la recherche X',
+  github_get_file_contents: 'la lecture GitHub', github_search_code: 'la lecture GitHub',
+  xero_get_invoices: 'la lecture Xero', plaid_get_transactions: 'la lecture bancaire',
+  imessage_get_messages: 'la lecture iMessage', discord_channel_history: 'la lecture Discord',
+};
+
+function friendlyLookupLabelFr(tool: string): string {
+  const t = String(tool ?? '').trim().toLowerCase();
+  if (!t) return '';
+  return (LOOKUP_LABELS_FR[t] ?? t.replace(/[_\s]+/g, ' ')).slice(0, 32);
+}
+
 /**
  * The whole hand-off line the harness ends the turn with (ticket 59a7f33a: the 2026-11-30 uxFriction alert measured
  * 35 empty foreground spillovers across 19 human chats in 24 h — every one ended the turn with ONLY the hand-off
@@ -394,6 +414,17 @@ export function wholeHandoffLine(cutLookups: readonly string[] = []): string {
   return `This is taking a bit longer to look up, so I'm finishing the ${list} in the background and the full answer will be posted here in the next few minutes. Feel free to keep chatting in the meantime.`;
 }
 
+/** Locale-aware sibling of wholeHandoffLine (defaulting to en-CA byte-identically). Pure. */
+export function localizedWholeHandoffLine(cutLookups: readonly string[] = [], locale?: UiLocale | null): string {
+  if (locale !== 'fr-CA') return wholeHandoffLine(cutLookups);
+  const distinct = [...new Set(cutLookups.map(friendlyLookupLabelFr).filter(Boolean))];
+  if (!distinct.length) return WHOLE_HANDOFF_LINE_FR;
+  const parts = distinct.slice(0, 2);
+  if (distinct.length > 2) parts.push(`${distinct.length - 2} autre${distinct.length > 3 ? 's' : ''} recherche${distinct.length > 3 ? 's' : ''}`);
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} et ${parts[parts.length - 1]}`;
+  return `La recherche prend un peu plus de temps que prévu, je termine donc ${list} en arrière-plan et la réponse complète sera publiée ici d'ici quelques minutes. Vous pouvez continuer à discuter entre-temps.`;
+}
+
 /**
  * The retraction of a whole hand-off whose background round never armed. Goal 931216c4 (2026-12-02): the FB-1
  * held/stopped swap (chat-agent.service.ts finalize) gated on `answerBeatCut` only, so a WHOLE HAND-OFF turn —
@@ -408,6 +439,11 @@ export function wholeHandoffLine(cutLookups: readonly string[] = []): string {
  * Under 260 chars by construction, same convention as wholeHandoffLine.
  */
 export const WHOLE_HANDOFF_STOPPED_LINE = "This is taking a bit longer to look up, and the background follow-through could not start, so the full answer will not be posted here. Send a quick follow-up to pick up where it left off.";
+export const WHOLE_HANDOFF_STOPPED_LINE_FR = "La recherche prend un peu plus de temps que prévu, et la poursuite en arrière-plan n'a pas pu démarrer ; la réponse complète ne sera donc pas publiée ici. Envoyez un bref message pour reprendre.";
+
+export function localizedWholeHandoffStoppedLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? WHOLE_HANDOFF_STOPPED_LINE_FR : WHOLE_HANDOFF_STOPPED_LINE;
+}
 
 /**
  * The whole request moves to the background when at least one lookup was cut and NOTHING else came back this turn.
@@ -479,8 +515,10 @@ export function chatBudgetToolWaitLimit(input: { turnStartedAt: number; lookupMs
 
 /** The one line a CUT split answer closes with. A statement, never a question or an offer — the voice of WHOLE_HANDOFF_LINE. */
 export const CHAT_BUDGET_ANSWER_CUT_LINE = "This reply hit its chat time limit, so I'm finishing the rest in the background and will post the completed answer here. Feel free to keep chatting in the meantime.";
+export const CHAT_BUDGET_ANSWER_CUT_LINE_FR = 'Cette réponse a atteint sa limite de temps en direct, je termine donc le reste en arrière-plan et je publierai la réponse complète ici. Vous pouvez continuer à discuter entre-temps.';
 /** The one line a CUT research quick take closes with (its follow-through is the research run, never a Follow-through line). */
 export const CHAT_BUDGET_QUICK_TAKE_CUT_LINE = 'This quick take hit its chat time limit, so the full research run is continuing in the background and its findings will be posted here. Feel free to keep chatting in the meantime.';
+export const CHAT_BUDGET_QUICK_TAKE_CUT_LINE_FR = 'Cet aperçu rapide a atteint sa limite de temps en direct, la recherche complète se poursuit donc en arrière-plan et ses résultats seront publiés ici. Vous pouvez continuer à discuter entre-temps.';
 /**
  * FB-1 (review defect 3): the line a cut answer is REWRITTEN to when no background round armed —
  * the cut line above PROMISES the follow-through, and a promise the verdict could not keep must not
@@ -488,9 +526,25 @@ export const CHAT_BUDGET_QUICK_TAKE_CUT_LINE = 'This quick take hit its chat tim
  * questions or offers; the service swaps the closing line at finalize (rewriteAnswer).
  */
 export const CHAT_BUDGET_ANSWER_CUT_HELD_LINE = "This reply hit its chat time limit, so I've paused here and will wait for your next message before continuing.";
+export const CHAT_BUDGET_ANSWER_CUT_HELD_LINE_FR = "Cette réponse a atteint sa limite de temps en direct ; j'ai donc mis en pause ici et j'attendrai votre prochain message avant de continuer.";
 export const CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE = "This quick take hit its chat time limit, so I've paused here and will wait for your next message before continuing.";
+export const CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE_FR = "Cet aperçu rapide a atteint sa limite de temps en direct ; j'ai donc mis en pause ici et j'attendrai votre prochain message avant de continuer.";
 /** FB-1 (review defect 3): the line a cut answer is REWRITTEN to when the round could not ARM at all (the arm threw) — the promise is withdrawn, not left standing. */
 export const CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE = 'This reply hit its chat time limit and the background follow-through could not start, so send a quick follow-up to pick up where it left off.';
+export const CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE_FR = "Cette réponse a atteint sa limite de temps en direct et la poursuite en arrière-plan n'a pas pu démarrer ; envoyez un bref message pour reprendre.";
+
+export type ChatBudgetCutLineKind = 'answer' | 'quick_take' | 'answer_held' | 'quick_take_held' | 'answer_stopped';
+
+export function localizedChatBudgetCutLine(kind: ChatBudgetCutLineKind, locale?: UiLocale | null): string {
+  const fr = locale === 'fr-CA';
+  switch (kind) {
+    case 'answer': return fr ? CHAT_BUDGET_ANSWER_CUT_LINE_FR : CHAT_BUDGET_ANSWER_CUT_LINE;
+    case 'quick_take': return fr ? CHAT_BUDGET_QUICK_TAKE_CUT_LINE_FR : CHAT_BUDGET_QUICK_TAKE_CUT_LINE;
+    case 'answer_held': return fr ? CHAT_BUDGET_ANSWER_CUT_HELD_LINE_FR : CHAT_BUDGET_ANSWER_CUT_HELD_LINE;
+    case 'quick_take_held': return fr ? CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE_FR : CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE;
+    case 'answer_stopped': return fr ? CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE_FR : CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE;
+  }
+}
 
 export interface ChatAnswerBeatLimit {
   /** Absolute ms (the turn's clock): the final-answer beat is cut at or after this instant. */

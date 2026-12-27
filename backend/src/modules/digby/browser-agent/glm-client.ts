@@ -93,7 +93,7 @@ export interface GlmChatOpts {
    * bounds — so the browser agent stays at 'high'. Applied only when the
    * seat's provider contract has a reasoning_effort knob.
    */
-  reasoningEffort?: 'high' | 'max';
+  reasoningEffort?: 'low' | 'high' | 'max';
   maxTokens?: number;
   temperature?: number;
   timeout?: number;

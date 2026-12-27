@@ -1198,7 +1198,7 @@ const USER_REPAIR_RE = /\b(?:where is it|where did it go|why do you keep|why did
  * line, so it never starts a message. A message STARTING with the boilerplate is the empty case; a real streamed
  * answer carries its closing line at the END, where the ^ anchor never matches.
  */
-const SPILLOVER_BOILERPLATE_RE = /^(?:This reply hit its chat time limit|This quick take hit its chat time limit|This needs lookups that are taking longer than a quick reply allows|This is taking a bit longer to look up)/i;
+const SPILLOVER_BOILERPLATE_RE = /^(?:This reply hit its chat time limit|This quick take hit its chat time limit|This needs lookups that are taking longer than a quick reply allows|This is taking a bit longer to look up|Cette réponse a atteint sa limite de temps en direct|Cet aperçu rapide a atteint sa limite de temps en direct|La recherche prend un peu plus de temps que prévu)/i;
 const RAW_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i;
 const TOOL_JARGON_RE = /\breturned\s+ok\s*:\s*true\b|"ok"\s*:\s*true\b|\bACTIONS TAKEN \(harness\):/i;
 /**

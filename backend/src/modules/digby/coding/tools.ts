@@ -951,7 +951,7 @@ const BASE_CODING_TOOL_SCHEMA = [
     type: 'function' as const,
     function: {
       name: 'run_command',
-      description: 'Run a shell command in the project root (build, tests, linters, package installs). Returns stdout+stderr (capped). Use for anything not covered by the file tools.',
+      description: 'Run a shell command in the project root (build, tests, linters, package installs). Returns stdout+stderr (capped). Prefer native read_file/grep/glob/git_*/verify/check_ci whenever they fit. Write literal program names and git/gh subcommands directly (no $VAR, $(...), eval, or "| sh" in program/verb position; worker roles cannot run ssh, tmux, push, or merge).',
       parameters: {
         type: 'object',
         properties: {
@@ -3707,26 +3707,42 @@ export async function executeCodingTool(ctx: ToolContext, name: string, args: an
           if (intent) {
             const machine = !ctx.userTurnAt;
             const enforce = process.env.RUN_COMMAND_PUSH_GUARD_ENFORCE === '1';
+            const isIntentRunner = /\((?:ssh|tmux|screen|parallel|env_parallel|sem|at|batch)\)|\b(?:ssh|tmux)\b/i.test(intent.what);
+            const isIntentExpansion = !isIntentRunner && /shell expansion|pipe into a shell|built from its input/i.test(intent.what);
             if (machine && (intent.hardRefuse || enforce)) {
               recordLoopMetric({
                 kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
                 meta: { seam: 'run_command_publish', state: 'refused', matched: intent.what, machine, hardRefuse: intent.hardRefuse },
               });
+              const enforceMessage = intent.hardRefuse
+                ? `This machine-triggered run tried to persist a credential in a git remote ("${intent.what}"). Credential persistence is never allowed unattended.`
+                : isIntentRunner
+                  ? `This machine-triggered run invoked a remote/session runner via raw shell ("${intent.what}"), bypassing the gated tools. Run literal local commands or use the gated tools instead.`
+                  : isIntentExpansion
+                    ? `This machine-triggered run used dynamic shell indirection ("${intent.what}") where a literal program or verb is required, bypassing the gated tools. Rewrite with literal program names and git/gh subcommands (no $VAR, $(...), eval, or "| sh" in program/verb position), or use the gated tools.`
+                    : `This machine-triggered run tried to publish/merge via raw shell ("${intent.what}"). Raw-shell pushes/merges bypass the base-branch guard, the ancestry push verdict, CI observation, and the receipts the harness uses to verify your claims — so unattended runs must publish through the gated tools.`;
+              const enforceUseInstead = isIntentRunner
+                ? 'Avoid remote/session shell runners (ssh/tmux) in raw shell; return remote steps to the orchestrator or use git_push / open_pull_request.'
+                : isIntentExpansion
+                  ? 'Write literal program names and literal git/gh subcommands directly (no $VAR, $(...), eval, or "| sh" in program/verb position), or use git_push / open_pull_request.'
+                  : intent.redirect;
               return `[command REFUSED — publish guard] NOTHING was executed.\n` + JSON.stringify({
                 ok: false,
                 reason: 'run_command_publish_guard',
                 matched: intent.what,
-                message: intent.hardRefuse
-                  ? `This machine-triggered run tried to persist a credential in a git remote ("${intent.what}"). Credential persistence is never allowed unattended.`
-                  : `This machine-triggered run tried to publish/merge via raw shell ("${intent.what}"). Raw-shell pushes/merges bypass the base-branch guard, the ancestry push verdict, CI observation, and the receipts the harness uses to verify your claims — so unattended runs must publish through the gated tools.`,
-                useInstead: intent.redirect,
+                message: enforceMessage,
+                useInstead: enforceUseInstead,
               }, null, 1);
             }
             recordLoopMetric({
               kind: LOOP_METRIC_KINDS.GUARD_STRIKE, sessionId: ctx.sessionId, runId: ctx.runId ?? undefined,
               meta: { seam: 'run_command_publish', state: 'observed', matched: intent.what, machine },
             });
-            publishWarn = `[publish-intent notice] this command looks like "${intent.what}" via raw shell, which bypasses Digby's publish gates (base-branch guard, ancestry verdict, CI observation, receipts). Prefer the gated tools: git_push / open_pull_request.\n`;
+            publishWarn = isIntentRunner
+              ? `[publish-intent notice] this command invoked a remote/session runner ("${intent.what}") via raw shell, which bypasses Digby's publish gates. Avoid ssh/tmux runners or prefer the gated tools: git_push / open_pull_request.\n`
+              : isIntentExpansion
+                ? `[publish-intent notice] this command used dynamic shell indirection ("${intent.what}") — write literal program names and git/gh subcommands directly (no $VAR, $(...), eval, or "| sh" in program/verb position), and prefer the gated tools: git_push / open_pull_request.\n`
+                : `[publish-intent notice] this command looks like "${intent.what}" via raw shell, which bypasses Digby's publish gates (base-branch guard, ancestry verdict, CI observation, receipts). Prefer the gated tools: git_push / open_pull_request.\n`;
           }
         }
         // CREDENTIAL NAME NEAR-MISS GUARD (ticket aa6b6da2) — computed HERE, after

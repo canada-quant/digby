@@ -19,7 +19,8 @@ import { isChatBusy, isChatRunMachineTriggered, requestChatRunStop, clearChatRun
 import { peekOldest, deletePending, readPendingOrigin, consumePendingUploads, latestOwnerRowsAfter, buildSupersededSteerNote, noteDrainAttempt, tripDrainCooldown, isDrainCoolingDown, MAX_DRAIN_ATTEMPTS } from './message-queue.service';
 // Turn continuation + the task-card contract (cohesive-chat wave 2026-09-28).
 import {
-  isContinuationPrompt, recoverContinuationFromPrompt, parseContinuationRound, CONTINUATION_SUPERSEDED_LINE,
+  isContinuationPrompt, recoverContinuationFromPrompt, parseContinuationRound,
+  localizedContinuationSupersededLine,
   type ContinuationRun,
 } from './turn-continuation';
 // Review fixes 4 + 5 (same wave): a lost origin stash is recovered from the row
@@ -211,7 +212,7 @@ export async function drainChatQueue(chatId: string, userId: string): Promise<bo
         const superseded = await continuationSupersededByUser(chatId, new Date(continuation.startedAt)).catch(() => null);
         if (superseded) {
           await deletePending(pending.id).catch(() => {});
-          await settleContinuationCard(chatId, continuation, 'waiting_user', CONTINUATION_SUPERSEDED_LINE);
+          await settleContinuationCard(chatId, continuation, 'waiting_user', localizedContinuationSupersededLine(continuation.locale));
           recordLoopMetric({ kind: LOOP_METRIC_KINDS.TURN_CONTINUATION, sessionId: chatId, meta: { chatId, taskId: continuation.taskId, round: continuation.round, reason: continuation.reason, outcome: 'superseded', supersededBy: superseded.kind } });
           logger.info(`chat-agent: continuation round ${continuation.round} for ${chatId.slice(0, 8)} superseded by a newer user message (${superseded.kind}) — dropped`, { source: 'chat-agent' });
           return drainChatQueue(chatId, userId);

@@ -308,6 +308,24 @@ interface FactRowHit {
  *   - Fails open cleanly to deterministic fallbacks when embeddings/rerank or
  *     decision-gate are unavailable (keyless tests or provider outage).
  */
+/**
+ * Build the canonical query text used by `selectRelevantFacts` for DashScope
+ * query embedding. Exported so `memory.graph.ts` can speculatively prefetch the
+ * exact matching embedding concurrently with `classifyTurnMemorySignals` and
+ * coalesce / reuse the promise when `!topicShifted` (ticket 86e91b5e). Pure.
+ */
+export function buildUserFactsEmbedQueryText(
+  currentMessage: string,
+  recentUserMessages: readonly string[] = [],
+): string {
+  const trimmedCurrent = String(currentMessage ?? '').trim();
+  const cleanRecent = recentUserMessages.slice(-2).map((m) => String(m ?? '').trim()).filter(Boolean);
+  const queryText = [trimmedCurrent, ...cleanRecent].filter(Boolean).join('\n').substring(0, 4000);
+  const needsRecentForEmbed = cleanRecent.length > 0
+    && (trimmedCurrent.length < 48 || trimmedCurrent.split(/\s+/).filter(Boolean).length < 6);
+  return needsRecentForEmbed ? queryText : trimmedCurrent.substring(0, 4000);
+}
+
 export async function selectRelevantFacts(
   userId: string,
   facts: Record<string, string>,
@@ -317,6 +335,8 @@ export async function selectRelevantFacts(
     neuralSignals?: TurnMemorySignals | null;
     extraContextItems?: NeuralContextGateCandidate[];
     ghostMode?: boolean;
+    /** Optional speculative embedding started concurrently with turn classification. */
+    precomputedEmbedding?: { text: string; promise: Promise<number[] | null> } | null;
   },
 ): Promise<FactSelection> {
   const extraItems = Array.isArray(opts?.extraContextItems)
@@ -352,9 +372,7 @@ export async function selectRelevantFacts(
   // Align embedding text with RAG + unified-memory canonical queries so all
   // legs coalesce onto ONE embedding per turn on self-contained messages; keep
   // recent-turn context for short/anaphoric follow-ups (<48 chars or <6 words).
-  const needsRecentForEmbed = cleanRecent.length > 0
-    && (trimmedCurrent.length < 48 || trimmedCurrent.split(/\s+/).filter(Boolean).length < 6);
-  const embedQueryText = needsRecentForEmbed ? queryText : trimmedCurrent.substring(0, 4000);
+  const embedQueryText = buildUserFactsEmbedQueryText(currentMessage, recentUserMessages);
   const rerankExtraOnly = async (): Promise<{ neuralKeptContextIds?: Set<string>; neuralContextEvaluated?: boolean }> => {
     if (!extraItems.length || typeof rerankTexts !== 'function') return {};
     try {
@@ -403,9 +421,14 @@ export async function selectRelevantFacts(
           return { ...keywordResult(), ...extraRes };
         }
 
-        const queryEmbedding = typeof embedQueryCoalesced === 'function'
-          ? await embedQueryCoalesced(embedQueryText, 'dashscope', { bucket: 'query', ghostMode: opts?.ghostMode === true })
-          : (await embedTexts([embedQueryText]))[0];
+        const precomputed = opts?.precomputedEmbedding && opts.precomputedEmbedding.text === embedQueryText
+          ? await opts.precomputedEmbedding.promise.catch(() => null)
+          : null;
+        const queryEmbedding = Array.isArray(precomputed) && precomputed.length > 0
+          ? precomputed
+          : typeof embedQueryCoalesced === 'function'
+            ? await embedQueryCoalesced(embedQueryText, 'dashscope', { bucket: 'query', ghostMode: opts?.ghostMode === true })
+            : (await embedTexts([embedQueryText]))[0];
         if (!Array.isArray(queryEmbedding) || queryEmbedding.length === 0) {
           const extraRes = await rerankExtraOnly();
           return { ...keywordResult(), ...extraRes };

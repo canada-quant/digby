@@ -178,57 +178,287 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const ID_END = "(?![a-z0-9]|[-_]\\s*[a-z0-9]|\\.[a-z0-9])";
+const ID_START = "(?<![a-z0-9])(?<![a-z0-9]\\s*[-_])(?<![a-z0-9]\\.)";
+
+/** Whole-identifier regex source (case-insensitive) supporting verbatim,
+ *  separator-variant, and compact spellings while guarding against longer
+ *  sibling device labels. */
+function deviceIdentifierPattern(
+  field: string,
+  beside: { tails: string[]; prefixes: string[]; tokenTails?: string[][]; tokenPrefixes?: string[][] } = { tails: [], prefixes: [] },
+): string {
+  const tokens = field.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (tokens.length === 0) return "";
+  const sep = "(?:[-_]+|\\.(?!\\s)|\\s+)";
+  const alts = [escapeRegExp(field)];
+  if (/^[a-z0-9 _.-]+$/i.test(field)) {
+    if (tokens.length > 1) {
+      alts.push(tokens.map(escapeRegExp).join(sep));
+      alts.push(`${tokens.join("")}(?![a-z0-9])`);
+    }
+  }
+  const notLongerStart = beside.prefixes.map((p) => `(?<!${escapeRegExp(p)}\\s+)`).join("")
+    + (beside.tokenPrefixes ?? []).map((toks) => `(?<!${toks.map(escapeRegExp).join(sep)}${sep})`).join("");
+  const notLongerEnd = beside.tails.map((t) => `(?!\\s+${escapeRegExp(t)}(?![a-z0-9]))`).join("")
+    + (beside.tokenTails ?? []).map((toks) => `(?!${sep}${toks.map(escapeRegExp).join(sep)}(?![a-z0-9]))`).join("");
+  return `${notLongerStart}${ID_START}(?:${alts.join("|")})${ID_END}${notLongerEnd}`;
+}
+
+/** Generic hardware/default nouns that must NEVER count as naming a specific
+ *  paired device in either Pass 1 (exact) or Pass 2 (word-as-hint) — e.g.
+ *  ordinary prose "Take a screenshot on the Mac" / "Check the primary display"
+ *  when a device happens to be labeled "Mac" or "Primary" (ticket f5e44851). */
+const COMMON_NOUNS = new Set(["mac", "computer", "desktop", "laptop", "pc", "machine", "device", "primary"]);
+
+/** True when two paired agent rows represent the SAME physical machine:
+ *  same row id, same non-empty deviceId, or (only when at least one row lacks
+ *  a deviceId) same normalized non-generic deviceName ignoring `.local`. Two
+ *  distinct physical machines with DIFFERENT non-empty deviceIds are never
+ *  collapsed just for sharing a default hostname like "MacBook Pro". */
+function isSamePhysicalDevice(
+  a: { id: string; deviceName?: string | null; deviceId?: string | null },
+  b: { id: string; deviceName?: string | null; deviceId?: string | null },
+): boolean {
+  if (a.id === b.id) return true;
+  const aDevId = String(a.deviceId || "").trim().toLowerCase();
+  const bDevId = String(b.deviceId || "").trim().toLowerCase();
+  if (aDevId && bDevId) return aDevId === bDevId;
+  const aDevName = normalizeDeviceName(String(a.deviceName || "").replace(/\.local$/i, ""));
+  const bDevName = normalizeDeviceName(String(b.deviceName || "").replace(/\.local$/i, ""));
+  if ((!aDevId || !bDevId) && aDevName && bDevName && aDevName === bDevName && !COMMON_NOUNS.has(aDevName)) {
+    return true;
+  }
+  return false;
+}
+
+/** Zero-width guards for `field` against every OTHER device's label /
+ *  deviceName that is this field plus a continuation ('Office Box' + ' 2')
+ *  or prefix ('Office ' + 'Box'), including separator-variant forms such as
+ *  'office-lab-mbp-3' vs 'mbp-3' written as 'office lab mbp 3' (ticket f5e44851). */
+function whitespaceNeighbors(
+  all: Array<{ id: string; label: string; deviceName?: string | null }>,
+  d: { id: string },
+  field: string,
+): { tails: string[]; prefixes: string[]; tokenTails: string[][]; tokenPrefixes: string[][] } {
+  const f = field.trim().toLowerCase();
+  const fPlain = /^[a-z0-9 _.-]+$/i.test(f);
+  const fTokens = fPlain ? f.split(/[^a-z0-9]+/).filter(Boolean) : [];
+  const tails = new Set<string>();
+  const prefixes = new Set<string>();
+  const tokenTailsMap = new Map<string, string[]>();
+  const tokenPrefixesMap = new Map<string, string[]>();
+  for (const other of all) {
+    if (other.id === d.id) continue;
+    for (const g of [other.label, other.deviceName]) {
+      const o = String(g || "").trim().toLowerCase();
+      if (o.length > f.length + 1 && o.startsWith(f)) {
+        const rest = o.slice(f.length);
+        if (/^\s+\S/.test(rest)) tails.add(rest.trim());
+      }
+      if (o.length > f.length + 1 && o.endsWith(f)) {
+        const head = o.slice(0, o.length - f.length);
+        if (/\S\s+$/.test(head)) prefixes.add(head.trim());
+      }
+      if (fTokens.length > 0 && /^[a-z0-9 _.-]+$/i.test(o)) {
+        const oTokens = o.split(/[^a-z0-9]+/).filter(Boolean);
+        if (oTokens.length > fTokens.length) {
+          if (fTokens.every((t, i) => oTokens[i] === t)) {
+            const tail = oTokens.slice(fTokens.length);
+            tokenTailsMap.set(tail.join(" "), tail);
+          }
+          const offset = oTokens.length - fTokens.length;
+          if (fTokens.every((t, i) => oTokens[offset + i] === t)) {
+            const pref = oTokens.slice(0, offset);
+            tokenPrefixesMap.set(pref.join(" "), pref);
+          }
+        }
+      }
+    }
+  }
+  return {
+    tails: [...tails],
+    prefixes: [...prefixes],
+    tokenTails: [...tokenTailsMap.values()],
+    tokenPrefixes: [...tokenPrefixesMap.values()],
+  };
+}
+
+/** Address-aware mask: blank URLs, paths, backticked code/commands, and local
+ *  hostnames to same-length spaces before device-name detection. */
+function maskAddresses<T extends { id?: string | null; label: string; deviceName?: string | null; deviceId?: string | null }>(text: string, all: T[]): string {
+  const blank = (s: string) => " ".repeat(s.length);
+  const noLinks = text
+    .replace(/\]\([^()]*?(?:"[^"]*"|'[^']*')?\s*\)/g, blank)
+    .replace(/```[\s\S]*?```/g, blank)
+    .replace(/`[^`\r\n]+`/g, blank);
+  const fields = all.flatMap((d) => [d.label, d.deviceName]);
+  const idFields = all.flatMap((d) => [d.label, d.deviceName, d.id, d.deviceId]);
+  const isLabel = (s: string) => s.length > 0 && idFields.some((g) => normalizeDeviceName(String(g || "")) === normalizeDeviceName(s));
+  const hasId = all.length > 0 && idFields.some((g) => String(g || "").trim());
+  const isNum = (s: string) => /^\d+(?:\.\d+)?%?$/.test(s);
+  const strip = (w: string) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, "");
+  const labelEndingAt = (end: number, atom: string) => {
+    const before = noLinks.slice(Math.max(0, end - atom.length - 200), end - atom.length).split(/\s+/).map(strip).filter(Boolean);
+    for (let k = 0; k <= 8 && k <= before.length; k++) {
+      if (isLabel([...(k ? before.slice(-k) : []), atom].join(" "))) return k;
+    }
+    return -1;
+  };
+  const labelStartsAt = (start: number, atom: string) => {
+    const after = noLinks.slice(start + atom.length, start + atom.length + 200).split(/\s+/).map(strip).filter(Boolean);
+    for (let k = 0; k <= 8 && k <= after.length; k++) {
+      if (isLabel([atom, ...after.slice(0, k)].join(" "))) return k;
+    }
+    return -1;
+  };
+  let noPaths = "";
+  const slashTok = /\S*\/\S*/g;
+  let from = 0;
+  for (let m = slashTok.exec(noLinks); m; m = slashTok.exec(noLinks)) {
+    const tok = m[0];
+    const off = m.index;
+    if (!hasId) continue;
+    const lead = tok.length - tok.replace(/^[\s()[\]<>"'`,;:]+/, "").length;
+    const core = tok.replace(/^[\s()[\]<>"'`,;:]+/, "").replace(/[\s()[\]<>"'`,;:.!?]+$/, "");
+    if (!core.includes("/")) continue;
+    const double = core.split("/").length - 1 >= 2;
+    const p = off + lead + core.indexOf("/");
+    const leftAtom = (noLinks.slice(0, p).match(/[^\s;:()[\]<>"'`]+$/)?.[0]) || "";
+    const pieces = leftAtom.split(",");
+    const lAtom = pieces.length > 1 ? pieces[pieces.length - 2] : leftAtom;
+    const lEnd = p - (leftAtom.length - lAtom.length);
+    const leftK = lAtom.length > 0 ? labelEndingAt(lEnd, lAtom) : -1;
+    const rightRaw = /^[([\]<>"'`]*([^\s,;:()[\]<>"'`]*)/.exec(core.slice(core.indexOf("/") + 1));
+    const rightAtom = rightRaw?.[1] || "";
+    const rightK = rightAtom.length > 0 ? labelStartsAt(p + 1 + (rightRaw?.[0].length || 0) - rightAtom.length, rightAtom) : -1;
+    const bothLabels = leftK >= 0 && rightK >= 0;
+    const rating = leftK >= 0 && isNum(rightAtom);
+    const plain = core
+      .split("/")
+      .flatMap((s) => s.split(","))
+      .filter(Boolean)
+      .every((s) => /^[a-z]+(?:-[a-z]+)*$/i.test(s) || isNum(s));
+    const bareSlash = leftAtom.length === 0 && rightAtom.length === 0;
+    const trailingPath = rightAtom.length === 0 && leftAtom.length > 0;
+    if (!double && !trailingPath && (bareSlash || bothLabels || rating || (leftK < 0 && rightK < 0 && plain))) continue;
+    let start = off;
+    for (let i = 0; i < (double ? 0 : leftK); i++) start -= noLinks.slice(0, start).length - noLinks.slice(0, start).replace(/\s*\S+\s*$/, "").length;
+    let endOff = off + tok.length;
+    for (let i = 0; i < (double ? 0 : rightK); i++) {
+      const rest = noLinks.slice(endOff);
+      endOff += rest.length - rest.replace(/^\s*\S+\s*/, "").length;
+    }
+    noPaths += noLinks.slice(from, start) + blank(noLinks.slice(start, endOff));
+    from = endOff;
+  }
+  noPaths += noLinks.slice(from);
+  return noPaths.replace(/\S+/g, (tok) => {
+    const core = tok.replace(/^[\s()[\]<>"'`,;:]+/, "").replace(/[\s()[\]<>"'`,;:.!?]+$/, "");
+    const namesPairedDevice =
+      core.length > 0 && /^[^?&#@]*$/.test(core) &&
+      (fields.some((g) => String(g || "").trim().toLowerCase() === core.toLowerCase()) ||
+        (core.includes(".") && fields.some((g) => normalizeDeviceName(String(g || "")) === normalizeDeviceName(core))));
+    const isAddress =
+      /^[a-z][a-z0-9+.-]*:/i.test(core) || /^www\./i.test(core) ||
+      /[?#@]/.test(core) ||
+      /%[0-9a-f]{2}/i.test(core) ||
+      core.includes("\\") ||
+      /^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/i.test(core) ||
+      /^[a-z0-9-]+\.(?:local|lan|home|internal|corp|arpa|test|localhost)$/i.test(core);
+    if (isAddress && !namesPairedDevice) return blank(tok);
+    return tok.replace(
+      /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\]\s<>"'()[]*|[a-z][a-z0-9+.-]*:[^\]\s<>"'()[]@]*@[^\]\s<>"'()[]*/gi,
+      blank,
+    );
+  });
+}
+
+/**
+ * Pure: which paired devices does this task text NAME by an EXACT whole
+ * identifier (label / deviceName / id / deviceId — every token in order on a
+ * word boundary, raw or separator-variant or compact; never a bare substring)?
+ */
+export function detectExactNamedDevices<T extends { id: string; label: string; deviceName?: string | null; deviceId?: string | null }>(
+  taskText: string | null | undefined,
+  all: T[],
+): T[] {
+  const text = maskAddresses(String(taskText || ""), all);
+  if (!text.trim() || all.length === 0) return [];
+  const named = new Set<string>();
+  const hit = (needle: string, beside: { tails: string[]; prefixes: string[]; tokenTails?: string[][]; tokenPrefixes?: string[][] }) => {
+    const n = normalizeDeviceName(needle);
+    if (!n) return false;
+    if (COMMON_NOUNS.has(needle.trim().toLowerCase()) || COMMON_NOUNS.has(n)) return false;
+    const pat = deviceIdentifierPattern(needle, beside);
+    return !!pat && new RegExp(pat, "i").test(text);
+  };
+  for (const d of all) {
+    for (const field of [d.label, d.deviceName, d.id, d.deviceId]) {
+      const f = String(field || "").trim();
+      if (f && hit(f, whitespaceNeighbors(all, d, f))) {
+        named.add(d.id);
+        break;
+      }
+    }
+  }
+  return all.filter((d) => named.has(d.id));
+}
+
+/** Mask every whole-identifier span belonging to `target` (and any duplicate
+ *  rows sharing its physical device) out of `text`, preserving offsets so
+ *  remaining prose can be checked for other paired devices without sibling
+ *  substring or separator-variant collisions (ticket f5e44851). */
+function maskDeviceOwnSpans<T extends { id: string; label: string; deviceName?: string | null; deviceId?: string | null }>(
+  text: string,
+  target: T,
+  all: T[],
+): string {
+  const blank = (s: string) => " ".repeat(s.length);
+  let out = text;
+  const sameRows = all.filter((d) => isSamePhysicalDevice(d, target));
+  for (const d of sameRows) {
+    for (const field of [d.label, d.deviceName, d.id, d.deviceId]) {
+      const f = String(field || "").trim();
+      if (!f || COMMON_NOUNS.has(f.toLowerCase()) || COMMON_NOUNS.has(normalizeDeviceName(f))) continue;
+      const pat = deviceIdentifierPattern(f, whitespaceNeighbors(all, d, f));
+      if (pat) out = out.replace(new RegExp(pat, "gi"), blank);
+    }
+  }
+  return out;
+}
+
 /**
  * Pure: which paired devices does this task text NAME? Two passes, both built
  * on the normalize/alias machinery matchDeviceTarget already trusts:
- *  1. FIELD-IN-TEXT — a device identifier (label / deviceName / id /
- *     deviceId) appears in the text as a whole word (raw or normalized).
- *     Whole-word, never a bare substring: 'mini' must not fire inside
- *     'minimal'.
- *  2. WORD-AS-HINT — every text word (≥3 chars) resolves against the paired
- *     devices exactly like an explicit `device: '<word>'` param would
- *     (normalized contains + Apple-abbreviation variants), so prose "is the
- *     mbp online?" names the same machine the param 'mbp' would.
+ *  1. FIELD-IN-TEXT — exact whole identifier (Pass 1, via detectExactNamedDevices).
+ *  2. WORD-AS-HINT — remaining non-address prose words (≥3 chars) resolved
+ *     against distinguishable fields (label + deviceName sans '.local').
  * Returns at most one entry per device, in fleet order.
  */
 export function detectNamedDevices<T extends { id: string; label: string; deviceName?: string | null; deviceId?: string | null }>(
   taskText: string | null | undefined,
   all: T[],
 ): T[] {
-  const text = String(taskText || "");
-  if (!text.trim() || all.length === 0) return [];
-  const named = new Set<string>();
-  const hit = (needle: string) => {
-    const n = normalizeDeviceName(needle);
-    if (!n) return false;
-    // Whole-word on the RAW text (case-insensitive): an id like d1 stays a
-    // token; a label like examplelabtenant-mbp1 reads as one hyphenated word. The
-    // normalized form (punctuation stripped) is only consulted when the raw
-    // form is multi-token ('Pauls-MBP.local' → 'pauls mbp local').
-    const raw = new RegExp(`(^|[^a-z0-9])${escapeRegExp(needle.toLowerCase())}([^a-z0-9]|$)`, "i").test(text);
-    if (raw) return true;
-    return new RegExp(`(^|[^a-z0-9])${escapeRegExp(n)}([^a-z0-9]|$)`, "i").test(normalizeDeviceName(text));
-  };
-  // Pass 1: whole device fields, word-boundary in the text.
-  for (const d of all) {
+  const raw = String(taskText || "");
+  if (!raw.trim() || all.length === 0) return [];
+  const text = maskAddresses(raw, all);
+  const exact = detectExactNamedDevices(text, all);
+  const named = new Set<string>(exact.map((d) => d.id));
+  let residual = text;
+  for (const d of exact) {
     for (const field of [d.label, d.deviceName, d.id, d.deviceId]) {
       const f = String(field || "").trim();
-      if (f && hit(f)) {
-        named.add(d.id);
-        break;
-      }
+      if (!f) continue;
+      const pat = deviceIdentifierPattern(f, whitespaceNeighbors(all, d, f));
+      if (pat) residual = residual.replace(new RegExp(pat, "gi"), " ");
     }
   }
-  // Pass 2: each text word resolves like an explicit device hint would —
-  // against the DISTINGUISHABLE fields only (label + deviceName, with the
-  // mDNS '.local' suffix stripped: a prose word like 'local' or the common
-  // noun 'device' must never name a machine through an id/suffix collision;
-  // verbatim id mentions are Pass 1's job). Generic hardware nouns are
-  // stoplisted: prose "run this on my mac" names NO device — without the
-  // stoplist, 'mac' contains-matches every Mac-labeled row and would
-  // spuriously refuse a multi-Mac owner's ordinary phrasing.
-  const COMMON_NOUNS = new Set(["mac", "computer", "desktop", "laptop", "pc", "machine", "device"]);
-  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !COMMON_NOUNS.has(w));
+  const prose = residual
+    .split(/\s+/)
+    .filter((tok) => !tok.includes("/") && !tok.includes("\\"))
+    .join(" ");
+  const words = prose.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !COMMON_NOUNS.has(w));
   if (words.length > 0) {
     const fields = all
       .filter((d) => !named.has(d.id))
@@ -373,7 +603,17 @@ export async function selectComputerDriver(
     // An explicit `target` param always wins over prose; the mismatch flag
     // (taskTextNamesOtherThanParam) still rides the selection so the header can
     // warn that the named machine was NOT the one driven.
-    const named = taskText ? detectNamedDevices(String(taskText), all) : [];
+    const rawNamed = taskText ? detectNamedDevices(String(taskText), all) : [];
+    // Ticket f5e44851: deduplicate re-paired/stale rows sharing the same
+    // physical deviceName/deviceId (preferring a capable row over a stale one)
+    // so duplicate rows for one physical machine never read as several devices.
+    const named: IMessageAgentRow[] = [];
+    for (const row of rawNamed) {
+      const idx = named.findIndex((existing) => isSamePhysicalDevice(existing, row));
+      if (idx === -1) named.push(row);
+      else if (!computerUseAvailable(named[idx]) && computerUseAvailable(row)) named[idx] = row;
+    }
+    const exactNamed = taskText ? detectExactNamedDevices(String(taskText), all) : [];
     let defaultPick: IMessageAgentRow | null = null;
     if (capable.length > 0) defaultPick = capable.find((a) => a.isDefault) ?? capable[0];
 
@@ -453,7 +693,29 @@ export async function selectComputerDriver(
       // d427c381 mismatch disclosure: the task prose named a DIFFERENT paired
       // device than the explicit param drives — the header must say so, or a
       // caller skimming for the named machine's result reads the wrong one.
-      const otherNamed = named.filter((d) => d.id !== match.id).map(nameOf);
+      // f5e44851: (1) if `match` itself (or a duplicate physical row for it) IS
+      // explicitly named in `exactNamed` (e.g. "on office-lab-mbp-3, SSH to
+      // office-lab-mbp-1"), the caller intentionally named the driven machine
+      // alongside a secondary host — no mismatch; (2) otherwise mask `match`'s
+      // own matched spans (incl. separator variants) before checking other rows
+      // and exclude duplicate physical rows sharing match.deviceName/deviceId.
+      const matchExplicitlyNamed = exactNamed.some((d) => isSamePhysicalDevice(d, match));
+      const otherNamed = matchExplicitlyNamed || !taskText
+        ? []
+        : (() => {
+            const residual = maskDeviceOwnSpans(maskAddresses(String(taskText), all), match, all);
+            const otherRows = all.filter((d) => !isSamePhysicalDevice(d, match));
+            const seen = new Set<string>();
+            const out: string[] = [];
+            for (const d of detectExactNamedDevices(residual, otherRows)) {
+              const name = nameOf(d);
+              if (!seen.has(name)) {
+                seen.add(name);
+                out.push(name);
+              }
+            }
+            return out;
+          })();
       if (!computerUseAvailable(match)) {
         return {
           driver: null, agentId: match.id,

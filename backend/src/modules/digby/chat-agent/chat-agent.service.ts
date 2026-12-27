@@ -163,11 +163,15 @@ import {
   classifyRunEnd, rewriteClosingText, armTurnContinuation, nextContinuationRound, planStepCounts,
   planUnfinishedCount, planTouchedSince, receiptCounts, turnContinuationDisabled, continuationMaxRounds,
   userAttendedContinuationFor, backgroundWorkStartedInParts, unbackedRunningPromise, UNBACKED_PROMISE_FALLBACK_LINE,
-  closingText, CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE, CONTINUATION_LINE, CONTINUATION_CAP_LINE,
-  CONTINUATION_FAILED_LINE, CONTINUATION_STOPPED_LINE, CONTINUATION_SUPERSEDED_LINE, localizedContinuationLine,
+  closingText, CONTINUATION_RESULT_KIND, CONTINUATION_TASK_TITLE,
+  CONTINUATION_FAILED_LINE, continuationCardCopy,
+  localizedContinuationLine, localizedContinuationCapLine, localizedContinuationStoppedLine,
+  localizedContinuationSupersededLine, localizedContinuationTaskTitle, localizedContinuationBudgetCardNote,
+  localizedContinuationWaitingNote,
   type ContinuationRun, type RunEndVerdict,
 } from './turn-continuation';
 import { resolveTurnReplyLocale, filterFollowUpsByTurnLanguage } from './reply-language';
+import type { UiLocale } from '../ui-locale';
 // Review fixes 4 + 5 (same wave): a lost origin stash is recovered from the row
 // (never run as a machine wake) and a user message supersedes a queued round.
 import { continuationSupersededByUser, type ContinuationSupersession } from './continuation-recovery';
@@ -177,7 +181,8 @@ import {
   followThroughContinuationLine, ownerAnswerFirstVerdict, mutatingCallSignatures, duplicateSignatures,
   answerFirstContinuationNote, ownerAnswerFirstMetricMeta, takeChatRunPreempted, setFollowThroughHold,
   isAnswerFirstFollowThrough, followThroughQuietZeroDisabled, OWNER_ANSWER_FIRST_METRIC,
-  OWNER_ANSWER_FIRST_META_KEY, ANSWER_FIRST_MAX_RESUMES, ANSWER_FIRST_PREEMPT_HOLD_MS, ANSWER_FIRST_RESUME_NOTE,
+  OWNER_ANSWER_FIRST_META_KEY, ANSWER_FIRST_MAX_RESUMES, ANSWER_FIRST_PREEMPT_HOLD_MS,
+  localizedAnswerFirstResumeNote,
   type AnswerFirstObserver, type FollowThrough, type OwnerAnswerFirstResolution,
 } from './owner-answer-first';
 import {
@@ -1346,6 +1351,18 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
           },
         }).catch(() => null)
       : Promise.resolve(null);
+  // Ticket 86e91b5e: start shared-chat turn resolution concurrently with
+  // supervisorRowPromise (both depend only on chatId / userId / args — never on
+  // supervisorRow), saving a serial DB RTT on every signed-in turn.
+  const sharedTurnPromise: Promise<SharedTurn | null> = chatId
+    ? resolveSharedTurnForRun({
+        chatId,
+        runUserId: userId,
+        authorUserId: args.authorUserId ?? null,
+        messageOrigin: args.messageOrigin ?? null,
+        recoveryForMessageId: effectiveExcludeMessageId ?? null,
+      })
+    : Promise.resolve(null);
   // Roster 2026-10-06 A-3: a plan the controller already asked (research routing) is reused — one ask per turn.
   const turnPlanPromise: Promise<TurnPlan | null> | null = (!machineTriggeredArgs && !args.escalation && !turnPlanDisabled())
     ? args.turnPlanPrefetched ? Promise.resolve(args.turnPlanPrefetched) : (async (): Promise<TurnPlan | null> => {
@@ -1495,13 +1512,13 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       .then((m) => m.makeHandOffTool({ ownerId: userId, fromAgent: { id: runNamedAgent.id, name: runNamedAgent.name }, chatId, runMessage: message, channel: runNamedAgent.channel ?? null }))
       .catch(() => null)
     : null;
-  // SUP-7: send_sms / place_phone_call — only with a Digby number to send from,
-  // never in a phone requester or Slack / Teams channel thread. Fail-closed: no tools.
-  const phoneToolkit = chatId && userId && !phoneLineRequester && !runNamedAgent?.channel
-    ? await import('../telephony/telephony-tools')
+  // SUP-7: send_sms / place_phone_call — kicked off before buildChatQueryContext
+  // so it overlaps context hydration (ticket 86e91b5e). Fail-closed: no tools.
+  const phoneToolkitPromise = chatId && userId && !phoneLineRequester && !runNamedAgent?.channel
+    ? import('../telephony/telephony-tools')
       .then(async (m) => ((await m.phoneToolsOffered({ userId, chatId, agentId: runNamedAgent?.id ?? null })) ? m : null))
       .catch(() => null)
-    : null;
+    : Promise.resolve(null);
   if (runAssistant) {
     send('progress', { message: `${runAssistant.emoji ? `${runAssistant.emoji} ` : ''}${runAssistant.name}`, stage: 'context' });
   }
@@ -1510,8 +1527,9 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // turn — byte-identical. A PARTICIPANT's turn runs on the shared-safe tool
   // policy, reads and writes none of the owner's memory, carries no user-turn
   // anchor (approvals go to the owner) and bills to the participant.
-  const sharedTurn: SharedTurn | null = chatId && !(supervisorRow?.isSupervisor || supervisorRow?.isProjectSupervisor)
-    ? await resolveSharedTurnForRun({ chatId, runUserId: userId, authorUserId: args.authorUserId ?? null, messageOrigin: args.messageOrigin ?? null, recoveryForMessageId: effectiveExcludeMessageId ?? null })
+  const sharedTurnResolved: SharedTurn | null = await sharedTurnPromise;
+  const sharedTurn: SharedTurn | null = sharedTurnResolved && !(supervisorRow?.isSupervisor || supervisorRow?.isProjectSupervisor)
+    ? sharedTurnResolved
     : null;
   const sharedParticipantTurn = sharedTurn?.kind === 'participant';
   // What the assistant narrows the run's tools to (null = no narrowing). Workers inherit noWebTools.
@@ -1564,6 +1582,29 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
     ? startOwnerTurnRead(import('../platform/supervisor-wake-ledger')
       .then((m: any) => (typeof m?.buildWakeLedgerBlock === 'function' ? m.buildWakeLedgerBlock(chatId, new Date(), { ownerTurn: true, timeoutMs: OWNER_TURN_READ_CEILING_MS }) : null)), OWNER_TURN_READ_BOUND_MS)
     : null;
+  // Ticket 86e91b5e: hoist independent model-role & assistant-model resolution
+  // above `buildChatQueryContext` so they overlap context hydration instead of
+  // sitting serially on the TTFT critical path.
+  const orchestratorSeatKey = isProjectSupervisorChat ? 'project_supervisor' : isFleetSupervisorChat ? 'supervisor' : 'chat_orchestrator';
+  const assistantLeadModelPromise: Promise<{ model: string | null; skipped?: string | null; detail?: string } | null> = runAssistant?.model
+    ? Promise.all([import('../assistants/assistant-runtime'), import('./chat-lead-model')])
+      .then(([{ resolveAssistantModelForRun }, { validateChatLeadPick }]) =>
+        resolveAssistantModelForRun(runAssistant, { ghostRun, chatLeadModel: supervisorRow?.leadModel ?? null, userId: runUserId }, {
+          validate: (spec, uid) => validateChatLeadPick(spec, uid),
+          unservable: (spec, uid) => seatUnservableReason(spec, uid),
+        }),
+      )
+      .catch(() => null)
+    : Promise.resolve(null);
+  const roleSeatsPromise = Promise.all([
+    ghostEndpoint.spec ? Promise.resolve(ghostEndpoint.spec) : resolveRoleModelForRun(orchestratorSeatKey, ORCHESTRATOR_MODEL),
+    ghostEndpoint.spec ? Promise.resolve(ghostEndpoint.spec) : resolveRoleModelForRun('double_checker', CROSS_CHECKERS[0]),
+    ghostEndpoint.spec ? Promise.resolve(ghostEndpoint.spec) : resolveRoleModelForRun('triple_checker', COUNCIL_MODELS.glm),
+    ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun(orchestratorSeatKey),
+    ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('double_checker'),
+    ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('triple_checker'),
+  ]);
+  roleSeatsPromise.catch(() => undefined);
   const ctx = await buildChatQueryContext({
     userId, chatId, message, mode, modelSet: 'open_source',
     additionalContext,
@@ -1609,6 +1650,7 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // run-lock claim uses. Registry no-op for a key that is not registered
   // (the interactive stream path runs this turn without a live-run slot).
   const runIsMachineTriggered = args.machineWake === true || machineOriginRun(args);
+  const phoneToolkit = await phoneToolkitPromise;
   // Hand-off polish (2026-09-28, audit CT-2 a): a HUMAN turn of a NON-supervisor
   // chat that STARTED a sub-session (a successful start_coding_session) ends
   // its tool loop after that round — one tools-off final that says the work
@@ -1797,11 +1839,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   const priorNoteStruckBlock = priorNote && !priorNoteStruckBlockDisabled() ? renderPriorNoteStruckBlock(priorNote) : '';
 
   // ── Model-roles resolution (Digby Edge) ─────────────────────────────────────
-  // Each named SEAT resolves through the instance's admin-managed model-roles
-  // config; unset roles keep the built-in lineup byte-identically. Resolved
-  // ONCE per run (30s service cache behind it) so a mid-run config change
-  // can't split one answer across lineups.
-  const orchestratorSeatKey = isProjectSupervisorChat ? 'project_supervisor' : isFleetSupervisorChat ? 'supervisor' : 'chat_orchestrator';
+  // `orchestratorSeatKey`, `assistantLeadModelPromise`, and `roleSeatsPromise`
+  // were started above `buildChatQueryContext` (ticket 86e91b5e) so they
+  // overlap context hydration. Resolved ONCE per run (30s service cache behind
+  // it) so a mid-run config change can't split one answer across lineups.
   // ── Ghost mode routing (owner 2026-10-22; ONE-LEAD RULING 2026-11-03) ─────
   // A ghost run with a live designation puts its model legs on the designated
   // self-hosted model and CLEARS the custom fallbacks (a cloud fallback would
@@ -1835,56 +1876,23 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // Anything else is ignored: the chat's own pick or the instance seat runs.
   let assistantLeadModel: string | null = null;
   if (runAssistant?.model) {
-    try {
-      const [{ resolveAssistantModelForRun }, { validateChatLeadPick }] = await Promise.all([import('../assistants/assistant-runtime'), import('./chat-lead-model')]);
-      const picked = await resolveAssistantModelForRun(runAssistant, { ghostRun, chatLeadModel: supervisorRow?.leadModel ?? null, userId: runUserId }, {
-        validate: (spec, uid) => validateChatLeadPick(spec, uid),
-        unservable: (spec, uid) => seatUnservableReason(spec, uid),
-      });
+    const picked = await assistantLeadModelPromise;
+    if (picked) {
       assistantLeadModel = picked.model;
       if (picked.skipped && picked.skipped !== 'none') {
         logger.info(`chat-agent: assistant ${runAssistant.id} model not applied (${picked.skipped}${picked.detail ? `: ${picked.detail}` : ''}) — chat ${chatId}`, { source: 'chat-agent' });
       }
-    } catch { assistantLeadModel = null; }
+    }
   }
   const leadOverrideRow = assistantLeadModel && supervisorRow ? { ...supervisorRow, leadModel: assistantLeadModel } : supervisorRow;
-  const [seatOrchestrator, seatDoubleChecker, seatTripleChecker, orchestratorCustomFallback, doubleCheckerFallback, tripleCheckerFallback] = await Promise.all([
-    // Supervisor chats resolve their OWN seat (owner 2026-09-10) — swapping the
-    // supervisor to a different decoder than the lanes it audits is coverage,
-    // not cosmetics. Default = kimi-k3 (byte-identical when unset).
-    // Project-supervisor preflight 2026-09-14: a PROJECT supervisor resolves its
-    // own 'project_supervisor' seat (default FOLLOWS the supervisor seat's
-    // resolved model, so unset = byte-identical to before); the fleet chat
-    // keeps 'supervisor'. Gives the layer that spawns/steers workers a knob
-    // independent of the owner-facing fleet voice.
-    // WI-O #4c (2026-09-25): a PLAIN chat's stored lead pick (set_chat_mode
-    // leadModel / crossmodel_chats.leadModel) outranks the instance seat;
-    // supervisor chats never honour it (chatLeadOverrideForRun) and the
-    // servability pre-flight below runs on whatever resolved here, so a dead
-    // pick fails fast with the same named-fix message as a dead seat.
-    // Kill switch CHAT_LEAD_MODEL_OVERRIDE_DISABLED=1 ignores the column.
-    // Ghost mode (owner 2026-10-22): a live ghost designation outranks every
-    // seat and every pick — it IS the chat's model, all legs, by design.
-    ghostEndpoint.spec
-      ? Promise.resolve(ghostEndpoint.spec)
-      : resolveRoleModelForRun(orchestratorSeatKey, ORCHESTRATOR_MODEL).then((seat) => {
-      const override = chatLeadOverrideForRun(leadOverrideRow);
-      if (override && override !== seat) logger.info(`chat-agent: chat ${chatId} lead override ${override} (instance seat ${seat})`, { source: 'chat-agent' });
-      return override ?? seat;
-    }),
-    // Owner 2026-09-15: ONE secondary seat ("Double Checker") serves the Level 2
-    // parallel answer AND the first Level 3 council chair; the "Triple Checker"
-    // is the second council chair. (Was chat_cross_checker + council_logician
-    // + council_professor — the legacy keys still resolve in the roles service.)
-    ghostEndpoint.spec ? Promise.resolve(ghostEndpoint.spec) : resolveRoleModelForRun('double_checker', CROSS_CHECKERS[0]),
-    ghostEndpoint.spec ? Promise.resolve(ghostEndpoint.spec) : resolveRoleModelForRun('triple_checker', COUNCIL_MODELS.glm),
-    // Admin custom fallbacks ("add custom fallback", owner 2026-09-15): '' = none.
-    // Ghost mode: no cloud fallbacks on a ghost run — a fallback would silently
-    // re-route the ghost turn's content to a provider the admin never chose.
-    ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun(orchestratorSeatKey),
-    ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('double_checker'),
-    ghostEndpoint.spec ? Promise.resolve('') : resolveRoleFallbackForRun('triple_checker'),
-  ]);
+  const [rawSeatOrchestrator, seatDoubleChecker, seatTripleChecker, orchestratorCustomFallback, doubleCheckerFallback, tripleCheckerFallback] = await roleSeatsPromise;
+  const seatOrchestrator = ghostEndpoint.spec
+    ? ghostEndpoint.spec
+    : (() => {
+        const override = chatLeadOverrideForRun(leadOverrideRow);
+        if (override && override !== rawSeatOrchestrator) logger.info(`chat-agent: chat ${chatId} lead override ${override} (instance seat ${rawSeatOrchestrator})`, { source: 'chat-agent' });
+        return override ?? rawSeatOrchestrator;
+      })();
   // `let` (roster 2026-10-06 A-2): a lane-governed checked turn may take its checker from the checker pool.
   let crossCheckers = [seatDoubleChecker];
   const councilModels: Record<CouncilSeat, string> = { double_checker: seatDoubleChecker, triple_checker: seatTripleChecker };
@@ -2128,28 +2136,12 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // And a supervisor chat's title is pinned BY DESIGN even when the human types
   // into it directly (the frontend recognizes it via isSupervisor).
   let autoTitle: string | null = null;
-  let titlePinned = args.machineWake === true || !!args.escalation; // an escalation rung never renames the chat
-  // Titling windows count HUMAN-VISIBLE turns, not raw rows (audit p10):
-  // machine wakes persist a user+assistant row each, so a chat that woke 3+
-  // times before the human's first real message had BOTH windows (empty-history
-  // up-front; 1-4 repair) permanently closed — the sidebar kept its placeholder
-  // forever, with no later turn able to fix it. Machine-origin rows are
-  // excluded from the count; a failed count falls back to the raw history
-  // length (the legacy gates).
+  const titlePinned = args.machineWake === true || !!args.escalation || isSupervisorChat; // an escalation rung or supervisor never renames the chat
+  // Ticket 86e91b5e: compute `countHumanVisibleMessages` off the critical path
+  // inside the async fire-and-forget title task below so the first LLM request
+  // never blocks on two `COUNT(*)` queries; `humanTurnCount` still updates
+  // before finalize runs the stale-title repair check.
   let humanTurnCount = ctx.conversationHistory.length;
-  if (!titlePinned && userId && chatId && ctx.conversationHistory.length > 0) {
-    // The just-persisted current row must not count toward the PRIOR window
-    // (parity with ctx.conversationHistory, which was loaded pre-persist). On a
-    // recovery re-fire the current row was never re-persisted — the exclusion
-    // on the count removes it instead (same net window as the original send).
-    const currentRowCounts = !effectiveExcludeMessageId && userRowPersisted && (!args.messageOrigin || args.messageOrigin === 'user') ? 1 : 0;
-    humanTurnCount = await countHumanVisibleMessages(chatId, effectiveExcludeMessageId)
-      .then(n => Math.max(0, n - currentRowCounts))
-      .catch(() => ctx.conversationHistory.length);
-  }
-  if (!titlePinned && userId && chatId && humanTurnCount === 0) {
-    titlePinned = isSupervisorChat; // hoisted lookup (was a per-branch query)
-  }
   // GUEST title (owner report 2026-09-26: "guest mode, chat title generation
   // didn't work"): the up-front chain below is gated on userId && chatId — a
   // guest run has neither, so a guest chat's sidebar row kept the raw first
@@ -2199,92 +2191,78 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
       return null;
     });
   }
-  if (userId && chatId && humanTurnCount === 0 && !titlePinned && ghostRun) {
-    // Ticket de60115d: the ghost arm of the up-front title — the same
-    // fire-and-forget shape + CAS write as the normal path below, but the
-    // title comes from generateGhostTitle (the designated endpoint or the
-    // local cleaner — NEVER the cloud utility chain). Same de60115d rationale
-    // as the guest arm above.
-    void moonshotIntegration.generateGhostTitle(message, '', ghostEndpoint.spec).then(async t => {
-      if (!t) {
-        logger.warn(`chat-agent: ghost up-front title returned empty for chat ${chatId} — placeholder retained`, { source: 'chat-agent' });
-        return;
+  if (userId && chatId && !titlePinned) {
+    const currentRowCounts = !effectiveExcludeMessageId && userRowPersisted && (!args.messageOrigin || args.messageOrigin === 'user') ? 1 : 0;
+    const needHumanCount = ctx.conversationHistory.length > 0;
+    void (async () => {
+      if (needHumanCount) {
+        humanTurnCount = await countHumanVisibleMessages(chatId, effectiveExcludeMessageId)
+          .then(n => Math.max(0, n - currentRowCounts))
+          .catch(() => ctx.conversationHistory.length);
       }
-      const current = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } })
-        .catch((err: any) => { logger.warn(`chat-agent: ghost up-front title read failed for chat ${chatId}: ${err?.message || err} — title write stood down`, { source: 'chat-agent' }); return null; });
-      if (!current) return;
-      if (!isStaleChatTitle(current.title, message)) {
-        logger.info(`chat-agent: ghost up-front title for chat ${chatId} stood down — current title "${current.title}" is not stale`);
-        return;
-      }
-      autoTitle = t;
-      const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
-        .catch((err: any) => { logger.warn(`chat-agent: ghost title write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
-      if (titled && titled.count > 0) {
-        send('chat-title', { chatId, title: t });
-      } else if (titled) {
-        const now = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } }).catch(() => null);
-        if (now && now.title !== current.title) {
-          logger.info(`chat-agent: ghost up-front title for chat ${chatId} stood down — title changed to "${now.title}" mid-write`);
-        } else {
-          logger.warn(`chat-agent: ghost title write skipped for chat ${chatId} (0 rows — non-owner or supervisor-pinned)`, { source: 'chat-agent' });
+      if (humanTurnCount !== 0) return;
+      if (ghostRun) {
+        try {
+          const t = await moonshotIntegration.generateGhostTitle(message, '', ghostEndpoint.spec);
+          if (!t) {
+            logger.warn(`chat-agent: ghost up-front title returned empty for chat ${chatId} — placeholder retained`, { source: 'chat-agent' });
+            return;
+          }
+          const current = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } })
+            .catch((err: any) => { logger.warn(`chat-agent: ghost up-front title read failed for chat ${chatId}: ${err?.message || err} — title write stood down`, { source: 'chat-agent' }); return null; });
+          if (!current) return;
+          if (!isStaleChatTitle(current.title, message)) {
+            logger.info(`chat-agent: ghost up-front title for chat ${chatId} stood down — current title "${current.title}" is not stale`);
+            return;
+          }
+          autoTitle = t;
+          const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
+            .catch((err: any) => { logger.warn(`chat-agent: ghost title write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
+          if (titled && titled.count > 0) {
+            send('chat-title', { chatId, title: t });
+          } else if (titled) {
+            const now = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } }).catch(() => null);
+            if (now && now.title !== current.title) {
+              logger.info(`chat-agent: ghost up-front title for chat ${chatId} stood down — title changed to "${now.title}" mid-write`);
+            } else {
+              logger.warn(`chat-agent: ghost title write skipped for chat ${chatId} (0 rows — non-owner or supervisor-pinned)`, { source: 'chat-agent' });
+            }
+          }
+        } catch (err: any) {
+          logger.warn(`chat-agent: ghost up-front title generation failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' });
         }
-      }
-    }).catch((err: any) => logger.warn(`chat-agent: ghost up-front title generation failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }));
-  }
-  if (userId && chatId && humanTurnCount === 0 && !titlePinned && !ghostRun) {
-    // Fire-and-forget with NO caller-side race (ticket 26385762): generateTitle
-    // never resolves '' (every failure path lands on _smartLocalTitle), so the
-    // old 20s Promise.race only ever produced '' when the TIMER won — silently
-    // dropping every title whose utility chain outlived it (DeepSeek 15s +
-    // DashScope fallback another 15s ≈ 30s worst case by construction). The
-    // result arrives via the 'chat-title' event + the autoTitle field on
-    // 'complete', so a slow chain delays nothing user-facing — the race was
-    // pure loss. Every remaining drop path now logs.
-    void moonshotIntegration.generateTitle(message, '').then(async t => {
-      if (!t) {
-        logger.warn(`chat-agent: up-front title returned empty for chat ${chatId} — placeholder retained`, { source: 'chat-agent' });
         return;
       }
-      // Compare-and-swap guard (PR #367 blocking review — turn-1 double-writer
-      // race): the run-end repair below fires in the SAME run at
-      // humanTurnCount === 0 and can write an answer-aware title while this
-      // chain is still in flight (quick answer + ~30s title chain). Overwrite
-      // ONLY a title that is still stale at write time — isStaleChatTitle
-      // can't be expressed as a Prisma where, so: read, apply the shared
-      // helper, then conditional-write with the read title as the CAS clause.
-      const current = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } })
-        .catch((err: any) => { logger.warn(`chat-agent: up-front title read failed for chat ${chatId}: ${err?.message || err} — title write stood down`, { source: 'chat-agent' }); return null; });
-      if (!current) return; // read failed (warned above) or chat gone — the run-end repair is the second chance
-      if (!isStaleChatTitle(current.title, message)) {
-        // Another writer (the run-end repair) already landed a real title —
-        // expected benign outcome of the turn-1 overlap, so info NOT warn.
-        logger.info(`chat-agent: up-front title for chat ${chatId} stood down — current title "${current.title}" is not stale`);
-        return;
-      }
-      autoTitle = t;
-      // updateMany with userId filter (legacy parity): no-ops for non-owners
-      // (e.g. a project editor running a shared chat) instead of writing
-      // someone else's title. isSupervisor:false keeps the Fleet Supervisor's
-      // fixed label — a machine-turn prompt must never rename it. The
-      // title:<read title> clause is the CAS write guard: if another writer
-      // landed between our read and this write, count===0 and we stand down.
-      const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
-        .catch((err: any) => { logger.warn(`chat-agent: title write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
-      if (titled && titled.count > 0) {
-        send('chat-title', { chatId, title: t });
-      } else if (titled) {
-        // 0 rows is now ambiguous: the legacy non-owner/supervisor drop
-        // (warn, unchanged) — or the title changed between our read and this
-        // write (CAS stand-down, benign → info). Re-read to classify.
-        const now = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } }).catch(() => null);
-        if (now && now.title !== current.title) {
-          logger.info(`chat-agent: up-front title for chat ${chatId} stood down — title changed to "${now.title}" mid-write`);
-        } else {
-          logger.warn(`chat-agent: title write skipped for chat ${chatId} (0 rows — non-owner or supervisor-pinned)`, { source: 'chat-agent' });
+      try {
+        const t = await moonshotIntegration.generateTitle(message, '');
+        if (!t) {
+          logger.warn(`chat-agent: up-front title returned empty for chat ${chatId} — placeholder retained`, { source: 'chat-agent' });
+          return;
         }
+        const current = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } })
+          .catch((err: any) => { logger.warn(`chat-agent: up-front title read failed for chat ${chatId}: ${err?.message || err} — title write stood down`, { source: 'chat-agent' }); return null; });
+        if (!current) return;
+        if (!isStaleChatTitle(current.title, message)) {
+          logger.info(`chat-agent: up-front title for chat ${chatId} stood down — current title "${current.title}" is not stale`);
+          return;
+        }
+        autoTitle = t;
+        const titled = await prisma.crossModelChat.updateMany({ where: { id: chatId, userId, isSupervisor: false, isProjectSupervisor: false, title: current.title, ...titlePinGuard() }, data: { title: t } })
+          .catch((err: any) => { logger.warn(`chat-agent: title write failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }); return null; });
+        if (titled && titled.count > 0) {
+          send('chat-title', { chatId, title: t });
+        } else if (titled) {
+          const now = await prisma.crossModelChat.findUnique({ where: { id: chatId }, select: { title: true } }).catch(() => null);
+          if (now && now.title !== current.title) {
+            logger.info(`chat-agent: up-front title for chat ${chatId} stood down — title changed to "${now.title}" mid-write`);
+          } else {
+            logger.warn(`chat-agent: title write skipped for chat ${chatId} (0 rows — non-owner or supervisor-pinned)`, { source: 'chat-agent' });
+          }
+        }
+      } catch (err: any) {
+        logger.warn(`chat-agent: up-front title generation failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' });
       }
-    }).catch((err: any) => logger.warn(`chat-agent: up-front title generation failed for chat ${chatId}: ${err?.message || err}`, { source: 'chat-agent' }));
+    })();
   }
 
   // ── Forced harness SERP: REMOVED (owner 2026-09-03) ────────────────────────
@@ -2795,7 +2773,10 @@ async function runChatAgentTurnInner(args: ChatAgentRunArgs): Promise<void> {
   // deprecated — Main Digby decides autonomously via `consult_checkers`
   // when/how many/which checker models to invoke, and Dig deeper unleashes ALL
   // configured checker models in parallel with full tools & full context.
-  const checkerCandidates: CheckerModelCandidate[] = ghostSingleModel
+  const isDeepResearchMode = mode === 'deep_research' || mode === 'deep_research_all';
+  const skipCheckerPoolResolve = ghostSingleModel
+    || (!isCouncilMode && !isDeepResearchMode && !legacyVerifyEscalation && (isSupervisorChat || runIsMachineTriggered || !!quickLaneModel));
+  const checkerCandidates: CheckerModelCandidate[] = skipCheckerPoolResolve
     ? []
     : await resolveCheckerModels({
       leadSpec: leadSpecForChecker,
@@ -6362,6 +6343,11 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           supervisorScope,
           machineTriggered: true,
           extraEvidenceHaystacks: firstToolTexts,
+          // (ticket 35d81d3e) Pass-2 parts parity: when the retry swapped,
+          // attempt-1's non-receipted executions (computer_task, browser_task,
+          // gmail_manage_draft, MCP/record writes) stay in the executed pool
+          // without re-scanning attempt-1's superseded tool_call args.
+          ...(retrySwapped ? { extraExecutedParts: firstParts as any[] } : {}),
           consequenceScope: secondPassScope,
           // STRUCK-NOTE REPEAT (round 4, decision 4): pass 1 deferred the clock ticket because a repeat reject-back
           // was PLANNED; when the retry did not swap (empty / failed), the text standing is pass 1's — judge it on
@@ -7394,7 +7380,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
   // Kill switches TURN_CONTINUATION_DISABLED=1 / CONTINUATION_MAX_ROUNDS=0.
   let continuationVerdict: RunEndVerdict | null = null;
   let continuationRewrote = false;
-  let continuationLine: string = CONTINUATION_LINE;
+  let continuationReplyLocale: UiLocale = args.continuation?.locale ?? resolveTurnReplyLocale(ctx.uiLocale, args.continuation?.askText || args.message, finalText);
+  let continuationLine: string = localizedContinuationLine(continuationReplyLocale);
   let continuationPlan: CodingPlan | null = null;
   const continuationPreviousAnswer = finalText;
   let continuationArmed: ContinuationRun | null = null;
@@ -7436,8 +7423,9 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       if (verdict.kind === 'continue' && !afEligible) {
         continuationSupersededBy = await continuationSupersededByUser(chatId, args.continuation ? new Date(args.continuation.startedAt) : null).catch(() => null);
       }
+      continuationReplyLocale = args.continuation?.locale ?? resolveTurnReplyLocale(ctx.uiLocale, args.continuation?.askText || args.message, finalText);
       // build 2026-10-08 A1: `pre` lifts the split answer's "Follow-through:" line first (its items ride `line`).
-      const rewriteAnswer = (line: string = CONTINUATION_LINE, pre?: (t: string) => string) => {
+      const rewriteAnswer = (line: string = localizedContinuationLine(continuationReplyLocale), pre?: (t: string) => string) => {
         finalText = rewriteClosingText(pre ? pre(finalText) : finalText, line);
         continuationRewrote = true;
         continuationLine = line;
@@ -7459,7 +7447,6 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           break;
         }
       };
-      const continuationReplyLocale = resolveTurnReplyLocale(ctx.uiLocale, args.continuation?.askText || args.message, finalText);
       const afPre = afFollowThrough?.found ? (t: string) => parseFollowThrough(t).stripped : undefined;
       const afLine = afFollowThrough
         ? followThroughContinuationLine(afFollowThrough.items, continuationReplyLocale)
@@ -7481,6 +7468,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
             chatId, userId, mode, reason: verdict.kind === 'continue' ? verdict.reason : 'unfinished_plan',
             askText: prev?.askText ?? message, previousAnswer: continuationPreviousAnswer, plan: continuationPlan,
             ofMessageId: prev?.ofMessageId ?? (plannedRowId ?? ''), ...(prev ? { prev } : {}),
+            locale: prev?.locale ?? continuationReplyLocale,
             ...afArmFields(prev),
           }, { enqueue: async (a) => enqueueChatMessage(a) });
         } catch (err: any) {
@@ -7525,7 +7513,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           if (next.stop === 'cap') {
             // The budget is spent: the partial stands, the offer goes, and the
             // one honest line says how to resume — never a question back.
-            rewriteAnswer(CONTINUATION_CAP_LINE);
+            rewriteAnswer(localizedContinuationCapLine(continuationReplyLocale));
           }
         }
       }
@@ -8761,6 +8749,7 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
       let round: number;
       let reason: string;
       let humanWaitingTaskId: string | null = null;
+      const cardLocale: UiLocale = (armed ?? args.continuation)?.locale ?? continuationReplyLocale;
       if (!args.continuation) {
         // Round 1 armed (or its enqueue failed) on a human turn — or the
         // confirmation / superseded cases that arm nothing.
@@ -8768,10 +8757,11 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         reason = continuationVerdict?.kind === 'continue' ? continuationVerdict.reason : (unbackedPromiseFallback ? 'unbacked_running_promise' : 'none');
         if (armed) {
           outcome = 'armed';
+          const copy = continuationCardCopy(armed, cardLocale);
           payload = buildTaskEvent({
-            taskId: armed.taskId, chatId, kind: 'continuation', status: 'running', title: CONTINUATION_TASK_TITLE,
+            taskId: armed.taskId, chatId, kind: 'continuation', status: 'running', title: copy.title,
             steps: stepsNow, receipts: receiptsNow, spendUsd: spend, startedAt: armed.startedAt,
-            note: `Round ${armed.round} of ${armed.maxRounds} is running in the background.`,
+            note: copy.running,
           });
         } else if (continuationWaitingCard) {
           // Review fix 2: the staged action needs the USER's click — the card
@@ -8779,8 +8769,8 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
           outcome = 'waiting_user';
           humanWaitingTaskId = randomUUID();
           payload = buildTaskEvent({
-            taskId: humanWaitingTaskId, chatId, kind: 'continuation', status: 'waiting_user', title: CONTINUATION_TASK_TITLE,
-            steps: stepsNow, receipts: receiptsNow, spendUsd: spend, note: closingText(finalText).slice(0, 240) || 'Needs your confirmation to continue.',
+            taskId: humanWaitingTaskId, chatId, kind: 'continuation', status: 'waiting_user', title: localizedContinuationTaskTitle(cardLocale),
+            steps: stepsNow, receipts: receiptsNow, spendUsd: spend, note: closingText(finalText).slice(0, 240) || localizedContinuationWaitingNote('confirmation', cardLocale),
           });
         } else if (continuationStop === 'superseded') {
           outcome = 'superseded'; // the user's newer message owns the ask — nothing armed, answer unchanged
@@ -8793,34 +8783,35 @@ const reStripForgedChromeOnRetry = (r: typeof result): { r: typeof result; swapp
         const prev = args.continuation;
         round = prev.round;
         reason = continuationVerdict?.kind === 'continue' ? continuationVerdict.reason : continuationVerdict?.kind === 'waiting_user' ? continuationVerdict.reason : continuationStop ?? 'done';
-        const base = { taskId: prev.taskId, chatId, kind: 'continuation' as const, title: CONTINUATION_TASK_TITLE, steps: stepsNow, receipts: receiptsNow, spendUsd: spend, startedAt: prev.startedAt };
+        const copy = continuationCardCopy(prev, cardLocale);
+        const base = { taskId: prev.taskId, chatId, kind: 'continuation' as const, title: copy.title, steps: stepsNow, receipts: receiptsNow, spendUsd: spend, startedAt: prev.startedAt };
         if (afResumed) {
           // build 2026-10-08 A1: an owner message preempted this follow-through round — re-queued after the owner's turn.
           outcome = 'resumed';
-          payload = buildTaskEvent({ ...base, status: 'running', note: ANSWER_FIRST_RESUME_NOTE });
+          payload = buildTaskEvent({ ...base, status: 'running', note: localizedAnswerFirstResumeNote(cardLocale) });
         } else if (armed) {
           outcome = 'rearmed';
-          payload = buildTaskEvent({ ...base, status: 'running', note: `Round ${armed.round} of ${armed.maxRounds} is running in the background.`, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
+          payload = buildTaskEvent({ ...base, status: 'running', note: continuationCardCopy(armed, cardLocale).running, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
         } else if (continuationStop === 'stopped') {
           // Review fix 6: the user stopped this round — never "finished", no push.
           outcome = 'stopped';
-          payload = buildTaskEvent({ ...base, status: 'waiting_user', note: CONTINUATION_STOPPED_LINE, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
+          payload = buildTaskEvent({ ...base, status: 'waiting_user', note: localizedContinuationStoppedLine(cardLocale), ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
         } else if (continuationStop === 'superseded') {
           // Review fix 5: the user sent a newer message — their turn owns the ask; the partial posted.
           outcome = 'superseded';
-          payload = buildTaskEvent({ ...base, status: 'waiting_user', note: CONTINUATION_SUPERSEDED_LINE, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
+          payload = buildTaskEvent({ ...base, status: 'waiting_user', note: localizedContinuationSupersededLine(cardLocale), ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
         } else if (continuationStop === 'waiting_user') {
           outcome = 'waiting_user';
-          payload = buildTaskEvent({ ...base, status: 'waiting_user', note: closingText(finalText).slice(0, 240) || 'Needs your answer to continue.', ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
+          payload = buildTaskEvent({ ...base, status: 'waiting_user', note: closingText(finalText).slice(0, 240) || localizedContinuationWaitingNote('answer', cardLocale), ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
         } else if (continuationStop === 'cap') {
           outcome = 'cap';
-          payload = buildTaskEvent({ ...base, status: 'done', note: `Continuation budget (${prev.maxRounds} rounds) used — the result so far is posted.`, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
+          payload = buildTaskEvent({ ...base, status: 'done', note: localizedContinuationBudgetCardNote(prev.maxRounds, cardLocale), ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
         } else if (!assistantRowId || result.modelErrored === true || assistantContent === EMPTY_RUN_FALLBACK_NOTE || isHarnessErrorNote(assistantContent)) {
           outcome = 'failed';
-          payload = buildTaskEvent({ ...base, status: 'failed', note: CONTINUATION_FAILED_LINE, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
+          payload = buildTaskEvent({ ...base, status: 'failed', note: copy.failed, ...(assistantRowId ? { resultMessageId: assistantRowId } : {}) });
         } else {
           outcome = 'posted';
-          payload = buildTaskEvent({ ...base, status: 'done', resultMessageId: assistantRowId, note: `Finished in ${prev.round} background round${prev.round === 1 ? '' : 's'}.` });
+          payload = buildTaskEvent({ ...base, status: 'done', resultMessageId: assistantRowId, note: copy.done });
         }
       }
       // build 2026-10-08 A1: a supervisor follow-through's rows are flagged (the ≥ 95 % done / failed bar) and a round
