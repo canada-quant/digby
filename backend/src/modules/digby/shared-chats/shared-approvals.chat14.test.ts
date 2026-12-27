@@ -116,7 +116,9 @@ describe('fence 3 — a participant\'s message is never the owner\'s decision (p
   // SEC-10 (2026-11-20): streamQuery moved (a pure move) to digby-controller.stream-query.ts.
   const ctrl = readFileSync(join(__dirname, '..', 'digby-controller.stream-query.ts'), 'utf8');
   it('skips message-as-answer and machine-run preemption for a participant send', () => {
-    expect(ctrl).toMatch(/if \(chatId && userId && !participantSend\) \{\s*const \{ resolveParkedQuestionWithOwnerText \}/);
+    // Builds parkedAnswerText (with any grounded attachment context note) before
+    // resolving — the resolve call stays INSIDE the owner-only `!participantSend` guard.
+    expect(ctrl).toMatch(/if \(chatId && userId && !participantSend\) \{\s*let parkedAnswerText = message;[\s\S]*?resolveParkedQuestionWithOwnerText\(\{ chatId, userId, text: parkedAnswerText \}\)/);
     expect(ctrl).toMatch(/if \(chatId && userId && !participantSend\) \{\s*const p = await preemptMachineRunForUserMessage/);
   });
   it('never pre-fetches the owner\'s connected-app data for a participant send', () => {

@@ -326,6 +326,8 @@ function mockChatAccess(chat: any, memberRole: string | null) {
   mockPrisma.crossModelChat.update.mockResolvedValue({ ...chat });
 }
 
+const writeTxCalls = () => mockPrisma.$transaction.mock.calls.filter((c: any[]) => c[1]?.isolationLevel !== 'RepeatableRead');
+
 describe('updateChat — project moves (coding-chat re-homing)', () => {
   beforeEach(() => {
     mockChatAccess(CHAT, null);
@@ -347,7 +349,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
     expect(chat).toMatchObject({ id: CHAT.id });
     // Destination authorized through the ONE shared helper (no bare lookup).
     expect(mockGetProjectAccess).toHaveBeenCalledWith('fleet-hq', OWNER);
-    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(writeTxCalls()).toHaveLength(1);
     // Chat row: connect to the plain folder (sidebar filing + prompt/RAG scope).
     expect(mockPrisma.crossModelChat.update).toHaveBeenCalledWith({
       where: { id: CHAT.id },
@@ -366,7 +368,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
 
     await expect(digbyService.updateChat(CHAT.id, OWNER, { projectId: 'proj-2' }))
       .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('re-key its repo') });
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
   });
@@ -378,7 +380,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
       .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('must stay filed in a folder') });
     expect(mockGetProjectAccess).not.toHaveBeenCalled(); // no destination to authorize
     expect(mockEnsureUserSpace).not.toHaveBeenCalled(); // the null-400 fires BEFORE the user-space re-file
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
   });
 
@@ -388,7 +390,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
 
     await expect(digbyService.updateChat(CHAT.id, OWNER, { projectId: 'gone' }))
       .rejects.toMatchObject({ statusCode: 404, message: expect.stringContaining('Project not found') });
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
   });
 
@@ -396,7 +398,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
     await digbyService.updateChat(CHAT.id, OWNER, { projectId: 'proj-2' });
 
     expect(mockGetProjectAccess).toHaveBeenCalledWith('proj-2', OWNER);
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
     expect(mockPrisma.crossModelChat.update).toHaveBeenCalledWith({
       where: { id: CHAT.id },
@@ -409,7 +411,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
 
     expect(mockEnsureUserSpace).toHaveBeenCalledWith(OWNER);
     expect(mockGetProjectAccess).not.toHaveBeenCalled(); // the owner's own space needs no destination authz
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).toHaveBeenCalledWith({
       where: { id: CHAT.id },
       data: { project: { connect: { id: 'space-1' } } },
@@ -457,7 +459,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
     await expect(digbyService.updateChat(CHAT.id, OWNER, { projectId: 'fw-proj' }))
       .rejects.toMatchObject({ statusCode: 403, message: expect.stringContaining('Digby Framework') });
     expect(mockGetProjectAccess).not.toHaveBeenCalled(); // the guard fires BEFORE destination authz
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
   });
@@ -474,7 +476,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
     await expect(digbyService.updateChat(CHAT.id, OWNER, { projectId: 'plain-2' }))
       .rejects.toMatchObject({ statusCode: 404, message: 'Chat not found' });
     expect(mockGetProjectAccess).not.toHaveBeenCalled();
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
   });
@@ -488,7 +490,7 @@ describe('updateChat — project moves (coding-chat re-homing)', () => {
     await expect(digbyService.updateChat(CHAT.id, OWNER, { projectId: 'plain-2' }))
       .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('Framework lanes') });
     expect(mockGetProjectAccess).not.toHaveBeenCalled(); // refusal precedes destination work entirely
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
   });
@@ -968,9 +970,13 @@ describe('getChatById — pendingMessages enrichment (c0b2b0c8)', () => {
 
     expect(mockPrisma.pendingChatMessage.findMany).toHaveBeenCalledWith({
       where: { chatId: CHAT.id, source: 'user' },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, content: true, mode: true, createdAt: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, userId: true, content: true, mode: true, uploadIds: true, createdAt: true },
     });
+    expect(mockPrisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { isolationLevel: 'RepeatableRead' },
+    );
     expect(chat.pendingMessages).toEqual([
       { id: 'pending-pq1', role: 'user', content: 'queued while busy', timestamp: when.toISOString(), pending: true },
     ]);
@@ -1020,6 +1026,56 @@ describe('getChatById — pendingMessages enrichment (c0b2b0c8)', () => {
 
     expect(chat.messages.map((m) => m.content)).toEqual(['msg m1']);
     expect(chat).not.toHaveProperty('pendingMessages'); // fail-open, not a 500
+  });
+
+  it('resolves queued uploadIds against ChatFile in one batched query and stamps metadata.attachments + authorId', async () => {
+    mockPrisma.crossModelMessage.findMany.mockResolvedValue([msgRow('m1', t(1))]);
+    const when = new Date('2026-08-01T00:00:09.000Z');
+    mockPrisma.pendingChatMessage.findMany.mockResolvedValue([
+      { id: 'pq-img', userId: OWNER, content: 'check these photos', mode: 'auto', uploadIds: ['up-1', 'up-2'], createdAt: when },
+    ]);
+    mockPrisma.chatFile.findMany.mockResolvedValue([
+      { id: 'cf-1', uploadId: 'up-1', filename: 'photo.jpg', mimeType: 'image/jpeg' },
+      { id: 'cf-2', uploadId: 'up-2', filename: 'manual.pdf', mimeType: 'application/pdf' },
+    ]);
+
+    const chat = await digbyService.getChatById(CHAT.id, OWNER, 'read', { messageLimit: 10 });
+
+    expect(mockPrisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
+    expect(mockPrisma.chatFile.findMany).toHaveBeenCalledWith({
+      where: { chatId: CHAT.id, uploadId: { in: ['up-1', 'up-2'] } },
+      select: { id: true, uploadId: true, filename: true, mimeType: true },
+    });
+    expect(chat.pendingMessages).toEqual([
+      {
+        id: 'pending-pq-img',
+        role: 'user',
+        content: 'check these photos',
+        timestamp: when.toISOString(),
+        pending: true,
+        metadata: {
+          authorId: OWNER,
+          attachments: [
+            { type: 'image', filename: 'photo.jpg', mimeType: 'image/jpeg', uploadId: 'up-1', fileId: 'cf-1' },
+            { type: 'file', filename: 'manual.pdf', mimeType: 'application/pdf', uploadId: 'up-2', fileId: 'cf-2' },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('degrades cleanly when prisma.$transaction is unavailable (partial mock fallback)', async () => {
+    const savedTx = mockPrisma.$transaction;
+    mockPrisma.$transaction = undefined;
+    try {
+      mockPrisma.crossModelMessage.findMany.mockResolvedValue([msgRow('m1', t(1))]);
+      mockPrisma.pendingChatMessage.findMany.mockResolvedValue([pendRow('pq1', 'still works', t(2))]);
+      const chat = await digbyService.getChatById(CHAT.id, OWNER);
+      expect(chat.messages.map((m) => m.id)).toEqual(['m1']);
+      expect(chat.pendingMessages?.map((m) => m.id)).toEqual(['pending-pq1']);
+    } finally {
+      mockPrisma.$transaction = savedTx;
+    }
   });
 });
 
@@ -1263,7 +1319,7 @@ describe('updateChat — destination-project authorization', () => {
       .rejects.toMatchObject({ statusCode: 404, message: expect.stringContaining('Project not found') });
     expect(mockGetProjectAccess).toHaveBeenCalledWith('victims-folder', OWNER);
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
   });
 
   it('coding chat into an inaccessible project: 404 BEFORE any satellite/repo-key logic', async () => {
@@ -1306,7 +1362,7 @@ describe('updateChat — destination-project authorization', () => {
     // The chat row must NOT move while the satellite state is unknown.
     expect(mockPrisma.crossModelChat.update).not.toHaveBeenCalled();
     expect(mockPrisma.chatCodingState.update).not.toHaveBeenCalled();
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(writeTxCalls()).toHaveLength(0);
   });
 });
 

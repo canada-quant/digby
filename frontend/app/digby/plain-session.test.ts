@@ -8,7 +8,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildPlainMeta, describeLiveCanvasStream, makeLegacyNormalizer, mapPlainMessages, pollPlainRevision, stripForStorage, stripLiveTags } from './plain-session';
+import { buildPlainMeta, describeLiveCanvasStream, makeLegacyNormalizer, mapPlainMessages, mapPlainPendingMessages, pollPlainRevision, stripForStorage, stripLiveTags } from './plain-session';
 
 describe('makeLegacyNormalizer — progress forwarding (C3 kid flip, D5 rail)', () => {
   it('forwards progress events with a message (kid status lines + adult parity)', () => {
@@ -619,5 +619,50 @@ describe('makeLegacyNormalizer × interim-supersede & structured ask-user', () =
     };
     const ev = normalize('ask-user', payload);
     expect(ev).toEqual({ type: 'ask_user', data: payload });
+  });
+});
+
+describe('mapPlainPendingMessages — metadata.attachments and author attribution preservation', () => {
+  it('maps pendingMessages metadata into plainMeta so restored queued bubbles render inline image thumbnails and chips', () => {
+    const payload = {
+      messageAuthors: { 'u-1': 'Alice' },
+      pendingMessages: [
+        {
+          id: 'pending-pq1',
+          role: 'user',
+          content: 'check this photo',
+          timestamp: '2026-12-27T12:00:00.000Z',
+          pending: true,
+          metadata: {
+            authorId: 'u-1',
+            attachments: [
+              { type: 'image', filename: 'photo.jpg', mimeType: 'image/jpeg', uploadId: 'up-1', fileId: 'cf-1' },
+            ],
+          },
+        },
+        {
+          id: 'pending-pq2',
+          role: 'user',
+          content: 'plain queued text',
+          timestamp: '2026-12-27T12:01:00.000Z',
+          pending: true,
+        },
+      ],
+    };
+    const mapped = mapPlainPendingMessages(payload);
+    expect(mapped).toHaveLength(2);
+    expect(mapped[0]).toMatchObject({
+      id: 'pending-pq1',
+      role: 'user',
+      content: 'check this photo',
+      plainMeta: {
+        authorId: 'u-1',
+        authorName: 'Alice',
+        attachments: [
+          { type: 'image', filename: 'photo.jpg', mimeType: 'image/jpeg', uploadId: 'up-1', fileId: 'cf-1' },
+        ],
+      },
+    });
+    expect(mapped[1].plainMeta).toBeUndefined();
   });
 });

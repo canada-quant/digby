@@ -56,12 +56,13 @@ export interface SseCompleteEvent {
     engine?: string;
     sessionId?: string | null;
     messageId?: string;
+    queuedCount?: number;
     pendingCrossCheck?: boolean;
     [k: string]: unknown;
   };
 }
 /** Terminal failure. */
-export interface SseErrorEvent { type: 'error'; data: { message: string } }
+export interface SseErrorEvent { type: 'error'; data: { message: string; status?: number; code?: string } }
 /** Coding-run init (mode/engine metadata). */
 export interface SseInitEvent { type: 'init'; data: { mode?: string; engine?: string; webSearch?: boolean } }
 /** Replay backlog marker (coding attach). */
@@ -73,12 +74,44 @@ export interface SseAgentActivityEvent {
   type: 'agent-activity';
   data: { kind: string; label: string; delta?: string; name?: string; detail?: string; size?: number; time?: number };
 }
+/** Busy-chat queue admission acknowledgement (`queued`). */
+export interface SseQueuedEvent {
+  type: 'queued';
+  data: { id?: string; position?: number };
+}
+/** Parked ask_user question answered inline via send (`question_answered`). */
+export interface SseQuestionAnsweredEvent {
+  type: 'question_answered';
+  data?: {
+    messageId?: string;
+    questionId?: string;
+    [key: string]: unknown;
+  };
+}
+/** Buffered Turn-2 drained user message handover (`user_message`). */
+export interface SseUserMessageEvent {
+  type: 'user_message';
+  data: {
+    id: string;
+    pendingId?: string | null;
+    role: 'user';
+    content: string;
+    createdAt: string;
+    metadata?: Record<string, unknown>;
+  };
+}
+/** Auto-router level announcement (`routing`). */
+export interface SseRoutingEvent {
+  type: 'routing';
+  data: Record<string, unknown>;
+}
 
 /** The union the mobile client renders. Unknown types stay raw (forward-compat). */
 export type SseEvent =
   | SseChunkEvent | SseProgressEvent | SseModelResponseEvent | SseChatTitleEvent
   | SseCompleteEvent | SseErrorEvent | SseInitEvent | SseReplayEndEvent
   | SseThinkingSummaryEvent | SseAgentActivityEvent
+  | SseQueuedEvent | SseQuestionAnsweredEvent | SseUserMessageEvent | SseRoutingEvent
   | { type: string; data?: unknown; raw: string };
 
 // ── Frame parser (pure — unit-testable) ─────────────────────────────────────
@@ -266,6 +299,10 @@ export interface SendMessageParams {
   chatId?: string;
   mode?: 'single_thinking' | 'thinking' | 'deep_research' | 'auto';
   uploadIds?: string[];
+  webSearch?: boolean;
+  browserClientId?: string;
+  clientSurface?: string;
+  clientDeviceName?: string;
 }
 
 export interface SendMessageResult {
@@ -330,6 +367,190 @@ export async function sendMessageStream(
   );
   void stream.done.then(() => { if (!chatIdResolved) resolveChatId?.(undefined); });
   return { stream, chatId };
+}
+
+export interface QueueMessageResult {
+  /**
+   * - `queued`: server persisted the message into `pending_chat_messages` behind the live run.
+   * - `question_answered`: the message resolved a live parked `ask_user` card on this chat.
+   * - `started_immediately`: the prior turn ended in the race window and the server already started this run (caller should attach).
+   */
+  outcome: 'queued' | 'question_answered' | 'started_immediately';
+  pendingId: string | null;
+  position: number | null;
+  /** Present when `outcome === 'question_answered'` and the server persisted the answer row. */
+  messageId?: string | null;
+  /** Present when `outcome === 'question_answered'` and the server reported the resolved question id. */
+  questionId?: string | null;
+}
+
+/** Genuine run-execution SSE frames that prove a turn actually started (never pre-admission frames). */
+const QUEUE_RUN_EXECUTION_FRAMES = new Set([
+  'init',
+  'progress',
+  'chunk',
+  'text',
+  'interim',
+  'interim_text',
+  'tool_call',
+  'thinking-summary',
+  'agent-activity',
+  'subagent_start',
+  'chat-title',
+  'user_message',
+  'complete',
+]);
+
+/**
+ * Queue a follow-up message behind a live chat run without disturbing the active
+ * SSE stream (twin of web's `queuePlainBehindLive` in CodeSessionView.tsx).
+ *
+ * Uses the same two-phase `/stream/register` → throwaway `/stream` SSE handshake
+ * and immediately disposes the throwaway stream as soon as an explicit admission
+ * or run-execution frame lands (`queued`, `question_answered`, `error`, or a
+ * run-execution event if the prior turn ended in the race window).
+ */
+export async function queueMessageBehindLive(
+  client: DigbyApiClient,
+  params: SendMessageParams & { chatId: string; timeoutMs?: number }
+): Promise<QueueMessageResult> {
+  const { baseUrl, doFetch } = client.transport;
+  let token = await client.freshAccessToken();
+  const body: Record<string, unknown> = {
+    message: params.message,
+    mode: params.mode ?? 'auto',
+    chatId: params.chatId,
+  };
+  if (params.uploadIds?.length) body.uploadId = params.uploadIds;
+  if (params.webSearch !== undefined) body.webSearch = params.webSearch;
+  if (params.browserClientId) body.browserClientId = params.browserClientId;
+  if (params.clientSurface) body.clientSurface = params.clientSurface;
+  if (params.clientDeviceName) body.clientDeviceName = params.clientDeviceName;
+  const serializedBody = JSON.stringify(body);
+
+  const postRegister = (tok: string | undefined) =>
+    doFetch(`${baseUrl}/api/digby/stream/register`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+      },
+      body: serializedBody,
+    });
+
+  let regRes = await postRegister(token);
+  if (regRes.status === 401) {
+    try {
+      token = await client.refresh();
+      regRes = await postRegister(token);
+    } catch {
+      // keep original 401 response
+    }
+  }
+  if (!regRes.ok) {
+    const text = await regRes.text().catch(() => '');
+    throw new ApiError(
+      regRes.status,
+      text || `Queue register failed with status ${regRes.status}`,
+      '/api/digby/stream/register'
+    );
+  }
+  const regJson = (await regRes.json()) as { streamToken?: string };
+  if (!regJson.streamToken) {
+    throw new ApiError(500, 'Queue register response missing streamToken', '/api/digby/stream/register');
+  }
+
+  const g = globalThis as unknown as {
+    setTimeout?: (cb: () => void, ms: number) => unknown;
+    clearTimeout?: (id: unknown) => void;
+  };
+  const timeoutMs = params.timeoutMs ?? 20_000;
+
+  return new Promise<QueueMessageResult>((resolve, reject) => {
+    let settled = false;
+    let handle: StreamHandle | null = null;
+    let timer: unknown;
+
+    const finishOk = (result: QueueMessageResult) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) g.clearTimeout?.(timer);
+      handle?.dispose();
+      resolve(result);
+    };
+
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) g.clearTimeout?.(timer);
+      handle?.dispose();
+      reject(err);
+    };
+
+    if (g.setTimeout && timeoutMs > 0) {
+      timer = g.setTimeout(() => {
+        finishErr(new ApiError(408, 'Timed out while queuing message', '/api/digby/stream'));
+      }, timeoutMs);
+    }
+
+    void openStream(
+      client,
+      `/api/digby/stream?streamToken=${encodeURIComponent(regJson.streamToken!)}`,
+      {
+        onEvent: (ev) => {
+          if (settled) return;
+          // Explicitly ignore pre-admission frames — NEVER treat 'routing' or
+          // 'keepalive' as proof that a new run started (older servers emitted
+          // 'routing' before checking the busy/queue/parked-question gate).
+          if (ev.type === 'routing' || ev.type === 'keepalive') return;
+          if (ev.type === 'queued') {
+            const d = (ev as SseQueuedEvent).data;
+            finishOk({
+              outcome: 'queued',
+              pendingId: typeof d?.id === 'string' && d.id ? d.id : null,
+              position: typeof d?.position === 'number' ? d.position : null,
+            });
+            return;
+          }
+          if (ev.type === 'question_answered') {
+            const d = (ev as SseQuestionAnsweredEvent).data;
+            finishOk({
+              outcome: 'question_answered',
+              pendingId: null,
+              position: null,
+              messageId: typeof d?.messageId === 'string' && d.messageId ? d.messageId : null,
+              questionId: typeof d?.questionId === 'string' && d.questionId ? d.questionId : null,
+            });
+            return;
+          }
+          if (ev.type === 'error') {
+            const d = (ev as SseErrorEvent).data;
+            finishErr(new ApiError(d?.status ?? 500, d?.message || 'Could not queue message', '/api/digby/stream'));
+            return;
+          }
+          // Only settle started_immediately on genuine run-execution frames.
+          if (QUEUE_RUN_EXECUTION_FRAMES.has(ev.type)) {
+            finishOk({ outcome: 'started_immediately', pendingId: null, position: null });
+          }
+        },
+      }
+    )
+      .then((h) => {
+        handle = h;
+        if (settled) {
+          h.dispose();
+          return;
+        }
+        void h.done.then(() => {
+          if (!settled) {
+            finishErr(new ApiError(502, 'Queue stream closed before acknowledgement', '/api/digby/stream'));
+          }
+        });
+      })
+      .catch((err) => {
+        finishErr(err instanceof Error ? err : new Error(String(err)));
+      });
+  });
 }
 
 /**

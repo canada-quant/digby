@@ -72,12 +72,14 @@ export async function persistQuestionAnswerRow(args: {
   answer: string;
   answers?: Record<string, string | string[]> | null;
   questions?: readonly AskUserQuestionItem[] | null;
+  attachments?: Array<{ type: string; filename: string; uploadId?: string; mimeType?: string }>;
   origin: QuestionAnswerOrigin;
 }): Promise<string | null> {
   const chatId = String(args.chatId ?? '');
   const questionId = String(args.questionId ?? '');
   const answer = sanitizePgText(String(args.answer ?? '').slice(0, ANSWER_MAX));
-  if (!chatId || !questionId || !answer.trim()) return null;
+  const attachments = Array.isArray(args.attachments) && args.attachments.length > 0 ? args.attachments : undefined;
+  if (!chatId || !questionId || (!answer.trim() && !attachments)) return null;
   try {
     const existing = await prisma.crossModelMessage.findFirst({
       where: {
@@ -114,6 +116,7 @@ export async function persistQuestionAnswerRow(args: {
           question: String(args.question ?? '').slice(0, QUESTION_CONTEXT_MAX),
           ...(structuredAnswers ? { answers: structuredAnswers } : {}),
           ...(compactQuestions ? { questions: compactQuestions } : {}),
+          ...(attachments ? { attachments } : {}),
           origin: args.origin,
           ...(args.userId ? { userId: args.userId } : {}),
         }),

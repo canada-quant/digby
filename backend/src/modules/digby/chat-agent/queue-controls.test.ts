@@ -30,7 +30,16 @@ interface Row {
   uploadIds?: string[] | null;
 }
 
+interface ChatFileRow {
+  id: string;
+  chatId: string;
+  uploadId: string;
+  filename: string;
+  mimeType: string;
+}
+
 const rows: Row[] = [];
+const chatFiles: ChatFileRow[] = [];
 let seq = 0;
 
 /** Minimal prisma surface queue-controls uses. `where` handling is explicit
@@ -123,6 +132,13 @@ jest.mock('../../../config/database', () => ({
       }),
       count: jest.fn(async ({ where }: any) => rows.filter(r => matchWhere(r, where)).length),
     },
+    chatFile: {
+      findMany: jest.fn(async ({ where }: any) =>
+        chatFiles.filter((f) =>
+          f.chatId === where.chatId
+          && (!where.uploadId?.in || where.uploadId.in.includes(f.uploadId))),
+      ),
+    },
   },
 }));
 
@@ -156,6 +172,7 @@ const seed = (args: { id: string; content?: string; source?: string; userId?: st
 
 beforeEach(() => {
   rows.length = 0;
+  chatFiles.length = 0;
   seq = 0;
 });
 
@@ -192,6 +209,20 @@ describe('listUserQueue (ea04454c)', () => {
     const q = await listUserQueue(CHAT, USER);
     expect(q[0].attachmentCount).toBe(2);
     expect(q[1].attachmentCount).toBe(0);
+  });
+
+  it('resolves durable ChatFile attachments alongside attachmentCount in one batched query', async () => {
+    seed({ id: 'with-img', at: 1000, uploads: ['up-img', 'up-doc'] });
+    chatFiles.push(
+      { id: 'cf-img', chatId: CHAT, uploadId: 'up-img', filename: 'photo.png', mimeType: 'image/png' },
+      { id: 'cf-doc', chatId: CHAT, uploadId: 'up-doc', filename: 'spec.pdf', mimeType: 'application/pdf' },
+    );
+    const q = await listUserQueue(CHAT, USER);
+    expect(q[0].attachmentCount).toBe(2);
+    expect(q[0].attachments).toEqual([
+      { type: 'image', filename: 'photo.png', mimeType: 'image/png', uploadId: 'up-img', fileId: 'cf-img' },
+      { type: 'file', filename: 'spec.pdf', mimeType: 'application/pdf', uploadId: 'up-doc', fileId: 'cf-doc' },
+    ]);
   });
 
   it('is empty for an idle chat', async () => {

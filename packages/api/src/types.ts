@@ -105,6 +105,29 @@ export interface AddMessageData {
 // the web sidebar lists (/api/digby/chats), NOT the legacy /api/ai-chats.
 // Sending an ai-chats id to the stream 404s ("Chat not found").
 
+/** Attachment chip metadata carried on user messages and queued pending messages. */
+export interface DigbyAttachmentMeta {
+  filename?: string;
+  type?: string;
+  uploadId?: string;
+  fileId?: string;
+  mimeType?: string;
+}
+
+/** Server-listed queued user message waiting behind a live chat run. */
+export interface DigbyPendingMessage {
+  id: string;
+  role: 'user';
+  content: string;
+  timestamp: string;
+  pending: true;
+  metadata?: {
+    attachments?: DigbyAttachmentMeta[];
+    authorId?: string;
+    [key: string]: unknown;
+  };
+}
+
 /** A crossmodel chat row (list + detail share the shape; detail adds access). */
 export interface DigbyChat {
   id: string;
@@ -113,6 +136,7 @@ export interface DigbyChat {
   projectId?: string | null;
   parentChatId?: string | null;
   messages: DigbyMessage[];
+  pendingMessages?: DigbyPendingMessage[];
   messageCount?: number;
   lastMessage?: string | null;
   lastMessageAt?: string | null;

@@ -127,6 +127,9 @@ export async function enqueueChatMessage(args: {
       args.uploadIds.map((id) => redisClient.expire(attachmentKey(id), ORIGIN_STASH_TTL_SEC).catch(() => 0)),
     );
   }
+  const userCountBefore = args.source === 'user'
+    ? await prisma.pendingChatMessage.count({ where: { chatId: args.chatId, source: 'user' } })
+    : count;
   const row = await prisma.pendingChatMessage.create({
     data: {
       chatId: args.chatId,
@@ -142,7 +145,7 @@ export async function enqueueChatMessage(args: {
       .set(originStashKey(row.id), JSON.stringify(args.origin), { EX: ORIGIN_STASH_TTL_SEC })
       .catch(() => {}); // best-effort — see PendingSendOrigin
   }
-  return { id: row.id, position: count + 1 };
+  return { id: row.id, position: (args.source === 'user' ? userCountBefore : count) + 1 };
 }
 
 /** Ceiling for a coalesced row's content — past it the send is refused (409) as before. */

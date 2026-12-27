@@ -212,5 +212,55 @@ export function fetchDigbyChats(client: DigbyApiClient) {
   };
 }
 
+export interface ChatQueuedAttachment {
+  type?: string;
+  filename: string;
+  mimeType?: string;
+  uploadId?: string;
+  fileId?: string;
+}
+
+export interface ChatQueuedItem {
+  id: string;
+  position: number;
+  content: string;
+  createdAt: string;
+  attachmentCount: number;
+  attachments?: ChatQueuedAttachment[];
+}
+
+export interface SteerCodingSessionImage {
+  mediaType: string;
+  data: string;
+  name?: string;
+}
+
+export interface SteerCodingSessionOptions {
+  images?: SteerCodingSessionImage[];
+  uploadIds?: string[];
+}
+
+export interface SteerCodingSessionResult {
+  steered: boolean;
+}
+
+/** POST /api/digby/coding/sessions/:sessionId/steer — steer a live workspace-backed coding run. */
+export async function steerCodingSession(
+  client: DigbyApiClient,
+  sessionId: string,
+  message: string,
+  opts?: SteerCodingSessionOptions
+): Promise<SteerCodingSessionResult> {
+  const body: Record<string, unknown> = { message };
+  if (opts?.images?.length) body.images = opts.images;
+  if (opts?.uploadIds?.length) body.uploadIds = opts.uploadIds;
+  const raw = await client.request<ApiEnvelope<{ steered?: boolean }> | { steered?: boolean }>(
+    `/api/digby/coding/sessions/${encodeURIComponent(sessionId)}/steer`,
+    { method: 'POST', body }
+  );
+  const data = raw && typeof raw === 'object' && 'data' in raw ? raw.data : raw;
+  return { steered: Boolean((data as { steered?: boolean } | undefined)?.steered ?? true) };
+}
+
 export { ApiError };
 export type { Message };

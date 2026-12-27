@@ -11,8 +11,10 @@ import {
   fetchChats,
   SseParser,
   sendMessageStream,
+  queueMessageBehindLive,
   attachChatStream,
   uploadImage,
+  steerCodingSession,
 } from './src/index';
 import type { SseEvent } from './src/index';
 
@@ -314,6 +316,88 @@ async function main() {
   console.log('✓ definitive auth failure → ApiError(401) + onSessionExpired');
 
   await streamingChecks();
+
+  // 7. queueMessageBehindLive: ignores pre-admission routing/keepalive frames,
+  //    settles queued / question_answered / started_immediately cleanly, and
+  //    steerCodingSession posts to /coding/sessions/:id/steer.
+  {
+    const makeQueueClient = (sseFrames: string[]) => {
+      let steerCall: { url: string; body: unknown } | null = null;
+      const qFetch = async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+        if (url.endsWith('/api/digby/stream/register')) {
+          return { ok: true, status: 200, headers: new Map(), json: async () => ({ streamToken: 'tok-q1' }), text: async () => '' };
+        }
+        if (url.includes('/api/digby/stream?streamToken=tok-q1')) {
+          const enc = new TextEncoder();
+          const chunks = sseFrames.map((f) => enc.encode(f));
+          let idx = 0;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Map(),
+            json: async () => ({}),
+            text: async () => '',
+            body: {
+              getReader: () => ({
+                read: async () => (idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true, value: undefined }),
+                cancel: async () => {},
+              }),
+            },
+          };
+        }
+        if (url.includes('/api/digby/coding/sessions/sess-1/steer')) {
+          steerCall = { url, body: init?.body ? JSON.parse(init.body) : null };
+          return { ok: true, status: 200, headers: new Map(), json: async () => ({ success: true, data: { steered: true } }), text: async () => '' };
+        }
+        return { ok: false, status: 404, headers: new Map(), json: async () => ({}), text: async () => 'not found' };
+      };
+      const c = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: qFetch as any });
+      c.setAccessToken('T2');
+      return { client: c, getSteerCall: () => steerCall };
+    };
+
+    // (a) routing + keepalive BEFORE queued → MUST ignore pre-admission frames and settle 'queued'!
+    const cQueued = makeQueueClient([
+      'data: {"type":"routing","data":{"level":"thinking"}}\n\n',
+      'data: {"type":"keepalive","data":{}}\n\n',
+      'data: {"type":"queued","data":{"id":"pq-42","position":2}}\n\n',
+    ]);
+    const rQueued = await queueMessageBehindLive(cQueued.client, { chatId: 'c1', message: 'wait my turn' });
+    if (rQueued.outcome !== 'queued' || rQueued.pendingId !== 'pq-42' || rQueued.position !== 2) {
+      throw new Error(`unexpected queue result after routing: ${JSON.stringify(rQueued)}`);
+    }
+    console.log('✓ queueMessageBehindLive ignores routing/keepalive and settles queued');
+
+    // (b) question_answered returns messageId + questionId
+    const cQa = makeQueueClient([
+      'data: {"type":"question_answered","data":{"messageId":"m-qa-1","questionId":"q-1"}}\n\n',
+    ]);
+    const rQa = await queueMessageBehindLive(cQa.client, { chatId: 'c1', message: 'yes, here is the photo', uploadIds: ['up-1'] });
+    if (rQa.outcome !== 'question_answered' || rQa.messageId !== 'm-qa-1' || rQa.questionId !== 'q-1') {
+      throw new Error(`unexpected question_answered result: ${JSON.stringify(rQa)}`);
+    }
+    console.log('✓ queueMessageBehindLive handles question_answered with messageId + questionId');
+
+    // (c) genuine run-execution frame (user_message) settles started_immediately
+    const cStarted = makeQueueClient([
+      'data: {"type":"routing","data":{"level":"thinking"}}\n\n',
+      'data: {"type":"user_message","data":{"id":"m-2","role":"user","content":"go"}}\n\n',
+    ]);
+    const rStarted = await queueMessageBehindLive(cStarted.client, { chatId: 'c1', message: 'go' });
+    if (rStarted.outcome !== 'started_immediately') {
+      throw new Error(`expected started_immediately on user_message, got ${JSON.stringify(rStarted)}`);
+    }
+    console.log('✓ queueMessageBehindLive settles started_immediately on run-execution frames');
+
+    // (d) steerCodingSession helper
+    const rSteer = await steerCodingSession(cQueued.client, 'sess-1', 'also check tests', { uploadIds: ['up-s1'] });
+    if (!rSteer.steered) throw new Error('steerCodingSession expected steered=true');
+    const sc = cQueued.getSteerCall() as any;
+    if (!sc || sc.body?.message !== 'also check tests' || sc.body?.uploadIds?.[0] !== 'up-s1') {
+      throw new Error(`unexpected steerCodingSession call: ${JSON.stringify(sc)}`);
+    }
+    console.log('✓ steerCodingSession POSTs message + uploadIds cleanly');
+  }
 
   console.log('\nALL SMOKE CHECKS PASSED');
 }
