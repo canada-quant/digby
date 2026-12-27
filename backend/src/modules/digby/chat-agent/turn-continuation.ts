@@ -58,13 +58,48 @@ export function localizedContinuationLine(locale?: UiLocale | null): string {
   return locale === 'fr-CA' ? CONTINUATION_LINE_FR : CONTINUATION_LINE;
 }
 export const CONTINUATION_CAP_LINE = 'I have used the automatic continuation budget for this ask — this is where it stands; send a message and I will pick it up from here.';
+export const CONTINUATION_CAP_LINE_FR = "J'ai utilisé le budget de poursuite automatique pour cette demande — voici où elle en est ; envoyez un message et je reprendrai à partir d'ici.";
+export function localizedContinuationCapLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_CAP_LINE_FR : CONTINUATION_CAP_LINE;
+}
 export const CONTINUATION_FAILED_LINE = 'The background continuation of this task failed before it could finish — send a message and I will pick it up from here.';
+export const CONTINUATION_FAILED_LINE_FR = "La poursuite en arrière-plan de cette tâche a échoué avant de pouvoir se terminer — envoyez un message et je reprendrai à partir d'ici.";
+export function localizedContinuationFailedLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_FAILED_LINE_FR : CONTINUATION_FAILED_LINE;
+}
 /** A round the user STOPPED (review fix 6): never "finished", never a push. */
 export const CONTINUATION_STOPPED_LINE = 'Stopped before it finished — send a message to resume.';
+export const CONTINUATION_STOPPED_LINE_FR = 'Arrêté avant la fin — envoyez un message pour reprendre.';
+export function localizedContinuationStoppedLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_STOPPED_LINE_FR : CONTINUATION_STOPPED_LINE;
+}
 /** A round dropped because the user sent a newer message (review fix 5): their turn owns the ask now. */
 export const CONTINUATION_SUPERSEDED_LINE = 'Your newer message took over — reply if you still want this finished.';
+export const CONTINUATION_SUPERSEDED_LINE_FR = 'Votre nouveau message a pris le relais — répondez si vous souhaitez toujours terminer ceci.';
+export function localizedContinuationSupersededLine(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_SUPERSEDED_LINE_FR : CONTINUATION_SUPERSEDED_LINE;
+}
 export const CONTINUATION_RESULT_KIND = 'continuation_result';
 export const CONTINUATION_TASK_TITLE = 'Finishing your task';
+export const CONTINUATION_TASK_TITLE_FR = 'Finalisation de votre tâche';
+export function localizedContinuationTaskTitle(locale?: UiLocale | null): string {
+  return locale === 'fr-CA' ? CONTINUATION_TASK_TITLE_FR : CONTINUATION_TASK_TITLE;
+}
+export function localizedContinuationBudgetCardNote(maxRounds: number, locale?: UiLocale | null): string {
+  return locale === 'fr-CA'
+    ? `Budget de poursuite (${maxRounds} tours) atteint — le résultat obtenu jusqu'ici est publié.`
+    : `Continuation budget (${maxRounds} rounds) used — the result so far is posted.`;
+}
+export function localizedContinuationWaitingNote(kind: 'confirmation' | 'answer', locale?: UiLocale | null): string {
+  if (locale === 'fr-CA') {
+    return kind === 'confirmation'
+      ? 'Votre confirmation est requise pour continuer.'
+      : 'Votre réponse est requise pour continuer.';
+  }
+  return kind === 'confirmation'
+    ? 'Needs your confirmation to continue.'
+    : 'Needs your answer to continue.';
+}
 export const CONTINUATION_MAX_ROUNDS_DEFAULT = 3;
 export const CONTINUATION_PROMPT_PREFIX = '[HARNESS CONTINUATION';
 /**
@@ -126,21 +161,42 @@ export function continuationItemsUserClean(items: string): boolean {
 // arm, the round's finalize, the thrown-round path and the recovery paths all write the same title for a task. ──
 /** The card title of a background research run (reason 'research_handoff'). */
 export const RESEARCH_TASK_TITLE = 'Researching in depth';
+export const RESEARCH_TASK_TITLE_FR = 'Recherche approfondie';
 export const RESEARCH_RUNNING_NOTE = 'Running in the background — the findings will be posted in this chat.';
+export const RESEARCH_RUNNING_NOTE_FR = 'En cours en arrière-plan — les résultats seront publiés dans cette discussion.';
 export const RESEARCH_DONE_NOTE = 'Research finished — the findings are posted below.';
+export const RESEARCH_DONE_NOTE_FR = 'Recherche terminée — les résultats sont publiés ci-dessous.';
 export const RESEARCH_FAILED_LINE = 'The background research run failed before it could finish — send a message and I will pick it up from here.';
+export const RESEARCH_FAILED_LINE_FR = "La recherche en arrière-plan a échoué avant de pouvoir se terminer — envoyez un message et je reprendrai à partir d'ici.";
 export const BACKGROUND_RUNNING_NOTE = 'Working on the rest in the background — the result will be posted in this chat.';
+export const BACKGROUND_RUNNING_NOTE_FR = 'Traitement du reste en arrière-plan — le résultat sera publié dans cette discussion.';
 export const BACKGROUND_DONE_NOTE = 'Finished — the result is posted below.';
+export const BACKGROUND_DONE_NOTE_FR = 'Terminé — le résultat est publié ci-dessous.';
 
 export interface ContinuationCardCopy { title: string; running: string; done: string; failed: string }
 
 /** The card copy of one background task, read from its stash alone (a stash-less recovery reads as a plain continuation). Pure. */
-export function continuationCardCopy(stash: { reason?: string; round?: number; maxRounds?: number } | null | undefined): ContinuationCardCopy {
+export function continuationCardCopy(
+  stash: { reason?: string; round?: number; maxRounds?: number; locale?: UiLocale } | null | undefined,
+  locale?: UiLocale | null,
+): ContinuationCardCopy {
+  const loc = locale ?? stash?.locale ?? 'en-CA';
   if (stash?.reason === 'research_handoff') {
+    if (loc === 'fr-CA') {
+      return { title: RESEARCH_TASK_TITLE_FR, running: RESEARCH_RUNNING_NOTE_FR, done: RESEARCH_DONE_NOTE_FR, failed: RESEARCH_FAILED_LINE_FR };
+    }
     return { title: RESEARCH_TASK_TITLE, running: RESEARCH_RUNNING_NOTE, done: RESEARCH_DONE_NOTE, failed: RESEARCH_FAILED_LINE };
   }
   const round = Math.max(1, Math.floor(Number(stash?.round) || 1));
   const max = Math.max(round, Math.floor(Number(stash?.maxRounds) || round));
+  if (loc === 'fr-CA') {
+    return {
+      title: CONTINUATION_TASK_TITLE_FR,
+      running: round > 1 ? `Toujours en cours en arrière-plan (tour ${round} sur ${max}) — le résultat sera publié dans cette discussion.` : BACKGROUND_RUNNING_NOTE_FR,
+      done: BACKGROUND_DONE_NOTE_FR,
+      failed: CONTINUATION_FAILED_LINE_FR,
+    };
+  }
   return {
     title: CONTINUATION_TASK_TITLE,
     running: round > 1 ? `Still working in the background (round ${round} of ${max}) — the result will be posted in this chat.` : BACKGROUND_RUNNING_NOTE,
@@ -334,6 +390,14 @@ const HARNESS_PROMISE_MARKERS: RegExp[] = [
   /\bfinishing it in the background\b/i,
   /\bcontinuing in the background\b/i,
   /\bthe full answer will be posted here\b/i,
+  /\bje\s+continue\s+de\s+travailler\s+dessus\s+en\s+arri[èe]re-plan\b/i,
+  /\ba\s+atteint\s+sa\s+limite\s+de\s+temps\s+en\s+direct\b/i,
+  /\bcette\s+r[ée]ponse\s+a\s+atteint\s+sa\s+limite\s+de\s+temps\s+en\s+direct\b/i,
+  /\bcet\s+aper[çc]u\s+rapide\s+a\s+atteint\s+sa\s+limite\s+de\s+temps\s+en\s+direct\b/i,
+  /\bla\s+recherche\s+prend\s+un\s+peu\s+plus\s+de\s+temps\s+que\s+pr[ée]vu\b/i,
+  /\bje\s+fais\s+une\s+recherche\s+plus\s+approfondie\s+en\s+arri[èe]re-plan\b/i,
+  /\bla\s+r[ée]ponse\s+compl[èe]te\s+sera\s+publi[ée]e\s+ici\b/i,
+  /\bses\s+r[ée]sultats\s+seront\s+publi[ée]s\s+ici\b/i,
 ];
 
 export type RunningPromiseKind = 'active_execution' | 'deferred_result' | 'autonomous_proceed';
@@ -555,7 +619,7 @@ export interface ContinuationPromptInput {
   previousAnswer: string;
   plan?: CodingPlan | null;
   /** The stash the round runs under — its fields ride the marker so a lost Redis stash is recoverable from the row (review fix 4). */
-  stash?: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'reason' | 'startedAt' | 'askMessageId' | 'answerFirst'>;
+  stash?: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'reason' | 'startedAt' | 'askMessageId' | 'answerFirst' | 'locale'>;
   /** build 2026-10-08 A1: a harness note appended to the prompt (the answer-first follow-through brief). */
   extraNote?: string;
   /** 2026-11-23: the whole question of a research round (reason 'research_handoff') — up to RESEARCH_QUESTION_MAX_CHARS. */
@@ -612,7 +676,7 @@ export function continuationPrompt(input: ContinuationPromptInput): string {
   // is best-effort, and a row whose stash is lost must still drain as a
   // CONTINUATION (never as a machine wake) and settle its card.
   const stashFields = input.stash
-    ? ` task=${input.stash.taskId} of=${input.stash.ofMessageId} reason=${input.stash.reason} since=${input.stash.startedAt}${input.stash.askMessageId ? ` ask=${input.stash.askMessageId}` : ''}${input.stash.answerFirst ? ` af=${Math.max(0, Math.floor(Number(input.stash.answerFirst.resumes) || 0))}` : ''}`
+    ? ` task=${input.stash.taskId} of=${input.stash.ofMessageId} reason=${input.stash.reason} since=${input.stash.startedAt}${input.stash.askMessageId ? ` ask=${input.stash.askMessageId}` : ''}${input.stash.answerFirst ? ` af=${Math.max(0, Math.floor(Number(input.stash.answerFirst.resumes) || 0))}` : ''}${input.stash.locale === 'fr-CA' ? ' loc=fr-CA' : ''}`
     : '';
   if (input.reason === 'late_tool_result') {
     return [
@@ -666,6 +730,8 @@ export interface ParsedContinuationMarker {
   taskId?: string; ofMessageId?: string; reason?: ContinuationReason; startedAt?: string; askMessageId?: string;
   /** build 2026-10-08 A1: the answer-first resume count (` af=<n>`) — present ⇒ a supervisor follow-through round. */
   answerFirstResumes?: number;
+  /** Effective turn reply locale (`loc=fr-CA`), preserved across Redis stash loss. */
+  locale?: UiLocale;
 }
 
 /** Round marker parse — the cap holds on the marker even when the stash is lost; the stash fields (when the marker carries them) come back too. */
@@ -675,13 +741,14 @@ export function parseContinuationRound(prompt: string): ParsedContinuationMarker
   const out: ParsedContinuationMarker = { round: Number(m[1]), max: Number(m[2]) };
   const fields = m[3] || '';
   const field = (k: string): string | undefined => { const f = new RegExp(`\\b${k}=(\\S+)`).exec(fields); return f ? f[1] : undefined; };
-  const taskId = field('task'); const of = field('of'); const reason = field('reason'); const since = field('since'); const ask = field('ask'); const af = field('af');
+  const taskId = field('task'); const of = field('of'); const reason = field('reason'); const since = field('since'); const ask = field('ask'); const af = field('af'); const loc = field('loc');
   if (taskId) out.taskId = taskId;
   if (of) out.ofMessageId = of;
   if (reason && CONTINUATION_REASONS.has(reason)) out.reason = reason as ContinuationReason;
   if (since && Number.isFinite(new Date(since).getTime())) out.startedAt = since;
   if (ask) out.askMessageId = ask;
   if (af != null && /^\d+$/.test(af)) out.answerFirstResumes = Number(af);
+  if (loc === 'fr-CA' || loc === 'en-CA') out.locale = loc;
   return out;
 }
 
@@ -702,6 +769,7 @@ export function recoverContinuationFromPrompt(prompt: string, fallback: { starte
     startedAt: m.startedAt ?? fallback.startedAt.toISOString(),
     askText: safeHeadSlice(askMatch?.[1] ?? '', 600),
     ...(m.answerFirstResumes != null ? { answerFirst: { resumes: m.answerFirstResumes } } : {}),
+    ...(m.locale ? { locale: m.locale } : {}),
   };
 }
 
@@ -754,6 +822,8 @@ export interface ContinuationRun {
   startedAt: string;
   /** The original ask (≤ 600 chars) — re-threaded each round so the prompt never depends on history depth. */
   askText: string;
+  /** Effective turn reply locale ('en-CA' | 'fr-CA') for localized task-card and closing lines. */
+  locale?: UiLocale;
   /**
    * build 2026-10-08 A1 (owner-answer-first.ts): set on a SUPERVISOR follow-through — the owner turn was answered at
    * the soft deadline and this task carries the rest. `resumes` = re-queues after an owner message preempted a round
@@ -831,6 +901,8 @@ export interface ArmContinuationInput {
   taskId?: string;
   /** 2026-11-24 (research-rearm.ts): round 1's start when the task already exists — a run started again keeps its card's clock. */
   startedAt?: string;
+  /** Effective turn reply locale for round 1 (later rounds inherit prev.locale). */
+  locale?: UiLocale;
 }
 
 export interface ArmContinuationDeps {
@@ -856,6 +928,7 @@ export async function armTurnContinuation(input: ArmContinuationInput, deps: Arm
   const round = input.prev ? input.prev.round + 1 : 1;
   if (round > maxRounds) return null;
   const now = (deps.now ?? (() => new Date()))();
+  const locale = input.locale ?? input.prev?.locale;
   const stash: ContinuationRun = {
     taskId: input.prev?.taskId ?? input.taskId ?? randomUUID(),
     round,
@@ -865,6 +938,7 @@ export async function armTurnContinuation(input: ArmContinuationInput, deps: Arm
     ...(input.prev?.askMessageId ?? input.askMessageId ? { askMessageId: input.prev?.askMessageId ?? input.askMessageId } : {}),
     startedAt: input.prev?.startedAt ?? (input.startedAt && Number.isFinite(new Date(input.startedAt).getTime()) ? input.startedAt : now.toISOString()),
     askText: safeHeadSlice(input.prev?.askText ?? input.askText ?? '', 600),
+    ...(locale ? { locale } : {}),
     // The caller's answerFirst wins (a later round passes the merged done list); else the previous round's.
     ...((input.answerFirst ?? input.prev?.answerFirst) ? { answerFirst: (input.answerFirst ?? input.prev?.answerFirst)! } : {}),
   };

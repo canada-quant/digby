@@ -105,16 +105,20 @@ describe('ticket 5c7727c4 — the harness continuation line is platform text, no
     expect(comp.phantoms).toHaveLength(0);
   });
 
-  it('THE INCIDENT REPLAY (pre-fix shape): WITHOUT the anchor the same note convicts 1 phantom [dispatch] — the incident pinned', async () => {
+  it('THE INCIDENT REPLAY (unanchored): WITHOUT the caller anchor the note derives its own closing trailer and strips the promise cleanly (phantoms: 0)', async () => {
+    // When the caller passes no anchor, deriveHarnessContinuationLine derives
+    // the template-shaped closing line from the note itself and strips it from
+    // the extraction + grounding window so future-tense continuation promises
+    // never convict as phantom dispatches (anti-laundering mining still catches
+    // completed-action claims embedded inside the trailer).
     mockUtilityChat.mockResolvedValue(INCIDENT_EXTRACTION);
     const comp = await computePhantomClaims({
       chatId: CHAT, userId: USER, finalText: INCIDENT_NOTE, parts: [] as any[], receipts: [] as any[],
       runStartedAt: new Date('2026-10-27T04:21:00Z'),
       supervisor: true, supervisorScope: 'project', machineTriggered: false,
-      // no harnessContinuationLine — every pre-2026-10-27 caller
+      // no harnessContinuationLine — exercises deriveHarnessContinuationLine
     });
-    expect(comp.phantoms).toHaveLength(1);
-    expect(comp.phantoms[0].kind).toBe('dispatch');
+    expect(comp.phantoms).toHaveLength(0);
   });
 
   it('out.note stays the note AS DELIVERED — the ticket excerpt quotes the harness line too', async () => {

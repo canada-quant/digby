@@ -25,7 +25,7 @@ import { claimAutoRead, readAloudBegan, readAloudEnded, readAloudPlaying, readAl
 import OwnerInboxCard from './OwnerInboxCard';
 import ProjectStatusCard from './ProjectStatusCard';
 import { TaskCard } from './TaskCard';
-import { taskOfPart } from '@/lib/task-card';
+import { filterRedundantHandoffParts, taskOfPart } from '@/lib/task-card';
 import { groupToolActivityItems, pairToolActions, toolActivityLabel, type ToolActivityItem } from '@/lib/tool-activity-grouping';
 import { formatMessageTime } from '@/lib/format-message-time';
 import { GHOST_READ_ALOUD_TOOLTIP } from '@/lib/ghost-mode';
@@ -989,7 +989,10 @@ function MinimalActivityLine({ line }: { line: ActivityLine }) {
  * renders every part individually (raw order expansion). `hideThinking` drops
  * reasoning rows/chips entirely.
  */
-export const AssistantParts = memo(function AssistantParts({ parts, sizes, hideThinking: hideThinkingProp, disableGrouping, foldTail, quietLiveTail }: { parts: MessagePart[]; sizes?: TextSizeClasses; hideThinking?: boolean; disableGrouping?: boolean; /** Plain chats (owner 2026-09-15): fold the LIVE tool run at the parts tail too — see lib/tool-activity-grouping. */ foldTail?: boolean; /** Plain live turn (owner 2026-10-07, "a lot going on"): render NOTHING for the tool run at the parts tail — the Thinking block / status line under the parts already names the current step, and the full run shows on the settled row. */ quietLiveTail?: boolean }) {
+export const AssistantParts = memo(function AssistantParts({ parts: rawParts, sizes, hideThinking: hideThinkingProp, disableGrouping, foldTail, quietLiveTail }: { parts: MessagePart[]; sizes?: TextSizeClasses; hideThinking?: boolean; disableGrouping?: boolean; /** Plain chats (owner 2026-09-15): fold the LIVE tool run at the parts tail too — see lib/tool-activity-grouping. */ foldTail?: boolean; /** Plain live turn (owner 2026-10-07, "a lot going on"): render NOTHING for the tool run at the parts tail — the Thinking block / status line under the parts already names the current step, and the full run shows on the settled row. */ quietLiveTail?: boolean }) {
+  // When a continuation TaskCard is already present on this message, drop any bare
+  // harness handoff/time-limit stub text so the native TaskCard renders cleanly in place.
+  const parts = filterRedundantHandoffParts(rawParts);
   // Minimal view (2026-10-16, lib/view-mode.ts): answers, images, task cards and one-line activity rows only.
   const minimal = useMinimalView();
   // Thinking stays hidden by default (owner 2026-10-04, lib/reasoning-visibility.ts) — reasoning parts already in a

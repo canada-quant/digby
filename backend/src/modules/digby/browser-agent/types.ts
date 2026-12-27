@@ -277,4 +277,12 @@ export interface BrowserAgentResult {
    *  device (same contract as ComputerAgentResult.platform). */
   computerPlatform?: 'macos' | 'windows';
   steps: number;
+  /** Per-stage timing + terminal stop reason for browser-agent diagnostics. */
+  stageTiming?: {
+    connectMs: number;
+    modelMs: number;
+    actionMs: number;
+    totalSteps: number;
+    stopReason: string;
+  };
 }

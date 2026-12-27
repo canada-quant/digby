@@ -23,6 +23,16 @@ import {
   scrubUxSnippet,
   uxFrictionToEvolutionFindings,
 } from './ux-friction-sensor';
+import {
+  CHAT_BUDGET_ANSWER_CUT_LINE_FR,
+  CHAT_BUDGET_ANSWER_CUT_HELD_LINE_FR,
+  CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE_FR,
+  CHAT_BUDGET_QUICK_TAKE_CUT_LINE_FR,
+  CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE_FR,
+  WHOLE_HANDOFF_LINE_FR,
+  WHOLE_HANDOFF_STOPPED_LINE_FR,
+  localizedWholeHandoffLine,
+} from '../chat-agent/foreground-budget';
 
 const T0 = new Date('2026-12-20T12:00:00Z');
 
@@ -167,5 +177,28 @@ describe('ux-friction-sensor', () => {
     const slowFinding = summary.findings.find((f) => f.kind === 'slow_user_chat');
     expect(summary.counts.slow_user_chat).toBe(2);
     expect(slowFinding?.samples.map((s) => s.chatId).sort()).toEqual(['adult111', 'anon-gue']);
+  });
+
+  it('tracks localized fr-CA handoff and chat-budget cut lines as spillover boilerplate', () => {
+    const frLines = [
+      localizedWholeHandoffLine(['web_pipe', 'scrape_as_markdown'], 'fr-CA'),
+      localizedWholeHandoffLine([], 'fr-CA'),
+      WHOLE_HANDOFF_LINE_FR,
+      WHOLE_HANDOFF_STOPPED_LINE_FR,
+      CHAT_BUDGET_ANSWER_CUT_LINE_FR,
+      CHAT_BUDGET_QUICK_TAKE_CUT_LINE_FR,
+      CHAT_BUDGET_ANSWER_CUT_HELD_LINE_FR,
+      CHAT_BUDGET_QUICK_TAKE_CUT_HELD_LINE_FR,
+      CHAT_BUDGET_ANSWER_CUT_STOPPED_LINE_FR,
+    ];
+    const messages = frLines.flatMap((line, i) => {
+      const chatId = `fr${String(i).padStart(6, '0')}-aaaa-bbbb-cccc-111111111111`;
+      return [
+        { chatId, role: 'user' as const, content: 'Peux-tu vérifier ceci ?', createdAt: T0 },
+        { chatId, role: 'assistant' as const, content: line, createdAt: T0 },
+      ];
+    });
+    const res = classifyUxFriction({ windowHours: 24, messages, thumbsDown: [] });
+    expect(res.counts.empty_spillover_storm).toBe(frLines.length);
   });
 });

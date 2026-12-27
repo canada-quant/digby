@@ -52,6 +52,7 @@
 import { promises as fs } from 'fs';
 import logger from '../../../utils/logger';
 import prisma from '../../../config/database';
+import { peekUserIsChildCached, seedUserIsChildCache } from '../platform/user-child-flag';
 import { LOAD_SKILL_TOOL, PROPOSE_SKILL_TOOL, READ_SKILL_FILE_TOOL } from './skill-tool-names';
 import { buildSkillIndex, resolveSkillPrecedence, skillCatalog, type SkillIndexEntry } from './skill-index';
 import { discoverRepoSkills, listSkillFiles, readRepoSkillFile, readSkillMd, type RepoSkill } from './repo-skills';
@@ -247,8 +248,10 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
   let userRows: Array<{ id?: string; name: string; description: string }> = [];
   let userKnownAdult = false;
   if (opts.userId) {
+    if (peekUserIsChildCached(opts.userId) === true) return null; // Digby Kids (cached): skip user skill read
     try {
       const u = await userSkillIndexForRun(opts.userId);
+      if (u) seedUserIsChildCache(opts.userId, !!u.isChild);
       if (u?.isChild) return null; // Digby Kids: no skills of either scope, and no proposals
       userRows = u?.skills ?? [];
       userKnownAdult = !!u;

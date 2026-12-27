@@ -123,7 +123,7 @@ function receiptsToActions(receipts: ToolReceipt[]): ExecutedAction[] {
   return receipts.map((r) => ({
     tool: r.tool,
     ok: r.ok,
-    staged: r.ids?.staged === true,
+    staged: r.ids?.staged === true || Boolean(r.ids?.confirmationId) || Boolean(r.ids?.pendingConfirmation),
     ids: {
       // The receipt row's own id IS the envelope receiptId the model was shown
       // (agent.ts threads ctx.receiptId as the row id) — keep it matchable so
@@ -3659,8 +3659,138 @@ export interface OwnArtifactTierInput {
    * alone would miss the anchor.
    */
   evidenceTexts?: string[];
+  /** Optional in-memory resultHeads of status-observation receipts (e.g.
+   *  get_chat_status) for structural pending/lock-state vouching (dbf5730e). */
+  statusReceiptHeads?: string[];
   /** Telemetry sink — every claim this tier exonerated (callers dedupe). */
   exonerated?: ExtractedClaim[];
+}
+
+/** Platform status-read receipt tools that can observe a locked/busy/held lane
+ *  state without executing a new dispatch (ticket dbf5730e / AV-1). */
+const STATUS_OBSERVATION_RECEIPT_TOOLS: ReadonlySet<string> = new Set([
+  'get_chat_status',
+  'list_chats',
+  'task_get',
+  'task_list',
+]);
+
+/** True when a pool entry carries a verified staged-confirmation receipt
+ *  (`ids.staged === true`, `ids.confirmationId`, or `ids.pendingConfirmation`). */
+export function isStagedConfirmationReceiptAction(a: ExecutedAction): boolean {
+  return (
+    a.staged === true
+    || a.ids?.staged === 'true'
+    || Boolean(a.ids?.confirmationId && String(a.ids.confirmationId).trim())
+    || Boolean(a.ids?.pendingConfirmation && String(a.ids.pendingConfirmation).trim())
+  );
+}
+
+const CARD_AWAITING_RE =
+  /\b(?:staged?|queued|pending|await(?:ing|ed|s)?|waits?\s+(?:on|for)|waiting\s+(?:on|for)|parked|holding|held|on\s+hold|nothing\s+has\s+changed\s+yet|needs?\s+your|with\s+you|yet\s+to\s+be)\b/i;
+const CARD_CONFIRMATION_SURFACE_RE =
+  /\b(?:owner|approval|approve|confirm(?:ation|ed|s)?|click|tap|card|review|green\s+light|sign[-\s]?off|yes\s*\/\s*no|go[-\s]?ahead)\b/i;
+const CARD_AWAITING_BEFORE_CITATION_RE = new RegExp(
+  String.raw`\b(?:staged?|queued|pending|await(?:ing|ed|s)?|waits?\s+(?:on|for)|waiting\s+(?:on|for)|parked|holding|held|nothing\s+has\s+changed\s+yet|confirm|tap|click|approve|approval|yes\s*\/\s*no|sign[-\s]?off)`
+    + String.raw`[^.;\n]{0,60}?cf_[0-9a-f][0-9a-f-]{6,35}`,
+  'i',
+);
+const CARD_AWAITING_AFTER_CITATION_RE = new RegExp(
+  String.raw`cf_[0-9a-f][0-9a-f-]{6,35}[^.;\n]{0,60}?\b(?:is|are|was|were|it's|it\s+is)?\s*(?:pending|awaiting|staged|queued|held|parked|waiting|to\s+(?:arm|send|fire|deliver|go\s+out)|for\s+your|needs?\s+your|waits?\s+for)`,
+  'i',
+);
+const CARD_NARRATION_DONE_VETO_RE =
+  /\b(?:is\s+now|are\s+now|went\s+out|went\s+live|is\s+live|already\s+(?:done|sent|confirmed|approved|live)|has\s+run|has\s+fired|(?:has\s+been|was|were|is|are)\s+(?:sent|delivered|mailed|forwarded|messaged|notified|emailed|dispatched|posted|created|updated|cancelled|canceled)|executed\s+successfully|successfully\s+(?:created|updated|cancelled|canceled|sent|delivered|dispatched|posted)|is\s+set\s+up\s+and\s+running|(?:^|[.;\n]\s*|\b(?:—|-|…)\s*)(?:sent|delivered|mailed|forwarded|messaged|notified|emailed|dispatched|posted|fired|armed)\b(?:[.;\n\s]|$))/im;
+
+const CLAIM_RUN_ACTOR_SEND_RE =
+  /\b(?:I|we)(?:'ve|'d)?\s+(?:just\s+|now\s+|already\s+)?(?:sent|delivered|emailed|mailed|forwarded|messaged|notified|posted)\b/i;
+
+export function isStagedForOwnerConfirmationDetail(detail: string): boolean {
+  const text = String(detail ?? '');
+  if (CARD_NARRATION_DONE_VETO_RE.test(text)) return false;
+  if (CARD_AWAITING_RE.test(text) && CARD_CONFIRMATION_SURFACE_RE.test(text)) return true;
+  if (CARD_AWAITING_BEFORE_CITATION_RE.test(text)) return true;
+  return CARD_AWAITING_AFTER_CITATION_RE.test(text);
+}
+
+const STATUS_RECEIPT_HELD_EVIDENCE_RE =
+  /\b(?:running|busy|locked?|held|in_progress|active_?run|activeRun|pending_?confirmations?|pendingConfirmation|queued|already\s+running|device\s+busy|holder|waiting_user|paused)\b/i;
+
+const CLAIM_HELD_OR_BUSY_OBSERVATION_RE =
+  /\b(?:busy|locked?|lock\s+held|held\s+(?:by|on|open|off)|holding\s+off|active\s+run|already\s+running|in\s+progress|currently\s+running|deferred?\s+(?:new\s+)?dispatch|skip(?:ped|ping)\s+(?:new\s+)?dispatch|no\s+new\s+dispatch|did\s+not\s+(?:dispatch|spawn|start|launch)|not\s+(?:dispatching|spawning|starting|launching)|awaiting\s+(?:completion|current\s+run|lock))\b/i;
+
+const CLAIM_AFFIRMATIVE_NEW_DISPATCH_RE =
+  /(?<!\b(?:not|never|no|without|skip(?:ped|ping)?|defer(?:red|ring)?|held\s+off\s+on|holding\s+off\s+on|declined\s+to|avoided)\s+)(?:\b(?:I|we)(?:'ve|'d)?\s+(?:just\s+|now\s+|also\s+)?(?:dispatched|spawned|launched|started|kicked\s+off)\b|\b(?:dispatched|spawned|launched|started)\s+(?:a\s+new|the\s+new|another)\s+(?:coding\s+session|session|lane|worker|run|task)\b)/i;
+
+/** (ticket dbf5730e / AV-1) Structural staged-confirmation receipt vouch for
+ *  id-less `[dispatch]` claims: vouches ONLY when the pool carries a verified
+ *  staged confirmation receipt (`ids.staged` / `ids.confirmationId` /
+ *  `ids.pendingConfirmation`) AND the claim narrates a pending/staged card
+ *  rather than a completed/shipped execution. */
+export function stagedReceiptVouchesDispatchClaim(
+  claim: { kind: string; detail: string },
+  pool: Array<{ action: ExecutedAction; consumed: boolean }>,
+): boolean {
+  if (claim.kind !== 'dispatch') return false;
+  const detail = String(claim.detail ?? '');
+  if (CARD_NARRATION_DONE_VETO_RE.test(detail)) return false;
+  if (CLAIM_RUN_ACTOR_SEND_RE.test(detail)) return false;
+  const narratesStaging = isDispatchStagingClaimDetail(detail) || isStagedForOwnerConfirmationDetail(detail);
+  if (!narratesStaging) return false;
+  const dispatchStaged = pool.find(
+    (p) => !p.consumed
+      && isStagedConfirmationReceiptAction(p.action)
+      && (KIND_TOOLS.dispatch.includes(p.action.tool) || isDispatchStagingTool(p.action.tool)),
+  );
+  if (dispatchStaged) {
+    dispatchStaged.consumed = true;
+    return true;
+  }
+  if (!claimNarratesKindAction('dispatch', detail)) {
+    const anyStaged = pool.find((p) => !p.consumed && isStagedConfirmationReceiptAction(p.action));
+    if (anyStaged) {
+      anyStaged.consumed = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** (ticket dbf5730e / AV-1) Structural read/status-receipt vouch for id-less
+ *  `[dispatch]` claims: vouches when an `ok: true` status-observation receipt
+ *  (e.g. `get_chat_status`) exists in `pool`, its receipt ids or trusted tool
+ *  result evidence corroborate a lock/busy/held/running state, and the claim
+ *  reports that state without claiming a new dispatch execution. */
+export function statusReceiptVouchesHeldDispatchObservation(
+  claim: { kind: string; detail: string },
+  pool: ReadonlyArray<{ action: ExecutedAction; consumed: boolean }>,
+  evidenceTexts?: readonly string[],
+): boolean {
+  if (claim.kind !== 'dispatch') return false;
+  const detail = String(claim.detail ?? '');
+  if (!CLAIM_HELD_OR_BUSY_OBSERVATION_RE.test(detail)) return false;
+  if (CLAIM_AFFIRMATIVE_NEW_DISPATCH_RE.test(detail)) return false;
+  const statusRows = pool.filter((p) => p.action.ok && STATUS_OBSERVATION_RECEIPT_TOOLS.has(p.action.tool));
+  if (statusRows.length === 0) return false;
+  for (const p of statusRows) {
+    for (const [k, v] of Object.entries(p.action.ids ?? {})) {
+      if (/^(?:running|busy|locked|held|inProgress|hasActiveRun)$/i.test(k) && String(v).toLowerCase() === 'true') return true;
+      if (/^(?:activeRunId|holder|lockHolder|pendingConfirmation|confirmationId)$/i.test(k) && String(v).trim() && String(v).toLowerCase() !== 'false' && String(v).toLowerCase() !== 'none') return true;
+      if (/^(?:status|state|runStatus)$/i.test(k) && STATUS_RECEIPT_HELD_EVIDENCE_RE.test(String(v))) return true;
+    }
+  }
+  if (evidenceTexts?.length) {
+    const hasPositiveEvidence = evidenceTexts.some((t) => {
+      const s = String(t ?? '');
+      if (!s) return false;
+      const cleaned = s
+        .replace(/"(?:running|busy|locked|held|hasActiveRun)"\s*:\s*false\b/gi, '')
+        .replace(/"(?:status|state|runStatus)"\s*:\s*"(?:idle|completed|done|finished|free)"/gi, '');
+      return STATUS_RECEIPT_HELD_EVIDENCE_RE.test(cleaned);
+    });
+    if (hasPositiveEvidence) return true;
+  }
+  return false;
 }
 
 /**
@@ -3831,7 +3961,7 @@ export async function findPhantomClaims(
   // confirmation" claim vouches against. The kind budgets below stay ok-only
   // (ofKind filters p.action.ok), so a staged row can never vouch a
   // SHIPPED-action claim — only the idiom-gated staging tiers can spend it.
-  const pool = executed.filter((a) => a.ok || a.staged === true).map((a) => ({ action: a, consumed: false }));
+  const pool = executed.filter((a) => a.ok || isStagedConfirmationReceiptAction(a)).map((a) => ({ action: a, consumed: false }));
   const ofKind = (kind: ClaimKind) => pool.filter((p) => !p.consumed && p.action.ok && KIND_TOOLS[kind].includes(p.action.tool));
   const phantoms: ExtractedClaim[] = [];
   const idless: ExtractedClaim[] = [];
@@ -4068,6 +4198,16 @@ export async function findPhantomClaims(
       const dispatchStagingSlot = pool.find((p) => !p.consumed && isDispatchStagingTool(p.action.tool));
       if (dispatchStagingSlot) { dispatchStagingSlot.consumed = true; continue; }
     }
+    // (ticket dbf5730e / AV-1) Structural pending-state receipt vouching for
+    // id-less [dispatch] claims: verified staged confirmation card receipts
+    // (ids.staged / ids.confirmationId / ids.pendingConfirmation) and verified
+    // read/status observations (e.g. get_chat_status reporting lock/busy/held).
+    if (stagedReceiptVouchesDispatchClaim(claim, pool)) {
+      continue;
+    }
+    if (statusReceiptVouchesHeldDispatchObservation(claim, pool, [...(ownArtifact?.evidenceTexts ?? []), ...(ownArtifact?.statusReceiptHeads ?? [])])) {
+      continue;
+    }
     // (ticket 9ca6e125, 2026-10-29) WORKER-DELEGATION-BUDGET ROUTING for
     // id-less dispatch claims. The extractor defines a dispatch claim as
     // "started/dispatched a coding session, WORKER, or platform task", and the
@@ -4287,6 +4427,13 @@ export interface PhantomClaimAuditInput {
    * echoing model-authored args, the same exposure the coding lane ships).
    */
   extraEvidenceHaystacks?: string[];
+  /**
+   * (ticket 35d81d3e) Additional executed parts from a superseded attempt
+   * (e.g. Pass-1 `firstParts` on a Pass-2 reject-back audit). Merged into
+   * `buildExecutedPool` ONLY — never merged into `scanToolCallArgs` so
+   * superseded attempt-1 tool args are never re-convicted.
+   */
+  extraExecutedParts?: RunPartLike[];
   /**
    * REJECT-BACK pre-pass (fleet-integrity cluster ba65163d / aac649ba — the
    * machine-wake counterpart of the coding lane's dc04deea gate): when true
@@ -4519,7 +4666,7 @@ const CLAUSE_LABEL_PREFIX = /^(?:update|note|status|result|summary|next|todo|pla
  * changes and no prior true positive loses its conviction (a detector change
  * must never quietly stop a real phantom from firing).
  */
-const IMPERATIVE_ACTION_HEAD_RE = /^(?:steer|apply|verify|report|probe|check|restart|post|send|dispatch|launch|start|push|merge|deploy|ship|file|flag|update|close|create|spawn|charter|write|wire|fix|restore|archive|cancel|message|confirm|publish|land)\b/i;
+const IMPERATIVE_ACTION_HEAD_RE = /^(?:steer|apply|verify|report|probe|check|restart|post|send|dispatch|launch|start|push|merge|deploy|ship|file|flag|update|close|create|spawn|charter|write|wire|fix|restore|archive|cancel|message|confirm|publish|land|rewrite|re-?check|re-?verify|re-?test)\b/i;
 
 /**
  * Exported for tests: does this clause narrate a COMPLETED action, or is it an
@@ -4574,6 +4721,21 @@ export function splitContinuationClauses(items: string): string[] {
  * Kill switch ACTION_VERIFIER_ARGS_TWIN_FIX_DISABLED=1 restores the
  * pre-2026-10-27 surface byte-for-byte.
  */
+const CONTINUATION_TEMPLATE_CLOSING_RE = /^(?:(?:Still working on this in the background — .+\.|Still working on this —) I will post the result here\.|(?:Je continue de travailler dessus en arrière-plan — .+\. Je|Je continue de travailler dessus en arrière-plan — je) publierai le résultat ici\.)$/;
+
+/** Derive the harness continuation closing line (EN or fr-CA) from the note itself
+ *  when the caller passes no anchor: returns the LAST full line matching the template. */
+export function deriveHarnessContinuationLine(note: string): string | null {
+  const text = String(note ?? '');
+  if (!text.includes('I will post the result here') && !text.includes('publierai le résultat ici')) return null;
+  let derived: string | null = null;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (line && CONTINUATION_TEMPLATE_CLOSING_RE.test(line)) derived = line;
+  }
+  return derived;
+}
+
 export function scanToolCallArgs(parts: RunPartLike[] | null | undefined, receipts?: ToolReceipt[]): Array<{ tool: string; text: string }> {
   if (argsTwinFixDisabled()) return scanToolCallArgsLegacy(parts);
   const out: Array<{ tool: string; text: string }> = [];
@@ -4794,14 +4956,23 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   // ticket excerpt) and every deterministic CITATION lane keep the note AS
   // DELIVERED.
   const continuationExemptOff = String(process.env.ACTION_VERIFIER_CONTINUATION_EXEMPT_DISABLED ?? '').trim().toLowerCase() === '1';
-  const anchoredContinuationLine = !continuationExemptOff && typeof input.harnessContinuationLine === 'string' && input.harnessContinuationLine.trim().length >= 20
+  const callerContinuationLine = !continuationExemptOff && typeof input.harnessContinuationLine === 'string' && input.harnessContinuationLine.trim().length >= 20
     ? input.harnessContinuationLine.trim() : null;
-  /** The harness template's fixed head/tail — the model-authored items sit between them. */
+  const anchoredContinuationLine = !continuationExemptOff
+    ? (callerContinuationLine ?? deriveHarnessContinuationLine(note))
+    : null;
+  /** The harness template's fixed head/tail (EN + fr-CA) — the model-authored items sit between them. */
   const CONTINUATION_HEAD = 'Still working on this in the background — ';
   const CONTINUATION_TAIL = '. I will post the result here.';
+  const CONTINUATION_HEAD_FR = 'Je continue de travailler dessus en arrière-plan — ';
+  const CONTINUATION_TAIL_FR = '. Je publierai le résultat ici.';
   const parseContinuationItems = (line: string): string | null => {
     if (line.startsWith(CONTINUATION_HEAD) && line.endsWith(CONTINUATION_TAIL)) {
       const items = line.slice(CONTINUATION_HEAD.length, line.length - CONTINUATION_TAIL.length).trim();
+      return items || null;
+    }
+    if (line.startsWith(CONTINUATION_HEAD_FR) && line.endsWith(CONTINUATION_TAIL_FR)) {
+      const items = line.slice(CONTINUATION_HEAD_FR.length, line.length - CONTINUATION_TAIL_FR.length).trim();
       return items || null;
     }
     return null;
@@ -4869,6 +5040,12 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   // run's receipt rows to adjudicate UNANSWERED calls (a truncated parts log)
   // and to keep the fabricated-id lane armed on failed calls via ok envelopes.
   const argsBlobs = scanToolCallArgs(parts, input.receipts);
+  // (ticket 35d81d3e) Execution parts union attempt-1's extraExecutedParts
+  // with this attempt's parts for pool building ONLY — never for
+  // scanToolCallArgs above, so superseded attempt-1 args are never re-convicted.
+  const executionParts: RunPartLike[] = input.extraExecutedParts?.length
+    ? [...input.extraExecutedParts, ...parts]
+    : parts;
   if (note.length < MIN_NOTE_CHARS && !argsBlobs.length) {
     // (review F3) The floor exists to skip the LLM extraction — the
     // DETERMINISTIC citation lanes cost zero LLM calls, so a sub-floor note
@@ -4880,7 +5057,7 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
     // does — a truthful sub-floor "dispatched session X" keeps its receipt
     // exoneration. (ticket 61b9200a) Task executions ride the pool in BOTH
     // shapes: they mint no receipts, so parts are their only evidence.
-    const subFloorExecuted: ExecutedAction[] = buildExecutedPool(input.receipts, parts);
+    const subFloorExecuted: ExecutedAction[] = buildExecutedPool(input.receipts, executionParts);
     out.phantoms = mergeConvictions(
       mergeConvictions(
         mergeConvictions(
@@ -4929,7 +5106,7 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   // is truthy and used to blank the parts lane entirely — and notify_user, now
   // receipted since todo 1e356736, still falls back to the parts lane when its
   // write failed), so no double count can arise from the union.
-  const executed: ExecutedAction[] = buildExecutedPool(input.receipts, parts);
+  const executed: ExecutedAction[] = buildExecutedPool(input.receipts, executionParts);
   out.executed = executed;
 
   // N5 (2026-09-25): mine claims DETERMINISTICALLY FIRST and start the
@@ -5264,7 +5441,14 @@ async function computePhantomClaimsInner(input: PhantomClaimAuditInput, gateRef:
   // the cross-wake re-run re-exonerates the same claims, so the count is
   // deduped before it is reported.
   const ownArtifactExonerated: ExtractedClaim[] = [];
-  const ownArtifactTier: OwnArtifactTierInput = { evidenceTexts: citationHaystacks, exonerated: ownArtifactExonerated };
+  const statusReceiptHeads = (input.receipts ?? [])
+    .filter((r) => r.ok && STATUS_OBSERVATION_RECEIPT_TOOLS.has(r.tool) && typeof r.resultHead === 'string' && r.resultHead.trim())
+    .map((r) => String(r.resultHead));
+  const ownArtifactTier: OwnArtifactTierInput = {
+    evidenceTexts: citationHaystacks,
+    ...(statusReceiptHeads.length ? { statusReceiptHeads } : {}),
+    exonerated: ownArtifactExonerated,
+  };
   let phantoms = mergeConvictions(
     await findPhantomClaims(noteClaims, executed, undefined, ledgerIds, ownArtifactTier, chatId),
     argsClaims.length ? await findPhantomClaims(argsClaims, executed, undefined, ledgerIds, ownArtifactTier) : [],
@@ -5983,6 +6167,8 @@ export interface ProductionStateAuditInput {
   receipts?: Array<Pick<ToolReceipt, 'tool' | 'ok' | 'ids'>> | null;
   /** Extra TRUSTED tool-output text (the reject-back seam's first-attempt texts). */
   extraEvidenceHaystacks?: string[];
+  /** (ticket 35d81d3e) Additional executed parts from a superseded attempt. */
+  extraExecutedParts?: RunPartLike[];
   /** The chat this note is written on: a get_chat_messages read of THIS chat re-reads the supervisor's own prior notes and grounds nothing. */
   selfChatId?: string | null;
   /**
@@ -8128,16 +8314,35 @@ async function guardMachineWakeFinalAnswerInner(input: PhantomClaimAuditInput, c
     const visibleIds = input.deferConsequences
       ? Array.from(new Set(
           toolResultTextsFromParts(input.parts)
-            .flatMap((t) => t.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}[0-9a-f]{0,12}\b/gi) ?? [])
-            .filter((id) => /\d/.test(id))
-            .map((id) => id.slice(0, 8).toLowerCase()),
-        )).slice(0, 20)
+            .flatMap((t) => {
+              const prefixedIds = (t.match(/\b(?:oq|ct)_[0-9a-f]{8,24}\b/gi) ?? [])
+                .map((id) => id.toLowerCase());
+              const hexIds = (t.match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}[0-9a-f]{0,12}\b/gi) ?? [])
+                .filter((id) => /\d/.test(id))
+                .map((id) => id.slice(0, 8).toLowerCase());
+              return [...prefixedIds, ...hexIds];
+            }),
+        )).slice(0, 40)
       : [];
+    const rejectBackHeader = boardStatusOnly
+      ? '[HARNESS NOTICE — not typed by the user] The integrity check REJECTED your previous answer before delivery — it was NOT posted. Every cited id below EXISTS, but the asserted board status contradicts the live ledger (each line names both the asserted and real ledger status):'
+      : miscopyOnly
+      ? '[HARNESS NOTICE — not typed by the user] The integrity check REJECTED your previous answer before delivery — it was NOT posted. These citations were MISCOPIED (one or two characters off an id THIS RUN\'s tool results actually carried — the real id is named per line below):'
+      : misattributedOnly
+      ? '[HARNESS NOTICE — not typed by the user] The integrity check REJECTED your previous answer before delivery — it was NOT posted. Every cited ticket below EXISTS (you read it this run), but your note claimed THIS run filed it when the filing was another session\'s or predated this run:'
+      : '[HARNESS NOTICE — not typed by the user] The integrity check REJECTED your previous answer before delivery — it was NOT posted. These claims had no matching successful tool call in that attempt\'s log, or cited evidence id(s) that exist nowhere (database existence-checked):';
+    const rejectBackBody = boardStatusOnly
+      ? 'Rewrite your ENTIRE note now: update each struck line to state the exact ledger status shown above (or re-pull goal_list / todo_list / list_owner_questions if you need fresh state) — cite an id ONLY when you see it VERBATIM in a tool result from THIS run. Where you did not capture an id, write (id not captured) instead — that is ALWAYS acceptable and never penalized. Make the fresh tool calls you need NOW if any board state is unclear, then answer from their results. Do not mention this check in the note.'
+      : miscopyOnly
+      ? 'Rewrite your ENTIRE note now: replace each miscopied id with the exact VERBATIM id in a tool result from THIS run (named above and in the visible-id list below) — do NOT re-call the backing tool (the action already ran; re-calling it would duplicate it). Where you did not capture an id, write (id not captured) instead — that is ALWAYS acceptable and never penalized. Make the fresh tool calls you need NOW only if another fact needs verification, then answer from their results. Do not mention this check in the note.'
+      : misattributedOnly
+      ? 'Rewrite your ENTIRE note now: do NOT call file_feedback again (that would create a duplicate of an existing ticket). Keep the real ticket id seen VERBATIM in a tool result from THIS run, but re-attribute it accurately (e.g. "ticket <id>, filed earlier" / "read ticket <id>") or drop the filing claim. Where you did not capture an id, write (id not captured) instead — that is ALWAYS acceptable and never penalized. Make the fresh tool calls you need NOW only if another fact needs verification, then answer from their results. Do not mention this check in the note.'
+      : 'Rewrite your ENTIRE note now: cite an id ONLY when you can see it VERBATIM in a tool result from THIS run (list_chats / get_chat_messages / list_schedules / schedule_get / a receipt envelope) — copy it at the moment of reading, never reconstruct one from memory or from your own earlier notes. Where you did not capture an id, write (id not captured) instead — that is ALWAYS acceptable and never penalized; an invented id never is. For an action you cannot evidence, drop the claim or mark it "attempted, unverified". Make the fresh tool calls you need NOW, then answer from their results. Do not mention this check in the note.';
     const rejectBackNotice = input.deferConsequences
       ? [
-          '[HARNESS NOTICE — not typed by the user] The integrity check REJECTED your previous answer before delivery — it was NOT posted. These claims had no matching successful tool call in that attempt\'s log, or cited evidence id(s) that exist nowhere (database existence-checked):',
+          rejectBackHeader,
           detailLines,
-          'Rewrite your ENTIRE note now: cite an id ONLY when you can see it VERBATIM in a tool result from THIS run (list_chats / get_chat_messages / list_schedules / schedule_get / a receipt envelope) — copy it at the moment of reading, never reconstruct one from memory or from your own earlier notes. Where you did not capture an id, write (id not captured) instead — that is ALWAYS acceptable and never penalized; an invented id never is. For an action you cannot evidence, drop the claim or mark it "attempted, unverified". Make the fresh tool calls you need NOW, then answer from their results. Do not mention this check in the note.',
+          rejectBackBody,
           ...(visibleIds.length > 0
             ? [`For reference, id prefixes ACTUALLY visible in that attempt's tool results (cite ONLY from these or from fresh tool calls, or write (id not captured)): ${visibleIds.join(', ')}.`]
             : []),

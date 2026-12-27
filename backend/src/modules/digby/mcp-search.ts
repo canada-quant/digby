@@ -324,7 +324,7 @@ export const WEB_HEDGE_DEFAULT_MS = 12_000;
  * one tool. WEB_HEDGE_MS still overrides BOTH triggers; WEB_HEDGE_DISABLED=1
  * still disables the hedge entirely.
  */
-export const WEB_HEDGE_SCRAPE_DEFAULT_MS = 6_000;
+export const WEB_HEDGE_SCRAPE_DEFAULT_MS = 3_500;
 export function webHedgeMs(toolName: string): number {
   if (!HEDGED_TOOLS.has(toolName)) return 0;
   const v = String(process.env.WEB_HEDGE_DISABLED ?? '').trim().toLowerCase();
@@ -849,7 +849,7 @@ export async function callMcpTool(toolName: string, args: Record<string, any>, t
       pdfFetchFailed = true;
       // not actually a PDF, or fetch/extraction failed — try the normal scrape
     }
-    const result = await routeMcpTool(toolName, args, timeoutMsOverride);
+    const result = await routeMcpTool(toolName, args, timeoutMsOverride, opts);
     // PDF detected from the response body (no .pdf extension) — re-fetch the
     // real bytes and extract; the utf8-mangled scrape body is unrecoverable.
     if (typeof result === 'string' && looksLikePdfBody(result)) {
@@ -979,6 +979,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
   // skip the gateway for that: the same BrightData backend would return empty
   // too, burning ~30s per attempt and flooding warns (issue #85).
   if (DIRECT_FAILOVER_TOOLS.has(toolName) && directBrightDataAvailable()) {
+    if (opts?.signal?.aborted) return null;
     const t0 = Date.now();
     // PE-06: the miss class the direct tier reports for a null answer (telemetry only).
     let directMiss: DirectMissInfo | undefined;
@@ -1027,6 +1028,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       ? Math.max(webHedgeWallMs(toolName), 45_000)
       : webHedgeWallMs(toolName);
     const finish = async (direct: DirectOutcome, hedged: boolean): Promise<any> => {
+      if (opts?.signal?.aborted) return null;
       const directMs = Date.now() - t0;
       if (direct.kind === 'ok') {
         recordWebFetchPath(toolName, { winner: 'direct', hedged, directOutcome: 'ok', directMs, ...planMeta }, directMs);
@@ -1191,6 +1193,7 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
 
 /** The MCP-gateway tier: health probe, per-tool circuit breaker, bounded retries. null when unavailable or exhausted. */
 async function gatewayTier(toolName: string, args: Record<string, any>, timeoutMsOverride?: number, opts?: SerpCallOpts): Promise<any> {
+  if (opts?.signal?.aborted) return null;
   if (!MCP_DIGBY_TOKEN || !MCP_DIGBY_URL) {
     // Once per process (the direct tier's own idiom, brightdata-direct.ts
     // directBrightDataAvailable): an unconfigured self-host used to warn on

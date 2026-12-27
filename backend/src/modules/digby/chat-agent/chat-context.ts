@@ -1012,9 +1012,25 @@ interface ProjectRetrievalScope {
  * parts did (the RAG section's catch handles it); the early start swallows.
  */
 async function resolveProjectRetrievalScope(projectId: string, userId: string | null): Promise<ProjectRetrievalScope> {
-  const ragScopeIds = await getRagScopeFolderIds(projectId);
-  const { crossProjectMemory } = await getProjectSettings(projectId);
-  const blendUserId = crossProjectMemory && userId && (await ownsAllProjects(userId, [projectId])) ? userId : undefined;
+  const ownsPromise: Promise<{ ok: true; value: boolean } | { ok: false; err: unknown }> = userId
+    ? Promise.resolve()
+        .then(() => ownsAllProjects(userId, [projectId]))
+        .then(
+          (value) => ({ ok: true as const, value: Boolean(value) }),
+          (err) => ({ ok: false as const, err }),
+        )
+    : Promise.resolve({ ok: true as const, value: false });
+  const [ragScopeIds, settings, ownsRes] = await Promise.all([
+    getRagScopeFolderIds(projectId),
+    (async () => {
+      const { crossProjectMemory } = await getProjectSettings(projectId);
+      return { crossProjectMemory };
+    })(),
+    ownsPromise,
+  ]);
+  const { crossProjectMemory } = settings;
+  if (crossProjectMemory && userId && !ownsRes.ok) throw ownsRes.err;
+  const blendUserId = crossProjectMemory && userId && ownsRes.ok && ownsRes.value ? userId : undefined;
   return { ragScopeIds, crossProjectMemory: !!crossProjectMemory, blendUserId };
 }
 
@@ -1154,11 +1170,11 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       let projectRepoUrl: string | null = (chatRec?.project as any)?.repoUrl || null;
       // Unified Session: a chat in a subfolder of a repo-backed folder inherits
       // its nearest workspace ancestor's repoUrl so [LINKED REPOSITORIES] is
-      // always available across nested folders.
-      if (projectId && !projectRepoUrl && foldersInheritanceOn() && typeof getNearestWorkspaceFolder === 'function') {
-        const wsAncestor = await getNearestWorkspaceFolder(projectId).catch(() => null);
-        if (wsAncestor?.repoUrl) projectRepoUrl = wsAncestor.repoUrl;
-      }
+      // always available across nested folders. Run concurrently with the
+      // shared-project check and folder-prompt lookup below (ticket 86e91b5e).
+      const needsWsAncestor = Boolean(
+        projectId && !projectRepoUrl && foldersInheritanceOn() && typeof getNearestWorkspaceFolder === 'function',
+      );
       projectSystemPrompt = chatRec?.project?.systemPrompt || null;
       chatSystemPrompt = (chatRec?.systemPrompt || '').trim() || null;
       chatFollowUpsEnabled = (chatRec as any)?.followUpsEnabled ?? null;
@@ -1166,12 +1182,14 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       chatRowRead = !!chatRec;
       const embedsChain = supervisorPromptEmbedsProjectChain(args.isSupervisorChat, chatSystemPrompt);
       const needsFolderPrompt = !embedsChain && !!projectId && foldersInheritanceOn();
-      const [sharedRes, effectiveFolderPrompt] = await Promise.all([
+      const [sharedRes, effectiveFolderPrompt, wsAncestor] = await Promise.all([
         needsSharedCheck
           ? isSharedOrPublicProjectLocal(projectId!, { isPublic: chatRec?.project?.isPublic }).catch(() => true)
           : Promise.resolve(false),
         needsFolderPrompt ? getEffectiveSystemPrompt(projectId!) : Promise.resolve(undefined),
+        needsWsAncestor ? getNearestWorkspaceFolder(projectId!).catch(() => null) : Promise.resolve(null),
       ]);
+      if (wsAncestor?.repoUrl) projectRepoUrl = wsAncestor.repoUrl;
       if (sharedRes) multiMemberProjectIsolated = true;
       if (embedsChain) {
         projectSystemPrompt = null;

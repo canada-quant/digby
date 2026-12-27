@@ -26,7 +26,14 @@
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { buildTaskEvent, emitTaskEvent, persistTaskCard, type TaskStatus } from './task-events';
-import { CONTINUATION_FAILED_LINE, CONTINUATION_TASK_TITLE, type ContinuationRun } from './turn-continuation';
+import {
+  CONTINUATION_TASK_TITLE_FR,
+  RESEARCH_TASK_TITLE_FR,
+  continuationCardCopy,
+  localizedContinuationFailedLine,
+  type ContinuationRun,
+} from './turn-continuation';
+import type { UiLocale } from '../ui-locale';
 
 const SOURCE = 'continuation-recovery';
 
@@ -74,14 +81,14 @@ export async function continuationSupersededByUser(chatId: string, since: Date |
 /** Flip the task card on the original row to a terminal status (persist + live emit). Never throws. */
 export async function settleContinuationCard(
   chatId: string,
-  stash: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'startedAt'>,
+  stash: Pick<ContinuationRun, 'taskId' | 'ofMessageId' | 'startedAt'> & { reason?: string; locale?: UiLocale },
   status: Exclude<TaskStatus, 'running'>,
   note: string,
   extra: { resultMessageId?: string } = {},
 ): Promise<void> {
   try {
     const payload = buildTaskEvent({
-      taskId: stash.taskId, chatId, kind: 'continuation', status, title: CONTINUATION_TASK_TITLE, startedAt: stash.startedAt, note,
+      taskId: stash.taskId, chatId, kind: 'continuation', status, title: continuationCardCopy(stash, stash.locale).title, startedAt: stash.startedAt, note,
       ...(extra.resultMessageId ? { resultMessageId: extra.resultMessageId } : {}),
     });
     await persistTaskCard(chatId, payload, { messageId: stash.ofMessageId });
@@ -118,9 +125,18 @@ export async function settleLostContinuation(chatId: string): Promise<string | n
     const task = (row?.metadata as { task?: { taskId?: unknown; kind?: unknown } } | null)?.task;
     if (!row || !task || task.kind !== 'continuation' || typeof task.taskId !== 'string') return null;
     // Keep the card's own startedAt (the part carries the full payload; the metadata copy is compact).
-    const part = Array.isArray(row.parts) ? (row.parts as Array<{ type?: unknown; task?: { taskId?: unknown; startedAt?: unknown } }>).find((p) => p?.type === 'task' && p.task?.taskId === task.taskId) : undefined;
+    const part = Array.isArray(row.parts) ? (row.parts as Array<{ type?: unknown; task?: { taskId?: unknown; startedAt?: unknown; title?: unknown } }>).find((p) => p?.type === 'task' && p.task?.taskId === task.taskId) : undefined;
     const startedAt = typeof part?.task?.startedAt === 'string' ? part.task.startedAt : new Date().toISOString();
-    await settleContinuationCard(chatId, { taskId: task.taskId, ofMessageId: row.id, startedAt }, 'failed', CONTINUATION_FAILED_LINE);
+    const inferredLocale: UiLocale | undefined =
+      part?.task?.title === CONTINUATION_TASK_TITLE_FR || part?.task?.title === RESEARCH_TASK_TITLE_FR
+        ? 'fr-CA'
+        : undefined;
+    await settleContinuationCard(
+      chatId,
+      { taskId: task.taskId, ofMessageId: row.id, startedAt, ...(inferredLocale ? { locale: inferredLocale } : {}) },
+      'failed',
+      localizedContinuationFailedLine(inferredLocale),
+    );
     return task.taskId;
   } catch (err: any) {
     logger.warn(`${SOURCE}: lost-stash settle failed for ${chatId.slice(0, 8)} (non-fatal): ${err?.message ?? err}`, { source: SOURCE });

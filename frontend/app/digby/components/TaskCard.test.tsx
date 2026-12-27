@@ -11,7 +11,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { TaskCard, TaskCardActionsContext, TaskResultSection } from './TaskCard';
 import { AssistantParts } from './code-transcript';
-import { OPEN_RESULT_LABEL, OPEN_SESSION_LABEL, REPLY_BELOW_LABEL, type TaskEventPayload } from '@/lib/task-card';
+import {
+  OPEN_RESULT_LABEL, OPEN_SESSION_LABEL, REPLY_BELOW_LABEL,
+  filterRedundantHandoffParts, isHandoffBoilerplateOnly, type TaskEventPayload,
+} from '@/lib/task-card';
 import type { MessagePart } from '@/lib/api/coding';
 
 function payload(over: Partial<TaskEventPayload> = {}): TaskEventPayload {
@@ -130,5 +133,22 @@ describe('TaskResultSection — the sub-session Result block', () => {
   it('a failed run says so and a run with nothing handed back says so', () => {
     expect(renderToStaticMarkup(createElement(TaskResultSection, { task: payload({ status: 'failed' }) }))).toContain('The run did not finish');
     expect(renderToStaticMarkup(createElement(TaskResultSection, { task: payload({ status: 'done' }) }))).toContain('No files handed back');
+  });
+
+  it('suppresses bare fr-CA handoff/time-limit boilerplate prose when a continuation TaskCard is present', () => {
+    const frWholeStub = "La recherche prend un peu plus de temps que prévu, je la termine donc en arrière-plan et la réponse complète sera publiée ici dès qu'elle sera prête. Vous pouvez continuer à discuter entre-temps.";
+    const frCutStub = 'Cette réponse a atteint sa limite de temps en direct, je termine donc le reste en arrière-plan et je publierai la réponse complète ici. Vous pouvez continuer à discuter entre-temps.';
+    const frQuickStub = 'Cet aperçu rapide a atteint sa limite de temps en direct, la recherche complète se poursuit donc en arrière-plan et ses résultats seront publiés ici. Vous pouvez continuer à discuter entre-temps.';
+    const frPartial = `Voici les premiers résultats.\n\n${frCutStub}`;
+
+    expect(isHandoffBoilerplateOnly(frWholeStub)).toBe(true);
+    expect(isHandoffBoilerplateOnly(frCutStub)).toBe(true);
+    expect(isHandoffBoilerplateOnly(frQuickStub)).toBe(true);
+    expect(isHandoffBoilerplateOnly(frPartial)).toBe(false);
+
+    const taskPart = { type: 'task', task: payload({ kind: 'continuation', status: 'running', title: 'Finalisation de votre tâche' }) };
+    expect(filterRedundantHandoffParts([{ type: 'text', text: frWholeStub }, taskPart])).toEqual([taskPart]);
+    expect(filterRedundantHandoffParts([{ type: 'text', text: frCutStub }, taskPart])).toEqual([taskPart]);
+    expect(filterRedundantHandoffParts([{ type: 'text', text: frPartial }, taskPart])).toEqual([{ type: 'text', text: frPartial }, taskPart]);
   });
 });

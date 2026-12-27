@@ -84,6 +84,42 @@ export function seatContentFilterLatchMs(): number {
 
 const latches = new Map<string, SeatContentFilterLatch>();
 
+/** Short-TTL (15 s) negative-miss cache for `seatContentFilterLatchConsult`
+ *  (ticket 86e91b5e): unlatched chats skip repeat Postgres `storeGet` reads
+ *  across consecutive turns within 15 s. Bounded LRU (max 4,096 entries),
+ *  invalidated immediately on latch/clear, and bypassed under `JEST_WORKER_ID`
+ *  unless explicitly opted in via test seam. */
+export const SEAT_CONTENT_FILTER_NEGATIVE_CACHE_TTL_MS = 15_000;
+const NEGATIVE_MISS_MAX_ENTRIES = 4_096;
+const negativeMisses = new Map<string, number>();
+let enableNegativeCacheInJest = false;
+
+function negativeCacheEnabled(): boolean {
+  return enableNegativeCacheInJest || !process.env.JEST_WORKER_ID;
+}
+
+function recordNegativeMiss(key: string, now: number): void {
+  if (!negativeCacheEnabled()) return;
+  if (negativeMisses.has(key)) {
+    negativeMisses.delete(key);
+  } else if (negativeMisses.size >= NEGATIVE_MISS_MAX_ENTRIES) {
+    const oldest = negativeMisses.keys().next().value;
+    if (oldest !== undefined) negativeMisses.delete(oldest);
+  }
+  negativeMisses.set(key, now + SEAT_CONTENT_FILTER_NEGATIVE_CACHE_TTL_MS);
+}
+
+function hasFreshNegativeMiss(key: string, now: number): boolean {
+  if (!negativeCacheEnabled()) return false;
+  const exp = negativeMisses.get(key);
+  if (exp === undefined) return false;
+  if (exp <= now) {
+    negativeMisses.delete(key);
+    return false;
+  }
+  return true;
+}
+
 // ── Cross-process state (ticket 46e12ad6, mirroring seat-breaker.ts) ────────
 const STORE_NS = ['instance', 'seat-content-filter'];
 /** Rows self-clean after a day — a latch window is minutes; the TTL is the
@@ -152,6 +188,7 @@ export function latchSeatContentFilter(
     strikes: prev && prev.until > now ? prev.strikes + 1 : 1,
   };
   latches.set(key, entry);
+  negativeMisses.delete(key);
   // Cross-process (46e12ad6): mirror the row for the other boxes' consults.
   // Fire-and-forget, fail-open — the local Map already stands for THIS
   // process; a store error costs at most one re-discovery refusal elsewhere.
@@ -220,16 +257,21 @@ export async function seatContentFilterLatchConsult(
   if (key.endsWith('::')) return null; // empty role/chat/spec never latched
   const local = seatContentFilterLatch(role, chatId, spec, now);
   if (local) return local;
+  if (hasFreshNegativeMiss(key, now)) return null;
   try {
     // Lazy: the store module resolves only on an actual cross-process miss —
     // importing this leaf never pulls the DB env chain.
     const { storeGet } = await import('../memory/context-store');
     const e = normalizeLatchEntry(await storeGet(STORE_NS, key));
-    if (!e || e.until <= now) return null;
+    if (!e || e.until <= now) {
+      recordNegativeMiss(key, now);
+      return null;
+    }
+    negativeMisses.delete(key);
     latches.set(key, e); // rehydrate the process-local cache
     return e;
   } catch {
-    return null; // fail-open: the process-local answer already stood
+    return null; // fail-open: the process-local answer already stood (never negative-cached)
   }
 }
 
@@ -248,6 +290,7 @@ export function listSeatContentFilterLatches(now: number = Date.now()): SeatCont
 export function clearSeatContentFilterLatch(role: string | undefined | null, chatId: string | undefined | null, spec: string | undefined | null): void {
   const key = latchKey(role, chatId, spec);
   latches.delete(key);
+  negativeMisses.delete(key);
   if (key.endsWith('::')) return;
   void (async () => {
     try {
@@ -257,7 +300,14 @@ export function clearSeatContentFilterLatch(role: string | undefined | null, cha
   })();
 }
 
-/** Test seam. */
+/** Test seams. */
 export function __resetSeatContentFilterLatchesForTests(): void {
   latches.clear();
+  negativeMisses.clear();
+  enableNegativeCacheInJest = false;
+}
+
+export function __setSeatContentFilterNegativeCacheInTests(enabled: boolean): void {
+  enableNegativeCacheInJest = enabled;
+  if (!enabled) negativeMisses.clear();
 }

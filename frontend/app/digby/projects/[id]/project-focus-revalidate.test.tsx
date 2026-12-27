@@ -34,10 +34,10 @@ describe('Project page focus revalidation (owner 2026-10-27, finding C)', () => 
     expect(effect).not.toContain('setEditDescription');
   });
 
-  it('refreshes the open Sessions tab roster on focus with a stale-response generation guard (finding 6)', () => {
+  it('refreshes the open Chats tab unified roster on focus with a stale-response generation guard (finding 6)', () => {
     const i = SRC.indexOf("'focus', onFocus");
     const effect = SRC.slice(Math.max(0, SRC.lastIndexOf('useEffect(() => {', i)), SRC.indexOf('}, [', i) + 700);
-    expect(effect).toContain("if (activeTab === 'sessions') {");
+    expect(effect).toContain("if (activeTab === 'chats') {");
     expect(effect).toContain('projectsApi.sessions(projectId, { archived: sessionsArchived })');
     // A stale roster answer can never overwrite a newer one.
     expect(effect).toContain('let gen = 0;');

@@ -56,12 +56,13 @@ import type { MemItem } from '../memory/unified-memory.service';
 
 // Deterministic relevance gate — decides which stored facts are actually
 // injected into a given query's context (see memory-relevance.ts).
-import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isTextRelevantToMessage } from '../memory-relevance';
+import { filterFactsByRelevance, filterPreferenceClausesByRelevance, isMemoryRecallQuery, isTextRelevantToMessage } from '../memory-relevance';
 import { detectTopicShift } from '../chat-agent/adaptive-context';
 
 // Semantic memory layer (2026-07-10) + 2026 regex-free neural turn-context gate:
 // single-prefill Decision Gate + batched cross-encoder verification (keyword fallback only when offline/keyless).
-import { selectRelevantFacts, syncUserFactRows, FactSelection } from '../memory/user-facts.service';
+import { buildUserFactsEmbedQueryText, selectRelevantFacts, syncUserFactRows, FactSelection } from '../memory/user-facts.service';
+import { embedQueryCoalesced, embeddingsBackendConfigured } from '../rag.service';
 import {
   buildPriorExchangeSnippet,
   classifyTurnMemorySignals,
@@ -1767,17 +1768,82 @@ async function loadProjectStateNode(state: GetContextState) {
   return { projectContextState: projectState };
 }
 
+/** Bounded ceiling for optional neural/semantic enrichment on interactive turns
+ *  (ticket 86e91b5e): matches `INTERACTIVE_RECALL_CEILING_MS` in chat-context so
+ *  slow DashScope embeddings/rerank or decision-gate calls never stall interactive
+ *  TTFT or trigger a 5 s `getEnrichedContext` abort that drops loaded history.
+ *  Machine wakes (`state.deepHistory`) keep their full budget. */
+const INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS = 1_800;
+
+async function raceWithBoundedCeiling<T>(p: Promise<T>, budgetMs: number, fallback: T): Promise<{ value: T; timedOut: boolean }> {
+  if (budgetMs <= 0) return { value: fallback, timedOut: true };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p.then((value) => ({ value, timedOut: false })),
+      new Promise<{ value: T; timedOut: boolean }>((resolve) => {
+        timer = setTimeout(() => resolve({ value: fallback, timedOut: true }), budgetMs);
+        (timer as { unref?: () => void })?.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 // Node: format everything into context blocks for model queries.
 // Also scrubs conversation history against rejected keywords so the synthesizer
 // doesn't see banned topics in prior assistant responses and reference them again.
 async function buildContextBlocksNode(state: GetContextState) {
+  const interactive = !state.deepHistory;
+  const semanticT0 = Date.now();
+  const remainingInteractiveMs = () => Math.max(0, INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS - (Date.now() - semanticT0));
+
   // 2026 Regex-Free Neural Turn Classifier (single-prefill Decision Gate ~60–150 ms,
   // cross-encoder fallback for topic shift, deterministic fallback only when offline/keyless).
   const hasHistory = !state.deepHistory && (state.conversationHistory?.length ?? 0) > 0;
   const priorExchange = hasHistory ? buildPriorExchangeSnippet(state.conversationHistory) : '';
-  const neuralSignals = state.userId && !state.deepHistory
-    ? await classifyTurnMemorySignals({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
+
+  // Ticket 86e91b5e: speculatively prefetch the query embedding CONCURRENTLY with
+  // `classifyTurnMemorySignals` when semantic fact recall is eligible, reusing
+  // the in-flight promise when `!topicShifted` (or when `userMessage` is
+  // self-contained), saving an entire DashScope HTTP RTT (~300–800 ms).
+  const speculativeRecentUserMessages = (state.conversationHistory || [])
+    .filter((m) => m.role === 'user')
+    .slice(-2)
+    .map((m) => m.content);
+  const embedQueryBuilder = typeof buildUserFactsEmbedQueryText === 'function' ? buildUserFactsEmbedQueryText : null;
+  const speculativeEmbedText = embedQueryBuilder ? embedQueryBuilder(state.userMessage, speculativeRecentUserMessages) : '';
+  const canSpeculateEmbed = Boolean(
+    state.userId
+    && !state.deepHistory
+    && speculativeEmbedText
+    && Object.keys(state.userFacts || {}).length > 0
+    && !isMemoryRecallQuery(state.userMessage)
+    && typeof embedQueryCoalesced === 'function',
+  );
+  const speculativeEmbedPromise: Promise<number[] | null> | null = canSpeculateEmbed
+    ? (async () => {
+        try {
+          if (typeof embeddingsBackendConfigured === 'function' && !(await embeddingsBackendConfigured())) return null;
+          return await embedQueryCoalesced(speculativeEmbedText, 'dashscope', {
+            bucket: 'query',
+            ghostMode: state.ghostMode === true,
+          });
+        } catch {
+          return null;
+        }
+      })()
     : null;
+  if (speculativeEmbedPromise) speculativeEmbedPromise.catch(() => undefined);
+
+  const classifyPromise = state.userId && !state.deepHistory
+    ? classifyTurnMemorySignals({ currentMessage: state.userMessage, priorExchange }).catch(() => null)
+    : Promise.resolve(null);
+  const neuralRes = interactive
+    ? await raceWithBoundedCeiling(classifyPromise, remainingInteractiveMs(), null)
+    : { value: await classifyPromise, timedOut: false };
+  const neuralSignals = neuralRes.value;
 
   // Topic-Shift Boundary Isolation: neural verdict first; deterministic fallback only when offline/keyless.
   const topicShifted = !hasHistory
@@ -1827,27 +1893,56 @@ async function buildContextBlocksNode(state: GetContextState) {
     }
   }
 
-  // Run semantic fact + batched contextState cross-encoder gating IN PARALLEL with episodic recall.
-  const [factSelection, episodicBlock] = await Promise.all([
+  const deterministicFallback = (): [FactSelection, string] => [
+    {
+      ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
+      semantic: false,
+    },
+    '',
+  ];
+
+  // Run semantic fact + batched contextState cross-encoder gating IN PARALLEL with episodic recall,
+  // bounded on interactive turns so slow embeddings/rerank fall back cleanly to the deterministic
+  // keyword selector while preserving full conversation history and memory isolation.
+  const precomputedEmbedding = speculativeEmbedPromise && embedQueryBuilder && (!topicShifted || embedQueryBuilder(state.userMessage, recentUserMessages) === speculativeEmbedText)
+    ? { text: speculativeEmbedText, promise: speculativeEmbedPromise }
+    : null;
+  const semanticRecallPromise: Promise<[FactSelection, string]> = Promise.all([
     state.userId
       ? selectRelevantFacts(state.userId, state.userFacts, state.userMessage, recentUserMessages, {
           neuralSignals,
           extraContextItems,
           ghostMode: state.ghostMode === true,
-        })
-      : Promise.resolve<FactSelection>({
-          ...filterFactsByRelevance(state.userFacts, state.userMessage, recentUserMessages),
-          semantic: false,
-        }),
+          ...(precomputedEmbedding ? { precomputedEmbedding } : {}),
+        }).catch(() => deterministicFallback()[0])
+      : Promise.resolve<FactSelection>(deterministicFallback()[0]),
     state.userId
       ? buildEpisodicBlock(state.userId, state.userMessage, state.chatId, {
           ...(typeof neuralSignals?.referencesPastChat === 'boolean'
             ? { neuralReferencesPast: neuralSignals.referencesPastChat }
             : {}),
           ghostMode: state.ghostMode === true,
-        })
+        }).catch(() => '')
       : Promise.resolve(''),
   ]);
+
+  let factSelection: FactSelection;
+  let episodicBlock: string;
+  if (interactive) {
+    const budgetLeft = remainingInteractiveMs();
+    if (budgetLeft <= 0) {
+      [factSelection, episodicBlock] = deterministicFallback();
+      logger.debug(`Memory: interactive semantic enrichment hit ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling during classification — deterministic keyword fallback used`);
+    } else {
+      const recallRes = await raceWithBoundedCeiling(semanticRecallPromise, budgetLeft, deterministicFallback());
+      [factSelection, episodicBlock] = recallRes.value;
+      if (recallRes.timedOut) {
+        logger.debug(`Memory: interactive semantic enrichment exceeded ${INTERACTIVE_SEMANTIC_ENRICHMENT_CEILING_MS}ms ceiling — deterministic keyword fallback used (history preserved)`);
+      }
+    }
+  } else {
+    [factSelection, episodicBlock] = await semanticRecallPromise;
+  }
 
   let userMemoryBlock = formatUserMemoryBlock(
     factSelection,

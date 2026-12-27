@@ -349,11 +349,11 @@ describe('webHedgeMs — scrape trigger (ticket c58d3cdd)', () => {
   });
   const load = () => require('./mcp-search') as typeof import('./mcp-search');
 
-  it('scrape hedges at 6 s, search keeps 12 s, scrape_batch never hedges', () => {
+  it('scrape hedges at 3.5 s, search keeps 12 s, scrape_batch never hedges', () => {
     const { webHedgeMs, WEB_HEDGE_SCRAPE_DEFAULT_MS, WEB_HEDGE_DEFAULT_MS } = load();
-    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(6_000);
+    expect(WEB_HEDGE_SCRAPE_DEFAULT_MS).toBe(3_500);
     expect(WEB_HEDGE_DEFAULT_MS).toBe(12_000);
-    expect(webHedgeMs('scrape_as_markdown')).toBe(6_000);
+    expect(webHedgeMs('scrape_as_markdown')).toBe(3_500);
     expect(webHedgeMs('search_engine')).toBe(12_000);
     expect(webHedgeMs('scrape_batch')).toBe(0);
   });

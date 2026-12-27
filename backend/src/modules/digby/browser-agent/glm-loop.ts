@@ -219,7 +219,8 @@ function buildSystemPrompt(driverKind: 'cloud' | 'local' | 'hosted', readOnlyCei
       'Only call ask_user if you truly cannot continue without the user (e.g. a login or 2FA only they can do). ' +
       'If a page presents a CAPTCHA / human-verification challenge, do NOT retry it and never attempt to ' +
       'bypass or solve it — call done with a short report that the page is CAPTCHA-blocked, including ' +
-      'anything you gathered before the challenge.'
+      'anything you gathered before the challenge. ' +
+      'On tool-calling turns, emit only the tool call(s) with no verbose assistant prose narration.'
     );
   }
   if (driverKind === 'local') {
@@ -253,7 +254,8 @@ function buildSystemPrompt(driverKind: 'cloud' | 'local' | 'hosted', readOnlyCei
       'Only call ask_user if you truly cannot continue without the user (e.g. a login or 2FA only they can do). ' +
       'If a page presents a CAPTCHA / human-verification challenge, do NOT retry it and never attempt to ' +
       'bypass or solve it — call done with a short report that the page is CAPTCHA-blocked, including ' +
-      'anything you gathered before the challenge.'
+      'anything you gathered before the challenge. ' +
+      'On tool-calling turns, emit only the tool call(s) with no verbose assistant prose narration.'
     );
   }
   let prompt =
@@ -272,7 +274,8 @@ function buildSystemPrompt(driverKind: 'cloud' | 'local' | 'hosted', readOnlyCei
     'values). Only call ask_user if you genuinely cannot proceed. ' +
     'If a page presents a CAPTCHA / human-verification challenge, do NOT retry it and never attempt to ' +
     'bypass or solve it — call done with a short report that the page is CAPTCHA-blocked, including ' +
-    'anything you gathered before the challenge.';
+    'anything you gathered before the challenge. ' +
+    'On tool-calling turns, emit only the tool call(s) with no verbose assistant prose narration.';
 
   // Eager read-only ceiling (feedback c3c06260): 'disabled-by-config' is knowable
   // BEFORE the first step (CDP is never attempted). The caller passes
@@ -382,12 +385,45 @@ function observationForModel(obs: BrowserObservation): string {
 export function isDegenerate(text: string): boolean {
   const t = (text || '').trim();
   if (t.length < 400) return false;
-  const sentences = t.split(/(?<=[.!?])\s+|\n+/).map(s => s.trim().toLowerCase()).filter(s => s.length > 8);
+  // Ticket 167ae985: structured markdown formatting (table dividers, repeated
+  // table headers like "| Field | Value |", short checklist/field rows like
+  // "Status: Not available") naturally repeat across multi-item reports and
+  // must not false-trip the prose repetition guard unless they collapse the
+  // whole output into a repetitive wall.
+  const isMarkdownDivider = (s: string) =>
+    /^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(s) || /^[-=*_]{3,}$/.test(s);
+  const isStructuredShortRow = (s: string) => {
+    if (s.length > 64 || /[.!?]/.test(s)) return false;
+    if (/^\|.+\|$/.test(s)) return true;
+    if (/^(?:[-*•]\s+(?:\[[ xX]\]\s+)?)?[a-z0-9 _/()#-]{1,32}:\s*[^:\n]{1,40}$/i.test(s)) return true;
+    if (/^[-*•]\s+\[[ xX]\]\s+.{1,24}$/.test(s)) return true;
+    return false;
+  };
+  const sentences = t
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(s => s.trim().toLowerCase())
+    .filter(s => s.length > 8 && !isMarkdownDivider(s));
   if (sentences.length >= 4) {
     const counts = new Map<string, number>();
-    for (const s of sentences) counts.set(s, (counts.get(s) || 0) + 1);
-    if ([...counts.values()].some(n => n >= 3)) return true;
-    if (counts.size / sentences.length < 0.5) return true;
+    const proseCounts = new Map<string, number>();
+    let proseTotal = 0;
+    for (const s of sentences) {
+      counts.set(s, (counts.get(s) || 0) + 1);
+      if (!isStructuredShortRow(s)) {
+        proseTotal++;
+        proseCounts.set(s, (proseCounts.get(s) || 0) + 1);
+      }
+    }
+    // Any non-structured prose sentence repeating ≥3× is a loop collapse.
+    if ([...proseCounts.values()].some(n => n >= 3)) return true;
+    // A structured short row trips only if it dominates the output (≥40% share
+    // and ≥3 repeats), never when repeated across a few cards of a varied report.
+    if ([...counts.entries()].some(([s, n]) => isStructuredShortRow(s) && n >= 3 && n / sentences.length >= 0.4)) return true;
+    if (proseTotal >= 4) {
+      if (proseCounts.size / proseTotal < 0.5) return true;
+    } else if (counts.size / sentences.length < 0.3) {
+      return true;
+    }
   }
   // e6b16c4e leg 1 — punctuation-free filler wall: unique-token ratio over the
   // whole text. Threshold 0.25: the incident wall scored ~0.0002 (essentially
@@ -602,7 +638,18 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
   let doneNeedsInteraction = false;
   let fallbackUsed = false; // one cloud→local re-route per session (b346ce80)
   let degenerateTurns = 0; // consecutive degenerate turn-content strikes (58cad87c)
+  let reasoningLeakTurns = 0; // separate consecutive reasoning-leak strikes (167ae985)
   let captchaStrikes = 0;  // consecutive CAPTCHA-detected observations (58cad87c)
+  let modelMs = 0;
+  let stopReason = 'max_steps';
+
+  const looksLikeReasoningLeakTurn = (text: string): boolean => {
+    const s = (text || '').trim();
+    if (!s) return false;
+    const tickHits = (s.match(/\(\s*(?:go|act|now|proceed|emit|do|next|wait|ok|yes)\s*\.?\s*\)/gi) ?? []).length;
+    if (tickHits >= 3) return true;
+    return /\b(?:planning pass\s*\d+|emit the tool call|deliberation block|internal malfunction)\b/i.test(s);
+  };
   let botWallHandled = false; // AGT-4: one blocked-site fallback / takeover offer per session
   /** 4258335e: which local browser ACTUALLY drove (the agent stamps every
    *  observation) — the disclosure branches on this, never on the request. */
@@ -646,34 +693,46 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
         }
       }
       const onLastStep = step === maxSteps - 1 || (deadlineAt !== null && Date.now() >= deadlineAt);
+      const recoveringFromStrike = degenerateTurns >= 1 || reasoningLeakTurns >= 1;
+      const stepEffort = recoveringFromStrike ? 'low' : 'high';
+      const stepMaxTokens = recoveringFromStrike ? 4096 : 16384;
+      const stepTemperature = recoveringFromStrike ? 0.2 : 0.5;
+      const modelT0 = Date.now();
       const turn = await glmChat({
         messages,
         // On the final allowed step, drop tools so the model must produce an answer.
         // AGT-4: request_credentials only where sign-in details may be typed.
         tools: onLastStep ? undefined : (driver.credentialFillCapable?.() === true ? [...BROWSER_TOOL_SCHEMA, REQUEST_CREDENTIALS_TOOL] : BROWSER_TOOL_SCHEMA),
         toolChoice: 'auto',
-        reasoningEffort: 'high',
-        maxTokens: 16384,
-        temperature: 0.5,
+        reasoningEffort: stepEffort,
+        maxTokens: stepMaxTokens,
+        temperature: stepTemperature,
         timeout: 150000,
       });
+      modelMs += Date.now() - modelT0;
 
       const toolCalls = turn.tool_calls || [];
 
-      // ticket 58cad87c — mid-loop degeneration guard. The final-answer
-      // isDegenerate check (after the loop) fires only at the end; a model whose
-      // turn content has ALREADY collapsed into a repetitive monologue burns up to
-      // maxTokens every step, and feeding that garbage back as the assistant turn
-      // compounds the collapse (the 7be7440a lesson below). Detect it per turn:
-      // sanitize degenerate content out of history, and hand off to the wrap-up
-      // after two consecutive degenerate turns (the first may still carry valid
-      // tool calls worth executing).
-      const turnText = stripThink(turn.content) || '';
-      if (isDegenerate(turnText)) {
+      // ticket 58cad87c + 167ae985 — mid-loop degeneration & reasoning-leak guard.
+      // Reasoning-style working notes track on their OWN counter so a benign
+      // planning turn never promotes the first genuine repetition to strike 2 warn.
+      let turnText = stripThink(turn.content) || '';
+      const turnDegenerate = isDegenerate(turnText);
+      const turnReasoningLeak = !turnDegenerate && looksLikeReasoningLeakTurn(turnText);
+      if (turnDegenerate) {
         degenerateTurns++;
-        logger.warn(`browser agent: degenerate turn content (${turnText.length} chars, strike ${degenerateTurns}) — sanitizing history`);
+        reasoningLeakTurns = 0;
+        const degenerateLine = `browser agent: degenerate turn content (${turnText.length} chars, strike ${degenerateTurns}) — sanitizing history`;
+        if (degenerateTurns >= 2) logger.warn(degenerateLine);
+        else logger.info(degenerateLine);
+      } else if (turnReasoningLeak) {
+        degenerateTurns = 0;
+        reasoningLeakTurns++;
+        logger.info(`browser agent: reasoning-style turn content sanitised out of history (${turnText.length} chars, strike ${reasoningLeakTurns})`);
+        turnText = '';
       } else {
         degenerateTurns = 0;
+        reasoningLeakTurns = 0;
       }
 
       // No tool calls → the model's content IS the final answer.
@@ -685,6 +744,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
         if (answer) {
           finalText = answer;
           answeredByModel = true;
+          stopReason = 'answer';
           break;
         }
         // feedback fcc28eba: NEVER fall back to reasoning_content here. An
@@ -722,12 +782,14 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           answeredByModel = !!finalText;
           if (args?.needs_interaction === true || String(args?.needs_interaction).toLowerCase() === 'true') doneNeedsInteraction = true;
           terminal = true;
+          stopReason = 'done';
           messages.push({ role: 'tool', tool_call_id: tc.id, content: 'ok' });
           continue;
         }
         if (name === 'ask_user') {
           const q = String(args?.message || 'Could you clarify what you’d like me to do?').trim();
           sendEvent('ask_user', { message: q });
+          stopReason = 'ask_user';
           // UI Phase 6b: the local Mac browser runs HEADLESS by default — the
           // model asking the user to intervene (login/2FA) implies they need to
           // SEE the page, so pop the window out on their Mac. Best-effort and
@@ -926,18 +988,42 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
         });
       }
 
+      // Ticket 167ae985: a clean terminal completion (done / ask_user) must NEVER
+      // have its stopReason overwritten to 'degenerate' — break BEFORE strike handoff.
+      if (terminal) break;
+
+      // Ticket 167ae985: after strike 1, inject a concise recovery steer into the
+      // feedback turn so open-weight/custom models stop narrating and emit only a
+      // concise tool call or call done on the recovery step.
+      if (degenerateTurns === 1) {
+        const steer = '[HARNESS NOTE: Your previous turn contained repetitive prose. On this next turn, emit ONLY a concise tool call — or call done with your concrete findings — with no prose narration.]';
+        const lastMsg = messages[messages.length - 1];
+        if (lastMsg && lastMsg.role === 'tool' && typeof lastMsg.content === 'string') {
+          lastMsg.content = `${lastMsg.content}\n\n${steer}`;
+        } else {
+          messages.push({ role: 'user', content: steer });
+        }
+      }
+
       // Two consecutive degenerate turns → the model is not recovering: hand off
       // to the observation-history wrap-up instead of burning the remaining steps
       // (58cad87c). Same for a retried CAPTCHA: the wrap-up composes the report
       // from what was gathered, with the CAPTCHA NOTE above in history.
       if (degenerateTurns >= 2 || captchaStrikes >= 2) {
         if (degenerateTurns >= 2) {
+          stopReason = 'degenerate';
           sendEvent('progress', { message: 'The browser model started repeating itself — wrapping up with what was gathered.', stage: 'browsing' });
+        } else {
+          stopReason = 'captcha';
         }
         break;
       }
 
-      if (terminal) break;
+      if (reasoningLeakTurns >= 2) {
+        stopReason = 'reasoning_leak';
+        sendEvent('progress', { message: 'The browser model emitted repeated working notes — wrapping up with what was gathered.', stage: 'browsing' });
+        break;
+      }
     }
 
     // Ran out of steps without an explicit answer, OR the answer degenerated into
@@ -1046,5 +1132,12 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
     attachRequested: input.attach === true,
     localBrowserMode: localMode,
     steps,
+    stageTiming: {
+      connectMs: 0,
+      modelMs,
+      actionMs: 0,
+      totalSteps: steps,
+      stopReason,
+    },
   };
 }

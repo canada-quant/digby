@@ -18,9 +18,37 @@
  * injection and the L2 pre-step.
  */
 
-import axios from 'axios';
 import logger from '../../../utils/logger';
 import { callMcpTool, extractPdfTextFromUrl } from '../mcp-search';
+// Shared SSRF-safe plain-HTTP reader + parallel fast path (re-exported below
+// so every historical web-pipe symbol import stays 100% compatible).
+import {
+  JS_SHELL_NOTE,
+  looksLikeJsShell,
+  HTML_DIRECT_NOTE,
+  HTML_CHALLENGE_NOTE,
+  directFetchBlockedReason,
+  isPrivateAddress,
+  directFetchResolveBlockedReason,
+  htmlToText,
+  looksLikeHtmlBody,
+  directFetchReadableText,
+  directFetchText,
+  isScrapeErrorResult,
+  scrapeWithPlainHttpFastPath,
+} from '../plain-http-scrape';
+export {
+  JS_SHELL_NOTE,
+  looksLikeJsShell,
+  HTML_DIRECT_NOTE,
+  HTML_CHALLENGE_NOTE,
+  directFetchBlockedReason,
+  isPrivateAddress,
+  directFetchResolveBlockedReason,
+  htmlToText,
+  looksLikeHtmlBody,
+  isScrapeErrorResult,
+};
 // Web-search not-configured signal (ticket 6f4d42f2): pure import-free leaf —
 // safe under the partial-mock rule above (search-config-state imports nothing,
 // so a jest.mock of ../mcp-search or ../platform/... never breaks it).
@@ -32,19 +60,6 @@ import { storeFindings, registerSessionStoreFlusher } from './coding-retrieval.s
 import { pageRecallKey, pageRecallTtlSec, pageRecallDisabled, recallPageKeys, rememberPageKeys, pageRecallStoreIsShared } from './web-pipe-page-recall';
 import { runHelperSeatCompletion } from './helper-seat';
 import { answerKeyGuardEnabled, answerKeyDenyMatch, answerKeyCanaryMatch, answerKeyBlockedMessage, type AnswerKeyBlock } from './answer-key-guard';
-// Shared guarded-fetch leaf (release-audit L3, finding F1). The rules that used
-// to be defined HERE now live in one place because the untrusted PDF path
-// (`mcp-search.ts` extractPdfTextFromUrl) needed the SAME policy and could not
-// import this module without a cycle. Imported under `safeFetch*` aliases so the
-// historical `directFetch*` / `isPrivateAddress` names stay exported unchanged.
-import {
-  safeFetchBlockedReason,
-  isPrivateAddress as safeFetchAddressIsPrivate,
-  safeFetchResolveBlockedReason,
-  guardedLookup,
-  guardedHttpAgent,
-  guardedHttpsAgent,
-} from '../safe-fetch';
 // Pure leaf (not ../mcp-search, which test suites mock with a partial factory): is a
 // search backend configured on this instance at all? Read only AFTER a null result.
 import { webSearchStatus, WEB_PIPE_UNCONFIGURED_NOTE, webSearchProblemSuffix } from '../platform/instance-setup';
@@ -102,13 +117,6 @@ const MIN_GOOD_CHARS = 200;
 const SAME_HOST_GAP_MS = 1500;
 const SAME_HOST_GAP_CAP_MS = 6000;
 const SAME_HOST_JITTER_MS = 700;
-// Direct-fetch fallback (ticket 41631647): the one-shot scrape marks trivially
-// fetchable text sources (raw.githubusercontent.com YAML, api.github.com JSON)
-// "unreadable", so text-like URLs get one bounded plain HTTPS fetch before we
-// give up. Also the ONE alternate tried for JS-shell pages (some SPAs serve
-// SSR to a plain fetch).
-const DIRECT_FETCH_MAX_BYTES = 500_000;
-const DIRECT_FETCH_TIMEOUT_MS = 10_000;
 
 // ── Latency (2026-10-20 real-user audit, probe WPL1020: web_pipe p50 69 s / p90 120 s over 34 prod calls in 12 h) ──
 // STRAGGLER CUT: the pipe waited for the SLOWEST of its 4 scrapes, and a scrape whose direct AND gateway tiers both time
@@ -601,301 +609,8 @@ export function isTextLikeUrl(url: string): boolean {
   }
 }
 
-// JS-shell heuristic (ticket 7f236c00): a pre-render SPA shell ("Loading..."
-// placeholder, "enable JavaScript" notice, empty root div) is SHORT and content-
-// free — storing it as a good scrape poisons the digest with confident nothing.
-const JS_SHELL_MAX_CHARS = 6000;
-const JS_SHELL_MARKERS = [
-  /you need to enable javascript/i,
-  /enable javascript to (run|view|use|continue)/i,
-  /<div[^>]*\bid=["'](root|app|__next)["'][^>]*>\s*<\/div>/i, // empty SPA mount point
-  /\bloading\b\s*(\.{3}|…)/i,                                 // "Loading..." placeholder
-  /^[\s#*_>-]*loading[\s.…]*$/im,                             // a line that is ONLY "Loading"
-];
-export const JS_SHELL_NOTE = 'JS-rendered page — content unavailable';
-
-/** Short body + an SPA-shell marker → the scrape got the pre-JS shell, not content. */
-export function looksLikeJsShell(text: string): boolean {
-  if (!text || text.length > JS_SHELL_MAX_CHARS) return false;
-  return JS_SHELL_MARKERS.some(re => re.test(text));
-}
-
-// ── Provider-independent HTML fallback (2026-11-05, digby.example.test web_pipe report) ──────────
-// THE DEFECT: `scrapeOne` only ever escalated to a direct fetch on TWO shapes — a
-// text-like URL (raw .yaml/.json/.md, ticket 41631647) or a JS-shell page (ticket
-// 7f236c00). An ORDINARY HTML page whose provider scrape came back null/thin
-// therefore got no alternate at all, so when the scrape tier was degraded (a
-// self-hosted Edge with a store-only Bright Data key, a gateway hiccup, a host
-// Bright Data refuses by policy) EVERY normal page read as "no usable content" —
-// `web_pipe({urls:['https://example.com/']})` failed while `scrape_as_markdown`
-// on the same URL succeeded. This block closes that: ONE bounded plain-HTTPS
-// fetch, converted to TEXT (raw markup is never stored or digested).
-//
-// Bounds and refusals, all deliberate (this is a network call we did not need
-// before, so it must be narrower than the scrape it stands in for):
-//   - public http(s) hosts only — no loopback/private/.local/.internal name, no
-//     IP literal, no credentials in the URL, ports 80/443 only, and the same
-//     guard is re-applied to every redirect hop (max 3);
-//   - no auth, no cookies: a plain Accept header only (a page behind a login
-//     must stay unreadable, never harvested);
-//   - bounded time (DIRECT_FETCH_TIMEOUT_MS) and size (DIRECT_FETCH_MAX_BYTES);
-//   - an HTTP error status, a bot-challenge/interstitial page, or a non-HTML
-//     content type is NOT converted into "content" — it stays an honest note;
-//   - ONE attempt per URL, only after the provider scrape already failed, so no
-//     retry storm and no extra load on a host that just blocked us;
-//   (The WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED kill switch that restored the
-//   previous behaviour was retired 2026-11-25, round-4 S1 tranche 2 — the
-//   HTML direct fallback is permanent.)
-/** Note on a source read through the HTML fallback — says HOW it was read, so an
- *  operator never mistakes it for a provider scrape and a model never presents
- *  it as the same evidence class. */
 export function webPipeHtmlDirectFallbackDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED === '1';
-}
-
-export const HTML_DIRECT_NOTE = 'read via direct fetch — provider scrape returned nothing, page HTML converted to text';
-
-/** Note when the direct fetch got a bot challenge / block interstitial instead of content. */
-export const HTML_CHALLENGE_NOTE = 'blocked — the host answered the direct fetch with a bot-challenge/interstitial page (no content read; nothing to bypass)';
-
-const MAX_REDIRECTS = 3;
-const HTML_CONTENT_TYPE_RE = /^\s*(?:text\/html|application\/xhtml\+xml)/i;
-const HTML_DOC_RE = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
-// A challenge/interstitial is SHORT by construction. Gating on length keeps a
-// real article ABOUT captchas (long, has the word) from being misread as one.
-const CHALLENGE_MAX_CHARS = 8_000;
-const CHALLENGE_HTML_RE = /(?:cf-browser-verification|cf-challenge|challenge-platform|g-recaptcha|hcaptcha|captcha-delivery|are you a robot|unusual traffic|verify you are (?:a )?human|checking your browser|attention required|access denied|too many requests|rate limit exceeded|request (?:was )?blocked|enable (?:javascript|) ?cookies)/i;
-const HTML_TEXT_MAX_CHARS = 200_000;
-
-/** Why a plain direct fetch must NOT be made to this URL, or null when it is a
- *  public http(s) target.
- *
- *  L3 (release audit 2026-11-10, finding F1): this rule set MOVED to the shared
- *  `safe-fetch` leaf and is re-exported here under its historical names. It was
- *  already the same policy the untrusted PDF path needed — but only THIS copy
- *  was ever enforced on a real fetch, so the PDF fetch ran unguarded. One
- *  implementation, imported by both, is what stops them drifting apart again.
- *  Mirrors the policy the scrape tier refuses on
- *  (brightdata-direct classifyUnfetchableTarget) so a host the provider will not
- *  serve is not silently fetched by us either — but WITHOUT that module's
- *  provider-refusal memo, which records Bright Data's own policy decisions. */
-export const directFetchBlockedReason = safeFetchBlockedReason;
-
-/** True when an IP address is NOT a public internet address. Pure. Re-exported
- *  from the shared `safe-fetch` leaf (see above).
- *
- *  REVIEW FINDING 2026-11-06: `directFetchBlockedReason` above is NAME-SHAPE
- *  only — it refuses IP literals and `.local`-ish names but never resolves, so
- *  any public hostname that points somewhere private passes it. Repro on the
- *  shipped code: `http://localtest.me/` → ::1, `http://10.0.0.1.nip.io/` →
- *  10.0.0.1, `http://foo.127.0.0.1.nip.io/` → 127.0.0.1 were ALL allowed. This
- *  classifier is the missing half: it judges the RESOLVED address, and it is
- *  applied both before the fetch and by the connection-level `lookup` guard
- *  (which runs per socket, so every redirect hop is covered too). */
-export const isPrivateAddress = safeFetchAddressIsPrivate;
-
-/** Resolve `raw`'s host and refuse when ANY answer is non-public. Not pure (DNS).
- *  Re-exported from the shared `safe-fetch` leaf (see above). FAIL-CLOSED: only
- *  a name that genuinely does not exist (`ENOTFOUND`/`ENODATA`) is fail-open —
- *  it cannot be connected to at all. Every other lookup failure refuses, because
- *  the name may resolve on the next attempt and a silent pass would downgrade
- *  this check to a no-op. (The earlier text here claimed a lookup failure was
- *  never a refusal; that stopped being true in the 2026-11-11 remediation and
- *  the comment was the last place still asserting it.) */
-export const directFetchResolveBlockedReason = safeFetchResolveBlockedReason;
-
-/** Decode the entity set that shows up in real page text. Bounded: a numeric
- *  entity is only decoded in the Unicode scalar range, so a hostile `&#99999999;`
- *  is left alone rather than throwing. Pure. */
-function decodeHtmlEntities(s: string): string {
-  const named: Record<string, string> = {
-    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—',
-    hellip: '…', rsquo: '’', lsquo: '‘', ldquo: '“', rdquo: '”', middot: '·', bull: '•', copy: '©', reg: '®', trade: '™',
-  };
-  return s
-    .replace(/&#(\d{1,7});/g, (_m, d: string) => {
-      const code = Number(d);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
-    })
-    .replace(/&#x([0-9a-f]{1,6});/gi, (_m, h: string) => {
-      const code = parseInt(h, 16);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : _m;
-    })
-    .replace(/&([a-z]{2,8});/gi, (m, name: string) => named[name.toLowerCase()] ?? m);
-}
-
-/** A residual markup SHAPE — a tag with a letter-led name, or an HTML comment.
- *  Deliberately narrow: a bare `<` in prose ("5 < 3", "a < b") has no letter
- *  immediately after the `<` or `/`, so it never matches. */
-const RESIDUAL_COMMENT_RE = /<!--[\s\S]*?-->/g;
-const RESIDUAL_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^<>]*)?\/?>/g;
-
-/** Convert an HTML document to readable TEXT — script/style/noscript/svg/
- *  iframe/template bodies and every tag are dropped, block boundaries become
- *  newlines, entities are decoded, whitespace is collapsed. The result is what
- *  the pipe stores in session RAG and feeds the digest; raw markup NEVER
- *  survives this function's output. Pure + exported for unit tests. */
-export function htmlToText(html: string): string {
-  if (!html) return '';
-  let s = html.slice(0, DIRECT_FETCH_MAX_BYTES);
-  s = s.replace(RESIDUAL_COMMENT_RE, ' ');
-  s = s.replace(/<(script|style|noscript|template|svg|iframe|object|canvas|form|select|button)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
-  // An UNCLOSED script/style (truncated body) would otherwise leak its source into the text.
-  s = s.replace(/<(script|style)\b[^>]*>[\s\S]*$/gi, ' ');
-  s = s.replace(/<\/?(?:p|div|section|article|header|footer|main|aside|nav|h[1-6]|ul|ol|li|tr|td|th|table|thead|tbody|blockquote|pre|hr|br|figure|figcaption|dl|dt|dd|title|body|html)\b[^>]*>/gi, '\n');
-  s = s.replace(/<[^>]*>/g, ' ');
-  s = decodeHtmlEntities(s);
-  // SECOND strip pass — the one that makes "no raw markup" actually TRUE.
-  // Decoding runs after the first strip, so markup that the SOURCE carried
-  // entity-escaped (`&lt;!-- … --&gt;`, `&lt;ref&gt;` — routine in Wikipedia
-  // template/lua source shown as text, and in any page documenting HTML)
-  // re-materialises as literal markup in the decoded string. Found by running
-  // the extractor on two real pages it was never tuned on (IANA 6.7 KB and
-  // Wikipedia 119 KB): 10 markup-shaped strings survived. Stripping again after
-  // decode is what closes it; a single pre-decode pass cannot, by construction.
-  // Trade-off, accepted deliberately: prose containing a tag-shaped run
-  // ("x <y and y> z") loses that fragment. Losing a rare fragment is strictly
-  // better than storing markup, which the pipe's contract forbids.
-  s = s.replace(RESIDUAL_COMMENT_RE, ' ').replace(RESIDUAL_TAG_RE, ' ');
-  s = s
-    .replace(/[ \t\f\v\u00a0\u200b]+/g, ' ')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-  return s.slice(0, HTML_TEXT_MAX_CHARS);
-}
-
-/** Does this response body look like an HTML document? Content type wins when it
- *  names one; otherwise the first bytes decide (many hosts mislabel or omit it).
- *  A JSON/text body is never treated as HTML. Pure. */
-export function looksLikeHtmlBody(body: string, contentType?: string): boolean {
-  const ct = (contentType || '').trim();
-  if (ct) {
-    if (HTML_CONTENT_TYPE_RE.test(ct)) return true;
-    // An explicitly non-text type (json/xml/plain/pdf/binary) is NOT html.
-    if (/^text\/|json|xml|javascript|csv/i.test(ct)) return false;
-  }
-  return HTML_DOC_RE.test(body.slice(0, 512));
-}
-
-interface DirectFetchResult { body: string; status?: number; contentType?: string }
-
-/** ONE bounded plain-HTTP GET. Public targets only (directFetchBlockedReason,
- *  re-applied to every redirect hop); no auth, no cookies. Returns null on
- *  failure, an HTTP error status, or an empty/PDF body. `diag` (optional
- *  out-param, ticket e72d9def) records the status for per-URL classification.
- *
- *  The `guardedLookup` + guarded agents used below are imported from the shared
- *  `safe-fetch` leaf (L3, release audit 2026-11-10 — see the import note above).
- *  They run per SOCKET CONNECTION, including each redirect hop, which is what
- *  makes the guard hold against a hostname→private-IP rebind or a 30x to an
- *  internal host. */
-async function directFetchRaw(url: string, diag?: { status?: number }): Promise<DirectFetchResult | null> {
-  // Name-shape refusal first (cheap, pure), then the RESOLVED-address refusal:
-  // a public hostname that points at loopback/RFC1918/link-local is refused too
-  // (review finding 2026-11-06 — the shape test alone allowed localtest.me).
-  const blocked = directFetchBlockedReason(url) || (await directFetchResolveBlockedReason(url));
-  if (blocked) {
-    logger.info(`web_pipe: direct fetch refused for "${url.slice(0, 60)}" — ${blocked}`);
-    return null;
-  }
-  try {
-    const r = await axios.get(url, {
-      timeout: DIRECT_FETCH_TIMEOUT_MS,
-      responseType: 'text',
-      transformResponse: [(d: any) => d],
-      maxContentLength: DIRECT_FETCH_MAX_BYTES,
-      maxBodyLength: DIRECT_FETCH_MAX_BYTES,
-      maxRedirects: MAX_REDIRECTS,
-      // Two DIFFERENT checks per hop, and they are not the same test:
-      //   - `beforeRedirect` below is the NAME-SHAPE rule only (pure and
-      //     SYNCHRONOUS): it refuses an IP literal, `localhost`, a bad scheme or
-      //     a non-80/443 port. follow-redirects calls it synchronously, so an
-      //     async lookup here would be silently discarded — do NOT add one.
-      //   - the agents' guarded `lookup` judges the ADDRESS of every socket,
-      //     including each redirect hop. That is the half that actually holds
-      //     against a hostname→private-IP rebind or a public-looking name whose
-      //     answer is RFC1918 (`10.0.0.1.nip.io`).
-      httpAgent: guardedHttpAgent,
-      httpsAgent: guardedHttpsAgent,
-      // Every hop is held to the same public-target rule: a redirect to
-      // localhost/RFC1918/an IP literal is refused rather than followed.
-      beforeRedirect: (opts: any) => {
-        const next = typeof opts?.href === 'string'
-          ? opts.href
-          : `${opts?.protocol || 'https:'}//${opts?.hostname || ''}${opts?.path || ''}`;
-        const why = directFetchBlockedReason(next);
-        if (why) throw new Error(`blocked redirect to a non-public target (${why})`);
-      },
-      headers: { Accept: 'text/html, text/plain, application/xhtml+xml, application/json;q=0.8, */*;q=0.5' },
-    });
-    if (diag) diag.status = r.status;
-    // Never convert an error page into content — that is how a 403 wall becomes
-    // a "source". (axios only rejects on 4xx/5xx; this is the validateStatus seam.)
-    if (typeof r.status === 'number' && r.status >= 400) return null;
-    const body = (typeof r.data === 'string' ? r.data : JSON.stringify(r.data ?? '')) || '';
-    if (!body.trim() || body.trimStart().startsWith('%PDF-')) return null;
-    return { body, status: r.status, contentType: String(r.headers?.['content-type'] || '') };
-  } catch (err: any) {
-    if (diag) diag.status = err?.response?.status;
-    logger.info(`web_pipe: direct fetch failed for "${url.slice(0, 60)}" (${err?.message || err})`);
-    return null;
-  }
-}
-
-/** The outcome of ONE bounded plain-HTTP read, as TEXT — never raw markup. */
-type DirectRead =
-  | { kind: 'text'; text: string; html: boolean }
-  | { kind: 'blocked' }  // a bot-challenge / interstitial: the host refused
-  | { kind: 'none' };    // failed / empty / PDF / non-public target
-
-/** ONE bounded plain-HTTP read converted to TEXT. An HTML body goes through
- *  htmlToText (so raw markup is never stored or digested); a challenge or an
- *  interstitial is reported as `blocked`, never converted into content. */
-async function directFetchReadableText(url: string, diag?: { status?: number }): Promise<DirectRead> {
-  const r = await directFetchRaw(url, diag);
-  if (!r) return { kind: 'none' };
-  if (!looksLikeHtmlBody(r.body, r.contentType)) {
-    const body = r.body.trim();
-    return body ? { kind: 'text', text: body.slice(0, DIRECT_FETCH_MAX_BYTES), html: false } : { kind: 'none' };
-  }
-  // An explicit challenge / interstitial is a REFUSAL, not content: the host said
-  // no. There is nothing to bypass and nothing to store.
-  // The length test MUST be on the WHOLE body: a challenge page is short by
-  // construction, while a real article (an HTTP-429 reference, a security
-  // write-up, a privacy policy) is long and merely MENTIONS these phrases.
-  // Testing a pre-sliced `head` makes the length guard always true and misreads
-  // every such article as a refusal (review finding, 2026-11-06).
-  if (r.body.length <= CHALLENGE_MAX_CHARS && CHALLENGE_HTML_RE.test(r.body)) {
-    logger.info(`web_pipe: direct fetch got a challenge/interstitial page for "${url.slice(0, 60)}" — reporting blocked`);
-    return { kind: 'blocked' };
-  }
-  const text = htmlToText(r.body);
-  if (!text) return { kind: 'none' };
-  logger.info(`web_pipe: direct fetch read "${url.slice(0, 60)}" as HTML → ${text.length} chars of text from ${r.body.length} bytes`);
-  return { kind: 'text', text, html: true };
-}
-
-/** The raw-text shape used by the text-like and JS-shell alternates: the body as
- *  text. An HTML document is converted to text here too (the SSR-body alternate
- *  used to store raw markup); a challenge or a non-public target yields null. */
-async function directFetchText(url: string, diag?: { status?: number }): Promise<string | null> {
-  const r = await directFetchReadableText(url, diag);
-  if (r.kind !== 'text') return null;
-  logger.info(`web_pipe: direct fetch fallback ok for "${url.slice(0, 60)}" (${r.text.length} chars)`);
-  return r.text;
-}
-
-/** True when a scrape result is actually a structured unfetchable/error message
- *  rather than real page content — regardless of length (unfetchable/premium
- *  guidance strings routinely exceed MIN_GOOD_CHARS = 200 chars). Pure. */
-export function isScrapeErrorResult(text: string): boolean {
-  const trimmed = String(text || '').trimStart();
-  if (!trimmed) return false;
-  if (/^\[unfetchable target\]/i.test(trimmed)) return true;
-  if (/^\[scrape failed\b/i.test(trimmed)) return true;
-  if (/^\[error\b/i.test(trimmed) && !/^\[[^\]]+\]\(/.test(trimmed)) return true;
-  return false;
 }
 
 /** One organic SERP snippet preserved from `search_engine` so `web_pipe` can
@@ -1039,102 +754,118 @@ export function nextSameHostGap(currentGapMs: number, scrapedChars: number, base
  *  fallback → JS-shell detection → per-URL failure classification. */
 async function scrapeOne(t: { url: string; title?: string }): Promise<ScrapedSource> {
   const diag: { status?: number } = {};
-  const tMcp = Date.now();
-  const md = await callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS).catch(() => null);
-  const mcpElapsedMs = Date.now() - tMcp;
-  let text = typeof md === 'string' ? md : '';
+  const htmlFallbackOff = webPipeHtmlDirectFallbackDisabled();
+  const fast = await scrapeWithPlainHttpFastPath(
+    t.url,
+    (signal) => callMcpTool('scrape_as_markdown', { url: t.url }, SCRAPE_TIMEOUT_MS, { signal }).catch(() => null),
+    {
+      minBrightDataUsableChars: MIN_GOOD_CHARS + 1,
+      minFallbackChars: MIN_GOOD_CHARS + 1,
+      disabled: htmlFallbackOff,
+    },
+  );
+  if (fast.plainHttpStatus !== undefined) diag.status = fast.plainHttpStatus;
+  const md = fast.brightDataRaw;
+  const mcpElapsedMs = fast.brightDataElapsedMs;
+  let text = '';
   let note: string | undefined;
   let providerNote: string | undefined;
-  let triedDirect = false;
+  let triedDirect = fast.plainHttpAttempted;
 
-  if (mcpElapsedMs >= SCRAPE_WALL_SKIP_DIRECT_MS && (!md || text.length <= MIN_GOOD_CHARS || isScrapeErrorResult(text))) {
-    triedDirect = true;
-    note = isScrapeErrorResult(text)
-      ? text.trim().slice(0, 300)
-      : 'unreadable — scrape timed out after wall limit (host slow or unresponsive)';
-    text = '';
-  }
-
-  // Structured unfetchable/error results (`[unfetchable target]`, `[scrape failed`,
-  // `[error`) are NEVER page content — even when the guidance exceeds MIN_GOOD_CHARS
-  // (e.g. BrightData premium-domain guidance or raw-IP sandbox curl hints are ~220–400 chars).
-  // Preserve providerNote, but allow web_pipe's own bounded plain-HTTPS fallback
-  // to run for public hosts the scraping provider refused by policy/tier (skipping
-  // direct fetch only when the guidance already identifies a non-public/sandbox target).
-  if (text && isScrapeErrorResult(text)) {
-    const trimmedErr = text.trim().slice(0, 300);
-    if (/\brun_command:\s*curl\b|public hostnames on ports 80\/443/i.test(trimmedErr)) {
-      note = trimmedErr;
-    } else {
-      providerNote = trimmedErr;
+  if (fast.winner === 'plain_http' && fast.text) {
+    text = fast.text;
+    const bdWasJsShell = typeof md === 'string' && looksLikeJsShell(md);
+    if (!bdWasJsShell && fast.brightDataEmpty && fast.plainHttpHtml && !isTextLikeUrl(t.url)) {
+      note = HTML_DIRECT_NOTE;
     }
-    text = '';
-  }
+  } else {
+    text = typeof md === 'string' ? md : '';
 
-  // PDF bytes (ticket bf4e0629): callMcpTool extracts PDFs itself, but a raw
-  // %PDF- body can still slip through (gateway tier) — extract, never store binary.
-  if (text.trimStart().startsWith('%PDF-')) {
-    text = (await extractPdfTextFromUrl(t.url).catch(() => null)) || '';
-    if (!text) note = 'PDF — text extraction failed';
-  }
-
-  // Raw-text fallback (ticket 41631647): text-like URLs are trivially fetchable —
-  // use the verbatim body instead of marking them unreadable.
-  if (!note && text.length <= MIN_GOOD_CHARS && isTextLikeUrl(t.url)) {
-    triedDirect = true;
-    const direct = await directFetchText(t.url, diag);
-    if (direct && !isScrapeErrorResult(direct)) {
-      text = direct;
-      note = undefined;
+    if (mcpElapsedMs >= SCRAPE_WALL_SKIP_DIRECT_MS && (!md || text.length <= MIN_GOOD_CHARS || isScrapeErrorResult(text))) {
+      triedDirect = true;
+      note = isScrapeErrorResult(text)
+        ? text.trim().slice(0, 300)
+        : 'unreadable — scrape timed out after wall limit (host slow or unresponsive)';
+      text = '';
     }
-  }
 
-  // JS-shell detection (ticket 7f236c00): don't pass a "Loading..." shell off as
-  // content. ONE alternate — the direct fetch (some SPAs serve SSR to plain
-  // fetch) — else report the page honestly unavailable.
-  if (text && looksLikeJsShell(text)) {
-    if (!triedDirect) {
+    if (text && isScrapeErrorResult(text)) {
+      const trimmedErr = text.trim().slice(0, 300);
+      if (/\brun_command:\s*curl\b|public hostnames on ports 80\/443/i.test(trimmedErr)) {
+        note = trimmedErr;
+      } else {
+        providerNote = trimmedErr;
+      }
+      text = '';
+    }
+
+    // PDF bytes (ticket bf4e0629): callMcpTool extracts PDFs itself, but a raw
+    // %PDF- body can still slip through (gateway tier) — extract, never store binary.
+    if (text.trimStart().startsWith('%PDF-')) {
+      text = (await extractPdfTextFromUrl(t.url).catch(() => null)) || '';
+      if (!text) note = 'PDF — text extraction failed';
+    }
+
+    // Reuse the plain-HTTP outcome already observed during the parallel race so
+    // we never issue a duplicate GET for the same URL.
+    if (!note && triedDirect && fast.plainHttpRead) {
+      if (text && looksLikeJsShell(text)) {
+        if (fast.plainHttpRead.kind === 'text' && fast.plainHttpRead.text.length > MIN_GOOD_CHARS && !looksLikeJsShell(fast.plainHttpRead.text)) {
+          text = fast.plainHttpRead.text;
+        } else {
+          text = '';
+          note = JS_SHELL_NOTE;
+        }
+      } else if (text.length <= MIN_GOOD_CHARS) {
+        if (fast.plainHttpRead.kind === 'blocked' && !text.trim()) {
+          note = HTML_CHALLENGE_NOTE;
+        } else if (fast.plainHttpRead.kind === 'text' && fast.plainHttpRead.text.length > text.length && !isScrapeErrorResult(fast.plainHttpRead.text)) {
+          text = fast.plainHttpRead.text;
+          if (!isTextLikeUrl(t.url) && fast.plainHttpRead.html && fast.plainHttpRead.text.length > MIN_GOOD_CHARS) {
+            note = HTML_DIRECT_NOTE;
+          }
+        }
+      }
+    }
+
+    // Raw-text fallback (ticket 41631647): text-like URLs when plain-HTTP wasn't yet tried.
+    if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && isTextLikeUrl(t.url)) {
       triedDirect = true;
       const direct = await directFetchText(t.url, diag);
-      if (direct && direct.length > MIN_GOOD_CHARS && !looksLikeJsShell(direct)) {
+      if (direct && !isScrapeErrorResult(direct)) {
         text = direct;
+        note = undefined;
+      }
+    }
+
+    // JS-shell detection (ticket 7f236c00): ONE alternate direct fetch if not yet tried.
+    if (text && looksLikeJsShell(text)) {
+      if (!triedDirect) {
+        triedDirect = true;
+        const direct = await directFetchText(t.url, diag);
+        if (direct && direct.length > MIN_GOOD_CHARS && !looksLikeJsShell(direct)) {
+          text = direct;
+        } else {
+          text = '';
+          note = JS_SHELL_NOTE;
+        }
       } else {
         text = '';
         note = JS_SHELL_NOTE;
       }
-    } else {
-      text = '';
-      note = JS_SHELL_NOTE;
     }
-  }
 
-  // ── Provider-independent HTML fallback (2026-11-05) ─────────────────────────
-  // THE GAP THIS CLOSES: the two alternates above fire only on a TEXT-LIKE url or
-  // a JS-shell body. An ORDINARY HTML page whose provider scrape came back
-  // null/thin (a degraded scrape tier, a store-only Edge key, a host the provider
-  // refuses by policy) therefore had NO alternate and read as "no usable
-  // content" — `web_pipe({urls:['https://example.com/']})` failed on a page
-  // `scrape_as_markdown` reads fine. ONE bounded direct read, HTML converted to
-  // TEXT (htmlToText — raw markup is never stored or digested), guarded by
-  // directFetchBlockedReason + the redirect re-check + the challenge refusal.
-  // `triedDirect` keeps it to at most ONE direct attempt per URL (no storm), and
-  // a host that answered with a challenge/interstitial is reported as BLOCKED,
-  // never converted into content.
-  if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && !webPipeHtmlDirectFallbackDisabled()) {
-    triedDirect = true;
-    const read = await directFetchReadableText(t.url, diag);
-    if (read.kind === 'text' && read.text.length > text.length) {
-      text = read.text;
-      // Attribution, not a warning — and ONLY when the read actually cleared the
-      // same usability floor every other source is held to. A page whose full
-      // text is thinner than MIN_GOOD_CHARS (the real https://example.com/ is
-      // 172 chars of boilerplate) is NOT a success: claiming "read via direct
-      // fetch" there while the pipe still counts the source unreadable is the
-      // same class of dishonesty as calling a 403 wall content. Leave the note
-      // unset so the failure classification below reports it truthfully.
-      note = read.html && read.text.length > MIN_GOOD_CHARS ? HTML_DIRECT_NOTE : undefined;
-    } else if (read.kind === 'blocked' && !text.trim()) {
-      note = HTML_CHALLENGE_NOTE;
+    // Provider-independent HTML fallback (2026-11-05): when plain-HTTP wasn't yet tried,
+    // allow one bounded fallback read unless disabled by WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED=1.
+    if (!note && !triedDirect && text.length <= MIN_GOOD_CHARS && !htmlFallbackOff) {
+      triedDirect = true;
+      const read = await directFetchReadableText(t.url, diag);
+      if (read.kind === 'text' && read.text.length > text.length) {
+        text = read.text;
+        note = read.html && read.text.length > MIN_GOOD_CHARS ? HTML_DIRECT_NOTE : undefined;
+      } else if (read.kind === 'blocked' && !text.trim()) {
+        note = HTML_CHALLENGE_NOTE;
+      }
     }
   }
 
