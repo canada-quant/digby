@@ -462,12 +462,22 @@ export const codingApi = {
   approve: async (approvalId: string, decision: 'allow' | 'always' | 'deny'): Promise<void> => {
     await apiClient.post(`/digby/coding/approvals/${approvalId}`, { decision });
   },
-  /** Answer an ask_user question the orchestrator is blocked on. Returns the
-   *  server's success envelope (992c8374): {success:false} means the wait was
-   *  already gone — callers must surface that instead of clearing the card
-   *  silently (the "answered 3×, card came back" incident). */
-  answerQuestion: async (questionId: string, answer: string): Promise<{ success: boolean; error?: string }> => {
-    const r = await apiClient.post(`/digby/coding/questions/${questionId}`, { answer });
+  /** Answer an ask_user question the orchestrator is blocked on. Accepts either
+   *  a plain answer string or a structured `{ answer?, answers? }` batch payload.
+   *  Returns the server's success envelope (992c8374): {success:false} means the
+   *  wait was already gone — callers must surface that instead of clearing the
+   *  card silently (the "answered 3×, card came back" incident). */
+  answerQuestion: async (
+    questionId: string,
+    answerOrPayload: string | { answer?: string; answers?: Record<string, string | string[]> },
+  ): Promise<{ success: boolean; error?: string }> => {
+    const body = typeof answerOrPayload === 'string'
+      ? { answer: answerOrPayload }
+      : {
+          ...(typeof answerOrPayload.answer === 'string' ? { answer: answerOrPayload.answer } : {}),
+          ...(answerOrPayload.answers ? { answers: answerOrPayload.answers } : {}),
+        };
+    const r = await apiClient.post(`/digby/coding/questions/${questionId}`, body);
     return r.data;
   },
   /** Start a run — the prompt rides the POST body (no URL-length limit). Then attach via streamUrl(sid,''). */

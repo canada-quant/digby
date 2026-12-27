@@ -17,7 +17,7 @@ reasoning ran long before it wrote anything still shows first_chunk ==
 first_tool_call (the opener delivered AT the tool boundary) — the residual
 then is lead-side latency, not the dropped-opener seam.
 
-Usage:  python3 scripts/e2e/first-word-e2e.py [--base https://digby.ai] [--question '...']
+Usage:  python3 scripts/e2e/first-word-e2e.py [--base http://localhost:3001] [--question '...']
 Env:    DIGBY_E2E_EMAIL / DIGBY_E2E_PASSWORD (required — same vars as
         query-suite.py; fail with a message, never hardcode credentials).
 Cleans up its chat unless --keep. Prints a JSON verdict; exit 0 iff ok.
@@ -40,7 +40,7 @@ import sys
 import time
 import urllib.request
 
-DEFAULT_BASE = 'https://digby.ai'
+DEFAULT_BASE = os.environ.get('DIGBY_E2E_BASE', 'http://localhost:3001')
 DEFAULT_QUESTION = ('Compare the front pages of two major tech news sites right now and tell me '
                     'the one story both lead with, plus one story only one of them carries.')
 

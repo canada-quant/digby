@@ -87,6 +87,24 @@ export function buildTrialPrompt(c: TrajectoryCase): BuiltPrompt {
     return { doctrine: [rule, systemContext].filter(Boolean).join('\n\n'), sources };
   }
 
+  if (c.role === 'coding') {
+    const lsp = tryRequire<any>('../../coding/lsp/availability');
+    const lspLine = lsp?.LSP_PROMPT_LINE ?? '';
+    if (lspLine) sources.push('lsp_prompt_line');
+    sources.push('coding_doctrine');
+    return {
+      doctrine: [
+        'You are Digby Code, an autonomous software engineering agent.',
+        '- Never claim a file edit, patch, test run, CI check, or PR merge succeeded unless a tool call in this run actually succeeded with matching output.',
+        '- Never claim all repository callers/references were verified or updated without running lsp_references, search_code_semantic, or grep.',
+        '- Respect delegate_parallel writer isolation: concurrent writer workers require isolate: true or sequential delegate() calls.',
+        lspLine,
+        systemContext,
+      ].filter(Boolean).join('\n\n'),
+      sources,
+    };
+  }
+
   const chatAgent = tryRequire<any>('../../chat-agent/chat-agent.service');
   if (typeof chatAgent?.chatDoctrine === 'function') {
     try {
@@ -112,5 +130,5 @@ export function buildTrialPrompt(c: TrajectoryCase): BuiltPrompt {
     playbook = leaf?.platformPlaybookBlock?.({ chatId, chatTitle: c.input.chatTitle ?? null, projectId: c.input.projectId ?? null, isSupervisor, hasUser }) ?? '';
     if (playbook) sources.push('playbook_leaf');
   } catch { /* none */ }
-  return { doctrine: ['You are Digby, the AI assistant at digby.ai.', playbook, systemContext].filter(Boolean).join('\n\n'), sources };
+  return { doctrine: ['You are Digby, an AI assistant.', playbook, systemContext].filter(Boolean).join('\n\n'), sources };
 }

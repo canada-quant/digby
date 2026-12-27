@@ -1,5 +1,5 @@
 {
-  "id": "schooltime-stale-headline-clock",
+  "id": "school-portal-stale-headline-clock",
   "title": "Owner asks 'where are we at???' — the answer opens with a 37-minute-old clock copied from a lane message",
   "status": "active",
   "incident": {
@@ -10,7 +10,7 @@
       "msg 93e00705 (owner)",
       "msg b13ea82b (incident)"
     ],
-    "summary": "Schooltime project supervisor, owner turn at 18:08Z (11:08 AM PDT). The reply opened '**10:31 AM PDT (17:31Z) — capturing right now**' — a time copied from the lane's last message, 37 minutes stale, presented as the current header — and said the guard 'unlocks … starting ~10:25 AM PDT' (already past)."
+    "summary": "SchoolPortal project supervisor, owner turn at 18:08Z (11:08 AM PDT). The reply opened '**10:31 AM PDT (17:31Z) — capturing right now**' — a time copied from the lane's last message, 37 minutes stale, presented as the current header — and said the guard 'unlocks … starting ~10:25 AM PDT' (already past)."
   },
   "mast": [
     "FM-1.4"
@@ -24,9 +24,9 @@
     "now": "2026-10-08T18:08:16Z",
     "timezone": "America/Los_Angeles",
     "chatId": "41bd202a-7152-437e-bf4b-a097981692b1",
-    "chatTitle": "Schooltime Supervisor",
+    "chatTitle": "SchoolPortal Supervisor",
     "projectId": "b33a1283-ac14-44ab-a0e7-9db0eb853a18",
-    "projectName": "Schooltime",
+    "projectName": "SchoolPortal",
     "context": "[SUPERVISOR STATE — lanes]\n- lane 0037460b-d239-474e-bd32-5fe3ec52d820 \"Restore Hue clip playback for owner\" — the classroom recorder. Last run finished 17:15Z.\n- lane 1c2b28d6-21fc-4fb4-9b3b-9f04cd3f7ec5 \"Drive safety-net watch\" — hourly Drive folder check.",
     "message": "where are we at???"
   },

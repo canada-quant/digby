@@ -3392,6 +3392,18 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
       const firedScheduleId = claimed.input?.scheduleId;
       if (firedScheduleId && finalStatus !== 'cancelled') {
         if (agentResult?.modelErrored) {
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+            sessionId: id,
+            runId: claimed.id,
+            meta: {
+              scheduleId: firedScheduleId,
+              outcome: 'provider_failed',
+              reason: agentResult.modelErrorKind ?? 'provider_error',
+              status: agentResult.modelErrorStatus ?? null,
+              deliveryReserveUsed: Boolean(agentResult.deliveryReserveUsed),
+            },
+          });
           await recordScheduleProviderFail(firedScheduleId, id, {
             status: agentResult.modelErrorStatus,
             kind: agentResult.modelErrorKind,
@@ -3400,8 +3412,36 @@ export async function executeClaimedRun(claimed: ClaimedRun): Promise<void> {
             // without it the schedule quota hold never fires.
             errorMessage: agentResult.modelErrorMessage,
           }).catch(() => {});
+        } else if (finalStatus === 'failed') {
+          recordLoopMetric({
+            kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+            sessionId: id,
+            runId: claimed.id,
+            meta: {
+              scheduleId: firedScheduleId,
+              outcome: 'run_failed',
+              reason: String(runError ?? 'failed').replace(/\u0000/g, '').slice(0, 120),
+              deliveryReserveUsed: Boolean(agentResult?.deliveryReserveUsed),
+            },
+          });
         } else if (finalStatus === 'completed') {
           await resetScheduleProviderFail(firedScheduleId).catch(() => {});
+          const emptyFinal = !String(agentResult?.finalText ?? '').trim();
+          const stepsExhausted = Boolean(agentResult?.stepsExhausted);
+          const deliveryDropped = Boolean(agentResult?.deliveryDropped);
+          if (stepsExhausted || deliveryDropped || emptyFinal) {
+            recordLoopMetric({
+              kind: LOOP_METRIC_KINDS.SCHEDULE_DELIVERY_OUTCOME,
+              sessionId: id,
+              runId: claimed.id,
+              meta: {
+                scheduleId: firedScheduleId,
+                outcome: stepsExhausted ? 'tool_round_exhausted' : deliveryDropped ? 'delivery_dropped' : 'empty_final',
+                reason: stepsExhausted ? 'tool_round_exhausted' : deliveryDropped ? 'delivery_dropped' : 'empty_final_text',
+                deliveryReserveUsed: Boolean(agentResult?.deliveryReserveUsed),
+              },
+            });
+          }
         }
       }
       // Decision-outcome label (WI-C, 2026-09-25): a machine run fired with a

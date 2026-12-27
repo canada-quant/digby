@@ -20,9 +20,10 @@
 #      harness on this host and ingests the verdicts.
 #   7. Prints where report.md and summary.json are.
 #
-# Models default to the ones whose key is set in .env: ZAI_API_KEY → glm-5.3 and
-# MOONSHOT_API_KEY → kimi-k3. Key values are never printed. --model overrides, for
-# example --model gw:kimi-k3 for an endpoint set up in Admin → Model endpoints.
+# Models default to the open-weight ones whose key is set in .env:
+# DEEPSEEK_API_KEY → deepseek-flash, ZAI_API_KEY → glm-5.3, and
+# MOONSHOT_API_KEY → kimi-k3. Key values are never printed. --model overrides,
+# for example --model open-gw:deepseek-v4.1-flash-1214 or --model seat:coding_default.
 #
 # Re-running the same command resumes. The bench skips (task, model) pairs that
 # are already in results.jsonl.
@@ -129,10 +130,11 @@ key_set() {
 }
 
 if [ ${#MODELS[@]} -eq 0 ]; then
+  key_set DEEPSEEK_API_KEY && MODELS+=(deepseek-flash)
   key_set ZAI_API_KEY && MODELS+=(glm-5.3)
   key_set MOONSHOT_API_KEY && MODELS+=(kimi-k3)
 fi
-[ ${#MODELS[@]} -gt 0 ] || die "no model to run: set ZAI_API_KEY and/or MOONSHOT_API_KEY in $ENV_FILE, or pass --model <label>:<model>"
+[ ${#MODELS[@]} -gt 0 ] || die "no model to run: set DEEPSEEK_API_KEY, ZAI_API_KEY, and/or MOONSHOT_API_KEY in $ENV_FILE, or pass --model <label>:<model>"
 
 DC=(docker compose -f "$COMPOSE_FILE")
 if [ "$DRY" = 0 ]; then

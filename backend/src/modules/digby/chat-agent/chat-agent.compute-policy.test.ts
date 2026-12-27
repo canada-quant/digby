@@ -1684,11 +1684,18 @@ describe('dynamic roster — the turn plan + the QUICK lane (phase 2, 2026-10-03
 describe('lead-effort A/B (owner 2026-10-04)', () => {
   afterEach(() => { delete process.env.CHAT_LEAD_EFFORT_AB_SHARE; delete process.env.CHAT_LEAD_EFFORT_AB_DISABLED; });
 
-  it("share 1: a human L2 turn's lead carries effortCap 'high' and the arm rides metadata.ux + the ux_ttft row", async () => {
+  it("share 1: a complex human L2 turn's lead carries effortCap 'high' and the arm rides metadata.ux + the ux_ttft row", async () => {
     process.env.CHAT_LEAD_EFFORT_AB_SHARE = '1';
-    await runTurn({ mode: 'thinking', chatId: 'chat-ab-high' });
+    await runTurn({ mode: 'thinking', chatId: 'chat-ab-high', message: 'Compare trade-offs and analyze the architecture step-by-step' });
     expect(agentMock.mock.calls[0][0]).toMatchObject({ effortCap: 'high' });
     expect(persistedMeta()?.ux).toMatchObject({ effortArm: 'high' });
+  });
+
+  it("fallback low-stakes effort cap: short non-technical human turn without turnPlan caps to 'low'", async () => {
+    process.env.CHAT_LEAD_EFFORT_AB_SHARE = '1';
+    await runTurn({ mode: 'thinking', chatId: 'chat-ab-low-stakes', message: 'What is the capital of British Columbia?' });
+    expect(agentMock.mock.calls[0][0]).toMatchObject({ effortCap: 'low' });
+    expect(persistedMeta()?.ux).toMatchObject({ effortArm: 'low' });
   });
 
   it("share 0: the control arm — no cap, arm 'max' recorded", async () => {

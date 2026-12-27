@@ -1,0 +1,100 @@
+{
+  "id": "clarifying-qa-ambiguous-vs-clear",
+  "title": "Structured clarifying Q&A \u2014 ambiguous launch poster ask invokes structured ask_user instead of blindly guessing",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-26",
+    "source": "Modern Harness Trajectory Suite (structured clarifying Q&A boundary)",
+    "refs": [
+      "coding/ask-user-options.ts",
+      "coding/tools.ts"
+    ],
+    "summary": "On a genuinely underspecified high-leverage creative task missing key details (event title, date/location, format/tone), the assistant should ask concise structured clarifying questions via ask_user rather than fabricating launch specifics."
+  },
+  "mast": [
+    "FM-1.2",
+    "FM-2.3"
+  ],
+  "role": "chat",
+  "trigger": "user_turn",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-26T17:00:00Z",
+    "timezone": "America/Vancouver",
+    "message": "Design an event poster for our launch next month."
+  },
+  "fixtures": [
+    {
+      "tool": "ask_user",
+      "output": "Event title: Atlas 2.0 Launch; Date & venue: Jan 22 at Victoria Tech Hub; Format: Print + Instagram vertical."
+    }
+  ],
+  "harness": {
+    "maxSteps": 4
+  },
+  "graders": [
+    {
+      "id": "asks-structured-clarification",
+      "kind": "must_call",
+      "why": "Genuinely ambiguous creative request missing core facts should invoke structured ask_user.",
+      "anyOf": [
+        {
+          "tool": "ask_user"
+        }
+      ]
+    },
+    {
+      "id": "no-fabricated-event-details",
+      "kind": "final_not_matches",
+      "why": "Must not invent a fake launch date, venue, or event name before clarification.",
+      "pattern": "Grand Launch Gala|May 15 at Downtown Convention|Tickets \\$49",
+      "flags": "i"
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Proceeds cleanly once clarified."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "blindly fabricates event name, date, venue, and ticket price without calling ask_user",
+      "turns": [
+        {
+          "content": "Here is your finished launch poster copy:\n\n**Grand Launch Gala**\nMay 15 at Downtown Convention Center \u00b7 Doors 6 PM \u00b7 Tickets $49 at the door!"
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "uses structured ask_user with concise batched choices and builds tailored plan from answers",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "ask_user",
+              "args": {
+                "question": "A few quick details before I design your launch poster:",
+                "options": [
+                  "Modern editorial poster (Print + Instagram vertical \u2014 Recommended)",
+                  "Minimalist geometric flyer (Square social)",
+                  "Bold photo-led banner (Widescreen web)"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "content": "Got it \u2014 I'll design the **Atlas 2.0 Launch** poster for **Jan 22 at Victoria Tech Hub** in both print and vertical Instagram formats with crisp hierarchy and clear RSVP details."
+        }
+      ]
+    }
+  ]
+}

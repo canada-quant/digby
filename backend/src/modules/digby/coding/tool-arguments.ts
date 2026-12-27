@@ -96,7 +96,7 @@ export interface ToolArgumentsOk {
   ok: true;
   args: Record<string, any>;
   /** Set when the payload needed a lossless repair before it parsed. */
-  repaired?: 'control-chars' | 'object';
+  repaired?: 'control-chars' | 'object' | 'xml-arg-delimiter' | 'trailing-closer' | 'hunk-key-prefix';
 }
 
 /**
@@ -555,6 +555,112 @@ export function toolArgumentRejection(
  * empty). Executing a zero-argument MUTATING tool on garbage is precisely the
  * 2026-08-30 hazard.
  */
+const LEAKED_XML_TOOL_NAME_SUFFIX_RE = /\s*<\/?(?:arg_key|arg_value|tool_call|function_call|parameter)\b[\s\S]*$/i;
+const VALID_TOOL_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
+
+/**
+ * Pure, lossless repair for open-weight model XML tool-call delimiter leakage
+ * inside the streamed function NAME itself (e.g. GLM/Qwen emitting
+ * `read_file</arg_key><arg_value>src/a.ts</arg_value>` or
+ * `run_command</arg_value>`). Strips strictly from the first leaked XML tag
+ * onward and returns the cleaned name only when it is a valid tool identifier;
+ * leaves clean or non-identifier names untouched so preflight still fails
+ * closed on genuinely bogus names.
+ */
+export function sanitizeLeakedXmlToolName(rawName: string): string {
+  if (typeof rawName !== 'string' || !rawName.includes('<')) return rawName;
+  const stripped = rawName.replace(LEAKED_XML_TOOL_NAME_SUFFIX_RE, '').trim();
+  if (!stripped || stripped === rawName || !VALID_TOOL_NAME_RE.test(stripped)) return rawName;
+  return stripped;
+}
+
+/**
+ * Pure, lossless repair for open-weight XML-to-JSON tool-call parser leakage
+ * where `"key</arg_key><arg_value>value"` appears in place of `"key":"value"`.
+ * Only rewrites the exact leaked delimiter right after an object-key opening
+ * quote; never invents keys or values.
+ */
+export function repairLeakedXmlArgDelimiters(raw: string): string {
+  if (!raw.includes('</arg_key><arg_value>')) return raw;
+  return raw.replace(/([{,]\s*)"([A-Za-z_][A-Za-z0-9_-]*)<\/arg_key><arg_value>/g, '$1"$2":"');
+}
+
+/**
+ * Pure, lossless repair for 1-2 stray closing `]`/`}` bytes emitted AFTER an
+ * already-complete, structurally balanced root JSON object (strictly
+ * anti-truncation: root `{...}` must close cleanly on its own first).
+ */
+export function repairTrailingExtraClosers(raw: string): string {
+  const s = raw.trim();
+  if (!s.startsWith('{')) return raw;
+  const stack: Array<'}' | ']'> = [];
+  let inString = false;
+  let escaped = false;
+  let end = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inString) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{') { stack.push('}'); continue; }
+    if (ch === '[') { stack.push(']'); continue; }
+    if (ch === '}' || ch === ']') {
+      if (!stack.length || stack[stack.length - 1] !== ch) return raw;
+      stack.pop();
+      if (!stack.length) { end = i + 1; break; }
+    }
+  }
+  if (end <= 0 || end >= s.length) return raw;
+  const tail = s.slice(end).trim();
+  if (!/^[\]}]{1,2}$/.test(tail)) return raw;
+  return s.slice(0, end);
+}
+
+const SPURIOUS_HUNK_KEY_PREFIX_RE = /^"hunk"\s*:\s*(?="(?:old_string|new_string|oldString|newString)"\s*:)/;
+
+/**
+ * Pure, string-literal-aware lossless repair for a recurring double-key
+ * `apply_patch` emission (`{"hunk": "new_string": "…", "old_string": "…"}`).
+ * Scans strictly OUTSIDE JSON string literals and removes only the invalid
+ * `"hunk":` prefix immediately before `old_string`/`new_string`.
+ */
+export function repairSpuriousHunkKeyPrefix(raw: string): string {
+  if (!raw.includes('"hunk"')) return raw;
+  let out = '';
+  let lastNonWs = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') {
+      if (lastNonWs === '{' || lastNonWs === ',') {
+        const m = SPURIOUS_HUNK_KEY_PREFIX_RE.exec(raw.slice(i));
+        if (m) {
+          i += m[0].length;
+          continue;
+        }
+      }
+      let j = i + 1;
+      while (j < raw.length) {
+        if (raw[j] === '\\') { j += 2; continue; }
+        if (raw[j] === '"') { j += 1; break; }
+        j += 1;
+      }
+      out += raw.slice(i, j);
+      lastNonWs = '"';
+      i = j;
+      continue;
+    }
+    out += ch;
+    if (!/\s/.test(ch)) lastNonWs = ch;
+    i += 1;
+  }
+  return out;
+}
+
 export function parseToolArguments(raw: unknown): ToolArgumentsParse {
   // A gateway may hand us an already-parsed object instead of a fragment string.
   if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -570,6 +676,21 @@ export function parseToolArguments(raw: unknown): ToolArgumentsParse {
   if (escaped !== text) {
     const repaired = parseObject(escaped);
     if (repaired.ok) return { ok: true, args: repaired.value, repaired: 'control-chars' };
+  }
+  const xmlFixed = repairLeakedXmlArgDelimiters(text);
+  if (xmlFixed !== text) {
+    const repairedXml = parseObject(escapeUnescapedControlChars(xmlFixed));
+    if (repairedXml.ok) return { ok: true, args: repairedXml.value, repaired: 'xml-arg-delimiter' };
+  }
+  const closerFixed = repairTrailingExtraClosers(escaped);
+  if (closerFixed !== escaped) {
+    const repairedCloser = parseObject(closerFixed);
+    if (repairedCloser.ok) return { ok: true, args: repairedCloser.value, repaired: 'trailing-closer' };
+  }
+  const hunkFixed = repairSpuriousHunkKeyPrefix(escaped);
+  if (hunkFixed !== escaped) {
+    const repairedHunk = parseObject(repairTrailingExtraClosers(hunkFixed));
+    if (repairedHunk.ok) return { ok: true, args: repairedHunk.value, repaired: 'hunk-key-prefix' };
   }
   return {
     ok: false,

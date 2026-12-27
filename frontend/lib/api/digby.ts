@@ -2,6 +2,7 @@ import apiClient from '../api-client';
 import type { CodingSession } from './coding';
 import type { SupervisorSwitchState, SupervisorSwitchTargetState } from './fleet';
 import type { QueuedItem } from '../queue-controls';
+import type { PendingQuestionItem, PendingQuestionOption } from '../ask-user-question';
 
 export type ModelKey = 'openai' | 'grok' | 'gemini' | 'glm' | 'kimi' | 'deepseek';
 
@@ -655,6 +656,12 @@ export interface PendingConfirmation {
   /** Human-displayable prompt (the ask_user question, or "Allow <tool>…?"). */
   question: string;
   options: string[];
+  /** Structured option descriptions / recommended flags (questions only). */
+  optionDetails?: PendingQuestionOption[];
+  /** True when the user may select multiple options (questions only). */
+  multiSelect?: boolean;
+  /** Structured multi-question clarifying interview payload (1–5 questions). */
+  questions?: PendingQuestionItem[];
   /** The gated tool name — approvals only. */
   tool?: string;
   /** When the wait started (ms epoch). */
@@ -762,11 +769,22 @@ export const confirmationsApi = {
     return response.data.pending || [];
   },
 
-  /** Answer an ask_user question a CHAT run is blocked on. Resolves
-   *  { success: false, error: 'unknown_or_expired' } when the wait is gone
-   *  (timeout / Stop / answered from another surface). */
-  answerChatQuestion: async (chatId: string, questionId: string, answer: string): Promise<{ success: boolean; error?: string }> => {
-    const response = await apiClient.post(`/digby/chats/${chatId}/questions/${questionId}`, { answer });
+  /** Answer an ask_user question a CHAT run is blocked on. Accepts either a
+   *  plain answer string or a structured `{ answer?, answers? }` batch payload.
+   *  Resolves `{ success: false, error: 'unknown_or_expired' }` when the wait
+   *  is gone (timeout / Stop / answered from another surface). */
+  answerChatQuestion: async (
+    chatId: string,
+    questionId: string,
+    answerOrPayload: string | { answer?: string; answers?: Record<string, string | string[]> },
+  ): Promise<{ success: boolean; error?: string }> => {
+    const body = typeof answerOrPayload === 'string'
+      ? { answer: answerOrPayload }
+      : {
+          ...(typeof answerOrPayload.answer === 'string' ? { answer: answerOrPayload.answer } : {}),
+          ...(answerOrPayload.answers ? { answers: answerOrPayload.answers } : {}),
+        };
+    const response = await apiClient.post(`/digby/chats/${chatId}/questions/${questionId}`, body);
     return response.data;
   },
 
@@ -833,6 +851,7 @@ export interface ProjectSessionRow {
   runs14d: number;
   enabledSchedules: number;
   isSupervisor: boolean;
+  isProjectSupervisor?: boolean;
   hasWorkspaceState: boolean;
   /** Optional additive hygiene badge for stale/orphan/all-blocked scheduled lanes. */
   healthHint?: 'goal_closed' | 'all_todos_blocked' | 'stale_scheduled' | null;

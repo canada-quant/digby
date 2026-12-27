@@ -481,6 +481,8 @@ const OPEN_PR_OK_RE = /^Opened PR #(\d+): (\S+)/;
 // MERGE FAILED / MERGE UNCONFIRMED / policy off / disabled) is not a merge.
 const MERGE_PR_OK_RE = /^MERGED ([\w.-]+\/[\w.-]+)#(\d+) \((?:squash|merge|rebase) sha ([0-9a-f]{7,40})\) — confirmed merged:true/;
 const MERGE_PR_ALREADY_RE = /^PR ([\w.-]+\/[\w.-]+)#(\d+) is ALREADY merged/;
+const MERGE_PR_QUEUED_RE = /^MERGE QUEUED\b/;
+const MERGE_PR_QUEUED_REF_RE = /\bfor ([\w.-]+\/[\w.-]+)#(\d+)\b/;
 
 // Shell-initiated PR open/merge extraction for run_command receipts: when a
 // coding lane opens or merges a PR via CLI (e.g. `gh pr create`, `gh pr merge`,
@@ -687,20 +689,19 @@ export function extractReceipt(
     return { ...base, ok: true, ids: webProbeReceiptIds(args) };
   }
 
-  // CONDITION-WAKE registration (ticket e44e1219): ok:true ONLY when the tool
-  // result carries the wake-registration line (the not-met answer + the
-  // end-turn notice both end with "Registered a CONDITION WAKE:" /
-  // "registered a CONDITION WAKE for:"). A met-in-tool answer, an honest
-  // error, or a disabled-switch refusal registered nothing — ok:false (proof
-  // the call ran, never that a wake exists). ids carry the CONDITION KEY
-  // (kind + repo + sha/pullNumber), the exact identity the store row and the
-  // get_chat_status conditionWakes block key off — a supervisor matching a
-  // claimed "backstop HH:MMZ" against a receipt + a status row has both
-  // halves. Not-executed heads (thrown/aborted) reuse the shared platform
-  // NOT_EXECUTED_RES — ok:false, ids:{} (the call ran and registered nothing).
+  // CONDITION-WAKE & CONDITION-MET receipts:
+  //   - Registered wake ("Registered a CONDITION WAKE:" / "registered a CONDITION WAKE for:")
+  //     → ok:true, ids: { ...conditionKey, outcome: 'registered', registered: true }
+  //   - Condition met in-tool ("CONDITION MET ...")
+  //     → ok:true, ids: { ...conditionKey, outcome: 'met', registered: false }
+  //   - Real error / disabled-switch refusal / thrown / aborted
+  //     → ok:false (registered: false when parsed; ids:{} on NOT_EXECUTED_RES)
+  // Wake-registration readers check `ids.registered === true`, while tool
+  // health/receipt counts see healthy met-in-tool waits as `ok: true`.
   if (CONDITION_WAKE_RECEIPT_TOOLS_SET.has(tool)) {
     if (NOT_EXECUTED_RES.some((re) => re.test(text))) return { ...base, ok: false, ids: {} };
     const registered = /Registered a CONDITION WAKE:|registered a CONDITION WAKE for:/.test(text);
+    const met = !registered && /^CONDITION MET\b/.test(text);
     const a = (args ?? {}) as Record<string, unknown>;
     const ids: Record<string, unknown> = {};
     const kind = typeof a.condition === 'string' && a.condition ? a.condition : null;
@@ -711,7 +712,19 @@ export function extractReceipt(
     if (repo) ids.repo = repo;
     if (sha) ids.sha = sha;
     if (pullNumber !== null) ids.pullNumber = pullNumber;
-    return { ...base, ok: registered, ids };
+    if (registered) {
+      ids.outcome = 'registered';
+      ids.registered = true;
+      return { ...base, ok: true, ids };
+    }
+    if (met) {
+      ids.outcome = 'met';
+      ids.registered = false;
+      return { ...base, ok: true, ids };
+    }
+    ids.outcome = 'error';
+    ids.registered = false;
+    return { ...base, ok: false, ids };
   }
 
   if (PLATFORM_RECEIPT_TOOLS.has(tool)) {
@@ -832,7 +845,29 @@ export function extractReceipt(
         };
       }
       const a = text.match(MERGE_PR_ALREADY_RE);
-      return { ...base, ok: false, ids: a ? { repo: a[1], prNumber: Number(a[2]), alreadyMerged: true } : {} };
+      if (a) return { ...base, ok: false, ids: { repo: a[1], prNumber: Number(a[2]), alreadyMerged: true } };
+      if (MERGE_PR_QUEUED_RE.test(text)) {
+        const ref = text.match(MERGE_PR_QUEUED_REF_RE);
+        const argObj = (args ?? {}) as Record<string, unknown>;
+        const prFromArgs = typeof argObj.pullNumber === 'number' && Number.isInteger(argObj.pullNumber) && argObj.pullNumber > 0
+          ? argObj.pullNumber
+          : typeof argObj.prNumber === 'number' && Number.isInteger(argObj.prNumber) && argObj.prNumber > 0
+            ? argObj.prNumber
+            : null;
+        const repoFromArgs = typeof argObj.repo === 'string' && argObj.repo ? argObj.repo : null;
+        const repo = ref?.[1] ?? repoFromArgs;
+        const prNumber = ref ? Number(ref[2]) : prFromArgs;
+        return {
+          ...base,
+          ok: false,
+          ids: {
+            ...(repo ? { repo } : {}),
+            ...(prNumber !== null ? { prNumber } : {}),
+            queued: true,
+          },
+        };
+      }
+      return { ...base, ok: false, ids: {} };
     }
     case 'verify': {
       // Always executed — the VERDICT rides in ids (passed / failedStage).

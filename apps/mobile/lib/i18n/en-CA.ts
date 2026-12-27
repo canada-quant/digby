@@ -194,6 +194,13 @@ const chat = {
   selfImprovementUndoing: 'Reverting…',
   selfImprovementReverted: 'Reverted',
   selfImprovementRevertFailed: 'Could not revert that skill change. Try again.',
+  askUserTitle: 'Digby needs your input',
+  askUserPlaceholder: 'Type your answer…',
+  askUserNotePlaceholder: 'Optional note…',
+  askUserStepOf: 'Question {current} of {total}',
+  askUserRecommended: 'Recommended',
+  askUserUseDefaults: 'Use recommended defaults',
+  askUserSubmitBatch: { one: 'Send {count} answer', other: 'Send {count} answers' },
 };
 
 const settings = {

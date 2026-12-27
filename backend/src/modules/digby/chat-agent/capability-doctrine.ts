@@ -68,7 +68,7 @@
 // 7,208 → budget = actual + ~1%.
 export const PLAYBOOK_CHAR_BUDGET = 15_835; // 15,095 → 15,835 (Memory Phases 2-3 + anti-tombstone forget row; measured worst case 15,222 — budget = actual +4%)
 export const OFFERS_CHAR_BUDGET = 2_425; // 1,500 → 2,425 (2026-10-16, owner after the Grok Bot comparison: "offers to setup things for you … subtle and works cleanly"): the WATCH cue line + the on-yes line (set it up this turn, one-two sentence confirmation with cadence / trigger / quiet runs, the name-line + quiet-reply prompt shape) + one example; measured 2,332; budget = actual +4%
-export const FOLLOWUPS_CHAR_BUDGET = 806; // 2026-10-15 (ambition map A4, tranche 4): the hasUser line gains the altitude follow-up clause (measured 775 this run); budget = actual +4%. Prior value 600 (both variants then ≤ 600; hasUser measured 527 this run before the append).
+export const FOLLOWUPS_CHAR_BUDGET = 887; // 806 → 887 (2026-12-26: +Digby-native anti-competitor clause; measured 852 — budget = actual +4%). Prior value 806 (measured 775).
 
 /** Section heading of the playbook — pinned by tests + the service suite. */
 export const PLAYBOOK_HEADING = '## Doing things for the user (you operate Digby)';
@@ -98,6 +98,8 @@ export interface PlaybookOpts {
   projectId: string | null;
   /** The Fleet Supervisor chat — its goals/todos/hooks are its own to manage. */
   isSupervisor: boolean;
+  /** Per-project dedicated supervisor chat. */
+  isProjectSupervisor?: boolean;
   /** Signed-in run. Anonymous runs have NO account tools (see the anonymous variant). */
   hasUser: boolean;
 }
@@ -134,7 +136,7 @@ This user is not signed in: you have NO account tools (no memory, schedules, rec
   const thisChat = `This chat: id ${opts.chatId}` +
     (title ? ` — title "${title.length > 32 ? title.slice(0, 29) + '…' : title}"` : '') +
     (opts.projectId ? `; in project ${opts.projectId}` : '; not in a project') +
-    (opts.isSupervisor ? '; fleet supervisor' : '') +
+    (opts.isSupervisor ? '; fleet supervisor' : opts.isProjectSupervisor ? '; project supervisor' : '') +
     '.';
   return `${PLAYBOOK_HEADING}
 Digby is a platform, not an answer box: chats, projects (folders + knowledge bases), schedules, memory, coding workspaces, canvases, share links, Telegram/iMessage and fleet goals are things YOU set up for the user, from this chat.
@@ -187,7 +189,8 @@ ${delegationTaskRow()}- wait for a lane to finish → wait_for_chat (never a 15-
 - "quiet" / "nothing found" / "no new emails" → the tool's own completion marker, never a capped sample: an [INCOMPLETE] page means N results are unreachable — report "could not fully verify — N unreachable"; judge by the WALK, never a total or estimate above the rows shown
 - your own steps keep failing ([REFLECT — REPEATED FAILURES] note) → reflect, then consult_frontier_council (1–3 advisors you choose) — cite every failure, your goal and where you are; it advises, you decide
 - DIGBY itself is broken → file_feedback (never for the user's own project); a ticket THIS chat filed or was dispatched → triage_ticket (in_progress / adminNote / priority bind on context.filedBy or dispatchedTo; done needs evidence; a filed ticket dispatched to a LIVE lane is that lane's — if that lane's chat is ARCHIVED the stamp has LAPSED, so the artifact-evidence bar applies and the filer binds again; supervisors file and stand down); another lane's or the harness's ticket → a file_feedback sighting, never triage_ticket
-- a tool named here that is NOT in your tool list (connector tools, more platform actions/reads) is in a tool GROUP behind list_tool_groups / load_tools — call list_tool_groups, or just call the tool by name: it is loaded automatically. Coding-lane tools (merge/open PR, git_*, run_command) exist only in a session that owns a worktree — elsewhere steer that lane`;
+- a tool named here that is NOT in your tool list (connector tools, more platform actions/reads) is in a tool GROUP behind list_tool_groups / load_tools — call list_tool_groups, or just call the tool by name: it is loaded automatically. Coding-lane tools (merge/open PR, git_*, run_command) exist only in a session that owns a worktree — elsewhere steer that lane
+- clarify vs. act: act directly on clear, low-risk, reversible asks without asking; when an open-ended, high-leverage, or irreversible/external ask is genuinely ambiguous or missing key inputs, call ask_user ONCE with 1-4 concise batched questions (clear options and recommendedIndex defaults) instead of guessing or dumping prose questions`;
 }
 
 /**
@@ -239,7 +242,11 @@ export function followUpsInstruction(opts: { hasUser: boolean; machine?: boolean
   if (!opts.hasUser) {
     return `- End with 2-4 follow-ups inside a ${markup} block: natural next QUESTIONS the user would ask (no action chips — this user has no account tools). One per line, no numbering, no prose.`;
   }
-  return `- End with 2-4 follow-ups inside a ${markup} block: natural next QUESTIONS the user would ask, plus — only when a platform action genuinely fits — ONE action chip written as an instruction to you in the user's voice (imperative, ≤ 80 chars), e.g. "Check this again tomorrow morning and message me on Telegram", "Save this to my project's knowledge base", "Send me a daily briefing on this", "Set up Telegram so you can message me" (only when Telegram is not linked), and when the question clearly sits inside a bigger goal, ONE of the follow-ups may go one level of abstraction up — the question the user would need answered NEXT to act on this answer (e.g. "What would you need to decide before acting on this?"). One per line, no numbering, no prose.`;
+  return `- End with 2-4 follow-ups inside a ${markup} block: natural next QUESTIONS the user would ask (never suggest third-party tool-shopping when Digby can do it directly), plus — only when a platform action genuinely fits — ONE action chip written as an instruction to you in the user's voice (imperative, ≤ 80 chars), e.g. "Check this again tomorrow morning and message me on Telegram", "Save this to my project's knowledge base", "Send me a daily briefing on this", "Set up Telegram so you can message me" (only when Telegram is not linked), and when the question clearly sits inside a bigger goal, ONE of the follow-ups may go one level of abstraction up — the question the user would need answered NEXT to act on this answer (e.g. "What would you need to decide before acting on this?"). One per line, no numbering, no prose.`;
+}
+
+export function followUpsOffInstruction(): string {
+  return '- Follow-up suggestions are turned OFF for this chat: end the answer cleanly — no follow-ups block, no follow-up questions, no "you might also ask" prompts, no suggested next questions. Do not mention that suggestions are turned off.';
 }
 
 // ── Action-chip telemetry heuristic ──────────────────────────────────────────

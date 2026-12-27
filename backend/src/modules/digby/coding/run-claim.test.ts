@@ -21,7 +21,7 @@ jest.mock('../../../config/database', () => ({ __esModule: true, default: mockPr
 import {
   ATTEMPTS_CAP, LEASE_MS, RunCheckpoint,
 } from './run-state';
-import { claimNextRun, classifyClaim, requeueRun, REQUEUE_BACKOFF_MS, workerGenerationOf } from './run-claim';
+import { claimNextRun, classifyClaim, requeueRun, REQUEUE_BACKOFF_MS, REQUEUE_BACKOFF_JITTER_MS, workerGenerationOf } from './run-claim';
 import logger from '../../../utils/logger';
 
 const mockLoggerWarn = logger.warn as jest.Mock;
@@ -358,11 +358,12 @@ describe('requeueRun', () => {
     // H1: compensate the claim-time attempts+1 so spinning behind a held lock
     // can never reach 'attempts exhausted'…
     expect(args.data.attempts).toEqual({ decrement: 1 });
-    // …and leaseExpiresAt becomes a NOT-BEFORE ≈ now+15 s (the claim query's
-    // queued branch skips the row until then — no 2 s claim-tick spin).
+    // …and leaseExpiresAt becomes a NOT-BEFORE ≈ now+4 s + bounded jitter
+    // (avoids 2 s claim-tick spin without a 15 s dead stall on lock-release races).
+    expect(REQUEUE_BACKOFF_MS).toBe(4_000);
     const backoffMs = args.data.leaseExpiresAt.getTime() - before;
     expect(backoffMs).toBeGreaterThanOrEqual(REQUEUE_BACKOFF_MS);
-    expect(backoffMs).toBeLessThan(REQUEUE_BACKOFF_MS + 5_000);
+    expect(backoffMs).toBeLessThan(REQUEUE_BACKOFF_MS + REQUEUE_BACKOFF_JITTER_MS + 1_000);
   });
 
   it('the decrement is UNCONDITIONAL — after a compensated claim it refunds the STRANDED prior-generation charge (transfer semantics, d64f6f08)', async () => {

@@ -71,17 +71,31 @@ SRCS=(
 BUILD="$(mktemp -d)"
 APP="$BUILD/Digby.app"
 OUT_DMG="${OUT_DMG:-$ROOT/Digby.dmg}"
-trap 'rm -rf "$BUILD"' EXIT
+EPHEMERAL_NOTARY_PROFILE=""
+cleanup_build() {
+  if [ -n "$EPHEMERAL_NOTARY_PROFILE" ]; then
+    security delete-generic-password -l "com.apple.gke.notary.tool.saved-creds.$EPHEMERAL_NOTARY_PROFILE" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$BUILD"
+}
+trap cleanup_build EXIT
 
 APP_HASH="-"
 if [ "$SIGN_MODE" = "developer-id" ]; then
+  IDENTITIES="$(security find-identity -v -p codesigning)"
   if [ -n "$APP_IDENTITY" ]; then
-    APP_HASH="$(security find-identity -v -p codesigning | awk -v n="$APP_IDENTITY" 'index($0,n){print $2; exit}')"
+    MATCHED_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v n="$APP_IDENTITY" 'index($0,n){print; exit}')"
+  elif [ -n "$TEAM_ID" ]; then
+    MATCHED_LINE="$(printf '%s\n' "$IDENTITIES" | awk -v t="($TEAM_ID)" 'index($0,"Developer ID Application:") && index($0,t){print; exit}')"
   else
-    APP_HASH="$(security find-identity -v -p codesigning | awk -v t="($TEAM_ID)" 'index($0,"Developer ID Application:") && index($0,t){print $2; exit}')"
+    MATCHED_LINE="$(printf '%s\n' "$IDENTITIES" | awk 'index($0,"Developer ID Application:"){print; exit}')"
   fi
-  [ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: ${APP_IDENTITY:-Developer ID Application ($TEAM_ID)}"; echo "  (see agents/macos/pkg/README.md → Troubleshooting if codesign misbehaves)"; exit 1; }
-  echo "▶ Signing identity: $APP_HASH"
+  APP_HASH="$(printf '%s\n' "$MATCHED_LINE" | awk '{print $2}')"
+  [ -n "$APP_HASH" ] || { echo "✗ Missing/invalid signing identity: ${APP_IDENTITY:-Developer ID Application (${TEAM_ID:-any})}"; echo "  (see agents/macos/pkg/README.md → Troubleshooting if codesign misbehaves)"; exit 1; }
+  if [ -z "$TEAM_ID" ]; then
+    TEAM_ID="$(printf '%s\n' "$MATCHED_LINE" | sed -n 's/.*(\([A-Z0-9]\{10\}\)).*/\1/p')"
+  fi
+  echo "▶ Signing identity: $APP_HASH${TEAM_ID:+ (Team $TEAM_ID)}"
 else
   echo "▶ Signing mode: ad-hoc (unsigned distribution — skips Apple notarization)"
 fi
@@ -239,11 +253,109 @@ echo "$ENT_DUMP" | grep -q "com.apple.security.device.audio-input" \
 echo "  App entitlement com.apple.security.device.audio-input present ✓"
 codesign --verify --strict --verbose=2 "$APP"
 
+# Store Apple ID + app-specific password into an ephemeral keychain profile via PTY
+# from environment variables so the password never appears in process argv (`ps`).
+ensure_notary_profile() {
+  if [ -n "$EPHEMERAL_NOTARY_PROFILE" ]; then
+    return 0
+  fi
+  [[ -n "$TEAM_ID" ]] || { echo "✗ TEAM_ID is required with NOTARY_APPLE_ID/NOTARY_APP_PASSWORD." >&2; exit 1; }
+  EPHEMERAL_NOTARY_PROFILE="digby-notary-$$"
+  NOTARY_TMP_PROFILE="$EPHEMERAL_NOTARY_PROFILE" NOTARY_TEAM_ID="$TEAM_ID" python3 - <<'PY'
+import os, pty, select, subprocess, sys, termios
+
+profile = os.environ["NOTARY_TMP_PROFILE"]
+apple_id = os.environ["NOTARY_APPLE_ID"]
+team_id = os.environ["NOTARY_TEAM_ID"]
+password = os.environ["NOTARY_APP_PASSWORD"]
+
+cmd = [
+    "xcrun", "notarytool", "store-credentials", profile,
+    "--apple-id", apple_id,
+    "--team-id", team_id,
+]
+keychain = os.environ.get("NOTARY_KEYCHAIN", "").strip()
+if keychain:
+    cmd += ["--keychain", keychain]
+
+master_fd, slave_fd = pty.openpty()
+# Disable PTY echo so the app-specific password is never echoed into buf/stderr.
+attrs = termios.tcgetattr(slave_fd)
+attrs[3] = attrs[3] & ~termios.ECHO
+termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
+
+proc = subprocess.Popen(cmd, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, close_fds=True)
+os.close(slave_fd)
+
+buf = b""
+sent = False
+try:
+    while True:
+        r, _, _ = select.select([master_fd], [], [], 30.0)
+        if not r:
+            if proc.poll() is not None:
+                break
+            raise RuntimeError("Timed out waiting for notarytool store-credentials prompt")
+        try:
+            chunk = os.read(master_fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        if not sent and b"password" in buf.lower() and b":" in buf:
+            os.write(master_fd, (password + "\n").encode("utf-8"))
+            sent = True
+finally:
+    os.close(master_fd)
+
+rc = proc.wait(timeout=60)
+if rc != 0:
+    safe_buf = buf.replace(password.encode("utf-8"), b"<redacted>") if password else buf
+    sys.stderr.write(safe_buf.decode("utf-8", errors="replace") + "\n")
+    sys.exit(rc)
+PY
+}
+
+# Headless CI notarization helper: prefers App Store Connect API Key (.p8),
+# falls back to an ephemeral keychain profile populated via PTY from
+# NOTARY_APPLE_ID + NOTARY_APP_PASSWORD (zero argv exposure), or a local profile.
+notary_submit() {
+  local artifact="$1"
+  if [[ -n "${NOTARY_API_KEY_P8_BASE64:-}" && -n "${NOTARY_KEY_ID:-}" && -n "${NOTARY_ISSUER_ID:-}" ]]; then
+    (
+      key_file="$(mktemp)"
+      trap 'rm -f "$key_file"' EXIT
+      chmod 600 "$key_file"
+      printf '%s' "$NOTARY_API_KEY_P8_BASE64" | base64 --decode > "$key_file"
+      xcrun notarytool submit "$artifact" \
+        --key "$key_file" \
+        --key-id "$NOTARY_KEY_ID" \
+        --issuer "$NOTARY_ISSUER_ID" \
+        --wait
+    )
+  elif [[ -n "${NOTARY_APPLE_ID:-}" && -n "${NOTARY_APP_PASSWORD:-}" ]]; then
+    ensure_notary_profile
+    xcrun notarytool submit "$artifact" --keychain-profile "$EPHEMERAL_NOTARY_PROFILE" --wait
+  else
+    xcrun notarytool submit "$artifact" --keychain-profile "$NOTARY_PROFILE" --wait
+  fi
+}
+
 if [ "$SIGN_MODE" = "developer-id" ]; then
   echo "▶ Notarizing app (a few minutes)…"
   ditto -c -k --keepParent "$APP" "$BUILD/Digby.zip"
-  xcrun notarytool submit "$BUILD/Digby.zip" --keychain-profile "$NOTARY_PROFILE" --wait
+  notary_submit "$BUILD/Digby.zip"
   xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+  spctl -a -vvv -t exec "$APP" || {
+    rc=$?
+    if [ "$rc" -eq 3 ]; then
+      echo "  ⚠ Gatekeeper assessment is disabled on this host (spctl exit 3) — skipping spctl check."
+    else
+      exit "$rc"
+    fi
+  }
 fi
 
 echo "▶ Building drag-to-Applications DMG…"
@@ -287,8 +399,9 @@ if [ "$SIGN_MODE" = "developer-id" ]; then
   echo "▶ Signing DMG…"
   codesign --force --timestamp --sign "$APP_HASH" "$OUT_DMG"
   echo "▶ Notarizing DMG…"
-  xcrun notarytool submit "$OUT_DMG" --keychain-profile "$NOTARY_PROFILE" --wait
+  notary_submit "$OUT_DMG"
   xcrun stapler staple "$OUT_DMG"
+  xcrun stapler validate "$OUT_DMG"
 fi
 
 if [ "$STAGE_PUBLIC" = "1" ]; then

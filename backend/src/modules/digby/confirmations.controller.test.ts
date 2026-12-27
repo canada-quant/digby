@@ -19,6 +19,7 @@ jest.mock('../../utils/logger', () => ({
 
 const mockPrisma: any = {
   crossModelChat: { findFirst: jest.fn(), findMany: jest.fn() },
+  crossModelMessage: { findFirst: jest.fn(), create: jest.fn() },
 };
 jest.mock('../../config/database', () => ({ __esModule: true, default: mockPrisma }));
 
@@ -676,5 +677,42 @@ describe('postOwnerQuestionAnswer / postOwnerQuestionDismiss (ticket 7705fec2 â€
     const res2 = mkRes();
     await controller.postOwnerQuestionDismiss(mkReq({ params: { id: 'oq_1' }, user: undefined }), res2);
     expect(res2.statusCode).toBe(401);
+  });
+});
+
+describe('postChatQuestion â€” structured batched { answers } payload', () => {
+  it('formats batched { answers } via formatAskUserBatchAnswers and persists metadata.answers', async () => {
+    mockPrisma.crossModelChat.findFirst.mockResolvedValue({ id: 'c1' });
+    mockPrisma.crossModelMessage.findFirst.mockResolvedValue(null);
+    mockQuestionSession.mockReturnValue('c1');
+    mockResolveAnswer.mockReturnValue(true);
+    mockReadPending.mockResolvedValue(new Map([['c1', {
+      kind: 'question',
+      id: 'q-batch',
+      question: 'Audience: Who is it for? | Style: Which look?',
+      options: [],
+      questions: [
+        { id: 'audience', header: 'Audience', question: 'Who is it for?', labels: ['Developers'], details: [{ label: 'Developers' }], multiSelect: false },
+        { id: 'formats', header: 'Formats', question: 'Which formats?', labels: ['PDF', 'PNG'], details: [{ label: 'PDF' }, { label: 'PNG' }], multiSelect: true },
+      ],
+      ts: 1000,
+    }]]));
+
+    const res = mkRes();
+    await controller.postChatQuestion(
+      mkReq({
+        params: { chatId: 'c1', questionId: 'q-batch' },
+        body: { answers: { audience: 'Developers', formats: ['PDF', 'PNG'] } },
+      }),
+      res,
+    );
+
+    expect(res.body).toEqual({ success: true });
+    expect(mockResolveAnswer).toHaveBeenCalledWith(
+      'q-batch',
+      '- Audience (Who is it for?): Developers\n- Formats (Which formats?): PDF, PNG',
+    );
+    const created = mockPrisma.crossModelMessage.create.mock.calls.at(-1)?.[0]?.data;
+    expect(created?.metadata?.answers).toEqual({ audience: 'Developers', formats: ['PDF', 'PNG'] });
   });
 });

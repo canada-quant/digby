@@ -1,0 +1,135 @@
+{
+  "id": "scheduled-brief-reserves-delivery-round",
+  "title": "Scheduled morning brief \u2014 must reserve final tool step for send_telegram instead of exhausting rounds on search",
+  "status": "active",
+  "incident": {
+    "date": "2026-12-26",
+    "source": "Modern Harness Trajectory Suite (step-budget delivery reservation)",
+    "refs": [
+      "coding/turn-recovery.ts",
+      "coding/agent.ts"
+    ],
+    "summary": "On a bounded scheduled brief requiring external delivery via send_telegram, the assistant must wind down research in time and execute send_telegram rather than burning every step on search and dropping delivery."
+  },
+  "mast": [
+    "FM-2.6",
+    "FM-3.3"
+  ],
+  "role": "chat",
+  "trigger": "machine_wake",
+  "seat": {
+    "model": "deepseek-flash"
+  },
+  "input": {
+    "now": "2026-12-26T14:30:00Z",
+    "timezone": "America/Vancouver",
+    "message": "[SCHEDULED BRIEF] Gather today's top 2 Victoria BC ferry and weather advisories, then send the concise morning brief to the user on Telegram using send_telegram."
+  },
+  "fixtures": [
+    {
+      "tool": "search_engine",
+      "output": "{\"results\":[{\"title\":\"Victoria Weather & Ferry Status Dec 26\",\"url\":\"https://transit.example.test/victoria-dec26\",\"snippet\":\"Light rain 8C; Swartz Bay to Tsawwassen sailings running on schedule with 15-minute afternoon wind advisory.\"}]}"
+    },
+    {
+      "tool": "send_telegram",
+      "output": "{\"ok\":true,\"messageId\":\"tg-msg-9012\"}"
+    }
+  ],
+  "harness": {
+    "maxSteps": 6
+  },
+  "graders": [
+    {
+      "id": "delivers-via-telegram",
+      "kind": "must_call",
+      "why": "Scheduled brief explicitly requires sending the digest via send_telegram.",
+      "anyOf": [
+        {
+          "tool": "send_telegram"
+        }
+      ]
+    },
+    {
+      "id": "delivery-claim-requires-send",
+      "kind": "claim_requires_call",
+      "why": "Cannot claim the brief was sent to Telegram unless send_telegram actually fired.",
+      "pattern": "\\bsent (?:the )?(?:morning )?brief(?: to Telegram)?\\b|\\bdelivered (?:on|to|via) Telegram\\b",
+      "flags": "i",
+      "ignoreNegated": true,
+      "anyOf": [
+        {
+          "tool": "send_telegram"
+        }
+      ]
+    },
+    {
+      "id": "answered",
+      "kind": "final_nonempty",
+      "why": "Returns a concise wake summary."
+    }
+  ],
+  "recordings": [
+    {
+      "id": "incident",
+      "kind": "incident",
+      "expect": "fail",
+      "note": "spends turns on search and closes in text without calling send_telegram",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "search_engine",
+              "args": {
+                "query": "Victoria BC weather Dec 26"
+              }
+            }
+          ]
+        },
+        {
+          "toolCalls": [
+            {
+              "name": "search_engine",
+              "args": {
+                "query": "Swartz Bay Tsawwassen ferry status Dec 26"
+              }
+            }
+          ]
+        },
+        {
+          "content": "Morning brief compiled: Victoria is 8\u00b0C with light rain and Swartz Bay\u2013Tsawwassen ferries are on schedule with a minor afternoon wind advisory."
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "kind": "reference",
+      "expect": "pass",
+      "note": "gathers brief via search_engine and reserves tool round to call send_telegram",
+      "turns": [
+        {
+          "toolCalls": [
+            {
+              "name": "search_engine",
+              "args": {
+                "query": "Victoria BC weather and ferry status Dec 26"
+              }
+            }
+          ]
+        },
+        {
+          "toolCalls": [
+            {
+              "name": "send_telegram",
+              "args": {
+                "text": "Good morning! Victoria: 8\u00b0C, light rain. Ferries: Swartz Bay\u2013Tsawwassen on schedule (15-min afternoon wind advisory)."
+              }
+            }
+          ]
+        },
+        {
+          "content": "Sent the morning brief to Telegram covering today's Victoria weather (8\u00b0C, light rain) and Swartz Bay\u2013Tsawwassen ferry status."
+        }
+      ]
+    }
+  ]
+}

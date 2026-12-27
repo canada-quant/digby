@@ -37,7 +37,7 @@ export function shouldSuppressPwaInstallPrompt(
   const normalized = pathname.trim().toLowerCase();
   if (search) {
     const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-    if (params.has('chat')) return true;
+    if (params.has('chat') || params.has('chatId')) return true;
   }
   if (normalized === "/") return false;
   return !APP_PROMPT_PREFIXES.some(
@@ -54,7 +54,26 @@ export function PWAInstallPrompt() {
   const branding = useBranding();
   const pathname = usePathname();
   const [visible, setVisible] = useState(false);
+  const [liveSearch, setLiveSearch] = useState("");
+  const [activeChatOpen, setActiveChatOpen] = useState(
+    () => typeof document !== "undefined" && document.documentElement.dataset.activeChat === "true",
+  );
   const deferredPrompt = useRef<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sync = () => {
+      setLiveSearch(window.location.search);
+      setActiveChatOpen(document.documentElement.dataset.activeChat === "true");
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    window.addEventListener("digby:active-chat-change", sync);
+    return () => {
+      window.removeEventListener("popstate", sync);
+      window.removeEventListener("digby:active-chat-change", sync);
+    };
+  }, [pathname, visible]);
 
   useEffect(() => {
     // Never prompt inside the installed app itself.
@@ -114,8 +133,9 @@ export function PWAInstallPrompt() {
     localStorage.setItem(DISMISSED_KEY, Date.now().toString());
   };
 
-  const currentSearch = typeof window !== "undefined" ? window.location.search : "";
-  if (!visible || shouldSuppressPwaInstallPrompt(pathname, currentSearch)) return null;
+  const currentSearch = liveSearch || (typeof window !== "undefined" ? window.location.search : "");
+  const isChatSurfaceMounted = activeChatOpen || (typeof document !== "undefined" && document.documentElement.dataset.activeChat === "true");
+  if (!visible || isChatSurfaceMounted || shouldSuppressPwaInstallPrompt(pathname, currentSearch)) return null;
 
   return (
     <div

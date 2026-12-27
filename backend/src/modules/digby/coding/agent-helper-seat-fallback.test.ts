@@ -405,9 +405,9 @@ describe('LEAD seat on an UNREACHABLE custom endpoint (spark-cluster audit 2026-
     expect(result.modelErrored).toBeFalsy();
     expect(result.finalText).toContain('Rescued by the last-resort failover.');
     // The backoff budget burned on the dead seat first (1 + 3 user-table
-    // retries), THEN the fe6f0b0b lane moved the run to the servable built-in.
-    expect(timeline).toEqual(['qwen3-4b', 'qwen3-4b', 'qwen3-4b', 'qwen3-4b', 'glm-5.3']);
-    expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'exampleorg:qwen3-4b', to: 'glm-5.3', reason: 'transient HTTP connection error', status: 'recovered' });
+    // retries), THEN the fe6f0b0b lane moved the run to LEAD_BUILTIN_FALLBACK_ORDER[0] (deepseek-flash).
+    expect(timeline).toEqual(['qwen3-4b', 'qwen3-4b', 'qwen3-4b', 'qwen3-4b', 'deepseek-flash']);
+    expect(result.seatFallback).toMatchObject({ role: 'coding_default', from: 'exampleorg:qwen3-4b', to: 'deepseek-flash', reason: 'transient HTTP connection error', status: 'recovered' });
   });
 
   test('a KEYLESS built-in cannot take the lead — no seat change, honest give-up', async () => {

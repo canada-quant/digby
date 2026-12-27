@@ -587,3 +587,37 @@ describe('describeLiveCanvasStream', () => {
     ).toBe('Writing canvas: Pomodoro Timer (2.5 KB)…');
   });
 });
+
+describe('makeLegacyNormalizer × interim-supersede & structured ask-user', () => {
+  it('interim-supersede clears Quick-lane streamed chunks so escalated Lead text never concatenates', () => {
+    const normalize = makeLegacyNormalizer();
+    normalize('chunk', { content: 'I could not pin down the exact result.' });
+    const sup = normalize('interim-supersede', { reason: 'quick_escalated' });
+    expect(sup).toEqual({ type: 'interim_supersede', data: { reason: 'quick_escalated' } });
+    normalize('chunk', { content: 'Here is the verified answer from Lead.' });
+    const complete = normalize('complete', {});
+    expect(complete?.data.finalText).toBe('Here is the verified answer from Lead.');
+    expect(complete?.data.parts).toEqual([{ type: 'text', text: 'Here is the verified answer from Lead.' }]);
+  });
+
+  it('ask-user preserves structured questions[] and recommended optionDetails verbatim', () => {
+    const normalize = makeLegacyNormalizer();
+    const payload = {
+      questionId: 'q-42',
+      question: 'Choose a layout',
+      options: ['Editorial', 'Playful'],
+      optionDetails: [{ label: 'Editorial', description: 'Clean grid', recommended: true }, { label: 'Playful' }],
+      questions: [
+        {
+          id: 'layout',
+          header: 'Layout',
+          question: 'Choose a layout',
+          options: ['Editorial', 'Playful'],
+          optionDetails: [{ label: 'Editorial', description: 'Clean grid', recommended: true }, { label: 'Playful' }],
+        },
+      ],
+    };
+    const ev = normalize('ask-user', payload);
+    expect(ev).toEqual({ type: 'ask_user', data: payload });
+  });
+});

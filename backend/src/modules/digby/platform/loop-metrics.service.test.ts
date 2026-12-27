@@ -776,6 +776,11 @@ describe('LOOP_METRIC_KINDS', () => {
       REGISTRATION_BLOCKED: 'registration_blocked',
       MEMORY_HIGH_WATER: 'memory_high_water',
       HEAP_PRESSURE_RELIEF: 'heap_pressure_relief',
+      // Sparse plain-chat & scheduled-run anomaly telemetry
+      PLAIN_TOOL_FAILURE: 'plain_tool_failure',
+      SCHEDULE_DELIVERY_OUTCOME: 'schedule_delivery_outcome',
+      QUICK_LANE_DEAD_END: 'quick_lane_dead_end',
+      CHAT_INTENT_MISS: 'chat_intent_miss',
     });
   });
 });

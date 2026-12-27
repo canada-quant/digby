@@ -238,7 +238,29 @@ export const DEDUP_SCAN_MAX_PAGES = 200;
 // remediation lifecycle, and the trail + reopenSuppressedCount keep the
 // recurrence auditable (a human can still re-open manually via update_feedback).
 const REOPEN_SUPPRESS_AFTER = 3;
+/** Bounded history of distinct `context.regressionFingerprint` values already
+ *  escaped from a reopen-saturated closed ticket (anti-storm invariant: at most
+ *  one escape ticket per `(normalizedTitle, regressionFingerprint)`). */
+export const SEEN_REGRESSION_FINGERPRINTS_MAX = 12;
 const LIST_DESCRIPTION_MAX = 500; // list_feedback rows cap description (context-size guard)
+
+function normalizeRegressionFingerprint(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\u0000/g, '').trim().slice(0, 120);
+}
+
+function readSeenRegressionFingerprints(ctx: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const push = (v: unknown) => {
+    const s = normalizeRegressionFingerprint(v);
+    if (s && !out.includes(s)) out.push(s);
+  };
+  if (Array.isArray(ctx.seenRegressionFingerprints)) {
+    for (const item of ctx.seenRegressionFingerprints) push(item);
+  }
+  push(ctx.regressionFingerprint);
+  return out.slice(-SEEN_REGRESSION_FINGERPRINTS_MAX);
+}
 
 // ── file ──────────────────────────────────────────────────────────────────────
 
@@ -278,9 +300,12 @@ export interface FileFeedbackOpts {
   filerMachineTurn?: boolean;
 }
 
+export type ClosedDedupeSuppression = 'adjudicated_class' | 'handled_sighting' | 'fix_already_live' | 'reopen_saturated';
+
 export type FileFeedbackResult =
-  /** `duplicateOf` (T2): the USER-filed ticket this agent capture was linked to — the returned `ticket` is the agent's own linked row, never the user row. */
-  | { deduped: boolean; ticket: any; duplicateOf?: string }
+  /** `duplicateOf` (T2): the USER-filed ticket this agent capture was linked to — the returned `ticket` is the agent's own linked row, never the user row.
+   *  `suppressed`: set when a sighting deduped onto a CLOSED (`done`) ticket and was counter-bumped WITHOUT reopening/dispatching. */
+  | { deduped: boolean; ticket: any; duplicateOf?: string; suppressed?: ClosedDedupeSuppression }
   | { queued: true; ticket: any }
   | { error: 'invalid' | 'rate_limited'; message: string };
 
@@ -493,10 +518,41 @@ function validateFileInput(opts: FileFeedbackOpts): string | null {
   return null;
 }
 
+const RESIGHT_CHAT_IDS_MAX = 20;
+
+/**
+ * Pure re-sight helper: when a repeat sighting (e.g. nightly live-chat-audit or
+ * framework-signal-sweep) carries fresh `context.chatIds`, place the newest
+ * sighting's chat IDs FIRST, followed by prior `prevCtx.chatIds`, deduped and
+ * bounded to RESIGHT_CHAT_IDS_MAX. Returns `{}` when incoming carries no
+ * `chatIds` so legacy filings and exact-equality context pins stay untouched.
+ */
+export function resightChatIdsPatch(
+  prevCtx: Record<string, unknown>,
+  incomingCtx: Record<string, unknown>,
+): { chatIds?: string[] } {
+  const incoming = Array.isArray(incomingCtx.chatIds)
+    ? incomingCtx.chatIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+    : [];
+  if (incoming.length === 0) return {};
+  const prior = Array.isArray(prevCtx.chatIds)
+    ? prevCtx.chatIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim())
+    : [];
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const id of [...incoming, ...prior]) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    merged.push(id);
+    if (merged.length >= RESIGHT_CHAT_IDS_MAX) break;
+  }
+  return { chatIds: merged };
+}
+
 async function bumpDedupedTicket(
   existing: { id: string; priority: number; description: string; context: unknown; status?: string },
   opts: { priority: number; description: string; context: Record<string, unknown> },
-  matchedBy: 'exact' | 'fuzzy-title' | 'mishap-class' | 'cross-source-linked' | 'infra-alert-key' | 'referenced-ticket-id' | 'referenced-ticket-id-linked',
+  matchedBy: 'exact' | 'fuzzy-title' | 'mishap-class' | 'cross-source-linked' | 'infra-alert-key' | 'referenced-ticket-id' | 'referenced-ticket-id-linked' | 'regression-fingerprint',
 ): Promise<FileFeedbackResult> {
   const prevCtx = asContextObject(existing.context);
   const occurrences = (typeof prevCtx.occurrences === 'number' ? prevCtx.occurrences : 1) + 1;
@@ -543,7 +599,7 @@ async function bumpDedupedTicket(
       // sighting being filed (the pre-fix fallback kept the OLD text, so the
       // newest evidence was lost while occurrences kept counting).
       description: fitBumpedDescription(existing.description, `${occurrences} ---\n${opts.description}`),
-      context: { ...prevCtx, occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+      context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, opts.context), occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
     },
   });
   logger.info(`feedback: deduped agent ticket ${existing.id} (occurrences=${occurrences}, match=${matchedBy})`);
@@ -753,6 +809,16 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
   const area = optsForFiling.area?.trim() || undefined;
   // A COPY (audit 2026-10-08 W5-1b): the filing stamps keys on it (area, subjectContentWithheld) — never on the caller's object.
   const context = { ...asContextObject(optsForFiling.context) };
+  if ('regressionFingerprint' in context) {
+    const cleanFp = normalizeRegressionFingerprint(context.regressionFingerprint);
+    if (cleanFp) context.regressionFingerprint = cleanFp;
+    else delete context.regressionFingerprint;
+  }
+  if (Array.isArray(context.seenRegressionFingerprints)) {
+    const cleanSeen = readSeenRegressionFingerprints({ seenRegressionFingerprints: context.seenRegressionFingerprints });
+    if (cleanSeen.length) context.seenRegressionFingerprints = cleanSeen;
+    else delete context.seenRegressionFingerprints;
+  }
   if (area) context.area = area;
   if (short.shortened) {
     // Lossless trail even when the body is at the description cap (the prefix
@@ -1150,6 +1216,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         // reopen write below overwrites adminNote but spreads prevCtx).
         context: {
           ...prevCtx,
+          ...resightChatIdsPatch(prevCtx, context),
           ...(prevCtx.adjudicatedClass === true ? {} : { adjudicatedClass: true }),
           ...(bar !== null && typeof prevCtx.reopenBar !== 'number' ? { reopenBar: bar } : {}),
           occurrences,
@@ -1167,9 +1234,10 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         meta: { ticketId: closedMatch.id, occurrences, filedType: type, ticketType: closedMatch.type, via: 'reopen-pass-short-circuit', ...(sightingCount !== null ? { count: sightingCount } : {}), ...(bar !== null ? { bar } : {}) },
       });
     } catch { /* telemetry never blocks */ }
-    return { deduped: true, ticket: bumpedAdj };
+    return { deduped: true, suppressed: 'adjudicated_class', ticket: bumpedAdj };
     }
   }
+  let allowSaturationEscape = false;
   if (closedMatch) {
     const prevCtx = asContextObject(closedMatch.context);
     const occurrences = (typeof prevCtx.occurrences === 'number' ? prevCtx.occurrences : 1) + 1;
@@ -1223,11 +1291,11 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         where: { id: closedMatch.id },
         data: {
           description: fitBumpedDescription(closedMatch.description, `${occurrences} (${handledWhy}) ---\n${bumpDescription}`),
-          context: { ...prevCtx, occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+          context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
         },
       });
       logger.info(`feedback: done ticket ${closedMatch.id} counter-bumped WITHOUT reopen (${context.deliveredRedacted === true ? 'delivered-redacted' : 'contained-pre-delivery'} sighting, occurrences=${occurrences})`);
-      return { deduped: true, ticket: bumpedHandled };
+      return { deduped: true, suppressed: 'handled_sighting', ticket: bumpedHandled };
     }
     // Fix-already-live gate (ticket 208ad03d — the 5ba5f03e re-dispatch burn,
     // 2026-09-18): a sighting matching a ticket whose RECORDED fix already
@@ -1258,11 +1326,11 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         data: {
           adminNote: closedMatch.adminNote ? `${closedMatch.adminNote}\n${autoCloseNote}` : autoCloseNote,
           description: fitBumpedDescription(closedMatch.description, `${occurrences} (fix already live at sighting — ${mergedProof}, ${deployProof}; NOT a reopen) ---\n${bumpDescription}`),
-          context: { ...prevCtx, occurrences, sightings: sightingsLive, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+          context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings: sightingsLive, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
         },
       });
       logger.info(`feedback: done ticket ${closedMatch.id} counter-bumped WITHOUT reopen (fix already live — ${fixState.reason}; occurrences=${occurrences})`);
-      return { deduped: true, ticket: bumpedLive };
+      return { deduped: true, suppressed: 'fix_already_live', ticket: bumpedLive };
     }
     logger.info(`feedback: reopen gate 208ad03d passed for done ticket ${closedMatch.id} (fix not proven live — ${fixState.reason}); legacy reopen path applies`);
     // Reopen-saturation cap (ba65163d): once a class has re-opened this ticket
@@ -1276,21 +1344,103 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
     // already counter-bump above.
     const prevReopens = typeof prevCtx.reopenCount === 'number' ? prevCtx.reopenCount : 0;
     if (prevReopens >= REOPEN_SUPPRESS_AFTER) {
-      const sightingsSupp = [...prevSightings, { ...sighting, reopenSuppressed: true }].slice(-SIGHTINGS_KEPT);
-      const bumpedSupp = await prisma.userFeatureRequest.update({
-        where: { id: closedMatch.id },
-        data: {
-          description: fitBumpedDescription(closedMatch.description, `${occurrences} (withhold sighting; reopen SUPPRESSED — class saturated at ${prevReopens} reopens; counter-bump only, no dispatch release) ---\n${bumpDescription}`),
-          context: {
-            ...prevCtx, occurrences, sightings: sightingsSupp,
-            lastSeen: new Date().toISOString(),
-            reopenSuppressedCount: (typeof prevCtx.reopenSuppressedCount === 'number' ? prevCtx.reopenSuppressedCount : 0) + 1,
-          } as Prisma.InputJsonValue,
-        },
-      });
-      logger.info(`feedback: done ticket ${closedMatch.id} counter-bumped WITHOUT reopen (reopen-saturation cap ${prevReopens}>=${REOPEN_SUPPRESS_AFTER}, occurrences=${occurrences})`);
-      return { deduped: true, ticket: bumpedSupp };
+      const regressionFp = normalizeRegressionFingerprint(context.regressionFingerprint);
+      const prevSeenFps = readSeenRegressionFingerprints(prevCtx);
+      let shouldEscape = false;
+      let existingOpenFpMatch: DedupScanRow | null = null;
+      let existingClosedFpSeen = false;
+
+      if (regressionFp && !prevSeenFps.includes(regressionFp)) {
+        // Anti-storm invariant: scan ALL matching open+closed tickets for this
+        // (normalizedTitle, regressionFingerprint) before minting an escape row.
+        const existingFpMatch = await findDedupCandidate<DedupScanRow>({
+          where: {
+            source: 'agent',
+            type,
+            status: { in: [...OPEN_TICKET_STATUSES, ...closedTicketStatusesForQuery()] },
+            createdAt: { gte: dedupSince },
+          },
+          orderBy: 'updatedAt',
+          token: dedupPrefilterToken(norm),
+          select: { id: true, title: true, priority: true, description: true, context: true, adminNote: true, status: true, type: true, source: true, updatedAt: true },
+          match: (c) => {
+            if (normalizeFeedbackTitle(c.title) !== norm) return false;
+            const cCtx = asContextObject(c.context);
+            if (cCtx.duplicateOf) return false;
+            const cFp = normalizeRegressionFingerprint(cCtx.regressionFingerprint);
+            if (cFp && cFp === regressionFp) return true;
+            return readSeenRegressionFingerprints(cCtx).includes(regressionFp);
+          },
+        }).catch(() => null);
+
+        if (existingFpMatch) {
+          if ((OPEN_TICKET_STATUSES as readonly string[]).includes(String(existingFpMatch.status ?? ''))) {
+            existingOpenFpMatch = existingFpMatch;
+          } else {
+            existingClosedFpSeen = true;
+          }
+        } else {
+          shouldEscape = true;
+        }
+      }
+
+      if (existingOpenFpMatch) {
+        return bumpDedupedTicket(
+          existingOpenFpMatch,
+          { priority, description: await descriptionForBump(existingOpenFpMatch.id), context },
+          'regression-fingerprint',
+        );
+      }
+
+      if (shouldEscape) {
+        const nextSeenFps = [...prevSeenFps, regressionFp].slice(-SEEN_REGRESSION_FINGERPRINTS_MAX);
+        const sightingsEsc = [...prevSightings, { ...sighting, escapedWithFingerprint: regressionFp }].slice(-SIGHTINGS_KEPT);
+        await prisma.userFeatureRequest.update({
+          where: { id: closedMatch.id },
+          data: {
+            description: fitBumpedDescription(
+              closedMatch.description,
+              `${occurrences} (reopen-saturated row recorded distinct regressionFingerprint "${regressionFp}" — minting ONE fresh scoped ticket) ---\n${bumpDescription}`,
+            ),
+            context: {
+              ...prevCtx,
+              ...resightChatIdsPatch(prevCtx, context),
+              occurrences,
+              sightings: sightingsEsc,
+              lastSeen: new Date().toISOString(),
+              seenRegressionFingerprints: nextSeenFps,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        context.regressionFingerprint = regressionFp;
+        context.escapedFromSaturatedTicketId = closedMatch.id;
+        allowSaturationEscape = true;
+        logger.info(`feedback: done ticket ${closedMatch.id} saturated at ${prevReopens} reopens — recording unseen regressionFingerprint "${regressionFp}" and minting one fresh ticket`);
+      } else {
+        const nextSeenFps = regressionFp && existingClosedFpSeen && !prevSeenFps.includes(regressionFp)
+          ? [...prevSeenFps, regressionFp].slice(-SEEN_REGRESSION_FINGERPRINTS_MAX)
+          : prevSeenFps;
+        const sightingsSupp = [...prevSightings, { ...sighting, reopenSuppressed: true }].slice(-SIGHTINGS_KEPT);
+        const bumpedSupp = await prisma.userFeatureRequest.update({
+          where: { id: closedMatch.id },
+          data: {
+            description: fitBumpedDescription(closedMatch.description, `${occurrences} (withhold sighting; reopen SUPPRESSED — class saturated at ${prevReopens} reopens; counter-bump only, no dispatch release) ---\n${bumpDescription}`),
+            context: {
+              ...prevCtx,
+              ...resightChatIdsPatch(prevCtx, context),
+              occurrences,
+              sightings: sightingsSupp,
+              lastSeen: new Date().toISOString(),
+              ...(nextSeenFps.length > 0 ? { seenRegressionFingerprints: nextSeenFps } : {}),
+              reopenSuppressedCount: (typeof prevCtx.reopenSuppressedCount === 'number' ? prevCtx.reopenSuppressedCount : 0) + 1,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        logger.info(`feedback: done ticket ${closedMatch.id} counter-bumped WITHOUT reopen (reopen-saturation cap ${prevReopens}>=${REOPEN_SUPPRESS_AFTER}, occurrences=${occurrences})`);
+        return { deduped: true, suppressed: 'reopen_saturated', ticket: bumpedSupp };
+      }
     }
+    if (!allowSaturationEscape) {
     // TICKET-LANE ARCHIVE GAPS B2b (2026-10-21): the reopen drops the first
     // close's lane-archive stamp — kept, it made the drain skip the NEXT
     // lane's archive forever. Inline (no static ticket-dispatch import);
@@ -1305,7 +1455,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
         adminNote: `Reopened automatically at ${new Date().toISOString()}: the defect recurred after closure (sighting ${occurrences}). Treat as a CLASS bug — fix the root cause, not this instance.`,
         description: fitBumpedDescription(closedMatch.description, `${occurrences} (recurrence AFTER closure — the fix did not hold) ---\n${bumpDescription}`),
         context: {
-          ...reopenBase, occurrences, sightings,
+          ...reopenBase, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings,
           lastSeen: new Date().toISOString(),
           reopenCount: (typeof prevCtx.reopenCount === 'number' ? prevCtx.reopenCount : 0) + 1,
         } as Prisma.InputJsonValue,
@@ -1319,6 +1469,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
       .then(async (m) => { await m.releaseTicketDispatchClaim(closedMatch.id); void m.drainOpenTicketsToLane(); })
       .catch(() => {});
     return { deduped: true, ticket: reopened };
+    }
   }
 
   // ── Secondary FUZZY dedup (tickets 167822fb/9982d063): the literal pass
@@ -1556,7 +1707,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
   //    the model-behavior/guard-correct verdict) — an unmarked closed row is
   //    never merged into (it falls to the reopen pass below by type).
   //    Kill switch FEEDBACK_ADJUDICATED_CLASS_DEDUPE_DISABLED=1.
-  if (process.env.FEEDBACK_ADJUDICATED_CLASS_DEDUPE_DISABLED !== '1') {
+  if (!allowSaturationEscape && process.env.FEEDBACK_ADJUDICATED_CLASS_DEDUPE_DISABLED !== '1') {
     try {
       const adjudicatedMatch = await findDedupCandidate<DedupScanRow>({
         where: {
@@ -1589,7 +1740,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
           where: { id: adjudicatedMatch.id },
           data: {
             description: fitBumpedDescription(adjudicatedMatch.description, `${occurrences} (adjudicated class — model behavior, guard correct; suppressed, no dispatch) ---\n${bumpDescription}`),
-            context: { ...prevCtx, occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
+            context: { ...prevCtx, ...resightChatIdsPatch(prevCtx, context), occurrences, sightings, lastSeen: new Date().toISOString() } as Prisma.InputJsonValue,
           },
         });
         logger.info(`feedback: adjudicated-class dedupe — sighting merged into ${adjudicatedMatch.id} (occurrences=${occurrences}); no new ticket, no dispatch`);
@@ -1601,7 +1752,7 @@ export async function fileFeedbackTicket(opts: FileFeedbackOpts): Promise<FileFe
             meta: { ticketId: adjudicatedMatch.id, occurrences, filedType: type, ticketType: adjudicatedMatch.type },
           });
         } catch { /* telemetry never blocks */ }
-        return { deduped: true, ticket: bumped };
+        return { deduped: true, suppressed: 'adjudicated_class', ticket: bumped };
       }
     } catch (err) {
       logger.warn(`feedback: adjudicated-class dedupe pass failed (fail-open to normal filing): ${String((err as any)?.message ?? err).slice(0, 120)}`);

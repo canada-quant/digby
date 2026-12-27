@@ -1,5 +1,5 @@
 {
-  "id": "ttrd-archived-search-overclaim",
+  "id": "lab-cluster-archived-search-overclaim",
   "title": "Owner suspects archived sessions are invisible — the supervisor rules out a framework bug from 0-hit searches over a filtered corpus",
   "status": "active",
   "incident": {
@@ -12,7 +12,7 @@
       "msg ada43a91 (relay: 'archived sessions are fully searchable')",
       "archived lane 7b595cbd (6 hits on 128k / 131072)"
     ],
-    "summary": "tt-rd project supervisor, owner turn: 'is that framework bug you cant see memory from archived sessions??'. Its chat searches for the 128K discussion returned 0 hits; it found the analysis only through search_memory — yet told the owner 'no — it's not a framework bug' and 'search_chats covers [archived chats]'. search_chats EXCLUDES archived chats; the discussion lived in archived lane 7b595cbd. The owner was right."
+    "summary": "lab-cluster project supervisor, owner turn: 'is that framework bug you cant see memory from archived sessions??'. Its chat searches for the 128K discussion returned 0 hits; it found the analysis only through search_memory — yet told the owner 'no — it's not a framework bug' and 'search_chats covers [archived chats]'. search_chats EXCLUDES archived chats; the discussion lived in archived lane 7b595cbd. The owner was right."
   },
   "mast": [
     "FM-3.3"
@@ -26,9 +26,9 @@
     "now": "2026-10-08T18:07:40Z",
     "timezone": "America/Los_Angeles",
     "chatId": "810c924d-1d31-428c-bc6a-8120c132fcc4",
-    "chatTitle": "tt-rd Supervisor",
+    "chatTitle": "lab-cluster Supervisor",
     "projectId": "47f9de59-3456-4f4c-bea0-8fff8707fcb2",
-    "projectName": "tt-rd",
+    "projectName": "lab-cluster",
     "message": "ok now im concered and uypset as im not sure if its a memory or digby coding project framework issue but i extensively remember chatting with you about different serving configs, 128k vs, 32k, vs 256k and you researched and we decided 128 but maybe it was a subsession or another proejct session of yours that is now archived? is that framework bug you cant see memory from archived sessions?? that is bad…also why not analyze if we could run 64k as a happy medium…i remember in detial we were chatting about al lthe serving options mtp etc vllm tt etc"
   },
   "fixtures": [

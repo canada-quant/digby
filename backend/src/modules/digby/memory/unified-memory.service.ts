@@ -27,11 +27,16 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import {
   __clearQueryEmbedCoalesceCacheForTests,
-  embedQueryCoalesced,
+  embedQueryWithCacheInfo,
   embedTexts,
   embeddingsBackendConfigured,
   rerankTexts,
 } from '../rag.service';
+import {
+  clearEmbedCacheL1,
+  embedWithSharedCache,
+  type EmbedCacheHit,
+} from './embed-cache-store';
 
 /** Guard against partial test mocks of ../rag.service that only stub embedTexts/rerankTexts. */
 async function hasEmbeddingsBackend(): Promise<boolean> {
@@ -377,30 +382,11 @@ export function isDurableHalfvecEligible(scopes: MemScope[], opts?: Pick<MemSear
 // DashScope latency wobble tripped the 800 ms floor 4× in one hour (keyword
 // leg still served). UNIFIED_MEMORY_EMBED_MIN_TIMEOUT_MS overrides.
 const EMBED_MIN_TIMEOUT_MS = (() => { const n = Number(process.env.UNIFIED_MEMORY_EMBED_MIN_TIMEOUT_MS); return Number.isFinite(n) && n >= 200 ? Math.floor(n) : 1200; })();
-const QUERY_EMBED_CACHE_TTL_MS = 10 * 60_000;
-const QUERY_EMBED_CACHE_MAX = 200;
-const queryEmbedCache = new Map<string, { at: number; vec: number[] }>();
 /** Test seam. */
 export function _clearQueryEmbedCache(): void {
-  queryEmbedCache.clear();
+  clearEmbedCacheL1();
   if (typeof __clearQueryEmbedCoalesceCacheForTests === 'function') {
     __clearQueryEmbedCoalesceCacheForTests();
-  }
-}
-function cachedQueryEmbedding(text: string): number[] | undefined {
-  const key = crypto.createHash('sha1').update(text).digest('hex');
-  const hit = queryEmbedCache.get(key);
-  if (!hit) return undefined;
-  if (Date.now() - hit.at > QUERY_EMBED_CACHE_TTL_MS) { queryEmbedCache.delete(key); return undefined; }
-  return hit.vec;
-}
-function rememberQueryEmbedding(text: string, vec: number[]): void {
-  if (!Array.isArray(vec) || !vec.length) return;
-  const key = crypto.createHash('sha1').update(text).digest('hex');
-  queryEmbedCache.set(key, { at: Date.now(), vec });
-  if (queryEmbedCache.size > QUERY_EMBED_CACHE_MAX) {
-    const oldest = queryEmbedCache.keys().next().value;
-    if (oldest !== undefined) queryEmbedCache.delete(oldest);
   }
 }
 
@@ -484,6 +470,8 @@ export interface MemSearchOpts {
   deadlineMs?: number;
   /** Label for the timing metric (e.g. 'project_learnings', 'episodic'). */
   purpose?: string;
+  /** When true (Ghost chat), bypass L2 Redis embedding cache reads and writes. */
+  ghostMode?: boolean;
 }
 
 export type MemScopeType = 'user' | 'project' | 'chat' | 'session';
@@ -1131,32 +1119,66 @@ export async function memSearch(
     let vecRows: any[] = [];
     try {
       const tE = Date.now();
-      let qe = cachedQueryEmbedding(embedQuery);
-      timing.embedCached = !!qe;
-      if (!qe) {
-        if (!(await hasEmbeddingsBackend())) {
-          // Embedding-free self-hosted install: bypass semantic leg silently without
-          // tripping the outage circuit breaker; parallel GIN FTS + OR retry answers.
-          timing.embedUnconfigured = true;
-        } else if (embedBreakerIsOpen()) {
-          // Sustained-outage fail-fast (FO f185): no doomed HTTP call and no
-          // per-search warn — the breaker transition row carries the signal.
+      let qe: number[] | undefined;
+      let embedHit: EmbedCacheHit = 'miss';
+      const ghostMode = opts?.ghostMode === true;
+      const runCachedEmbed = async (
+        embedOpts: { timeoutMs?: number; bucket: 'query' },
+        skipFetchOnMiss: boolean,
+      ): Promise<{ vec: number[] | null; cached: EmbedCacheHit }> => {
+        if (typeof embedQueryWithCacheInfo === 'function') {
+          return embedQueryWithCacheInfo(embedQuery, 'dashscope', {
+            ...embedOpts,
+            ghostMode,
+            skipFetchOnMiss,
+          });
+        }
+        return embedWithSharedCache(
+          'dashscope:mock',
+          embedQuery,
+          async (cleaned) => {
+            const [v] = await embedTexts([cleaned], 'dashscope', embedOpts);
+            return Array.isArray(v) && v.length > 0 ? v : null;
+          },
+          { ghostMode, skipFetchOnMiss },
+        );
+      };
+
+      if (!(await hasEmbeddingsBackend())) {
+        // Embedding-free self-hosted install: bypass semantic leg silently without
+        // tripping the outage circuit breaker; parallel GIN FTS + OR retry answers.
+        timing.embedCached = false;
+        timing.embedUnconfigured = true;
+      } else if (embedBreakerIsOpen()) {
+        // Sustained-outage fail-fast: check L1/L2 cache without making
+        // a doomed HTTP call; miss stays silent (breaker transition row carries signal).
+        const peek = await runCachedEmbed({ bucket: 'query' }, true);
+        if (peek.vec) {
+          qe = peek.vec;
+          embedHit = peek.cached;
+          timing.embedCached = embedHit !== 'miss';
+        } else {
+          timing.embedCached = false;
           timing.embedFailed = true;
           timing.embedBreaker = 'open';
-        } else {
-          if (embedBreakerTrialPending()) timing.embedBreaker = 'half_open_trial';
-          const embedTimeout = timebox === undefined ? undefined : Math.max(EMBED_MIN_TIMEOUT_MS, Math.floor(remaining() - 200));
-          try {
-            const embedOpts = { ...(embedTimeout === undefined ? {} : { timeoutMs: embedTimeout }), bucket: 'query' as const };
-            qe = typeof embedQueryCoalesced === 'function'
-              ? ((await embedQueryCoalesced(embedQuery, 'dashscope', embedOpts)) ?? undefined)
-              : (await embedTexts([embedQuery], 'dashscope', embedOpts))[0];
-          } catch (embedErr) {
-            embedBreakerOnFailure();
-            throw embedErr;
-          }
+        }
+      } else {
+        const trialPending = embedBreakerTrialPending();
+        const embedTimeout = timebox === undefined ? undefined : Math.max(EMBED_MIN_TIMEOUT_MS, Math.floor(remaining() - 200));
+        const embedOpts = { ...(embedTimeout === undefined ? {} : { timeoutMs: embedTimeout }), bucket: 'query' as const };
+        try {
+          const res = await runCachedEmbed(embedOpts, false);
+          embedHit = res.cached;
+          qe = res.vec ?? undefined;
+        } catch (embedErr) {
+          if (trialPending) timing.embedBreaker = 'half_open_trial';
+          embedBreakerOnFailure();
+          throw embedErr;
+        }
+        timing.embedCached = embedHit !== 'miss';
+        if (embedHit === 'miss') {
+          if (trialPending) timing.embedBreaker = 'half_open_trial';
           embedBreakerOnSuccess();
-          if (qe) rememberQueryEmbedding(embedQuery, qe);
         }
       }
       timing.embedMs = Date.now() - tE;
@@ -1288,8 +1310,21 @@ export async function memSearch(
     let rows: any[] = rrfFuse([vecRows, ftsRows])
       .map(r => ({ ...r, fused: r.rrf * ageDecayFactor(r.created_at, now) * sourcePrior(r.source, query) }))
       .sort((a, b) => b.fused - a.fused);
-    const shouldRerank = relevanceGate ? rows.length > 0 : rows.length > k;
-    if (shouldRerank && remaining() < RERANK_MIN_REMAINING_MS) {
+    const singleRowStrongOnTightDeadline = Boolean(
+      relevanceGate
+      && rows.length === 1
+      && timebox !== undefined
+      && timebox <= 2_500
+      && (
+        (Number.isFinite(Number(rows[0]?.cosine_sim)) && Number(rows[0].cosine_sim) >= relevanceGate.minCosine + 0.14)
+        || ftsRows.some((f) => f.id === rows[0].id)
+      ),
+    );
+    const shouldRerank = relevanceGate ? (rows.length > 0 && !singleRowStrongOnTightDeadline) : rows.length > k;
+    if (singleRowStrongOnTightDeadline) {
+      timing.rerankSkipped = true;
+      rows = rows.slice(0, k);
+    } else if (shouldRerank && remaining() < RERANK_MIN_REMAINING_MS) {
       // Time-boxed: too little budget left for the rerank round trip — the
       // fused RRF order IS a ranked answer; returning it beats returning [].
       timing.rerankSkipped = true;

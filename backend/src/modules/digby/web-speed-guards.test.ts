@@ -251,4 +251,20 @@ describe('formatSerpForModel & ToolCache search_engine compact formatting (118KB
     expect(out).toContain('Melt the gold plate with Iron Man');
     expect(out).not.toContain('fbs=XXX');
   });
+
+  it('formatSerpForModel matches canonical redirect-wrapper hosts without over-matching lookalike domains', () => {
+    const raw = JSON.stringify({
+      organic: [
+        { title: 'Lookalike Domain', link: 'https://google.evil.com/goto?url=abc', description: 'Non-Google host must stay intact' },
+        { title: 'Queryless Google Goto', link: 'https://www.google.com/goto', description: 'No url query param' },
+        { title: 'UK Google Redirect', link: 'https://www.google.co.uk/url?q=https://example.com', description: 'Real Google redirect' },
+        { title: 'Bing Redirect', link: 'https://www.bing.com/ck/a?u=a1aHR0cHM6Ly9leGFtcGxlLmNvbQ', description: 'Real Bing redirect' },
+      ],
+    });
+    const out = formatSerpForModel(raw, 'redirect host check');
+    expect(out).toContain('https://google.evil.com/goto?url=abc');
+    expect(out).toContain('https://www.google.com/goto');
+    expect(out).not.toContain('google.co.uk/url');
+    expect(out).not.toContain('bing.com/ck/a');
+  });
 });

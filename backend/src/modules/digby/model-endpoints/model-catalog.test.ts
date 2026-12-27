@@ -33,6 +33,10 @@ describe('modelFamily — the MODEL line, never the hosting vendor or the endpoi
     ['kimi-k3', 'kimi'],
     ['exampleorg-litellm:api-optimize-moonshot-kimi-k3', 'kimi'],
     ['exampleorg-litellm:api-optimize-moonshot-kimi-for-coding', 'kimi'],
+    ['moonshot-plan:k3.1-pro', 'kimi'],
+    ['moonshot-plan:k3.1-pro-highspeed', 'kimi'],
+    ['ollama:mk3.1', 'other'],
+    ['ollama:k30', 'other'],
     ['deepseek-flash', 'deepseek'],
     // an Alibaba-hosted DeepSeek is still DeepSeek (checker diversity must see that)
     ['exampleorg-litellm:api-optimize-alibaba-deepseek-v4.1-flash', 'deepseek'],
@@ -156,6 +160,9 @@ describe('registry pricing — built-in twins (roster 2026-10-06 C-1)', () => {
     ['api-optimize-zai-glm-5.3', 'glm-5.3'],
     ['api-deepseek-v4-pro', 'deepseek-v4-pro'],
     ['api-optimize-alibaba-deepseek-v4.1-flash', 'deepseek-flash'],
+    ['DeepSeek-V4.1-Flash-1214', 'deepseek-flash'],
+    ['DeepSeek-V4.1-Flash-1214-Derisked', 'deepseek-flash'],
+    ['deepseek-v4.1-flash-1214', 'deepseek-flash'],
     ['api-optimize-moonshot-kimi-k3', 'kimi-k3'],
     ['api-optimize-alibaba-qwen3.8-flash', null],
     ['api-optimize-zai-glm-5.3-flash', 'glm-5.3-flash'], // build 2026-10-08 Q-1: now a priced built-in
