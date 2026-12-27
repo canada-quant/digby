@@ -1075,6 +1075,9 @@ async function routeMcpTool(toolName: string, args: Record<string, any>, timeout
       const directClass = directMiss?.class ?? 'unknown';
       const missLine = `Digby Web Search: DIRECT ${toolName} returned nothing after ${directMs} ms (${directClass}) — ${hedged ? 'the hedged gateway call is already running' : 'trying the gateway'}`;
       if (hedged) logger.info(missLine); else logExternal(missLine, { source: 'web-search', tool: toolName });
+      // Sequential fallback inherits the same wall (ticket c58d3cdd): previously
+      // the wall applied only when a hedge was armed — and this awaited `gateway()`
+      // unbounded.
       if (wallMs > 0) {
         const remaining = Math.max(0, wallMs - (Date.now() - t0));
         let seqTimer: NodeJS.Timeout | undefined;

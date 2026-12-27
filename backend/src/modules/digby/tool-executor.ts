@@ -2270,10 +2270,13 @@ export class ToolCache {
           // fails too. The ladder is bounded: one search, one retry.
           const ladder = await scrapeViaDomainResolve(url, {
             scrape: async (target: string) => {
+              const htmlFallbackDisabled = typeof webPipeHtmlDirectFallbackDisabled === 'function'
+                ? webPipeHtmlDirectFallbackDisabled()
+                : process.env.WEB_PIPE_HTML_DIRECT_FALLBACK_DISABLED === '1';
               const res = await scrapeWithPlainHttpFastPath(
                 target,
                 (signal) => callMcpTool('scrape_as_markdown', { url: target }, undefined, { signal }).catch(() => null),
-                { disabled: webPipeHtmlDirectFallbackDisabled() },
+                { disabled: htmlFallbackDisabled },
               );
               return res.text && res.text.trim() ? res.text : null;
             },
