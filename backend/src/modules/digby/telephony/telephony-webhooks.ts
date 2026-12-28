@@ -41,7 +41,7 @@ export const TELEPHONY_WEBHOOK_PATH_RE = /^\/telephony\/webhooks\/(?:twilio\/(?:
 
 const rawParser = express.raw({ type: () => true, limit: 256 * 1024 });
 
-/** app.ts mounts this at /api/digby/telephony/webhooks BEFORE express.json(). */
+/** app.ts mounts this at /api/{crossmodel,digby}/telephony/webhooks BEFORE express.json(). */
 export function telephonyRawBody(req: Request, res: Response, next: NextFunction): void {
   if (req.method !== 'POST' || !/^\/(?:twilio\/(?:sms|voice|status|recording|sms-status)|telnyx)\/?$/i.test(req.path)) { next(); return; }
   rawParser(req, res, (err?: any) => {

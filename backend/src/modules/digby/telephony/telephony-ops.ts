@@ -5,7 +5,7 @@
  * pipeline are testable with every seam mocked, and so heavy graphs load only
  * when used (dynamic imports):
  *
- *   chats        digby.service createChat (never ghost), marked with the
+ *   chats        crossmodel.service createChat (never ghost), marked with the
  *                agent's namedAgentId for an agent line — the SUP-2 runtime,
  *                memory, rules and activity feed apply;
  *   notes        an assistant-role row with metadata.kind (the control-note
@@ -48,8 +48,8 @@ export interface TelephonyOps {
 
 const defaults: TelephonyOps = {
   async createChat({ ownerId, title, agentId }) {
-    const digbyService = (await import('../digby.service')).default;
-    const chat = await digbyService.createChat(ownerId, title, 'auto', null, false);
+    const crossModelService = (await import('../crossmodel.service')).default;
+    const chat = await crossModelService.createChat(ownerId, title, 'auto', null, false);
     await (prisma as any).crossModelChat.updateMany({
       where: { id: chat.id, userId: ownerId },
       data: { ...(agentId ? { namedAgentId: agentId } : {}), titlePinned: true, title, ghostMode: false },
@@ -121,13 +121,16 @@ const defaults: TelephonyOps = {
 
   async transcribe(audioWav, filename) {
     const speech = await import('../speech');
-    const { isSovereignProfile } = await import('../../../config/model-profile');
+    // PORT NOTE (G4): public imports config/model-profile (sovereign profile);
+    // production stubs it (utils/telemetry/config.ts isSovereignProfile → false).
+    const { isSovereignProfile } = await import('../../../utils/telemetry/config');
     return speech.transcribeAudio(audioWav, filename, 'audio/wav', { ghost: isSovereignProfile() });
   },
 
   async synthesize(text) {
     const speech = await import('../speech');
-    const { isSovereignProfile } = await import('../../../config/model-profile');
+    // PORT NOTE (G4): as above — production's isSovereignProfile stub (utils/telemetry/config).
+    const { isSovereignProfile } = await import('../../../utils/telemetry/config');
     const r = await speech.textToSpeech(text, undefined, { ghost: isSovereignProfile(), format: 'wav' });
     return { audio: r.audio, mimeType: r.mimeType };
   },
@@ -156,8 +159,8 @@ const defaults: TelephonyOps = {
     try {
       const user = await (prisma as any).user.findUnique({ where: { id: ownerId }, select: { id: true, role: true, email: true } });
       if (!user) return false;
-      const { assertWithinLifetimeSpendCap } = await import('../org/spend-cap.service');
-      await assertWithinLifetimeSpendCap(user as any);
+      const { assertWithinDailySpendCap } = await import('../org/spend-cap.service');
+      await assertWithinDailySpendCap(user as any);
       return true;
     } catch (err: any) {
       const { isSpendCapError } = await import('../org/spend-cap.service').catch(() => ({ isSpendCapError: () => false }));

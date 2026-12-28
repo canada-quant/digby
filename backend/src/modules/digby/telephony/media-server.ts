@@ -1,8 +1,8 @@
 /**
  * SUP-7 telephony — the MEDIA WEBSOCKET a provider streams a live call over.
  *
- *   /api/digby/telephony/media/twilio   Twilio Media Streams
- *   /api/digby/telephony/media/telnyx   Telnyx media streaming
+ *   /api/{crossmodel,digby}/telephony/media/twilio   Twilio Media Streams
+ *   /api/{crossmodel,digby}/telephony/media/telnyx   Telnyx media streaming
  *
  * Attached to the backend's HTTP server (server.ts) as an `upgrade` handler —
  * behind the self-host Caddy entrypoint this path rides `reverse_proxy /api/*`,
@@ -26,6 +26,7 @@ import type { Duplex } from 'stream';
 import logger from '../../../utils/logger';
 import { callTokenSecret, verifyCallToken } from './call-token';
 import { appendTranscriptLine, finishCall, loadSessionContext, raiseOwnerRequest } from './voice-calls';
+import { ownerThreadChat } from './phone-threads';
 import { telephonyProvider, telephonyUrls } from './providers';
 import type { MediaCodec, TelephonyProviderAdapter } from './providers/types';
 import { claimReplay } from './signatures';
@@ -35,8 +36,9 @@ import { ops } from './telephony-ops';
 import { wavToMulaw8k } from './mulaw';
 import { SPOKEN, providerLanguage, voiceTurn } from './voice-agent';
 import { VoiceSession, sessionLimits } from './voice-session';
+import { runOwnerVoiceTurn } from './voice-tools';
 
-export const MEDIA_PATH_RE = /^\/api\/digby\/telephony\/media\/(twilio|telnyx)\/?(?:\?.*)?$/i;
+export const MEDIA_PATH_RE = /^\/api\/(?:crossmodel|digby)\/telephony\/media\/(twilio|telnyx)\/?(?:\?.*)?$/i;
 
 let live = 0;
 
@@ -112,7 +114,20 @@ export function bridgeMediaSocket(ws: MediaSocket, provider: TelephonyProviderAd
             const r = await ops().synthesize(text);
             return wavToMulaw8k(r.audio);
           },
-          turn: (transcript) => voiceTurn(ctx.turn, transcript, ops().model),
+          turn: (transcript) => ctx.turn.callerKind === 'owner'
+            ? runOwnerVoiceTurn(
+                { ...ctx.turn, ownerReadToolsEnabled: true },
+                transcript,
+                ops().model,
+                {
+                  ownerId: ctx.ownerId,
+                  verifiedOwner: true,
+                  resolveChatId: () => ownerThreadChat(ctx.line),
+                  remoteE164: ctx.remoteE164,
+                  agentName: ctx.turn.agentName,
+                },
+              )
+            : voiceTurn(ctx.turn, transcript, ops().model),
           onTranscript: (entry) => appendTranscriptLine(id, entry.speaker, entry.text),
           onOwnerRequest: (summary) => raiseOwnerRequest(ctx, summary),
           onEnd: async (r) => {

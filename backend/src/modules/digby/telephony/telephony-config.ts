@@ -28,7 +28,15 @@
  */
 
 import { readFileSync } from 'fs';
-import { airgapMode } from '../connectors/airgap';
+
+// PORT NOTE (G4, public ce4527f / PR #134): the public repo reads this from
+// connectors/airgap.ts (AGT-7's pure leaf). Production carries no runtime
+// air-gap module — the leaf is inlined verbatim here (pure, no imports, reads
+// only DIGBY_AIRGAP; unset = false = no runtime change).
+function airgapMode(env: Record<string, string | undefined> = process.env): boolean {
+  const v = String(env.DIGBY_AIRGAP ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true' || v === 'yes' || v === 'on';
+}
 
 export const TELEPHONY_PROVIDER_IDS = ['twilio', 'telnyx'] as const;
 export type TelephonyProviderId = (typeof TELEPHONY_PROVIDER_IDS)[number];
