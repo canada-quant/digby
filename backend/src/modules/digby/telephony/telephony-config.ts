@@ -28,15 +28,7 @@
  */
 
 import { readFileSync } from 'fs';
-
-// PORT NOTE (G4, public ce4527f / PR #134): the public repo reads this from
-// connectors/airgap.ts (AGT-7's pure leaf). Production carries no runtime
-// air-gap module — the leaf is inlined verbatim here (pure, no imports, reads
-// only DIGBY_AIRGAP; unset = false = no runtime change).
-function airgapMode(env: Record<string, string | undefined> = process.env): boolean {
-  const v = String(env.DIGBY_AIRGAP ?? '').trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'yes' || v === 'on';
-}
+import { airgapMode } from '../connectors/airgap';
 
 export const TELEPHONY_PROVIDER_IDS = ['twilio', 'telnyx'] as const;
 export type TelephonyProviderId = (typeof TELEPHONY_PROVIDER_IDS)[number];
@@ -152,4 +144,20 @@ export function transcriptRetentionDays(env: NodeJS.ProcessEnv = process.env): n
   if (!raw) return 90;
   const n = Number(raw);
   return Number.isInteger(n) && n >= 0 && n <= 3650 ? n : 90;
+}
+
+export type OwnerVoiceToolsMode = 'off' | 'calendar_notes';
+
+/**
+ * Explicit opt-in for bounded read-only calendar/notes lookups on owner-matched
+ * inbound phone calls (TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes).
+ *
+ * OFF BY DEFAULT: carrier caller ID can be spoofed, so calls remain 100%
+ * tool-less unless the operator explicitly opts in. Even when opted in, mailbox
+ * (Gmail), personal memory, and all write tools remain strictly forbidden on
+ * the phone channel.
+ */
+export function ownerVoiceToolsMode(env: NodeJS.ProcessEnv = process.env): OwnerVoiceToolsMode {
+  const raw = String(env.TELEPHONY_OWNER_VOICE_TOOLS ?? '').trim().toLowerCase();
+  return raw === 'calendar_notes' ? 'calendar_notes' : 'off';
 }

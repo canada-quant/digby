@@ -268,8 +268,10 @@ An admin can give an agent a phone number (a Canadian number from Twilio or Teln
 - **People you allow** get their own phone-safe conversation: web search only, none of your memory or
   connected apps unless you widen it, and the agent passes their requests to you instead of acting on them.
 - **Anyone else** is ignored, or put in your inbox, as you choose. Voicemail is transcribed into your inbox.
-- Every call starts by saying it is an AI assistant and that the call is transcribed. A call has no tools:
-  what a caller asks for becomes a card in your inbox.
+- Every call starts by saying it is an AI assistant and that the call is transcribed. By default a call has no
+  tools (operators can explicitly opt in to bounded calendar/notes lookups on owner-matched lines via
+  `TELEPHONY_OWNER_VOICE_TOOLS=calendar_notes`; Gmail, personal memory, and writes stay off): what a caller
+  asks to change becomes a card in your inbox.
 - The agent can also call or text someone for you. Every call and text is a card you confirm first
   (**Phone calls** and **Text messages** in your approval rules), and a first contact is never automatic.
 
