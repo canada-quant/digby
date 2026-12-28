@@ -203,6 +203,7 @@ import {
 import { PLATFORM_TOOL_NAMES } from '../platform/platform-tool-names';
 import { getValidToken } from '../github/token-manager';
 import { isContainerMode, noteSessionContainerIdentity } from './container.service';
+import { resolveRemoteExecutionBackend, type RemoteExecutionBackend } from './execution-backend';
 // ENG-11: every workspace operation (exec, interactive processes, the isolated
 // target's lifecycle) goes through the run's Workspace — the built-in docker
 // target by default (byte-compatible with the container.service calls this
@@ -2894,10 +2895,23 @@ async function agentLoopBody(
   // `let`, not `const`: the shell executor re-resolves this once mid-run when it
   // is false (ticket 093e9a61) so a single miss at run start cannot disable
   // every shell tool for the whole firing. See execShell below.
+  // Pluggable remote execution backend (SSH / Daytona / Modal) — inert when CODING_EXECUTION_BACKEND is unset or 'docker'.
+  const remoteBackend: RemoteExecutionBackend | null = profile.workspaceTools && !input.clientWorkspace && !input.workspace
+    ? resolveRemoteExecutionBackend()
+    : null;
+  let remoteBackendReady = false;
+  let remoteBackendError: string | null = null;
+  if (remoteBackend) {
+    const ensured = await remoteBackend.ensureSession(input.sessionId, { worktree: input.worktree });
+    remoteBackendReady = ensured.ok;
+    remoteBackendError = ensured.ok ? null : (ensured.error || `Remote ${remoteBackend.kind} backend unavailable`);
+    if (ensured.ok && ensured.note) emit('progress', { message: ensured.note, stage: 'container' });
+  }
+
   // ENG-11: the run's Workspace. No spec = the built-in docker target, built
   // synchronously (ensure() is exactly ensureSessionContainer(sessionId)).
   // ENG-12: a local checkout never gets a server workspace or container.
-  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace
+  const workspace: Workspace | null = !profile.workspaceTools || input.clientWorkspace || remoteBackend
     ? null
     : input.workspace
       ? await openRunWorkspace({ sessionId: input.sessionId, worktree: input.worktree, spec: input.workspace })
@@ -2958,6 +2972,7 @@ async function agentLoopBody(
     if (note) messages[0].content += note;
     // Fresh-shell discipline (applies to every coding mode).
     messages[0].content += `\n\n[SHELL STATE]\nEach run_command runs in a FRESH shell — cd, export, and PATH changes do NOT persist to the next command. So:\n- Reference tools/files by ABSOLUTE path, or cd inside the SAME command (\`cd sub && npm test\`).\n- To install a CLI, use its standard installer/prefix; $HOME/.local/bin, $HOME/bin and /usr/local/bin are ALWAYS on PATH, so a normally-installed tool is found next command. Check with \`command -v <tool>\` before assuming it's missing. $HOME IS /tmp: under disk pressure a pre-exec guard wipes /tmp between commands (preserving ONLY $HOME/.local, $HOME/bin and /tmp/digby-proc), so installs elsewhere in /tmp (pip --target /tmp/…, scratch tool dirs) can vanish before the next command — put tool payloads in $HOME/.local (pip install --user) or in the worktree. That keep-list survives the WIPE, not a CONTAINER REPLACEMENT (ticket 9a391db3): the whole writable layer — including $HOME/.local and $HOME/bin when HOME=/tmp — goes with a swapped container, so a tool that answered fine earlier and now exits 127 is that, not a broken PATH: re-check with \`command -v <tool>\` and reinstall it (image-shipped bins in /usr/local/bin and anything vendored in the worktree survive).\n- To make an env var or PATH addition PERSIST across commands, append it to $DIGBY_ENV (already exported; sourced before every command): \`echo 'export FOO=bar' >> "$DIGBY_ENV"\`. Do NOT re-run installs or re-symlink each turn — persist once via $DIGBY_ENV.\n- FILE TOOLS ARE WORKTREE-SCOPED: read_file/write_file/edit_file/list_dir reject absolute paths outside the worktree, and the shell's real /tmp is a DIFFERENT filesystem than a worktree "tmp/" dir — a write_file to "/tmp/x" would never reach run_command's /tmp (this split-brain ran a stale script in prod once). Keep scratch files shared with the shell INSIDE the worktree and reference them relative to the worktree (the shell's cwd), or write them inside run_command itself.`;
+    if (remoteBackend && remoteBackendReady) messages[0].content += remoteBackend.systemNote();
   }
   // ENG-11 / SEC-9: where commands run and the network / runtime posture.
   // '' for the default docker target with network on (prompt unchanged).
@@ -3022,6 +3037,16 @@ async function agentLoopBody(
     // Schooltime lanes). One bounded re-resolve per run recovers the firing.
     // Only the transition false->true is attempted, so the added cost to a lane
     // with no container at all is ONE provisioning attempt per run, not per call.
+    if (remoteBackend) {
+      if (!remoteBackendReady) {
+        return {
+          stdout: '',
+          stderr: `[${remoteBackend.kind} backend] ${remoteBackendError || 'remote execution backend is unavailable'}\n[exit: 126]`,
+        };
+      }
+      const r = await remoteBackend.exec(input.sessionId, shellPrefix + command, cwd || input.worktree, timeoutMs, credEnv);
+      return { stdout: scrub(r.stdout), stderr: scrub(r.stderr) };
+    }
     const ws = workspace!;
     if (ws.failClosed && !useContainer && !shellRecoveryTried) {
       shellRecoveryTried = true;
