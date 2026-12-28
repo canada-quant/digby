@@ -513,14 +513,41 @@ async function attachRemoteImages(deps: RunPythonDeps, images: RemoteRunImage[])
 export async function serveRemotePythonRun(req: { userId: string; chatId: string; args: Record<string, any>; deleteDocumentExecutable?: boolean }): Promise<RemoteRunResult> {
   const images: RemoteRunImage[] = [];
   let ghost = false;
-  const { storeRunPythonOutput } = await import('./tool-executor');
+  const te: any = await import('./tool-executor');
   const deps: RunPythonDeps = {
     userId: req.userId,
     chatId: req.chatId,
     // eefc1c60: the ORIGINATING run's remedy flag, off the pyexec request —
     // the refusal this host mints must be honest for the run that CALLED it.
     deleteDocumentExecutable: req.deleteDocumentExecutable,
-    storeOutput: (file) => storeRunPythonOutput(req.userId, req.chatId, file, { deleteDocumentExecutable: req.deleteDocumentExecutable }),
+    storeOutput: async (file) => {
+      if (typeof te.storeRunPythonOutput === 'function') {
+        return te.storeRunPythonOutput(req.userId, req.chatId, file, { deleteDocumentExecutable: req.deleteDocumentExecutable });
+      }
+      try {
+        const quotaErr = await te.generatedFileQuotaError(req.userId, file.bytes.length, {
+          newRow: true,
+          ...(req.deleteDocumentExecutable !== undefined ? { deleteDocumentExecutable: req.deleteDocumentExecutable } : {}),
+        });
+        if (quotaErr) return { ok: false as const, message: quotaErr };
+        const record = await te.createGeneratedFileRow({
+          userId: req.userId,
+          chatId: req.chatId,
+          filename: file.filename,
+          format: file.format,
+          mimeType: file.mimeType,
+          size: file.bytes.length,
+          data: file.bytes.toString('base64'),
+          textContent: file.textContent,
+        });
+        return { ok: true as const, id: record.id };
+      } catch (err: any) {
+        if (err?.code === 'owner_unresolved' || (typeof te.GeneratedFileOwnerError === 'function' && err instanceof te.GeneratedFileOwnerError)) {
+          return { ok: false as const, message: 'file storage is unavailable for this session (its account could not be resolved) — signing in again fixes it' };
+        }
+        return { ok: false as const, message: err?.message ?? 'failed to save generated file' };
+      }
+    },
     attachImage: (img) => { images.push({ mediaType: img.mediaType, name: img.name, fileId: img.fileId }); },
   };
   const gate = await runPythonGate(req.args, deps);
