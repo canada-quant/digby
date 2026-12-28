@@ -120,6 +120,8 @@ import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
 import { AttachNoteButton } from './notes/AttachNoteButton';
 import { AttachedNotesBar } from './notes/AttachedNotesBar';
+import { StepCard } from './StepCard';
+import { useLatestStepCard } from '@/lib/use-step-card';
 import {
   AttachmentChips,
   uploadChatFiles,
@@ -689,6 +691,10 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     }
     plainWasRunningRef.current = live.running;
   }, [plain, live.running]);
+  // Step card: once a plain run settles, pin the numbered steps of the newest
+  // assistant answer that sends the user out of the chat.
+  const stepCardEligible = !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId && plainLoaded && !supervisorChat;
+  useLatestStepCard(messages, chatId, live.running, stepCardEligible, !plainPaging.hasMore);
   // A RESTORED card that is still running / waiting has no stream attached in
   // this tab (a reload, or the run continues in the background on this chat):
   // poll the chat's newest rows and fold every task part they carry into the
@@ -5825,8 +5831,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               },
             }}
             topContent={plain ? (
-              // CHAT-15: the notes attached to this chat ride above the upload chips (signed-in adults' own chats).
-              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
+              // CHAT-15 + StepCard: pinned step card & attached notes ride above upload chips (signed-in adults' own chats).
+              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><StepCard chatId={chatId} /><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
             ) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
               <>
                 {pendingImages.length > 0 && (
