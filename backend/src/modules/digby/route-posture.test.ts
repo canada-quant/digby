@@ -159,6 +159,7 @@ jest.mock('./inbound/inbound.controller', () => {
     __esModule: true,
     slackEvents: ok, discordInteractions: ok, whatsappVerify: ok, whatsappWebhook: ok, inboundEmail: ok,
     slackInteractivity: ok, teamsMessages: ok, // SUP-3: offer buttons (Slack signature) + Teams activities (Bot Framework JWT)
+    signalWebhook: ok, matrixEvents: ok, homeassistantWebhook: ok, // Self-host gateways (token/HMAC verified inside handler)
     listChannels: ok, createPairingCode: ok, updateChannel: ok, unlinkChannel: ok,
     imessageInbound: ok, imessageInboundConfig: ok,
   };

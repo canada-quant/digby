@@ -3756,6 +3756,49 @@
         "description": "Provider webhook (AGT-2 inbound channels): no session — authenticated by the provider signature in the controller (Slack signing secret + 5-minute window, Discord Ed25519, Meta X-Hub-Signature-256 / hub.verify_token, inbound-email HMAC + 5-minute window; SUP-3 Teams: the Bot Framework bearer JWT checked against the Bot Framework OpenID keys); one uniform 401 on any failure; 503 while the channel is unconfigured."
       }
     },
+    "/api/digby/inbound/signal/webhook": {
+      "post": {
+        "summary": "Signal webhook",
+        "tags": [
+          "inbound"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        },
+        "description": "Self-host messaging gateways (Signal, Matrix Appservice/bridge, Home Assistant Assist/automation)."
+      }
+    },
+    "/api/digby/inbound/matrix/events": {
+      "post": {
+        "summary": "Matrix events",
+        "tags": [
+          "inbound"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
+    "/api/digby/inbound/homeassistant/webhook": {
+      "post": {
+        "summary": "Homeassistant webhook",
+        "tags": [
+          "inbound"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          }
+        }
+      }
+    },
     "/api/digby/inbound/channels": {
       "get": {
         "summary": "List channels",

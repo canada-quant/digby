@@ -261,6 +261,8 @@ export const TOOL_CATEGORY: Readonly<Record<string, ActionCategory>> = Object.fr
   x_post: 'public_post',
   slack_post_message: 'public_post',
   discord_send_message: 'public_post',
+  signal_post_group_message: 'public_post',
+  matrix_post_room_message: 'public_post',
   // calendar
   calendar_create_event: 'calendar',
   calendar_update_event: 'calendar',

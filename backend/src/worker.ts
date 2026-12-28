@@ -425,6 +425,7 @@ const CRON_JOBS: ReadonlyArray<{ id: string; intervalSec: number }> = [
   // only — NOT volume-bound. Off in air-gap mode (DIGBY_AIRGAP=1, read inside).
   { id: 'work-sync', intervalSec: 300 },
   { id: 'inbound-email-imap', intervalSec: 60 },
+  { id: 'inbound-signal-poll', intervalSec: 30 },
   { id: EVENT_WATCH_RENEW_JOB_ID, intervalSec: EVENT_WATCH_RENEW_INTERVAL_SEC },
 ];
 
@@ -716,6 +717,10 @@ function buildCronHandlers(): Record<string, () => Promise<void | string>> {
     'inbound-email-imap': async () => {
       const { runInboundEmailImapCronOnce } = await import('./modules/digby/inbound/channels/email-imap.cron');
       return runInboundEmailImapCronOnce();
+    },
+    'inbound-signal-poll': async () => {
+      const { runInboundSignalPollCronOnce } = await import('./modules/digby/inbound/selfhost-gateways');
+      return runInboundSignalPollCronOnce();
     },
     [EVENT_WATCH_RENEW_JOB_ID]: async () => {
       const { runEventWatchRenewalOnce } = await import('./modules/digby/push-triggers/event-watch.service');
@@ -1088,8 +1093,12 @@ if (require.main === module) {
         return null;
       })
       : null;
+    const selfhostGateways = import('./modules/digby/inbound/selfhost-gateways')
+      .then((m) => m.startSelfhostInboundGateways())
+      .catch(() => null);
 
     const shutdown = async (signal: string) => {
+      await selfhostGateways.then((g) => g?.stop()).catch(() => {});
       await readResponder?.stop().catch(() => {}); // the NEW worker answers Files-tab reads from here on
       logger.info(`${signal} received — DRAINING: no new claims, active run(s) finish in place, exit when idle (WORKER_DRAIN_MAX_MS bound)`);
       await worker.drain();
