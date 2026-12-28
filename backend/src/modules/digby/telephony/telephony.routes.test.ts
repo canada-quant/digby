@@ -218,9 +218,12 @@ describe('Admin → Phone', () => {
     expect((await call('DELETE', `/telephony/admin/numbers/${id}`, ADMIN)).json.data).toEqual({ removed: true });
   });
 
-  it('saves caps and the country allowlist', async () => {
-    const r = await call('PUT', '/telephony/admin/settings', ADMIN, { userMonthlyMinutes: 60, userMonthlySms: 100, orgMonthlyMinutes: 1000, countryAllowlist: ['+44', '33'] });
-    expect(r.json.data).toMatchObject({ userMonthlyMinutes: 60, userMonthlySms: 100, orgMonthlyMinutes: 1000, orgMonthlySms: null, countryAllowlist: ['44', '33'] });
+  it('saves caps, country allowlist, and DB-backed ownerVoiceTools opt-in', async () => {
+    const r = await call('PUT', '/telephony/admin/settings', ADMIN, { userMonthlyMinutes: 60, userMonthlySms: 100, orgMonthlyMinutes: 1000, countryAllowlist: ['+44', '33'], ownerVoiceTools: 'calendar_notes' });
+    expect(r.json.data).toMatchObject({ userMonthlyMinutes: 60, userMonthlySms: 100, orgMonthlyMinutes: 1000, orgMonthlySms: null, countryAllowlist: ['44', '33'], ownerVoiceTools: 'calendar_notes' });
+    expect((await call('GET', '/telephony/admin', ADMIN)).json.data.settings.ownerVoiceTools).toBe('calendar_notes');
+    expect((await call('PUT', '/telephony/admin/settings', ADMIN, { ownerVoiceTools: 'off' })).json.data.ownerVoiceTools).toBe('off');
+    expect((await call('PUT', '/telephony/admin/settings', ADMIN, { ownerVoiceTools: 'all' })).status).toBe(400);
     expect((await call('PUT', '/telephony/admin/settings', ADMIN, { countryAllowlist: ['UK'] })).status).toBe(400);
   });
 
