@@ -106,11 +106,12 @@ describe('view wiring — ONE toggle: guests as before, signed-in chat-gated (so
   });
 
   it('the ONE toggle sits after + (the home composer\'s arming twin sits there too)', () => {
-    const plus = VIEW.indexOf("aria-label={tComposer('attachFiles')}>"); // SEC-8: catalog key
+    // Owner 2026-12-25: the attach control is the shared ComposerAttachMenu (ONE button).
+    const plus = VIEW.indexOf('<ComposerAttachMenu');
     const toggle = VIEW.indexOf('<GhostComposerToggle on={!!plain.ghost}');
     expect(plus).toBeGreaterThan(0);
     expect(toggle).toBeGreaterThan(plus);
-    const homePlus = PAGE.indexOf("aria-label={tComposer('attachFiles')}");
+    const homePlus = PAGE.indexOf('<ComposerAttachMenu');
     const homeToggle = PAGE.indexOf('<GhostComposerToggle armsNewChat');
     expect(homeToggle).toBeGreaterThan(homePlus);
   });
