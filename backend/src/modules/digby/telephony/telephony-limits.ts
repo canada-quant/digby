@@ -13,17 +13,23 @@ export const LATENCY_BUDGET_MS = Object.freeze({
   endpointing: 700,
   /** Speech-to-text of one utterance. */
   stt: 1_200,
-  /** The short agent turn (one utility-seat call, no tools). */
+  /** The short tool-less agent turn (one utility-seat call). */
   model: 2_000,
+  /** Opt-in owner read-tool turn (two model calls + 2.5s lookup cap). */
+  toolTurnModel: 5_000,
   /** Text-to-speech until the first frame goes out. */
   ttsFirstAudio: 1_000,
-  /** End of speech → first audio of the answer. */
+  /** End of speech → first audio of the answer (tool-less turn). */
   total: 4_500,
+  /** End of speech → first audio of the answer (opt-in owner read-tool turn). */
+  toolTurnTotal: 7_500,
 });
 
 export const HARD_TIMEOUT_MS = Object.freeze({
   stt: 6_000,
   model: 8_000,
+  /** Outer cap for an opt-in owner read-tool turn (2× model calls + 2.5s tool cap). */
+  toolTurn: 18_500,
   tts: 8_000,
   /** The media WebSocket must present its call token this soon after connecting. */
   mediaStart: 5_000,

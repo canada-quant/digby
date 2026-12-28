@@ -221,3 +221,68 @@ export function evaluateQuickLaneEscalation(input: QuickEscalationInput): QuickE
   }
   return { escalate: false };
 }
+
+export interface QuickEscalationTargetInput {
+  /** Model spec that ran the Quick attempt (e.g. after a quick-seat or no-think swap). */
+  quickModel: string | null | undefined;
+  /** Configured Lead orchestrator seat spec. Accepted even when === quickModel (profile upgrade). */
+  seatOrchestrator: string | null | undefined;
+  /** Configured admin custom fallback for the orchestrator seat. */
+  orchestratorCustomFallback?: string | null | undefined;
+  /** Ordered built-in Lead fallback specs (e.g. LEAD_BUILTIN_FALLBACK_ORDER). */
+  builtinFallbackOrder: readonly string[];
+  /** Returns null/empty when the candidate is servable, or a non-empty reason string when unservable. */
+  unservableReason: (spec: string) => Promise<string | null | undefined>;
+}
+
+/**
+ * Resolve the Lead target model for a Quick→Lead mid-turn escalation.
+ *
+ * Unlike provider-error seat fallbacks (`modelErrored === true`), Quick→Lead
+ * escalation runs after a healthy Quick attempt hit Quick's lane constraints
+ * (web cap, no-think fastSeat profile, thin first-pass retrieval). Therefore
+ * `seatOrchestrator` MUST be accepted even when `seatOrchestrator === quickModel`
+ * (in-place profile upgrade onto the same fast model with Lead's full thinking,
+ * uncapped web tools, and warm KV cache). Only fall through to
+ * `orchestratorCustomFallback` / `builtinFallbackOrder` when `seatOrchestrator`
+ * is missing or unservable.
+ */
+export async function resolveQuickEscalationTarget(
+  input: QuickEscalationTargetInput,
+): Promise<string | null> {
+  const checked = new Set<string>();
+  const probeServable = async (raw: string | null | undefined): Promise<string | null> => {
+    const spec = typeof raw === 'string' ? raw.trim() : '';
+    if (!spec || checked.has(spec)) return null;
+    checked.add(spec);
+    try {
+      const problem = await input.unservableReason(spec);
+      return problem ? null : spec;
+    } catch {
+      return null;
+    }
+  };
+
+  // 1. Primary Lead seat — always preferred, INCLUDING when === quickModel
+  //    (in-place profile upgrade from Quick no-think/web-capped to Lead full profile).
+  const lead = await probeServable(input.seatOrchestrator);
+  if (lead) return lead;
+
+  // 2. Admin custom fallback for the orchestrator seat (only when Lead is missing or unservable).
+  const custom = await probeServable(input.orchestratorCustomFallback);
+  if (custom) return custom;
+
+  // 3. Built-in fallback ladder: prefer distinct built-ins first, then allow in-place profile upgrade.
+  const quickTrimmed = typeof input.quickModel === 'string' ? input.quickModel.trim() : '';
+  for (const candidate of input.builtinFallbackOrder) {
+    const spec = typeof candidate === 'string' ? candidate.trim() : '';
+    if (!spec || spec === quickTrimmed) continue;
+    const ok = await probeServable(spec);
+    if (ok) return ok;
+  }
+  if (quickTrimmed && input.builtinFallbackOrder.includes(quickTrimmed)) {
+    const ok = await probeServable(quickTrimmed);
+    if (ok) return ok;
+  }
+  return null;
+}

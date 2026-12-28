@@ -26,17 +26,21 @@ import type { Duplex } from 'stream';
 import logger from '../../../utils/logger';
 import { callTokenSecret, verifyCallToken } from './call-token';
 import { appendTranscriptLine, finishCall, loadSessionContext, raiseOwnerRequest } from './voice-calls';
-import { telephonyProvider, telephonyUrls } from './providers';
+import { ownerThreadChat } from './phone-threads';
+import { TELEPHONY_MEDIA_PREFIX, telephonyProvider, telephonyUrls } from './providers';
 import type { MediaCodec, TelephonyProviderAdapter } from './providers/types';
 import { claimReplay } from './signatures';
 import { telephonyConfig } from './telephony-config';
-import { HARD_TIMEOUT_MS, TELEPHONY_LIMITS } from './telephony-limits';
+import { loadOwnerVoiceToolsSetting } from './telephony.service';
+import { HARD_TIMEOUT_MS, LATENCY_BUDGET_MS, TELEPHONY_LIMITS } from './telephony-limits';
 import { ops } from './telephony-ops';
 import { wavToMulaw8k } from './mulaw';
 import { SPOKEN, providerLanguage, voiceTurn } from './voice-agent';
 import { VoiceSession, sessionLimits } from './voice-session';
+import { runOwnerVoiceTurn } from './voice-tools';
 
-export const MEDIA_PATH_RE = /^\/api\/digby\/telephony\/media\/(twilio|telnyx)\/?(?:\?.*)?$/i;
+const ESCAPED_MEDIA_PREFIX = TELEPHONY_MEDIA_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const MEDIA_PATH_RE = new RegExp(`^${ESCAPED_MEDIA_PREFIX}/(twilio|telnyx)/?(?:\\?.*)?$`, 'i');
 
 let live = 0;
 
@@ -90,6 +94,14 @@ export function bridgeMediaSocket(ws: MediaSocket, provider: TelephonyProviderAd
         const limits = sessionLimits(ctx.direction, ctx.remainingMinutes);
         const say = SPOKEN[ctx.language];
         const t0 = Date.now();
+        const adminToolsMode = ctx.turn.callerKind === 'owner'
+          ? await loadOwnerVoiceToolsSetting().catch(() => 'off' as const)
+          : 'off';
+        const ownerToolsOn =
+          ctx.turn.callerKind === 'owner' &&
+          adminToolsMode === 'calendar_notes' &&
+          ctx.line.settings.allowConnectors === true;
+        const followUpCounter = { count: 0 };
         await (await import('../../../config/database')).default.telephonyCall.updateMany({ where: { id, answeredAt: null }, data: { answeredAt: new Date(), status: 'in_progress' } }).catch(() => undefined);
         session = new VoiceSession({
           sendAudio: (audio) => { if (!closed) ws.send(codec.audio(streamId, audio)); },
@@ -112,7 +124,22 @@ export function bridgeMediaSocket(ws: MediaSocket, provider: TelephonyProviderAd
             const r = await ops().synthesize(text);
             return wavToMulaw8k(r.audio);
           },
-          turn: (transcript) => voiceTurn(ctx.turn, transcript, ops().model),
+          turn: (transcript) => ownerToolsOn
+            ? runOwnerVoiceTurn(
+                { ...ctx.turn, ownerReadToolsEnabled: true },
+                transcript,
+                ops().model,
+                {
+                  ownerId: ctx.ownerId,
+                  ownerToolsOptedIn: true,
+                  resolveChatId: () => ownerThreadChat(ctx.line),
+                  remoteE164: ctx.remoteE164,
+                  agentName: ctx.turn.agentName,
+                  followUpCounter,
+                  maxFollowUpsPerCall: 3,
+                },
+              )
+            : voiceTurn(ctx.turn, transcript, ops().model),
           onTranscript: (entry) => appendTranscriptLine(id, entry.speaker, entry.text),
           onOwnerRequest: (summary) => raiseOwnerRequest(ctx, summary),
           onEnd: async (r) => {
@@ -139,6 +166,11 @@ export function bridgeMediaSocket(ws: MediaSocket, provider: TelephonyProviderAd
           maxLengthLine: say.maxLength,
           maxTurns: limits.maxTurns,
           maxCallMs: limits.maxCallMs,
+          ...(ownerToolsOn ? {
+            turnTimeoutMs: HARD_TIMEOUT_MS.toolTurn,
+            modelBudgetMs: LATENCY_BUDGET_MS.toolTurnModel,
+            totalBudgetMs: LATENCY_BUDGET_MS.toolTurnTotal,
+          } : {}),
         });
         clearTimeout(startTimer);
         logger.info(`telephony: media session for call ${id.slice(0, 8)} (${ctx.callerLabel}) started in ${Date.now() - t0} ms`);

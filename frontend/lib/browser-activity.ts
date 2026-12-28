@@ -293,6 +293,10 @@ export function browserActionLabel(e: Pick<BrowserActivityEntry, 'action' | 'url
     case 'type': return mac ? 'Typed' : 'Typed into a field';
     case 'scroll': return mac ? 'Scrolled' : 'Scrolled the page';
     case 'screenshot': return mac ? 'Looked at the screen' : 'Captured the page';
+    case 'list_tabs': return 'Checked open tabs';
+    case 'new_tab': return host ? `Opened ${host} in a new tab` : 'Opened a new tab';
+    case 'switch_tab': return host ? `Switched to ${host}` : 'Switched tabs';
+    case 'close_tab': return 'Closed a tab';
     // AGT-4 — the private sign-in form typed the user's details (never shown).
     case 'credentials_entered': return 'Entered your sign-in details';
     // computer-use vocabulary (computer-agent/computer-loop.ts)

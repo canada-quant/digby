@@ -161,6 +161,7 @@ export function liveToolArgs(name: string, args: any): { args?: Record<string, u
   return {
     args: {
       code,
+      ...(typeof args.summary === 'string' && args.summary.trim() ? { summary: args.summary.trim().slice(0, 120) } : {}),
       ...(Array.isArray(args.files) ? { files: args.files.filter((f: unknown) => typeof f === 'string').slice(0, 10) } : {}),
       ...(typeof args.timeoutSec === 'number' ? { timeoutSec: args.timeoutSec } : {}),
     },
@@ -175,6 +176,7 @@ export function liveToolResult(name: string, result: any): { result?: string } {
 
 export function toolDetail(name: string, args: any): string {
   if (!args) return name;
+  if (typeof args.summary === 'string' && args.summary.trim()) return args.summary.trim().slice(0, 80);
   if (args.query) return String(args.query).slice(0, 80);
   if (args.url) return String(args.url).slice(0, 80);
   if (Array.isArray(args.urls)) return `${args.urls.length} pages`;

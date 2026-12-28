@@ -1,16 +1,70 @@
-/** Math in the web chat renderer (roadmap CHAT-4: the mobile app rendered it, the web did not). */
-import { describe, expect, it } from 'vitest';
+/**
+ * Math in the web chat renderer: KaTeX (engine + katex.min.css) is a LAZY chunk
+ * (lib/katex-plugin.ts via lib/katex-loader.ts), fetched only when a message
+ * contains math — so the first describe pins the not-yet-loaded fallback and
+ * the shell-chunk rule, the second loads the chunk and pins the rendering.
+ */
+import { readFileSync } from 'node:fs';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MarkdownContent } from './markdown-content';
 import { StreamingWordsContext } from '@/lib/stream-words-context';
+import { loadKatexPlugin, loadedKatexPlugin } from '@/lib/katex-loader';
 
 const html = (md: string) => renderToStaticMarkup(<MarkdownContent>{md}</MarkdownContent>);
+const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-describe('MarkdownContent — math', () => {
+describe('KaTeX stays out of the shared chat-shell chunk', () => {
+  it('markdown-content.tsx has no static KaTeX / rehype-katex / KaTeX-CSS import', () => {
+    const src = read('./markdown-content.tsx');
+    expect(src).not.toMatch(/from\s*['"]rehype-katex['"]/);
+    expect(src).not.toMatch(/from\s*['"]katex['"]/);
+    expect(src).not.toMatch(/katex(?:\.min)?\.css/);
+    expect(src).not.toMatch(/import\s[^;]*['"]@\/lib\/katex-plugin['"]/);
+  });
+
+  it('the loader reaches lib/katex-plugin only through a dynamic import()', () => {
+    const loader = read('../../../../lib/katex-loader.ts');
+    expect(loader).toMatch(/import\(['"]\.\/katex-plugin['"]\)/);
+    // a type-only import is erased; any value import would pull the chunk into the shell
+    expect(loader).not.toMatch(/^import\s+(?!type\b)[^;]*['"]\.\/katex-plugin['"]/m);
+  });
+
+  it('the KaTeX stylesheet rides the lazy chunk (imported by lib/katex-plugin, not globals.css)', () => {
+    expect(read('../../../../lib/katex-plugin.ts')).toMatch(/import ['"]katex\/dist\/katex\.min\.css['"]/);
+    expect(read('../../../../app/globals.css')).not.toMatch(/@import[^;]*katex/);
+  });
+});
+
+describe('MarkdownContent — math before the KaTeX chunk has loaded', () => {
+  it('nothing has loaded KaTeX yet (no render path imports it eagerly)', () => {
+    html('It costs $5 and $10.');
+    expect(loadedKatexPlugin()).toBeNull();
+  });
+
+  it('inline math shows its TeX source inline — never a fenced code block', () => {
+    const out = html('Euler: $$e^{i\\pi}+1=0$$ holds.');
+    expect(out).toContain('data-math-source="inline"');
+    expect(out).toContain('e^{i\\pi}+1=0');
+    expect(out).not.toContain('Copy code');
+    expect(out).not.toContain('class="katex"');
+  });
+
+  it('display math shows its TeX source as a block', () => {
+    expect(html('Area:\n\n$$\n\\pi r^2\n$$\n')).toContain('data-math-source="display"');
+  });
+});
+
+describe('MarkdownContent — math with KaTeX loaded', () => {
+  beforeAll(async () => {
+    expect(await loadKatexPlugin()).not.toBeNull();
+  });
+
   it('renders inline $$…$$ with KaTeX', () => {
     const out = html('Euler: $$e^{i\\pi}+1=0$$ holds.');
     expect(out).toContain('class="katex"');
     expect(out).toContain('<math');
+    expect(out).not.toContain('data-math-source');
   });
 
   it('renders a display block', () => {
@@ -30,10 +84,14 @@ describe('MarkdownContent — math', () => {
 
   it('leaves code alone', () => {
     expect(html('`$$x^2$$`')).not.toContain('class="katex"');
+    expect(html('```latex\n$$x^2$$\n```')).not.toContain('class="katex"');
   });
 
-  it('a malformed formula renders as source, never throws', () => {
-    expect(() => html('$$\\frac{1}{$$')).not.toThrow();
+  it('a malformed formula renders as source in the --destructive error colour, never throws', () => {
+    let out = '';
+    expect(() => { out = html('$$\\frac{1}{$$'); }).not.toThrow();
+    expect(out).toContain('katex-error');
+    expect(out).toContain('var(--destructive)');
   });
 
   it('streaming word-fade does not split rendered math into word spans', () => {

@@ -16,6 +16,11 @@
  *     saved twice; a quota refusal is reported per file;
  *   - ghost chats: the run works, and the sandbox is removed at the turn's end;
  *   - a container that vanished under the call is recreated once.
+ *   - PRODUCTION TOPOLOGY (port 2026-11-20): a process WITHOUT Docker (a web box)
+ *     offers the tool only while a sandbox host advertises itself, hands the
+ *     whole call to it (chat-python-remote — mocked here), attaches the saved
+ *     images by reading their bytes back scoped to the caller, and NEVER runs
+ *     Docker itself; the host side (serveRemotePythonRun) re-applies every gate.
  */
 jest.mock('../../utils/logger', () => ({ __esModule: true, default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
 const mockPrisma: any = {
@@ -34,12 +39,26 @@ jest.mock('./digby.service', () => ({ __esModule: true, default: { getChatAccess
 jest.mock('./platform/loop-metrics.service', () => ({ __esModule: true, recordLoopMetric: jest.fn(), LOOP_METRIC_KINDS: { WORKSPACE_ISOLATION: 'workspace_isolation' } }));
 jest.mock('./coding/dev-container.service', () => ({ __esModule: true, ensureUserDevContainer: jest.fn(async () => null), ensureSessionEgressGrant: jest.fn(async () => null) }));
 const mockDockerAvailable = jest.fn(async () => true);
+// The Redis route to box C (coding/chat-python-remote.ts) — scripted per test.
+const mockRemoteHost = jest.fn(async () => false);
+const mockRemoteRun: jest.Mock = jest.fn(async () => ({ kind: 'unavailable' }));
+const mockRemoteRemove: jest.Mock = jest.fn(async () => true);
+jest.mock('./coding/chat-python-remote', () => ({
+  __esModule: true,
+  remotePythonHostAvailable: () => mockRemoteHost(),
+  requestRemotePythonRun: (...a: any[]) => mockRemoteRun(...a),
+  requestRemotePythonRemove: (...a: any[]) => mockRemoteRemove(...a),
+}));
+// serveRemotePythonRun stores outputs through the tool executor's seam (lazy import).
+const mockStoreRunPythonOutput: jest.Mock = jest.fn(async (_u: string, _c: string, _f: any) => ({ ok: true, id: 'host-f-1' }));
+jest.mock('./tool-executor', () => ({ __esModule: true, storeRunPythonOutput: (...a: any[]) => mockStoreRunPythonOutput(...a) }));
 jest.mock('./coding/container.service', () => {
   const actual = jest.requireActual('./coding/container.service');
   return { ...actual, isDockerAvailable: () => mockDockerAvailable(), isContainerMode: () => true };
 });
 
 import {
+  serveRemotePythonRun, removeChatPythonSandboxAnywhere, remoteRunBudgetMs,
   runPythonTool, codeInterpreterOffer, settleChatPythonTurn, validateRunPythonArgs, capOutput, formatRunPythonResult,
   resolveRunPythonInput, sandboxFileName, parseOutputListing, RUN_PYTHON_MSG, RUN_PYTHON_OUTPUT_CAP_CHARS,
   RUN_PYTHON_MAX_OUTPUT_FILES, RUN_PYTHON_MAX_OUTPUT_FILE_BYTES, PYTHON_OUTPUT_MARKER, __resetCodeInterpreterForTest,
@@ -134,6 +153,8 @@ beforeEach(() => {
   images = [];
   storeImpl = async (f) => { stored.push(f); return { ok: true, id: `f-${stored.length}` }; };
   mockDockerAvailable.mockResolvedValue(true);
+  mockRemoteHost.mockResolvedValue(false);
+  mockRemoteRun.mockResolvedValue({ kind: 'unavailable' });
   mockPrisma.user.findUnique.mockResolvedValue({ isChild: false });
   mockPrisma.crossModelChat.findUnique.mockResolvedValue({ ghostMode: false });
   mockPrisma.generatedFile.findFirst.mockResolvedValue(null);
@@ -473,12 +494,13 @@ describe('ghost chats', () => {
 });
 
 describe('the turn end (chat-agent.service runChatAgentTurn)', () => {
-  it('takes the ghost mark in a finally — a turn that throws still removes the sandbox — and only loads the sandbox module when marked', () => {
+  it('takes the ghost mark in a finally — a turn that throws still removes the sandbox (wherever it lives) — and only loads the interpreter module when marked', () => {
     // Source pin: the chat-agent service's import graph cannot load under jest (config/env exits), the
     // same reason capability-surface.b7f4c2a9.test.ts reads its source. The leaf's behaviour is pinned above.
     const src = readFileSync(join(__dirname, 'chat-agent', 'chat-agent.service.ts'), 'utf8');
     const fn = src.slice(src.indexOf('export async function runChatAgentTurn('), src.indexOf('async function runChatAgentTurnInner('));
-    expect(fn).toMatch(/\} finally \{[\s\S]*if \(takeGhostPythonTurn\(args\.chatId\)\)[\s\S]*import\('\.\.\/coding\/chat-python-sandbox'\)[\s\S]*removeChatPythonSandbox\(/);
+    // Port 2026-11-20: the sandbox lives on box C in production, so the turn end removes it ANYWHERE.
+    expect(fn).toMatch(/\} finally \{[\s\S]*if \(takeGhostPythonTurn\(args\.chatId\)\)[\s\S]*import\('\.\.\/code-interpreter'\)[\s\S]*removeChatPythonSandboxAnywhere\(/);
     expect(src).toContain("import { takeGhostPythonTurn } from '../code-interpreter-turns';");
   });
 });
@@ -499,5 +521,134 @@ describe('the result text is a contract (the chat card parses it)', () => {
       'hi',
       '--- stderr (empty) ---',
     ]);
+  });
+});
+
+// ── production topology: no Docker on this process (a web box) ────────────────
+
+describe('production topology — the web box hands the call to the sandbox host (box C)', () => {
+  beforeEach(() => { mockDockerAvailable.mockResolvedValue(false); });
+
+  it('is offered only while a sandbox host advertises itself', async () => {
+    expect(await codeInterpreterOffer({ userId: USER, sessionId: CHAT })).toEqual({ offered: false, reason: 'no_sandbox' });
+    mockRemoteHost.mockResolvedValue(true);
+    expect(await codeInterpreterOffer({ userId: USER, sessionId: CHAT })).toEqual({ offered: true });
+  });
+
+  it('runs on the host, never in this process: the result text comes back and the saved images are attached from generated_files, scoped to the caller', async () => {
+    mockRemoteRun.mockResolvedValue({ kind: 'done', result: { text: 'Python finished — exit code 0 · 0.4 s.', ghost: false, images: [{ mediaType: 'image/png', name: 'chart.png', fileId: 'gf-9' }] } });
+    mockPrisma.generatedFile.findFirst.mockResolvedValue({ data: PNG.toString('base64') });
+    const attached: any[] = [];
+    const out = await runPythonTool({ code: 'print(1)', files: ['f1'], timeoutSec: 30 }, deps({ attachImage: (img) => attached.push(img) }));
+    expect(out).toBe('Python finished — exit code 0 · 0.4 s.');
+    expect(mockRemoteRun).toHaveBeenCalledWith(USER, CHAT, { code: 'print(1)', files: ['f1'], timeoutSec: 30 }, remoteRunBudgetMs(30));
+    expect(mockPrisma.generatedFile.findFirst).toHaveBeenCalledWith({ where: { id: 'gf-9', userId: USER }, select: { data: true } });
+    expect(attached).toEqual([{ mediaType: 'image/png', data: PNG.toString('base64'), name: 'chart.png', fileId: 'gf-9' }]);
+    expect(box.calls).toEqual([]); // no docker call in this process
+    expect(stored).toEqual([]);    // the host stored the outputs, not this process
+  });
+
+  it('(eefc1c60) a flagged run forwards the remedy flag as the 5th pyexec argument; a flagless run keeps the historical 4-arg call shape', async () => {
+    mockRemoteRun.mockResolvedValue({ kind: 'done', result: { text: 'ok', ghost: false, images: [] } });
+    await runPythonTool({ code: 'print(1)', files: ['f1'], timeoutSec: 30 }, deps({ deleteDocumentExecutable: false }));
+    expect(mockRemoteRun).toHaveBeenCalledWith(USER, CHAT, { code: 'print(1)', files: ['f1'], timeoutSec: 30 }, remoteRunBudgetMs(30), { deleteDocumentExecutable: false });
+    await runPythonTool({ code: 'print(1)', files: ['f1'], timeoutSec: 30 }, deps({ deleteDocumentExecutable: true }));
+    expect(mockRemoteRun).toHaveBeenLastCalledWith(USER, CHAT, { code: 'print(1)', files: ['f1'], timeoutSec: 30 }, remoteRunBudgetMs(30), { deleteDocumentExecutable: true });
+    // Flagless stays byte-identical to the pre-eefc1c60 call — the arity pin
+    // in the test above asserts the same shape.
+    await runPythonTool({ code: 'print(1)', files: ['f1'], timeoutSec: 30 }, deps());
+    expect(mockRemoteRun).toHaveBeenLastCalledWith(USER, CHAT, { code: 'print(1)', files: ['f1'], timeoutSec: 30 }, remoteRunBudgetMs(30));
+  });
+
+  it('an image id that is not the caller\'s (or an unknown media type) is never attached', async () => {
+    mockRemoteRun.mockResolvedValue({ kind: 'done', result: { text: 'ok', ghost: false, images: [{ mediaType: 'image/png', name: 'a.png', fileId: 'someone-elses' }, { mediaType: 'image/svg+xml', name: 'b.svg', fileId: 'gf-2' }] } });
+    mockPrisma.generatedFile.findFirst.mockResolvedValue(null);
+    const attached: any[] = [];
+    await runPythonTool({ code: 'x' }, deps({ attachImage: (img) => attached.push(img) }));
+    expect(attached).toEqual([]);
+    expect(mockPrisma.generatedFile.findFirst).toHaveBeenCalledTimes(1); // the svg is never even read
+  });
+
+  it('nobody claimed it → the honest no-sandbox sentence (the code was NOT run)', async () => {
+    mockRemoteRun.mockResolvedValue({ kind: 'unavailable' });
+    expect(await runPythonTool({ code: 'x' }, deps())).toBe(RUN_PYTHON_MSG.noSandbox);
+  });
+
+  it('claimed but no result in the budget → "may or may not have completed", never a silent retry', async () => {
+    mockRemoteRun.mockResolvedValue({ kind: 'lost' });
+    expect(await runPythonTool({ code: 'x' }, deps())).toBe(RUN_PYTHON_MSG.remoteLost);
+    expect(mockRemoteRun).toHaveBeenCalledTimes(1);
+  });
+
+  it('the gates run BEFORE the hand-off: a guest, a kid or a bad argument never reaches the host', async () => {
+    expect(await runPythonTool({ code: 'x' }, deps({ userId: 'anonymous' }))).toBe(RUN_PYTHON_MSG.signIn);
+    mockPrisma.user.findUnique.mockResolvedValueOnce({ isChild: true });
+    expect(await runPythonTool({ code: 'x' }, deps())).toBe(RUN_PYTHON_MSG.child);
+    expect(await runPythonTool({ code: '' }, deps())).toMatch(/needs `code`/);
+    expect(mockRemoteRun).not.toHaveBeenCalled();
+  });
+
+  it('a ghost run on the host marks THIS process\'s turn, so the turn end removes the sandbox on the host', async () => {
+    mockRemoteRun.mockResolvedValue({ kind: 'done', result: { text: 'ok', ghost: true, images: [] } });
+    await runPythonTool({ code: 'x' }, deps());
+    await settleChatPythonTurn(CHAT);
+    expect(mockRemoteRemove).toHaveBeenCalledWith(CHAT);
+    expect(box.calls).toEqual([]);
+  });
+
+  it('removeChatPythonSandboxAnywhere asks the host when this process has no Docker, and removes locally when it does', async () => {
+    expect(await removeChatPythonSandboxAnywhere(CHAT)).toBe(true);
+    expect(mockRemoteRemove).toHaveBeenCalledWith(CHAT);
+    mockRemoteRemove.mockClear();
+    mockDockerAvailable.mockResolvedValue(true);
+    await removeChatPythonSandboxAnywhere(CHAT);
+    expect(mockRemoteRemove).not.toHaveBeenCalled();
+    expect(box.calls.some((c) => c.args[0] === 'rm')).toBe(true);
+  });
+});
+
+describe('the sandbox host side (serveRemotePythonRun — box C)', () => {
+  it('re-applies every gate: a Redis message is not a user session', async () => {
+    expect((await serveRemotePythonRun({ userId: 'anonymous', chatId: CHAT, args: { code: 'x' } })).text).toBe(RUN_PYTHON_MSG.signIn);
+    mockPrisma.user.findUnique.mockResolvedValueOnce({ isChild: true });
+    expect((await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'x' } })).text).toBe(RUN_PYTHON_MSG.child);
+    process.env.CHAT_CODE_INTERPRETER_DISABLED = '1';
+    expect((await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'x' } })).text).toBe(RUN_PYTHON_MSG.disabled);
+    expect(box.calls).toEqual([]);
+  });
+
+  it('runs in its own Docker, stores outputs through the executor seam, and returns image IDS (no bytes on the wire)', async () => {
+    box.python = () => ({ result: { out: 'done\n' }, writes: { 'chart.png': PNG, 'table.csv': Buffer.from('a,b\n1,2\n') } });
+    mockStoreRunPythonOutput.mockImplementation(async (_u: string, _c: string, f: any) => ({ ok: true, id: `host-${f.filename}` }));
+    const r = await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'plot()' } });
+    expect(r.text).toMatch(/^Python finished — exit code 0/);
+    expect(r.images).toEqual([{ mediaType: 'image/png', name: 'chart.png', fileId: 'host-chart.png' }]);
+    expect(JSON.stringify(r)).not.toContain(PNG.toString('base64'));
+    expect(mockStoreRunPythonOutput.mock.calls.map((c: any[]) => [c[0], c[1], c[2].filename])).toEqual([[USER, CHAT, 'chart.png'], [USER, CHAT, 'table.csv']]);
+    expect(r.ghost).toBe(false);
+  });
+
+  it('(eefc1c60) threads the originating run\'s remedy flag into the stored-output quota refusal — the legacy request shape stays unset', async () => {
+    box.python = () => ({ result: { out: 'done\n' }, writes: { 'table.csv': Buffer.from('a,b\n1,2\n') } });
+    mockStoreRunPythonOutput.mockImplementation(async () => ({ ok: true, id: 'host-table.csv' }));
+    // A narrowed chat run's flag arrived over the pyexec request (pinned in
+    // chat-python-remote.chat10): the HOST's store seam must pass it through.
+    await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'x' }, deleteDocumentExecutable: false });
+    expect(mockStoreRunPythonOutput).toHaveBeenCalledWith(USER, CHAT, expect.objectContaining({ filename: 'table.csv' }), { deleteDocumentExecutable: false });
+    await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'x' } });
+    expect(mockStoreRunPythonOutput).toHaveBeenLastCalledWith(USER, CHAT, expect.objectContaining({ filename: 'table.csv' }), { deleteDocumentExecutable: undefined });
+  });
+
+  it('a ghost chat is reported to the requester and NOT marked on the host (the requester owns the turn)', async () => {
+    mockPrisma.crossModelChat.findUnique.mockResolvedValue({ ghostMode: true });
+    const r = await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'x' } });
+    expect(r.ghost).toBe(true);
+    expect(takeGhostPythonTurn(CHAT)).toBe(false);
+  });
+
+  it('without Docker on the host it says so (never a fallback to the host process)', async () => {
+    mockDockerAvailable.mockResolvedValue(false);
+    expect((await serveRemotePythonRun({ userId: USER, chatId: CHAT, args: { code: 'x' } })).text).toBe(RUN_PYTHON_MSG.noSandbox);
+    expect(box.calls).toEqual([]);
   });
 });

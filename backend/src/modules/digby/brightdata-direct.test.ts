@@ -945,4 +945,57 @@ describe('scrape direct attempt ceiling (ticket c58d3cdd)', () => {
     await tryDirectBrightData('search_engine', { query: 'q' });
     expect(mockPost.mock.calls[0][2].timeout).toBe(60_000);
   });
+
+  it('Wave 9B Class 4.1: bdHttpsAgent is bounded and BD_MAX_INFLIGHT (16) semaphore caps bursts with abort-safe waiter cleanup', async () => {
+    const {
+      tryDirectBrightData,
+      bdHttpsAgent,
+      BD_MAX_INFLIGHT,
+      __getBdInflightForTest,
+    } = load();
+    expect((bdHttpsAgent as any).keepAlive).toBe(true);
+    expect(bdHttpsAgent.maxSockets).toBe(24);
+    expect((bdHttpsAgent as any).maxTotalSockets).toBe(64);
+    expect(BD_MAX_INFLIGHT).toBe(16);
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const resolvers: Array<() => void> = [];
+    mockPost.mockImplementation((_u: string, _b: any, cfg: any) => {
+      expect(cfg.httpsAgent).toBe(bdHttpsAgent);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise((resolve) => {
+        resolvers.push(() => {
+          inFlight -= 1;
+          resolve({ status: 200, data: 'markdown body '.repeat(30), headers: {} });
+        });
+      });
+    });
+
+    // Launch 24 concurrent calls: 16 enter axios.post, 8 queue on the semaphore
+    const abortControllers = Array.from({ length: 24 }, () => new AbortController());
+    const calls = abortControllers.map((ac, i) =>
+      tryDirectBrightData('scrape_as_markdown', { url: `https://host-${i}.example/p` }, 45_000, { signal: ac.signal }),
+    );
+    await new Promise((r) => setImmediate(r));
+    expect(maxInFlight).toBe(BD_MAX_INFLIGHT);
+    expect(__getBdInflightForTest()).toBe(BD_MAX_INFLIGHT);
+
+    // Abort 4 of the queued waiters (indices 18..21) — they exit immediately without leaking slots
+    for (let i = 18; i <= 21; i++) abortControllers[i].abort();
+    const abortedResults = await Promise.all(calls.slice(18, 22));
+    expect(abortedResults).toEqual([null, null, null, null]);
+
+    // Drain remaining active + queued requests
+    while (resolvers.length > 0) {
+      const next = resolvers.shift()!;
+      next();
+      await new Promise((r) => setImmediate(r));
+    }
+    const all = await Promise.all(calls);
+    expect(all.filter((x) => typeof x === 'string')).toHaveLength(20);
+    expect(maxInFlight).toBe(BD_MAX_INFLIGHT);
+    expect(__getBdInflightForTest()).toBe(0);
+  });
 });

@@ -38,6 +38,7 @@ import {
 } from '../chat-agent/reply-language';
 import type { FollowUpRichContext } from '../chat-agent/followups-backstop';
 import type { ProviderConfig } from '../coding/coding-model';
+import { providerAuthHeaders } from '../coding/provider-key-pool';
 
 export type { FollowUpRichContext };
 
@@ -377,10 +378,7 @@ export class MoonshotIntegration {
       max_completion_tokens: config.max_completion_tokens,
       stream: true,
     }, {
-      headers: {
-        'Authorization': `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
+      headers: providerAuthHeaders(apiKey, url, { 'Content-Type': 'application/json' }),
       timeout,
       responseType: 'stream',
     });
@@ -481,10 +479,7 @@ export class MoonshotIntegration {
         }
 
         const response = await axios.post(agenticUrl, p, {
-          headers: {
-            'Authorization': `Bearer ${agenticKey}`,
-            'Content-Type': 'application/json',
-          },
+          headers: providerAuthHeaders(agenticKey, agenticUrl, { 'Content-Type': 'application/json' }),
           timeout: 150000,
         });
 
@@ -709,10 +704,7 @@ export class MoonshotIntegration {
           stream: true,
         },
         {
-          headers: {
-            'Authorization': `Bearer ${api.apiKey}`,
-            'Content-Type': 'application/json',
-          },
+          headers: providerAuthHeaders(api.apiKey, api.url, { 'Content-Type': 'application/json' }),
           // K3 always reasons before content — match the 240s synthesis budget.
           timeout: 240000,
           responseType: 'stream',
@@ -799,10 +791,7 @@ export class MoonshotIntegration {
       provider.url,
       payload,
       {
-        headers: {
-          ...(provider.apiKey ? { 'Authorization': `Bearer ${provider.apiKey}` } : {}),
-          'Content-Type': 'application/json',
-        },
+        headers: providerAuthHeaders(provider.apiKey, provider.url, { 'Content-Type': 'application/json' }),
         timeout: 120000,
         responseType: 'stream',
       }

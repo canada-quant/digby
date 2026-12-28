@@ -22,11 +22,13 @@
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
+import { logHandled } from '../../../utils/log-level';
 import {
   ProviderConfig, THINKING_OFF_EXTRA, DEEPSEEK_THINKING_OFF_EXTRA, DASHSCOPE_THINKING_OFF_EXTRA,
   isDeepSeekBuiltInProvider, isDashScopeQwenBuiltInProvider, fastSeatQwenThinkingOffDisabled,
   latchReasoningEffort, nextReasoningEffortAfterRejection, reasoningEffortLatch,
 } from './coding-model';
+import { executeWithProviderKeyPool, providerAuthHeaders } from './provider-key-pool';
 import { assertSovereignProviderAllowed } from '../platform/sovereign-strict';
 
 export interface NonStreamingAnswer {
@@ -189,7 +191,8 @@ export async function postNonStreamingCompletion(
     const capped = effortCapLatches.get(effortCapKey(p));
     if (capped && capped !== 'none') payload = { ...payload, reasoning_effort: capped };
   }
-  const headers = { ...(p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : {}), 'Content-Type': 'application/json' };
+  const poolId = `${p.url}::${p.envKey || p.label}`;
+  const headers = providerAuthHeaders(p.apiKey, poolId, { 'Content-Type': 'application/json' });
   const latchKey = `${p.url}::${p.model}`;
   const tryOff = isCustomEndpoint(p) && !('chat_template_kwargs' in payload) && !thinkingOffRejected.has(latchKey);
   if (tryOff) {
@@ -262,12 +265,28 @@ async function postWithEffortLadder(
   headers: Record<string, string>,
   timeout: number,
 ): Promise<any> {
+  const poolId = `${p.url}::${p.envKey || p.label}`;
   let body = payload;
   let fixes = 0;
   for (;;) {
     try {
       assertSovereignProviderAllowed(p, 'postNonStreamingCompletion');
-      return await axios.post(p.url, body, { headers, timeout });
+      return await executeWithProviderKeyPool(
+        {
+          poolId,
+          rawKeys: p.apiKey,
+          onFailover: ({ fingerprint, status }) => {
+            logHandled(
+              `helper-completion: key ${fingerprint} returned ${status} on ${p.label}; failing over to next key in pool`,
+              { source: 'helper-completion', status, provider: p.label },
+            );
+          },
+        },
+        (key) => axios.post(p.url, body, {
+          headers: { ...headers, ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+          timeout,
+        }),
+      );
     } catch (err: any) {
       if (err?.response?.status !== 400 || fixes >= 2) throw err;
       const detail = providerErrorDetail(err);

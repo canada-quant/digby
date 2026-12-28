@@ -5,8 +5,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { detectMeetingLink, durationParts, isLiveState, mergeTranscript, skipReasonKey, stateKey, validateSendDraft } from './meetings';
+import { MEETING_PLATFORM_LABEL, MEETING_STATE_CLASS, detectMeetingLink, durationParts, isLiveState, mergeTranscript, skipReasonKey, stateKey, validateSendDraft } from './meetings';
 import { enCA } from './i18n/catalogs/en-CA';
+import { frCA } from './i18n/catalogs/fr-CA';
 
 describe('detectMeetingLink', () => {
   it.each([
@@ -48,8 +49,13 @@ describe('helpers', () => {
     expect(durationParts(null, null)).toBeNull();
   });
 
-  it('state and skip-reason keys exist in the catalog', () => {
-    for (const s of ['joining', 'lobby', 'joined', 'leaving', 'ended', 'failed'] as const) expect(enCA.meetings).toHaveProperty(stateKey(s));
+  it('state and skip-reason keys exist in en-CA and fr-CA catalogs', () => {
+    for (const s of ['joining', 'lobby', 'joined', 'in_meeting', 'leaving', 'ended', 'failed'] as const) {
+      expect(enCA.meetings).toHaveProperty(stateKey(s));
+      expect(frCA.meetings).toHaveProperty(stateKey(s));
+      expect(MEETING_STATE_CLASS[s]).toBeTruthy();
+    }
+    expect(MEETING_PLATFORM_LABEL.local).toBe('Local audio');
     for (const r of ['off', 'no_link', 'cancelled', 'declined', 'all_day', 'too_late', 'not_organizer', 'no_external', 'keyword']) expect(enCA.meetings).toHaveProperty(skipReasonKey(r)!);
     expect(skipReasonKey('something_new')).toBeNull();
   });
@@ -61,7 +67,7 @@ describe('helpers', () => {
   });
 
   it('isLiveState', () => {
-    expect(['joining', 'lobby', 'joined', 'leaving'].every((s) => isLiveState(s as any))).toBe(true);
+    expect(['joining', 'lobby', 'joined', 'in_meeting', 'leaving'].every((s) => isLiveState(s as any))).toBe(true);
     expect(isLiveState('ended')).toBe(false);
     expect(isLiveState('failed')).toBe(false);
   });

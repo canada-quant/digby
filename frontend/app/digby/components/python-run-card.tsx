@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils';
 import type { MessagePart } from '@/lib/api/coding';
 import { parsePythonRunResult, pythonRunLabel, type PythonRunStream } from '@/lib/python-run';
 import { FileLinkCard } from '@/components/ui/custom/prompt/file-link-card';
+import { TerminalCodeBlock } from '@/components/ui/custom/prompt/terminal-code-block';
 
 export interface PythonRunCardOpen {
   code?: boolean;
@@ -128,10 +129,12 @@ export function PythonRunCard({ part, live, defaultOpen }: {
       <div className="mt-0.5 space-y-0.5">
         {code && (
           <Section label="Code" open={codeOpen} onToggle={() => setCodeOpen((o) => !o)} testId="code">
-            <div className="relative mt-0.5">
-              <pre className="max-h-80 overflow-auto whitespace-pre rounded-md border border-line bg-muted/40 py-1.5 pl-2 pr-8 font-mono text-[11px] leading-relaxed text-foreground/90">{code}</pre>
-              <CopyCodeButton text={code} />
-            </div>
+            <TerminalCodeBlock
+              code={code}
+              language="python"
+              prompt="python3 - <<'PY'"
+              maxHeightClass="max-h-80"
+            />
           </Section>
         )}
 
