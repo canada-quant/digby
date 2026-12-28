@@ -1169,8 +1169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
-            let loadTarget = {
-                self.webView.load(URLRequest(url: target.url))
+            let loadTarget: () -> Void = {
+                _ = self.webView.load(URLRequest(url: target.url))
             }
             if let token = session.accessToken, !token.isEmpty,
                self.originString(for: self.webView.url)?.lowercased() == session.origin.lowercased(),
@@ -1563,7 +1563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
                 handleSidebarBrowserAgent(cmdId: cmdId, action: action)
             }
         case "checkForUpdates":
-            updaterController.checkForUpdates(nil)
+            checkForUpdateManual()
         case "calendar":
             let ev = (body["event"] as? String) ?? "requestAccess"
             if ev == "requestAccess" {
