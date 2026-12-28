@@ -22,6 +22,101 @@
 
 import { convertHeicToJpeg, isHeicMime } from './heic';
 import { imageUrlPart, providerKeyMissing, resolveSeat, seatCompletion, seatProviderChain, warnSeatFailure } from './seat-call';
+import { noteProviderQuotaHoldUntil, providerCooldownUntil } from './coding/provider-cooldown';
+import { isProviderPlanWindowQuota, parseQuotaResetText, quotaObservationHoldUntil } from './coding/provider-quota';
+
+function shouldSkipCooledVisionProvider<T extends { label?: string }>(chain: readonly T[], idx: number): boolean {
+  if (!providerCooldownUntil(chain[idx]?.label)) return false;
+  return chain.some((p, i) => i !== idx && !providerKeyMissing(p as any) && !providerCooldownUntil(p?.label));
+}
+
+/** Process-wide concurrency cap on vision describe/question hops (Wave 9B Class 3.2). */
+export const MAX_CONCURRENT_VISION_DESCRIBE = 2;
+const MAX_VISION_TRANSIENT_RETRIES = 2;
+const VISION_RETRY_BASE_MS = [300, 900];
+const VISION_RETRY_JITTER_MS = 200;
+const VISION_RETRY_AFTER_CAP_MS = 3_000;
+
+let activeVisionDescribeCalls = 0;
+const visionDescribeWaitQueue: Array<() => void> = [];
+
+async function withVisionDescribeSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeVisionDescribeCalls < MAX_CONCURRENT_VISION_DESCRIBE) {
+    activeVisionDescribeCalls += 1;
+  } else {
+    await new Promise<void>((resolve) => { visionDescribeWaitQueue.push(resolve); });
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = visionDescribeWaitQueue.shift();
+    if (next) {
+      next();
+    } else {
+      activeVisionDescribeCalls = Math.max(0, activeVisionDescribeCalls - 1);
+    }
+  }
+}
+
+function visionErrorStatus(err: unknown): number | undefined {
+  const errObj = err as any;
+  const rawStatus = errObj?.response?.status ?? errObj?.status;
+  if (typeof rawStatus === 'number') return rawStatus;
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const m = /\bHTTP\s+(\d{3})\b/i.exec(msg);
+  return m ? Number(m[1]) : undefined;
+}
+
+function isTransientVisionStatus(status: number | undefined): boolean {
+  return status === 429 || (typeof status === 'number' && status >= 500 && status <= 599);
+}
+
+function parseVisionRetryAfterMs(err: unknown): number | null {
+  const headers = (err as any)?.response?.headers;
+  const raw = headers?.['retry-after'] ?? headers?.['Retry-After'];
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    return Math.min(Math.max(0, Math.round(Number(s) * 1000)), VISION_RETRY_AFTER_CAP_MS);
+  }
+  const when = Date.parse(s);
+  if (!Number.isNaN(when)) {
+    return Math.min(Math.max(0, when - Date.now()), VISION_RETRY_AFTER_CAP_MS);
+  }
+  return null;
+}
+
+const sleepVisionRetry = (ms: number): Promise<void> => new Promise((resolve) => {
+  const t = setTimeout(resolve, ms);
+  (t as any).unref?.();
+});
+
+function maybeLatchVisionQuotaHold(provider: { label?: string }, err: unknown): boolean {
+  const errObj = err as any;
+  const body = errObj?.response?.data;
+  const bodyText = typeof body === 'string'
+    ? body
+    : body && typeof body === 'object'
+      ? JSON.stringify(body)
+      : '';
+  const msg = [err instanceof Error ? err.message : String(err ?? ''), bodyText].filter(Boolean).join(' ');
+  const parsedStatus = typeof errObj?.response?.status === 'number'
+    ? errObj.response.status
+    : typeof errObj?.status === 'number'
+      ? errObj.status
+      : (() => {
+        const m = /\bHTTP\s+(402|403|429)\b/i.exec(msg);
+        return m ? Number(m[1]) : undefined;
+      })();
+  if (!isProviderPlanWindowQuota({ errorStatus: parsedStatus, errorMessage: msg })) return false;
+  const resetText = parseQuotaResetText(msg);
+  const holdUntil = quotaObservationHoldUntil({ at: new Date().toISOString(), ...(resetText ? { resetText } : {}) });
+  if (holdUntil !== null) {
+    noteProviderQuotaHoldUntil(provider?.label, holdUntil);
+    return true;
+  }
+  return false;
+}
 
 /** The Image reader seat's BUILT-IN default (exported so ensemble callers can
  *  label their injections; prefer resolveVisionDescribeModel() for the live one). */
@@ -77,21 +172,45 @@ export async function describeImageWithVision(
     ],
   }];
 
-  const chain = await seatProviderChain(VISION_DESCRIBE_ROLE, VISION_UTILITY_MODEL, { requiresVision: true });
-  let lastError: Error | null = null;
-  for (const provider of chain) {
-    const keyless = providerKeyMissing(provider);
-    if (keyless) { lastError = new Error(`Image reader seat: ${keyless}`); continue; }
-    try {
-      const r = await seatCompletion(provider, messages, { maxTokens: DESCRIBE_MAX_TOKENS, timeoutMs: DESCRIBE_TIMEOUT_MS });
-      if (r.text) return r.text;
-      lastError = new Error(`Image reader seat: ${provider.model} returned no description${r.hadReasoning ? ' (it spent the budget reasoning)' : ''}`);
-    } catch (err: any) {
-      warnSeatFailure(VISION_DESCRIBE_ROLE, provider, err);
-      lastError = err instanceof Error ? err : new Error(String(err));
+  return withVisionDescribeSlot(async () => {
+    const chain = await seatProviderChain(VISION_DESCRIBE_ROLE, VISION_UTILITY_MODEL, { requiresVision: true });
+    let lastError: Error | null = null;
+    for (let round = 0; round <= MAX_VISION_TRANSIENT_RETRIES; round += 1) {
+      let retryableThisRound = false;
+      let retryAfterMs: number | null = null;
+      for (let i = 0; i < chain.length; i += 1) {
+        const provider = chain[i];
+        const keyless = providerKeyMissing(provider);
+        if (keyless) { lastError = new Error(`Image reader seat: ${keyless}`); continue; }
+        if (round > 0 && providerCooldownUntil(provider?.label)) continue;
+        if (shouldSkipCooledVisionProvider(chain, i)) continue;
+        try {
+          const r = await seatCompletion(provider, messages, { maxTokens: DESCRIBE_MAX_TOKENS, timeoutMs: DESCRIBE_TIMEOUT_MS });
+          if (r.text) return r.text;
+          lastError = new Error(`Image reader seat: ${provider.model} returned no description${r.hadReasoning ? ' (it spent the budget reasoning)' : ''}`);
+        } catch (err: any) {
+          const quotaLatched = maybeLatchVisionQuotaHold(provider, err);
+          warnSeatFailure(VISION_DESCRIBE_ROLE, provider, err);
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (!quotaLatched && !providerCooldownUntil(provider?.label) && isTransientVisionStatus(visionErrorStatus(err))) {
+            retryableThisRound = true;
+            const parsedRa = parseVisionRetryAfterMs(err);
+            if (parsedRa !== null) {
+              retryAfterMs = retryAfterMs === null ? parsedRa : Math.max(retryAfterMs, parsedRa);
+            }
+          }
+        }
+      }
+      if (!retryableThisRound || round >= MAX_VISION_TRANSIENT_RETRIES) break;
+      const base = VISION_RETRY_BASE_MS[round] ?? VISION_RETRY_BASE_MS[VISION_RETRY_BASE_MS.length - 1];
+      const delay = Math.min(
+        VISION_RETRY_AFTER_CAP_MS,
+        Math.max(base, retryAfterMs ?? 0) + Math.floor(Math.random() * VISION_RETRY_JITTER_MS),
+      );
+      await sleepVisionRetry(delay);
     }
-  }
-  throw lastError ?? new Error('No description could be extracted from the image');
+    throw lastError ?? new Error('No description could be extracted from the image');
+  });
 }
 
 // ── Question-directed reading (2026-10-01, the coding `view_image` tool) ─────
@@ -164,21 +283,45 @@ export async function answerImageQuestion(
 
   const maxTokens = opts.maxTokens ?? ANSWER_MAX_TOKENS;
   const timeoutMs = opts.timeoutMs ?? ANSWER_TIMEOUT_MS;
-  const chain = await seatProviderChain(VISION_DESCRIBE_ROLE, VISION_UTILITY_MODEL, { ...(opts.userId ? { userId: opts.userId } : {}), requiresVision: true });
-  let lastError: Error | null = null;
-  for (const provider of chain) {
-    const keyless = providerKeyMissing(provider);
-    if (keyless) { lastError = new Error(`Image reader seat: ${keyless}`); continue; }
-    try {
-      // keepThinking: a precise reading benefits from the model's reasoning
-      // (DeepSeek built-ins otherwise pin thinking off on bounded seats).
-      const r = await seatCompletion(provider, messages, { maxTokens, timeoutMs, keepThinking: true });
-      if (r.text) return { answer: r.text, model: provider.model };
-      lastError = new Error(`Image reader seat: ${provider.model} returned no answer${r.hadReasoning ? ' (it spent the budget reasoning)' : ''}`);
-    } catch (err: any) {
-      warnSeatFailure(VISION_DESCRIBE_ROLE, provider, err);
-      lastError = err instanceof Error ? err : new Error(String(err));
+  return withVisionDescribeSlot(async () => {
+    const chain = await seatProviderChain(VISION_DESCRIBE_ROLE, VISION_UTILITY_MODEL, { ...(opts.userId ? { userId: opts.userId } : {}), requiresVision: true });
+    let lastError: Error | null = null;
+    for (let round = 0; round <= MAX_VISION_TRANSIENT_RETRIES; round += 1) {
+      let retryableThisRound = false;
+      let retryAfterMs: number | null = null;
+      for (let i = 0; i < chain.length; i += 1) {
+        const provider = chain[i];
+        const keyless = providerKeyMissing(provider);
+        if (keyless) { lastError = new Error(`Image reader seat: ${keyless}`); continue; }
+        if (round > 0 && providerCooldownUntil(provider?.label)) continue;
+        if (shouldSkipCooledVisionProvider(chain, i)) continue;
+        try {
+          // keepThinking: a precise reading benefits from the model's reasoning
+          // (DeepSeek built-ins otherwise pin thinking off on bounded seats).
+          const r = await seatCompletion(provider, messages, { maxTokens, timeoutMs, keepThinking: true });
+          if (r.text) return { answer: r.text, model: provider.model };
+          lastError = new Error(`Image reader seat: ${provider.model} returned no answer${r.hadReasoning ? ' (it spent the budget reasoning)' : ''}`);
+        } catch (err: any) {
+          const quotaLatched = maybeLatchVisionQuotaHold(provider, err);
+          warnSeatFailure(VISION_DESCRIBE_ROLE, provider, err);
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (!quotaLatched && !providerCooldownUntil(provider?.label) && isTransientVisionStatus(visionErrorStatus(err))) {
+            retryableThisRound = true;
+            const parsedRa = parseVisionRetryAfterMs(err);
+            if (parsedRa !== null) {
+              retryAfterMs = retryAfterMs === null ? parsedRa : Math.max(retryAfterMs, parsedRa);
+            }
+          }
+        }
+      }
+      if (!retryableThisRound || round >= MAX_VISION_TRANSIENT_RETRIES) break;
+      const base = VISION_RETRY_BASE_MS[round] ?? VISION_RETRY_BASE_MS[VISION_RETRY_BASE_MS.length - 1];
+      const delay = Math.min(
+        VISION_RETRY_AFTER_CAP_MS,
+        Math.max(base, retryAfterMs ?? 0) + Math.floor(Math.random() * VISION_RETRY_JITTER_MS),
+      );
+      await sleepVisionRetry(delay);
     }
-  }
-  throw lastError ?? new Error('No answer could be extracted from the image');
+    throw lastError ?? new Error('No answer could be extracted from the image');
+  });
 }
