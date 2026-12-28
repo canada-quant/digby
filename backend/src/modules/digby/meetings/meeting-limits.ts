@@ -56,6 +56,8 @@ export const MEETING_LIMITS = Object.freeze({
   localParticipantsMax: 100,
   localWhispersMax: 10,
   localMaxLinesPerMeeting: 20_000,
+  /** Idle timeout (no new transcript lines/activity) before a local capture is auto-ended. */
+  localIdleTimeoutMs: 15 * 60_000,
 });
 
 /** The meeting states. `joining` covers navigating + pre-join; `in_meeting` = active bot-free local capture. */

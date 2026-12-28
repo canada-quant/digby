@@ -19,6 +19,7 @@ import { useT } from '@/lib/i18n/client';
 export const LOCAL_MEETING_STATE_EVENT = 'digby:local-meeting-state';
 export const LOCAL_MEETING_STATUS_EVENT = 'digby:local-meeting-status';
 export const LOCAL_MEETING_WHISPERS_EVENT = 'digby:local-meeting-whispers';
+export const LOCAL_MEETING_BRIDGE_TIMEOUT_MS = 30_000;
 
 export type LocalMeetingUiState = 'idle' | 'recording' | 'finalizing';
 
@@ -33,6 +34,8 @@ export interface LocalMeetingStatusDetail {
   status?: string;
   title?: string;
   transcriptLineCount?: number;
+  finalized?: string;
+  saved?: boolean;
   error?: string;
   warning?: string;
   whispers?: unknown[];
@@ -184,19 +187,22 @@ export default function LocalMeetingCaptureControl({
           setUiState('finalizing');
           setStarting(false);
           break;
-        case 'ended':
+        case 'ended': {
           setUiState('idle');
           setStarting(false);
           setLineCount(0);
           setWhispers([]);
-          if (typeof detail.error === 'string' && detail.error.trim()) {
-            setError(detail.error.trim());
+          const errText = typeof detail.error === 'string' && detail.error.trim() ? detail.error.trim() : null;
+          const serverFailed = detail.saved === false || detail.finalized === 'failed';
+          if (errText || serverFailed) {
+            setError(errText ?? t('failed'));
             setSavedNotice(false);
           } else {
             setError(null);
             setSavedNotice(true);
           }
           break;
+        }
         case 'idle':
           setUiState('idle');
           setStarting(false);
@@ -234,6 +240,18 @@ export default function LocalMeetingCaptureControl({
       window.removeEventListener(LOCAL_MEETING_WHISPERS_EVENT, handleWhispersEvent);
     };
   }, [supported, t]);
+
+  useEffect(() => {
+    const waitingForNative = (uiState === 'recording' && starting) || uiState === 'finalizing';
+    if (!supported || !waitingForNative) return undefined;
+    const timer = window.setTimeout(() => {
+      setUiState('idle');
+      setStarting(false);
+      setSavedNotice(false);
+      setError(t('failed'));
+    }, LOCAL_MEETING_BRIDGE_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [supported, uiState, starting, t]);
 
   const handleStart = useCallback(() => {
     setError(null);

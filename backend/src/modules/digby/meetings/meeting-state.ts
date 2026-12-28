@@ -74,6 +74,7 @@ export function endReasonSentence(reason: string | null | undefined): string {
     case 'requested':
     case 'owner_left': return 'You asked me to leave.';
     case 'owner_stopped': return 'You stopped local recording.';
+    case 'local_idle_timeout': return 'Local recording ended after a period of inactivity.';
     case 'lobby_timeout': return 'Nobody let me in from the lobby in time.';
     case 'denied': return 'The host did not let me in.';
     case 'sign_in_required': return 'This meeting only admits signed-in accounts, so a guest cannot join.';

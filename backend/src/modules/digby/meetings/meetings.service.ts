@@ -24,6 +24,7 @@ import { AppError } from '../../../middleware/app-error';
 import logger from '../../../utils/logger';
 import { isAdminViewer } from '../view/view-mode';
 import { ownerFirstName } from './meeting-answer';
+import { finishLocalMeeting } from './local-meeting.service';
 import { meetingClient, type MeetingClient } from './meeting-client';
 import { summaryForMeetingChat } from './meeting-finalize';
 import {
@@ -404,6 +405,11 @@ export async function leaveMeeting(viewer: MeetingViewer, meetingId: string, inp
   const row = await prisma.meeting.findFirst({ where: { id: meetingId, ownerId: scope.userId }, select: MEETING_SELECT }) as MeetingRow | null;
   if (!row) throw notFound();
   if (!isLiveMeetingState(row.state) || row.state === 'leaving') return toDetailDto(row);
+  if (row.platform === 'local') {
+    await finishLocalMeeting(viewer, row.id);
+    const freshLocal = await prisma.meeting.findUnique({ where: { id: row.id }, select: MEETING_SELECT }) as MeetingRow;
+    return toDetailDto(freshLocal);
+  }
   const settings = await loadSettings(row.agentId);
   let message: string | null = null;
   if (row.state === 'joined' && (input.postSummary ?? settings.postSummaryInMeeting) && row.chatId) {

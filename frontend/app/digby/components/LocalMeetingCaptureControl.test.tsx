@@ -23,6 +23,7 @@ vi.mock('next/navigation', () => ({
 import { LocaleProvider } from '@/lib/i18n/client';
 import { localeMessages } from '@/lib/i18n/messages';
 import LocalMeetingCaptureControl, {
+  LOCAL_MEETING_BRIDGE_TIMEOUT_MS,
   LOCAL_MEETING_STATE_EVENT,
   LOCAL_MEETING_STATUS_EVENT,
   LOCAL_MEETING_WHISPERS_EVENT,
@@ -198,5 +199,44 @@ describe('LocalMeetingCaptureControl (B4 / G16)', () => {
     await mount({ chatId: 'chat-1' }, 'fr-CA');
     expect(host.textContent).toContain('Enregistrer localement (sans robot)');
     expect(host.textContent).not.toMatch(/\b(agents?|assistants?)\b/i);
+  });
+
+  it('recovers from a silent native bridge via timeout on start and stop, and does not show saved notice when finalization fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const postMessage = vi.fn();
+      (window as any).__digbyDesktop = { version: '0.2.5', platform: 'mac', canLocalMeetingCapture: true };
+      (window as any).webkit = { messageHandlers: { digby: { postMessage } } };
+
+      await mount({ chatId: 'chat-9' });
+      const control = host.querySelector('[data-testid="local-meeting-capture-control"]');
+
+      // Start hangs without any native status event → times out back to idle with error
+      await act(async () => {
+        (host.querySelector('[data-testid="local-meeting-start-button"]') as HTMLButtonElement).click();
+      });
+      expect(control?.getAttribute('data-local-meeting-state')).toBe('recording');
+      await act(async () => {
+        vi.advanceTimersByTime(LOCAL_MEETING_BRIDGE_TIMEOUT_MS + 50);
+      });
+      expect(control?.getAttribute('data-local-meeting-state')).toBe('idle');
+      expect(host.querySelector('[data-testid="local-meeting-error"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="local-meeting-saved"]')).toBeNull();
+
+      // Server finalization failure on ended does NOT display savedNotice
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(LOCAL_MEETING_STATE_EVENT, { detail: { state: 'capturing' } }));
+      });
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(LOCAL_MEETING_STATUS_EVENT, {
+          detail: { status: 'ended', finalized: 'failed' },
+        }));
+      });
+      expect(control?.getAttribute('data-local-meeting-state')).toBe('idle');
+      expect(host.querySelector('[data-testid="local-meeting-saved"]')).toBeNull();
+      expect(host.querySelector('[data-testid="local-meeting-error"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

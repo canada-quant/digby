@@ -61,6 +61,45 @@ export interface AppendLocalLinesInput {
 export interface LocalMeetingDeps {
   finalizeDeps?: FinalizeDeps;
   now?: () => Date;
+  /**
+   * When true, await incremental LLM extraction / finalization inline instead
+   * of scheduling them in the background. HTTP routes leave this false so
+   * `/lines` and `/finish` never block request threads on LLM calls.
+   */
+  awaitBackground?: boolean;
+}
+
+const incrementalInFlight = new Map<string, Promise<boolean>>();
+const finalizeInFlight = new Map<string, Promise<'delivered' | 'notice' | 'skipped' | 'failed'>>();
+
+/** Wait for any background incremental pass or finalization for a meeting (tests / shutdown). */
+export async function waitForLocalMeetingBackground(meetingId: string): Promise<void> {
+  const inc = incrementalInFlight.get(meetingId);
+  if (inc) await inc.catch(() => false);
+  const fin = finalizeInFlight.get(meetingId);
+  if (fin) await fin.catch(() => 'failed');
+}
+
+function scheduleIncrementalPass(meetingId: string, deps?: FinalizeDeps): boolean {
+  if (incrementalInFlight.has(meetingId)) return false;
+  const p = runIncrementalPass(meetingId, { deps })
+    .catch(() => false)
+    .finally(() => {
+      if (incrementalInFlight.get(meetingId) === p) incrementalInFlight.delete(meetingId);
+    });
+  incrementalInFlight.set(meetingId, p);
+  return true;
+}
+
+function scheduleFinalizeMeeting(meetingId: string, deps?: FinalizeDeps): boolean {
+  if (finalizeInFlight.has(meetingId)) return false;
+  const p = finalizeMeeting(meetingId, deps)
+    .catch(() => 'failed' as const)
+    .finally(() => {
+      if (finalizeInFlight.get(meetingId) === p) finalizeInFlight.delete(meetingId);
+    });
+  finalizeInFlight.set(meetingId, p);
+  return true;
 }
 
 const EMAIL_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
@@ -215,9 +254,16 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function tokenizeSignalText(text: string): string[] {
+/** Fold Latin diacritics (e.g. "Josée" → "josee") so fr-CA names match consistently. */
+function foldDiacritics(text: string): string {
   return String(text ?? '')
-    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function tokenizeSignalText(text: string): string[] {
+  return foldDiacritics(text)
     .split(/[^a-z0-9]+/i)
     .map((t) => t.trim())
     .filter((t) => t.length >= 3 && !WHISPER_STOP_WORDS.has(t));
@@ -261,9 +307,9 @@ export function matchCommitmentWhispers(
       : '';
     if (email && EMAIL_RE.test(email)) exactEmails.add(email);
     if (name && name.toLowerCase() !== UNKNOWN_SPEAKER.toLowerCase()) {
-      const lower = name.toLowerCase();
-      if (lower.length >= 3 && !WHISPER_STOP_WORDS.has(lower)) exactPhrases.add(lower);
-      for (const tok of tokenizeSignalText(lower)) participantTokens.add(tok);
+      const folded = foldDiacritics(name).replace(/\s+/g, ' ').trim();
+      if (folded.length >= 3 && !WHISPER_STOP_WORDS.has(folded)) exactPhrases.add(folded);
+      for (const tok of tokenizeSignalText(name)) participantTokens.add(tok);
     }
   }
 
@@ -290,9 +336,9 @@ export function matchCommitmentWhispers(
       ? action!.participantEmails.filter((e): e is string => typeof e === 'string').map((e) => e.toLowerCase())
       : [];
 
-    const haystack = [f.title, f.summary ?? '', actionOwner, actionMeetingTitle, ...actionEmails]
-      .join(' ')
-      .toLowerCase();
+    const haystack = foldDiacritics(
+      [f.title, f.summary ?? '', actionOwner, actionMeetingTitle, ...actionEmails].join(' '),
+    );
 
     let score = 0;
     for (const email of exactEmails) {
@@ -370,20 +416,28 @@ async function flushTranscriptCheckpoint(meetingId: string, ownerId: string, for
       data: { checkpointThrough: through },
     });
     if (claimed.count !== 1) return;
-    await ops.postChatNote({
-      ownerId,
-      chatId: m.chatId,
-      meetingId,
-      kind: 'meeting_transcript',
-      content: checkpointNote(lines),
-      extra: { fromSeq: lines[0].seq, toSeq: through },
-    });
+    try {
+      await ops.postChatNote({
+        ownerId,
+        chatId: m.chatId,
+        meetingId,
+        kind: 'meeting_transcript',
+        content: checkpointNote(lines),
+        extra: { fromSeq: lines[0].seq, toSeq: through },
+      });
+    } catch (postErr: any) {
+      await prisma.meeting.updateMany({
+        where: { id: meetingId, checkpointThrough: through },
+        data: { checkpointThrough: m.checkpointThrough },
+      }).catch(() => undefined);
+      throw postErr;
+    }
   } catch (err: any) {
     logger.warn(`meetings: local transcript checkpoint failed for ${meetingId.slice(0, 8)}: ${err?.message ?? err}`);
   }
 }
 
-function parseSpokenAt(raw: unknown, fallback: Date): Date {
+export function parseSpokenAt(raw: unknown, fallback: Date): Date {
   if (raw instanceof Date && Number.isFinite(raw.getTime())) return raw;
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 946_684_800_000 && raw < 4_102_444_800_000) {
     return new Date(raw);
@@ -525,6 +579,7 @@ export async function appendLocalMeetingLines(
       title: true,
       state: true,
       transcriptLineCount: true,
+      extractedThrough: true,
       participants: true,
     },
   });
@@ -554,9 +609,19 @@ export async function appendLocalMeetingLines(
     await flushTranscriptCheckpoint(row.id, scope.userId, false);
   }
 
-  const incrementalPassRan = appended.inserted > 0
-    ? await runIncrementalPass(row.id, { deps: deps.finalizeDeps }).catch(() => false)
-    : false;
+  const shouldExtract =
+    appended.inserted > 0 &&
+    appended.transcriptLineCount - (row.extractedThrough ?? 0) >= MEETING_LIMITS.extractEveryLines;
+
+  let incrementalPassRan = false;
+  let incrementalPassScheduled = false;
+  if (shouldExtract) {
+    if (deps.awaitBackground) {
+      incrementalPassRan = await runIncrementalPass(row.id, { deps: deps.finalizeDeps }).catch(() => false);
+    } else {
+      incrementalPassScheduled = scheduleIncrementalPass(row.id, deps.finalizeDeps);
+    }
+  }
 
   const whispers = await findCommitmentWhispers(scope.userId, {
     title: row.title,
@@ -568,6 +633,7 @@ export async function appendLocalMeetingLines(
     inserted: appended.inserted,
     transcriptLineCount: appended.transcriptLineCount,
     incrementalPassRan,
+    incrementalPassScheduled,
     whispers,
   };
 }
@@ -632,7 +698,14 @@ export async function finishLocalMeeting(
     });
   }
 
-  const finalized = await finalizeMeeting(row.id, deps.finalizeDeps);
+  let finalized: 'delivered' | 'notice' | 'skipped' | 'failed' | 'queued';
+  if (deps.awaitBackground) {
+    finalized = await finalizeMeeting(row.id, deps.finalizeDeps);
+  } else if (row.summaryPostedAt) {
+    finalized = 'skipped';
+  } else {
+    finalized = scheduleFinalizeMeeting(row.id, deps.finalizeDeps) ? 'queued' : 'skipped';
+  }
 
   const fresh = await prisma.meeting.findFirst({
     where: { id: row.id, ownerId: scope.userId },
@@ -665,4 +738,60 @@ export async function finishLocalMeeting(
     decisions: Array.isArray(fresh?.decisions) ? fresh.decisions : [],
     finalized,
   };
+}
+
+/**
+ * Cron sweep for orphaned local audio sessions (`platform: 'local'`,
+ * `state: 'in_meeting'`) whose client crashed, lost connectivity, or exceeded
+ * `maxDurationMs` (4h) without calling `/finish`. Ends them atomically with an
+ * explicit end reason, flushes any trailing transcript checkpoint, and triggers
+ * finalization so agents, live slots, and 90-day transcript retention never
+ * leak. Bounded per pass; never throws.
+ */
+export async function sweepStaleLocalMeetings(
+  now: Date = new Date(),
+  deps: LocalMeetingDeps = {},
+  max = 20,
+): Promise<number> {
+  try {
+    const idleCutoff = new Date(now.getTime() - MEETING_LIMITS.localIdleTimeoutMs);
+    const maxCutoff = new Date(now.getTime() - MEETING_LIMITS.maxDurationMs);
+    const stale = await prisma.meeting.findMany({
+      where: {
+        platform: 'local',
+        state: 'in_meeting',
+        OR: [
+          { updatedAt: { lt: idleCutoff } },
+          { joinedAt: { lt: maxCutoff } },
+        ],
+      },
+      select: { id: true, ownerId: true, agentId: true, joinedAt: true, updatedAt: true },
+      orderBy: { updatedAt: 'asc' },
+      take: max,
+    }) as Array<{ id: string; ownerId: string; agentId: string; joinedAt: Date | null; updatedAt: Date }>;
+
+    let swept = 0;
+    for (const row of stale) {
+      const overMax = row.joinedAt instanceof Date && row.joinedAt.getTime() < maxCutoff.getTime();
+      const reason = overMax ? 'max_duration' : 'local_idle_timeout';
+      const upd = await prisma.meeting.updateMany({
+        where: { id: row.id, ownerId: row.ownerId, platform: 'local', state: 'in_meeting' },
+        data: { state: 'ended', endedAt: now, endReason: reason },
+      });
+      if (upd.count !== 1) continue;
+      swept += 1;
+      await flushTranscriptCheckpoint(row.id, row.ownerId, true);
+      await ops.auditMeeting(row.ownerId, 'agent.meeting_left', {
+        agentId: row.agentId,
+        meetingId: row.id,
+        reason,
+        platform: 'local',
+      });
+      await finalizeMeeting(row.id, deps.finalizeDeps);
+    }
+    return swept;
+  } catch (err: any) {
+    logger.warn(`meetings: stale local meeting sweep failed: ${err?.message ?? err}`);
+    return 0;
+  }
 }

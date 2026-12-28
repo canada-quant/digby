@@ -140,13 +140,16 @@ router.get('/meetings/meta', rejectChild, meta);
 // PUT /meetings/admin — Admin: announce on join in every meeting (default on)
 router.put('/meetings/admin', rejectChild, validate(meetingsAdminSchema), admin);
 
-// POST /meetings/local/start — Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers)
+// POST /meetings/local/start — Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers).
+// Returns 201 Created; errors: 400 validation, 403 child/agents disabled, 404 agent/chat not found, 409 concurrency cap or ghost chat, 503 meetings disabled.
 router.post('/meetings/local/start', rejectChild, validate(startLocalMeetingSchema), localStart);
 
-// POST /meetings/local/:id/lines — Ingest a bounded batch of locally transcribed lines into an active local meeting
+// POST /meetings/local/:id/lines — Ingest a bounded batch of locally transcribed lines into an active local meeting.
+// Returns 200 OK; errors: 400 validation, 403 child, 404 not found, 409 non-local/ended/max lines.
 router.post('/meetings/local/:id/lines', rejectChild, validate(appendLocalMeetingLinesSchema), localLines);
 
-// POST /meetings/local/:id/finish — Finish a local audio meeting session and trigger summary + follow-through finalization
+// POST /meetings/local/:id/finish — Finish a local audio meeting session and trigger summary + follow-through finalization.
+// Returns 200 OK; errors: 403 child, 404 not found, 409 non-local.
 router.post('/meetings/local/:id/finish', rejectChild, validate(finishLocalMeetingSchema), localFinish);
 
 // GET /named-agents/:id/meetings — The meetings one of my agents was sent to (newest first; cursor ?before=)

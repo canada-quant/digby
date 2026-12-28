@@ -15894,7 +15894,7 @@
     },
     "/api/digby/meetings/local/start": {
       "post": {
-        "summary": "Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers)",
+        "summary": "Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers).",
         "tags": [
           "meetings"
         ],
@@ -15914,12 +15914,12 @@
             "description": "Authentication required"
           }
         },
-        "description": "Child sub-accounts are rejected (Digby Kids)."
+        "description": "Returns 201 Created; errors: 400 validation, 403 child/agents disabled, 404 agent/chat not found, 409 concurrency cap or ghost chat, 503 meetings disabled.\nChild sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/meetings/local/{id}/lines": {
       "post": {
-        "summary": "Ingest a bounded batch of locally transcribed lines into an active local meeting",
+        "summary": "Ingest a bounded batch of locally transcribed lines into an active local meeting.",
         "tags": [
           "meetings"
         ],
@@ -15939,7 +15939,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "description": "Returns 200 OK; errors: 400 validation, 403 child, 404 not found, 409 non-local/ended/max lines.\nChild sub-accounts are rejected (Digby Kids).",
         "parameters": [
           {
             "name": "id",
@@ -15954,7 +15954,7 @@
     },
     "/api/digby/meetings/local/{id}/finish": {
       "post": {
-        "summary": "Finish a local audio meeting session and trigger summary + follow-through finalization",
+        "summary": "Finish a local audio meeting session and trigger summary + follow-through finalization.",
         "tags": [
           "meetings"
         ],
@@ -15974,7 +15974,7 @@
             "description": "Authentication required"
           }
         },
-        "description": "Child sub-accounts are rejected (Digby Kids).",
+        "description": "Returns 200 OK; errors: 403 child, 404 not found, 409 non-local.\nChild sub-accounts are rejected (Digby Kids).",
         "parameters": [
           {
             "name": "id",

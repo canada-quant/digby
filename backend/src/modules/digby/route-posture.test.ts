@@ -834,6 +834,9 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   const MEETING_ROUTES: Array<[string, string, unknown?]> = [
     ['GET', '/api/digby/meetings/meta'],
     ['PUT', '/api/digby/meetings/admin', { announceOnJoin: true }],
+    ['POST', '/api/digby/meetings/local/start', { title: 'Local sync' }],
+    ['POST', `/api/digby/meetings/local/${MEETING_ID}/lines`, { lines: [{ speaker: 'You', text: 'Hello' }] }],
+    ['POST', `/api/digby/meetings/local/${MEETING_ID}/finish`],
     ['GET', `/api/digby/named-agents/${AGENT_ID}/meetings?limit=10`],
     ['POST', `/api/digby/named-agents/${AGENT_ID}/meetings`, { url: 'https://meet.google.com/abc-defg-hij', title: 'Weekly sync' }],
     ['GET', `/api/digby/named-agents/${AGENT_ID}/meetings/upcoming`],

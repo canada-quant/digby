@@ -27,6 +27,10 @@ jest.mock('../../../utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
 }));
+jest.mock('../../../utils/utility-llm', () => ({
+  __esModule: true,
+  utilityChat: jest.fn(async () => JSON.stringify({ tldr: 'Auto summary.', decisions: [], actionItems: [], openQuestions: [] })),
+}));
 jest.mock('../../../middleware/auth', () => ({
   rejectChild: (req: any, res: any, next: any) =>
     req.user?.isChild
@@ -38,11 +42,13 @@ jest.mock('../view/view-mode', () => ({
 }));
 
 const mockCreateChat = jest.fn();
+const mockPostChatNote = jest.fn();
 jest.mock('./meeting-ops', () => {
   const actual = jest.requireActual('./meeting-ops');
   return {
     ...actual,
     createMeetingChat: (...a: unknown[]) => mockCreateChat(...a),
+    postChatNote: (...a: unknown[]) => mockPostChatNote(...a),
   };
 });
 
@@ -64,14 +70,23 @@ import { AddressInfo } from 'net';
 import { ZodError } from 'zod';
 import { AppError } from '../../../middleware/app-error';
 import { __setActionGateDepsForTests } from '../action-rules/action-gate';
+import { finalizeMeeting } from './meeting-finalize';
 import { MEETING_LIMITS } from './meeting-limits';
 import {
   appendLocalMeetingLines,
   findCommitmentWhispers,
   finishLocalMeeting,
+  matchCommitmentWhispers,
+  normalizeLocalParticipants,
+  parseSpokenAt,
   startLocalMeeting,
+  sweepStaleLocalMeetings,
+  waitForLocalMeetingBackground,
 } from './local-meeting.service';
+import { runMeetingsCronOnce } from './meetings.cron';
+import { appendTranscriptLines, mergeMeetingParticipants } from './meeting-transcript';
 import router from './meetings.routes';
+import prisma from '../../../config/database';
 import { ADMIN, ALICE, BOB, KID, seedMeetingsDb } from './meetings.testkit';
 
 const ROLES: Record<string, { role: string; isChild?: boolean }> = {
@@ -160,6 +175,9 @@ beforeEach(() => {
     mockDb.crossModelChat.push({ id, userId: ownerId, namedAgentId: agent.id, title, ghostMode: false, archivedAt: null });
     return id;
   });
+
+  const realOps = jest.requireActual('./meeting-ops');
+  mockPostChatNote.mockReset().mockImplementation((...a: unknown[]) => realOps.postChatNote(...a));
 });
 
 describe('Phase 3C (G16) — local meeting start, caps & whispers', () => {
@@ -420,7 +438,14 @@ describe('Phase 3C (G16) — bounded batch lines ingestion & incremental extract
       source: 'audio',
     });
 
-    // Push 38 more lines to cross MEETING_LIMITS.extractEveryLines (40)
+    // Push 38 more lines to cross MEETING_LIMITS.extractEveryLines (40) — non-blocking by default!
+    let resolveExtract!: (val: string) => void;
+    const deferredExtract = jest.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveExtract = resolve;
+        }),
+    );
     const batch38 = Array.from({ length: 38 }, (_, i) => ({
       speaker: i % 2 === 0 ? 'You' : 'Marcus Chen',
       text: `Discussion point ${i + 3}`,
@@ -429,13 +454,27 @@ describe('Phase 3C (G16) — bounded batch lines ingestion & incremental extract
       { id: ALICE },
       started.id,
       { lines: batch38 },
-      { finalizeDeps: { utilityChat } },
+      { finalizeDeps: { utilityChat: deferredExtract } },
     );
 
+    // /lines returned immediately without waiting on the deferred LLM promise!
     expect(r2.inserted).toBe(38);
     expect(r2.transcriptLineCount).toBe(40);
-    expect(r2.incrementalPassRan).toBe(true);
-    expect(utilityChat).toHaveBeenCalledTimes(1);
+    expect(r2.incrementalPassRan).toBe(false);
+    expect(r2.incrementalPassScheduled).toBe(true);
+    // Let background DB lookups reach the LLM call
+    await new Promise((r) => setImmediate(r));
+    expect(deferredExtract).toHaveBeenCalledTimes(1);
+
+    resolveExtract(
+      JSON.stringify({
+        actionItems: [{ text: 'Send API migration timeline to Marcus', owner: 'Alice', due: '2026-12-10', line: 1 }],
+        decisions: [{ text: 'Use local capture for all Mac calls', line: 2 }],
+        openQuestions: ['Should we record system audio by default?'],
+        note: 'Reviewed API migration and local capture rollout.',
+      }),
+    );
+    await waitForLocalMeetingBackground(started.id);
 
     const row = mockDb.meeting.find((m) => m.id === started.id)!;
     expect(row.extractedThrough).toBe(40);
@@ -444,6 +483,13 @@ describe('Phase 3C (G16) — bounded batch lines ingestion & incremental extract
     ]);
     // Transcript checkpoint posted to meeting chat once >= checkpointLines (30)
     expect(mockDb.crossModelMessage.some((m) => m.metadata?.kind === 'meeting_transcript')).toBe(true);
+  });
+
+  it('returns 401 when unauthenticated on all three local meeting routes', async () => {
+    const id = '123e4567-e89b-12d3-a456-426614174099';
+    expect((await call('POST', '/meetings/local/start', null, { title: 'Anon' })).status).toBe(401);
+    expect((await call('POST', `/meetings/local/${id}/lines`, null, { lines: [{ speaker: 'You', text: 'Hi' }] })).status).toBe(401);
+    expect((await call('POST', `/meetings/local/${id}/finish`, null)).status).toBe(401);
   });
 
   it('strictly enforces ownership on /lines and /finish (Bob gets 404 on Alice\'s meeting)', async () => {
@@ -512,6 +558,7 @@ describe('Phase 3C (G16) — finish triggers Phase 1D finalizeMeeting & follow-t
     });
 
     const finished = await finishLocalMeeting({ id: ALICE }, started.id, {
+      awaitBackground: true,
       finalizeDeps: {
         utilityChat,
         followThrough: {
@@ -565,6 +612,7 @@ describe('Phase 3C (G16) — finish triggers Phase 1D finalizeMeeting & follow-t
     ).rejects.toMatchObject({ statusCode: 409 });
 
     const secondFinish = await finishLocalMeeting({ id: ALICE }, started.id, {
+      awaitBackground: true,
       finalizeDeps: { utilityChat, followThrough: { resolveMailProviders: async () => ['google'], executeTool } },
     });
     expect(secondFinish.finalized).toBe('skipped');
@@ -578,5 +626,219 @@ describe('Phase 3C (G16) — finish triggers Phase 1D finalizeMeeting & follow-t
     });
     expect(whispers).toHaveLength(1);
     expect(whispers[0].title).toBe('Send updated order form to Dana');
+  });
+
+  it('queues finalization asynchronously by default on /finish and recovers after a transient compose failure', async () => {
+    const started = await startLocalMeeting({ id: ALICE }, { title: 'Async finalize test', agentId });
+    await appendLocalMeetingLines({ id: ALICE }, started.id, {
+      lines: [{ speaker: 'You', text: 'We will ship the patch tomorrow.' }],
+    });
+
+    let resolveSummary!: (val: string) => void;
+    const slowSummary = jest.fn(async (messages: Array<{ content: string }>) => {
+      if (messages[0].content.includes('notes a meeting assistant sends')) {
+        return new Promise<string>((resolve) => {
+          resolveSummary = resolve;
+        });
+      }
+      return JSON.stringify({ actionItems: [], decisions: [], openQuestions: [], note: 'Patch planned.' });
+    });
+
+    // Default /finish returns immediately with finalized: 'queued' without blocking on LLM
+    const queued = await finishLocalMeeting({ id: ALICE }, started.id, {
+      finalizeDeps: { utilityChat: slowSummary },
+    });
+    expect(queued.state).toBe('ended');
+    expect(queued.finalized).toBe('queued');
+    // Second concurrent call while in flight is skipped cleanly
+    const dup = await finishLocalMeeting({ id: ALICE }, started.id, {
+      finalizeDeps: { utilityChat: slowSummary },
+    });
+    expect(dup.finalized).toBe('skipped');
+
+    // Let background finalizeMeeting reach composeSummary
+    for (let i = 0; i < 10 && !resolveSummary; i += 1) {
+      await new Promise((r) => setImmediate(r));
+    }
+    expect(typeof resolveSummary).toBe('function');
+    resolveSummary(JSON.stringify({ tldr: 'Ship patch tomorrow.', decisions: [], actionItems: [], openQuestions: [] }));
+    await waitForLocalMeetingBackground(started.id);
+    expect(mockDb.meeting.find((m) => m.id === started.id)!.summary).toContain('Ship patch tomorrow.');
+
+    // Transient failure in finalizeMeeting releases summaryPostedAt and returns 'failed' so retries succeed
+    const failedRow = await startLocalMeeting({ id: ALICE }, { title: 'Retryable meeting', agentId });
+    mockDb.meeting.find((m) => m.id === failedRow.id)!.state = 'ended';
+    mockDb.meeting.find((m) => m.id === failedRow.id)!.endedAt = new Date();
+    mockPostChatNote.mockRejectedValueOnce(new Error('transient db timeout'));
+    const failStatus = await finalizeMeeting(failedRow.id, {
+      utilityChat: async () => JSON.stringify({ tldr: 'Recovered summary.', decisions: [], actionItems: [], openQuestions: [] }),
+    });
+    expect(failStatus).toBe('failed');
+    expect(mockDb.meeting.find((m) => m.id === failedRow.id)!.summaryPostedAt).toBeNull();
+
+    const retryStatus = await finalizeMeeting(failedRow.id, {
+      utilityChat: async () => JSON.stringify({ tldr: 'Recovered summary.', decisions: [], actionItems: [], openQuestions: [] }),
+    });
+    expect(retryStatus).toBe('delivered');
+    expect(mockDb.meeting.find((m) => m.id === failedRow.id)!.summaryPostedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe('Phase 3C (G16) — lifecycle sweep, web /leave escape hatch & edge bounds', () => {
+  it('sweepStaleLocalMeetings ends idle (>15m) and over-max-duration (>4h) local sessions, leaves active/remote alone, and runs in meetings cron', async () => {
+    const baseNow = new Date('2026-12-10T18:00:00Z');
+    const a2 = 'a9e00000-0000-4000-8000-0000000000b2';
+    const a3 = 'a9e00000-0000-4000-8000-0000000000b3';
+    mockDb.namedAgent.push(
+      { id: a2, ownerId: ALICE, name: 'Agent 2', emoji: null, status: 'active', archivedAt: null, homeChatId: null },
+      { id: a3, ownerId: ALICE, name: 'Agent 3', emoji: null, status: 'active', archivedAt: null, homeChatId: null },
+    );
+
+    const idleMeeting = await startLocalMeeting({ id: ALICE }, { title: 'Crashed Mac call', agentId }, { now: () => new Date(baseNow.getTime() - 30 * 60_000) });
+    mockDb.meeting.find((m) => m.id === idleMeeting.id)!.updatedAt = new Date(baseNow.getTime() - 20 * 60_000);
+
+    const overMaxMeeting = await startLocalMeeting({ id: ALICE }, { title: '5h marathon', agentId: a2 }, { now: () => new Date(baseNow.getTime() - 5 * 60 * 60_000) });
+    mockDb.meeting.find((m) => m.id === overMaxMeeting.id)!.updatedAt = new Date(baseNow.getTime() - 60_000);
+
+    const freshMeeting = await startLocalMeeting({ id: ALICE }, { title: 'Active call', agentId: a3 }, { now: () => new Date(baseNow.getTime() - 5 * 60_000) });
+    mockDb.meeting.find((m) => m.id === freshMeeting.id)!.updatedAt = new Date(baseNow.getTime() - 2 * 60_000);
+
+    // Remote meeting should never be touched by the local sweep
+    mockDb.meeting.push({
+      id: 'remote-1', ownerId: ALICE, agentId: 'a9e00000-0000-4000-8000-0000000000b4', chatId: null,
+      platform: 'meet', url: 'https://meet.google.com/abc-defg-hij', urlRedacted: 'https://meet.google.com/abc-…-hij',
+      title: 'Remote Meet', source: 'manual', state: 'joined', captionsSource: 'captions',
+      joinedAt: new Date(baseNow.getTime() - 5 * 60 * 60_000), updatedAt: new Date(baseNow.getTime() - 30 * 60_000),
+      endedAt: null, transcriptLineCount: 0, extractedThrough: 0, checkpointThrough: 0, summaryPostedAt: null,
+    });
+
+    const swept = await sweepStaleLocalMeetings(baseNow, {
+      finalizeDeps: { utilityChat: async () => JSON.stringify({ tldr: 'Swept.', decisions: [], actionItems: [], openQuestions: [] }) },
+    });
+    expect(swept).toBe(2);
+
+    expect(mockDb.meeting.find((m) => m.id === idleMeeting.id)).toMatchObject({
+      state: 'ended',
+      endReason: 'local_idle_timeout',
+    });
+    expect(mockDb.meeting.find((m) => m.id === idleMeeting.id)!.endedAt).toEqual(baseNow);
+    expect(mockDb.meeting.find((m) => m.id === overMaxMeeting.id)).toMatchObject({
+      state: 'ended',
+      endReason: 'max_duration',
+    });
+    expect(mockDb.meeting.find((m) => m.id === freshMeeting.id)!.state).toBe('in_meeting');
+    expect(mockDb.meeting.find((m) => m.id === 'remote-1')!.state).toBe('joined');
+
+    // Freed agent can immediately start a new local meeting!
+    const reopened = await startLocalMeeting({ id: ALICE }, { title: 'New call after sweep', agentId }, { now: () => baseNow });
+    expect(reopened.state).toBe('in_meeting');
+
+    // Cron sweeps stale local meetings even when MEETINGS_DISABLED=1
+    process.env.MEETINGS_DISABLED = '1';
+    mockDb.meeting.find((m) => m.id === reopened.id)!.updatedAt = new Date(baseNow.getTime() - 20 * 60_000);
+    const cronSummary = await runMeetingsCronOnce(baseNow);
+    expect(cronSummary).toContain('swept 1 local meeting(s)');
+    expect(mockDb.meeting.find((m) => m.id === reopened.id)!.state).toBe('ended');
+  });
+
+  it('POST /meetings/:id/leave ends a local meeting locally without requiring the hosted browser service', async () => {
+    const started = await startLocalMeeting({ id: ALICE }, { title: 'Web escape hatch', agentId });
+    const res = await call('POST', `/meetings/${started.id}/leave`, ALICE, { postSummary: false });
+    expect(res.status).toBe(200);
+    expect(res.json.data).toMatchObject({
+      id: started.id,
+      platform: 'local',
+      state: 'ended',
+      live: false,
+      endReason: 'owner_stopped',
+    });
+    await waitForLocalMeetingBackground(started.id);
+  });
+
+  it('matches accented fr-CA participant names, caps whispers at 10, parses spokenAt safely, enforces 100-participant and 20,000-line caps, rolls back failed checkpoints, and retries TranscriptSeqConflict', async () => {
+    // 1. Accented fr-CA participant matching ("Josée")
+    const accented = matchCommitmentWhispers(
+      [{ id: 'f-josee', title: 'Envoyer le contrat révisé à Josée', summary: '', dueAt: null, updatedAt: new Date() }],
+      { title: 'Suivi client', participants: [{ name: 'Josée Tremblay' }] },
+    );
+    expect(accented.map((w) => w.id)).toEqual(['f-josee']);
+
+    // 2. Whisper cap of 10
+    const fifteen = Array.from({ length: 15 }, (_, i) => ({
+      id: `f-${i}`,
+      title: `Follow up with Dana Lee item ${i}`,
+      summary: '',
+      dueAt: null,
+      updatedAt: new Date(Date.UTC(2026, 11, 1, 0, i)),
+    }));
+    expect(matchCommitmentWhispers(fifteen, { participants: [{ name: 'Dana Lee' }] })).toHaveLength(MEETING_LIMITS.localWhispersMax);
+
+    // 3. parseSpokenAt valid & fallback cases
+    const fb = new Date('2026-12-01T12:00:00Z');
+    expect(parseSpokenAt('2026-12-01T15:30:00Z', fb).toISOString()).toBe('2026-12-01T15:30:00.000Z');
+    expect(parseSpokenAt(Date.UTC(2026, 11, 1, 16, 0), fb).toISOString()).toBe('2026-12-01T16:00:00.000Z');
+    expect(parseSpokenAt(12345, fb)).toBe(fb); // before year 2000
+    expect(parseSpokenAt('not-a-date', fb)).toBe(fb);
+    expect(parseSpokenAt(null, fb)).toBe(fb);
+
+    // 4. 100-participant cap
+    const manyNames = Array.from({ length: 120 }, (_, i) => `Person ${i + 1}`);
+    const normalized = normalizeLocalParticipants(manyNames, fb);
+    expect(normalized).toHaveLength(MEETING_LIMITS.localParticipantsMax);
+    expect(mergeMeetingParticipants(normalized, ['Extra One', 'Extra Two'], fb)).toHaveLength(MEETING_LIMITS.localParticipantsMax);
+
+    // 5. 20,000-line cap
+    const capped = await startLocalMeeting({ id: ALICE }, { title: 'Long call', agentId });
+    mockDb.meeting.find((m) => m.id === capped.id)!.transcriptLineCount = MEETING_LIMITS.localMaxLinesPerMeeting - 1;
+    const partial = await appendLocalMeetingLines({ id: ALICE }, capped.id, {
+      lines: [
+        { speaker: 'You', text: 'Fits under cap' },
+        { speaker: 'You', text: 'Over cap' },
+      ],
+    });
+    expect(partial.inserted).toBe(1);
+    expect(partial.transcriptLineCount).toBe(MEETING_LIMITS.localMaxLinesPerMeeting);
+    await expect(
+      appendLocalMeetingLines({ id: ALICE }, capped.id, { lines: [{ speaker: 'You', text: 'Overflow' }] }),
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    // 6. flushTranscriptCheckpoint rolls back checkpointThrough if postChatNote throws
+    await finishLocalMeeting({ id: ALICE }, capped.id, { awaitBackground: true });
+    const cpMeeting = await startLocalMeeting({ id: ALICE }, { title: 'Checkpoint rollback', agentId });
+    mockPostChatNote.mockRejectedValueOnce(new Error('chat write failed'));
+    const thirty = Array.from({ length: MEETING_LIMITS.checkpointLines }, (_, i) => ({ speaker: 'You', text: `Line ${i + 1}` }));
+    await appendLocalMeetingLines({ id: ALICE }, cpMeeting.id, { lines: thirty });
+    expect(mockDb.meeting.find((m) => m.id === cpMeeting.id)!.checkpointThrough).toBe(0);
+    // Next batch retries and advances checkpointThrough cleanly!
+    await appendLocalMeetingLines({ id: ALICE }, cpMeeting.id, { lines: [{ speaker: 'You', text: 'Line 31' }] });
+    expect(mockDb.meeting.find((m) => m.id === cpMeeting.id)!.checkpointThrough).toBe(31);
+
+    // 7. TranscriptSeqConflict retry (succeeds on attempt 2; throws 409 after 3 consecutive conflicts)
+    const origUpdateMany = prisma.meeting.updateMany;
+    let conflictsLeft = 1;
+    (prisma.meeting as any).updateMany = jest.fn(async (args: any) => {
+      if (conflictsLeft > 0) {
+        conflictsLeft -= 1;
+        return { count: 0 };
+      }
+      return origUpdateMany(args);
+    });
+    try {
+      const retried = await appendTranscriptLines(cpMeeting.id, [{ speaker: 'You', text: 'After conflict', spokenAt: fb }], {
+        ownerId: ALICE,
+        expectedState: 'in_meeting',
+      });
+      expect(retried.inserted).toBe(1);
+
+      conflictsLeft = 5;
+      await expect(
+        appendTranscriptLines(cpMeeting.id, [{ speaker: 'You', text: 'Always conflicting', spokenAt: fb }], {
+          ownerId: ALICE,
+          expectedState: 'in_meeting',
+        }),
+      ).rejects.toMatchObject({ statusCode: 409 });
+    } finally {
+      (prisma.meeting as any).updateMany = origUpdateMany;
+    }
   });
 });
