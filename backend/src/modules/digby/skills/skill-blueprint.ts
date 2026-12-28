@@ -181,19 +181,24 @@ export function validateBlueprintCron(expr: string): { ok: true; cron: string } 
   return { ok: true, cron: parts.join(' ') };
 }
 
+const FORBIDDEN_FM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Extract top-level key/values + one-level nested blocks (e.g. `schedule:`) from raw frontmatter lines. */
-function extractExtendedFrontmatter(raw: string): {
-  scalars: Record<string, string>;
-  lists: Record<string, string[]>;
-  nested: Record<string, Record<string, string>>;
-} {
-  const scalars: Record<string, string> = {};
-  const lists: Record<string, string[]> = {};
-  const nested: Record<string, Record<string, string>> = {};
+function extractExtendedFrontmatter(raw: string):
+  | {
+      ok: true;
+      scalars: Record<string, string>;
+      lists: Record<string, string[]>;
+      nested: Record<string, Record<string, string>>;
+    }
+  | { ok: false; error: string } {
+  const scalars: Record<string, string> = Object.create(null);
+  const lists: Record<string, string[]> = Object.create(null);
+  const nested: Record<string, Record<string, string>> = Object.create(null);
 
   const src = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const lines = src.split('\n');
-  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return { scalars, lists, nested };
+  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return { ok: true, scalars, lists, nested };
   let close = -1;
   for (let i = 1; i < lines.length; i++) {
     if (/^(?:---|\.\.\.)[ \t]*$/.test(lines[i])) {
@@ -201,7 +206,7 @@ function extractExtendedFrontmatter(raw: string): {
       break;
     }
   }
-  if (close < 0) return { scalars, lists, nested };
+  if (close < 0) return { ok: true, scalars, lists, nested };
 
   const unquote = (v: string): string => {
     const t = v.trim();
@@ -223,8 +228,12 @@ function extractExtendedFrontmatter(raw: string): {
       } else {
         const m = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(trimmed);
         if (m) {
-          if (!nested[curBlock]) nested[curBlock] = {};
-          nested[curBlock][m[1].toLowerCase()] = unquote(m[2]);
+          const nestedKey = m[1].toLowerCase();
+          if (FORBIDDEN_FM_KEYS.has(nestedKey)) {
+            return { ok: false, error: `Forbidden frontmatter key "${nestedKey}".` };
+          }
+          if (!nested[curBlock]) nested[curBlock] = Object.create(null);
+          nested[curBlock][nestedKey] = unquote(m[2]);
         }
       }
       continue;
@@ -233,6 +242,9 @@ function extractExtendedFrontmatter(raw: string): {
     const top = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
     if (!top) continue;
     const key = top[1].toLowerCase();
+    if (FORBIDDEN_FM_KEYS.has(key)) {
+      return { ok: false, error: `Forbidden frontmatter key "${key}".` };
+    }
     const rest = top[2].trim();
     if (!rest) {
       curBlock = key;
@@ -246,7 +258,7 @@ function extractExtendedFrontmatter(raw: string): {
       scalars[key] = unquote(rest);
     }
   }
-  return { scalars, lists, nested };
+  return { ok: true, scalars, lists, nested };
 }
 
 /** Parse and validate a portable SKILL.md blueprint with optional schedule & inputs metadata. */
@@ -262,6 +274,7 @@ export function parseSkillBlueprint(
   if (!base.ok) return { ok: false, error: base.error };
 
   const ext = extractExtendedFrontmatter(content);
+  if (!ext.ok) return { ok: false, error: ext.error };
   const warnings: string[] = [];
 
   const category = ext.scalars.category?.trim().slice(0, 64) || undefined;
@@ -297,6 +310,9 @@ export function parseSkillBlueprint(
 
   if (everyRaw && cronRaw) {
     return { ok: false, error: 'Blueprint schedule cannot specify both "every" and "cron".' };
+  }
+  if (ext.scalars.schedule && (everyRaw || cronRaw)) {
+    return { ok: false, error: 'Blueprint schedule cannot combine compact "schedule" with "schedule_every" or "schedule_cron".' };
   }
   if (tzRaw) {
     if (!TZ_RE.test(tzRaw)) {

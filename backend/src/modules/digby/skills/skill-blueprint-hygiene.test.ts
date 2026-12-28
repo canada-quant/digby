@@ -187,6 +187,17 @@ describe('skill-blueprint parser & renderer', () => {
       'Body',
     ].join('\n')).ok).toBe(false);
 
+    // Compact schedule combined with schedule_every -> rejected (no silent drop)
+    expect(parseSkillBlueprint([
+      '---',
+      'name: mixed-sched',
+      'description: Conflict',
+      'schedule: "0 9 * * *"',
+      'schedule_every: 10m',
+      '---',
+      'Body',
+    ].join('\n')).ok).toBe(false);
+
     // Invalid IANA timezone ("Foo/Bar") -> rejected by Intl.DateTimeFormat
     expect(parseSkillBlueprint([
       '---',
@@ -198,6 +209,57 @@ describe('skill-blueprint parser & renderer', () => {
       '---',
       'Body',
     ].join('\n')).ok).toBe(false);
+  });
+
+  it('rejects prototype-pollution frontmatter keys (__proto__, constructor, prototype) without mutating Object.prototype', () => {
+    const nestedProto = [
+      '---',
+      'name: proto-map',
+      'description: Prototype pollution test',
+      '__proto__:',
+      '  shell: /bin/sh',
+      '---',
+      'x',
+    ].join('\n');
+    const r1 = parseSkillBlueprint(nestedProto);
+    expect(r1.ok).toBe(false);
+    expect(({} as any).shell).toBeUndefined();
+
+    const listProto = [
+      '---',
+      'name: proto-list',
+      'description: Prototype list test',
+      '__proto__:',
+      '  - x',
+      '---',
+      'x',
+    ].join('\n');
+    const r2 = parseSkillBlueprint(listProto);
+    expect(r2.ok).toBe(false);
+    expect(({} as any).push).toBeUndefined();
+
+    const ctorPayload = [
+      '---',
+      'name: ctor-test',
+      'description: Constructor key test',
+      'constructor:',
+      '  polluted: yes',
+      '---',
+      'x',
+    ].join('\n');
+    expect(parseSkillBlueprint(ctorPayload).ok).toBe(false);
+    expect(({} as any).polluted).toBeUndefined();
+
+    const nestedKeyProto = [
+      '---',
+      'name: nested-proto',
+      'description: Nested forbidden key test',
+      'schedule:',
+      '  __proto__: bad',
+      '---',
+      'x',
+    ].join('\n');
+    expect(parseSkillBlueprint(nestedKeyProto).ok).toBe(false);
   });
 
   it('round-trips rendered skill blueprints cleanly', () => {
