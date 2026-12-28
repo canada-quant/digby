@@ -19,6 +19,7 @@ import { stdin as input, stdout as output } from 'process';
 import { AgentConfig, loadConfig, reloadConfig, saveConfig, clearConfig, configPath, getDeviceId } from './config';
 import { pairComplete, pollCommand, postResult, AgentCommand, fetchRelayFrames, postRelayFrame, isIdleRelayRefusal, RelayFrame } from './api';
 import { executeCommand, GeometryCache, CommandHandlers } from './commands';
+import { signingKeyFromAgentToken } from './local-files';
 import { RustHelperClient, HelperWin32Surface, HelperWin32Input, resolveHelperCommand } from './rust-helper';
 import { SafetyGate } from './safety';
 import { systemClipboard } from './clipboard';
@@ -173,6 +174,7 @@ async function cmdRun(): Promise<void> {
     safety,
     clipboard: systemClipboard,
     browser: browserHandlers(),
+    localFilesSigningKey: signingKeyFromAgentToken(config.agentToken),
   };
   const geometry: GeometryCache = { imageWidth: 0, imageHeight: 0, screenWidth: 0, screenHeight: 0 };
 
@@ -189,6 +191,7 @@ async function cmdRun(): Promise<void> {
     // config.json; a daemon holding its startup snapshot re-advertised a stale
     // preset forever AND clobbered the CLI's write on its next saveConfig.
     config = reloadConfig(config);
+    deps.localFilesSigningKey = signingKeyFromAgentToken(config.agentToken);
     let command: AgentCommand | null = null;
     try {
       // "Unattended / Autonomous use" preset advert (2026-10-28, owner request

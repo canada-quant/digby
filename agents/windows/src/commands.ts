@@ -76,6 +76,8 @@ const JPEG_QUALITY = 75;
 const CLICK_VERIFY_TOLERANCE_PX = 2;
 /** Modifier-clearing pre-sweep runs before every planned input sequence. */
 
+import { executeLocalFileCommand, LOCAL_FILE_METHODS } from './local-files';
+
 export interface CommandHandlers {
   surface: Win32Surface;
   input: Win32Input;
@@ -93,6 +95,9 @@ export interface CommandHandlers {
    *  every existing test seam keeps working — absent ⇒ paste refuses with a
    *  clear reason instead of throwing (typing remains the fallback). */
   clipboard?: ClipboardWriter;
+  /** G19 Cowork Mode: SHA-256 hex key derived from config.agentToken to
+   *  verify backend-signed local folder allowlists before any disk access. */
+  localFilesSigningKey?: string;
 }
 
 /** W1: the Playwright persistent-profile browser (ports nearly verbatim from
@@ -576,6 +581,12 @@ export async function executeCommand(
     if (method.startsWith('browser_')) {
       const result = await executeBrowser(method, params, deps);
       return { ok: true, result };
+    }
+    if (LOCAL_FILE_METHODS.has(method)) {
+      const res = executeLocalFileCommand(method, params, {
+        signingKey: deps.localFilesSigningKey,
+      });
+      return res.ok ? { ok: true, result: res } : { ok: false, error: String(res.error || 'local file action failed') };
     }
     if (method === 'ping') return { ok: true, result: { ok: true, action: 'ping' } };
     return { ok: false, error: `unknown method: ${method}` };
