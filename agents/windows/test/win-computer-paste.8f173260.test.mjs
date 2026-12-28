@@ -265,11 +265,11 @@ test('transport: the clipboard write is capped, so a runaway payload fails loudl
   await assert.rejects(setClipboardText(''), /empty/);
 });
 
-test('version: the agent advertises 0.9.2 so the backend OFFERS paste to it (one constant, both halves)', async () => {
+test('version: the agent advertises 0.9.5 (still clears the 0.9.2 paste gate) so the backend OFFERS paste to it (one constant, both halves)', async () => {
   const { AGENT_VERSION } = await import(join(pkgRoot, 'dist', 'advertisement.js'));
   const pkg = JSON.parse(readFileSync(join(pkgRoot, 'package.json'), 'utf8'));
-  assert.equal(AGENT_VERSION, '0.9.2');
-  assert.equal(pkg.version, '0.9.2');
+  assert.equal(AGENT_VERSION, '0.9.5');
+  assert.equal(pkg.version, '0.9.5');
   // The backend's offer gate + dispatch floor for paste is PASTE_DISPATCH_
   // MIN_AGENT_VERSION = '0.9.2' — this agent must clear it.
   const [maj, min, patch] = AGENT_VERSION.split('.').map(Number);
