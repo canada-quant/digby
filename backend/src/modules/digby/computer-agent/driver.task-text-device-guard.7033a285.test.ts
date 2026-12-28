@@ -192,14 +192,14 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     expect(sel2.taskTextNamesOtherThanParam).toBeUndefined();
   });
 
-  it("review R1 (conductor round 2): a label's own punctuation is part of its name — 'foo(bar)', 'foo+bar', \"Paul's Mac\" in a sentence are EXACT mentions", async () => {
+  it("review R1 (conductor round 2): a label's own punctuation is part of its name — 'foo(bar)', 'foo+bar', \"Owner's Mac\" in a sentence are EXACT mentions", async () => {
     const fleet = [
       row({ id: "agent-a", label: "foo(bar)", deviceName: "foo-bar.local", deviceId: "device-a", isDefault: true }),
       row({ id: "agent-b", label: "foo+bar", deviceName: "foo-plus.local", deviceId: "device-b" }),
-      row({ id: "agent-c", label: "Paul's Mac", deviceName: "pauls-mac.local", deviceId: "device-c" }),
+      row({ id: "agent-c", label: "Owner's Mac", deviceName: "pauls-mac.local", deviceId: "device-c" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
-    for (const [prose, id] of [["Please check foo(bar) first", "agent-a"], ["please check foo+bar first", "agent-b"], ["please check Paul's Mac first", "agent-c"]] as const) {
+    for (const [prose, id] of [["Please check foo(bar) first", "agent-a"], ["please check foo+bar first", "agent-b"], ["please check Owner's Mac first", "agent-c"]] as const) {
       expect(detectExactNamedDevices(prose, fleet).map((d: any) => d.id)).toEqual([id]);
       const sel = await selectComputerDriver("user-1", "foo(bar)", prose);
       expect(sel.taskTextNamesOtherThanParam).toEqual(prose.includes("foo(bar)") ? undefined : [fleet.find((d: any) => d.id === id)!.label]);
@@ -252,14 +252,14 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     const fleet = [
       row({ id: "agent-office", label: "Office Box", deviceName: "office-box.local", deviceId: "device-office", isDefault: true }),
       row({ id: "agent-macos", label: "Mac OS", deviceName: "mac-os.local", deviceId: "device-macos" }),
-      row({ id: "agent-c", label: "Paul's Mac", deviceName: "pauls-mac.local", deviceId: "device-c" }),
+      row({ id: "agent-c", label: "Owner's Mac", deviceName: "pauls-mac.local", deviceId: "device-c" }),
       row({ id: "agent-d", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "device-d" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
     for (const [prose, label] of [
       ["Check Mac OS. Take a screenshot now.", "Mac OS"],
       ["Check Mac OS! Take a screenshot now.", "Mac OS"],
-      ["Check Paul's Mac. Take a screenshot now.", "Paul's Mac"],
+      ["Check Owner's Mac. Take a screenshot now.", "Owner's Mac"],
       ["Check lab-work-mbp-3. Take a screenshot now.", "lab-work-mbp-3"],
     ] as const) {
       expect(detectExactNamedDevices(prose, fleet).map((d: any) => d.label)).toEqual([label]);
@@ -316,7 +316,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
       "Open C:\\tmp\\homeownermacmini\\status",
       "Open C:\\tmp\\home.owner.mac.mini\\status",
       "Open https://example.test/home-owner-mac-mini/status",
-      "Open https://example.test/home_pauls_mac_mini/status",
+      "Open https://example.test/home_owner_mac_mini/status",
     ];
     it.each(PATH_TASKS)("detectNamedDevices names nothing for %s", (task) => {
       expect(detectNamedDevices(task, fleet())).toEqual([]);
