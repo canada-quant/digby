@@ -39,6 +39,7 @@ final class LocalMCPServer {
     private(set) var sessionToken: String = ""
     private var listenFD: Int32 = -1
     private let serverQueue = DispatchQueue(label: "ai.digby.local-mcp-server", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(label: "ai.digby.local-mcp-server-client", qos: .userInitiated, attributes: .concurrent)
 
     private init() {}
 
@@ -256,7 +257,7 @@ final class LocalMCPServer {
             if clientFD < 0 {
                 break
             }
-            serverQueue.async { [weak self] in
+            clientQueue.async { [weak self] in
                 self?.handleClient(clientFD)
             }
         }
