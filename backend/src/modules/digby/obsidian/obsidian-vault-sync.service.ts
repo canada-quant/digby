@@ -30,6 +30,7 @@ import logger from '../../../utils/logger';
 import { storeGet, storePut } from '../memory/context-store';
 import { NOTE_LIMITS } from '../notes/note-limits';
 import { normalizeFolder, normalizeTags } from '../notes/notes.service';
+import { scanTextForSecrets } from '../platform/secret-scan';
 import {
   computeObsidianContentHash,
   parseObsidianMarkdown,
@@ -84,6 +85,10 @@ export interface ObsidianSyncSummary {
   updatedNotes: number;
   skippedUnchanged: number;
   skippedTombstoned: number;
+  /** Files skipped to prevent silent data loss/clobbering (walk/size caps, oversize body, duplicate digby_id, unowned existing target, or note cap). */
+  skippedFiles: number;
+  /** True when the vault walk hit file/depth/size bounds or Digby live notes exceeded the per-sync export window. */
+  truncated: boolean;
   conflicts: ObsidianConflictRecord[];
   wikilinksIndexed: number;
   syncedAt: string;
@@ -109,7 +114,7 @@ const IGNORED_VAULT_DIRS = new Set([
 const SENSITIVE_FILE_RE = /^(?:\.env(?:\..+)?|id_rsa|id_ed25519|authorized_keys|known_hosts)$|\.(?:pem|key|p12|pfx|kdbx)$/i;
 
 const SECRET_KEY_RE =
-  /(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key|ssh[_-]?key|openai[_-]?key|stripe[_-]?key|github[_-]?pat|\bpat\b|credential|oauth|bearer|access[_-]?key|auth[_-]?key|session[_-]?id|cookie)/i;
+  /(?:password|passwd|pwd|secret|token|(?:^|[_-])key$|(?:^|[_-])key[_-]|[_-]key(?:$|[_-])|github[_-]?pat|\bpat\b|credential|oauth|bearer|session[_-]?id|cookie)/i;
 
 const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/,
@@ -117,6 +122,7 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /\bgh[pous]_[A-Za-z0-9]{20,}\b/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{20,}\b/,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
@@ -127,7 +133,8 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
 export function isSensitiveMemoryFact(key: string, value: unknown): boolean {
   if (SECRET_KEY_RE.test(String(key ?? ''))) return true;
   const serialized = typeof value === 'string' ? value : JSON.stringify(value ?? '');
-  return SECRET_VALUE_PATTERNS.some((re) => re.test(serialized));
+  if (SECRET_VALUE_PATTERNS.some((re) => re.test(serialized))) return true;
+  return scanTextForSecrets(serialized).length > 0;
 }
 
 const activeSyncs = new Set<string>();
@@ -205,11 +212,26 @@ function resolveContainedPath(vaultRealRoot: string, targetPath: string): string
   }
 }
 
+/** True if any filesystem entry (including a dangling symlink) exists at `absPath`. */
+function pathExistsSync(absPath: string): boolean {
+  try {
+    fs.lstatSync(absPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Recursively enumerate bounded `.md` files strictly inside `vaultRealRoot`. */
-function walkVaultMarkdownFiles(vaultRealRoot: string): string[] {
+function walkVaultMarkdownFiles(vaultRealRoot: string): {
+  files: string[];
+  truncated: boolean;
+  skippedWalkFiles: number;
+} {
   const files: string[] = [];
+  let truncated = false;
+  let skippedWalkFiles = 0;
   const visit = (dir: string, depth: number) => {
-    if (depth > OBSIDIAN_LIMITS.maxSubdirDepth || files.length >= OBSIDIAN_LIMITS.maxFilesPerSync) return;
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -218,7 +240,6 @@ function walkVaultMarkdownFiles(vaultRealRoot: string): string[] {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
-      if (files.length >= OBSIDIAN_LIMITS.maxFilesPerSync) break;
       const lower = ent.name.toLowerCase();
       if (IGNORED_VAULT_DIRS.has(lower) || lower.startsWith('.')) continue;
       if (SENSITIVE_FILE_RE.test(ent.name)) continue;
@@ -233,14 +254,31 @@ function walkVaultMarkdownFiles(vaultRealRoot: string): string[] {
         continue;
       }
       if (realStat.isDirectory()) {
+        if (files.length >= OBSIDIAN_LIMITS.maxFilesPerSync) {
+          truncated = true;
+          return;
+        }
+        if (depth >= OBSIDIAN_LIMITS.maxSubdirDepth) {
+          truncated = true;
+          continue;
+        }
         visit(contained, depth + 1);
-      } else if (realStat.isFile() && lower.endsWith('.md') && realStat.size <= OBSIDIAN_LIMITS.maxFileBytes) {
+      } else if (realStat.isFile() && lower.endsWith('.md')) {
+        if (files.length >= OBSIDIAN_LIMITS.maxFilesPerSync) {
+          truncated = true;
+          return;
+        }
+        if (realStat.size > OBSIDIAN_LIMITS.maxFileBytes) {
+          truncated = true;
+          skippedWalkFiles += 1;
+          continue;
+        }
         files.push(contained);
       }
     }
   };
   visit(vaultRealRoot, 0);
-  return files;
+  return { files, truncated, skippedWalkFiles };
 }
 
 export async function getObsidianVaultConfig(userId: string): Promise<ObsidianVaultConfig | null> {
@@ -362,13 +400,15 @@ export async function syncObsidianVault(
       updatedNotes: 0,
       skippedUnchanged: 0,
       skippedTombstoned: 0,
+      skippedFiles: 0,
+      truncated: false,
       conflicts: [],
       wikilinksIndexed: 0,
       syncedAt: nowIso,
     };
 
-    // Load caller's live notes
-    const liveNotes: Array<{
+    // Load caller's live notes (fetch +1 to detect export-window truncation exactly)
+    const fetchedLiveNotes: Array<{
       id: string;
       title: string;
       body: string;
@@ -381,10 +421,14 @@ export async function syncObsidianVault(
       ? await (prisma as any).note.findMany({
           where: { userId, archivedAt: null },
           orderBy: { updatedAt: 'desc' },
-          take: OBSIDIAN_LIMITS.maxFilesPerSync,
+          take: OBSIDIAN_LIMITS.maxFilesPerSync + 1,
           select: { id: true, title: true, body: true, folder: true, tags: true, pinned: true, version: true, updatedAt: true },
         })
       : [];
+    const notesExportTruncated = fetchedLiveNotes.length > OBSIDIAN_LIMITS.maxFilesPerSync;
+    const liveNotes = notesExportTruncated
+      ? fetchedLiveNotes.slice(0, OBSIDIAN_LIMITS.maxFilesPerSync)
+      : fetchedLiveNotes;
 
     const liveNoteById = new Map(liveNotes.map((n) => [n.id, n]));
     let totalUserNotes: number = typeof (prisma as any).note?.count === 'function'
@@ -428,6 +472,19 @@ export async function syncObsidianVault(
       }
     }
 
+    // Prune tombstones once their vault file has actually been deleted from disk
+    // so sync-state never grows unboundedly or permanently blocks reusing the path.
+    for (const [id, entry] of Object.entries(nextEntries)) {
+      if (!entry.tombstoned) continue;
+      const absEntry = entry.relPath
+        ? resolveContainedPath(vaultRealRoot, path.join(vaultRealRoot, entry.relPath))
+        : null;
+      if (!absEntry || !pathExistsSync(absEntry)) {
+        delete nextEntries[id];
+        stateDirty = true;
+      }
+    }
+
     // Index prior entries by relPath so import_only (which does not stamp digby_id onto disk)
     // remains idempotent across runs and honors deletion tombstones cleanly.
     const prevByRelPath = new Map<string, ObsidianSyncEntryState>();
@@ -436,11 +493,13 @@ export async function syncObsidianVault(
     }
 
     // Build map of existing vault files (keep raw markdown for lossless frontmatter stamping)
-    const vaultFiles = walkVaultMarkdownFiles(vaultRealRoot);
+    const walkResult = walkVaultMarkdownFiles(vaultRealRoot);
+    summary.skippedFiles += walkResult.skippedWalkFiles;
+    summary.truncated = walkResult.truncated || notesExportTruncated;
     const rawVaultByRel = new Map<string, string>();
     const parsedVaultByRel = new Map<string, ReturnType<typeof parseObsidianMarkdown>>();
-    const vaultRelByDigbyId = new Map<string, string>();
-    for (const abs of vaultFiles) {
+    const relsByDigbyId = new Map<string, string[]>();
+    for (const abs of walkResult.files) {
       const rel = path.relative(vaultRealRoot, abs).split(path.sep).join('/');
       try {
         const raw = fs.readFileSync(abs, 'utf8');
@@ -449,11 +508,48 @@ export async function syncObsidianVault(
         rawVaultByRel.set(rel, raw);
         parsedVaultByRel.set(rel, parsed);
         summary.wikilinksIndexed += parsed.wikilinks.length;
-        if (parsed.digbyId) vaultRelByDigbyId.set(parsed.digbyId, rel);
+        if (parsed.digbyId) {
+          const list = relsByDigbyId.get(parsed.digbyId) ?? [];
+          list.push(rel);
+          relsByDigbyId.set(parsed.digbyId, list);
+        }
       } catch {
         // skip unreadable file
       }
     }
+    // Disambiguate duplicated Obsidian files sharing a digby_id: keep the
+    // tracked canonical path (or first lexicographic path) and skip copies so
+    // a duplicate never silently clobbers edits to the original note.
+    const vaultRelByDigbyId = new Map<string, string>();
+    const duplicateDigbyIdRels = new Set<string>();
+    for (const [digbyId, rels] of relsByDigbyId.entries()) {
+      const trackedRel = nextEntries[digbyId]?.relPath;
+      const canonicalRel = trackedRel && rels.includes(trackedRel) ? trackedRel : rels[0];
+      vaultRelByDigbyId.set(digbyId, canonicalRel);
+      for (const rel of rels) {
+        if (rel !== canonicalRel) duplicateDigbyIdRels.add(rel);
+      }
+    }
+
+    const pruneNoteRevisions = async (noteId: string): Promise<void> => {
+      if (
+        typeof (prisma as any).noteRevision?.findMany !== 'function' ||
+        typeof (prisma as any).noteRevision?.deleteMany !== 'function'
+      ) {
+        return;
+      }
+      const keep: Array<{ version: number }> = await (prisma as any).noteRevision.findMany({
+        where: { noteId },
+        orderBy: { version: 'desc' },
+        take: NOTE_LIMITS.revisionsKept,
+        select: { version: true },
+      });
+      if (keep.length < NOTE_LIMITS.revisionsKept) return;
+      const floor = keep[keep.length - 1].version;
+      await (prisma as any).noteRevision.deleteMany({
+        where: { noteId, version: { lt: floor } },
+      });
+    };
 
     const normalizeVaultFields = (
       doc: ReturnType<typeof parseObsidianMarkdown>,
@@ -481,6 +577,10 @@ export async function syncObsidianVault(
       const live = liveByIdForReconcile.get(noteId);
       if (!live) {
         summary.skippedTombstoned += 1;
+        return;
+      }
+      if (stripNul(doc.body).length > NOTE_LIMITS.bodyMax) {
+        summary.skippedFiles += 1;
         return;
       }
       const norm = normalizeVaultFields(doc, effectiveFolder);
@@ -572,6 +672,7 @@ export async function syncObsidianVault(
               summary: 'Synced from Obsidian vault',
             },
           }).catch(() => undefined);
+          await pruneNoteRevisions(live.id).catch(() => undefined);
         }
       }
       live.title = norm.title;
@@ -600,6 +701,11 @@ export async function syncObsidianVault(
       for (const [rel, doc] of parsedVaultByRel.entries()) {
         // Never re-import Digby's generated Memory mirror as a Note
         if (doc.digbyKind === 'memory') continue;
+        // Skip duplicate Obsidian copies sharing another file's digby_id
+        if (duplicateDigbyIdRels.has(rel)) {
+          summary.skippedFiles += 1;
+          continue;
+        }
 
         const inferredFolder = doc.folder || inferFolderFromRel(rel);
 
@@ -608,16 +714,36 @@ export async function syncObsidianVault(
           continue;
         }
 
+        // Reject bodies over NOTE_LIMITS.bodyMax instead of silently truncating prose
+        if (stripNul(doc.body).length > NOTE_LIMITS.bodyMax) {
+          summary.skippedFiles += 1;
+          continue;
+        }
+
         // Unstamped vault file: check prior sync state by relPath so import_only (or a prior
         // failed frontmatter stamp) never creates duplicate notes on subsequent syncs.
         const prevByRel = prevByRelPath.get(rel);
         if (prevByRel) {
-          await reconcileLinkedVaultDoc(prevByRel.noteId, rel, doc, inferredFolder, prevByRel);
-          continue;
+          if (prevByRel.tombstoned) {
+            const candidateHash = computeObsidianContentHash(normalizeVaultFields(doc, inferredFolder));
+            if (candidateHash === prevByRel.baseHash) {
+              summary.skippedTombstoned += 1;
+              continue;
+            }
+            // Unstamped replacement file with different content at a tombstoned path:
+            // prune the stale tombstone and import the new file cleanly.
+            delete nextEntries[prevByRel.noteId];
+            prevByRelPath.delete(rel);
+            stateDirty = true;
+          } else {
+            await reconcileLinkedVaultDoc(prevByRel.noteId, rel, doc, inferredFolder, prevByRel);
+            continue;
+          }
         }
 
         // Brand-new Obsidian note -> import into Digby Notes (enforcing NOTE_LIMITS)
         if (totalUserNotes >= NOTE_LIMITS.notesPerUser) {
+          summary.skippedFiles += 1;
           continue;
         }
         const norm = normalizeVaultFields(doc, inferredFolder);
@@ -685,6 +811,7 @@ export async function syncObsidianVault(
               try {
                 fs.writeFileSync(absTarget, stamped, 'utf8');
                 rawVaultByRel.set(rel, stamped);
+                parsedVaultByRel.set(rel, parseObsidianMarkdown(stamped, norm.title));
               } catch (err: any) {
                 logger.warn(`obsidian: failed to stamp frontmatter for note ${created.id.slice(0, 8)}: ${err?.message ?? err}`);
               }
@@ -732,6 +859,22 @@ export async function syncObsidianVault(
         if (!absTarget) continue;
 
         const existingRaw = rawVaultByRel.get(relPath);
+        const existingParsed = parsedVaultByRel.get(relPath);
+
+        // Never overwrite an existing path on disk that the walk did not read
+        // (e.g. >500-file walk cap, >256 KB, depth >8, dot-dir, symlink) OR an
+        // existing file that does not belong to this Digby note (e.g. an
+        // untracked user file in export_only mode or at the note cap).
+        if (existingRaw === undefined) {
+          if (pathExistsSync(absTarget)) {
+            summary.skippedFiles += 1;
+            continue;
+          }
+        } else if (existingParsed?.digbyId !== note.id) {
+          summary.skippedFiles += 1;
+          continue;
+        }
+
         const noteRenderInput = {
           id: note.id,
           title: note.title,
@@ -749,6 +892,7 @@ export async function syncObsidianVault(
           fs.mkdirSync(path.dirname(absTarget), { recursive: true });
           fs.writeFileSync(absTarget, rendered.markdown, 'utf8');
           rawVaultByRel.set(relPath, rendered.markdown);
+          parsedVaultByRel.set(relPath, parseObsidianMarkdown(rendered.markdown, note.title));
         }
         nextEntries[note.id] = { noteId: note.id, relPath, baseHash: rendered.hash, syncedAt: nowIso };
         stateDirty = true;

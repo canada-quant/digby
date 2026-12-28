@@ -22,6 +22,7 @@ const mockNotes = new Map<
 >();
 let nextNoteId = 1;
 let mockUserMemoryFacts: Record<string, unknown> = {};
+const mockRevisions: Array<{ id: string; noteId: string; version: number; title: string; body: string }> = [];
 
 jest.mock('../../../config/database', () => ({
   __esModule: true,
@@ -74,7 +75,28 @@ jest.mock('../../../config/database', () => ({
       }),
     },
     noteRevision: {
-      create: jest.fn(async () => ({ id: 'rev-1' })),
+      create: jest.fn(async ({ data }: any) => {
+        const rev = { id: `rev-${mockRevisions.length + 1}`, noteId: data.noteId, version: data.version, title: data.title, body: data.body };
+        mockRevisions.push(rev);
+        return rev;
+      }),
+      findMany: jest.fn(async ({ where, take }: any) => {
+        const rows = mockRevisions
+          .filter((r) => r.noteId === where.noteId)
+          .sort((a, b) => b.version - a.version);
+        return typeof take === 'number' ? rows.slice(0, take) : rows;
+      }),
+      deleteMany: jest.fn(async ({ where }: any) => {
+        let count = 0;
+        for (let i = mockRevisions.length - 1; i >= 0; i -= 1) {
+          const r = mockRevisions[i];
+          if (r.noteId === where.noteId && typeof where.version?.lt === 'number' && r.version < where.version.lt) {
+            mockRevisions.splice(i, 1);
+            count += 1;
+          }
+        }
+        return { count };
+      }),
     },
     userMemory: {
       findUnique: jest.fn(async () => ({ facts: mockUserMemoryFacts })),
@@ -643,6 +665,200 @@ describe('obsidian-vault-sync service', () => {
       }
     } finally {
       fs.rmSync(richVault, { recursive: true, force: true });
+    }
+  });
+
+  it('never overwrites tracked exported files skipped by the 500-file walk cap or >256KB cap, and reports truncated (MAJOR round 4)', async () => {
+    const capUser = 'user-500-decoy';
+    const capVault = makeTempVault();
+    try {
+      mockNotes.set('note-cap-1', {
+        id: 'note-cap-1',
+        userId: capUser,
+        title: 'Protected Note',
+        body: 'Initial Digby body.',
+        folder: null,
+        tags: ['work'],
+        pinned: false,
+        version: 1,
+        archivedAt: null,
+        updatedAt: new Date(),
+      });
+      await saveObsidianVaultConfig(capUser, {
+        enabled: true,
+        vaultPath: capVault,
+        direction: 'bidirectional',
+        includeMemory: false,
+      });
+
+      // Run 1: exports Protected Note cleanly
+      const r1 = await syncObsidianVault(capUser);
+      expect(r1.exportedNotes).toBe(1);
+      expect(r1.truncated).toBe(false);
+      const exportedPath = path.join(capVault, 'Digby', 'Notes', 'Protected Note.md');
+      // User adds custom YAML frontmatter + Obsidian-side edit
+      const withCustom = fs.readFileSync(exportedPath, 'utf8')
+        .replace('---\n\n', 'aliases:\n  - Keep Me\ncssclasses: [editorial]\n---\n\n')
+        .replace('Initial Digby body.', 'Obsidian-side prose that must never be clobbered.');
+      fs.writeFileSync(exportedPath, withCustom, 'utf8');
+
+      // Populate 500 decoy .md files in Archive/ (sorts before Digby/), saturating the walk cap
+      const archiveDir = path.join(capVault, 'Archive');
+      fs.mkdirSync(archiveDir, { recursive: true });
+      for (let i = 0; i < OBSIDIAN_LIMITS.maxFilesPerSync; i += 1) {
+        fs.writeFileSync(path.join(archiveDir, `decoy-${String(i).padStart(3, '0')}.md`), `# Decoy ${i}\n`, 'utf8');
+      }
+      // Also edit Digby side so export would want to write Protected Note.md
+      mockNotes.get('note-cap-1')!.body = 'Digby edit while walk is saturated.';
+
+      // Switch to export_only so we don't import 500 decoys; verify Protected Note.md stays BYTE-IDENTICAL
+      await saveObsidianVaultConfig(capUser, {
+        enabled: true,
+        vaultPath: capVault,
+        direction: 'export_only',
+        includeMemory: false,
+      });
+      const r2 = await syncObsidianVault(capUser);
+      expect(r2.truncated).toBe(true);
+      expect(r2.exportedNotes).toBe(0);
+      expect(r2.skippedFiles).toBeGreaterThanOrEqual(1);
+      expect(fs.readFileSync(exportedPath, 'utf8')).toBe(withCustom);
+    } finally {
+      fs.rmSync(capVault, { recursive: true, force: true });
+    }
+  });
+
+  it('guards untracked user files at export targets, skips duplicate digby_id copies, prunes tombstones & revisions, blocks oversize bodies, and blocks dir-symlink/exportSubdir escapes', async () => {
+    // 1. Untracked user file at export target is never overwritten (Minor 2)
+    const u1 = 'user-untracked-target';
+    const v1 = makeTempVault();
+    try {
+      const targetDir = path.join(v1, 'Digby', 'Notes');
+      fs.mkdirSync(targetDir, { recursive: true });
+      const userFile = path.join(targetDir, 'Journal.md');
+      const userOriginal = '---\ncustom: mine\n---\n\nPersonal journal entry.\n';
+      fs.writeFileSync(userFile, userOriginal, 'utf8');
+      mockNotes.set('note-journal-1', {
+        id: 'note-journal-1', userId: u1, title: 'Journal', body: 'Digby note', folder: null,
+        tags: [], pinned: false, version: 1, archivedAt: null, updatedAt: new Date(),
+      });
+      await saveObsidianVaultConfig(u1, { enabled: true, vaultPath: v1, direction: 'export_only', includeMemory: false });
+      const res = await syncObsidianVault(u1);
+      expect(res.exportedNotes).toBe(0);
+      expect(res.skippedFiles).toBeGreaterThanOrEqual(1);
+      expect(fs.readFileSync(userFile, 'utf8')).toBe(userOriginal);
+    } finally {
+      fs.rmSync(v1, { recursive: true, force: true });
+    }
+
+    // 2. Duplicate file sharing digby_id does not clobber canonical file's edit (Minor 1)
+    const u2 = 'user-dup-id';
+    const v2 = makeTempVault();
+    try {
+      const orig = path.join(v2, 'Plan.md');
+      fs.writeFileSync(orig, '# Plan\n\nOriginal.\n', 'utf8');
+      await saveObsidianVaultConfig(u2, { enabled: true, vaultPath: v2, direction: 'bidirectional', includeMemory: false });
+      await syncObsidianVault(u2);
+      const stamped = fs.readFileSync(orig, 'utf8');
+      // Duplicate file in Obsidian and edit both differently
+      fs.writeFileSync(orig, stamped.replace('Original.', 'Canonical edit.'), 'utf8');
+      fs.writeFileSync(path.join(v2, 'Plan 1.md'), stamped.replace('Original.', 'Duplicate copy edit.'), 'utf8');
+      const dupRes = await syncObsidianVault(u2);
+      expect(dupRes.updatedNotes).toBe(1);
+      expect(dupRes.skippedFiles).toBeGreaterThanOrEqual(1);
+      const livePlan = [...mockNotes.values()].find((n) => n.userId === u2)!;
+      expect(livePlan.body).toContain('Canonical edit.');
+      expect(livePlan.body).not.toContain('Duplicate copy edit.');
+    } finally {
+      fs.rmSync(v2, { recursive: true, force: true });
+    }
+
+    // 3. Tombstone pruning when file removed from disk + replacement file imports cleanly (Minor 4)
+    const u3 = 'user-tombstone-prune';
+    const v3 = makeTempVault();
+    try {
+      const p3 = path.join(v3, 'Ephemeral.md');
+      fs.writeFileSync(p3, '# Ephemeral\n\nOld text.\n', 'utf8');
+      await saveObsidianVaultConfig(u3, { enabled: true, vaultPath: v3, direction: 'import_only', includeMemory: false });
+      await syncObsidianVault(u3);
+      const createdId = [...mockNotes.values()].find((n) => n.userId === u3)!.id;
+      mockNotes.delete(createdId);
+      // Still on disk -> tombstoned
+      const t1 = await syncObsidianVault(u3);
+      expect(t1.skippedTombstoned).toBe(1);
+      // Remove file from disk -> next sync prunes tombstone from sync-state
+      fs.unlinkSync(p3);
+      await syncObsidianVault(u3);
+      const stAfterPrune = mockStore.get(`obsidian-vault-plugin/user/${u3}::sync-state`) as any;
+      expect(stAfterPrune.entries[createdId]).toBeUndefined();
+      // Creating a brand-new file at the same path now imports cleanly
+      fs.writeFileSync(p3, '# Ephemeral\n\nFresh unrelated note.\n', 'utf8');
+      const t2 = await syncObsidianVault(u3);
+      expect(t2.importedNotes).toBe(1);
+    } finally {
+      fs.rmSync(v3, { recursive: true, force: true });
+    }
+
+    // 4. Oversize (>100k chars) body skipped without silent truncation + revision pruning caps at 50 (Minor 3)
+    const u4 = 'user-body-and-revs';
+    const v4 = makeTempVault();
+    try {
+      fs.writeFileSync(path.join(v4, 'LongBody.md'), `# Too Long\n\n${'a'.repeat(100_050)}\n`, 'utf8');
+      await saveObsidianVaultConfig(u4, { enabled: true, vaultPath: v4, direction: 'import_only', includeMemory: false });
+      const overRes = await syncObsidianVault(u4);
+      expect(overRes.importedNotes).toBe(0);
+      expect(overRes.skippedFiles).toBeGreaterThanOrEqual(1);
+
+      // Seed 52 revisions for a live note and verify a vault edit prunes down to 50
+      const pRev = path.join(v4, 'Revs.md');
+      fs.writeFileSync(pRev, '# Revs\n\nv1.\n', 'utf8');
+      await syncObsidianVault(u4);
+      const revNote = [...mockNotes.values()].find((n) => n.userId === u4)!;
+      for (let v = 2; v <= 55; v += 1) {
+        mockRevisions.push({ id: `seed-${v}`, noteId: revNote.id, version: v, title: 'Revs', body: `v${v}` });
+      }
+      revNote.version = 55;
+      fs.writeFileSync(pRev, '# Revs\n\nv56.\n', 'utf8');
+      await syncObsidianVault(u4);
+      const remaining = mockRevisions.filter((r) => r.noteId === revNote.id);
+      expect(remaining.length).toBeLessThanOrEqual(50);
+    } finally {
+      fs.rmSync(v4, { recursive: true, force: true });
+    }
+
+    // 5. Directory symlink escape, exportSubdir traversal, traversal titles, and broadened secret filter (Notes)
+    const u5 = 'user-escapes';
+    const v5 = makeTempVault();
+    const outsideDir = makeTempVault();
+    try {
+      fs.writeFileSync(path.join(outsideDir, 'Secret.md'), '# Outside\n\nMust never be read.\n', 'utf8');
+      fs.symlinkSync(outsideDir, path.join(v5, 'LinkedDir'));
+      const cfg5 = await saveObsidianVaultConfig(u5, {
+        enabled: true,
+        vaultPath: v5,
+        direction: 'bidirectional',
+        includeMemory: false,
+        exportSubdir: '../../etc',
+      });
+      expect(cfg5.exportSubdir).toBe('Digby');
+      mockNotes.set('note-trav-1', {
+        id: 'note-trav-1', userId: u5, title: '../../etc/passwd', body: 'Safe', folder: '../escape',
+        tags: [], pinned: false, version: 1, archivedAt: null, updatedAt: new Date(),
+      });
+      const r5 = await syncObsidianVault(u5);
+      expect(r5.importedNotes).toBe(0); // directory symlink blocked
+      expect(r5.exportedNotes).toBe(1); // traversal title sanitized strictly inside Digby/Notes/
+      expect(fs.existsSync(path.join(outsideDir, 'passwd.md'))).toBe(false);
+
+      // Broadened secret filter catches generic *_key and AIza... values
+      const synthGoogleKey = ['AIza', 'X'.repeat(35)].join('');
+      expect(isSensitiveMemoryFact('anthropic_key', 'plain')).toBe(true);
+      expect(isSensitiveMemoryFact('google_key', 'plain')).toBe(true);
+      expect(isSensitiveMemoryFact('notes', synthGoogleKey)).toBe(true);
+      expect(isSensitiveMemoryFact('keyboard_layout', 'colemak')).toBe(false);
+    } finally {
+      fs.rmSync(v5, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   });
 });
