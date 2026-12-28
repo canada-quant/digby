@@ -145,7 +145,7 @@ function sleep(ms: number): Promise<void> {
 // file, so the swap silently orphans them: System Settings still shows the
 // switch ON, but the next computer_* dispatch dies at steps 0 with "Missing
 // macOS permission(s): Accessibility" and NOTHING told the owner. On the
-// incident Mac (cqlstannembp1, 2026-10-24 14:48Z) a 0.9.4→0.9.6 self-update
+// incident Mac (examplelabnodembp1, 2026-10-24 14:48Z) a 0.9.4→0.9.6 self-update
 // took exactly this path (the 0.9.4 runtime was a keg-coupled Homebrew node
 // copy; the heal swapped in the official build) and a scheduled AWS-console
 // drive stood down at zero steps until the owner physically re-granted.

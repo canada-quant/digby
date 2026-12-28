@@ -182,4 +182,40 @@ describe('account-watch.service', () => {
       else process.env.DIGBY_SMTP_USER = prevSmtpUser;
     }
   });
+
+  it('rotates the cron scan across every connected user instead of a fixed first 40', async () => {
+    const rows = Array.from({ length: 45 }, (_, i) => {
+      const id = `u-${String(i + 1).padStart(2, '0')}`;
+      return { id, userId: id, email: `user${i + 1}@example.test` };
+    });
+    mockPrisma.googleOAuthToken.findMany.mockResolvedValue(rows);
+    mockPrisma.microsoftOAuthToken.findMany.mockResolvedValue([]);
+    mockPrisma.user.findUnique.mockImplementation(async ({ where }: any) => ({
+      id: where?.id ?? USER,
+      email: 'paul@example.test',
+      isChild: false,
+      isActive: true,
+      deletedAt: null,
+    }));
+    mockPrisma.namedAgent.findFirst.mockResolvedValue(null);
+    mockPrisma.namedAgent.create.mockImplementation(async ({ data }: any) => ({ id: `agent-${data.ownerId}` }));
+    mockPrisma.namedAgentProactive.findFirst.mockResolvedValue(null);
+    mockPrisma.namedAgentProactive.upsert.mockResolvedValue({});
+
+    // Two consecutive 10-minute ticks must jointly cover all 45 connected users
+    // (40 per tick window, rotating): a fixed prefix would repeat users 1..40.
+    const tickMs = 600 * 1000;
+    const baseTick = Math.floor(new Date('2026-12-07T18:00:00Z').getTime() / tickMs);
+    const seen = new Set<string>();
+    for (const tick of [baseTick, baseTick + 1]) {
+      mockPrisma.user.findUnique.mockClear();
+      const summary = await runAmbientWatchCronOnce({ now: new Date(tick * tickMs) });
+      expect(summary).toContain('checked=40');
+      for (const call of mockPrisma.user.findUnique.mock.calls) {
+        const id = call[0]?.where?.id;
+        if (typeof id === 'string') seen.add(id);
+      }
+    }
+    expect(seen.size).toBe(45);
+  });
 });

@@ -202,7 +202,7 @@ export interface AgentConfig {
 // full-access) read; 4 (write-only, the silent-zero trap) and 0 (not
 // determined) deny fast as calendar-denied. Never-throws contract
 // unchanged.
-// 0.7.3 — sign-in guard (owner directive 2026-10-07): cqlstannembp2 is NOT
+// 0.7.3 — sign-in guard (owner directive 2026-10-07): examplelabnodembp2 is NOT
 // signed in to the owner's Apple account and holds none of their events —
 // a zero-calendars Mac now classifies as no-calendar-account instead of a
 // silent empty success; calendar services are only trusted on signed-in

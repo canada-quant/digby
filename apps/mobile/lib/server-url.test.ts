@@ -52,7 +52,7 @@ test('isDigbyCloudServer identifies digby.ai and subdomains and fails closed on 
   assert.equal(isDigbyCloudServer('https://digby.ai'), true);
   assert.equal(isDigbyCloudServer('https://DIGBY.AI/'), true);
   assert.equal(isDigbyCloudServer('https://api.digby.ai'), true);
-  assert.equal(isDigbyCloudServer('https://digby.cql.ca'), false);
+  assert.equal(isDigbyCloudServer('https://digby.example.com'), false);
   assert.equal(isDigbyCloudServer('https://notdigby.ai'), false);
   assert.equal(isDigbyCloudServer('http://localhost:4000'), false);
   assert.equal(isDigbyCloudServer('not-a-url'), true);

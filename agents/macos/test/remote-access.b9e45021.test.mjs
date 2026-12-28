@@ -1,7 +1,7 @@
 /**
  * BROKERED REMOTE ACCESS — the b9e45021 mishap replay (2026-12-02 ~18:00Z).
  *
- * THE MISHAP BEING REPLAYED. On cqlstannembp1 the owner ran
+ * THE MISHAP BEING REPLAYED. On examplelabnodembp1 the owner ran
  *   sudo digby-agent remote-access enable
  * with NO arguments. The enable path defaulted the account to
  * process.env.USER — which under sudo is "root", an account macOS ships

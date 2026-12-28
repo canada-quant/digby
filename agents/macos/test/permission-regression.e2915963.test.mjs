@@ -4,7 +4,7 @@
  * owner re-grants" — AGENT HALF (the runtime swap that caused it + the
  * on-Mac surfacing that was missing).
  *
- * THE MISHAP, replayed from the incident timeline (cqlstannembp1):
+ * THE MISHAP, replayed from the incident timeline (examplelabnodembp1):
  *   • 14:48:06Z — the agent self-updated 0.9.4 → 0.9.6 (new helper pid
  *     12805). The 0.9.5+ runtime heal (21c68e74) fired on the new
  *     process's first idle poll and RENAMED a fresh DigbyAgent binary over

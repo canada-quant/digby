@@ -55,6 +55,8 @@ const ACCOUNT_WATCH_INSTRUCTIONS = [
 
 const MAX_USERS_PER_CRON_TICK = 40;
 const MAX_PASSES_PER_CRON_TICK = 6;
+const CONNECTED_USER_PAGE_SIZE = 200;
+const CONNECTED_USER_MAX_PAGES = 50;
 
 export interface AccountWatchPref {
   optedOut?: boolean;
@@ -396,6 +398,38 @@ export async function runAccountWatchNow(
 }
 
 /**
+ * Enumerate EVERY connected user id (Google + Microsoft OAuth tokens) by paging
+ * each token table on `id` — never a fixed first page, which would silently
+ * skip every connected account past it. Platform system mailboxes are excluded.
+ * Returns a stable, de-duplicated, sorted list.
+ */
+async function listConnectedUserIds(): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const model of [prisma.googleOAuthToken, prisma.microsoftOAuthToken] as any[]) {
+    let cursor: { id: string } | undefined;
+    for (let page = 0; page < CONNECTED_USER_MAX_PAGES; page += 1) {
+      const rows: Array<{ id?: string; userId?: string; email?: string | null }> =
+        (await model
+          .findMany({
+            select: { id: true, userId: true, email: true },
+            orderBy: { id: 'asc' },
+            take: CONNECTED_USER_PAGE_SIZE,
+            ...(cursor ? { cursor, skip: 1 } : {}),
+          })
+          .catch(() => [])) ?? [];
+      for (const r of rows) {
+        if (r.userId && !isPlatformSystemMailbox(r.email)) ids.add(r.userId);
+      }
+      if (rows.length < CONNECTED_USER_PAGE_SIZE) break;
+      const lastId = rows[rows.length - 1]?.id;
+      if (!lastId) break;
+      cursor = { id: lastId };
+    }
+  }
+  return [...ids].sort();
+}
+
+/**
  * Durable worker cron (`ambient-watch`, every 10 min):
  *   1. Discovers adult users with connected Google or Microsoft accounts.
  *   2. Auto-enables account watch for any connected user who never opted out.
@@ -407,29 +441,15 @@ export async function runAmbientWatchCronOnce(opts: { now?: Date } = {}): Promis
   const now = opts.now ?? new Date();
 
   try {
-    const [googleRows, msRows] = await Promise.all([
-      prisma.googleOAuthToken
-        .findMany({ select: { userId: true, email: true }, take: MAX_USERS_PER_CRON_TICK * 3 })
-        .catch(() => []),
-      prisma.microsoftOAuthToken
-        .findMany({ select: { userId: true, email: true }, take: MAX_USERS_PER_CRON_TICK })
-        .catch(() => []),
-    ]);
+    const allUserIds = await listConnectedUserIds();
+    if (!allUserIds.length) return 'ambient watch: 0 connected accounts';
 
-    const userIds = [
-      ...new Set([
-        ...((googleRows as Array<{ userId?: string; email?: string | null }>) ?? [])
-          .filter((r) => !isPlatformSystemMailbox(r.email))
-          .map((r) => r.userId)
-          .filter((id): id is string => Boolean(id)),
-        ...((msRows as Array<{ userId?: string; email?: string | null }>) ?? [])
-          .filter((r) => !isPlatformSystemMailbox(r.email))
-          .map((r) => r.userId)
-          .filter((id): id is string => Boolean(id)),
-      ]),
-    ].slice(0, MAX_USERS_PER_CRON_TICK);
-
-    if (!userIds.length) return 'ambient watch: 0 connected accounts';
+    // Rotate the per-tick window deterministically from the tick clock so that
+    // every connected user is reached over successive ticks — a fixed prefix of
+    // the token tables must never starve users past it.
+    const tick = Math.floor(now.getTime() / (AMBIENT_WATCH_CRON_INTERVAL_SEC * 1000));
+    const offset = (tick * MAX_USERS_PER_CRON_TICK) % allUserIds.length;
+    const userIds = [...allUserIds.slice(offset), ...allUserIds.slice(0, offset)].slice(0, MAX_USERS_PER_CRON_TICK);
 
     let autoEnabled = 0;
     let ran = 0;
