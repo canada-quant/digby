@@ -28,6 +28,10 @@ router.post('/email', (req, res) => controller.inboundEmail(req, res));
 // SUP-3 agents in channels: Slack offer buttons (signing secret) and Teams activities (Bot Framework JWT).
 router.post('/slack/interactivity', (req, res) => controller.slackInteractivity(req, res));
 router.post('/teams/messages', (req, res) => controller.teamsMessages(req, res));
+// Self-host messaging gateways (Signal, Matrix Appservice/bridge, Home Assistant Assist/automation).
+router.post('/signal/webhook', (req, res) => controller.signalWebhook(req, res));
+router.post('/matrix/events', (req, res) => controller.matrixEvents(req, res));
+router.post('/homeassistant/webhook', (req, res) => controller.homeassistantWebhook(req, res));
 
 // ── User-facing (JWT) ──
 router.get('/channels', authenticate, rejectChild, (req, res, next) => controller.listChannels(req, res, next));

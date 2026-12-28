@@ -35,6 +35,9 @@ export const INBOUND_BLURB: Record<InboundChannelId, string> = {
   whatsapp: 'Message Digby’s WhatsApp number — each chat becomes a Digby chat.',
   email: 'Email Digby — each thread becomes a Digby chat and replies come back by email.',
   imessage: 'Your paired Mac forwards new iMessages from the contacts you list here. Nobody else’s messages leave your Mac.',
+  signal: 'Message Digby from Signal through your self-hosted signal-cli-rest-api bridge — DMs and mentioned groups.',
+  matrix: 'Talk to Digby from Synapse, Conduit, or Dendrite rooms via Matrix Client-Server v3 (/sync or Appservice webhook).',
+  homeassistant: 'Trigger Digby from Home Assistant Assist or automations and receive answers back in Home Assistant.',
 };
 
 export const INBOUND_SAFETY_NOTE =

@@ -159,6 +159,7 @@ jest.mock('./inbound/inbound.controller', () => {
     __esModule: true,
     slackEvents: ok, discordInteractions: ok, whatsappVerify: ok, whatsappWebhook: ok, inboundEmail: ok,
     slackInteractivity: ok, teamsMessages: ok, // SUP-3: offer buttons (Slack signature) + Teams activities (Bot Framework JWT)
+    signalWebhook: ok, matrixEvents: ok, homeassistantWebhook: ok, // Self-host gateways (token/HMAC verified inside handler)
     listChannels: ok, createPairingCode: ok, updateChannel: ok, unlinkChannel: ok,
     imessageInbound: ok, imessageInboundConfig: ok,
   };
@@ -177,7 +178,7 @@ jest.mock('./skills/user-skills.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
   return {
     __esModule: true,
-    listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
+    listSkills: ok, createSkill: ok, importSkill: ok, importSkillFromUrl: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
     getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, learnSkillFromChat: ok,
     listSkillRevisionsHandler: ok, rollbackSkillRevisionHandler: ok, listRevisionsForSkillHandler: ok, listReferencesForSkillHandler: ok,
     previewSkillBlueprintHandler: ok, getSkillHygieneHandler: ok, exportSkillBlueprintHandler: ok,

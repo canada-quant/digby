@@ -13,6 +13,9 @@ export type { SandboxMode };
 export type PermissionMode = 'auto' | 'plan' | 'ask';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['auto', 'plan', 'ask'];
 
+export type ImportSource = 'auto' | 'hermes' | 'claude-code' | 'cursor' | 'codex' | 'openclaw';
+export const IMPORT_SOURCES: readonly ImportSource[] = ['auto', 'hermes', 'claude-code', 'cursor', 'codex', 'openclaw'];
+
 export class UsageError extends Error {
   constructor(message: string) {
     super(message);
@@ -51,6 +54,8 @@ export interface CodeOptions extends GlobalFlags {
   yes: boolean;
 }
 
+export type SkillsAction = 'list' | 'install' | 'import' | 'review';
+
 export type Command =
   | ({ kind: 'help'; topic?: string } & GlobalFlags)
   | ({ kind: 'version' } & GlobalFlags)
@@ -59,7 +64,9 @@ export type Command =
   | ({ kind: 'status' } & GlobalFlags)
   | ({ kind: 'doctor'; fix: boolean } & GlobalFlags)
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
+  | ({ kind: 'skills'; action: SkillsAction; target?: string; name?: string; accept?: string; reject?: string } & GlobalFlags)
   | ({ kind: 'code' } & CodeOptions)
+  | ({ kind: 'import'; source: ImportSource; targetPath?: string; apply: boolean } & GlobalFlags)
   | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
 
 const GLOBAL_OPTIONS = {
@@ -260,6 +267,56 @@ export function parseCommandLine(argv: string[]): Command {
     }
     case 'code':
       return parseCode(rest);
+    case 'import': {
+      const { values: v, positionals } = parse(rest, {
+        ...GLOBAL_OPTIONS,
+        source: { type: 'string' },
+        apply: { type: 'boolean' },
+      });
+      if (v.help) return { kind: 'help', topic: 'import', ...globals(v) };
+      if (positionals.length > 1) throw new UsageError(`unexpected argument: ${positionals[1]}`);
+      const rawSrc = typeof v.source === 'string' ? v.source.trim().toLowerCase() : 'auto';
+      if (!(IMPORT_SOURCES as readonly string[]).includes(rawSrc)) {
+        throw new UsageError(`--source must be one of ${IMPORT_SOURCES.join(', ')}`);
+      }
+      return {
+        kind: 'import',
+        ...globals(v),
+        source: rawSrc as ImportSource,
+        ...(positionals[0] ? { targetPath: positionals[0] } : {}),
+        apply: v.apply === true,
+      };
+    }
+    case 'skills': {
+      const subCmd = rest[0] && !rest[0].startsWith('-') ? rest[0] : 'list';
+      const subRest = rest[0] && !rest[0].startsWith('-') ? rest.slice(1) : rest;
+      if (!['list', 'install', 'import', 'review'].includes(subCmd)) {
+        throw new UsageError(`unknown skills subcommand: ${subCmd} (use list, install, import, or review)`);
+      }
+      const { values: v, positionals } = parse(subRest, {
+        ...GLOBAL_OPTIONS,
+        name: { type: 'string' },
+        accept: { type: 'string' },
+        reject: { type: 'string' },
+      });
+      if (v.help) return { kind: 'help', topic: 'skills', ...globals(v) };
+      const action = subCmd as SkillsAction;
+      if ((action === 'install' || action === 'import') && !positionals[0]) {
+        throw new UsageError(`usage: digby skills ${action} <${action === 'install' ? 'url-or-path' : 'path'}> [--name <slug>]`);
+      }
+      if (action === 'review' && v.accept && v.reject) {
+        throw new UsageError('pass only one of --accept or --reject');
+      }
+      return {
+        kind: 'skills',
+        action,
+        ...globals(v),
+        ...(positionals[0] ? { target: positionals[0] } : {}),
+        ...(typeof v.name === 'string' ? { name: v.name } : {}),
+        ...(typeof v.accept === 'string' ? { accept: v.accept } : {}),
+        ...(typeof v.reject === 'string' ? { reject: v.reject } : {}),
+      };
+    }
     case 'acp': {
       // The Agent Client Protocol adapter: an editor spawns `digby acp` and
       // speaks JSON-RPC on stdio; its cwd becomes a local-checkout session.
@@ -307,6 +364,8 @@ Usage:
   digby code --local [path] [prompt]                               work on a LOCAL checkout (tools run on this machine)
   digby sessions [--local] [--limit N] [--json]                    list your coding sessions
   digby sessions resume <id> [--local [path]]                      continue a session
+  digby import [path] [--source auto|hermes|...] [--apply]         preview or import skills from Hermes/Claude/Cursor/Codex/OpenClaw
+  digby skills <list|install|import|review> [...]                  manage SKILL.md skills & review proposals
   digby acp [--mode ask|plan|auto]                                 Agent Client Protocol on stdio (Zed, JetBrains)
 
 Global flags: --profile <name>, --json (NDJSON events on stdout), --no-color, -v/--verbose, -h/--help
@@ -364,4 +423,19 @@ Zed settings.json:
 digby sessions resume <id> [--local [path]] [prompt]
 
 Lists your coding sessions, newest first. Sessions on a local checkout carry a "client" badge.`,
+  import: `digby import [path] [--source auto|hermes|claude-code|cursor|codex|openclaw] [--apply] [--json]
+
+Scans a local agent configuration directory (defaults to ~/.hermes when --source hermes is set,
+otherwise the current directory), scrubs all secrets locally, and prints a dry-run preview.
+Pass --apply to upload discovered SKILL.md files to your Digby account (requires code:run scope).`,
+  skills: `digby skills <list|install|import|review> [flags]
+
+  digby skills list [--json]
+      List your personal skills, built-in library skills, and pending proposal count.
+  digby skills install <https-url|agentskills.io/...|path> [--name <slug>] [--json]
+      Fetch, scan, and install a SKILL.md from agentskills.io, GitHub, or a local file/directory.
+  digby skills import <file-or-dir> [--name <slug>] [--json]
+      Import one local SKILL.md file or every */SKILL.md under a directory.
+  digby skills review [--accept <id-prefix>] [--reject <id-prefix>] [--json]
+      List pending Digby-proposed skills or accept/reject one by ID or unique prefix.`,
 };

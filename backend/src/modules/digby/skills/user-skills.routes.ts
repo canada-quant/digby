@@ -26,6 +26,7 @@ import {
   getSkillHygieneHandler,
   getSkillRoi,
   importSkill,
+  importSkillFromUrl,
   learnSkillFromChat,
   listReferencesForSkillHandler,
   listRevisionsForSkillHandler,
@@ -97,6 +98,13 @@ export const importSkillSchema = z.object({
 
 export const previewBlueprintSchema = z.object({
   body: z.object({ content: contentField, fallbackName: nameField.optional() }),
+});
+
+export const importSkillFromUrlSchema = z.object({
+  body: z.object({
+    url: z.string().trim().min(1, 'Provide a SKILL.md URL').max(1024, 'URL is too long').refine(NO_NUL, 'URL contains an invalid character'),
+    name: nameField.optional(),
+  }),
 });
 
 export const updateSkillSchema = z.object({
@@ -221,6 +229,9 @@ router.post('/skills/blueprint/preview', rejectChild, validate(previewBlueprintS
 
 // GET /skills/hygiene — Deterministic duplicate, trigger-overlap, oversized, and stale skill library hygiene report
 router.get('/skills/hygiene', rejectChild, getSkillHygieneHandler);
+
+// POST /skills/import-url — Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)
+router.post('/skills/import-url', rejectChild, validate(importSkillFromUrlSchema), importSkillFromUrl);
 
 // GET /skills/roi — Per-skill ROI metrics and non-destructive 90-day curator report (keep, proposeEdit, proposeRetire)
 router.get('/skills/roi', rejectChild, getSkillRoi);
