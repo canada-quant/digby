@@ -79,10 +79,34 @@ export interface AgentConfig {
     account?: string;
     /** The tunnel interface the PF anchor scopes 5900 to. */
     tunnelInterface?: string;
-    /** The operator path is the brokered OUTBOUND tunnel (the TeamViewer
-     *  property the owner asked for). A device that cannot attest this
-     *  advertises no `tunnel` mark and the fleet reads it as not-ready. */
-    tunnelOnly?: boolean;
+    // d81d129b — `tunnelOnly` is GONE from the config on purpose. It was a
+    // saved flag the enable hard-coded to false and the poll copied into the
+    // advert, which is exactly why no agent could ever emit `tunnel` (the
+    // fleet's remote-ready was structurally unreachable). The binding is
+    // PROBED LIVE on every poll instead: the recorded interface must carry a
+    // tailnet-range address AND the PF scoping must be proven
+    // (remote-access.ts `tunnelAdvertProven` + the 55fbb889 composite).
+    // Configs saved by older agents may still carry a stale `tunnelOnly` key —
+    // it is simply never read. The ATTESTATION the advert composes from is
+    // `scoping` below (55fbb889).
+    /** 55fbb889 (0.9.39): the ROOT-VERIFIED scoping record — written by
+     *  `remote-access enable` (whose plan proves pf on + anchor referenced +
+     *  rules present, as root) and refreshed by a root `remote-access status`.
+     *  The unprivileged daemon composes the `tunnel` advert from it plus its
+     *  continuous /etc/pf.conf anchor read; it ages out after
+     *  SCOPING_ATTESTATION_MAX_AGE_MS (remote-access.ts). */
+    scoping?: { scoped: boolean; verifiedAt: string };
+    /** The PRE-ENABLE Screen Sharing state, captured BEFORE the enable plan
+     *  mutates anything (ticket 5945f239): a failed or disabled enable rolls
+     *  the machine back to THIS state, not to a blind "off". Non-secret facts
+     *  only — the prior VNC password is never read, so it is never here. */
+    preEnable?: {
+      screenSharingWasEnabled: boolean | null;
+      vncCredentialWasPresent: boolean | null;
+      listenerWasListening: boolean | null;
+      liveVncSessions: number;
+      capturedAt: string;
+    };
     enabledAt?: string;
   };
 }
@@ -178,7 +202,7 @@ export interface AgentConfig {
 // full-access) read; 4 (write-only, the silent-zero trap) and 0 (not
 // determined) deny fast as calendar-denied. Never-throws contract
 // unchanged.
-// 0.7.3 — sign-in guard (owner directive 2026-10-07): examplelabnodembp2 is NOT
+// 0.7.3 — sign-in guard (owner directive 2026-10-07): cqlstannembp2 is NOT
 // signed in to the owner's Apple account and holds none of their events —
 // a zero-calendars Mac now classifies as no-calendar-account instead of a
 // silent empty success; calendar services are only trusted on signed-in
@@ -260,9 +284,9 @@ export interface AgentConfig {
 // cleaned within minutes, not at next reboot. NORMAL self-update release
 // (no native dep change; minUpdaterVersion stays 0.8.2).
 // 0.9.4 — installer verification HARDENED (post-merge adversarial review of
-// 5e8d73fc / PR #1918): the 0.9.3 wait loop could falsely FAIL (an
+// 5e8d73fc / upstream change): the 0.9.3 wait loop could falsely FAIL (an
 // apostrophe in the tree path broke the interpolated JS literal — a home
-// like /Users/example'Brien made every install "THE AGENT DID NOT COME UP"; a
+// like /Users/O'Brien made every install "THE AGENT DID NOT COME UP"; a
 // symlinked invocation compared a logical path against the agent's
 // realpaths entry) and falsely PASS (a stale same-version stamp from a dead
 // pid verified instantly — the silent-success class this ticket exists to
@@ -348,7 +372,179 @@ export interface AgentConfig {
 // than republished in place because the advert gate is strictly-newer, so a
 // same-version republish would reach no device. publish-agent-tarball.sh now
 // verifies BOTH files' versions before it will publish.
-export const AGENT_VERSION = '0.9.25';
+//
+// 0.9.26 (AGT-6, port of public 2bc1ee4 / #111) — the frontmost app's
+// accessibility elements ride every computer_screenshot (computer-ax.ts →
+// the bundled digby-ax helper) and the new computer_ax_action command acts on
+// one element. The backend accepts elements / dispatches computer_ax_action
+// only from >= 0.9.26 (AX_ACTION_DISPATCH_MIN_AGENT_VERSION). The tarball
+// carries no helper: a self-updated Mac uses the one inside an installed
+// /Applications/Digby.app (the next DMG), else stays screenshot-only.
+//
+// 0.9.27 (AGT-2, B1 port of public 769d2a7 / #112) — iMessage INBOUND: a small
+// forwarder beside the command long-poll (inbound.ts + inbound-chatdb.ts, read-
+// only on chat.db) posts NEW incoming iMessages from the contacts the owner
+// allowlisted in Digby (Account → Integrations → iMessage) to
+// /imessage/agent/inbound; nobody else's messages leave the Mac, history is
+// never replayed (a persisted ROWID watermark), and an older backend (404) or
+// an empty allowlist means the forwarder stays idle.
+//
+// 0.9.28 (AGT-3, ticket 5945f239) — remote-access enable HARDENING, after the
+// 2026-11-25 lockout: the enable now (1) captures the pre-enable Screen
+// Sharing state BEFORE any privileged step and persists it (a rollback and
+// `disable` restore THAT state, never a blind "off"); (2) warns BEFORE the
+// password prompt that running it drops live Screen Sharing sessions (the PF
+// anchor blocks 5900 off-tunnel by design); (3) self-verifies after the
+// service restart that screensharingd is LISTENING on 5900 — a refusing
+// service rolls back and prints the SSH recovery recipe instead of printing
+// "up"; (4) reports prelogin_input honestly at completion (the channel serves
+// an operator through the tunnel, never agent input at the login window).
+// 0.9.29 (2026-11-30) — macOS Calendar permissions fix: delegates Calendar
+// reads, status checks, and tier-0 consent requests to Digby.app's native
+// EventKit bridge (~/Library/Application Support/Digby/calendar.sock) when
+// Digby.app v0.2.4+ is running, and upgrades headless tier-0 consent requests
+// from AppleScript-ObjC (which failed with -1723 on ObjC completion blocks) to
+// native Swift EventKit. Also nudges Digby.app's EventKit consent dialog when
+// the user clicks "Open Calendars" in Account → Integrations.
+// 0.9.30 (2026-12-01, ticket 6f19803c) — the 0.9.29 "native Swift EventKit"
+// 0.9.34 (2026-12-02, ticket d81d129b) — THE TUNNEL PRODUCER: `remote-ready`
+// was structurally unreachable (no agent could ever emit the `tunnel` token —
+// enable saved a hard-coded tunnelOnly:false and the poll copied it). The
+// binding is now PROBED LIVE on every poll/status: the recorded tunnel
+// interface must carry a tailnet-range address (100.64.0.0/10 or
+// fd7a:115c:a1e0::/48) AND the PF anchor must be enforced before `tunnel` is
+// advertised; `remote-access status` names the actual cause when it is not,
+// and `remote-access enable` prints what the fleet will really show.
+// 0.9.32 (2026-12-02, ticket b9e45021) — remote-access enable refuses silent
+// defaults: the account is REQUIRED (a bare `sudo … enable` used to scope to
+// process.env.USER = root, an account macOS ships disabled, while printing
+// SELF-CHECK PASSED over a grant that never landed); the tunnel interface is
+// resolved from the LIVE table — auto-detected only when exactly one utun
+// carries a tailnet-range address, else refused with the candidate list — and
+// an explicit interface must exist in `ifconfig -l` before any privileged step
+// (the old literal "utun" is not an interface name, so its PF rule matched no
+// traffic); a definite ALLOW_SCREENSHARING negative now fails the self-check
+// hard and rolls back; probe/status/poll no longer default to the literal and
+// a rule bound to a nonexistent interface reads as NOT scoped.
+// 0.9.31 (2026-12-01, ticket 6e72d4f4) — multi-display capture surface (re-released on top of the 0.9.30 calendar fix):
+// computer_screenshot accepts a per-call `captureDisplay` param
+// ('auto'/'main'/'frontmost'/'pointer', a 1-based index, or an app/window
+// NAME — the display that window is on, resolved by the new window_display
+// JXA probe); the observation enumerates EVERY display (`displays`) plus the
+// frontmost window's frame and a loud `captureWarning` when the frontmost
+// window is not on any enumerated display (the mac-host incident:
+// displays=1 [external only] while the windows lived on the unlisted
+// built-in — wallpaper-only frames, silently).
+// 0.9.32 (2026-12-02, ticket 2f775bfa) — CLI surface repair: the usage
+// banner now lists EVERY subcommand (0.9.31 listed 6 of 8 — `remote-access`
+// and `unattended` executed but were undiscoverable from the banner), and
+// `calendar_consent_status` is a real CLI subcommand sharing one body with
+// the bridge request of the same name (the request existed since 2026-11-06,
+// but no command could read consent state back: guidance citing the CLI
+// spelling hit the usage banner instead of an answer).
+// 0.9.33 (2026-12-02, ticket a52f7c08) — fda-check/status TCC-attribution
+// fix: a chat.db probe run from a Terminal/SSH shell is charged by macOS to
+// the LAUNCHING app ("responsible process"), so `digby-agent fda-check`
+// reported FDA_MISSING ("grant Full Disk Access to this helper") from
+// Terminal while the launchd DigbyAgent daemon was reading chat.db fine —
+// a false negative that instructed a security change that was already
+// correct. fda-check now answers FDA_OK / FDA_MISSING (launchd-like context,
+// where the claim is valid) / FDA_UNVERIFIED (Terminal/SSH context — names
+// the likely responsible process via src/tcc-context.ts, prints the daemon's
+// running-agent stamp state, and points at the authoritative verdict: the
+// daemon's own reads on the Digby integrations card). status() labels the
+// same case. Exit codes: 0 granted, 3 denied-in-helper-context, 4
+// denied-in-terminal-context — install.sh only checks exit 0 (`&& FDA_OK=1`),
+// so installer behavior is unchanged. checkAccess() also returns the raw
+// observed error. Pure TS — a NORMAL self-update release.
+// 0.9.35 (2026-12-02, ticket c3c85c5b, folded onto the 0.9.34 tunnel-producer release — which itself carries the 0.9.33 base) — the
+// daemon becomes the authority on its own TCC state: a 0600 control socket
+// (agent-control.ts) answers doctor / calendar_consent_status / chatdb from
+// the DAEMON process, so `digby-agent fda-check`/`status` typed in Terminal
+// no longer read the launching shell's Terminal context at all — the
+// a52f7c08 attribution labels are kept and printed only when the daemon is
+// unreachable. New `digby-agent doctor` (plain / --json / --open <pane>): the
+// authoritative permission self-report with version-aware pane titles (macOS
+// 15+ renamed Screen Recording → "Screen & System Audio Recording") and a
+// never-silent pane-opener fallback chain; fda-check's exit 4 FDA_UNVERIFIED
+// now also covers a reachable daemon whose probe errored (a failed probe is
+// not a verified denial, mirroring 2f775bfa's readable:null rule); the CLI
+// manifest renders from cli-commands.ts (the ONE list, carrying 2f775bfa's
+// exact sub-parser syntax); the calendar_consent_status CLI asks the daemon
+// first and falls back to the shared non-requesting body with a context
+// label when it is down. Review round 2 folded: the yield path never unlinks
+// a live daemon's socket (owned flag), malformed daemon reports never crash
+// doctor, and prototype-key ops are refused like unknown ops.
+// (0.9.35 — not 0.9.34 — per the fleet release-sequencing steer: 0.9.34 is
+// d81d129b's tunnel-producer release, which boards first; this release
+// boards second.)
+// 0.9.37 (2026-12-02, ticket 79eb19de) — Apple Calendar consent-request
+// honesty: Digby.app's calendar.sock `request` handler wedged its in-flight
+// latch after one 60s timeout (every later request answered
+// {ok:true,tier:0,timedOut:false} instantly — the shape the 2026-12-02 live
+// probe caught on all 4 Macs) and never activated the app before asking, so
+// a background-launched Digby.app never surfaced the Calendars prompt.
+// Agent side: `alreadyInFlight` responses classify as dialog-open (a request
+// is already open), NOT dispatched; the episode records the answering
+// Digby.app version (absent = pre-0.2.5 app — the old-app signature);
+// pre-0.9.30 consent episodes (deleted idioms swift-full-access/none/…) are
+// flagged stale and never suppress a fresh request; a tier-0 read
+// bound-waits the just-fired request so the payload carries the fresh
+// observation. Needs Digby.app 0.2.5 for the app-side latch/activation fix;
+// on a 0.2.4 app the backend copy says "update the Digby desktop app",
+// never "install a fixed agent". (0.9.34/0.9.35/0.9.36 were taken by the
+// d81d129b train release, upstream change and upstream change — this is the next free
+// number, per the version-collision steer.)
+// 0.9.38 (2026-12-02, ticket 0bbd8a39) — enable commands refuse omitted
+// boundary/principal args instead of silently defaulting them:
+// `unattended enable <loginUser>` (macOS and the Windows twin alike) never
+// defaults the principal from $USER/$USERNAME (under sudo that is root — the
+// wrong-principal auto-login trap), and the Windows `remote-access enable`
+// requires its <tunnelCidr> instead of silently exposing 3389 to the shared
+// CGNAT block. The usage banner, the Account card and the backend verdict
+// all print the required-arg forms. Pure TS — a NORMAL self-update release.
+// 0.9.39 (2026-12-03, ticket 55fbb889) — readiness ATTESTED, not inferred:
+// the remote-access advert's `tunnel` mark and the exposed/no-tunnel blockers
+// derive from the MEASURED scoping composite (root-written `scoping` record +
+// continuous /etc/pf.conf anchor read + live pfctl when root), never the
+// config `tunnelOnly` echo (which enable wrote false and nothing ever set
+// true — remote-ready was unreachable for every correctly-enabled device).
+// The app-firewall `no-firewall` blocker is retired (screensharingd is
+// auto-permitted by it; the PF anchor is the boundary). A root
+// `remote-access status` re-attests the scoping record. Released in the
+// coordinated 0.9.39 slot (0.9.38 is lane aed38940's upstream in the same
+// queue, per the supervisor version-split steer), on top of the landed
+// 0.9.34 tunnel producer + 0.9.35 daemon-authoritative + 0.9.37 calendar
+// releases — the rebase onto 5bc768d919 preserves that whole lineage.
+// Repacked 2026-12-03 from identical members: the first gzip stream tripped
+// the airgate's raw-stream AGX word-boundary coincidence (class B1 — binary
+// noise, members clean; a fresh stream re-rolls it).
+// 0.9.40 (2026-12-07) — SOTA local browser hardening (deep Shadow DOM +
+// multi-frame form-first snapshots, select_option, press_key, wait with CDP
+// attach Enter-key rail) AND macOS Calendar bridge fixes (probe real socket
+// liveness so a stale calendar.sock no longer blocks launching Digby.app,
+// preserve Digby.app's calendar-never-requested / calendar-denied verdict +
+// client instead of falling back to bare-Node osascript stderr, record nudge
+// episodes, and auto re-arm tier-0 consent when Digby.app is newly installed
+// or updated past unentitled <=0.2.6 builds).
+// 0.9.41 (2026-12-12) — local files: each configured allowed folder is reported
+// as ok, missing, not_accessible or rejected instead of being silently dropped,
+// and the folder list exposes the device's allowed folders (ticket f6278c92).
+// Re-versioned from a same-version 0.9.40 republish: the advert is strictly
+// newer only, so an unchanged version would never reach Macs already on 0.9.40.
+// 0.9.42 (2026-12-12) — screenshots on a display-asleep Mac: after the wake nudge
+// the TARGET display is re-captured and the lit frame replaces the stale black one,
+// and a solid frame on an asleep display (CGDisplayIsAsleep) is reported as an
+// asleep warning instead of a missing Screen Recording grant (ticket 9b5d318e).
+// Re-versioned because the advert is strictly-newer only: 0.9.41 is already served.
+// 0.9.44 (2026-12-13; 0.9.43 is the signed-runtime release of todo 281b2cbf) — the same conviction is withheld when a solid frame arrives
+// while a live (non-loginwindow) app's Accessibility tree is readable: the frame
+// is served with an unverified-capture warning (9b5d318e item 2).
+// 0.9.45 (2026-12-14, ticket abd3deba) — normalizeHandle rejects control/format characters (C0/C1/Cf) instead of
+// digit-stripping them into an allowlisted handle; parity with backend inbound/handles.ts.
+// 0.9.46 (2026-12-14, todo 281b2cbf) — self-update applies the Digby-signed runtime from the NEW tree (signed-runtime.ts); carries 0.9.45's normalizeHandle fix.
+// 0.9.47 (2026-12-22) — stop recurring 6 h macOS Screen Recording re-prompts from the passive status poll: preflightMacPermissions() never calls probeScreenRecording()/screencapture when captureTruth is false (macOS TCC binds Screen Recording per process, so polling a denied process can never self-heal).
+export const AGENT_VERSION = '0.9.47';
 
 const CONFIG_DIR = join(configHomeDir(), '.config', 'digby-agent');
 const CONFIG_PATH = join(CONFIG_DIR, 'config.json');

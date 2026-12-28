@@ -33,6 +33,7 @@
  * under CommonJS's late-bound property access.
  */
 
+import { execFile } from 'child_process';
 import { statSync } from 'fs';
 import { basename } from 'path';
 import { checkAccess } from './chatdb';
@@ -256,7 +257,7 @@ export function bundleReplaced(): boolean {
 
 /**
  * Pure Screen Recording status resolver for the passive background poll
- * (supersedes 30787bc4's 6 h backoff re-probe).
+ * (v0.9.47 — supersedes 30787bc4's 6 h backoff re-probe).
  *
  * macOS TCC binds kTCCServiceScreenCapture per running process: toggling
  * Screen Recording ON in System Settings never heals an already-running
@@ -292,12 +293,12 @@ export async function preflightMacPermissions(): Promise<{ ax: boolean; sr: bool
   // 30787bc4 (2026-10-24) originally throttled the denied-branch re-probe to a
   // 5 min → 6 h backoff ladder, which still fired `screencapture` every 6 h
   // forever on any Mac whose Screen Recording grant was missing or orphaned.
-  // The status poll must NEVER call probeScreenRecording() / screencapture —
-  // macOS TCC binds Screen Recording per process so a passive re-probe inside
-  // a denied process can never self-heal and only spams the native consent
-  // modal ~4×/day forever. Return the latched truth directly; first-launch
-  // onboarding (once per binary + version) and explicit computer_use screenshot
-  // commands remain the only prompt-armed paths.
+  // v0.9.47: the status poll must NEVER call probeScreenRecording() /
+  // screencapture — macOS TCC binds Screen Recording per process so a passive
+  // re-probe inside a denied process can never self-heal and only spams the
+  // native consent modal ~4×/day forever. Return the latched truth directly;
+  // first-launch onboarding (once per binary + version) and explicit
+  // computer_use screenshot commands remain the only prompt-armed paths.
   const sr = resolveScreenRecordingStatus(lastCaptureTruth(), p.screen);
   return { ax: p.accessibility, sr };
 }
@@ -305,7 +306,7 @@ export async function preflightMacPermissions(): Promise<{ ax: boolean; sr: bool
 /** How long a preflight/FDA probe stays fresh. osascript + a sqlite open are
  *  too heavy to run on EVERY poll (polls are sub-second during active computer
  *  use); 15s caps them at ~4 checks/minute. Screen Recording inside this TTL
- *  is strictly NON-REQUESTING (30787bc4 tightened): it reads only the
+ *  is strictly NON-REQUESTING (v0.9.47 / 30787bc4): it reads only the
  *  capture-truth latch + CGPreflightScreenCaptureAccess and NEVER invokes
  *  probeScreenRecording() / screencapture on the status poll path. */
 const STATUS_TTL_MS = 15_000;
@@ -442,6 +443,88 @@ export const PANE_LABELS: Record<PermissionPane, string> = {
   'input-monitoring': 'Input Monitoring',
   automation: 'Automation',
 };
+
+/**
+ * The version-aware pane TITLE layer (ticket c3c85c5b, observation 4).
+ * PANE_LABELS is the base (it feeds other surfaces and stays as-is); this
+ * is the layer the doctor/fix copy renders through. macOS 15 renamed the
+ * "Screen Recording" pane to "Screen & System Audio Recording" (Apple then
+ * jumped 15 → 26, so ≥15 covers both eras) — a doctor report that names
+ * the OLD title on current macOS sends the user hunting a pane that no
+ * longer exists. A null/unknown major gets the NEW title too: current
+ * macOS is ≥15, and the old title misdirects there; only an explicitly
+ * read major < 15 keeps the old title. All other panes are unchanged on
+ * every version.
+ */
+export function paneTitleFor(pane: PermissionPane, macosMajor: number | null): string {
+  if (pane === 'screen-recording' && (macosMajor === null || macosMajor >= 15)) {
+    return 'Screen & System Audio Recording';
+  }
+  return PANE_LABELS[pane];
+}
+
+/** What openPaneWithFallback() did, for the caller to print — every method
+ *  attempted and its outcome, because a silently "successful" deep link
+ *  that did nothing is the exact defect the fallback chain exists to kill. */
+export interface PaneOpenResult {
+  opened: boolean;
+  method: 'pane-url' | 'security-pane' | 'system-settings-app' | 'failed';
+  attempts: string[];
+}
+
+/** The generic Security & Privacy pane (fallback rung 2). */
+const SECURITY_PANE_URL = 'x-apple.systempreferences:com.apple.preference.security';
+
+/**
+ * Open a Privacy & Security pane with a NEVER-SILENT fallback chain
+ * (ticket c3c85c5b, observation 3 — pane deep-links can silently fail on
+ * current macOS: `open` exits 0 while nothing appears, or the pane URL is
+ * simply refused):
+ *   1. the pane's own deep link (PANE_URLS — same vocabulary the backend
+ *      validates for permission_open_pane);
+ *   2. the generic Security & Privacy pane;
+ *   3. the System Settings app itself.
+ * Each attempt is recorded in `attempts` as 'pane-url → exit 0' /
+ * 'security-pane → failed: <stderr one-line>' (a non-zero exit OR non-empty
+ * stderr fails that attempt). The result names the winning method or
+ * 'failed' — the CALLER prints the attempts, so no outcome is ever silent.
+ * `execFile` is injectable (test seam); call-time use only, no cycle risk.
+ */
+export async function openPaneWithFallback(
+  pane: PermissionPane,
+  opts: { execFile?: typeof execFile } = {},
+): Promise<PaneOpenResult> {
+  const run = opts.execFile ?? execFile;
+  const attempts: string[] = [];
+
+  const tryOpen = (label: 'pane-url' | 'security-pane' | 'system-settings-app', args: string[]): Promise<boolean> =>
+    new Promise((resolveAttempt) => {
+      const done = (ok: boolean, detail: string): void => {
+        attempts.push(ok ? `${label} → exit 0` : `${label} → failed: ${detail}`);
+        resolveAttempt(ok);
+      };
+      try {
+        run('open', args, { timeout: 10_000 }, (err, _stdout, stderr) => {
+          const errLine = (stderr || '').trim().split('\n')[0] || (err?.message || '').trim().split('\n')[0] || 'no diagnostic';
+          const ok = !err && !(stderr || '').trim();
+          done(ok, errLine.slice(0, 200));
+        });
+      } catch (e: unknown) {
+        done(false, (e instanceof Error ? e.message : String(e)).split('\n')[0].slice(0, 200));
+      }
+    });
+
+  if (await tryOpen('pane-url', [PANE_URLS[pane]])) {
+    return { opened: true, method: 'pane-url', attempts };
+  }
+  if (await tryOpen('security-pane', [SECURITY_PANE_URL])) {
+    return { opened: true, method: 'security-pane', attempts };
+  }
+  if (await tryOpen('system-settings-app', ['-a', 'System Settings'])) {
+    return { opened: true, method: 'system-settings-app', attempts };
+  }
+  return { opened: false, method: 'failed', attempts };
+}
 
 /** Pure: the panes still needing the user, in the order the checklist shows them.
  *
