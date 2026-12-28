@@ -206,8 +206,8 @@ describe('Signal adapter (signal-cli-rest-api)', () => {
   });
 
   it('sends replies via POST /v2/send and polls GET /v1/receive/{number}', async () => {
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes('/v1/receive/')) {
+    const fetchMock = jest.fn(async (url: any) => {
+      if (String(url).includes('/v1/receive/')) {
         return {
           ok: true,
           json: async () => [{ envelope: { sourceNumber: '+15559990001', dataMessage: { message: 'hi', timestamp: 1735300003000 } } }],
@@ -320,8 +320,8 @@ describe('Home Assistant adapter', () => {
       HOME_ASSISTANT_TOKEN: 'test-ha-tok',
       HOME_ASSISTANT_WEBHOOK_TOKEN: 'test-ha-wh',
     };
-    const fetchMock = jest.fn(async (url: string) => {
-      if (url.includes('/api/states/')) return { ok: true, json: async () => ({ entity_id: 'light.office', state: 'on' }) } as any;
+    const fetchMock = jest.fn(async (url: any) => {
+      if (String(url).includes('/api/states/')) return { ok: true, json: async () => ({ entity_id: 'light.office', state: 'on' }) } as any;
       return { ok: true, text: async () => '[]' } as any;
     });
 
