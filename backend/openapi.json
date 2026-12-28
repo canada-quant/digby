@@ -5313,6 +5313,194 @@
         ]
       }
     },
+    "/api/digby/platform/code/skills": {
+      "get": {
+        "summary": "List skills",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Skills CLI surface (`digby skills list|install|import|review`)\nAccepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/import": {
+      "post": {
+        "summary": "Import skill",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/import-url": {
+      "post": {
+        "summary": "Import skill from url",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/suggestions": {
+      "get": {
+        "summary": "List skill suggestions",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`."
+      }
+    },
+    "/api/digby/platform/code/skills/suggestions/{id}/accept": {
+      "post": {
+        "summary": "Accept skill suggestion",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/digby/platform/code/skills/suggestions/{id}/reject": {
+      "post": {
+        "summary": "Reject skill suggestion",
+        "tags": [
+          "coding"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          },
+          {
+            "agentToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Accepts a user JWT or a scoped `dgt_` agent token (scope enforced per-route).\nChild sub-accounts are rejected (Digby Kids).\nAgent-token scope required: `code:run`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/digby/platform/chats": {
       "get": {
         "summary": "List chats",
@@ -13035,6 +13223,31 @@
     "/api/digby/skills/import": {
       "post": {
         "summary": "Add a skill from the text of a SKILL.md file (front-matter name + description, Markdown body)",
+        "tags": [
+          "skills"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/skills/import-url": {
+      "post": {
+        "summary": "Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)",
         "tags": [
           "skills"
         ],

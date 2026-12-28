@@ -109,6 +109,22 @@ What the server enforces:
 
 **CLI runs are user turns.** The person at the terminal is typing prompts and answering approvals, so a CLI run is anchored like a browser send (origin `user`). That is deliberately different from the platform API's message endpoint, where an agent token always sends as `agent`. Grant `code:run` only to tokens used by people at a terminal.
 
+## Skills CLI (`digby skills`)
+
+Manage your personal `SKILL.md` library and Digby's self-proposed skills directly from the terminal:
+
+```sh
+digby skills list
+digby skills install https://agentskills.io/skills/deploy-check
+digby skills install https://github.com/owner/repo/blob/main/skills/audit/SKILL.md
+digby skills import ./my-skills
+digby skills review
+digby skills review --accept <id-prefix>
+digby skills review --reject <id-prefix>
+```
+
+Remote `SKILL.md` URLs are restricted to allowlisted HTTPS hosts (`agentskills.io`, `github.com`, `raw.githubusercontent.com`, `gist.githubusercontent.com`, plus any comma-separated hosts in `SKILL_URL_IMPORT_EXTRA_HOSTS`), reject private/loopback IPs and off-allowlist redirects, enforce the 64 KB cap, ignore `allowed-tools`, and run Digby's secret and hidden-Unicode scanner before saving.
+
 ## Protocol
 
 For client authors. Protocol version 1; `GET /code/status` returns `protocol`.

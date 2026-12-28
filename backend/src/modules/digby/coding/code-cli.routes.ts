@@ -62,5 +62,12 @@ router.delete('/sessions/:id/client', controller.releaseClient.bind(controller))
 router.post('/approvals/:approvalId', streamController.postApproval.bind(streamController));
 // POST /questions/:questionId {answer} — answer an ask_user question inline
 router.post('/questions/:questionId', streamController.postQuestion.bind(streamController));
+// Skills CLI surface (`digby skills list|install|import|review`)
+router.get('/skills', controller.listSkills.bind(controller));
+router.post('/skills/import', controller.importSkill.bind(controller));
+router.post('/skills/import-url', controller.importSkillFromUrl.bind(controller));
+router.get('/skills/suggestions', controller.listSkillSuggestions.bind(controller));
+router.post('/skills/suggestions/:id/accept', controller.acceptSkillSuggestion.bind(controller));
+router.post('/skills/suggestions/:id/reject', controller.rejectSkillSuggestion.bind(controller));
 
 export default router;

@@ -51,6 +51,8 @@ export interface CodeOptions extends GlobalFlags {
   yes: boolean;
 }
 
+export type SkillsAction = 'list' | 'install' | 'import' | 'review';
+
 export type Command =
   | ({ kind: 'help'; topic?: string } & GlobalFlags)
   | ({ kind: 'version' } & GlobalFlags)
@@ -59,6 +61,7 @@ export type Command =
   | ({ kind: 'status' } & GlobalFlags)
   | ({ kind: 'doctor'; fix: boolean } & GlobalFlags)
   | ({ kind: 'sessions'; limit: number; localOnly: boolean } & GlobalFlags)
+  | ({ kind: 'skills'; action: SkillsAction; target?: string; name?: string; accept?: string; reject?: string } & GlobalFlags)
   | ({ kind: 'code' } & CodeOptions)
   | ({ kind: 'acp'; mode?: PermissionMode; yes: boolean; allow: string[]; deny: string[]; noDefaultDeny: boolean; opTimeoutSec?: number; sandbox?: SandboxMode; trustProjectHooks?: boolean } & GlobalFlags);
 
@@ -260,6 +263,36 @@ export function parseCommandLine(argv: string[]): Command {
     }
     case 'code':
       return parseCode(rest);
+    case 'skills': {
+      const subCmd = rest[0] && !rest[0].startsWith('-') ? rest[0] : 'list';
+      const subRest = rest[0] && !rest[0].startsWith('-') ? rest.slice(1) : rest;
+      if (!['list', 'install', 'import', 'review'].includes(subCmd)) {
+        throw new UsageError(`unknown skills subcommand: ${subCmd} (use list, install, import, or review)`);
+      }
+      const { values: v, positionals } = parse(subRest, {
+        ...GLOBAL_OPTIONS,
+        name: { type: 'string' },
+        accept: { type: 'string' },
+        reject: { type: 'string' },
+      });
+      if (v.help) return { kind: 'help', topic: 'skills', ...globals(v) };
+      const action = subCmd as SkillsAction;
+      if ((action === 'install' || action === 'import') && !positionals[0]) {
+        throw new UsageError(`usage: digby skills ${action} <${action === 'install' ? 'url-or-path' : 'path'}> [--name <slug>]`);
+      }
+      if (action === 'review' && v.accept && v.reject) {
+        throw new UsageError('pass only one of --accept or --reject');
+      }
+      return {
+        kind: 'skills',
+        action,
+        ...globals(v),
+        ...(positionals[0] ? { target: positionals[0] } : {}),
+        ...(typeof v.name === 'string' ? { name: v.name } : {}),
+        ...(typeof v.accept === 'string' ? { accept: v.accept } : {}),
+        ...(typeof v.reject === 'string' ? { reject: v.reject } : {}),
+      };
+    }
     case 'acp': {
       // The Agent Client Protocol adapter: an editor spawns `digby acp` and
       // speaks JSON-RPC on stdio; its cwd becomes a local-checkout session.
@@ -307,6 +340,7 @@ Usage:
   digby code --local [path] [prompt]                               work on a LOCAL checkout (tools run on this machine)
   digby sessions [--local] [--limit N] [--json]                    list your coding sessions
   digby sessions resume <id> [--local [path]]                      continue a session
+  digby skills <list|install|import|review> [...]                  manage SKILL.md skills & review proposals
   digby acp [--mode ask|plan|auto]                                 Agent Client Protocol on stdio (Zed, JetBrains)
 
 Global flags: --profile <name>, --json (NDJSON events on stdout), --no-color, -v/--verbose, -h/--help
@@ -364,4 +398,14 @@ Zed settings.json:
 digby sessions resume <id> [--local [path]] [prompt]
 
 Lists your coding sessions, newest first. Sessions on a local checkout carry a "client" badge.`,
+  skills: `digby skills <list|install|import|review> [flags]
+
+  digby skills list [--json]
+      List your personal skills, built-in library skills, and pending proposal count.
+  digby skills install <https-url|agentskills.io/...|path> [--name <slug>] [--json]
+      Fetch, scan, and install a SKILL.md from agentskills.io, GitHub, or a local file/directory.
+  digby skills import <file-or-dir> [--name <slug>] [--json]
+      Import one local SKILL.md file or every */SKILL.md under a directory.
+  digby skills review [--accept <id-prefix>] [--reject <id-prefix>] [--json]
+      List pending Digby-proposed skills or accept/reject one by ID or unique prefix.`,
 };

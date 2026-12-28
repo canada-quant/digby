@@ -24,6 +24,7 @@ import {
   getSkillCurator,
   getSkillRoi,
   importSkill,
+  importSkillFromUrl,
   learnSkillFromChat,
   listReferencesForSkillHandler,
   listRevisionsForSkillHandler,
@@ -90,6 +91,13 @@ export const createSkillSchema = z.object({
 
 export const importSkillSchema = z.object({
   body: z.object({ content: contentField, name: nameField.optional() }),
+});
+
+export const importSkillFromUrlSchema = z.object({
+  body: z.object({
+    url: z.string().trim().min(1, 'Provide a SKILL.md URL').max(1024, 'URL is too long').refine(NO_NUL, 'URL contains an invalid character'),
+    name: nameField.optional(),
+  }),
 });
 
 export const updateSkillSchema = z.object({
@@ -208,6 +216,9 @@ router.post('/skills', rejectChild, validate(createSkillSchema), createSkill);
 
 // POST /skills/import — Add a skill from the text of a SKILL.md file (front-matter name + description, Markdown body)
 router.post('/skills/import', rejectChild, validate(importSkillSchema), importSkill);
+
+// POST /skills/import-url — Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)
+router.post('/skills/import-url', rejectChild, validate(importSkillFromUrlSchema), importSkillFromUrl);
 
 // GET /skills/roi — Per-skill ROI metrics and non-destructive 90-day curator report (keep, proposeEdit, proposeRetire)
 router.get('/skills/roi', rejectChild, getSkillRoi);

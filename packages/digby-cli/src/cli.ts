@@ -12,6 +12,7 @@ import { loginCommand, logoutCommand } from './commands/login';
 import { statusCommand } from './commands/status';
 import { doctorCommand } from './commands/doctor';
 import { sessionsCommand } from './commands/sessions';
+import { skillsCommand } from './commands/skills';
 import { codeCommand } from './commands/code';
 import { acpCommand } from './commands/acp';
 
@@ -31,6 +32,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       case 'status': return await statusCommand(cmd, io);
       case 'doctor': return await doctorCommand(cmd, io);
       case 'sessions': return await sessionsCommand(cmd, io);
+      case 'skills': return await skillsCommand(cmd, io);
       case 'code': return await codeCommand(cmd, io);
       case 'acp': return await acpCommand(cmd, io);
     }
