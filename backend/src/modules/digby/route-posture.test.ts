@@ -266,7 +266,7 @@ jest.mock('./named-agents/team/team.controller', () => {
 // leave lifecycle and the settings are covered by meetings/meetings.routes.test.ts).
 jest.mock('./meetings/meetings.controller', () => {
   const ok = (_req: any, res: any) => res.status(200).json({ ok: true });
-  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok };
+  return { __esModule: true, meta: ok, admin: ok, list: ok, start: ok, upcoming: ok, getSettings: ok, putSettings: ok, get: ok, leave: ok, localStart: ok, localLines: ok, localFinish: ok };
 });
 
 // Telephony (SUP-7): the signed-in routes — the real router, zod schemas and
@@ -834,6 +834,9 @@ describe('app-level authenticate guard — authed posture preserved', () => {
   const MEETING_ROUTES: Array<[string, string, unknown?]> = [
     ['GET', '/api/digby/meetings/meta'],
     ['PUT', '/api/digby/meetings/admin', { announceOnJoin: true }],
+    ['POST', '/api/digby/meetings/local/start', { title: 'Local sync' }],
+    ['POST', `/api/digby/meetings/local/${MEETING_ID}/lines`, { lines: [{ speaker: 'You', text: 'Hello' }] }],
+    ['POST', `/api/digby/meetings/local/${MEETING_ID}/finish`],
     ['GET', `/api/digby/named-agents/${AGENT_ID}/meetings?limit=10`],
     ['POST', `/api/digby/named-agents/${AGENT_ID}/meetings`, { url: 'https://meet.google.com/abc-defg-hij', title: 'Weekly sync' }],
     ['GET', `/api/digby/named-agents/${AGENT_ID}/meetings/upcoming`],
