@@ -29,7 +29,7 @@ import {
   type ReceiptLike, type FinishClaim,
 } from './finish-run';
 import { NON_EVIDENCE_TOOLS, isEvidenceToolName } from './evidence-tools';
-import { RECEIPT_TOOLS } from './run-receipts';
+import { extractReceipt, RECEIPT_TOOLS } from './run-receipts';
 import { looksLikeToolFailure } from './learnings-index.service';
 import { LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 
@@ -608,5 +608,23 @@ describe('FR-4..8 — notify_user, observation reads, shell git, schedule_self, 
       { type: 'pr_opened', ref: '171' },
       { type: 'pr_merged', ref: '161' },
     ]);
+
+    // Producer -> consumer end-to-end: extractReceipt('run_command', ...) feeds verifyFinishClaims directly,
+    // while `echo submit` never mints a PR receipt that could verify pr_opened.
+    const now = new Date('2026-12-28T12:00:00Z');
+    const extractedOpen = extractReceipt(
+      'run_command',
+      { command: 'bash tools/cli.sh submit item-3' },
+      '[command OK]\nhttps://github.com/example-org/app/pull/414\n[exit: 0]',
+      now,
+    )!;
+    const extractedEcho = extractReceipt(
+      'run_command',
+      { command: 'echo submit; echo https://github.com/example-org/app/pull/999' },
+      '[command OK]\nsubmit\nhttps://github.com/example-org/app/pull/999\n[exit: 0]',
+      now,
+    )!;
+    expect(await verify1(claim('pr_opened', '414'), { thisRun: [{ ...extractedOpen, id: U(913) }] })).toMatchObject({ outcome: 'verified', receiptId: U(913) });
+    expect(await verify1(claim('pr_opened', '999'), { thisRun: [{ ...extractedEcho, id: U(914) }] })).toMatchObject({ outcome: 'unverified', reason: 'no_receipt' });
   });
 });
