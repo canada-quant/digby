@@ -15,12 +15,13 @@ import { validate } from '../../../middleware/validate';
 import { uuidString } from '../../../utils/zod-uuid';
 import { MEETING_LIMITS } from './meeting-limits';
 import { parseMeetingUrl } from './meeting-shared';
-import { admin, get, getSettings, leave, list, meta, putSettings, start, upcoming } from './meetings.controller';
+import { admin, get, getSettings, leave, list, localFinish, localLines, localStart, meta, putSettings, start, upcoming } from './meetings.controller';
 
 const NO_NUL = (s: string) => !s.includes('\u0000');
 
 const agentParams = z.object({ id: uuidString('Invalid agent ID') });
 const meetingParams = z.object({ meetingId: uuidString('Invalid meeting ID') });
+const localMeetingParams = z.object({ id: uuidString('Invalid meeting ID') });
 
 export const startMeetingSchema = z.object({
   params: agentParams,
@@ -85,6 +86,52 @@ export const meetingsAdminSchema = z.object({
   body: z.object({ announceOnJoin: z.boolean() }).strict(),
 });
 
+const localParticipantSchema = z.union([
+  z.string().trim().min(1).max(160).refine(NO_NUL, 'Participant contains an invalid character'),
+  z.object({
+    name: z.string().trim().min(1).max(120).refine(NO_NUL, 'Participant name contains an invalid character'),
+    email: z.string().trim().email('Invalid participant email').max(254).optional(),
+  }).strict(),
+]);
+
+export const startLocalMeetingSchema = z.object({
+  body: z.object({
+    title: z
+      .string()
+      .trim()
+      .max(MEETING_LIMITS.titleMax, `A title must be at most ${MEETING_LIMITS.titleMax} characters`)
+      .refine((s) => !/[\r\n]/.test(s), 'The title must be a single line')
+      .refine(NO_NUL, 'The title contains an invalid character')
+      .optional(),
+    chatId: uuidString('Invalid chat ID').optional(),
+    agentId: uuidString('Invalid agent ID').optional(),
+    participants: z.array(localParticipantSchema).max(MEETING_LIMITS.localParticipantsMax).optional(),
+  }).strict(),
+});
+
+const localTranscriptLineSchema = z.object({
+  speaker: z.string().max(120).optional().default(''),
+  text: z
+    .string()
+    .min(1, 'Line text cannot be empty')
+    .max(MEETING_LIMITS.localLineMaxChars, `A transcript line must be at most ${MEETING_LIMITS.localLineMaxChars} characters`),
+  spokenAt: z.union([z.string().max(64), z.number().finite()]).optional(),
+}).strict();
+
+export const appendLocalMeetingLinesSchema = z.object({
+  params: localMeetingParams,
+  body: z.object({
+    lines: z
+      .array(localTranscriptLineSchema)
+      .min(1, 'At least one transcript line is required')
+      .max(MEETING_LIMITS.localLinesPerBatch, `At most ${MEETING_LIMITS.localLinesPerBatch} lines per request`),
+  }).strict(),
+});
+
+export const finishLocalMeetingSchema = z.object({
+  params: localMeetingParams,
+});
+
 const router = Router();
 
 // GET /meetings/meta — Meetings availability and form metadata (platforms, limits, announce setting; admin flag)
@@ -92,6 +139,18 @@ router.get('/meetings/meta', rejectChild, meta);
 
 // PUT /meetings/admin — Admin: announce on join in every meeting (default on)
 router.put('/meetings/admin', rejectChild, validate(meetingsAdminSchema), admin);
+
+// POST /meetings/local/start — Start a bot-free local audio meeting capture session (returns session + active Commitment Whispers).
+// Returns 201 Created; errors: 400 validation, 403 child/agents disabled, 404 agent/chat not found, 409 concurrency cap or ghost chat, 503 meetings disabled.
+router.post('/meetings/local/start', rejectChild, validate(startLocalMeetingSchema), localStart);
+
+// POST /meetings/local/:id/lines — Ingest a bounded batch of locally transcribed lines into an active local meeting.
+// Returns 200 OK; errors: 400 validation, 403 child, 404 not found, 409 non-local/ended/max lines.
+router.post('/meetings/local/:id/lines', rejectChild, validate(appendLocalMeetingLinesSchema), localLines);
+
+// POST /meetings/local/:id/finish — Finish a local audio meeting session and trigger summary + follow-through finalization.
+// Returns 200 OK; errors: 403 child, 404 not found, 409 non-local.
+router.post('/meetings/local/:id/finish', rejectChild, validate(finishLocalMeetingSchema), localFinish);
 
 // GET /named-agents/:id/meetings — The meetings one of my agents was sent to (newest first; cursor ?before=)
 router.get('/named-agents/:id/meetings', rejectChild, validate(listMeetingsSchema), list);

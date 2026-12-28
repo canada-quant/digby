@@ -40,7 +40,7 @@ describe('CodeSessionView — unified queue, attachments & SSE handover pins', (
   });
 
   it('stamps uploadId onto optimistic echo attachments so attachment-only reconciliation matches server rows', () => {
-    const block = region(VIEW, 'const echoMeta = escalationOf', 'const echoId = `tmp-${Date.now()}`;');
+    const block = region(VIEW, 'const echoMeta = escalationOf', 'const echoId = nextTmpEchoIdRef.current();');
     expect(block).toContain('uploadId: a.uploadId');
   });
 

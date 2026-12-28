@@ -87,4 +87,20 @@ describe('delta-coalescer (0c158104)', () => {
   it('the default window is the documented 200ms (below streaming perception)', () => {
     expect(DELTA_COALESCE_MS).toBe(200);
   });
+
+  it('Wave 9B Class 2.4: keys coalescing by (kind, workerHandle) so parallel delegate_parallel subagents never splice tokens', () => {
+    const seen: Array<[string, string, string | undefined]> = [];
+    const c = createDeltaCoalescer((kind, delta, handle) => seen.push([kind, delta, handle]));
+    c.push('subagent:text', 'alpha ', 'w1');
+    c.push('subagent:text', 'one', 'w1');
+    c.push('subagent:text', 'beta ', 'w2'); // worker switch flushes w1 immediately
+    c.push('subagent:text', 'two', 'w2');
+    c.push('subagent:text', ' tail', 'w1'); // switch back to w1 flushes w2
+    jest.advanceTimersByTime(DELTA_COALESCE_MS);
+    expect(seen).toEqual([
+      ['subagent:text', 'alpha one', 'w1'],
+      ['subagent:text', 'beta two', 'w2'],
+      ['subagent:text', ' tail', 'w1'],
+    ]);
+  });
 });

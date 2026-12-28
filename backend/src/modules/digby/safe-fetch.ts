@@ -301,8 +301,18 @@ export function guardedLookup(hostname: string, options: any, callback: any): vo
   });
 }
 
-export const guardedHttpAgent = new http.Agent({ lookup: guardedLookup as any });
-export const guardedHttpsAgent = new https.Agent({ lookup: guardedLookup as any });
+export const guardedHttpAgent = new http.Agent({
+  lookup: guardedLookup as any,
+  keepAlive: true,
+  maxSockets: 16,
+  maxTotalSockets: 128,
+});
+export const guardedHttpsAgent = new https.Agent({
+  lookup: guardedLookup as any,
+  keepAlive: true,
+  maxSockets: 16,
+  maxTotalSockets: 128,
+});
 
 /** The rejected target of a guarded fetch, with a human-readable reason the
  *  caller can put straight into its own log line or tool result. The message

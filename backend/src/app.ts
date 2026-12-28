@@ -32,6 +32,7 @@ import userSkillRoutes from './modules/digby/skills/user-skills.routes';
 import skillRegistryRoutes from './modules/digby/skills/skill-registry.routes';
 import actionRuleRoutes from './modules/digby/action-rules/action-rules.routes';
 import browserAgentRoutes from './modules/digby/browser-agent/browser-agent.routes';
+import localFoldersRoutes from './modules/digby/computer-agent/local-folders.routes';
 import assistantRoutes from './modules/digby/assistants/assistants.routes';
 import chatCapabilityRoutes from './modules/digby/chat-capabilities/chat-capabilities.routes';
 import namedAgentRoutes from './modules/digby/named-agents/named-agents.routes';
@@ -699,6 +700,7 @@ mountApi(app, '', obsidianVaultRoutes); // Opt-in Obsidian Vault Sync plugin (bi
 mountApi(app, '', telephonyRoutes); // SUP-7 — telephony: Account → Phone (verify your number, your own Digby line), an agent's phone settings, call transcripts, Admin → Phone (provider status, numbers, caps, metadata-only log); per-route rejectChild
 mountApi(app, '', workSyncRoutes); // AGT-8 — permission-aware work sync: the caller's "Sync my files" sources (Microsoft 365 / Google Drive) and the admin's org work sources; per-route rejectChild, admin routes checked in the handler
 mountApi(app, '', browserAgentRoutes); // AGT-4 — browser agent: saved logins, private sign-in form, saved-login confirm, in-app takeover (owner-only); per-route rejectChild
+mountApi(app, '', localFoldersRoutes); // G19 Cowork Mode — scoped local-folder allowlist CRUD (per-user context-store; owner-only, per-route rejectChild)
 mountApi(app, '', sharedChatsRoutes); // CHAT-14 — live shared conversations: people (owner-managed), invites, leave, presence; per-route rejectChild
 mountApi(app, '', canvasRoutes);
 mountApi(app, '', cappedCheckoutRoutes); // capped checkout / commerce limits; owner-only, per-route rejectChild

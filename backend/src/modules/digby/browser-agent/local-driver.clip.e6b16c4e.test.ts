@@ -44,14 +44,14 @@ describe('LocalBrowserDriver content cap (e6b16c4e)', () => {
     expect(obs.truncated).toBeFalsy();
   });
 
-  it('clips an oversized payload to 8k + marker and stamps truncated', async () => {
+  it('clips an oversized payload to 12k + marker and stamps truncated', async () => {
     // The incident's shape class: an interstitial page whose "content" is a
     // wall of filler markup far past any sane page-text budget.
     const wall = Array(3000).fill('<div>（拖拽）（拖拽）（拖拽）</div>').join('');
-    expect(wall.length).toBeGreaterThan(8000);
+    expect(wall.length).toBeGreaterThan(12000);
     mockDispatch.mockResolvedValue({ ok: true, url: 'https://example.com', content: wall });
     const obs = await new LocalBrowserDriver('agent-1', '0.9.0').execute(NAVIGATE);
-    expect(obs.content!.length).toBeLessThanOrEqual(8000 + '\n…[truncated]'.length);
+    expect(obs.content!.length).toBeLessThanOrEqual(12000 + '\n…[truncated]'.length);
     expect(obs.content!.endsWith('\n…[truncated]')).toBe(true);
     expect(obs.truncated).toBe(true);
   });
