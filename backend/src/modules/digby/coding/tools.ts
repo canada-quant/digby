@@ -470,6 +470,12 @@ export interface ToolContext {
   delegateBackground?: (tasks: Array<{ role: string; task: string; title: string; todoId?: number; opts?: { model?: string } }>, via: 'delegate' | 'delegate_parallel') => Promise<{ handled: boolean; text: string }>;
   /** delegate_status: state of this run's background workers; waitSeconds > 0 awaits (bounded). */
   delegateStatus?: (handle: string | undefined, waitSeconds: number) => Promise<string>;
+  /** The orchestrator run's worker-role lookup: the instance's active role (it wins), else one of this run's
+   *  REPOSITORY roles (roles/repo-roles.ts — read from the worktree's .digby/roles at run start, never in the
+   *  shared registry). Absent (a worker, a bare test ctx) = the registry alone. */
+  resolveWorkerRole?: (name: string) => import('./roles/role-registry').ActiveRole | undefined;
+  /** This run's repository roles (roster / tool-mismatch list); absent or [] = none. */
+  repoWorkerRoles?: readonly import('./roles/role-registry').ActiveRole[];
   /**
    * Tools the user chose "always allow" for this session (ask mode). */
   alwaysAllow: Set<string>;

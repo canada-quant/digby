@@ -221,6 +221,7 @@ import { activeRoleRegistry } from './roles/role-registry';
 import { createIsolatedWorkerWorktree, workerIsolationDisabled } from './worker-isolation';
 import { isHelperTier, seatKeyOf } from './roles/role-schema';
 import { refreshCodingRoles as refreshCodingRolesForRun } from './roles/coding-roles.service';
+import { discoverRepoRoles, repoRoleProblemLines, repoWorkerRolesDisabled, runRoleLookup, workerRolePrompt, type RepoRole } from './roles/repo-roles';
 import { metricTriggerKindFor } from './metric-trigger-kind';
 import { storeFindings, buildSessionMemoryInventory } from './coding-retrieval.service';
 import { recordVerify, captureVerifyFingerprint, getVerifyState, captureWorktreeTree, readHeadSha, recordVerifyAbsent } from './verify-state';
@@ -630,12 +631,22 @@ function delegateSchemas(): ReturnType<typeof buildDelegateSchemas> {
   return delegateSchemaMemo.schemas;
 }
 
-/** The delegation schemas this run offers (background-aware unless the kill switch is set). */
-function delegateToolSchemas(): any[] {
-  const d = delegateSchemas();
+/**
+ * The delegation schemas this run offers (background-aware unless the kill switch is set).
+ * `repoRoles`: this run's REPOSITORY roles (roles/repo-roles.ts) — they join the role enum
+ * and roster after the instance's roles, built fresh for the run (never memoized: they are
+ * the run's, not the registry's). None ⇒ the memoized registry schemas, byte-identical.
+ */
+function delegateToolSchemas(repoRoles: readonly ActiveRole[] = []): any[] {
+  const d = repoRoles.length ? buildDelegateSchemas([...activeRoleRegistry().roles, ...repoRoles]) : delegateSchemas();
   return delegateBackgroundDisabled()
     ? [d.DELEGATE_SCHEMA, d.DELEGATE_PARALLEL_SCHEMA]
     : [d.DELEGATE_SCHEMA_BG, d.DELEGATE_PARALLEL_SCHEMA_BG, DELEGATE_STATUS_SCHEMA];
+}
+
+/** Every role this run may delegate to: the instance's (registry order), then the run's repository roles. */
+function runWorkerRoleNames(ctx: Pick<ToolContext, 'repoWorkerRoles'>): string[] {
+  return [...new Set([...activeRoleNames(), ...(ctx.repoWorkerRoles ?? []).map((r) => r.name)])];
 }
 
 // ── Progressive tool disclosure (2026-09-09) ──
@@ -2032,7 +2043,8 @@ async function runToolUntraced(
   if (tc.name === 'delegate') {
     if (!ctx.delegate) return 'Delegation is not available here (workers cannot delegate further).';
     const role = String(args.role || '');
-    if (!isCodingRole(role)) return `Unknown role "${role}". Valid roles: ${activeRoleNames().join(', ')}.`;
+    // The run's lookup also knows its repository roles (roles/repo-roles.ts); absent (a bare ctx) = the registry.
+    if (!(ctx.resolveWorkerRole ? ctx.resolveWorkerRole(role) : isCodingRole(role))) return `Unknown role "${role}". Valid roles: ${runWorkerRoleNames(ctx).join(', ')}.`;
     const todoId = args.todo_id != null && !Number.isNaN(Number(args.todo_id)) ? Number(args.todo_id) : undefined;
     // Model tiering (audit #10): only the documented tier names pass through —
     // anything else falls back to the role default (a hallucinated raw model id
@@ -2069,13 +2081,15 @@ async function runToolUntraced(
       ...(wantsIsolate(t) ? { isolate: true } : {}),
     });
     for (const t of tasks) {
-      if (!isCodingRole(t?.role)) return `Unknown role "${t?.role}". Valid: ${activeRoleNames().join(', ')}.`;
+      // The run's lookup also knows its repository roles (roles/repo-roles.ts); absent (a bare ctx) = the registry.
+      const def = ctx.resolveWorkerRole ? ctx.resolveWorkerRole(String(t?.role ?? '')) : (isCodingRole(t?.role) ? workerRole(t.role) : undefined);
+      if (!def) return `Unknown role "${t?.role}". Valid: ${runWorkerRoleNames(ctx).join(', ')}.`;
       // An ISOLATED writer is safe in parallel (its own worktree, merged back);
       // a shared-worktree writer still is not (owner gap audit #10). Under the
       // kill switch isolation cannot happen, so the legacy refusal applies to
       // writers again — the switch must never REOPEN the concurrent-writes
       // hole this guard exists to close.
-      if (isWriterRole(t.role) && (!wantsIsolate(t) || workerIsolationDisabled())) {
+      if (isWriterRole(def) && (!wantsIsolate(t) || workerIsolationDisabled())) {
         return workerIsolationDisabled()
           ? `Role "${t.role}" writes to the shared worktree — it cannot run in parallel${wantsIsolate(t) ? ' while WORKER_ISOLATION_DISABLED is set (isolation is off, so concurrent writes would corrupt the worktree)' : ''}. Use delegate() for coder/editor one at a time.`
           : `Role "${t.role}" writes to the shared worktree — it cannot run in parallel. Either pass isolate: true (its own worktree, merged back), or use delegate() for coder/editor one at a time.`;
@@ -2528,15 +2542,42 @@ async function agentLoopBody(
   // gotcha pays for itself. Throttled inside to ≤3 requeries per run; best-effort.
   const learningNudge = profile.workspaceTools ? createFailureLearningNudger(input.projectId) : null;
 
+  // ── REPOSITORY WORKER ROLES (roles/repo-roles.ts): the worktree's
+  //    .digby/roles/*.md (and .digby/agents/*.md) become roles THIS run may
+  //    delegate to — validated by the same schema + worker ceiling as every
+  //    role; the instance's role wins a name; untrusted repository content
+  //    (no symlinks, bounded, worker sees a provenance header). Lives in this
+  //    run only — never in the shared registry. Kill switch:
+  //    REPO_WORKER_ROLES_DISABLED=1 ⇒ no read at all. ──
+  let repoRoles: RepoRole[] = [];
+  let repoRoleProblems: string[] = [];
+  if (!opts.role && opts.allowSubagents && profile.kind === 'coding' && input.worktree && !input.clientWorkspace && !repoWorkerRolesDisabled()) {
+    try {
+      const found = await discoverRepoRoles(input.worktree, { taken: (n) => !!workerRole(n) });
+      repoRoles = found.roles;
+      repoRoleProblems = repoRoleProblemLines(found.problems);
+      for (const line of repoRoleProblems) emit('progress', { message: `Worker role file ${line}`, stage: 'roles' });
+      if (found.roles.length || found.problems.length) {
+        logger.info(`coding agent: ${found.roles.length} repository worker role(s)${found.roles.length ? ` (${found.roles.map(r => r.name).join(', ')})` : ''}${found.problems.length ? `; ${found.problems.length} file note(s)` : ''}`);
+      }
+    } catch (err: any) {
+      logger.warn(`coding agent: repository worker roles unavailable this run (non-fatal): ${err?.message || err}`);
+      repoRoles = [];
+      repoRoleProblems = [];
+    }
+  }
+  // The run's role lookup: the instance's active role wins, else a repository role of this run.
+  const lookupRole = runRoleLookup(workerRole, repoRoles);
+
   // Role guidance: orchestrator gets the roster + delegation doctrine; a worker
-  // gets its focused role prompt.
+  // gets its focused role prompt (a repository role's under its provenance header).
   const autoDoctrine = !opts.role && profile.kind === 'coding' && opts.allowSubagents && input.permissionMode === 'auto'
     ? AUTO_WORKFLOW_DOCTRINE : '';
   const roleGuidance = opts.peerResearch && input.doctrineOverride
     ? ''
     : opts.role
-      ? `${roleDef!.prompt}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
-      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance()}${autoDoctrine}` : '');
+      ? `${workerRolePrompt(roleDef!)}${opts.resultEnvelope ? `\n\n${workerEnvelopeInstruction()}` : ''}`
+      : (profile.kind === 'coding' ? `${orchestratorRoleGuidance(repoRoles.length || repoRoleProblems.length ? { roles: repoRoles, problems: repoRoleProblems } : undefined)}${autoDoctrine}` : '');
   const baseDoctrine = input.doctrineOverride ?? systemPrompt(input, repoContext, memoryBlock, agentGuide, buildCodingDateTimeBlock(userTimezone));
   // PersistBench low-salience quarantine framing (Phase 4 SOTA): keep volatile
   // context clearly demarcated as passive background metadata so the model
@@ -2626,7 +2667,7 @@ async function agentLoopBody(
     : roleDef
       ? allSchemas.filter(t => roleDef.tools.includes(t.function.name))
       : profile.kind === 'coding'
-        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(), LOAD_TOOL_GROUP_SCHEMA]
+        ? [...allSchemas.filter(t => !CODING_EXCLUDED_TOOLS.has(t.function.name)), ...delegateToolSchemas(repoRoles), LOAD_TOOL_GROUP_SCHEMA]
         : [...allSchemas.filter(t => CHAT_ORCH_TOOLS.has(t.function.name)),
            // Chat mode may delegate RESEARCH/CHECK helpers (web_pipe inside the
            // helper model) — never writer/coding roles; enforced in the closure.
@@ -3222,7 +3263,7 @@ async function agentLoopBody(
     role: string, task: string, title: string, todoId?: number, dOpts?: { model?: string; harnessReview?: boolean; isolate?: boolean },
   ): Promise<string | { execute: (env?: WorkerEnv) => Promise<string> }> => {
     // ENG-8: the definition is captured HERE and travels with the worker.
-    const def = workerRole(role);
+    const def = lookupRole(role); // the instance's role, else this run's repository role (repo-roles.ts)
     if (!def) return `Unknown role "${role}".`;
     if (profile.kind !== 'coding' && !def.permissions.chatLane) {
       const customChatRoles = activeRoleRegistry().roles.filter(r => r.source === 'custom' && r.permissions.chatLane).map(r => `, ${r.name}`).join('');
@@ -3242,7 +3283,7 @@ async function agentLoopBody(
     // broken recovery path (251e9329) and chat tasks embed the USER's
     // question (a "how do I write to a file" question must not refuse).
     // The harness's own reviewer dispatch quotes the original task (which names files to create) — not a file-artifact demand on the reviewer.
-    const fileWriteRefusal = profile.kind === 'coding' && !dOpts?.harnessReview ? readOnlyFileWriteRefusal(role, task) : null;
+    const fileWriteRefusal = profile.kind === 'coding' && !dOpts?.harnessReview ? readOnlyFileWriteRefusal(def, task) : null;
     if (fileWriteRefusal) return fileWriteRefusal;
     delegationCount += 1;
     // SNAPSHOT this delegation's ordinal NOW (ticket 95210e7e review finding 2):
@@ -3264,7 +3305,7 @@ async function agentLoopBody(
     // (model-roles config) — on Edge the built-in DashScope helper has no
     // key, so helper-tier delegations 401'd until this was configurable.
     const helperModel = await resolveRoleModelForRun('coding_helper', HELPER_MODEL);
-    const ruleModel = resolveWorkerModel(role, dOpts?.model, input.model, helperModel);
+    const ruleModel = resolveWorkerModel(def, dOpts?.model, input.model, helperModel);
     // Per-role worker seats (harness roadmap item 4, 2026-09-19): the
     // admin's model for this role's seat (Reviewer follows the Double
     // Checker by default → an independent review model; Architect /
@@ -3280,7 +3321,7 @@ async function agentLoopBody(
         seatModel = '';
       }
     }
-    const workerModel = resolveWorkerModel(role, dOpts?.model, input.model, helperModel, seatModel || undefined);
+    const workerModel = resolveWorkerModel(def, dOpts?.model, input.model, helperModel, seatModel || undefined);
     const routedBySeat = workerModel !== ruleModel;
     if (routedBySeat) {
       recordLoopMetric({
@@ -3654,7 +3695,7 @@ async function agentLoopBody(
       bgMetric('sync_fallback', null, { reason: 'no_chat', tasks: specs.length, via });
       return { handled: false, text: '[HARNESS: this session has no chat a late background report could be posted to — this ran in the FOREGROUND; the report is above.]' };
     }
-    const writer = specs.find(t => isCodingRole(t.role) && isWriterRole(t.role) && t.opts?.isolate !== true);
+    const writer = specs.find(t => { const d = lookupRole(t.role); return !!d && isWriterRole(d) && t.opts?.isolate !== true; });
     if (writer) {
       bgMetric('refused', null, { reason: 'writer_role', role: writer.role, tasks: specs.length, via });
       return { handled: true, text: `[BACKGROUND REFUSED — nothing was started] Role "${writer.role}" writes to the worktree, so it cannot run in the background (a concurrent write would race your own edits). Run it with a plain delegate (it blocks until done), or — for long independent work that should outlive this run — start_coding_session (its own worktree).` };
@@ -3890,6 +3931,9 @@ async function agentLoopBody(
           return bgPool.status(handle, Math.min(Math.max(0, waitSeconds) * 1000, backgroundStatusMaxWaitMs()));
         }
       : undefined,
+    // The delegate tool's role checks see this run's repository roles too (repo-roles.ts).
+    resolveWorkerRole: opts.allowSubagents ? lookupRole : undefined,
+    repoWorkerRoles: opts.allowSubagents && repoRoles.length ? repoRoles : undefined,
   };
 
   const parts: MessagePart[] = [];
