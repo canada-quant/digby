@@ -223,10 +223,22 @@ const ALLOWLIST = [
     description: 'Everything is a chat: start from a template or save one, let people reach a chat from Slack, Teams or a meeting, let it watch your inbox and calendar, share it with your team, and pause its background work — all in the chat side panel under Settings.',
   },
   {
+    source: 'docs/FOLDERS_AND_WORKSPACES.md',
+    slug: 'folders-and-workspaces',
+    category: 'Using Digby',
+    description: 'Organize chats with folders, link zero or many repositories, mount cross-repo checkouts on demand with mount_repo, pick an autonomy mode, and isolate folder memory.',
+  },
+  {
     source: 'docs/MEETINGS.md',
     slug: 'meetings',
     category: 'Using Digby',
     description: 'Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on "Digby leave", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.',
+  },
+  {
+    source: 'docs/BROWSERS.md',
+    slug: 'browsers',
+    category: 'Using Digby',
+    description: 'Supported browsers, and what to do when Digby does not load or sign you in: Microsoft Edge Enhanced security, Tracking prevention, extensions and private windows.',
   },
   // SUP-7: phone calls and texts — agents' and people's Digby numbers (Twilio / Telnyx).
   {

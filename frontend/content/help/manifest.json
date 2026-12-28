@@ -2072,6 +2072,41 @@
       ]
     },
     {
+      "slug": "folders-and-workspaces",
+      "title": "Folders, Multi-Repo Workspaces & Memory Isolation",
+      "description": "Organize chats with folders, link zero or many repositories, mount cross-repo checkouts on demand with mount_repo, pick an autonomy mode, and isolate folder memory.",
+      "category": "Using Digby",
+      "source": "docs/FOLDERS_AND_WORKSPACES.md",
+      "filename": "folders-and-workspaces.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Everything is an agent",
+          "id": "everything-is-an-agent"
+        },
+        {
+          "depth": 2,
+          "text": "Linking repositories to a folder",
+          "id": "linking-repositories-to-a-folder"
+        },
+        {
+          "depth": 2,
+          "text": "Working across multiple repositories (mountrepo)",
+          "id": "working-across-multiple-repositories-mountrepo"
+        },
+        {
+          "depth": 2,
+          "text": "Folder autonomy modes",
+          "id": "folder-autonomy-modes"
+        },
+        {
+          "depth": 2,
+          "text": "Memory sharing and isolation",
+          "id": "memory-sharing-and-isolation"
+        }
+      ]
+    },
+    {
       "slug": "meetings",
       "title": "Meetings",
       "description": "Send an agent to a Google Meet, Zoom or Teams meeting (or let it join from your calendar): it announces itself, takes notes from the live captions, answers questions in the meeting chat, leaves on \"Digby leave\", and posts a summary with action items — plus what it needs, platform caveats and sovereign notes.",
@@ -2148,6 +2183,41 @@
           "depth": 2,
           "text": "API",
           "id": "api"
+        }
+      ]
+    },
+    {
+      "slug": "browsers",
+      "title": "Supported browsers and troubleshooting",
+      "description": "Supported browsers, and what to do when Digby does not load or sign you in: Microsoft Edge Enhanced security, Tracking prevention, extensions and private windows.",
+      "category": "Using Digby",
+      "source": "docs/BROWSERS.md",
+      "filename": "browsers.md",
+      "headings": [
+        {
+          "depth": 2,
+          "text": "Quick checks first",
+          "id": "quick-checks-first"
+        },
+        {
+          "depth": 2,
+          "text": "Microsoft Edge settings that can break a web app",
+          "id": "microsoft-edge-settings-that-can-break-a-web-app"
+        },
+        {
+          "depth": 2,
+          "text": "Extensions",
+          "id": "extensions"
+        },
+        {
+          "depth": 2,
+          "text": "What you should see if something is blocked",
+          "id": "what-you-should-see-if-something-is-blocked"
+        },
+        {
+          "depth": 2,
+          "text": "Nothing here helps",
+          "id": "nothing-here-helps"
         }
       ]
     },
