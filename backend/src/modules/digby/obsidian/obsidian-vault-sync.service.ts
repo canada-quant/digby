@@ -461,7 +461,7 @@ export async function syncObsidianVault(
     ) => ({
       title: stripNul(doc.title).replace(/[\r\n]+/g, ' ').trim().slice(0, NOTE_LIMITS.titleMax) || 'Untitled',
       body: stripNul(doc.body).slice(0, NOTE_LIMITS.bodyMax),
-      folder: normalizeFolder(stripNul(folderCandidate ?? '', NOTE_LIMITS.folderMax)),
+      folder: normalizeFolder(stripNul(folderCandidate ?? '')),
       tags: normalizeTags(doc.tags),
       pinned: doc.pinned === true,
     });
