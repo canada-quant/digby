@@ -110,4 +110,19 @@ describe('macOS self-host installer — headless notarization & first-admin boot
     expect(SELFHOST_WINDOW).toContain("msg.type === 'needsAdmin'");
     expect(SELFHOST_WINDOW).toContain('highlightAdminRecovery()');
   });
+
+  it('hydrates and instantly toggles nightly auto-update and 1-click update LaunchAgents on existing Mac installs', () => {
+    expect(SELFHOST_MANAGER).toContain('func setAutoUpdateEnabled(');
+    expect(SELFHOST_MANAGER).toContain('func setDeployButtonEnabled(');
+    expect(SELFHOST_MANAGER).toContain('private func setAutomationFlag(');
+    expect(SELFHOST_MANAGER).toContain('"--enable-auto"');
+    expect(SELFHOST_MANAGER).toContain('"--disable-auto"');
+    expect(SELFHOST_WINDOW).toContain('id="chkAutoUpdate"');
+    expect(SELFHOST_WINDOW).toContain('case "toggleAutoUpdate":');
+    expect(SELFHOST_WINDOW).toContain('case "toggleDeployButton":');
+    expect(SELFHOST_WINDOW).toContain("$('chkAutoUpdate').checked = !!s.autoUpdateEnabled;");
+    expect(SELFHOST_WINDOW).toContain("$('chkDeployBtn').checked = !!s.deployButtonEnabled;");
+    expect(SELFHOST_WINDOW).toContain("$('chkAutoUpdate').onchange =");
+    expect(SELFHOST_WINDOW).toContain("action: 'toggleAutoUpdate'");
+  });
 });
