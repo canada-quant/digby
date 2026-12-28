@@ -72,9 +72,9 @@ describe('ambient-context-enricher', () => {
       threadKey: 't_2',
       folder: 'sent',
       subject: 'Fwd: Order 8217198543209042',
-      from: 'Paul <paul@example.com>',
-      fromAddress: 'paul@example.com',
-      toAddresses: ['breanne.cozzolino@example.com'],
+      from: 'Owner <owner@example.test>',
+      fromAddress: 'owner@example.test',
+      toAddresses: ['alex.morgan@example.test'],
       date: new Date('2026-12-05T15:00:00.000Z'),
       snippet: 'Forwarded confirmation',
       unread: false,
@@ -124,12 +124,12 @@ describe('ambient-context-enricher', () => {
     const triples = extractAmbientGraphTriples({
       items: [mailItem, sentMail, eventItem, secretMail],
       candidates: [candidate, secretCandidate],
-      ownerAddresses: ['paul@example.com'],
+      ownerAddresses: ['owner@example.test'],
     });
 
     expect(triples.some((t) => t.subject === 'Miguel' && t.predicate === 'deadline_thread')).toBe(true);
     expect(triples.some((t) => t.subject === 'Studio Ukes 1.5 lesson' && t.predicate === 'scheduled_for')).toBe(true);
-    expect(triples.some((t) => t.subject === 'Breanne Cozzolino' && t.predicate === 'email_contact')).toBe(true);
+    expect(triples.some((t) => t.subject === 'Alex Morgan' && t.predicate === 'email_contact')).toBe(true);
     // Secret triple must never be emitted
     expect(triples.some((t) => t.object.includes('sk-ant-') || (t.factText ?? '').includes('sk-ant-'))).toBe(false);
   });
@@ -155,7 +155,7 @@ describe('ambient-context-enricher', () => {
       ownerId: 'u-paul',
       items: [eventItem],
       candidates: [],
-      ownerAddresses: ['paul@example.com'],
+      ownerAddresses: ['owner@example.test'],
     });
     expect(onRes.upserted).toBe(2);
     expect(mockUpsertGraphTriples).toHaveBeenCalledWith(
@@ -173,7 +173,7 @@ describe('ambient-context-enricher', () => {
       ownerId: 'u-paul',
       items: [eventItem],
       candidates: [],
-      ownerAddresses: ['paul@example.com'],
+      ownerAddresses: ['owner@example.test'],
     });
     expect(offRes.upserted).toBe(0);
     expect(mockUpsertGraphTriples).not.toHaveBeenCalled();
