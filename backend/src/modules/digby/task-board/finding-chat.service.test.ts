@@ -69,7 +69,7 @@ function sampleFinding(overrides: Record<string, unknown> = {}) {
       sourceMeta: {
         messageId: 'msg-miguel-1',
         subject: 'Re: Chanel Souplissimo Maxi sourcing',
-        from: 'Miguel <miguel@madisonavenuecouture.com>',
+        from: 'Miguel <miguel@example.com>',
       },
     },
     agent: { name: 'Morning Ops Briefing', emoji: null, description: null, homeChatId: 'chat-briefing' },
@@ -91,7 +91,7 @@ describe('finding-chat.service', () => {
     const hydrateSource = jest.fn(async () => ({
       source: 'gmail',
       excerpt: 'Hi Paul, the Souplissimo Maxi in black caviar is $7,850 USD plus $120 FedEx insured shipping to Canada.',
-      from: 'Miguel <miguel@madisonavenuecouture.com>',
+      from: 'Miguel <miguel@example.com>',
       subject: 'Re: Chanel Souplissimo Maxi sourcing',
       messageId: 'msg-miguel-1',
     }));

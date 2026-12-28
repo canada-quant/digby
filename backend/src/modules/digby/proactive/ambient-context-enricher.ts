@@ -54,7 +54,7 @@ export function parseCounterpartyName(fromHeader: string | null | undefined, ema
   if (addr && AUTOMATED_SENDER_RE.test(addr)) return null;
   const raw = cleanAmbientText(fromHeader, 120);
   if (!raw || AUTOMATED_SENDER_RE.test(raw)) return null;
-  // "Miguel <miguel@madisonavenuecouture.com>" → "Miguel"
+  // "Miguel <miguel@example.com>" → "Miguel"
   const angle = /^"?([^"<]+?)"?\s*<[^>]+>$/.exec(raw);
   const name = (angle ? angle[1] : raw.includes('@') ? '' : raw)
     .replace(/^["']+|["']+$/g, '')

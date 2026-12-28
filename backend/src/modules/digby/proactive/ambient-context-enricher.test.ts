@@ -41,7 +41,7 @@ beforeEach(() => {
 
 describe('ambient-context-enricher', () => {
   it('filters automated/noreply headers and parses human counterparty display names', () => {
-    expect(parseCounterpartyName('Miguel <miguel@madisonavenuecouture.com>', 'miguel@madisonavenuecouture.com')).toBe('Miguel');
+    expect(parseCounterpartyName('Miguel <miguel@example.com>', 'miguel@example.com')).toBe('Miguel');
     expect(parseCounterpartyName('No-Reply Notifications <noreply@vendor.com>', 'noreply@vendor.com')).toBeNull();
     expect(parseCounterpartyName('Newsletter <newsletter@brand.com>', 'newsletter@brand.com')).toBeNull();
   });
@@ -56,8 +56,8 @@ describe('ambient-context-enricher', () => {
       threadKey: 't_1',
       folder: 'inbox',
       subject: 'Re: Chanel Souplissimo Maxi sourcing',
-      from: 'Miguel <miguel@madisonavenuecouture.com>',
-      fromAddress: 'miguel@madisonavenuecouture.com',
+      from: 'Miguel <miguel@example.com>',
+      fromAddress: 'miguel@example.com',
       toAddresses: ['paul@example.com'],
       date: new Date('2026-12-07T15:00:00.000Z'),
       snippet: 'Black caviar available',

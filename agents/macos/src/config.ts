@@ -517,7 +517,7 @@ export interface AgentConfig {
 // 0.9.34 tunnel producer + 0.9.35 daemon-authoritative + 0.9.37 calendar
 // releases — the rebase onto 5bc768d919 preserves that whole lineage.
 // Repacked 2026-12-03 from identical members: the first gzip stream tripped
-// the airgate's raw-stream AGX word-boundary coincidence (class B1 — binary
+// the airgate's raw-stream token-boundary coincidence (class B1 — binary
 // noise, members clean; a fresh stream re-rolls it).
 // 0.9.40 (2026-12-07) — SOTA local browser hardening (deep Shadow DOM +
 // multi-frame form-first snapshots, select_option, press_key, wait with CDP

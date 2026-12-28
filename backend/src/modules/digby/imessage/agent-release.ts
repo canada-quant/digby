@@ -60,7 +60,7 @@ export interface AgentReleaseManifest {
 export const AGENT_RELEASE: AgentReleaseManifest = {
   version: '0.9.47',
   url: 'https://digby.ai/digby-imessage-agent.tar.gz',
-  sha256: 'b686245c8813eb96c963dfe6a8e2aa420603ce9b8662532c2ad8aa6177c646e8',
+  sha256: '7d2ce92e23c9f81413abd571523da0303e35371a3e8022b20451a9e664370a15',
   notes: "doctor CLI, EventKit calendar bridge, multi-display capture & TCC hardening",
   minUpdaterVersion: '0.8.2',
 };
