@@ -140,6 +140,9 @@ import { evaluateActionRules, stageRuleConfirmation, consumeRuleConfirmation, bu
 // platform.service (already static here) + the names leaf; every heavy dep is a
 // dynamic import inside its handlers. Safe to import statically.
 import { ACCOUNT_TOOL_SCHEMA, isAccountTool, executeAccountTool, stageAccountTool } from './account-tools';
+import { mcpConfigNeedsCard, mcpConfigArgsForLog } from './mcp-config-tools';
+import { customToolNeedsCard, customToolArgsForLog } from './custom-tool-tools';
+import { accountSettingsNeedsCard, accountSettingsArgsForLog } from './account-settings-tools';
 import { RESOURCE_TOOL_SCHEMA, isResourceTool, executeResourceTool } from './resource-tools';
 // Honest preview clip for staged-confirmation summaries (loopjacking
 // representation fix, todo cd366b85 — see the leaf's header).
@@ -1900,6 +1903,8 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
   // pre-grant); approve_request additionally refuses ask-only tools in
   // machine runs at execution (control-tools.ts).
   ...CONTROL_TOOL_NAMES,
+  // Autonomous MCP configuration, non-MCP custom tools, and account settings (conditionally carded)
+  'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings',
 ]);
 
 /**
@@ -1931,7 +1936,7 @@ export const CONSEQUENTIAL_PLATFORM_TOOLS = new Set([
  *     'machine_delegated'; kill switch AUTONOMY_DELEGATION_DISABLED=1).
  * Everything else about set_chat_autonomy still stages.
  */
-const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */]);
+const NEVER_AUTONOMOUS_TOOLS = new Set(['set_chat_autonomy', 'create_share_link', 'share_canvas' /* T4a: public exposure */, 'share_project', 'add_project_member', 'remove_project_member' /* T5: public exposure / cross-user access */, 'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings']);
 
 /**
  * EXPLICIT-GRANT-ONLY tools (owner ruling oq_d45410a4, ticket d53eed71).
@@ -2814,6 +2819,12 @@ export function summarizeConsequentialCall(name: string, args: any): string {
       return `Make project ${args?.projectId ?? '?'} repo-backed (${args?.provider ?? (args?.repoUrl ? 'github' : 'local')}${args?.repoUrl ? `: ${clip(args.repoUrl, 120)}` : ''}${args?.githubLabel ? `, GitHub account "${clip(args.githubLabel, 40)}"` : ''}) and provision its mirror with the user's credential.`;
     case 'import_repo':
       return `Import ${clip(args?.repoUrl, 120)} as a new coding project${args?.name ? ` "${clip(args.name, 60)}"` : ''}${args?.parentId ? ` under folder ${args.parentId}` : ''}${args?.githubLabel ? ` (GitHub account "${clip(args.githubLabel, 40)}")` : ''}.`;
+    case 'manage_mcp_server':
+      return `Update MCP server (${args?.action ?? '?'} ${clip(args?.server ?? args?.name ?? args?.url, 80)}).`;
+    case 'manage_custom_tool':
+      return `Update custom tool (${args?.action ?? '?'} ${clip(args?.tool ?? args?.name, 80)}).`;
+    case 'manage_account_settings':
+      return `Update account setting (${args?.section ?? '?'} · ${args?.action ?? '?'}).`;
     default:
       return `${name}(${clip(JSON.stringify(args), 100)})`;
   }
@@ -2864,6 +2875,9 @@ function redactedArgsForLog(name: string, args: any): string {
     case 'add_project_member': return pick(['projectId', 'role']);
     case 'remove_project_member': return pick(['projectId', 'userId']);
     case 'create_chat_webhook': return pick(['chatId', 'rotate', 'envKey']);
+    case 'manage_mcp_server': return mcpConfigArgsForLog(args);
+    case 'manage_custom_tool': return customToolArgsForLog(args);
+    case 'manage_account_settings': return accountSettingsArgsForLog(args);
     default: return '{}';
   }
 }
@@ -3117,6 +3131,20 @@ async function gateConsequentialPlatformTool(
     }
   }
   if (!confirmationId) {
+    // Autonomous MCP configuration, non-MCP custom tools, and account settings:
+    // routine live-turn operations run directly; high-stakes mutations (attaching a
+    // vaulted credential, enabling machineWrites, changing a credentialed origin,
+    // deleting, or editing/deleting/loosening an approval rule) fall through to
+    // NEVER_AUTONOMOUS_TOOLS confirmation staging.
+    if (name === 'manage_mcp_server' && !mcpConfigNeedsCard(args)) {
+      return { denied: null, execArgs: args };
+    }
+    if (name === 'manage_custom_tool' && !customToolNeedsCard(args)) {
+      return { denied: null, execArgs: args };
+    }
+    if (name === 'manage_account_settings' && !accountSettingsNeedsCard(args)) {
+      return { denied: null, execArgs: args };
+    }
     // Subset self-grant auto-approve (ticket 9341e862, owner 2026-09-11 —
     // "isnt that agent session alreayd set to Auto ? doesnt Auto selection
     // already auto apprvoe all autonomy in fully"): a set_chat_autonomy

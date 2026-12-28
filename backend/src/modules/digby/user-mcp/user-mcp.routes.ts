@@ -23,6 +23,7 @@ import {
   createUserMcpServerSchema,
   updateUserMcpServerSchema,
   testDraftUserMcpServerSchema,
+  testSavedUserMcpServerSchema,
   userMcpServerIdSchema,
   startMcpOAuthSchema,
   readMcpResourceSchema,
@@ -36,7 +37,7 @@ router.get('/templates', rejectChild, controller.templates.bind(controller));
 router.post('/', rejectChild, validate(createUserMcpServerSchema), controller.create.bind(controller));
 router.post('/test', rejectChild, validate(testDraftUserMcpServerSchema), controller.testDraft.bind(controller));
 router.patch('/:id', rejectChild, validate(updateUserMcpServerSchema), controller.update.bind(controller));
-router.post('/:id/test', rejectChild, validate(userMcpServerIdSchema), controller.test.bind(controller));
+router.post('/:id/test', rejectChild, validate(testSavedUserMcpServerSchema), controller.test.bind(controller));
 router.delete('/:id', rejectChild, validate(userMcpServerIdSchema), controller.remove.bind(controller));
 router.get('/:id/resources', rejectChild, validate(userMcpServerIdSchema), controller.listResources.bind(controller));
 router.post('/:id/resources/read', rejectChild, validate(readMcpResourceSchema), controller.readResource.bind(controller));

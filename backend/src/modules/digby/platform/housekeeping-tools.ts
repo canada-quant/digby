@@ -43,8 +43,8 @@ export const HOUSEKEEPING_TOOL_SCHEMA = [
   { type: 'function' as const, function: { name: 'share_canvas', description: "Publish a canvas at a PUBLIC read-only link (anyone with the URL can read it). NEVER autonomous: every call stages a confirmation the user must accept in a new message — no auto-mode bypass, no autonomy grant, no machine run. Returns the share URL after confirmation. Owner-scoped. Undo with revoke_canvas_share.", parameters: { type: 'object', properties: { canvasId: { type: 'string' }, confirmationId: CONFIRMATION_ID_PARAM }, required: ['canvasId'] } } },
   { type: 'function' as const, function: { name: 'revoke_canvas_share', description: "Turn a canvas's public link OFF (the URL stops working). Owner-scoped; idempotent; not consequential.", parameters: { type: 'object', properties: { canvasId: { type: 'string' } }, required: ['canvasId'] } } },
   { type: 'function' as const, function: { name: 'archive_project', description: "Archive (archived:true) or restore (archived:false) a whole project folder — the folder, its chats and subfolders leave the default lists; restore brings the subtree back in place, nothing is deleted. Archiving is refused (409) while a coding session in the folder is running or a non-supervisor schedule is enabled — stop/pause them first; a project supervisor lane is paused with its project. Owner-only; the personal Workspace folder cannot be archived. Not consequential.", parameters: { type: 'object', properties: { projectId: { type: 'string' }, archived: { type: 'boolean' } }, required: ['projectId', 'archived'] } } },
-  { type: 'function' as const, function: { name: 'get_preferences', description: "Read the user's account defaults: codingModel (the default agent for NEW coding sessions), codingPermissionMode (auto|plan|ask — the default Agent mode), devContainerEnabled (shared tailnet dev container), modelSet. Read-only, never gated.", parameters: { type: 'object', properties: {} } } },
-  { type: 'function' as const, function: { name: 'set_preferences', description: "Change the user's account defaults: codingModel (a built-in coding model or a <label>:<modelId> custom endpoint model), codingPermissionMode (auto|plan|ask), devContainerEnabled (boolean). Applies to NEW sessions (an existing session keeps its own — set_session_model / set_session_permission_mode change those). ONLY from a live user request (\"make GLM my default\", \"default new sessions to plan mode\") — a scheduled/automatic run may never change account-wide defaults (refused with no_user_turn). Audited.", parameters: { type: 'object', properties: { codingModel: { type: 'string' }, codingPermissionMode: { type: 'string', enum: ['auto', 'plan', 'ask'] }, devContainerEnabled: { type: 'boolean' } } } } },
+  { type: 'function' as const, function: { name: 'get_preferences', description: "Read the user's account defaults: codingModel (the default agent for NEW coding sessions), codingPermissionMode (auto|plan|ask — the default Agent mode), devContainerEnabled (shared tailnet dev container), devContainerEgressAllow (allowlist rules or null), locale (''|en-CA|fr-CA), connectorFallback (off|ask|allow), debugMode (boolean), modelSet. Read-only, never gated.", parameters: { type: 'object', properties: {} } } },
+  { type: 'function' as const, function: { name: 'set_preferences', description: "Change the user's account defaults: codingModel (built-in or <label>:<modelId>), codingPermissionMode (auto|plan|ask), devContainerEnabled (boolean), devContainerEgressAllow (array of host/.suffix/CIDR[:port] rules, or null for allow-all), locale (''|en-CA|fr-CA), connectorFallback (off|ask|allow — computer/browser fallback for apps without a connector), debugMode (boolean — show technical detail). ONLY from a live user request — refused on unattended runs. Audited.", parameters: { type: 'object', properties: { codingModel: { type: 'string' }, codingPermissionMode: { type: 'string', enum: ['auto', 'plan', 'ask'] }, devContainerEnabled: { type: 'boolean' }, devContainerEgressAllow: { anyOf: [{ type: 'array', items: { type: 'string' } }, { type: 'null' }], description: 'Dev-container egress allowlist (host/.suffix/CIDR[:port]); null resets to allow-all, [] denies all.' }, locale: { type: 'string', enum: ['', 'en-CA', 'fr-CA'], description: 'UI & reply language ("" = auto).' }, connectorFallback: { type: 'string', enum: ['off', 'ask', 'allow'], description: 'Use paired computer/browser for apps without a connector.' }, debugMode: { type: 'boolean', description: 'Show technical / debug detail in chat.' } } } } },
 ];
 
 type Ctx = { sessionId: string; userId: string; userTurnAt?: Date | null; projectId?: string | null; anonymous?: boolean; emit?: (event: string, data: any) => void };
@@ -247,7 +247,28 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
       const prefs = await prisma.userPreferences.findUnique({ where: { userId } }).catch(() => null);
       const alias: Record<string, string> = { 'kimi-k2.6': 'kimi-k3', 'glm-5.2': 'glm-5.3', 'deepseek-v4-pro': 'deepseek-flash', 'deepseek-v4-flash': 'deepseek-flash' };
       const cm = prefs?.codingModel ? (alias[prefs.codingModel] || prefs.codingModel) : 'glm-5.3';
-      return out({ ok: true, tool: name, preferences: { modelSet: prefs?.modelSet || 'open_source', codingModel: cm, codingPermissionMode: prefs?.codingPermissionMode || 'auto', devContainerEnabled: prefs?.devContainerEnabled ?? false } });
+      const [connPrefs, debugMode] = await Promise.all([
+        import('../connectors/connector-prefs').then((m) => m.getConnectorPrefs(userId)).catch(() => null),
+        import('../view/view-mode').then((m) => m.getDebugMode(userId)).catch(() => null),
+      ]);
+      let egressAllow: string[] | null = null;
+      if (typeof prefs?.devContainerEgressAllow === 'string' && prefs.devContainerEgressAllow) {
+        try { const parsed = JSON.parse(prefs.devContainerEgressAllow); if (Array.isArray(parsed)) egressAllow = parsed; } catch { /* null */ }
+      }
+      return out({
+        ok: true,
+        tool: name,
+        preferences: {
+          modelSet: prefs?.modelSet || 'open_source',
+          codingModel: cm,
+          codingPermissionMode: prefs?.codingPermissionMode || 'auto',
+          devContainerEnabled: prefs?.devContainerEnabled ?? false,
+          devContainerEgressAllow: egressAllow,
+          locale: prefs?.locale ?? '',
+          ...(connPrefs ? { connectorFallback: connPrefs.fallback } : {}),
+          ...(typeof debugMode === 'boolean' ? { debugMode } : {}),
+        },
+      });
     }
     case 'set_preferences': {
       if (!ctx.userTurnAt) return out({ ok: false, tool: name, reason: 'no_user_turn', message: 'Account defaults change only from a live user request — a scheduled/automatic run may not rewrite them. Suggest it in the answer and let the user ask.' });
@@ -270,21 +291,67 @@ export async function executeHousekeepingTool(ctx: Ctx, name: HousekeepingToolNa
         if (typeof args.devContainerEnabled !== 'boolean') return out({ ok: false, tool: name, reason: 'invalid', message: 'devContainerEnabled must be a boolean.' });
         data.devContainerEnabled = args.devContainerEnabled;
       }
-      if (!Object.keys(data).length) return out({ ok: false, tool: name, reason: 'invalid', message: 'Nothing to change — pass codingModel, codingPermissionMode and/or devContainerEnabled.' });
+      if (args?.devContainerEgressAllow !== undefined) {
+        if (args.devContainerEgressAllow === null) {
+          data.devContainerEgressAllow = null;
+        } else {
+          const egress = await import('../coding/egress-policy');
+          const checked = egress.validatePolicyInput(args.devContainerEgressAllow);
+          if (!checked.rules || checked.errors.length) {
+            return out({ ok: false, tool: name, reason: 'invalid', message: checked.errors.join('; ') || 'Invalid devContainerEgressAllow rules.' });
+          }
+          data.devContainerEgressAllow = JSON.stringify(egress.policyToStrings(checked.rules));
+        }
+      }
+      if (args?.locale !== undefined) {
+        const loc = String(args.locale ?? '').trim();
+        if (loc !== '' && loc !== 'en-CA' && loc !== 'fr-CA') return out({ ok: false, tool: name, reason: 'invalid', message: 'locale must be "", "en-CA", or "fr-CA".' });
+        data.locale = loc;
+      }
+      const extraChanged: string[] = [];
+      let nextConnectorFallback: string | undefined;
+      if (args?.connectorFallback !== undefined) {
+        const fb = String(args.connectorFallback).trim().toLowerCase();
+        if (!['off', 'ask', 'allow'].includes(fb)) return out({ ok: false, tool: name, reason: 'invalid', message: 'connectorFallback must be off | ask | allow.' });
+        const { setConnectorPrefs } = await import('../connectors/connector-prefs');
+        const saved = await setConnectorPrefs(userId, { fallback: fb as 'off' | 'ask' | 'allow' });
+        nextConnectorFallback = saved.fallback;
+        extraChanged.push('connectorFallback');
+      }
+      let nextDebugMode: boolean | undefined;
+      if (args?.debugMode !== undefined) {
+        if (typeof args.debugMode !== 'boolean') return out({ ok: false, tool: name, reason: 'invalid', message: 'debugMode must be a boolean.' });
+        const { setDebugMode } = await import('../view/view-mode');
+        await setDebugMode(userId, args.debugMode);
+        nextDebugMode = args.debugMode;
+        extraChanged.push('debugMode');
+      }
+      if (!Object.keys(data).length && !extraChanged.length) return out({ ok: false, tool: name, reason: 'invalid', message: 'Nothing to change — pass codingModel, codingPermissionMode, devContainerEnabled, devContainerEgressAllow, locale, connectorFallback, and/or debugMode.' });
       const prisma = await db();
-      const prefs = await prisma.userPreferences.upsert({ where: { userId }, update: data, create: { userId, ...data } });
-      // The user asked for this mode on a live turn (gated above) — mark it
-      // DELIBERATE for human-turn spawns (platform/human-spawn.ts).
+      const prefs = Object.keys(data).length
+        ? await prisma.userPreferences.upsert({ where: { userId }, update: data, create: { userId, ...data } })
+        : (await prisma.userPreferences.findUnique({ where: { userId } }).catch(() => null)) ?? { codingModel: '', codingPermissionMode: 'auto', devContainerEnabled: false, locale: '' };
       if (data.codingPermissionMode !== undefined) {
         await import('./human-spawn').then((m) => m.markPermissionModeExplicit(userId, data.codingPermissionMode, 'set_preferences')).catch(() => {});
       }
-      // Seats govern sessions (2026-09-28): a coding model the user asked for on a live turn is an
-      // EXPLICIT pick (the marker names the stored value); '' / the schema default clears it.
       if (data.codingModel !== undefined) {
         await import('../coding/seat-governance').then((m) => m.markCodingModelExplicit(userId, data.codingModel, 'set_preferences')).catch(() => {});
       }
-      await audit(userId, 'preferences.update', { ...data, via: 'tool', chatId: ctx.sessionId });
-      return out({ ok: true, tool: name, preferences: { codingModel: prefs.codingModel, codingPermissionMode: prefs.codingPermissionMode, devContainerEnabled: prefs.devContainerEnabled ?? false }, message: `Account defaults updated (${Object.keys(data).join(', ')}) — new coding sessions use them; existing sessions keep their own settings.` });
+      await audit(userId, 'preferences.update', { ...data, ...(nextConnectorFallback !== undefined ? { connectorFallback: nextConnectorFallback } : {}), ...(nextDebugMode !== undefined ? { debugMode: nextDebugMode } : {}), via: 'tool', chatId: ctx.sessionId });
+      const changedKeys = [...Object.keys(data), ...extraChanged];
+      return out({
+        ok: true,
+        tool: name,
+        preferences: {
+          codingModel: prefs.codingModel,
+          codingPermissionMode: prefs.codingPermissionMode,
+          devContainerEnabled: prefs.devContainerEnabled ?? false,
+          locale: (prefs as any).locale ?? '',
+          ...(nextConnectorFallback !== undefined ? { connectorFallback: nextConnectorFallback } : {}),
+          ...(nextDebugMode !== undefined ? { debugMode: nextDebugMode } : {}),
+        },
+        message: `Account defaults updated (${changedKeys.join(', ')}).`,
+      });
     }
     default:
       return out({ ok: false, tool: name, reason: 'unknown', message: `Unknown housekeeping tool ${name}.` });

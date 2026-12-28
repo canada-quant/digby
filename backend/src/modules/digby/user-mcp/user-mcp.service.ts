@@ -116,6 +116,8 @@ export interface UserMcpServerView {
   authHeader: string;
   hasAuth: boolean;
   authPreview: string | null;
+  authCredentialRef?: { envKey: string; label?: string } | null;
+  extraHeaders?: Array<{ name: string; preview: string | null }>;
   /** The stored secret no longer decrypts (JWT_SECRET rotated) — re-enter it. */
   authUnreadable: boolean;
   /** Non-secret MCP OAuth 2.1 connection summary (never exposes encrypted or raw tokens). */
@@ -179,13 +181,19 @@ function toView(s: StoredMcpServer, h: StoredMcpHealth): UserMcpServerView {
   const names = exposedToolNames(s.slug, tools.map((t) => t.name));
   const disabled = new Set(s.disabledTools ?? []);
   const hasOAuth = !!s.oauth?.accessTokenEnc;
+  const hasCredRef = !!s.authCredentialRef?.envKey;
+  const extraHeaders = s.extraHeadersEnc
+    ? Object.keys(s.extraHeadersEnc).map((k) => ({ name: k, preview: s.extraHeadersPreview?.[k] ?? '••••' }))
+    : [];
   return {
     id: s.id, name: s.name, slug: s.slug, url: s.urlDisplay, transport: s.transport,
     command: s.command ?? null, args: s.args ?? null,
     authHeader: s.authHeader || (hasOAuth ? 'Authorization' : ''),
-    hasAuth: !!s.authEnc || hasOAuth,
-    authPreview: s.authPreview,
-    authUnreadable: !hasOAuth && !!s.authEnc && tryDecrypt(s.authEnc) === null,
+    hasAuth: !!s.authEnc || hasOAuth || hasCredRef,
+    authPreview: hasCredRef ? `vault:${s.authCredentialRef!.envKey}${s.authCredentialRef!.label ? `_${s.authCredentialRef!.label}` : ''}` : s.authPreview,
+    ...(hasCredRef ? { authCredentialRef: { ...s.authCredentialRef! } } : {}),
+    ...(extraHeaders.length ? { extraHeaders } : {}),
+    authUnreadable: !hasOAuth && !hasCredRef && !!s.authEnc && tryDecrypt(s.authEnc) === null,
     oauth: oauthViewFor(s, h),
     enabled: s.enabled, machineWrites: !!s.machineWrites, templateId: s.templateId,
     kind: s.bridge ? 'bridge' : isLocal(s) ? 'local' : 'remote',
@@ -236,6 +244,10 @@ export interface UserMcpServerInput {
   authHeader?: string;
   /** Full header value; '' clears; undefined keeps (update). */
   authValue?: string;
+  /** Live reference to a user Coding Credential (never copied as a stale plaintext snapshot). */
+  authCredentialRef?: { envKey: string; label?: string } | null;
+  /** Additional custom request headers; '' removes a header on update. */
+  extraHeaders?: Record<string, string>;
   enabled?: boolean;
   machineWrites?: boolean;
   disabledTools?: string[];
@@ -271,12 +283,11 @@ function normalizeUrl(raw: unknown): URL {
 }
 
 /** The McpServerTarget for a stored server — REMOTE (url), STDIO (command+args+env) or a REST bridge (AGT-7). */
-function mcpTargetFor(s: StoredMcpServer, sec: { url: string; authValue: string | null }): McpServerTarget {
+function mcpTargetFor(s: StoredMcpServer, sec: Secrets): McpServerTarget {
   if (s.bridge && automationProvider(s.bridge.provider)?.strategy === 'rest') {
     return { url: '', transport: 'auto', rest: { provider: s.bridge.provider, baseUrl: sec.url, headers: headersFor(s, sec), prefix: s.bridge.prefix } };
   }
   if (isLocal(s)) {
-    // AGT-7: the child gets its own env + its decrypted secret (under the env name in authHeader) — nothing of the backend's.
     const env: Record<string, string> = { ...(s.env ?? {}) };
     if (s.authHeader && sec.authValue) env[s.authHeader] = sec.authValue;
     return { url: '', transport: 'stdio', command: s.command ?? '', args: s.args ?? [], env };
@@ -303,6 +314,79 @@ export function normalizeAuthValue(headerName: string, raw: string): string {
   if (v.length > 8_192) throw bad('The token is too long (max 8,192 characters).');
   if (v && headerName.toLowerCase() === 'authorization' && !/\s/.test(v)) return `Bearer ${v}`;
   return v;
+}
+
+/**
+ * Re-normalize a stored auth value when renaming authHeader without re-pasting the token:
+ *   - Authorization ("Bearer <tok>") -> X-API-KEY ("<tok>")
+ *   - X-API-KEY ("<tok>")            -> Authorization ("Bearer <tok>")
+ */
+export function renormalizeAuthValueForHeader(prevHeader: string, nextHeader: string, storedValue: string): string {
+  const prevIsAuth = prevHeader.trim().toLowerCase() === 'authorization';
+  const nextIsAuth = nextHeader.trim().toLowerCase() === 'authorization';
+  const trimmed = storedValue.trim();
+  if (!trimmed) return '';
+  if (prevIsAuth && !nextIsAuth && /^bearer\s+\S+$/i.test(trimmed)) {
+    return trimmed.replace(/^bearer\s+/i, '');
+  }
+  if (!prevIsAuth && nextIsAuth && !/\s/.test(trimmed)) {
+    return `Bearer ${trimmed}`;
+  }
+  return trimmed;
+}
+
+const MAX_EXTRA_HEADERS = 10;
+
+function mergeExtraHeaders(
+  currentEnc: Record<string, string> | null | undefined,
+  currentPrev: Record<string, string | null> | null | undefined,
+  patch: Record<string, string> | undefined,
+): { enc: Record<string, string> | null; prev: Record<string, string | null> | null } {
+  const enc: Record<string, string> = { ...(currentEnc ?? {}) };
+  const prev: Record<string, string | null> = { ...(currentPrev ?? {}) };
+  if (patch && typeof patch === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(patch)) {
+      const h = normalizeHeaderName(rawKey);
+      if (!h) continue;
+      for (const existingKey of Object.keys(enc)) {
+        if (existingKey.toLowerCase() === h.toLowerCase() && existingKey !== h) {
+          delete enc[existingKey];
+          delete prev[existingKey];
+        }
+      }
+      const v = String(rawVal ?? '').trim();
+      if (!v) {
+        delete enc[h];
+        delete prev[h];
+      } else {
+        if (/[\r\n]/.test(v)) throw bad(`Header "${h}" value must be a single line.`);
+        if (v.length > 8_192) throw bad(`Header "${h}" value is too long (max 8,192 characters).`);
+        enc[h] = encryptSecret(v);
+        prev[h] = previewOf(v);
+      }
+    }
+  }
+  const keys = Object.keys(enc);
+  if (keys.length > MAX_EXTRA_HEADERS) throw bad(`At most ${MAX_EXTRA_HEADERS} extra headers are allowed per server.`);
+  return keys.length ? { enc, prev } : { enc: null, prev: null };
+}
+
+function decryptExtraHeaders(enc: Record<string, string> | null | undefined): Record<string, string> {
+  if (!enc) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(enc)) {
+    const plain = tryDecrypt(v);
+    if (plain) out[k] = plain;
+  }
+  return out;
+}
+
+function normalizeCredRef(ref: { envKey: string; label?: string } | null | undefined): { envKey: string; label?: string } | null {
+  if (!ref) return null;
+  const envKey = String(ref.envKey ?? '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{1,63}$/.test(envKey)) throw bad('authCredentialRef.envKey must be an UPPER_SNAKE environment variable name.');
+  const label = ref.label ? String(ref.label).trim().toUpperCase() : undefined;
+  return label ? { envKey, label } : { envKey };
 }
 
 function previewOf(value: string): string | null {
@@ -500,38 +584,62 @@ function takeProbeSlot(userId: string): boolean {
 /** Test seam. */
 export function _resetProbeBudget(): void { probeBudget.clear(); }
 
-interface Secrets { url: string; authValue: string | null }
+interface Secrets { url: string; authValue: string | null; extraHeaders?: Record<string, string> }
+
+function secretValuesOf(sec: Secrets): Array<string | null> {
+  return [sec.authValue, sec.url, ...Object.values(sec.extraHeaders ?? {})];
+}
 
 function secretsOf(s: StoredMcpServer): Secrets | { error: string } {
   const url = tryDecrypt(s.urlEnc);
   // A local (stdio) server stores an EMPTY url — only a failed decrypt, or an empty url on a remote server, is an error.
   if (url === null || (!url && !isLocal(s) && !s.bridge)) return { error: 'The stored URL no longer decrypts (the server secret rotated) — edit the server and re-enter its URL.' };
+  const extraHeaders = decryptExtraHeaders(s.extraHeadersEnc);
   if (s.authEnc) {
     const authValue = tryDecrypt(s.authEnc);
     if (authValue === null) return { error: 'The stored token no longer decrypts (the server secret rotated) — edit the server and re-enter the token.' };
-    return { url, authValue };
+    return { url, authValue, extraHeaders };
   }
-  return { url, authValue: null };
+  return { url, authValue: null, extraHeaders };
+}
+
+async function resolveCredentialRefValue(userId: string, ref: { envKey: string; label?: string }, headerName: string, local: boolean): Promise<string | null> {
+  const creds = await import('../coding/credentials.service');
+  const envMap = await creds.getCredentialEnv(userId);
+  const key = ref.label ? creds.injectedKeyFor(ref.envKey, creds.normalizeLabel(ref.label)) : ref.envKey;
+  const raw = envMap[key] ?? envMap[ref.envKey];
+  if (!raw) return null;
+  return local ? normalizeSecretValue(raw) : normalizeAuthValue(headerName || 'Authorization', raw);
 }
 
 async function resolveSecretsForCall(s: StoredMcpServer): Promise<Secrets | { error: string }> {
+  const extraHeaders = decryptExtraHeaders(s.extraHeadersEnc);
   if (s.oauth?.accessTokenEnc) {
     const url = tryDecrypt(s.urlEnc);
     if (!url) return { error: 'The stored URL no longer decrypts (the server secret rotated) — edit the server and re-enter its URL.' };
     try {
       const { refreshMcpOAuthToken } = await import('./mcp-oauth.service');
       const tok = await refreshMcpOAuthToken({ userId: s.userId, serverId: s.id });
-      return { url, authValue: `${tok.tokenType} ${tok.accessToken}` };
+      return { url, authValue: `${tok.tokenType} ${tok.accessToken}`, extraHeaders };
     } catch (err: any) {
       return { error: `MCP OAuth token unavailable: ${err?.message ?? err}` };
     }
+  }
+  if (s.authCredentialRef?.envKey) {
+    const url = tryDecrypt(s.urlEnc);
+    if (url === null || (!url && !isLocal(s) && !s.bridge)) return { error: 'The stored URL no longer decrypts (the server secret rotated) — edit the server and re-enter its URL.' };
+    const val = await resolveCredentialRefValue(s.userId, s.authCredentialRef, s.authHeader || 'Authorization', isLocal(s)).catch(() => null);
+    if (!val) return { error: `Referenced coding credential "${s.authCredentialRef.envKey}" was not found or was removed.` };
+    return { url, authValue: val, extraHeaders };
   }
   return secretsOf(s);
 }
 
 function headersFor(s: Pick<StoredMcpServer, 'authHeader'>, sec: Secrets): Record<string, string> {
+  const out: Record<string, string> = { ...(sec.extraHeaders ?? {}) };
   const header = s.authHeader || (sec.authValue ? 'Authorization' : '');
-  return header && sec.authValue ? { [header]: sec.authValue } : {};
+  if (header && sec.authValue) out[header] = sec.authValue;
+  return out;
 }
 
 function recordHealthTransition(s: StoredMcpServer, from: McpHealthStatus, to: McpHealthStatus, source: 'probe' | 'call', errorClass: string | null): void {
@@ -555,7 +663,7 @@ export async function probeAndRecord(s: StoredMcpServer): Promise<UserMcpProbeVi
   if ('error' in sec) {
     result = { ok: false, latencyMs: 0, error: sec.error, errorClass: 'protocol' };
   } else {
-    secrets = [sec.authValue, sec.url];
+    secrets = secretValuesOf(sec);
     result = await probeMcpServer(mcpTargetFor(s, sec), { timeoutMs: probeTimeoutMs() });
   }
   const view = probeView(result, secrets, s);
@@ -624,6 +732,22 @@ export async function listServers(userId: string): Promise<UserMcpServerView[]> 
   return servers.map((s) => toView(s, health.get(s.id) ?? emptyHealth()));
 }
 
+/** Look up one of the user's MCP servers by id, slug, case-insensitive name, or >=8-char id prefix. */
+export async function findServerByRef(userId: string, ref: string): Promise<StoredMcpServer | null> {
+  assertEnabled();
+  const needle = String(ref ?? '').trim();
+  if (!needle) return null;
+  const all = await listUserServers(userId);
+  const low = needle.toLowerCase();
+  return (
+    all.find((s) => s.id === needle)
+    ?? all.find((s) => s.slug.toLowerCase() === low)
+    ?? all.find((s) => s.name.toLowerCase() === low)
+    ?? (needle.length >= 8 ? all.find((s) => s.id.toLowerCase().startsWith(low)) : undefined)
+    ?? null
+  );
+}
+
 export async function createServer(userId: string, input: UserMcpServerInput, viewer: UserMcpViewer = NO_VIEWER): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView | null }> {
   assertEnabled();
   const existing = await listUserServers(userId);
@@ -637,6 +761,8 @@ export async function createServer(userId: string, input: UserMcpServerInput, vi
   // AGT-7, its secret in an env var) or a BRIDGE (AGT-7 — a self-hosted
   // automation tool).
   const f = resolveServerFields(input, template, viewer);
+  const credRef = normalizeCredRef(input.authCredentialRef);
+  const extra = mergeExtraHeaders(null, null, input.extraHeaders);
   const now = new Date().toISOString();
   const s: StoredMcpServer = {
     id: randomUUID(),
@@ -650,9 +776,11 @@ export async function createServer(userId: string, input: UserMcpServerInput, vi
     args: f.args,
     env: f.env,
     bridge: f.bridge,
-    authHeader: f.authValue ? f.authHeader : '',
-    authEnc: f.authValue ? encryptSecret(f.authValue) : null,
-    authPreview: f.authValue ? previewOf(f.authValue) : null,
+    authHeader: credRef ? (f.authHeader || (f.transport === 'stdio' ? '' : 'Authorization')) : (f.authValue ? f.authHeader : ''),
+    authEnc: credRef ? null : (f.authValue ? encryptSecret(f.authValue) : null),
+    authPreview: credRef ? null : (f.authValue ? previewOf(f.authValue) : null),
+    ...(credRef ? { authCredentialRef: credRef } : {}),
+    ...(extra.enc ? { extraHeadersEnc: extra.enc, extraHeadersPreview: extra.prev } : {}),
     enabled: input.enabled !== false,
     machineWrites: input.machineWrites === true,
     disabledTools: [],
@@ -662,11 +790,8 @@ export async function createServer(userId: string, input: UserMcpServerInput, vi
   };
   await putServer(s);
   await resetHealth(userId, s.id);
-  logger.info(`user-mcp: user ${userId.slice(0, 8)} added ${s.bridge ? `${s.bridge.provider} bridge` : isLocal(s) ? 'local server' : 'server'} ${s.slug} (${s.urlDisplay || s.command}, auth=${s.authEnc ? 'set' : 'none'})`);
-  // Self-integrating: probe at once so the tools are cached before the next turn.
-  // Skip immediate unauthenticated probe for OAuth templates/bridges without a static token —
-  // the OAuth callback probes immediately once authorized.
-  const awaitingOAuth = (template?.auth.kind === 'oauth' || (s.bridge && automationProvider(s.bridge.provider)?.authKind === 'oauth')) && !f.authValue;
+  logger.info(`user-mcp: user ${userId.slice(0, 8)} added ${s.bridge ? `${s.bridge.provider} bridge` : isLocal(s) ? 'local server' : 'server'} ${s.slug} (${s.urlDisplay || s.command}, auth=${s.authEnc || s.authCredentialRef ? 'set' : 'none'})`);
+  const awaitingOAuth = (template?.auth.kind === 'oauth' || (s.bridge && automationProvider(s.bridge.provider)?.authKind === 'oauth')) && !f.authValue && !credRef;
   const probe = s.enabled && !awaitingOAuth && takeProbeSlot(userId) ? await probeAndRecord(s) : null;
   const health = await getHealth(userId, s.id).catch(() => emptyHealth());
   return { server: toView(s, health), probe };
@@ -721,39 +846,75 @@ export async function updateServer(userId: string, serverId: string, patch: User
     }
     if (patch.transport !== undefined) { next.transport = normalizeTransport(patch.transport); reprobe = true; freshConnection = true; }
   }
-  if (patch.authHeader !== undefined || patch.authValue !== undefined) {
+  if (patch.authHeader !== undefined || patch.authValue !== undefined || patch.authCredentialRef !== undefined) {
     if (local) {
-      // A local server's secret is an env value: its NAME comes from the template (or the patch), never a header.
-      if (patch.authHeader !== undefined || patch.authValue !== undefined) assertLocalAllowed(viewer);
+      assertLocalAllowed(viewer);
       const template = templateById(s.templateId);
       const name = template?.kind === 'local' && template.auth.kind === 'env'
         ? template.auth.envName ?? ''
         : patch.authHeader !== undefined ? (patch.authHeader ? normalizeEnvName(patch.authHeader, 'secret') : '') : s.authHeader;
+      if (patch.authCredentialRef !== undefined) {
+        const ref = normalizeCredRef(patch.authCredentialRef);
+        next.authCredentialRef = ref;
+        if (ref) {
+          next.authHeader = name;
+          next.authEnc = null;
+          next.authPreview = null;
+        }
+      }
       if (patch.authValue !== undefined) {
         const value = name ? normalizeSecretValue(patch.authValue) : '';
         next.authHeader = value ? name : '';
         next.authEnc = value ? encryptSecret(value) : null;
         next.authPreview = value ? previewOf(value) : null;
+        next.authCredentialRef = null;
       } else if (!name) {
-        next.authHeader = ''; next.authEnc = null; next.authPreview = null;
+        next.authHeader = ''; next.authEnc = null; next.authPreview = null; next.authCredentialRef = null;
       } else {
         next.authHeader = name;
       }
     } else {
       const header = patch.authHeader !== undefined ? normalizeHeaderName(patch.authHeader) : s.authHeader;
+      if (patch.authCredentialRef !== undefined) {
+        const ref = normalizeCredRef(patch.authCredentialRef);
+        next.authCredentialRef = ref;
+        if (ref) {
+          next.authHeader = header || 'Authorization';
+          next.authEnc = null;
+          next.authPreview = null;
+          next.oauth = null;
+        }
+      }
       if (patch.authValue !== undefined) {
         const value = header ? normalizeAuthValue(header, patch.authValue) : '';
         next.authHeader = value ? header : '';
         next.authEnc = value ? encryptSecret(value) : null;
         next.authPreview = value ? previewOf(value) : null;
+        next.authCredentialRef = null;
         next.oauth = null;
-      } else if (!header) {
-        next.authHeader = ''; next.authEnc = null; next.authPreview = null;
+      } else if (patch.authCredentialRef === undefined && !header) {
+        next.authHeader = ''; next.authEnc = null; next.authPreview = null; next.authCredentialRef = null;
         next.oauth = null;
-      } else {
-        next.authHeader = header; // renamed header, same token
+      } else if (patch.authHeader !== undefined && header) {
+        next.authHeader = header;
+        if (s.authEnc) {
+          const existingPlain = tryDecrypt(s.authEnc);
+          if (existingPlain) {
+            const renorm = renormalizeAuthValueForHeader(s.authHeader || 'Authorization', header, existingPlain);
+            if (renorm && renorm !== existingPlain) {
+              next.authEnc = encryptSecret(renorm);
+              next.authPreview = previewOf(renorm);
+            }
+          }
+        }
       }
     }
+    reprobe = true; freshConnection = true;
+  }
+  if (patch.extraHeaders !== undefined) {
+    const merged = mergeExtraHeaders(next.extraHeadersEnc, next.extraHeadersPreview, patch.extraHeaders);
+    next.extraHeadersEnc = merged.enc;
+    next.extraHeadersPreview = merged.prev;
     reprobe = true; freshConnection = true;
   }
   if (patch.enabled !== undefined) { if (patch.enabled && !s.enabled) reprobe = true; next.enabled = !!patch.enabled; }
@@ -781,15 +942,108 @@ export async function deleteServer(userId: string, serverId: string): Promise<bo
   return true;
 }
 
-/** "Test" on a saved server: a live probe that also records health + refreshes the tool cache. */
-export async function testServer(userId: string, serverId: string): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView } | null> {
+export interface UserMcpTestOverride {
+  transport?: McpTransportPref;
+  authHeader?: string;
+  authValue?: string;
+  authCredentialRef?: { envKey: string; label?: string } | null;
+  extraHeaders?: Record<string, string>;
+  /** Persist the working override if and only if the live probe succeeds (atomic updatedAt check). */
+  saveIfOk?: boolean;
+}
+
+/** "Test" on a saved server: live probe, optionally with non-persistent auth/header/transport overrides and saveIfOk. */
+export async function testServer(
+  userId: string,
+  serverId: string,
+  override?: UserMcpTestOverride,
+): Promise<{ server: UserMcpServerView; probe: UserMcpProbeView; saved?: boolean } | null> {
   assertEnabled();
   const s = await getServer(userId, serverId);
   if (!s) return null;
   if (!takeProbeSlot(userId)) throw new AppError(429, 'Too many connection tests — wait a few minutes.');
-  const probe = await probeAndRecord(s);
+
+  const hasOverride = !!override && (
+    override.transport !== undefined
+    || override.authHeader !== undefined
+    || override.authValue !== undefined
+    || override.authCredentialRef !== undefined
+    || override.extraHeaders !== undefined
+  );
+
+  if (!hasOverride) {
+    const probe = await probeAndRecord(s);
+    const health = await getHealth(userId, serverId).catch(() => emptyHealth());
+    return { server: toView(s, health), probe };
+  }
+
+  const candidate: StoredMcpServer = { ...s };
+  const local = isLocal(s);
+  if (!local && override!.transport !== undefined) {
+    candidate.transport = normalizeTransport(override!.transport);
+  }
+  if (!local && (override!.authHeader !== undefined || override!.authValue !== undefined || override!.authCredentialRef !== undefined)) {
+    const nextHeader = override!.authHeader !== undefined ? normalizeHeaderName(override!.authHeader) : s.authHeader;
+    if (override!.authCredentialRef !== undefined) {
+      const ref = normalizeCredRef(override!.authCredentialRef);
+      candidate.authCredentialRef = ref;
+      if (ref) {
+        candidate.authHeader = nextHeader || 'Authorization';
+        candidate.authEnc = null;
+        candidate.authPreview = null;
+        candidate.oauth = null;
+      }
+    }
+    if (override!.authValue !== undefined) {
+      const val = nextHeader ? normalizeAuthValue(nextHeader, override!.authValue) : '';
+      candidate.authHeader = val ? nextHeader : '';
+      candidate.authEnc = val ? encryptSecret(val) : null;
+      candidate.authPreview = val ? previewOf(val) : null;
+      candidate.authCredentialRef = null;
+      candidate.oauth = null;
+    } else if (override!.authHeader !== undefined && nextHeader) {
+      candidate.authHeader = nextHeader;
+      if (s.authEnc && !candidate.authCredentialRef) {
+        const plain = tryDecrypt(s.authEnc);
+        if (plain) {
+          const renorm = renormalizeAuthValueForHeader(s.authHeader || 'Authorization', nextHeader, plain);
+          candidate.authEnc = encryptSecret(renorm);
+          candidate.authPreview = previewOf(renorm);
+        }
+      }
+      candidate.oauth = null;
+    }
+  }
+  if (override!.extraHeaders !== undefined) {
+    const merged = mergeExtraHeaders(candidate.extraHeadersEnc, candidate.extraHeadersPreview, override!.extraHeaders);
+    candidate.extraHeadersEnc = merged.enc;
+    candidate.extraHeadersPreview = merged.prev;
+  }
+
+  const sec = await resolveSecretsForCall(candidate);
+  if ('error' in sec) {
+    const probe: UserMcpProbeView = {
+      ok: false, latencyMs: 0, transport: null, serverName: null, serverVersion: null, protocolVersion: null,
+      toolCount: 0, tools: [], truncated: false, error: sec.error, errorClass: 'config',
+    };
+    const health = await getHealth(userId, serverId).catch(() => emptyHealth());
+    return { server: toView(s, health), probe, saved: false };
+  }
+  const rawProbe = await probeMcpServer(mcpTargetFor(candidate, sec), { timeoutMs: probeTimeoutMs() });
+  const probe = probeView(rawProbe, secretValuesOf(sec), candidate);
+
+  if (probe.ok && override!.saveIfOk) {
+    const latest = await getServer(userId, serverId);
+    if (latest && latest.updatedAt === s.updatedAt) {
+      candidate.updatedAt = new Date().toISOString();
+      await putServer(candidate);
+      const recordedProbe = await probeAndRecord(candidate);
+      const health = await getHealth(userId, serverId).catch(() => emptyHealth());
+      return { server: toView(candidate, health), probe: recordedProbe, saved: true };
+    }
+  }
   const health = await getHealth(userId, serverId).catch(() => emptyHealth());
-  return { server: toView(s, health), probe };
+  return { server: toView(s, health), probe, saved: false };
 }
 
 /** "Test connection" in the Add form — nothing is stored. Remote, local (admin) or bridge, with the same gates as a save. */
@@ -799,12 +1053,22 @@ export async function testDraft(userId: string, input: UserMcpServerInput, viewe
   assertTemplateUsable(template);
   const f = resolveServerFields(input, template, viewer);
   if (!takeProbeSlot(userId)) throw new AppError(429, 'Too many connection tests — wait a few minutes.');
+  const credRef = normalizeCredRef(input.authCredentialRef);
+  const extra = mergeExtraHeaders(null, null, input.extraHeaders);
+  const authHeader = credRef ? (f.authHeader || (f.transport === 'stdio' ? '' : 'Authorization')) : (f.authValue ? f.authHeader : '');
+  let authValue: string | null = f.authValue || null;
+  if (credRef) {
+    authValue = await resolveCredentialRefValue(userId, credRef, authHeader || 'Authorization', f.transport === 'stdio').catch(() => null);
+    if (!authValue) throw bad(`Referenced coding credential "${credRef.envKey}" was not found.`);
+  }
+  const extraPlain = decryptExtraHeaders(extra.enc);
   const draft = {
     transport: f.transport, command: f.command, args: f.args, env: f.env, bridge: f.bridge,
-    authHeader: f.authValue ? f.authHeader : '',
+    authHeader,
   } as StoredMcpServer;
-  const result = await probeMcpServer(mcpTargetFor(draft, { url: f.url, authValue: f.authValue || null }), { timeoutMs: probeTimeoutMs() });
-  return probeView(result, [f.authValue || null, f.url || null], draft);
+  const sec: Secrets = { url: f.url, authValue, extraHeaders: extraPlain };
+  const result = await probeMcpServer(mcpTargetFor(draft, sec), { timeoutMs: probeTimeoutMs() });
+  return probeView(result, secretValuesOf(sec), draft);
 }
 
 // ── MCP 2026 Resources, Prompts & `ui://` MCP Apps (SOTA Phase 5A) ──────────

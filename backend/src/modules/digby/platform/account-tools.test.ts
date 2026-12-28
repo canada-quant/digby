@@ -199,9 +199,9 @@ import { pendingConfirmationCount } from './pending-confirmations';
 // below is still what is being pinned.
 import { PRELOGIN_STANDING_REASON } from '../imessage/prelogin-capability';
 
-const READ = ['get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'telegram_connect_link'];
+const READ = ['get_account_overview', 'list_memory', 'list_canvases', 'get_canvas', 'list_knowledge_documents', 'telegram_connect_link', 'list_mcp_servers', 'list_custom_tools'];
 const MUTATING = ['remember_fact', 'forget_fact', 'add_knowledge_url', 'add_knowledge_note', 'update_canvas', 'patch_canvas', 'revoke_share_link', 'notify_user', 'set_chat_instructions', 'send_email_as_digby'];
-const CONSEQUENTIAL = ['create_share_link'];
+const CONSEQUENTIAL = ['create_share_link', 'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings'];
 const ALL = [...READ, ...MUTATING, ...CONSEQUENTIAL];
 
 function makeCtx(overrides: Partial<ToolContext> = {}) {

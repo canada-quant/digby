@@ -104,6 +104,9 @@ import { normalizeRemoteAccess, remoteAccessReadyFor, remoteAccessVerdict } from
 // reports `stale` here too — the /agents payload reads the same fold, because
 // two lane-facing surfaces disagreeing about readiness is the bug class.
 import { withBrokeredSessionWindow } from '../imessage/brokered-session.store';
+import { MCP_CONFIG_TOOL_NAMES, MCP_CONFIG_TOOL_SCHEMA, stageMcpConfigCard, executeMcpConfigTool } from './mcp-config-tools';
+import { CUSTOM_TOOL_MGMT_NAMES, CUSTOM_TOOL_MGMT_SCHEMA, stageCustomToolCard, executeCustomToolMgmt } from './custom-tool-tools';
+import { ACCOUNT_SETTINGS_TOOL_NAMES, ACCOUNT_SETTINGS_TOOL_SCHEMA, stageAccountSettingsCard, executeAccountSettingsTool } from './account-settings-tools';
 
 // ── Names ─────────────────────────────────────────────────────────────────────
 
@@ -123,6 +126,10 @@ const ACCOUNT_TOOL_NAMES = [
   'send_email_as_digby',
   // mutating + consequential
   'create_share_link',
+  // autonomous MCP configuration, non-MCP custom tools, and account settings management
+  ...MCP_CONFIG_TOOL_NAMES,
+  ...CUSTOM_TOOL_MGMT_NAMES,
+  ...ACCOUNT_SETTINGS_TOOL_NAMES,
 ] as const;
 
 const ACCOUNT_TOOL_SET = new Set<string>(ACCOUNT_TOOL_NAMES);
@@ -418,6 +425,9 @@ export const ACCOUNT_TOOL_SCHEMA = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  ...MCP_CONFIG_TOOL_SCHEMA,
+  ...CUSTOM_TOOL_MGMT_SCHEMA,
+  ...ACCOUNT_SETTINGS_TOOL_SCHEMA,
 ];
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -600,6 +610,12 @@ export async function stageAccountTool(ctx: ToolContext, name: string, args: any
         const label = title ? `"${title.replace(/\s+/g, ' ').slice(0, 80)}" (${chatId})` : chatId;
         return { ok: true, args: staged, summary: `Create a PUBLIC read-only share link for chat ${label} (expires ${shareExpiryLabel(expiresInDays)}). Anyone with the URL can read the whole transcript.` };
       }
+      case 'manage_mcp_server':
+        return stageMcpConfigCard(ctx, args);
+      case 'manage_custom_tool':
+        return stageCustomToolCard(ctx, args);
+      case 'manage_account_settings':
+        return stageAccountSettingsCard(ctx, args);
       default:
         return { ok: true, args, summary: baseSummary };
     }
@@ -1536,6 +1552,14 @@ async function dispatch(ctx: ToolContext, name: string, args: any): Promise<stri
       });
     }
 
+    case 'list_mcp_servers':
+    case 'manage_mcp_server':
+      return executeMcpConfigTool(ctx, name, args);
+    case 'list_custom_tools':
+    case 'manage_custom_tool':
+      return executeCustomToolMgmt(ctx, name, args);
+    case 'manage_account_settings':
+      return executeAccountSettingsTool(ctx, args);
     default:
       return `Unknown account tool: ${name}`;
   }

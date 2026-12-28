@@ -120,6 +120,8 @@ export function assistantGroupForTool(name: string | null | undefined): Assistan
     case 'skills':
     case 'plugins':
       return g;
+    case 'custom_tools':
+      return 'connector_mcp';
     case 'core':
     default:
       // The core keeps the fleet-coordination platform tools (chats, schedules,

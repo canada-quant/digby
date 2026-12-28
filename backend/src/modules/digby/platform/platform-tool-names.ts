@@ -114,6 +114,8 @@ export const PLATFORM_READ_TOOLS = [
   // Memory & Context Upgrade Phases 2 & 3 (platform/memory-tools.ts): episodic recall,
   // procedural learnings list, bi-temporal knowledge graph query, and document outline TOC.
   'recall_past_chats', 'list_learnings', 'query_knowledge_graph', 'get_document_outline',
+  // Autonomous MCP configuration & non-MCP custom tool reads
+  'list_mcp_servers', 'list_custom_tools',
 ] as const;
 
 /** Mutating platform tools — join MUTATING_TOOLS for auto/plan/ask gating. */
@@ -289,6 +291,8 @@ export const PLATFORM_MUTATING_TOOLS = [
   // ticket 37a875ee); NOT consequential (the owner's paste is the authorization
   // — a card would be one more "STOP ASKING ME").
   'store_secret',
+  // Autonomous MCP configuration, non-MCP custom tools, and account settings management
+  'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings',
   // destructive ↓ (also ask-only)
   'delete_chat', 'delete_project',
 ] as const;

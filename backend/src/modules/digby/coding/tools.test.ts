@@ -334,6 +334,8 @@ describe('MUTATING_TOOLS', () => {
         // in-app connect page, mints nothing) — not mutating.
         // (create_feed was retired with the feeds subsystem, 43c24152.)
         'create_share_link',
+        // autonomous MCP configuration, non-MCP custom tools, and account settings management
+        'manage_mcp_server', 'manage_custom_tool', 'manage_account_settings',
         // watched resources + training artifacts (remediation P7 S1b —
         // platform/resource-tools.ts): owner-scoped records, NOT consequential;
         // the machine evidence discipline lives in the executor.

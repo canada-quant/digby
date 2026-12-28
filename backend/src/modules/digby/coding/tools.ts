@@ -262,6 +262,21 @@ export interface ToolContext {
       },
     ): Promise<string>;
   };
+  /** User-defined non-MCP custom tools (`ctool_<slug>`): HTTP API, Python, and JavaScript tools. */
+  userCustomTools?: {
+    names: ReadonlySet<string>;
+    isReadOnly?(name: string): boolean | undefined;
+    execute(
+      name: string,
+      args: unknown,
+      ctx: {
+        userTurnAt?: Date;
+        machineTriggered?: boolean;
+        sessionId?: string;
+        runId?: string | null;
+      },
+    ): Promise<string>;
+  };
   /**
    * SKILL.md skills (ENG-6): the run's load_skill / read_skill_file executor
    * (skills/run-skills.ts loadRunSkills). Set on the orchestrator / chat lead of
