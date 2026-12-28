@@ -42,7 +42,9 @@ import logger from '../../../utils/logger';
 import { callMcpTool, mcpBrowserGatewayTarget } from '../mcp-search';
 import { directScreenshotPng } from '../brightdata-direct';
 import { mcpSessions, browserMcpSessionKey } from '../mcp-session';
+import { PROXY_DISPLAY_NAME } from '../proxy-brand';
 import { BrowserAction, BrowserDriver, BrowserInteractionCapability, BrowserObservation, LiveViewFrame } from './types';
+import { reduceErrorText } from './report-guard';
 import { webSearchStatus, webSearchProblemSuffix } from '../platform/instance-setup';
 
 const MAX_CONTENT_CHARS = 8000;   // cap page text fed back to the model per step
@@ -114,7 +116,7 @@ type InteractionCause = Exclude<BrowserInteractionCapability, 'cdp'>;
 function readOnlyMsg(action: string, cause: InteractionCause): string {
   const causeSentence =
     cause === 'zone-blocked'
-      ? "the BrightData Scraping Browser zone is blocking this server's egress IP (407 ip_forbidden) — it must be added to the zone's IP allowlist before clicks/typing work"
+      ? "the " + PROXY_DISPLAY_NAME + " zone is blocking this server's egress IP (407 ip_forbidden) — it must be added to the zone's IP allowlist before clicks/typing work"
       : cause === 'disabled-by-config'
         ? 'interactive cloud browsing is disabled on this server (CLOUD_BROWSER_CDP off — the MCP gateway cannot hold a live browser session between calls)'
         : 'no live interactive browser session could be established (transient gateway/upstream error)';
@@ -154,7 +156,7 @@ export class CloudBrowserDriver implements BrowserDriver {
    * because there is no live CDP session. This is config-independent: it fires
    * both on a mid-session BrightData zone-block (CDP dropped to scrape) AND in
    * the default prod config where CLOUD_BROWSER_CDP is unset and every cloud
-   * session is read-only from the start (PR #293 review: a mode==='scrape'
+   * session is read-only from the start (main product line review: a mode==='scrape'
    * check is inert in that config, and a read-only NAVIGATE alone must not
    * reroute — pure-read tasks work fine on scrape). The glm-loop watches this
    * to fall back to the user's paired Mac browser (feedback b346ce80).
@@ -211,6 +213,26 @@ export class CloudBrowserDriver implements BrowserDriver {
           return await this.click(action.ref || action.selector || '', action.element);
         case 'type':
           return await this.type(action.ref || action.selector || '', action.text || '', action.element, action.submit);
+        case 'select_option':
+          if (this.mode !== 'cdp') {
+            this.interactiveRefused = true;
+            return this.fail('select_option', readOnlyMsg('select_option', this.refusalCause()));
+          }
+          return await this.click(action.ref || action.selector || '', action.label || action.value || action.element);
+        case 'press_key':
+          if (this.mode !== 'cdp') {
+            this.interactiveRefused = true;
+            return this.fail('press_key', readOnlyMsg('press_key', this.refusalCause()));
+          }
+          return this.fail('press_key', 'press_key is not supported on the cloud driver — use click/type or switch to Digby In-App/Hosted browser.');
+        case 'wait': {
+          const secs = Math.max(0.5, Math.min(10, Number(action.seconds) || 2));
+          await new Promise((r) => setTimeout(r, Math.round(secs * 1000)));
+          if (!this.currentUrl) {
+            return { ok: true, driver: 'cloud', action: 'wait', content: `Waited ${secs}s.` };
+          }
+          return await this.getContent('snapshot');
+        }
         case 'scroll':
           return await this.scroll(action.direction || 'down', action.amount);
         case 'screenshot':
@@ -276,7 +298,7 @@ export class CloudBrowserDriver implements BrowserDriver {
       // tier — on an instance with no search backend nothing can be loaded.
       return this.fail('navigate', webSearchStatus().configured
         ? `Could not load ${url} (the page may be slow, blocked, or down — try another URL).`
-        : `Could not load ${url}: web page fetching is not configured on this Digby instance (no BrightData token or MCP gateway), so the cloud reader cannot run here.${webSearchProblemSuffix()} An admin enables web search under Account → Admin → Setup; a paired Mac or the hosted browser service are the other destinations.`);
+        : `Could not load ${url}: web page fetching is not configured on this Digby instance (no ${PROXY_DISPLAY_NAME} token or MCP gateway), so the cloud reader cannot run here.${webSearchProblemSuffix()} An admin enables web search under Account → Admin → Setup; a paired Mac or the hosted browser service are the other destinations.`);
     }
     this.lastContent = md;
     const { content, truncated } = clip(md);
@@ -458,7 +480,7 @@ export class CloudBrowserDriver implements BrowserDriver {
       this.liveViewUrl = url;
       return { screenshotBase64: png, mime: 'image/png', url };
     } catch (e: any) {
-      logger.info(`CloudBrowserDriver: live-view render skipped for ${url.slice(0, 60)}: ${e?.message || e}`);
+      logger.info(`CloudBrowserDriver: live-view render skipped for ${reduceErrorText(url).slice(0, 60)}: ${reduceErrorText(e?.message || e)}`);
       return null;
     }
   }
@@ -477,7 +499,7 @@ export class CloudBrowserDriver implements BrowserDriver {
       // survived until the 30-min idle reaper.
       await mcpSessions.release(this.mcpSessionKey, mcpBrowserGatewayTarget());
     } catch (e: any) {
-      logger.info(`CloudBrowserDriver: session release skipped: ${e?.message || e}`);
+      logger.info(`CloudBrowserDriver: session release skipped: ${reduceErrorText(e?.message || e)}`);
     }
     this.refDescriptions.clear();
   }

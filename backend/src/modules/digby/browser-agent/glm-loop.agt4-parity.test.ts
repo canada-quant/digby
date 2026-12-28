@@ -118,7 +118,7 @@ describe('parity — hosted driver, no login wall, no takeover', () => {
     });
     expect(stripped).toEqual(expectedEvents('hosted'));
     expect(inputs[2].messages.filter((m: any) => m.role === 'tool')).toEqual(expectedToolResults);
-    expect(inputs[0].tools.map((t: any) => t.function.name)).toEqual([...BROWSER_TOOL_SCHEMA.map((t) => t.function.name), 'request_credentials']);
+    expect(inputs[0].tools.map((t: any) => t.function.name)).toEqual([...BROWSER_TOOL_SCHEMA.map((t) => t.function.name), 'request_credentials', 'request_takeover']);
     // One run record written, the takeover key polled once per turn, everything removed at the end.
     expect(storeOps.filter((o) => o.startsWith('set:'))).toEqual([`set:bagent:run:${runId}`]);
     expect(storeOps.filter((o) => o.startsWith('get:')).every((o) => o === `get:bagent:takeover:${runId}`)).toBe(true);

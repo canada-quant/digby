@@ -150,6 +150,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             let deployBtn = (body["enableDeployButton"] as? Bool) ?? true
             let autoUpd = (body["enableAutoUpdate"] as? Bool) ?? true
             let stt = (body["enableLocalSTT"] as? Bool) ?? false
+            let browser = (body["enableLocalBrowser"] as? Bool) ?? false
             let refreshCompose = (body["refreshCompose"] as? Bool) ?? true
 
             let opts = SelfHostManager.InstallOptions(
@@ -160,6 +161,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
                 enableDeployButton: deployBtn,
                 enableAutoUpdate: autoUpd,
                 enableLocalSTT: stt,
+                enableLocalBrowser: browser,
                 refreshCompose: refreshCompose
             )
             SelfHostManager.shared.installOrUpdate(
@@ -531,6 +533,10 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             <input type="checkbox" id="chkSTT" />
             <span id="sttLabel">Include optional local CPU Speech-to-Text (~3–4 GB Docker RAM).</span>
           </label>
+          <label class="check" id="browserRow">
+            <input type="checkbox" id="chkBrowser" />
+            <span id="browserLabel"><strong>Include local container browser</strong> — runs a self-hosted Chromium container (<code>--profile browser</code>) for background/headless browser tasks when the Mac sidebar browser is closed.</span>
+          </label>
         </div>
 
         <div class="actions">
@@ -571,6 +577,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
         const $ = (id) => document.getElementById(id);
         let latestStatus = null;
         let pendingFocusAdminRecovery = false;
+        let optionalChecksHydrated = false;
 
         function showToast(message, kind) {
           const t = $('toast');
@@ -629,6 +636,11 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             btns.appendChild(b1); btns.appendChild(b2);
           }
 
+          if (!optionalChecksHydrated) {
+            optionalChecksHydrated = true;
+            if (s.sttEnabled) $('chkSTT').checked = true;
+            if (s.browserEnabled) $('chkBrowser').checked = true;
+          }
           if (s.dockerMemoryGB > 0 && s.dockerMemoryGB < 4) {
             $('chkSTT').checked = false;
             $('chkSTT').disabled = true;
@@ -749,6 +761,7 @@ final class SelfHostSetupWindowController: NSObject, WKNavigationDelegate, WKScr
             enableDeployButton: $('chkDeployBtn').checked,
             enableAutoUpdate: $('chkAutoUpdate').checked,
             enableLocalSTT: $('chkSTT').checked,
+            enableLocalBrowser: $('chkBrowser').checked,
             refreshCompose: true,
           });
         };
