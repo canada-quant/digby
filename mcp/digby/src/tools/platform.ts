@@ -2,7 +2,7 @@
  * digby-mcp — platform API layer.
  *
  * Thin REST wrappers over the Digby platform API
- * (`${DIGBY_API_URL}/api/crossmodel/platform`, see docs/DIGBY_PLATFORM_API.md).
+ * (`${DIGBY_API_URL}/api/digby/platform`, see docs/DIGBY_PLATFORM_API.md).
  *
  * AUTH: per-user pass-through. Every function takes the caller's `authorization`
  * value ("Bearer <dgt_…>", or a session JWT — accepted upstream, but a scoped
@@ -16,7 +16,7 @@
 
 import axios, { AxiosInstance } from 'axios';
 
-const BASE_URL = `${process.env.DIGBY_API_URL || 'http://localhost:4000'}/api/crossmodel/platform`;
+export const BASE_URL = `${process.env.DIGBY_API_URL || 'http://localhost:4000'}/api/digby/platform`;
 
 function client(authorization: string): AxiosInstance {
   return axios.create({
@@ -206,13 +206,11 @@ export async function cancelSchedule(auth: string, scheduleId: string): Promise<
   });
 }
 
-// ── Self-operation (lane F2, 2026-11-22) ──────────────────────────────────────
-// One generic pass-through for the routes added with the account / notes /
-// chat-transfer scopes and for the REST routes that already existed without an
-// MCP twin (transcripts, receipts, schedule edits, goals, todos, hooks,
-// autonomy reads). Same contract as every function above: the caller's
-// credential is forwarded verbatim, ids are path-encoded, undefined query /
-// body fields are dropped, failures surface through errMessage().
+// ── Generic platform pass-through ─────────────────────────────────────────────
+// Shared pass-through used by chat-capabilities.ts (and future platform tool
+// modules). Same contract as every function above: the caller's credential is
+// forwarded verbatim, ids are path-encoded, undefined query / body fields are
+// dropped, and failures surface through errMessage().
 
 type Method = 'get' | 'post' | 'patch' | 'delete';
 

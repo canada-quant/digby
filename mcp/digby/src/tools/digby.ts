@@ -4,12 +4,10 @@
  * The first 17 tools mirror the P1 internal platform tool set
  * (backend/src/modules/digby/platform/platform-tools.ts) 1:1 onto the
  * platform REST endpoints (docs/DIGBY_PLATFORM_API.md). Input schemas mirror
- * the REST bodies (platform.validation.ts). The self-operation tools (lane F2,
- * 2026-11-22 — account, notes, chat transfer, goals / todos / hooks reads and
- * writes, transcripts, receipts, schedule edits) are registered from
- * self-operation.ts with the same pass-through contract, and the chat
- * capability tools (lane F3 — templates, who can reach a chat, inbox watching,
- * team sharing, background) from chat-capabilities.ts.
+ * the REST bodies (platform.validation.ts). The 4 chat-capability tools
+ * (templates, who can reach a chat, inbox watching, team sharing, background)
+ * are registered from chat-capabilities.ts with the same pass-through contract,
+ * for 21 tools total.
  *
  * The caller's token (`authorization`, "Bearer <dgt_…>") is captured at
  * connection time and forwarded verbatim on every call — the server is a dumb

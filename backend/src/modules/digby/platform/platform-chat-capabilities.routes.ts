@@ -94,7 +94,7 @@ router.get('/chats/:id/capabilities', rejectChild, requireScope('chats:read'), v
   res.json(await getChatCapabilities(viewerOf(req), req.params.id as string));
 }));
 
-// POST /chats/:id/capabilities — Change one setting of this chat ({ kind, … }); letting other people in needs the owner's own session (owner-only)
+// POST /chats/:id/capabilities — Change one setting of this chat ({ kind, … }); external kinds return 403 owner_session_required for agent tokens (owner JWT only)
 router.post('/chats/:id/capabilities', rejectChild, requireScope('chats:write'), validate(platformSetChatCapabilitySchema), handle(async (req, res) => {
   const direction = chatCapabilityDirection(req.body?.kind);
   if (direction === 'external' && viaAgentToken(req)) {

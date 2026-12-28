@@ -375,6 +375,101 @@ describe('Wave B95 — Throttled checkpointed batch re-embedder across all 4 vec
     expect(env.execLog).toHaveLength(0);
   });
 
+  it('pauses on transient 5xx/timeout embed errors without advancing lastId and resumes cleanly on recovery', async () => {
+    const env = makeFakeEnv({
+      digby_memory: [
+        { id: 'dm-1', content: 'row 1', embedding: '[9,9,9,9]' },
+        { id: 'dm-2', content: 'row 2', embedding: '[9,9,9,9]' },
+      ],
+      project_chunks: [],
+      user_memory_facts: [],
+      work_sync_chunks: [],
+    });
+
+    let failUpstream = true;
+    const embedder: VectorBatchEmbedder = async (_spec, texts) => {
+      if (texts[0] === 'digby vector store re-embed preflight') return [makeVec(1, 4)];
+      if (failUpstream) {
+        const err: any = new Error('HTTP 503: Service Unavailable');
+        err.response = { status: 503 };
+        throw err;
+      }
+      return texts.map(() => makeVec(7, 4));
+    };
+
+    const paused = await runVectorStoreReembedPass({
+      targetSpec: 'sovereign:bge-m3',
+      tables: ['digby_memory'],
+      mode: 'rotate',
+      batchSize: 2,
+      throttleMs: 0,
+      expectedDims: 4,
+      db: env.db,
+      checkpointStore: env.checkpointStore,
+      embedder,
+    });
+
+    expect(paused.completed).toBe(false);
+    expect(paused.pausedReason).toBe('transient_error');
+    expect(paused.checkpoint.tables.digby_memory.done).toBe(false);
+    expect(paused.checkpoint.tables.digby_memory.lastId).toBeNull();
+    expect(env.tables.digby_memory[0].embedding).toBe('[9,9,9,9]');
+
+    failUpstream = false;
+    const resumed = await runVectorStoreReembedPass({
+      targetSpec: 'sovereign:bge-m3',
+      tables: ['digby_memory'],
+      mode: 'rotate',
+      batchSize: 2,
+      throttleMs: 0,
+      expectedDims: 4,
+      db: env.db,
+      checkpointStore: env.checkpointStore,
+      embedder,
+    });
+
+    expect(resumed.completed).toBe(true);
+    expect(resumed.pausedReason).toBe('none');
+    expect(resumed.passUpdated).toBe(2);
+    expect(env.tables.digby_memory[0].embedding).toBe('[0.7,0.8,0.9,1]');
+    expect(env.tables.digby_memory[1].embedding).toBe('[0.7,0.8,0.9,1]');
+  });
+
+  it('marks pass scan_failed (never completed) when a table keyset query throws', async () => {
+    const env = makeFakeEnv({
+      digby_memory: [{ id: 'dm-1', content: 'row 1', embedding: null }],
+      project_chunks: [],
+      user_memory_facts: [],
+      work_sync_chunks: [],
+    });
+
+    const failingDb: VectorReembedDb = {
+      $queryRawUnsafe: async <T = any>(sql: string, ...params: any[]): Promise<T> => {
+        if (/SELECT\s+count\(\*\)/i.test(sql)) {
+          return env.db.$queryRawUnsafe<T>(sql, ...params);
+        }
+        throw new Error('canceling statement due to statement timeout');
+      },
+      $executeRawUnsafe: env.db.$executeRawUnsafe,
+    };
+
+    const res = await runVectorStoreReembedPass({
+      targetSpec: 'sovereign:bge-m3',
+      tables: ['digby_memory'],
+      batchSize: 2,
+      throttleMs: 0,
+      expectedDims: 4,
+      db: failingDb,
+      checkpointStore: env.checkpointStore,
+      embedder: async (_spec, texts) => texts.map(() => makeVec(1, 4)),
+    });
+
+    expect(res.completed).toBe(false);
+    expect(res.pausedReason).toBe('scan_failed');
+    expect(res.checkpoint.tables.digby_memory.done).toBe(false);
+    expect(res.checkpoint.tables.digby_memory.lastId).toBeNull();
+  });
+
   it('dryRun makes zero embed calls and zero SQL writes, and preflight aborts on wrong vector dimensions', async () => {
     const env = makeFakeEnv({
       digby_memory: [{ id: 'dm-1', content: 'hello', embedding: null }],

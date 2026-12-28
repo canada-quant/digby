@@ -5354,7 +5354,7 @@
         ]
       },
       "post": {
-        "summary": "Change one setting of this chat ({ kind, … }); letting other people in needs the owner's own session (owner-only)",
+        "summary": "Change one setting of this chat ({ kind, … }); external kinds return 403 owner_session_required for agent tokens (owner JWT only)",
         "tags": [
           "platform"
         ],

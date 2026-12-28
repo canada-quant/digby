@@ -1,6 +1,6 @@
 /**
  * digby-mcp — shared tool-result helpers and id shapes (used by digby.ts and
- * self-operation.ts). No transport, no credential, no permission logic here.
+ * chat-capabilities.ts). No transport, no credential, no permission logic here.
  */
 
 import { z } from 'zod';
@@ -13,10 +13,6 @@ export const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const uuid = (label: string) =>
   z.string().regex(UUID_SHAPE, `Invalid ${label} ID`);
-
-/** A uuid OR a unique ≥8-character hex prefix (schedules / todos — the SAME rule as platform.validation idOrPrefixParam). */
-export const uuidOrPrefix = (label: string) =>
-  z.string().refine((v) => UUID_SHAPE.test(v) || /^[0-9a-f]{8,}$/i.test(v), `Invalid ${label} ID (a uuid or a unique ≥8-character hex prefix)`);
 
 export type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 

@@ -73,14 +73,14 @@ beforeAll(async () => {
   platform.use(routes);
   const app = express();
   app.use(express.json());
-  app.use('/api/crossmodel/platform', platform);
+  app.use('/api/digby/platform', platform);
   app.use((err: any, _req: any, res: any, _next: any) => {
     if (err?.name === 'ZodError') { res.status(400).json({ error: 'Validation error' }); return; }
     res.status(500).json({ error: 'unhandled' });
   });
   server = app.listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.on('listening', () => r()));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel/platform`;
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/digby/platform`;
 });
 afterAll(async () => { await new Promise((r) => server.close(r)); });
 beforeEach(() => {
@@ -152,6 +152,14 @@ describe('changes', () => {
     const jwt = await change('jwt-owner', bodies['reach.connect']);
     expect(jwt.status).toBe(200);
     expect(lastAudit()).toMatchObject({ metadata: { kind: 'reach.connect', direction: 'external', provider: 'slack', via: 'jwt' } });
+    const jwtMeeting = await change('jwt-owner', bodies['meeting.join']);
+    expect(jwtMeeting.status).toBe(200);
+    expect(svc.setChatCapability).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'u1', isChild: false }),
+      CHAT,
+      expect.objectContaining({ kind: 'meeting.join', url: 'https://meet.google.com/abc-defg-hij' }),
+    );
+    expect(lastAudit()).toMatchObject({ metadata: { kind: 'meeting.join', direction: 'external', via: 'jwt' } });
   });
 
   it('the ONE change schema: an unknown kind or a bad id is a 400 before any service call', async () => {

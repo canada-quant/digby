@@ -219,7 +219,16 @@ export interface VectorReembedPassResult {
   mode: VectorReembedMode;
   dryRun: boolean;
   completed: boolean;
-  pausedReason: 'none' | 'max_rows' | 'deadline' | 'rate_limited' | 'stopped' | 'preflight_failed' | 'unconfigured';
+  pausedReason:
+    | 'none'
+    | 'max_rows'
+    | 'deadline'
+    | 'rate_limited'
+    | 'transient_error'
+    | 'scan_failed'
+    | 'stopped'
+    | 'preflight_failed'
+    | 'unconfigured';
   preflightOk: boolean;
   preflightError?: string;
   counts: VectorStoreCount[];
@@ -325,6 +334,32 @@ export function validateVector(vec: unknown, expectedDims = VECTOR_REEMBED_DIMS)
 function isDeterministicBatchInputError(err: any): boolean {
   const status = err?.response?.status ?? err?.status;
   return status === 400 || status === 413 || status === 422;
+}
+
+/** Transient upstream / transport failures where retrying later is safe and rows must NOT be skipped. */
+function isTransientEmbedError(err: any): boolean {
+  if (isDeterministicBatchInputError(err)) return false;
+  const status = err?.response?.status ?? err?.status;
+  if (typeof status === 'number') {
+    return status === 408 || status === 429 || status >= 500;
+  }
+  const code = String(err?.code ?? '').toUpperCase();
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ENOTFOUND' ||
+    code === 'EPIPE' ||
+    code === 'ECONNABORTED' ||
+    code.startsWith('UND_ERR_')
+  ) {
+    return true;
+  }
+  const msg = String(err?.message ?? err ?? '');
+  return /\b(timeout|timed out|network|socket hang up|fetch failed|econnreset|econnrefused|5\d\d|bad gateway|service unavailable|gateway timeout)\b/i.test(
+    msg,
+  );
 }
 
 /** Query live total & NULL embedding counts across the selected vector stores. */
@@ -596,8 +631,8 @@ export async function runVectorStoreReembedPass(
       try {
         rows = await fetchNextBatch(db, spec, mode, tableCp.lastId, limit);
       } catch (err: any) {
-        logger.warn(`${VECTOR_REEMBED_SOURCE}: table "${tableName}" scan skipped: ${String(err?.message ?? err).slice(0, 200)}`);
-        tableCp.done = true;
+        logger.warn(`${VECTOR_REEMBED_SOURCE}: table "${tableName}" scan failed: ${String(err?.message ?? err).slice(0, 200)}`);
+        pausedReason = 'scan_failed';
         tableCp.updatedAt = isoNow();
         await persistCheckpoint();
         break;
@@ -629,6 +664,7 @@ export async function runVectorStoreReembedPass(
       let batchUpdated = 0;
       let batchFailed = 0;
       let rateLimited = false;
+      let transientError = false;
 
       if (validRows.length > 0) {
         const embRes = await embedWithRateLimitRetry(validRows.map((r) => r.text));
@@ -658,6 +694,9 @@ export async function runVectorStoreReembedPass(
             } else if (!single.ok && single.rateLimited) {
               rateLimited = true;
               break;
+            } else if (!single.ok && isTransientEmbedError(single.error)) {
+              transientError = true;
+              break;
             } else {
               batchFailed += 1;
             }
@@ -666,6 +705,11 @@ export async function runVectorStoreReembedPass(
             await writeVectorBatch(db, spec, mode, rescued);
             batchUpdated += rescued.length;
           }
+        } else if (isTransientEmbedError(embRes.error)) {
+          transientError = true;
+          logger.warn(
+            `${VECTOR_REEMBED_SOURCE}: transient embed failure on ${tableName} (${validRows.length} row(s)) — pausing without advancing cursor: ${String(embRes.error?.message ?? embRes.error).slice(0, 200)}`,
+          );
         } else {
           batchFailed += validRows.length;
           logger.warn(
@@ -677,6 +721,13 @@ export async function runVectorStoreReembedPass(
       if (rateLimited) {
         // Do NOT advance lastId past an unembedded rate-limited batch so the next pass retries it
         pausedReason = 'rate_limited';
+        await persistCheckpoint();
+        break;
+      }
+
+      if (transientError) {
+        // Do NOT advance lastId past an unembedded transient failure (5xx/timeout/network) so the next pass retries it
+        pausedReason = 'transient_error';
         await persistCheckpoint();
         break;
       }

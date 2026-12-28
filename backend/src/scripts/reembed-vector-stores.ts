@@ -206,7 +206,12 @@ export async function runReembedCli(
       if (res.preflightError) log(`  preflight error: ${res.preflightError}`);
     }
 
-    if (res.pausedReason === 'preflight_failed' || res.pausedReason === 'unconfigured') return 1;
+    if (
+      res.pausedReason === 'preflight_failed' ||
+      res.pausedReason === 'unconfigured' ||
+      res.pausedReason === 'scan_failed' ||
+      res.pausedReason === 'transient_error'
+    ) return 1;
     if (res.pausedReason === 'rate_limited') return 2;
     return 0;
   } finally {
