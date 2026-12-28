@@ -50,6 +50,7 @@ import axios from 'axios';
 import logger from '../../utils/logger';
 import { assertSovereignUrlAllowed, externalProviderEnvKey, sovereignStrictMode } from './platform/sovereign-strict';
 import { isSelfHostedModelHost } from '../../config/model-profile';
+import { providerAuthHeaders } from './coding/provider-key-pool';
 
 const DASHSCOPE_MULTIMODAL_URL = 'https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
 /** OpenAI-compatible chat route — qwen3-asr-flash takes `input_audio` parts here (verified live 2026-09-22). */
@@ -211,7 +212,7 @@ async function postTranscription(
   form.append('response_format', 'text');
 
   const response = await axios.post(url, form, {
-    headers: { 'Authorization': `Bearer ${opts.apiKey}`, ...form.getHeaders() },
+    headers: providerAuthHeaders(opts.apiKey, url, form.getHeaders()),
     timeout: opts.timeoutMs,
     // Long-form transcripts (hour-scale videos) and their audio uploads must
     // not trip axios' default body limits.
@@ -246,7 +247,7 @@ async function transcribeWithDashScope(audioBuffer: Buffer, filename: string, mi
     stream: false,
     asr_options: { enable_itn: false },
   }, {
-    headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    headers: providerAuthHeaders(apiKey, DASHSCOPE_COMPAT_CHAT_URL, { 'Content-Type': 'application/json' }),
     timeout: 120_000,
     maxBodyLength: 20 * 1024 * 1024,
   });
@@ -409,7 +410,7 @@ async function legDiarization(url: string, apiKey: string): Promise<{ diarizatio
   let maxSpeakers: number | null = null;
   try {
     const res = await axios.get(capsUrl, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      headers: providerAuthHeaders(apiKey, capsUrl),
       timeout: CAPABILITY_TIMEOUT_MS,
     });
     const d = res?.data?.diarization;
@@ -470,7 +471,7 @@ async function postDiarizedTranscription(
   if (hints.minSpeakers) form.append('min_speakers', String(hints.minSpeakers));
   if (hints.maxSpeakers) form.append('max_speakers', String(hints.maxSpeakers));
   const response = await axios.post(leg.url, form, {
-    headers: { 'Authorization': `Bearer ${leg.apiKey}`, ...form.getHeaders() },
+    headers: providerAuthHeaders(leg.apiKey, leg.url, form.getHeaders()),
     timeout: ASR_LEG_TIMEOUT_MS,
     maxContentLength: 100 * 1024 * 1024,
     maxBodyLength: 200 * 1024 * 1024,
@@ -782,7 +783,7 @@ async function synthesizeChunkWithDashScope(text: string, voice: string, apiKey:
     model: DASHSCOPE_TTS_MODEL,
     input: { text, voice, language_type: 'Auto' }, // Auto = detect; also Chinese/English/German/…
   }, {
-    headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    headers: providerAuthHeaders(apiKey, DASHSCOPE_MULTIMODAL_URL, { 'Content-Type': 'application/json' }),
     timeout: 60_000,
   });
   const audioUrl: string | undefined = response.data?.output?.audio?.url;
@@ -842,7 +843,7 @@ export async function synthesizeSpeechProgressively(
         voice: (voice || '').trim() || 'alloy',
         response_format: opts.format === 'wav' ? 'wav' : 'mp3',
       }, {
-        headers: { ...(override.apiKey ? { 'Authorization': `Bearer ${override.apiKey}` } : {}), 'Content-Type': 'application/json' },
+        headers: providerAuthHeaders(override.apiKey, override.url, { 'Content-Type': 'application/json' }),
         responseType: 'arraybuffer',
         timeout: 60_000,
       });

@@ -146,6 +146,41 @@ export function chatPythonCreateArgs(chatId: string, image: string = chatPythonI
   ];
 }
 
+/** Libraries the sandbox image must provide for the capability probe to pass. */
+export const CHAT_PYTHON_REQUIRED_MODULES: ReadonlyArray<string> = [
+  'numpy', 'pandas', 'matplotlib', 'scipy', 'PIL', 'openpyxl',
+];
+
+/** Docker args for a one-shot capability probe of the Python sandbox image. */
+export function chatPythonProbeArgs(image: string = chatPythonImage()): string[] {
+  const L = CHAT_PYTHON_LIMITS;
+  const hardening: string[] = [];
+  for (let i = 0; i < HARDENED_CREATE_ARGS.length; i++) {
+    if (HARDENED_CREATE_ARGS[i] === '--pids-limit') { i++; continue; }
+    hardening.push(HARDENED_CREATE_ARGS[i]);
+  }
+  return [
+    'run', '--rm', '--init', '--user', '1001:1001', '--network', 'none', '--read-only',
+    '--tmpfs', `/tmp:rw,nosuid,nodev,size=${L.tmpTmpfs},mode=1777`,
+    '--memory', L.memory, '--memory-swap', L.memory, '--cpus', L.cpus, '--pids-limit', String(L.pids),
+    ...hardening,
+    ...SANDBOX_ENV.flatMap((e) => ['-e', e]),
+    image, 'python3', '-c', `import ${CHAT_PYTHON_REQUIRED_MODULES.join(', ')}; print("ok")`,
+  ];
+}
+
+/** Probe whether Docker + sandbox image + required data libraries are available. Never throws. */
+export async function probeChatPythonImage(): Promise<{ ok: true } | { ok: false; detail: string }> {
+  try {
+    if (!(await chatPythonSandboxAvailable())) return { ok: false, detail: 'docker unavailable' };
+    const r = await runDocker(chatPythonProbeArgs(), { timeoutMs: CREATE_TIMEOUT_MS, maxBytes: 64 * 1024 });
+    if (r.code === 0 && r.stdout.toString('utf8').trim().endsWith('ok')) return { ok: true };
+    return { ok: false, detail: dockerFailureReason({ stderr: r.stderr.toString('utf8'), message: r.timedOut ? 'probe timed out' : `exit ${r.code}` }) };
+  } catch (err: any) {
+    return { ok: false, detail: dockerFailureReason(err) };
+  }
+}
+
 // ── The Docker runner (the ONE seam the tests replace) ──────────────────────
 
 export interface DockerRunOptions {

@@ -29,12 +29,12 @@
  *    with an assertion. Only a prior `federated_identities` link (or a
  *    JIT-created account) can produce a session — see the service header.
  */
-import { Router } from 'express';
-import { z } from 'zod';
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import { z, ZodError, type ZodType } from 'zod';
 import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
+import { logHandled } from '../../../utils/log-level';
 import { AppError } from '../../../middleware/app-error';
-import { validate } from '../../../middleware/validate';
 import { generateAccessToken, generateRefreshToken } from '../../../utils/jwt';
 import {
   beginOidcLogin,
@@ -74,6 +74,73 @@ const startSchema = z.object({
   query: z.object({ returnTo: z.string().max(2048).optional() }).optional(),
 });
 
+const STALE_SIGNIN_LINK_MESSAGE = 'This sign-in link is no longer valid — start again';
+
+/**
+ * Expected handled 400 on the public SSO callback / ACS routes: a missing,
+ * expired, or already-claimed login state (tickets 65d5d8d8 + 7a2feb10).
+ * The 400 response IS the anti-replay defense; logging via `logHandled`
+ * (info, never persisted to `app_error_logs`) keeps stale browser clicks and
+ * unauthenticated scanner probes from firing false-positive log-signal tickets.
+ */
+export function isHandledStaleSsoLink(err: unknown): err is AppError {
+  return (
+    err instanceof AppError &&
+    err.statusCode === 400 &&
+    err.message === STALE_SIGNIN_LINK_MESSAGE
+  );
+}
+
+/**
+ * Like `validate(schema)`, except a ZodError on the unauthenticated open SSO
+ * entry points (`/orgs/:orgId/sso/{start,metadata}`) logs via `logHandled`
+ * instead of forwarding to `errorHandler`'s `logger.warn` — returning the exact
+ * same HTTP 400 `{ error: 'Validation error', details }` body without flooding
+ * `app_error_logs` on non-UUID `:orgId` scanner probes (ticket 65d5d8d8).
+ * Any non-ZodError exception still forwards to `next(err)`.
+ */
+function validateOpenSso(schema: ZodType<{ body?: unknown; query?: unknown; params?: unknown }>) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const parsed = await schema.parseAsync({
+        body: req.body,
+        query: req.query,
+        params: req.params,
+      });
+      if (parsed.body !== undefined) req.body = parsed.body;
+      if (parsed.query !== undefined) {
+        const merged = {
+          ...(req.query as Record<string, unknown>),
+          ...(parsed.query as Record<string, unknown>),
+        };
+        Object.defineProperty(req, 'query', {
+          value: merged,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      if (parsed.params !== undefined) Object.assign(req.params, parsed.params);
+      next();
+    } catch (err) {
+      if (err instanceof ZodError) {
+        logHandled('org-sso: rejected malformed open SSO request', {
+          source: 'org-sso',
+          method: req.method,
+          path: req.path,
+          statusCode: 400,
+        });
+        res.status(400).json({
+          error: 'Validation error',
+          details: err.issues,
+        });
+        return;
+      }
+      next(err);
+    }
+  };
+}
+
 /**
  * Load an ENABLED provider for an org, or throw the same 404 a stranger gets.
  *
@@ -98,7 +165,7 @@ async function loadEnabledProvider(orgId: string): Promise<ProviderConfig> {
  * navigate (and can show its own error surface when this 404s). A redirect here
  * would make a refused login look like a broken page.
  */
-orgSsoOpenRoutes.get('/orgs/:orgId/sso/start', validate(startSchema), async (req, res, next) => {
+orgSsoOpenRoutes.get('/orgs/:orgId/sso/start', validateOpenSso(startSchema), async (req, res, next) => {
   try {
     const { orgId } = req.params;
     const returnTo = safeReturnTo((req.query as { returnTo?: string }).returnTo);
@@ -236,6 +303,15 @@ orgSsoOpenRoutes.get('/orgs/sso/callback', async (req, res, next) => {
         ...auditContextFromRequest(req),
       });
     }
+    if (isHandledStaleSsoLink(err)) {
+      logHandled('org-sso: rejected stale or invalid sign-in link', {
+        source: 'org-sso',
+        protocol: 'OIDC',
+        statusCode: 400,
+      });
+      res.status(400).json({ error: err.message });
+      return;
+    }
     next(err);
   }
 });
@@ -312,12 +388,21 @@ orgSsoOpenRoutes.post('/orgs/sso/acs', async (req, res, next) => {
         ...auditContextFromRequest(req),
       });
     }
+    if (isHandledStaleSsoLink(err)) {
+      logHandled('org-sso: rejected stale or invalid sign-in link', {
+        source: 'org-sso',
+        protocol: 'SAML',
+        statusCode: 400,
+      });
+      res.status(400).json({ error: err.message });
+      return;
+    }
     next(err);
   }
 });
 
 /** GET /orgs/:orgId/sso/metadata — SP metadata a SAML tenant registers at its IdP. */
-orgSsoOpenRoutes.get('/orgs/:orgId/sso/metadata', validate(orgParam), async (req, res, next) => {
+orgSsoOpenRoutes.get('/orgs/:orgId/sso/metadata', validateOpenSso(orgParam), async (req, res, next) => {
   try {
     const provider = await loadEnabledProvider(req.params.orgId);
     if (provider.protocol !== 'SAML') {
