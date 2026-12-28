@@ -108,11 +108,20 @@ describe('5cbe5d94 — deterministic miners ignore compound-adjective -filed / -
     expect(mineReceiptIdiomClaims('I filed ticket 49716d39 for the first-token regression.')).toEqual([
       { kind: 'ticket', detail: expect.stringContaining('I filed ticket 49716d39'), id: '49716d39' },
     ]);
+    expect(mineReceiptIdiomClaims('I re-filed ticket 49716d39 after dedupe.')).toEqual([
+      { kind: 'ticket', detail: expect.stringContaining('I re-filed ticket 49716d39'), id: '49716d39' },
+    ]);
     expect(mineReceiptIdiomClaims('I flagged issue 49716d39 for follow-up in triage.')).toEqual([
       { kind: 'ticket', detail: expect.stringContaining('I flagged issue 49716d39'), id: '49716d39' },
     ]);
     expect(mineGateClaimCandidates('Filed a new ticket 49716d39 for the first-token regression.')).toEqual([
       { kind: 'ticket', detail: expect.stringContaining('Filed a new ticket 49716d39'), id: '49716d39' },
+    ]);
+    expect(mineGateClaimCandidates('Re-filed ticket 49716d39 after dedupe.')).toEqual([
+      { kind: 'ticket', detail: expect.stringContaining('Re-filed ticket 49716d39'), id: '49716d39' },
+    ]);
+    expect(mineGateClaimCandidates('Ticket re-filed for triage — receipt 49716d39')).toEqual([
+      { kind: 'ticket', detail: expect.stringContaining('Ticket re-filed'), id: '49716d39' },
     ]);
     expect(mineGateClaimCandidates('Flagged issue 49716d39 after spotting the timeout spike.')).toEqual([
       { kind: 'ticket', detail: expect.stringContaining('Flagged issue 49716d39'), id: '49716d39' },

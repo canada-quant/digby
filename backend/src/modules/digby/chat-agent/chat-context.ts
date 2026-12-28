@@ -1186,10 +1186,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       let projectRepoUrl: string | null = (chatRec?.project as any)?.repoUrl || null;
       if (projectId && !ownerMemoryRestricted) {
         const pid = projectId;
-        rawProjectScopePromise = resolveProjectRetrievalScope(pid, userId).then(
-          (scope): RawScopeOutcome => ({ ok: true, scope }),
-          (err): RawScopeOutcome => ({ ok: false, err }),
-        );
+        rawProjectScopePromise = Promise.resolve()
+          .then(() => resolveProjectRetrievalScope(pid, userId))
+          .then(
+            (scope): RawScopeOutcome => ({ ok: true, scope }),
+            (err): RawScopeOutcome => ({ ok: false, err }),
+          );
       }
       // Unified Session: a chat in a subfolder of a repo-backed folder inherits
       // its nearest workspace ancestor's repoUrl so [LINKED REPOSITORIES] is

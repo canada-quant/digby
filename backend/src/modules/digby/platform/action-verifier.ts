@@ -1017,7 +1017,7 @@ export function groundExtractedClaims(claims: ExtractedClaim[], source: string):
  *     receipts (≤24h) → DB artifact check — truthful restatements of prior
  *     real actions keep exonerating exactly as they do today.
  */
-const MINER_FIRST_PERSON = /\bI\s+(?:have\s+)?(?:just\s+)?(?:also\s+)?(?:sent|steered|messaged|queued|forwarded|nudged|dispatched|started|spawned|launched|scheduled|cancelled|canceled|rescheduled|paused|resumed|updated|filed|flagged)\b/i;
+const MINER_FIRST_PERSON = /\bI\s+(?:have\s+)?(?:just\s+)?(?:also\s+)?(?:sent|steered|messaged|queued|forwarded|nudged|dispatched|started|spawned|launched|scheduled|cancelled|canceled|rescheduled|paused|resumed|updated|re-?filed|filed|flagged)\b/i;
 const MINER_EXCLUSION = /\b(?:will|going to|about to|plan|planned|planning|intend|intended|intending|not executed|never executed|did not execute|didn't execute|unverified|refuted|refutation|struck|phantom|phantoms|fabricated|fabrication)\b/i;
 const MINER_RECEIPT_ID = /\breceipt\b[^0-9a-z]{0,20}[`"']?([0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}[0-9a-f]{0,12})\b/i;
 const MINER_HEX_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}[0-9a-f]{0,12}$/i;
@@ -1046,7 +1046,7 @@ const MINER_KINDS: Array<{ kind: ClaimKind; verbs: RegExp; nouns: RegExp; idAnch
     // (untracked) spot-check report, never a file_feedback claim.
     // Wave 10B (5cbe5d94): reject hyphen-prefixed compound adjectives
     // ("framework-filed", "auto-filed", "agent-filed", "system-flagged").
-    verbs: /(?<![\w-])(?:filed|flagged)\b/i,
+    verbs: /(?<![\w-])(?:re-?filed|filed|flagged)\b/i,
     nouns: /\b(?:ticket|feedback|issue)\b/i,
     idAnchor: /\b(?:ticket|feedback|issue)(?:\s+id)?\s+[`"']?([0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}[0-9a-f]{0,12})\b/i,
   },
@@ -1125,7 +1125,7 @@ const GATE_RECEIPT_VERBS: Array<{ kind: ClaimKind; verbs: RegExp }> = [
   { kind: 'message', verbs: /\b(?:sent|steered|messaged|queued|forwarded|nudged|relayed|reported|notified|escalated|report(?:ed)?-up)\b/i },
   { kind: 'dispatch', verbs: /\b(?:dispatched|spawned|launched)\b/i },
   { kind: 'schedule', verbs: /\b(?:scheduled|cancelled|canceled|rescheduled|paused|resumed|re-?armed)\b/i },
-  { kind: 'ticket', verbs: /(?<![\w-])(?:filed|flagged)\b/i },
+  { kind: 'ticket', verbs: /(?<![\w-])(?:re-?filed|filed|flagged)\b/i },
 ];
 const GATE_KINDS_NO_PERSON: Array<{ kind: ClaimKind; verbs: RegExp; nouns: RegExp; idAnchor: RegExp }> = MINER_KINDS.map((rule) =>
   rule.kind === 'dispatch' ? { ...rule, verbs: /\b(?:dispatched|spawned|launched)\b/i } : rule,

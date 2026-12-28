@@ -294,28 +294,44 @@ export async function cancelQueuedUserMessage(chatId: string, userId: string, id
           }
         }
       }
-      if (typeof prisma.crossModelMessage?.findMany === 'function') {
-        const persisted = (await prisma.crossModelMessage.findMany({
-          where: { chatId, role: 'user' },
-          select: { metadata: true },
-          take: 200,
-          orderBy: { createdAt: 'desc' },
-        })) ?? [];
-        for (const m of persisted) {
-          const atts = (m.metadata as { attachments?: unknown } | null)?.attachments;
-          if (Array.isArray(atts)) {
-            for (const a of atts) {
-              const uid = (a as { uploadId?: unknown } | null)?.uploadId;
-              if (typeof uid === 'string' && uid.length > 0) referenced.add(uid);
-            }
+      const unqueuedCandidates = cancelledUploadIds.filter((uid) => !referenced.has(uid));
+      // Fail-closed: only purge durable ChatFile bytes when we can run an exact,
+      // unwindowed, role-agnostic reference check across the full chat transcript.
+      if (unqueuedCandidates.length > 0 && typeof prisma.crossModelMessage?.count === 'function') {
+        const candidateFiles = typeof prisma.chatFile?.findMany === 'function'
+          ? ((await prisma.chatFile.findMany({
+              where: { chatId, uploadId: { in: unqueuedCandidates } },
+              select: { id: true, uploadId: true },
+            })) ?? [])
+          : [];
+        const fileIdsByUpload = new Map<string, string[]>();
+        for (const f of candidateFiles) {
+          if (typeof f.uploadId === 'string' && typeof f.id === 'string' && f.id.length > 0) {
+            const list = fileIdsByUpload.get(f.uploadId) ?? [];
+            list.push(f.id);
+            fileIdsByUpload.set(f.uploadId, list);
           }
         }
-      }
-      const orphanUploadIds = cancelledUploadIds.filter((uid) => !referenced.has(uid));
-      if (orphanUploadIds.length > 0) {
-        await prisma.chatFile.deleteMany({
-          where: { chatId, uploadId: { in: orphanUploadIds } },
-        });
+        const orphanUploadIds: string[] = [];
+        for (const uid of unqueuedCandidates) {
+          const fileIds = fileIdsByUpload.get(uid) ?? [];
+          const orClauses = [
+            { metadata: { path: ['attachments'], array_contains: [{ uploadId: uid }] } },
+            ...fileIds.map((fid) => ({ metadata: { path: ['attachments'], array_contains: [{ fileId: fid }] } })),
+          ];
+          const refCount = await prisma.crossModelMessage.count({
+            where: {
+              chatId,
+              OR: orClauses,
+            },
+          });
+          if (refCount === 0) orphanUploadIds.push(uid);
+        }
+        if (orphanUploadIds.length > 0) {
+          await prisma.chatFile.deleteMany({
+            where: { chatId, uploadId: { in: orphanUploadIds } },
+          });
+        }
       }
     } catch { /* best-effort — never fail a cancel on ChatFile cleanup */ }
   }
