@@ -531,4 +531,41 @@ describe('verifyClaimsBlock', () => {
     // forged uuid citation: conviction
     expect(verifyClaimsBlock([claim('state_update', '9c8b7a6d-1111-2222-3333-444455556666')], []).unverified).toHaveLength(1);
   });
+
+  it('shell-initiated run_command PR open/merge receipts (prAction) vouch pr and merge while plain run_command receipts stay rejected', () => {
+    const shellOpen = receipt(
+      'run_command',
+      true,
+      { prAction: 'open', prNumber: 171, repo: 'example-org/app', url: 'https://github.com/example-org/app/pull/171' },
+      '1111aaaa-1111-4111-8111-111111111111',
+    );
+    const shellMerge = receipt(
+      'run_command',
+      true,
+      { prAction: 'merge', prNumber: 161, repo: 'example-org/app', url: 'https://github.com/example-org/app/pull/161' },
+      '2222bbbb-2222-4222-8222-222222222222',
+    );
+    const plain = receipt(
+      'run_command',
+      true,
+      { commandHash: 'abcdef0123456789' },
+      '3333cccc-3333-4333-8333-333333333333',
+    );
+
+    expect(verifyClaimsBlock([claim('pr', '171')], [shellOpen]).verified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('pr', 'https://github.com/example-org/app/pull/171')], [shellOpen]).verified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('pr', '1111aaaa')], [shellOpen]).verified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('merge', '171')], [shellOpen]).unverified).toHaveLength(1);
+
+    expect(verifyClaimsBlock([claim('merge', '#161')], [shellMerge]).verified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('merge', 'https://github.com/example-org/app/pull/161')], [shellMerge]).verified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('merge', '2222bbbb')], [shellMerge]).verified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('pr', '161')], [shellMerge]).unverified).toHaveLength(1);
+
+    // Anti-forgery: a plain run_command never vouches pr or merge — not even when citing its own receipt UUID
+    expect(verifyClaimsBlock([claim('pr', '171')], [plain]).unverified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('pr', '3333cccc-3333-4333-8333-333333333333')], [plain]).unverified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('merge', '161')], [plain]).unverified).toHaveLength(1);
+    expect(verifyClaimsBlock([claim('merge', '3333cccc-3333-4333-8333-333333333333')], [plain]).unverified).toHaveLength(1);
+  });
 });
