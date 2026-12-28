@@ -543,6 +543,82 @@ function hasCodeFlag(ws: string[], argStart: number): boolean {
   return false;
 }
 
+const SEARCH_PROGS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag']);
+const GIT_GLOBAL_OPT_WITH_ARG = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env']);
+const GREP_OPT_WITH_ARG = new Set([
+  '-m', '--max-count', '-A', '--after-context', '-B', '--before-context', '-C', '--context',
+  '-d', '--directories', '-D', '--devices', '--binary-files', '--label',
+  '--exclude', '--exclude-from', '--exclude-dir', '--include',
+  '-g', '--glob', '--iglob', '-t', '--type', '-T', '--type-not', '--type-add',
+  '--color', '--colour', '-M', '--max-columns', '--max-depth', '-j', '--threads',
+  '-O', '--open-files-in-pager',
+]);
+
+/**
+ * Return the set of indices in `wsWithPh` (the segment's words with PH_RE
+ * placeholders preserved as single tokens) that are regex/literal SEARCH
+ * PATTERNS for `grep`/`egrep`/`fgrep`/`rg`/`ag`/`git grep` — never filesystem
+ * paths. Pattern-file flags (`-f`/`--file`), `git -C <dir>`, and all file/dir
+ * operands remain un-exempted so path traversal is still strictly refused.
+ */
+function searchPatternIndices(wsWithPh: string[], prog: string, argStart: number): Set<number> {
+  const out = new Set<number>();
+  let k = argStart;
+  if (prog === 'git') {
+    while (k < wsWithPh.length && wsWithPh[k].startsWith('-')) {
+      const f = wsWithPh[k];
+      k += 1;
+      if (f === '--') return out;
+      if (!f.includes('=') && GIT_GLOBAL_OPT_WITH_ARG.has(f) && k < wsWithPh.length) k += 1;
+    }
+    if (wsWithPh[k] !== 'grep') return out;
+    k += 1;
+  } else if (!SEARCH_PROGS.has(prog)) {
+    return out;
+  }
+  let hasExplicitPattern = false;
+  while (k < wsWithPh.length) {
+    const w = wsWithPh[k];
+    if (w === '--') break;
+    if (w === '-e' || w === '--regexp') {
+      hasExplicitPattern = true;
+      if (k + 1 < wsWithPh.length) {
+        out.add(k + 1);
+        k += 2;
+        continue;
+      }
+      break;
+    }
+    if (/^-e.+/.test(w) || /^--regexp=/.test(w)) {
+      hasExplicitPattern = true;
+      out.add(k);
+      k += 1;
+      continue;
+    }
+    if (w === '-f' || w === '--file') {
+      hasExplicitPattern = true;
+      k += 2;
+      continue;
+    }
+    if (/^-f.+/.test(w) || /^--file=/.test(w)) {
+      hasExplicitPattern = true;
+      k += 1;
+      continue;
+    }
+    if (w.startsWith('-')) {
+      if (!w.includes('=') && GREP_OPT_WITH_ARG.has(w) && k + 1 < wsWithPh.length) k += 2;
+      else k += 1;
+      continue;
+    }
+    if (!hasExplicitPattern) {
+      out.add(k);
+      hasExplicitPattern = true;
+    }
+    k += 1;
+  }
+  return out;
+}
+
 function pathDepth(p: string): number {
   return p.split('/').filter(Boolean).length;
 }
@@ -641,9 +717,23 @@ export function checkCommandWorkspaceScopeDataAware(command: string, scope: Work
         const joined = seg.split(CWD_TOKEN).join(cwd ?? CWD_TOKEN);
         const embedded: Array<{ kind: string; idx: number }> = [];
         joined.replace(PH_RE, (_all, k: string, n: string) => { embedded.push({ kind: k, idx: Number(n) }); return ''; });
-        const ws = wordsDataAware(joined.replace(PH_RE, ''));
+        const PH_TOK = '__WPG_PH__';
+        const wsWithPh = wordsDataAware(joined.replace(PH_RE, ` ${PH_TOK} `));
+        const ws: string[] = [];
+        const wsToPhIdx: number[] = [];
+        wsWithPh.forEach((tok, idx) => {
+          if (tok === PH_TOK) return;
+          ws.push(tok);
+          wsToPhIdx.push(idx);
+        });
         if (!ws.length && !embedded.length) continue;
         const { prog, argStart } = programOf(ws);
+        const { prog: phProg, argStart: phArgStart } = programOf(wsWithPh);
+        const rawPatternPhIdx = searchPatternIndices(wsWithPh, phProg, phArgStart);
+        const patternIdx = new Set<number>();
+        wsToPhIdx.forEach((phIdx, wsIdx) => {
+          if (rawPatternPhIdx.has(phIdx)) patternIdx.add(wsIdx);
+        });
         const args = ws.slice(argStart);
         const recursive = isRecursive(prog, args);
         const rootBase = path.posix.basename(root);
@@ -718,6 +808,10 @@ export function checkCommandWorkspaceScopeDataAware(command: string, scope: Work
 
         ws.forEach((w, i) => {
           if (excludedIdx.has(i)) return;
+          if (patternIdx.has(i)) {
+            judgeData(w, cwd, false);
+            return;
+          }
           if (i === lnTargetIdx && lnBase) {
             if (inAllowed(lnBase) && !/(^|\/)\.\.(\/|$)/.test(w)) return;
             judge(norm(path.posix.join(lnBase, w)));
