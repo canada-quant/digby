@@ -1094,9 +1094,16 @@ if (require.main === module) {
         return null;
       })
       : null;
+    // Chat code interpreter remote sandbox responder: lets web processes without
+    // Docker offload run_python sandboxes to a coding worker over Redis.
+    const pythonResponder = configuredConcurrency() > 0
+      ? import('./modules/digby/coding/chat-python-remote').then((m) => m.startChatPythonResponder()).catch(() => null)
+      : Promise.resolve(null);
 
     const shutdown = async (signal: string) => {
       await readResponder?.stop().catch(() => {}); // the NEW worker answers Files-tab reads from here on
+      await Promise.race([pythonResponder, new Promise<null>((r) => setTimeout(() => r(null), 2_000))])
+        .then((h) => h?.stop()).catch(() => {});
       logger.info(`${signal} received — DRAINING: no new claims, active run(s) finish in place, exit when idle (WORKER_DRAIN_MAX_MS bound)`);
       await worker.drain();
       // audit 2026-10-08 W3-1 (plumbing F1): await the finished runs' follow-up
