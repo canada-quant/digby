@@ -13,21 +13,26 @@
  * not answer / not configured — instead of '' (which the coding executor turned
  * into "No result from Slack … may not be connected … or nothing matched").
  * Not-connected and genuinely-empty results keep the '' contract; WRITES keep
- * returning the raw MCP text or null. INTEGRATION_ERROR_SURFACE_DISABLED=1
- * restores the old silent '' for reads.
+ * returning the raw MCP text or null. (RSW-1 tranche 9b retired the
+ * INTEGRATION_ERROR_SURFACE_DISABLED switch: reads always surface.)
  */
 
 import axios from 'axios';
 import logger from '../../../utils/logger';
+import { stripPgUnsafe } from '../memory/text-utils';
+const sanitizeExtractedDocumentText = (s: string) => stripPgUnsafe(String(s ?? '')).replace(/[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/gu, '');
+const sanitizeSingleLineLabel = (s: string) => sanitizeExtractedDocumentText(s).replace(/[\r\n]+/g, ' ').trim();
 import { getValidToken, hasSlackConnected } from './token-manager';
 import {
-  IntegrationApiError, INTEGRATION_SERVICES, integrationErrorSurfaceDisabled, surfacedOrEmpty,
+  IntegrationApiError, INTEGRATION_SERVICES, surfacedOrEmpty,
   connectorTransportError, mcpOperationLabel, isErrorShapedText, classifyUpstreamErrorText, stripErrorPrefix,
 } from '../integrations/integration-error';
+import {
+  parseSlackPositiveInt, parseSlackChannel, parseSlackText,
+  parseSlackThreadTs, parseSlackTypes, parseSlackTimestampOrIso,
+} from './slack-validation';
 
 const SERVICE = INTEGRATION_SERVICES.slack;
-/** Reads run strict (a failure throws IntegrationApiError) unless the kill switch is set. */
-const strictRead = () => !integrationErrorSurfaceDisabled();
 
 const SLACK_MCP_URL     = process.env.SLACK_MCP_URL || 'http://slack-mcp-prod:8000/mcp';
 const SLACK_MCP_API_KEY = process.env.SLACK_MCP_API_KEY;
@@ -167,10 +172,20 @@ async function callSlackMcpTool(
 
 /** WRITE (capability gap #26, 2026-09-24): post as the user. Returns the raw MCP text (or null when not connected / call failed) — the executor builds the envelope. */
 export async function postMessage(userId: string, channel: string, text: string, threadTs?: string): Promise<string | null> {
-  return callSlackMcpTool(userId, 'slack_post_message', { channel, text, ...(threadTs ? { thread_ts: threadTs } : {}) });
+  const ch = parseSlackChannel(channel, 'slack_post_message');
+  if (!ch.ok) return ch.error;
+  const msg = parseSlackText(text, 'text', 'slack_post_message');
+  if (!msg.ok) return msg.error;
+  const ts = parseSlackThreadTs(threadTs, 'slack_post_message');
+  if (!ts.ok) return ts.error;
+  return callSlackMcpTool(userId, 'slack_post_message', { channel: ch.value, text: msg.value, ...(ts.value ? { thread_ts: ts.value } : {}) });
 }
 
-export async function listChannels(userId: string, limit = 50, types?: string): Promise<string> {
+export async function listChannels(userId: string, limit = 1000, types?: string): Promise<string> {
+  const lim = parseSlackPositiveInt(limit, 'limit', 1, 1000, 'slack_list_channels');
+  if (!lim.ok) return lim.error;
+  const parsedTypes = parseSlackTypes(types, 'slack_list_channels');
+  if (!parsedTypes.ok) return parsedTypes.error;
   try {
     const result = await callSlackMcpTool(
       userId,
@@ -179,42 +194,82 @@ export async function listChannels(userId: string, limit = 50, types?: string): 
       // (channels only) made DMs/group-DMs undiscoverable even after the
       // im/mpim history scopes landed: the agent could read a DM by raw ID but
       // no tool could ever name one. Types are the Slack API's own enum values.
-      { limit, types: types ?? 'public_channel,private_channel,im,mpim' },
-      strictRead(),
+      // Ticket c2601875: default limit 1000 (was 50) — the connector now
+      // follows conversations.list cursors to exhaustion and marks a capped
+      // listing [INCOMPLETE]; the old 50-row window silently hid real
+      // channels behind an authoritative-looking "Total: N channel(s)".
+      { limit: lim.value ?? 1000, types: parsedTypes.value ?? 'public_channel,private_channel,im,mpim' },
+      true,
     );
     if (!result) return '';
-    return `[Slack Channels]\n${result}`;
+    return `[Slack Channels]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
-export async function getChannelHistory(userId: string, channel: string, limit = 20): Promise<string> {
+export async function getChannelHistory(
+  userId: string,
+  channel: string,
+  limit = 20,
+  opts?: { threadTs?: string; oldest?: string; latest?: string },
+): Promise<string> {
+  const tool = 'slack_get_channel_history';
+  const ch = parseSlackChannel(channel, tool);
+  if (!ch.ok) return ch.error;
+  const lim = parseSlackPositiveInt(limit, 'limit', 1, 100, tool);
+  if (!lim.ok) return lim.error;
+  const threadTs = parseSlackThreadTs(opts?.threadTs, tool);
+  if (!threadTs.ok) return threadTs.error;
+  const oldest = parseSlackTimestampOrIso(opts?.oldest, 'oldest', tool);
+  if (!oldest.ok) return oldest.error;
+  const latest = parseSlackTimestampOrIso(opts?.latest, 'latest', tool);
+  if (!latest.ok) return latest.error;
+  if (oldest.epochSec !== undefined && latest.epochSec !== undefined && oldest.epochSec > latest.epochSec) {
+    return `Tool ${tool} failed: oldest must be less than or equal to latest.`;
+  }
   try {
-    const result = await callSlackMcpTool(userId, 'slack_channel_history', { channel, limit }, strictRead());
+    const result = await callSlackMcpTool(
+      userId,
+      'slack_channel_history',
+      {
+        channel: ch.value,
+        limit: lim.value ?? 20,
+        ...(threadTs.value ? { thread_ts: threadTs.value } : {}),
+        ...(oldest.value ? { oldest: oldest.value } : {}),
+        ...(latest.value ? { latest: latest.value } : {}),
+      },
+      true,
+    );
     if (!result) return '';
-    return `[Slack Channel History: ${channel}]\n${result}`;
+    return `[Slack Channel History: ${ch.value}]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
 export async function searchMessages(userId: string, query: string, count = 20): Promise<string> {
+  const q = parseSlackText(query, 'query', 'slack_search');
+  if (!q.ok) return q.error;
+  const cnt = parseSlackPositiveInt(count, 'count', 1, 100, 'slack_search');
+  if (!cnt.ok) return cnt.error;
   try {
-    const result = await callSlackMcpTool(userId, 'slack_search_messages', { query, count }, strictRead());
+    const result = await callSlackMcpTool(userId, 'slack_search_messages', { query: q.value, count: cnt.value ?? 20 }, true);
     if (!result) return '';
-    return `[Slack Search Results]\n${result}`;
+    return `[Slack Search Results]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
 export async function listUsers(userId: string, limit = 50): Promise<string> {
+  const lim = parseSlackPositiveInt(limit, 'limit', 1, 100, 'slack_list_users');
+  if (!lim.ok) return lim.error;
   try {
-    const result = await callSlackMcpTool(userId, 'slack_list_users', { limit }, strictRead());
+    const result = await callSlackMcpTool(userId, 'slack_list_users', { limit: lim.value ?? 50 }, true);
     if (!result) return '';
-    return `[Slack Users]\n${result}`;
+    return `[Slack Users]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
 
 export async function getAuth(userId: string): Promise<string> {
   try {
-    const result = await callSlackMcpTool(userId, 'slack_get_auth', {}, strictRead());
+    const result = await callSlackMcpTool(userId, 'slack_get_auth', {}, true);
     if (!result) return '';
-    return `[Slack Identity]\n${result}`;
+    return `[Slack Identity]\n${sanitizeExtractedDocumentText(result)}`;
   } catch (err) { return surfacedOrEmpty(err); }
 }
