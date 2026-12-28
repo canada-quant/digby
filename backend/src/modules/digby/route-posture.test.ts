@@ -180,6 +180,7 @@ jest.mock('./skills/user-skills.controller', () => {
     listSkills: ok, createSkill: ok, importSkill: ok, getSkill: ok, updateSkill: ok, deleteSkill: ok,
     getSkillRoi: ok, recordSkillRoiOutcome: ok, getSkillCurator: ok, postSkillCuratorAction: ok, learnSkillFromChat: ok,
     listSkillRevisionsHandler: ok, rollbackSkillRevisionHandler: ok, listRevisionsForSkillHandler: ok, listReferencesForSkillHandler: ok,
+    previewSkillBlueprintHandler: ok, getSkillHygieneHandler: ok, exportSkillBlueprintHandler: ok,
   };
 });
 // Skill registry + suggestions + registry admin (ENG-20): the real router, zod
