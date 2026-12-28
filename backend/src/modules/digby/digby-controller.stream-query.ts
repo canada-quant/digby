@@ -407,7 +407,7 @@ export class CrossModelStreamQueryHandlers {
             clearInterval(keepaliveTimer);
             return;
           }
-          try { res.write(': heartbeat\n\n'); } catch { /* client gone */ }
+          try { res.write('event: heartbeat\ndata: {}\n\n'); } catch { /* client gone */ }
         }, 20000);
         // A keepalive must never HOLD the event loop: under mocked-res test
         // harnesses res.writableEnded never flips and req 'close' never fires,

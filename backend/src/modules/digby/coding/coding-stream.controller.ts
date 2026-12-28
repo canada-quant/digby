@@ -239,7 +239,7 @@ class CodingStreamController {
     res.setHeader('Connection', 'keep-alive');
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders();
-    return setInterval(() => { if (!res.writableEnded) res.write(': hb\n\n'); }, 20_000);
+    return setInterval(() => { if (!res.writableEnded) { try { res.write('event: heartbeat\ndata: {}\n\n'); } catch { /* client gone */ } } }, 20_000);
   }
 
   /**

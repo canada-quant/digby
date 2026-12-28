@@ -127,7 +127,8 @@ const mkRes = (): any => {
   };
   return res;
 };
-const heartbeats = (res: any) => res.frames.filter((f: string) => f === ': heartbeat\n\n').length;
+const heartbeats = (res: any) =>
+  res.frames.filter((f: string) => f === ': heartbeat\n\n' || f === 'event: heartbeat\ndata: {}\n\n').length;
 /** Let the controller's await chain (dynamic imports included) run until `cond` holds. */
 const until = async (cond: () => boolean) => {
   for (let i = 0; i < 200 && !cond(); i++) await jest.advanceTimersByTimeAsync(0);

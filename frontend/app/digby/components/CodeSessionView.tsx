@@ -319,6 +319,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
   // Wave 9C (Bugs 1.2, 1.3, 2.3, 5.1, 5.2): per-mount concurrency & liveness refs.
   const lastEventAtRef = useRef(0);
   const lastMessageAtRef = useRef(0);
+  const lastHeartbeatAtRef = useRef(0);
   const lastOnlineAtRef = useRef(0);
   const nextTmpEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('tmp-'));
   const nextSteerEchoIdRef = useRef<() => string>(createMonotonicEchoIdGenerator('steer-'));
@@ -998,6 +999,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     liveRunningRef.current = false;
     lastEventAtRef.current = 0;
     lastMessageAtRef.current = 0;
+    lastHeartbeatAtRef.current = 0;
     lastQueueSigRef.current = null;
     esRef.current?.close();
     for (const qes of plainQueueEsRef.current) qes.close();
@@ -1384,6 +1386,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     firstPaintSentRef.current = false;
     lastEventAtRef.current = Date.now();
     lastMessageAtRef.current = 0;
+    lastHeartbeatAtRef.current = 0;
     liveRunningRef.current = true;
     if (drainProbeTimerRef.current) { clearTimeout(drainProbeTimerRef.current); drainProbeTimerRef.current = null; }
     if (reconnectRef.current.timer) { clearTimeout(reconnectRef.current.timer); reconnectRef.current.timer = null; }
@@ -1471,6 +1474,11 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       lastEventAtRef.current = Date.now();
       settleOpen();
     };
+    es.addEventListener('heartbeat', () => {
+      const now = Date.now();
+      lastHeartbeatAtRef.current = now;
+      lastEventAtRef.current = now;
+    });
     const finish = () => { settleOpen(); es.close(); if (esRef.current === es) esRef.current = null; };
     const cap = (parts: MessagePart[]) => parts.length > MAX_LIVE_PARTS ? parts.slice(parts.length - MAX_LIVE_PARTS) : parts;
     // Every new part gets a stable uid so React keys survive cap()'s
@@ -2539,9 +2547,9 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     }
     // Plain mode (P2 increment 2): reconcile = reload the transcript,
     // unconditionally tear down any zombie EventSource when the server says
-    // running===false (even if readyState===1), tear down stale (>35s idle) or
-    // post-online sockets when running===true, and reconcile pending ask_user
-    // questions across sleep/devices (Wave 9C Bugs 2.3 & 2.5).
+    // running===false (respecting active-stream grace), tear down stale (>45s
+    // without message or heartbeat) or post-online sockets when running===true,
+    // and reconcile pending ask_user questions across sleep/devices (Wave 9C Bugs 2.3 & 2.5).
     if (plainRef.current) {
       const cameOnline = lastOnlineAtRef.current > 0 && Date.now() - lastOnlineAtRef.current < 5_000;
       if (cameOnline) lastOnlineAtRef.current = 0;
@@ -2573,6 +2581,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
         hasEs: !!es,
         readyState: es?.readyState,
         lastEventAtMs: lastEventAtRef.current,
+        lastHeartbeatAtMs: lastHeartbeatAtRef.current,
         nowMs: Date.now(),
         cameOnline,
       });
@@ -2648,6 +2657,7 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
       hasEs: !!es,
       readyState: es?.readyState,
       lastEventAtMs: lastEventAtRef.current,
+      lastHeartbeatAtMs: lastHeartbeatAtRef.current,
       nowMs: Date.now(),
       cameOnline: codingCameOnline,
     });

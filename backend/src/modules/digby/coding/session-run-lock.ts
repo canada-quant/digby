@@ -68,6 +68,15 @@ const RELEASE_LOCK_LUA =
 const TAKE_CANCEL_LUA =
   "local v = redis.call('GET', KEYS[1]); if not v then return nil end; if (not ARGV[1]) or ARGV[1] == '' or v == ARGV[1] or v == '1' or v == '*' then redis.call('DEL', KEYS[1]); return v end; return nil";
 
+/** Extract `<runId>` from a fenced owner token (`worker-<host>-<pid>:<runId>`), or null for legacy pid-only tokens. */
+function extractRunIdFromOwnerToken(ownerToken: string | undefined): string | null {
+  if (typeof ownerToken !== 'string') return null;
+  const idx = ownerToken.lastIndexOf(':');
+  if (idx < 0) return null;
+  const rid = ownerToken.slice(idx + 1).trim();
+  return rid.length > 0 ? rid : null;
+}
+
 /**
  * Extend the lock — HOLDER-ONLY (audit #8 + Wave 9B atomic Lua):
  * Uses an atomic Lua compare-and-expire / compare-and-reacquire script on real
@@ -123,12 +132,15 @@ export async function refreshSessionRunLock(sessionId: string, ownerToken?: stri
  * Release the lock when the run ends — HOLDER-ONLY (audit #8 + Wave 9B atomic Lua):
  * Atomically checks owner token and DELs in one Lua script so a stale worker can
  * never delete a new owner's lock between GET and DEL (mock-safe fallback when
- * Redis lacks `eval`).
+ * Redis lacks `eval`). Also clears matching run-scoped and legacy session cancel
+ * keys when the owner releases the lock so a newly started Run 2 is never killed
+ * by an unconsumed Run 1 cancel key.
  */
 export async function releaseSessionRunLock(sessionId: string, ownerToken?: string): Promise<void> {
   const token = ownerToken ?? defaultOwnerToken();
   const key = KEY(sessionId);
   const evalFn = (redisClient as any).eval;
+  let released = false;
   if (typeof evalFn === 'function') {
     const res = await evalFn.call(redisClient, RELEASE_LOCK_LUA, {
       keys: [key],
@@ -137,16 +149,27 @@ export async function releaseSessionRunLock(sessionId: string, ownerToken?: stri
     if (!Array.isArray(res)) return;
     if (res[0] === 'mismatch') {
       await warnLock(`session-run-lock: release refused for session ${sessionId} — held by another owner (${String(res[1] ?? '')}); caller ${token} no-ops`);
+      return;
     }
-    return;
+    released = res[0] === 'released';
+  } else {
+    const holder = await redisClient.get(key).catch(() => undefined);
+    if (holder === undefined || holder === null) return;
+    if (holder !== token) {
+      await warnLock(`session-run-lock: release refused for session ${sessionId} — held by another owner (${holder}); caller ${token} no-ops`);
+      return;
+    }
+    await redisClient.del(key).catch(() => {});
+    released = true;
   }
-  const holder = await redisClient.get(key).catch(() => undefined);
-  if (holder === undefined || holder === null) return;
-  if (holder !== token) {
-    await warnLock(`session-run-lock: release refused for session ${sessionId} — held by another owner (${holder}); caller ${token} no-ops`);
-    return;
+  if (released) {
+    const rid = extractRunIdFromOwnerToken(ownerToken);
+    if (rid) {
+      await clearRunCancel(sessionId, rid);
+    } else {
+      await takeCancelKey(CANCEL_KEY(sessionId), '1').catch(() => {});
+    }
   }
-  await redisClient.del(key).catch(() => {});
 }
 
 /** True if SOME instance currently holds this session's run lock (liveness check). */
