@@ -178,7 +178,7 @@ export async function listUserQueue(chatId: string, userId: string): Promise<Que
 async function loadControllable(chatId: string, userId: string, id: string) {
   const row = await prisma.pendingChatMessage.findFirst({
     where: { id, chatId },
-    select: { id: true, chatId: true, userId: true, source: true, createdAt: true, mode: true },
+    select: { id: true, chatId: true, userId: true, source: true, createdAt: true, mode: true, uploadIds: true },
   });
   if (!row) return { row: null, refusal: 'not_found' as QueueControlRefusal };
   // A machine row is not the human's to move — report it distinctly so the UI
@@ -271,9 +271,54 @@ export async function cancelQueuedUserMessage(chatId: string, userId: string, id
     const { refundDeepResearchQuota } = await import('../rate-limit.service');
     await refundDeepResearchQuota(userId).catch(() => {});
   }
-  // The staged uploads keep their (extended) TTL and lapse on their own — the
-  // cancel path deliberately does NOT delete blobs, so a mis-click never
-  // destroys an attachment the sender can still re-send from the composer.
+  // Purge orphaned durable ChatFile rows belonging exclusively to this cancelled
+  // queued message so cancelled photos/files never leak into [THIS CHAT'S UPLOADS]
+  // on subsequent turns. Redis staging blobs keep their TTL so the sender can
+  // still re-send from the composer (which cleanly re-persists ChatFile on send).
+  const cancelledUploadIds = Array.isArray((row as { uploadIds?: unknown }).uploadIds)
+    ? ((row as { uploadIds?: unknown }).uploadIds as unknown[]).filter(
+        (x): x is string => typeof x === 'string' && x.length > 0,
+      )
+    : [];
+  if (del.count === 1 && cancelledUploadIds.length > 0 && typeof prisma.chatFile?.deleteMany === 'function') {
+    try {
+      const referenced = new Set<string>();
+      const remainingPending = (await prisma.pendingChatMessage.findMany({
+        where: { chatId },
+        select: { uploadIds: true },
+      })) ?? [];
+      for (const p of remainingPending) {
+        if (Array.isArray(p.uploadIds)) {
+          for (const uid of p.uploadIds) {
+            if (typeof uid === 'string' && uid.length > 0) referenced.add(uid);
+          }
+        }
+      }
+      if (typeof prisma.crossModelMessage?.findMany === 'function') {
+        const persisted = (await prisma.crossModelMessage.findMany({
+          where: { chatId, role: 'user' },
+          select: { metadata: true },
+          take: 200,
+          orderBy: { createdAt: 'desc' },
+        })) ?? [];
+        for (const m of persisted) {
+          const atts = (m.metadata as { attachments?: unknown } | null)?.attachments;
+          if (Array.isArray(atts)) {
+            for (const a of atts) {
+              const uid = (a as { uploadId?: unknown } | null)?.uploadId;
+              if (typeof uid === 'string' && uid.length > 0) referenced.add(uid);
+            }
+          }
+        }
+      }
+      const orphanUploadIds = cancelledUploadIds.filter((uid) => !referenced.has(uid));
+      if (orphanUploadIds.length > 0) {
+        await prisma.chatFile.deleteMany({
+          where: { chatId, uploadId: { in: orphanUploadIds } },
+        });
+      }
+    } catch { /* best-effort — never fail a cancel on ChatFile cleanup */ }
+  }
   return { ok: true, queue: await listUserQueue(chatId, userId) };
 }
 

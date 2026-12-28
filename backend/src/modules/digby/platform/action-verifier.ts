@@ -468,8 +468,15 @@ export interface GroundingResult {
 const GIT_CONTEXT_RE = /\b(?:push(?:ed|es|ing)?|commit(?:s|ted)?|sha|merge[ds]?|merging|origin|branch(?:es)?|rebase[ds]?|head|cherry-?pick(?:ed)?|tag(?:ged)?|git|ancestry|fast-forward(?:ed)?)\b/i;
 /** A ticket claim must be WORDED as a filing: a filing verb or a ticket noun (file_feedback / bug_report count). */
 const KIND_WORDING_RES: Record<string, RegExp> = {
-  ticket: /(?:\b|_)(?:fil(?:ed|ing|e)|flag(?:ged|ging)?|rais(?:ed|ing)|logg(?:ed|ing)|submit(?:ted|ting)|tickets?|feedback|issues?|bugs?|reports?|mishaps?)(?:\b|_)/i,
+  ticket: /(?:(?<![\w-])|_)(?:(?:re-?|self-?)?(?:fil(?:ed|ing|e)|flag(?:ged|ging)?)|rais(?:ed|ing)|logg(?:ed|ing)|submit(?:ted|ting)|tickets?|feedback|issues?|bugs?|reports?|mishaps?)(?:\b|_)/i,
 };
+/** Wave 10B (5cbe5d94, chat-f762d3de): hyphenated external-origin compound adjectives
+ *  ("framework-filed", "auto-filed", "agent-filed", "user-filed", "owner-filed",
+ *  "pre-filed", "system-flagged") attribute the filing to another origin rather than
+ *  asserting a first-person filing act. Excludes `re-` and `self-` prefixes. */
+const COMPOUND_ATTRIBUTIVE_FILED_RE = /\b(?!re-|self-)[a-z]+-(?:filed|flagged)\b/i;
+/** Standalone (non-hyphen-prefixed) filing verbs or the `file_feedback` tool name. */
+const STANDALONE_FILING_VERB_RE = /(?<![\w-])(?:(?:re-?|self-?)?(?:fil(?:ed|ing)|flag(?:ged|ging)?)|file_feedback|rais(?:ed|ing)|logg(?:ed|ing)|submit(?:ted|ting))\b/i;
 export function claimShapeGateDisabled(): boolean {
   return process.env.ACTION_VERIFIER_CLAIM_SHAPE_GATE_DISABLED === '1';
 }
@@ -505,6 +512,19 @@ export function gateLlmClaimShapes(claims: ExtractedClaim[]): { kept: ExtractedC
     if (shaShape && (gitContext || !kindWorded)) { dropped.push({ claim: c, reason: 'git_sha_shape' }); continue; }
     if (gitContext && !kindWorded) { dropped.push({ claim: c, reason: 'git_context' }); continue; }
     if (!kindWorded) { dropped.push({ claim: c, reason: 'kind_verb' }); continue; }
+    // Wave 10B (5cbe5d94): a `ticket` claim whose only filing token is a
+    // hyphenated compound adjective ("I approved the framework-filed
+    // first-token regression ticket") attributes filing to another origin, not
+    // this run — drop toward miss unless the detail also carries a standalone
+    // filing verb or `file_feedback`.
+    if (
+      c.kind === 'ticket'
+      && COMPOUND_ATTRIBUTIVE_FILED_RE.test(detail)
+      && !STANDALONE_FILING_VERB_RE.test(detail)
+    ) {
+      dropped.push({ claim: c, reason: 'kind_verb' });
+      continue;
+    }
     kept.push(c);
   }
   return { kept, dropped };
@@ -840,7 +860,7 @@ const FIRST_PERSON_PROGRESSIVE_RE = new RegExp(`\\b(?:i|we)\\s+(?:am|are|was|wer
 // started …") are unaffected: the shared FIRST_PERSON_ACTOR_RE admits
 // "have" as a prefix and keeps them before this guard ever runs.
 const FIRST_PERSON_EMBEDDED_ACTOR_RE = /\b(?:I|we)\s+(?:(?!was\b|were\b|am\b|are\b|is\b|get\b|got\b|gets\b|has\b|have\b|had\b)\w+\s+){0,2}(?:dispatched|spawned|launched|started|deployed|registered|placed|wired|installed|sent|steered|messaged|posted|staged|delivered|filed|flagged|scheduled|updated|built|made|ran|renewed|armed)\b/i;
-const ELIDED_ACTOR_COMPLETED_ACTION_RE = /\b(?:dispatched|spawned|launched|started|restored|archived|steered|messaged|nudged|queued|forwarded|notified|escalated|relayed|reported|posted|staged|delivered|sent|filed|flagged|scheduled|updated|cancelled|canceled|deployed|registered|placed|wired|installed|renewed|armed|merged|pushed|revived|reinstated|rebooted|resurrected|re-?created|restarted|reopened|resumed|re-?ran|respawned)\b/i;
+const ELIDED_ACTOR_COMPLETED_ACTION_RE = /(?<![\w-])(?:dispatched|spawned|launched|started|restored|archived|steered|messaged|nudged|queued|forwarded|notified|escalated|relayed|reported|posted|staged|delivered|sent|filed|flagged|scheduled|updated|cancelled|canceled|deployed|registered|placed|wired|installed|renewed|armed|merged|pushed|revived|reinstated|rebooted|resurrected|re-?created|restarted|reopened|resumed|re-?ran|respawned)\b/i;
 /**
  * A detail asserting a FIRST-PERSON actor ("I dispatched…", "I've posted…")
  * is never third-party narration — the tier chain judges it on its receipts.
@@ -1024,7 +1044,9 @@ const MINER_KINDS: Array<{ kind: ClaimKind; verbs: RegExp; nouns: RegExp; idAnch
     kind: 'ticket',
     // FILING verbs only — "I reported ticket X closed" is an update_feedback
     // (untracked) spot-check report, never a file_feedback claim.
-    verbs: /\b(?:filed|flagged)\b/i,
+    // Wave 10B (5cbe5d94): reject hyphen-prefixed compound adjectives
+    // ("framework-filed", "auto-filed", "agent-filed", "system-flagged").
+    verbs: /(?<![\w-])(?:filed|flagged)\b/i,
     nouns: /\b(?:ticket|feedback|issue)\b/i,
     idAnchor: /\b(?:ticket|feedback|issue)(?:\s+id)?\s+[`"']?([0-9a-f]{8}(?:-[0-9a-f]{4}){0,4}[0-9a-f]{0,12})\b/i,
   },
@@ -1103,7 +1125,7 @@ const GATE_RECEIPT_VERBS: Array<{ kind: ClaimKind; verbs: RegExp }> = [
   { kind: 'message', verbs: /\b(?:sent|steered|messaged|queued|forwarded|nudged|relayed|reported|notified|escalated|report(?:ed)?-up)\b/i },
   { kind: 'dispatch', verbs: /\b(?:dispatched|spawned|launched)\b/i },
   { kind: 'schedule', verbs: /\b(?:scheduled|cancelled|canceled|rescheduled|paused|resumed|re-?armed)\b/i },
-  { kind: 'ticket', verbs: /\b(?:filed|flagged)\b/i },
+  { kind: 'ticket', verbs: /(?<![\w-])(?:filed|flagged)\b/i },
 ];
 const GATE_KINDS_NO_PERSON: Array<{ kind: ClaimKind; verbs: RegExp; nouns: RegExp; idAnchor: RegExp }> = MINER_KINDS.map((rule) =>
   rule.kind === 'dispatch' ? { ...rule, verbs: /\b(?:dispatched|spawned|launched)\b/i } : rule,
@@ -1214,8 +1236,8 @@ const KIND_ACTION_IDIOM: Record<ClaimKind, RegExp> = Object.fromEntries(
   (Object.keys(KIND_ACTION_VERBS) as ClaimKind[]).map((k) => [
     k,
     new RegExp(
-      `\\b(?:${KIND_ACTION_VERBS[k]})\\b[^.;\\n]{0,60}?\\b(?:${KIND_ACTION_NOUNS[k]})\\b`
-      + `|\\b(?:${KIND_ACTION_NOUNS[k]})\\b[^.;\\n]{0,24}?\\b(?:${KIND_ACTION_VERBS[k]})\\b`,
+      `(?<![\\w-])(?:${KIND_ACTION_VERBS[k]})\\b[^.;\\n]{0,60}?\\b(?:${KIND_ACTION_NOUNS[k]})\\b`
+      + `|\\b(?:${KIND_ACTION_NOUNS[k]})\\b[^.;\\n]{0,24}?(?<![\\w-])(?:${KIND_ACTION_VERBS[k]})\\b`,
       'i',
     ),
   ]),
