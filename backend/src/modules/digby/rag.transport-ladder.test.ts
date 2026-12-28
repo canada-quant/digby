@@ -271,6 +271,43 @@ describe('rerank ladder — a dead rung never ends the call (the silent-drop sha
     const out = await rag.rerankTexts('q', ['a'], 1);
     expect(out).toEqual([{ index: 0, score: 0.7 }]);
   });
+
+  test('single-rung rerank short-circuits at 0ms during cooldown instead of stalling 15s on every call, then re-probes after expiry', async () => {
+    mockedOverrides.mockImplementation(async () => ({}));
+    mockedResolve.mockImplementation(async () => null);
+
+    const calls: string[] = [];
+    mockedAxios.post.mockImplementation(async (url: string) => {
+      calls.push(String(url));
+      throw Object.assign(new Error('timeout of 15000ms exceeded'), { code: 'ECONNABORTED' });
+    });
+
+    for (let i = 0; i < rag.RERANK_RUNG_FAIL_THRESHOLD; i++) {
+      expect(await rag.rerankTexts('q', ['a', 'b'], 2)).toBeNull();
+    }
+    expect(calls).toHaveLength(rag.RERANK_RUNG_FAIL_THRESHOLD);
+    expect(rag.rungLatched('dashscope:qwen3-rerank')).toBe(true);
+
+    const loggerMod = require('../../utils/logger').default;
+    calls.length = 0;
+    const warnsBefore = (loggerMod.log as jest.Mock).mock.calls.length;
+    mockedMetric.mockClear();
+    expect(await rag.rerankTexts('q', ['a', 'b'], 2)).toBeNull();
+    await new Promise(r => setTimeout(r, 0));
+    expect(calls).toHaveLength(0);
+    expect((loggerMod.log as jest.Mock).mock.calls.length).toBe(warnsBefore);
+    expect(mockedMetric.mock.calls.some((c: any[]) => c[0]?.kind === 'rag_rerank_call' && c[0]?.meta?.errorKind === 'latched' && c[0]?.meta?.ok === false && c[0]?.value === 0)).toBe(true);
+
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + rag.RERANK_RUNG_COOLDOWN_MS + 1000);
+    try {
+      mockedAxios.post.mockResolvedValueOnce({ data: { results: [{ index: 1, relevance_score: 0.92 }] } });
+      const healed = await rag.rerankTexts('q', ['a', 'b'], 2);
+      expect(healed).toEqual([{ index: 1, score: 0.92 }]);
+      expect(rag.rungLatched('dashscope:qwen3-rerank')).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
 
 describe('classifyRagError — the metric says WHY the attempt failed', () => {

@@ -24,6 +24,7 @@ import workSync from './workSync';
 import chatCapabilities from './chatCapabilities';
 import memoryStudio from './memoryStudio';
 import routines from './routines';
+import stepCard from './stepCard';
 
 export const enCA = {
   common,
@@ -46,6 +47,7 @@ export const enCA = {
   chatCapabilities,
   memoryStudio,
   routines,
+  stepCard,
 };
 
 export type Catalog = typeof enCA;

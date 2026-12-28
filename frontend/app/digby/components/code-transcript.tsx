@@ -13,6 +13,7 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { MarkdownContent } from '@/components/ui/custom/prompt/markdown-content';
 import { ExpandableDataImage } from '@/components/ui/custom/prompt/expandable-data-image';
+import { TerminalCodeBlock } from '@/components/ui/custom/prompt/terminal-code-block';
 import { resolveSourceUrl, sourceDisplayHost } from '@/lib/source-url';
 import { MessagePart, PlainMessageMeta } from '@/lib/api/coding';
 import { groupProseParts, proseGroupText, type ProseGroupItem } from '@/lib/prose-grouping';
@@ -743,6 +744,11 @@ export function ToolCard({ part }: { part: MessagePart }) {
   const hasArgs = part.args && Object.keys(part.args).length > 0;
   const hasResult = part.result !== undefined && part.result !== '';
   const expandable = hasArgs || hasResult;
+  const commandStr =
+    (name === 'run_command' || name === 'start_background_process') &&
+    typeof part.args?.command === 'string' && part.args.command.trim()
+      ? part.args.command
+      : null;
   // Seat attribution (owner 2026-09-15): plain chats stamp the seat that
   // fired the tool on the part — a non-lead seat's row says so, so the Double
   // Checker's research is never mistaken for Digby's.
@@ -764,10 +770,14 @@ export function ToolCard({ part }: { part: MessagePart }) {
           : <ChevronRight className="size-3 text-muted-foreground/60 opacity-60 md:opacity-0 md:group-hover:opacity-100 shrink-0" />)}
       </button>
       {open && expandable && (
-        <div className="ml-4 mt-0.5 mb-1 min-w-0 space-y-1 border-l border-border/60 pl-2">
-          {hasArgs && <ToolArgsPre args={part.args} />}
+        <div className="ml-4 mt-1 mb-1.5 min-w-0 space-y-1.5 border-l border-border/60 pl-2.5">
+          {commandStr ? (
+            <TerminalCodeBlock code={commandStr} language="bash" prompt="$" maxHeightClass="max-h-60" />
+          ) : (
+            hasArgs && <ToolArgsPre args={part.args} />
+          )}
           {hasResult && (
-            <div className="max-h-72 overflow-y-auto"><DiffText text={String(part.result)} /></div>
+            <div className="max-h-72 overflow-y-auto rounded-lg bg-muted/30 p-1.5"><DiffText text={String(part.result)} /></div>
           )}
         </div>
       )}

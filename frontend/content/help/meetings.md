@@ -1,14 +1,34 @@
 # Meetings
 
-An [agent](AGENTS.md) can join a **Google Meet**, **Zoom** or **Microsoft Teams** meeting for you. It
-joins as a guest, takes notes, answers questions that people put to it in the meeting chat, and keeps
-track of action items and decisions. When the meeting is over, it posts a summary to its conversation.
+An [agent](AGENTS.md) can join a **Google Meet**, **Zoom** or **Microsoft Teams** meeting for you as a
+guest, or you can capture a meeting locally on your Mac with **no meeting bot** at all. Either way,
+Digby takes notes, tracks action items and decisions, and posts a summary to the conversation when the
+meeting ends.
 
-It joins only when you tell it to: you send it a link, or you switch on auto-join for your calendar.
+Guest-bot meetings join only when you tell the agent to: you send it a link, or you switch on
+auto-join for your calendar. Local audio capture runs only when you start recording from the Digby Mac
+app.
 
 Open **Agents**, pick an agent, then open its **Meetings** tab.
 
 Digby Kids accounts can't use meetings.
+
+## Local audio capture (bot-free)
+
+On macOS with the Digby desktop app, you can record a meeting directly from your chat's side panel
+(**Record locally (no bot)**) without sending a guest bot into the call and without running the hosted
+browser service:
+
+- System audio and your microphone are transcribed locally on your Mac; only the text transcript lines
+  are sent to your Digby instance (`platform: 'local'`, `state: 'in_meeting'`).
+- While recording, Digby surfaces private **Commitment Whispers** — open follow-ups from your earlier
+  meetings or inbox that match the meeting's participants or title. Only you see them.
+- Stop recording from the Mac app, or select **Leave** on the live meeting in the web **Meetings** tab.
+  If the Mac app closes or loses connectivity without finishing, the meetings cron automatically ends
+  and finalizes any local capture that has been idle for 15 minutes or running past the 4-hour maximum
+  duration, so agents and live slots never stay stuck and transcripts follow the same 90-day retention.
+- Local capture shares the same per-agent (1) and per-owner (3) live meeting caps and the same
+  `MEETINGS_DISABLED=1` kill switch as guest-bot meetings, and never writes to ghost chats.
 
 ## Sending an agent to a meeting
 
@@ -190,14 +210,16 @@ With the sovereign profile (`MODEL_PROFILE=sovereign`):
 
 ## For administrators
 
-**Requirements.** Meetings run in the hosted browser service:
+**Requirements.** Guest-bot meetings (Google Meet, Zoom, Teams) run in the hosted browser service:
 
 1. Start it: `docker compose -f docker-compose.selfhost.yml --profile browser up -d`.
 2. Set `BROWSER_SERVICE_ENABLED=1` and a `BROWSER_SERVICE_SECRET` (`openssl rand -hex 32`) in `.env`.
    The compose file passes the same secret to the backend, the worker and the browser service.
 
-Without them, the Meetings tab says meetings aren't available and why. Digby Lite has no browser
-service; point `BROWSER_SERVICE_URL` at one you run elsewhere.
+Without them, the Meetings tab says guest-bot meetings aren't available and why. Bot-free **Local audio
+capture** from the Digby Mac app does not require the hosted browser service (it is still gated by
+`MEETINGS_DISABLED=1`). Digby Lite has no browser service; point `BROWSER_SERVICE_URL` at one you run
+elsewhere for guest-bot meetings.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -270,12 +292,15 @@ or agent you don't own answers `404`. Child accounts get `403` on every route.
 |---|---|---|
 | GET | `/meetings/meta` | Whether meetings are available (and why not), platforms, limits, the announcement setting |
 | PUT | `/meetings/admin` | Admins: `{ announceOnJoin }` |
+| POST | `/meetings/local/start` | Start a bot-free local audio capture session (`201`): `{ title?, chatId?, agentId?, participants? }` |
+| POST | `/meetings/local/:id/lines` | Ingest a bounded batch of locally transcribed lines: `{ lines: [{ speaker?, text, spokenAt? }] }` |
+| POST | `/meetings/local/:id/finish` | End a local audio capture session and trigger summary + follow-through finalization |
 | GET | `/named-agents/:id/meetings` | The agent's meetings, newest first (`?before=`, `?limit=`) |
 | POST | `/named-agents/:id/meetings` | Send the agent to a meeting now: `{ url, title? }` |
 | GET | `/named-agents/:id/meetings/upcoming` | Calendar events with a meeting link and what the agent will do about each |
 | GET | `/named-agents/:id/meeting-settings` | The agent's meeting settings |
 | PUT | `/named-agents/:id/meeting-settings` | Change them |
 | GET | `/meetings/:meetingId` | One meeting with its transcript (`?after=<line>` pages it) |
-| POST | `/meetings/:meetingId/leave` | Make the agent leave: `{ postSummary? }` |
+| POST | `/meetings/:meetingId/leave` | Make the agent leave (or end a local capture session): `{ postSummary? }` |
 
 Responses carry the redacted link only.

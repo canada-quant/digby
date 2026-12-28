@@ -34,7 +34,7 @@ import { markPreemptedInflight } from '../platform/supervisor-state.service';
 // WI-C (2026-09-25): type-only — the outcome label itself is a dynamic import at finalize.
 import { type DecisionStash } from '../platform/decision-gate';
 import type { ChatAgentRunArgs } from './chat-agent-run-args';
-import { startDetachedChatRun, chatRunKey, consumeCancelledPreDrainChat } from './chat-agent.service';
+import { startDetachedChatRun, chatRunKey, consumeCancelledPreDrainChat, peekLastDetachedRefusal } from './chat-agent.service';
 
 /** Modes a queued message may carry into a fresh run (anything else → L1). */
 const QUEUED_RUN_MODES = new Set(['single_thinking', 'thinking', 'deep_research', 'deep_research_all']);
@@ -601,6 +601,7 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       else logger.info(line, { source: 'chat-agent' });
       return false;
     }
+    const drainedMessageOrigin = (origin ? origin.kind : pending.source === 'agent' ? 'agent' : pending.source === 'webhook' ? 'webhook' : pending.source === 'schedule' ? 'schedule' : 'user') as 'agent' | 'webhook' | 'schedule' | 'user';
     const key = await startDetachedChatRun({
       userId,
       chatId,
@@ -629,7 +630,7 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       // sourceChatId + wake-depth; the pending row's source column carries the
       // KIND even when the stash is absent, so a drained send keeps the same
       // provenance it would have had if the chat had been idle on arrival.
-      messageOrigin: (origin ? origin.kind : pending.source === 'agent' ? 'agent' : pending.source === 'webhook' ? 'webhook' : pending.source === 'schedule' ? 'schedule' : 'user') as 'agent' | 'webhook' | 'schedule' | 'user',
+      messageOrigin: drainedMessageOrigin,
       ...(origin?.sourceChatId ? { originSourceChatId: origin.sourceChatId } : {}),
       // Owner-armed queue-drain parity (ticket 6ef770a1): a queued ONE-SHOT
       // firing of an owner-armed schedule (promptSetBy 'user', stashed at
@@ -671,6 +672,27 @@ export async function drainChatQueue(chatId: string, userId: string, _repeekDept
       // hot no-progress retry this bound exists to stop. Charging a rare lost
       // race one slot is the safe side of that trade.
       if (turnNoopStash) { const tn = await import('../platform/supervisor-turn-noop').catch(() => null); tn?.closeUnstartedTurnNoop(turnNoopStash, chatId, 'lost start race'); }
+      // DURABLE refusal trace (ticket e9790727): the stamp behind
+      // peekLastDetachedRefusal is a process-local Map and the refusal gate
+      // logs logger.info only, so a queued row held back by a refusal left no
+      // queryable record. ONE loop_metrics row per refused drain attempt names
+      // the gate + the queued row it kept queued (the row is never dropped;
+      // the next sweep retries it).
+      const refusal = peekLastDetachedRefusal(chatId);
+      if (refusal) {
+        recordLoopMetric({
+          kind: LOOP_METRIC_KINDS.MACHINE_START_REFUSED,
+          sessionId: chatId,
+          meta: {
+            chatId,
+            reason: refusal,
+            pendingId: pending.id,
+            source: pending.source,
+            origin: drainedMessageOrigin,
+            ...(continuation ? { continuation: true, taskId: continuation.taskId, round: continuation.round } : {}),
+          },
+        });
+      }
       return false;
     }
     const maxDepth = Math.max(0, ...batchOrigins.map((o) => Number(o?.depth ?? 0) || 0));

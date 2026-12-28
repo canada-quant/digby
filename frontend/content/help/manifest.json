@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-28T09:24:31.327Z",
+  "generatedAt": "2026-12-28T20:19:55.830Z",
   "docs": [
     {
       "slug": "self-host",
@@ -2079,6 +2079,11 @@
       "source": "docs/MEETINGS.md",
       "filename": "meetings.md",
       "headings": [
+        {
+          "depth": 2,
+          "text": "Local audio capture (bot-free)",
+          "id": "local-audio-capture-bot-free"
+        },
         {
           "depth": 2,
           "text": "Sending an agent to a meeting",

@@ -85,7 +85,13 @@ jest.mock('./loop-metrics.service', () => ({
   recordLoopMetric: (...a: any[]) => mockRecordLoopMetric(...a),
 }));
 
-import { answerOwnerQuestion, classifyOwnerQuestionRouting, OWNER_ONLY_QUESTION_CLASSES } from './owner-questions';
+import {
+  answerOwnerQuestion,
+  checkSupervisorDismissRails,
+  classifyOwnerQuestionRouting,
+  OWNER_ONLY_QUESTION_CLASSES,
+  ownerOnlyRoutingForStoredRow,
+} from './owner-questions';
 
 // The specimen's shape, verbatim where it matters (oq_e4869c75).
 const SPECIMEN_QUESTION =
@@ -194,5 +200,128 @@ describe('answerOwnerQuestion — owner-only class guard (audit 96fb2f25)', () =
     expect(mockQuestions.rows[0].status).toBe('answered');
     await new Promise((res) => setTimeout(res, 0));
     expect(mockRecordLoopMetric).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'owner_answer_owner_only_refused' }));
+  });
+});
+
+// ── Wave 10B: F3 held-ticket 24h supervisor-hijack treadmill ──────────────────
+// Specimen oq_7a4974e7 / ticket 49716d39 (live-chat-audit, userId: null):
+// heldCardDecision strictly enforces answeredBy === 'owner' on all F3
+// held-ticket cards (any supervisor answer returns 'recard' + 24h cooldown).
+// Framework-filed and anonymous held cards omitted "another account" prose,
+// so ownerOnlyRoutingForStoredRow returned null and the Fleet Supervisor
+// answered oq_7a4974e7 — closing the card before the human owner saw it and
+// trapping the ticket in an infinite 24h recard treadmill.
+describe('Wave 10B — F3 held-ticket escalation cards are owner-only (ticket 49716d39 / oq_7a4974e7)', () => {
+  const FRAMEWORK_HELD_QUESTION =
+    '[Held ticket 49716d39-1111-4000-8000-000000000000] "[live-chat audit] First-token regression on streaming turns" was filed by the framework itself (live-chat-audit), not by a person — a ticket with no owner account waits for an admin before a lane works it. Dispatch it to a ticket lane?';
+  const FRAMEWORK_HELD_CONTEXT =
+    'Held-ticket escalation (held-ticket-escalation). Ticket 49716d39-1111-4000-8000-000000000000 — bug_report, filed by agent on the framework\'s own live-chat-audit job (no user account), held 3 h. Framework ticket lanes merge + deploy, so only the instance owner\'s / an admin\'s tickets dispatch on their own (owner-only autonomy, audit 2026-10-08 F3). Answer Approve (dispatches it to a fresh ticket lane on the next drain), Keep held (it stays held; no further card) or Dismiss (closed unworked).';
+  const ANONYMOUS_HELD_QUESTION =
+    '[Held ticket 88aa11bb-2222-4000-8000-000000000000] "Public form bug report" has no owning account, so no framework lane works it until an admin decides — dispatch it to a ticket lane?';
+  const HELD_OPTIONS = [
+    { id: 'approve', label: 'Approve', consequence: 'dispatch it to a fresh framework ticket lane (merges + deploys like any ticket lane)' },
+    { id: 'keep_held', label: 'Keep held', consequence: 'it stays held; no further card for this ticket' },
+    { id: 'dismiss', label: 'Dismiss', consequence: 'close the ticket unworked' },
+  ];
+
+  beforeEach(() => {
+    mockQuestions.reset();
+    mockRecordLoopMetric.mockClear();
+    mockAppendAnsweredQuestionDirective.mockClear();
+    mockUnblockOwnerGatedItems.mockClear();
+    mockFireScheduleTarget.mockClear();
+  });
+
+  it('REPLAY oq_7a4974e7 (framework-filed live-chat-audit): routes owner via both classifyOwnerQuestionRouting and ownerOnlyRoutingForStoredRow', () => {
+    expect(classifyOwnerQuestionRouting(FRAMEWORK_HELD_QUESTION, FRAMEWORK_HELD_CONTEXT)).toEqual({
+      route: 'owner',
+      reason: 'another_account_security',
+    });
+    // Question alone (even with null context) matches `[Held ticket <hex8>`
+    expect(classifyOwnerQuestionRouting(FRAMEWORK_HELD_QUESTION, null)).toEqual({
+      route: 'owner',
+      reason: 'another_account_security',
+    });
+    // Context alone matches `held-ticket-escalation` and `owner-only autonomy ... F3`
+    expect(classifyOwnerQuestionRouting('Dispatch this held ticket to a lane?', 'Held-ticket escalation (held-ticket-escalation).')).toEqual({
+      route: 'owner',
+      reason: 'another_account_security',
+    });
+    expect(classifyOwnerQuestionRouting('Dispatch this ticket?', 'Requires admin review (owner-only autonomy, audit 2026-10-08 F3).')).toEqual({
+      route: 'owner',
+      reason: 'another_account_security',
+    });
+    expect(ownerOnlyRoutingForStoredRow({
+      question: FRAMEWORK_HELD_QUESTION,
+      context: FRAMEWORK_HELD_CONTEXT,
+      options: HELD_OPTIONS,
+      expectedAnswerType: 'choice',
+    })).toBe('another_account_security');
+  });
+
+  it('REPLAY anonymous held ticket (no owning account): routes owner via both classifyOwnerQuestionRouting and ownerOnlyRoutingForStoredRow', () => {
+    expect(classifyOwnerQuestionRouting(ANONYMOUS_HELD_QUESTION, null)).toEqual({
+      route: 'owner',
+      reason: 'another_account_security',
+    });
+    expect(ownerOnlyRoutingForStoredRow({
+      question: ANONYMOUS_HELD_QUESTION,
+      context: null,
+      options: HELD_OPTIONS,
+      expectedAnswerType: 'choice',
+    })).toBe('another_account_security');
+  });
+
+  it('REPLAY oq_7a4974e7: supervisor answerOwnerQuestion is REFUSED with owner_only_class (card stays open, metric logged); owner answer STILL succeeds', async () => {
+    const row = seedQuestion({
+      id: 'oq_7a4974e7-0000-4000-8000-000000000000',
+      question: FRAMEWORK_HELD_QUESTION,
+      context: FRAMEWORK_HELD_CONTEXT,
+      options: HELD_OPTIONS,
+      expectedAnswerType: 'choice',
+    });
+
+    const supRes = await answerOwnerQuestion('oq_7a4974e7', 'u1', 'approve', { answeredBy: 'supervisor' });
+    expect(supRes).toBe('owner_only_class');
+    expect(row.status).toBe('open');
+    expect(row.answer).toBeNull();
+    expect(mockAppendAnsweredQuestionDirective).not.toHaveBeenCalled();
+    expect(mockFireScheduleTarget).not.toHaveBeenCalled();
+    await new Promise((res) => setTimeout(res, 0));
+    expect(mockRecordLoopMetric).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'owner_answer_owner_only_refused',
+      meta: expect.objectContaining({ questionId: 'oq_7a4974e7', reason: 'another_account_security' }),
+    }));
+
+    // Supervisor cannot dismiss the held-ticket card either.
+    const dismissRes = await checkSupervisorDismissRails(row, { role: 'fleet' });
+    expect(dismissRes).toEqual({ ok: false, reason: 'owner_only_class', detail: 'another_account_security' });
+
+    // Human owner's typed pick STILL succeeds cleanly.
+    const ownerRes = await answerOwnerQuestion('oq_7a4974e7', 'u1', 'approve', { answeredBy: 'owner' });
+    expect(ownerRes).toBe('ok');
+    expect(row.status).toBe('answered');
+  });
+
+  it('REPLAY anonymous held ticket: supervisor answerOwnerQuestion is REFUSED; owner answer succeeds', async () => {
+    const row = seedQuestion({
+      id: 'oq_88aa11bb-0000-4000-8000-000000000000',
+      question: ANONYMOUS_HELD_QUESTION,
+      context: null,
+      options: HELD_OPTIONS,
+      expectedAnswerType: 'choice',
+    });
+
+    expect(await answerOwnerQuestion('oq_88aa11bb', 'u1', 'approve', { answeredBy: 'supervisor' })).toBe('owner_only_class');
+    expect(row.status).toBe('open');
+
+    expect(await answerOwnerQuestion('oq_88aa11bb', 'u1', 'approve', { answeredBy: 'owner' })).toBe('ok');
+    expect(row.status).toBe('answered');
+  });
+
+  it('preserves the exact 6-element OWNER_ONLY_QUESTION_CLASSES precedence order', () => {
+    expect(OWNER_ONLY_QUESTION_CLASSES.map((c) => c.reason)).toEqual([
+      'physically_human', 'irreversible', 'external_send', 'credentials', 'another_account_security', 'cross_project_scope',
+    ]);
   });
 });

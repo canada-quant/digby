@@ -50,13 +50,21 @@ export const MEETING_LIMITS = Object.freeze({
   autoJoinLateMs: 10 * 60_000,
   /** Owner-supplied announcement override length (admins). */
   announceMax: 300,
+  /** Bot-free local audio meeting capture bounds. */
+  localLinesPerBatch: 100,
+  localLineMaxChars: 2_000,
+  localParticipantsMax: 100,
+  localWhispersMax: 10,
+  localMaxLinesPerMeeting: 20_000,
+  /** Idle timeout (no new transcript lines/activity) before a local capture is auto-ended. */
+  localIdleTimeoutMs: 15 * 60_000,
 });
 
-/** The meeting states. `joining` covers navigating + pre-join. */
-export const MEETING_STATES = ['joining', 'lobby', 'joined', 'leaving', 'ended', 'failed'] as const;
+/** The meeting states. `joining` covers navigating + pre-join; `in_meeting` = active bot-free local capture. */
+export const MEETING_STATES = ['joining', 'lobby', 'joined', 'in_meeting', 'leaving', 'ended', 'failed'] as const;
 export type MeetingState = (typeof MEETING_STATES)[number];
 
-export const LIVE_MEETING_STATES: readonly MeetingState[] = ['joining', 'lobby', 'joined', 'leaving'];
+export const LIVE_MEETING_STATES: readonly MeetingState[] = ['joining', 'lobby', 'joined', 'in_meeting', 'leaving'];
 
 export function isLiveMeetingState(s: unknown): boolean {
   return typeof s === 'string' && (LIVE_MEETING_STATES as readonly string[]).includes(s);

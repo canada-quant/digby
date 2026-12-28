@@ -325,4 +325,13 @@ describe('DW-5 fix — transcript-free auth fetch (FO firing 110, 2026-10-10)', 
     // the cheap fetch — the f110 verification probe reads exactly this).
     expect(timingRows()).toHaveLength(1);
   });
+
+  it('getChatStatus also uses transcript-free messageLimit:0 (take:1 probe row — never the unbounded legacy load that expires 5s $transactions)', async () => {
+    mockChatAccess(SUP_CHAT);
+    const status = await platform.getChatStatus({ userId: OWNER, chatId: SUP_CHAT.id });
+    expect(status.id).toBe(SUP_CHAT.id);
+    expect(mockPrisma.crossModelMessage.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 1, where: { chatId: SUP_CHAT.id } }),
+    );
+  });
 });

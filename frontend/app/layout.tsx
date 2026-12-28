@@ -5,6 +5,7 @@ import './globals.css';
 import { Providers } from './providers';
 import { BrandingProvider } from './branding/BrandingProvider';
 import { PWAInstallPrompt } from '../src/components/PWAInstallPrompt';
+import { StepCardResumePill } from './digby/components/StepCardResumePill';
 import { UpdateNotification } from '../src/components/UpdateNotification';
 import { ClientErrorReporter } from './ClientErrorReporter';
 import { brandingFromEnv, resolveSiteUrl } from '@/lib/branding';
@@ -176,6 +177,7 @@ export default function RootLayout({
               rebranded instance instead of crashing — the failure mode a test
               cannot catch. Keep new overlays inside this element. */}
           <PWAInstallPrompt />
+          <StepCardResumePill />
         </BrandingProvider>
         <UpdateNotification />
         {/* Client UI error capture: installs window.onerror + unhandledrejection → POST /client-error.
