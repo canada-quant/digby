@@ -113,6 +113,9 @@
       "name": "observability"
     },
     {
+      "name": "obsidian"
+    },
+    {
       "name": "openapi"
     },
     {
@@ -16445,6 +16448,81 @@
             }
           }
         ]
+      }
+    },
+    "/api/digby/obsidian/status": {
+      "get": {
+        "summary": "Read caller's Obsidian vault plugin configuration and last sync summary",
+        "tags": [
+          "obsidian"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/obsidian/config": {
+      "put": {
+        "summary": "Save caller's Obsidian vault directory and sync preferences",
+        "tags": [
+          "obsidian"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
+      }
+    },
+    "/api/digby/obsidian/sync": {
+      "post": {
+        "summary": "Run a bounded 3-way Obsidian vault sync (supports dryRun)",
+        "tags": [
+          "obsidian"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "description": "Child sub-accounts are rejected (Digby Kids)."
       }
     },
     "/api/digby/telephony/me": {
