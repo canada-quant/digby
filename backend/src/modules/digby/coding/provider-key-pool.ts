@@ -295,25 +295,16 @@ function drainFailedResponseStream(err: any): void {
   }
 }
 
-/**
- * Execute an HTTP call with intra-turn multi-key rotation and failover on
- * HTTP 401 / 402 / 403 / 429. For single-key or keyless providers, invokes
- * `runAttempt` once with the single key (or `undefined`) with zero pool overhead.
- */
-export async function executeWithProviderKeyPool<T>(
+async function executePooled<T>(
+  keys: string[],
   opts: {
     poolId: string;
-    rawKeys: string | readonly string[] | null | undefined;
     parseRetryAfter?: (err: any) => number | undefined;
     onFailover?: (info: ProviderKeyFailoverInfo) => void;
     now?: () => number;
   },
   runAttempt: (apiKey: string | undefined) => Promise<T>,
 ): Promise<T> {
-  const keys = parseProviderKeyPool(opts.rawKeys);
-  if (keys.length <= 1) {
-    return runAttempt(keys[0]);
-  }
   const tried = new Set<string>();
   const poolErrors: any[] = [];
   const nowFn = opts.now ?? Date.now;
@@ -350,6 +341,28 @@ export async function executeWithProviderKeyPool<T>(
     }
   }
   throw selectBestPoolError(poolErrors);
+}
+
+/**
+ * Execute an HTTP call with intra-turn multi-key rotation and failover on
+ * HTTP 401 / 402 / 403 / 429. For single-key or keyless providers, returns
+ * `runAttempt(keys[0])` directly without an extra async wrapper tick.
+ */
+export function executeWithProviderKeyPool<T>(
+  opts: {
+    poolId: string;
+    rawKeys: string | readonly string[] | null | undefined;
+    parseRetryAfter?: (err: any) => number | undefined;
+    onFailover?: (info: ProviderKeyFailoverInfo) => void;
+    now?: () => number;
+  },
+  runAttempt: (apiKey: string | undefined) => Promise<T>,
+): Promise<T> {
+  const keys = parseProviderKeyPool(opts.rawKeys);
+  if (keys.length <= 1) {
+    return runAttempt(keys[0]);
+  }
+  return executePooled(keys, opts, runAttempt);
 }
 
 /** Secret-safe health snapshot for diagnostics / admin status. */
