@@ -119,6 +119,51 @@ describe('desktop-sidebar-relay', () => {
     expect(out.result?.content).toBe('Example Domain');
   });
 
+  it('writes the pending-command marker strictly before rPush and drops unsolicited results without writing', async () => {
+    const base = memoryControlStore();
+    const ops: string[] = [];
+    const spyStore = {
+      get: (k: string) => base.get(k),
+      set: async (k: string, v: string, ttl: number) => {
+        ops.push(`set:${k}`);
+        return base.set(k, v, ttl);
+      },
+      getDel: (k: string) => base.getDel(k),
+      del: (k: string) => base.del(k),
+      rPush: async (k: string, v: string, ttl: number) => {
+        ops.push(`rPush:${k}`);
+        return base.rPush(k, v, ttl);
+      },
+      lPop: (k: string) => base.lPop(k),
+    };
+    __setDesktopSidebarStoreForTests(spyStore);
+
+    // Unsolicited result must write zero bytes to RES_KEY.
+    await submitDesktopSidebarResult('user-order', 'dsb_00000000-0000-0000-0000-000000000000', {
+      ok: true,
+      result: { content: 'unsolicited' },
+    });
+    expect(ops).toEqual([]);
+
+    const pending = dispatchDesktopSidebarCommand(
+      'user-order',
+      { name: 'navigate', url: 'https://example.com' },
+      5_000,
+      { pollMs: 10 },
+    );
+    const cmd = await popDesktopSidebarCommand('user-order');
+    expect(cmd).not.toBeNull();
+
+    const setIdx = ops.findIndex((o) => o.startsWith('set:bagent:desktop-sidebar:pending:user-order:'));
+    const pushIdx = ops.findIndex((o) => o === 'rPush:bagent:desktop-sidebar:cmd:user-order');
+    expect(setIdx).toBeGreaterThanOrEqual(0);
+    expect(pushIdx).toBeGreaterThan(setIdx);
+
+    await submitDesktopSidebarResult('user-order', cmd!.cmdId, { ok: true, result: { url: 'https://example.com/' } });
+    const out = await pending;
+    expect(out.ok).toBe(true);
+  });
+
   it('returns an error object without throwing when the desktop sidebar times out', async () => {
     const out = await dispatchDesktopSidebarCommand('u-timeout', { name: 'get_content' }, 60, { pollMs: 15 });
     expect(out.ok).toBe(false);

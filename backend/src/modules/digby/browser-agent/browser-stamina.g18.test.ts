@@ -424,6 +424,38 @@ describe('glm-loop — attended stamina (>6 steps), stage timing telemetry, and 
     expect(result.finalResponse).toContain('https://dining.example.test/reserve/confirm');
   });
 
+  it('blocks a reworded state-changing action on a subsequent turn once parked at a confirm screen', async () => {
+    const { driver, executed } = mkInteractiveDriver({
+      kind: 'hosted',
+      url: 'https://shop.example.test/checkout/confirm',
+    });
+    mockSelectBrowserDriver.mockResolvedValue({ driver, kind: 'hosted', reason: 'hosted' });
+
+    mockGlmChat
+      .mockResolvedValueOnce(toolTurn('c1', 'navigate', { url: 'https://shop.example.test/checkout/confirm' }))
+      .mockResolvedValueOnce(toolTurn('c2', 'click', { selector: 'button:has-text("Place order")', reasoning: 'Submit order' }))
+      // Next turn attempts to bypass the label detector with a neutral selector/label.
+      .mockResolvedValueOnce(toolTurn('c3', 'click', { selector: '#primary-cta', element: 'Continue', reasoning: 'Proceed' }));
+
+    const result = await runBrowserAgentSession({
+      userId: 'u1',
+      chatId: 'c1',
+      sessionKey: 'chat:c1',
+      message: 'buy the item in my cart',
+      maxSteps: 16,
+      deadlineMs: 240_000,
+      liveView: false,
+      sendEvent: () => {},
+    });
+
+    // Only navigate ran; neither the original confirm click nor the reworded bypass click executed.
+    expect(executed.map((a) => a.name)).toEqual(['navigate']);
+    expect(mockGlmChat).toHaveBeenCalledTimes(3);
+    expect(result.stageTiming?.stopReason).toBe('confirm_handoff');
+    expect(result.finalResponse).toContain('Place order');
+    expect(result.finalResponse).toContain('https://shop.example.test/checkout/confirm');
+  });
+
   it('preserves CAPTCHA refusal instructions in hosted, local, and cloud system prompts', async () => {
     for (const kind of ['hosted', 'local', 'cloud'] as const) {
       mockGlmChat.mockReset();

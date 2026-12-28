@@ -2169,7 +2169,7 @@ async function resolveDeepLocator(
   if (typeof page.locator !== 'function') return null;
   const frames: any[] = typeof page.frames === 'function' ? page.frames() : [page];
   const ref = String(target.ref || '').trim();
-  if (ref) {
+  if (ref && /^(f\d+_)?e\d+$/.test(ref)) {
     const fMatch = /^f(\d+)_/.exec(ref);
     const orderedFrames = fMatch && frames[Number(fMatch[1])]
       ? [frames[Number(fMatch[1])], ...frames]
@@ -2179,7 +2179,7 @@ async function resolveDeepLocator(
       if (!f || seen.has(f) || typeof f.locator !== 'function') continue;
       seen.add(f);
       try {
-        const loc = f.locator(`[data-digby-ref="${ref.replace(/"/g, '\\"')}"]`).first();
+        const loc = f.locator(`[data-digby-ref="${ref}"]`).first();
         if ((await loc.count()) > 0) return { locator: loc, frame: f };
       } catch { /* try next frame */ }
     }
@@ -3372,8 +3372,14 @@ export function createServer(mgr: BrowserContextManager, opts: { routes?: ExtraR
         res.on('close', cleanup);
 
         await mgr.ensureContext(key);
+        if (closed || res.writableEnded) return;
         await captureAndSend();
+        if (closed || res.writableEnded) return;
         await attachCdp();
+        if (closed || res.writableEnded) {
+          void stopCdp();
+          return;
+        }
         unsubPage = mgr.onActivePageChange(key, () => {
           void attachCdp().then(() => captureAndSend());
         });

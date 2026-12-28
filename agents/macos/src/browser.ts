@@ -540,7 +540,7 @@ async function resolveLocator(
 ): Promise<{ loc: Locator; frame: ReturnType<Page['frames']>[number] } | null> {
   const frames = p.frames();
   const ref = (target.ref || '').trim();
-  if (ref) {
+  if (ref && /^(f\d+_)?e\d+$/.test(ref)) {
     const fMatch = /^f(\d+)_/.exec(ref);
     const ordered = fMatch && frames[Number(fMatch[1])] ? [frames[Number(fMatch[1])], ...frames] : frames;
     const seen = new Set();
@@ -548,7 +548,7 @@ async function resolveLocator(
       if (seen.has(f)) continue;
       seen.add(f);
       try {
-        const l = f.locator(`[data-digby-ref="${ref.replace(/"/g, '\\"')}"]`).first();
+        const l = f.locator(`[data-digby-ref="${ref}"]`).first();
         if ((await l.count()) > 0) return { loc: l, frame: f };
       } catch {}
     }
@@ -605,10 +605,11 @@ export async function click(selector: string, opts: { attach?: boolean; ref?: st
   const p = await ensurePage(opts);
   const resolved = await resolveLocator(p, { ref: opts.ref, selector, element: opts.element, kind: 'click' });
   // Attach-mode rail (4258335e): never submit forms in the owner's real Chrome.
+  // Fail closed when the target element cannot be inspected in attached mode.
   if (sessionMode === 'attached') {
     const attrs = resolved ? await inspectLocator(resolved.loc) : (selector ? await inspectElement(p, selector) : null);
-    if (attrs && classifyElement(attrs) === 'submit') {
-      log(`attach rail: refusing to click a form-submit control ("${(opts.ref || selector).slice(0, 60)}")`);
+    if (!attrs || classifyElement(attrs) === 'submit') {
+      log(`attach rail: refusing click (${!attrs ? 'uninspectable target' : 'form-submit control'}) ("${(opts.ref || selector).slice(0, 60)}")`);
       return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_SUBMIT });
     }
   }
@@ -644,10 +645,11 @@ export async function type(
   const resolved = await resolveLocator(p, { ref: opts.ref, selector, element: opts.element, kind: 'input' });
   // Attach-mode rails (4258335e): never type into password/credential fields,
   // never press Enter to submit — the owner does those by hand in their Chrome.
+  // Fail closed when the target element cannot be inspected in attached mode.
   if (sessionMode === 'attached') {
     const attrs = resolved ? await inspectLocator(resolved.loc) : (selector ? await inspectElement(p, selector) : null);
-    if (attrs && classifyElement(attrs) === 'credential') {
-      log(`attach rail: refusing to type into a credential field ("${(opts.ref || selector).slice(0, 60)}")`);
+    if (!attrs || classifyElement(attrs) === 'credential') {
+      log(`attach rail: refusing type (${!attrs ? 'uninspectable target' : 'credential field'}) ("${(opts.ref || selector).slice(0, 60)}")`);
       return stamp({ ok: false, url: p.url(), error: ATTACH_REFUSAL_CREDENTIAL });
     }
     if (submit) {

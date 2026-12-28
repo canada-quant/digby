@@ -687,10 +687,14 @@ async function popFromQueue(s: ControlStore, key: string): Promise<DesktopSideba
 }
 
 /** Pop the next non-expired queued command for `userId` (and optional `clientId`), or null if queue is empty. */
+const inFlightEnqueues = new Map<string, Promise<unknown>>();
+
 export async function popDesktopSidebarCommand(
   userId: string,
   clientId?: string,
 ): Promise<DesktopSidebarCommand | null> {
+  const inflight = inFlightEnqueues.get(userId);
+  if (inflight) await inflight.catch(() => {});
   const s = await store();
   if (clientId) {
     const targeted = await popFromQueue(s, CMD_CLIENT_KEY(userId, clientId));
@@ -723,7 +727,6 @@ export async function dispatchDesktopSidebarCommand(
   timeoutMs = 35_000,
   opts: { pollMs?: number; fireAndForget?: boolean; targetClientId?: string; platform?: string } = {},
 ): Promise<DesktopSidebarResult> {
-  const s = await store();
   const cmdId = `dsb_${randomUUID()}`;
   const cmd: DesktopSidebarCommand = {
     cmdId,
@@ -733,14 +736,26 @@ export async function dispatchDesktopSidebarCommand(
     timeoutMs,
   };
   const queueKey = opts.targetClientId ? CMD_CLIENT_KEY(userId, opts.targetClientId) : CMD_KEY(userId);
-  const writes: Array<Promise<unknown>> = [
-    s.rPush(queueKey, JSON.stringify(cmd), DESKTOP_SIDEBAR_CMD_TTL_SEC),
-  ];
-  if (!opts.fireAndForget) {
-    const pendingTtl = Math.max(DESKTOP_SIDEBAR_CMD_TTL_SEC, Math.ceil(timeoutMs / 1000) + 15);
-    writes.push(s.set(PENDING_KEY(userId, cmdId), '1', pendingTtl));
+  // Register synchronously before any `await` so a same-process pop immediately
+  // following dispatch waits for the strict PENDING_KEY → rPush sequence.
+  const enqueueP = (async () => {
+    const s = await store();
+    if (!opts.fireAndForget) {
+      const pendingTtl = Math.max(DESKTOP_SIDEBAR_CMD_TTL_SEC, Math.ceil(timeoutMs / 1000) + 15);
+      await s.set(PENDING_KEY(userId, cmdId), '1', pendingTtl);
+    }
+    await s.rPush(queueKey, JSON.stringify(cmd), DESKTOP_SIDEBAR_CMD_TTL_SEC);
+    return s;
+  })();
+  const prev = inFlightEnqueues.get(userId);
+  const chained = prev ? prev.catch(() => {}).then(() => enqueueP) : enqueueP;
+  inFlightEnqueues.set(userId, chained);
+  let s: ControlStore;
+  try {
+    s = await enqueueP;
+  } finally {
+    if (inFlightEnqueues.get(userId) === chained) inFlightEnqueues.delete(userId);
   }
-  await Promise.all(writes);
   if (opts.fireAndForget) return { ok: true };
 
   const pollMs = Math.max(10, opts.pollMs ?? DEFAULT_RESULT_POLL_MS);

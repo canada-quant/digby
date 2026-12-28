@@ -1358,6 +1358,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
   let sidebarPreflightDone = false; // c8c54edb: one sidebar health check before the first action
   let botWallHandled = false; // AGT-4: one blocked-site fallback / takeover offer per session
   let confirmStopHits = 0; // G18: hard stop-at-confirm pre-flight hits
+  let lastConfirmBlock: { label: string; category: string } | null = null;
   let deadlineHit = false;
   let emptyContentBreak = false;
   let modelTimeoutBreak = false;
@@ -1768,6 +1769,10 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
         // payment, order placement, booking confirmation, or irreversible
         // account-change buttons autonomously — leave the browser parked on the
         // exact review screen and hand off cleanly to the user.
+        // Once ANY turn has hit a final confirm gate (confirmStopHits >= 1),
+        // refuse ALL subsequent state-changing actions across the rest of the
+        // run regardless of label/selector rewording so the model cannot bypass
+        // the text detector on a follow-up turn.
         if (confirmBlockedInBatch && STATE_CHANGING_ACTIONS.has(action.name)) {
           messages.push({
             role: 'tool',
@@ -1776,9 +1781,14 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
           });
           continue;
         }
-        const confirmBlock = detectFinalConfirmAction(action);
+        const detectedConfirm = detectFinalConfirmAction(action);
+        const confirmBlock = detectedConfirm
+          ?? (confirmStopHits >= 1 && STATE_CHANGING_ACTIONS.has(action.name)
+            ? (lastConfirmBlock ?? { label: action.element || action.selector || action.name, category: 'final confirmation' })
+            : null);
         if (confirmBlock) {
           confirmStopHits++;
+          lastConfirmBlock = confirmBlock;
           confirmBlockedInBatch = true;
           const pageRef = lastUrl ? scrub(lastUrl) : 'the current page';
           logger.info(`browser agent: stop-at-confirm guard blocked "${confirmBlock.label}" (${confirmBlock.category}) at ${pageRef} (hit ${confirmStopHits})`);
@@ -1900,7 +1910,7 @@ export async function runBrowserAgentSession(input: BrowserAgentInput): Promise<
                 messages.length = 0;
                 messages.push(
                   { role: 'system', content: buildSystemPrompt(selection.kind, false, input.attach === true, budget.attended, 'mac', maxSteps) },
-                  { role: 'user', content: message },
+                  { role: 'user', content: modelMessage },
                 );
                 break; // out of this turn's tool-call batch — re-plan on the hosted browser
               }
