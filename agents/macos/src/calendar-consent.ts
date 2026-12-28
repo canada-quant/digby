@@ -33,6 +33,15 @@
  *              is exactly the failure mode the old code hid.
  *   request-failed ← our own staging/exec plumbing failed before the request
  *              could be made.
+ *   app-missing ← (6f19803c, 0.9.30) Digby.app — the ONLY client macOS will
+ *              actually prompt for Calendars, because a bare command-line
+ *              binary has no bundle identity — is not installed on this Mac.
+ *              The request was never issued (correctly: it could not reach
+ *              TCC from the agent binary), and the remedy is INSTALLING the
+ *              app, not retrying, not a System Settings toggle (the Calendars
+ *              pane has no "+" button). This is the state that replaced the
+ *              0.9.29 Swift-REPL path whose episodes read "issued — no
+ *              decision" while nothing had actually reached TCC.
  *
  * The record is a SINGLE scalar episode (the last thing that happened), not a
  * history: the read path re-derives the current truth from the status API on
@@ -68,11 +77,15 @@ export type CalendarConsentState =
   /** Every request idiom errored — the request could not be issued. */
   | 'bridge-failed'
   /** Staging/exec of the request itself failed (our plumbing, not macOS). */
-  | 'request-failed';
+  | 'request-failed'
+  /** 6f19803c: Digby.app (the only promptable Calendars client) is not
+   *  installed on this Mac — the request was correctly NOT issued from the
+   *  bare agent binary, which macOS would silently never prompt. */
+  | 'app-missing';
 
 /** How the request child settled. Persisted for diagnosis: "we asked and the
  *  API returned" vs "we never managed to ask" are different bugs. */
-export type CalendarRequestExit = 'ok' | 'timeout' | 'error' | 'staging-failed';
+export type CalendarRequestExit = 'ok' | 'timeout' | 'error' | 'staging-failed' | 'app-missing';
 
 export interface CalendarConsentEpisode {
   state: CalendarConsentState;
@@ -89,6 +102,17 @@ export interface CalendarConsentEpisode {
   /** The agent version that ran the episode — a fix that ships in 0.9.24 is
    *  visibly distinct from a 0.9.23 record on the backend copy. */
   version: string;
+  /** 79eb19de: the Digby.app bundle version that answered the request
+   *  ('0.2.5', …) — ABSENT when the app predates 0.2.5 (it does not report a
+   *  version on the socket), which is exactly how a stale app build is
+   *  detected on the backend. Additive: older backends ignore it. */
+  appVersion?: string;
+  /** 79eb19de: true when this episode was recorded by pre-0.9.30 request
+   *  machinery (a deleted idiom: swift-full-access / none / handler-bridge /
+   *  full-access / entity-type) — it describes an idiom the running agent no
+   *  longer uses and must NEVER drive "install a fixed agent" copy on an
+   *  already-upgraded Mac. Absent = false (additive). */
+  stale?: boolean;
 }
 
 const STATE_FILE = 'calendar-consent.json';
@@ -110,9 +134,9 @@ function statePath(): string {
 }
 
 const STATES: readonly CalendarConsentState[] = [
-  'dialog-open', 'dispatched', 'granted', 'denied', 'bridge-failed', 'request-failed',
+  'dialog-open', 'dispatched', 'granted', 'denied', 'bridge-failed', 'request-failed', 'app-missing',
 ];
-const EXITS: readonly CalendarRequestExit[] = ['ok', 'timeout', 'error', 'staging-failed'];
+const EXITS: readonly CalendarRequestExit[] = ['ok', 'timeout', 'error', 'staging-failed', 'app-missing'];
 
 /**
  * Record one observed episode. Best-effort by contract: a failed write must
@@ -151,6 +175,7 @@ export function readConsentEpisode(): CalendarConsentEpisode | null {
     if (typeof p.state !== 'string' || !STATES.includes(p.state as CalendarConsentState)) return null;
     if (typeof p.at !== 'string' || !p.at) return null;
     const tier = typeof p.observedTier === 'number' && Number.isFinite(p.observedTier) ? p.observedTier : null;
+    const appVersion = typeof p.appVersion === 'string' && p.appVersion ? p.appVersion : undefined;
     return {
       state: p.state as CalendarConsentState,
       at: p.at,
@@ -160,6 +185,8 @@ export function readConsentEpisode(): CalendarConsentEpisode | null {
         ? (p.requestExit as CalendarRequestExit)
         : 'error',
       version: typeof p.version === 'string' ? p.version : 'unknown',
+      ...(appVersion ? { appVersion } : {}),
+      ...(p.stale === true ? { stale: true } : {}),
     };
   } catch {
     return null;
@@ -180,6 +207,8 @@ export function classifyConsentEpisode(args: {
   requestExit: CalendarRequestExit;
   idiom: string;
   at?: string;
+  /** 79eb19de: the Digby.app version that answered (absent = pre-0.2.5 app). */
+  appVersion?: string;
 }): CalendarConsentEpisode {
   const { tierAfter, requestExit, idiom } = args;
   let state: CalendarConsentState;
@@ -193,6 +222,10 @@ export function classifyConsentEpisode(args: {
     state = 'dialog-open';
   } else if (requestExit === 'staging-failed') {
     state = 'request-failed';
+  } else if (requestExit === 'app-missing') {
+    // 6f19803c: the promptable app bundle is not installed — the request was
+    // (correctly) never issued; nothing was staged, nothing reached macOS.
+    state = 'app-missing';
   } else if (requestExit === 'error') {
     // Every idiom we tried failed to compile/run — the request was never
     // issued. This is the state the old fire-and-forget code could not tell
@@ -209,6 +242,7 @@ export function classifyConsentEpisode(args: {
     idiom,
     requestExit,
     version: AGENT_VERSION,
+    ...(args.appVersion ? { appVersion: args.appVersion } : {}),
   };
 }
 
@@ -218,5 +252,48 @@ export function classifyConsentEpisode(args: {
  * claim about a dialog.
  */
 export function consentLogLine(e: CalendarConsentEpisode): string {
-  return `[calendar] consent episode: state=${e.state} idiom=${e.idiom} exit=${e.requestExit} tier=${e.observedTier === null ? 'unreadable' : e.observedTier} at=${e.at} (v${e.version})`;
+  return `[calendar] consent episode: state=${e.state} idiom=${e.idiom} exit=${e.requestExit} tier=${e.observedTier === null ? 'unreadable' : e.observedTier} at=${e.at} (v${e.version}${e.appVersion ? `, app v${e.appVersion}` : ''})`;
+}
+
+// ── Stale pre-0.9.30 episodes (79eb19de) ─────────────────────────────────────
+
+/** The request idioms the CURRENT agent can emit. Anything else in a stored
+ *  episode is machinery that was DELETED in 0.9.30 (6f19803c): the Swift-REPL
+ *  `swift-full-access` script, the ASOC `handler-bridge`, the legacy
+ *  `full-access` / `entity-type` osascript exits, and `none`. Such an episode
+ *  is a pre-upgrade relic, not a live report. */
+const LIVE_REQUEST_IDIOMS: ReadonlySet<string> = new Set([
+  'digby-app-eventkit', 'app-bundle', 'app-launch', 'app-bridge',
+]);
+
+/** The first agent version that routes the request through Digby.app's
+ *  EventKit bridge (6f19803c). Episodes recorded by an older agent describe
+ *  deleted machinery even when their idiom string happens to look live. */
+const APP_BRIDGE_MIN_AGENT_VERSION = '0.9.30';
+
+/** Compare dotted numeric versions ('0.9.29' < '0.9.30'). Null when a side
+ *  does not parse (treated as NOT comparable — no stale claim on junk). */
+function compareDotted(a: string, b: string): number | null {
+  const pa = a.split('.').map((s) => Number(s));
+  const pb = b.split('.').map((s) => Number(s));
+  if (pa.some((n) => !Number.isFinite(n)) || pb.some((n) => !Number.isFinite(n))) return null;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** 79eb19de: true when a stored episode predates the 0.9.30 request rework —
+ *  either its idiom was deleted (swift-full-access, none, handler-bridge, …)
+ *  or the agent that recorded it is older than 0.9.30. A stale episode must
+ *  never suppress a fresh request, and the copy must never tell the owner of
+ *  an already-upgraded Mac to "install a fixed agent". */
+export function isStaleConsentEpisode(e: CalendarConsentEpisode | null): boolean {
+  if (!e) return false;
+  if (!LIVE_REQUEST_IDIOMS.has(e.idiom)) return true;
+  const cmp = compareDotted(e.version, APP_BRIDGE_MIN_AGENT_VERSION);
+  if (cmp !== null && cmp < 0) return true;
+  return false;
 }

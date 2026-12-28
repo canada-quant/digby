@@ -223,15 +223,36 @@ export function googleEventKey(title: string, startText: string): string {
   return `e_${hash(`${title.trim().toLowerCase()}|${startText.trim()}`)}`;
 }
 
+/**
+ * Does a `--- Label (email) ---` divider match one of the caller's connected
+ * Google accounts (`listGoogleAccountKeys`)? Accepts exact `label (email)` pair
+ * or exact normalized label/email in the allow-list. Pure.
+ */
+function dividerMatchesAccount(rawLabel: string, accounts: readonly string[]): boolean {
+  const keys = new Set(accounts.map((a) => a.trim().toLowerCase()).filter(Boolean));
+  if (keys.size === 0) return false;
+  const normalized = rawLabel.trim().toLowerCase();
+  const pairMatch = /^(.*) \(([^()]+)\)\s*$/.exec(normalized);
+  if (pairMatch) {
+    const labelPart = pairMatch[1].trim();
+    const emailPart = pairMatch[2].trim();
+    return keys.has(`${labelPart} (${emailPart})`) || keys.has(emailPart) || keys.has(labelPart);
+  }
+  return keys.has(normalized);
+}
+
 /** Split a fan-out answer into its `--- Label (email) ---` account sections (one unlabelled section when single). Pure. */
-function accountSections(text: string): Array<{ account: string | undefined; body: string }> {
+function accountSections(text: string, accounts?: readonly string[]): Array<{ account: string | undefined; body: string }> {
   const parts = String(text ?? '').split(/^--- (.+?) ---$/m);
   if (parts.length === 1) return [{ account: undefined, body: parts[0] }];
   const out: Array<{ account: string | undefined; body: string }> = [];
   for (let i = 1; i < parts.length; i += 2) {
-    const label = parts[i].replace(/\s*\([^)]*@[^)]*\)\s*$/, '').trim();
+    const rawHeader = parts[i];
+    if (accounts !== undefined && !dividerMatchesAccount(rawHeader, accounts)) continue;
+    const label = rawHeader.replace(/\s*\([^)]*@[^)]*\)\s*$/, '').trim();
     out.push({ account: label || undefined, body: parts[i + 1] ?? '' });
   }
+  if (out.length === 0) return [{ account: undefined, body: String(text ?? '') }];
   return out;
 }
 
@@ -239,10 +260,15 @@ function accountSections(text: string): Array<{ account: string | undefined; bod
  * Parse the google-mcp `gmail_list_messages` text (gmail.ts) into mail items
  * (refs assigned later). Pure.
  */
-export function parseGmailList(text: string, folder: 'inbox' | 'sent', ownerAddresses: string[] = []): Omit<MailItem, 'ref'>[] {
+export function parseGmailList(
+  text: string,
+  folder: 'inbox' | 'sent',
+  ownerAddresses: string[] = [],
+  accounts?: readonly string[],
+): Omit<MailItem, 'ref'>[] {
   const owners = new Set(ownerAddresses.map((a) => a.toLowerCase()));
   const out: Omit<MailItem, 'ref'>[] = [];
-  for (const section of accountSections(text)) {
+  for (const section of accountSections(text, accounts)) {
     const blocks = section.body.split(/\n(?=\d+\. )/);
     for (const block of blocks) {
       const head = /^\s*\d+\.\s+(🔵\s*)?\*\*(.*?)\*\*\s*$/m.exec(block);

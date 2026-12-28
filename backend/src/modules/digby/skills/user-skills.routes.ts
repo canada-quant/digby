@@ -20,16 +20,20 @@ import { uuidString } from '../../../utils/zod-uuid';
 import {
   createSkill,
   deleteSkill,
+  exportSkillBlueprintHandler,
   getSkill,
   getSkillCurator,
+  getSkillHygieneHandler,
   getSkillRoi,
   importSkill,
+  importSkillFromUrl,
   learnSkillFromChat,
   listReferencesForSkillHandler,
   listRevisionsForSkillHandler,
   listSkillRevisionsHandler,
   listSkills,
   postSkillCuratorAction,
+  previewSkillBlueprintHandler,
   recordSkillRoiOutcome,
   rollbackSkillRevisionHandler,
   updateSkill,
@@ -90,6 +94,17 @@ export const createSkillSchema = z.object({
 
 export const importSkillSchema = z.object({
   body: z.object({ content: contentField, name: nameField.optional() }),
+});
+
+export const previewBlueprintSchema = z.object({
+  body: z.object({ content: contentField, fallbackName: nameField.optional() }),
+});
+
+export const importSkillFromUrlSchema = z.object({
+  body: z.object({
+    url: z.string().trim().min(1, 'Provide a SKILL.md URL').max(1024, 'URL is too long').refine(NO_NUL, 'URL contains an invalid character'),
+    name: nameField.optional(),
+  }),
 });
 
 export const updateSkillSchema = z.object({
@@ -209,6 +224,15 @@ router.post('/skills', rejectChild, validate(createSkillSchema), createSkill);
 // POST /skills/import — Add a skill from the text of a SKILL.md file (front-matter name + description, Markdown body)
 router.post('/skills/import', rejectChild, validate(importSkillSchema), importSkill);
 
+// POST /skills/blueprint/preview — Parse and validate a shareable SKILL.md blueprint (schedule, inputs, tags) without saving
+router.post('/skills/blueprint/preview', rejectChild, validate(previewBlueprintSchema), previewSkillBlueprintHandler);
+
+// GET /skills/hygiene — Deterministic duplicate, trigger-overlap, oversized, and stale skill library hygiene report
+router.get('/skills/hygiene', rejectChild, getSkillHygieneHandler);
+
+// POST /skills/import-url — Fetch, verify, scan, and save a SKILL.md from an allowlisted HTTPS URL (agentskills.io, GitHub)
+router.post('/skills/import-url', rejectChild, validate(importSkillFromUrlSchema), importSkillFromUrl);
+
 // GET /skills/roi — Per-skill ROI metrics and non-destructive 90-day curator report (keep, proposeEdit, proposeRetire)
 router.get('/skills/roi', rejectChild, getSkillRoi);
 
@@ -235,6 +259,9 @@ router.get('/skills/:id/revisions', rejectChild, validate(listRevisionsForSkillS
 
 // GET /skills/:id/references — List attached multi-file references for one owned skill
 router.get('/skills/:id/references', rejectChild, validate(skillIdSchema), listReferencesForSkillHandler);
+
+// GET /skills/:id/blueprint — Export one owned skill as a portable SKILL.md blueprint
+router.get('/skills/:id/blueprint', rejectChild, validate(skillIdSchema), exportSkillBlueprintHandler);
 
 // GET /skills/:id — Get one of the caller's skills, with its instructions
 router.get('/skills/:id', rejectChild, validate(skillIdSchema), getSkill);

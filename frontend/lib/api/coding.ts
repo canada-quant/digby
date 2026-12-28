@@ -210,6 +210,19 @@ export interface PlainMessageMeta {
    *  (owner 2026-09-04): exempt from machine-turn grouping, renders as a
    *  regular assistant bubble. */
   kind?: string;
+  /** Structured metadata on a seeded `finding_context` message. */
+  findingContext?: {
+    findingId: string;
+    kind: 'open_loop' | 'deadline' | 'meeting' | 'decision';
+    source: string;
+    status: string;
+    title: string;
+    dueAt: string | null;
+    link: string | null;
+    isDraft: boolean;
+    draftSubject: string | null;
+    hydrated: boolean;
+  };
   /** origin 'agent' relays: the sending chat's id. */
   sourceChatId?: string;
   /** Ticket 6ef770a1: the wake user row was fired by an OWNER-ARMED schedule

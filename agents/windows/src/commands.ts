@@ -45,6 +45,7 @@ import {
   mergeAntiCheatList,
 } from './safety';
 import type { ClipboardWriter } from './clipboard';
+import { executeLocalFileCommand, LOCAL_FILE_METHODS } from './local-files';
 
 export interface Observation {
   ok: boolean;
@@ -76,8 +77,6 @@ const JPEG_QUALITY = 75;
 const CLICK_VERIFY_TOLERANCE_PX = 2;
 /** Modifier-clearing pre-sweep runs before every planned input sequence. */
 
-import { executeLocalFileCommand, LOCAL_FILE_METHODS } from './local-files';
-
 export interface CommandHandlers {
   surface: Win32Surface;
   input: Win32Input;
@@ -95,7 +94,7 @@ export interface CommandHandlers {
    *  every existing test seam keeps working — absent ⇒ paste refuses with a
    *  clear reason instead of throwing (typing remains the fallback). */
   clipboard?: ClipboardWriter;
-  /** G19 Cowork Mode: SHA-256 hex key derived from config.agentToken to
+  /** G19 Cowork Mode: SHA-256 hex digest of the agent bearer token used to
    *  verify backend-signed local folder allowlists before any disk access. */
   localFilesSigningKey?: string;
 }
@@ -123,7 +122,7 @@ async function moveToVerified(input: Win32Input, x: number, y: number): Promise<
   return `cursor read-back mismatch: moved to (${x},${y}) but read ${pos ? `(${pos.x},${pos.y})` : 'null'} — refusing to click blind (verify-or-refuse contract)`;
 }
 
-/** Verify-or-refuse, origin edition (PR #1048 review N1). Fold the
+/** Verify-or-refuse, origin edition (upstream change review N1). Fold the
  *  virtual-screen origin into the geometry cache after a capture.
  *
  *  Three cases, all WITHOUT failing the screenshot itself (a capture that
@@ -196,7 +195,7 @@ export interface GeometryCache {
    *  be verified at screenshot time (probe failed/threw, degenerate
    *  snapshot, or a topology change mid-shot). Coordinate actions then
    *  REFUSE rather than fall back to origin (0,0) — on a multi-monitor
-   *  desktop that silent fallback clicks the WRONG monitor (PR #1048
+   *  desktop that silent fallback clicks the WRONG monitor (upstream change
    *  review N1). Cleared on every screenshot that verifies the origin. */
   originUnknown?: string;
 }
@@ -276,7 +275,7 @@ export async function executeComputer(
         // NEVER throws (a failed origin probe must not fail an otherwise good
         // capture) and NEVER silently falls back to origin (0,0): when the
         // surface exposes geometry() but it is unavailable, later coordinate
-        // actions refuse instead (PR #1048 review N1).
+        // actions refuse instead (upstream change review N1).
         await foldOrigin(surface, geometry, size);
         const front = await surface.frontmost();
         // W3 DRM heuristic: a uniform-black foreground rect in the captured

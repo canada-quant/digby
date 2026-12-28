@@ -4,9 +4,9 @@
  *
  * THE MISHAP (observed live on the owner's two Macs): after the DigbyAgent
  * self-updated, the Privacy & Security grants it previously held were gone and
- * macOS never prompted again. examplelabtenant-mbp-1 on 2026-10-24 after the 0.9.6
+ * macOS never prompted again. mac-host on 2026-10-24 after the 0.9.6
  * self-update (the owner clicked Allow / enabled Accessibility + Automation);
- * examplelabtenant-mbp-2 on 2026-10-29 (the owner had to re-enable Accessibility +
+ * mac-host on 2026-10-29 (the owner had to re-enable Accessibility +
  * Input Monitoring by hand and relaunch). Remote control of mbp-2 failed
  * SILENTLY until that manual re-grant; agents misdiagnosed it as "input not
  * landing" / "stuck Shift key" and chased it for hours. The owner's ask,

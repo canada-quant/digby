@@ -569,6 +569,9 @@ export function deadTargetIdOfReplyTarget(target: ReplyTarget): string {
     case 'whatsapp': return target.to;
     case 'email': return target.to;
     case 'imessage': return target.chatGuid || target.to;
+    case 'signal': return target.groupId || target.recipient;
+    case 'matrix': return target.roomId;
+    case 'homeassistant': return target.conversationId;
     default: return '';
   }
 }

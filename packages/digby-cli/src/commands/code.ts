@@ -15,6 +15,7 @@ import { Approver, type LineAsker } from '../approvals';
 import { Renderer, summarizeArgs, summarizeResult } from '../render';
 import { runTurn, type LocalContext, type TurnResult } from '../session-runner';
 import { LocalExecutor } from '../local/executor';
+import { probeLocalWorkspaceHints } from '../local/hints';
 import { DEFAULT_DENY, validatePatterns } from '../local/policy';
 import { TurnSnapshotStore } from '../local/snapshots';
 import {
@@ -170,9 +171,11 @@ export async function codeCommand(cmd: CodeOptions, io: Io): Promise<number> {
       const a = (await ask(io, `Start in ${mode} mode? [y/N] `)).trim().toLowerCase();
       if (a !== 'y' && a !== 'yes') { render.info('Not started.'); return EXIT.ok; }
     }
+    const localHints = probeLocalWorkspaceHints(root);
     const binding: ClientBinding = {
       v: 1, clientId: randomUUID().replace(/-/g, ''), root: label, name: path.basename(root) || label,
       platform: process.platform, shell: executor.shellLabel, permissionAck: mode, opTimeoutMs: Math.min(600, Math.max(1, opTimeoutSec)) * 1000,
+      ...(localHints ? { localHints } : {}),
     };
     local = { executor, binding };
     if (!session) {

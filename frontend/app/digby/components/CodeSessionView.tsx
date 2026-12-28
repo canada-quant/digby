@@ -94,6 +94,7 @@ import {
 } from './code-transcript';
 import { SelfImprovementReviewsPill } from './SelfImprovementReviewsPill';
 import { parseSelfImprovementReviews } from '@/lib/api/skills';
+import FindingContextBar from './FindingContextBar';
 import { LiveRunStatus, StreamingDot, ThinkingBlock, appendThinkingStep, liveHasText } from './LiveRunStatus';
 import { StreamingWordsContext } from '@/lib/stream-words-context';
 import WorkspacePanel, { openWorkspaceSection, type WorkspaceSection } from './WorkspacePanel';
@@ -119,6 +120,8 @@ import ChatModelPicker from './ChatModelPicker';
 // CHAT-15: attach notes to this chat (the composer picker + the attached-notes bar).
 import { AttachNoteButton } from './notes/AttachNoteButton';
 import { AttachedNotesBar } from './notes/AttachedNotesBar';
+import { StepCard } from './StepCard';
+import { useLatestStepCard } from '@/lib/use-step-card';
 import {
   AttachmentChips,
   uploadChatFiles,
@@ -667,6 +670,31 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
     () => (!plain && !live.running ? findSessionResult(messages) : null),
     [plain, live.running, messages],
   );
+  // Keep Waiting-on-You cards & FindingContextBar synchronized whenever a plain
+  // chat turn finishes.
+  const assistantMessageCount = useMemo(
+    () => (plain ? messages.filter((m) => m.role === 'assistant').length : 0),
+    [plain, messages],
+  );
+  const plainWasRunningRef = useRef(false);
+  const [plainTurnCompletedCount, setPlainTurnCompletedCount] = useState(0);
+  useEffect(() => {
+    if (!plain) {
+      plainWasRunningRef.current = false;
+      return;
+    }
+    if (plainWasRunningRef.current && !live.running) {
+      setPlainTurnCompletedCount((n) => n + 1);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('digby:task-board-changed'));
+      }
+    }
+    plainWasRunningRef.current = live.running;
+  }, [plain, live.running]);
+  // Step card: once a plain run settles, pin the numbered steps of the newest
+  // assistant answer that sends the user out of the chat.
+  const stepCardEligible = !!plain && !plain.guest && !isKid && !!chatId && plain.ownChatId === chatId && plainLoaded && !supervisorChat;
+  useLatestStepCard(messages, chatId, live.running, stepCardEligible, !plainPaging.hasMore);
   // A RESTORED card that is still running / waiting has no stream attached in
   // this tab (a reload, or the run continues in the background on this chat):
   // poll the chat's newest rows and fold every task part they carry into the
@@ -4729,6 +4757,16 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
                 (owner: the finished deck lived only in the Files tab). Coding
                 sessions only; hidden while a run is live. */}
             {sessionResult && <TaskResultSection task={sessionResult} />}
+            {/* Card-to-Chat: sticky status & 1-tap resolution bar for chats opened from Waiting on You */}
+            {plain && (() => {
+              const fc = messages.find((m) => m.plainMeta?.kind === 'finding_context' && m.plainMeta?.findingContext)?.plainMeta?.findingContext;
+              return fc ? (
+                <FindingContextBar
+                  meta={fc}
+                  refreshKey={`${plainTurnCompletedCount}:${assistantMessageCount}`}
+                />
+              ) : null;
+            })()}
             {messages.length === 0 && !live.running && (
               <div className="h-full min-h-[40vh] flex flex-col items-center justify-center text-center text-muted-foreground gap-2 px-6">
                 {plain && chatAssistant ? (
@@ -5793,8 +5831,8 @@ export default function CodeSessionView({ header, chatId, onRunningChange, onTit
               },
             }}
             topContent={plain ? (
-              // CHAT-15: the notes attached to this chat ride above the upload chips (signed-in adults' own chats).
-              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
+              // CHAT-15 + StepCard: pinned step card & attached notes ride above upload chips (signed-in adults' own chats).
+              plain.guest || isKid || !chatId ? (plain.attachmentsBar ?? undefined) : <><StepCard chatId={chatId} /><AttachedNotesBar chatId={chatId} refreshSignal={live.running} />{plain.attachmentsBar}</>
             ) : pendingImages.length > 0 || pendingUploads.length > 0 || imageNote ? (
               <>
                 {pendingImages.length > 0 && (

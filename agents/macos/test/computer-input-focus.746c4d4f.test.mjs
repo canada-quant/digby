@@ -2,7 +2,7 @@
  * Regression tests for the macOS input-injection path — ticket 746c4d4f
  * (defect family `mac-client-input-focus`).
  *
- * THE MISHAP (owner-verified, Mac agent 0.9.15, paired Mac examplelabtenant-mbp1):
+ * THE MISHAP (owner-verified, Mac agent 0.9.15, paired Mac mac-host):
  * driving the Discord desktop app through `computer_task`, three symptoms that
  * looked like three separate bugs but are ONE root cause:
  *

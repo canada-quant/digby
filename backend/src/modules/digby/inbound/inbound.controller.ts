@@ -26,10 +26,14 @@ import prisma from '../../../config/database';
 import logger from '../../../utils/logger';
 import { DISCORD_USAGE, EPHEMERAL, ResponseType, discordInboundConfig, discordReply, enrichDiscordInboundMedia, parseDiscordInteraction } from './channels/discord';
 import { emailInboundConfig, emailReply, parseInboundEmail } from './channels/email';
+import { homeassistantInboundConfig, homeassistantReply, parseHomeAssistantWebhook, verifyHomeAssistantWebhookAuth } from './channels/homeassistant';
 import { IMESSAGE_INBOUND_POLL_SECONDS, parseAgentInbound } from './channels/imessage';
+import { matrixInboundConfig, matrixSendMessage, parseMatrixRoomEvent, verifyMatrixWebhookAuth } from './channels/matrix';
+import { parseSignalEnvelope, signalInboundConfig, signalSendMessage, verifySignalWebhookAuth } from './channels/signal';
 import { enrichSlackInboundMedia, parseSlackEvent, slackInboundConfig, slackPostMessage } from './channels/slack';
 import { enrichWhatsAppInboundMedia, parseWhatsAppWebhook, whatsappInboundConfig, whatsappSend } from './channels/whatsapp';
 import { processInbound, type PipelineResult } from './inbound-pipeline';
+import { channelConfigured } from './channel-config';
 import { CHANNEL_LABEL, INBOUND_CHANNELS, isInboundChannel, type InboundChannel, type InboundOutcome } from './inbound.types';
 import { notices } from './notices';
 import { findLinkedUser, mintPairCode } from './pairing';
@@ -235,6 +239,109 @@ export async function inboundEmail(req: Request, res: Response) {
   }
 }
 
+// ── Signal (self-hosted signal-cli-rest-api webhook) ────────────────────────
+
+export async function signalWebhook(req: Request, res: Response) {
+  const cfg = signalInboundConfig();
+  if (cfg.missing.length || !cfg.webhookSecret) return res.status(503).json(NOT_CONFIGURED);
+  const raw = rawBodyOf(req);
+  if (!verifySignalWebhookAuth({
+    secret: cfg.webhookSecret,
+    authorization: req.headers.authorization,
+    signature: req.headers['x-signal-signature'],
+    rawBody: raw,
+  })) {
+    return res.status(401).json(INVALID_SIGNATURE);
+  }
+  const body = parseJson(raw);
+  if (body === undefined) return res.status(400).json({ error: 'invalid JSON' });
+  const envelopes = Array.isArray(body) ? body.slice(0, 50) : [body];
+  res.status(200).json({ ok: true });
+  void (async () => {
+    for (const item of envelopes) {
+      const parsed = parseSignalEnvelope(item, cfg.number, new Date(), { groupAllowlist: cfg.groupAllowlist });
+      if (parsed.kind !== 'message') continue;
+      const r = await processInbound(parsed.message);
+      if (r.notice && parsed.message.replyTarget.channel === 'signal') {
+        await signalSendMessage(parsed.message.replyTarget, r.notice);
+      }
+    }
+  })().catch((err) => logFailure('signal', err));
+}
+
+// ── Matrix (Client-Server v3 Appservice / bridge webhook) ───────────────────
+
+export async function matrixEvents(req: Request, res: Response) {
+  const cfg = matrixInboundConfig();
+  if (cfg.missing.length || !cfg.webhookSecret) return res.status(503).json(NOT_CONFIGURED);
+  const raw = rawBodyOf(req);
+  if (!verifyMatrixWebhookAuth({
+    secret: cfg.webhookSecret,
+    authorization: req.headers.authorization,
+    queryToken: req.query?.access_token as string | string[] | undefined,
+  })) {
+    return res.status(401).json(INVALID_SIGNATURE);
+  }
+  const body = parseJson(raw);
+  if (body === undefined) return res.status(400).json({ error: 'invalid JSON' });
+  const events: Array<{ roomId: string; event: any; isDirectRoom?: boolean }> = [];
+  if (Array.isArray(body?.events)) {
+    for (const ev of body.events.slice(0, 50)) {
+      const rid = String(ev?.room_id ?? body?.room_id ?? '').trim();
+      if (rid) events.push({ roomId: rid, event: ev, isDirectRoom: body?.is_direct === true || ev?.is_direct === true });
+    }
+  } else if (body?.event && typeof body.event === 'object') {
+    const rid = String(body.room_id ?? body.event.room_id ?? '').trim();
+    if (rid) events.push({ roomId: rid, event: body.event, isDirectRoom: body?.is_direct === true });
+  } else if (body?.room_id && body?.type) {
+    events.push({ roomId: String(body.room_id).trim(), event: body, isDirectRoom: body?.is_direct === true });
+  }
+  res.status(200).json({ ok: true });
+  void (async () => {
+    for (const item of events) {
+      const parsed = parseMatrixRoomEvent(item.roomId, item.event, {
+        botUserId: cfg.userId,
+        roomAllowlist: cfg.roomAllowlist,
+        isDirectRoom: item.isDirectRoom,
+      });
+      if (parsed.kind !== 'message') continue;
+      const r = await processInbound(parsed.message);
+      if (r.notice && parsed.message.replyTarget.channel === 'matrix') {
+        await matrixSendMessage(parsed.message.replyTarget, r.notice);
+      }
+    }
+  })().catch((err) => logFailure('matrix', err));
+}
+
+// ── Home Assistant (Assist / automation webhook) ────────────────────────────
+
+export async function homeassistantWebhook(req: Request, res: Response) {
+  const cfg = homeassistantInboundConfig();
+  if (cfg.missing.length) return res.status(503).json(NOT_CONFIGURED);
+  const raw = rawBodyOf(req);
+  if (!verifyHomeAssistantWebhookAuth({
+    expectedToken: cfg.webhookToken,
+    authorization: req.headers.authorization,
+    headerToken: req.headers['x-digby-ha-token'],
+  })) {
+    return res.status(401).json(INVALID_SIGNATURE);
+  }
+  const body = parseJson(raw);
+  if (body === undefined) return res.status(400).json({ error: 'invalid JSON' });
+  const parsed = parseHomeAssistantWebhook(body);
+  if (parsed.kind === 'ignore') return res.status(202).json({ ok: true, status: 'ignored' });
+  try {
+    const r = await processInbound(parsed.message);
+    if (r.notice && parsed.message.replyTarget.channel === 'homeassistant') {
+      await homeassistantReply(parsed.message.replyTarget, r.notice).catch(() => false);
+    }
+    return res.status(200).json({ ok: true, status: r.outcome.status, ...(r.notice ? { notice: r.notice } : {}) });
+  } catch (err: any) {
+    logFailure('homeassistant', err);
+    return res.status(500).json({ error: 'processing failed' });
+  }
+}
+
 // ── iMessage (agent-token auth) ─────────────────────────────────────────────
 
 export async function imessageInboundConfig(req: Request, res: Response) {
@@ -272,25 +379,14 @@ export async function imessageInbound(req: Request, res: Response) {
 
 // ── User routes ─────────────────────────────────────────────────────────────
 
-function channelConfigured(channel: InboundChannel): { configured: boolean; missing: string[] } {
-  switch (channel) {
-    case 'slack': { const c = slackInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
-    case 'discord': { const c = discordInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
-    case 'whatsapp': { const c = whatsappInboundConfig(); return { configured: !c.missing.length, missing: c.missing }; }
-    case 'email': {
-      const c = emailInboundConfig();
-      const missing = [...c.missing, ...(c.replyConfigured ? [] : ['DIGBY_SMTP_USER', 'DIGBY_SMTP_PASS'])];
-      return { configured: !missing.length, missing };
-    }
-    case 'imessage': return { configured: true, missing: [] };
-  }
-}
-
 const WEBHOOK_PATH: Partial<Record<InboundChannel, string>> = {
   slack: '/api/digby/inbound/slack/events',
   discord: '/api/digby/inbound/discord/interactions',
   whatsapp: '/api/digby/inbound/whatsapp/webhook',
   email: '/api/digby/inbound/email',
+  signal: '/api/digby/inbound/signal/webhook',
+  matrix: '/api/digby/inbound/matrix/events',
+  homeassistant: '/api/digby/inbound/homeassistant/webhook',
 };
 
 /** GET /inbound/channels — one entry per channel for the Account → Integrations cards. */

@@ -1119,6 +1119,18 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const attachedNotesPromise = (chatId && userId && !ownerMemoryRestricted)
     ? Promise.resolve().then(() => attachedNotesBlockFor(chatId, userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
+  const findingCtxPromise = (chatId && userId && !ownerMemoryRestricted)
+    ? import('../task-board/finding-chat.service')
+        .then((m) => (typeof m?.loadFindingChatContextBlock === 'function' ? m.loadFindingChatContextBlock(userId, chatId) : ''))
+        .then((v) => v || '')
+        .catch(() => '')
+    : Promise.resolve('');
+  const findingTermsPromise = (chatId && userId && !ownerMemoryRestricted)
+    ? import('../task-board/finding-chat.service')
+        .then((m) => (typeof m?.loadFindingChatRetrievalTerms === 'function' ? m.loadFindingChatRetrievalTerms(userId, chatId) : ''))
+        .then((v) => v || '')
+        .catch(() => '')
+    : Promise.resolve('');
   // Wave 10C: hoist t=0 independent supervisor reads above Step 1a so they
   // overlap chat-row, folder-chain, and project-scope lookups.
   const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
@@ -1244,7 +1256,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const trivialAck = !args.machineWake && !args.isSupervisorChat && !args.additionalContext && !!chatId && isTrivialAckMessage(retrievalMessage);
   const personalMemoryIsolated = ownerMemoryRestricted || multiMemberProjectIsolated;
 
-  const retrievalQuery = retrievalMessage;
+  let retrievalQuery = retrievalMessage;
   const recallTimeoutMs = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : INTERACTIVE_RECALL_CEILING_MS;
   const ragGhostOpt = chatGhostMode ? { ghostMode: true as const } : undefined;
 
@@ -1390,6 +1402,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       ? true
       : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
   const skipEpisodicRecall = (hasNamedProjectScope && !crossProjectMemory) || trivialAck;
+  if (crossProjectMemory && userId && chatId) {
+    const cardTerms = await findingTermsPromise;
+    if (cardTerms) retrievalQuery = `${retrievalMessage}\n${cardTerms}`.trim();
+  }
 
   const unifiedBridgePromise = (userId && !ownerMemoryRestricted && !multiMemberProjectIsolated && !chatGhostMode)
     ? raceBounded(
@@ -1618,6 +1634,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     ragOutcome,
     staticUnifiedBridgeBlock,
     staticMemoryTocBlock,
+    staticFindingContextBlock,
     volatileGraphBlock,
     supervisorJournalBlock,
     supervisorStateRecall,
@@ -1632,6 +1649,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     ragLearningsLegPromise,
     unifiedBridgePromise,
     memoryTocPromise,
+    findingCtxPromise,
     graphRecallPromise,
     supervisorJournalPromise,
     supervisorRecallPromise,
@@ -1799,6 +1817,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     }
   }
 
+  if (staticFindingContextBlock) {
+    systemContext = systemContext ? `${systemContext}\n\n${staticFindingContextBlock}` : staticFindingContextBlock;
+  }
+
   if (notesBlockResolved) {
     staticNotesBlock = notesBlockResolved;
     systemContext = `${systemContext}\n\n${notesBlockResolved}`;
@@ -1872,6 +1894,7 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       staticProjectStandingBlock || standingBlock,
       staticUnifiedBridgeBlock,
       staticMemoryTocBlock,
+      staticFindingContextBlock,
       staticUploadsBlock,
       staticNotesBlock,
       staticSharedBlock,

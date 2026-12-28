@@ -1,7 +1,7 @@
 /**
  * TCC grant-loss self-heal (ticket c44b19e9, 2026-10-24, agent 0.9.9).
  *
- * THE MISHAP (observed live on examplelabtenant-mbp1, agent 0.9.7): a self-update
+ * THE MISHAP (observed live on mac-host, agent 0.9.7): a self-update
  * swaps the node binary tree; macOS TCC keys grants to the binary's exact
  * file identity, so Accessibility / Screen Recording / Full Disk Access /
  * Calendars (EventKit) grants silently die. Capabilities then failed at task
