@@ -65,7 +65,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 const TICKET_FLEET = () => [
   row({ id: "agent-mbp1", label: "lab-work-mbp-1", deviceName: "mbp-1.local", deviceId: "device-mbp1" }),
   row({ id: "agent-home", label: "home-owner-mbp", deviceName: "home-owner-mbp.local", deviceId: "device-home" }),
-  row({ id: "agent-mini", label: "Pauls-Mac-mini", deviceName: "pauls-mac-mini.local", deviceId: "device-mini", isDefault: true }),
+  row({ id: "agent-mini", label: "home-mac-mini", deviceName: "home-mac-mini.local", deviceId: "device-mini", isDefault: true }),
   row({ id: "agent-mbp2", label: "lab-work-mbp-2", deviceName: "mbp-2.local", deviceId: "device-mbp2" }),
   row({ id: "agent-mbp3", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "device-mbp3" }),
 ];
@@ -154,7 +154,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
   });
 
   it("the EXPECTED contract: a fuzzy hint word for another device (no exact full label) never cries MISMATCH", async () => {
-    // 'mini' hint-resolves to Pauls-Mac-mini for auto-bind purposes, but the
+    // 'mini' hint-resolves to home-mac-mini for auto-bind purposes, but the
     // text contains no exact whole identifier of it — the mismatch line must
     // stay silent (ticket EXPECTED: exact full label, not the driven device).
     const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "check lab-work-mbp-3; is the mini online?");
@@ -196,7 +196,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     const fleet = [
       row({ id: "agent-a", label: "foo(bar)", deviceName: "foo-bar.local", deviceId: "device-a", isDefault: true }),
       row({ id: "agent-b", label: "foo+bar", deviceName: "foo-plus.local", deviceId: "device-b" }),
-      row({ id: "agent-c", label: "Owner's Mac", deviceName: "pauls-mac.local", deviceId: "device-c" }),
+      row({ id: "agent-c", label: "Owner's Mac", deviceName: "home-owner-mac.local", deviceId: "device-c" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
     for (const [prose, id] of [["Please check foo(bar) first", "agent-a"], ["please check foo+bar first", "agent-b"], ["please check Owner's Mac first", "agent-c"]] as const) {
@@ -252,7 +252,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     const fleet = [
       row({ id: "agent-office", label: "Office Box", deviceName: "office-box.local", deviceId: "device-office", isDefault: true }),
       row({ id: "agent-macos", label: "Mac OS", deviceName: "mac-os.local", deviceId: "device-macos" }),
-      row({ id: "agent-c", label: "Owner's Mac", deviceName: "pauls-mac.local", deviceId: "device-c" }),
+      row({ id: "agent-c", label: "Owner's Mac", deviceName: "home-owner-mac.local", deviceId: "device-c" }),
       row({ id: "agent-d", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "device-d" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
@@ -294,7 +294,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
       row({ id: "agent-cpp", label: "C++", deviceName: "cpp-box.local", deviceId: "device-cpp" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
-    // ('Mac.OS' with no space IS a separator spelling of the label, like 'cql.stanne.mbp.3'.)
+    // ('Mac.OS' with no space IS a separator spelling of the label, like 'home.owner.mbp.3'.)
     for (const prose of ["Is this a Mac?OS details are visible.", "Is this a Mac,OS details are visible."]) {
       expect(detectExactNamedDevices(prose, fleet)).toEqual([]);
       const sel = await selectComputerDriver("user-1", undefined, prose);
@@ -419,7 +419,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
         'See [status](https://example.test "home-owner-mac-mini")',
         "Open example.test?next=home-owner-mac-mini in Safari",
         "Open example.test#home-owner-mac-mini in Safari",
-        "Mail paul@mini.local",
+        "Mail owner@mini.local",
         "Open foo/(home-owner-mac-mini) in Finder",
         "Open foo/[home-owner-mac-mini] in Finder",
         "Open foo/(Office Box) in Finder",

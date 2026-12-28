@@ -830,7 +830,7 @@ enum SpeechEndpointPolicy {
 }
 
 /// Pure utterance coalescer & mid-flight steering classifier for Digby Live.
-/// Eliminates fragmented multi-bubble bursts ("This." + "Session under Paul...")
+/// Eliminates fragmented multi-bubble bursts ("This." + "Session under Owner...")
 /// and routes follow-ups arriving during an active turn straight to `live_steer`.
 struct UtteranceCoalescer {
     enum Decision: Equatable {

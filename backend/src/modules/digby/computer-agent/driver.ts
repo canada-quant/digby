@@ -204,7 +204,7 @@ const ID_START = "(?<![a-z0-9])(?<![a-z0-9]\\s*[-_])(?<![a-z0-9]\\.)";
  *      are exact mentions), and
  *  (b) ONLY for a field made of alphanumeric tokens and the plain separators
  *      '-', '_', '.', whitespace: the same tokens in order separated by any
- *      run of those separators or whitespace ('CQL_STANNE_MBP_3' names
+ *      run of those separators or whitespace ('HOME_OWNER_MBP_3' names
  *      'lab-work-mbp-3'). A field with other punctuation gets no token
  *      form, so the label 'C++' never matches a bare 'C' (review R1) and
  *      sentence punctuation is never a separator (review F1: 'Mac? OS' is
@@ -494,7 +494,7 @@ export function detectExactNamedDevices<T extends { id: string; label: string; d
     // order, separated only by a label-plausible separator (a run of
     // -/_/. or whitespace — review F1: sentence punctuation like 'Mac? OS'
     // is NOT a label mention). 'lab-work-mbp-3', 'lab work mbp 3' and
-    // 'CQL_STANNE_MBP_3' all name the same machine; 'mbp' or 'lab work mbp'
+    // 'HOME_OWNER_MBP_3' all name the same machine; 'mbp' or 'lab work mbp'
     // alone do not.
     const pat = deviceIdentifierPattern(needle, beside);
     return !!pat && new RegExp(pat, "i").test(text);
@@ -547,7 +547,7 @@ function maskDeviceOwnSpans<T extends { id: string; label: string; deviceName?: 
  *     mbp online?" names the same machine the param 'mbp' would.
  * Ticket 7033a285 (2026-12-11): the tokens CONSUMED by an exact Pass-1
  * mention are masked out of the text before Pass 2 — otherwise the named
- * label's own tokens ('cql', 'stanne', 'mbp' inside 'lab-work-mbp-3')
+ * label's own tokens ('home', 'owner', 'mbp' inside 'lab-work-mbp-3')
  * substring-match every near-identical sibling, and naming ONE device read
  * as naming the whole family (the live DEVICE MISMATCH false positive).
  * Returns at most one entry per device, in fleet order.

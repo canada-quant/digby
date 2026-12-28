@@ -207,7 +207,7 @@ describe('DesktopLiveSession — Direct Live Overlay Execution (Zero Chat Creati
       if (msg.type === 'cmd') {
         if (msg.action.name === 'open') {
           // Simulate user speaking a live steering clarification mid-action!
-          session.steer('Session under Paul called Top 1%');
+          session.steer('Session under Owner called Top 1%');
         }
         setImmediate(() => {
           session.handleCommandResult(msg.cmdId, {
@@ -273,7 +273,7 @@ describe('DesktopLiveSession — Direct Live Overlay Execution (Zero Chat Creati
       },
     });
 
-    ws.receiveJson({ type: 'hello', deviceId: 'mac-g1', deviceName: 'Paul Mac', version: '0.2.17' });
+    ws.receiveJson({ type: 'hello', deviceId: 'mac-g1', deviceName: 'Office Mac', version: '0.2.17' });
     await new Promise((r) => setTimeout(r, 15));
 
     // Intercept cmds and answer as Digby.app

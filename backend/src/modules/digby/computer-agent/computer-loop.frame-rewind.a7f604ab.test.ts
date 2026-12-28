@@ -79,7 +79,7 @@ const mockAcquireLock = acquireComputerUseLock as jest.Mock;
 const agentRow = () => ({
   id: "agent-1",
   userId: "user-1",
-  label: "STANNE-MSI",
+  label: "WORK-MSI",
   deviceId: "device-win-1",
   isDefault: true,
   agentVersion: "0.9.4",
@@ -218,7 +218,7 @@ describe("a7f604ab — probe rewind is labelled, never served as live", () => {
     expect(r.harness).toMatchObject({ probeFrameReplays: 1 });
     expect(r.frameProvenance).toMatchObject({
       replays: 1,
-      device: "STANNE-MSI",
+      device: "WORK-MSI",
       platform: "macos",
     });
     expect(r.frameProvenance!.frames).toBeGreaterThanOrEqual(4);
@@ -315,7 +315,7 @@ describe("a7f604ab — provenance is a property of the frame, not of a caption",
     expect(r.frameProvenance!.frames).toBe(Math.max(...seqs));
     // Every frame names its producing device — never a platform-derived caption.
     for (const o of observations(input).filter((x) => x.action === "screenshot" && x.frame)) {
-      expect(o.frame.device).toBe("STANNE-MSI");
+      expect(o.frame.device).toBe("WORK-MSI");
       expect(o.frame.platform).toBe("macos");
     }
   });

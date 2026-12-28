@@ -65,7 +65,7 @@ describe('Desktop Live Relay & WebSocket (Digby Live Phase 1)', () => {
     await registerDesktopLiveDevice({
       userId: 'user-a',
       deviceId: 'mac_1',
-      deviceName: 'Pauls MacBook Pro',
+      deviceName: 'Office MacBook Pro',
       platform: 'darwin',
       version: '0.3.0',
       capabilities: ['computer', 'screen_stream'],

@@ -94,7 +94,7 @@ describe('Digby Computer Use Live (Backend)', () => {
       bridgeDesktopLiveSocket(fakeSocket, 'user-bin-1');
       // Handshake
       for (const fn of listeners.message || []) {
-        fn(JSON.stringify({ type: 'hello', deviceId: 'mac_bin_1', deviceName: 'Paul MacBook', version: '0.2.15' }));
+        fn(JSON.stringify({ type: 'hello', deviceId: 'mac_bin_1', deviceName: 'Office MacBook', version: '0.2.15' }));
       }
       await Promise.resolve();
 
