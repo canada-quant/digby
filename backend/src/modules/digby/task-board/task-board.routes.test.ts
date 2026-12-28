@@ -17,6 +17,11 @@ jest.mock('./task-board.service', () => ({
   getTaskBoard: jest.fn(),
   actOnTaskBoardFinding: jest.fn(),
 }));
+jest.mock('./finding-chat.service', () => ({
+  __esModule: true,
+  openOrCreateFindingChat: jest.fn(),
+  getTaskBoardFindingStatus: jest.fn(),
+}));
 jest.mock('../view/view-mode', () => ({
   __esModule: true,
   isAdminViewer: jest.fn((u: any) => String(u?.role || '').toUpperCase() === 'ADMIN'),

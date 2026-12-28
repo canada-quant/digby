@@ -15,7 +15,9 @@
  * this module's job is to name them instead of half-configuring:
  *   - BitLocker with a pre-boot TPM+PIN stops the PC at a BIOS-level prompt
  *     before Windows (or the agent) starts;
- *   - Credential Guard / LSA protection refuses to keep the auto-logon secret;
+ *   - Credential Guard refuses to keep the auto-logon secret (memory
+ *     integrity/HVCI does not — the gate reads DeviceGuard service 1 only,
+ *     ticket 564d0494);
  *   - WHfB-only policy ("Windows Hello only sign-in") blocks auto-logon;
  *   - domain / Intune / MDM policy can override the local settings.
  *
@@ -61,7 +63,7 @@ export const BLOCKER_ORDER: readonly WinUnattendedBlocker[] = [
 
 export const BLOCKER_TEXT: Record<WinUnattendedBlocker, string> = {
   'bitlocker-pin': 'BitLocker pre-boot PIN — the PC stops at a BIOS-level prompt before Windows starts',
-  credguard: 'Credential Guard / LSA protection is on — Windows will not let an auto-logon secret be stored',
+  credguard: 'Credential Guard is on — Windows will not let an auto-logon secret be stored (memory integrity/HVCI alone is not this)',
   hello: 'Windows Hello is the only allowed sign-in method — auto-logon is blocked by policy',
   'domain-policy': 'a domain / Intune / MDM policy overrides auto-logon on this PC',
   autologin: 'auto-logon is not configured — a reboot lands on the sign-in screen',
@@ -80,7 +82,9 @@ export interface WinUnattendedSnapshot {
   user: string;
   /** manage-bde -status: a pre-boot TPM+PIN protector is configured. */
   bitlockerPin: boolean | null;
-  /** Device Guard / Credential Guard running (LSA protection blocks secrets). */
+  /** Credential Guard running (Win32_DeviceGuard service 1). Implies LSA
+   *  protection, which is what blocks the secret — HVCI / memory integrity
+   *  (service 2) alone does not (ticket 564d0494). */
   credentialGuard: boolean | null;
   /** HKLM\…\Winlogon AutoAdminLogon = 1. */
   autoAdminLogon: boolean | null;
@@ -156,9 +160,12 @@ export function parseBitlockerOn(output: string): boolean | null {
   return null;
 }
 
-/** `Get-CimInstance -ClassName Win32_DeviceGuard` DeviceSecurityRunningStatus:
- *  a 2 in the list = Credential Guard (1 = HVCI, 2 = Credential Guard,
- *  3 = System Guard Secure Launch, 4 = SMM Firmware Measurement).
+/** `Get-CimInstance -ClassName Win32_DeviceGuard` SecurityServicesRunning
+ *  (ticket 564d0494): a 1 in the list = Credential Guard. Microsoft's
+ *  documented enum is 1 = Credential Guard, 2 = HVCI / memory integrity,
+ *  3 = System Guard Secure Launch, 4 = SMM Firmware Measurement — the old
+ *  comment had 1 and 2 swapped, so the gate refused on plain memory
+ *  integrity (the Windows 11 default on eligible hardware).
  *  Also accepts the `msinfo32` string "Credential Guard … Running". */
 export function parseCredentialGuard(output: string): boolean | null {
   const t = (output || '').trim();
@@ -169,7 +176,7 @@ export function parseCredentialGuard(output: string): boolean | null {
   if (/SecurityServicesRunning/i.test(t) || /^\s*[0-9,\s]+$/.test(t)) {
     const nums = t.match(/\d+/g);
     if (!nums) return null;
-    return nums.map((n) => parseInt(n, 10)).includes(2);
+    return nums.map((n) => parseInt(n, 10)).includes(1);
   }
   if (/LsaCfgFlags\s*[:=]?\s*1|LsaCfgFlags"\s*=\s*dword:0*1/i.test(t)) return true;
   if (/LsaCfgFlags\s*[:=]?\s*0|LsaCfgFlags"\s*=\s*dword:0*0/i.test(t)) return false;
@@ -658,7 +665,7 @@ export async function applyWinPreset(io: WinIo, opts: WinApplyOptions): Promise<
   const cg = parseCredentialGuard((await io.run('powershell', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\\Microsoft\\Windows\\DeviceGuard).SecurityServicesRunning -join ","'])).stdout);
   if (cg === true) {
     throw new UnattendedRefusal(
-      'Credential Guard / LSA protection is running: Windows will not store an auto-logon secret while it is on. Turn Credential Guard off for this PC (it is a security feature — see docs/UNATTENDED_DEVICES.md for the tradeoff), then re-run. Nothing was changed.',
+      'Credential Guard is running (Win32_DeviceGuard SecurityServicesRunning contains 1 — memory integrity/HVCI, service 2, does NOT trigger this refusal): Windows will not store an auto-logon secret while Credential Guard is on. Turn Credential Guard off for this PC (it is a security feature — see docs/UNATTENDED_DEVICES.md for the tradeoff), then re-run. Nothing was changed.',
       'credguard',
     );
   }

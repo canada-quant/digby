@@ -12,9 +12,18 @@
  * Pure leaf: types and constants only, no imports with side effects.
  */
 
-export type InboundChannel = 'slack' | 'discord' | 'whatsapp' | 'email' | 'imessage';
+export type InboundChannel = 'slack' | 'discord' | 'whatsapp' | 'email' | 'imessage' | 'signal' | 'matrix' | 'homeassistant';
 
-export const INBOUND_CHANNELS: readonly InboundChannel[] = ['slack', 'discord', 'whatsapp', 'email', 'imessage'];
+export const INBOUND_CHANNELS: readonly InboundChannel[] = [
+  'slack',
+  'discord',
+  'whatsapp',
+  'email',
+  'imessage',
+  'signal',
+  'matrix',
+  'homeassistant',
+];
 
 export const CHANNEL_LABEL: Record<InboundChannel, string> = {
   slack: 'Slack',
@@ -22,6 +31,9 @@ export const CHANNEL_LABEL: Record<InboundChannel, string> = {
   whatsapp: 'WhatsApp',
   email: 'email',
   imessage: 'iMessage',
+  signal: 'Signal',
+  matrix: 'Matrix',
+  homeassistant: 'Home Assistant',
 };
 
 export function isInboundChannel(v: unknown): v is InboundChannel {
@@ -59,10 +71,17 @@ export type ReplyTarget =
       isGuild: boolean;
       /** When the interaction token expires (ms epoch). */
       tokenExpiresAt: number;
+      /** True when the message arrived over the self-hosted Discord Gateway WebSocket. */
+      gatewayMode?: boolean;
+      /** Original message id for Discord Gateway reply threading. */
+      messageId?: string;
     }
   | { channel: 'whatsapp'; to: string; phoneNumberId: string; contextMessageId: string; isGroup?: boolean; groupId?: string }
   | { channel: 'email'; to: string; subject: string; inReplyTo: string; references: string[] }
-  | { channel: 'imessage'; to: string; agentId: string; chatGuid?: string; isGroup?: boolean };
+  | { channel: 'imessage'; to: string; agentId: string; chatGuid?: string; isGroup?: boolean }
+  | { channel: 'signal'; recipient: string; groupId?: string }
+  | { channel: 'matrix'; roomId: string; replyToEventId?: string; isPublic: boolean }
+  | { channel: 'homeassistant'; conversationId: string };
 
 export interface InboundMessage {
   channel: InboundChannel;

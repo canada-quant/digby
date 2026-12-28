@@ -26,6 +26,7 @@ import {
   ExternalLink,
   EyeOff,
   ListTodo,
+  Loader2,
   Mail,
   MessageSquare,
   X,
@@ -112,6 +113,7 @@ export interface WaitingItemCardProps {
   onReject: (item: TaskBoardConfirmationItem) => void;
   onFindingAction: (findingId: string, action: TaskBoardFindingActionName, snoozeHours?: number) => void;
   onOpenChat?: (chatId: string) => void;
+  onOpenFindingChat?: (item: TaskBoardFindingItem) => void;
 }
 
 export function WaitingItemCard({
@@ -122,6 +124,7 @@ export function WaitingItemCard({
   onReject,
   onFindingAction,
   onOpenChat,
+  onOpenFindingChat,
 }: WaitingItemCardProps) {
   const t = useT('home');
   const fmt = useFormat();
@@ -267,7 +270,18 @@ export function WaitingItemCard({
             )}
           </div>
           <h3 className="m-0 text-[13.5px] font-medium leading-snug text-ink break-words">
-            {item.title}
+            {onOpenFindingChat ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onOpenFindingChat(item)}
+                className="text-left underline-offset-2 hover:underline disabled:opacity-50"
+              >
+                {item.title}
+              </button>
+            ) : (
+              item.title
+            )}
           </h3>
           {item.summary && (
             <p className="m-0 line-clamp-2 text-[12.5px] leading-snug text-ink-2 break-words">
@@ -276,7 +290,24 @@ export function WaitingItemCard({
           )}
         </div>
 
-        {onOpenChat && item.chatId && (
+        {onOpenFindingChat ? (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onOpenFindingChat(item)}
+            data-action="open-finding-chat"
+            aria-label={item.threadChatId ? t('actionFeedResumeChat') : t('actionFeedDiscussTitle')}
+            title={item.threadChatId ? t('actionFeedResumeChat') : t('actionFeedDiscussTitle')}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-line bg-bg-2 px-2 text-[11.5px] font-medium text-ink-2 transition-colors hover:border-line-2 hover:bg-hover hover:text-ink disabled:opacity-50"
+          >
+            {busy ? (
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <MessageSquare className="size-3.5" aria-hidden="true" />
+            )}
+            <span>{item.threadChatId ? t('actionFeedResumeChat') : t('actionFeedDiscuss')}</span>
+          </button>
+        ) : onOpenChat && item.chatId ? (
           <button
             type="button"
             onClick={() => onOpenChat(item.chatId!)}
@@ -286,7 +317,7 @@ export function WaitingItemCard({
           >
             <MessageSquare className="size-3.5" aria-hidden="true" />
           </button>
-        )}
+        ) : null}
       </div>
 
       {draftSubject && (
@@ -365,6 +396,7 @@ export interface HomeActionFeedProps {
   onOpenTaskBoard: () => void;
   onHideFromHome?: () => void;
   onOpenChat?: (chatId: string) => void;
+  onOpenFindingChat?: (item: TaskBoardFindingItem) => void;
 }
 
 export default function HomeActionFeed({
@@ -377,6 +409,7 @@ export default function HomeActionFeed({
   onOpenTaskBoard,
   onHideFromHome,
   onOpenChat,
+  onOpenFindingChat,
 }: HomeActionFeedProps) {
   const t = useT('home');
 
@@ -442,6 +475,7 @@ export default function HomeActionFeed({
             onReject={onReject}
             onFindingAction={onFindingAction}
             onOpenChat={onOpenChat}
+            onOpenFindingChat={onOpenFindingChat}
           />
         ))}
       </div>

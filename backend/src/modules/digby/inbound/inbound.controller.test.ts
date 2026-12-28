@@ -51,7 +51,14 @@ import { notices } from './notices';
 const prisma = prismaDefault as any;
 const fixtureText = (n: string) => readFileSync(join(__dirname, '__fixtures__', n), 'utf8');
 
-const ENV_KEYS = ['SLACK_BOT_TOKEN', 'SLACK_SIGNING_SECRET', 'DISCORD_PUBLIC_KEY', 'WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN', 'INBOUND_EMAIL_SECRET', 'INBOUND_EMAIL_ALLOWED_SENDERS', 'DIGBY_SMTP_USER', 'DIGBY_SMTP_PASS'];
+const ENV_KEYS = [
+  'SLACK_BOT_TOKEN', 'SLACK_SIGNING_SECRET', 'DISCORD_PUBLIC_KEY', 'DISCORD_GATEWAY_BOT_TOKEN',
+  'WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN',
+  'INBOUND_EMAIL_SECRET', 'INBOUND_EMAIL_ALLOWED_SENDERS', 'DIGBY_SMTP_USER', 'DIGBY_SMTP_PASS',
+  'SIGNAL_API_URL', 'SIGNAL_NUMBER', 'SIGNAL_WEBHOOK_SECRET',
+  'MATRIX_HOMESERVER_URL', 'MATRIX_ACCESS_TOKEN', 'MATRIX_USER_ID', 'MATRIX_WEBHOOK_SECRET',
+  'HOME_ASSISTANT_URL', 'HOME_ASSISTANT_TOKEN', 'HOME_ASSISTANT_WEBHOOK_TOKEN',
+];
 const discordKeys = crypto.generateKeyPairSync('ed25519');
 const DISCORD_PUB = (discordKeys.publicKey.export({ format: 'der', type: 'spki' }) as Buffer).subarray(-32).toString('hex');
 
@@ -95,6 +102,9 @@ describe('off by default: a channel with unset secrets answers 503 and processes
     ['GET', '/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=x&hub.challenge=1'],
     ['POST', '/whatsapp/webhook'],
     ['POST', '/email'],
+    ['POST', '/signal/webhook'],
+    ['POST', '/matrix/events'],
+    ['POST', '/homeassistant/webhook'],
   ])('%s %s', async (method, path) => {
     const res = await fetch(`${base}${path}`, { method, ...(method === 'POST' ? { body: '{}', headers: { 'content-type': 'application/json' } } : {}) });
     expect(res.status).toBe(503);
@@ -322,7 +332,9 @@ describe('user routes', () => {
     delete process.env.WHATSAPP_TOKEN;
     const res = await fetch(`${base}/channels`, { headers: { 'x-test-user': 'u-ana' } });
     const { data } = (await res.json()) as any;
-    expect(data.map((c: any) => c.channel)).toEqual(['slack', 'discord', 'whatsapp', 'email', 'imessage']);
+    expect(data.map((c: any) => c.channel)).toEqual([
+      'slack', 'discord', 'whatsapp', 'email', 'imessage', 'signal', 'matrix', 'homeassistant',
+    ]);
     expect(data[0]).toMatchObject({ channel: 'slack', configured: true, enabled: true, linked: { displayName: '<@U1>' } });
     expect(data[0].missing).toBeUndefined();
     expect(data[2]).toMatchObject({ channel: 'whatsapp', configured: false, linked: null });

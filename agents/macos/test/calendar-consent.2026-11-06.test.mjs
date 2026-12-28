@@ -47,96 +47,67 @@ process.env.DIGBY_CALENDAR_CONSENT_PATH = STATE_PATH;
 
 const { classifyConsentEpisode, readConsentEpisode, recordConsentEpisode, consentLogLine } =
   await import(join(root, 'dist/calendar-consent.js'));
-const { parseRequestObservation, classifyRequestExit, CALENDAR_REQUEST_WAIT_TICKS, CALENDAR_REQUEST_TIMEOUT_MS, EPISODE_REPROMPT_SUPPRESS_MS } =
+const { EPISODE_REPROMPT_SUPPRESS_MS } =
   await import(join(root, 'dist/calendar-request.js'));
+const { ensureAppBridgeReady, findDigbyApp, digbyAppSearchPaths } =
+  await import(join(root, 'dist/calendar-bridge.js'));
 
 const requestSrc = read('src/calendar-request.ts');
+const bridgeSrc = read('src/calendar-bridge.ts');
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-// ── 1. The script keeps the process alive (THE 0.9.23 bug) ──────────────────
+// ── 1. The ONE requesting path is Digby.app's signed bundle (6f19803c) ─────
 
-test('the requesting script WAITS for the completion instead of returning immediately', () => {
-  // The defect: `on run` issued the request and returned. A returning run
-  // tears osascript down before macOS can present an asynchronous prompt, so
-  // no window appears and no TCC row is minted. The script must hold a run
-  // loop bounded by CALENDAR_REQUEST_WAIT_TICKS.
+test('the requester routes ONLY through Digby.app\'s bridge — no request script is staged at all', () => {
+  // The 0.9.29 defect this pins: the Swift-REPL / osascript request idioms
+  // ran the real requesting API from bare CLI clients (no bundle identity,
+  // no usage description), so macOS never presented the prompt — and the
+  // Swift path still recorded "issued, no decision" (mac-host).
+  // 0.9.30 deleted both idioms: the request must ride the app bridge.
   assert.match(
     requestSrc,
-    /repeat while \(calendarGrantObserved is false\) and \(waited < \$\{CALENDAR_REQUEST_WAIT_TICKS\}\)/,
-    'the run loop must wait on the completion flag',
+    /import \{ ensureAppBridgeReady, requestAccessViaAppBridge \} from '\.\/calendar-bridge';/,
+    'the requester imports the app-bridge launch + request functions',
   );
-  assert.match(requestSrc, /delay 0\.5/, 'the wait loop must tick (a spin loop would burn a core)');
-  assert.ok(CALENDAR_REQUEST_WAIT_TICKS >= 60, `the wait must outlast a person noticing a dialog (got ${CALENDAR_REQUEST_WAIT_TICKS} ticks)`);
-  // The outer kill bound must exceed the script's own wait, otherwise the
-  // process is always killed first and the observation line is never printed.
-  assert.ok(
-    CALENDAR_REQUEST_TIMEOUT_MS > CALENDAR_REQUEST_WAIT_TICKS * 500,
-    'the child timeout must exceed the script wait so the script — not the signal — ends the call',
-  );
+  assert.match(requestSrc, /await ensureAppBridgeReady\(\)/, 'the socket-absent path launches Digby.app');
+  assert.match(requestSrc, /idiom: 'digby-app-eventkit'/, 'the request idiom is the app\'s native EventKit');
+  // Injection safety is now structural: NO script is staged, so no user text
+  // can ever be interpolated into one, and no osascript/swift child is
+  // spawned by the requester at all.
+  assert.doesNotMatch(strip(requestSrc), /osascript|swift-frontend|mkdtemp|writeFileSync/, 'no staged request script (the 6f19803c deletion)');
+  assert.doesNotMatch(strip(requestSrc), /requestAccessToEntityType|requestFullAccessToEventsWithCompletion|SWIFT_REQUEST_ACCESS_SCRIPT|REQUEST_ACCESS_SCRIPT/, 'the dead request idioms are gone');
 });
 
-test('a completion handler exists at all, and the modern API is tried before the legacy one', () => {
-  assert.match(requestSrc, /on calendarAccessSeen:theGrant/, 'a completion handler must be installed');
-  assert.match(requestSrc, /requestFullAccessToEventsWithCompletion:/, 'macOS 14+ requesting API');
-  assert.match(requestSrc, /requestAccessToEntityType:EVT completion:/, 'legacy requesting API as a FALLBACK');
-  // The modern call must come first (it is the non-deprecated one).
-  assert.ok(
-    requestSrc.indexOf('requestFullAccessToEventsWithCompletion:') < requestSrc.indexOf('requestAccessToEntityType:EVT completion:'),
-    'modern API first, legacy fallback second',
-  );
+test('a missing Digby.app records the honest app-missing state — never a phantom "issued" episode', () => {
+  assert.match(requestSrc, /requestExit: appMissing \? 'app-missing' : 'staging-failed'/, 'app-not-installed maps to the app-missing exit');
+  assert.match(bridgeSrc, /reason: 'app-not-installed'/, 'the bridge classifies the missing app');
+  // The app-missing log line tells the operator the actual remedy in one read.
+  assert.match(requestSrc, /install it \(digby\.ai → Download for Mac\)/, 'the log names the install remedy');
 });
 
-test('the script reports an OBSERVATION, and the tier comes from the proven status API', () => {
-  assert.match(requestSrc, /DIGBY_CAL\|/, 'a machine-readable observation line');
-  assert.match(requestSrc, /authorizationStatusForEntityType:EVT/, 'the tier is read from the status API, not inferred');
-  // The observation must be issued even when both request idioms failed, so
-  // "the request never ran" is distinguishable from "asked, undecided".
-  assert.match(requestSrc, /if idiom is "none" then/);
-});
-
-test('the script stays a CONSTANT (injection safety) and is staged in a temp dir', () => {
-  // No interpolation of user data anywhere in the script text: the only
-  // ${...} in the template is the numeric wait bound.
-  const template = requestSrc.slice(requestSrc.indexOf('const REQUEST_ACCESS_SCRIPT = `'), requestSrc.indexOf('on calendarAccessSeen:theGrant'));
-  const interpolations = [...template.matchAll(/\$\{([^}]*)\}/g)].map((m) => m[1].trim());
-  for (const expr of interpolations) {
-    assert.equal(expr, 'CALENDAR_REQUEST_WAIT_TICKS', `unexpected interpolation in the script: ${expr}`);
+test('a Mac without the app finds nothing, and the search honors the override seam', () => {
+  const prevApp = process.env.DIGBY_APP_PATH;
+  try {
+    process.env.DIGBY_APP_PATH = '/nonexistent/digby-app-launch-6f19803c';
+    assert.equal(findDigbyApp(), null, 'no app at the override path');
+    assert.deepEqual(digbyAppSearchPaths(), ['/nonexistent/digby-app-launch-6f19803c']);
+  } finally {
+    if (prevApp === undefined) delete process.env.DIGBY_APP_PATH;
+    else process.env.DIGBY_APP_PATH = prevApp;
   }
-  assert.match(requestSrc, /mkdtempSync\(join\(tmpdir\(\), 'digby-calendar-request-'\)\)/, 'staged in a private temp dir');
-  assert.match(requestSrc, /rmSync\(dirname\(scriptPath\)/, 'the temp dir is always cleaned up');
 });
 
-// ── 2. Observation parsing / exit classification ────────────────────────────
+// ── 2. Exit classification: the missing-app state is its own exit kind ─────
 
-test('parseRequestObservation reads the line and refuses garbage', () => {
-  const ok = parseRequestObservation('noise\nDIGBY_CAL|full-access|1|3|3\ntrailing');
-  assert.deepEqual(ok, { idiom: 'full-access', completed: true, waitedTicks: 3, tierAfter: 3 });
-
-  const neverAsked = parseRequestObservation('DIGBY_CAL|none|0|0|-1');
-  assert.equal(neverAsked.idiom, 'none');
-  assert.equal(neverAsked.tierAfter, null, '-1 sentinel = the status read itself failed');
-
-  assert.equal(parseRequestObservation(''), null);
-  assert.equal(parseRequestObservation('DIGBY_CAL|partial'), null);
-  assert.equal(parseRequestObservation('DIGBY_CAL|entity-type|0|abc|0'), null, 'non-numeric ticks are rejected');
-});
-
-test('classifyRequestExit: a killed child is a timeout only when a prompt may be up', () => {
-  const live = { idiom: 'entity-type', completed: false, waitedTicks: CALENDAR_REQUEST_WAIT_TICKS, tierAfter: 0 };
-  assert.equal(classifyRequestExit({ killedByTimeout: false, exitError: false, observation: live }), 'timeout');
-  assert.equal(classifyRequestExit({ killedByTimeout: true, exitError: true, observation: live }), 'timeout');
-
-  const completed = { idiom: 'full-access', completed: true, waitedTicks: 2, tierAfter: 3 };
-  assert.equal(classifyRequestExit({ killedByTimeout: false, exitError: false, observation: completed }), 'ok');
-
-  // BOTH idioms failed ⇒ the request was never issued. This is the state the
-  // old code could not express (it logged and moved on).
-  const none = { idiom: 'none', completed: false, waitedTicks: 0, tierAfter: 0 };
-  assert.equal(classifyRequestExit({ killedByTimeout: false, exitError: true, observation: none }), 'error');
-
-  // No readable line at all ⇒ never assume success.
-  assert.equal(classifyRequestExit({ killedByTimeout: false, exitError: false, observation: null }), 'error');
-  assert.equal(classifyRequestExit({ killedByTimeout: true, exitError: true, observation: null }), 'timeout');
+test('classifyConsentEpisode: a missing app is app-missing, never bridge-failed or dispatched', () => {
+  const e = classifyConsentEpisode({ tierAfter: null, requestExit: 'app-missing', idiom: 'app-bundle' });
+  assert.equal(e.state, 'app-missing');
+  assert.equal(e.idiom, 'app-bundle');
+  // The 0.9.29 sin: this exact situation (no promptable client on the Mac)
+  // was recorded as `dispatched` ("issued — no decision") from the Swift
+  // REPL path. It must never read as an issued request again.
+  assert.notEqual(e.state, 'dispatched');
+  assert.notEqual(e.state, 'bridge-failed');
 });
 
 // ── 3. The classifier: the STATUS API wins ─────────────────────────────────
@@ -182,6 +153,22 @@ test('an episode round-trips through the store with 0600 permissions', () => {
   assert.equal(back.idiom, 'entity-type');
 });
 
+test('6f19803c: an app-missing episode round-trips EXACTLY — the exit is not coerced to error (review major 1)', () => {
+  // The reviewer's executed proof: the EXITS allowlist lacked 'app-missing',
+  // so readConsentEpisode coerced the persisted exit to 'error' on read-back,
+  // corrupting the diagnostic triple the wire contract mirrors. The state
+  // survived; the exit must too.
+  rmSync(STATE_PATH, { force: true });
+  const e = classifyConsentEpisode({ tierAfter: null, requestExit: 'app-missing', idiom: 'app-bundle' });
+  assert.equal(e.state, 'app-missing');
+  recordConsentEpisode(e);
+  const back = readConsentEpisode();
+  assert.equal(back.state, 'app-missing');
+  assert.equal(back.requestExit, 'app-missing', 'the exit survives the store round-trip');
+  assert.equal(back.idiom, 'app-bundle');
+  assert.equal(back.observedTier, null);
+});
+
 test('a corrupt or foreign record reads as null, never as an invented state', () => {
   writeFileSync(STATE_PATH, '{ not json');
   assert.equal(readConsentEpisode(), null);
@@ -223,19 +210,46 @@ test('the module fires once per process and suppresses a re-fire for a recent un
 
 test('calendar_consent_status never requests access (safe on a poll)', () => {
   const index = read('src/index.ts');
-  const start = index.indexOf("case 'calendar_consent_status':");
-  assert.ok(start > 0, 'the command exists');
-  const block = index.slice(start, start + 1200);
-  assert.doesNotMatch(block, /requestAccessToEntityType|requestFullAccessToEvents/, 'no requesting API on the status path');
-  assert.doesNotMatch(block, /requestCalendarAccessOnce/, 'the status path must not fire the requester');
-  assert.match(block, /readConsentEpisode\(\)/, 'it reports the persisted observation');
-  assert.match(block, /calendarAuthStatus\(\)/, 'and the non-requesting authorization-status probe');
+  // 2f775bfa (0.9.32) + c3c85c5b (0.9.35, merged): BOTH surfaces — the
+  // bridge request case AND the CLI subcommand case — are pinned to the
+  // shared non-requesting body. The adversarial review's mutation proof
+  // showed that anchoring only the FIRST occurrence left the CLI case free
+  // to re-inline requesting code unnoticed. The c3c85c5b merge keeps
+  // 2f775bfa's index.ts helper (calendarConsentStatusReport) and adds
+  // doctor.ts's calendarConsentSnapshot (the daemon-side body behind the
+  // control-socket op) — the two bodies carry the identical
+  // read-episode + status-probe shape and are pinned non-requesting from
+  // both sides below, so neither can drift.
+  const occurrences = [...index.matchAll(/case 'calendar_consent_status':/g)].map((m) => m.index);
+  assert.equal(occurrences.length, 2, `expected exactly 2 surfaces (bridge request + CLI subcommand), found ${occurrences.length}`);
+  for (const start of occurrences) {
+    const block = index.slice(start, start + 1200);
+    assert.doesNotMatch(block, /requestAccessToEntityType|requestFullAccessToEvents/, 'no requesting API on the status path');
+    assert.doesNotMatch(block, /requestCalendarAccessOnce/, 'the status path must not fire the requester');
+    assert.match(block, /calendarConsentStatusReport\(\)/, 'this surface delegates to the shared report body');
+  }
+  const helperStart = index.indexOf('async function calendarConsentStatusReport');
+  const helperEnd = index.indexOf('/** Execute a single command from the backend');
+  assert.ok(helperStart > 0 && helperEnd > helperStart, 'the shared report body exists');
+  const helper = index.slice(helperStart, helperEnd);
+  assert.match(helper, /readConsentEpisode\(\)/, 'it reports the persisted observation');
+  assert.match(helper, /calendarAuthStatus\(\)/, 'and the non-requesting authorization-status probe');
+  assert.doesNotMatch(helper, /requestAccessToEntityType|requestFullAccessToEvents|requestCalendarAccessOnce/, 'the shared body is non-requesting');
+  // c3c85c5b: the daemon-side half of the shared shape (the control-socket
+  // op's body) is pinned to the same non-requesting contract.
+  const doctorSrc = read('src/doctor.ts');
+  const fnStart = doctorSrc.indexOf('export async function calendarConsentSnapshot');
+  assert.ok(fnStart > 0, 'doctor.ts owns the daemon-side calendarConsentSnapshot');
+  const fnBody = doctorSrc.slice(fnStart, fnStart + 900);
+  assert.match(fnBody, /readConsentEpisode\(\)/, 'it reports the persisted observation');
+  assert.match(fnBody, /calendarAuthStatus\(\)/, 'and the non-requesting authorization-status probe');
+  assert.doesNotMatch(fnBody, /requestAccessToEntityType|requestFullAccessToEvents|requestCalendarAccessOnce/, 'the shared snapshot is non-requesting');
 
   // The requester lives in exactly ONE module, and only the READ path imports it.
-  for (const f of ['src/index.ts', 'src/permissions.ts', 'src/tcc-regrant.ts', 'src/api.ts', 'src/config.ts', 'src/permissions.ts']) {
+  for (const f of ['src/index.ts', 'src/permissions.ts', 'src/tcc-regrant.ts', 'src/api.ts', 'src/config.ts', 'src/doctor.ts']) {
     assert.doesNotMatch(strip(read(f)), /requestCalendarAccessOnce/, `${f} must not import the requester`);
   }
-  assert.match(read('src/calendar.ts'), /import \{ requestCalendarAccessOnce \} from '\.\/calendar-request';/);
+  assert.match(read('src/calendar.ts'), /import \{ requestCalendarAccessOnce, pendingCalendarRequest \} from '\.\/calendar-request';/);
 });
 
 test('the consent module never claims a dialog appeared, in code or copy', () => {

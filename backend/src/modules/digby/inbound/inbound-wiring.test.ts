@@ -47,19 +47,27 @@ describe('AGT-2 wiring', () => {
     expect(rawBodyParserFor('PATCH', '/slack')).toBeNull();
   });
 
-  it('SUP-3: the Slack interactivity and Teams activity endpoints are limited and read raw, bounded bodies', () => {
-    for (const p of ['/inbound/slack/interactivity', '/inbound/teams/messages', '/INBOUND/Teams/Messages/']) expect(INBOUND_WEBHOOK_PATH_RE.test(p)).toBe(true);
-    for (const p of ['/inbound/teams', '/inbound/slack/interactivity/x']) expect(INBOUND_WEBHOOK_PATH_RE.test(p)).toBe(false);
+  it('SUP-3 + self-host gateways: Slack interactivity, Teams, Signal, Matrix, and Home Assistant endpoints are limited and read raw, bounded bodies', () => {
+    for (const p of ['/inbound/slack/interactivity', '/inbound/teams/messages', '/INBOUND/Teams/Messages/', '/inbound/signal/webhook', '/inbound/matrix/events', '/inbound/homeassistant/webhook']) {
+      expect(INBOUND_WEBHOOK_PATH_RE.test(p)).toBe(true);
+    }
+    for (const p of ['/inbound/teams', '/inbound/slack/interactivity/x', '/inbound/signal', '/inbound/matrix', '/inbound/homeassistant']) {
+      expect(INBOUND_WEBHOOK_PATH_RE.test(p)).toBe(false);
+    }
     expect(rawBodyParserFor('POST', '/slack/interactivity')).toBe('small');
     expect(rawBodyParserFor('POST', '/teams/messages')).toBe('small');
+    expect(rawBodyParserFor('POST', '/signal/webhook')).toBe('small');
+    expect(rawBodyParserFor('POST', '/matrix/events')).toBe('small');
+    expect(rawBodyParserFor('POST', '/homeassistant/webhook')).toBe('small');
     expect(rawBodyParserFor('GET', '/teams/messages')).toBeNull();
+    expect(rawBodyParserFor('GET', '/signal/webhook')).toBeNull();
   });
 
   it('the router serves those paths and nothing else without a session', () => {
     const r = src('inbound/inbound.routes.ts');
     for (const line of r.split('\n').filter((l) => /^router\.(get|post|patch|delete)\(/.test(l))) {
-      // SUP-3 adds the Slack offer buttons (signed like events) and the Teams activity endpoint (Bot Framework JWT).
-      const open = /\/slack\/events'|\/slack\/interactivity'|\/discord\/interactions'|\/whatsapp\/webhook'|'\/email'|\/teams\/messages'/.test(line);
+      // Provider webhooks (signature/token verified inside each handler).
+      const open = /\/slack\/events'|\/slack\/interactivity'|\/discord\/interactions'|\/whatsapp\/webhook'|'\/email'|\/teams\/messages'|\/signal\/webhook'|\/matrix\/events'|\/homeassistant\/webhook'/.test(line);
       expect({ line, authenticated: line.includes('authenticate, rejectChild') }).toEqual({ line, authenticated: !open });
     }
   });

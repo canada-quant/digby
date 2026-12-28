@@ -41,6 +41,7 @@
  * instead of silently emptying the owner's calendar card again.
  */
 import prisma from '../../../config/database';
+import { resolveUserTimezone } from '../live-location';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { parseCalendarEventsText } from '../calendar-events.parser';
@@ -102,7 +103,8 @@ export async function buildGoogleHomeCalendar(userId: string): Promise<any> {
     try {
       const mem = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } });
       const facts = (mem?.facts as Record<string, string>) || {};
-      if (facts.timezone) userTz = facts.timezone;
+      const resolved = await resolveUserTimezone(userId, facts.timezone);
+      if (resolved) userTz = resolved;
     } catch { /* non-fatal — fall back to UTC */ }
 
     // Compute start/end of "today" in the user's local timezone, then convert to UTC.

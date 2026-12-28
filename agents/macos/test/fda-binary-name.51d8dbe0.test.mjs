@@ -84,7 +84,12 @@ test('51d8dbe0: the FDA step PROBES first — an already-granted Mac skips the d
   assert.match(installSh, /fda-check/, 'install.sh runs the fda-check probe under the new binary');
   assert.match(installSh, /Full Disk Access is already granted to DigbyAgent/, 'the granted branch says so in one line');
   assert.match(indexSrc, /case 'fda-check':/, 'the agent ships the fda-check subcommand');
-  assert.match(indexSrc, /FDA_OK/, 'fda-check prints the machine-readable verdict');
+  // c3c85c5b: the machine-readable verdict literals moved from index.ts into
+  // the PURE fdaCheckVerdict (src/doctor.ts) so every arm shares one exit-code
+  // contract — pin them there now.
+  assert.match(SRC('src/doctor.ts'), /FDA_OK/, 'fda-check prints the machine-readable verdict');
+  assert.match(SRC('src/doctor.ts'), /FDA_MISSING/, 'the denied verdict stays machine-readable');
+  assert.match(SRC('src/doctor.ts'), /FDA_UNVERIFIED/, 'the c3c85c5b unverified verdict exists');
 });
 
 test('51d8dbe0: install.sh records the ORIGIN node beside the copy', () => {
@@ -148,7 +153,7 @@ test('51d8dbe0: onboarding + computer-use guidance name the actual executable, n
 });
 
 test('51d8dbe0: version lockstep — this tree is 0.9.1 (the Digby-named runtime release)', () => {
-  assert.match(SRC('src/config.ts'), /AGENT_VERSION = '0\.9\.25'/, 'config.ts AGENT_VERSION must be 0.9.25');
-  assert.equal(pkgJson.version, '0.9.25', 'package.json version must match AGENT_VERSION');
+  assert.match(SRC('src/config.ts'), /AGENT_VERSION = '0\.9\.47'/, 'config.ts AGENT_VERSION must be 0.9.47');
+  assert.equal(pkgJson.version, '0.9.47', 'package.json version must match AGENT_VERSION');
   assert.match(SRC('src/config.ts'), /51d8dbe0/, 'the release note cites the ticket');
 });

@@ -99,14 +99,17 @@ describe('Self-improvement reviews — mobile API, parser, i18n, and native pill
     );
   });
 
-  it('SelfImprovementReviewsPill is 100% pure native and wired into chat detail', () => {
+  it('SelfImprovementReviewsPill is 100% pure native and wired into FrontierMessageRow', () => {
     const pillSrc = readMobile('components/chat/SelfImprovementReviewsPill.tsx');
     assert.ok(!/react-native-webview|<WebView\b/.test(pillSrc), 'must be pure native (no WebView)');
     assert.match(pillSrc, /useTheme\(/);
+    assert.match(pillSrc, /Lightbulb/);
+    assert.match(pillSrc, /RotateCcw/);
     assert.match(pillSrc, /rollbackSkillRevision/);
+    assert.match(pillSrc, /expo-haptics/);
 
-    const chatSrc = readMobile('app/chat/[id].tsx');
-    assert.match(chatSrc, /SelfImprovementReviewsPill/);
-    assert.match(chatSrc, /parseSelfImprovementReviews/);
+    const rowSrc = readMobile('components/FrontierMessageRow.tsx');
+    assert.match(rowSrc, /SelfImprovementReviewsPill/);
+    assert.match(rowSrc, /parseSelfImprovementReviews/);
   });
 });

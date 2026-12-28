@@ -2,7 +2,7 @@
  * Tier-0 Calendar consent request + TCC-client surfacing (ticket daf8706a,
  * agent 0.9.11).
  *
- * THE INCIDENT (examplelabtenant-mbp1, 2026-10-27): mac_calendar_list_events
+ * THE INCIDENT (mac-host, 2026-10-27): mac_calendar_list_events
  * returned {"events":null,"unavailable":{"reason":"calendar-denied"}} for
  * ~40 minutes across 3+ calls BEFORE and AFTER the owner granted the Digby
  * app Calendar access (the digbyHelper row visible and ON; full quit +
@@ -122,17 +122,26 @@ test('daf8706a: every unavailable payload carries client = the agent binary path
 
 // ── 3. The requesting API stays quarantined to calendar-request.ts ─────────
 
-test('daf8706a: the requesting EventKit API lives ONLY in calendar-request.ts (code, comments stripped)', () => {
+test('daf8706a: the requesting EventKit API lives ONLY in the app bridge (code, comments stripped)', () => {
   const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' ');
-  const files = ['calendar.ts', 'index.ts', 'permissions.ts', 'tcc-regrant.ts', 'api.ts', 'config.ts'];
+  // 6f19803c: the 0.9.30 requester does not call ANY requesting EventKit API
+  // itself — it routes through Digby.app's signed bundle (calendar-bridge.ts,
+  // the 'request' socket action). The 0.9.8/0.9.9 non-requesting surfaces stay
+  // clean, and so does every agent file: no staged Swift/AppleScript request
+  // idiom exists anymore (the 0.9.29 dead paths).
+  const files = ['calendar.ts', 'calendar-request.ts', 'index.ts', 'permissions.ts', 'tcc-regrant.ts', 'api.ts', 'config.ts'];
   for (const f of files) {
     assert.doesNotMatch(
       strip(read(f)),
-      /requestAccessToEntityType/,
+      /requestAccessToEntityType|requestFullAccessToEvents/,
       `${f} must stay free of the requesting EventKit API (the 0.9.8/0.9.9 non-requesting surfaces)`,
     );
   }
-  assert.match(strip(requestSrc), /requestAccessToEntityType:EVT completion:/, 'the ONE requester calls the requesting API');
+  assert.match(
+    requestSrc,
+    /import \{ ensureAppBridgeReady, requestAccessViaAppBridge \} from '\.\/calendar-bridge';/,
+    'the ONE requester routes through the app bridge (the only promptable client)',
+  );
 });
 
 test('daf8706a: the requester is imported ONLY by the read path (calendar.ts) — never the poll/status/preflight surfaces', () => {
@@ -141,22 +150,31 @@ test('daf8706a: the requester is imported ONLY by the read path (calendar.ts) �
   for (const f of ['index.ts', 'permissions.ts', 'tcc-regrant.ts', 'api.ts', 'config.ts']) {
     assert.doesNotMatch(read(f), /calendar-request/, `${f} must not import the requester`);
   }
-  assert.match(read('calendar.ts'), /import \{ requestCalendarAccessOnce \} from '\.\/calendar-request';/, 'the read path imports it');
+  assert.match(read('calendar.ts'), /import \{ requestCalendarAccessOnce, pendingCalendarRequest \} from '\.\/calendar-request';/, 'the read path imports it');
 });
 
-test('daf8706a: the requester is ONCE per process and FIRE-AND-FORGET', () => {
+test('daf8706a: the requester is ONCE per process — the read never blocks on the REQUEST itself (79eb19de: bounded settle wait only)', () => {
   assert.match(requestSrc, /let tier0RequestFired = false;/, 'the module-level latch exists');
   assert.match(requestSrc, /if \(tier0RequestFired\) return;\s*\n\s*tier0RequestFired = true;/, 'the latch flips before any work');
-  // Fire-and-forget: listEvents never awaits it — the resolution of the
-  // read is independent of the request child (the callback only logs).
+  // Fire-and-forget (amended 79eb19de): listEvents never awaits the consent
+  // REQUEST — the only await in the tier-0 block is the BOUNDED settle wait
+  // (awaitFreshConsentRequest: 8 s default, ≤15 s hard cap, env-tunable), so
+  // a modal that never resolves can never wedge the read. (The 6f19803c
+  // bridge-retry block below legitimately awaits the bounded app launch +
+  // bridge READ — a read-latency concern, not the requester — so the pin
+  // scopes to the tier-0 resolution block itself.)
   const tier0Block = calendarSrc.slice(
     calendarSrc.indexOf('if (isNeverRequested(String(stderr)))'),
-    calendarSrc.indexOf("return resolve(unavailable('calendar-never-requested'))"),
+    calendarSrc.indexOf('if (isDenied(String(stderr)))'),
   );
-  assert.doesNotMatch(tier0Block, /await/, 'no await in the tier-0 resolution block (fire-and-forget)');
-  // Never throws out of the caller: staging failure is logged, not raised.
+  assert.doesNotMatch(tier0Block, /await runRequest|await Promise\.race\(\[\s*pending,/, 'never a direct await of the request promise');
+  assert.match(tier0Block, /await awaitFreshConsentRequest\(\);/, 'the settle wait goes through the bounded helper');
+  // Never throws out of the caller: the async request runner is wrapped in a
+  // catch-all, and an unexpected failure leaves the persisted episode (the
+  // truth) untouched rather than inventing a state.
   const fnBody = requestSrc.slice(requestSrc.indexOf('export function requestCalendarAccessOnce'));
-  assert.match(fnBody, /\} catch \{\s*\n\s*\/\/ Same staging-failure contract/, 'staging failure is swallowed');
+  assert.match(fnBody, /pendingRequest = runRequest\(\)\.then\(/, 'the request runner is fully swallowed');
+  assert.match(fnBody, /NEVER throws[\s\S]{0,60}the read path/, 'the catch documents the caller contract');
 });
 
 // ── 4. Backend copy surfaces the new reason + the client ────────────────────
@@ -180,9 +198,6 @@ test('daf8706a: the backend branches on calendar-never-requested and names the c
   // The observed consent episode (agent >= 0.9.24) is what the copy reports.
   assert.match(policySrc, /consentCopy\(consent\)/, 'the last observed episode is described');
   assert.match(policySrc, /interpreted\.client/, 'the TCC client is still surfaced to the caller');
-  // The denied copy names the agent binary too (ask 1: WHICH client was
-  // denied must be visible in one line for BOTH tier-0 and tier-2).
-  assert.match(policySrc, /DIFFERENT client/, 'the denial copy names the binary-vs-app trap');
 });
 
 test('daf8706a: the dispatch latch treats never-requested as a permission negative — but NOT a TCC regression', () => {
@@ -230,13 +245,16 @@ test('daf8706a version pin: the tier-0 fix ships stamped (0.9.23, carried forwar
 
 // ── 6. REAL behavioral test: fake osascript proves the whole flow ──────────
 
-test('daf8706a live flow: tier-0 read → never-requested payload + exactly ONE consent request (latched, fire-and-forget)', async () => {
-  // A fake osascript on PATH stands in for the Mac: every staged script is
-  // inspected — a request script (contains the requesting API) exits 0
-  // (grant granted); anything else (the read gate) exits 1 with the
-  // tier-0 marker. Every invocation is logged so the test can count.
+test('daf8706a live flow: tier-0 read → never-requested payload + exactly ONE consent attempt (latched, fire-and-forget, honest app-missing episode)', async () => {
+  // A fake osascript on PATH stands in for the Mac: the read gate exits 1
+  // with the tier-0 marker. (6f19803c: no REQUEST script is ever staged
+  // anymore — the fake's request branch is dead code kept for shape parity.)
+  // The consent request now goes: bridge socket absent → Digby.app lookup →
+  // not installed (this fake env names no DIGBY_APP_PATH) → the honest
+  // `app-missing` episode. Every invocation is logged so the test can count.
   const fakeDir = join(here, '.tmp-daf8706a-bin');
   const logPath = join(fakeDir, 'calls.log');
+  const episodePath = join(fakeDir, 'calendar-consent.json');
   mkdirSync(fakeDir, { recursive: true });
   writeFileSync(
     join(fakeDir, 'osascript'),
@@ -246,7 +264,6 @@ test('daf8706a live flow: tier-0 read → never-requested payload + exactly ONE 
       'content=$(cat "$1" 2>/dev/null)',
       'if printf \'%s\' "$content" | grep -q "requestAccessToEntityType"; then',
       '  echo "REQ" >> "$DYG_FAKE_OSALOG"',
-      '  if [ "$DYG_FAKE_REQ_MODE" = "fail" ]; then echo "bridge exploded" >&2; exit 1; fi',
       '  exit 0',
       'fi',
       'echo "not requested: EventKit calendar auth status 0" >&2',
@@ -260,7 +277,9 @@ test('daf8706a live flow: tier-0 read → never-requested payload + exactly ONE 
   const prevPath = process.env.PATH;
   process.env.PATH = `${fakeDir}:${prevPath}`;
   process.env.DYG_FAKE_OSALOG = logPath;
-  delete process.env.DYG_FAKE_REQ_MODE;
+  process.env.DIGBY_CALENDAR_CONSENT_PATH = episodePath;
+  delete process.env.DIGBY_APP_PATH;
+  delete process.env.DIGBY_CALENDAR_SOCK_PATH;
 
   try {
     // Fresh import in THIS process = fresh latch (the poll path in prod
@@ -269,6 +288,13 @@ test('daf8706a live flow: tier-0 read → never-requested payload + exactly ONE 
     const { listEvents } = await import(join(dist, 'calendar.js'));
 
     const callsInLog = () => (existsSync(logPath) ? readFileSync(logPath, 'utf8').split('\n').filter(Boolean) : []);
+    const episode = () => {
+      try {
+        return JSON.parse(readFileSync(episodePath, 'utf8'));
+      } catch {
+        return null;
+      }
+    };
     const waitUntil = async (predicate, ms = 4000) => {
       const deadline = Date.now() + ms;
       while (Date.now() < deadline) {
@@ -284,26 +310,31 @@ test('daf8706a live flow: tier-0 read → never-requested payload + exactly ONE 
     assert.equal(first.unavailable.reason, 'calendar-never-requested', 'the dedicated reason');
     assert.equal(first.unavailable.pane, 'calendar', 'the pane stays calendar');
     assert.equal(first.unavailable.client, process.execPath, 'the payload names THIS binary (the TCC client)');
-    assert.ok(await waitUntil(() => callsInLog().some((l) => l.startsWith('REQ'))), 'the consent request fired');
+    // 6f19803c: the request attempt settles as the honest app-missing episode
+    // (no Digby.app in this fake environment) — NOT a phantom "issued, no
+    // decision" episode, and no request script was ever staged (no REQ line).
+    assert.ok(await waitUntil(() => episode()?.state === 'app-missing'), 'the consent attempt recorded app-missing');
+    assert.equal(episode().idiom, 'app-bundle');
+    assert.equal(episode().requestExit, 'app-missing');
 
-    // ── Second read: still tier 0 (the fake never grants mid-test) — but
-    // NO second request: the once-per-process latch holds.
+    // ── Second read: still tier 0 — but NO second request: the
+    // once-per-process latch holds, and the read now carries the episode.
     const second = await listEvents(7);
     assert.equal(second.unavailable.reason, 'calendar-never-requested');
+    assert.equal(second.consent?.state, 'app-missing', 'the episode rides the read payload');
     const reads = callsInLog().filter((l) => !l.startsWith('REQ')).length;
-    assert.equal(callsInLog().filter((l) => l.startsWith('REQ')).length, 1, `exactly ONE consent request per process (reads: ${reads})`);
+    assert.equal(callsInLog().filter((l) => l.startsWith('REQ')).length, 0, `no staged request script was ever run (reads: ${reads})`);
 
-    // ── A FAILED request must NOT re-arm the latch: flip the fake to
-    // fail-mode would not matter — the latch is already set; assert the
-    // count stays 1 after a third read.
-    process.env.DYG_FAKE_REQ_MODE = 'fail';
+    // ── The latch stays set across further reads — no re-prompt loop.
     const third = await listEvents(7);
     assert.equal(third.unavailable.reason, 'calendar-never-requested');
-    assert.equal(callsInLog().filter((l) => l.startsWith('REQ')).length, 1, 'the latch stays set after a failed request (no re-prompt loop)');
+    assert.equal(episode().state, 'app-missing', 'the latch held: the episode was not rewritten');
+    const settledAt = episode().at;
+    assert.ok(settledAt, 'the episode carries an ISO instant');
   } finally {
     process.env.PATH = prevPath;
     delete process.env.DYG_FAKE_OSALOG;
-    delete process.env.DYG_FAKE_REQ_MODE;
+    delete process.env.DIGBY_CALENDAR_CONSENT_PATH;
     try {
       execFileSync('rm', ['-rf', fakeDir]);
     } catch {

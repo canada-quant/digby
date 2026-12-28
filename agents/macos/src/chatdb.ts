@@ -195,8 +195,15 @@ export function getMessages(chat: string, limit = 25): MessageRow[] {
  * The error text is user-facing (the agent's poll advert + the backend's
  * dispatch failures surface it verbatim in the card), so a permission denial
  * reads as an instruction, not a raw sqlite error.
+ *
+ * a52f7c08: `raw` is the OBSERVED error verbatim (the sqlite/libc message).
+ * The instruction in `error` is only valid for the process whose TCC
+ * attribution IS this helper (the launchd DigbyAgent daemon) — a CLI run
+ * from a Terminal/SSH shell is charged to the launching app instead, so
+ * callers that report to a human must pair `raw` with the attribution
+ * context (src/tcc-context.ts), not relay the instruction as a verdict.
  */
-export function checkAccess(): { ok: boolean; error?: string } {
+export function checkAccess(): { ok: boolean; error?: string; raw?: string } {
   try {
     const db = openDb();
     db.prepare('SELECT 1 FROM message LIMIT 1').get();
@@ -207,6 +214,7 @@ export function checkAccess(): { ok: boolean; error?: string } {
     const denied = /unable to open database file|SQLITE_CANTOPEN|permission denied|operation not permitted/i.test(raw);
     return {
       ok: false,
+      raw,
       error: denied
         ? 'Full Disk Access is not granted to this helper yet — Digby cannot read your Messages. Grant it in System Settings → Privacy & Security → Full Disk Access (the Digby integrations card shows the exact steps and updates live).'
         : raw,

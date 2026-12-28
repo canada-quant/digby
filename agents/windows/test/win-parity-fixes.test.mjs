@@ -1,5 +1,5 @@
 /**
- * Fix-pass regression tests (PR #1048 review, 2026-09-25).
+ * Fix-pass regression tests (upstream change review, 2026-09-25).
  *
  * B1 — scroll-down threw 100% of the time: InputBuilder.mouse() wrote the
  *      wheel delta with writeUInt32LE, and wheel-down is NEGATIVE

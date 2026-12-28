@@ -122,6 +122,18 @@ export const convertToCodingSchema = z.object({
   }),
 });
 
+export const markChatReadSchema = z.object({
+  params: z.object({
+    id: uuidString('Invalid chat ID'),
+  }),
+  body: z.object({
+    lastReadMessageId: z.string().trim().min(1).max(120).optional(),
+    lastReadAt: z.string().trim().min(1).max(64).optional(),
+  }).refine((b) => Boolean(b.lastReadMessageId || b.lastReadAt), {
+    message: 'lastReadMessageId or lastReadAt is required',
+  }),
+});
+
 export const streamQuerySchema = z.object({
   query: z.object({
     chatId: uuidString('Invalid chat ID').optional(),
@@ -311,6 +323,8 @@ export type GetChatQuery = z.infer<typeof getChatSchema>['query'];
 export type UpdateChatInput = z.infer<typeof updateChatSchema>['body'];
 export type UpdateChatParams = z.infer<typeof updateChatSchema>['params'];
 export type DeleteChatParams = z.infer<typeof deleteChatSchema>['params'];
+export type MarkChatReadParams = z.infer<typeof markChatReadSchema>['params'];
+export type MarkChatReadInput = z.infer<typeof markChatReadSchema>['body'];
 export type StreamQueryParams = z.infer<typeof streamQuerySchema>['query'];
 
 // ── Projects / folders (P2 folder tree) ───────────────────────────────────────
