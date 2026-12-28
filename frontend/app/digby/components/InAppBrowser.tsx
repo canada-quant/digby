@@ -24,7 +24,6 @@ import { ArrowLeft, RotateCw, Compass, X } from 'lucide-react';
 import { useBranding } from '@/app/branding/BrandingProvider';
 import {
   ensureSafeBlankAnchor,
-  openExternalUrl,
   resolveExternalLinkProtocol,
 } from '@/lib/external-links';
 
@@ -44,6 +43,95 @@ function isStandalone(): boolean {
   if ((window as any).__digbyDesktop) return true;
   return window.matchMedia?.('(display-mode: standalone)')?.matches
     || (window.navigator as any).standalone === true; // iOS Safari legacy flag
+}
+
+export const SIDEBAR_BROWSER_STATE_EVENT = 'digby:sidebar-browser-state';
+
+export interface DesktopSidebarTabInfo {
+  index: number;
+  id?: string;
+  url: string;
+  title: string;
+  active: boolean;
+  isLoading?: boolean;
+  agentDriving?: boolean;
+}
+
+export interface DesktopSidebarBrowserState {
+  open: boolean;
+  activeTabIndex: number;
+  currentUrl: string;
+  tabs: DesktopSidebarTabInfo[];
+  agentMode?: string;
+  isTeaching?: boolean;
+}
+
+/** True when the native desktop shell provides its own side-by-side Safari/WebKit
+ *  sidebar browser (macOS Digby.app ≥ 0.2.0). Links then open natively alongside
+ *  Digby instead of replacing the app with an iframe takeover. */
+export function desktopShellCanSidebarBrowser(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as any;
+  return Boolean(w.__digbyDesktop?.canSidebarBrowser) && Boolean(w.webkit?.messageHandlers?.digby?.postMessage);
+}
+
+/** True when the native desktop shell supports multi-tab controls & live state sync (Digby.app ≥ 0.2.6). */
+export function desktopShellCanSidebarTabs(): boolean {
+  if (!desktopShellCanSidebarBrowser()) return false;
+  return Boolean((window as any).__digbyDesktop?.canSidebarTabs);
+}
+
+function postDesktopBrowserMessage(payload: Record<string, unknown>): boolean {
+  if (!desktopShellCanSidebarBrowser()) return false;
+  try {
+    (window as any).webkit.messageHandlers.digby.postMessage({ type: 'browser', ...payload });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Ask the native desktop shell to open `url` (or simply reveal the sidebar when omitted)
+ *  in its native WKWebView sidebar browser. */
+export function openDesktopSidebarBrowser(url?: string, opts?: { newTab?: boolean; replace?: boolean }): boolean {
+  const payload: Record<string, unknown> = { action: 'open' };
+  if (url?.trim()) payload.url = url.trim();
+  if (opts?.newTab) payload.newTab = true;
+  if (opts?.replace) payload.replace = true;
+  return postDesktopBrowserMessage(payload);
+}
+
+export function toggleDesktopSidebarBrowser(): boolean {
+  return postDesktopBrowserMessage({ action: 'toggle' });
+}
+
+export function closeDesktopSidebarBrowser(): boolean {
+  return postDesktopBrowserMessage({ action: 'close' });
+}
+
+export function openDesktopSidebarNewTab(url?: string): boolean {
+  const payload: Record<string, unknown> = { action: 'newTab' };
+  if (url?.trim()) payload.url = url.trim();
+  return postDesktopBrowserMessage(payload);
+}
+
+export function switchDesktopSidebarTab(target: { tabIndex?: number; tabId?: string }): boolean {
+  const payload: Record<string, unknown> = { action: 'switchTab' };
+  if (target.tabId) payload.tabId = target.tabId;
+  else if (typeof target.tabIndex === 'number') payload.tabIndex = target.tabIndex;
+  return postDesktopBrowserMessage(payload);
+}
+
+export function closeDesktopSidebarTab(target?: { tabIndex?: number; tabId?: string; allowCloseSidebar?: boolean }): boolean {
+  const payload: Record<string, unknown> = { action: 'closeTab' };
+  if (target?.tabId) payload.tabId = target.tabId;
+  else if (typeof target?.tabIndex === 'number') payload.tabIndex = target.tabIndex;
+  if (typeof target?.allowCloseSidebar === 'boolean') payload.allowCloseSidebar = target.allowCloseSidebar;
+  return postDesktopBrowserMessage(payload);
+}
+
+export function requestDesktopSidebarState(): boolean {
+  return postDesktopBrowserMessage({ action: 'getState' });
 }
 
 export default function InAppBrowser() {
@@ -71,24 +159,27 @@ export default function InAppBrowser() {
       if (protocol === 'same-origin' || protocol === 'os-scheme') return;
 
       // Native macOS desktop shell (≥ 0.2.0): load external links in the native
-      // WKWebView sidebar browser — never replace Digby and never wrap in an iframe.
+      // Safari/WebKit (WKWebView) sidebar browser — never take over the Digby
+      // window and never wrap in an iframe.
       if (protocol === 'desktop-sidebar') {
         e.preventDefault();
         e.stopPropagation();
-        openExternalUrl(href);
-        return;
+        if (openDesktopSidebarBrowser(href)) return;
       }
 
-      // iOS PWA (SFSafariViewController + Universal Links), Android PWA (Chrome
-      // Custom Tabs + App Links), and Desktop PWA (browser tab): never hijack
-      // into a cross-origin iframe (~80% blocked by X-Frame-Options/CSP).
+      // iOS PWA (SFSafariViewController + Universal Links), Android PWA
+      // (Chrome Custom Tabs + App Links), and Desktop PWA (real browser tab):
+      // NEVER hijack the click into a cross-origin iframe (which ~80% of sites
+      // block via X-Frame-Options/CSP). Normalize target="_blank" + noopener
+      // and let the OS/browser native sheet or tab handle the navigation.
       if (protocol === 'native-sheet' || protocol === 'new-tab') {
         ensureSafeBlankAnchor(a);
         return;
       }
 
-      // Legacy desktop shell without canSidebarBrowser: keep the Back-to-Digby
-      // iframe fallback so clicking a link never traps the user off Digby.
+      // Legacy desktop shell (Digby.app ≤ 0.1.14 / older WebView2 without
+      // canSidebarBrowser): keep the Back-to-Digby iframe overlay fallback so
+      // clicking a link never traps the user off Digby (ticket ce014662).
       e.preventDefault();
       e.stopPropagation();
       setUrl(href);

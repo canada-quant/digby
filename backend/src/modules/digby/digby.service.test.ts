@@ -1010,12 +1010,14 @@ describe('getChatById — pendingMessages enrichment (c0b2b0c8)', () => {
     );
   });
 
-  it('empty queue: no pendingMessages key at all (legacy payload stays byte-identical)', async () => {
+  it('empty queue: returns authoritative pendingMessages: [] on both legacy and paged paths (Wave 9A Client Bug 3.1)', async () => {
     mockPrisma.pendingChatMessage.findMany.mockResolvedValue([]);
 
-    const chat = await digbyService.getChatById(CHAT.id, OWNER);
+    const chatLegacy = await digbyService.getChatById(CHAT.id, OWNER);
+    expect(chatLegacy.pendingMessages).toEqual([]);
 
-    expect(chat).not.toHaveProperty('pendingMessages');
+    const chatPaged = await digbyService.getChatById(CHAT.id, OWNER, 'read', { messageLimit: 10 });
+    expect(chatPaged.pendingMessages).toEqual([]);
   });
 
   it('fail-open: an enrichment hiccup returns NO pendingMessages and the transcript still loads', async () => {

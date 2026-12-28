@@ -487,3 +487,40 @@ describe('safe-fetch — safeFetchStream', () => {
     expect(destroy).toHaveBeenCalled();
   });
 });
+
+describe('Wave 9B Class 4.3 — bounded guarded agents & readCappedStream abort listener cleanup', () => {
+  it('guardedHttpAgent and guardedHttpsAgent bound keepAlive, maxSockets (16), and maxTotalSockets (128)', async () => {
+    const { guardedHttpAgent, guardedHttpsAgent } = await import('./safe-fetch');
+    expect((guardedHttpAgent as any).keepAlive).toBe(true);
+    expect(guardedHttpAgent.maxSockets).toBe(16);
+    expect((guardedHttpAgent as any).maxTotalSockets).toBe(128);
+    expect((guardedHttpsAgent as any).keepAlive).toBe(true);
+    expect(guardedHttpsAgent.maxSockets).toBe(16);
+    expect((guardedHttpsAgent as any).maxTotalSockets).toBe(128);
+  });
+
+  it('readCappedStream removes the EXACT onAbort listener in finally (zero closure/buffer leak)', async () => {
+    const { Readable } = await import('node:stream');
+    const { readCappedStream } = await import('./safe-fetch');
+    const ac = new AbortController();
+    const added: Array<(...a: any[]) => void> = [];
+    const removed: Array<(...a: any[]) => void> = [];
+    const origAdd = ac.signal.addEventListener.bind(ac.signal);
+    const origRem = ac.signal.removeEventListener.bind(ac.signal);
+    jest.spyOn(ac.signal, 'addEventListener').mockImplementation((ev: any, fn: any, opts?: any) => {
+      if (ev === 'abort') added.push(fn);
+      return origAdd(ev, fn, opts);
+    });
+    jest.spyOn(ac.signal, 'removeEventListener').mockImplementation((ev: any, fn: any, opts?: any) => {
+      if (ev === 'abort') removed.push(fn);
+      return origRem(ev, fn, opts);
+    });
+
+    const stream = Readable.from([Buffer.from('hello '), Buffer.from('world')]);
+    const buf = await readCappedStream(stream, 1024, { signal: ac.signal, timeoutMs: 5000 });
+    expect(buf.toString('utf8')).toBe('hello world');
+    expect(added).toHaveLength(1);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]).toBe(added[0]);
+  });
+});

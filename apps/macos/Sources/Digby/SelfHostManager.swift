@@ -53,6 +53,7 @@ final class SelfHostManager {
         var enableDeployButton: Bool
         var enableAutoUpdate: Bool
         var enableLocalSTT: Bool
+        var enableLocalBrowser: Bool
         var refreshCompose: Bool
     }
 
@@ -117,6 +118,7 @@ final class SelfHostManager {
         let deployButtonEnabled: Bool
         let autoUpdateEnabled: Bool
         let sttEnabled: Bool
+        let browserEnabled: Bool
         let latestReleaseTag: String?
         let isBusy: Bool
         let adminKnown: Bool
@@ -142,6 +144,7 @@ final class SelfHostManager {
                 "deployButtonEnabled": deployButtonEnabled,
                 "autoUpdateEnabled": autoUpdateEnabled,
                 "sttEnabled": sttEnabled,
+                "browserEnabled": browserEnabled,
                 "isBusy": isBusy,
                 "adminKnown": adminKnown,
                 "hasAdmin": hasAdmin,
@@ -351,6 +354,8 @@ final class SelfHostManager {
         let deployEnvOn = readEnvKey("DEPLOY_ENABLED", envPath: envPath) == "1"
         let sttURL = readEnvKey("STT_BASE_URL", envPath: envPath) ?? ""
         let sttEnabled = sttURL.hasPrefix("http://stt:") || sttURL.hasPrefix("http://stt/")
+        let browserEnabled = readEnvKey("BROWSER_SERVICE_ENABLED", envPath: envPath) == "1"
+            && !(readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty
 
         let home = fm.homeDirectoryForCurrentUser.path
         let laDir = "\(home)/Library/LaunchAgents"
@@ -385,6 +390,7 @@ final class SelfHostManager {
             deployButtonEnabled: deployEnvOn && watchPlistExists,
             autoUpdateEnabled: autoPlistExists,
             sttEnabled: sttEnabled,
+            browserEnabled: browserEnabled,
             latestReleaseTag: latestTag,
             isBusy: isBusy,
             adminKnown: adminProbe.known,
@@ -1096,6 +1102,15 @@ final class SelfHostManager {
                         try self.setEnvKey("STT_BASE_URL", value: "http://stt:5092/v1", envPath: envPath)
                     }
                 }
+                if options.enableLocalBrowser {
+                    if (self.readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty {
+                        try self.setEnvKey("BROWSER_SERVICE_SECRET", value: try self.randomHex(byteCount: 32), envPath: envPath)
+                    }
+                    try self.setEnvKey("BROWSER_SERVICE_ENABLED", value: "1", envPath: envPath)
+                    if (self.readEnvKey("BROWSER_SERVICE_URL", envPath: envPath) ?? "").isEmpty {
+                        try self.setEnvKey("BROWSER_SERVICE_URL", value: "http://browser-service:3100", envPath: envPath)
+                    }
+                }
 
                 // Step 4: Configure 1-click UI Update watcher & nightly auto-updates (macOS LaunchAgents)
                 emit(4, "Enabling 1-click updates & LaunchAgents", "Setting up native macOS background updater", nil)
@@ -1123,8 +1138,11 @@ final class SelfHostManager {
                 emit(5, "Downloading Digby container images", "Pulling latest Apple Silicon / Intel images from GHCR…", nil)
                 let sttURL = self.readEnvKey("STT_BASE_URL", envPath: envPath) ?? ""
                 let useSTT = sttURL.hasPrefix("http://stt:") || sttURL.hasPrefix("http://stt/")
+                let useBrowser = self.readEnvKey("BROWSER_SERVICE_ENABLED", envPath: envPath) == "1"
+                    && !(self.readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty
                 var baseArgs = ["compose", "-f", Self.composeFilename]
                 if useSTT { baseArgs += ["--profile", "stt"] }
+                if useBrowser { baseArgs += ["--profile", "browser"] }
 
                 let pullRes = self.runCommand(dockerBin, arguments: baseArgs + ["pull"], cwd: dir) { line in
                     emit(5, "Downloading Digby container images", nil, line)
@@ -1245,8 +1263,11 @@ final class SelfHostManager {
             let envPath = "\(dir)/.env"
             let sttURL = self.readEnvKey("STT_BASE_URL", envPath: envPath) ?? ""
             let useSTT = sttURL.hasPrefix("http://stt:") || sttURL.hasPrefix("http://stt/")
+            let useBrowser = self.readEnvKey("BROWSER_SERVICE_ENABLED", envPath: envPath) == "1"
+                && !(self.readEnvKey("BROWSER_SERVICE_SECRET", envPath: envPath) ?? "").isEmpty
             var args = ["compose", "-f", Self.composeFilename]
             if useSTT { args += ["--profile", "stt"] }
+            if useBrowser { args += ["--profile", "browser"] }
             switch action {
             case "start": args += ["up", "-d"]
             case "stop": args += ["stop"]

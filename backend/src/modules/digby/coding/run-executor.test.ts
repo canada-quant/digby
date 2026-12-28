@@ -4209,6 +4209,27 @@ describe('delta coalescing — subagent deltas (review 2026-09-13 issue 10)', ()
     const assistant = mockAppendCodingMessage.mock.calls.find((c: any[]) => c[0]?.role === 'assistant')?.[0];
     expect(assistant?.content).not.toContain('worker');
   });
+
+  it('Wave 9B Class 2.4: interleaved parallel subagent deltas carrying distinct handles never splice into one row and preserve handle', async () => {
+    mockRunCodingAgent.mockImplementationOnce(async (input: any) => {
+      input.emit('subagent:text', { delta: 'A1 ', handle: 'w1' });
+      input.emit('subagent:text', { delta: 'B1 ', handle: 'w2' });
+      input.emit('subagent:text', { delta: 'A2', handle: 'w1' });
+      return { finalText: 'done', parts: [{ type: 'text', text: 'done' }] };
+    });
+    await executeClaimedRun(makeClaim());
+
+    const rows = mockPrisma.agentEvent.create.mock.calls
+      .map((c: any[]) => c[0].data)
+      .filter((d: any) => d.type === 'subagent:text')
+      .sort((a: any, b: any) => a.seq - b.seq)
+      .map((d: any) => d.payload);
+    expect(rows).toEqual([
+      { delta: 'A1 ', handle: 'w1' },
+      { delta: 'B1 ', handle: 'w2' },
+      { delta: 'A2', handle: 'w1' },
+    ]);
+  });
 });
 
 // ── Run-start PROJECT MEMORY injection + finalize decision extraction (owner
@@ -4752,5 +4773,34 @@ describe('T7 (audit 2026-10-06): first provision, new-work effort, todo promote,
     await executeClaimedRun(makeClaim());
     for (let i = 0; i < 4; i++) await flush();
     expect(mockMaybeStartNextLaneTodo).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Wave 9B Class 2.2 & 2.4 — run-scoped cancel cleanup & per-worker subagent delta coalescing', () => {
+  it('clears coding:run:cancel:<runId> in finally after finalizeAgentRun without touching another run cancel key', async () => {
+    mockStore.set('coding:run:cancel:run1', '1');
+    mockStore.set('coding:run:cancel:run-other', '1');
+    await executeClaimedRun(makeClaim({ id: 'run1' }));
+    expect(mockStore.has('coding:run:cancel:run1')).toBe(false);
+    expect(mockStore.get('coding:run:cancel:run-other')).toBe('1');
+  });
+
+  it('keeps concurrent subagent:text deltas separate by worker handle and preserves handle on pushed events', async () => {
+    mockRunCodingAgent.mockImplementationOnce(async (inp: any) => {
+      inp.emit('subagent:text', { delta: 'A1', handle: 'w1' });
+      inp.emit('subagent:text', { delta: 'A2', handle: 'w1' });
+      inp.emit('subagent:text', { delta: 'B1', handle: 'w2' });
+      inp.emit('subagent:text', { delta: 'A3', handle: 'w1' });
+      return { finalText: 'done', parts: [{ type: 'text', text: 'done' }] };
+    });
+    await executeClaimedRun(makeClaim());
+    const subEvents = mockPrisma.agentEvent.create.mock.calls
+      .map((c: any[]) => c[0]?.data)
+      .filter((d: any) => d?.type === 'subagent:text');
+    expect(subEvents.map((e: any) => e.payload)).toEqual([
+      { delta: 'A1A2', handle: 'w1' },
+      { delta: 'B1', handle: 'w2' },
+      { delta: 'A3', handle: 'w1' },
+    ]);
   });
 });
