@@ -594,6 +594,7 @@ export class DesktopLiveSession {
       let lastClickUnverified = false;
       let sawPostActionObservation = false;
       let doneNudges = 0;
+      let unknownToolNudges = 0;
       let finalReply = '';
 
       while (this.isCurrent(myEpoch) && steps < maxSteps && Date.now() - startedAt < deadlineMs) {
@@ -704,6 +705,10 @@ export class DesktopLiveSession {
                     : `Unknown tool '${call.name}'.`,
               }),
             });
+            if (unknownToolNudges < 1) {
+              unknownToolNudges += 1;
+              nudged = true;
+            }
             continue;
           }
 

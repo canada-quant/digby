@@ -1090,17 +1090,30 @@ final class DesktopLiveTransport: NSObject, URLSessionWebSocketDelegate {
             guard let pidInt = resolvedPid, let path = resolvedPath, !path.isEmpty else {
                 return ["ok": false, "error": "ax_action requires ref.{pid,path} or 'ax:<pid>:<path>' and axAction"]
             }
-            let expect = action["expect"] as? [String: Any]
-            let res = AccessibilityEngine.shared.act(
-                pid: pid_t(pidInt),
-                path: path,
-                action: axAction,
-                value: action["value"] as? String,
-                expectRole: expect?["role"] as? String,
-                expectSubrole: expect?["subrole"] as? String,
-                expectTitle: expect?["title"] as? String
-            )
-            outcome = DesktopActuator.ActionOutcome(ok: res.ok, note: res.note, error: res.error, blockedByPolicy: false)
+            // Sensitive-app boundary: AX actions must obey the same denylist as HID
+            // actions (Terminal, Keychain Access, password managers, System Settings).
+            let targetApp = NSRunningApplication(processIdentifier: pid_t(pidInt))
+            if let denied = DesktopActuator.validateModeAndTarget(
+                action: "ax_action",
+                mode: mode,
+                targetBundleId: targetApp?.bundleIdentifier,
+                targetAppName: targetApp?.localizedName,
+                allowSensitiveApp: allowSensitive
+            ) {
+                outcome = denied
+            } else {
+                let expect = action["expect"] as? [String: Any]
+                let res = AccessibilityEngine.shared.act(
+                    pid: pid_t(pidInt),
+                    path: path,
+                    action: axAction,
+                    value: action["value"] as? String,
+                    expectRole: expect?["role"] as? String,
+                    expectSubrole: expect?["subrole"] as? String,
+                    expectTitle: expect?["title"] as? String
+                )
+                outcome = DesktopActuator.ActionOutcome(ok: res.ok, note: res.note, error: res.error, blockedByPolicy: false)
+            }
 
         default:
             return ["ok": false, "error": "Unsupported desktop-live action '\(name)'"]

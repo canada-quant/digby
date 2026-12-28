@@ -166,7 +166,7 @@ const HARD_DENY_SHELL_PATTERNS: Array<{ category: string; rx: RegExp; reason: st
   },
   {
     category: 'destructive_rm',
-    rx: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\s+(?:\/(?:\s|$|\*)|~(?:\s|$|\/\*)|\$HOME(?:\s|$|\/\*))/i,
+    rx: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f|-[a-zA-Z]*f[a-zA-Z]*r|--recursive\s+--force)\s+(?:\/(?:\s|$|\*)|~(?:\/?(?:\s|$)|\/\*)|\$HOME(?:\/?(?:\s|$)|\/\*))/i,
     reason: 'recursive force-removal of root or home directory is hard-blocked',
   },
   {
