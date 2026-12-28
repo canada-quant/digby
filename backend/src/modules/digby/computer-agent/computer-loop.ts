@@ -116,7 +116,7 @@ const PROBE_AT_STRIKES = 2;
  *  default on many layouts; System Settings → Keyboard → Shortcuts can rebind
  *  it to anything) the chord is DELIVERED CORRECTLY and legitimately changes
  *  nothing, so a healthy write path was convicted of being dead: the reported
- *  symptom (lane 375ce2aa, labworkmbp2) had Escape and mouse clicks landing
+ *  symptom (lane 375ce2aa, examplelabnodembp2) had Escape and mouse clicks landing
  *  in the SAME run while two Cmd+Space presses were pixel-identical.
  *
  *  Cmd+Tab is the second leg because it is a system-wide binding that is
@@ -1146,7 +1146,7 @@ export function focusSplitNotice(obs: Pick<ComputerObservation, "displayId" | "f
 }
 
 // ── 6e72d4f4 (2026-12-01): enumerate ALL displays + off-topology honesty ────
-// The live incident (lab-work-mbp-1, agent 0.9.29): displays=1 (the external
+// The live incident (example-lab-node-mbp-1, agent 0.9.29): displays=1 (the external
 // DELL only) while the frontmost window sat on a display the topology never
 // listed — frontmostWindowDisplayId resolved to null, so focusSplit could not
 // fire and the model silently graded wallpaper-only frames. The two pure

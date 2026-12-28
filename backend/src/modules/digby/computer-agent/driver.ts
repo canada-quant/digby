@@ -172,7 +172,7 @@ export type DeviceMatch<T> =
 
 // ── Task-text device detection (ticket d427c381, 2026-10-27) ─────────────────
 // A caller may name the target device ONLY in the task prose ("check the menu
-// bar on lab-work-mbp1") while omitting the `device` param — the natural
+// bar on example-lab-node-mbp1") while omitting the `device` param — the natural
 // shape. Before this fix selectComputerDriver silently fell back to the
 // owner's default Mac and the result header named it, so a lane could report
 // "capture is healthy" from the WRONG machine (the live incident: the
@@ -205,13 +205,13 @@ const ID_START = "(?<![a-z0-9])(?<![a-z0-9]\\s*[-_])(?<![a-z0-9]\\.)";
  *  (b) ONLY for a field made of alphanumeric tokens and the plain separators
  *      '-', '_', '.', whitespace: the same tokens in order separated by any
  *      run of those separators or whitespace ('HOME_OWNER_MBP_3' names
- *      'lab-work-mbp-3'). A field with other punctuation gets no token
+ *      'example-lab-node-mbp-3'). A field with other punctuation gets no token
  *      form, so the label 'C++' never matches a bare 'C' (review R1) and
  *      sentence punctuation is never a separator (review F1: 'Mac? OS' is
  *      not the paired label 'Mac OS'), and
  *  (c) ONLY for a plain multi-token field: the COMPACT spelling — the same
- *      tokens with every separator dropped ('labworkmbp1' names
- *      'lab-work-mbp-1') — as one WHOLE word. It is part of this same
+ *      tokens with every separator dropped ('examplelabnodembp1' names
+ *      'example-lab-node-mbp-1') — as one WHOLE word. It is part of this same
  *      pattern on purpose: Pass 1's match and Pass 2's mask can then never
  *      disagree (review R4: a compact match only Pass 1 saw survived the
  *      mask and fanned its tokens out to siblings in Pass 2). The compact
@@ -293,7 +293,7 @@ export function isSamePhysicalDevice(
 /** Zero-width guards for `field` against every OTHER device's label /
  *  deviceName that is this field plus a continuation ('Office Box' + ' 2')
  *  or prefix ('Office ' + 'Box'), including separator-variant forms such as
- *  'lab-work-mbp-3' vs 'mbp-3' written as 'lab work mbp 3' (ticket f5e44851). */
+ *  'example-lab-node-mbp-3' vs 'mbp-3' written as 'example lab node mbp 3' (ticket f5e44851). */
 function whitespaceNeighbors(
   all: Array<{ id: string; label: string; deviceName?: string | null }>,
   d: { id: string },
@@ -367,7 +367,7 @@ function whitespaceNeighbors(
 function maskAddresses<T extends { id?: string | null; label: string; deviceName?: string | null; deviceId?: string | null }>(text: string, all: T[]): string {
   const blank = (s: string) => " ".repeat(s.length);
   // Markdown link targets (with their quoted title) and backticked inline
-  // code/command spans (e.g. `ssh lab-work-mbp-1`, `cd ~/home-owner-mbp`)
+  // code/command spans (e.g. `ssh example-lab-node-mbp-1`, `cd ~/home-owner-mbp`)
   // go first, across tokens, preserving offsets and word boundaries (f5e44851).
   const noLinks = text
     .replace(/\]\([^()]*?(?:"[^"]*"|'[^']*')?\s*\)/g, blank)
@@ -493,8 +493,8 @@ export function detectExactNamedDevices<T extends { id: string; label: string; d
     // Whole identifier on the RAW text (case-insensitive): every token in
     // order, separated only by a label-plausible separator (a run of
     // -/_/. or whitespace — review F1: sentence punctuation like 'Mac? OS'
-    // is NOT a label mention). 'lab-work-mbp-3', 'lab work mbp 3' and
-    // 'HOME_OWNER_MBP_3' all name the same machine; 'mbp' or 'lab work mbp'
+    // is NOT a label mention). 'example-lab-node-mbp-3', 'example lab node mbp 3' and
+    // 'HOME_OWNER_MBP_3' all name the same machine; 'mbp' or 'example lab node mbp'
     // alone do not.
     const pat = deviceIdentifierPattern(needle, beside);
     return !!pat && new RegExp(pat, "i").test(text);
@@ -547,7 +547,7 @@ function maskDeviceOwnSpans<T extends { id: string; label: string; deviceName?: 
  *     mbp online?" names the same machine the param 'mbp' would.
  * Ticket 7033a285 (2026-12-11): the tokens CONSUMED by an exact Pass-1
  * mention are masked out of the text before Pass 2 — otherwise the named
- * label's own tokens ('home', 'owner', 'mbp' inside 'lab-work-mbp-3')
+ * label's own tokens ('home', 'owner', 'mbp' inside 'example-lab-node-mbp-3')
  * substring-match every near-identical sibling, and naming ONE device read
  * as naming the whole family (the live DEVICE MISMATCH false positive).
  * Returns at most one entry per device, in fleet order.
@@ -567,9 +567,9 @@ export function detectNamedDevices<T extends { id: string; label: string; device
   const named = new Set<string>(exact.map((d) => d.id));
   // Mask every whole-identifier occurrence (same separator-restricted,
   // zero-width-boundary pattern Pass 1 matches, so ADJACENT repetitions like
-  // 'lab-work-mbp-3 lab-work-mbp-3' are each masked — review F2) of EVERY
+  // 'example-lab-node-mbp-3 example-lab-node-mbp-3' are each masked — review F2) of EVERY
   // identifier field of each exactly-named device — not just the field that
-  // hit: a text may spell the same machine twice ('lab-work-mbp-3
+  // hit: a text may spell the same machine twice ('example-lab-node-mbp-3
   // (mbp-3.local)'), and none of those tokens is a hint about a DIFFERENT
   // machine. Replacement keeps the boundary characters so adjacent words
   // stay separate tokens.
@@ -798,7 +798,7 @@ export async function selectComputerDriver(
     const capable = all.filter((a) => computerUseAvailable(a));
 
     // ── Task-text device guard (ticket d427c381) ─────────────────────────────
-    // Prose may name the device ("… on lab-work-mbp1") while the `device`
+    // Prose may name the device ("… on example-lab-node-mbp1") while the `device`
     // param is omitted. Resolve the param-less default pick FIRST, then:
     //  • the text names exactly one paired device ≠ the default pick → auto-bind
     //    it (deviceAutoBound: the header renders the device line LOUD, so a
@@ -913,8 +913,8 @@ export async function selectComputerDriver(
       // 7033a285: computed from EXACT whole-identifier mentions only, so a
       // label's shared tokens never drag its siblings into the warning.
       // f5e44851: (1) if `match` itself (or a duplicate physical row for it) IS
-      // explicitly named in `exactNamed` (e.g. "on lab-work-mbp-3, SSH to
-      // lab-work-mbp-1"), the caller intentionally named the driven machine
+      // explicitly named in `exactNamed` (e.g. "on example-lab-node-mbp-3, SSH to
+      // example-lab-node-mbp-1"), the caller intentionally named the driven machine
       // alongside a secondary host — no mismatch; (2) otherwise mask `match`'s
       // own matched spans (incl. separator variants) before checking other rows
       // and exclude duplicate physical rows sharing match.deviceName/deviceId.

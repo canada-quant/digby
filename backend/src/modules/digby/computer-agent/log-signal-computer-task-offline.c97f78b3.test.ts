@@ -1,7 +1,7 @@
 /**
  * Characterization pin — log-signal ticket c97f78b3 (2026-10-22, lane
  * e5738c79): the "ToolExecutor: computer_task unavailable — COMPUTER USE
- * UNAVAILABLE — 'labworkmbp<n>' cannot run computer use — offline" warn
+ * UNAVAILABLE — 'examplelabnodembp<n>' cannot run computer use — offline" warn
  * fingerprint the hourly log-signal-sweep filed is DESIGNED per-call
  * capability observability, not a defect. This suite pins the exact warn
  * shape, the warn LEVEL (the sweep reads warn+error — the level IS the
@@ -29,7 +29,7 @@
  * THE CHAIN (three legs, all pinned below):
  *   1. driver.selectComputerDriver — the explicit-target path names the
  *      device and its availability:
- *      `'labworkmbp1' cannot run computer use — offline — your paired Mac
+ *      `'examplelabnodembp1' cannot run computer use — offline — your paired Mac
  *      is last seen 5 h ago (open the Digby Mac app to reconnect)`.
  *   2. computer-loop.runComputerAgentSession — no driver → one structured
  *      capabilityNotice, steps=0, elapsed ~0, NOTHING dispatched to the
@@ -106,15 +106,15 @@ const mockWarn = logger.warn as jest.Mock;
 const mockError = logger.error as jest.Mock;
 
 const H = 3_600_000;
-/** The live fleet shape at adjudication (2026-10-22): labworkmbp1 offline
- *  ~5–6 h, labworkmbp2 online — the OAuth-demo probe's two legs. The
- *  device hint 'lab-work-mbp-1' is the probe's own arg shape (it reaches
+/** The live fleet shape at adjudication (2026-10-22): examplelabnodembp1 offline
+ *  ~5–6 h, examplelabnodembp2 online — the OAuth-demo probe's two legs. The
+ *  device hint 'example-lab-node-mbp-1' is the probe's own arg shape (it reaches
  *  the row label via the fuzzy normalized match). */
 const mbp1 = (over: Record<string, unknown> = {}) => ({
   id: "agent-mbp1",
   userId: "u1",
-  label: "labworkmbp1",
-  deviceName: "lab-work-mbp-1.local",
+  label: "examplelabnodembp1",
+  deviceName: "example-lab-node-mbp-1.local",
   agentVersion: "0.9.2",
   isDefault: false,
   lastSeenAt: new Date(Date.now() - 5 * H), // offline — past the 45 s window
@@ -124,8 +124,8 @@ const mbp1 = (over: Record<string, unknown> = {}) => ({
 const mbp2 = (over: Record<string, unknown> = {}) => ({
   id: "agent-mbp2",
   userId: "u1",
-  label: "labworkmbp2",
-  deviceName: "lab-work-mbp-2.local",
+  label: "examplelabnodembp2",
+  deviceName: "example-lab-node-mbp-2.local",
   agentVersion: "0.9.2",
   isDefault: true,
   // Fixed recent timestamp (reviewer finding 8) — "online" for the full 45 s
@@ -143,23 +143,23 @@ beforeEach(() => {
 });
 
 describe("log-signal c97f78b3 — leg 1: the driver names the offline device (the fingerprint's core)", () => {
-  it("explicit-target probe on an OFFLINE Mac: driver null, status = \"'labworkmbp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect)\"", async () => {
-    const sel = await selectComputerDriver("u1", "lab-work-mbp-1");
+  it("explicit-target probe on an OFFLINE Mac: driver null, status = \"'examplelabnodembp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect)\"", async () => {
+    const sel = await selectComputerDriver("u1", "example-lab-node-mbp-1");
     expect(sel.driver).toBeNull();
     // The NAMED device is reported — never the online twin, never a guess.
     expect(sel.agentId).toBe("agent-mbp1");
-    expect(sel.device).toBe("labworkmbp1");
+    expect(sel.device).toBe("examplelabnodembp1");
     expect(sel.platform).toBe("macos");
     expect(sel.status).toBe(
-      "'labworkmbp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect)",
+      "'examplelabnodembp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect)",
     );
   });
 
   it("the offline Mac excludes only itself — the online twin stays drivable (one probe leg per device, each with its own fingerprint)", async () => {
-    const sel = await selectComputerDriver("u1", "lab-work-mbp-2");
+    const sel = await selectComputerDriver("u1", "example-lab-node-mbp-2");
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp2");
-    expect(sel.device).toBe("labworkmbp2");
+    expect(sel.device).toBe("examplelabnodembp2");
     // Stronger than field-echo (reviewer finding 4): the driver REALLY holds
     // mbp-2's agent id — a dispatch through it is broker-routed to
     // 'agent-mbp2', proving the constructor got the MATCH's id, not all[0]'s.
@@ -182,17 +182,17 @@ describe("log-signal c97f78b3 — leg 2: the session is ONE structured notice; n
       userId: "u1",
       chatId: null,
       message: "read-only look at the screen",
-      device: "lab-work-mbp-1",
+      device: "example-lab-node-mbp-1",
       sendEvent: (t: string) => {
         events.push(t);
       },
     });
     expect(result.steps).toBe(0);
     expect(result.capabilityNotice).toBe(
-      "COMPUTER USE UNAVAILABLE — 'labworkmbp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect). Nothing on the Mac was seen or touched. Pair/update the Digby Mac app, then retry.",
+      "COMPUTER USE UNAVAILABLE — 'examplelabnodembp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect). Nothing on the Mac was seen or touched. Pair/update the Digby Mac app, then retry.",
     );
     expect(result.finalResponse).toBe(result.capabilityNotice);
-    expect(result.device).toBe("labworkmbp1");
+    expect(result.device).toBe("examplelabnodembp1");
     expect(result.elapsed).toBeLessThan(2_000);
     // "Nothing on the Mac was seen or touched" — pinned, not narrated: the
     // no-driver return happens before the use-lock, every dispatch path and
@@ -215,7 +215,7 @@ describe("log-signal c97f78b3 — leg 3: ToolExecutor emits exactly ONE warn per
     const tc = new ToolCache("u1", "chat1", () => {});
     const out = await tc.getOrExecute("computer_task", {
       task: "read-only look at the screen",
-      device: "lab-work-mbp-1",
+      device: "example-lab-node-mbp-1",
     });
     // ONE warn per call — the containment contract behind "22 rows in 24 h =
     // 22 probe calls, not a storm". Level warn (never error): the sweep's
@@ -225,13 +225,13 @@ describe("log-signal c97f78b3 — leg 3: ToolExecutor emits exactly ONE warn per
     // pin must catch, not wave through.
     expect(mockWarn).toHaveBeenCalledTimes(1);
     expect(mockWarn.mock.calls[0][0]).toBe(
-      "ToolExecutor: computer_task unavailable — COMPUTER USE UNAVAILABLE — 'labworkmbp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect). Nothing on the Mac was seen or touched. Pair/update the Digby Mac app, then retry.",
+      "ToolExecutor: computer_task unavailable — COMPUTER USE UNAVAILABLE — 'examplelabnodembp1' cannot run computer use — offline — your paired Mac is last seen 5 h ago (open the Digby Mac app to reconnect). Nothing on the Mac was seen or touched. Pair/update the Digby Mac app, then retry.",
     );
     expect(mockError).not.toHaveBeenCalled();
     // The model-facing surface — what the probe reads as its result.
     expect(out).toContain("[COMPUTER_TASK — UNAVAILABLE]");
     expect(out).toContain("[Computer task result — steps: 0 · ");
-    expect(out).toContain("· device: labworkmbp1");
+    expect(out).toContain("· device: examplelabnodembp1");
     expect(out).toContain("Nothing on the Mac was seen or touched.");
     // Nothing was seen → no screenshot attaches to the calling run.
     expect(tc.takeAttachedImages()).toEqual([]);
@@ -241,11 +241,11 @@ describe("log-signal c97f78b3 — leg 3: ToolExecutor emits exactly ONE warn per
     const tc = new ToolCache("u1", "chat1", () => {});
     const first = await tc.getOrExecute("computer_task", {
       task: "read-only look at the screen",
-      device: "lab-work-mbp-1",
+      device: "example-lab-node-mbp-1",
     });
     const second = await tc.getOrExecute("computer_task", {
       task: "read-only look at the screen",
-      device: "lab-work-mbp-1",
+      device: "example-lab-node-mbp-1",
     });
     // Still exactly ONE warn — the second call is a cache HIT: the row
     // arithmetic is one row per fresh probe firing (each with its own

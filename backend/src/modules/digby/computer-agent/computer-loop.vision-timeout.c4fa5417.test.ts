@@ -3,7 +3,7 @@
  * provider chain and NO per-attempt bound, so ONE hung seat ended the session.
  *
  * THE INCIDENT. Camera-only, read-only probes on a HEALTHY paired Mac
- * (lab-work-mbp1) died at step 1 with
+ * (example-lab-node-mbp1) died at step 1 with
  *
  *   "the vision model call failed (timeout of 90000ms exceeded)"
  *

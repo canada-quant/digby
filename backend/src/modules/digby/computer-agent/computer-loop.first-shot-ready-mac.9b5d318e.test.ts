@@ -58,7 +58,7 @@ const ASLEEP_ERROR =
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'agent-1',
   userId: 'user-1',
-  label: 'lab-work-mbp-3',
+  label: 'example-lab-node-mbp-3',
   deviceId: 'device-1',
   deviceName: 'mbp-3.local',
   isDefault: true,

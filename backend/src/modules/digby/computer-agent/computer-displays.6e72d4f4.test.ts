@@ -2,7 +2,7 @@
  * 6e72d4f4 — computer_task must enumerate ALL displays and let the capture
  * target be selected (multi-display Mac).
  *
- * THE INCIDENT (lab-work-mbp-1, agent 0.9.29, live-probed 2026-12-01):
+ * THE INCIDENT (example-lab-node-mbp-1, agent 0.9.29, live-probed 2026-12-01):
  * computer_task reported displays=1 with an external DELL U2723QE attached —
  * the topology listed ONLY the external, the frontmost window (Terminal) sat
  * on the unlisted built-in, so frontmostWindowDisplayId resolved to null,

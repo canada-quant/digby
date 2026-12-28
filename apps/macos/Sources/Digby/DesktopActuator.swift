@@ -122,7 +122,7 @@ final class DesktopActuator {
         cancelLock.unlock()
     }
 
-    private var isCancelled: Bool {
+    var isCancelled: Bool {
         cancelLock.lock()
         let v = cancelled
         cancelLock.unlock()
@@ -547,6 +547,9 @@ final class DesktopActuator {
         allowSensitiveApp: Bool = false,
         expectedApp: String? = nil
     ) -> ActionOutcome {
+        if isCancelled {
+            return ActionOutcome(ok: false, note: nil, error: "Cancelled", blockedByPolicy: false)
+        }
         let focus = Self.restoreFocusIfDrifted(
             expectedApp: expectedApp,
             mode: mode,
@@ -679,6 +682,9 @@ final class DesktopActuator {
     }
 
     func openTarget(_ target: String, mode: ExecutionMode = .drive) -> ActionOutcome {
+        if isCancelled {
+            return ActionOutcome(ok: false, note: nil, error: "Cancelled", blockedByPolicy: false)
+        }
         if mode == .guide {
             return ActionOutcome(ok: false, note: nil, error: "GUIDE_MODE_READONLY: open blocked in Guide mode", blockedByPolicy: true)
         }

@@ -4,9 +4,9 @@
  *
  * The live false positive (run ct_a0d7b3f86bad3141, project supervisor chat
  * 5c3f302e): a read-only screen check whose task text named ONLY
- * 'lab-work-mbp-3', with the explicit param device: 'lab-work-mbp-3',
- * printed "DEVICE MISMATCH — the task text named 'lab-work-mbp-1',
- * 'home-owner-mbp', 'lab-work-mbp-2' …". None of those labels appears in the
+ * 'example-lab-node-mbp-3', with the explicit param device: 'example-lab-node-mbp-3',
+ * printed "DEVICE MISMATCH — the task text named 'example-lab-node-mbp-1',
+ * 'home-owner-mbp', 'example-lab-node-mbp-2' …". None of those labels appears in the
  * text. Root cause: detectNamedDevices' WORD-AS-HINT pass tokenizes the prose
  * and substring-matches each word against every paired label — the driven
  * label's OWN tokens (cql / stanne / mbp) fan out to its near-identical
@@ -52,7 +52,7 @@ const mockListAgents = listAgents as jest.Mock;
 const row = (over: Record<string, unknown> = {}) => ({
   id: "agent-1",
   userId: "user-1",
-  label: "lab-work-mbp-1",
+  label: "example-lab-node-mbp-1",
   deviceId: "device-1",
   deviceName: "mbp-1.local",
   isDefault: false,
@@ -63,23 +63,23 @@ const row = (over: Record<string, unknown> = {}) => ({
 
 // The ticket's exact five-device fleet.
 const TICKET_FLEET = () => [
-  row({ id: "agent-mbp1", label: "lab-work-mbp-1", deviceName: "mbp-1.local", deviceId: "device-mbp1" }),
+  row({ id: "agent-mbp1", label: "example-lab-node-mbp-1", deviceName: "mbp-1.local", deviceId: "device-mbp1" }),
   row({ id: "agent-home", label: "home-owner-mbp", deviceName: "home-owner-mbp.local", deviceId: "device-home" }),
   row({ id: "agent-mini", label: "home-mac-mini", deviceName: "home-mac-mini.local", deviceId: "device-mini", isDefault: true }),
-  row({ id: "agent-mbp2", label: "lab-work-mbp-2", deviceName: "mbp-2.local", deviceId: "device-mbp2" }),
-  row({ id: "agent-mbp3", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "device-mbp3" }),
+  row({ id: "agent-mbp2", label: "example-lab-node-mbp-2", deviceName: "mbp-2.local", deviceId: "device-mbp2" }),
+  row({ id: "agent-mbp3", label: "example-lab-node-mbp-3", deviceName: "mbp-3.local", deviceId: "device-mbp3" }),
 ];
 
-// The ticket's task text, verbatim (names ONLY lab-work-mbp-3).
+// The ticket's task text, verbatim (names ONLY example-lab-node-mbp-3).
 const TICKET_TASK =
-  'READ-ONLY screen check on the paired Mac labeled "lab-work-mbp-3". Do NOT click, type, press any key, open or close anything, launch anything, or change any setting - look only. Take a screenshot of the current screen and report exactly what the latest frame shows: (1) Is this Mac at the login / "Enter Password" window, a lock or screensaver, or a logged-in desktop? (2) If it is a logged-in desktop: which app is frontmost, and is any game or simulator window visible? (3) Any menu-bar clock time visible in the frame. If the screen cannot be captured, say so and quote the exact error text. Keep it to 1-2 screenshots and stop.';
+  'READ-ONLY screen check on the paired Mac labeled "example-lab-node-mbp-3". Do NOT click, type, press any key, open or close anything, launch anything, or change any setting - look only. Take a screenshot of the current screen and report exactly what the latest frame shows: (1) Is this Mac at the login / "Enter Password" window, a lock or screensaver, or a logged-in desktop? (2) If it is a logged-in desktop: which app is frontmost, and is any game or simulator window visible? (3) Any menu-bar clock time visible in the frame. If the screen cannot be captured, say so and quote the exact error text. Keep it to 1-2 screenshots and stop.';
 
 // The d427c381 incident fleet + text, for the recall replays.
 const INCIDENT_FLEET = () => [
   row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
-  row({ id: "agent-mbp", label: "lab-work-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp" }),
+  row({ id: "agent-mbp", label: "example-lab-node-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp" }),
 ];
-const INCIDENT_TASK = "Check the menu bar on lab-work-mbp1 — is capture healthy?";
+const INCIDENT_TASK = "Check the menu bar on example-lab-node-mbp1 — is capture healthy?";
 
 const nameOfId = (fleet: Array<{ id: string; label: string }>, id: string) => fleet.find((d) => d.id === id)!.label;
 
@@ -95,16 +95,16 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
   });
 
   it("explicit param + ticket text → the pinned Mac drives, NO mismatch flag (the live header's three phantom names must not exist)", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", TICKET_TASK);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", TICKET_TASK);
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp3");
-    expect(sel.device).toBe("lab-work-mbp-3");
+    expect(sel.device).toBe("example-lab-node-mbp-3");
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
     expect(sel.deviceAutoBound).toBeUndefined();
   });
 
   it("the rendered header carries the device line but NO 'DEVICE MISMATCH' (end-to-end through the selection's flags, as computer-loop threads them)", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", TICKET_TASK);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", TICKET_TASK);
     const header = formatComputerTaskToolResult({
       finalResponse: "The screen shows the login window.",
       elapsed: 1000,
@@ -114,11 +114,11 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
       ...(sel.deviceAutoBound ? { deviceAutoBound: true, taskTextNamedDevices: sel.taskTextNamedDevices } : {}),
       ...(sel.taskTextNamesOtherThanParam ? { taskTextNamesOtherThanParam: sel.taskTextNamesOtherThanParam } : {}),
     } as any);
-    expect(header).toContain("device: lab-work-mbp-3");
+    expect(header).toContain("device: example-lab-node-mbp-3");
     expect(header).not.toContain("DEVICE MISMATCH");
-    expect(header).not.toContain("lab-work-mbp-1");
+    expect(header).not.toContain("example-lab-node-mbp-1");
     expect(header).not.toContain("home-owner-mbp");
-    expect(header).not.toContain("lab-work-mbp-2");
+    expect(header).not.toContain("example-lab-node-mbp-2");
   });
 
   it("param OMITTED + ticket text → auto-bind to the named Mac, never a spurious multi-name refusal (the same fanout broke this path too)", async () => {
@@ -126,14 +126,14 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp3");
     expect(sel.deviceAutoBound).toBe(true);
-    expect(sel.taskTextNamedDevices).toEqual(["lab-work-mbp-3"]);
+    expect(sel.taskTextNamedDevices).toEqual(["example-lab-node-mbp-3"]);
     expect(sel.status).not.toContain("several paired devices");
   });
 
   it("a task naming NO device label prints no mismatch line (control)", async () => {
     const sel = await selectComputerDriver(
       "user-1",
-      "lab-work-mbp-3",
+      "example-lab-node-mbp-3",
       "Take a screenshot of the current screen and report exactly what is visible.",
     );
     expect(sel.agentId).toBe("agent-mbp3");
@@ -141,23 +141,23 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
   });
 
   it("case-insensitive exact mention of the driven label still counts as naming ONLY it", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "Look at LAB-WORK-MBP-3 and report the clock.");
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "Look at EXAMPLE-LAB-NODE-MBP-3 and report the clock.");
     expect(sel.agentId).toBe("agent-mbp3");
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
   });
 
   it("a normalized (space-separated) spelling of the driven label does not fan its tokens out to siblings", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "check lab work mbp 3 and report the clock");
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "check example lab node mbp 3 and report the clock");
     expect(sel.agentId).toBe("agent-mbp3");
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
-    expect(detectNamedDevices("check lab work mbp 3 and report the clock", TICKET_FLEET()).map((d: any) => d.id)).toEqual(["agent-mbp3"]);
+    expect(detectNamedDevices("check example lab node mbp 3 and report the clock", TICKET_FLEET()).map((d: any) => d.id)).toEqual(["agent-mbp3"]);
   });
 
   it("the EXPECTED contract: a fuzzy hint word for another device (no exact full label) never cries MISMATCH", async () => {
     // 'mini' hint-resolves to home-mac-mini for auto-bind purposes, but the
     // text contains no exact whole identifier of it — the mismatch line must
     // stay silent (ticket EXPECTED: exact full label, not the driven device).
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "check lab-work-mbp-3; is the mini online?");
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "check example-lab-node-mbp-3; is the mini online?");
     expect(sel.agentId).toBe("agent-mbp3");
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
   });
@@ -179,16 +179,16 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
   });
 
   it("reviewer F2 (7033a285 review): adjacent repeated mentions of the driven label are ALL masked — no spurious multi-name refusal, no sibling fanout", async () => {
-    const sel = await selectComputerDriver("user-1", undefined, "check lab-work-mbp-3 lab-work-mbp-3");
+    const sel = await selectComputerDriver("user-1", undefined, "check example-lab-node-mbp-3 example-lab-node-mbp-3");
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp3");
     expect(sel.deviceAutoBound).toBe(true);
-    expect(sel.taskTextNamedDevices).toEqual(["lab-work-mbp-3"]);
-    expect(detectNamedDevices("check lab-work-mbp-3 lab-work-mbp-3", TICKET_FLEET()).map((d: any) => d.id)).toEqual(["agent-mbp3"]);
+    expect(sel.taskTextNamedDevices).toEqual(["example-lab-node-mbp-3"]);
+    expect(detectNamedDevices("check example-lab-node-mbp-3 example-lab-node-mbp-3", TICKET_FLEET()).map((d: any) => d.id)).toEqual(["agent-mbp3"]);
     // Comma-separated repetition (already masked pre-repair) stays masked.
-    expect(detectNamedDevices("check lab-work-mbp-3, lab-work-mbp-3", TICKET_FLEET()).map((d: any) => d.id)).toEqual(["agent-mbp3"]);
+    expect(detectNamedDevices("check example-lab-node-mbp-3, example-lab-node-mbp-3", TICKET_FLEET()).map((d: any) => d.id)).toEqual(["agent-mbp3"]);
     // Explicit param + adjacent repeats → no mismatch either.
-    const sel2 = await selectComputerDriver("user-1", "lab-work-mbp-3", "check lab-work-mbp-3 lab-work-mbp-3");
+    const sel2 = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "check example-lab-node-mbp-3 example-lab-node-mbp-3");
     expect(sel2.taskTextNamesOtherThanParam).toBeUndefined();
   });
 
@@ -219,15 +219,15 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
 
   it("review R2 (conductor round 2): a compact spelling is recognised inside a sentence, not only as the whole task text", () => {
     const fleet = [
-      row({ id: "agent-1", label: "lab-work-mbp-1", deviceName: "mbp-1.local", deviceId: "device-1", isDefault: true }),
-      row({ id: "agent-2", label: "lab-work-mbp-11", deviceName: "mbp-11.local", deviceId: "device-2" }),
+      row({ id: "agent-1", label: "example-lab-node-mbp-1", deviceName: "mbp-1.local", deviceId: "device-1", isDefault: true }),
+      row({ id: "agent-2", label: "example-lab-node-mbp-11", deviceName: "mbp-11.local", deviceId: "device-2" }),
     ];
-    expect(detectExactNamedDevices("labworkmbp1", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
-    expect(detectExactNamedDevices("check labworkmbp1 now", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
-    expect(detectExactNamedDevices("Check LABWORKMBP1 now", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
+    expect(detectExactNamedDevices("examplelabnodembp1", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
+    expect(detectExactNamedDevices("check examplelabnodembp1 now", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
+    expect(detectExactNamedDevices("Check EXAMPLELABNODEMBP1 now", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
     // Not a whole word → no mention; the longer compact label names only itself.
-    expect(detectExactNamedDevices("check xlabworkmbp1y now", fleet)).toEqual([]);
-    expect(detectExactNamedDevices("check labworkmbp11 now", fleet).map((d: any) => d.id)).toEqual(["agent-2"]);
+    expect(detectExactNamedDevices("check xexamplelabnodembp1y now", fleet)).toEqual([]);
+    expect(detectExactNamedDevices("check examplelabnodembp11 now", fleet).map((d: any) => d.id)).toEqual(["agent-2"]);
   });
 
   it("review R3 (conductor round 2): a label that is a separator-delimited PREFIX of another label does not match inside it", async () => {
@@ -253,14 +253,14 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
       row({ id: "agent-office", label: "Office Box", deviceName: "office-box.local", deviceId: "device-office", isDefault: true }),
       row({ id: "agent-macos", label: "Mac OS", deviceName: "mac-os.local", deviceId: "device-macos" }),
       row({ id: "agent-c", label: "Owner's Mac", deviceName: "home-owner-mac.local", deviceId: "device-c" }),
-      row({ id: "agent-d", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "device-d" }),
+      row({ id: "agent-d", label: "example-lab-node-mbp-3", deviceName: "mbp-3.local", deviceId: "device-d" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
     for (const [prose, label] of [
       ["Check Mac OS. Take a screenshot now.", "Mac OS"],
       ["Check Mac OS! Take a screenshot now.", "Mac OS"],
       ["Check Owner's Mac. Take a screenshot now.", "Owner's Mac"],
-      ["Check lab-work-mbp-3. Take a screenshot now.", "lab-work-mbp-3"],
+      ["Check example-lab-node-mbp-3. Take a screenshot now.", "example-lab-node-mbp-3"],
     ] as const) {
       expect(detectExactNamedDevices(prose, fleet).map((d: any) => d.label)).toEqual([label]);
       const sel = await selectComputerDriver("user-1", "Office Box", prose);
@@ -273,18 +273,18 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
 
   it("review R4 (conductor round 3): a compact Pass-1 match is masked before Pass 2 — it names ONE device, never a sibling", async () => {
     const fleet = [
-      row({ id: "agent-1", label: "lab-work-mbp-1", deviceName: "mbp-1.local", deviceId: "device-1" }),
-      row({ id: "agent-2", label: "lab-work-mbp-11", deviceName: "mbp-11.local", deviceId: "device-2", isDefault: true }),
+      row({ id: "agent-1", label: "example-lab-node-mbp-1", deviceName: "mbp-1.local", deviceId: "device-1" }),
+      row({ id: "agent-2", label: "example-lab-node-mbp-11", deviceName: "mbp-11.local", deviceId: "device-2", isDefault: true }),
     ];
     mockListAgents.mockResolvedValue(fleet);
-    expect(detectNamedDevices("check labworkmbp1 now", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
-    expect(detectNamedDevices("check LABWORKMBP1, then stop (labworkmbp1)", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
-    const sel = await selectComputerDriver("user-1", undefined, "check labworkmbp1 now");
+    expect(detectNamedDevices("check examplelabnodembp1 now", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
+    expect(detectNamedDevices("check EXAMPLELABNODEMBP1, then stop (examplelabnodembp1)", fleet).map((d: any) => d.id)).toEqual(["agent-1"]);
+    const sel = await selectComputerDriver("user-1", undefined, "check examplelabnodembp1 now");
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-1");
     expect(sel.deviceAutoBound).toBe(true);
-    const sel2 = await selectComputerDriver("user-1", "lab-work-mbp-1", "check labworkmbp11 now");
-    expect(sel2.taskTextNamesOtherThanParam).toEqual(["lab-work-mbp-11"]);
+    const sel2 = await selectComputerDriver("user-1", "example-lab-node-mbp-1", "check examplelabnodembp11 now");
+    expect(sel2.taskTextNamesOtherThanParam).toEqual(["example-lab-node-mbp-11"]);
   });
 
   it("review R6 (conductor round 3): the compact form is matched on the RAW word — sentence punctuation inside it is never stripped into a match", async () => {
@@ -520,7 +520,7 @@ describe("ticket 7033a285 — the sibling-label false positive (mishap replay)",
 
 describe("DETECTOR-RECALL REPLAY — ticket d427c381 true positives STILL fire after the 7033a285 fix", () => {
   it("a GENUINE mismatch (prose names another device's exact label) still flags and renders LOUD", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "check home-owner-mbp too");
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "check home-owner-mbp too");
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp3");
     expect(sel.taskTextNamesOtherThanParam).toEqual(["home-owner-mbp"]);
@@ -534,12 +534,12 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 true positives STILL fire a
     } as any);
     expect(header).toContain("DEVICE MISMATCH");
     expect(header).toContain("the task text named 'home-owner-mbp'");
-    expect(header).toContain("device: 'lab-work-mbp-3' was driven");
+    expect(header).toContain("device: 'example-lab-node-mbp-3' was driven");
   });
 
   it("an exact sibling label in prose still flags the mismatch (only that sibling, never the whole family)", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "look at lab-work-mbp-1 instead");
-    expect(sel.taskTextNamesOtherThanParam).toEqual(["lab-work-mbp-1"]);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "look at example-lab-node-mbp-1 instead");
+    expect(sel.taskTextNamesOtherThanParam).toEqual(["example-lab-node-mbp-1"]);
   });
 
   it("the d427c381 mishap: prose-only device name + omitted param → the NAMED Mac is auto-bound, never the default", async () => {
@@ -548,14 +548,14 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 true positives STILL fire a
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp");
     expect(sel.deviceAutoBound).toBe(true);
-    expect(sel.taskTextNamedDevices).toEqual(["lab-work-mbp1"]);
+    expect(sel.taskTextNamedDevices).toEqual(["example-lab-node-mbp1"]);
   });
 
   it("several exact paired-device names + omitted param → REFUSED with the list", async () => {
-    const sel = await selectComputerDriver("user-1", undefined, "Screenshot both lab-work-mbp-1 and home-owner-mbp.");
+    const sel = await selectComputerDriver("user-1", undefined, "Screenshot both example-lab-node-mbp-1 and home-owner-mbp.");
     expect(sel.driver).toBeNull();
     expect(sel.status).toContain("several paired devices");
-    expect(sel.taskTextNamedDevices).toEqual(expect.arrayContaining(["lab-work-mbp-1", "home-owner-mbp"]));
+    expect(sel.taskTextNamedDevices).toEqual(expect.arrayContaining(["example-lab-node-mbp-1", "home-owner-mbp"]));
   });
 
   it("the WORD-AS-HINT pass still names a device for auto-bind when NO exact identifier is present ('is the mbp online?')", () => {

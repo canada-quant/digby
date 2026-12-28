@@ -115,8 +115,8 @@ const H = 3_600_000;
 const mbp1 = (over: Record<string, unknown> = {}) => ({
   id: "agent-mbp1",
   userId: "u1",
-  label: "labworkmbp1",
-  deviceName: "lab-work-mbp-1.local",
+  label: "examplelabnodembp1",
+  deviceName: "example-lab-node-mbp-1.local",
   agentVersion: "0.9.2",
   isDefault: false,
   lastSeenAt: new Date(Date.now() - 5 * H),
@@ -128,8 +128,8 @@ const mbp1 = (over: Record<string, unknown> = {}) => ({
 const mbp2 = (over: Record<string, unknown> = {}) => ({
   id: "agent-mbp2",
   userId: "u1",
-  label: "labworkmbp2",
-  deviceName: "lab-work-mbp-2.local",
+  label: "examplelabnodembp2",
+  deviceName: "example-lab-node-mbp-2.local",
   agentVersion: "0.9.2",
   isDefault: true,
   lastSeenAt: new Date(Date.now() - 1_000),
@@ -165,12 +165,12 @@ beforeEach(() => {
 
 describe("log-signal bf557d2c — leg 1: the ONLINE Mac yields a real driver (the delta vs the offline sibling)", () => {
   it("explicit-target probe on the permission-denied Mac: driver NON-null, bound to mbp-2's agent id", async () => {
-    const sel = await selectComputerDriver("u1", "lab-work-mbp-2");
+    const sel = await selectComputerDriver("u1", "example-lab-node-mbp-2");
     // Not the offline sibling's null-driver return: this device is REACHABLE,
     // so the failure class is capture-permission, not availability.
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp2");
-    expect(sel.device).toBe("labworkmbp2");
+    expect(sel.device).toBe("examplelabnodembp2");
     expect(sel.platform).toBe("macos");
   });
 });
@@ -182,7 +182,7 @@ describe("log-signal bf557d2c — leg 2: the failed FIRST screenshot is ONE stru
       userId: "u1",
       chatId: null,
       message: "read-only look at the screen",
-      device: "lab-work-mbp-2",
+      device: "example-lab-node-mbp-2",
       sendEvent: (t: string, d: any) => {
         events.push({ t, d });
       },
@@ -231,7 +231,7 @@ describe("log-signal bf557d2c — leg 3: ToolExecutor emits exactly ONE warn per
     const tc = new ToolCache("u1", "chat1", () => {});
     const out = await tc.getOrExecute("computer_task", {
       task: "read-only look at the screen",
-      device: "lab-work-mbp-2",
+      device: "example-lab-node-mbp-2",
     });
     // ONE warn per call — the containment contract behind "14 rows in the
     // filing window = 14 probe calls". Level warn (never error): the sweep's
@@ -253,11 +253,11 @@ describe("log-signal bf557d2c — leg 3: ToolExecutor emits exactly ONE warn per
     const tc = new ToolCache("u1", "chat1", () => {});
     const first = await tc.getOrExecute("computer_task", {
       task: "read-only look at the screen",
-      device: "lab-work-mbp-2",
+      device: "example-lab-node-mbp-2",
     });
     const second = await tc.getOrExecute("computer_task", {
       task: "read-only look at the screen",
-      device: "lab-work-mbp-2",
+      device: "example-lab-node-mbp-2",
     });
     expect(mockWarn).toHaveBeenCalledTimes(1);
     expect(second).toBe(first);

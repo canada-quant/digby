@@ -114,6 +114,17 @@ enum CrossAppWorkflowRunner {
         }
     }
 
+    /// Sleep in bounded slices so Double-Esc / stop interrupts abort replay promptly.
+    private static func sleepUnlessCancelled(_ duration: TimeInterval) -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + duration
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if DesktopActuator.shared.isCancelled { return false }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            Thread.sleep(forTimeInterval: min(0.05, max(0, remaining)))
+        }
+        return !DesktopActuator.shared.isCancelled
+    }
+
     /// Execute a compiled workflow natively on macOS, skipping any step targeting
     /// a sensitive app and respecting DesktopActuator cancel/Esc×2 interrupts.
     static func replay(
@@ -126,6 +137,12 @@ enum CrossAppWorkflowRunner {
         DispatchQueue.global(qos: .userInitiated).async {
             DesktopActuator.shared.resetCancel()
             for (idx, step) in resolved.enumerated() {
+                if DesktopActuator.shared.isCancelled {
+                    DispatchQueue.main.async {
+                        completion?(false, "Cancelled '\(workflow.name)' before step \(idx + 1)/\(resolved.count)")
+                    }
+                    return
+                }
                 if DesktopSafety.isSensitiveApp(bundleIdentifier: nil, appName: step.app) {
                     DispatchQueue.main.async {
                         completion?(false, "Blocked: '\(step.app)' is a protected sensitive app.")
@@ -137,24 +154,67 @@ enum CrossAppWorkflowRunner {
                 }
                 switch step.verb {
                 case "open":
-                    _ = DesktopActuator.shared.openTarget(step.target, mode: .drive)
-                    Thread.sleep(forTimeInterval: 0.45)
+                    let outcome = DesktopActuator.shared.openTarget(step.target, mode: .drive)
+                    if !outcome.ok && DesktopActuator.shared.isCancelled {
+                        DispatchQueue.main.async {
+                            completion?(false, "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)")
+                        }
+                        return
+                    }
+                    if !sleepUnlessCancelled(0.45) {
+                        DispatchQueue.main.async {
+                            completion?(false, "Cancelled '\(workflow.name)' after step \(idx + 1)/\(resolved.count)")
+                        }
+                        return
+                    }
                 case "wait_for":
-                    Thread.sleep(forTimeInterval: 0.25)
+                    if !sleepUnlessCancelled(0.25) {
+                        DispatchQueue.main.async {
+                            completion?(false, "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)")
+                        }
+                        return
+                    }
                 case "click":
                     _ = InstantCommandRouter.shared.tryExecute("click \(step.target)")
                     if let hint = step.parameterHint, !hint.isEmpty, !hint.contains("{{") {
-                        Thread.sleep(forTimeInterval: 0.15)
-                        _ = DesktopActuator.shared.typeText(hint, mode: .drive)
+                        if !sleepUnlessCancelled(0.15) {
+                            DispatchQueue.main.async {
+                                completion?(false, "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)")
+                            }
+                            return
+                        }
+                        let typeOutcome = DesktopActuator.shared.typeText(hint, mode: .drive)
+                        if !typeOutcome.ok && DesktopActuator.shared.isCancelled {
+                            DispatchQueue.main.async {
+                                completion?(false, "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)")
+                            }
+                            return
+                        }
                     }
-                    Thread.sleep(forTimeInterval: 0.20)
+                    if !sleepUnlessCancelled(0.20) {
+                        DispatchQueue.main.async {
+                            completion?(false, "Cancelled '\(workflow.name)' after step \(idx + 1)/\(resolved.count)")
+                        }
+                        return
+                    }
                 case "key":
                     let parts = step.target.lowercased().split(separator: "+").map(String.init)
                     if let last = parts.last {
                         let mods = Array(parts.dropLast())
-                        _ = DesktopActuator.shared.pressKey(key: last, modifiers: mods, mode: .drive)
+                        let keyOutcome = DesktopActuator.shared.pressKey(key: last, modifiers: mods, mode: .drive)
+                        if !keyOutcome.ok && DesktopActuator.shared.isCancelled {
+                            DispatchQueue.main.async {
+                                completion?(false, "Cancelled '\(workflow.name)' at step \(idx + 1)/\(resolved.count)")
+                            }
+                            return
+                        }
                     }
-                    Thread.sleep(forTimeInterval: 0.15)
+                    if !sleepUnlessCancelled(0.15) {
+                        DispatchQueue.main.async {
+                            completion?(false, "Cancelled '\(workflow.name)' after step \(idx + 1)/\(resolved.count)")
+                        }
+                        return
+                    }
                 default:
                     break
                 }

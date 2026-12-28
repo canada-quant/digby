@@ -3,7 +3,7 @@
  * guard. DETECTOR-RECALL REPLAY: this suite replays the ticket's live mishap
  * (the One Piece TCG peruse lane's mis-resolved probe) and pins the guard.
  *
- * The mishap: the device name 'lab-work-mbp1' appeared ONLY in the task
+ * The mishap: the device name 'example-lab-node-mbp1' appeared ONLY in the task
  * text; the `device` param was omitted. selectComputerDriver silently used
  * the owner's default Mac (home-owner-mac-mini) and returned a healthy
  * capture — verbatim header "device: home-owner-mac-mini · …
@@ -48,7 +48,7 @@ const mockListAgents = listAgents as jest.Mock;
 const row = (over: Record<string, unknown> = {}) => ({
   id: "agent-1",
   userId: "user-1",
-  label: "lab-work-mbp1",
+  label: "example-lab-node-mbp1",
   deviceId: "device-1",
   deviceName: "mbp-1.local",
   isDefault: false,
@@ -60,11 +60,11 @@ const row = (over: Record<string, unknown> = {}) => ({
 // The mishap's exact fleet: the default Mac mini + the mis-resolved MBP.
 const INCIDENT_FLEET = () => [
   row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
-  row({ id: "agent-mbp", label: "lab-work-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp", isDefault: false }),
+  row({ id: "agent-mbp", label: "example-lab-node-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp", isDefault: false }),
 ];
 
 // The mishap's task text: the device named ONLY in prose.
-const INCIDENT_TASK = "Check the menu bar on lab-work-mbp1 — is capture healthy?";
+const INCIDENT_TASK = "Check the menu bar on example-lab-node-mbp1 — is capture healthy?";
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -76,14 +76,14 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 (the task-text device guard
     const sel = await selectComputerDriver("user-1", undefined, INCIDENT_TASK);
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp");
-    expect(sel.device).toBe("lab-work-mbp1");
+    expect(sel.device).toBe("example-lab-node-mbp1");
     expect(sel.deviceAutoBound).toBe(true);
     expect(sel.status).toContain("auto-bound");
-    expect(sel.taskTextNamedDevices).toEqual(["lab-work-mbp1"]);
+    expect(sel.taskTextNamedDevices).toEqual(["example-lab-node-mbp1"]);
   });
 
   it("replays the control: the explicit device param still binds the named Mac (byte-shape preserved, no flags)", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp1", INCIDENT_TASK);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp1", INCIDENT_TASK);
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp");
     expect(sel.deviceAutoBound).toBeUndefined();
@@ -95,13 +95,13 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 (the task-text device guard
       elapsed: 1000,
       steps: 4,
       localStatus: "connected (Mac app v0.9.10)",
-      device: "lab-work-mbp1",
+      device: "example-lab-node-mbp1",
       deviceAutoBound: true,
-      taskTextNamedDevices: ["lab-work-mbp1"],
+      taskTextNamedDevices: ["example-lab-node-mbp1"],
     } as any);
-    expect(header).toContain("device: lab-work-mbp1");
+    expect(header).toContain("device: example-lab-node-mbp1");
     expect(header).toContain("DEVICE AUTO-BOUND FROM THE TASK TEXT");
-    expect(header).toContain("it named 'lab-work-mbp1'");
+    expect(header).toContain("it named 'example-lab-node-mbp1'");
     expect(header).toContain("confirm this is the machine the caller meant");
   });
 
@@ -109,20 +109,20 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 (the task-text device guard
     const sel = await selectComputerDriver(
       "user-1",
       undefined,
-      "Screenshot both lab-work-mbp1 and home-owner-mac-mini.",
+      "Screenshot both example-lab-node-mbp1 and home-owner-mac-mini.",
     );
     expect(sel.driver).toBeNull();
     expect(sel.status).toContain("several paired devices");
-    expect(sel.status).toContain("lab-work-mbp1");
+    expect(sel.status).toContain("example-lab-node-mbp1");
     expect(sel.status).toContain("home-owner-mac-mini");
-    expect(sel.taskTextNamedDevices).toEqual(expect.arrayContaining(["lab-work-mbp1", "home-owner-mac-mini"]));
+    expect(sel.taskTextNamedDevices).toEqual(expect.arrayContaining(["example-lab-node-mbp1", "home-owner-mac-mini"]));
   });
 
   // ── 9b5d318e ──────────────────────────────────────────────────────────────
   it("9b5d318e replay: a URL path segment (/home/projects/…) never names a Mac whose label merely contains those words", async () => {
     const sel = await selectComputerDriver(
       "user-1",
-      "lab-work-mbp1",
+      "example-lab-node-mbp1",
       "Open https://script.google.com/home/projects/1AbC/edit and read the Call Mappings editor.",
     );
     expect(sel.taskTextNamesOtherThanParam ?? []).toEqual([]);
@@ -130,7 +130,7 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 (the task-text device guard
       finalResponse: "done",
       elapsed: 1,
       steps: 2,
-      device: "lab-work-mbp1",
+      device: "example-lab-node-mbp1",
       taskTextNamesOtherThanParam: sel.taskTextNamesOtherThanParam,
     } as any);
     expect(header).not.toContain("DEVICE MISMATCH");
@@ -146,7 +146,7 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 (the task-text device guard
   });
 
   it("prose names a device other than the explicit param → selection binds the PARAM and flags the mismatch", async () => {
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp1", "check home-owner-mac-mini too");
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp1", "check home-owner-mac-mini too");
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe("agent-mbp");
     expect(sel.taskTextNamesOtherThanParam).toEqual(["home-owner-mac-mini"]);
@@ -155,12 +155,12 @@ describe("DETECTOR-RECALL REPLAY — ticket d427c381 (the task-text device guard
       elapsed: 1,
       steps: 2,
       localStatus: "connected (Mac app v0.9.10)",
-      device: "lab-work-mbp1",
+      device: "example-lab-node-mbp1",
       taskTextNamesOtherThanParam: ["home-owner-mac-mini"],
     } as any);
     expect(header).toContain("DEVICE MISMATCH");
     expect(header).toContain("the task text named 'home-owner-mac-mini'");
-    expect(header).toContain("device: 'lab-work-mbp1' was driven");
+    expect(header).toContain("device: 'example-lab-node-mbp1' was driven");
   });
 
   it("reviewer F1 regression: the MISMATCH banner renders even when the driven device's display name is bare 'Mac' (deviceLine empty)", () => {
@@ -197,7 +197,7 @@ describe("detectNamedDevices (pure)", () => {
   });
 
   it("returns every distinct named device on a multi-name text", () => {
-    const named = detectNamedDevices("use lab-work-mbp1 then home-owner-mac-mini", INCIDENT_FLEET());
+    const named = detectNamedDevices("use example-lab-node-mbp1 then home-owner-mac-mini", INCIDENT_FLEET());
     expect(named.map((d: any) => d.id).sort()).toEqual(["agent-mbp", "agent-mini"]);
   });
 
@@ -220,7 +220,7 @@ describe("detectNamedDevices (pure)", () => {
 
   it("matches case-insensitively and once per device", () => {
     const fleet = INCIDENT_FLEET();
-    const named = detectNamedDevices("LAB-WORK-MBP1 and lab-work-mbp1 again", fleet);
+    const named = detectNamedDevices("EXAMPLE-LAB-NODE-MBP1 and example-lab-node-mbp1 again", fleet);
     expect(named.map((d: any) => d.id)).toEqual(["agent-mbp"]);
   });
 
@@ -263,7 +263,7 @@ describe("guard interplay with the historical paths (no regression)", () => {
   it("auto-bind honors the capability gate: a named but offline/incapable Mac is refused, not bypassed", async () => {
     mockListAgents.mockResolvedValue([
       row({ id: "agent-mini", label: "home-owner-mac-mini", deviceName: "mini.local", deviceId: "device-mini", isDefault: true }),
-      row({ id: "agent-mbp", label: "lab-work-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp", agentVersion: "0.2.0" }),
+      row({ id: "agent-mbp", label: "example-lab-node-mbp1", deviceName: "mbp-1.local", deviceId: "device-mbp", agentVersion: "0.2.0" }),
     ]);
     const sel = await selectComputerDriver("user-1", undefined, INCIDENT_TASK);
     expect(sel.driver).toBeNull();
@@ -279,7 +279,7 @@ describe("guard interplay with the historical paths (no regression)", () => {
   });
 
   it("single-Mac owner naming their only Mac in prose → that Mac runs, no flag (no behavior change)", async () => {
-    mockListAgents.mockResolvedValue([row({ label: "lab-work-mbp1", isDefault: true })]);
+    mockListAgents.mockResolvedValue([row({ label: "example-lab-node-mbp1", isDefault: true })]);
     const sel = await selectComputerDriver("user-1", undefined, INCIDENT_TASK);
     expect(sel.driver).not.toBeNull();
     expect(sel.deviceAutoBound).toBeUndefined();

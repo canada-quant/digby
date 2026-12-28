@@ -4,16 +4,16 @@
  * Pins:
  *  1. COMMON_NOUNS ("mac", "computer", "desktop", "laptop", "pc", "machine",
  *     "device", "primary") never false-fire detectExactNamedDevices / DEVICE MISMATCH.
- *  2. Separator-variant whitespaceNeighbors & span masking ("lab work mbp 3"
+ *  2. Separator-variant whitespaceNeighbors & span masking ("example lab node mbp 3"
  *     vs sibling/stale "mbp-3").
  *  3. Duplicate rows sharing match.deviceName or match.deviceId never trigger
  *     DEVICE MISMATCH or spurious multi-device refusal.
  *  4. Driven device explicitly named alongside a secondary host ("on
- *     lab-work-mbp-3, SSH to lab-work-mbp-1") emits no false DEVICE MISMATCH,
+ *     example-lab-node-mbp-3, SSH to example-lab-node-mbp-1") emits no false DEVICE MISMATCH,
  *     while genuine mismatch (prose names ONLY another device) STILL fires.
  *  5. maskAddresses blanks trailing-slash paths ("home-owner-mbp/"), 1-dot local
  *     hostnames ("foo.local" when not a paired deviceName), and backticked inline
- *     code/command tokens ("`ssh lab-work-mbp-1`").
+ *     code/command tokens ("`ssh example-lab-node-mbp-1`").
  */
 
 jest.mock("../imessage/imessage.service", () => ({
@@ -40,7 +40,7 @@ const mockListAgents = listAgents as jest.Mock;
 const row = (over: Record<string, unknown> = {}) => ({
   id: "agent-1",
   userId: "user-1",
-  label: "lab-work-mbp-1",
+  label: "example-lab-node-mbp-1",
   deviceId: "device-1",
   deviceName: "mbp-1.local",
   isDefault: false,
@@ -58,7 +58,7 @@ describe("f5e44851 Part 1 — COMMON_NOUNS guard in detectExactNamedDevices", ()
     row({ id: "a-mac", label: "Mac", deviceName: "mac-host.local", deviceId: "dev-mac", isDefault: true }),
     row({ id: "a-pri", label: "Primary", deviceName: "primary-host.local", deviceId: "dev-pri" }),
     row({ id: "a-lap", label: "Laptop", deviceName: "laptop-host.local", deviceId: "dev-lap" }),
-    row({ id: "a-mbp3", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-mbp3" }),
+    row({ id: "a-mbp3", label: "example-lab-node-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-mbp3" }),
   ];
 
   it("ordinary prose mentioning 'Mac', 'Primary', 'Laptop', 'Desktop', 'Computer', 'PC', 'Machine', 'Device' never triggers detectExactNamedDevices or DEVICE MISMATCH", async () => {
@@ -68,22 +68,22 @@ describe("f5e44851 Part 1 — COMMON_NOUNS guard in detectExactNamedDevices", ()
     expect(detectExactNamedDevices(prose, fleet)).toEqual([]);
     expect(detectNamedDevices(prose, fleet)).toEqual([]);
 
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", prose);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", prose);
     expect(sel.agentId).toBe("a-mbp3");
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
   });
 });
 
 describe("f5e44851 Part 1 — separator-variant whitespaceNeighbors, span masking, and duplicate rows", () => {
-  it("separator-variant 'lab work mbp 3' does not match sibling 'mbp-3'", async () => {
+  it("separator-variant 'example lab node mbp 3' does not match sibling 'mbp-3'", async () => {
     const fleet = [
-      row({ id: "a-mbp3-full", label: "lab-work-mbp-3", deviceName: "lab-work-mbp-3.local", deviceId: "dev-3", isDefault: true }),
+      row({ id: "a-mbp3-full", label: "example-lab-node-mbp-3", deviceName: "example-lab-node-mbp-3.local", deviceId: "dev-3", isDefault: true }),
       row({ id: "a-mbp3-short", label: "mbp-3", deviceName: "short-mbp3.local", deviceId: "dev-3-other" }),
     ];
     mockListAgents.mockResolvedValue(fleet);
 
-    expect(detectExactNamedDevices("Check lab work mbp 3 right now", fleet).map((d) => d.id)).toEqual(["a-mbp3-full"]);
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", "Check lab work mbp 3 right now");
+    expect(detectExactNamedDevices("Check example lab node mbp 3 right now", fleet).map((d) => d.id)).toEqual(["a-mbp3-full"]);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "Check example lab node mbp 3 right now");
     expect(sel.agentId).toBe("a-mbp3-full");
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
   });
@@ -91,34 +91,34 @@ describe("f5e44851 Part 1 — separator-variant whitespaceNeighbors, span maskin
   it("re-paired / stale duplicate rows sharing match.deviceName or match.deviceId never trigger DEVICE MISMATCH or multi-device refusal", async () => {
     const fleet = [
       row({ id: "a-stale", label: "old-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-mbp3", agentVersion: "0.2.0" }),
-      row({ id: "a-active", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-mbp3", isDefault: true }),
+      row({ id: "a-active", label: "example-lab-node-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-mbp3", isDefault: true }),
     ];
     mockListAgents.mockResolvedValue(fleet);
 
-    const selExplicit = await selectComputerDriver("user-1", "lab-work-mbp-3", "Check old-mbp-3 screen status");
+    const selExplicit = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "Check old-mbp-3 screen status");
     expect(selExplicit.agentId).toBe("a-active");
     expect(selExplicit.taskTextNamesOtherThanParam).toBeUndefined();
 
-    const selAuto = await selectComputerDriver("user-1", undefined, "Check lab-work-mbp-3 (formerly old-mbp-3)");
+    const selAuto = await selectComputerDriver("user-1", undefined, "Check example-lab-node-mbp-3 (formerly old-mbp-3)");
     expect(selAuto.driver).not.toBeNull();
     expect(selAuto.agentId).toBe("a-active");
   });
 
-  it("naming the driven machine alongside a secondary host ('on lab-work-mbp-3, SSH to lab-work-mbp-1') emits NO false DEVICE MISMATCH, while naming ONLY another host STILL fires", async () => {
+  it("naming the driven machine alongside a secondary host ('on example-lab-node-mbp-3, SSH to example-lab-node-mbp-1') emits NO false DEVICE MISMATCH, while naming ONLY another host STILL fires", async () => {
     const fleet = [
-      row({ id: "a-mbp1", label: "lab-work-mbp-1", deviceName: "mbp-1.local", deviceId: "dev-1" }),
-      row({ id: "a-mbp3", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-3", isDefault: true }),
+      row({ id: "a-mbp1", label: "example-lab-node-mbp-1", deviceName: "mbp-1.local", deviceId: "dev-1" }),
+      row({ id: "a-mbp3", label: "example-lab-node-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-3", isDefault: true }),
     ];
     mockListAgents.mockResolvedValue(fleet);
 
-    const clean = await selectComputerDriver("user-1", "lab-work-mbp-3", "On lab-work-mbp-3, open Terminal and SSH to lab-work-mbp-1.");
+    const clean = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "On example-lab-node-mbp-3, open Terminal and SSH to example-lab-node-mbp-1.");
     expect(clean.agentId).toBe("a-mbp3");
     expect(clean.taskTextNamesOtherThanParam).toBeUndefined();
 
     // Detector recall: naming ONLY the other host still flags DEVICE MISMATCH.
-    const mismatch = await selectComputerDriver("user-1", "lab-work-mbp-3", "Open Terminal on lab-work-mbp-1 and check disk space.");
+    const mismatch = await selectComputerDriver("user-1", "example-lab-node-mbp-3", "Open Terminal on example-lab-node-mbp-1 and check disk space.");
     expect(mismatch.agentId).toBe("a-mbp3");
-    expect(mismatch.taskTextNamesOtherThanParam).toEqual(["lab-work-mbp-1"]);
+    expect(mismatch.taskTextNamesOtherThanParam).toEqual(["example-lab-node-mbp-1"]);
   });
 
   it("never collapses two distinct physical devices with DIFFERENT non-empty deviceIds merely because both share a default deviceName", async () => {
@@ -150,16 +150,16 @@ describe("f5e44851 Part 1 — separator-variant whitespaceNeighbors, span maskin
 describe("f5e44851 Part 1 — maskAddresses hardening (trailing-slash paths, 1-dot .local hostnames, backticks)", () => {
   const fleet = () => [
     row({ id: "a-home", label: "home-owner-mbp", deviceName: "home-owner-mbp.local", deviceId: "dev-home" }),
-    row({ id: "a-mbp1", label: "lab-work-mbp-1", deviceName: "mbp-1.local", deviceId: "dev-1" }),
+    row({ id: "a-mbp1", label: "example-lab-node-mbp-1", deviceName: "mbp-1.local", deviceId: "dev-1" }),
     row({ id: "a-foo", label: "foo", deviceName: "delta-box.local", deviceId: "dev-foo" }),
-    row({ id: "a-mbp3", label: "lab-work-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-3", isDefault: true }),
+    row({ id: "a-mbp3", label: "example-lab-node-mbp-3", deviceName: "mbp-3.local", deviceId: "dev-3", isDefault: true }),
   ];
 
   it("masks trailing-slash directory paths like 'home-owner-mbp/'", async () => {
     mockListAgents.mockResolvedValue(fleet());
     const task = "Open Finder and list the home-owner-mbp/ directory.";
     expect(detectExactNamedDevices(task, fleet())).toEqual([]);
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", task);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", task);
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
   });
 
@@ -172,10 +172,10 @@ describe("f5e44851 Part 1 — maskAddresses hardening (trailing-slash paths, 1-d
 
   it("masks backticked inline code and fenced command blocks", async () => {
     mockListAgents.mockResolvedValue(fleet());
-    const inlineTask = "Run `ssh lab-work-mbp-1 uptime` and report the output.";
+    const inlineTask = "Run `ssh example-lab-node-mbp-1 uptime` and report the output.";
     expect(detectExactNamedDevices(inlineTask, fleet())).toEqual([]);
     expect(detectNamedDevices(inlineTask, fleet())).toEqual([]);
-    const sel = await selectComputerDriver("user-1", "lab-work-mbp-3", inlineTask);
+    const sel = await selectComputerDriver("user-1", "example-lab-node-mbp-3", inlineTask);
     expect(sel.taskTextNamesOtherThanParam).toBeUndefined();
 
     const fencedTask = "Paste this into Terminal:\n```bash\nrsync -a home-owner-mbp/ /tmp/\n```";

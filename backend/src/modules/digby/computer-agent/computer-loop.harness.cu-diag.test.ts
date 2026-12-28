@@ -422,7 +422,7 @@ describe("fix #2 review follow-up — the probe fires only on the action that SC
   // ═════════════════════════════════════════════════════════════════════════
   // ticket a40f64d9 — a REMAPPED single shortcut is not dead input.
   //
-  // The reported symptom (lane 375ce2aa on labworkmbp2): two Cmd+Space
+  // The reported symptom (lane 375ce2aa on examplelabnodembp2): two Cmd+Space
   // presses produced pixel-identical frames and Shift+Cmd+A moved <0.1%, while
   // Escape dismissed a screensaver and mouse clicks landed in the SAME run.
   // The controlled probe then proved typing lands (discord.com/download typed
