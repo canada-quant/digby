@@ -2,7 +2,7 @@
  * Ticket 2d461d80 (bug_report, 2026-11-06) — DETECTOR-RECALL REPLAY.
  *
  * The report: a project lane ran three `computer_task` attempts explicitly
- * pinned `device: examplelabtenant-msi-win` (a paired Windows PC) while a Mac was
+ * pinned `device: lab-work-msi-win` (a paired Windows PC) while a Mac was
  * also paired. Every attempt header printed `mac: connected`, and the frames
  * could not be proven to come from the pinned box. The lane concluded the
  * device pin was ignored and a Mac (or a cache) was serving the frames, and
@@ -83,8 +83,8 @@ const row = (over: Record<string, unknown> = {}) => ({
 /** The reporter's exact fleet shape: a default Mac AND a paired Windows PC,
  *  both online — the configuration in which "the pin was ignored" is possible. */
 const INCIDENT_FLEET = () => [
-  row({ id: 'agent-mac', label: 'example-tailnet-peer', deviceName: 'mini.local', deviceId: 'device-mac', isDefault: true, platform: 'macos' }),
-  row({ id: 'agent-win', label: 'examplelabtenant-msi-win', deviceName: 'msi-win.local', deviceId: 'device-win', isDefault: false, platform: 'windows' }),
+  row({ id: 'agent-mac', label: 'home-owner-mac-mini', deviceName: 'mini.local', deviceId: 'device-mac', isDefault: true, platform: 'macos' }),
+  row({ id: 'agent-win', label: 'lab-work-msi-win', deviceName: 'msi-win.local', deviceId: 'device-win', isDefault: false, platform: 'windows' }),
 ];
 
 /** The header's Windows availability line, verbatim from
@@ -99,10 +99,10 @@ beforeEach(() => {
 
 describe('DETECTOR-RECALL REPLAY — 2d461d80: the pinned platform is what the header reports', () => {
   it('CONTROL (refutes "the pin is ignored"): an explicit Windows pin with a Mac also paired drives the WINDOWS row', async () => {
-    const sel = await selectComputerDriver('user-1', 'examplelabtenant-msi-win', 'Open Discord on examplelabtenant-msi-win');
+    const sel = await selectComputerDriver('user-1', 'lab-work-msi-win', 'Open Discord on lab-work-msi-win');
     expect(sel.driver).not.toBeNull();
     expect(sel.agentId).toBe('agent-win');
-    expect(sel.device).toBe('examplelabtenant-msi-win');
+    expect(sel.device).toBe('lab-work-msi-win');
     expect(sel.platform).toBe('windows');
   });
 
@@ -112,13 +112,13 @@ describe('DETECTOR-RECALL REPLAY — 2d461d80: the pinned platform is what the h
       elapsed: 1000,
       steps: 12,
       localStatus: WIN_STATUS,
-      device: 'examplelabtenant-msi-win',
+      device: 'lab-work-msi-win',
       platform: 'windows',
     } as any);
     // The exact wrong bytes the reporter quoted.
     expect(header).not.toContain('mac:');
     expect(header).toContain(` · win: ${WIN_STATUS}`);
-    expect(header).toContain('device: examplelabtenant-msi-win');
+    expect(header).toContain('device: lab-work-msi-win');
   });
 
   it('a macOS run keeps the historical `mac:` label byte-for-byte (no collateral change)', () => {
@@ -127,7 +127,7 @@ describe('DETECTOR-RECALL REPLAY — 2d461d80: the pinned platform is what the h
       elapsed: 1,
       steps: 3,
       localStatus: MAC_STATUS,
-      device: 'example-tailnet-peer',
+      device: 'home-owner-mac-mini',
       platform: 'macos',
     } as any);
     expect(header).toContain(` · mac: ${MAC_STATUS}`);
@@ -170,8 +170,8 @@ describe('DETECTOR-RECALL REPLAY — 2d461d80: the pinned platform is what the h
       expect(sel.device).toBeNull();
       expect(sel.status).toContain('was set but empty');
       // The refusal must name the alternatives so the caller can retry correctly.
-      expect(sel.status).toContain("'example-tailnet-peer'");
-      expect(sel.status).toContain("'examplelabtenant-msi-win'");
+      expect(sel.status).toContain("'home-owner-mac-mini'");
+      expect(sel.status).toContain("'lab-work-msi-win'");
     }
   });
 
@@ -186,7 +186,7 @@ describe('DETECTOR-RECALL REPLAY — 2d461d80: the pinned platform is what the h
     const sel = await selectComputerDriver('user-1', 'no-such-box', 'Open Discord');
     expect(sel.driver).toBeNull();
     expect(sel.status).toContain("no paired device matches 'no-such-box'");
-    expect(sel.status).toContain("'examplelabtenant-msi-win'");
+    expect(sel.status).toContain("'lab-work-msi-win'");
   });
 });
 
@@ -207,7 +207,7 @@ describe('DETECTOR-RECALL REPLAY — 2d461d80 (adversarial review A1): the steps
       userId: 'user-1',
       chatId: null,
       message: 'Open Discord',
-      device: 'examplelabtenant-msi-win',
+      device: 'lab-work-msi-win',
       sendEvent: () => {},
     });
     expect(result.steps).toBe(0);
@@ -226,7 +226,7 @@ describe('DETECTOR-RECALL REPLAY — 2d461d80 (adversarial review A1): the steps
       userId: 'user-1',
       chatId: null,
       message: 'Open Discord',
-      device: 'examplelabtenant-msi-win',
+      device: 'lab-work-msi-win',
       sendEvent: () => {},
     });
     expect(result.steps).toBe(0);

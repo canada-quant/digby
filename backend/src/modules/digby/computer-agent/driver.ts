@@ -19,16 +19,23 @@ import { agentBroker } from "../imessage/agent-link";
 import { listAgents, agentDisplayName, IMessageAgentRow } from "../imessage/imessage.service";
 import { agentPlatform } from "../imessage/agent-capabilities";
 import { preloginInputFor, PreloginInputCapability } from "../imessage/prelogin-capability";
+import { unattendedReadyFor } from "../imessage/unattended-verdict";
 import { remoteAccessReadyFor, RemoteAccessVerdict } from "../imessage/remote-access-verdict";
 import { ComputerAction, ComputerDriver, ComputerObservation } from "./types";
 import {
   computerAgentStatus,
   computerUseAvailable,
+  type DesktopPlatformHint,
   MIN_COMPUTER_VERSION,
   UIA_DISPATCH_MIN_AGENT_VERSION,
   PASTE_DISPATCH_MIN_AGENT_VERSION,
-  type DesktopPlatformHint,
+  AX_ACTION_DISPATCH_MIN_AGENT_VERSION,
 } from "./availability";
+import {
+  DesktopLivePresence,
+  dispatchDesktopLiveCommand,
+  listDesktopLiveDevices,
+} from "./desktop-live-relay";
 
 // The availability gate + status line moved to ./availability.ts (2026-09-09)
 // so the browser router and the /status endpoint share the exact same gate —
@@ -165,12 +172,12 @@ export type DeviceMatch<T> =
 
 // ── Task-text device detection (ticket d427c381, 2026-10-27) ─────────────────
 // A caller may name the target device ONLY in the task prose ("check the menu
-// bar on examplelabtenant-mbp1") while omitting the `device` param — the natural
+// bar on lab-work-mbp1") while omitting the `device` param — the natural
 // shape. Before this fix selectComputerDriver silently fell back to the
 // owner's default Mac and the result header named it, so a lane could report
 // "capture is healthy" from the WRONG machine (the live incident: the
 // peruse lane nearly cleared a capture-dead diagnosis off a healthy capture
-// of example-tailnet-peer). detectNamedDevices is the PURE half of the guard:
+// of home-owner-mac-mini). detectNamedDevices is the PURE half of the guard:
 // find every paired device whose label / deviceName / id / deviceId appears
 // verbatim in the task text (exact or word-boundary, NOT substring —
 // 'mini' must not match inside 'minimal'), via the same normalize/alias
@@ -179,12 +186,62 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Boundary that ends / starts a WHOLE identifier (zero-width, so one match
+ *  never consumes a boundary another occurrence needs — review F2). A label
+ *  that is a separator-delimited PREFIX of a longer label is NOT a mention of
+ *  the short one (review R3: with 'MacBook' and 'MacBook-Pro' paired, the text
+ *  'check MacBook-Pro now' names only MacBook-Pro), so a separator run that
+ *  runs straight into more identifier characters continues the identifier.
+ *  A '.' counts as identifier punctuation only when NO whitespace follows
+ *  it (review R5, conductor round 3): a label that ends a sentence ('Check
+ *  Mac OS. Take a screenshot now.') is still a mention. */
 const ID_END = "(?![a-z0-9]|[-_]\\s*[a-z0-9]|\\.[a-z0-9])";
 const ID_START = "(?<![a-z0-9])(?<![a-z0-9]\\s*[-_])(?<![a-z0-9]\\.)";
 
-/** Whole-identifier regex source (case-insensitive) supporting verbatim,
- *  separator-variant, and compact spellings while guarding against longer
- *  sibling device labels. */
+/** Whole-identifier regex source (ticket 7033a285), case-insensitive:
+ *  (a) the field VERBATIM — a label's own punctuation is part of its name
+ *      (review R1: 'foo(bar)', 'foo+bar', "Paul's Mac" written in a sentence
+ *      are exact mentions), and
+ *  (b) ONLY for a field made of alphanumeric tokens and the plain separators
+ *      '-', '_', '.', whitespace: the same tokens in order separated by any
+ *      run of those separators or whitespace ('CQL_STANNE_MBP_3' names
+ *      'lab-work-mbp-3'). A field with other punctuation gets no token
+ *      form, so the label 'C++' never matches a bare 'C' (review R1) and
+ *      sentence punctuation is never a separator (review F1: 'Mac? OS' is
+ *      not the paired label 'Mac OS'), and
+ *  (c) ONLY for a plain multi-token field: the COMPACT spelling — the same
+ *      tokens with every separator dropped ('labworkmbp1' names
+ *      'lab-work-mbp-1') — as one WHOLE word. It is part of this same
+ *      pattern on purpose: Pass 1's match and Pass 2's mask can then never
+ *      disagree (review R4: a compact match only Pass 1 saw survived the
+ *      mask and fanned its tokens out to siblings in Pass 2). The compact
+ *      form is matched on the RAW text, so sentence punctuation inside a
+ *      word is never stripped to manufacture a match (review R6: 'Mac?OS'
+ *      does not name 'Mac OS').
+ * Both the token form and the end boundary treat a '.' followed by
+ * whitespace as sentence punctuation, not as part of an identifier (R5).
+ *
+ * ADDRESS-AWARE (conductor rounds 4 + 5, the main-line change): the patterns run on
+ * maskAddresses() output — the text with every ADDRESS blanked to spaces —
+ * so an identifier never matches inside one: a URL (scheme or 'www.', any
+ * segment), a bare query string ('?next=…'), a percent-encoded path
+ * ('…%2F…'), a slash-less host name ('home-owner-mac-mini.example.test')
+ * or a Windows / UNC path. Before this both auto-bound the named machine
+ * and could run the task on the wrong computer. Every form (verbatim, token,
+ * compact) is barred because the mask is applied before Pass 1's match AND
+ * before Pass 2's mask. A slash with no address marker is ordinary prose
+ * punctuation: the VISIBLE text of a Markdown link ('[home-owner-mac-mini]
+ * (https://x.test)') and 'home-owner-mac-mini/Office Box' still name their
+ * devices.
+ *
+ * WHITESPACE BOUNDARY (conductor round 5): a label that contains spaces must
+ * not match beside a LONGER paired label. With 'Office Box' and 'Office Box
+ * 2' paired, 'Check Office Box 2 now' names only Office Box 2 (before: both,
+ * and a pin on Office Box 2 raised a false mismatch); with 'Box' and 'Office
+ * Box' paired, 'Check Office Box' names only Office Box. For each field the
+ * caller passes the whitespace continuations and prefixes taken from the
+ * OTHER devices' labels, which become a zero-width lookahead / lookbehind.
+ */
 function deviceIdentifierPattern(
   field: string,
   beside: { tails: string[]; prefixes: string[]; tokenTails?: string[][]; tokenPrefixes?: string[][] } = { tails: [], prefixes: [] },
@@ -212,12 +269,14 @@ function deviceIdentifierPattern(
  *  when a device happens to be labeled "Mac" or "Primary" (ticket f5e44851). */
 const COMMON_NOUNS = new Set(["mac", "computer", "desktop", "laptop", "pc", "machine", "device", "primary"]);
 
-/** True when two paired agent rows represent the SAME physical machine:
- *  same row id, same non-empty deviceId, or (only when at least one row lacks
- *  a deviceId) same normalized non-generic deviceName ignoring `.local`. Two
- *  distinct physical machines with DIFFERENT non-empty deviceIds are never
- *  collapsed just for sharing a default hostname like "MacBook Pro". */
-function isSamePhysicalDevice(
+/** True when two paired agent rows represent the SAME physical machine
+ *  (same row id, same non-empty deviceId, or — only when at least one side
+ *  lacks a deviceId and the normalized name is not a generic hardware noun —
+ *  same normalized deviceName ignoring a trailing `.local` suffix, e.g. a
+ *  stale legacy re-paired row). Two devices with DIFFERENT non-empty
+ *  deviceIds are NEVER collapsed even if both carry the same default OS
+ *  hostname such as `MacBook-Pro.local`. */
+export function isSamePhysicalDevice(
   a: { id: string; deviceName?: string | null; deviceId?: string | null },
   b: { id: string; deviceName?: string | null; deviceId?: string | null },
 ): boolean {
@@ -227,16 +286,14 @@ function isSamePhysicalDevice(
   if (aDevId && bDevId) return aDevId === bDevId;
   const aDevName = normalizeDeviceName(String(a.deviceName || "").replace(/\.local$/i, ""));
   const bDevName = normalizeDeviceName(String(b.deviceName || "").replace(/\.local$/i, ""));
-  if ((!aDevId || !bDevId) && aDevName && bDevName && aDevName === bDevName && !COMMON_NOUNS.has(aDevName)) {
-    return true;
-  }
+  if (aDevName && bDevName && !COMMON_NOUNS.has(aDevName) && aDevName === bDevName) return true;
   return false;
 }
 
 /** Zero-width guards for `field` against every OTHER device's label /
  *  deviceName that is this field plus a continuation ('Office Box' + ' 2')
  *  or prefix ('Office ' + 'Box'), including separator-variant forms such as
- *  'office-lab-mbp-3' vs 'mbp-3' written as 'office lab mbp 3' (ticket f5e44851). */
+ *  'lab-work-mbp-3' vs 'mbp-3' written as 'lab work mbp 3' (ticket f5e44851). */
 function whitespaceNeighbors(
   all: Array<{ id: string; label: string; deviceName?: string | null }>,
   d: { id: string },
@@ -285,20 +342,46 @@ function whitespaceNeighbors(
   };
 }
 
-/** Address-aware mask: blank URLs, paths, backticked code/commands, and local
- *  hostnames to same-length spaces before device-name detection. */
+/** ADDRESS-AWARE mask (conductor rounds 4 + 6): return `text` with every
+ *  address replaced by same-length spaces, so offsets and word boundaries are
+ *  preserved and nothing that is an address can name a device. An address is
+ *  • a Markdown link TARGET — everything from '](' to its closing ')', quoted
+ *    title included; the visible text before it stays;
+ *  • a token with a URL scheme ('https://…'), a 'www.' prefix, a
+ *    percent-escape, a backslash (Windows / UNC path), a query / fragment /
+ *    mention marker ('?', '#', '@') wherever it sits, or a dot-separated host
+ *    name with two or more dots;
+ *  • a token with two or more slashes, or ONE slash that is not prose. A
+ *    single slash is decided from the text on each side of the actual slash:
+ *      – a whole device identifier on BOTH sides is prose
+ *        ('home-owner-mac-mini/Office Box' and the reverse order);
+ *      – a whole identifier on the left with a bare number on the right is a
+ *        rating ('home-owner-mac-mini/10', '…,8/10');
+ *      – otherwise a whole identifier directly after the slash is a path
+ *        segment ('foo/home-owner-mac-mini', 'home-owner-mac-mini/status');
+ *      – with no identifier on either side it stays prose only when every
+ *        comma / slash segment is a plain word or number ('and/or', 'km/h').
+ *    A dotted spelling of a paired label / deviceName ('office.box.local') is
+ *    that device's name, never an address.
+ */
 function maskAddresses<T extends { id?: string | null; label: string; deviceName?: string | null; deviceId?: string | null }>(text: string, all: T[]): string {
   const blank = (s: string) => " ".repeat(s.length);
+  // Markdown link targets (with their quoted title) and backticked inline
+  // code/command spans (e.g. `ssh lab-work-mbp-1`, `cd ~/home-owner-mbp`)
+  // go first, across tokens, preserving offsets and word boundaries (f5e44851).
   const noLinks = text
     .replace(/\]\([^()]*?(?:"[^"]*"|'[^']*')?\s*\)/g, blank)
     .replace(/```[\s\S]*?```/g, blank)
     .replace(/`[^`\r\n]+`/g, blank);
   const fields = all.flatMap((d) => [d.label, d.deviceName]);
+  // Every identifier Pass 1 accepts can be a path segment.
   const idFields = all.flatMap((d) => [d.label, d.deviceName, d.id, d.deviceId]);
   const isLabel = (s: string) => s.length > 0 && idFields.some((g) => normalizeDeviceName(String(g || "")) === normalizeDeviceName(s));
   const hasId = all.length > 0 && idFields.some((g) => String(g || "").trim());
   const isNum = (s: string) => /^\d+(?:\.\d+)?%?$/.test(s);
   const strip = (w: string) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, "");
+  // How many adjacent words (-1 = none, at most eight) joined to the word run `atom` make a
+  // whole device identifier?
   const labelEndingAt = (end: number, atom: string) => {
     const before = noLinks.slice(Math.max(0, end - atom.length - 200), end - atom.length).split(/\s+/).map(strip).filter(Boolean);
     for (let k = 0; k <= 8 && k <= before.length; k++) {
@@ -313,6 +396,8 @@ function maskAddresses<T extends { id?: string | null; label: string; deviceName
     }
     return -1;
   };
+  // Slash tokens are blanked in their own pass, because a whole identifier
+  // that reaches over the slash's neighbouring words takes those words too.
   let noPaths = "";
   const slashTok = /\S*\/\S*/g;
   let from = 0;
@@ -325,6 +410,8 @@ function maskAddresses<T extends { id?: string | null; label: string; deviceName
     if (!core.includes("/")) continue;
     const double = core.split("/").length - 1 >= 2;
     const p = off + lead + core.indexOf("/");
+    // The run immediately left of the slash; with a comma list the identifier
+    // is the piece before the last ('home-owner-mac-mini,8/10', '…,mini.local/10').
     const leftAtom = (noLinks.slice(0, p).match(/[^\s;:()[\]<>"'`]+$/)?.[0]) || "";
     const pieces = leftAtom.split(",");
     const lAtom = pieces.length > 1 ? pieces[pieces.length - 2] : leftAtom;
@@ -343,6 +430,7 @@ function maskAddresses<T extends { id?: string | null; label: string; deviceName
     const bareSlash = leftAtom.length === 0 && rightAtom.length === 0;
     const trailingPath = rightAtom.length === 0 && leftAtom.length > 0;
     if (!double && !trailingPath && (bareSlash || bothLabels || rating || (leftK < 0 && rightK < 0 && plain))) continue;
+    // Blank the token plus the words that completed a label on either side.
     let start = off;
     for (let i = 0; i < (double ? 0 : leftK); i++) start -= noLinks.slice(0, start).length - noLinks.slice(0, start).replace(/\s*\S+\s*$/, "").length;
     let endOff = off + tok.length;
@@ -356,6 +444,9 @@ function maskAddresses<T extends { id?: string | null; label: string; deviceName
   noPaths += noLinks.slice(from);
   return noPaths.replace(/\S+/g, (tok) => {
     const core = tok.replace(/^[\s()[\]<>"'`,;:]+/, "").replace(/[\s()[\]<>"'`,;:.!?]+$/, "");
+    // Only a token with no address marker can be a label: '?label' and
+    // '@label' normalize to the same string as the paired label but are a
+    // query / mention, not a device name.
     const namesPairedDevice =
       core.length > 0 && /^[^?&#@]*$/.test(core) &&
       (fields.some((g) => String(g || "").trim().toLowerCase() === core.toLowerCase()) ||
@@ -378,7 +469,12 @@ function maskAddresses<T extends { id?: string | null; label: string; deviceName
 /**
  * Pure: which paired devices does this task text NAME by an EXACT whole
  * identifier (label / deviceName / id / deviceId — every token in order on a
- * word boundary, raw or separator-variant or compact; never a bare substring)?
+ * word boundary, raw or separator-variant or fully normalized; never a bare
+ * substring)? This is Pass 1 of the guard, exported on its own because the
+ * MISMATCH disclosure (ticket 7033a285) must fire ONLY on exact full-label
+ * mentions of a device other than the driven one — a fuzzy hint word alone
+ * never cries mismatch.
+ * Returns at most one entry per device, in fleet order.
  */
 export function detectExactNamedDevices<T extends { id: string; label: string; deviceName?: string | null; deviceId?: string | null }>(
   taskText: string | null | undefined,
@@ -390,7 +486,16 @@ export function detectExactNamedDevices<T extends { id: string; label: string; d
   const hit = (needle: string, beside: { tails: string[]; prefixes: string[]; tokenTails?: string[][]; tokenPrefixes?: string[][] }) => {
     const n = normalizeDeviceName(needle);
     if (!n) return false;
+    // Ticket f5e44851: generic hardware/default nouns ("Mac", "Primary",
+    // "Desktop", "Laptop", "Computer", "PC", "Machine", "Device") never count
+    // as an exact paired-device mention in prose ("Take a screenshot on the Mac").
     if (COMMON_NOUNS.has(needle.trim().toLowerCase()) || COMMON_NOUNS.has(n)) return false;
+    // Whole identifier on the RAW text (case-insensitive): every token in
+    // order, separated only by a label-plausible separator (a run of
+    // -/_/. or whitespace — review F1: sentence punctuation like 'Mac? OS'
+    // is NOT a label mention). 'lab-work-mbp-3', 'lab work mbp 3' and
+    // 'CQL_STANNE_MBP_3' all name the same machine; 'mbp' or 'lab work mbp'
+    // alone do not.
     const pat = deviceIdentifierPattern(needle, beside);
     return !!pat && new RegExp(pat, "i").test(text);
   };
@@ -432,9 +537,19 @@ function maskDeviceOwnSpans<T extends { id: string; label: string; deviceName?: 
 /**
  * Pure: which paired devices does this task text NAME? Two passes, both built
  * on the normalize/alias machinery matchDeviceTarget already trusts:
- *  1. FIELD-IN-TEXT — exact whole identifier (Pass 1, via detectExactNamedDevices).
- *  2. WORD-AS-HINT — remaining non-address prose words (≥3 chars) resolved
- *     against distinguishable fields (label + deviceName sans '.local').
+ *  1. FIELD-IN-TEXT — a device identifier (label / deviceName / id /
+ *     deviceId) appears in the text as a whole word (raw or normalized).
+ *     Whole-word, never a bare substring: 'mini' must not fire inside
+ *     'minimal'.
+ *  2. WORD-AS-HINT — every text word (≥3 chars) resolves against the paired
+ *     devices exactly like an explicit `device: '<word>'` param would
+ *     (normalized contains + Apple-abbreviation variants), so prose "is the
+ *     mbp online?" names the same machine the param 'mbp' would.
+ * Ticket 7033a285 (2026-12-11): the tokens CONSUMED by an exact Pass-1
+ * mention are masked out of the text before Pass 2 — otherwise the named
+ * label's own tokens ('cql', 'stanne', 'mbp' inside 'lab-work-mbp-3')
+ * substring-match every near-identical sibling, and naming ONE device read
+ * as naming the whole family (the live DEVICE MISMATCH false positive).
  * Returns at most one entry per device, in fleet order.
  */
 export function detectNamedDevices<T extends { id: string; label: string; deviceName?: string | null; deviceId?: string | null }>(
@@ -443,9 +558,21 @@ export function detectNamedDevices<T extends { id: string; label: string; device
 ): T[] {
   const raw = String(taskText || "");
   if (!raw.trim() || all.length === 0) return [];
+  // ADDRESS-AWARE (conductor rounds 4 + 5): both passes run on the text with
+  // every address blanked (URL, query, percent-encoded path, host name,
+  // Windows path) — see maskAddresses. A device identifier typed inside one
+  // names NO device.
   const text = maskAddresses(raw, all);
   const exact = detectExactNamedDevices(text, all);
   const named = new Set<string>(exact.map((d) => d.id));
+  // Mask every whole-identifier occurrence (same separator-restricted,
+  // zero-width-boundary pattern Pass 1 matches, so ADJACENT repetitions like
+  // 'lab-work-mbp-3 lab-work-mbp-3' are each masked — review F2) of EVERY
+  // identifier field of each exactly-named device — not just the field that
+  // hit: a text may spell the same machine twice ('lab-work-mbp-3
+  // (mbp-3.local)'), and none of those tokens is a hint about a DIFFERENT
+  // machine. Replacement keeps the boundary characters so adjacent words
+  // stay separate tokens.
   let residual = text;
   for (const d of exact) {
     for (const field of [d.label, d.deviceName, d.id, d.deviceId]) {
@@ -455,6 +582,24 @@ export function detectNamedDevices<T extends { id: string; label: string; device
       if (pat) residual = residual.replace(new RegExp(pat, "gi"), " ");
     }
   }
+  // Pass 2: each remaining text word resolves like an explicit device hint
+  // would — against the DISTINGUISHABLE fields only (label + deviceName, with
+  // the mDNS '.local' suffix stripped: a prose word like 'local' or the common
+  // noun 'device' must never name a machine through an id/suffix collision;
+  // verbatim id mentions are Pass 1's job). Generic hardware nouns
+  // (module-level COMMON_NOUNS) are stoplisted: prose "run this on my mac"
+  // names NO device — without the stoplist, 'mac' contains-matches every
+  // Mac-labeled row and would spuriously refuse a multi-Mac owner's ordinary phrasing.
+  // 9b5d318e: a URL / file path is not prose. Its path segments are NOT device
+  // hints — "…/home/projects/…" in an Apps Script URL read as the words
+  // home + projects + … and contains-matched a Mac labelled
+  // 'home-owner-mbp', raising a false DEVICE MISMATCH banner. Drop every
+  // whitespace-delimited token that carries a slash (URLs, paths) before the
+  // word split — a backstop behind maskAddresses, which has already blanked
+  // every address (conductor rounds 4 + 5), so a label typed verbatim,
+  // compact or dotted inside a URL / path names NO device in either pass.
+  // 7033a285: applied to the MASKED text (exact mentions already removed),
+  // so both filters compose.
   const prose = residual
     .split(/\s+/)
     .filter((tok) => !tok.includes("/") && !tok.includes("\\"))
@@ -545,7 +690,9 @@ export interface ComputerDriverSelection {
    *  bound name(s). */
   taskTextNamedDevices?: string[];
   /** Ticket d427c381: the task text named a DIFFERENT paired device than the
-   *  explicit `device` param drives — the header warns about the mismatch. */
+   *  explicit `device` param drives — the header warns about the mismatch.
+   *  Ticket 7033a285: EXACT whole-identifier mentions only (never fuzzy hint
+   *  words or a named label's shared tokens). */
   taskTextNamesOtherThanParam?: string[];
   /** Ticket c468f922 (2026-10-28): the PRE-LOGIN INPUT capability of the
    *  selected device — can it be typed into while no user session exists, and
@@ -554,6 +701,11 @@ export interface ComputerDriverSelection {
    *  `blockedNow: true` means a dispatch must fail fast (see
    *  imessage/prelogin-capability.ts) instead of burning the run. */
   prelogin?: PreloginInputCapability;
+  /** Ticket 9b5d318e: true when the selected device's stored advert measures
+   *  `unattendedReady: ready` (preset on, no blocker). A solid-black first
+   *  capture on such a Mac is most often the display asleep, so the loop must
+   *  not relay the agent's Screen Recording-permission verdict as the remedy. */
+  unattendedReady?: boolean;
   /** Ticket c468f922 (owner ruling 2026-10-29): BROKERED REMOTE ACCESS for the
    *  selected device — the OS's own remote channel (macOS Screen Sharing /
    *  Windows RDP), hardened tunnel-only. Deliberately a SEPARATE fact from
@@ -585,14 +737,68 @@ export async function selectComputerDriver(
     // default Mac is preferred otherwise; a too-old/offline Mac excludes only
     // itself — another capable Mac keeps computer use available.
     const all: IMessageAgentRow[] = await listAgents(userId);
+    const liveMacs: DesktopLivePresence[] = await listDesktopLiveDevices(userId).catch(() => []);
+
+    const matchLiveForRow = (row: IMessageAgentRow): DesktopLivePresence | null => {
+      if (agentPlatform(row) !== 'macos' || liveMacs.length === 0) return null;
+      const rowNorms = [row.label, row.deviceName, row.id, row.deviceId]
+        .map((s) => normalizeDeviceName(String(s || '').replace(/\.local$/i, '')))
+        .filter(Boolean);
+      const exactHit = liveMacs.find((m) => {
+        const mn = normalizeDeviceName(m.deviceName.replace(/\.local$/i, ''));
+        if (!mn) return false;
+        const mVars = deviceNameVariants(mn);
+        return rowNorms.some((rn) => {
+          const rVars = deviceNameVariants(rn);
+          return mVars.some((mv) => rVars.some((rv) => mv === rv));
+        });
+      });
+      if (exactHit) return exactHit;
+      if (all.length === 1 && liveMacs.length === 1) return liveMacs[0];
+      return null;
+    };
+
     if (all.length === 0) {
+      if (liveMacs.length > 0) {
+        if (target !== undefined && target !== null && String(target).trim() === '') {
+          return {
+            driver: null, agentId: null,
+            status: `the device parameter was set but empty — pass a device name (connected Macs: ${liveMacs.map((m) => `'${m.deviceName}'`).join(', ')}) or omit it to use the default.`,
+            device: null, platform: null, agentVersion: null,
+          };
+        }
+        let chosenLive: DesktopLivePresence | null = liveMacs[0];
+        if (target && String(target).trim()) {
+          const mapped = liveMacs.map((m) => ({ id: m.deviceId, label: m.deviceName, deviceName: m.deviceName, deviceId: m.deviceId, raw: m }));
+          const hit = matchDeviceTarget(mapped, String(target));
+          if (hit.kind === 'match') {
+            chosenLive = hit.device.raw;
+          } else {
+            return {
+              driver: null, agentId: null,
+              status: hit.kind === 'ambiguous'
+                ? `'${target}' matches several connected Macs (${hit.candidates.map((c) => `'${c.label}'`).join(', ')}) — name one exactly.`
+                : `no connected Mac matches '${target}'. Connected Macs: ${liveMacs.map((m) => `'${m.deviceName}'`).join(', ')}.`,
+              device: null, platform: null, agentVersion: null,
+            };
+          }
+        }
+        return {
+          driver: new NativeMacComputerDriver(userId, chosenLive.deviceId),
+          agentId: chosenLive.deviceId,
+          status: `native Digby.app v${chosenLive.version} connected via live WebSocket (${chosenLive.deviceName})`,
+          device: chosenLive.deviceName,
+          platform: 'macos',
+          agentVersion: chosenLive.version,
+        };
+      }
       return { driver: null, agentId: null, status: computerAgentStatus(null, opts?.platformHint), device: null, platform: null, agentVersion: null };
     }
     const nameOf = (a: IMessageAgentRow) => agentDisplayName(a);
     const capable = all.filter((a) => computerUseAvailable(a));
 
     // ── Task-text device guard (ticket d427c381) ─────────────────────────────
-    // Prose may name the device ("… on examplelabtenant-mbp1") while the `device`
+    // Prose may name the device ("… on lab-work-mbp1") while the `device`
     // param is omitted. Resolve the param-less default pick FIRST, then:
     //  • the text names exactly one paired device ≠ the default pick → auto-bind
     //    it (deviceAutoBound: the header renders the device line LOUD, so a
@@ -615,6 +821,11 @@ export async function selectComputerDriver(
       if (idx === -1) named.push(row);
       else if (!computerUseAvailable(named[idx]) && computerUseAvailable(row)) named[idx] = row;
     }
+    // Ticket 7033a285 (2026-12-11): the MISMATCH disclosure is EXACT-mention
+    // only — the task text must contain a paired device's full identifier
+    // (word-boundary) that is not the driven one. A fuzzy hint word alone
+    // ('is the mini online?') never cries mismatch; it still feeds `named`
+    // for auto-bind / multi-name refusal above.
     const exactNamed = taskText ? detectExactNamedDevices(String(taskText), all) : [];
     let defaultPick: IMessageAgentRow | null = null;
     if (capable.length > 0) defaultPick = capable.find((a) => a.isDefault) ?? capable[0];
@@ -639,18 +850,22 @@ export async function selectComputerDriver(
           taskTextNamedDevices: [nameOf(match)],
         };
       }
-      return {
+      const live = matchLiveForRow(match);
+      const sel: ComputerDriverSelection = {
         driver: new LocalComputerDriver(match.id),
         agentId: match.id,
-        status: `${computerAgentStatus(match)} [device auto-bound from the task text — pass device: '${nameOf(match)}' explicitly next time]`,
+        status: `${computerAgentStatus(match)}${live ? ' [native Digby.app WS]' : ''} [device auto-bound from the task text — pass device: '${nameOf(match)}' explicitly next time]`,
         device: nameOf(match),
         platform: agentPlatform(match),
         agentVersion: match.agentVersion || null,
         deviceAutoBound: true,
         taskTextNamedDevices: [nameOf(match)],
         prelogin: preloginInputFor(match),
+        unattendedReady: unattendedReadyFor(match).state === 'ready',
         remoteAccess: remoteAccessReadyFor(match),
       };
+      if (live) sel.driver = new NativeMacComputerDriver(userId, live.deviceId);
+      return sel;
     }
 
     // Ticket 2d461d80 (2026-11-06): a device pin that is PRESENT but blank
@@ -695,9 +910,11 @@ export async function selectComputerDriver(
       // d427c381 mismatch disclosure: the task prose named a DIFFERENT paired
       // device than the explicit param drives — the header must say so, or a
       // caller skimming for the named machine's result reads the wrong one.
+      // 7033a285: computed from EXACT whole-identifier mentions only, so a
+      // label's shared tokens never drag its siblings into the warning.
       // f5e44851: (1) if `match` itself (or a duplicate physical row for it) IS
-      // explicitly named in `exactNamed` (e.g. "on office-lab-mbp-3, SSH to
-      // office-lab-mbp-1"), the caller intentionally named the driven machine
+      // explicitly named in `exactNamed` (e.g. "on lab-work-mbp-3, SSH to
+      // lab-work-mbp-1"), the caller intentionally named the driven machine
       // alongside a secondary host — no mismatch; (2) otherwise mask `match`'s
       // own matched spans (incl. separator variants) before checking other rows
       // and exclude duplicate physical rows sharing match.deviceName/deviceId.
@@ -726,32 +943,62 @@ export async function selectComputerDriver(
           ...(otherNamed.length > 0 ? { taskTextNamesOtherThanParam: otherNamed } : {}),
         };
       }
-      return {
+      const live = matchLiveForRow(match);
+      const sel: ComputerDriverSelection = {
         driver: new LocalComputerDriver(match.id),
         agentId: match.id,
-        status: computerAgentStatus(match) + noteSuffix,
+        status: computerAgentStatus(match) + (live ? ' [native Digby.app WS]' : '') + noteSuffix,
         device: nameOf(match),
         platform: agentPlatform(match),
         agentVersion: match.agentVersion || null,
         ...(otherNamed.length > 0 ? { taskTextNamesOtherThanParam: otherNamed } : {}),
         prelogin: preloginInputFor(match),
+        unattendedReady: unattendedReadyFor(match).state === 'ready',
         remoteAccess: remoteAccessReadyFor(match),
       };
+      if (live) sel.driver = new NativeMacComputerDriver(userId, live.deviceId);
+      return sel;
     }
 
     if (capable.length > 0) {
-      const chosen = capable.find((a) => a.isDefault) ?? capable[0];
-      const suffix = all.length > 1 ? ` [device: '${nameOf(chosen)}']` : '';
-      return {
+      let chosen: IMessageAgentRow | null = null;
+      let chosenViaActive = false;
+      if (capable.length > 1 && named.length === 0) {
+        try {
+          // Optional module (ships with desktop-sidebar browser parity) — load dynamically so
+          // TypeScript and runtime degrade cleanly when desktop-sidebar-relay is not yet installed.
+          const relayModPath = '../browser-agent/' + 'desktop-sidebar-relay';
+          const relayMod = (await import(relayModPath)) as {
+            getActiveClientContext?: (u: string, c?: string | null) => Promise<{ surface?: string; deviceName?: string } | null>;
+          };
+          const activeCtx = await relayMod.getActiveClientContext?.(userId, opts?.chatId ?? undefined);
+          if (activeCtx?.surface === 'mac_app' && activeCtx.deviceName) {
+            const m = matchDeviceTarget(capable, activeCtx.deviceName);
+            if (m.kind === 'match' && !m.note) {
+              chosen = m.device;
+              chosenViaActive = true;
+            }
+          }
+        } catch { /* best-effort active-device hint */ }
+      }
+      if (!chosen) chosen = capable.find((a) => a.isDefault) ?? capable[0];
+      const suffix = all.length > 1
+        ? (chosenViaActive ? ` [active device: '${nameOf(chosen)}']` : ` [device: '${nameOf(chosen)}']`)
+        : '';
+      const live = matchLiveForRow(chosen);
+      const sel: ComputerDriverSelection = {
         driver: new LocalComputerDriver(chosen.id),
         agentId: chosen.id,
-        status: computerAgentStatus(chosen) + suffix,
+        status: computerAgentStatus(chosen) + (live ? ' [native Digby.app WS]' : '') + suffix,
         device: nameOf(chosen),
         platform: agentPlatform(chosen),
         agentVersion: chosen.agentVersion || null,
         prelogin: preloginInputFor(chosen),
+        unattendedReady: unattendedReadyFor(chosen).state === 'ready',
         remoteAccess: remoteAccessReadyFor(chosen),
       };
+      if (live) sel.driver = new NativeMacComputerDriver(userId, live.deviceId);
+      return sel;
     }
 
     // None capable — per-device reasons, "too old" never hides another device.
@@ -772,6 +1019,14 @@ export async function selectComputerDriver(
 
 export class LocalComputerDriver implements ComputerDriver {
   constructor(private readonly agentId: string) {}
+
+  /** 6e72d4f4 (2026-12-01): per-task capture-target override, set ONCE by the
+   *  loop at session start (ComputerAgentInput.captureDisplay) and threaded
+   *  into EVERY computer_screenshot dispatch. Mac agents ≥ 0.9.31 honor it
+   *  (keyword / 1-based index / app-or-window name); older agents ignore
+   *  unknown params, so the loop warns the model when it was set but the
+   *  agent is too old. Never set on the Windows path (display-less). */
+  captureDisplay?: string | number;
 
   /** cu-diag fix #9: Spotlight-armed state for the settle delay — set by
    *  Cmd+Space, consumed by the next Return, cleared by a click/open. */
@@ -860,10 +1115,35 @@ export class LocalComputerDriver implements ComputerDriver {
     );
   }
 
+  /** AGT-6: `computer_ax_action` rides its own floor — the first Mac agent
+   *  that ships the digby-ax helper (availability.ts). An older clone on a
+   *  multi-Mac account requeues it instead of failing on an unknown method;
+   *  the loop never offers element actions to an older agent in the first
+   *  place, so this is the belt to that braces. */
+  private async dispatchAx(
+    params: Record<string, unknown>,
+  ): Promise<any> {
+    return agentBroker.dispatch(
+      this.agentId,
+      "computer_ax_action",
+      params,
+      COMPUTER_OP_TIMEOUT_MS,
+      {
+        minAgentVersion: AX_ACTION_DISPATCH_MIN_AGENT_VERSION,
+        capability: "computer",
+      },
+    );
+  }
+
   private async takeScreenshot(
     action: ComputerAction["name"],
   ): Promise<ComputerObservation> {
-    const r = await this.dispatch("computer_screenshot", {});
+    // 6e72d4f4: forward the per-task capture target on every screenshot —
+    // unset (the historical path) sends no params, byte-identical.
+    const r = await this.dispatch(
+      "computer_screenshot",
+      this.captureDisplay === undefined ? {} : { captureDisplay: this.captureDisplay },
+    );
     return { ...r, action };
   }
 
@@ -986,17 +1266,25 @@ export class LocalComputerDriver implements ComputerDriver {
           // Normalize the success shape: keep tree/text/node_count as sent
           // (the agent's text is the contract), defaulting missing text so
           // the loop's model always gets something readable.
-          // AGT-6: the shipped Windows agent (commands.ts) names these fields
-          // uiaText / uiaTreeData / uiaNodeCount — accept both spellings, or a
-          // real agent's tree reaches the model as an empty string.
-          const uiaText = typeof r?.text === "string" ? r.text : typeof r?.uiaText === "string" ? r.uiaText : "";
-          const uiaCount = typeof r?.node_count === "number" ? r.node_count : typeof r?.uiaNodeCount === "number" ? r.uiaNodeCount : 0;
+          // The SHIPPED Windows agent (windows-agent/src/commands.ts) names
+          // these fields uiaText / uiaTreeData / uiaNodeCount — accept both
+          // spellings, or a real agent's tree reaches the model as an empty
+          // string. Backend-side on purpose: agents already installed in the
+          // field must work without an update. (Public 2bc1ee4 / #111.)
+          const uiaText =
+            typeof r?.text === "string" ? r.text
+              : typeof r?.uiaText === "string" ? r.uiaText
+              : "";
+          const uiaNodeCount =
+            typeof r?.node_count === "number" ? r.node_count
+              : typeof r?.uiaNodeCount === "number" ? r.uiaNodeCount
+              : 0;
           const uiaTreeData = r?.tree ?? r?.uiaTreeData;
           return {
             ok: true,
             action: action.name,
             text: uiaText,
-            node_count: uiaCount,
+            node_count: uiaNodeCount,
             ...(uiaTreeData ? { tree: uiaTreeData } : {}),
             // Only if the agent (contrary to contract) sent a frame along —
             // never dispatch one ourselves for a read.
@@ -1118,7 +1406,7 @@ export class LocalComputerDriver implements ComputerDriver {
           ...(value !== undefined ? { value } : {}),
           ...(el.axAction === "click" ? { button: el.button ?? "left", clicks: el.clicks ?? 1 } : {}),
         };
-        const r: any = await this.dispatch("computer_ax_action", params);
+        const r: any = await this.dispatchAx(params);
         if (r && r.ok === false) failure = String(r.error || "the element action failed");
         else {
           performed = true;
@@ -1181,6 +1469,232 @@ export class LocalComputerDriver implements ComputerDriver {
         ...(note ? { actionNote: note } : {}),
         error: `action succeeded but the follow-up screenshot failed: ${shotErr?.message || shotErr}`,
       };
+    }
+  }
+}
+
+/**
+ * Native macOS Digby.app Computer Driver (Digby Live Phase 1).
+ *
+ * Dispatches actions over Redis Pub/Sub straight down Digby.app's live
+ * persistent WebSocket (`wss://<host>/api/digby/desktop-live/ws`).
+ * Each input action executes in-process in Swift (`ScreenCaptureKit` +
+ * `SecureFieldMask` + `AccessibilityEngine` + `DesktopActuator`) and returns
+ * the action outcome + visually settled redacted JPEG + AX elements in ONE
+ * single round-trip.
+ */
+export class NativeMacComputerDriver implements ComputerDriver {
+  constructor(
+    private readonly userId: string,
+    private readonly deviceId: string,
+  ) {}
+
+  captureDisplay?: string | number;
+
+  async execute(action: ComputerAction): Promise<ComputerObservation> {
+    try {
+      const payload: Record<string, unknown> = {
+        name: action.name,
+        ...(this.captureDisplay !== undefined ? { captureDisplay: this.captureDisplay } : {}),
+        ...(action.mode ? { mode: action.mode } : {}),
+      };
+
+      switch (action.name) {
+        case "screenshot":
+          break;
+        case "click":
+          if (typeof action.x !== "number" || typeof action.y !== "number") {
+            return { ok: false, action: action.name, error: "click requires x and y (image pixels)" };
+          }
+          payload.x = Math.round(action.x);
+          payload.y = Math.round(action.y);
+          payload.button = action.button === "right" ? "right" : "left";
+          payload.clicks = action.clicks === 2 ? 2 : 1;
+          break;
+        case "hover":
+          if (typeof action.x !== "number" || typeof action.y !== "number") {
+            return { ok: false, action: action.name, error: "hover requires x and y (image pixels)" };
+          }
+          payload.x = Math.round(action.x);
+          payload.y = Math.round(action.y);
+          break;
+        case "drag":
+          if (
+            typeof action.x !== "number" ||
+            typeof action.y !== "number" ||
+            typeof action.toX !== "number" ||
+            typeof action.toY !== "number"
+          ) {
+            return { ok: false, action: action.name, error: "drag requires x, y, toX, and toY" };
+          }
+          payload.x = Math.round(action.x);
+          payload.y = Math.round(action.y);
+          payload.toX = Math.round(action.toX);
+          payload.toY = Math.round(action.toY);
+          break;
+        case "path":
+          if (!Array.isArray(action.points) || action.points.length < 2) {
+            return { ok: false, action: action.name, error: "path requires at least 2 points" };
+          }
+          payload.points = action.points.map((p) => ({ x: Math.round(p.x), y: Math.round(p.y) }));
+          break;
+        case "type":
+          payload.text = String(action.text || "");
+          break;
+        case "key":
+          payload.key = String(action.key || "");
+          payload.modifiers = Array.isArray(action.modifiers) ? action.modifiers : [];
+          break;
+        case "hold":
+          payload.key = String(action.key || "");
+          payload.seconds = typeof action.seconds === "number" ? action.seconds : 0.5;
+          payload.modifiers = Array.isArray(action.modifiers) ? action.modifiers : [];
+          break;
+        case "scroll":
+          payload.direction = action.direction === "up" ? "up" : "down";
+          payload.amount = typeof action.amount === "number" && action.amount > 0 ? Math.round(action.amount) : 10;
+          if (typeof action.x === "number" && typeof action.y === "number") {
+            payload.x = Math.round(action.x);
+            payload.y = Math.round(action.y);
+          }
+          break;
+        case "open":
+          payload.target = String(action.target || "");
+          break;
+        case "window":
+          if (
+            typeof action.x !== "number" ||
+            typeof action.y !== "number" ||
+            typeof action.width !== "number" ||
+            typeof action.height !== "number"
+          ) {
+            return { ok: false, action: action.name, error: "window requires x, y, width, and height" };
+          }
+          payload.x = Math.round(action.x);
+          payload.y = Math.round(action.y);
+          payload.width = Math.round(action.width);
+          payload.height = Math.round(action.height);
+          if (action.app) payload.app = String(action.app);
+          break;
+        case "annotate":
+          if (action.op) payload.op = String(action.op);
+          if (action.annotationId) payload.id = String(action.annotationId);
+          if (typeof action.x === "number") payload.x = Math.round(action.x);
+          if (typeof action.y === "number") payload.y = Math.round(action.y);
+          if (typeof action.width === "number") payload.width = Math.round(action.width);
+          if (typeof action.height === "number") payload.height = Math.round(action.height);
+          if (typeof action.toX === "number") payload.toX = Math.round(action.toX);
+          if (typeof action.toY === "number") payload.toY = Math.round(action.toY);
+          if (typeof action.text === "string") payload.text = action.text;
+          if (Array.isArray(action.items)) payload.items = action.items;
+          if (typeof action.stepNumber === "number") payload.stepNumber = action.stepNumber;
+          if (typeof action.ttlSeconds === "number") payload.ttlSeconds = action.ttlSeconds;
+          break;
+        case "show_numbers":
+          if (typeof action.ttlSeconds === "number") payload.ttlSeconds = action.ttlSeconds;
+          break;
+        case "inspect":
+          if (typeof action.x !== "number" || typeof action.y !== "number") {
+            return { ok: false, action: action.name, error: "inspect requires x and y (image pixels)" };
+          }
+          payload.x = Math.round(action.x);
+          payload.y = Math.round(action.y);
+          if (typeof action.width === "number") payload.width = Math.round(action.width);
+          if (typeof action.height === "number") payload.height = Math.round(action.height);
+          if (typeof action.zoom === "number") payload.zoom = action.zoom;
+          break;
+        case "click_element":
+        case "press":
+        case "set_value": {
+          const el = action.element;
+          if (!el) {
+            return { ok: false, action: action.name, error: `${action.name} requires a resolved element` };
+          }
+          if (el.source === "ax" && el.ref && el.axAction) {
+            payload.name = "ax_action";
+            payload.ref = el.ref;
+            payload.axAction = el.axAction;
+            payload.expect = {
+              role: el.role,
+              ...(el.subrole ? { subrole: el.subrole } : {}),
+              ...(el.name ? { title: el.name } : {}),
+            };
+            if (action.name === "set_value") {
+              payload.value = String(action.text ?? "");
+            }
+          } else if (el.centre) {
+            payload.name = "click";
+            payload.x = el.centre.x;
+            payload.y = el.centre.y;
+            payload.button = el.button === "right" ? "right" : "left";
+            payload.clicks = el.clicks === 2 ? 2 : 1;
+          } else {
+            return { ok: false, action: action.name, error: `element [${el.id}] has neither AX ref nor coordinates` };
+          }
+          break;
+        }
+        default:
+          return { ok: false, action: action.name, error: `action '${action.name}' is not dispatchable on macos-native` };
+      }
+
+      const res = await dispatchDesktopLiveCommand(this.userId, this.deviceId, payload, COMPUTER_OP_TIMEOUT_MS);
+      return {
+        ...(res as unknown as ComputerObservation),
+        ok: Boolean(res?.ok),
+        action: action.name,
+      };
+    } catch (e: any) {
+      return { ok: false, action: action.name, error: e?.message || String(e) };
+    }
+  }
+
+  /** Speculative cursor pre-glide: glides only Digby's non-mutating visual
+   *  pointer overlay and self-dodges the floating pill toward `(x, y)` while
+   *  Tier 2 confirmation or verification finishes. Never throws. */
+  async sendTargetPreview(x: number, y: number): Promise<void> {
+    try {
+      await dispatchDesktopLiveCommand(
+        this.userId,
+        this.deviceId,
+        { name: "target_preview", x: Math.round(x), y: Math.round(y), includeScreenshot: false },
+        3_000,
+      );
+    } catch {
+      // Best-effort speculative visual cue only
+    }
+  }
+
+  /** Pop Digby.app's isolated non-focusable 320×180 cropped visual ApprovalCard
+   *  (`⌘⇧↵` Allow once / Deny) for Tier 2 sensitive actions. Fails closed to
+   *  `approved: false` on timeout, disconnect, or malformed response. */
+  async requestApproval(opts: {
+    title: string;
+    detail: string;
+    targetLabel?: string;
+    x?: number;
+    y?: number;
+    timeoutSeconds?: number;
+  }): Promise<{ approved: boolean; error?: string }> {
+    const timeoutSeconds = Math.max(6, Math.min(60, opts.timeoutSeconds ?? 24));
+    try {
+      const res = await dispatchDesktopLiveCommand(
+        this.userId,
+        this.deviceId,
+        {
+          name: "approval_card",
+          title: opts.title,
+          detail: opts.detail,
+          ...(opts.targetLabel ? { targetLabel: opts.targetLabel } : {}),
+          ...(typeof opts.x === "number" ? { x: Math.round(opts.x) } : {}),
+          ...(typeof opts.y === "number" ? { y: Math.round(opts.y) } : {}),
+          timeoutSeconds,
+          includeScreenshot: false,
+        },
+        (timeoutSeconds + 6) * 1000,
+      );
+      return { approved: Boolean(res?.ok && (res as Record<string, unknown>).approved === true) };
+    } catch (e: any) {
+      return { approved: false, error: e?.message || String(e) };
     }
   }
 }
