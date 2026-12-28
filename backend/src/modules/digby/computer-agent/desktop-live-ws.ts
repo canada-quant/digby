@@ -426,7 +426,7 @@ export function attachDesktopLiveWsServer(
   });
 
   void import('../../../utils/logger')
-    .then((m) => m.default.info('✅ Desktop Live WebSocket server attached (/api/digby/desktop-live/ws)'))
+    .then(({ default: logger }) => logger.info('✅ Desktop Live WebSocket server attached (/api/digby/desktop-live/ws)'))
     .catch(() => undefined);
   return wss;
 }

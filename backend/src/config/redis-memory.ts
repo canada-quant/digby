@@ -9,7 +9,7 @@
  *              decr strLen mGet
  *     keys     del exists expire(NX|XX|GT|LT) pExpire ttl pTTL scan scanIterator
  *     lists    rPush lPush lPop lRange lTrim lRem lLen
- *     sets     sAdd sMembers sCard
+ *     sets     sAdd sRem sMembers sCard
  *     zsets    zAdd zCard zRange zRemRangeByScore
  *     hashes   hSet hGetAll hDel
  *     tx       multi/exec, watch, unwatch (WatchError, MultiErrorReply)
@@ -651,6 +651,20 @@ export class MemoryRedisStore {
     return n;
   }
 
+  sRem(keyRaw: unknown, members: unknown): number {
+    const key = str(keyRaw);
+    const items = (Array.isArray(members) ? members : [members]).map(str);
+    if (items.length === 0) throw err("ERR wrong number of arguments for 'srem' command");
+    const e = this.typed(key, 'set');
+    if (!e) return 0;
+    const set = (e.value as { t: 'set'; v: Set<string> }).v;
+    let n = 0;
+    for (const x of items) if (set.delete(x)) n++;
+    if (n) this.bump(key);
+    this.dropIfEmpty(key, e);
+    return n;
+  }
+
   sMembers(key: unknown): string[] {
     const e = this.typed(str(key), 'set');
     return e ? [...e.value.v] : [];
@@ -989,6 +1003,7 @@ const COMMANDS = {
   lRem: (s: MemoryRedisStore, key: unknown, count: unknown, element: unknown) => s.lRem(key, count, element),
   lLen: (s: MemoryRedisStore, key: unknown) => s.lLen(key),
   sAdd: (s: MemoryRedisStore, key: unknown, members: unknown) => s.sAdd(key, members),
+  sRem: (s: MemoryRedisStore, key: unknown, members: unknown) => s.sRem(key, members),
   sMembers: (s: MemoryRedisStore, key: unknown) => s.sMembers(key),
   sCard: (s: MemoryRedisStore, key: unknown) => s.sCard(key),
   zAdd: (s: MemoryRedisStore, key: unknown, members: unknown, opts?: Record<string, unknown>) => s.zAdd(key, members, opts),
