@@ -340,6 +340,8 @@ describe('MUTATING_TOOLS', () => {
         'register_watched_resource', 'observe_resource', 'register_artifact', 'verify_durable', 'release_watched_resource',
         // Drive watch (DW-1, 2026-09-29): channel create/stop — owner-scoped, reversible
         'subscribe_drive_watch', 'unsubscribe_drive_watch',
+        // Authorized local folders (platform/local-files-tools.ts): allowlisted local file write
+        'local_write_file',
       ].sort()
     );
     // Read/search + planning + read-only monitor tools are never gated.

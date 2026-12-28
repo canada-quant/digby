@@ -32,6 +32,7 @@ import { listEvents, calendarAuthStatus } from './calendar';
 import { readConsentEpisode } from './calendar-consent';
 import * as browser from './browser';
 import * as computer from './computer';
+import { executeLocalFileCommand, signingKeyFromAgentToken } from './local-files';
 import { lastCaptureTruth, lastAutomationDenial, clearAutomationDenial, isAutomationDenialText } from './computer';
 import {
   computePermissionStatus,
@@ -348,7 +349,7 @@ async function ensurePaired(): Promise<AgentConfig | null> {
 }
 
 /** Execute a single command from the backend. */
-async function execute(command: AgentCommand): Promise<unknown> {
+async function execute(command: AgentCommand, config?: AgentConfig | null): Promise<unknown> {
   const { method, params } = command;
   switch (method) {
     case 'list_chats':
@@ -472,6 +473,14 @@ async function execute(command: AgentCommand): Promise<unknown> {
     // computer_screenshot's `elements`) — AXPress / set_value / focus / click.
     case 'computer_ax_action':
       return computer.axAction(params);
+    // ── Scoped Local-Folder Access ("Cowork Mode" — G19) ──────────────────
+    case 'local_list_files':
+    case 'local_read_file':
+    case 'local_search_files':
+    case 'local_write_file':
+      return executeLocalFileCommand(method, params, {
+        signingKey: signingKeyFromAgentToken((config ?? loadConfig())?.agentToken),
+      });
     // ── Permission onboarding actions (v0.6.0, ticket 2f646c10) — dispatched
     // by the Account → Integrations card's buttons. The card only enables them
     // while the agent is online (a dead helper can't bounce itself), and the
@@ -1355,7 +1364,7 @@ async function runLoop(): Promise<void> {
       }
       log(`→ command ${command.method} (${command.cmdId})`);
       try {
-        const result = await execute(command);
+        const result = await execute(command, config);
         // c44b19e9 (review D3): computer-use permission denials come back as
         // {ok:false, error} OBSERVATIONS (computer.ts never throws them), so
         // the watchdog must classify the RESULT's error text too — this is
