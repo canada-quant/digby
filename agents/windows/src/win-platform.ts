@@ -207,7 +207,7 @@ export interface ScreenGeometry {
    *  multi-monitor desktop with a left/above secondary, an unverified origin
    *  maps every click onto the WRONG monitor — and moveToVerified cannot
    *  catch it (it verifies the injected coordinates, not the semantic
-   *  target). Coordinate actions then REFUSE (verify-or-refuse, PR #1048
+   *  target). Coordinate actions then REFUSE (verify-or-refuse, upstream change
    *  review N1). Absent on surfaces that do not expose geometry() at all —
    *  those map origin (0,0) by the seam's documented single-monitor
    *  contract. */
@@ -238,7 +238,7 @@ export function imageToScreen(
   // multi-monitor desktop with a left/above secondary would place every click
   // on the WRONG monitor at origin (0,0), and the injected coordinates would
   // still verify — refusing is strictly better than a confident wrong click
-  // (PR #1048 review N1; the macOS geometryMismatch contract, origin edition).
+  // (upstream change review N1; the macOS geometryMismatch contract, origin edition).
   if (g.originUnknown) {
     return {
       error: `virtual-screen origin unverified (${g.originUnknown}) — refusing to map coordinates onto a possibly-wrong monitor; retake the screenshot`,

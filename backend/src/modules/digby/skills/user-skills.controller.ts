@@ -32,6 +32,7 @@ import {
   listUserSkills,
   updateUserSkill,
 } from './user-skills.service';
+import { fetchAndVerifySkillFromUrl } from './skill-url-import';
 import { sendScanError } from './skill-scan-records';
 import {
   applySkillCuratorAction,
@@ -74,6 +75,27 @@ export async function importSkill(req: AuthRequest, res: Response, next: NextFun
     const { content, name } = req.body;
     const { skill, ignoredKeys } = await importUserSkill(req.user!.id, content, { name });
     res.status(201).json({ success: true, data: { ...skill, ignoredKeys } });
+  } catch (error) {
+    if (sendScanError(res, error)) return;
+    next(error);
+  }
+}
+
+/** POST /skills/import-url — safely fetch, scan, and save a remote SKILL.md (agentskills.io / GitHub). */
+export async function importSkillFromUrl(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const { url, name } = req.body;
+    const fetched = await fetchAndVerifySkillFromUrl(url);
+    const { skill, ignoredKeys } = await importUserSkill(req.user!.id, fetched.content, { name });
+    res.status(201).json({
+      success: true,
+      data: {
+        ...skill,
+        ignoredKeys,
+        sourceUrl: fetched.sourceUrl,
+        resolvedUrl: fetched.resolvedUrl,
+      },
+    });
   } catch (error) {
     if (sendScanError(res, error)) return;
     next(error);

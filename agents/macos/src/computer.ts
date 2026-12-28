@@ -125,6 +125,21 @@ export interface Observation {
   frontmostWindowDisplayId?: number | null;
   pointerDisplayId?: number | null;
   captureReason?: string;
+  /** 6e72d4f4 (agent 0.9.31): the FULL display list — every enumerated display
+   *  with its id, 1-based index, name, CG-global point bounds and backing
+   *  pixels — so the backend can enumerate ALL displays, not just the one
+   *  captured. `frontmostWindowFrame` is the frontmost window's CG-global
+   *  point frame when the System Events probe got it. Older agents omit both. */
+  displays?: Array<{ id: number; index: number; name: string; x: number; y: number; width: number; height: number; pixelWidth: number; pixelHeight: number; scale?: number }>;
+  frontmostWindowFrame?: { x: number; y: number; w: number; h: number };
+  /** 6e72d4f4: a LOUD capture-honesty warning — the frontmost window is not on
+   *  any enumerated display (the display list may be incomplete: wallpaper-only
+   *  frames while a window is frontmost), or a requested capture target could
+   *  not be honored. The backend renders this to the model every step. */
+  captureWarning?: string;
+  /** 6e72d4f4: the capture target actually requested for THIS capture
+   *  ("display 2 (window \"Privacy & Security\")") when a named target resolved. */
+  captureTarget?: string;
   /** v0.6.1 (cu-diag fix #6): seconds since the last HID input NOT generated
    *  by this agent (its own CGEvent posts are excluded via the own-input
    *  ledger). null = unknown (the last HID event was ours and no human event
@@ -387,6 +402,48 @@ function run(argv) {
       return JSON.stringify(fw);
     } catch (ed9) {
       return JSON.stringify({ app: '', window: '', error: String(ed9) });
+    }
+  }
+
+  // 6e72d4f4 (agent 0.9.31): the display a NAMED window is on — the caller's
+  // capture-target escape hatch when the frontmost-window default keeps
+  // capturing a display the dialog is NOT on. First VISIBLE process whose app
+  // OR window name contains the wanted substring (case-insensitive; System
+  // Events lists processes roughly in z-order), then its first matching
+  // window. Returns {found:false} when nothing matched — the TS side turns
+  // that into a loud captureWarning, never a silent fallback.
+  if (action === 'window_display') {
+    try {
+      var want = String(p.want || '').toLowerCase();
+      var hit = null;
+      if (want) {
+        var sed2 = Application('System Events');
+        var procs2 = sed2.processes.whose({ visible: true });
+        var nProcs = procs2.length;
+        outerWin:
+        for (var pI = 0; pI < nProcs; pI++) {
+          var proc = procs2[pI];
+          var pName = '';
+          try { pName = String(proc.name() || ''); } catch (eP) {}
+          try {
+            var pWins = proc.windows();
+            for (var wI = 0; wI < pWins.length; wI++) {
+              var win = pWins[wI];
+              var wName = '';
+              try { wName = String(win.name() || ''); } catch (eW) {}
+              if (!wName && !pName) continue;
+              if (wName.toLowerCase().indexOf(want) >= 0 || pName.toLowerCase().indexOf(want) >= 0) {
+                var wpos2 = win.position(), wsz2 = win.size();
+                hit = { app: pName, window: wName, x: Number(wpos2[0]), y: Number(wpos2[1]), w: Number(wsz2[0]), h: Number(wsz2[1]) };
+                break outerWin;
+              }
+            }
+          } catch (eWins) { /* a process whose windows cannot be enumerated — skip it */ }
+        }
+      }
+      return JSON.stringify(hit === null ? { found: false } : Object.assign({ found: true }, hit));
+    } catch (edW) {
+      return JSON.stringify({ found: false, error: String(edW) });
     }
   }
 
@@ -823,7 +880,7 @@ export function isAutomationDenialText(msg: string | null | undefined): boolean 
   return /system events|apple\s?events?|not authorized to send/i.test(msg);
 }
 
-// ── Throwaway Screen Recording probe (onboarding-only; 30787bc4 tightened) ───
+// ── Throwaway Screen Recording probe (onboarding-only; v0.9.47 / 30787bc4) ───
 // History:
 //   - Pre-0.9.8: permissions.ts preflightMacPermissions() called
 //     probeScreenRecording() on every 15 s status TTL while denied, popping the
@@ -831,14 +888,13 @@ export function isAutomationDenialText(msg: string | null | undefined): boolean 
 //   - 0.9.8 (30787bc4): throttled the status-poll re-probe to a 5 min → 6 h
 //     backoff ladder — which STILL popped the native modal every 6 hours forever
 //     on any Mac whose Screen Recording grant was missing or orphaned.
-//   - Permanent fix: macOS TCC binds kTCCServiceScreenCapture per process
-//     (toggling System Settings ON never grants an already-running process
-//     without a relaunch), so a passive status-poll re-probe can NEVER
-//     self-heal. The status poll now NEVER calls probeScreenRecording() at all —
-//     it returns lastCaptureTruth() directly (permissions.ts
-//     resolveScreenRecordingStatus). First-launch onboarding (once per binary +
-//     version, index.ts) and explicit computer_use screenshot commands remain
-//     the only prompt-armed paths.
+//   - 0.9.47: macOS TCC binds kTCCServiceScreenCapture per process (toggling
+//     System Settings ON never grants an already-running process without a
+//     relaunch), so a passive status-poll re-probe can NEVER self-heal. The
+//     status poll now NEVER calls probeScreenRecording() at all — it returns
+//     lastCaptureTruth() directly (permissions.ts resolveScreenRecordingStatus).
+//     First-launch onboarding (once per binary + version, index.ts) and explicit
+//     computer_use screenshot commands remain the only prompt-armed paths.
 
 /**
  * One throwaway capture to a temp file (deleted immediately).
@@ -868,6 +924,14 @@ export async function probeScreenRecording(): Promise<boolean> {
       let second: boolean | null = null;
       try { second = await corroboratingCapture(); } catch { second = null; }
       if (convictAfterCorroboration(first, second)) {
+        // 9b5d318e: a display that stays asleep despite the wake nudge gives two
+        // solid frames with the grant intact — not a permission miss.
+        const asleep = await displayAsleepNow();
+        if (asleep === true) {
+          log('sr-probe: two solid frames but the display is ASLEEP — not a Screen Recording conviction');
+          noteCaptureResult(true);
+          return true;
+        }
         noteCaptureResult(false);
         return false;
       }
@@ -902,6 +966,115 @@ async function corroboratingCapture(): Promise<boolean | null> {
   } finally {
     try { unlinkSync(tmp); } catch { /* nothing was written */ }
   }
+}
+
+/** Pure (9b5d318e): after a solid first frame and the wake nudge, what does the
+ * re-capture of the TARGET display say? 'lit' = the wake worked and the lit
+ * frame replaces the stale black one; 'asleep' = still solid and macOS says the
+ * display is asleep; 'unknown' = still solid, power state unreadable. */
+export function solidAfterWakeVerdict(recapture: boolean | null, displayAsleep: boolean | null): 'lit' | 'asleep' | 'unknown' {
+  if (recapture === false) return 'lit';
+  return displayAsleep === true ? 'asleep' : 'unknown';
+}
+
+/** Pure (9b5d318e, conductor review on upstream): what to do with a solid first
+ * frame after the wake nudge, given the TARGET display's re-capture, the
+ * asleep reading for the display actually captured, and the main-display
+ * corroboration frame. 'lit' = serve the re-captured frame; 'asleep' = serve
+ * the frame with an asleep warning (never a conviction, whatever the main
+ * display's corroboration frame shows); 'convict' = both frames solid and the
+ * captured display is NOT asleep ⇒ missing Screen Recording grant; 'serve' =
+ * corroboration did not confirm ⇒ treat the capture as real. */
+export function solidFrameAfterWake(
+  recapture: boolean | null,
+  displayAsleep: boolean | null,
+  second: boolean | null,
+  axLive: boolean | null = null,
+): 'lit' | 'asleep' | 'convict' | 'unverified' | 'serve' {
+  const verdict = solidAfterWakeVerdict(recapture, displayAsleep);
+  if (verdict === 'lit') return 'lit';
+  if (verdict === 'asleep') return 'asleep';
+  if (!convictAfterCorroboration(true, second)) return 'serve';
+  // 0.9.45 (9b5d318e item 2): both frames solid, display awake per CG, but a
+  // live app's tree IS readable ⇒ 'unverified' (serve with a warning), never
+  // 'convict'. null (not read) keeps the earlier rule.
+  return axLive === true ? 'unverified' : 'convict';
+}
+
+/** Pure (9b5d318e): does an Accessibility reading describe a LIVE signed-in
+ * session — at least one element from an app that is not the login window,
+ * lock screen or screen saver? Anything else (no reading, AX not trusted,
+ * disabled, helper missing, an empty list) is false: a missing reading never
+ * shields a genuine permission miss from its conviction. */
+export function axTreeReadable(r: { kind: string; elements?: unknown[]; app?: string } | null | undefined): boolean {
+  if (!r || r.kind !== 'elements' || !Array.isArray(r.elements) || r.elements.length === 0) return false;
+  // A tree with no app identity does not establish a signed-in app session.
+  const app = String(r.app || '').trim();
+  if (!app) return false;
+  return !/login\s*window|login\s*screen|lock\s*screen|screen\s*saver/i.test(app);
+}
+
+/** 0.9.45 (9b5d318e): read the frontmost app's tree NOW, for the still-solid
+ * verdict only. Never throws; an unreadable tree is `live: false`. */
+async function axTreeLiveNow(): Promise<{ live: boolean; app?: string }> {
+  try {
+    const r = await readAxElements(null);
+    return { live: axTreeReadable(r), ...(r.kind === 'elements' && r.app ? { app: r.app } : {}) };
+  } catch {
+    return { live: false };
+  }
+}
+
+/** Pure (9b5d318e): parse the `display_power` JXA reply. Only an explicit
+ * boolean is a reading; anything else is null (never a guess). */
+export function parseDisplayAsleep(raw: string): boolean | null {
+  try {
+    const v = JSON.parse(String(raw || '').trim()).asleep;
+    return typeof v === 'boolean' ? v : null;
+  } catch { return null; }
+}
+
+/** Pure (9b5d318e, conductor review on upstream): the CG display id the asleep
+ * query must use — the display ACTUALLY captured. A valid id passes through;
+ * null (legacy single-display capture, no topology) means main. */
+export function asleepQueryDisplayId(display: { id: number } | null | undefined): number | null {
+  return display && Number.isInteger(display.id) && display.id > 0 ? display.id : null;
+}
+
+/** Pure (9b5d318e): the JXA source of the asleep query for ONE display id.
+ * null = the main display. Exported for the node:test suite. */
+export function displayAsleepQuery(displayId: number | null): string {
+  const idExpr = displayId === null ? '$.CGMainDisplayID()' : String(displayId);
+  // Same import convention as JXA_RUNNER: on macOS 26 Quartz's BridgeSupport
+  // no longer exposes the CG* C functions to JXA — AppKit's does — so the
+  // CoreGraphics import alone is not what the rest of this file relies on.
+  // Without it $.CGDisplayIsAsleep is undefined, the catch yields null and a
+  // solid frame can still convict (conductor review round 2 on upstream).
+  return `ObjC.import('CoreGraphics'); ObjC.import('AppKit'); var a = null; try { a = !!$.CGDisplayIsAsleep(${idExpr}); } catch (e) {} JSON.stringify({ asleep: a });`;
+}
+
+/** Best-effort (9b5d318e): is the given display asleep right now? Uses
+ * CGDisplayIsAsleep through the JXA bridge; null = the main display. Any
+ * failure resolves null. */
+async function displayAsleepNow(displayId: number | null = null): Promise<boolean | null> {
+  try {
+    const reading = parseDisplayAsleep(await runJxa(displayAsleepQuery(displayId), [], 5000));
+    if (reading === null) log(`CGDisplayIsAsleep(${displayId === null ? 'main' : displayId}) gave no boolean — the power state is UNKNOWN, not awake`);
+    return reading;
+  } catch {
+    log(`CGDisplayIsAsleep(${displayId === null ? 'main' : displayId}) query failed — the power state is UNKNOWN, not awake`);
+    return null;
+  }
+}
+
+/** 9b5d318e: re-capture the TARGET display after the wake nudge. Resolves the
+ * pngSolidPlaceholder reading of the new frame: true = STILL a solid placeholder,
+ * false = it has content, null = nothing could be read. Never throws. */
+async function recaptureAfterWake(png: string, displayIndex: number): Promise<boolean | null> {
+  try {
+    await runFile('screencapture', ['-D', String(displayIndex), '-x', png], 15000);
+    return pngSolidPlaceholder(readFileSync(png));
+  } catch { return null; }
 }
 
 /** Native guidance dialog + open the right System Settings pane (mirrors the FDA flow). */
@@ -1104,6 +1277,68 @@ export function chooseCaptureDisplay(
   return { display: mainDisplay || first, reason: 'main', ...ids };
 }
 
+/**
+ * 6e72d4f4 (agent 0.9.31): a per-call capture-target request from a
+ * computer_screenshot dispatch param. `keyword`/`index` map straight onto
+ * CaptureMode; `name` is an app/window NAME — resolved to the display owning
+ * the first matching visible window (see findNamedWindow). null = no request
+ * (the env default applies). Exported for the node:test suite.
+ */
+export type ParsedCaptureTarget =
+  | { kind: 'keyword'; mode: CaptureMode }
+  | { kind: 'index'; index: number }
+  | { kind: 'name'; name: string }
+  | { kind: 'invalid'; raw: string }
+  | null;
+
+/** Validate a `captureDisplay` dispatch param (6e72d4f4). Accepted: the
+ *  keywords 'auto' | 'main' | 'frontmost' | 'pointer', a 1-based display
+ *  index (integer ≥ 1, number or numeric string), or any other non-empty
+ *  string — an app/window NAME. REJECTED values (0, -1, 1.5, non-finite,
+  * objects, non-integer numbers) return {kind:'invalid'} so the capture can
+ *  say so LOUDLY — a null-silent default would be the incident's own failure
+ *  class (the model believes it selected a display and gets wallpaper). An
+ *  empty/absent param is null = no request (the env default applies). */
+export function parseCaptureTarget(raw: unknown): ParsedCaptureTarget {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') {
+    if (Number.isInteger(raw) && raw >= 1) return { kind: 'index', index: raw };
+    return { kind: 'invalid', raw: String(raw) };
+  }
+  if (typeof raw !== 'string') return { kind: 'invalid', raw: JSON.stringify(raw) ?? String(raw) };
+  const s = raw.trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (lower === 'auto' || lower === 'main' || lower === 'frontmost' || lower === 'pointer') {
+    return { kind: 'keyword', mode: lower };
+  }
+  // Numeric-looking strings are INDEX ATTEMPTS, never names: '2' → index 2,
+  // while '-2' / '0' / '1.5' / 'NaN' are INVALID (a window literally named
+  // '2' is not a thing we resolve — pass it inside a longer name).
+  if (Number.isFinite(Number(lower))) {
+    const n = Number(lower);
+    return Number.isInteger(n) && n >= 1 ? { kind: 'index', index: n } : { kind: 'invalid', raw: s };
+  }
+  return { kind: 'name', name: s };
+}
+
+/** Pure (6e72d4f4, exported for the suite): is the frontmost window's frame
+ *  OUTSIDE every enumerated display? That is the SILENT-WALLPAPER signal — the
+ *  live incident: displays=1 (external DELL only), Terminal frontmost,
+ *  wallpaper-only frames, and the focus-split notice could not fire because
+ *  frontmostWindowDisplayId resolved to null (the window is on a display the
+ *  topology does not list). Returns false when anything is unknown (never
+ *  convict on a missing reading). */
+export function frontmostWindowOffTopology(
+  displays: DisplayInfo[],
+  frame: { x?: number; y?: number; w?: number; h?: number } | null | undefined,
+): boolean {
+  if (!displays.length || !frame) return false;
+  if (typeof frame.x !== 'number' || typeof frame.y !== 'number' || typeof frame.w !== 'number' || typeof frame.h !== 'number') return false;
+  if (frame.w <= 0 || frame.h <= 0) return false;
+  return displayContaining(displays, frame.x + frame.w / 2, frame.y + frame.h / 2) === null;
+}
+
 const num = (v: unknown): number => {
   const n = typeof v === 'number' ? v : Number(v);
   return Number.isFinite(n) ? n : 0;
@@ -1222,7 +1457,7 @@ export function pngDimensions(buf: Buffer): { width: number; height: number } | 
 
 // ── Degenerate-capture detection (ticket 933e6ca4) ────────────────────────────
 //
-// THE MISHAP (reproduced live on examplelabtenant-mbp-1): replacing the helper
+// THE MISHAP (reproduced live on mac-host): replacing the helper
 // binary invalidates its Screen Recording TCC grant, but macOS answers a
 // capture request from a TCC-orphaned process with a SOLID-BLACK frame at
 // FULL resolution — screencapture exits 0, the PNG is well-formed, and the
@@ -1714,7 +1949,20 @@ async function outputOf(cmd: string, args: string[], timeoutMs: number): Promise
 /** AGT-6: the last AX state logged (see screenshot()). */
 let lastAxLogKey = '';
 
-export async function screenshot(): Promise<Observation> {
+/** 6e72d4f4 (agent 0.9.31): run the window_display JXA probe — the first
+ *  VISIBLE window whose app or window name contains `name` (case-insensitive).
+ *  Returns null on a probe failure, {found:false} when no window matched. */
+async function findNamedWindow(name: string): Promise<{ found: boolean; app?: string; window?: string; x?: number; y?: number; w?: number; h?: number } | null> {
+  try {
+    const raw = await runJxa(JXA_RUNNER, ['window_display', JSON.stringify({ want: name })], 5000);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null; // probe failure (Automation stall/denial) — a LOUD warning, not a silent miss
+  }
+}
+
+export async function screenshot(opts?: { captureDisplay?: unknown }): Promise<Observation> {
   const blocked = await guard();
   if (blocked) return blocked;
   const dir = mkdtempSync(join(tmpdir(), 'digby-shot-'));
@@ -1765,12 +2013,78 @@ export async function screenshot(): Promise<Observation> {
       probedFront = merged ? merged.frontWindow : null;
     }
     if (topo) topo.frontWindow = probedFront;
-    const mode = captureModeFromEnv();
+    // 6e72d4f4 (agent 0.9.31): per-call capture-target override. The env
+    // DIGBY_CAPTURE_DISPLAY stays the GLOBAL default/kill switch; a
+    // computer_screenshot `captureDisplay` param wins for THIS capture: a
+    // keyword ('auto'|'main'|'frontmost'|'pointer'), a 1-based display index,
+    // or an app/window NAME — resolved via the window_display probe to the
+    // display owning the first matching window (the ticket's exact case: a
+    // consent dialog on a display the auto choice never captures). An
+    // unresolvable request is a LOUD captureWarning, never a silent fallback.
+    const targetRequest = parseCaptureTarget(opts?.captureDisplay);
+    let namedResolved: { index: number; app: string; window: string } | null = null;
+    let captureWarning: string | null = null;
+    if (targetRequest?.kind === 'invalid') {
+      // review M1 (6e72d4f4): an invalid target is a LOUD warning, never a
+      // silent default — `captureDisplay: 0` is the model's likeliest error
+      // (0-based habits) and silently ignoring it is the incident's own class.
+      captureWarning = `capture display ${targetRequest.raw} is not a valid capture target (use 'auto', 'main', 'frontmost', 'pointer', a display index of 1 or more, or an app/window name) — capturing the default display instead`;
+    } else if (targetRequest?.kind === 'name') {
+      if (!topo) {
+        captureWarning = `capture target "${targetRequest.name}" ignored — display topology unavailable (legacy single-display capture)`;
+      } else {
+        const found = await findNamedWindow(targetRequest.name);
+        if (!found || !found.found || typeof found.x !== 'number' || typeof found.y !== 'number' || typeof found.w !== 'number' || typeof found.h !== 'number') {
+          captureWarning = `capture target "${targetRequest.name}": ${found === null ? 'window probe failed' : 'no matching visible window'} — capturing the default display instead`;
+        } else {
+          const d = displayContaining(topo.displays, found.x + found.w / 2, found.y + found.h / 2);
+          if (d) {
+            namedResolved = { index: d.index, app: String(found.app || ''), window: String(found.window || '') };
+          } else {
+            captureWarning = `capture target window "${found.window || found.app || targetRequest.name}" at (${Math.round(found.x)},${Math.round(found.y)}) is NOT on any enumerated display — capturing the default display instead`;
+          }
+        }
+      }
+    } else if (targetRequest?.kind === 'index' && topo && !topo.displays.some((d) => d.index === targetRequest.index)) {
+      captureWarning = `capture display ${targetRequest.index} requested but only ${topo.displays.length} display${topo.displays.length === 1 ? '' : 's'} enumerated — capturing the default display instead`;
+    } else if (targetRequest?.kind === 'index' && !topo) {
+      // review M1: an explicit index request on a topology-unavailable Mac
+      // was silently ignored — say so (legacy single-display capture).
+      captureWarning = `capture target display ${targetRequest.index} ignored — display topology unavailable (legacy single-display capture)`;
+    } else if (targetRequest?.kind === 'keyword' && targetRequest.mode !== 'auto' && !topo) {
+      // review M1: same for an explicit keyword request.
+      captureWarning = `capture target '${targetRequest.mode}' ignored — display topology unavailable (legacy single-display capture)`;
+    }
+    const mode: CaptureMode = namedResolved
+      ? namedResolved.index
+      : targetRequest && targetRequest.kind === 'keyword'
+        ? targetRequest.mode
+        : targetRequest && targetRequest.kind === 'index'
+          ? targetRequest.index
+          : captureModeFromEnv();
     const choice = topo
       ? chooseCaptureDisplay(topo, mode)
       : { display: null, reason: 'legacy', frontmostWindowDisplayId: null, pointerDisplayId: null };
     let chosen: DisplayInfo | null = choice.display;
     let captureReason = choice.reason;
+    if (!captureWarning && targetRequest?.kind === 'keyword' && targetRequest.mode !== 'auto' && captureReason !== targetRequest.mode && captureReason !== 'override') {
+      // review M2 (6e72d4f4): an explicit 'frontmost'/'pointer'/'main' request
+      // whose SOURCE could not be resolved silently fell back — the incident's
+      // own state (frontmost unresolvable) plus an explicit 'frontmost' request
+      // would again serve wallpaper, silently. Name the fallback.
+      const wanted = targetRequest.mode === 'frontmost' ? "the frontmost window's display" : targetRequest.mode === 'pointer' ? "the pointer's display" : 'the main display';
+      captureWarning = `capture target '${targetRequest.mode}' could not be resolved (${wanted}) — captured ${chosen ? `display ${chosen.index}${chosen.name ? ` (${chosen.name})` : ''}` : 'the default display'} (reason: ${captureReason}) instead`;
+    }
+    // 6e72d4f4: the SILENT-WALLPAPER signal. The live incident (2026-12-01,
+    // the incident Mac, agent 0.9.29): displays=1 (external DELL only),
+    // Terminal frontmost, wallpaper-only frames — and the focus-split notice
+    // could NOT fire because the frontmost window sits outside every
+    // enumerated display, so frontmostWindowDisplayId resolved to null. Say it
+    // LOUDLY: the display list may be incomplete; the caller can force a
+    // target or re-probe. Never fires on unknown geometry (no false convict).
+    if (!captureWarning && frontmostWindowOffTopology(topo?.displays || [], probedFront)) {
+      captureWarning = `frontmost window "${probedFront?.window || probedFront?.app || '(unnamed)'}" (${probedFront?.app || 'unknown app'}) is NOT on any enumerated display — the display list may be incomplete; the capture may show wallpaper while your windows are elsewhere`;
+    }
     const displayIndex = chosen ? chosen.index : 1;
     // -D <index>: exactly one display (multi-display would scatter files); -x: no sound.
     await runFile('screencapture', ['-D', String(displayIndex), '-x', png], 15000);
@@ -1781,45 +2095,101 @@ export async function screenshot(): Promise<Observation> {
     // Reviewer round 2: NEVER on one frame alone — a sleeping display / black
     // wallpaper is legitimately solid black. Corroborate with a second
     // capture after a display wake nudge; both solid ⇒ the permission miss.
+    // Conductor review round 2 on upstream: the PNG's pixel size settles WHICH
+    // display was captured BEFORE the asleep / convict / serve decision and
+    // before any early return. `screencapture -D` ordering can differ from
+    // NSScreen's: asked for display A (awake), got display B (asleep, another
+    // pixel size) — a power reading for A would then convict a working grant
+    // (A's corroboration frame solid) or serve B's black frame with no warning
+    // (A lit). This is the honesty check the tail used to run AFTER serving
+    // was already decided; it runs here now (and again once a lit re-capture
+    // replaced the frame).
+    const attributeFrame = (recheck: boolean): void => {
+      if (!topo || !chosen || !pixelCheckEnabled()) return;
+      const pd = pngDimensions(readFileSync(png));
+      if (!pd) return;
+      const attributed = attributeCapturedDisplay(topo.displays, chosen, pd);
+      if (attributed.how === 'reattributed') {
+        const actual = attributed.display;
+        log(`capture index ${displayIndex} produced ${pd.width}×${pd.height} — that is display ${actual.id} (${actual.name || 'unnamed'}), re-attributing`);
+        chosen = actual;
+        captureReason = `${choice.reason}:reattributed`;
+      } else if (!recheck) {
+        if (attributed.how === 'ambiguous') {
+          log(`captured ${pd.width}×${pd.height} is the size of ${attributed.candidates.length} other displays (identical panels) — keeping index ${displayIndex} (display ${chosen.id}); aspect reconciliation decides`);
+        } else if (attributed.how === 'unmatched') {
+          log(`captured ${pd.width}×${pd.height} matches no display's pixel size (chosen ${chosen.pixelWidth}×${chosen.pixelHeight} px / ${chosen.width}×${chosen.height} pt) — aspect reconciliation decides`);
+        }
+      }
+    };
+    attributeFrame(false);
     let solidCapture: boolean | null = null;
+    let servedUnverified = false;
     try { solidCapture = pngSolidPlaceholder(readFileSync(png)); } catch { solidCapture = null; }
     if (solidCapture === true) {
       let second: boolean | null = null;
       try { second = await corroboratingCapture(); } catch { second = null; }
-      if (convictAfterCorroboration(solidCapture, second)) {
-        noteCaptureResult(false);
-        return permissionBlock(['screen'], { solidCapture: true });
+      // 9b5d318e: the corroboration nudge also WAKES the display. The incident
+      // (unattended-ready Mac, idle past its display-sleep timer): every
+      // capture came back black, the wake worked for the corroboration shot,
+      // and the STALE BLACK first frame was still served — so the model got a
+      // black screen on every step. Re-capture the TARGET display after the
+      // nudge and serve the lit frame when it has content.
+      const recapture = await recaptureAfterWake(png, displayIndex);
+      const afterWake = solidAfterWakeVerdict(recapture, null);
+      if (afterWake === 'lit') {
+        // The frame served below is the re-capture: attribute THAT frame.
+        attributeFrame(true);
+        solidCapture = false;
+        log('solid frame + wake nudge → display lit; serving the re-captured frame');
+      } else {
+        // Still solid after the nudge. Before convicting a missing grant, ask
+        // macOS whether the display is simply ASLEEP: an unattended Mac whose
+        // panel will not light is not a TCC problem, and sending the user to
+        // remove/re-add a working grant is the misdiagnosis this fixes.
+        // Conductor review on upstream: ask about the display ACTUALLY captured
+        // (the chosen target, never the main display), and ask EVERY time the
+        // target re-capture is still solid — not only when the main-display
+        // corroboration frame is solid too. On a multi-display Mac the target
+        // can be asleep while the main display shows content; without this the
+        // black frame was served with no asleep warning, or — main also solid
+        // — convicted as a missing Screen Recording grant.
+        const asleep = await displayAsleepNow(asleepQueryDisplayId(chosen));
+        // 0.9.45: before a conviction, also ask whether a live app's tree is
+        // readable (the incident: display awake per CG, frame black, Firefox
+        // tree readable). Read only when the asleep branch will not decide.
+        const live = asleep === true || !convictAfterCorroboration(true, second) ? { live: false } : await axTreeLiveNow();
+        const decision = solidFrameAfterWake(recapture, asleep, second, live.live);
+        if (decision === 'unverified') {
+          const power = asleep === false ? 'although macOS reports it awake' : 'and its display power state could not be determined';
+          log(`display ${displayIndex} still solid (${asleep === false ? 'awake per CG' : 'power state unknown'}), and the app "${live.app ?? '?'}" has a readable Accessibility tree — serving the frame with an unverified-capture warning, not a permission miss`);
+          const unverifiedNote = `the Mac's display (display ${chosen?.id ?? displayIndex}) returned a solid-black frame ${power} while the app "${live.app ?? 'the frontmost app'}" is running with a readable Accessibility tree — the capture could NOT be verified. This is NOT a diagnosis of a missing Screen Recording permission: do NOT send the user to System Settings to remove or re-add the app. The agent nudged the display awake (caffeinate -u); take another screenshot, and quit and relaunch the Digby Mac app only if black frames persist.`;
+          captureWarning = captureWarning ? `${captureWarning}. ALSO: ${unverifiedNote}` : unverifiedNote;
+          servedUnverified = true;
+        } else if (decision === 'asleep') {
+          log(`display ${displayIndex} is ASLEEP (CGDisplayIsAsleep) — serving the frame with an asleep warning, not a permission miss`);
+          // Conductor review round 2: an earlier capture warning (an invalid
+          // `captureDisplay: 0`, an unresolvable target…) must never replace
+          // the diagnosis — a black frame with no asleep note reads as a
+          // permission miss. Append; never gate.
+          const asleepNote = `the Mac\'s display (display ${chosen?.id ?? displayIndex}) is ASLEEP (idle past its display-sleep timer) — this black frame is a sleeping display, NOT a missing Screen Recording permission. Do NOT send the user to System Settings; the agent already nudged the display awake (caffeinate -u) and will keep doing so on each capture.`;
+          captureWarning = captureWarning ? `${captureWarning}. ALSO: ${asleepNote}` : asleepNote;
+        } else if (decision === 'convict') {
+          noteCaptureResult(false);
+          return permissionBlock(['screen'], { solidCapture: true });
+        }
       }
       // Corroboration failed to confirm (second frame has content, or the
       // second decode said nothing): treat the capture as REAL, not denied —
       // a false conviction is the worse failure (it sends the user to delete
       // a working TCC grant). Fall through and use the first frame below.
     }
-    noteCaptureResult(true);
-    if (topo && chosen) {
-      // Honesty check on the index → display mapping: the PNG's pixel size
-      // must be the chosen display's. If it is another display's, the
-      // screencapture ordering differs from NSScreen's — re-attribute so the
-      // reported displayId and the click origin are the display we ACTUALLY
-      // captured (never a guess).
-      // v0.6.2: numbers on both sides (normalizeTopology + the JXA backing
-      // pixel read) and an integer-scale fallback — the 0.6.1 check compared
-      // a number to a bridged STRING and never matched (review blocking #1).
-      const pd = pngDimensions(readFileSync(png));
-      if (pixelCheckEnabled()) {
-        const attributed = attributeCapturedDisplay(topo.displays, chosen, pd);
-        if (attributed.how === 'reattributed') {
-          const actual = attributed.display;
-          log(`capture index ${displayIndex} produced ${pd!.width}×${pd!.height} — that is display ${actual.id} (${actual.name || 'unnamed'}), re-attributing`);
-          chosen = actual;
-          captureReason = `${choice.reason}:reattributed`;
-        } else if (attributed.how === 'ambiguous') {
-          log(`captured ${pd!.width}×${pd!.height} is the size of ${attributed.candidates.length} other displays (identical panels) — keeping index ${displayIndex} (display ${chosen.id}); aspect reconciliation decides`);
-        } else if (attributed.how === 'unmatched') {
-          log(`captured ${pd!.width}×${pd!.height} matches no display's pixel size (chosen ${chosen.pixelWidth}×${chosen.pixelHeight} px / ${chosen.width}×${chosen.height} pt) — aspect reconciliation decides`);
-        }
-      }
-    }
+    // 0.9.45: an UNVERIFIED frame (solid, live app tree) proves nothing about the
+    // Screen Recording grant — neither the success latch (it would advertise
+    // sr:true and mask a genuinely orphaned grant) nor a conviction. Leave the
+    // latch untouched; the next real capture decides.
+    if (!servedUnverified) noteCaptureResult(true);
+    // (The pixel-size honesty check ran above, before the solid-frame decision.)
     await runFile('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', String(JPEG_QUALITY), '-Z', String(SCREENSHOT_MAX_DIM), png, '--out', jpg], 20000);
     const dims = await outputOf('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', jpg], 10000);
     const iw = Number(/pixelWidth:\s*(\d+)/.exec(dims)?.[1] || 0);
@@ -1920,6 +2290,27 @@ export async function screenshot(): Promise<Observation> {
       ...(picked.mismatch ? { geometryWarning: picked.mismatch } : {}),
       frontmostApp: front.app,
       frontmostWindow: front.window,
+      // 6e72d4f4 (agent 0.9.31): enumerate EVERY display — the surface must
+      // show the full list (id, 1-based index, name, CG-global point bounds,
+      // backing pixels), not just the one captured — plus the frontmost
+      // window's point frame, the capture-honesty warning and the resolved
+      // named target. Older agents omit all of these (the backend renders
+      // them only when present).
+      ...(topo
+        ? {
+            displays: topo.displays.map((d) => ({
+              id: d.id, index: d.index, name: d.name, x: d.x, y: d.y,
+              width: d.width, height: d.height,
+              pixelWidth: d.pixelWidth, pixelHeight: d.pixelHeight,
+              ...(d.scale ? { scale: d.scale } : {}),
+            })),
+            ...(probedFront && typeof probedFront.x === 'number' && typeof probedFront.y === 'number' && typeof probedFront.w === 'number' && typeof probedFront.h === 'number'
+              ? { frontmostWindowFrame: { x: probedFront.x, y: probedFront.y, w: probedFront.w, h: probedFront.h } }
+              : {}),
+          }
+        : {}),
+      ...(captureWarning ? { captureWarning } : {}),
+      ...(namedResolved ? { captureTarget: `display ${namedResolved.index} (window "${namedResolved.window || namedResolved.app}")` } : {}),
       ...(chosen
         ? {
             displayId: chosen.id,

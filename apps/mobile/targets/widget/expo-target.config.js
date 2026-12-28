@@ -21,11 +21,11 @@ module.exports = (config) => ({
   displayName: 'Digby',
   bundleIdentifier: '.widget',
   deploymentTarget: '17.0',
-  frameworks: ['SwiftUI', 'WidgetKit', 'AppIntents'],
+  frameworks: ['SwiftUI', 'WidgetKit', 'AppIntents', 'ActivityKit'],
   colors: {
-    $accent: { light: '#7C3AED', dark: '#A78BFA' },
-    $widgetBackground: { light: '#FFFFFF', dark: '#111827' },
-    digbyMuted: { light: '#475569', dark: '#CBD5E1' },
+    $accent: { light: '#1F1F1F', dark: '#F5F5F5' },
+    $widgetBackground: { light: '#FFFFFF', dark: '#141414' },
+    digbyMuted: { light: '#52525B', dark: '#A1A1AA' },
     digbyWarning: { light: '#B45309', dark: '#FBBF24' },
   },
   entitlements: {

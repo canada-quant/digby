@@ -125,7 +125,7 @@ test('pin: the real screenshot path feeds the Screen Recording ground truth both
   // uncorroborated capture feeds it true. Two focused pins (the full
   // sequence as one regex was too brittle against comment changes).
   const detector = shot.indexOf("try { solidCapture = pngSolidPlaceholder(readFileSync(png)); } catch { solidCapture = null; }");
-  const verdict = shot.indexOf('if (convictAfterCorroboration(solidCapture, second)) {');
+  const verdict = shot.indexOf("if (decision === 'convict') {");
   const falseNote = shot.indexOf('noteCaptureResult(false);', verdict);
   const block = shot.indexOf("return permissionBlock(['screen'], { solidCapture: true });", verdict);
   const trueNote = shot.indexOf('noteCaptureResult(true);');
@@ -136,11 +136,12 @@ test('pin: the real screenshot path feeds the Screen Recording ground truth both
   assert.match(shot, /could not create image from display\/i\.test\(msg\)\) \{\n\s*noteCaptureResult\(false\);/);
 });
 
-test('pin: the advertised sr flag prefers the capture ground truth and NEVER re-probes while denied', () => {
+test('pin: the advertised sr flag prefers the capture ground truth and NEVER re-probes while denied (v0.9.47)', () => {
   const fn = permissionsSrc.split('export async function preflightMacPermissions(')[1].split('\n}\n')[0];
   assert.match(fn, /lastCaptureTruth\(\)/);
-  // macOS TCC binds Screen Recording per process, so re-probing screencapture
-  // on the passive poll can never self-heal and only spams the native modal.
+  // v0.9.47 (tightening 30787bc4): macOS TCC binds Screen Recording per process,
+  // so re-probing screencapture on the passive poll can never self-heal and only
+  // spams the native modal. The status poll returns the latched truth directly.
   assert.match(fn, /resolveScreenRecordingStatus\(lastCaptureTruth\(\),\s*p\.screen\)/);
   assert.doesNotMatch(fn.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^\s*\/\/.*$/gm, ' '), /probeScreenRecording\(/);
   assert.match(permissionsSrc, /export async function computePermissionStatus\(force = false\)/, 'onboarding forces a fresh probe');
@@ -172,5 +173,5 @@ test('pin: onboarding runs once per helper BINARY, before the poll loop, never a
 
 test('pin: config carries the stamp and the version is the current release', () => {
   assert.match(configSrc, /permissionsOnboarded\?: \{ version: string; dev: number; ino: number; at: string \};/);
-  assert.match(configSrc, /AGENT_VERSION = '0\.9\.25'/);
+  assert.match(configSrc, /AGENT_VERSION = '0\.9\.47'/);
 });

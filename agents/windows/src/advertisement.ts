@@ -31,9 +31,42 @@
  * without tripping the console's autocomplete popup. The backend offers the
  * paste tool only to agents this new (PASTE_DISPATCH_MIN_AGENT_VERSION) — no
  * wire/capability change, it rides 'computer' like the UIA pair.
+ *
+ * AGENT_VERSION 0.9.3 (ticket 5a18e525): inbound-free browser launch — the
+ * Digby profile's chrome-headless-shell now launches with args that stop the
+ * WebRTC mDNS responder (UDP 224.0.0.251:5353) and ICE sockets from binding,
+ * the binds that made Windows Defender Firewall raise its blocking prompt on
+ * the owner's desktop. No wire/capability change (browser commands ride
+ * 'browser' as before); a device on 0.9.3 has the fix, 0.9.2 does not.
+ *
+ * AGENT_VERSION 0.9.5 (ticket d81d129b): THE TUNNEL PRODUCER — `remote-ready`
+ * was structurally unreachable (no agent could ever emit the `tunnel` token:
+ * enable saved a hard-coded tunnelOnly:false and the poll copied it into the
+ * advert). The binding is now PROBED LIVE on every poll: this PC must hold an
+ * IPv4 address inside the tunnel CIDR AND the Defender rule scoping 3389 to
+ * that CIDR must be enforced before `tunnel` is advertised;
+ * `remote-access status` names the actual cause when it is not, and enable
+ * prints what the fleet will really show. No wire/capability change.
+ *
+ * AGENT_VERSION 0.9.4 (ticket 564d0494): the unattended 'credguard' gate had
+ * Microsoft's Win32_DeviceGuard service enum inverted — it keyed on
+ * SecurityServicesRunning value 2 (HVCI / memory integrity, the Windows 11
+ * default on eligible hardware) instead of value 1 (Credential Guard), so
+ * `unattended enable` refused on every memory-integrity box and told the
+ * owner to turn a feature off that was not running. 0.9.4 keys the gate on
+ * service 1. No wire/capability change; a device on 0.9.4 has the fix, 0.9.3
+ * does not.
+ *
+ * AGENT_VERSION 0.9.5 (ticket 55fbb889): readiness ATTESTED, not inferred —
+ * the remote-access advert's `tunnel` mark and the `no-tunnel` blocker derive
+ * from the MEASURED netsh scoping (rule scoped to the tunnel CIDR + every
+ * firewall profile on), never the config `tunnelOnly` echo (written false by
+ * enable, never true — remote-ready was unreachable for every
+ * correctly-enabled device). `tunnelBound` in `remote-access status` output
+ * is the same measured fact, so the CLI and the fleet badge agree.
  */
 
-export const AGENT_VERSION = '0.9.2';
+export const AGENT_VERSION = '0.9.5';
 
 export const PLATFORM = 'windows' as const;
 

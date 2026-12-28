@@ -55,7 +55,18 @@ import prisma from '../../../config/database';
 import { peekUserIsChildCached, seedUserIsChildCache } from '../platform/user-child-flag';
 import { LOAD_SKILL_TOOL, PROPOSE_SKILL_TOOL, READ_SKILL_FILE_TOOL } from './skill-tool-names';
 import { buildSkillIndex, resolveSkillPrecedence, skillCatalog, type SkillIndexEntry } from './skill-index';
-import { discoverRepoSkills, listSkillFiles, readRepoSkillFile, readSkillMd, type RepoSkill } from './repo-skills';
+import {
+  discoverClientRepoSkills,
+  discoverRepoSkills,
+  listClientSkillFiles,
+  listSkillFiles,
+  readClientRepoSkillFile,
+  readClientSkillMd,
+  readRepoSkillFile,
+  readSkillMd,
+  type ClientRepoSkillReader,
+  type RepoSkill,
+} from './repo-skills';
 import { userSkillBodyForRun, userSkillIndexForRun } from './user-skills.service';
 import {
   getUserSkillReference,
@@ -244,7 +255,13 @@ function textArg(args: unknown, key: string): string {
  * null when the run has no skills (or is a child account's). Never throws —
  * each scope degrades to empty on its own failure.
  */
-export async function loadRunSkills(opts: { userId?: string | null; worktree?: string | null; proposal?: SkillProposalRunContext | null }): Promise<RunSkills | null> {
+export async function loadRunSkills(opts: {
+  userId?: string | null;
+  worktree?: string | null;
+  clientWorkspace?: ClientRepoSkillReader | null;
+  clientSkillRoots?: readonly string[] | null;
+  proposal?: SkillProposalRunContext | null;
+}): Promise<RunSkills | null> {
   let userRows: Array<{ id?: string; name: string; description: string }> = [];
   let userKnownAdult = false;
   if (opts.userId) {
@@ -273,7 +290,11 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
   }
   // ENG-20: propose_skill — only for an adult (the account read above succeeded and is not a child) on a non-ghost chat.
   const facts = opts.userId && opts.proposal && userKnownAdult ? await proposalFacts(opts.userId, opts.proposal.sessionId) : null;
-  const discovery = opts.worktree ? await discoverRepoSkills(opts.worktree) : { skills: [], problems: [] };
+  const discovery = opts.clientWorkspace
+    ? await discoverClientRepoSkills(opts.clientWorkspace, opts.clientSkillRoots ?? undefined)
+    : opts.worktree
+      ? await discoverRepoSkills(opts.worktree)
+      : { skills: [], problems: [] };
   const repoByName = new Map<string, RepoSkill>(discovery.skills.map((s) => [s.name, s]));
   const repoEntries: SkillIndexEntry[] = discovery.skills.map((s) => ({
     name: s.name, description: s.whenToUse ? `${s.description} Use when: ${s.whenToUse}` : s.description, scope: 'repo',
@@ -307,11 +328,20 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
     `${asked ? `No skill named "${asked.slice(0, 80)}" in this run.` : 'Skills available in this run:'}\n${skillCatalog(skills)}\nCall ${LOAD_SKILL_TOOL}({"name": "<name>"}) with one of these names.`;
 
   const loadRepo = async (s: RepoSkill): Promise<string> => {
-    const st = await fs.lstat(s.dir).catch(() => null);
-    if (!st || !st.isDirectory()) return `Repository skill "${s.name}" is no longer in ${s.root}/${s.folder} — it was removed or moved during this run.`;
-    const parsed = await readSkillMd(s.dir, s.folder);
-    if (!parsed.ok) return `Repository skill "${s.name}" could not be loaded now (${s.root}/${s.folder}/SKILL.md: ${parsed.error}).`;
-    const listing = await listSkillFiles(s.dir);
+    const isClientBacked = !!s.clientRelDir && !!opts.clientWorkspace;
+    let parsed: Awaited<ReturnType<typeof readSkillMd>>;
+    let listing: { files: string[]; more: boolean };
+    if (isClientBacked) {
+      parsed = await readClientSkillMd(opts.clientWorkspace!, s.clientRelDir!, s.folder);
+      if (!parsed.ok) return `Repository skill "${s.name}" could not be loaded now (${s.root}/${s.folder}/SKILL.md: ${parsed.error}).`;
+      listing = await listClientSkillFiles(opts.clientWorkspace!, s.clientRelDir!);
+    } else {
+      const st = await fs.lstat(s.dir).catch(() => null);
+      if (!st || !st.isDirectory()) return `Repository skill "${s.name}" is no longer in ${s.root}/${s.folder} — it was removed or moved during this run.`;
+      parsed = await readSkillMd(s.dir, s.folder);
+      if (!parsed.ok) return `Repository skill "${s.name}" could not be loaded now (${s.root}/${s.folder}/SKILL.md: ${parsed.error}).`;
+      listing = await listSkillFiles(s.dir);
+    }
     const filesLine = listing.files.length
       ? `Files in this skill's folder (read one with ${READ_SKILL_FILE_TOOL}({"name": "${s.name}", "path": "<path>"})): ${listing.files.join(', ')}${listing.more ? ' (+ more)' : ''}`
       : 'This skill\'s folder has no other files.';
@@ -481,7 +511,9 @@ export async function loadRunSkills(opts: { userId?: string | null; worktree?: s
             ? `${READ_SKILL_FILE_TOOL} reads files of repository skills and user skills with attached references; "${asked}" is ${what} and has no attached files — ${LOAD_SKILL_TOOL} returns all of it.`
             : `No repository skill named "${asked.slice(0, 80)}" in this run. Repository skills: ${[...repoByName.keys()].slice(0, 50).join(', ')}.`;
         }
-        const r = await readRepoSkillFile(repo.dir, (args as Record<string, unknown> | null)?.path);
+        const r = repo.clientRelDir && opts.clientWorkspace
+          ? await readClientRepoSkillFile(opts.clientWorkspace, repo.clientRelDir, (args as Record<string, unknown> | null)?.path)
+          : await readRepoSkillFile(repo.dir, (args as Record<string, unknown> | null)?.path);
         if (!r.ok) return `Could not read that file of repository skill "${repo.name}": ${r.reason}.`;
         return [
           FILE_OPEN(repo.name, r.path),
