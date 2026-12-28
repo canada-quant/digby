@@ -61,8 +61,7 @@ export async function speechStackReady(): Promise<boolean> {
     const [asr, tts] = await Promise.all([speech.ghostSpeechPosture('asr'), speech.ghostSpeechPosture('tts')]);
     if (asr.leg === 'none' || tts.leg === 'none') return false;
     // Sovereign: phone audio only ever goes to self-hosted seats (the first leg, no hosted fallback).
-    // PORT NOTE (G4): production's isSovereignProfile stub (utils/telemetry/config → false).
-    const { isSovereignProfile } = await import('../../../utils/telemetry/config');
+    const { isSovereignProfile } = await import('../../../config/model-profile');
     return isSovereignProfile() ? asr.selfHosted && tts.selfHosted : true;
   } catch {
     return false;
