@@ -51,7 +51,7 @@ const mockNotes = {
 };
 jest.mock('../notes/notes.service', () => ({ __esModule: true, ...mockNotes }));
 
-const mockFlagOwnerQuestion = jest.fn(async () => ({ kind: 'created', question: { id: 'q-real-1' } }));
+const mockFlagOwnerQuestion = jest.fn(async (..._args: unknown[]) => ({ kind: 'created', question: { id: 'q-real-1' } }));
 jest.mock('../platform/owner-questions', () => ({
   __esModule: true,
   flagOwnerQuestion: (...a: unknown[]) => mockFlagOwnerQuestion(...a),
