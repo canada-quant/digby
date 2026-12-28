@@ -2,7 +2,7 @@
  * The home Today card's two calendar HALVES, as module-level functions.
  *
  * WHY MODULE-LEVEL, NEVER CLASS METHODS (ticket 9ea25082, 2026-11-07).
- * `crossmodel.routes.ts` wires handlers as BARE callbacks
+ * `digby.routes.ts` wires handlers as BARE callbacks
  * (`router.get('/calendar-events', controller.getCalendarEventsForHome)`), and
  * Express calls a bare callback with NO receiver — `this` is undefined inside
  * it. When the unified 2026-11-06 card reached its halves through
@@ -41,11 +41,11 @@
  * instead of silently emptying the owner's calendar card again.
  */
 import prisma from '../../../config/database';
+import { resolveUserTimezone } from '../live-location';
 import redisClient from '../../../config/redis';
 import logger from '../../../utils/logger';
 import { parseCalendarEventsText } from '../calendar-events.parser';
 import { appleEventsForCard, mergeAppleAndGoogleEvents } from './home-calendar-merge';
-import { resolveUserTimezone } from '../live-location';
 
 /**
  * The GOOGLE half of the home Today card, as a plain payload — extracted
@@ -103,10 +103,8 @@ export async function buildGoogleHomeCalendar(userId: string): Promise<any> {
     try {
       const mem = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } });
       const facts = (mem?.facts as Record<string, string>) || {};
-      if (facts.timezone) userTz = facts.timezone;
-      // 2026-11-24: the device-reported zone outranks the memory fact, so
-      // "today" is the user's actual day when they travel (live-location.ts).
-      userTz = (await resolveUserTimezone(userId, facts.timezone).catch(() => undefined)) ?? userTz;
+      const resolved = await resolveUserTimezone(userId, facts.timezone);
+      if (resolved) userTz = resolved;
     } catch { /* non-fatal — fall back to UTC */ }
 
     // Compute start/end of "today" in the user's local timezone, then convert to UTC.
@@ -167,14 +165,13 @@ export async function buildGoogleHomeCalendar(userId: string): Promise<any> {
  * (an empty ARRAY is safe here because `state` says whether it means "free
  * day" or "couldn't read" — the card reads the state).
  */
-export async function buildAppleHomeCalendar(userId: string, opts: { device?: string | null } = {}): Promise<any> {
+export async function buildAppleHomeCalendar(userIdOrReq: string | any, optsOrUserId: { device?: string | null } | string = {}): Promise<any> {
   const { readAppleCalendar } = await import('./apple-calendar');
-  // Explicit device selection (?device=<label>, extracted by the caller) —
-  // the honest way to look at a particular Mac (and the only way to inspect
-  // one that is not the default).
-  const device = typeof opts.device === 'string' && opts.device ? opts.device : null;
-  // 2 days so "today" is always inside the window even across a DST/timezone
-  // boundary; the local-day filter below is what actually scopes the card.
+  const isReqFirst = typeof userIdOrReq !== 'string';
+  const userId = isReqFirst ? String(optsOrUserId) : userIdOrReq;
+  const device = isReqFirst
+    ? (typeof userIdOrReq?.query?.device === 'string' && userIdOrReq.query.device ? String(userIdOrReq.query.device) : null)
+    : (typeof (optsOrUserId as any)?.device === 'string' && (optsOrUserId as any).device ? String((optsOrUserId as any).device) : null);
   const read = await readAppleCalendar(userId, { device, days: 2 });
   if (read.state !== 'ok' || !read.events) {
     return { state: read.state, device: read.device, via: read.via, events: [], error: read.error, consent: read.consent, skippedSignedOut: read.skippedSignedOut };
@@ -184,7 +181,6 @@ export async function buildAppleHomeCalendar(userId: string, opts: { device?: st
     const mem = await prisma.userMemory.findUnique({ where: { userId }, select: { facts: true } });
     const facts = (mem?.facts as Record<string, string>) || {};
     if (facts.timezone) userTz = facts.timezone;
-    userTz = (await resolveUserTimezone(userId, facts.timezone).catch(() => undefined)) ?? userTz;
   } catch { /* fall back to UTC */ }
   const forCard = appleEventsForCard(read.events, userTz);
   // day/tz ride BOTH halves so the cache envelope can stamp the LOCAL day the
