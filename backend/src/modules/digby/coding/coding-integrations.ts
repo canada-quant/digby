@@ -18,9 +18,6 @@
  */
 
 import * as github from '../github/github-mcp';
-import { stripPgUnsafe } from '../memory/text-utils';
-const sanitizeExtractedDocumentText = (s: string) => stripPgUnsafe(String(s ?? '')).replace(/[\u202A-\u202E\u2066-\u2069]|[\u{E0000}-\u{E007F}]/gu, '');
-const sanitizeSingleLineLabel = (s: string) => sanitizeExtractedDocumentText(s).replace(/[\r\n]+/g, ' ').trim();
 import * as google from '../google/google-mcp';
 import * as slack from '../slack/slack-mcp';
 import {
@@ -68,109 +65,6 @@ const optionalCountArg = (v: any): number | undefined => {
   const n = Number(v);
   return Number.isFinite(n) ? n : undefined;
 };
-
-type Validated<T> = { ok: true; value: T } | { ok: false; error: string };
-
-const STRICT_ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
-const GITHUB_SLUG_RE = /^[A-Za-z0-9._-]{1,100}$/;
-
-function isRealCalendarYmd(year: number, month: number, day: number): boolean {
-  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
-  const d = new Date(Date.UTC(year, month - 1, day));
-  return d.getUTCFullYear() === year && d.getUTCMonth() === month - 1 && d.getUTCDate() === day;
-}
-
-function parseStrictOptionalInt(
-  raw: unknown,
-  field: string,
-  min: number,
-  max: number,
-  tool: string,
-): Validated<number | undefined> {
-  if (raw === undefined || raw === null || raw === '') return { ok: true, value: undefined };
-  if (typeof raw === 'boolean' || typeof raw === 'object') {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be an integer between ${min} and ${max}.` };
-  }
-  const str = typeof raw === 'string' ? raw.trim() : String(raw);
-  if (!/^-?\d+$/.test(str)) {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be an integer between ${min} and ${max}.` };
-  }
-  const n = Number(str);
-  if (!Number.isSafeInteger(n) || n < min || n > max) {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be an integer between ${min} and ${max}.` };
-  }
-  return { ok: true, value: n };
-}
-
-function parseOptionalDaysArg(raw: unknown, field: string, tool: string): Validated<number | undefined> {
-  if (raw === undefined || raw === null || raw === '') return { ok: true, value: undefined };
-  if (typeof raw === 'boolean' || typeof raw === 'object') {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be a non-negative number of days (0–3650).` };
-  }
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0 || n > 3650) {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be a non-negative number of days (0–3650).` };
-  }
-  return { ok: true, value: n };
-}
-
-function parseStrictIsoDatetime(
-  raw: unknown,
-  field: string,
-  tool: string,
-): Validated<{ iso: string; ms: number } | undefined> {
-  if (raw === undefined || raw === null || raw === '') return { ok: true, value: undefined };
-  if (typeof raw !== 'string') {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be a valid ISO 8601 date or datetime.` };
-  }
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: true, value: undefined };
-  const m = STRICT_ISO_DATE_PREFIX_RE.exec(trimmed);
-  if (!m) {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be a valid ISO 8601 date or datetime.` };
-  }
-  const year = Number(m[1]);
-  const month = Number(m[2]);
-  const day = Number(m[3]);
-  if (!isRealCalendarYmd(year, month, day)) {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be a real calendar date in ISO 8601 format.` };
-  }
-  const ms = Date.parse(trimmed);
-  if (!Number.isFinite(ms)) {
-    return { ok: false, error: `Tool ${tool} failed: ${field} must be a valid ISO 8601 date or datetime.` };
-  }
-  return { ok: true, value: { iso: trimmed, ms } };
-}
-
-function parseGitHubOwnerRepo(
-  args: Record<string, any>,
-  tool: string,
-): Validated<{ owner: string; repo: string }> {
-  const owner = typeof args.owner === 'string' ? args.owner.trim() : '';
-  const repo = typeof args.repo === 'string' ? args.repo.trim().replace(/\.git$/, '') : '';
-  if (!owner || !repo || !GITHUB_SLUG_RE.test(owner) || !GITHUB_SLUG_RE.test(repo) || owner === '.' || owner === '..' || repo === '.' || repo === '..') {
-    return { ok: false, error: `Tool ${tool} failed: owner and repo must be valid GitHub names.` };
-  }
-  return { ok: true, value: { owner, repo } };
-}
-
-function parseGitHubStateArg(raw: unknown, tool: string): Validated<string | undefined> {
-  if (raw === undefined || raw === null || raw === '') return { ok: true, value: undefined };
-  if (typeof raw !== 'string') {
-    return { ok: false, error: `Tool ${tool} failed: state must be one of open, closed, or all.` };
-  }
-  const normalized = raw.trim().toLowerCase();
-  if (normalized !== 'open' && normalized !== 'closed' && normalized !== 'all') {
-    return { ok: false, error: `Tool ${tool} failed: state must be one of open, closed, or all.` };
-  }
-  return { ok: true, value: normalized };
-}
-const plaidTxFilter = (args: Record<string, any>): plaid.PlaidTransactionsFilter | undefined => (
-  args.startDate !== undefined && args.startDate !== null
-  || args.endDate !== undefined && args.endDate !== null
-  || args.accountIds !== undefined && args.accountIds !== null
-  || args.query !== undefined && args.query !== null
-) ? { startDate: args.startDate, endDate: args.endDate, accountIds: args.accountIds, query: args.query } : undefined;
 /** github_get_file_contents answer ceiling — GitHub's contents API serves files up to 1 MB. */
 const GITHUB_FILE_READ_MAX_CHARS = 120_000;
 
@@ -190,7 +84,7 @@ async function googleReadPrecheck(userId: string, args: any): Promise<string | n
 // tests can import them without the env-dependent wrapper chain. Re-exported here
 // for existing consumers (agent.ts, tests).
 import { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES, HUMAN_TURN_GOOGLE_WRITES, googleWriteToolsDisabled, CONNECTOR_WRITE_TOOL_NAMES, HUMAN_TURN_CONNECTOR_WRITES, connectorWriteToolsDisabled, githubFileReadToolDisabled, githubFileNotFoundNote } from './integration-tool-schema';
-import { MICROSOFT_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, microsoftGraphToolsEnabled } from './integration-tool-schema';
+import { MICROSOFT_TOOL_NAMES, MICROSOFT_WRITE_TOOL_NAMES, HUMAN_TURN_MICROSOFT_WRITES, microsoftGraphToolsEnabled } from './integration-tool-schema';
 import { recordLoopMetric, LOOP_METRIC_KINDS } from '../platform/loop-metrics.service';
 export { INTEGRATION_TOOL_SCHEMA, INTEGRATION_TOOL_NAMES, isIntegrationTool, GOOGLE_WRITE_TOOL_NAMES };
 
@@ -210,15 +104,6 @@ export interface IntegrationToolContext {
    * read-only Microsoft tools, even when a userTurnAt rides along.
    */
   machineTriggered?: boolean;
-  /**
-   * eefc1c60 (cb8f86ba doctrine): whether THIS run's post-narrowing tool set
-   * can execute delete_document. The agent loop sets it off the same schema
-   * list ToolCache.setQuotaRemedy reads, so the gmail_get_attachment
-   * saveTo:'file' quota refusal names only a remedy the calling run can
-   * execute. Unset = the caller cannot know (machine runners, staged-card
-   * re-calls) → the historical message.
-   */
-  deleteDocumentExecutable?: boolean;
 }
 
 /** The JSON envelope every Google WRITE answers with — the verifier / receipt parsers read `ids`. */
@@ -265,12 +150,19 @@ function connectorWriteEnvelope(tool: string, ok: boolean, text: string, extra: 
   if (link) ids.link = link;
   return JSON.stringify({ ok, tool, ...extra, ids, message: text }, null, 1);
 }
-/** One loop_metrics row per stale-id-fallback resolution (telemetry never breaks the tool). */
+/**
+ * Kill switch (ticket 99145890, switch #541): GmailAttachment auto-ingest —
+ * the gmail_get_attachment hook that files an attachment into the project KB
+ * when autoIngestGmailAttachments is on. A new DB write + model-call path
+ * inside a Gmail READ tool must be instantly revertible from box env (the
+ * GMAIL_ATTACHMENT_VISION_DISABLED precedent, switch #513).
+ */
 function gmailAutoIngestDisabled(): boolean {
   const v = String(process.env.GMAIL_AUTO_INGEST_DISABLED ?? '').trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'on';
 }
 
+/** One loop_metrics row per stale-id-fallback resolution (telemetry never breaks the tool). */
 function recordStaleAttachmentMetric(messageId: string): void {
   try { recordLoopMetric({ kind: LOOP_METRIC_KINDS.GMAIL_STALE_ATTACHMENT_ID, meta: { messageId } }); } catch { /* telemetry never breaks the tool */ }
 }
@@ -311,7 +203,7 @@ async function gmailAttachmentSaveToText(
     const preview = safeAnswerPreview(raw.result);
     return `NOT SAVED: this gmail_get_attachment answer carries no original bytes — it is a text-like attachment (returned inline), an oversize notice, or a surfaced download failure. Re-call WITHOUT saveTo to read it inline; create_document can turn inline text into a file when a file is what is needed.${markers.length ? `\n${markers.join('\n')}` : ''}${preview ? `\nAnswer: ${preview}` : ''}`;
   }
-  const saved = await google.saveGmailAttachmentAsGeneratedFile(userId, raw.result, { chatId: ctx.sessionId ?? null, deleteDocumentExecutable: ctx.deleteDocumentExecutable });
+  const saved = await google.saveGmailAttachmentAsGeneratedFile(userId, raw.result, { chatId: ctx.sessionId ?? null });
   if (!saved.ok) return `NOT SAVED — ${saved.message}`;
   const f = saved.file;
   return [
@@ -374,16 +266,11 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       }
       if (name === 'discord_send_message' || name === 'discord_send_dm') {
         const isDm = name === 'discord_send_dm';
-        const targetField = isDm ? 'userId' : 'channelId';
-        const target = discord.parseDiscordSnowflake(isDm ? args?.userId : args?.channelId, targetField, name, true);
-        if (!target.ok) return note(false, target.error, { reason: 'invalid' });
-        const msg = discord.parseDiscordMessageText(args?.text, 'text', name);
-        if (!msg.ok) return note(false, msg.error, { reason: 'invalid' });
-        const r = isDm ? await discord.sendDm(target.value, msg.value) : await discord.sendMessage(target.value, msg.value);
+        const target = S(isDm ? args?.userId : args?.channelId).trim(); const text = S(args?.text);
+        if (!target || !text) return note(false, `${name} needs ${isDm ? 'userId' : 'channelId'} and text.`, { reason: 'invalid' });
+        const r = isDm ? await discord.sendDm(target, text) : await discord.sendMessage(target, text);
         if (r === null) return note(false, 'NOT SENT: the Discord integration is not configured for this instance (admin: DISCORD_BOT_TOKEN + discord-mcp container) or the Discord service did not answer.', { reason: 'not_connected' });
-        const isValidationErr = /^Tool\s+discord_\w+\s+failed:/i.test(r);
-        const isErr = isValidationErr || /^Error/i.test(r);
-        return note(!isErr, r, isErr ? { reason: /401|403|Missing Permissions/i.test(r) ? 'missing_permissions' : isValidationErr ? 'invalid' : 'call_failed' } : {});
+        return note(!/^Error/i.test(r), r, /^Error/i.test(r) ? { reason: /401|403|Missing Permissions/i.test(r) ? 'missing_permissions' : 'call_failed' } : {});
       }
       if (name === 'asana_create_task' || name === 'asana_update_task') {
         let r: string | null;
@@ -470,12 +357,10 @@ export async function executeIntegrationTool(userId: string, name: string, args:
   if (MICROSOFT_TOOL_NAMES.includes(name)) {
     if (!microsoftGraphToolsEnabled()) return JSON.stringify({ ok: false, tool: name, reason: 'not_configured', message: 'Microsoft 365 is not set up on this Digby instance (an admin registers an Entra ID app and sets MS_GRAPH_CLIENT_ID) — reconnecting will not help.' });
     const isWrite = MICROSOFT_WRITE_TOOL_NAMES.includes(name);
-    if (isWrite && (!ctx.userTurnAt || ctx.machineTriggered === true)) {
-      const what = name.startsWith('teams_') ? 'post or send a Teams message'
-        : name === 'outlook_send_mail' || name === 'outlook_reply' ? 'send email'
-          : name === 'onedrive_upload_file' ? 'upload to OneDrive'
-            : name === 'outlook_create_draft' ? 'save an Outlook draft' : 'change the Outlook calendar';
-      return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: `NOT DONE: a scheduled or automatic run may not ${what} on the user's behalf — machine runs get read-only Microsoft 365 tools. It needs a human-attended turn where the user asked for it — put the draft in your answer and say so.` }, null, 1);
+    if (isWrite && HUMAN_TURN_MICROSOFT_WRITES.has(name) && !ctx.userTurnAt) {
+      const what = name.startsWith('teams_') ? 'post or send a Teams message' : 'send email';
+      const instead = name.startsWith('teams_') ? 'put the draft text in your answer' : 'save it with outlook_create_draft instead';
+      return JSON.stringify({ ok: false, tool: name, reason: 'machine_run', message: `NOT SENT: a machine-triggered run may not ${what} on the user's behalf. It needs a human-attended turn where the user asked for it — ${instead} and say so.` }, null, 1);
     }
     try {
       const ms = await import('../microsoft/microsoft-graph');
@@ -606,11 +491,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
   };
   try {
     switch (name) {
-      case 'github_search_code': {
-        const q = typeof args.query === 'string' ? args.query.trim() : '';
-        if (!q) return 'Tool github_search_code failed: query must be a non-empty string.';
-        return (await github.searchCode(userId, q)) || notFound('GitHub');
-      }
+      case 'github_search_code': return (await github.searchCode(userId, S(args.query))) || notFound('GitHub');
       case 'github_get_file_contents': {
         // Read-only file / directory read (fs-code-knowledge 2026-10-22) — the
         // existence check github_search_code's description always pointed at.
@@ -629,59 +510,10 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           ? `${out.slice(0, GITHUB_FILE_READ_MAX_CHARS)}\n…[truncated ${out.length - GITHUB_FILE_READ_MAX_CHARS} chars — read a narrower path]`
           : out;
       }
-      case 'github_list_issues': {
-        const target = parseGitHubOwnerRepo(args, 'github_list_issues');
-        if (!target.ok) return target.error;
-        const st = parseGitHubStateArg(args.state, 'github_list_issues');
-        if (!st.ok) return st.error;
-        const perPage = parseStrictOptionalInt(args.perPage ?? args.per_page ?? args.limit, 'perPage', 1, 100, 'github_list_issues');
-        if (!perPage.ok) return perPage.error;
-        const page = parseStrictOptionalInt(args.page, 'page', 1, 1000, 'github_list_issues');
-        if (!page.ok) return page.error;
-        const out = page.value !== undefined
-          ? await github.listIssues(userId, target.value.owner, target.value.repo, st.value, perPage.value, page.value)
-          : await github.listIssues(userId, target.value.owner, target.value.repo, st.value, perPage.value);
-        return out || notFound('GitHub');
-      }
-      case 'github_get_issue': {
-        const target = parseGitHubOwnerRepo(args, 'github_get_issue');
-        if (!target.ok) return target.error;
-        const num = parseStrictOptionalInt(args.number, 'number', 1, 10_000_000, 'github_get_issue');
-        if (!num.ok || num.value === undefined) {
-          return 'Tool github_get_issue failed: number must be a positive integer.';
-        }
-        const includeComments = args.includeComments === true || args.include_comments === true;
-        const isPr = args.pullRequest === true || args.pull_request === true;
-        if (isPr) {
-          const out = includeComments
-            ? await github.getPullRequest(userId, target.value.owner, target.value.repo, num.value, true)
-            : await github.getPullRequest(userId, target.value.owner, target.value.repo, num.value);
-          return out || notFound('GitHub');
-        }
-        const out = includeComments
-          ? await github.getIssue(userId, target.value.owner, target.value.repo, num.value, true)
-          : await github.getIssue(userId, target.value.owner, target.value.repo, num.value);
-        return out || notFound('GitHub');
-      }
-      case 'github_list_prs': {
-        const target = parseGitHubOwnerRepo(args, 'github_list_prs');
-        if (!target.ok) return target.error;
-        const st = parseGitHubStateArg(args.state, 'github_list_prs');
-        if (!st.ok) return st.error;
-        const perPage = parseStrictOptionalInt(args.perPage ?? args.per_page ?? args.limit, 'perPage', 1, 100, 'github_list_prs');
-        if (!perPage.ok) return perPage.error;
-        const page = parseStrictOptionalInt(args.page, 'page', 1, 1000, 'github_list_prs');
-        if (!page.ok) return page.error;
-        const out = page.value !== undefined
-          ? await github.listPullRequests(userId, target.value.owner, target.value.repo, st.value, perPage.value, page.value)
-          : await github.listPullRequests(userId, target.value.owner, target.value.repo, st.value, perPage.value);
-        return out || notFound('GitHub');
-      }
+      case 'github_list_issues': return (await github.listIssues(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
+      case 'github_get_issue':   return (await github.getIssue(userId, S(args.owner), S(args.repo), Number(args.number))) || notFound('GitHub');
+      case 'github_list_prs':    return (await github.listPullRequests(userId, S(args.owner), S(args.repo), args.state ? S(args.state) : undefined, optionalCountArg(args.perPage))) || notFound('GitHub');
       case 'gmail_search': {
-        const lim = parseStrictOptionalInt(args.limit ?? args.maxResults ?? args.max_results, 'limit', 1, 500, 'gmail_search');
-        if (!lim.ok) return lim.error;
-        const off = parseStrictOptionalInt(args.offset, 'offset', 0, 100_000, 'gmail_search');
-        if (!off.ok) return off.error;
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
         // Pagination (ticket 77db3707): the old hard-coded `10` returned a page of a
@@ -695,22 +527,16 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return (await google.getGmailMessages(
           userId,
           S(args.query),
-          lim.value,
-          off.value,
+          optionalCountArg(args.limit),
+          optionalCountArg(args.offset),
           args.label ? S(args.label) : undefined,
         )) || 'No Gmail messages matched that query in any connected account.';
       }
       case 'drive_search': {
-        const maxRes = parseStrictOptionalInt(args.maxResults ?? args.max_results ?? args.limit, 'maxResults', 1, 100, 'drive_search');
-        if (!maxRes.ok) return maxRes.error;
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        return (await google.listDriveFiles(
-          userId,
-          S(args.query),
-          labelArg(args),
-          maxRes.value,
-        )) || 'No Google Drive files matched that query.';
+        return (await google.listDriveFiles(userId, S(args.query), labelArg(args)))
+          || 'No Google Drive files matched that query.';
       }
       case 'slack_search': {
         const q = parseSlackText(args.query, 'query', 'slack_search');
@@ -736,51 +562,26 @@ export async function executeIntegrationTool(userId: string, name: string, args:
       case 'gmail_get_message': {
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        const rawBatch = args.messageIds ?? args.message_ids
-          ?? (Array.isArray(args.messageId) ? args.messageId : Array.isArray(args.message_id) ? args.message_id : undefined);
-        const batchIds = Array.isArray(rawBatch)
-          ? rawBatch.map((x: unknown) => S(x).trim()).filter(Boolean)
-          : typeof rawBatch === 'string' && rawBatch.trim()
-            ? rawBatch.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)
-            : [];
-        if (batchIds.length > 0) {
-          return (await google.getGmailMessagesBatch(
-            userId,
-            batchIds,
-            labelArg(args),
-            optionalCountArg(args.maxCharsPerMessage ?? args.max_chars_per_message),
-          )) || 'No Gmail messages matching those IDs were found — message IDs are account-specific and come from gmail_search results.';
-        }
-        const singleId = S(args.messageId ?? args.message_id).trim();
-        if (!singleId) {
-          return 'Provide either messageId (one message) or messageIds (up to 25 IDs from gmail_search for a paced batch read).';
-        }
-        return (await google.getGmailMessage(userId, singleId, labelArg(args)))
+        return (await google.getGmailMessage(userId, S(args.messageId), labelArg(args)))
           || 'No Gmail message with that ID was found — message IDs are account-specific and come from gmail_search results.';
       }
       case 'gmail_get_message_html': {
-        const msgId = S(args.messageId ?? args.message_id).trim();
-        if (!msgId) return 'Tool gmail_get_message_html failed: messageId is required.';
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
         // 3cb07f6e: NO [header] wrapper — the answer is the raw HTML document
         // for pass-through (capture_page_pdf `html` → PDF fileId); a header
         // line would render into the PDF built from it.
-        return (await google.getGmailMessageHtml(userId, msgId, labelArg(args)))
+        return (await google.getGmailMessageHtml(userId, S(args.messageId), labelArg(args)))
           || 'No Gmail message with that ID was found — message IDs are account-specific and come from gmail_search results.';
       }
       case 'gmail_get_attachment': {
-        const msgId = S(args.messageId ?? args.message_id).trim();
-        if (!msgId) return 'Tool gmail_get_attachment failed: messageId is required.';
-        const attId = S(args.attachmentId ?? args.attachment_id).trim();
-        const filename = S(args.filename).trim();
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
         // 99145890 Gmail→KB: fetch the RAW envelope ONCE — the agent-facing
         // text is the same transform getGmailAttachment applies, and the raw
         // answer feeds the project auto-ingest hook (below) without a second
         // download.
-        const raw = await google.fetchGmailAttachmentRaw(userId, msgId, attId, filename, labelArg(args));
+        const raw = await google.fetchGmailAttachmentRaw(userId, S(args.messageId), S(args.attachmentId), S(args.filename), labelArg(args));
         // AUTO-INGEST RULE (ticket 99145890): when the run's project has
         // autoIngestGmailAttachments enabled, the attachment just fetched is
         // filed into that project's KB — fire-and-forget (never blocks or
@@ -793,11 +594,11 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // file — burning rate slots to learn that is waste). The 'chat'
         // sentinel (ungrouped chats) is guarded inside the callee. Fires in
         // BOTH render modes — saveTo reuses this same raw fetch.
-        if (raw.ok && raw.envelope && ctx.projectId && ctx.projectId !== 'chat' && filename && !gmailAutoIngestDisabled()) {
+        if (raw.ok && raw.envelope && ctx.projectId && ctx.projectId !== 'chat' && S(args.filename).trim() && !gmailAutoIngestDisabled()) {
           import('../gmail-knowledge.service')
             .then((m) => m.autoIngestGmailAttachmentIfEnabled({
               projectId: String(ctx.projectId), userId,
-              messageId: msgId, filename,
+              messageId: S(args.messageId), filename: S(args.filename).trim(),
               sessionId: ctx.sessionId || undefined,
               label: labelArg(args),
               raw,
@@ -807,12 +608,12 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // saveTo:'file' (ticket 9fa35328): materialize the ORIGINAL bytes as an
         // owner-scoped generated file and return its fileId — the inbound half
         // of the mailbox → fileId → bundle/attach → send loop the send-side
-        // attachments resolver (0b5808cf, the main-line change) consumes. No base64
+        // attachments resolver (0b5808cf, earlier change) consumes. No base64
         // transits the model context.
         if (isGmailAttachmentSaveCall('gmail_get_attachment', args)) {
-          const savedText = await gmailAttachmentSaveToText(userId, raw, msgId, ctx);
+          const savedText = await gmailAttachmentSaveToText(userId, raw, S(args.messageId), ctx);
           if (savedText.includes('stale-id-fallback')) {
-            recordStaleAttachmentMetric(msgId);
+            recordStaleAttachmentMetric(S(args.messageId));
           }
           return savedText;
         }
@@ -823,20 +624,17 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         // resolution measures the rotation-hit rate live (kill switch:
         // GMAIL_STALE_ATTACHMENT_ID_FALLBACK_DISABLED=1 disables the fallback itself).
         if (out && out.includes('stale-id-fallback')) {
-          recordStaleAttachmentMetric(msgId);
+          recordStaleAttachmentMetric(S(args.messageId));
         }
         return out || 'No matching Gmail attachment — verify the messageId/attachmentId from gmail_search or gmail_get_message.';
       }
       case 'gmail_list_drafts': {
-        const maxRes = parseStrictOptionalInt(args.maxResults ?? args.max_results ?? args.limit, 'maxResults', 1, 100, 'gmail_list_drafts');
-        if (!maxRes.ok) return maxRes.error;
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        const draftIdRaw = args.draftId ?? args.draft_id;
         return (await google.listGmailDrafts(
           userId,
-          maxRes.value ?? 20,
-          draftIdRaw ? S(draftIdRaw).trim() : undefined,
+          optionalCountArg(args.maxResults) ?? 20,
+          args.draftId ? S(args.draftId) : undefined,
           labelArg(args),
         )) || 'No Gmail drafts found.';
       }
@@ -859,81 +657,41 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return (await google.getGmailSettings(userId, sec, labelArg(args))) || 'No Gmail settings available.';
       }
       case 'calendar_list_events': {
-        const daysBackV = parseOptionalDaysArg(args.daysBack ?? args.days_back, 'daysBack', 'calendar_list_events');
-        if (!daysBackV.ok) return daysBackV.error;
-        const daysAheadV = parseOptionalDaysArg(args.daysAhead ?? args.days_ahead, 'daysAhead', 'calendar_list_events');
-        if (!daysAheadV.ok) return daysAheadV.error;
-        const timeMinV = parseStrictIsoDatetime(args.timeMin ?? args.time_min, 'timeMin', 'calendar_list_events');
-        if (!timeMinV.ok) return timeMinV.error;
-        const timeMaxV = parseStrictIsoDatetime(args.timeMax ?? args.time_max, 'timeMax', 'calendar_list_events');
-        if (!timeMaxV.ok) return timeMaxV.error;
-        const maxResV = parseStrictOptionalInt(args.maxResults ?? args.max_results ?? args.limit, 'maxResults', 1, 250, 'calendar_list_events');
-        if (!maxResV.ok) return maxResV.error;
-        const nowMs = Date.now();
-        const minMs = timeMinV.value?.ms ?? (daysBackV.value && daysBackV.value > 0 ? nowMs - daysBackV.value * 86_400_000 : undefined);
-        const maxMs = timeMaxV.value?.ms ?? (daysAheadV.value && daysAheadV.value > 0 ? nowMs + daysAheadV.value * 86_400_000 : undefined);
-        if (minMs !== undefined && maxMs !== undefined && minMs > maxMs) {
-          return 'Tool calendar_list_events failed: timeMin must be earlier than or equal to timeMax.';
-        }
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        const timeMin = timeMinV.value?.iso ?? (minMs !== undefined ? new Date(minMs).toISOString() : undefined);
-        const timeMax = timeMaxV.value?.iso ?? (maxMs !== undefined ? new Date(maxMs).toISOString() : undefined);
-        const label = labelArg(args);
-        const res = label
-          ? await google.getCalendarEvents(userId, timeMin, timeMax, maxResV.value, undefined, label)
-          : await google.getCalendarEvents(userId, timeMin, timeMax, maxResV.value);
-        return res || 'No calendar events found in that window.';
+        return (await google.getCalendarEvents(userId, undefined,
+          args.daysAhead ? new Date(Date.now() + Number(args.daysAhead) * 86400000).toISOString() : undefined,
+          args.maxResults ? Number(args.maxResults) : undefined))
+          || 'No calendar events found in that window.';
       }
       case 'calendar_free_busy': {
-        const rawMin = args.timeMin ?? args.time_min;
-        const rawMax = args.timeMax ?? args.time_max;
-        if (rawMin === undefined || rawMin === null || String(rawMin).trim() === '' || rawMax === undefined || rawMax === null || String(rawMax).trim() === '') {
-          return 'Tool calendar_free_busy failed: needs timeMin and timeMax (ISO 8601 datetimes).';
-        }
-        const minV = parseStrictIsoDatetime(rawMin, 'timeMin', 'calendar_free_busy');
-        if (!minV.ok || !minV.value) return minV.ok ? 'Tool calendar_free_busy failed: needs timeMin and timeMax (ISO 8601 datetimes).' : minV.error;
-        const maxV = parseStrictIsoDatetime(rawMax, 'timeMax', 'calendar_free_busy');
-        if (!maxV.ok || !maxV.value) return maxV.ok ? 'Tool calendar_free_busy failed: needs timeMin and timeMax (ISO 8601 datetimes).' : maxV.error;
-        if (minV.value.ms >= maxV.value.ms) {
-          return 'Tool calendar_free_busy failed: timeMin must be strictly earlier than timeMax.';
-        }
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        const rawIds = args.calendarIds ?? args.calendar_ids;
-        const calendarIds = Array.isArray(rawIds)
-          ? rawIds.map(S).map((s: string) => s.trim()).filter(Boolean)
+        const timeMin = S(args.timeMin).trim();
+        const timeMax = S(args.timeMax).trim();
+        if (!timeMin || !timeMax) return 'calendar_free_busy needs timeMin and timeMax (ISO 8601 datetimes).';
+        const calendarIds = Array.isArray(args.calendarIds)
+          ? args.calendarIds.map(S).map((s: string) => s.trim()).filter(Boolean)
           : undefined;
-        const tzRaw = args.timeZone ?? args.time_zone;
         return (await google.getCalendarFreeBusy(
           userId,
-          minV.value.iso,
-          maxV.value.iso,
+          timeMin,
+          timeMax,
           calendarIds && calendarIds.length > 0 ? calendarIds : undefined,
-          tzRaw ? S(tzRaw).trim() : undefined,
+          args.timeZone ? S(args.timeZone).trim() : undefined,
           labelArg(args),
         )) || 'No calendar free/busy data found for that window.';
       }
       case 'drive_get_doc': {
-        const docId = S(args.documentId ?? args.document_id ?? args.fileId ?? args.file_id ?? args.url).trim();
-        if (!docId) return 'Tool drive_get_doc failed: documentId is required.';
-        const offsetV = parseStrictOptionalInt(args.offset, 'offset', 0, 10_000_000, 'drive_get_doc');
-        if (!offsetV.ok) return offsetV.error;
-        const maxCharsV = parseStrictOptionalInt(args.maxChars ?? args.max_chars, 'maxChars', 1, 100_000, 'drive_get_doc');
-        if (!maxCharsV.ok) return maxCharsV.error;
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        const res = offsetV.value !== undefined || maxCharsV.value !== undefined
-          ? await google.getDocContent(userId, docId, labelArg(args), { offset: offsetV.value, maxChars: maxCharsV.value })
-          : await google.getDocContent(userId, docId, labelArg(args));
-        return res || 'Could not read that Google Doc from any connected account — check the documentId (from drive_search).';
+        return (await google.getDocContent(userId, S(args.documentId), labelArg(args)))
+          || 'Could not read that Google Doc from any connected account — check the documentId (from drive_search).';
       }
       case 'sheets_get_data': {
-        const sheetId = S(args.spreadsheetId ?? args.spreadsheet_id ?? args.fileId ?? args.file_id ?? args.url).trim();
-        if (!sheetId) return 'Tool sheets_get_data failed: spreadsheetId is required.';
         const pre = await googleReadPrecheck(userId, args);
         if (pre) return pre;
-        return (await google.getSheetData(userId, sheetId, args.range ? S(args.range) : undefined, labelArg(args)))
+        return (await google.getSheetData(userId, S(args.spreadsheetId), args.range ? S(args.range) : undefined, labelArg(args)))
           || 'Could not read that Google Sheet from any connected account — check the spreadsheetId (and A1 range, if given).';
       }
       case 'slack_list_channels': {
@@ -971,35 +729,11 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           : await slack.getChannelHistory(userId, ch.value, lim.value);
         return res || notFound('Slack');
       }
-      case 'discord_list_guilds': {
-        const lim = discord.parseDiscordPositiveInt(args.limit, 'limit', 1, 200, 'discord_list_guilds');
-        if (!lim.ok) return lim.error;
-        return (await discord.listGuilds(lim.value)) || notFound('Discord');
-      }
-      case 'discord_list_channels': {
-        const g = discord.parseDiscordSnowflake(args.guildId, 'guildId', 'discord_list_channels', true);
-        if (!g.ok) return g.error;
-        return (await discord.listChannels(g.value)) || notFound('Discord');
-      }
-      case 'discord_channel_history': {
-        const ch = discord.parseDiscordSnowflake(args.channelId, 'channelId', 'discord_channel_history', true);
-        if (!ch.ok) return ch.error;
-        const lim = discord.parseDiscordPositiveInt(args.limit, 'limit', 1, 100, 'discord_channel_history');
-        if (!lim.ok) return lim.error;
-        const b = discord.parseDiscordSnowflake(args.before, 'before', 'discord_channel_history', false);
-        if (!b.ok) return b.error;
-        return (await discord.getChannelHistory(ch.value, lim.value, b.value)) || notFound('Discord');
-      }
+      case 'discord_list_guilds':  return (await discord.listGuilds(args.limit ? Number(args.limit) : undefined)) || notFound('Discord');
+      case 'discord_list_channels': return (await discord.listChannels(S(args.guildId))) || notFound('Discord');
+      case 'discord_channel_history': return (await discord.getChannelHistory(S(args.channelId), args.limit ? Number(args.limit) : undefined, args.before ? S(args.before) : undefined)) || notFound('Discord');
       case 'discord_list_dms':     return (await discord.listDms()) || notFound('Discord');
-      case 'discord_scrape_channel': {
-        const ch = discord.parseDiscordSnowflake(args.channelId, 'channelId', 'discord_scrape_channel', true);
-        if (!ch.ok) return ch.error;
-        const max = discord.parseDiscordPositiveInt(args.maxMessages, 'maxMessages', 1, 2000, 'discord_scrape_channel');
-        if (!max.ok) return max.error;
-        const b = discord.parseDiscordSnowflake(args.before, 'before', 'discord_scrape_channel', false);
-        if (!b.ok) return b.error;
-        return (await discord.scrapeChannel(ch.value, max.value, b.value)) || notFound('Discord');
-      }
+      case 'discord_scrape_channel': return (await discord.scrapeChannel(S(args.channelId), args.maxMessages ? Number(args.maxMessages) : undefined, args.before ? S(args.before) : undefined)) || notFound('Discord');
       case 'asana_list_tasks': {
         const taskId = parseAsanaExecutorId(args.taskId, 'taskId', 'asana_list_tasks', false);
         if (!taskId.ok) return taskId.error;
@@ -1045,96 +779,34 @@ export async function executeIntegrationTool(userId: string, name: string, args:
         return (await x.getTrends(woeid.value, userId)) || (await xReadFailed());
       }
       case 'xero_get_organisation': return (await xero.getOrganisation(userId, args.label ? S(args.label) : undefined)) || notFound('Xero');
-      case 'xero_get_contacts': {
-        const limit = optionalCountArg(args.limit);
-        const page = optionalCountArg(args.page);
-        const searchArg = args.search !== undefined && args.search !== null ? args.search : undefined;
-        const out = page !== undefined
-          ? await xero.getContacts(userId, searchArg, limit, args.label ? S(args.label) : undefined, { page })
-          : await xero.getContacts(userId, searchArg, limit, args.label ? S(args.label) : undefined);
-        return out || notFound('Xero');
-      }
-      case 'xero_get_invoices': {
-        const limit = optionalCountArg(args.limit);
-        const page = optionalCountArg(args.page);
-        const statusArg = args.status !== undefined && args.status !== null ? args.status : undefined;
-        const hasExtra = (
-          (args.type !== undefined && args.type !== null)
-          || (args.contact !== undefined && args.contact !== null)
-          || (args.dateFrom !== undefined && args.dateFrom !== null)
-          || (args.dateTo !== undefined && args.dateTo !== null)
-          || page !== undefined
-        );
-        const out = hasExtra
-          ? await xero.getInvoices(
-              userId,
-              statusArg,
-              limit,
-              args.label ? S(args.label) : undefined,
-              {
-                type: args.type,
-                contact: args.contact,
-                dateFrom: args.dateFrom,
-                dateTo: args.dateTo,
-                page,
-              },
-            )
-          : await xero.getInvoices(
-              userId,
-              statusArg,
-              limit,
-              args.label ? S(args.label) : undefined,
-            );
-        return out || notFound('Xero');
-      }
+      case 'xero_get_contacts':    return (await xero.getContacts(userId, args.search ? S(args.search) : undefined, undefined, args.label ? S(args.label) : undefined)) || notFound('Xero');
+      case 'xero_get_invoices':    return (await xero.getInvoices(userId, args.status ? S(args.status) : undefined, undefined, args.label ? S(args.label) : undefined)) || notFound('Xero');
       case 'plaid_get_accounts':   return (await plaid.getAccounts(userId)) || notFound('Plaid');
       case 'plaid_get_balances':   return (await plaid.getBalances(userId)) || notFound('Plaid');
-      case 'plaid_get_transactions': { const f = plaidTxFilter(args); return (f ? await plaid.getTransactions(userId, args.days != null ? Number(args.days) : undefined, args.limit != null ? Number(args.limit) : undefined, args.offset != null ? Number(args.offset) : undefined, f) : await plaid.getTransactions(userId, args.days != null ? Number(args.days) : undefined, args.limit != null ? Number(args.limit) : undefined, args.offset != null ? Number(args.offset) : undefined)) || notFound('Plaid'); }
+      case 'plaid_get_transactions': return (await plaid.getTransactions(userId, args.days != null ? Number(args.days) : undefined, args.limit != null ? Number(args.limit) : undefined, args.offset != null ? Number(args.offset) : undefined)) || notFound('Plaid');
       case 'imessage_list_chats':
       case 'imessage_get_messages': {
-        if (args.limit !== undefined && args.limit !== null) {
-          if (typeof args.limit !== 'number' || !Number.isFinite(args.limit) || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > 200) {
-            return `Tool ${name} failed: limit must be an integer between 1 and 200.`;
-          }
-        }
-        if (name === 'imessage_get_messages' && (typeof args.chat !== 'string' || !args.chat.trim())) {
-          return 'Tool imessage_get_messages failed: chat must be a non-empty chat identifier or handle.';
-        }
-        if (args.device !== undefined && args.device !== null && (typeof args.device !== 'string' || !args.device.trim())) {
-          return `Tool ${name} failed: device must be a non-empty string.`;
-        }
-        const safeDevice = typeof args.device === 'string' ? args.device.trim() : undefined;
         try {
           // Multi-Mac (2026-09-24): args.device targets a specific Mac by
           // label/name/id; without a target the default Mac serves (single-Mac
           // users see zero change). The result header names the device that ran.
-          const selection = await selectAgent(userId, safeDevice);
+          const selection = await selectAgent(userId, args.device ? String(args.device) : undefined);
           if (!selection.agent) {
             return `iMessage isn't available — ${selection.error || 'no paired Mac is online.'}`;
           }
-          const device = sanitizeSingleLineLabel(agentDisplayName(selection.agent)) || 'Mac';
+          const device = agentDisplayName(selection.agent);
           const result = name === 'imessage_list_chats'
             ? await agentBroker.dispatch(selection.agent.id, 'list_chats', { limit: args.limit ? Number(args.limit) : undefined }, IMESSAGE_READ_DISPATCH_TIMEOUT_MS)
             : await agentBroker.dispatch(selection.agent.id, 'get_messages', { chat: S(args.chat), limit: args.limit ? Number(args.limit) : undefined }, IMESSAGE_READ_DISPATCH_TIMEOUT_MS);
           // `?? null` — JSON.stringify(undefined) returns the VALUE undefined (not a
           // string), which would crash the tool-result path upstream (adversarial M1).
-          const rawBody = typeof result === 'string' ? result : JSON.stringify(result ?? null);
-          const body = sanitizeExtractedDocumentText(rawBody);
+          const body = typeof result === 'string' ? result : JSON.stringify(result ?? null);
           return `[device: ${device}] ${body}`;
         } catch (e: any) {
           return `iMessage request failed: ${e.message}`;
         }
       }
       case 'mac_calendar_list_events': {
-        if (args.daysAhead !== undefined && args.daysAhead !== null) {
-          if (typeof args.daysAhead !== 'number' || !Number.isFinite(args.daysAhead) || !Number.isInteger(args.daysAhead) || args.daysAhead < 1 || args.daysAhead > 365) {
-            return 'Tool mac_calendar_list_events failed: daysAhead must be an integer between 1 and 365.';
-          }
-        }
-        if (args.device !== undefined && args.device !== null && (typeof args.device !== 'string' || !args.device.trim())) {
-          return 'Tool mac_calendar_list_events failed: device must be a non-empty string.';
-        }
-        const safeDevice = typeof args.device === 'string' ? args.device.trim() : null;
         try {
           // Mac-agent calendar read (ticket 1ea9a120). LLM-facing name is
           // distinct from the Google 'calendar_list_events' connector, but the
@@ -1151,7 +823,7 @@ export async function executeIntegrationTool(userId: string, name: string, args:
           // discarded) and which sent the owner hunting for dialogs that never
           // appeared.
           const read = await readAppleCalendar(userId, {
-            device: safeDevice,
+            device: args.device ? String(args.device) : null,
             days: args.daysAhead != null ? Number(args.daysAhead) : 7,
           });
           const tag = appleCalendarDeviceTag(read);
