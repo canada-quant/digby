@@ -41,6 +41,7 @@ import { AppError } from '../../../middleware/error-handler';
 import { isExternalThirdPartyVendorUrl, sovereignStrictMode } from '../platform/sovereign-strict';
 import { encryptValue, decryptValue } from '../coding/credentials.service';
 import { resolveMaxTools, isProviderClass, type ProviderClass as VendorProviderClass } from '../coding/provider-limits';
+import { providerAuthHeaders, redactProviderKeys } from '../coding/provider-key-pool';
 // Two DIFFERENT classes share the word (wave/final merge 2026-09-27): the VENDOR
 // class (provider-limits — drives the tool cap: openai / moonshot / deepseek / …)
 // and the GOVERNANCE class (provider-class — 'frontier' | 'open', audit E3 seat
@@ -774,7 +775,7 @@ function safeTestError(err: any, apiKey: string | null): string {
     : err?.code === 'ECONNABORTED' || /timeout/i.test(String(err?.message || ''))
       ? `Timed out after ${TEST_TIMEOUT_MS / 1000}s`
       : `Unreachable (${err?.code || err?.message || 'connection failed'})`;
-  if (apiKey) msg = msg.split(apiKey).join('•••');
+  if (apiKey) msg = redactProviderKeys(msg, apiKey);
   return msg;
 }
 
@@ -796,7 +797,7 @@ async function fetchRemoteModelIds(baseUrl: string, apiKey: string | null): Prom
  * GPT-5+ models reject `max_tokens`. Throws on failure — callers wrap with safeTestError.
  */
 async function probeCompletionAuth(baseUrl: string, apiKey: string, model: string): Promise<void> {
-  const headers = { Authorization: `Bearer ${apiKey}` };
+  const headers = providerAuthHeaders(apiKey, baseUrl);
   try {
     await axios.post(`${baseUrl}/chat/completions`, {
       model,

@@ -14,6 +14,7 @@
 import axios from 'axios';
 import { providerKeyMissing, resolveSeat } from '../seat-call';
 import { stripLeadingThink } from '../coding/helper-completion';
+import { providerAuthHeaders } from '../coding/provider-key-pool';
 import logger from '../../../utils/logger';
 import { utilityChat } from '../../../utils/utility-llm';
 import { createThinkRouter } from '../coding/think-router';
@@ -186,7 +187,7 @@ export async function streamKidResponse(
     provider.url,
     payload,
     {
-      headers: { ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}), 'Content-Type': 'application/json' },
+      headers: providerAuthHeaders(provider.apiKey, provider.url, { 'Content-Type': 'application/json' }),
       responseType: 'stream',
       timeout: 60000,
     },

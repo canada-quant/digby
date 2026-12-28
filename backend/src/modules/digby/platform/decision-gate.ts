@@ -138,6 +138,7 @@
 
 import axios from 'axios';
 import { createHash, randomUUID } from 'crypto';
+import { providerAuthHeaders } from '../coding/provider-key-pool';
 import logger from '../../../utils/logger';
 import { LOOP_METRIC_KINDS, recordLoopMetric } from './loop-metrics.service';
 // Spend rows (2026-09-28, owner: "add jev to api costs"): every answered call mints run_tokens_* + ONE run_spend
@@ -1803,7 +1804,7 @@ async function callSystemOne(
   const body = chat
     ? { model: b.model, messages: [{ role: 'user', content: sent.state }], questions: wireQuestions }
     : { model: b.model, state: sent.state, questions: wireQuestions };
-  const headers = { ...(b.apiKey ? { Authorization: `Bearer ${b.apiKey}` } : {}), 'Content-Type': 'application/json' };
+  const headers = providerAuthHeaders(b.apiKey, url, { 'Content-Type': 'application/json' });
   let attempt = 0;
   for (;;) {
     const issuedAt = Date.now();
@@ -1984,7 +1985,7 @@ async function readoutOne(
     top_logprobs: READOUT_TOP_LOGPROBS,
     stream: false,
   };
-  const headers = { ...(b.apiKey ? { Authorization: `Bearer ${b.apiKey}` } : {}), 'Content-Type': 'application/json' };
+  const headers = providerAuthHeaders(b.apiKey, b.url, { 'Content-Type': 'application/json' });
   const latchKey = `${b.url}::${b.model}`;
   const post = async (payload: Record<string, any>) => {
     const issuedAt = Date.now();

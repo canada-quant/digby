@@ -23,7 +23,7 @@
 
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'jwt-secret-for-agt4-tests-only';
 
-interface LoginRow { id: string; userId: string; origin: string; username: string; secretEnc: string; createdAt: Date; lastUsedAt: Date | null }
+interface LoginRow { id: string; userId: string; origin: string; username: string; secretEnc: string; allowUnattended?: boolean; createdAt: Date; lastUsedAt: Date | null }
 let mockLogins: LoginRow[] = [];
 const mockConfirmRows: any[] = [];
 const mockChats: Array<{ id: string; userId: string; ghostMode: boolean }> = [];
@@ -41,6 +41,11 @@ function mockJsonMatch(row: any, where: any): boolean {
 const mockPrisma: any = {
   savedLogin: {
     findMany: jest.fn(async ({ where }: any) => mockLogins.filter((r) => r.userId === where.userId).map(pickPublic)),
+    updateMany: jest.fn(async ({ where, data }: any) => {
+      const m = mockLogins.filter((r) => r.id === where.id && r.userId === where.userId);
+      m.forEach((r) => Object.assign(r, data));
+      return { count: m.length };
+    }),
     deleteMany: jest.fn(async ({ where }: any) => {
       const before = mockLogins.length;
       mockLogins = mockLogins.filter((r) => !(r.id === where.id && r.userId === where.userId));
@@ -74,9 +79,14 @@ jest.mock('../../../middleware/auth', () => ({
 }));
 jest.mock('../push/web-push-notify', () => ({ __esModule: true, notifyWebPushLazy: jest.fn() }));
 const mockSessionAction = jest.fn();
+const mockSessionAvailable = jest.fn().mockResolvedValue(true);
+const mockBrowserEnabled = jest.fn().mockReturnValue(true);
 jest.mock('./session-browser-client', () => ({
   __esModule: true,
+  BROWSER_SERVICE_ENABLED: () => mockBrowserEnabled(),
+  sessionBrowserAvailable: (...a: any[]) => mockSessionAvailable(...a),
   sessionBrowserAction: (...a: any[]) => mockSessionAction(...a),
+  sessionBrowserStreamConfig: () => ({ url: 'http://browser-service:3100/v1/stream?sessionId=test', token: 'tok' }),
 }));
 
 import express, { Express, NextFunction, Request, Response } from 'express';
@@ -90,6 +100,7 @@ import { decryptValue } from '../coding/credentials.service';
 import {
   __setControlStoreForTests, getTakeover, memoryControlStore, mintCredentialRequest, putBrowserRun, putTakeover, takeRunControl,
 } from './run-control';
+import { __stopAllSessionPumpsForTests } from './session-relay';
 import { TEST_EMAIL, TEST_PASSWORD } from './agt4.testkit';
 
 const ALICE = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -112,7 +123,7 @@ function buildApp(): Express {
     if (id) req.user = { id, userId: id, email: `${id}@x.test`, role: 'USER', isChild: req.header('x-test-child') === '1' };
     next();
   });
-  app.use('/api/digby', router);
+  app.use('/api/crossmodel', router);
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof AppError) return res.status(err.statusCode).json({ error: err.message });
     if (err instanceof ZodError) return res.status(400).json({ error: 'Validation error' });
@@ -124,7 +135,7 @@ function buildApp(): Express {
 beforeAll(async () => {
   server = buildApp().listen(0, '127.0.0.1');
   await new Promise<void>((r) => server.once('listening', () => r()));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/digby`;
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/crossmodel`;
 });
 afterAll(async () => {
   __setControlStoreForTests(null);
@@ -307,7 +318,7 @@ describe('takeover — owner only, active only', () => {
     await putTakeover({ ...t!, state: 'active', activatedAt: Date.now() }); // the run paused
     const r = await call('POST', `/browser-agent/runs/${RUN_A}/takeover/input`, { body: input });
     expect(r.status).toBe(200);
-    expect(r.body.data.frame).toMatchObject({ screenshotBase64: 'FRAME', mime: 'image/png' });
+    expect(r.body.data.frame).toMatchObject({ screenshotBase64: 'FRAME', mime: 'image/jpeg' });
     expect(mockSessionAction).toHaveBeenCalledWith('chat:chat-a', { name: 'input', input }, 15_000);
     expect((await call('GET', `/browser-agent/runs/${RUN_A}/takeover`)).body.data.state).toBe('active');
     expect((await call('POST', `/browser-agent/runs/${RUN_A}/takeover/hand-back`)).body.data.state).toBe('handed_back');
@@ -343,6 +354,84 @@ describe('takeover — owner only, active only', () => {
   });
 });
 
+describe('standalone cloud browser session routes', () => {
+  beforeEach(() => {
+    mockBrowserEnabled.mockReturnValue(true);
+    mockSessionAvailable.mockResolvedValue(true);
+  });
+  afterEach(() => {
+    __stopAllSessionPumpsForTests();
+  });
+
+  it('GET /session/status reports availability and open tabs for the caller profile', async () => {
+    mockSessionAction.mockResolvedValueOnce({
+      ok: true, action: 'tabs', url: 'https://oplaytcg.com/login',
+      tabs: [{ index: 0, url: 'https://oplaytcg.com/login', title: 'Login', active: true }],
+    });
+    const r = await call('GET', '/browser-agent/session/status');
+    expect(r.status).toBe(200);
+    expect(r.body.data).toMatchObject({
+      enabled: true, available: true, profileScope: 'user', url: 'https://oplaytcg.com/login',
+    });
+    expect(mockSessionAction).toHaveBeenCalledWith(`user:${ALICE}`, { name: 'tabs' }, 10_000);
+  });
+
+  it('POST /session/open normalizes bare domains, navigates and returns a JPEG frame + BrightData proxy flags', async () => {
+    mockSessionAction
+      .mockResolvedValueOnce({ ok: true, action: 'tabs', tabs: [] })
+      .mockResolvedValueOnce({
+        ok: true,
+        action: 'navigate',
+        url: 'https://oplaytcg.com/',
+        proxyUsed: true,
+        proxyEscalated: true,
+        proxyReason: 'cloudflare-security-verification',
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        action: 'screenshot',
+        url: 'https://oplaytcg.com/',
+        screenshotBase64: 'JPEG_DATA',
+        mime: 'image/jpeg',
+        tabs: [],
+        proxyUsed: true,
+      });
+    const r = await call('POST', '/browser-agent/session/open', { body: { url: 'oplaytcg.com' } });
+    expect(r.status).toBe(200);
+    expect(r.body.data.frame).toMatchObject({ screenshotBase64: 'JPEG_DATA', mime: 'image/jpeg', proxyUsed: true });
+    expect(r.body.data.proxyUsed).toBe(true);
+    expect(r.body.data.proxyEscalated).toBe(true);
+    expect(r.body.data.proxyReason).toBe('cloudflare-security-verification');
+    expect(mockSessionAction).toHaveBeenCalledWith(`user:${ALICE}`, { name: 'navigate', url: 'https://oplaytcg.com/' }, 60_000);
+  });
+
+  it('POST /session/navigate supports goto, back, forward, reload and tab switching', async () => {
+    mockSessionAction
+      .mockResolvedValueOnce({ ok: true, action: 'back', url: 'https://oplaytcg.com/', tabs: [] })
+      .mockResolvedValueOnce({ ok: true, action: 'screenshot', url: 'https://oplaytcg.com/', screenshotBase64: 'F2', mime: 'image/jpeg', tabs: [] });
+    const r = await call('POST', '/browser-agent/session/navigate', { body: { action: 'back' } });
+    expect(r.status).toBe(200);
+    expect(r.body.data.url).toBe('https://oplaytcg.com/');
+    expect((await call('POST', '/browser-agent/session/navigate', { body: { action: 'goto', url: 'javascript:alert(1)' } })).status).toBe(400);
+  });
+
+  it('POST /session/reset wipes the caller profile', async () => {
+    mockSessionAction.mockResolvedValueOnce({ ok: true, action: 'reset_profile', tabs: [] });
+    const r = await call('POST', '/browser-agent/session/reset');
+    expect(r.status).toBe(200);
+    expect(r.body.data).toEqual({ reset: true });
+    expect(mockSessionAction).toHaveBeenCalledWith(`user:${ALICE}`, { name: 'reset_profile' }, 15_000);
+  });
+
+  it('returns 503 when BROWSER_SERVICE_ENABLED is off', async () => {
+    mockBrowserEnabled.mockReturnValue(false);
+    const st = await call('GET', '/browser-agent/session/status');
+    expect(st.status).toBe(200);
+    expect(st.body.data.enabled).toBe(false);
+    expect((await call('POST', '/browser-agent/session/open', { body: {} })).status).toBe(503);
+  });
+});
+
 describe('child accounts', () => {
   it('are refused on every route', async () => {
     for (const [m, p] of [
@@ -351,6 +440,11 @@ describe('child accounts', () => {
       ['POST', `/browser-agent/runs/${RUN_A}/credentials`],
       ['POST', `/browser-agent/runs/${RUN_A}/takeover`],
       ['POST', `/browser-agent/runs/${RUN_A}/takeover/input`],
+      ['POST', `/browser-agent/runs/${RUN_A}/takeover/navigate`],
+      ['GET', '/browser-agent/session/status'],
+      ['POST', '/browser-agent/session/open'],
+      ['POST', '/browser-agent/session/input'],
+      ['POST', '/browser-agent/session/reset'],
     ] as const) {
       expect((await call(m, p, { child: true, body: m === 'GET' ? undefined : {} })).status).toBe(403);
     }

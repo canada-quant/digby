@@ -404,10 +404,15 @@ function anyIdsValueMatches(ref: string, ids: Record<string, unknown>): boolean 
  */
 export function refNamesPrFile(ref: string, files: readonly string[]): boolean {
   const norm = (p: string) => p.trim().toLowerCase().replace(/^[./]+/, '').replace(/\/+/g, '/');
+  const strippedMount = ref.trim().replace(/^(?:\.\/|\/)?\.repos\/[^/]+\//i, '');
   const r = norm(ref);
+  const rMount = norm(strippedMount);
   if (!r) return false;
-  if (files.some((f) => norm(f) === r)) return true;
-  const base = r.split('/').pop()!;
+  if (files.some((f) => {
+    const nf = norm(f);
+    return nf === r || (rMount !== r && nf === rMount);
+  })) return true;
+  const base = (rMount || r).split('/').pop()!;
   const hits = files.filter((f) => (norm(f).split('/').pop() ?? '') === base);
   return hits.length === 1;
 }
@@ -417,7 +422,11 @@ export function refNamesPrFile(ref: string, files: readonly string[]): boolean {
 /** The receipt tools each claim type may be proven by (see header table). */
 const CLAIM_TYPE_TOOLS: Record<ClaimsBlockType, ReadonlySet<string>> = {
   push: new Set(['git_push']),
-  pr: new Set(['open_pull_request']),
+  // Shell-initiated `gh pr create` / `gh pr merge` commands mint run_command
+  // receipts with explicit ids.prAction ('open' | 'merge') via extractShellPrReceipt;
+  // claimMatchesReceipt enforces ids.prAction strictly before any id match so a
+  // plain run_command receipt can never vouch a pr or merge claim.
+  pr: new Set(['open_pull_request', 'run_command']),
   deploy: new Set(['git_push', 'run_command']),
   // 601f05f8: fleet-board goal/todo mutations are 'ticket' updates in lane
   // parlance — a claims-block ticket_update ref naming a goal/todo id is
@@ -456,7 +465,7 @@ const CLAIM_TYPE_TOOLS: Record<ClaimsBlockType, ReadonlySet<string>> = {
   // read (run_command). See claimMatchesReceipt.
   probe: new Set(['run_command']),
   benchmark: new Set(['run_command']),
-  merge: new Set(['merge_pull_request']),
+  merge: new Set(['merge_pull_request', 'run_command']),
   // Ticket 6d7b379f (2026-10-12) — the finish_run vocabulary. Receipt rules
   // mirror finish-run.ts TYPE_RECEIPT_TOOLS where the receipt channel exists:
   'commit': new Set(['git_commit', 'git_push']),
@@ -502,6 +511,9 @@ function claimMatchesReceipt(claim: ClaimsBlockEntry, r: ToolReceipt): boolean {
       return (!!sha && refNamesSha(ref, sha)) || (!!branch && ref === branch);
     }
     case 'pr': {
+      // Plain run_command receipts carry no prAction; only a shell PR-open
+      // receipt verified by extractShellPrReceipt may vouch a pr claim.
+      if (r.tool === 'run_command' && ids.prAction !== 'open') return false;
       if (idMatches(ref, r.id)) return true;
       const num = ids.prNumber;
       if ((typeof num === 'number' || typeof num === 'string') && refNamesPrNumber(ref, Number(num))) return true;
@@ -509,11 +521,15 @@ function claimMatchesReceipt(claim: ClaimsBlockEntry, r: ToolReceipt): boolean {
       return !!url && ref === url;
     }
     case 'merge': {
-      // The merge receipt's ids: { repo, prNumber, mergeSha } — a ref names the
-      // PR number ("#740" / "PR 740" / "740") or the merge sha (prefix ≥ 7).
+      // The merge receipt's ids: { repo, prNumber, mergeSha } (or shell-merge
+      // run_command ids: { prAction: 'merge', prNumber, repo, url }) — a ref
+      // names the PR number ("#740" / "PR 740" / "740"), URL, or merge sha.
+      if (r.tool === 'run_command' && ids.prAction !== 'merge') return false;
       if (idMatches(ref, r.id)) return true;
       const num = ids.prNumber;
       if ((typeof num === 'number' || typeof num === 'string') && refNamesPrNumber(ref, Number(num))) return true;
+      const url = typeof ids.url === 'string' ? ids.url : null;
+      if (url && ref === url) return true;
       const sha = typeof ids.mergeSha === 'string' ? ids.mergeSha : null;
       return !!sha && refNamesSha(ref, sha);
     }

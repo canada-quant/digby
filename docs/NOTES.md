@@ -4,7 +4,7 @@
 Digby can read them and **edit them in place**, and every change it makes is saved in the note's
 history, so you can see exactly what changed and undo it.
 
-Open **Notes** in the sidebar. Digby Kids accounts don't have notes.
+Open **Notes** from your account menu at the bottom of the sidebar. Digby Kids accounts don't have notes.
 
 ## The Notes page
 

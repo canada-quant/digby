@@ -1119,6 +1119,18 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const attachedNotesPromise = (chatId && userId && !ownerMemoryRestricted)
     ? Promise.resolve().then(() => attachedNotesBlockFor(chatId, userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
+  // Wave 10C: hoist t=0 independent supervisor reads above Step 1a so they
+  // overlap chat-row, folder-chain, and project-scope lookups.
+  const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
+    ? import('../coding/run-journal.service')
+        .then((m: any) => (typeof m?.buildSupervisorJournalBlock === 'function' ? m.buildSupervisorJournalBlock(chatId).catch(() => '') : ''))
+        .catch(() => '')
+    : Promise.resolve('');
+  const supervisorRecallPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_STATE_RECALL_DISABLED !== '1')
+    ? import('../platform/supervisor-state-memory')
+        .then((m: any) => (typeof m?.buildSupervisorStateRecallBlock === 'function' ? m.buildSupervisorStateRecallBlock(chatId, retrievalMessage, 5).catch(() => '') : ''))
+        .catch(() => '')
+    : Promise.resolve('');
 
   // 1a. Determine project context early (needed for RAG)
   let projectId: string | null = null;
@@ -1137,6 +1149,10 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   // memory, personal integrations, and personal cross-project blends so private data
   // never leaks into a shared project transcript.
   let multiMemberProjectIsolated = false;
+  // Wave 10C: launch resolveProjectRetrievalScope concurrently inside Step 1a alongside
+  // shared-project / folder-prompt / workspace-ancestor reads instead of awaiting it serially after Step 1a.
+  type RawScopeOutcome = { ok: true; scope: ProjectRetrievalScope } | { ok: false; err: unknown };
+  let rawProjectScopePromise: Promise<RawScopeOutcome> | null = null;
   if (userId && chatId) {
     try {
       const chatRec = args.preloadedChatRec !== undefined
@@ -1168,6 +1184,15 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       }
       projectName = chatRec?.project?.name || null;
       let projectRepoUrl: string | null = (chatRec?.project as any)?.repoUrl || null;
+      if (projectId && !ownerMemoryRestricted) {
+        const pid = projectId;
+        rawProjectScopePromise = Promise.resolve()
+          .then(() => resolveProjectRetrievalScope(pid, userId))
+          .then(
+            (scope): RawScopeOutcome => ({ ok: true, scope }),
+            (err): RawScopeOutcome => ({ ok: false, err }),
+          );
+      }
       // Unified Session: a chat in a subfolder of a repo-backed folder inherits
       // its nearest workspace ancestor's repoUrl so [LINKED REPOSITORIES] is
       // always available across nested folders. Run concurrently with the
@@ -1219,45 +1244,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const trivialAck = !args.machineWake && !args.isSupervisorChat && !args.additionalContext && !!chatId && isTrivialAckMessage(retrievalMessage);
   const personalMemoryIsolated = ownerMemoryRestricted || multiMemberProjectIsolated;
 
-  let projectScopePromise: Promise<ProjectRetrievalScope> | null = null;
-  let resolvedCardScope: ProjectRetrievalScope | null = null;
-  let scopeFailed = false;
-  if (userId && chatId && projectId && projectName && !ownerMemoryRestricted) {
-    const pid = projectId;
-    projectScopePromise = resolveProjectRetrievalScope(pid, userId).then((scope) =>
-      multiMemberProjectIsolated ? { ...scope, crossProjectMemory: false, blendUserId: undefined } : scope,
-    );
-    projectScopePromise.catch(() => undefined);
-    try {
-      resolvedCardScope = await projectScopePromise;
-    } catch {
-      resolvedCardScope = null;
-      scopeFailed = true;
-    }
-  } else if (userId && chatId && !ownerMemoryRestricted && projectId) {
-    try {
-      resolvedCardScope = await resolveProjectRetrievalScope(projectId, userId);
-    } catch {
-      resolvedCardScope = null;
-      scopeFailed = true;
-    }
-  }
-
   const retrievalQuery = retrievalMessage;
   const recallTimeoutMs = args.machineWake ? MACHINE_WAKE_CONTEXT_TIMEOUT_MS : INTERACTIVE_RECALL_CEILING_MS;
   const ragGhostOpt = chatGhostMode ? { ghostMode: true as const } : undefined;
-  const tocChainIds = projectId && !projectMemoryIsolated
-    ? (resolvedCardScope?.ragScopeIds ?? [projectId])
-    : [];
-  const tocSharedRestricted = ownerMemoryRestricted || !!args.sharedTurn;
-  const crossProjectMemory = multiMemberProjectIsolated || tocSharedRestricted
-    ? false
-    : projectId === null
-      ? true
-      : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
-  const skipEpisodicRecall = (!!projectScopePromise && !crossProjectMemory) || trivialAck;
 
-  // Kick off ALL remaining independent metadata reads & semantic recall legs IN PARALLEL.
+  // Wave 10C: kick off ALL scope-independent metadata reads IMMEDIATELY once
+  // `personalMemoryIsolated` is resolved — concurrently with project scope resolution.
   const fleetNoticePromise = (userId && !personalMemoryIsolated)
     ? Promise.resolve().then(() => fleetNoticeBlockFor(userId)).then((v) => v || '').catch(() => '')
     : Promise.resolve('');
@@ -1267,62 +1259,15 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
   const fallbackNotePromise = (args.isSupervisorChat || personalMemoryIsolated)
     ? Promise.resolve('')
     : Promise.resolve().then(() => connectorFallbackNoteFor(userId)).then((v) => v || '').catch(() => '');
-  const supervisorJournalPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_RUN_JOURNAL_DISABLED !== '1')
-    ? import('../coding/run-journal.service')
-        .then((m: any) => (typeof m?.buildSupervisorJournalBlock === 'function' ? m.buildSupervisorJournalBlock(chatId).catch(() => '') : ''))
-        .catch(() => '')
-    : Promise.resolve('');
-  const supervisorRecallPromise = (args.isSupervisorChat && !args.machineWake && chatId && process.env.SUPERVISOR_STATE_RECALL_DISABLED !== '1')
-    ? import('../platform/supervisor-state-memory')
-        .then((m: any) => (typeof m?.buildSupervisorStateRecallBlock === 'function' ? m.buildSupervisorStateRecallBlock(chatId, retrievalMessage, 5).catch(() => '') : ''))
-        .catch(() => '')
-    : Promise.resolve('');
-  const unifiedBridgePromise = (userId && !ownerMemoryRestricted && !multiMemberProjectIsolated && !chatGhostMode)
-    ? raceBounded(
-        import('../memory/unified-context-bridge')
-          .then((m) => m.buildUnifiedChatBridgeBlock({
-            userId,
-            projectId,
-            projectChainIds: tocChainIds,
-            projectMemoryIsolated,
-            sharedRestricted: ownerMemoryRestricted,
-            allowPersonalCodingPrefs: !ownerMemoryRestricted && !multiMemberProjectIsolated && !tocSharedRestricted,
-            query: retrievalQuery,
-          })),
-        recallTimeoutMs,
-        '',
-      )
-    : Promise.resolve('');
-  const memoryTocPromise = (userId && !ownerMemoryRestricted && !chatGhostMode)
-    ? raceBounded(
-        import('../memory/memory-toc.service')
-          .then((m) => m.buildMemoryTocBlock({
-            userId,
-            projectId,
-            projectChainIds: tocChainIds,
-            projectMemoryIsolated,
-            crossProjectMemory,
-            sharedRestricted: tocSharedRestricted,
-            ghostMode: chatGhostMode,
-          })),
-        recallTimeoutMs,
-        '',
-      )
-    : Promise.resolve('');
-  const graphRecallPromise = (userId && !ownerMemoryRestricted && !trivialAck && !multiMemberProjectIsolated && !chatGhostMode)
-    ? import('../memory/knowledge-graph.service')
-        .then((m) => m.recallGraphContextForTurn({
-          userId,
-          query: retrievalQuery,
-          projectIds: tocChainIds,
-          sharedRestricted: ownerMemoryRestricted,
-          allowOtherProjects: crossProjectMemory && !ownerMemoryRestricted && !multiMemberProjectIsolated,
-          timeoutMs: Math.min(800, recallTimeoutMs),
-        }))
-        .catch(() => '')
-    : Promise.resolve('');
 
-  const enrichedLegPromise = (async () => {
+  type EnrichedLegOutcome = {
+    conversationHistory: ConversationMessage[];
+    rawFullHistory: ConversationMessage[];
+    memoryContext: string | undefined;
+    langGraphProjectStateBlock: string;
+    enrichedTopicShifted: boolean | undefined;
+  };
+  const startEnrichedLeg = (effectiveRetrievalQuery: string, skipEpisodic: boolean): Promise<EnrichedLegOutcome> => (async () => {
     let conversationHistory: ConversationMessage[] = [];
     let rawFullHistory: ConversationMessage[] = [];
     let memoryContext: string | undefined;
@@ -1347,12 +1292,12 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
               userId,
               chatId: chatId || null,
               projectId,
-              userMessage: retrievalQuery,
+              userMessage: effectiveRetrievalQuery,
               deepHistory: args.machineWake,
               excludeMessageId: args.excludeMessageId,
               ...(args.historyBeforeDate ? { historyBeforeDate: args.historyBeforeDate } : {}),
               ...(projectMemoryIsolated ? { skipProjectState: true } : {}),
-              ...(skipEpisodicRecall ? { skipEpisodicRecall: true } : {}),
+              ...(skipEpisodic ? { skipEpisodicRecall: true } : {}),
               ...(chatGhostMode ? { ghostMode: true } : {}),
             }),
             new Promise<never>((_, reject) => {
@@ -1405,6 +1350,96 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
     return { conversationHistory, rawFullHistory, memoryContext, langGraphProjectStateBlock, enrichedTopicShifted };
   })();
 
+  // Wave 10C: whenever Leg A does NOT depend on resolved project scope (anonymous,
+  // circuit-breaker-open, projectless, ownerMemoryRestricted, or multiMemberProjectIsolated),
+  // launch Leg A IMMEDIATELY in parallel with scope resolution.
+  const hasNamedProjectScope = Boolean(userId && chatId && projectId && projectName && !ownerMemoryRestricted);
+  const canStartEnrichedEarly = !userId || isCircuitBreakerOpen() || !projectId || ownerMemoryRestricted || multiMemberProjectIsolated;
+  let enrichedLegPromise: Promise<EnrichedLegOutcome> | null = canStartEnrichedEarly
+    ? startEnrichedLeg(retrievalQuery, (hasNamedProjectScope && multiMemberProjectIsolated) || trivialAck)
+    : null;
+
+  let resolvedCardScope: ProjectRetrievalScope | null = null;
+  let scopeFailed = false;
+  let scopeFailureErr: unknown = null;
+  if (userId && chatId && !ownerMemoryRestricted && projectId) {
+    const scopeRes = rawProjectScopePromise
+      ? await rawProjectScopePromise
+      : await resolveProjectRetrievalScope(projectId, userId).then(
+          (scope): RawScopeOutcome => ({ ok: true, scope }),
+          (err): RawScopeOutcome => ({ ok: false, err }),
+        );
+    if (scopeRes.ok) {
+      resolvedCardScope = multiMemberProjectIsolated
+        ? { ...scopeRes.scope, crossProjectMemory: false, blendUserId: undefined }
+        : scopeRes.scope;
+    } else {
+      resolvedCardScope = null;
+      scopeFailed = true;
+      scopeFailureErr = scopeRes.err;
+    }
+  }
+
+  const tocChainIds = projectId && !projectMemoryIsolated
+    ? (resolvedCardScope?.ragScopeIds ?? [projectId])
+    : [];
+  const tocSharedRestricted = ownerMemoryRestricted || !!args.sharedTurn;
+  const crossProjectMemory = multiMemberProjectIsolated || tocSharedRestricted
+    ? false
+    : projectId === null
+      ? true
+      : (resolvedCardScope ? resolvedCardScope.crossProjectMemory : false);
+  const skipEpisodicRecall = (hasNamedProjectScope && !crossProjectMemory) || trivialAck;
+
+  const unifiedBridgePromise = (userId && !ownerMemoryRestricted && !multiMemberProjectIsolated && !chatGhostMode)
+    ? raceBounded(
+        import('../memory/unified-context-bridge')
+          .then((m) => m.buildUnifiedChatBridgeBlock({
+            userId,
+            projectId,
+            projectChainIds: tocChainIds,
+            projectMemoryIsolated,
+            sharedRestricted: ownerMemoryRestricted,
+            allowPersonalCodingPrefs: !ownerMemoryRestricted && !multiMemberProjectIsolated && !tocSharedRestricted,
+            query: retrievalQuery,
+          })),
+        recallTimeoutMs,
+        '',
+      )
+    : Promise.resolve('');
+  const memoryTocPromise = (userId && !ownerMemoryRestricted && !chatGhostMode)
+    ? raceBounded(
+        import('../memory/memory-toc.service')
+          .then((m) => m.buildMemoryTocBlock({
+            userId,
+            projectId,
+            projectChainIds: tocChainIds,
+            projectMemoryIsolated,
+            crossProjectMemory,
+            sharedRestricted: tocSharedRestricted,
+            ghostMode: chatGhostMode,
+          })),
+        recallTimeoutMs,
+        '',
+      )
+    : Promise.resolve('');
+  const graphRecallPromise = (userId && !ownerMemoryRestricted && !trivialAck && !multiMemberProjectIsolated && !chatGhostMode)
+    ? import('../memory/knowledge-graph.service')
+        .then((m) => m.recallGraphContextForTurn({
+          userId,
+          query: retrievalQuery,
+          projectIds: tocChainIds,
+          sharedRestricted: ownerMemoryRestricted,
+          allowOtherProjects: crossProjectMemory && !ownerMemoryRestricted && !multiMemberProjectIsolated,
+          timeoutMs: Math.min(800, recallTimeoutMs),
+        }))
+        .catch(() => '')
+    : Promise.resolve('');
+
+  if (!enrichedLegPromise) {
+    enrichedLegPromise = startEnrichedLeg(retrievalQuery, skipEpisodicRecall);
+  }
+
   type RagLearningsOutcome = {
     branch: 'project' | 'isolated_agent' | 'global' | 'none';
     retrievedSources: RetrievedChunk[];
@@ -1423,7 +1458,8 @@ async function loadChatContextNode(args: LoadChatContextArgs) {
       if (trivialAck) return { ...empty, branch: 'project' };
       try {
         if (scopeFailed || !resolvedCardScope) {
-          await (projectScopePromise ?? resolveProjectRetrievalScope(projectId, userId));
+          if (scopeFailureErr !== null) throw scopeFailureErr;
+          await resolveProjectRetrievalScope(projectId, userId);
         }
         const resolvedScope = resolvedCardScope ?? await resolveProjectRetrievalScope(projectId, userId);
         const { ragScopeIds } = resolvedScope;
