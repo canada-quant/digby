@@ -11,6 +11,5 @@ import { CenteredState } from '../components/ui';
 export default function NotFound() {
   const router = useRouter();
   const tc = useT('common');
-  const tt = useT('tabs');
-  return <CenteredState title={tc('errorTitle')} actionLabel={tt('agents')} onAction={() => router.replace('/agents')} />;
+  return <CenteredState title={tc('errorTitle')} actionLabel={tc('appName')} onAction={() => router.replace('/')} />;
 }

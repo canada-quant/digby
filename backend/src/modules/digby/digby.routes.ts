@@ -33,6 +33,7 @@ import {
   listChatChangesSchema,
   getChatSchema,
   updateChatSchema,
+  markChatReadSchema,
   deleteChatSchema,
   archiveChatSchema,
   convertToCodingSchema,
@@ -672,6 +673,13 @@ router.post('/jobs/:id/run', rejectChild, validate(jobIdParamSchema), controller
 router.put('/chats/:id', validate(updateChatSchema), controller.updateChat);
 
 /**
+ * PUT /api/digby/chats/:id/read — record monotonic per-user last-read cursor
+ * (lastReadMessageId / lastReadAt) so web, desktop, and mobile clients resume
+ * at the last unread message.
+ */
+router.put('/chats/:id/read', validate(markChatReadSchema), controller.markChatRead);
+
+/**
  * @swagger
  * /api/digby/chats/{id}:
  *   delete:
@@ -1092,6 +1100,11 @@ router.get('/suggested-questions', controller.getSuggestedQuestions);
  * returns { available: false } when no location is known.
  */
 router.get('/weather', controller.getWeatherForHome);
+
+// ── Live location (live-location.ts) ────────────────────────────────────────
+router.get('/location', rejectChild, controller.getLiveLocationState);
+router.post('/location', rejectChild, controller.reportLiveLocation);
+router.delete('/location', rejectChild, controller.clearLiveLocationState);
 
 // ── Home Page Calendar Events ─────────────────────────────────────────────────
 

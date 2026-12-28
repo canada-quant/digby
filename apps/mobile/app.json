@@ -2,41 +2,69 @@
   "expo": {
     "name": "Digby",
     "slug": "digby",
-    "version": "1.0.0",
+    "version": "1.0.4",
     "scheme": "digby",
     "icon": "./assets/icon.png",
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
-    "platforms": ["ios", "android"],
+    "platforms": [
+      "ios",
+      "android"
+    ],
     "ios": {
       "supportsTablet": true,
+      "usesAppleSignIn": true,
       "bundleIdentifier": "ai.digby.mobile",
       "buildNumber": "1",
       "entitlements": {
-        "com.apple.security.application-groups": ["group.ai.digby.mobile"]
+        "com.apple.security.application-groups": [
+          "group.ai.digby.mobile"
+        ]
       },
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSSupportsLiveActivities": true,
+        "NSMicrophoneUsageDescription": "Digby uses your microphone for voice dictation and hands-free voice conversations."
       }
     },
     "android": {
       "package": "ai.digby.mobile",
       "versionCode": 1,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#FFFFFF"
       },
       "blockedPermissions": [
-        "android.permission.RECORD_AUDIO",
         "android.permission.SYSTEM_ALERT_WINDOW"
+      ],
+      "intentFilters": [
+        {
+          "action": "SEND",
+          "data": [
+            {
+              "mimeType": "text/plain"
+            },
+            {
+              "mimeType": "image/*"
+            },
+            {
+              "mimeType": "application/pdf"
+            }
+          ],
+          "category": [
+            "DEFAULT"
+          ]
+        }
       ]
     },
     "plugins": [
       "expo-router",
+      "expo-apple-authentication",
       [
         "expo-notifications",
         {
-          "color": "#7C3AED",
+          "color": "#1F1F1F",
           "enableBackgroundRemoteNotifications": true
         }
       ],
@@ -46,7 +74,26 @@
           "image": "./assets/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#1A1A2E"
+          "backgroundColor": "#FFFFFF",
+          "dark": {
+            "image": "./assets/splash-icon.png",
+            "backgroundColor": "#141414"
+          }
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Digby accesses your photo library so you can attach images to your chat messages.",
+          "cameraPermission": "Digby uses your camera so you can take a photo to attach to a chat message.",
+          "microphonePermission": "Digby uses your microphone for voice dictation and hands-free voice conversations."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Digby uses your microphone for voice dictation and hands-free voice conversations.",
+          "enableBackgroundPlayback": false
         }
       ],
       [
@@ -60,8 +107,14 @@
         "expo-localization",
         {
           "supportedLocales": {
-            "ios": ["en", "fr"],
-            "android": ["en", "fr"]
+            "ios": [
+              "en",
+              "fr"
+            ],
+            "android": [
+              "en",
+              "fr"
+            ]
           }
         }
       ],
@@ -90,6 +143,31 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "build": {
+          "experimental": {
+            "ios": {
+              "appExtensions": [
+                {
+                  "bundleIdentifier": "ai.digby.mobile.widget",
+                  "targetName": "DigbyWidget",
+                  "entitlements": {
+                    "com.apple.security.application-groups": [
+                      "group.ai.digby.mobile"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "runtimeVersion": {
+      "policy": "appVersion"
     }
   }
 }

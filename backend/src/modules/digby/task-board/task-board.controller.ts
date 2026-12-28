@@ -12,6 +12,7 @@ import { NextFunction, Response } from 'express';
 import { AuthRequest } from '../../../middleware/auth';
 import { isAdminViewer } from '../view/view-mode';
 import { actOnTaskBoardFinding, getTaskBoard, type TaskBoardFindingActionName } from './task-board.service';
+import { getTaskBoardFindingStatus, openOrCreateFindingChat } from './finding-chat.service';
 
 /** GET /task-board */
 export async function getTaskBoardHandler(req: AuthRequest, res: Response, next: NextFunction) {
@@ -35,6 +36,30 @@ export async function postFindingActionHandler(req: AuthRequest, res: Response, 
       snoozeHours?: number;
     };
     const data = await actOnTaskBoardFinding(userId, findingId, { action, snoozeHours });
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** POST /task-board/findings/:id/open-chat */
+export async function postOpenFindingChatHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const userId = req.user!.id;
+    const findingId = String(req.params.id || '');
+    const data = await openOrCreateFindingChat(userId, findingId);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** GET /task-board/findings/:id */
+export async function getFindingStatusHandler(req: AuthRequest, res: Response, next: NextFunction) {
+  try {
+    const userId = req.user!.id;
+    const findingId = String(req.params.id || '');
+    const data = await getTaskBoardFindingStatus(userId, findingId);
     res.json({ success: true, data });
   } catch (error) {
     next(error);

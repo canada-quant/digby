@@ -10,6 +10,7 @@ import {
   ApiError,
   fetchAuth,
   fetchChats,
+  fetchCrossModelChats,
   fetchDigbyChats,
   SseParser,
   openStream,
@@ -236,6 +237,11 @@ async function main() {
   const stub = async (url: string, init?: any) => {
     const auth = init?.headers?.Authorization;
     calls.push({ method: init?.method ?? 'GET', url, auth, body: init?.body });
+    if (url.endsWith('/api/auth/register')) {
+      currentRefreshToken = 'R-REG-1';
+      return ok({ user: { id: 'u-reg', email: 'new@b.c', role: 'user' }, accessToken: 'T-REG' },
+        `refreshToken=${currentRefreshToken}; HttpOnly; Path=/; Max-Age=604800`);
+    }
     if (url.endsWith('/api/auth/login')) {
       // login issues R2 via Set-Cookie (backend: httpOnly cookie only)
       currentRefreshToken = 'R2';
@@ -277,11 +283,18 @@ async function main() {
   const auth = fetchAuth(client);
   const chats = fetchChats(client);
 
+  // 0. register — access token set; refresh token surfaced from Set-Cookie
+  const reg = await auth.register({ email: 'new@b.c', password: 'password123', acceptedTerms: true });
+  if (reg.accessToken !== 'T-REG') throw new Error('register token');
+  if (reg.refreshToken !== 'R-REG-1') throw new Error(`register refreshToken: ${reg.refreshToken}`);
+  if (rotations.at(-1) !== 'R-REG-1') throw new Error('onRefreshToken not fired on register');
+  console.log('✓ register → T-REG + refreshToken R-REG-1 captured from Set-Cookie');
+
   // 1. login — access token set; refresh token surfaced from Set-Cookie
   const login = await auth.login({ email: 'a@b.c', password: 'pw' });
   if (login.accessToken !== 'T1') throw new Error('login token');
   if (login.refreshToken !== 'R2') throw new Error(`login refreshToken: ${login.refreshToken} (expected R2 from Set-Cookie)`);
-  if (storedRefreshToken !== 'R2') throw new Error('onRefreshToken not fired on login');
+  if (rotations.at(-1) !== 'R2') throw new Error('onRefreshToken not fired on login');
   console.log('✓ login → T1 + refreshToken R2 captured from Set-Cookie (onRefreshToken fired)');
 
   // 2. me() with expired T1 → 401 → refresh (body token) → retry → user
@@ -610,6 +623,9 @@ async function main() {
       return { ok: false, status: 404, json: async () => ({}), text: async () => 'nope' };
     };
     const promoteClient = new DigbyApiClient({ baseUrl: 'https://digby.ai', fetch: promoteFetch as any, accessToken: 'T-PROM' });
+    if (fetchDigbyChats !== fetchCrossModelChats) {
+      throw new Error('fetchDigbyChats alias must equal fetchCrossModelChats');
+    }
     const digbyChats = fetchDigbyChats(promoteClient);
     await digbyChats.promoteQueueItem('c1', 'pq-7');
     await digbyChats.promoteChatQueueItem('c1', 'pq-7', { interrupt: true });

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-28T20:19:55.083Z",
+  "generatedAt": "2026-12-28T22:13:21.593Z",
   "docs": [
     {
       "slug": "self-host",
@@ -926,6 +926,16 @@
         },
         {
           "depth": 3,
+          "text": "Local repo skills & instructions",
+          "id": "local-repo-skills--instructions"
+        },
+        {
+          "depth": 3,
+          "text": "Importing configs from Hermes, Claude Code, Cursor, Codex, or OpenClaw",
+          "id": "importing-configs-from-hermes-claude-code-cursor-codex-or-openclaw"
+        },
+        {
+          "depth": 3,
           "text": "What is not available locally",
           "id": "what-is-not-available-locally"
         },
@@ -933,6 +943,11 @@
           "depth": 2,
           "text": "Security model",
           "id": "security-model"
+        },
+        {
+          "depth": 2,
+          "text": "Skills CLI (digby skills)",
+          "id": "skills-cli-digby-skills"
         },
         {
           "depth": 2,
@@ -1333,6 +1348,26 @@
           "depth": 2,
           "text": "Discord",
           "id": "discord"
+        },
+        {
+          "depth": 3,
+          "text": "Optional self-hosted Discord Gateway mode",
+          "id": "optional-self-hosted-discord-gateway-mode"
+        },
+        {
+          "depth": 2,
+          "text": "Signal",
+          "id": "signal"
+        },
+        {
+          "depth": 2,
+          "text": "Matrix",
+          "id": "matrix"
+        },
+        {
+          "depth": 2,
+          "text": "Home Assistant",
+          "id": "home-assistant"
         },
         {
           "depth": 2,
