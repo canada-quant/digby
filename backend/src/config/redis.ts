@@ -2,6 +2,7 @@ import { createClient } from 'redis';
 import type { RedisClientType } from 'redis';
 import { env } from './env';
 import logger from '../utils/logger';
+import { EpisodeLogGate } from '../utils/episode-log-gate';
 import { registerSpawnClaimStore, type SpawnClaimStore } from '../modules/digby/platform/spawn-claim-store';
 import { registerEmbedCacheStore, type EmbedCacheStore } from '../modules/digby/memory/embed-cache-store';
 import {
@@ -28,12 +29,20 @@ if (redisMode.kind === 'memory' && process.env.DIGBY_LITE !== '1') {
   logger.warn('REDIS_URL=memory:// — in-process store: locks, counters and pub/sub are local to THIS process. Run a real Redis when more than one backend/worker/relay process shares the database.');
 }
 
+const redisErrorGate = new EpisodeLogGate();
+
 redisClient.on('error', (err) => {
-  logger.error('Redis Client Error:', err);
+  if (redisErrorGate.shouldEmit(String(err?.message ?? err))) {
+    logger.error('Redis Client Error:', err);
+  }
 });
 
 redisClient.on('connect', () => {
   logger.info('✅ Redis connected');
+});
+
+redisClient.on('ready', () => {
+  redisErrorGate.rearm();
 });
 
 let memoryInvalidateSubscriber: RedisClientType | null = null;
@@ -50,9 +59,13 @@ export const connectRedis = async () => {
   ) {
     try {
       const sub = redisClient.duplicate();
+      const subErrorGate = new EpisodeLogGate();
       sub.on('error', (err) => {
-        logger.warn('Redis memory-cache subscriber error (non-fatal):', err);
+        if (subErrorGate.shouldEmit(String(err?.message ?? err))) {
+          logger.warn('Redis memory-cache subscriber error (non-fatal):', err);
+        }
       });
+      sub.on('ready', () => subErrorGate.rearm());
       await sub.connect();
       await sub.subscribe(MEMORY_CACHE_INVALIDATE_CHANNEL, (message) => {
         handleRemoteMemoryCacheInvalidation(message);

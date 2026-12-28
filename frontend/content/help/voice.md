@@ -26,11 +26,27 @@ to a hosted service. In the Mac app the mic is off in ghost chats. See
 
 ## Read aloud
 
-Every answer has a **speaker** button under it. Press it to hear the answer;
-press it again to stop. Audio starts after the first sentence is ready, and
-the rest is prepared while it plays. Read aloud uses your instance's
-text-to-speech. A self-hosted instance with no text-to-speech model has no
-read aloud.
+Every answer has a **speaker** button in the action row under it — the row
+with **Copy** and **Report issue**; on desktop, hover the answer (or tab to
+it) to reveal the row. Press it to hear the answer; press it again to stop.
+Audio starts after the first sentence is ready, and the rest is prepared
+while it plays. Read aloud uses your instance's text-to-speech; where the
+server path is unavailable the page falls back to the browser's built-in
+voice. A self-hosted instance with no text-to-speech model has no read aloud
+until an admin assigns one under **Account → Admin → Endpoints → Model roles**
+(the **Text-to-speech** seat).
+
+**If nothing plays.** Read aloud shows a short reason under the answer
+instead of failing silently:
+
+- The browser blocked audio — press the speaker button again (inside the tap)
+  to allow sound.
+- No voices are installed on the device — install a system voice, or use an
+  instance with text-to-speech configured.
+- The instance's text-to-speech service is unavailable right now and this
+  browser has no built-in voice to fall back on.
+- Otherwise, check that your device volume is up and the output is not muted
+  or routed to another speaker.
 
 In a ghost-mode chat Read aloud is greyed out (hover it for the reason),
 unless the instance's text-to-speech is self-hosted. Then it works there,

@@ -74,6 +74,70 @@ function holderKeyFor(lockKey: string): string {
   return `${lockKey}:holder`;
 }
 
+/** Ticket 62dbe371: per-chat index of the lock token a chat's computer-use
+ *  session holds. stop_run / run finalize cannot know the random lock token,
+ *  so the holder indexes it here at acquire time; releaseComputerUseLocksForChat
+ *  reads it back and compare-and-deletes the real lock keys. TTL = lock TTL. */
+function chatLockKeyFor(chatId: string): string {
+  return `${LOCK_PREFIX}chat:${chatId}`;
+}
+
+/** Record that `chatId` holds the computer-use lock `token` (best-effort). */
+export async function rememberComputerUseLockForChat(
+  chatId: string | null | undefined,
+  userId: string,
+  deviceId: string | null | undefined,
+  token: string,
+  ttlMs: number,
+): Promise<void> {
+  if (!chatId) return;
+  const ttl = Math.min(Math.max(ttlMs, 30_000), LOCK_TTL_MAX_MS);
+  try {
+    await redisClient.set(
+      chatLockKeyFor(chatId),
+      JSON.stringify({ userId, deviceId: deviceId ?? null, token }),
+      { PX: ttl },
+    );
+  } catch (e: any) {
+    logger.warn(`computer-use lock: chat index failed for chat ${chatId}: ${e?.message || e}`);
+  }
+}
+
+/**
+ * Ticket 62dbe371 — release the device lock a chat's computer-use session
+ * holds, even when that session's own finally will never run (the run was
+ * cancelled while the computer_task promise was still in flight). Reads the
+ * chat index, compare-and-deletes every lock key with the recorded token
+ * (a successor's lock is never touched), and drops the index key.
+ * Returns 1 when a lock key was actually deleted, 0 otherwise. Best-effort.
+ */
+export async function releaseComputerUseLocksForChat(chatId: string): Promise<number> {
+  if (!chatId) return 0;
+  try {
+    const raw = await redisClient.get(chatLockKeyFor(chatId));
+    if (!raw) return 0;
+    let parsed: any = null;
+    try { parsed = JSON.parse(String(raw)); } catch { parsed = null; }
+    await redisClient.del(chatLockKeyFor(chatId)).catch(() => {});
+    if (!parsed?.token || !parsed?.userId) return 0;
+    const keys = parsed.deviceId
+      ? [keyFor(parsed.userId, parsed.deviceId), legacyKeyFor(parsed.userId)]
+      : [keyFor(parsed.userId)];
+    let released = 0;
+    for (const key of keys) {
+      const deleted = await redisClient.eval(RELEASE_LUA, { keys: [key], arguments: [String(parsed.token)] });
+      if (Number(deleted) === 1) {
+        released = 1;
+        await redisClient.del(holderKeyFor(key)).catch(() => {});
+      }
+    }
+    return released;
+  } catch (e: any) {
+    logger.warn(`computer-use lock: chat release failed for chat ${chatId}: ${e?.message || e}`);
+    return 0;
+  }
+}
+
 /**
  * Try to take the computer-use lock (per-device when a deviceId is given).
  * Returns the lock token on success, null when another session holds it.

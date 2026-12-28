@@ -39,6 +39,7 @@
  *     network voice would send the answer text to the browser vendor.
  */
 import type { MessageKey } from '@/lib/i18n/translate';
+import enCaChat from '@/lib/i18n/catalogs/en-CA/chat';
 
 /** The HTMLAudioElement surface the progressive Read aloud player uses —
  *  implemented by BOTH the Web Audio path and the <audio> fallback, so the
@@ -443,4 +444,103 @@ export function cancelBrowserTts(): void {
   try {
     if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
   } catch { /* already gone */ }
+}
+
+/* ── Voice client capability report + silence reasons (ticket d6660cd9) ── */
+
+/** Mirrors backend/src/modules/digby/voice-client-capability.ts (the server normalizes anyway). */
+export type VoiceAudioContextState = 'running' | 'suspended' | 'interrupted' | 'closed' | 'unavailable' | 'unknown';
+
+export interface VoiceClientCapabilityReport {
+  speechSynthesis: boolean;
+  voiceCount: number;
+  localVoiceCount: number;
+  englishVoiceCount: number;
+  /** navigator.userActivation.hasBeenActive — null when the browser does not expose it. */
+  userActivation: boolean | null;
+  audioContextState: VoiceAudioContextState;
+}
+
+/**
+ * Snapshot of what THIS browser can do for speech (ticket d6660cd9) — sent to
+ * POST /digby/speech/client-status so get_instance_setup and
+ * get_account_overview can answer "why can't you read out loud" factually
+ * instead of generically.
+ */
+export function collectVoiceClientCapability(): VoiceClientCapabilityReport {
+  if (typeof window === 'undefined') {
+    return { speechSynthesis: false, voiceCount: 0, localVoiceCount: 0, englishVoiceCount: 0, userActivation: null, audioContextState: 'unavailable' };
+  }
+  const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+  let voices: SpeechSynthesisVoice[] = [];
+  try { voices = synth ? (synth.getVoices() || []) : []; } catch { voices = []; }
+  const localVoiceCount = voices.filter((v) => (v as unknown as { localService?: boolean }).localService === true).length;
+  const englishVoiceCount = voices.filter((v) => String(v.lang || '').toLowerCase().startsWith('en')).length;
+  let userActivation: boolean | null = null;
+  try {
+    const ua = (navigator as unknown as { userActivation?: { hasBeenActive?: boolean } }).userActivation;
+    if (ua && typeof ua.hasBeenActive === 'boolean') userActivation = ua.hasBeenActive;
+  } catch { userActivation = null; }
+  let audioContextState: VoiceAudioContextState;
+  if (sharedContext) audioContextState = sharedContext.state as VoiceAudioContextState;
+  else if (getAudioContextCtor()) audioContextState = 'unknown';
+  else audioContextState = 'unavailable';
+  return { speechSynthesis: !!synth, voiceCount: voices.length, localVoiceCount, englishVoiceCount, userActivation, audioContextState };
+}
+
+/** True when the browser's built-in voice can actually speak: speechSynthesis exists AND at least one voice is installed. */
+export function browserTtsSpeakable(): boolean {
+  if (!browserTtsAvailable()) return false;
+  try { return (window.speechSynthesis.getVoices() || []).length > 0; } catch { return false; }
+}
+
+export interface ReadAloudSilenceOptions {
+  /** The server TTS path failed / was refused — the fallback would be the browser voice. */
+  serverTtsFailed?: boolean;
+  /** The error name from play() (e.g. NotAllowedError = autoplay blocked). */
+  playbackErrorName?: string;
+}
+
+export type ReadAloudSilenceReasonKey = Extract<
+  MessageKey<'chat'>,
+  | 'ttsSilenceBlocked'
+  | 'ttsSilenceNeedTap'
+  | 'ttsSilenceServerNoVoice'
+  | 'ttsSilenceServerNoVoicesInstalled'
+  | 'ttsSilenceNoVoices'
+  | 'ttsSilenceMuted'
+>;
+
+/**
+ * Catalog key for the short inline reason the chat UI shows under an answer
+ * when read-aloud produced no sound (ticket d6660cd9). Returns an i18n key
+ * from the `chat` namespace so callers render it in the user's active locale.
+ */
+export function readAloudSilenceReasonKey(
+  cap: VoiceClientCapabilityReport,
+  opts: ReadAloudSilenceOptions = {},
+): ReadAloudSilenceReasonKey {
+  if (opts.playbackErrorName === 'NotAllowedError' || cap.audioContextState === 'suspended' || cap.audioContextState === 'interrupted') {
+    return 'ttsSilenceBlocked';
+  }
+  if (cap.userActivation === false) {
+    return 'ttsSilenceNeedTap';
+  }
+  if (opts.serverTtsFailed) {
+    if (!cap.speechSynthesis) return 'ttsSilenceServerNoVoice';
+    if (cap.voiceCount === 0) return 'ttsSilenceServerNoVoicesInstalled';
+  }
+  if (cap.speechSynthesis && cap.voiceCount === 0) {
+    return 'ttsSilenceNoVoices';
+  }
+  return 'ttsSilenceMuted';
+}
+
+/**
+ * Default-locale (en-CA) helper resolving the inline read-aloud silence reason
+ * from the `chat` catalog. Callers with a translator should prefer
+ * `t(readAloudSilenceReasonKey(cap, opts))`.
+ */
+export function readAloudSilenceReason(cap: VoiceClientCapabilityReport, opts: ReadAloudSilenceOptions = {}): string {
+  return enCaChat[readAloudSilenceReasonKey(cap, opts)];
 }
