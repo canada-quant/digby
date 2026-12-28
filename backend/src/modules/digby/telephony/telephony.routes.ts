@@ -57,6 +57,7 @@ export const adminSettingsSchema = z.object({
       countryAllowlist: z.array(z.string().trim().regex(/^\+?[1-9]\d{0,2}$/, 'A country calling code, such as 44')).max(30).optional(),
       pricePerMinuteMicros: priceInt.nullable().optional(),
       pricePerSmsMicros: priceInt.nullable().optional(),
+      ownerVoiceTools: z.enum(['off', 'calendar_notes']).optional(),
     })
     .strict()
     .refine((b) => Object.values(b).some((v) => v !== undefined), 'Nothing to update'),
