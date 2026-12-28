@@ -188,37 +188,86 @@ async function loadControllable(chatId: string, userId: string, id: string) {
   return { row, refusal: undefined as QueueControlRefusal | undefined };
 }
 
+function isPrismaRecordNotFound(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'P2025';
+}
+
+async function takenStamps(chatId: string, excludeIds: ReadonlySet<string>): Promise<Set<number>> {
+  const all = await prisma.pendingChatMessage.findMany({
+    where: { chatId },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, createdAt: true },
+  });
+  const taken = new Set<number>();
+  for (const r of all) {
+    if (!excludeIds.has(r.id)) taken.add(r.createdAt.getTime());
+  }
+  return taken;
+}
+
 /**
- * Stamp `id` at `desired`, nudged so it can never EQUAL an existing row's
- * createdAt. A tie is not cosmetic: the drain tie-breaks by `id ASC`, so an
- * equal stamp could land the row on the wrong side of its neighbour (one click,
- * two positions) — the module header's "can never collide" claim is enforced
- * HERE, not asserted. Returns the nearest free millisecond.
+ * Stamp `id` at `desired`, nudged backward so it can never EQUAL an existing
+ * row's createdAt. A tie is not cosmetic: the drain tie-breaks by `id ASC`, so
+ * an equal stamp could land the row on the wrong side of its neighbour.
  */
 async function freeStamp(chatId: string, id: string, desired: Date): Promise<Date> {
-  const taken = new Set(
-    (await prisma.pendingChatMessage.findMany({ where: { chatId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], select: { id: true, createdAt: true } }))
-      .filter((r) => r.id !== id)
-      .map((r) => r.createdAt.getTime()),
-  );
+  const taken = await takenStamps(chatId, new Set([id]));
   let ms = desired.getTime();
   for (let i = 0; i < 1000 && taken.has(ms); i += 1) ms -= 1; // step back (earlier) to stay well-ordered
   return new Date(ms);
 }
 
-/** Cancel one queued message before it fires. Idempotent-ish: a second cancel
- *  of the same id 404s (the row is genuinely gone — the UI refreshes). */
+/**
+ * Find a free integer millisecond strictly inside `(lowerExclusiveMs, upperExclusiveMs)`,
+ * starting near `preferredMs` (scanning downward then upward). Returns null if
+ * no integer millisecond exists in the open interval.
+ */
+function freeStampInOpenInterval(
+  taken: ReadonlySet<number>,
+  lowerExclusiveMs: number,
+  upperExclusiveMs: number,
+  preferredMs: number,
+): number | null {
+  if (upperExclusiveMs - lowerExclusiveMs <= 1) return null;
+  const start = Math.max(lowerExclusiveMs + 1, Math.min(upperExclusiveMs - 1, preferredMs));
+  for (let ms = start, steps = 0; ms > lowerExclusiveMs && steps < 1000; ms -= 1, steps += 1) {
+    if (!taken.has(ms)) return ms;
+  }
+  for (let ms = start + 1, steps = 0; ms < upperExclusiveMs && steps < 1000; ms += 1, steps += 1) {
+    if (!taken.has(ms)) return ms;
+  }
+  return null;
+}
+
+/** Find a free integer millisecond stepping FORWARD from `desiredMs` while `< upperExclusiveMs`. */
+function freeStampForward(
+  taken: ReadonlySet<number>,
+  desiredMs: number,
+  upperExclusiveMs: number,
+): number | null {
+  for (let ms = desiredMs, steps = 0; ms < upperExclusiveMs && steps < 1000; ms += 1, steps += 1) {
+    if (!taken.has(ms)) return ms;
+  }
+  return null;
+}
+
+/** Cancel one queued message before it fires. Atomic deleteMany closes the
+ *  cancel-vs-drain race (no P2025 HTTP 500, no duplicate Deep Research refund). */
 export async function cancelQueuedUserMessage(chatId: string, userId: string, id: string): Promise<QueueControlResult> {
   const { row, refusal } = await loadControllable(chatId, userId, id);
   if (!row) return { ok: false, refusal, queue: await listUserQueue(chatId, userId) };
   // The daily Council slot is reserved at ENQUEUE time (digby.controller),
-  // so deleting the row without giving it back would spend one of the person's
-  // deep-research runs on an answer that never happens. Refund before the row
-  // disappears — a refund that fails only costs the slot, which is the status
-  // quo for a cancel, while a silent swallow of the DELETE would be worse.
+  // so deleting the row gives it back — strictly when THIS cancel actually
+  // deleted the row (`count === 1`), never when a concurrent drain or second
+  // cancel beat us (`count === 0`).
   const mode = (row as { mode?: string | null }).mode ?? null;
-  await prisma.pendingChatMessage.delete({ where: { id: row.id } });
-  if (mode === 'deep_research' || mode === 'deep_research_all') {
+  const del = await prisma.pendingChatMessage.deleteMany({
+    where: { id: row.id, chatId, source: 'user', userId },
+  });
+  if (del.count === 0) {
+    return { ok: false, refusal: 'not_found', queue: await listUserQueue(chatId, userId) };
+  }
+  if (del.count === 1 && (mode === 'deep_research' || mode === 'deep_research_all')) {
     const { refundDeepResearchQuota } = await import('../rate-limit.service');
     await refundDeepResearchQuota(userId).catch(() => {});
   }
@@ -229,11 +278,11 @@ export async function cancelQueuedUserMessage(chatId: string, userId: string, id
 }
 
 /**
- * Move one queued message to the front of the CALLER's own messages — never
- * above a row another human is waiting on. The blocker rule matters: the drain
- * reads the chat's user rows in one order, so letting one person's promote jump
- * another person's waiting row would invert a queue the other person can
- * neither see nor undo (review finding, ticket ea04454c).
+ * Move one queued message to the front of the CALLER's contiguous block of
+ * messages — never above a row another human is waiting on. The blocker rule
+ * matters: the drain reads the chat's user rows in one order, so letting one
+ * person's promote jump another person's waiting row would invert a queue the
+ * other person can neither see nor undo (ea04454c + Wave 9A P2 #12).
  */
 export async function promoteQueuedUserMessage(chatId: string, userId: string, id: string): Promise<QueueControlResult> {
   const { row, refusal } = await loadControllable(chatId, userId, id);
@@ -244,10 +293,67 @@ export async function promoteQueuedUserMessage(chatId: string, userId: string, i
   if (idx < 0 || myFirst < 0) return { ok: false, refusal: 'not_found', queue: await listUserQueue(chatId, userId) };
   // Already at the front of my own block → nothing to move.
   if (idx === myFirst) return { ok: true, queue: await listUserQueue(chatId, userId) };
-  const desired = new Date(order[myFirst].createdAt.getTime() - ORDER_EPSILON_MS);
-  const target = await freeStamp(chatId, row.id, desired);
-  await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: target } });
-  return { ok: true, queue: await listUserQueue(chatId, userId) };
+  // Walk back through the caller's contiguous block ending at `idx`: never
+  // cross another user's earlier queued row in a shared chat.
+  let blockStart = idx;
+  while (blockStart > 0 && order[blockStart - 1].userId === userId) blockStart -= 1;
+  if (blockStart === idx) {
+    return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
+  }
+  const blocker = blockStart > 0 ? order[blockStart - 1] : null;
+  const headMs = order[blockStart].createdAt.getTime();
+  try {
+    if (!blocker) {
+      const desired = new Date(headMs - ORDER_EPSILON_MS);
+      const target = await freeStamp(chatId, row.id, desired);
+      await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: target } });
+      return { ok: true, queue: await listUserQueue(chatId, userId) };
+    }
+    const lowerMs = blocker.createdAt.getTime();
+    const taken = await takenStamps(chatId, new Set([row.id]));
+    const slot = freeStampInOpenInterval(
+      taken,
+      lowerMs,
+      headMs,
+      Math.max(lowerMs + 1, headMs - ORDER_EPSILON_MS),
+    );
+    if (slot !== null) {
+      await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: new Date(slot) } });
+      return { ok: true, queue: await listUserQueue(chatId, userId) };
+    }
+    // Zero free ms strictly between `blocker` and `order[blockStart]` — rotate
+    // timestamps within the caller's own contiguous block `[blockStart..idx]`
+    // so `row` moves to the front of the block while staying strictly AFTER `blocker`.
+    const block = order.slice(blockStart, idx + 1);
+    const nextRow = idx + 1 < order.length ? order[idx + 1] : null;
+    const upperExclusiveMs = nextRow ? Math.min(nextRow.createdAt.getTime(), Date.now() + 1) : Date.now() + 1;
+    const blockTaken = await takenStamps(chatId, new Set(block.map((b) => b.id)));
+    const newOrder = [row, ...block.slice(0, -1)];
+    const assigned: number[] = [];
+    let cursor = lowerMs;
+    for (let i = 0; i < block.length; i += 1) {
+      const base = Math.max(cursor + 1, block[i].createdAt.getTime());
+      const free = freeStampForward(blockTaken, base, upperExclusiveMs);
+      if (free === null) {
+        return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
+      }
+      assigned.push(free);
+      blockTaken.add(free);
+      cursor = free;
+    }
+    for (let i = 0; i < newOrder.length; i += 1) {
+      await prisma.pendingChatMessage.update({
+        where: { id: newOrder[i].id },
+        data: { createdAt: new Date(assigned[i]) },
+      });
+    }
+    return { ok: true, queue: await listUserQueue(chatId, userId) };
+  } catch (err) {
+    if (isPrismaRecordNotFound(err)) {
+      return { ok: false, refusal: 'not_found', queue: await listUserQueue(chatId, userId) };
+    }
+    throw err;
+  }
 }
 
 export type QueueMoveDirection = 'up' | 'down';
@@ -281,14 +387,96 @@ export async function moveQueuedUserMessage(
   if (neighbour.userId !== userId) {
     return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
   }
-  // Place the moved row just BEYOND its neighbour on the side it travels to,
-  // on a millisecond no other row occupies (freeStamp) so the drain's id
-  // tie-break can never silently put it the wrong side of a neighbour.
-  const desired = direction === 'up'
-    ? new Date(neighbour.createdAt.getTime() - ORDER_EPSILON_MS)
-    : new Date(neighbour.createdAt.getTime() + ORDER_EPSILON_MS);
-  const capped = desired.getTime() > Date.now() ? new Date(Date.now()) : desired;
-  const target = await freeStamp(chatId, row.id, capped);
-  await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: target } });
-  return { ok: true, queue: await listUserQueue(chatId, userId) };
+  try {
+    if (direction === 'up') {
+      const prevRow = idx - 2 >= 0 ? order[idx - 2] : null;
+      const upperMs = neighbour.createdAt.getTime();
+      if (!prevRow) {
+        const target = await freeStamp(chatId, row.id, new Date(upperMs - ORDER_EPSILON_MS));
+        await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: target } });
+        return { ok: true, queue: await listUserQueue(chatId, userId) };
+      }
+      // Clamp strictly AFTER `prevRow` so moving up in a shared chat can never
+      // jump ahead of another user's earlier queued row.
+      const lowerMs = prevRow.createdAt.getTime();
+      const taken = await takenStamps(chatId, new Set([row.id]));
+      const slot = freeStampInOpenInterval(
+        taken,
+        lowerMs,
+        upperMs,
+        Math.max(lowerMs + 1, upperMs - ORDER_EPSILON_MS),
+      );
+      if (slot !== null) {
+        await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: new Date(slot) } });
+        return { ok: true, queue: await listUserQueue(chatId, userId) };
+      }
+      // Zero free ms between `prevRow` and `neighbour` — swap/re-space the pair
+      // while staying strictly after `prevRow` and before `order[idx + 1]`.
+      const nextRow = idx + 1 < order.length ? order[idx + 1] : null;
+      const upperCap = nextRow ? Math.min(nextRow.createdAt.getTime(), Date.now() + 1) : Date.now() + 1;
+      const pairTaken = await takenStamps(chatId, new Set([row.id, neighbour.id]));
+      const firstMs = freeStampForward(pairTaken, Math.max(lowerMs + 1, upperMs), upperCap);
+      if (firstMs === null) {
+        return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
+      }
+      pairTaken.add(firstMs);
+      const secondMs = freeStampForward(pairTaken, Math.max(firstMs + 1, row.createdAt.getTime()), upperCap);
+      if (secondMs === null) {
+        return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
+      }
+      await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: new Date(firstMs) } });
+      await prisma.pendingChatMessage.update({ where: { id: neighbour.id }, data: { createdAt: new Date(secondMs) } });
+      return { ok: true, queue: await listUserQueue(chatId, userId) };
+    }
+
+    // direction === 'down': place `row` strictly AFTER `neighbour`, without
+    // crossing `nextRow` or stamping into the future. When `neighbour` sits
+    // right at `Date.now()` (or adjacent to `nextRow`), re-space `[neighbour, row]`
+    // cleanly instead of stepping backward past `neighbour`.
+    const now = Date.now();
+    const nextRow = idx + 2 < order.length ? order[idx + 2] : null;
+    const prevRow = idx - 1 >= 0 ? order[idx - 1] : null;
+    const lowerMs = neighbour.createdAt.getTime();
+    const upperExclusiveMs = nextRow ? Math.min(nextRow.createdAt.getTime(), now + 1) : now + 1;
+    if (lowerMs < upperExclusiveMs - 1) {
+      const taken = await takenStamps(chatId, new Set([row.id]));
+      const preferred = Math.min(lowerMs + ORDER_EPSILON_MS, upperExclusiveMs - 1);
+      const slot =
+        freeStampForward(taken, preferred, upperExclusiveMs)
+        ?? freeStampInOpenInterval(taken, lowerMs, upperExclusiveMs, preferred);
+      if (slot !== null) {
+        await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: new Date(slot) } });
+        return { ok: true, queue: await listUserQueue(chatId, userId) };
+      }
+    }
+    // Re-space `[neighbour, row]` cleanly inside `(prevBound, capMs]` where
+    // `capMs <= now` and `< nextRow` (handles `neighbour` near `Date.now()`,
+    // clock-skewed future `neighbour`, and tight gaps before `nextRow`).
+    const prevBound = prevRow ? prevRow.createdAt.getTime() : -Infinity;
+    const capMs = nextRow ? Math.min(lowerMs, now, nextRow.createdAt.getTime() - 1) : Math.min(lowerMs, now);
+    const pairTaken = await takenStamps(chatId, new Set([row.id, neighbour.id]));
+    let rowTarget: number | null = null;
+    for (let ms = capMs, steps = 0; ms > prevBound + 1 && steps < 1000; ms -= 1, steps += 1) {
+      if (!pairTaken.has(ms)) { rowTarget = ms; break; }
+    }
+    if (rowTarget === null) {
+      return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
+    }
+    pairTaken.add(rowTarget);
+    const preferredNeighbour = row.createdAt.getTime() < rowTarget && row.createdAt.getTime() > prevBound
+      ? row.createdAt.getTime()
+      : Math.max(prevBound + 1, rowTarget - ORDER_EPSILON_MS);
+    const neighbourTarget = freeStampInOpenInterval(pairTaken, prevBound, rowTarget, preferredNeighbour);
+    if (neighbourTarget === null) {
+      return { ok: false, refusal: 'blocked', queue: await listUserQueue(chatId, userId) };
+    }
+    await prisma.pendingChatMessage.update({ where: { id: neighbour.id }, data: { createdAt: new Date(neighbourTarget) } });
+    await prisma.pendingChatMessage.update({ where: { id: row.id }, data: { createdAt: new Date(rowTarget) } });
+    return { ok: true, queue: await listUserQueue(chatId, userId) };
+  } catch (err) {
+    if (isPrismaRecordNotFound(err)) {
+      return { ok: false, refusal: 'not_found', queue: await listUserQueue(chatId, userId) };
+    }
+    throw err;
+  }
 }

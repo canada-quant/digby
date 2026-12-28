@@ -33,10 +33,12 @@ jest.mock('./run-state', () => ({
 
 const mockDrain: jest.Mock = jest.fn();
 const mockPush: jest.Mock = jest.fn(async () => {});
+const mockRestoreEntries: jest.Mock = jest.fn(async () => {});
 jest.mock('./session-run-lock', () => ({
   __esModule: true,
   drainSteerMessages: (...a: any[]) => mockDrain(...a),
   pushSteerMessage: (...a: any[]) => mockPush(...a),
+  restoreSteerEntries: (...a: any[]) => mockRestoreEntries(...a),
 }));
 
 import logger from '../../../utils/logger';
@@ -149,5 +151,30 @@ describe('recoverStrandedSteers', () => {
     expect(await recoverStrandedSteers('s1', 'orphan-heal')).toBe(false);
     expect(mockPush).toHaveBeenCalledTimes(1);
     expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('Wave 9B Class 2.3: preserves per-entry rawEntries & mixed origins via restoreSteerEntries on SessionBusyError (no origin laundering)', async () => {
+    const rawEntries = [
+      { text: 'owner note', origin: 'user' as const, messageIds: ['m-user'] },
+      { text: 'external webhook', origin: 'webhook' as const, sourceChatId: 'wh-1', messageIds: ['m-wh'] },
+      { text: 'cron wake', origin: 'schedule' as const, messageIds: ['m-sched'] },
+    ];
+    mockDrain.mockResolvedValue({
+      text: 'owner note\n\nexternal webhook\n\ncron wake',
+      images: [],
+      files: [],
+      messageIds: ['m-user', 'm-wh', 'm-sched'],
+      entries: [
+        { text: 'owner note', origin: 'user' },
+        { text: 'external webhook', origin: 'webhook', sourceChatId: 'wh-1' },
+        { text: 'cron wake', origin: 'schedule' },
+      ],
+      rawEntries,
+    });
+    mockQueueAgentRun.mockRejectedValue(new SessionBusyError());
+    expect(await recoverStrandedSteers('s1', 'run-finalize')).toBe(false);
+    expect(mockRestoreEntries).toHaveBeenCalledTimes(1);
+    expect(mockRestoreEntries).toHaveBeenCalledWith('s1', rawEntries);
+    expect(mockPush).not.toHaveBeenCalled();
   });
 });
