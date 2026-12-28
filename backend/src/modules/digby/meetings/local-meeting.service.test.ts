@@ -142,8 +142,8 @@ beforeEach(() => {
   delete process.env.MEETINGS_DISABLED;
   delete process.env.NAMED_AGENTS_DISABLED;
 
-  // Turn off per-agent remote-bot meeting settings to verify local capture works without remote bot opt-in.
-  const s = seedMeetingsDb({ meetingsOff: true });
+  // Turn off per-agent remote-bot meeting auto-join to verify local capture works without remote bot opt-in.
+  const s = seedMeetingsDb();
   mockDb = s.db;
   agentId = s.agentId;
   homeChatId = s.homeChatId;
