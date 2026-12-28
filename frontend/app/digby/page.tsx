@@ -80,6 +80,7 @@ import {
   ShieldCheck,
   ArrowUp,
   LayoutTemplate,
+  ListTodo,
   NotebookPen,
   Sparkles,
 } from 'lucide-react';
@@ -486,6 +487,9 @@ export default function DigbyPage() {
     (signal) => refreshTaskBoard(signal),
     { intervalMs: 30_000, enabled: !!user && !isKid },
   );
+
+  const taskBoardBadgeCount =
+    (taskBoardData?.waitingOnYou.length ?? 0) + (taskBoardData?.running.length ?? 0);
 
   const handleTaskBoardConfirm = useCallback(async (item: TaskBoardConfirmationItem) => {
     setTaskBoardBusyId(item.id);
@@ -4281,19 +4285,10 @@ export default function DigbyPage() {
                   onClick={startNewChat}
                   title={tNav('newChatShortcut')}
                 />
-                {/* F1 (owner 2026-11-22, "everything is a chat"): the Assistants and Agents rail
-                    entries are gone — a template starts a new chat from here, and everything else is a
-                    setting of a chat (side panel → Settings). */}
-                {user && (
-                  <RailActionRow
-                    icon={<LayoutTemplate className="size-[17px]" strokeWidth={1.75} />}
-                    label={tCap('startFromTemplate')}
-                    onClick={() => setTemplatePickerOpen(true)}
-                    title={tCap('startFromTemplateTitle')}
-                  />
-                )}
                 {/* Deep search across all chats + messages (ticket 4fd1de3c) —
-                    also opens via ⌘K / Ctrl+K. Adults-only (kids get a stripped UI). */}
+                    also opens via ⌘K / Ctrl+K. Adults-only (kids get a stripped UI).
+                    Start from a template, Tasks, and Notes live in the bottom
+                    account menu so the primary rail stays uncluttered. */}
                 {!isKid && (
                   <RailActionRow
                     icon={<Search className="size-[17px]" strokeWidth={1.75} />}
@@ -4301,16 +4296,6 @@ export default function DigbyPage() {
                     hint={<span className="hidden md:inline">⌘K</span>}
                     onClick={() => setDeepSearchOpen(true)}
                     title={tNav('searchTitle')}
-                  />
-                )}
-                {/* CHAT-15 — Notes: markdown notes Digby can edit in place (/notes). Adults only
-                    (Kids has no files-like surface; every notes route refuses child accounts). */}
-                {!isKid && (
-                  <RailActionRow
-                    icon={<NotebookPen className="size-[17px]" strokeWidth={1.75} />}
-                    label={tNav('notes')}
-                    onClick={() => router.push('/notes')}
-                    title={tNav('notesTitle')}
                   />
                 )}
 
@@ -4842,8 +4827,9 @@ export default function DigbyPage() {
 
               {/* ── Footer (Digby Frontier): avatar · name · email · Settings.
                   The Settings glyph opens Account directly; the row opens the
-                  account menu that now holds the old bottom links (Files,
-                  Management + its decisions badge, Help, legal, Log out). ── */}
+                  account menu holding Start from a template, Tasks, Notes, Files,
+                  Settings, Management/Admin + its decisions badge, Help, legal,
+                  and Log out. ── */}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <RailFooter
@@ -4854,17 +4840,65 @@ export default function DigbyPage() {
                     onOpenSettings={isKid ? undefined : () => router.push('/account')}
                   />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-[240px] rounded-xl">
-                  {/* Digby Kids: no Files / Settings / Management / Admin for child accounts. */}
+                <DropdownMenuContent side="top" align="start" className="w-[244px] rounded-xl p-1.5">
+                  {/* F1 (owner 2026-11-22, "everything is a chat"): signed-in only; a Digby Kids
+                      account sees only templates its parent or an admin shared (the server narrows it). */}
+                  <DropdownMenuItem
+                    onClick={() => {
+                      if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+                      setTemplatePickerOpen(true);
+                    }}
+                    title={tCap('startFromTemplateTitle')}
+                    data-testid="account-menu-start-from-template"
+                  >
+                    <LayoutTemplate className="size-4 mr-2" strokeWidth={1.75} />
+                    {tCap('startFromTemplate')}
+                  </DropdownMenuItem>
+                  {/* Digby Kids: no Tasks / Notes / Files / Settings / Management / Admin for child accounts. */}
                   {!isKid && (
                     <>
-                      <DropdownMenuItem onClick={() => router.push('/account')}>
-                        <Settings className="size-4 mr-2" strokeWidth={1.75} />
-                        {tNav('settings')}
+                      {/* G10 — State-only User Task Board (Running · Waiting on You · Scheduled · Done). */}
+                      <DropdownMenuItem
+                        onClick={() => {
+                          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+                          setTaskBoardOpen(true);
+                          void refreshTaskBoard();
+                        }}
+                        title={tNav('tasksTitle')}
+                        data-testid="account-menu-tasks"
+                      >
+                        <ListTodo className="size-4 mr-2" strokeWidth={1.75} />
+                        <span className="flex-1">{tNav('tasks')}</span>
+                        {taskBoardBadgeCount > 0 && (
+                          <span
+                            data-testid="account-menu-task-board-badge"
+                            className="ml-auto inline-flex min-w-[18px] items-center justify-center rounded-full bg-warn/15 px-1.5 py-0.5 text-[10.5px] font-medium leading-none tabular-nums text-warn-ink"
+                          >
+                            {taskBoardBadgeCount}
+                          </span>
+                        )}
+                      </DropdownMenuItem>
+                      {/* CHAT-15 — Notes: markdown notes Digby can read and edit in place (/notes).
+                          Adults only (Kids has no files-like surface; every notes route refuses child accounts). */}
+                      <DropdownMenuItem
+                        onClick={() => {
+                          if (typeof window !== 'undefined' && window.innerWidth < 768) setSidebarOpen(false);
+                          router.push('/notes');
+                        }}
+                        title={tNav('notesTitle')}
+                        data-testid="account-menu-notes"
+                      >
+                        <NotebookPen className="size-4 mr-2" strokeWidth={1.75} />
+                        {tNav('notes')}
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => router.push('/files')}>
                         <Files className="size-4 mr-2" strokeWidth={1.75} />
                         {tNav('files')}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={() => router.push('/account')}>
+                        <Settings className="size-4 mr-2" strokeWidth={1.75} />
+                        {tNav('settings')}
                       </DropdownMenuItem>
                       {isAdmin ? (
                         <DropdownMenuItem onClick={() => router.push('/admin')}>
