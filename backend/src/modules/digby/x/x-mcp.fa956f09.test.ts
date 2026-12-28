@@ -21,6 +21,7 @@
  * module is required (github-mcp.test.ts lazy-require pattern).
  */
 
+jest.mock('../../../config/database', () => ({ __esModule: true, default: {} }));
 jest.mock('axios');
 jest.mock('./token-manager', () => ({
   __esModule: true,
@@ -167,5 +168,34 @@ describe('honest write-tool auth resolution (fa956f09)', () => {
     const out = await xMcp.getTrends(undefined, 'u1');
     expect(out).toContain('# X trends');
     expect(mockRecord).toHaveBeenCalledWith('x', true, undefined);
+  });
+
+  it('fail-closed validation rejects SSRF URLs, path-traversal IDs/handles, invalid WOEIDs, and empty text with 0 HTTP calls, 0 health strikes, zero raw-input echo, and looksLikeToolFailure=true (Wave B33)', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const { looksLikeToolFailure } = require('../coding/learnings-index.service') as typeof import('../coding/learnings-index.service');
+    const failures = [
+      await xMcp.getTweet('http://169.254.169.254/latest/meta-data/', 'u1'),
+      await xMcp.getTweet('https://evil.com/jack/status/123', 'u1'),
+      await xMcp.getUserProfile('../explore', 'u1'),
+      await xMcp.search('   ', 'u1'),
+      await xMcp.getTrends('../admin', 'u1'),
+      await xMcp.getTrends('', 'u1'),
+      await xMcp.postTweet('u1', '   '),
+      await xMcp.postTweet('u1', 'hi', { replyToTweetId: '../evil' }),
+      await xMcp.deleteTweet('u1', '../users/me'),
+      await xMcp.likeTweet('u1', 'bad-id'),
+      await xMcp.follow('u1', '../tweets'),
+    ];
+    for (const out of failures) {
+      expect(typeof out).toBe('string');
+      expect(out).toMatch(/^Tool x_\w+ failed:/);
+      expect(out).not.toContain('169.254.169.254');
+      expect(out).not.toContain('evil.com');
+      expect(out).not.toContain('../explore');
+      expect(out).not.toContain('../users/me');
+      expect(looksLikeToolFailure(out as string)).toBe(true);
+    }
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockRecord).not.toHaveBeenCalled();
   });
 });
